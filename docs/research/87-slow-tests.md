@@ -403,3 +403,150 @@ must keep the certificate:
 (2) is the smaller change and is certified by construction; (1) is the larger gain. Both
 change results' bits (fewer vertices), so each needs the difftest and the corpus counts.
 Proposed as a row for review: **QK3a** (2), then **QK3b** (1) measured after it.
+
+
+## QK3a as built (12-01): the arc's own bend sets its vertex spacing (QK3 fix 2)
+
+**Status: work in progress, not mergeable.** The spacing and certificate below are built
+and hold the 1.25e-6 bar, and the four slow tests fall by 90 to 95 %. But the full
+nextest of the six dependent crates fails 23 tests that pass on main (1803 of 1826
+pass). The cause is not a broken certificate: main's trims were far more exact than the
+bar, because the piece-wide bound overstated the bend by about 1 000 times. Its true sag
+was about 5e-10 mm, not 6e-7. Downstream checks rely on that slack. Volume laws at 1e-9
+relative (`algebra`, `recipes::the_tpipe_swapped_has_the_same_volume`) now miss by up to
+4e-9. `traced_mass` stops at `CellCap`. `tilt_area` is refused `Uncertified`. `hole_rim`
+fails `Undecided` and then `StepControl`. `ops_cases`'s balls with poles fail, and
+`a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar` assumes vertices under 1e-3 apart.
+A local probe (never committed) tightened the spacing target to `bar / 32`. That cleared
+17 of the failures, but 6 still failed, three of them new. `hole_rim` and the pole cases
+also became slower than main. So a tighter target alone is not the fix.
+
+**Built.** A graph square's arc (`zeros.rs`, `ArcOut`) is spaced by the smaller of two
+certified bounds of its second derivative in space. The first is the old one,
+`k_cell = |phi2| h_tau j_tau + lead^2 d2`, with `d2` the piece-wide bound of the net
+surface's second partials. The second is new (`path_bend`). The arc's uv path lies in its
+square. In the graph's order its uv velocity is `(h_sig, phi1 h_tau)` and its acceleration
+`(0, phi2 h_tau)`, with `phi1` and `phi2` the interval slope and bend already computed for
+the square. The surface's partials to order 2 are enclosed over the square's uv box
+(`NurbsSurface::partials_over::<2>`, interval arithmetic, directed rounding). Then
+`x'' = S_uu u'^2 + 2 S_uv u'v' + S_vv v'^2 + S_u u'' + S_v v''` is enclosed coordinate by
+coordinate, and its norm's upper end is taken. The square of the chord image's own bend
+(the first three terms alone) is bounded as well, and the larger of the two is used. Both
+bounds hold, so `k = min(k_cell, k_own)` holds too. The vertex count can only fall, and
+each step's sag `k step^2 / 8` stays within half the same bar (1.25e-6 mm here). Each cell
+now carries its NURBS form (`Cell::net`, from `cell_bounds`, which `derivative_bounds`
+wraps). Its uv box is the square mapped through the cell, widened by a few ulps and
+clipped to the cell (`Cell::uv_box`).
+
+With fewer vertices, the branch's certificate in `field.rs` had to tighten in the same
+way. `on_n`, the net pcurve's chord against the surface, was `h^2 d2 / 8` from the
+piece-wide `d2`. Its chords are now about 30 times longer, so that bound passed the bar.
+The field side's halving (BO32b, `bend_over`) now also runs for the net side when `on_n` is
+over the bar. It starts from the second-partial bounds over the box of the run's own uv,
+each capped by `d2`. It halves the run over each half's own uv box and keeps the smaller
+result. The box start matters for a run of one chord: an arc whose zero set is straight
+gets a single chord across its cell (`offset_nurbs`'s prism wall), which cannot be halved.
+The piece-wide `d2` put that chord's `on_n` at 1.3 mm. Over the chord's own box it is
+1e-12 mm. `bend_over` takes the surface, its extent and which uv of a
+vertex to read (`v.uv` or `v.q`). No tolerance or bar moved. `to_intersection` and `on_f`
+are computed as before.
+
+**Vertices per arc, main against the branch** (local probe on the four tests, never
+committed; `n0` is the main count recomputed on the same arc, `n` the branch count):
+
+| test | arcs | vertices main | vertices branch | mean per arc | median | p90 | max | arcs over 200 |
+|---|---|---|---|---|---|---|---|---|
+| cone | 3 088 | 9 455 836 | 342 187 | 3 062 -> 111 | 3 147 -> 101 | 4 747 -> 124 | 5 797 -> 1 657 | 3 088 -> 16 |
+| overlap | 3 148 | 7 507 016 | 444 224 | 2 385 -> 141 | 2 427 -> 101 | 3 681 -> 126 | 5 385 -> 3 938 | 3 148 -> 76 |
+| turned | 7 176 | 36 915 972 | 824 056 | 5 144 -> 115 | 5 287 -> 111 | 8 251 -> 135 | 9 108 -> 1 482 | 7 176 -> 8 |
+| shell_seam | 8 200 | 13 599 228 | 425 644 | 1 658 -> 52 | 1 709 -> 49 | 2 515 -> 61 | 4 506 -> 1 482 | 8 200 -> 8 |
+
+The arc counts here (3 088 on cone) are those traced on 675eb24d. QK3 as found counted
+6 176 on 8e8db9d0, which is twice 3 088, so it likely counted each arc once per trace
+attempt. In every branch on the four tests, `k_own` was finite and below `k_cell`. The
+largest `on_n / bar` was 0.33 to 0.41 after the halving, and the largest `on_f / bar` was
+0.003 to 0.16. No branch was refused for its certificate.
+
+**Instructions:u** (one pinned core, `perf stat`, two runs each on main 675eb24d and on the
+branch; every test passes on both):
+
+| test | main, run 1 | main, run 2 | branch, run 1 | branch, run 2 | change |
+|---|---|---|---|---|---|
+| cone | 551 643 523 221 | 551 643 519 850 | 57 395 138 665 | 57 395 131 419 | -89.6 % |
+| overlap | 539 872 887 047 | 539 872 901 477 | 31 407 103 754 | 31 407 100 703 | -94.2 % |
+| turned | 495 410 977 097 | 495 410 976 189 | 28 502 272 185 | 28 502 274 318 | -94.2 % |
+| shell_seam | 394 935 441 652 | 394 935 433 747 | 18 898 723 625 | 18 898 724 294 | -95.2 % |
+
+**Corpus.** Main 675eb24d, instructions:u on one pinned core: t_booleans 1.1832e13,
+t_fillets 6.593e12. The branch was not run, because the branch is not mergeable.
+
+**Decisions.**
+
+1. *The bound: interval partials over the arc's square, not a per-step subdivision.*
+   For: one `partials_over` per arc (a few hundred interval products) against 10^3 to
+   10^4 vertices it removes. It needs no new proof: it is an enclosure of `x''` over a box
+   that holds the path. It is already a 30x tighter bound than the piece-wide `d2` (the
+   lead^2 d2 term was 84 against 0.065 for the zero set's own bend). Against: a square
+   with a large `phi1` still gets a loose bound, and the worst arcs (overlap's 3 938) keep
+   that looseness. Subdividing the arc's σ range and bounding each piece would cut those
+   further, but a step's σ is only known after the count is chosen, which turns spacing
+   into a search. Adversarial check: is the box sure to hold the path? The arc's crossings
+   are approximate roots, so the box is the whole square in σ and τ, not `[sa, sb]`. The
+   square maps into the cell through `u_at`/`v_at` in floating point, so the box is
+   widened by `4 eps (|x| + w)` and clipped to the cell, whose extent `partials_over`
+   requires. If the enclosure fails (`None`), the old bound stands.
+2. *Keep the old bound and take the minimum.* For: the count never rises over main's on
+   any arc. Against: the `phi2 h_tau j_tau` and `lead^2 d2` terms are computed anyway
+   (cheap). Kept.
+3. *The net side's chords halved like the field side's.* For: it reuses BO32b's
+   `bend_over` unchanged in kind (only generalized over the side), and it runs only when
+   the old bound is over the bar. Without it, the old `on_n` bound passes the bar on
+   chords about 30 times longer, and those branches are refused (`offset_nurbs`, the first
+   full run). Against: one more `jet_bounds` per halving on those branches, a small cost next to the vertices removed. Adversarial check:
+   the start `k` is the elementwise smaller of `d2` and the bounds over the run's uv box.
+   Both hold over every chord of the run, because a uv chord lies in the box of its ends.
+   Each half's `jet_bounds` is taken over the extent of the half's own uv
+   points, which holds that half's chords (the uv chords are straight in uv and lie in
+   the hull of their ends).
+4. *QK3b (a certified merge of cubic spans): not done.* The vertex-linear work left on the
+   cone is at most about a third of its 5.75e10 instructions. That share is at about
+   5.4e4 instructions per vertex: the root per column, the cubic fit and the span
+   enclosures (MEASURED by vertex count against instructions on main and branch). The
+   rest is the surface partials, the mass quadrature and the curve hulls of other faces.
+   The profile on the branch has `Ivl::mul` at 14 % self time, `PcurveField::over` (the
+   gap check) at 8 %, mass Kronrod at 3 %, and `trace` at only 2.4 % inclusive. A merge to
+   about 20x fewer spans would save at most about 30 % on cone, and less on the others.
+   Every merged span would also need its own Krawczyk proof against both surfaces, which
+   would eat into that. For: a large cut in spans for the downstream hulls and gap checks.
+   Against: it is below or near the 20 % bar with the proof cost included, it does not fit
+   the time box with a certified proof, and the 10 to 20x already gained removes the cause
+   QK3 found. Left Open.
+
+**The pin.** solidcore intersects a NURBS face with a cone or cylinder by SMLib's marcher
+(research 73, R73), with step control by curvature, not by a field trace. It has no graph
+squares and no such spacing rule. The field path and its spacing are our own (SM6a), so
+there is no pin method to port. The fix keeps the field path's certificate (the reason it
+was chosen over the march) and removes the piece-wide bound that made it 10 to 100 times
+denser than the curve needs.
+
+**Tests.** New:
+`general::zeros::tests::an_arcs_own_bend_holds_for_its_sampled_second_derivative`. On a
+rational, twisted biquadratic sheet it checks four quadratic uv paths. The bound holds
+against the second derivative in space sampled by central differences (the truth), and is
+never above the same bound over the whole sheet. The four tests above pass on the branch.
+The full nextest of scx-ssi, scx-boolean, scx-make, scx-blend, scx-offset and scx-local:
+1826 run, 1803 passed, 23 failed (listed above), 30 skipped. On main, the same failing
+binaries all pass (136 of 136). Not run: the difftest, the bless and the branch corpus.
+
+**Open.** (0) First decide how exact a trim must be beyond the bar. The volume laws and
+the mass enclosure need trims about 1e-9 relative, which the 1.25e-6 bar does not
+promise. One path: carry each branch's certified chord error into the mass and the
+classifiers, so they widen by what the trim truly holds, not by an unstated slack. The
+other path: set the spacing target from the downstream need (for example the mass
+accuracy times the face size), stated as a rule, not inherited from a loose bound. Then
+`hole_rim`'s `Undecided` and the pole cases need their own look: there, a sparser trim
+changes which faces the classifier decides, and not only the volume. (a) Arcs in squares with a large slope `phi1` keep loose bounds (overlap's
+largest is still 3 938 vertices). Splitting such a square's σ range in two, and bounding
+each half, would tighten them. (b) QK3b as above, if a later profile shows the spans
+dominate again. (c) `bend_over` cannot split a lone chord. A chord whose own box still bounds loosely
+could be split at its uv midpoint, without any new vertex on the intersection.

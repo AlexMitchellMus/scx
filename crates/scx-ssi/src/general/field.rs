@@ -156,8 +156,8 @@ use super::traced::{
 use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square, StallAt,
-    casteljau_err, derivative_bounds, diagonal, lerp, link, range, rim, root, strict_sign,
-    trace_cell,
+    casteljau_err, cell_bounds, derivative_bounds, diagonal, lerp, link, range, rim, root,
+    strict_sign, trace_cell,
 };
 use crate::analytic::{Contact, Overlap};
 use crate::error::SsiError;
@@ -1207,17 +1207,26 @@ fn along(d: Vec2, k: [f64; 3]) -> f64 {
     up(uu * u * u + 2.0 * uv * u * v + vv * v * v)
 }
 
-/// A bound of the field side's chords' second derivative ([`along`]) over the spans of
-/// `vs`, from `k`, the second-partial bounds over a box holding them. Where `1/8` of it
+/// A bound of one side's chords' second derivative ([`along`]) over the spans of `vs`, on
+/// the surface `s` over `e` with each vertex's uv on it `at`, from `k`, the second-partial
+/// bounds over a box holding them. Where `1/8` of it
 /// passes `need`, the run is halved at its middle vertex and each half is bounded over the
 /// box of its own vertices (a chord lies in the box of its ends), `depth` times at most.
 /// One box over a long branch (a helix about a cylinder's whole period) bounds a rational
 /// form's second partials loosely; a short box bounds them nearly exactly (`BO32b`). Each
 /// half's bound holds over its spans, so the larger of the two bounds the whole run, and
 /// the smaller of that and the run's own bound is kept.
-fn bend_over(out: &Out<'_>, vs: &[Placed], k: [f64; 3], need: f64, depth: u32) -> f64 {
+fn bend_over(
+    s: &Surface,
+    e: &Extent2d,
+    at: fn(&Placed) -> Point2,
+    vs: &[Placed],
+    k: [f64; 3],
+    need: f64,
+    depth: u32,
+) -> f64 {
     let whole = vs.windows(2).fold(0.0_f64, |m, w| match w {
-        [a, b] => m.max(along(b.q - a.q, k)),
+        [a, b] => m.max(along(at(b) - at(a), k)),
         _ => m,
     });
     if 0.125 * whole <= need || depth == 0 || vs.len() < 3 {
@@ -1228,10 +1237,10 @@ fn bend_over(out: &Out<'_>, vs: &[Placed], k: [f64; 3], need: f64, depth: u32) -
         let part = part?;
         let mut c = Corners::default();
         for v in part {
-            c.add(v.q);
+            c.add(at(v));
         }
-        let (_, kp) = jet_bounds(out.fs, out.fe, c.extent())?;
-        Some(bend_over(out, part, kp, need, depth - 1))
+        let (_, kp) = jet_bounds(s, e, c.extent())?;
+        Some(bend_over(s, e, at, part, kp, need, depth - 1))
     };
     match (half(vs.get(..=m)), half(vs.get(m..))) {
         (Some(a), Some(b)) => whole.min(a.max(b)),
@@ -1591,22 +1600,39 @@ fn branch(
     for limit in [&cubic_limit as &dyn Fn(f64) -> f64, &chords] {
         let cubic = Cubic::new(out, &vs, closed, limit);
         let mut on_n = up(0.125 * hn * hn * chain.d2 + round);
-        let mut on_f_dev = 0.0;
+        let (mut on_n_dev, mut on_f_dev) = (0.0, 0.0);
         let (j1f, d2f) = jet_bounds(out.fs, out.fe, cubic.box_f.extent())
             .ok_or_else(|| unresolved_at(at, 0.0))?;
         let curved = cubic.dev3 > 0.0 || cubic.dev_n > 0.0 || cubic.dev_f > 0.0;
         if curved {
             let (j1n, _) = jet_bounds(out.ns, out.ne, cubic.box_n.extent())
                 .ok_or_else(|| unresolved_at(at, 0.0))?;
-            on_n = up(on_n + cubic.dev3 + j1n * cubic.dev_n + round);
+            on_n_dev = cubic.dev3 + j1n * cubic.dev_n + round;
+            on_n = up(on_n + on_n_dev);
             on_f_dev = up(cubic.dev3 + j1f * cubic.dev_f + round);
+        }
+        // The net side's chords over the bar: their bend bounded again over the box of the
+        // run's uv, then over halves of the run, each over its own box (as the field side's
+        // below), as the arcs' spacing bounded it square by square (research 87 "QK3a as
+        // built"). The cell's bound and the run box's both hold for every partial there, so
+        // the smaller of each starts the halving.
+        if on_n > out.bar {
+            let need = out.bar - up(round + on_n_dev);
+            let mut c = Corners::default();
+            for v in &vs {
+                c.add(v.uv);
+            }
+            let k = jet_bounds(out.ns, out.ne, c.extent())
+                .map_or([chain.d2; 3], |(_, kb)| kb.map(|x| x.min(chain.d2)));
+            let bend = bend_over(out.ns, out.ne, |v| v.uv, &vs, k, need, BEND_DEPTH);
+            on_n = on_n.min(up(up(0.125 * bend + round) + on_n_dev));
         }
         let mut on_f = up(residual + 0.125 * bend_f(d2f) + on_f_dev + round);
         // The last pass over the bar: the bend bounded again over halves of the run, each
         // over its own box (BO32b, [`bend_over`]), before the branch is handed on as loose.
         if on_f > out.bar && !curved {
             let need = out.bar - (residual + on_f_dev + round);
-            let bend = bend_over(out, &vs, d2f, need, BEND_DEPTH);
+            let bend = bend_over(out.fs, out.fe, |v| v.q, &vs, d2f, need, BEND_DEPTH);
             on_f = on_f.min(up(residual + 0.125 * bend + on_f_dev + round));
         }
         let to_intersection = up(cubic.reach_err + chain.sag + 2.0 * round);
@@ -2049,7 +2075,7 @@ pub(crate) fn trace(
             stop.check()?;
             continue;
         }
-        let (j, d2) = derivative_bounds(ns, &uv).ok_or_else(refuse)?;
+        let (cell_net, j, d2) = cell_bounds(ns, &uv).ok_or_else(refuse)?;
         let cell = Cell {
             id,
             uv,
@@ -2058,6 +2084,7 @@ pub(crate) fn trace(
             g,
             j,
             d2,
+            net: cell_net,
             rim: rim(&uv, ne),
             rules: &piece,
         };
