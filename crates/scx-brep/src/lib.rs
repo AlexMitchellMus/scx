@@ -37,6 +37,7 @@ pub mod pcurve;
 mod proof;
 mod query;
 pub mod record;
+pub mod seam;
 mod since;
 mod table;
 mod tables;

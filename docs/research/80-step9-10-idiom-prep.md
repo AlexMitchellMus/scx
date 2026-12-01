@@ -8209,3 +8209,219 @@ seam case at all; the v seam of a closed-profile surface of revolution (left out
 - An open rail whose corner is not a smooth join still refuses `Trim` by name.
 
 **Sources.** The pin: `fillet_executive/session/original_trim.rs` and `trim_at_creases.rs`, read for the method only. The case JSONs' analytic truths. This doc: "FG1 as built" (the triage row), "BL33 as built", "BL54 as built".
+
+## SE1a as built (12-01)
+
+Built on @N3MI's survey of the pin's near-seam fixes (see "SE1 design (12-01)"), which gave the one placement, one turn
+and one turn back this row builds.
+
+**Built.** A new module, `scx-brep::seam`. It is not hooked into any operation: those hooks are SE1b to SE1e.
+- `seam_frame(surface, face)` gives the frame whose x axis is the face's seam, for a cylinder, cone, sphere, torus or
+  surface of revolution. A plane is refused as `NotClosed`, a closed B-spline as `ClosedBSpline`, and a closed
+  procedural that is not a revolution as `NoAxis`.
+- `Hull` is the certified angular hull: the arcs of angles about the axis that curves and points may cover, in turns
+  from the seam.
+  - A piece is enclosed by its control polygon:
+    - a line, by its ends;
+    - a circle or an ellipse, cut into pieces of at most a quarter of the parameter, each by its tangent triangle (the
+      ends and the meeting point of the end tangents, both tangent multipliers positive);
+    - a parabola or a hyperbola, by the same triangle, halved where the tangents do not meet ahead;
+    - a NURBS curve with positive weights, split to the edge's interval, by its control points.
+  - Where a piece's points stand in an open half-plane through the axis, its angles lie between the points' extreme
+    angles. That wedge is widened by `asin(reach / rho)`. `rho` is the smallest radius the points reach along the
+    wedge's bisector. The reach is the edge's tolerance (or the band's margin) plus `64 eps` of the coordinates'
+    size, and an `8 eps` term covers the atan2's own rounding.
+  - A piece that does not fit is halved, to `SPLIT_DEPTH` = 12. Past that the hull is the whole turn: the
+    conservative bound, never a narrower unproved one.
+  - A control point within the reach of the axis (the face's pole or apex) takes no angle and sets `touches_axis`.
+- `place(hull, face)` turns a hull into a room:
+  - an empty hull gives `Clear` with the whole turn;
+  - a whole hull, or a widest gap no wider than three tolerance angles, gives `NoGap`;
+  - otherwise it picks the coarsest dyadic `m / 2^k` turn (k = 0..52) inside the gap's middle third, nearest its
+    middle. k = 0 means the seam already lies there: `Clear`.
+- `seam_room(body, face, region)` builds the hull of the region and places the seam. A region is one of:
+  - `Loops`: the face's own loop edges, without its seam edges and the closed circles about the axis that the seam
+    ends on;
+  - `Footprint(points)`: the convex hull of points, such as another body's box corners;
+  - `Band { edges, margin }`: edges' curves widened by the margin.
+
+  The pole and apex refusals:
+  - A footprint whose hull meets the axis (or does not fit a half-plane) is refused as `PoleInBand` (sphere,
+    revolution, horn torus) or `ApexInRegion` (cone) when its height range along the axis, widened by the zone,
+    reaches the pole or apex. Otherwise it is refused as `NoGap`.
+  - A band whose hull meets the axis is refused by the same kind rule.
+- `turn_seam(draft, face, room, doc) -> Turned` turns the face by the room's dyadic angle. The sine and cosine come
+  from `fmath::sincosd` of an exact number of degrees, so they are exact on the quarter lines and correctly rounded
+  elsewhere, and the turned frame is built from that one pair. There are two cases:
+  - A face with no seam edge in u (it does not wrap about the axis): the surface is rebuilt with its frame's x axis
+    turned (same kind, same point set), and every pcurve on the face is written again by `Draft::write_pcurves`.
+    Pcurves are written, not shifted: scx's angle runs on quarter-arc rational parameters, so a turn is not a shift
+    of u.
+  - A face that wraps: as above, and also each seam edge is turned rigidly about the axis (the curve's `Affine`, then
+    its interval's `ParamShift`), with its end vertices off the axis. Each closed circle about the axis that those
+    vertices lie on (a rim, or a torus's tube-start circle) gets its interval shifted by `2 pi by`, so it starts
+    again at the turned vertex. The neighbour faces' pcurves are written again.
+  - Ids are kept in both cases, so `Changes` records `Modified` geometry and no new names.
+  - A wrapping face is refused as `Crossing` if its turned seam would cross one of its own other edges. It is
+    refused as `SeamShape` if its seam ends on something other than a single closed circle about the axis or a pole,
+    or if a seam edge is used by another face: the turn would have to split or join edges.
+  - On any refusal every record the turn touched is restored, so the draft is unchanged.
+- `turn_back(draft, turned, doc)` turns each face back to its input angle, and returns the faces it turned back. It
+  skips (keeps the turned seam) in these cases:
+  - a `Clear` room (`by == 0`);
+  - a face the draft no longer holds;
+  - a face whose surface is not the turned one (the operation replaced it);
+  - a face whose moved records have changed since the turn;
+  - a face that did not wrap before the turn but wraps now;
+  - a wrapping face whose input angle is no longer free of its loops' hull.
+
+**Decisions (proposed coordinator rulings).**
+1. *Exact enclosure in place of the pin's window.* The pin takes the covered u interval from `face_window`: sampled
+   extremes of each edge's angle, then the gap's middle. Its tolerance is a margin on samples, not a bound.
+   - For: the control-polygon wedge is a certificate (the convex hull property, Piegl and Tiller; the tangent triangle
+     for a convex conic arc); only the halving depth bounds it, and past that depth it gives the conservative whole
+     turn.
+   - Against: it is a little wider than the true extremes, by the triangle's apex and the widening. On the pin's
+     cases the gaps agree within two tolerance angles (difftest).
+   - Adversarial check: "the triangle can cut a corner". A conic arc of at most a quarter of its parameter is convex
+     and turns by less than a half turn, so it lies in the triangle of its ends and its tangents' meeting point. The
+     test `lam > 0 && mu > 0` refuses (and halves) any piece where that meeting point is not ahead of both ends. A
+     sign error here, found by the unit tests while building, made every conic piece refuse and halve to the whole
+     turn: conservative, never wrong.
+2. *Interval boxes not used.* Enclosing the angle with interval arithmetic on `atan2(y, x)` over the parameter was
+   rejected.
+   - For the rejected choice: it is general.
+   - Against: it is loose for a long arc and needs a box per piece anyway, while the control-polygon wedge is exact
+     for lines and as tight as the triangle for conics.
+3. *`PeriodicExtent1d` not used for the hull.* The hull keeps its arcs as `(start, width)` in turns, with one sorted
+   sweep for the widest gap.
+   - For: turns make the dyadic placement and the middle-third test exact. The arcs are read only once.
+   - Against: the design named `PeriodicExtent1d::add_interval`. Moving the hull onto it later is a type change, not
+     a method change (Open).
+4. *`Loops` leaves out the seam edges and the rims the seam ends on.* A seam crosses those at its vertex wherever it
+   is put, so they cannot block it.
+   - Departure from the pin: for a wrapping band (a full cylinder between two rims) the pin keeps the seam (KEPT),
+     where scx's room is `Clear` with the whole turn. The seam stays in both, so the outcome is the same.
+   - Against: a caller who wanted "no gap" for a wrapping face must ask with `Footprint` or `Band`.
+5. *A pole or apex point takes no angle.* Every angle meets the axis there.
+   - The certificate: through an axis point the piece lies within `reach` of the sector over its other points'
+     wedge. A seam at angular distance `delta` from that wedge can come within `reach` of the piece only within about
+     `2 reach / sin delta` of the axis, that is, at the shared pole or apex vertex. Since the seam is put in the
+     middle third, `delta` is at least a third of the gap's width.
+   - This is the recorded conservative bound (Unproven where that radius exceeds the vertex tolerance; Open below).
+   - For: without it every sphere and cone face that meets its pole would have the whole turn as its hull.
+   - Against: a very narrow gap at a pole could let a seam pass near the pole's vertex. `NoGap` already refuses gaps
+     under three tolerance angles.
+6. *`doc` in the signatures.* `turn_seam` and `turn_back` take `&Document`, because the pcurve writer and the record
+   reads need the document's tolerances.
+   - For: one signature per operation, with honest reads.
+   - Against: one more argument than the design's sketch.
+7. *Ids kept, `Modified`, in place of the design's Deleted/Made/Split/Merged fates.* For the faces scx's bodies give
+   (a seam whose ends lie on single closed rims), turning the seam edges and starting each rim again at the turned
+   vertex is exact and keeps every name. The general case, a new seam that must split a rim of several edges, is
+   refused by name (`SeamShape`), not built with the design's split fates.
+   - For: the round trip is the identity in names by construction, and no heal join is needed.
+   - Against: the design's split fates are still owed for multi-edge rims (Open).
+8. *A non-wrapping face always turns back.* Its loops do not change their angles, so its input angle is free by
+   construction.
+9. *An empty hull is `Clear`.* A region with nothing to clear does not move the seam.
+
+**The pin's approach and why it is kept or left.**
+- `seam_into_widest_gap` (surface/step_seam.rs): face window, gap middle, `sin_cos_deg` exact on quarter lines, KEPT
+  for full coverage, a `seam_point` override. Kept: the widest gap and the quarter-exact sine and cosine (here through
+  dyadic turns). Left: the sampled window (decision 1), the rounding to the exact middle (here the coarsest dyadic
+  turn in the middle third, which gives exact axes far more often), and `seam_point` (no consumer yet).
+- `turn_seam` (topology/brep/seam_turn.rs): delete the seam edges, replace the surface, complete the new seam by
+  splitting the crossed edges, join the old seam-end vertices, rebuild the trims. Left: scx keeps the ids and turns
+  the seam edges rigidly (decision 7), which needs no deletion and no join and is exact. The pin's general split path
+  is the Open below.
+
+**Work counts.** Taken with side-channel counters that were applied, measured and reverted (no repo counter): pieces
+pushed and halvings per `seam_room(.., Loops)` over every closed face of the generated bodies, seed 0.
+
+| Body | Closed faces | Pieces | Halvings | Wall |
+|---|---|---|---|---|
+| cylinder n1 / n3 / n8 | 1 / 3 / 8 | 0 / 18 / 32 | 0 | 4 / 13 / 13 us |
+| cone n1 / n3 / n8 | 1 / 3 / 8 | 0 / 12 / 24 | 0 | 1 / 5 / 9 us |
+| sphere n1 / n3 / n8 | 1 / 3 / 8 | 0 / 12 / 32 | 0 | 1 / 5 / 12 us |
+| torus n1 / n3 / n8 | 1 / 9 / 64 | 0 / 72 / 256 | 0 | 1 / 30 / 120 us |
+
+- On these bodies there are no halvings: each circle is four quarter pieces, and each line is one piece.
+- The size-1 faces wrap: their loops are seam edges and rims only, so the hull is empty and no piece is pushed.
+- The work is one wedge per piece, at most 2^12 per curve piece, and in practice about 4 per circle (2 us per face).
+- Nothing in an existing path changes, because the module has no caller.
+
+**Tests.**
+- `scx-brep` unit tests (`seam::tests`):
+  - `circle_about_the_axis_covers_its_arc`;
+  - `lines_cover_the_angles_between_their_ends` (a chord, and a ruling at a single angle);
+  - `rational_bspline_quarter_covers_its_quarter` (weights 1, 1/sqrt 2, 1);
+  - `a_whole_circle_is_the_whole_turn` (also: a NURBS line through the axis covers its two sides only and touches
+    the axis);
+  - `placement_is_dyadic_in_the_middle_third` (7/8 for a 90..180 degree arc, `Clear` when the seam already lies in
+    the middle third, quarter-line sine and cosine exact, `NoGap` for a nearly full arc).
+- `scx-brep/tests/seam.rs`:
+  - `turn_then_turn_back_is_the_identity_per_kind`: cylinder, cone, sphere and torus, sizes 1..=3, seeds 0..3,
+    every closed face. The turned body finishes with every check, its room is then `Clear`, and turning back in one
+    draft gives no change and every record equal, id for id. It asserts that every kind turned at least once.
+  - `turn_back_skips_clear_rooms_and_replaced_faces`;
+  - `footprints_at_a_pole_or_an_apex_are_refused`;
+  - `a_footprint_beside_the_axis_turns_a_wrapping_face_and_back`: a half turn per kind on the wrapping faces, with
+    the seam edges moved and recorded, and a round trip that is the identity;
+  - `faces_without_a_seam_are_refused`;
+  - `a_band_round_the_axis_leaves_no_gap`.
+- `scx-make/tests/seam_turn.rs`, `a_turned_body_is_valid_and_measures_the_same`: four kinds, sizes 1..=3. Each
+  turned body is `valid` and has the same volume and area as before (`measure`, `agree` with zero slack beyond the
+  measure's own bound).
+- Difftest `t_seam::seam_into_widest_gap`: eleven of the pin's step_seam cases, each built on both sides. They are:
+  - a half cylinder, in the identity frame and in a general frame;
+  - a full band;
+  - an oblique ellipse;
+  - a spline edge;
+  - a cone apex;
+  - a sphere lune;
+  - a sphere cap;
+  - no boundary;
+  - a torus about its axis;
+  - a torus tube band.
+
+  The comparison:
+  - The pin's KEPT matches scx's `NoGap` (with a boundary) or `Clear` with the whole turn (with none).
+  - Otherwise the gaps' starts and widths agree within two tolerance angles. scx's turn lies in the middle third of
+    the pin's gap, and the pin's angle lies in scx's gap.
+
+  The pin's numbers are compared, never copied as expectations.
+
+**Removed or changed tests.** None removed. The scx-make dev-dependency on scx-testkit gains the `relations` feature.
+
+**Bugs.** One, found in the new code while building: the tangent triangle's second multiplier had its sign flipped.
+It was conservative (every conic piece halved to the whole turn) and is fixed. No bug was found in existing code.
+
+**Check tails.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-brep -p scx-make -p scx-difftest --all-targets -- -D warnings`: `Finished`.
+- `cargo nextest run -p scx-brep -p scx-make -E 'test(seam::) | binary(seam) | binary(seam_turn)'`: `12 tests run:
+  12 passed`.
+- `cargo nextest run -p scx-difftest --test diff -E 'test(seam_into_widest_gap)'`: `difftest seam_into_widest_gap:
+  11 inputs, 0 exact, 11 within tolerance, 0 pin defects, 0 mismatches, 0 nondeterministic`.
+- `cargo run -q -p xtask -- lint`: `headers: 1475 files ... lint: passed`.
+
+**Open.**
+- A torus's v seam (the tube start) is not turned. SE1a turns about the main axis only.
+- The design's split fates for a wrapping face whose new seam must split a rim of several edges (refused today as
+  `SeamShape`), and the matching turn back with `Made` seam edges.
+- The axis bound in decision 5: whether to refuse when `2 reach / sin delta` exceeds the pole's or apex's vertex
+  tolerance, in place of recording it.
+- Moving the hull onto `PeriodicExtent1d` (decision 3).
+- The pin's `seam_point` override for a fully covered face (SE1g).
+
+**Sources.**
+- The pin: `surface/step_seam.rs` and `topology/brep/seam_turn.rs`, read for the method; their tests are rebuilt as
+  the difftest entries.
+- @N3MI's survey (in "SE1 design (12-01)").
+- Piegl and Tiller, The NURBS Book: the strong convex hull property of B-splines with positive weights.
+- truck (Apache-2.0), read: truck-geometry's revolved curve has only a `seam_side` hint for which period end to take,
+  and no seam relocation.
+- OCCT documentation (docs only): `ShapeUpgrade_ShapeDivideClosed` splits a closed face instead of moving its seam,
+  which is the alternative this module avoids.
+- Fornjot was not checked: no local copy, and the cost was not justified once truck and the OCCT docs had answered.
