@@ -13743,3 +13743,101 @@ the trial. The trial and both probes are reverted. No other check was run, since
 **Sources.** The pin's `blend/fillet_executive/session/trim_at_creases.rs` and
 `blend/fillet_overflow.rs` (read for the order of work and its size). The case files' own
 methods (the truth's definition of each body). "80 BL36c, BL36d, BL36e, BL16n as built".
+## UK1 as built (12-01)
+
+The Sampled tier of 04 §1 (12-01, "ported pin methods may merge before their proof, as
+Sampled"). It adds no sampled port: no code in the tree builds a Sampled record, so the ledger
+is empty. A test-only producer (`crates/scx-brep/tests/sampled.rs`) proves the plumbing.
+
+**What landed.**
+- `scx_num::cert::Basis::Sampled { owed: Owed }`. It is never a bound: the record's `acc` is what
+  the port measured, not a guarantee. `Owed` is a closed enum of named missing proofs:
+  `RibTrace`, `OverflowNotLine`, `SetbackNotPlanar`, `TraceAtSeam` and `RailsCross`, each
+  documented with the step it stands for. `Owed::pin_method()` names the pin method each one
+  stands in for. `Basis::join` combines two bases: Sampled dominates, and of two Sampled the
+  lesser `Owed` wins (a deterministic pick).
+- Wire: `BasisKind::Sampled = 4` (`sampled`), then an `OwedKind` tag (`rib_trace`, ...), so a
+  record reads `... sampled rib_trace`. Round trips are tested for every kind, and an unknown
+  word is refused as `BadToken { expected: "owed" }`.
+- Content hash: the Sampled basis and its owed kind are part of an entity's content. A memo
+  keyed on content therefore replays a Sampled result as Sampled and never shares a key with a
+  bound.
+- Propagation: heal's `larger()` joins the two bases; scx-deform's `widened()` keeps Sampled
+  rather than turning it into Measured; scale and transform already keep the basis. Unproven
+  and Measured are unchanged.
+- Warning: `WarningKind::Sampled { owed }`. `scx_brep::op::sampled_warnings(&Brep)` gives one
+  warning per Sampled edge (its own record or any use's bound, least owed) and per Sampled
+  vertex, in entity order. scx-blend's insert puts these warnings in its `Report`. Nothing is
+  added when the body has no Sampled record: one pass over the edges and vertices per blend
+  call, against the blend itself.
+- Count files: t_fillets lands `key built sampled pin=<cat> owed=<Kind>`; t_blend_replay lands
+  `key built sampled owed=<Kind>`; t_booleans lands `key built sampled owed=<Kind> pin=<cat>`.
+  - A Sampled build passes only on its truth. Where the case has no closed form, it passes on
+    the pin's mass instead (volume within 1e-6 relative, `tests/diff/sampled.rs`).
+  - Otherwise it lands `MISSED`, `differs` or `differs sampled`, which fails the run.
+  - Sampled ranks below a certified build, so a certified call that turns Sampled fails the
+    gate.
+- `cargo xtask sampled-ledger [--check]`.
+  - It greps `owed: Owed::<Kind>` in `crates/*/src`, skipping comments, test modules and
+    cert.rs, and greps `built sampled ... owed=<Kind>` rows in `*_count.txt`.
+  - It writes the table into 05 §7, between the markers.
+  - A count row whose kind has no site is an error.
+  - `--check` is a lint only, kept out of the gate by the docs-drift rule.
+
+- Transform and deform no longer drop a Sampled record that falls within the resolution,
+  because a dropped record would read as a bound. Other records are handled as before.
+- Cost: a full t_fillets run on one pinned core, `instructions:u`, main against the branch,
+  alternated twice. main took 6.4918e12 and 6.4924e12; the branch took 6.4923e12 and 6.4922e12.
+  The difference is within the run-to-run noise (+0.004% or less).
+- The full scx-difftest passes: 568 tests, with no count row changed.
+
+**How a builder marks a sampled port.**
+1. Build the port as usual: scx types and idiom, typed refusals for what it can't build.
+2. Where it records the result's accuracy, write the literal
+   `Basis::Sampled { owed: Owed::<Kind> }` at that site, choosing the kind that names the proof
+   step it skips. If no kind fits, add a variant to `Owed` with a doc comment naming the
+   missing proof step and its pin method, plus its wire word in scx-record's `OwedKind`. Never
+   reuse a kind for a different proof.
+3. Re-bless the affected count rows. They read `built sampled ... owed=<Kind>` and must meet
+   truth or the pin's mass.
+4. Run `cargo xtask sampled-ledger` and commit 05's block.
+5. When the proof lands, replace the literal with the certified basis. The rows then rise to
+   `built truth` / `Met`, the ledger row disappears, and nothing else changes: one
+   implementation per case.
+
+**Decisions** (proposed coordinator rulings):
+- *The warning carries only the owed kind; the method comes from `Owed::pin_method()`.*
+  - For: a single source, no strings in the type, and the wire and record stay small.
+  - Against: two ports owing the same proof in different pin methods would name one method.
+  - Adversarial check: a new port with a shared reason adds a variant, which the guide above
+    requires; the ledger's site column names the code exactly either way.
+- *Sampled dominates in `join`.*
+  - For: an op reading a Sampled entity can't claim more than it read.
+  - Against: a certified re-derivation downstream could have earned a bound. That op then
+    writes a fresh record and doesn't join, so the rule doesn't stop it.
+- *Count line layouts keep each file's existing column order*, with owed in the cause slot
+  (fillets) or right after `sampled`.
+  - For: the blessed parsers read only their first words, so no existing row changes.
+  - Against: the three files differ slightly, so the ledger finds `owed=` by word, not by
+    position.
+- *Pin mass for truthless cases, at 1e-6.* This is the booleans count's existing `built pin`
+  rule, so a Sampled build is held to the same bar as any build with no closed form.
+
+**Tests added.**
+- scx-num: `sampled_dominates_a_join_and_names_its_proof`.
+- scx-record: `sampled_records_round_trip_with_their_owed_proof`.
+- scx-brep `tests/sampled.rs`:
+  - `a_sampled_result_warns_by_entity_naming_its_owed_proof`;
+  - `a_sampled_record_is_part_of_the_content_a_cache_keys_on`;
+  - `a_transform_carries_sampled_never_a_bound`.
+- scx-difftest: `a_sampled_build_passes_only_on_its_truth_or_the_pin_s_mass`.
+- xtask: `a_site_and_its_cases_render_one_row` and `ident_stops_at_the_kind`.
+
+No test was removed or weakened.
+
+**Open.**
+- Surfaces carry no record. A boolean or offset that cuts new edges across a face bounded by
+  Sampled uses doesn't mark those edges Sampled. This must be settled before the first port
+  that builds faces is consumed downstream.
+- The other count files (offset, chamfer and the rest) have no Sampled outcome yet. They gain
+  one the same way when a port lands in their family.
