@@ -13328,3 +13328,5 @@ No test was changed or removed.
 
 Added to `crates/scx-make/src/nurbs_form.rs`: `a_hyperbola_s_form_lies_on_its_branch` (a tilted hyperbola over a short and a long span: the form's ends are the branch's, and 65 stations are on the branch and in its plane to 1e-12). No test was changed or removed.
 
+**Work.** No blend path calls `mixed_edges`; the hyperbola form adds work only where a hyperbola side was refused before. The touched case (`report-peg-front-and-concave-chamfers-together-d2`) by instructions:u (core), one pinned core, filtered run, main and branch back to back twice: main 4.6922e9 and 4.6897e9, branch 4.6890e9 and 4.6882e9 (noise). Full scx-difftest: 567 passed, 1 skipped, no count changed.
+
