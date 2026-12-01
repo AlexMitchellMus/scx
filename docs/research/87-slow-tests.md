@@ -1,0 +1,316 @@
+# 87 - The slowest tests: where the time goes, and faster algorithms that stay certified
+
+Status: research, 12-01. No code changed. Proposes rows `QK1`-`QK9` for review.
+
+**Scope.** The slowest tests of the 12-01 gate, except the difftest booleans corpus (BO23i
+works on it) and `t_fillets`. One representative case per multi-case test. Threading and
+looser tolerances are out of scope.
+
+**Labels.** MEASURED: counted by a sampling profiler or by local counters (never committed).
+READ: read in the code. JUDGED: an estimate argued here.
+
+## 0. How the numbers were made (MEASURED)
+
+- A release build of origin/main 03388467 with line tables and frame pointers. Each test ran
+  alone on one core under a sampling profiler (499 Hz, frame-pointer call graphs). Inclusive
+  shares are per function, de-duplicated per sample. Times under the profiler are about 0.9x
+  the gate's times.
+- A second build carried local counters printed to stderr: every certified curve inversion
+  (spans built, heap pops, time, and the curve and query bits, to find repeats); every
+  general SSI pair; every volume enclosure (start cells, end cells, settle, bounds); every sign
+  memo hit or miss; and the times of `move_faces`, `boolean`, `check`, `contract` and
+  `volume`. Counters ran on four tests: poles, cone, drum and torus.
+- Percentages below are of the test's samples. "Gate s" is the 12-01 gate time.
+
+## 1. Summary table
+
+| Test | Gate s | Top cost centre (inclusive %) | Cause | Fix (row) | Est. gain | Risk |
+|---|---|---|---|---|---|---|
+| api_cases `…poles_cuts_its_cap` and `_whole` | 126 + 122 | `scx_check::contract` → certified volume sign 98.5% (Taylor products, `cos_sin_at` 36%, sphere chart 20%) | The cap's sphere face is integrated in the sphere's own chart; its trim circle runs near the pole, so cells never get narrow. 42 enclosures: 26 need 20k-104k cells, 8 stop at the 131 072-cell cap. The two twins do the same work. | Re-chart the sphere face about its trim circle's axis and use the closed-form rectangle (QK2); run the twins once (QK6) | ~240 s (both twins to ~2 s each) | Low: same surface, exact chart map; the closed form is already tested |
+| move_faces `…cone_seam_widened_builds` | 120 | `nurbs_invert::invert` 68% (interval blossoms 38%) | 96 inversions, 61.5 s. Each builds interval hulls for every span of its curve: up to 601 612 spans; 26.5 M spans built in all, 150 heap pops. 72 of 96 calls repeat an earlier (curve, point). `check` 15 s and `volume` 6.8 s also scale with those spans. | Span-box index plus lazy hulls (QK1); memo per plan (QK1); find why the curves have 10^5 spans (QK3) | ~80 s | Low: same branch and bound, same answer |
+| move_faces `…drums_are_refused` (overlap) | 116 | `invert` 68% (blossoms 39%), volume 18% | Same as cone | QK1, QK3 | ~75 s | Low |
+| seam_step torus | 113 | `check` 44% (`pcurve_edge_gap`), test `vol()` 39% (Gauss-Kronrod over torus jets), `invert` 14% | 72 inversions on curves up to 59 130 spans, 64 repeats. `check` takes 8-14 s and `vol()` 6-8 s per step, both linear in trim spans. | QK3 (fewer spans), QK1 | ~60 s | Low |
+| seam_step turned | 96 | `invert` 63% (blossoms 36%), volume 20% | Same as cone | QK1, QK3 | ~55 s | Low |
+| seam_step kept drum | 68 | (not profiled; same `moved` and `vol` path) | JUDGED same as turned | QK1, QK3 | ~35 s | Low |
+| seam_step offset | 50 | (not profiled) | JUDGED same | QK1, QK3 | ~25 s | Low |
+| hole_rim round | 92 | blend build 34% (`to_nurbs_across` 25%, `system_series` 21%), contract 31%, check 27% | The rolling-ball net is built in interval de Boor per station; the enclosure and the gap check pay per knot of the traced rim | QK4 for contract; QK8 (blend net) | ~30 s | Medium for QK8 |
+| hole_rim chamfer | 75 | (not profiled; same path) | JUDGED as round | QK4, QK8 | ~25 s | Medium |
+| ellipse_rim round | 63 | contract 44% (refine 41%), blend build 36%, check 16% | As round, and the enclosure refines (not set-up bound) | QK2 (where the faces are analytic), QK8 | ~20 s | Medium |
+| drum radial through-holes | 76 | contract 65%, of which set-up (`enclose::build`) 63%; volume 25% | Each enclosure starts at 16 564 cells: set-up columns end at the traced trims' knots, capped at `SETUP_COLUMNS` (16 384). Refining adds only 80 cells. The sign needs only width 1e4 against 5e4. | Start coarse and refine by width (QK4) | ~40 s | Low: the refinement already certifies; only the start changes |
+| ec3_matrix lofted neck shell | 66 | `approximate` 99.7%: per-cell certificate `over_box` 79% (interval partials of the offset) | Each halving round re-certifies every cell of the new fit, with second partials of an offset (third of the loft) | Rank by sampled bound, certify once at the end (QK7) | ~30 s | Medium |
+| shell_seam drum | 59 | `invert` 56% (blossoms 31%), volume 21% | Same as cone, through `scx-offset`'s replace | QK1, QK3 | ~30 s | Low |
+| algebra `…::part_2` | ~50 | contract 57% (set-up 23%, refine 33%), test volume 20%, area 19% | Same enclosure costs on many small bodies; under the profiler this shard took 9.7 s, so most of the gate's 50 s is contention | QK2, QK4 | ~5 s | Low |
+| difftest `t_slice` | 76 | the pin's own classify 92% (`certified_line::search`) | The pin is run on every case at every gate; scx is 7% | Record the pin's answers per case and pin commit (QK5) | ~65 s | Low: the pin is locked |
+| difftest `t_offset_replay` | 75 | the pin's shell offset 91% (`trim_deviation_bound`) | Same | QK5 | ~65 s | Low |
+| difftest nurbs elevate | 64-65 | testkit oracle `elevate_line` 99.6%: exact rationals, `gcd` 56%, 128-bit division 23% | The exact oracle reduces every sum by gcd; it computes `p + 1` blossoms of `O(p^2)` each per new point | Fraction-free oracle with one denominator per row (QK9) | ~40 s | Low: still exact |
+| difftest `poly_from_roots` | 45-49 | testkit `poly_root_bound` 54%, `real_roots` 33%; malloc and free 45% self | Big-integer temporaries allocated per operation | Small-size integers on the stack, reuse buffers (QK9) | ~20 s | Low |
+
+Gains are for one gate run and are JUDGED from the measured shares; each row's builder
+measures before and after.
+
+## 2. Shared causes
+
+### 2.1 Curve inversion builds every span (MEASURED; READ)
+
+`scx_curve::nurbs_invert::invert` is a certified branch and bound (77 RY4). Before the search
+it builds, for every knot span the domain meets, the interval Bezier controls of
+`D = w (P - q)` by blossoming (`hull::controls`), and only then pushes the pieces into a heap.
+The search itself is short: in the cone test, 96 calls popped 150 pieces in all, but built
+26 470 980 spans. The work is linear in the curve's spans, and the answer needs a handful.
+
+It is also repeated. In `Replace::plan`, the same edge curve is inverted at the same vertex
+point from `edge`, `vertex` (`nearest_piece`), `hit_contact` and the turn test: 72 of 96 calls
+in cone and 64 of 72 in torus repeat an earlier (curve bits, point bits) pair.
+
+This is the top cost in five tests: cone 68%, overlap 68%, turned 63%, shell_seam 56% and
+torus 14%.
+
+### 2.2 Trims with 10^5 spans (MEASURED)
+
+The curves inverted in cone have 159 992 to 601 612 spans; in torus, up to 59 130. SSI's
+march caps a step's turn at 0.06 rad (`THETA_MAX`) and sizes its Hermite span to a fraction
+of the coincidence. That gives hundreds of steps a loop at the sizes of these parts (READ,
+JUDGED), not 10^5, and the general SSI calls take under 0.7 s each. A local backtrace
+(MEASURED) shows the first such curve is an SSI piece that `Replace::plan` received
+(`NewCurve::Pieces`, inverted from `vertex` → `nearest_piece`). Its knots come in pairs:
+Hermite spans. So the SSI hands back 10^5-span pieces, but the step rule above does not
+explain that count. Which stage adds the spans is §6 Q1. Every consumer is linear in spans:
+
+- inversion (§2.1);
+- `scx_check::gaps` → `pcurve_edge_gap`: 15 s per check in cone, 8-14 s in torus;
+- Gauss-Kronrod volume (`face::attempt` per piece): 6.8 s per call in cone, 6-8 s in torus;
+- enclosure set-up columns (§2.4).
+
+Each test here builds one or two holes, so the span count, not the feature count, is what
+grows.
+
+### 2.3 Volume sign near a sphere's pole (MEASURED)
+
+In poles, `contract` is 83.6 s of the test's 85 s; the Boolean is 76 ms and the volume
+1.2 s. The cap shell's volume is about 2.1, and a firm sign needs `lo >= 4 width`, a width of
+about 0.47. Starting from 10-79 cells, 26 of the 42 enclosures need 20k-104k cells to get
+there, and 8 stop at the cell cap. The time goes into Taylor products at order 8, sine and
+cosine series, and the sphere chart's angle and length.
+
+The cap's trim is a circle on the sphere, not on an iso-`v` line of the sphere's chart. So
+`closed::rect`, which needs an iso-`v` trim, does not apply. The cells run along a trim whose
+`u(t)` turns fast near the pole, and the widest-first refinement keeps splitting there.
+
+The memo (`sign_memo`, research 84 RB4) misses all 42: each placement's shell is new.
+
+### 2.4 Enclosure set-up from trim knots (MEASURED)
+
+In drum, each of the two enclosures starts at 16 510-16 564 cells. Set-up ends a column at
+the trim's knots, up to `SETUP_COLUMNS = CELL_BUDGET / 8`, and the traced trims of eight
+radial holes reach that cap. Refining adds 80 cells. The volume is about -4.7e4 and the width
+at the end is about 1e4, so the sign was decided long before. Set-up is 63% of the test.
+
+### 2.5 The pin dominates two difftests (MEASURED)
+
+`t_slice` spends 92% of its samples in the pin's own point classification, and
+`t_offset_replay` 91% in the pin's shell offset. The pin is a fixed commit. Its answers for a
+given case never change.
+
+### 2.6 Repeated work by test design (READ)
+
+- The poles test has a lenient and a strict (`_whole`) twin. Both run all 14 placements ×
+  3 operations, and both expect lists are empty: about 120 s of gate time is a second copy.
+- `moved` in `move_faces` and `seam_step` runs `move_faces` twice to check byte
+  determinism. That is kept: it is the check. QK1 makes each run cheap.
+- The sign memo and face memo live in the call's `Scratch`, so they do not carry between the
+  two runs. They should not: carrying them would hide a non-deterministic fill.
+
+## 3. Proposals
+
+### QK1 - Inversion: a span-box index, lazy hulls and a plan memo
+
+**What.**
+
+1. Per curve, once (cached by the curve's bits in the `Scratch`, as `memo` does for faces):
+   a flat bounding-volume hierarchy over the spans' control-point boxes. With positive
+   weights, the curve lies in the convex hull of each span's control points, so the box is a
+   certified enclosure. Round it outward.
+2. Per query: walk the hierarchy best-first by box distance. Blossom the interval controls
+   (`hull::controls`) only for spans whose box distance is below the incumbent. Push those
+   into the existing heap.
+3. In `Replace::plan`, memoise `invert_within` by (curve bits, point bits, domain).
+
+**Why it is correct.** The search keeps its certificate. A span dropped by its box is no
+nearer than its box, and its box encloses it. The heap, the gap `eps` and Newton's polish are
+unchanged. The memo returns the identical `Inversion` for identical inputs.
+
+**Determinism.** The hierarchy is built in span order with a fixed split rule. The heap's
+tie-break stays the sequence number. The foot can differ only where two spans are within
+`eps` of each other, and then both answers are certified within `eps`. That is "truth over
+pin": validate against truth.
+
+**Gain.** Spans built per call fall from `n` to about `log n` plus the spans the search
+visits. JUDGED: cone 61.5 s to under 1 s of inversion (about 75 s of gate time). Overlap,
+turned and shell_seam are similar; torus about 15 s. In all, about 230 s.
+
+**Risk.** Low. Research 66 §6 (BVH) and §7 catalogue the pieces. Charge the budget per node
+visited, so a budget run out still ends with an error.
+
+### QK2 - Volume enclosure: re-chart a sphere (and kin) about its trim circle
+
+**What.** For a face on a sphere, cylinder, cone or torus whose loops are circles about one
+axis, integrate the face in that surface rewritten with its axis along the circles' axis. For
+a sphere, any circle qualifies. The trims become iso-`v` lines, so every cell is
+`closed::rect` with no remainder. Where only some trims are circles, the rest keep the
+Taylor cells.
+
+**Why it is correct.** The flux of `(0, 0, z - z0)` through a face does not depend on the
+chart. The new chart is the same point set with the same normal, an exact rigid change of
+frame. The pcurves map exactly: a circle in a sphere is an iso-`v` line of the frame whose
+axis is the circle's axis. `closed::rect` is already enclosed in `Ivl` and tested against
+quadrature at rotated frames.
+
+**Gain.** Poles: about 83 s of each twin's 85 s go to cells that QK2 replaces with a few
+rectangles. JUDGED about 120 s off each twin, about 240 s with QK6. Algebra and ellipse_rim
+gain where their faces are analytic.
+
+**Risk.** Low to medium. The frame must be built with rounding accounted for: the axis comes
+from a circle's normal, and its error must widen the closed form's interval (as the trims'
+gap strips do now). If it cannot be bounded, the cell path stays as the fallback.
+
+**General form.** For trims that are not circles on an analytic face, take the inner `s`
+integral in closed form (the `G_i(v)` of `closed`, evaluated at `v(t)`). That leaves a 1-D
+Taylor model in `t` per column: cells fall from `N^2` to `N`. This is the larger change.
+
+### QK3 - Trim span counts
+
+**What.** Find where the SSI's pieces get 10^5-10^6 spans in these moves (§6 Q1). Then refit
+them to the trace's own tolerance with the fewest spans (degree 3 or 5 Hermite with a
+certified bound), or carry the analytic form where one exists.
+
+**Why it is correct.** The certified distance of the refit to the true curve is part of the
+edge's recorded bound, as the trace's is today.
+
+**Gain.** Every consumer in §2.2 is linear in spans. With QK1 done, the gap check and
+Gauss-Kronrod remain: cone check 15 s and volume 7 s per call, torus 8-14 s and 6-8 s. JUDGED
+a factor of 10-100 on those, about 60 s on torus and 20 s on cone.
+
+**Risk.** Medium. The edge bounds change, so the goldens of tests that read them change, and
+each must be truth-checked.
+
+### QK4 - Enclosure set-up: start coarse, refine by width
+
+**What.** Start the set-up with columns at break lines and at most a fixed small number of
+trim knots per piece (for example 8), taking a cell across a knot at the trim's continuity
+order, as the module already does past `SETUP_COLUMNS`. Then let the widest-first refinement
+split where width is.
+
+**Why it is correct.** Unchanged: every cell's enclosure is rigorous at any size, and the
+result is the intersection of rigorous sums. Only the start changes, and the refinement order
+is still a total order.
+
+**Gain.** Drum: set-up is 63% and the sign needed only width 1e4 against 5e4. JUDGED about
+40 s. Hole_rim round and chamfer, and algebra set-up (23%), also gain.
+
+**Risk.** Low. A shell that needs a fine enclosure now reaches it by refinement rather than
+by set-up. Check the cell cap is not reached on the existing tests.
+
+### QK5 - Record the pin's answers in difftests
+
+**What.** For `t_slice` and `t_offset_replay`, store the pin's outputs per case, keyed by
+the pin commit and the case's input bits. A case runs the pin only when its key misses. A
+regeneration script refreshes the table when the pin moves.
+
+**Why it is correct.** The pin is locked, and its outputs are a function of the commit and
+the input. scx's side and the truth checks are unchanged.
+
+**Gain.** About 90% of each: about 130 s together.
+
+**Risk.** Low. A stale table must fail loudly: the key includes the commit.
+
+### QK6 - Run the poles twins once
+
+**What.** One test runs the 42 cases and checks both the lenient and the strict reading of
+each result. Or one twin is removed if the other already proves its expectation.
+
+**Gain.** About 120 s, or about 2 s after QK2.
+
+**Risk.** None to correctness. The PR names the removed test and what it proved.
+
+### QK7 - Surface approximation: rank cheaply, certify at the end
+
+**What.** In `scx_surface::approximate`, drive the halving search by a sampled rank (f64
+distances at each cell's sample grid). Certify with the interval Taylor model only once the
+sampled search says within aim. If a cell fails its certificate, resume the search from the
+certified ranks.
+
+**Why it is correct.** The output's per-cell bound is still the certified one. A fit is
+returned as `Within` only if its certificates say so.
+
+**Determinism.** The sequence of fits depends on the sampled ranks, which are deterministic.
+The knots may differ from today's, within aim (truth over pin).
+
+**Gain.** Each round's certificate today is 79% of the neck test. With geometric growth, the
+last round is about half the total. JUDGED about 2x on the neck shell (about 30 s), more
+where many rounds run.
+
+**Risk.** Medium. The module's note that "the aim only decides where it stops" must be
+re-argued for the sampled ranks.
+
+### QK8 - Blend net: reuse the station system (not measured in depth)
+
+`to_nurbs_across` → `system_series`, `feet_series` and interval de Boor are 25% of round and
+24% of ellipse_rim. The profile suggests one de Boor evaluation per station per foot. Caching
+the feet's spans per rail curve (one evaluation per station, shared across the system's
+derivatives) is likely a 2x on that share. A builder profiles before committing to it.
+
+### QK9 - Exact testkit oracles without per-operation normalisation
+
+**What.**
+
+- `elevate_line`: carry each row with one common denominator and normalise once per output
+  point.
+- `poly_root_bound` and `real_roots`: keep small integers inline (no heap below 128 bits) and
+  reuse the temporaries of the Sturm and Descartes steps.
+
+**Why it is correct.** It is still exact. The result is compared after reduction.
+
+**Gain.** `gcd` plus 128-bit division is 79% self in elevate, and malloc plus free is 45%
+in roots. JUDGED 2-3x: about 40 s and 20 s.
+
+**Risk.** Low.
+
+## 4. Rejected or deferred (JUDGED)
+
+- **Interval Newton or Krawczyk in place of bisection in inversion.** The search already
+  pops only 1.6 pieces a call. The cost is building pieces, not searching them.
+- **Taylor models in place of plain intervals in the enclosure.** It already is a Taylor
+  model (`Ser` over `Ivl`). What is slow is the chart, not the arithmetic.
+- **Carrying the sign memo between the determinism runs.** It would hide a non-deterministic
+  fill (§2.6).
+- **Closed-form SSI for perpendicular cylinder/cylinder and torus/cylinder.** The general SSI
+  takes 0.3 s in drum (32 pairs) and under 0.7 s a pair in cone and torus. It is not where the
+  time goes, but what it returns is (§2.2). A closed form for these pairs would also cure
+  QK3, so QK3's builder weighs it against fixing the span count.
+
+## 5. Proposed builder rows, largest gain first
+
+| Row | What | Est. gate gain | Size | Depends on |
+|---|---|---|---|---|
+| QK2 | Volume enclosure re-charts a sphere, cylinder, cone or torus face about its trim circles' axis; closed-form cells | ~240 s (with QK6) | M | - |
+| QK1 | Certified curve inversion: span-box hierarchy cached per curve, lazy blossoms, plan memo | ~230 s | M | - |
+| QK5 | Difftest pin answers recorded per case and pin commit (`t_slice`, `t_offset_replay`) | ~130 s | S | - |
+| QK6 | Poles twins run once | ~120 s (2 s after QK2) | XS | - |
+| QK3 | Find and refit the 10^5-span trims in move and offset | ~80 s | M | QK1 to measure |
+| QK9 | Testkit exact oracles: one denominator per row, inline small integers | ~60 s | S | - |
+| QK4 | Enclosure set-up starts coarse; refinement places the cells | ~50 s | S | - |
+| QK7 | Surface approximation ranks by samples and certifies at the end | ~30 s | M | - |
+| QK8 | Blend net: feet spans shared per station (profile first) | ~20 s | S | - |
+
+Each builder measures before and after (instructions and wall on one core) and checks no
+other test slows (the corpus counts).
+
+## 6. Open questions
+
+- **Q1.** Which step makes the 160k-600k-span curves that `Replace::plan` inverts in cone and
+  overlap? They are SSI pieces (`NewCurve::Pieces`) with paired knots, but the march's step
+  rule does not explain the count (§2.2). The candidates are the general method's assembly of
+  branches (`general::traced`, `pieces`) and a certify-and-split pass that halves spans to
+  meet the coincidence. QK3's builder answers this first.
+- **Q2.** Should QK2's frame change live in `enclose`, or should the Boolean record the cap's
+  sphere with the cut's axis? The second helps every later consumer, but changes records.

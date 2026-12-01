@@ -1285,6 +1285,7 @@ impl At<'_> {
             curve,
             over,
             on_face: None,
+            sampled: None,
         };
         let far_reversed = turn(&c2).dot(turn(&c)) < 0.0;
         Ok(Ok(Roll {
@@ -1459,6 +1460,7 @@ impl At<'_> {
                 over,
                 on_blend,
                 on_face: Some(on_face),
+                sampled: None,
             });
         }
         Err(general)

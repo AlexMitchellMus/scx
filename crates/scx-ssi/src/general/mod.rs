@@ -52,6 +52,7 @@ mod pieces;
 mod shared;
 mod solve;
 mod traced;
+mod tube;
 mod valley;
 mod zeros;
 
@@ -144,6 +145,12 @@ fn intersect_here(
         .position(|s| matches!(s, Surface::Procedural(_)))
     {
         return Err(SsiError::Procedural { operand });
+    }
+    // A ring torus and a cylinder on parallel axes: the closed form, split at its tangent
+    // nodes (80 BL15s as built).
+    let bar = within.mm().min(res.approx().mm());
+    if let Some(t) = tube::parallel(a, ae, b, be, res.approx().mm(), bar) {
+        return Ok(t);
     }
     // NURBS against NURBS is marched in one order of the operands, so that either order
     // gives the same bits; the field path is symmetric by its own choice of side.
