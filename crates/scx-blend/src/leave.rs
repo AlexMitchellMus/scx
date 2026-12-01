@@ -189,6 +189,19 @@ pub fn leaves(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Leave>, TraceError> {
+    leaves_in(body, run, false, budget, stop)
+}
+
+/// [`leaves`], with the crossings across a smooth seam that row `BL16u` reads (an analytic
+/// face's double root, a cylinder support's ruling) read only where `seams` is set
+/// ([`crate::plan_across_seams`] and its chained roll-ons).
+pub(crate) fn leaves_in(
+    body: &Brep,
+    run: &Run,
+    seams: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Leave>, TraceError> {
     if let Some(closed) = run.closed() {
         // a closed-form run made its leaves with its rails (`crate::closed`)
         return Ok(closed.leaves.clone());
@@ -198,7 +211,7 @@ pub fn leaves(
         for (end, e) in ends.iter().enumerate() {
             if let TraceEnd::Boundary { bracket } = e {
                 stop.check()?;
-                out.push(leave(body, run, j, end, *bracket, budget, stop)?);
+                out.push(leave(body, run, j, end, *bracket, seams, budget, stop)?);
             }
         }
     }
@@ -251,12 +264,14 @@ struct Leaver<'a> {
     surface: &'a Surface,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn leave(
     body: &Brep,
     run: &Run,
     j: usize,
     end: usize,
     bracket: [f64; 2],
+    seams: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leave, TraceError> {
@@ -310,7 +325,7 @@ fn leave(
                 // a crossing the square system cannot prove (a smooth seam's double root):
                 // read across the edge's fence instead, where it has one ([`fence`])
                 Err(undecided @ TraceError::Undecided { .. }) => {
-                    let Some(form) = fence::fence(support.surface(), c) else {
+                    let Some(form) = fence::fence(support.surface(), c, seams) else {
                         return Err(undecided);
                     };
                     // only across a smooth seam, the double root the system cannot prove
@@ -338,6 +353,41 @@ fn leave(
                         Err(e) => return Err(e),
                     }
                 }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    // an analytic face across a smooth seam meets the rail in a double root, no sign change
+    // of its form: where nothing else crossed, it is read across the edge's fence (row
+    // BL16u), as a NURBS face's undecided crossing is above
+    if seams && best.is_none() {
+        for (k, c) in candidates.iter().enumerate() {
+            if !matches!(c.across, Across::Form(_)) {
+                continue;
+            }
+            let Some(form) = fence::fence(support.surface(), c, true) else {
+                continue;
+            };
+            stop.check()?;
+            let scale = lv.station(bracket[0], budget)?.offsets();
+            let scale = scale[0].abs().max(scale[1].abs());
+            match crate::sides(body, c.edge, scale, budget, stop) {
+                Err(TraceError::Smooth { .. }) => {}
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                _ => continue,
+            }
+            fenced.push(k);
+            match lv.by_forms(
+                &candidates,
+                &[(k, &form)],
+                bracket,
+                end,
+                &mut best,
+                budget,
+                stop,
+            ) {
+                Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
                 Err(e) => return Err(e),
             }
         }

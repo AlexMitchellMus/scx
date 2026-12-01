@@ -22,8 +22,10 @@
 //! fence is sound across a transversal seam too, and is tried only where the NURBS system
 //! is undecided, so no other crossing changes.
 //!
-//! Any other support or edge (a curved support, a NURBS or conic edge) has no fence here and
-//! the crossing stays undecided.
+//! A cylinder support's ruling has the plane through the axis and the ruling for its fence
+//! (row `BL16u`), where the caller reads such seams (`seams`; the plan before that row's
+//! does not). Any other support or edge (another curved support, a NURBS or conic edge)
+//! has no fence here and the crossing stays undecided.
 
 use scx_curve::Curve;
 use scx_num::frame::{Frame, Sense};
@@ -39,7 +41,10 @@ const ALONG: f64 = 1e-9;
 
 /// The fence of candidate `c`'s edge on `support` (module docs), or `None` where there is
 /// none.
-pub(super) fn fence(support: &Surface, c: &Candidate<'_>) -> Option<Implicit> {
+pub(super) fn fence(support: &Surface, c: &Candidate<'_>, seams: bool) -> Option<Implicit> {
+    if let Surface::Cylinder(k) = support {
+        return seams.then(|| ruling_fence(k, c)).flatten();
+    }
     let Surface::Plane(p) = support else {
         return None;
     };
@@ -67,4 +72,29 @@ pub(super) fn fence(support: &Surface, c: &Candidate<'_>) -> Option<Implicit> {
         _ => return None,
     };
     Implicit::of(&surface)
+}
+
+/// The fence of a ruling of a cylinder support (row `BL16u`): the plane through the axis
+/// and the line. It meets the cylinder in the line and the ruling opposite, a diameter
+/// away, which the analytic path's step 4 passes over as off the edge's span.
+fn ruling_fence(k: &Cylinder, c: &Candidate<'_>) -> Option<Implicit> {
+    let Curve::Line(l) = c.curve else {
+        return None;
+    };
+    let f = k.frame();
+    let (a, o) = (f.z().as_vec(), f.origin());
+    let d = l.direction().normalized()?.as_vec();
+    if d.cross(a).length() > ALONG {
+        return None;
+    }
+    // the line's distance from the axis is the radius, to the edge's accuracy
+    let w = l.origin() - o;
+    let radial = w - a * w.dot(a);
+    let r = k.radius().mm();
+    if !((radial.length() - r).abs() <= c.accuracy) || !(r > c.accuracy) {
+        return None;
+    }
+    let n = a.cross(radial / radial.length());
+    let plane = Frame::new(o, n, a)?;
+    Implicit::of(&Surface::Plane(Plane::new(plane)))
 }
