@@ -131,8 +131,11 @@ pub(crate) fn face_foot(
 /// `budget` and polled against `stop`: a foot farther than `reach` is `None`, so `p` is
 /// proved clear of the edge (80 `BO23h` as built). A foot within `reach` of a curved one
 /// (degree 2 or more) is refused, as before the search: what a point on such an edge feeds
-/// (a contact, a boundary sample) is not yet read by imprint. A polyline's foot (degree 1,
-/// a closed form) is answered as any other curve's.
+/// (a contact, a boundary sample) is not yet read by imprint. A foot at an end of the edge,
+/// within `reach` of `p`, is that end vertex's own coincidence, which the vertex tests cover:
+/// `None`, as a foot outside the interval (research 80 `BL15t`: a traced edge of a cut
+/// ending on the other body's vertex). A polyline's foot (degree 1, a closed form) is
+/// answered as any other curve's.
 ///
 /// # Errors
 ///
@@ -176,6 +179,15 @@ pub(crate) fn edge_foot(
     if let Curve::Nurbs(n) = curve
         && n.degree() > 1
     {
+        // the foot at an end of the edge, `p` within reach of that end: the end vertex's
+        // own coincidence, which the vertex tests cover (as a foot outside the interval)
+        let at_end = [interval.min(), interval.max()].into_iter().any(|t| {
+            let q = curve.point(t);
+            (q - p).length() <= reach && (q - f.point).length() <= reach
+        });
+        if at_end {
+            return Ok(None);
+        }
         return if f.distance > reach {
             Ok(None)
         } else {
