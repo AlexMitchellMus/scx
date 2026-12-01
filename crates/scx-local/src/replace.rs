@@ -73,7 +73,7 @@ use scx_ssi::general::{self, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, extend, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-use crate::loops::{loops_apart, plane_loops};
+use crate::loops::{loops_apart, plane_loops, uv_loops};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,12 +110,21 @@ pub enum ReplaceRefusal {
         /// The faces around the gap.
         faces: Vec<FaceId>,
     },
-    /// A plane face's loops, each met again on its own, cross or touch in the result: two
-    /// holes widened until they overlap, say (task `CO29`). The faces' walls would need
-    /// trimming against each other, which a replacement does not do. Refused by the face
-    /// move and draft; [`replace_faces`] leaves such loops for its caller to judge.
+    /// Two loops of a face, each met again on its own, cross or touch in the result (in the
+    /// plane's coordinates, or a curved face's uv): two holes widened until they overlap,
+    /// say (tasks `CO29`, `CO29b`). The faces' walls would need trimming against each
+    /// other, which a replacement does not do. Refused by the face move and draft;
+    /// [`replace_faces`] leaves such loops for its caller to judge.
     LoopsCross {
-        /// The plane face.
+        /// The face.
+        face: FaceId,
+    },
+    /// One loop of a face crosses or touches itself in the result: a slot's floor moved
+    /// out through the far wall, say, so the cap's loop runs across itself (task `CO32d`).
+    /// The body would need cutting in two, which a replacement does not do. Refused where
+    /// [`LoopsCross`](Self::LoopsCross) is.
+    LoopCrossesItself {
+        /// The face.
         face: FaceId,
     },
 }
@@ -415,29 +424,47 @@ fn replace_core(
 /// The resolutions by which [`loops_hold`] grows loop boxes before it lets them clear a face.
 const LOOP_BOX_PAD: f64 = 8.0;
 
-/// Each plane face among `faces` still bounds a region in `made`: no two of its loops'
-/// segments cross or touch, and no hole lies outside the outer loop or inside another hole.
-/// A face with one loop, one whose loops hold an edge other than a line or circle, or one
-/// whose region the planar check leaves undecided, is not checked here. Faces whose loop
-/// boxes stand apart ([`loops_apart`]) are cleared without the exact check.
+/// Each face among `faces` still bounds a region in `made`: no segment of its loops crosses
+/// or touches another, in its own loop or another, and on a plane face no hole lies outside
+/// the outer loop or inside another hole. A plane face is read in its plane's coordinates
+/// ([`plane_loops`]), a curved one in its uv ([`uv_loops`], tasks `CO29b`): a face with an
+/// edge either reader does not take, a curved face whose loops cross a seam, or one whose
+/// region the planar check leaves undecided, is not checked here. Faces whose loops' boxes
+/// and joints stand apart ([`loops_apart`]) are cleared without the exact check.
 pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
+    let zone = made.resolution().zone().mm();
     for &f in faces {
-        let Some(mut loops) = made.face(f).and_then(plane_loops) else {
+        let Some(face) = made.face(f) else {
             continue;
         };
-        // One loop meets no other; boxes clear most faces of several before the exact check.
-        if loops.len() < 2 || loops_apart(&loops, LOOP_BOX_PAD * made.resolution().zone().mm()) {
+        let plane = matches!(face.surface(), Surface::Plane(_));
+        let read = if plane {
+            plane_loops(face)
+        } else {
+            uv_loops(face, zone)
+        };
+        let Some(mut loops) = read else {
+            continue;
+        };
+        if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * zone) {
             continue;
         }
         let outer = loops.remove(0);
-        if let Err(
-            PlanarError::Crossing { .. }
-            | PlanarError::Touching { .. }
-            | PlanarError::HoleOutside { .. }
-            | PlanarError::HoleInHole { .. },
-        ) = Region::new(outer, loops, made.resolution())
-        {
-            return Err(ReplaceRefusal::LoopsCross { face: f }.into());
+        match Region::new(outer, loops, made.resolution()) {
+            Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
+                if a.in_loop == b.in_loop =>
+            {
+                return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
+            }
+            Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. }) => {
+                return Err(ReplaceRefusal::LoopsCross { face: f }.into());
+            }
+            // Which uv loop is outer is the record's order, not the surface's: on a curved
+            // face only a crossing is judged.
+            Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) if plane => {
+                return Err(ReplaceRefusal::LoopsCross { face: f }.into());
+            }
+            _ => {}
         }
     }
     Ok(())
