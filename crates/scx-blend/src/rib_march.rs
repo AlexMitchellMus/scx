@@ -210,7 +210,9 @@ impl Pair<'_> {
 /// The rib of `a` and `b` from `ends[0]` to `ends[1]`, each given with its parameters on
 /// `a` then `b`. `dom` bounds the parameters on each surface (`None`: unbounded); `tol` is
 /// the most the polyline may stand from either surface; `reach` is how far a corrected end
-/// may stand from its given point.
+/// may stand from its given point. Where `touch`, the surfaces touch at `ends[1]` (a turn
+/// mitre's end on the shared support, where both rounds are tangent to it): that end is
+/// taken as given, and the march lands on it by a chord that stays on both.
 ///
 /// # Errors
 ///
@@ -224,6 +226,7 @@ pub(crate) fn between(
     ends: [(Point3, [Point2; 2]); 2],
     tol: f64,
     reach: f64,
+    touch: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, Miss> {
@@ -242,8 +245,13 @@ pub(crate) fn between(
     let t0 = pair.tangent(&start, chord).ok_or(Miss::Declined)?;
     let first = pair.correct(uv0, p0, t0).ok_or(Miss::Declined)?;
     let fin = pair.state(uv1).ok_or(Miss::Declined)?;
-    let t1 = pair.tangent(&fin, chord).ok_or(Miss::Declined)?;
-    let last = pair.correct(uv1, p1, t1).ok_or(Miss::Declined)?;
+    // a touching end has no direction of its own: it is the point on both as given
+    let last = if touch {
+        fin
+    } else {
+        let t1 = pair.tangent(&fin, chord).ok_or(Miss::Declined)?;
+        pair.correct(uv1, p1, t1).ok_or(Miss::Declined)?
+    };
     if !((first.p - p0).length() <= reach && (last.p - p1).length() <= reach) {
         return Err(Miss::Declined);
     }
@@ -261,7 +269,13 @@ pub(crate) fn between(
             return Err(Miss::Declined);
         }
         let to_end = last.p - cur.p;
-        if to_end.length() <= 1.5 * h && to_end.dot(t) > 0.0 {
+        if touch && to_end.length() <= 1.5 * h && to_end.dot(t) > 0.0 {
+            if let Some(dev) = pair.chord_ok(&cur, &last, t) {
+                gap = gap.max(dev);
+                states.push(last);
+                break;
+            }
+        } else if to_end.length() <= 1.5 * h && to_end.dot(t) > 0.0 {
             let tl = pair.tangent(&last, t).ok_or(Miss::Declined)?;
             let d = to_end.length();
             let landed = (|| {
@@ -306,6 +320,16 @@ pub(crate) fn between(
             cur = st;
             t = tn;
             h = (h * 1.5).min(hmax);
+        } else if touch
+            && to_end.dot(t) > 0.0
+            && to_end.length() <= hmax
+            && let Some(dev) = pair.chord_ok(&cur, &last, t)
+        {
+            // the surfaces turn tangent toward a touching end, and no step finds its
+            // direction: the chord to the end lands where it stays on both
+            gap = gap.max(dev);
+            states.push(last);
+            break;
         } else {
             h *= 0.5;
             if h.is_nan() || h <= tol {
@@ -457,6 +481,7 @@ mod tests {
             ends,
             TOL,
             1e-6,
+            false,
             &mut budget,
             &Stop::new(),
         )
@@ -511,6 +536,7 @@ mod tests {
             ends,
             TOL,
             1e-6,
+            false,
             &mut budget,
             &Stop::new(),
         );
@@ -535,9 +561,78 @@ mod tests {
             ends,
             TOL,
             1e-6,
+            false,
             &mut budget,
             &Stop::new(),
         );
         assert_eq!(got.err(), Some(Miss::Declined));
+    }
+
+    /// Two cylinders of radius 2 standing on the plane `z = 0`, their axes along `x` and
+    /// `y` at height 2, the turn mitre of two rounds on one support: they meet in the
+    /// ellipses on the planes `y = x` and `y = -x`, and touch, tangent, at the origin where
+    /// both meet the support. The march from the top of the `y = x` ellipse lands on the
+    /// origin only as a touching end, every vertex on both cylinders and on `y = x`, every
+    /// chord's middle within the tolerance; as an ordinary end it is declined.
+    #[test]
+    fn a_mitre_lands_on_its_touching_end() {
+        let frame = |z: Vec3, x: Vec3| Frame::new(Point3::new(0.0, 0.0, 2.0), z, x).unwrap();
+        let along = |z: Vec3, x: Vec3| {
+            Surface::Cylinder(
+                Cylinder::new(frame(z, x), Length::from_mm(2.0), Sense::Forward).unwrap(),
+            )
+        };
+        let a = along(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let b = along(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let ends = [
+            feet(&a, &b, Point3::new(2.0, 2.0, 2.0)),
+            feet(&a, &b, Point3::new(0.0, 0.0, 0.0)),
+        ];
+        let run = |touch: bool| {
+            between(
+                &a,
+                &b,
+                [None, None],
+                ends,
+                TOL,
+                1e-6,
+                touch,
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            )
+        };
+        assert_eq!(run(false).err(), Some(Miss::Declined));
+        let m = run(true).unwrap();
+        let Curve::Nurbs(c) = &m.curve else {
+            panic!("a polyline")
+        };
+        let pts: Vec<Point3> = c
+            .points()
+            .iter()
+            .map(|v| Point3::new(v[0], v[1], v[2]))
+            .collect();
+        assert!(pts.len() > 8);
+        let off = |q: Point3| {
+            let da = (fmath::hypot(q.y, q.z - 2.0) - 2.0).abs();
+            let db = (fmath::hypot(q.x, q.z - 2.0) - 2.0).abs();
+            da.max(db)
+        };
+        for w in pts.windows(2) {
+            let (p, q) = (w[0], w[1]);
+            assert!(off(p) <= 1e-9, "vertex off: {:e}", off(p));
+            assert!((p.x - p.y).abs() <= 1e-9, "off the plane y = x");
+            assert!(
+                off(p.midpoint(q)) <= TOL,
+                "chord off: {:e}",
+                off(p.midpoint(q))
+            );
+        }
+        assert!((pts[0] - Point3::new(2.0, 2.0, 2.0)).length() <= 1e-9);
+        let last = pts[pts.len() - 1];
+        assert!(
+            (last - Point3::ORIGIN).length() <= 1e-9,
+            "lands on the origin"
+        );
+        assert!(m.gap <= TOL);
     }
 }

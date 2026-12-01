@@ -288,11 +288,26 @@ pub fn classify(
         }
     };
     // plane rounds; at a turn, also a cylinder and a torus on one plane support (row `BL54d`)
+    // a turn of two net rounds whose side rails leave at one point (row BL61): the pin's
+    // two-fillet mitre, the nets' intersection ([`crate::turn::net_mitre`]); not where every
+    // blended edge is a line, which BL60 puts on its planes first (`flat::corner_flats`)
+    let lines = || {
+        let tol = body.resolution().approx().mm();
+        blended.iter().all(|&e| {
+            body.edge(e).is_some_and(|edge| match edge.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    crate::flat::line_of(curve, *interval, tol).is_some()
+                }
+                EdgeShape::Collapsed => false,
+            })
+        })
+    };
     let planar = |event: CornerEvent, sharp: usize| {
         blended.iter().all(|&e| plane_round(body, e))
             || (matches!(event, CornerEvent::Turn(_))
                 && sharp == 1
-                && crate::turn::plane_turn(body, plan, corner))
+                && (crate::turn::plane_turn(body, plan, corner)
+                    || (!lines() && crate::turn::closes(body, plan, corner))))
     };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {

@@ -1971,7 +1971,9 @@ impl Ctx<'_> {
         }
         let reach = 4.0 * self.tol + self.run.bound();
         let tol = self.res.approx().mm();
-        match crate::rib_march::between(surface, fs, dom, ends, tol, reach, budget, self.stop) {
+        match crate::rib_march::between(
+            surface, fs, dom, ends, tol, reach, false, budget, self.stop,
+        ) {
             Ok(m) => {
                 let [on_blend, on_face] = m.on;
                 let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
