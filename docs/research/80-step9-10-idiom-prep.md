@@ -8593,3 +8593,26 @@ EC1 probe (research by @N3MI). Of the 51 post-pin fixes that mended a wrong or i
 ### Open
 
 Not probed: thicken of a split closed sheet and of a seamed sheet (no sheet-split operation to build them); stitch of a closed shell whose regions are all void; a draft that must keep exact trims; a dome on a chamfered base, shelled; a shell of a lofted neck on a cylinder; a shell of a cut sphere with a hole 1e-4 from its rim; the arc-area bound of a region. Each is a small shape with a closed form when picked up.
+
+## EC3 as built (12-01)
+
+EC3 trigger matrix (research by @N3MI). `crates/scx-offset/tests/ec3_matrix.rs` runs each recurring trigger as a small shape through the Boolean, blend, shell, `offset_faces` and sweep, every volume a closed form (Pappus, Steinmetz, Green's theorem on a removed corner, Simpson on a one-dimensional section integral, rounded-box and frustum forms). Each test lists its cells; `EXPECT` records what each cell does today, so a change either way fails. 25 tests pass and 3 are ignored: the ignored ones are the right answers to the three unnamed Defects. Cell outcomes: T truth, R refused by name, D unnamed Defect. **No wrong body.**
+
+| Trigger | Boolean | Blend | Shell | offset_faces | Sweep |
+|---|---|---|---|---|---|
+| a flat cut or corner near a cylinder's seam, 1e-7 / 1e-5 / 1e-3 | T / **D Trace** / T | T / T / T (line-arc corner, Green) | T / T / T | T / T / T | T / T / T |
+| pole or apex on a rim | sphere pole: T (to 1e-8 relative); cone apex: R `SsiPair` | no closed form | half cone (apex on the cut plane's rim): R `Replace`; cut ball with a hole 1e-4 from the rim: R `TopologyChanges` | half cone: R `Replace` | none |
+| far from the origin, 1e5 / 1e7 | T / T | T / T | T / T | T / T | T / T |
+| overlap by 0x / 1x / 2x the tolerance | blocks: T / **D Piece** / **D Classify** (stacked and side by side) | none | wall of 1x: R `Thickness`; of 2x: T | face moved 1x, 2x: T | path gap 1x (closed): T; 2x (open): T |
+| tangent contact at one point | ball on a block: intersect, subtract, union T | post foot on the rim: R `Corner` (`Cliff`) | boss tangent to the plate's edge: T | side face moved past the boss's tangent point: R `TopologyChanges` | profile edge on a corner centre: R `TightArc` |
+| a feature a hair past or short of an edge's end, 1e-7 / 1e-5 / 1e-3 | T (tool snapped to the face within the zone) | none | T within the zone at 1e-7 and 1e-5, T at 1e-3 | T within the zone, then T | R `Piece` / **D Finish** / T |
+
+**Decisions the cells record.** (1) A tool ending within the zone of a face is snapped to it: the volume is the exact one to within zone x area, which the cells allow. (2) A shell whose cavity has an inscribed ball no larger than the zone (a plate 2 + e thick, wall 1, e up to two zones) returns the body unchanged: `reach` calls the cavity `Empty` and `shell` returns the body for a `Collapses` within the zone, by the module's stated rule that walls that just meet leave a set of no volume (research 74 section 93). It is on purpose, silent (no warning in the report), and the volume error is cavity area x two zones at most (3.2e-3 at e = 1e-5 for a 18 x 18 cavity). At e = 1e-3 the cavity is built. (3) A path whose closing gap is within the zone is closed (four mitres); a wider gap is an open path (three).
+
+**Defects (not wrong bodies; each has an ignored twin).** (1) A flat cut 1e-5 from the seam line of a cylinder: `Trace`; 1e-7 and 1e-3 build. (2) Two 4 x 4 x 4 blocks overlapping by 1x or 2x the tolerance, stacked or side by side: `Piece`, then `Classify`; flush builds. (3) A sweep round a rounded path with a straight piece one tolerance long: `Finish`; a 1e-7 piece is refused (`Piece`), 1e-3 builds. Suspected causes: (1) the intersection curve of the flat with the cylinder is traced across the seam within the zone of the seam line; (2) the near-coincident faces at the overlap leave a sliver the piece and classify stages cannot decide (the cylinders of 80 "EC1 as built" fail the same way); (3) a path piece within the zone of a corner gives the wall a degenerate end the body does not finish.
+
+**For algorithm work, not fixed here.** The half cone (convex, apex on the cut plane) is refused for shell and `offset_faces` with `Replace`; its Boolean cut by a cylinder through the apex is `SsiPair`; a loft neck's NURBS faces are refused by the Boolean union with a cylinder (`Nurbs`) and by the shell of the neck alone (`Replace`); thicken refuses a closed turned sheet with creases (`Sheet`, `Crease`).
+
+**EC1 Open shapes.** Run as cells: thicken of a seamed cylinder sheet T (the closed turned sheet R `Sheet`); stitch of a closed turned sheet into a solid T; a drafted block T (frustum closed form); a dome on a chamfered block, and its closed shell, T (core by exact integration of the chamfer planes plus the spherical cap); the neck on a cylinder R `Nurbs`; a ball cut by a plane with a hole 1e-4 from the rim builds and its shell is R `TopologyChanges`; the area of arc segments from 0.1 to 2 pi - 1e-3 radians equals its closed form to 1e-12. The thicken of a split closed loft has no scx operation to split a sheet, so it is the seamed cylinder sheet instead.
+
+**Work counts.** No existing code path changed: none added.
