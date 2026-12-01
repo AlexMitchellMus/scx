@@ -326,14 +326,12 @@ fn a_still_or_unbounded_motion_is_refused() {
 }
 
 #[test]
-fn a_torus_is_not_swept_yet() {
+fn a_torus_slid_short_of_its_hole_is_not_swept_yet() {
+    // Slid square to its axis by less than its hole: the revolved route (CO25) refuses it.
     let body = torus(&Frame::WORLD, mm(3.0), mm(1.0), &doc()).unwrap().body;
     let e = sweep(&body, Vec3::new(1.0, 0.0, 0.0)).unwrap_err();
     assert!(
-        matches!(
-            e,
-            SweepSolidError::Unsupported(SweepSolidUnsupported::Surface { .. })
-        ),
+        matches!(e, SweepSolidError::Unsupported(SweepSolidUnsupported::Gap)),
         "{e:?}"
     );
 }

@@ -7,6 +7,18 @@ blend.rs::a_chamfer_angle_past_the_other_face_is_refused_naming_its_bound#cylind
 blend.rs::a_chamfer_angle_past_the_other_face_is_refused_naming_its_bound#frustum_base refused plan_trace_trace_size
 blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#asked refused blend_too_large
 blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.25 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.4999 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.5 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.25 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.4999 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.5 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.25 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.4999 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.5 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev1_r0.25 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev1_r0.4999 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev1_r0.5 built truth -
 blend.rs::a_rim_round_runs_through_a_near_tangent_corner#r1.5 built truth -
 blend.rs::a_rim_round_runs_through_a_near_tangent_corner#r3 built truth -
 blend.rs::a_round_larger_than_its_faces_is_refused_with_the_size_that_fits refused blend_too_large
@@ -154,8 +166,8 @@ blend_hollow.rs::a_round_through_a_thin_wall_is_refused_as_breaking_through#top_
 blend_hollow.rs::an_inside_round_holds_the_wall_an_outer_round_runs_over#r13.8_r7 built truth -
 blend_hollow.rs::an_inside_round_holds_the_wall_an_outer_round_runs_over#r7_r7 built truth -
 blend_hollow.rs::an_inside_round_meeting_another_round_is_no_fill built truth -
-issue_2656_blend_regressions.rs::ladder_012_variable_round_runs_on_into_the_upright_round unsupported plan_trace_trace_blend
-issue_2656_blend_regressions.rs::ladder_021_round_runs_on_into_the_earlier_round unsupported plan_trace_trace_tangent_end
+issue_2656_blend_regressions.rs::ladder_012_variable_round_runs_on_into_the_upright_round unsupported BL7n:_geom_rib_needs_general
+issue_2656_blend_regressions.rs::ladder_021_round_runs_on_into_the_earlier_round unsupported plan_trace_trace_folds
 issue_2656_blend_regressions.rs::rig_1207_round_runs_on_past_the_end_arc built truth -
 issue_2656_blend_regressions.rs::upright_runs_on_into_the_earlier_round#r2 built truth -
 issue_2656_blend_regressions.rs::upright_runs_on_into_the_earlier_round#r3 unsupported BL7n:_geom_rib_needs_general

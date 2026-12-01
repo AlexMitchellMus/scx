@@ -52,7 +52,7 @@ use crate::boolean::{BooleanOp, Interference, NoItems, run};
 use crate::cells::Rule;
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, recorded};
+use crate::geom::{Operands, Side, read_as, recorded};
 
 /// An incidence of the two operands a caller states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -308,8 +308,10 @@ fn lies_on(
         }));
     };
     let reach = ops.coincidence(recorded(ed.accuracy()), fc.accuracy());
-    let res = Resolution::new(Length::from_mm(reach)).unwrap_or_else(|| ops.a.resolution());
-    let on = curve_on_surface(curve, interval, fc.surface(), &uv_box, res, budget, stop)
+    // A procedural face is read through its net, the reach widened by its bound (BO32).
+    let (surface, gap) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
+    let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
+    let on = curve_on_surface(curve, interval, &surface, &uv_box, res, budget, stop)
         .map_err(|x| of_edge_face(x, side, e, curve, f))?;
     Ok(!matches!(on, OnSurface::Leaves(_)))
 }

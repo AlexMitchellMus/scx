@@ -33,6 +33,9 @@ use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::size::{Chamfer, Size, SizeError};
 
+mod roll_on;
+pub(crate) use roll_on::{Crossing, next_of as roll_on_next, piece as roll_on_piece};
+
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// The depth of the halving that tells a span's cell against a face where the whole cell is
@@ -234,6 +237,24 @@ impl Trace {
     #[must_use]
     pub fn runs(&self) -> &[Run] {
         &self.runs
+    }
+
+    /// Row `BL23`: rail `rail` of run `run`, which left its face at end `end` only past the
+    /// end face's plane ([`crate::plan`]), runs out there instead, at `t`, the last
+    /// parameter it was on its face; its leave there is dropped from a closed-form run's.
+    pub(crate) fn run_out(&mut self, run: usize, rail: usize, end: usize, t: f64) {
+        let Some(r) = self.runs.get_mut(run) else {
+            return;
+        };
+        if let Some(slot) = r.ends.get_mut(rail).and_then(|e| e.get_mut(end)) {
+            *slot = TraceEnd::RunsOut { t };
+        }
+        if let Some(slot) = r.rails.get_mut(rail).and_then(|e| e.get_mut(end)) {
+            *slot = t;
+        }
+        if let Some(c) = &mut r.closed {
+            c.leaves.retain(|l| !(l.rail() == rail && l.end() == end));
+        }
     }
 }
 

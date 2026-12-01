@@ -391,6 +391,7 @@ impl Roll {
     fn ends_of(&self) -> [VertexId; 2] {
         self.face.ends.clone().map(|e| match e {
             FaceEnd::Join { vertex, .. }
+            | FaceEnd::Seam { vertex, .. }
             | FaceEnd::Cut { vertex, .. }
             | FaceEnd::Rounded { vertex, .. }
             | FaceEnd::Capped { vertex, .. }

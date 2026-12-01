@@ -1169,3 +1169,50 @@ mod self_chart {
         assert!(chart::self_gap(&wider, &p, &c, (0.0, 2.0), 1e-5).is_none());
     }
 }
+
+/// Research 80 (`EC2d`): on a piece a tenth of a span of a many-knot cubic row far from the origin, the
+/// centred `C''` lies inside the basis form's, is much narrower, and still holds `C''`
+/// sampled across the piece.
+#[test]
+fn a_rows_second_derivative_about_its_middle_is_narrower_and_still_encloses_it() {
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+    let spans = 200_u32;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..spans).map(|i| f64::from(i) / f64::from(spans)));
+    knots.extend([1.0; 4]);
+    let pts = (0..spans + 3)
+        .map(|i| {
+            let a = f64::from(i) / f64::from(spans + 2);
+            [100.0 + fmath::cos(a), fmath::sin(a), 0.01 * f64::from(i)]
+        })
+        .collect();
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap(),
+    ));
+    let (lo, hi) = (0.4021, 0.4021 + 0.1 / f64::from(spans));
+    let i = Ivl::new(lo, hi);
+    let basis = c.jet_over::<Ivl, 2>(i, Approach::Above).d[1];
+    let centred = nurbs::second_about_middle(&c, i, basis);
+    for (b, m) in [
+        (basis.x, centred.x),
+        (basis.y, centred.y),
+        (basis.z, centred.z),
+    ] {
+        assert!(b.lo <= m.lo && m.hi <= b.hi, "{m:?} outside {b:?}");
+    }
+    let width = |v: Vec3<Ivl>| (v.x.hi - v.x.lo).max(v.y.hi - v.y.lo).max(v.z.hi - v.z.lo);
+    assert!(
+        width(centred) * 10.0 < width(basis),
+        "{centred:?} against {basis:?}"
+    );
+    for k in 0..=10 {
+        let t = lo + (hi - lo) * f64::from(k) / 10.0;
+        let s = c.jet_over::<Ivl, 2>(Ivl::from(t), Approach::Above).d[1];
+        for (m, v) in [(centred.x, s.x), (centred.y, s.y), (centred.z, s.z)] {
+            assert!(
+                m.lo <= v.hi && v.lo <= m.hi,
+                "C''({t}) = {v:?} outside {m:?}"
+            );
+        }
+    }
+}

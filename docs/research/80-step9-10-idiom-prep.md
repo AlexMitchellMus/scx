@@ -1136,7 +1136,8 @@ gap heal.
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
 | BL45d | blend | Knot-line crossing, face net: carry BL45c's hulled box and margin σ into the face net's spans so the 7 `rail_knot_line` calls build with certified faces across C0 knots | BL45c | — | Opus |
 | BL45e | blend | Finish BL45c step 2 from wip `bl45c-wip`: rails cross C0 knot lines certified (side blends from split, σ and joint gap both spans) and the net builds across joints; the 7 `rail_knot_line` calls now stop at the NURBS face's own seam. Before merge, restore refusal cost (16x on 1213): refuse a closed edge on a closed NURBS face before tracing, or cheaper piece spans; bbench before/after; explain the 2907/5157 work drop. | BL45c | — | Opus |
-| BL45f | blend | Rail on a NURBS support running on across that support's own seam (1213 truth V=131367.94; 4 of 15858 `geom_rail_at_seam`, 2 `blend_rail_at_seam`); with SE1's seam step or a period-aware rail. | BL45e, SE1 | — | Opus |
+| BL45f | blend | Rail on a NURBS support running on across that support's own seam (1213 truth V=131367.94; 4 of 15858 `geom_rail_at_seam`, 2 `blend_rail_at_seam`); with SE1's seam step or a period-aware rail. **12-01 held (coordinator, for review):** wip branch `bl45f` ee654a29 unrolls a closed NURBS support 3x so the seam is an inner knot line; the drum builds to truth, but 7 corpus calls still refuse and now take about 100x longer (1213#3 2.9 s → 685 s; 15858#4 1.5 s → 129–345 s), in the net's span certificate where run ends sit on the seam lines with no joint. Not merged; continued as BL45g (end joints at the seam lines). | BL45e, SE1 | — | Opus |
+| BL45g | blend | Continue BL45f's unroll (`bl45f` ee654a29): put rail joints at the run ends on the seam lines so the end spans stop subdividing; bring the 7 corpus refusals back to main's time (or build them); fold the rounded-inner-knot reparametrization error into the pcurve bound; name the seam (not the blended edge) in `InsertError::AtSeam`; check 15858's seam-edge `foot_on` Outside | BL45f | — | Opus |
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
 | BL47b | blend | Roll-on build: past a smooth seam onto a NURBS round, a second piece from the crossing to the chain's join with the next link's supports (front plane plus the round), retraced from the crossing as the pin's `ProcessRollOver` does; the 6 `trace_roll_on` calls (1207 ×3, every-block, peg ×2; peg also needs BL52c's fade-out). **12-01 held (coordinator, for review):** built on branch `bl47b` (04a21688) but not merged. No call gains a build, and t_fillets takes 154–178 s against main's 88–92 s, because 1207 ×2 and every-block now build the next run's net face (6.3 s on 1207; 239 s against 6.7 s on every-block) before failing at its far-end cut (`geom_rib_trace`). That stop can't be decided without the net it cuts. Merge when BL7q/BL7p decide that cut or a cheaper net certificate exists; until then the plan keeps refusing `trace_roll_on`. For: no slow-down on main for zero gain. Against: the piece code waits on a branch and may need a re-merge. Also queued: name the start-side leave (UseEndOffVertex in a mirror window) as its own row. | BL47, BL52d | — | Opus |
@@ -1158,6 +1159,7 @@ gap heal.
 | EC2 | correctness | Sampled decisions: list every place scx decides a side, a crossing, a coincidence or a classification from sample points (e.g. `scx-bodyq` side.rs's 7 fractions, `scx-boolean` faceface.rs and imprint.rs's 16, `scx-brep` check/radial.rs's 3, `scx-offset` revolved.rs's 9, `scx-check` cross.rs's 9). For each, say whether the samples only find a candidate that is then proved, or are the decision itself. Make the second kind certified, or refused when unproved, per the 12-01 rule. Also check, in the same pass, every tolerance compared with a quantity of other units (a speed or a squared distance read as a length, the pin's WR-51 and curve-check family). Estimates (mass quadrature, tessellation) are out of scope. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | — | — | Opus |
 | EC2b | correctness | EC2 inventory families 4–12 (sampled decisions still deciding a side, a sign or a nesting), each moved to a certified test or refused by name, plus the units mismatch in scx-num `extent3d.rs` (L² compared with L). Work counts before/after per family. From research by @N3MI. | EC2 | — | Opus |
 | EC2c | correctness | EC2b family 5: where `pcurve_of` fails, `on_support` records the traced pcurve with `run.bound()`, which is not proved; on fillets `report-peg-concave-chamfer-d2#3` the analytic and traced rails are 0.0116 apart at the same parameter against a reach of 3.5e-5. Decide the claim geometrically (the rail lies on its support within the reach, by a certified distance, not a same-parameter gap), or refuse by name. Possible wrong-body risk, so it comes first. Also family 4 (procedural offset gap field) and family 10 (parametric gap through feet correspondence, without the 1.3e8 unit cost). From research by @N3MI. | EC2b | — | Opus |
+| EC2d | perf | EC2c's certified rail gap on a net (`pcurve_edge_gap` through `on_support`) costs about 0.3M points per fallback call (872,712 over 19 t_fillets/replay calls, 1,890,483 over 18 bbench calls), and its second-allowance bound is loose (tee: 1.643e-5). Find where the points go and cut them without loosening any recorded bound. | EC2c | — | Opus |
 | EC3 | tests | Trigger matrix: the recurring edge cases (a notch or hole within 1e-5 of a seam, a pole or apex on a rim, a body far from the origin, faces flush or overlapping by the tolerance, a tangent contact at one point, a feature past an edge's end) as small shapes run through every scx operation, not only the one that reported them, so one operation's fix is guarded in all. Pairs with SE1, whose seam step covers the first case. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | EC1 | — | Sonnet |
 | SW1 | sweep | A rounded sweep path with a straight piece one tolerance long (1e-5) ends in an unnamed `Defect(Finish)`; 1e-7 is refused `Piece` and 1e-3 is truth. Build it to truth or refuse it by name; the ignored twin is in `ec3_matrix.rs`. Found by EC3 (from research by @N3MI). | EC3 | — | Opus |
 | SW1b | sweep | Probe twisted and shaped sweeps (rail.rs) across the same short-piece band as SW1 (1e-7..1e-3, floats around the zone, tiny arcs); any unnamed defect is built to truth or refused by name, reusing SW1's certified rail-edge lengths. | SW1 | — | Opus |
@@ -10948,3 +10950,480 @@ Times on one build host, as the test reports them:
 **Open.**
 - The grouping of pieces for long helices (with BO23f).
 - The 8 calls behind BO23e's wall.
+## XT12 measured (12-01)
+
+Branch `xt12`. The gate's test times (gate 100, main 55c9f46e: 6080 tests, 3739 s summed, the top 40
+2704 s; the gate's test phase is floored by its longest test, 186 s) and a profile of the slowest 20.
+Each test was run alone, built in the dev profile (line tables), under `perf record` at 31 Hz with
+DWARF call graphs; shares below are self time of the whole run.
+
+**Where the time goes, by test** (gate seconds; the profiled run's top self entries).
+
+| Test | Gate s | Hot paths (self share) | Kind |
+|---|---|---|---|
+| `algebra` laws' sampled parts (`de_morgan_in_a_box::part_2` 186, `associativity_of_union::part_{0,1,2}` 103/130/76, `partition_and_inclusion_exclusion_in_volume::part_7` 116, `commutativity_of_intersection::part_2` 112, `rigid_motion::part_{0,1,4}` 87/78/60, `commutativity_of_union::part_3` 75) | ~1000 | `Ser` (scx-mass `tseries`) 31-34%: `Ser::mul` 20%, `Ser::div` 8%; `Ivl` multiply 27-30%; the rest surface jets (torus 3%), Kronrod, curve hulls | One slow case per part: see the algebra sample below |
+| `seam_step` torus tube seam | 119 | interval 34% (`widening_tiny` 8%, `Ivl` multiply 11%, `point_times` 2%); `Torus::jet` 6.5%, `Torus::axes` 3.5%; Kronrod 5%; NURBS `eval_over` 9% | Kernel (mass enclosure on a torus) |
+| `seam_step` turned, kept, offset | 102/74/63 | interval 40-42% (`Ivl` multiply 17-19%, `widening_tiny` 13-14%, `point_times` 3-4%); `hull::blossoms` 9-10%; `Bernstein2::mul` 5% | Kernel; each test moves faces twice (a byte-for-byte determinism check) and measures at 1e-12 |
+| `drum` radial through holes | 104 | `Ser` 19% (`mul` 10%, `add` 4%, `div` 3%); interval 30% (`Ivl` multiply 8%, `widening_tiny` 6%); NURBS `jet_over` 7% | Kernel |
+| `api_cases` sphere-pole cap (BO25's) | 103 | `Ser` 46% (`mul` 26%, `div` 9%, `add` 6.5%, `sub` 3%); `Ivl` multiply 18%; memmove/memset 10% (880-byte `Ser` copies and zeroing) | Kernel; profiled only |
+| `api_cases` box face in a cylinder wall (and its lenient twin) | 75 + 78 | `<[f64]>::rotate_left` 64%, memmove 16%, `Band::push` 12% | Kernel defect (below), twin redundant |
+| `hole_rim` round, chamfer; `ellipse_rim`; `slant_rim` | 90/65/61/56 | interval 50-55% (`widening_tiny` 15-18%, `Ivl` multiply 13-15%, `product` 3-7%); blend-net `Ser::mul` 7-9%; mass `Ser::mul` 4-10% | Kernel |
+| `ec3_matrix` lofted neck; `shell_seam` drum | 69/69 | not profiled (out of disk on the profiling host) | |
+
+**By common hot path.**
+
+1. *The certified volume enclosure* (scx-mass): `Ser` arithmetic and the `Ivl` products under it. It is
+   the top path in every profiled test but the cylinder-wall union, and every test that judges a body pays it twice: the
+   contract (`scx_check::contract`) computes a certified volume and the test then asks `scx_mass::volume`
+   again at a tighter accuracy. `Ser::mul` walked its terms through the `powers` iterator and the
+   bounds-checked `at`; the zero-skipping already in it is what makes it O(n^4) only for full series.
+2. *Interval rounding next to zero* (scx-num): `widening_tiny`, the integer path for an end under 9e-293,
+   is 5-18% of self time wherever intervals straddle 0 (every such end is about 1e-300 from it), and it is
+   `#[cold]`/`#[inline(never)]` though it is on the hot path. The `Ivl` multiply itself is 7-19%.
+3. *The banded least-squares fit* (scx-nurbs `Band::push`): a pushed row, once rotated to all zeros, was
+   still shifted (`rotate_left` over 32 entries) column by column to the last column, so a fit of `m`
+   rows and `n` columns cost `O(m n)` shifts. The cylinder-wall union fits long pcurves (`least_squares_along`);
+   80% of its time was this.
+4. *The algebra sample*. The gate sets `SCX_ALGEBRA_SAMPLE=1` (XT7), which runs the cheapest case of
+   every (law, family). The families that hold a torus have only torus cases, and those take 45-167 s
+   each; every other sampled case takes under 1.1 s. Each slow part above is one such case:
+   `de-morgan turned/torus` 167 s, `associativity-union cyl/sphere/torus` 117 s (and `cyl/sphere/cone`
+   92 s, the one slow case without a torus), `volume-relations turned/torus` 106 s,
+   `commutativity-intersection turned/torus` 101 s, `rigid-motion intersection boxA/torus` 90 s,
+   `rigid-motion difference boxA/torus` 77 s, `associativity-union cyl/turned/torus` 73 s,
+   `commutativity-union turned/torus` 70 s, `rigid-motion union turned/torus` 45 s (timed alone with the
+   sample set, nine at once). Three of these end `Skip("ssi_pair")` after 45-90 s of work: a side is
+   judged (contract, volume, 1000 point classifications) before the next side's build is refused.
+5. *Oversized tests.* The lenient and strict twins of the cylinder-wall union run the same cases; the
+   strict twin is not ignored, so the lenient one asserted nothing more (78 s). `seam_step` builds each
+   move twice to compare bytes and measures volume at 1e-12.
+
+**Built here** (results unchanged, bit for bit).
+
+- `Ser::mul` and `Ser::recip` walk the coefficient arrays by index through a const table of each index's
+  degree and `ds` power. Every coefficient sums the same products in the same order (`self`'s terms,
+  then `b`'s, both in index order; a zero term is skipped as before), so every bit is the same; checked
+  by a throwaway test against the old forms over 20000 random series pairs with zero terms, tiny and
+  wide coefficients (not committed).
+- `Band::push` stops when the rotated row is all zeros. A later step would rotate nothing (its head is
+  zero) and shift zeros, so `R` and the right-hand sides are the same bits.
+- The lenient twins `a_box_face_a_hair_inside_a_cylinder_wall_unites` and
+  `a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice` are removed on purpose: their
+  `_whole` twins run unignored and assert every refusal the lenient ones did, plus no defect.
+
+Before and after, same host, each test alone, interleaved (instructions are user-space counts):
+
+| Test | Change | Instructions before | after | Wall s before | after |
+|---|---|---|---|---|---|
+| `api_cases` sphere-pole cap | `Ser` | 1.700e12 | 1.415e12 (-16.7%) | 121.8 | 115.3 |
+| `drum` radial through holes | `Ser` | 1.318e12 | 1.207e12 (-8.4%) | 74.1 | 78.3 |
+| `algebra` `commutativity_of_union::part_3` (sampled) | `Ser` | 1.139e12 | 1.006e12 (-11.7%) | 53.5 | 70.2 |
+| `api_cases` cylinder wall (`_whole`) | `Ser` + `Band` | 0.693e12 | 0.061e12 (-91%) | 56.6 | 6.0 |
+
+The host carried a load of about 50 on 24 cores throughout, so the wall times of the `Ser` rows are noise
+(the instruction counts are not); the wall test's 56.6 s to 6.0 s is the `Band` fix. With the lenient
+twin gone too, the gate loses about 150 s of test time on that pair alone. No work is added anywhere.
+
+**Proposed rows.**
+
+| Row | Scope | Target tests | Depends on | Model |
+|---|---|---|---|---|
+| XT12a | The algebra laws build every side before judging any, so a case refused `ssi_pair` skips without the 45-90 s of judging; a judged side that fails before a later side is refused still fails (judge the built sides, then report the refusal) | `rigid_motion::part_{0,1}` (-77/-90 s of their wall time), any refused torus case | none | Sonnet |
+| XT12b | The sample's torus families: rank cases by measured cost or give the torus families a case set the sample can afford (a torus against one box), so no sampled part is over ~30 s; the full sweep keeps every case | the nine slow sampled parts (~900 s summed; the gate's floor from 186 s to the next test, ~119 s) | XT12c helps | Opus |
+| XT12c | `widening_tiny` on the hot path: drop `#[cold]`/`#[inline(never)]` (measure), or a shorter exact form for the common end near 1e-300, bit for bit against the current one over its whole range | seam_step (13-14%), hole_rim/ellipse_rim/slant_rim (15-18%), drum, algebra | none | Opus |
+| XT12d | The tests judge one certified volume, not two: `holds`/`judge` take the volume the contract certified when its accuracy is enough, or the contract takes the asked accuracy | algebra, api_cases, drum (est. 20-40% of each, the second enclosure) | none | Sonnet |
+| XT12e | The blend net's own `Ser` (scx-surface `blend::net::ser`) gets the same index walk as scx-mass's | hole_rim, ellipse_rim, slant_rim (7-9% self) | none | Sonnet |
+| XT12f | `Ser` by reference and sized to its degree (no 880-byte copy and zeroing per operation: memmove/memset 10% on the sphere-pole test) | api_cases sphere pole, drum, algebra | none | Opus |
+
+Open: the lofted-neck and drum-shell offset tests were not profiled; `seam_step`'s double build (a
+determinism check) could move to one small case.
+
+## BL47b as built (12-01)
+
+**What landed.** The roll-on past a smooth seam is built as a second piece (`trace/roll_on.rs`). Where a run's rail crosses a G1 seam of its support onto an earlier round (a certified smooth leave that `cut_at_seam` does not keep as an end), the plan no longer refuses at once:
+- **Trace.** The piece runs on the run's own spine and its stations. Its supports are the next link's: the face the two runs share (the front plane) and the round across the seam. Its first ball is solved at the crossing t\* (the middle of the leave's certified window) from the run's feet there, and must be the run's own ball there within the tolerance and the stations' bounds. It is then marched to the chain's join and must reach it with both rails on their faces. Otherwise it is `None` and the call is refused by name (`trace_roll_on`, Display now "the roll-on piece is not built"). This is the pin's order of work (`ProcessRollOver` in `blend/recovery.rs`, `blend/tangent_rollover.rs`): split at the crossing, swap the support across the seam, retrace from the crossing. It is written as one more traced run, not as an edit of the run.
+- **Plan** (`plan.rs`). The plan does not march. It finds the next run (the link on the face across the seam with an edge at the join, `roll_on::next_of`) and records a `Seam` (run, next run, crossing, seam edge, piece index after the runs); no next run is `trace_roll_on`. `seam_ends(i)` tells geom which end of a face is a seam end.
+- **Lazy piece** (`geom::chain_faces`). The piece is traced only after every run's face of the chain is built, so a chain refused at one of its own faces never marches past its seams. A piece that does not reach the join is `GeomError::RollOn`, carrying `trace_roll_on` by name. `chain_faces` also hands insert each face's blend (the piece's is its own).
+- **Geom** (`geom.rs`). A seam end is `FaceEnd::Seam { vertex, rib }`: the section at t\*, made at the join vertex. Both rails of the run end at t\* there. The capped-end and run-out handling are skipped on a seam end. The plane, pole and net sections all take it.
+- **Insert** (`insert.rs`). The run's and the piece's seam ribs are one edge, shared through `shared(join, SEAM_RIB)`. The piece's new vertices are keyed at the join. Its rails are spliced into their supports' loops at the one gap whose ends match (`splice_piece`), not put in place of the old edge. The old edge's other use is re-ended by the existing `reend`. A loop with no such gap, or two, is `InsertError::Loop`.
+
+**Decisions.**
+- *The piece is its own run, not an extended run.* For: the stations, march, proofs and bounds are the trace's own, unchanged, and a piece that fails any of them is refused, never guessed. Against: one more face per roll-on, and the seam rib is an extra edge where the pin would have one face across the crossing. Its continuity there is G1 by construction (one ball at t\*), as the pin's two segments are.
+- *t\* is the middle of the certified window.* For: the window is BL47's proof bound, so any point in it is the crossing within that bound. Against: the seam rib sits up to half the window from the true crossing. The window is within the tolerance by BL47's proof, so the body is within it too.
+- *The piece is traced last, in geom, not in the plan.* For: the plan only names the next run, and a call refused at any run face costs what it did before. Against: a piece's march failure now surfaces from `faces` (as `GeomError::RollOn`, same name) rather than from `plan`.
+- *Seam keys at the join.* For: the piece then meets the next link at the join's own ribs and corner, so the chain's join code is unchanged. Against: the join vertex keys two rib slots (`None` and `SEAM_RIB`). `SEAM_RIB` is `usize::MAX`, clear of every corner slot.
+
+**Adversarial check.** BL47 kept the guard because the fence alone sent 1207 ×2 and every-block to a wrong body: the round was cut by the round as an end face at the seam. Here the seam is never an end face: the run ends on a section shared with the piece, and the piece must reach the join on the next link's own section. The three calls that now pass the roll-on stop later, in geom. The stop is the far end of the next link's run (1207's edge 8, every-block's edge 8): a cut by a face that meets a net round off its section plane (rails end at 0.72 vs 0, and at 3.33 vs 1.95). Before merging main this was `geom_rib_needs_general`. After the merge it is `geom_rib_trace`, raised in `cut_between`, which seam ends never reach. That is BL7n/BL7p's end cut, not the roll-on. A made part (below) also shows a case this row does not cover. A chain whose round's axis runs oblique to the front plane has a mirror window where the chain leaves the round at the run's start, onto the next wall. The trace calls that end a plain join, though its two sections differ by 0.92. The body fails `finish` (`UseEndOffVertex`), so it is refused, but by the check and not by name. A start-side leave is new trace work (Open).
+
+**Sources.** The pin's `ProcessRollOver` (`blend/recovery.rs`), `blend/tangent_rollover.rs` and `blend/fillet_tangent_rollover.rs`, for the order of work only. Varady et al. and Hoschek-Lasser on rolling-ball blends, for the ball keeping contact with the tangent continuation across a G1 seam. No other kernel's source was read.
+
+**Results** (`t_fillets`, causes from the outcome lines; pin volumes are for comparison only).
+| call | before | after |
+|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` (pin V 49712.428155) | `trace_roll_on` | `geom_rib_trace` at the far end cut (BL7n/BL7p), before the piece is traced |
+| `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3` | `trace_roll_on` | `geom_rib_trace` at the far end cut (BL7n/BL7p), before the piece is traced |
+| `1207-...-partial-chain#3` (the pin refuses) | `trace_roll_on` | `trace_roll_on` (no next link) |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` (pin V 13992.239485) | `trace_roll_on` | `geom_rib_trace` at the far end cut (BL7n/BL7p), before the piece is traced |
+| `report-peg-concave-round*-then-front-round*` ×2 | `trace_roll_on` | `trace_roll_on`: no link of the chain runs on past the join on the round, so there is no next run to roll on to |
+
+`t_fillets` re-blessed after merging main: only the 6 lines above changed in `fillets_count.txt`, all unsupported before and after (160 built truth, 102 unsupported). `t_blend_replay` re-blessed after merging main: the roll-on is never entered (0 calls), so the code here is inert there. Two lines were stale on main and are re-blessed: `ladder_012` (`trace_blend` to `geom_rib_needs_general`) and `ladder_021` (`trace_tangent_end` to `trace_folds`).
+
+**Work counts** (throwaway prints at `plan::roll_on` and at the piece's march, removed). On main both are 0: every smooth leave not kept as an end was refused.
+- `t_fillets`, as first built (piece marched in the plan): 6 entries, 3 pieces marched (109, 129 and 896 rail spans), all on calls still refused later. With the piece traced last in geom: 6 entries, 0 marched. The three calls stop at the next run's own face, the first face geom builds, before any piece.
+- `t_blend_replay`: 0.
+- Time (`t_fillets`, back to back on one host, after merging main 738c9875): main 91.5 s and 87.5 s, this branch 177.7 s and 154.3 s. The march is not the cost. The three calls now reach geom, and the next run's face (edge 8: its net certified, then the far-end cut that fails, BL7p) is built first and takes the time: 1207 alone 4.6 s on main and 32.2 s here, every-block alone 6.7 s on main and 239 s here, the profile all in the net's interval series (`Ser` products). That face is the stop itself and needs the net it cuts, so it cannot be decided more cheaply before. It is BL7p's cost on calls that now get that far; BL7p (or a cheaper net certificate) removes it.
+- bbench `--no-pin fillet chamfer`: 0 entries, so its outcomes (59 built: chamfer 27, fillet 32 with 6 refused, none wrong) cannot change.
+
+**Tests.**
+- New `crates/scx-blend/tests/roll_on.rs` `a_front_edge_rolls_on_from_the_seam_crossing_to_the_join_on_the_round`. A prism's oblique wall top edge is rounded r 3, the round given as NURBS, and the front plane's chain (top edge, round edge, wall edge) asked r 1. It checks four things. The run before the seam ends on the same section the piece starts on. In closed form, that section's ball touches the front plane (y = 0) and touches the top on the seam line (z = 10, on the T/R tangent line within 1e-4). Its rib ends are √2 apart, a quarter circle of radius 1. The piece ends on the next run's own section at the join.
+- No test removed or changed.
+
+### Open
+
+- **BL7p** (net end cut off the section plane): the three built pieces' calls stop there.
+- **Peg ×2**: BL52d is merged, but no link runs on past the join on the round. The piece would have to close where the round vanishes (BL52d's tangent close) rather than meet a next run. That is a follow-up row on this piece.
+- **Start-side leave**, new trace work: a run whose ball leaves its support at its start, the mirror of the roll-on. On the made part above, the trace calls it a plain join and the body is refused at `finish`.
+
+## BL47d as built (12-01)
+
+**What landed.** A net round's end cut by an end face that touches one of its supports at the rail's end is refused by name before the net is built: `GeomError::TangentEnd { edge, face, support }`, `geom_tangent_end` (Unsupported), in `geom::touching`, called on the net branch of `face()` only. For each `Cut` end and each rail it takes the rail's foot on its support at the run's end, inverts it on the end face (one inversion per rail and cut end), and refuses when the foot lies on the end face within the run's reach (`4·tol + bound`) and the two tangent planes there are within `NEAR_TANGENT` (sine 1e-3). A foot the inversion does not find is not taken as touching: the cut decides as before. Exact rounds (`on_round`) are not touched.
+
+**Pin first.** The pin marks this end topologically: `fillet_corner/topology.rs` sets `set_tangent_end` at a mixed-convexity corner where the rail's side edge is tangential, and `p5.rs` (`calc_fillet_int_side_face`) then builds the end rib with `tangent_end_rib` (`sm_TangentEndRib`), solved from the tangent end outward, instead of intersecting the round with the end face. scx has no tangent-end rib (BL7q Open 1), so the end is refused by name, which 04 §1 asks for in place of an Unknown. The trace-level `trace_tangent_end` is a different case (the edge's own two faces meeting tangentially).
+
+**Why this end, measured.** On BL47b the three calls that pass the roll-on stop at the next run's face (edge 8), whose far end is cut by the end face. Throwaway prints there (removed): the rail on the round ends on the end face (foot within 4e-13 mm of it) with the planes' sine 1.2e-7 and 6.1e-7 (1207, two calls) and 6.9e-7 (every-block); the other rail's end reads 0.66 and 0.87. The net (6.5 s and 13.7 s for 1207, 40.3 s for every-block) and the failing SSI cut (1.5 s, 3.7 s, 193 s) are both spent before the cut fails at the tangent end. Over the whole of `t_fillets` the check took 64 readings: the four under 1e-6 above plus 5.0e-8 (`report-peg-front-curvature-round-r2`), and the nearest other reading 0.28. The threshold 1e-3 sits between, three decades from each side.
+
+**Decisions.**
+- *Refuse by name before the net, not after.* For: the net and the cut are the cost (BL47b's 239 s every-block), and both are spent on an end that the cut cannot trace; the pin does not intersect there either. Against: a near-tangent end that the general cut could have traced is refused. None in the corpus: every reading is under 1e-6 or over 0.28, and every call under 1e-6 was refused before too (`geom_rib_trace` or `geom_rib_needs_general`).
+- *Geometric, not the pin's topology.* For: one inversion per rail and end, on what geom already has; the pin's flag needs the corner's convexity classes, which scx's plan does not keep per end. Against: a threshold where the pin has a flag. The corpus readings stand seven decades apart from it on the touching side and one on the crossing side.
+- *Net branch only.* For: the exact round's end curves are closed form (`on_round`), with no trace to fail. Against: an exact round touching its end face is not read here; its end curves are closed form and its cut is not traced.
+
+**Adversarial check.** Could the check refuse a call that builds? It reads only on the net branch at a `Cut` end, and refuses only where the foot is on the end face and tangent. Every call it refuses in `t_fillets` was refused before by the end cut (four `geom_rib_trace` after merging main, one BL7n `geom_rib_trace`); no built row changed outcome (160 built truth before and after), and `t_blend_replay` does not change. Could it miss the slow case? It would then fall back to BL47b's cost, not a wrong body. The 1207 partial chain and the peg ×2 stay `trace_roll_on` (refused in the plan, before geom).
+
+**Results** (`t_fillets`).
+| call | main | BL47b | BL47d |
+|---|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3`, `-r0-5#3` | `trace_roll_on` | `geom_rib_trace` | `geom_tangent_end` |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | `trace_roll_on` | `geom_rib_trace` | `geom_tangent_end` |
+| `report-peg-front-curvature-round-r2#3` | `geom_rib_trace` (BL7n) | same | `geom_tangent_end` |
+| `1207-...-partial-chain#3`, `report-peg-concave-round*` ×2 | `trace_roll_on` | `trace_roll_on` | `trace_roll_on` |
+
+Built rows: unchanged in outcome and volume; their work counter (`w=`) rises by 4 on five net-round rows (the check's budget charges). `fillets_count.txt` re-blessed: the 4 lines above, and 7 lines stale on main (`1213-round-end-circle-of-bent-tube#3` and six `15858-*-rim#4`, `trace_rail` to `trace_at_seam`, which main itself reports). `t_blend_replay` re-run with bless: no change.
+
+**Time** (`t_fillets`, dev profile, one shared build host under other load, so whole-run times swing; per-call scx times from a throwaway timer in the harness, removed). bl47b's behaviour is this branch with the check switched off by a throwaway environment switch (removed).
+| | main | BL47b | BL47d |
+|---|---|---|---|
+| whole run, pair 1 | 89.8 s, 77.3 s | 230.3 s | 98.5 s |
+| whole run, pair 2 | 162.1 s | 169.8 s | 103.1 s |
+| every-block, scx | 16.0 s | 153.0 s | 16.8 s |
+| 1207 #3, scx | 7.7 s | 30.8 s | 9.9 s |
+| 1207 r0-5 #3, scx | 2.9 s | 21.8 s | 4.7 s |
+| peg front curvature, scx | 0.13 s | 0.13 s | 0.04 s |
+| sum of all calls' scx time | 603 s | 629 s | 545 s |
+
+**Work counts** (throwaway prints, removed). The check reads 64 times over `t_fillets` (one inversion each) and refuses 4 calls. On the refused calls it removes the net (work 3164 and 6486 for 1207, 22511 for every-block) and the failing cut. The 1207 and every-block calls keep about 2 s more than main: the plan, BL47b's roll-on entry and the runs' faces built before edge 8.
+
+**Instructions (perf stat, release, back to back with main `b291c5f0`).** `geom::chain_faces` now readies every run's face and reads all tangent ends before building any (`ready` / `tangent_end` / `build`), so a refused chain builds no face. every-block#3 131.13G vs main 131.12G; 1207#3 66.42G vs 66.41G; 1207-r0-5#3 30.87G vs 30.87G; whole `t_fillets` 7255.1G vs 7256.7G. The case gaps are under 0.03%, i.e. noise, so the loaded-host seconds above were load, not added work.
+
+**Tests.** No scx-blend test added: the cases are the four `t_fillets` rows above, pinned in `fillets_count.txt`. No test removed or changed.
+
+### Open
+
+- **Tangent-end rib** (BL7q Open 1): the pin's `sm_TangentEndRib`, solved from the tangent end outward. With it, the four calls above get past their far end; 1207 ×2 and every-block then reach the BL47b roll-on piece.
+- **Start-side leave** (from BL47c, not built here). On the made part (an oblique prism wall, top edge rounded r 3 as NURBS, front chain r 1, mirror profile) the body is refused at `finish` (`UseEndOffVertex`, 0.92 mm and 0.97 mm). A check that the two runs' rail ends meet at each plain join, and the roll-on piece's at its join, found every join within reach on that part: the two sections do not differ at the traced rails. The gap arises after the trace, in the faces or in insert, and is not yet placed.
+
+## BL23 as built (12-01)
+
+Row BL23: full rounds where rails meet, and law-curve intersection. Code in `scx-blend`
+(`plan.rs`, `trace.rs`); truth in `crates/scx-blend/tests/full_round.rs`, replay rows in
+`t_blend_replay` (`blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them`, 12 rows).
+
+**What was already there.** Most full rounds were built before this row. BL33's `Insert::consume`
+already removes a face whose one loop is two coincident edges and merges the rails with the certified
+`curve_curve_gap`. The slab half cylinder (`a_slab_top_rounded_from_both_sides_is_a_half_cylinder`),
+the pin's 14 x 6 bar rounded on two or four edges, the 6 x 6 post rounded to a cylinder, and the
+over-size refusal (`TooLarge`) all built to their closed forms at main. The pin's #19502 wall
+built with two plates at every radius and with one plate at r = 0.25.
+
+**The gap.** The #19502 wall on one plate at r = 0.4999 and 0.5 was refused
+`Unrolled { Leaves, Cap }`. The lower round (the wall's own edge, x 0..50, z = 9) ends on the plate's
+side x = 0. Its rail on the front face y = 0 (which the plate's front shares) runs on past the vertex
+for the trace's run-on reach, 3r. For r >= 1/3 that reach passes the plate's far side x = -1, so the
+rail left the front face onto x = -1. That face does not hold the vertex, so plan pushed
+`Overflow::Leaves`, and the crease's line cap refused because the rail's crossing of the end plane is
+not on an end-face edge. At r = 0.25 the run-on stays on the front face, the rail runs out, and
+BL35's run-out end builds it.
+
+**What the pin does.** `fillet_brep_pieces_along` (`BL/fillet_geom/p1.rs:2518`, #19502) splits the
+longer rail where the fillet B-rep splits it and certifies the coincident pieces by
+`coincidence_bound`. The run-on past the plate is not an issue there, because the pin's end is cut
+against the end face before its leave test.
+
+**What scx does.** One rule in `plan`, using BL35's existing end, applied only where the existing
+route refuses. A non-smooth leave whose face does not hold the edge's end vertex `v` is past its end
+face (`Plan::beyond`) when all of these hold:
+- the leave lies past `v` along the spine;
+- `v` has the run-out end's shape (`runout::end_face`): two other edges, each between one support and
+  one non-support face `F`;
+- `F` is a plane;
+- the leave point lies on the far side of `F` by more than its bound plus the tolerance, and the
+  edge's middle lies on the near side by more than the tolerance.
+
+The rail is on its face from the vertex to the leave, so it crosses `F` first (intermediate value
+theorem). Such a leave stays an `Overflow::Leaves` on the first try, so BL16's roll or crease keeps
+every blend it builds, at its old cost. Only if that refuses the leave (`Unrolled`) does `blend_once`
+re-plan with `plan_run_out`, where `Trace::run_out` sets that rail's end to `RunsOut` at the bracket's inner end. `end_at`
+then classifies the end as `RunsOut`, and geom's certified `runout::crossing` finds the cut, or refuses
+by name (`GeomError::RunOut`). Insertion needed nothing new: BL33's consume merges the coincident
+portion of the two rails (z = 9.5, x 0..50) and leaves the top rail's x -1..0 portion on the plate's
+front.
+
+**Law-curve intersection.** The pin's `SurfaceIntersector::do_law_intersection` (the old system's
+offset-surface spine trace with a `FilletLaw`) is not ported. In scx it is the certified trace with
+`EdgeLaw` (BL17, `tests/law.rs`): one implementation per case.
+- For: one trace, certified spans, and no second, uncertified tracer to keep in step.
+- Against: the pin's span-splitting heuristics (ratio 2.7) are not reproduced, so a law curve's knot
+  layout differs from the pin's.
+- Open: none known. A law case the trace refuses is a BL17 gap, not this row's.
+
+**Decision: plan rule versus a run-on reach cut at the end face.**
+- For the plan rule: the change is local and closed form. It reuses BL35's certified crossing, and it
+  touches only leaves that were overflows.
+- Against: it relies on a planar `F`. A curved end face still overflows and is refused by name, as
+  before.
+- Against: it is a first-try-then-fallback pair, which 04 §1 discourages: one implementation per case.
+  Ruled by the coordinator 12-01. A first version ran the run-out at once, which moved 6 pocket-rim
+  t_fillets cases that the roll or crease builds onto the run-out, three of them at 2-14% more work. The
+  roll goes first so those keep their route and cost. Both routes are certified or refuse by name, so
+  the order changes cost, not correctness.
+- Against: a refused case pays for the failed roll or crease and a second plan before the run-out.
+- Alternative rejected: shortening the trace's reach would change every run-out's trace, which is added
+  work on unchanged cases.
+
+**Certification.** A newly run-out end is Certified by `runout::crossing` (scan and bisection, with
+`invert_within`) or refused by name. There is no Unknown tier.
+
+**Measured.**
+Roll first, run-out only where the roll/crease refuses (Leaves overflow past a plane end face). Release, against main 243225b9: t_fillets 179 built, work identical on every case; t_blend_replay 239 existing rows identical outcome and work, the 12 #19502 rows build (work 108-210); scx-blend nextest 279 passed; clippy clean.
+
+**Tests.**
+- Added in `full_round.rs`, each checking solid, contract, volume and area to closed form, face count,
+  and bit-equal repeat:
+  - `a_wall_on_one_plate_rounded_apart_has_rails_on_its_front`
+  - `a_wall_on_one_plate_rounded_nearly_full_runs_out_on_the_plate`
+  - `a_wall_on_one_plate_rounded_full_is_a_half_cylinder_whose_rails_meet`
+  - `a_wall_between_two_plates_rounded_full_is_a_half_cylinder`
+  - `a_bar_rounded_on_four_edges_to_half_its_width_has_half_cylinder_ends`
+  - `a_bar_rounded_on_two_edges_to_half_its_width_has_one_half_cylinder_end`
+  - `a_square_post_rounded_on_all_four_edges_to_half_its_width_is_a_cylinder`
+  - `a_round_past_half_the_bar_s_width_is_too_large`
+- Replay: 12 rows of #19502 added to `t_blend_replay`.
+- None removed or weakened.
+
+Sources: the pin (`p1.rs:2518`, `blend.rs` #19502, kernel `tests.rs`
+`fillet_consuming_a_side_face_makes_a_full_round`, `law_radii.rs`, `surface_intersector/p4.rs`). The
+truth is closed form (Pappus sections, (1 - pi/4) r^2 per unit length).
+
+## XT12c as built (12-01)
+
+Branch `xt12c` from main 13ecbc72. Row XT12c (80 XT12 measured).
+
+**Why `widening_tiny` was hot.** Every `Ivl` operation ends in `Ivl::checked`, which widens both ends
+(`round_down`, `round_up`). An end within 9e-293 of 0 took the integer path. Such ends are common: an
+interval that holds 0 has ends about 1e-300 from it, and every product or sum with such an end makes
+another. The profile of `hole_rim`'s round test shows the calls coming from `checked` under `Ivl` add and
+multiply, mostly in the blend net's `Ser` arithmetic (scx-surface `blend::net::ser`) and in `Ivl::mul`.
+Calls counted with throwaway counters (not committed), each test run alone; the counts are lower bounds,
+read at the last power of two of all calls:
+
+| Test | Widenings | Tiny ends (integer path) | Share tiny | Ties (see below) |
+|---|---|---|---|---|
+| `hole_rim` (3 tests) | >= 3.4e10 | >= 5.1e9 | 15% | 3.2e6 (0.06% of tiny) |
+| `seam_step` turned across the drum seam | >= 1.7e10 | >= 2.5e9 | 15% | 6.4e6 (0.25%) |
+| `drum` radial through holes | >= 8.6e9 | >= 4.1e8 | 5% | 1.3e6 (0.3%) |
+
+The integer path cost about 101 instructions a call as a cold, out-of-line call (two significand
+splits, a 64x64->128 product, two rounded shifts through a closure, five range checks). Inlining it
+(dropping `#[cold]`/`#[inline(never)]`) saves only the call: 81 instructions a call in a micro
+benchmark over ends 1e-300 to 4.8e-298 (20.5M calls, instructions counted).
+
+**Built: a scaled floating form** (`widening_scaled`, inlined, about 8 floating operations and one
+compare; 19 instructions a call in the same micro benchmark, against 101). For `0 < a < 9e-293`:
+`p = (a 2^600)(WIDEN_REL 2^474)` is the product in units of the subnormal grid `2^-1074`, rounded to 53
+bits; `n = (p + 2^52) - 2^52` rounds it to an integer, ties to even; `(WIDEN_ABS 2^600 + n 2^-474)
+2^-600` is the sum with 1e-300 rounded once and scaled back. Every scaling is by a power of two with
+nothing subnormal, so it is exact and commutes with rounding. The one double rounding is `p` itself: the
+exact product and `p` round to the same integer unless `p` is exactly a half-integer (rounding is
+monotone and every half-integer under `2^52` is a double). That case returns `None` and the integer form
+(`widening_tiny`, kept `#[cold]`, now truly cold) answers. Ties are rare where the ends are hot (the
+table: 0.06-0.3% of tiny ends) and common only in the top binades under 9e-293, where `p`'s own grid is
+half a unit.
+
+*Decision (proposed ruling): the scaled form, not dropping the attributes.* For: 5x fewer instructions
+a call than the integer form, 4x fewer than the integer form inlined; same bits by construction and by
+test; no new tolerance. Against: a second form beside the integer one (kept only as the tie fallback and
+the test's reference), and a reader must follow the scaling argument. Adversarial check: a double
+rounding is the only way such a scaled form can differ; the tie test catches the first rounding's, the
+second rounding is a single IEEE add at scale; `+ 2^52 - 2^52` could be broken only by fast-math or
+reassociation, which the workspace bans (`algebraic_*` disallowed, no fast-math); FTZ/DAZ modes would
+break the integer and floating forms alike and are never set. The wasm32-wasip1 run passes the same unit
+tests. Considered and left: an exact error term (Dekker split, or FMA, which needs hardware FMA or a
+slow software one) to resolve ties in floating point too; the ties are too rare to pay for it.
+
+**Bit for bit.** `the_scaled_widening_is_the_integer_one_bit_for_bit` (new, scx-num, 0.4 s): on every
+binade from the subnormal ones (biased exponent 0) to 9e-293's (52), 20000 random significands each plus
+both ends, the first 4095 subnormals, and densely at both roundings' ties: the 17 doubles around each
+product `m + 1/2` and each `(2k + 1) 2^24` (half of 1e-300's grid), 64 targets a binade of the product,
+plus 256 consecutive half-integers near the hot ends 1e-300 to 1e-290. Each case asserts the scaled form
+(where it answers), `widening`, and the integer form equal the IEEE expression `a 2.3e-16 + 1e-300`
+bit for bit, that a refusal is only a half-integer `p`, and that refusals were met. The existing
+`the_widening_is_the_expression_bit_for_bit` passes unchanged. A throwaway check over 10.6M random ends
+(200000 a binade) found no difference (1.7% refused, all in the top binades). No looser bound anywhere:
+the widening's value is unchanged for every input.
+
+**Before and after** (same host, same build profile, instructions in user space counted on the
+performance cores only, the binaries pinned there; each binary run alone, 2 test threads; wall times are
+noise on a loaded host):
+
+| Test | Instructions before | after | Change | Wall s before | after |
+|---|---|---|---|---|---|
+| `hole_rim` (3 tests) | 2.493e12 | 2.074e12 | -16.8% | 239 | 217 |
+| `ellipse_rim` (3 tests) | 1.382e12 | 1.053e12 | -23.8% | 130 | 123 |
+| `slant_rim` (3 tests) | 1.530e12 | 1.198e12 | -21.7% | 115 | 83 |
+| `seam_step` (4 tests) | 5.323e12 | 4.692e12 | -11.9% | 336 | 340 |
+| `drum` radial through holes | 1.218e12 | 1.168e12 | -4.1% | 102 | 146 |
+
+`hole_rim`'s drop matches the counts: 5.1e9 tiny ends at about 82 instructions saved is 4.2e11. No work
+is added on any path: the non-tiny ends take the same expression as before, and a tie costs the scaled
+attempt (about 19 instructions) on top of the integer form, on 0.06-0.3% of tiny ends.
+
+**Tests.** Added: `scx_num::interval::tests::the_scaled_widening_is_the_integer_one_bit_for_bit`.
+None changed or removed.
+
+**Checks** (main box, on the branch): fmt clean; clippy `-p scx-num --all-targets -D warnings` clean;
+full nextest of scx-num, scx-mass, scx-surface, scx-blend, scx-boolean, scx-offset: 2101 passed, 26
+skipped; full scx-difftest: 567 passed, 1 skipped; wasm32-wasip1 `cargo test -p scx-num --lib`: 245
+passed, 4 ignored, rc 0; `xtask lint` clean.
+
+**Pin.** The pin (`sm_Up`/`sm_Dn` in the fork) writes the expression; scx's integer form (80's interval
+move) was already a deviation for speed with the same values. This keeps the values and the deviation's
+purpose and only shortens it.
+
+Open: none for this row. The `Ivl` multiply itself (7-19% in XT12) is untouched.
+## XT12a/d as built (12-01)
+
+**What the two rows could and could not do.** Measured with a local probe (not committed) on
+`rigid_motion::part_0` (sample 1): its one slow case, judged and then refused `ssi_pair` on the other
+side, spends 121.8 s in `scx_check::contract`, 30.8 s in the volume estimate and 30.9 s in the area
+estimate (1000 point classifications: about 4 s).
+
+- *XT12a as written saves nothing without weakening a check.* A side that is built and judged before
+  its partner is refused can still fail; the row itself requires that verdict to stand, and it needs
+  that side's whole judging (contract, measure, points). The case therefore costs the judging of the
+  built side whichever order the sides are built in. Skipping that judging when the partner is refused
+  would be a weaker check, so it is not done. What is done instead keeps every verdict and cuts the wall
+  time: the two sides of `equiv` and of the rigid-motion case are built and judged side by side
+  (`built_pair`), and the results are read in the old order (a failure of the first side, else of the
+  second, else the first refusal).
+- *XT12d as written is not available.* The contract keeps only a sign certificate per shell: for the
+  slow body its enclosure is 67 wide against a volume of 149 (the sign stops at "excludes zero"), so
+  `holds`/`judge` cannot take their volume from it; the estimate at 1e-9 (error 1.7e-6 absolute) is
+  what the assertions compare. Making the contract refine to the asked accuracy is a library change
+  (a different `outward` stopping rule, and the refinement to 1e-9 is more work than the 30.8 s it
+  would save: not measured). Not done; open. `api_cases`'s `holds` and `drum` are unchanged.
+- *What is built instead (tests only, `crates/scx-boolean/tests/algebra.rs`):* `judge` runs the volume
+  estimate and the area estimate on two scoped threads while the contract runs on the calling thread;
+  the verdict is read in the old order (contract, volume, area, then the points, which still follow
+  a passing contract). Instead of the 184 s of contract + volume + area in turn, the judged body costs
+  the contract's 122 s.
+
+**No check is weaker.** Every call that was made is still made, with the same arguments, on the same
+bodies, and each verdict is read in the order it was before: `judge` returns the contract failure first,
+else the volume's error, else the area's, else the points' (a `classify_unsupported` skip or a wrong
+point); `equiv` and the rigid-motion case return the first side's failure, else the second's, else the
+first refusal; `same` compares the same measures. The only differences are work, not verdicts: on a body
+whose contract fails, its volume and area are now also computed (and discarded; the failure reported is
+the contract's as before), and on a case whose first side is refused, the second is built and judged as
+it was. No assertion changes from fail to pass: nothing was relaxed, and no test was changed or removed
+(the file's tests, helper signatures and case lists are as before). Checked: the sampled
+`coverage` lines of `de_morgan_in_a_box::part_2` (2 asserted, 0 unsupported) and
+`rigid_motion::part_1` (3 asserted, 2 unsupported `ssi_pair`) are identical on main and here.
+
+**Measured**, same host, `SCX_ALGEBRA_SAMPLE=1`, test binaries alone and interleaved (instructions are
+user-space counts, both core types summed; the host carried other builders' jobs):
+
+| Test | Instr. main | Instr. here | Wall s main | Wall s here |
+|---|---|---|---|---|
+| `rigid_motion::part_0` | 1.268e12 | 1.383e12 | 197 | 133 |
+| `rigid_motion::part_1` | 2.150e12 | 1.827e12 | 164 | 103 |
+| `de_morgan_in_a_box::part_2` | 5.818e12 | 4.409e12 | 396 | 103 |
+| `associativity_of_union::part_1` (run 1 / run 2) | 3.521e12 / 2.513e12 | 2.010e12 / 2.332e12 | 237 / 112 | 113 / 53 |
+| `commutativity_of_intersection::part_2` | 2.872e12 | 2.678e12 | 148 | 56 |
+| whole `scx-boolean` nextest (485 tests, all pass) | | | 353 | 265 |
+
+The instruction counts of the same binary moved by 40% between two runs (`associativity_of_union::part_1`
+on main: 3.52e12 then 2.51e12), so the instruction column shows no added work but cannot resolve
+less than that; the calls made are the same by construction. The wall times are the result: the slowest
+parts fall by 30-75% and the nextest by 25%. Under the nextest the slowest tests are now
+`api_cases` sphere-pole (263 s) and `drum` (217 s), which this change does not touch.
+
+**Proposed rows.** XT12d is replaced by XT12g: `contract` takes an asked volume accuracy (or returns the
+volume enclosure it reached with its width), so a test can judge one certified volume; do it only if the
+refinement to the asked accuracy costs less than the 31 s estimate it removes (measure on the slow
+torus body first). XT12a's skip of judging is not taken: it needs a ruling that a refused case's built
+side need not be judged (a weaker check).
+
+Checks: `cargo fmt --check` and `cargo clippy -p scx-boolean --test algebra -D warnings` clean; `xtask lint`
+passed; full `cargo nextest run -p scx-boolean` (SCX_ALGEBRA_SAMPLE=1, as the gate runs it) 485 passed.
+Only tests changed, so no difftest.
+
+## EC2d as built (12-01)
+
+Wip, time-boxed (1.5 h). One change, in `scx-surface`'s gap search on a NURBS support
+(`gap/nurbs.rs`, `PcurveOnNurbs::over`).
+
+**Where the points went.** Measured with a throwaway probe (not committed) on every `within` call:
+- t_fillets + replay: 19 calls, 872,712 points, 29.9 s of search. bbench elliptic rims: 33k-121k points
+  each, 1-5 s. The tee (cylinder support): 282,589 points at the first allowance, then 64,029 (fails)
+  plus 251,623 at the second.
+- The true gap is about nought on most calls (lower end 0 to 1e-9), but each proved upper bound ends
+  just under the allowance: the search stops only when the bracket decides. The piece bounds stay
+  loose because `C''` (the row's second derivative) is enclosed by the basis form over the piece. On
+  an elliptic rim's 13,259-knot row, a `C''` of about 6 is enclosed as 2.7e5 on a piece a tenth of
+  its span, while `S(p)''` is enclosed within 1-300.
+- Seeding is not the cost. Cutting at the knot union only, or at the pcurve's knots only, moved the
+  points by under 2 % (35,234 / 35,049 / 34,570 on one rim).
+
+**Change.** `C''` over a piece with no knot of the row strictly inside it is met with its centred
+form `C''(m) + C'''(i)(i - m)` (mean value theorem, coordinate by coordinate). The piece is one
+rational or polynomial piece of the row, so `C''` is smooth there. The enclosure only ever narrows
+(it is a meet of two sound enclosures), so no bound is less sound.
+- Elliptic hole rim (chamfer, bbench): 121,118 -> 71,586 points.
+- t_fillets + replay, the same 19 calls, one host (probe on `within`, not committed): 872,712 -> 775,836
+  points (-11 %). The two largest calls (286,755 and 313,654 points, a row over [0, 57.3]) are
+  unchanged; the cut is in the other 17 (272,303 -> 175,427).
+- Search seconds over those calls: 24.5 s on main against 37.3 s on the branch, and t_fillets wall time
+  122.8 s against 241.9 s. The branch run had load average 55-61 against 25 for main's, and the two
+  calls whose points did not change ran 60 % slower, so the load explains most of the gap. Each
+  piece now pays two more jet evaluations; the instruction counts below settle the net.
+- Instructions (`perf stat -e instructions`, both builds back to back on one host, whole process):
+
+  | run | main | branch | change |
+  |---|---|---|---|
+  | t_fillets (`fillets_corpus_progress`) | 7,880.8e9 | 7,874.9e9 | -0.07 % |
+  | bbench `chamfer/elliptic-hole-rim` | 622.4e9 | 602.1e9 | -3.3 % |
+
+  The two extra jets per piece cost less than the fewer points save, so the total does not go up. The
+  wall times above were not comparable (load), and these counts replace them.
+- Suites at the tip: scx-surface 594, scx-blend 271, scx-make 395, scx-offset 213, scx-boolean 487
+  passed; scx-difftest 567 run, none failed.
+- An exact Taylor expansion per span (polynomial rows only) changed nothing on these rows (left out).
+- Test: `a_rows_second_derivative_about_its_middle_is_narrower_and_still_encloses_it` (scx-surface
+  gap tests). On a piece a tenth of a span of a 200-span cubic row far from the origin, it checks that
+  the centred `C''` lies inside the basis form, is at least ten times narrower, and holds `C''` sampled
+  at 11 points.
+
+**Open.**
+- The tee's cost is on a cylinder support (`PcurveField` through `chart::self_gap`), not this path:
+  not addressed.
+- The two largest t_fillets calls do not narrow; why is not yet known.
+- The same centred form for `S(p)''` and for the `vector_bound` of other fields is untried.
