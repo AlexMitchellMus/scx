@@ -358,7 +358,7 @@ one core, instructions:u:
 | | Run 1 | Run 2 |
 |---|---|---|
 | main 8e8db9d0 | 1.7292e12, 185.7 s | 1.7292e12, 183.7 s |
-| qk2 | BRANCH1 | BRANCH2 |
+| qk2 | 2.5073e10, 5.0 s | 2.5077e10, 6.0 s |
 
 Of the 129 faces the enclosure meets in this test, all 30 sphere faces now take the closed
 form (debug count, not committed). The planes keep their cells.
