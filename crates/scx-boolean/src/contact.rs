@@ -26,11 +26,11 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve,
+    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve, read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::geom::{Operands, Side, edge_foot, face_foot, read_as, recorded};
+use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
 
 /// Where on its operand a member of a contact lies.
