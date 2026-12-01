@@ -190,7 +190,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: all(&cuboid([0.5, -2.0, -2.0], [3.0, 2.0, 2.0], doc)),
         which: BooleanOp::Intersect,
         want: cap,
-        now: Some("ssi_pair"),
+        now: None,
     });
     // Perpendicular cylinders of radii 1.5 and 2 (the tpipe radii), long enough that the
     // ends are clear: their common volume is the bicylinder's.
@@ -236,6 +236,8 @@ fn cases(doc: Document) -> Vec<Case> {
 /// `u` range (75 §13.85d; before, its draft did not close, `build`). Two NURBS faces still
 /// stop in the general intersector at a seam (`ssi_pair`). Before BO23 every case
 /// was refused at stage 4 as `nurbs`; before 75 §13.85c the mixed cases failed at stage 5.
+/// Before `BO32b` the sphere cap against the NURBS block stopped at `ssi_pair`: its curves
+/// met the bar once the chord bend was bounded over halves of the run.
 #[test]
 fn nurbs_faces_reach_their_stage() {
     let doc = Document::default();

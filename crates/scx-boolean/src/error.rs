@@ -263,6 +263,18 @@ pub enum BooleanUnsupported {
         /// The faces.
         faces: [FaceId; 2],
     },
+    /// An edge from a pole vertex that lies within coincidence of the other operand's face
+    /// (a merged point at the pole) and meets that face again beyond the pole zone, lying
+    /// within coincidence of it between the two (BO32d): the edge runs along the face from
+    /// the pole, a contact the stages read as two points with a section crossing between
+    /// them, where it is a lying piece that ends at the pole. Building it needs that piece
+    /// read as lying, through the pole's star. The operand and its edge.
+    PoleEdgeAlong {
+        /// The operand.
+        operand: Operand,
+        /// The edge.
+        edge: EdgeId,
+    },
     /// A mass query the build needs of the result that scx-mass does not answer yet: a
     /// shell's volume sign, which places it among the regions, beside a traced edge say
     /// (73 §27). The cause is scx-mass's own; its ids are the unfinished result's.
@@ -426,6 +438,7 @@ impl BooleanError {
                 | BooleanUnsupported::Chain { operand, .. }
                 | BooleanUnsupported::Pcurve { operand, .. }
                 | BooleanUnsupported::HornPole { operand, .. }
+                | BooleanUnsupported::PoleEdgeAlong { operand, .. }
                 | BooleanUnsupported::LoopSense { operand, .. }
                 | BooleanUnsupported::PlanarEdge { operand, .. },
             )
@@ -503,6 +516,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
+            Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { .. }) => "pole_edge_along",
             Self::Unsupported(BooleanUnsupported::LoopSense { .. }) => "loop_sense",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -785,6 +799,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::HornPole { operand, face }) => write!(
                 f,
                 "{operand}: {face}: a horn torus's face cut across its pole is not built yet"
+            ),
+            Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { operand, edge }) => write!(
+                f,
+                "{operand}: {edge}: an edge running from a pole along the other face within coincidence is not built yet"
             ),
             Self::Unsupported(BooleanUnsupported::LoopSense { operand, face }) => write!(
                 f,
