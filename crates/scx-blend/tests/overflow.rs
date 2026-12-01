@@ -247,7 +247,72 @@ fn a_rail_leaving_partway_is_trimmed_at_the_crease() {
 }
 
 #[test]
-fn a_concave_rail_leaving_partway_is_refused_as_partway() {
+fn a_round_wider_than_its_wall_is_trimmed_at_the_crease() {
+    // an L in (x, y), 10 long in z: a wall 1 thick and 5 high on a base 4 wide and 2 high.
+    // The wall's outer top edge rounded at 2 is off the wall's 1 mm top (row BL36d): its
+    // section, the square [0, 2] x [3, 5] less the ball about (2, 3), is kept where it lies
+    // in the wall, x <= 1, so the round takes `int_1^2 (2 - sqrt(4 - u^2)) du`
+    // `= 2 - 2 pi/3 + sqrt(3)/2` per length (the pin's crease trim, as its 2845 stepped wall)
+    let body = prism(
+        &[
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 2.0],
+            [1.0, 2.0],
+            [1.0, 5.0],
+            [0.0, 5.0],
+        ],
+        10.0,
+    );
+    let e = edge_at(&body, p(0.0, 5.0, 5.0));
+    let got = run(&body, e, 2.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let lost = 10.0 * (2.0 - 2.0 * PI / 3.0 + 3.0_f64.sqrt() / 2.0);
+    close(vol(out), 110.0 - lost);
+    for m in &got.made {
+        let Surface::Cylinder(c) = out.face(m.face()).unwrap().surface() else {
+            panic!("{:?}", out.face(m.face()).unwrap().surface());
+        };
+        close(c.radius().mm(), 2.0);
+    }
+}
+
+#[test]
+fn two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting() {
+    // a 10 x 10 x 5 block whose vertical edge at (10, 10) is broken by a 1e-4 flat at 45
+    // degrees: both edges of the flat rounded at 1 are off it, and truth is one quarter
+    // cylinder about (9, 9) across both, which two separately cut rounds do not build
+    let body = prism(
+        &[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 9.9999],
+            [9.9999, 10.0],
+            [0.0, 10.0],
+        ],
+        5.0,
+    );
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![
+            edge_at(&body, p(10.0, 9.9999, 2.5)),
+            edge_at(&body, p(9.9999, 10.0, 2.5)),
+        ],
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let err = blend(&body, &asks, &mut cx).unwrap_err();
+    let InsertError::Unrolled { why, .. } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(matches!(why, RollWhy::Interacts { .. }), "{why:?}");
+}
+
+#[test]
+fn a_concave_rail_leaving_partway_is_refused_as_concave() {
     // the same narrowing floor, 2 high, against a wall 5 high along y = 0: the inside edge
     // rounded at 2 adds material, which the crease trim does not take
     let doc = Document::default();
@@ -275,7 +340,7 @@ fn a_concave_rail_leaving_partway_is_refused_as_partway() {
         matches!(**overflow, Overflow::Leaves { .. }),
         "{overflow:?}"
     );
-    assert_eq!(*why, RollWhy::Partway);
+    assert_eq!(*why, RollWhy::Concave);
 }
 
 #[test]

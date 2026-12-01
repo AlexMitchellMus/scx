@@ -48,7 +48,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::blend::{Fullness, Measure, Section, SmoothOrder};
+use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 
 const BLESS: &str = "SCX_BLESS_BLEND_REPLAY";
 const COUNT: &str = include_str!("blend_replay_count.txt");
@@ -342,10 +342,11 @@ fn set_back(body: &Brep, edges: &[EdgeId], v: VertexId, d: f64) -> Vec<SetBack> 
         .collect()
 }
 
-/// A radius law from the end nearest `from`, as `fillet_variable` takes it.
+/// A radius law from the end nearest `from`, as `fillet_variable` takes it: the pin's
+/// variable round is the envelope of the balls ([`LawRound::RollingBall`]).
 fn law(radii: &[f64], from: VertexId) -> Result<Size, Out> {
     let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
-    EdgeLaw::new(Measure::Radius, &values, from)
+    EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &values, from)
         .map(Size::Law)
         .map_err(|w| Out::Refused(format!("law {w}")))
 }
