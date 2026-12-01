@@ -228,11 +228,24 @@ fn face_check(
                         | ParamDomain::Unbounded
                 )
             });
-            let ok = if lp == 0 {
+            let ok_for = |outer: bool| if lp == 0 { outer || open } else { !outer };
+            let mut ok = if lp == 0 {
                 area > 0.0 || (open && area < 0.0)
             } else {
                 area < 0.0
             };
+            // Where the sampled polygon's sign refuses the loop, its certified sign decides
+            // (EC2: a chord's sag can turn a thin loop's polygon): the face's own where it
+            // has one loop (a cell, filled on first read), else the loop's alone. A valid
+            // body whose polygons agree does no more work.
+            if !ok {
+                let outer = if face.loops.len() == 1 {
+                    face.is_bounded_region()
+                } else {
+                    l.is_outer(surface)
+                };
+                ok = outer.is_some_and(ok_for);
+            }
             // Asked only where the area's sign refused it, so a valid body does no more work.
             if !ok && !self_reverse(l) {
                 return Err(GeometryCause::LoopOrientation { face: id, lp });
