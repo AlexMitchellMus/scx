@@ -14684,3 +14684,93 @@ The three recipe gaps of 74 CO10e as built are closed in `benches/common/swept_c
 Truth tests (`cargo nextest run -p scx-bench`, 40 passed): the ellipsoid volume is `4/3 pi abc`; the rounded block is Steiner's `abc + S r + pi(a+b+c) r^2 + 4/3 pi r^3` and area `S + 2 pi (a+b+c) r + 4 pi r^2` on the inner 8 x 4 x 2 box; the drafted bar is two prismatoids, `V = 2 (4/6)(A0 + 4 Am + A1)`, and its area is two caps plus the trapezoids, all at 1e-6.
 
 Counts (release, `bbench swept --no-pin`): 13 built / 63 refused / 0 wrong before and after. The three cases moved from recipe-gap names to the library's own: `Unsupported/TriaxialEllipsoid` to `Unsupported/Lean`, `Unsupported/RoundedBlockTool` to `Unsupported/Quadrics`, `Unsupported/DraftedBarTool` to `Unsupported/Turned`. Cost: none on library paths.
+
+## CO24 as built (12-01)
+
+CO24 asked for a screw motion in `sweep_solid`. This sitting lands its first step: the screw is checked, normalized and classified face by face; a screw with no advance is built as the turn; everything else is refused by a finer name than before. No screwed body is built yet. Two prerequisites are missing, and both are named below.
+
+**Built.**
+- `crates/scx-make/src/sweep_screw.rs` (new). `Motion::Screw` now dispatches here instead of refusing outright.
+  - Input check. A screw whose origin, axis, angle or pitch is not finite, whose axis is zero, or whose angle is zero is refused as `SweepSolidRefusal::Screw` (`sweep_solid_screw_motion`).
+  - Normalization. A negative angle becomes the positive angle about the reversed axis, with the same pitch, because both the turn and the advance change sense with the axis.
+  - Reduction to a turn. A screw whose whole advance `|pitch| · angle / 2π` is within the resolution is built by `sweep_turn`. Each of its positions is the turned position moved along the axis by at most that advance, so the result is within the resolution of the true screw sweep.
+  - Face check. Each face must be a plane bounded by one loop of straight edges, else `SweepSolidUnsupported::ScrewFace` (`sweep_solid_screw_face`).
+  - Lean. Each face's lean is the sign of `t · n` at its corners, where `t(p) = a × (p − o) + (pitch/2π) a` is the screw's velocity per radian. The face is Leading, Trailing, or Along (every corner within the zone of zero). A face that leads on part of it and trails on the rest is refused as `SweepSolidUnsupported::ScrewSplit` (`sweep_solid_screw_split`).
+  - Last refusal. A body that passes every check is refused as `SweepSolidUnsupported::Screw` (`sweep_solid_screw`, the old name). The variant now means one thing: the helicoidal walls are procedural faces, and the Boolean does not take those yet.
+
+**Design (for the next step).**
+- **Covering.** The covering argument is the slide's, with the helix of the motion in place of the line. The last place a helix of the motion leaves the moving body lies on a leading face. So the swept solid is `B ∪ screw prisms of B's leading faces`.
+- **Lean decided exactly.** On a plane, `t · n` is affine in `p`. Its sign over a polygon face is therefore the sign at the face's corners, decided exactly with no sampling. The line where it is zero splits a mixed face, just as the translation contour does.
+- **Flux closed form.** Suppose each helix meets B in one interval and the coils stay apart. Then `V(S) = V(B) + angle · Σ_{leading f} A_f · t(c_f) · n_f`, where `c_f` is the face's centroid. This is exact because `t · n` is affine.
+  - It reproduces the bbench `tetrahedron-screwed` truth, 153.4631140397, to about 7e-12 relative.
+  - That truth is the mean of three kernels, which agree to 2e-10.
+  - A unit test now checks this against the library's own lean classification.
+- **What a build needs (two routes).**
+  - **Route (a), direct assembly with no Boolean.** For a polygon body whose faces each lead or trail as a whole and whose silhouette (the edges between a leading and a trailing face) is one cycle, assemble:
+    - the trailing faces in place;
+    - the leading faces moved to the screw's end;
+    - one `scx_surface::Sweep` wall per silhouette edge, made of the edge's line driven by `scx_surface::Screw` over the angle;
+    - vertex helices from `Screw::path`, as `screw::Build::wall_faces` builds MK6's walls.
+  
+    Its certificate is that the silhouette's image in the helical shadow plane `(ρ, z − cφ)` is a simple closed curve. Then each helix meets B in one interval. A shadow `ζ` extent below the pitch keeps the coils apart. That certificate is designed but not built, so this route waits on it.
+  - **Route (b), united screw prisms.** This route needs the Boolean to take procedural (helicoid) faces. Today `crates/scx-boolean/src/faceface.rs` refuses them as `Unsupported:Nurbs`, which is the same refusal acid-3's thread cut already hits. 18 of the 21 cases are cuts from a rod or a ring sector. The other three are `tetrahedron-screwed` and the two `ball-screwed-round-a-tight-helix` cases. Those cuts need this Boolean, whichever way the screw solid is built. Proposed new row: **BO-procedural**, procedural `Sweep` faces in the face-face stage of scx-boolean (for example by the certified NURBS approximation `Screw` already carries), as the prerequisite for CO24's cut cases.
+
+**Decisions.**
+
+1. **Ship the checks and the named refusals now; do not build route (a) uncertified.**
+   - For: 18 of the 21 cases are cuts, and the Boolean blocks them whatever we build. Route (a) without the simplicity certificate would be an Unknown tier, which 04 §1 (12-01) forbids. The finer names tell the next sitting exactly which input each case is missing.
+   - Against: no case moves from refused to built.
+   - Adversarial check: could route (a) be certified cheaply for `tetrahedron-screwed` alone, through a convex body whose shadow is convex?
+     - A screw does not keep convexity. The image in `(ρ, ζ)` of a straight edge is a curve (`ζ` has an `acos` term in `ρ`). So the convex case still needs the simplicity check on curved images.
+     - Building it now would also mean building and checking procedural wall pcurves against `finish`, in under an hour. It stays the next step.
+2. **Reduce a screw to a turn only within the resolution.**
+   - For: the reduction is exact within the resolution (the Hausdorff argument above) and reuses `sweep_turn`'s certified route.
+   - Against: a pitch just above the zone is refused, not built.
+   - Adversarial check: is the reduction one-sided? No. Every point of either solid lies within the advance of the other solid, so the bound is two-sided.
+3. **Keep `Screw` as a unit variant and its name `sweep_solid_screw`.**
+   - For: bbench's `SCREW` constant, `Unsupported/Screw`, stays the library's own name for what reaches the walls, so its 22 rows keep their name.
+   - Against: the variant's meaning narrows from "no screw at all" to "the walls".
+   - The narrower meaning is the honest one now.
+
+**Pin.** The pin has no whole-body sweep. Its screw is MK6 (`scx_make::screw`), a planar region screwed into procedural helicoid walls. Our screw starts from MK6: the `Screw` driver with its stations and certified net gap, and `Sweep` walls with exact `[t] × [0, 1]` pcurves. Route (a) above is MK6's construction applied to a body's silhouette instead of a region's boundary.
+
+**Sources.**
+- Standard swept-volume results, recalled rather than re-read this sitting:
+  - Weld and Leu (1990), and the Abdel-Malek et al. survey: a sweep's boundary lies on the envelope where `t · n = 0`. That is the covering and silhouette argument.
+  - Pottmann and Wallner, *Computational Line Geometry*: helical motions, their velocity field `a × p + c a`, and the helical shadow `(ρ, z − cφ)`.
+- The pin's MK6.
+- The bbench case descriptions.
+- Nothing from a non-permissive source.
+
+**Work counts.**
+- Translate and turn paths: unchanged. The match adds one arm.
+- Screw path: one pass over the faces, with one affine evaluation per loop use. On `tetrahedron-screwed` that is 12 dot products, against the zero work of the old refusal.
+- Pitch-0 screw: exactly the turn's work.
+- No Boolean, mass or prism call is added anywhere.
+
+**Counts (21 bbench screw cases with truth; `drum-screwed-across-ring-sector` has none).** Before: 0 built, 21 refused `Unsupported/Screw`. After: 0 built, 21 refused `Unsupported/Screw`.
+- The bench rows still refuse statically (`Mot::Needs(SCREW)`), because the 21 tool recipes are not written yet.
+- By the library, judged from each tool's shape:
+  - `tetrahedron-screwed`: `Screw` (the walls).
+  - The flat bars and boxes (square bar, short bar, partway bar, boxes inside rods, drafted slot, fine thread): `ScrewSplit`. Their tip faces face the axis. For example, `square-bar-screwed-through-rod`'s tip has `t · n = y` across −8..8, and a test asserts this.
+  - Balls, tori, drums, cones, wheels, frustums, end mill and spline bar: `ScrewFace`.
+
+**Tests.**
+- Added in `crates/scx-make/tests/sweep_screw.rs`:
+  - `a_screw_with_no_advance_is_the_turn`: pitch 0 and ±1e-9 match the turn's route and volume.
+  - `a_screw_that_is_not_finite_or_has_no_axis_or_angle_is_refused`.
+  - `a_face_the_screw_leads_on_part_of_is_refused_by_name`: the bbench square bar.
+  - `a_curved_face_under_a_screw_is_refused_by_name`.
+  - `a_negative_screw_is_checked_as_the_positive_one_about_the_reversed_axis`.
+- Added unit tests in `sweep_screw.rs`:
+  - `the_tetrahedron_screwed_has_the_bbench_volume_by_its_leading_faces`: the flux closed form against the truth, to 1e-9.
+  - `a_negative_angle_is_the_positive_one_about_the_reversed_axis`.
+- Changed: `sweep_turn.rs` `what_is_not_swept_yet_is_refused` keeps its assertion. Its box now reaches the refusal through the face checks, and a comment says so.
+- Removed: none.
+
+**Open.**
+- BO-procedural, the Boolean on procedural faces. It is the prerequisite for every cut case.
+- The silhouette-simplicity certificate in the helical shadow, for route (a), then the route (a) build for `tetrahedron-screwed`.
+- Splitting `ScrewSplit` faces along their zero line. It is one line, so this is exact.
+- Curved faces under a screw (`ScrewFace`).
+- Tool recipes for the 21 bench rows, so the bench reaches the library's refusals instead of a static name.
