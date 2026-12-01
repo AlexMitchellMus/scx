@@ -94,7 +94,7 @@ use scx_surface::{
     curve_curve_gap, pcurve_of, spline_pcurve,
 };
 
-use crate::corner::{self, At, Cap, CornerFace};
+use crate::corner::{self, At, Cap, CornerFace, SidesFrom};
 use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, setback_fill};
 use crate::geom::chain_faces;
@@ -1258,7 +1258,7 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Ball) => {
                 budget.charge(1)?;
-                extra.push(corner::ball(body, &mut all, *v, reach, res).map_err(solve)?);
+                extra.extend(corner::ball(body, &mut all, *v, reach, res).map_err(solve)?);
             }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
@@ -1809,6 +1809,17 @@ impl Insert<'_> {
             ids.push(chain_ids);
         }
         let mut contact_edges = Vec::new();
+        // ribs between two faces of one corner (a split apex's, row BL29c), made once
+        for cf in extra {
+            for seam in &cf.seams {
+                let key = (cf.vertex, Some(seam.slot));
+                if !self.ribs.iter().any(|(k, _)| *k == key) {
+                    let id = self.rib(cf.vertex, &seam.curve, seam.over)?;
+                    self.ribs.push((key, id));
+                    contact_edges.push(id);
+                }
+            }
+        }
         for cf in extra {
             budget.charge(1)?;
             let contacts = self.contacts(cf)?;
@@ -2348,22 +2359,40 @@ impl Insert<'_> {
             return Err(face_bad(like_id));
         }
         turn_outer(&mut uses, surface, like_id)?;
-        // the sides: the blend face's, where the normals agree at its rib's middle
-        let Some(FaceEnd::Rounded { slot, rib, .. }) = like.ends().get(lk) else {
-            return Err(bad);
-        };
-        let Some((_, on_corner)) = cf.ribs.iter().find(|(s, _)| s == slot) else {
-            return Err(bad);
-        };
-        let t = rib.over().mid();
         let side = InsertError::Side { edge: like.edge() };
-        let rec = self
-            .draft
-            .face(like_id)
-            .ok_or_else(|| side.clone())?
-            .record();
-        let here = surface.normal(on_corner.point(t), ABOVE);
-        let there = rec.surface.normal(rib.on_blend().point(t), ABOVE);
+        // the sides: the neighbour's, where the normals agree at the middle of the edge
+        // between them (the blend face's rib, or the first contact's support)
+        let (rec, here, there) = match cf.sides {
+            SidesFrom::Rib => {
+                let Some(FaceEnd::Rounded { slot, rib, .. }) = like.ends().get(lk) else {
+                    return Err(bad);
+                };
+                let Some((_, on_corner)) = cf.ribs.iter().find(|(s, _)| s == slot) else {
+                    return Err(bad);
+                };
+                let t = rib.over().mid();
+                let rec = self
+                    .draft
+                    .face(like_id)
+                    .ok_or_else(|| side.clone())?
+                    .record();
+                let here = surface.normal(on_corner.point(t), ABOVE);
+                let there = rec.surface.normal(rib.on_blend().point(t), ABOVE);
+                (rec, here, there)
+            }
+            SidesFrom::Contact => {
+                let c = cf.contacts.first().ok_or_else(|| bad.clone())?;
+                let t = c.over.mid();
+                let rec = self
+                    .draft
+                    .face(c.face)
+                    .ok_or_else(|| side.clone())?
+                    .record();
+                let here = surface.normal(c.on_corner.point(t), ABOVE);
+                let there = rec.surface.normal(c.on_face.point(t), ABOVE);
+                (rec, here, there)
+            }
+        };
         let (Some(here), Some(there)) = (here, there) else {
             return Err(side);
         };
