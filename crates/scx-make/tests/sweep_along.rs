@@ -1,0 +1,218 @@
+// Written for solidcorex. Apache-2.0.
+//! `sweep` by laws along a smooth path (task CO31): the walls on the procedural path sweep,
+//! judged against closed forms. A section whose centroid stays on the path sweeps the
+//! integral of its area along the path (Pappus, the section square to the path): a square
+//! tube narrowing round a quarter bend, a frustum, and a twisted square prism (its every
+//! section the same square, Cavalieri). Each body is checked for structure (two fins of
+//! opposite senses on every edge, the fronts outside) and by the BR8 oracle, and each
+//! refusal by its typed error.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use scx_brep::op::Scratch;
+use scx_brep::{Brep, Document, FaceSide};
+use scx_make::{MakeError, Path, PathFrame, Piece, Refusal, Shape, Unsupported, sweep};
+use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_testkit::bodies::check::{Tolerance, violations};
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn path(pieces: &[Piece]) -> Path {
+    Path::new(pieces, doc().resolution()).unwrap()
+}
+
+fn shaped(twist: f64, end_scale: f64) -> PathFrame {
+    PathFrame::Shaped(Shape {
+        twist,
+        end_scale,
+        ..Shape::PLAIN
+    })
+}
+
+fn square(h: f64) -> Vec<Segment> {
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let c = [q(-h, -h), q(h, -h), q(h, h), q(-h, h)];
+    (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect()
+}
+
+fn region(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Region {
+    Region::new(outer, holes, doc().resolution()).unwrap()
+}
+
+/// The quarter turn of radius 30 about z from `(30, 0, 0)`.
+fn bend() -> Path {
+    path(&[Piece::Arc {
+        centre: p(0.0, 0.0, 0.0),
+        axis: UnitVec3::Z,
+        start: p(30.0, 0.0, 0.0),
+        angle: FRAC_PI_2,
+    }])
+}
+
+fn bend_start() -> Frame {
+    Frame::new(p(30.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap()
+}
+
+fn up(len: f64) -> Path {
+    path(&[Piece::Line {
+        from: p(0.0, 0.0, 0.0),
+        to: p(0.0, 0.0, len),
+    }])
+}
+
+fn base() -> Frame {
+    Frame::new(p(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap()
+}
+
+/// Every edge between two faces in opposite senses, every face's front outside and back
+/// in the solid, two shells (the solid's and the void's around it), the BR8 oracle silent.
+fn assert_closed(b: &Brep) {
+    assert_eq!(b.shells().len(), 2);
+    for e in b.edges() {
+        let f: Vec<_> = e.fins().collect();
+        assert_eq!(f.len(), 2, "{:?}", e.id());
+        assert_ne!(f[0].sense, f[1].sense, "{:?}", e.id());
+    }
+    for face in b.faces() {
+        assert!(!face.shell(FaceSide::Front).region().is_solid());
+        assert!(face.shell(FaceSide::Back).region().is_solid());
+    }
+    let bad = violations(&b.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+fn measure(b: &Brep) -> Mass {
+    let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::ORIGIN);
+    mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// Within `1e-7` of `want` relatively: the walls' nets are within the resolution's
+/// approximation tolerance (`5e-6` mm) of the law, a relative `1e-7` of these bodies.
+fn assert_near(got: f64, want: f64, what: &str) {
+    assert!(
+        (got - want).abs() <= 1e-7 * want.abs(),
+        "{what}: {got} vs {want}"
+    );
+}
+
+fn procedural_faces(b: &Brep) -> usize {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .count()
+}
+
+/// The square of half-width 9 with a hole of half-width 7, round a quarter bend of radius
+/// 30, scaled to 6/9 by the end (the hole with it): the section's half-width is
+/// `h = 9 - 6 theta / pi` and its area `4 h^2 (1 - 49 / 81) = 128 h^2 / 81`, its centroid on
+/// the path, so the volume is `30 * 128 / 81 * int_0^{pi/2} h^2 d theta`, the integral
+/// `(pi / 6) (9^3 - 6^3) / 3 = 28.5 pi`: `109440 pi / 81`.
+#[test]
+fn a_square_tube_scaled_round_a_bend_has_its_closed_form_volume() {
+    let r = region(square(9.0), vec![square(7.0)]);
+    let made = sweep(&r, &bend_start(), &bend(), &shaped(0.0, 6.0 / 9.0), &doc()).unwrap();
+    let b = &made.body;
+    assert_closed(b);
+    assert_eq!(b.faces().len(), 10);
+    assert_eq!(procedural_faces(b), 8);
+    assert_eq!(made.faces.walls.len(), 1);
+    assert_eq!(made.faces.walls[0].len(), 2);
+    assert!(made.faces.start.is_some() && made.faces.end.is_some());
+    assert_near(measure(b).volume, 109_440.0 * PI / 81.0, "volume");
+}
+
+/// A circle of radius 3 along 20 mm, scaled to a half by the end: the frustum, its volume
+/// `pi L (r0^2 + r0 r1 + r1^2) / 3` and its area the cone's band `pi (r0 + r1) s`, `s` the
+/// slant, and the two disks.
+#[test]
+fn a_scaled_circle_along_a_line_is_the_frustum() {
+    let r = region(
+        vec![Segment::circle(Point2::new(0.0, 0.0), 3.0, Sense::Forward)],
+        Vec::new(),
+    );
+    let made = sweep(&r, &base(), &up(20.0), &shaped(0.0, 0.5), &doc()).unwrap();
+    let b = &made.body;
+    assert_closed(b);
+    assert_eq!(b.faces().len(), 3);
+    let (r0, r1, l) = (3.0_f64, 1.5_f64, 20.0_f64);
+    let m = measure(b);
+    assert_near(
+        m.volume,
+        PI * l * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0,
+        "volume",
+    );
+    let slant = (l * l + (r0 - r1) * (r0 - r1)).sqrt();
+    assert_near(
+        m.area,
+        PI * (r0 + r1) * slant + PI * (r0 * r0 + r1 * r1),
+        "area",
+    );
+}
+
+/// A square turned a quarter turn along 40 mm: every section is the same square, so the
+/// volume is the prism's, `100 * 40`.
+#[test]
+fn a_twisted_square_has_the_prism_volume() {
+    let r = region(square(5.0), Vec::new());
+    let made = sweep(&r, &base(), &up(40.0), &shaped(FRAC_PI_2, 1.0), &doc()).unwrap();
+    assert_closed(&made.body);
+    assert_eq!(procedural_faces(&made.body), 4);
+    assert_near(measure(&made.body).volume, 4000.0, "volume");
+}
+
+#[test]
+fn a_helix_with_laws_and_a_profile_reaching_the_axis_are_refused_by_name() {
+    // a helix piece: its procedural net does not certify in reasonable time (CO31)
+    let rise = 5.0 / TAU;
+    let helix = path(&[Piece::Helix {
+        centre: p(0.0, 0.0, 0.0),
+        axis: UnitVec3::Z,
+        start: p(10.0, 0.0, 0.0),
+        angle: TAU,
+        rise,
+    }]);
+    let plane = Frame::new(p(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, rise), Vec3::X).unwrap();
+    let disk = region(
+        vec![Segment::circle(Point2::new(0.0, 0.0), 1.0, Sense::Forward)],
+        Vec::new(),
+    );
+    let e = sweep(&disk, &plane, &helix, &shaped(0.0, 0.5), &doc()).unwrap_err();
+    assert_eq!(
+        e,
+        MakeError::Unsupported(Unsupported::HelixPiece { piece: 0 })
+    );
+    // a square of half-width 9 grown to 4 times reaches past the bend's axis
+    let r = region(square(9.0), Vec::new());
+    let e = sweep(&r, &bend_start(), &bend(), &shaped(0.0, 4.0), &doc()).unwrap_err();
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::TightArc { piece: 0, .. })),
+        "{e:?}"
+    );
+}
