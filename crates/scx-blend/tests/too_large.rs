@@ -10,6 +10,12 @@
 //! - a crease turning 5 degrees, rounded 1e-4: within the edge's tolerance, refused naming a
 //!   size above it that builds, where 0.5 builds.
 //!
+//! - a 10 x 10 post on a 50 x 50 x 4 plate, a 5 x 5 opening through the plate at the post's
+//!   corner, both foot edges rounded 6 (row `BL38c`, the pin's `post_foot` test): each round
+//!   ends on its own cap, and the opening's rim, 5 long, is the room for the plate's foot,
+//!   so the fit is 5; at 5 the foot is the rim's far vertex, and the body is the plate and
+//!   post with the fillet section `25 (1 - pi/4)` along the two 10-long foot edges.
+//!
 //! Each fit is then built, and the bodies stay as they came in on the refusal.
 
 #![allow(
@@ -20,6 +26,7 @@
 )]
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, ChamferCorner, InsertError, Size};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
@@ -28,7 +35,7 @@ use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
@@ -197,4 +204,44 @@ fn a_round_within_the_tolerance_of_a_crease_names_the_least_that_builds() {
     assert!(fits > 1e-4 && fits < 0.5, "{fits}");
     run(&b, &[round(&[e], fits)], &BlendOptions::default()).unwrap();
     run(&b, &[round(&[e], 0.5)], &BlendOptions::default()).unwrap();
+}
+
+fn moved_block(lo: [f64; 3], size: [f64; 3]) -> Brep {
+    let frame = Frame::new(
+        Point3::new(lo[0], lo[1], lo[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::block(&frame, size.map(mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, op, &mut cx).unwrap().body
+}
+
+#[test]
+fn rounds_ending_apart_past_an_openings_rim_name_its_length_and_build_at_it() {
+    let plate = moved_block([0.0; 3], [50.0, 50.0, 4.0]);
+    let post = moved_block([0.0, 0.0, 4.0], [10.0, 10.0, 30.0]);
+    let opening = moved_block([10.0, 10.0, -1.0], [5.0, 5.0, 6.0]);
+    let b = combine(
+        &combine(&plate, &post, BooleanOp::Union),
+        &opening,
+        BooleanOp::Subtract,
+    );
+    let es = [edge_at(&b, [10.0, 5.0, 4.0]), edge_at(&b, [5.0, 10.0, 4.0])];
+    let err = run(&b, &[round(&es, 6.0)], &BlendOptions::default()).unwrap_err();
+    let (edge, fits) = too_large(&err);
+    assert!(es.contains(&edge), "{edge:?}");
+    assert!((fits - 5.0).abs() <= 1e-9, "{fits}");
+    let built = run(&b, &[round(&es, fits)], &BlendOptions::default()).unwrap();
+    let want = 12_900.0 + 20.0 * 25.0 * (1.0 - std::f64::consts::PI / 4.0);
+    let got = vol(&built);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} {want}");
 }

@@ -94,7 +94,7 @@ use scx_surface::{
     curve_curve_gap, pcurve_of, spline_pcurve,
 };
 
-use crate::corner::{self, At, Cap, CornerFace};
+use crate::corner::{self, At, Cap, CornerFace, SidesFrom, SpokeKind};
 use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, setback_fill};
 use crate::geom::chain_faces;
@@ -102,7 +102,7 @@ use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy,
-    classify, plan,
+    TurnKind, classify, plan,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -1252,13 +1252,13 @@ fn once_routed(
             cause => InsertError::CornerSolve { vertex: *v, cause },
         };
         match route {
-            CornerRoute::Built(CornerEvent::Turn(_)) => {
+            CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) => {
                 budget.charge(1)?;
                 corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop).map_err(solve)?;
             }
             CornerRoute::Built(CornerEvent::Ball) => {
                 budget.charge(1)?;
-                extra.push(corner::ball(body, &mut all, *v, reach, res).map_err(solve)?);
+                extra.extend(corner::ball(body, &mut all, *v, reach, res).map_err(solve)?);
             }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
@@ -1304,6 +1304,11 @@ fn once_routed(
                     caps.push(cap);
                 }
             }
+            // two rounds ending apart, a free cap each (row BL38b)
+            (CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart)), _) => {
+                budget.charge(1)?;
+                caps.extend(crate::free_cap::two_caps(body, plan, *v).ok_or(refused)?);
+            }
             _ => {}
         }
     }
@@ -1326,6 +1331,7 @@ fn once_routed(
         handed: Vec::new(),
         stop: cx.stop,
     };
+    ins.whole_spokes()?;
     ins.all(
         &all,
         &blends_of,
@@ -1365,6 +1371,22 @@ fn refuse_corners(
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         match route {
             CornerRoute::Built(_) => {}
+            // two rounds that would end apart but for their size (row BL38c): a support's
+            // edge ends short of a foot, so the size is named with the largest that builds
+            CornerRoute::ViaSetback {
+                why: SetbackWhy::Crowded,
+                ..
+            } if c.kind() == CornerKind::Turn
+                && let Some((edge, k)) = crate::free_cap::two_caps_room(body, plan, *vertex)
+                && let Some(fits) = corner::planned_of(plan, edge)
+                    .and_then(|p| asks.get(p.ask()))
+                    .and_then(|a| corner::scaled_size(a.size, k)) =>
+            {
+                return Err(InsertError::TooLarge {
+                    edge,
+                    fits: fits.scale().mm(),
+                });
+            }
             CornerRoute::ViaSetback { .. }
                 if matches!(
                     c.kind(),
@@ -1432,7 +1454,7 @@ fn refuse_ends(
                     }
                     match route(*vertex) {
                         Some(CornerRoute::Built(
-                            CornerEvent::Turn(_)
+                            CornerEvent::Turn(TurnKind::Mitre)
                             | CornerEvent::Ball
                             | CornerEvent::Facet
                             | CornerEvent::Apex
@@ -1662,7 +1684,7 @@ impl Insert<'_> {
                         }
                         FaceEnd::Capped { vertex, rib } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
-                            capped.push((*vertex, id, rib.over()));
+                            capped.push((*vertex, f.edge(), id, rib.over()));
                             id
                         }
                         FaceEnd::Cuts {
@@ -1719,7 +1741,7 @@ impl Insert<'_> {
             ribs.push(chain_ribs);
         }
         // the other edges at the corners, back to the rails' ends, once each
-        let is_capped = |v: VertexId| capped.iter().any(|c| c.0 == v);
+        let is_capped = |v: VertexId| capped.iter().any(|c: &(VertexId, _, _, _)| c.0 == v);
         for &v in &corners {
             if is_capped(v) {
                 continue;
@@ -1759,14 +1781,29 @@ impl Insert<'_> {
         // each cap on its rib and spokes, the spokes put in their faces' gaps
         let mut cap_edges = Vec::new();
         let mut cap_faces = Vec::new();
-        for &(v, rib, over) in &capped {
-            let cap = self
-                .caps
-                .iter()
-                .find(|c| c.vertex == v)
-                .ok_or(InsertError::Rib { vertex: v })?;
+        // two caps at one vertex (row BL38b) share the spoke on their supports' common edge
+        let mut shared = Vec::new();
+        for &(v, e, rib, over) in &capped {
+            let all_caps = self.caps;
+            let at: Vec<&Cap> = all_caps.iter().filter(|c| c.vertex == v).collect();
+            let cap = match at.as_slice() {
+                [one] => *one,
+                _ => at
+                    .iter()
+                    .copied()
+                    .find(|c| c.edge == e)
+                    .ok_or(InsertError::Rib { vertex: v })?,
+            };
             budget.charge(1)?;
-            self.add_cap(cap, rib, over, &mut cap_edges, &mut cap_faces, budget)?;
+            self.add_cap(
+                cap,
+                rib,
+                over,
+                &mut shared,
+                &mut cap_edges,
+                &mut cap_faces,
+                budget,
+            )?;
         }
         // the faces
         let mut touched: Vec<FaceId> = Vec::new();
@@ -1809,6 +1846,17 @@ impl Insert<'_> {
             ids.push(chain_ids);
         }
         let mut contact_edges = Vec::new();
+        // ribs between two faces of one corner (a split apex's, row BL29c), made once
+        for cf in extra {
+            for seam in &cf.seams {
+                let key = (cf.vertex, Some(seam.slot));
+                if !self.ribs.iter().any(|(k, _)| *k == key) {
+                    let id = self.rib(cf.vertex, &seam.curve, seam.over)?;
+                    self.ribs.push((key, id));
+                    contact_edges.push(id);
+                }
+            }
+        }
         for cf in extra {
             budget.charge(1)?;
             let contacts = self.contacts(cf)?;
@@ -2348,22 +2396,40 @@ impl Insert<'_> {
             return Err(face_bad(like_id));
         }
         turn_outer(&mut uses, surface, like_id)?;
-        // the sides: the blend face's, where the normals agree at its rib's middle
-        let Some(FaceEnd::Rounded { slot, rib, .. }) = like.ends().get(lk) else {
-            return Err(bad);
-        };
-        let Some((_, on_corner)) = cf.ribs.iter().find(|(s, _)| s == slot) else {
-            return Err(bad);
-        };
-        let t = rib.over().mid();
         let side = InsertError::Side { edge: like.edge() };
-        let rec = self
-            .draft
-            .face(like_id)
-            .ok_or_else(|| side.clone())?
-            .record();
-        let here = surface.normal(on_corner.point(t), ABOVE);
-        let there = rec.surface.normal(rib.on_blend().point(t), ABOVE);
+        // the sides: the neighbour's, where the normals agree at the middle of the edge
+        // between them (the blend face's rib, or the first contact's support)
+        let (rec, here, there) = match cf.sides {
+            SidesFrom::Rib => {
+                let Some(FaceEnd::Rounded { slot, rib, .. }) = like.ends().get(lk) else {
+                    return Err(bad);
+                };
+                let Some((_, on_corner)) = cf.ribs.iter().find(|(s, _)| s == slot) else {
+                    return Err(bad);
+                };
+                let t = rib.over().mid();
+                let rec = self
+                    .draft
+                    .face(like_id)
+                    .ok_or_else(|| side.clone())?
+                    .record();
+                let here = surface.normal(on_corner.point(t), ABOVE);
+                let there = rec.surface.normal(rib.on_blend().point(t), ABOVE);
+                (rec, here, there)
+            }
+            SidesFrom::Contact => {
+                let c = cf.contacts.first().ok_or_else(|| bad.clone())?;
+                let t = c.over.mid();
+                let rec = self
+                    .draft
+                    .face(c.face)
+                    .ok_or_else(|| side.clone())?
+                    .record();
+                let here = surface.normal(c.on_corner.point(t), ABOVE);
+                let there = rec.surface.normal(c.on_face.point(t), ABOVE);
+                (rec, here, there)
+            }
+        };
         let (Some(here), Some(there)) = (here, there) else {
             return Err(side);
         };
@@ -2392,11 +2458,20 @@ impl Insert<'_> {
         cap: &Cap,
         rib: EdgeId,
         over: Extent1d,
+        shared: &mut Vec<(VertexId, EdgeId, EdgeId, VertexId)>,
         edges: &mut Vec<EdgeId>,
         faces: &mut Vec<FaceId>,
         budget: &mut Budget,
     ) -> Result<FaceId, InsertError> {
         let v = cap.vertex;
+        // a spoke on an edge another cap at the vertex splits too (row BL38b): one edge
+        // between the two caps, made once, in no other face
+        let all_caps = self.caps;
+        let twin = |next: EdgeId| {
+            all_caps.iter().any(|c| {
+                c.vertex == v && c.edge != cap.edge && c.spokes.iter().any(|t| t.next == next)
+            })
+        };
         let bad = InsertError::Rib { vertex: v };
         let plane = &cap.plane;
         let rib_geom = self
@@ -2413,6 +2488,50 @@ impl Insert<'_> {
         })?;
         let mut pieces = vec![(rib, rib_geom.ends, on_cap, over)];
         for s in &cap.spokes {
+            // the whole edge is the spoke (row BL38c): it leaves its support's loop, where
+            // the rail now ends on its far vertex, and bounds the cap beside its other face
+            if s.kind == SpokeKind::Whole {
+                let geom = self
+                    .draft
+                    .edge(s.next)
+                    .ok_or_else(|| bad.clone())?
+                    .geometry()
+                    .clone();
+                let EdgeShape::Curve { curve, interval } = &geom.shape else {
+                    return Err(bad);
+                };
+                let on_cap = pcurve_of(curve, plane, *interval, self.res)
+                    .map_err(|_| InsertError::Loop { face: s.face })?;
+                let next = s.next;
+                let left = self.draft.edit_face(s.face, |rec| {
+                    let before: usize = rec.loops.iter().map(|l| l.uses.len()).sum();
+                    for l in &mut rec.loops {
+                        l.uses.retain(|u| u.edge != next);
+                    }
+                    before - rec.loops.iter().map(|l| l.uses.len()).sum::<usize>()
+                });
+                if left != Some(1) {
+                    return Err(InsertError::Loop { face: s.face });
+                }
+                pieces.push((s.next, geom.ends, on_cap, *interval));
+                faces.push(s.face);
+                continue;
+            }
+            let two = s.kind == SpokeKind::Split && twin(s.next);
+            if two && let Some(&(.., id, p)) = shared.iter().find(|m| (m.0, m.1) == (v, s.next)) {
+                let at = self
+                    .verts
+                    .iter()
+                    .find(|n| n.id == p)
+                    .map(|n| n.point)
+                    .ok_or_else(|| bad.clone())?;
+                let line = Curve::Line(Line::through(at, cap.point).map_err(|_| bad.clone())?);
+                let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| bad.clone())?;
+                let on_cap = pcurve_of(&line, plane, unit, self.res)
+                    .map_err(|_| InsertError::Loop { face: s.face })?;
+                pieces.push((id, [p, v], on_cap, unit));
+                continue;
+            }
             let p = self.vertex_at(v, s.foot, Some(s.face))?;
             let at = self
                 .verts
@@ -2430,7 +2549,16 @@ impl Insert<'_> {
                 [p, v],
             ))?;
             self.draft.derive(id, Origin::Vertex(v))?;
-            let host = if s.split {
+            if two {
+                self.reend(s.next, v, v, budget)?;
+                shared.push((v, s.next, id, p));
+                let on_cap = pcurve_of(&line, plane, unit, self.res)
+                    .map_err(|_| InsertError::Loop { face: s.face })?;
+                pieces.push((id, [p, v], on_cap, unit));
+                edges.push(id);
+                continue;
+            }
+            let host = if s.kind == SpokeKind::Split {
                 self.reend(s.next, v, v, budget)?;
                 let other = self
                     .draft
@@ -2642,6 +2770,42 @@ impl Insert<'_> {
         ))?;
         self.draft.derive(id, Origin::Vertex(v))?;
         faces.extend([id, f]);
+        Ok(())
+    }
+
+    /// Each cap's whole-edge spoke's far vertex (row `BL38c`) as a vertex made at the cap's
+    /// corner on its support, before any rail is made: the rail on that support ends there
+    /// ([`Insert::vertex_at`]), and so does the cap's rib.
+    fn whole_spokes(&mut self) -> Result<(), InsertError> {
+        for cap in self.caps {
+            for s in cap.spokes.iter().filter(|s| s.kind == SpokeKind::Whole) {
+                let bad = InsertError::Rib { vertex: cap.vertex };
+                let [a, b] = self
+                    .draft
+                    .edge(s.next)
+                    .map(scx_brep::Edge::ends)
+                    .ok_or_else(|| bad.clone())?;
+                let far = if a == cap.vertex { b } else { a };
+                let point = self
+                    .draft
+                    .vertex(far)
+                    .map(scx_brep::Vertex::point)
+                    .ok_or_else(|| bad.clone())?;
+                if far == cap.vertex || !((point - s.foot).length() <= self.reach) {
+                    return Err(bad);
+                }
+                match self.verts.iter_mut().find(|n| n.id == far) {
+                    Some(n) if !n.faces.contains(&s.face) => n.faces.push(s.face),
+                    Some(_) => {}
+                    None => self.verts.push(NewVertex {
+                        at: cap.vertex,
+                        id: far,
+                        point,
+                        faces: vec![s.face],
+                    }),
+                }
+            }
+        }
         Ok(())
     }
 

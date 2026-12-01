@@ -22,7 +22,7 @@
 //! | new (CU5): a restriction past a NURBS curve's domain | [`CurveError::OutsideDomain`] |
 //! | new (CU5): a restriction to one parameter | [`Degenerate::Extent`] |
 //! | new (CU5): a map that takes a conic's plane to a line or a point | [`Degenerate::Plane`], or a degenerate semi-axis |
-//! | none: a NURBS curve's inversion runs the general solver | [`Unsupported::NurbsInversion`] |
+//! | none: a NURBS curve's inversion runs the general solver | [`Unsupported::NurbsInversion`] for degree 2 or more in [`Curve::invert`](crate::Curve::invert) (degree 1 is a closed form; `invert_within` searches) |
 //! | new (63 §4.11): an angle line's 2-D inversion | [`Unsupported::AngleLineInversion`] |
 //! | new (63 §4.14): an angle wave's 2-D inversion | [`Unsupported::AngleWaveInversion`] |
 //! | new (73 §21): a curve on a chart's 2-D inversion runs out of budget, or is stopped | [`CurveError::Exhausted`], [`CurveError::Stopped`] |
@@ -253,7 +253,7 @@ impl fmt::Display for CurveError {
             ),
             Self::Nurbs(e) => e.fmt(f),
             Self::Unsupported(Unsupported::NurbsInversion) => {
-                f.write_str("a NURBS curve's inversion is not built")
+                f.write_str("a NURBS curve's inversion above degree 1 needs a budgeted search")
             }
             Self::Unsupported(Unsupported::AngleLineInversion) => {
                 f.write_str("an angle line's inversion is not built")

@@ -1158,8 +1158,14 @@ impl<R: Rules> Cell<'_, R> {
         b: u64,
     ) -> Option<Vec<Crossing>> {
         let points = cuts.get(&(horizontal, line))?;
-        let mut stops: Vec<u64> = points.iter().copied().filter(|&x| x > a && x < b).collect();
-        stops.insert(0, a);
+        // `points` is sorted and deduplicated ([`Self::cuts`]): the stops strictly inside
+        // `(a, b)` are one run of it, found by two binary searches, not a scan of the line.
+        let lo = points.partition_point(|&x| x <= a);
+        let hi = points.partition_point(|&x| x < b).max(lo);
+        let inner = points.get(lo..hi)?;
+        let mut stops: Vec<u64> = Vec::with_capacity(inner.len() + 2);
+        stops.push(a);
+        stops.extend_from_slice(inner);
         stops.push(b);
         let mut out = Vec::new();
         for w in stops.windows(2) {
@@ -1826,7 +1832,7 @@ pub(super) fn root(parent: &mut [usize], mut x: usize) -> usize {
 
 /// How many ulps (of the extent's side, at least 1) a port may lie from the extent's rim
 /// and still be on it ([`link`]).
-const RIM_ULPS: f64 = 64.0;
+pub(super) const RIM_ULPS: f64 = 64.0;
 
 /// Links the arcs of every piece into chains through their ports: exactly within a piece,
 /// by place (within both ports' slack, uniquely) across pieces.
