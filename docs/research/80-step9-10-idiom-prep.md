@@ -14889,3 +14889,43 @@ and `trim_at_creases`, with A (the 18823 back-wall trim) after it.
 **Sources.** scx-blend `trace.rs`, `trace/roll_on.rs`, `leave.rs`, `leave/fence.rs`, `plan.rs`,
 `geom.rs`, `insert.rs`; "80 BL16t, BL16s, BL16r, BL47b as built". The pin's recovery was read
 only for the order of work (swap at a crossing).
+
+## BL16v as built (12-01)
+
+**Moved.** `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3` goes from
+`unsupported` (`trace_roll_on`) to `refused` as the pin refuses it (pin=refused, "continues
+tangentially"). Its ask names the bar's top line alone; the line runs on smoothly into the boss
+arc, which no ask names, and the ball would have to roll on along it. `plan`'s roll-on now
+names that refusal where it finds no built piece: `TraceError::ContinuesTangentially { edge,
+boundary, next }`, kind `Refused`, name `trace_continues_tangentially`. Where no unasked edge
+runs on from the chain's edge at the crossing's vertex, `RollOn` is returned as before. One
+path: the new refusal replaces `RollOn` at those two points and nothing else changes. No
+Sampled result and no new Owed kind.
+
+**Not moved: the 15 rows of 18823 and the two report-peg rows.** Spiked, not landed:
+
+- The splice (`plan_across_seams` in the insert) alone moves no row: 18823's plan has no
+  neighbour runs (`neighbours=false`), so the overflow stays `Off { edge: 35, face: 16 }` and
+  the call still refuses `blend_unrolled NotLine`. Not landed, since it moved nothing.
+- A (extend, blend, restore). The cliff is found: wall F = face 16 (normal (-0.906, -0.423,
+  0), not perpendicular to the back wall), back wall E = face 17 (y = -7.2811); the Off edge's
+  vertex 26 lies on E. Moving E by d with `scx_local::replace_faces` gives B* with ids kept.
+  With d = 2 the B* plan refuses `RollOn` at edge 35 / seam 18 / face 5 (the extension passes
+  seam 18). With d = 0.5 the plan gets past link 35 and refuses `RollOn { edge: 29, boundary:
+  28, face: 9 }`: `trace/roll_on.rs` `chained` returns None because `march_piece` stops at
+  its first check (the kept rail is not a join, or is the onto rail). The
+  report-peg-concave-round rows stop at the same check. So A needs the BL16t step-1 gap closed
+  first: the roll-on piece for a link whose kept rail ends at a join that is not a `Join`. The
+  restore (near/far intersections and a union) was never reached.
+
+**Tests.** `tests/plan.rs`
+`a_line_asked_alone_rolls_on_across_the_smooth_seam_onto_a_nurbs_round` now expects
+`ContinuesTangentially { edge: line, next: arc }` of kind `Refused` in place of `RollOn`, on
+purpose: it is the 1207 shape, a line asked alone running on into an unasked arc. None
+removed.
+
+**Perf.** See the counts below.
+
+**Sources.** scx-blend `plan.rs` (`roll_on`, `unasked_run_on`), `error.rs`; spike only:
+`trace/roll_on.rs`, `insert.rs`, `scx_local::replace_faces`. The pin's 1207 refusal wording was
+read for the kind of refusal.

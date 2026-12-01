@@ -296,6 +296,29 @@ impl Planned {
     }
 }
 
+/// The edge at `vertex`, traced by no run of `runs`, that `edge` runs on into smoothly
+/// ([`runs_on`]), if any.
+fn unasked_run_on(
+    body: &Brep,
+    runs: &[Run],
+    edge: EdgeId,
+    vertex: VertexId,
+) -> Result<Option<EdgeId>, TraceError> {
+    let Some(v) = body.vertex(vertex) else {
+        return Ok(None);
+    };
+    for e in v.edges() {
+        let n = e.id();
+        if n == edge || runs.iter().any(|r| r.edge() == n) {
+            continue;
+        }
+        if runs_on(body, edge, n, vertex)? {
+            return Ok(Some(n));
+        }
+    }
+    Ok(None)
+}
+
 /// The roll-on past the smooth leave `l` of run `k` of `t` (row `BL47b`): its seam, its
 /// piece to be face `piece`, else [`TraceError::RollOn`] by name where no link of the chain
 /// runs on from the join on the face across the seam. Where none does but the piece rolls
@@ -347,13 +370,24 @@ fn roll_on(
             traced: None,
         }]);
     }
+    // a piece not built where the chain's edge runs on smoothly past the crossing's vertex
+    // into an edge no run traces: the ball would run on along it, which no ask names (1207)
+    let unbuilt = |edge| match unasked_run_on(body, t.runs(), edge, vertex) {
+        Ok(Some(next)) => TraceError::ContinuesTangentially {
+            edge,
+            boundary: l.edge(),
+            next,
+        },
+        Ok(None) => refused(edge),
+        Err(e) => e,
+    };
     if !chain_on {
-        return Err(refused(edge));
+        return Err(unbuilt(edge));
     }
     *tried = true;
     let (pieces, next) =
         roll_on_chained(body, t.runs(), k, at, l.edge(), tol, scale, budget, stop)?
-            .ok_or_else(|| refused(edge))?;
+            .ok_or_else(|| unbuilt(edge))?;
     let mut seams = Vec::with_capacity(pieces.len());
     let mut from = k;
     for (i, (at, boundary, run)) in pieces.into_iter().enumerate() {

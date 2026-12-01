@@ -25,7 +25,7 @@
 12060-chamfer-closed-shoulder-at-tangent-seam#0 built truth pin=built -
 12060-round-circular-shoulder-between-tangent-walls#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
 12060-round-closed-shoulder-at-tangent-seam#0 built sampled pin=built owed=RibTangentEnd
-1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 unsupported - pin=refused plan_trace trace_roll_on (the rail along edge EdgeId(7) crosses smooth seam EdgeId(11) and rolls on onto face FaceId(2): the roll-on piece is not built)
+1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused - pin=refused plan_trace trace_continues_tangentially (the rail along edge EdgeId(7) rolls on across smooth seam EdgeId(11) where the edge continues tangentially into edge EdgeId(8), which is not asked)
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 unsupported - pin=built geom_tangent_end
 1207-fillet-bar-top-edge-after-boss-arc-round#3 unsupported - pin=built geom_tangent_end
 1207-fillet-bar-top-edge-and-boss-arc-together#3 unsupported - pin=built BL7n: geom_rib_needs_general
