@@ -16000,10 +16000,6 @@ seam edges keep each face in one chart window). Ruled by: coordinator, for revie
 
 ## MR1s as built (12-01)
 
-Work in progress (time box reached): the smoothness test is changed and unit-tested; the
-four far tees are not yet confirmed to build, and the full difftest, the KNOWN pruning and
-the perf count are still to run.
-
 **Cause.** The four tees' trace runs along one closed edge, the traced intersection of the
 two pipes: a cubic NURBS of 271 control points with triple knots. `Chain::new` checks the
 closing joint by the sine of the angle between the end tangents against `ROUNDING`
@@ -16049,12 +16045,36 @@ follows, and could accept a fitted curve with a real kink in place.
 `an_analytic_curves_direction_carries_no_rounding_of_its_place`. No test was removed or
 weakened.
 
-**Open.** Run the four far tees and confirm they build and hold. Then remove the 4 MR1s
-KNOWN entries in `t_fillets.rs`, run the full scx-difftest, and re-bless only the changed
-rows. Measure t_fillets instructions:u, main against the branch, on one pinned core.
-`cov-fillet-tee-pipe-r8-into-pipe-r20-r3 far` still counted as known (not stale) in
-the first probe of the change. It may refuse later for another cause, or its run timed
-out: this is not yet known.
+**Far tees, after the change.** Each far copy was run alone through the wide test
+(`wide_fillets_corpus_transformed`, filtered to the case). All four now pass the trace
+plan: none refuses `trace_not_smooth` any more. All four then refuse later with
+`blend_unbounded`: a rail of the blend net has no certified span bound on the far copy,
+where every span is certified in place. That is a second cause, in the net's span
+certificate (`scx-surface` `blend/net.rs`), not in the chain's smoothness, so it is out of
+scope here. The 4 MR1s KNOWN entries in `t_fillets.rs` stay, and their cause now names
+`blend_unbounded`. No KNOWN entry is removed. Each far copy is still refused by name, as on
+main, only one step later.
+
+**Checks.** The full scx-difftest (nextest, 567 tests) passes after the merge of main
+826190eb. No count file changed, so no row is re-blessed. Perf: t_fillets
+instructions:u on one pinned core, back to back, main / branch / main / branch:
+6,491.52 G / 6,492.66 G / 6,491.77 G / 6,491.92 G. That is within run-to-run noise
+(+0.02% at most). The added work is one basis jet per chain joint and run-out touch.
+
+**Proposed 04 row.** MR1s: chain joints (`continues`) and run-out touches (`touch`) compare
+end tangents to `ROUNDING` plus each direction's rounding from its stored points
+(`gamma_32` of their size times the basis-derivative sum over the speed; 0 for analytic
+curves). This makes the smoothness decision independent of placement without raising
+`ROUNDING`. Not the pin's 10-degree `sm_TestG1Continuity`. Tests added:
+`chain::tests::a_smooth_loop_closes_smoothly_in_place_and_a_million_out`,
+`a_kinked_loop_turns_in_place_and_a_million_out` and
+`an_analytic_curves_direction_carries_no_rounding_of_its_place`. No test changed or removed.
+KNOWN entries removed: none (the 4 far tees now refuse `blend_unbounded`, cause rewritten).
+Re-blessed rows: none. Ruled by: coordinator, for review.
+
+**Open.** The far tees' `blend_unbounded`: find which span of the net is unproven far out
+(its `Undecided` cause) and whether its certificate scales with the placement.
+
 ## MR1p as built (12-01)
 
 **Cause (from 74 MR1f as built, 85.6).** Far out, the bench's map leaves the slab's side plane `4.3e-11` inside the torus's outer equator, so the true section is a real loop about `3e-5` across, below the coincidence. The loop sits at the torus's `u = v = 0` corner, where both periodic seams pass. The field path cuts it into four open chains, each with both ends on a rim of the net side's extent. The lens proof (04 11-30, SS4 thin lens) read only closed chains, so it skipped them. The march's certificate (`1.2e-4`) then exceeded the bar, and the pair was refused `ssi_pair` `Uncertified`.
