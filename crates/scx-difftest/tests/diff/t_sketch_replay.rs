@@ -85,6 +85,30 @@ enum C {
     TanCircles(usize, usize),
     /// Two circles with one centre.
     Conc(usize, usize),
+    /// A point's distance to a circle's edge, the pin's `inside` flag (#4064).
+    PCDist(usize, usize, f64, bool),
+    /// A line's distance to a circle's edge, the pin's `inside` flag (#1803).
+    LCDist(usize, usize, f64, bool),
+    /// The distance between two circles' edges, as they lie.
+    CircDist(usize, usize, f64, Lie),
+    /// A circle's diameter.
+    Diam(usize, f64),
+    /// A point's distance to a line, unsigned as the pin's.
+    PLDist(usize, usize, f64),
+    /// Two lines parallel.
+    Par(usize, usize),
+    /// Two lines perpendicular.
+    Perp(usize, usize),
+    /// The turn from one line to another, the pin's `flip` adding a half turn.
+    Ang(usize, usize, f64, bool),
+}
+
+/// How two circles lie for an edge distance (the pin's `TwoCircles`).
+#[derive(Clone, Copy, Debug)]
+enum Lie {
+    Apart,
+    Crossing,
+    Nested,
 }
 
 impl C {
@@ -95,6 +119,12 @@ impl C {
             Self::DY(p, q, _) => Self::DY(p, q, v),
             Self::Len(l, _) => Self::Len(l, v),
             Self::Rad(k, _) => Self::Rad(k, v),
+            Self::PCDist(p, k, _, i) => Self::PCDist(p, k, v, i),
+            Self::LCDist(l, k, _, i) => Self::LCDist(l, k, v, i),
+            Self::CircDist(a, b, _, lie) => Self::CircDist(a, b, v, lie),
+            Self::Diam(k, _) => Self::Diam(k, v),
+            Self::PLDist(q, l, _) => Self::PLDist(q, l, v),
+            Self::Ang(a, b, _, f) => Self::Ang(a, b, v, f),
             c => c,
         }
     }
@@ -185,6 +215,10 @@ struct Want {
     flip: Vec<(usize, usize, usize)>,
     /// A tighter "every constraint is met" bound than `MET`, where the test states one.
     met: Option<f64>,
+    /// Point pairs `a -> b` whose unit direction is `(x, y)` within 1e-6.
+    dir: Vec<(usize, usize, f64, f64)>,
+    /// Point pairs at least this far apart.
+    apart: Vec<(usize, usize, f64)>,
 }
 
 fn want_ok(dof: usize) -> Want {
@@ -341,6 +375,52 @@ fn residuals(s: &Scene, c: C, v: &[f64]) -> Vec<f64> {
         C::Conc(a, b) => {
             let (ca, cb) = (circ(a).0, circ(b).0);
             vec![cb.0 - ca.0, cb.1 - ca.1]
+        }
+        C::PCDist(q, k, d, inside) => {
+            let (c, r) = circ(k);
+            let n = (p(q).0 - c.0).hypot(p(q).1 - c.1);
+            vec![if inside { r - n } else { n - r } - d]
+        }
+        C::LCDist(l, k, d, inside) => {
+            let (a, b) = ln(l);
+            let (c, r) = circ(k);
+            let n = line_dist(c, a, b).abs();
+            vec![if inside { r - n } else { n - r } - d]
+        }
+        C::CircDist(a, b, g, lie) => {
+            let ((ca, ra), (cb, rb)) = (circ(a), circ(b));
+            let d = (cb.0 - ca.0).hypot(cb.1 - ca.1);
+            let gap = match lie {
+                Lie::Apart => d - ra - rb,
+                Lie::Crossing => ra + rb - d,
+                Lie::Nested => (ra - rb).abs() - d,
+            };
+            vec![gap - g]
+        }
+        C::Diam(k, d) => vec![2.0 * circ(k).1 - d],
+        C::PLDist(q, l, d) => {
+            let (a, b) = ln(l);
+            vec![line_dist(p(q), a, b).abs() - d]
+        }
+        C::Par(a, b) | C::Perp(a, b) | C::Ang(a, b, ..) => {
+            let ((a0, a1), (b0, b1)) = (ln(a), ln(b));
+            let (da, db) = ((a1.0 - a0.0, a1.1 - a0.1), (b1.0 - b0.0, b1.1 - b0.1));
+            let (cross, dot) = (da.0 * db.1 - da.1 * db.0, da.0 * db.0 + da.1 * db.1);
+            let turn = cross.atan2(dot);
+            let want = match c {
+                C::Par(..) => turn - (turn / std::f64::consts::PI).round() * std::f64::consts::PI,
+                C::Perp(..) => {
+                    let t = turn - std::f64::consts::FRAC_PI_2;
+                    t - (t / std::f64::consts::PI).round() * std::f64::consts::PI
+                }
+                C::Ang(_, _, v, f) => {
+                    let t = turn - v - if f { std::f64::consts::PI } else { 0.0 };
+                    t - (t / std::f64::consts::TAU).round() * std::f64::consts::TAU
+                }
+                _ => unreachable!(),
+            };
+            // An angle as the arc it sweeps at the lines' mean length.
+            vec![want * 0.5 * (da.0.hypot(da.1) + db.0.hypot(db.1))]
         }
     }
 }
@@ -575,6 +655,103 @@ fn build(
                 a: cv[a].centre,
                 b: cv[b].centre,
             }],
+            C::PCDist(p, k, d, inside) => vec![Constraint::PointCircleDistance {
+                p: pv[p],
+                circle: cv[k],
+                gap: if inside { -d } else { d },
+            }],
+            C::LCDist(l, k, d, inside) => {
+                let (a, b) = ln(l);
+                // The side the centre is on when first solved, kept (as `TanLineCirc`).
+                let sg = *signs[ci].get_or_insert_with(|| {
+                    let (la, lb) = s.lines[l];
+                    let at = |i: usize| (vals[2 * i], vals[2 * i + 1]);
+                    if line_dist(at(s.circles[k].0), at(la), at(lb)) < 0.0 {
+                        -1.0
+                    } else {
+                        1.0
+                    }
+                });
+                let side = if sg > 0.0 { Side::Left } else { Side::Right };
+                vec![Constraint::LineCircleDistance {
+                    circle: cv[k],
+                    a,
+                    b,
+                    side,
+                    gap: if inside { -d } else { d },
+                }]
+            }
+            C::CircDist(ka, kb, g, lie) => {
+                let (a, b) = (cv[ka], cv[kb]);
+                let (contact, gap) = match lie {
+                    Lie::Apart => (Contact::Outside, g),
+                    Lie::Crossing => (Contact::Outside, -g),
+                    Lie::Nested => {
+                        // Which circle is outside, from the radii at the start, kept: the
+                        // pin's unsigned wall also holds with the radii swapped.
+                        let n = 2 * s.pts.len();
+                        let sg = *signs[ci].get_or_insert_with(|| {
+                            if vals[n + ka] >= vals[n + kb] {
+                                1.0
+                            } else {
+                                -1.0
+                            }
+                        });
+                        let contact = if sg > 0.0 {
+                            Contact::BInsideA
+                        } else {
+                            Contact::AInsideB
+                        };
+                        (contact, g)
+                    }
+                };
+                vec![Constraint::CircleCircleDistance { a, b, contact, gap }]
+            }
+            C::Diam(k, d) => vec![Constraint::Radius {
+                circle: cv[k],
+                radius: d / 2.0,
+            }],
+            C::PLDist(q, l, d) => {
+                let (a, b) = ln(l);
+                // The side the point is on when first solved, kept through edits (and
+                // through 0, the pin's `keep_sides_at_zero`); on the line at the start, left.
+                let sg = *signs[ci].get_or_insert_with(|| {
+                    let (la, lb) = s.lines[l];
+                    let at = |i: usize| (vals[2 * i], vals[2 * i + 1]);
+                    if line_dist(at(q), at(la), at(lb)) < 0.0 {
+                        -1.0
+                    } else {
+                        1.0
+                    }
+                });
+                let side = if sg > 0.0 { Side::Left } else { Side::Right };
+                vec![Constraint::PointLineDistance {
+                    p: pv[q],
+                    a,
+                    b,
+                    side,
+                    distance: d,
+                }]
+            }
+            C::Par(a, b) => {
+                let ((a0, b0), (a1, b1)) = (ln(a), ln(b));
+                vec![Constraint::Parallel { a0, b0, a1, b1 }]
+            }
+            C::Perp(a, b) => {
+                let ((a0, b0), (a1, b1)) = (ln(a), ln(b));
+                vec![Constraint::Perpendicular { a0, b0, a1, b1 }]
+            }
+            C::Ang(a, b, v, f) => {
+                let ((a0, b0), (a1, b1)) = (ln(a), ln(b));
+                let angle = v + if f { std::f64::consts::PI } else { 0.0 };
+                vec![Constraint::Angle {
+                    a0,
+                    b0,
+                    a1,
+                    b1,
+                    angle,
+                }]
+            }
         };
         for m in made {
             sys.add(m).map_err(|e| format!("refused when added: {e}"))?;
@@ -702,7 +879,7 @@ fn scx_solve(b: &Built, start: &[f64], reference: Option<&[f64]>, least: bool, s
         }
         Err(SolveError::Cancelled) => Got::Cancelled,
         Err(SolveError::Degenerate { constraint, cause }) => Got::Refused(format!(
-            "degenerate at the start: constraint {} ({cause})",
+            "degenerate: constraint {} ({cause})",
             b.owner[constraint.index()]
         )),
         Err(e) => Got::Refused(short(&e)),
@@ -826,6 +1003,25 @@ fn run_case(c: &Case) -> Row {
                         if turn(&values, a, b, cc) == turn(&before, a, b, cc) {
                             diffs
                                 .push(tag(format!("the turn {a}-{b}-{cc} kept; the pin flips it")));
+                        }
+                    }
+                    for &(a, b, x, y) in &w.dir {
+                        let (pa, pb) = (pos(&values, a), pos(&values, b));
+                        let n = (pb.0 - pa.0).hypot(pb.1 - pa.1);
+                        let (ux, uy) = ((pb.0 - pa.0) / n, (pb.1 - pa.1) / n);
+                        let e = (ux - x).hypot(uy - y);
+                        if e > 1e-6 || !e.is_finite() {
+                            diffs.push(tag(format!(
+                                "{a} -> {b} points ({ux:.6}, {uy:.6}), wanted ({x}, {y})"
+                            )));
+                        }
+                    }
+                    for &(a, b, d) in &w.apart {
+                        let (pa, pb) = (pos(&values, a), pos(&values, b));
+                        let n = (pb.0 - pa.0).hypot(pb.1 - pa.1);
+                        if n.partial_cmp(&d) != Some(std::cmp::Ordering::Greater) {
+                            diffs
+                                .push(tag(format!("{a} and {b} are {n:e} apart, want over {d:e}")));
                         }
                     }
                     let mut worst = 0.0f64;
@@ -2003,6 +2199,8 @@ fn cases() -> Vec<Case> {
         out.push(cs);
     }
     round_cases(&mut out);
+    edge_cases(&mut out);
+    angle_cases(&mut out);
     out
 }
 
@@ -2388,6 +2586,438 @@ fn round_cases(out: &mut Vec<Case>) {
     }
 }
 
+/// A fixed point at `(x, y)` and a circle of radius `r` about it, its radius set.
+fn fixed_circle(s: &mut Scene, x: f64, y: f64, r: f64) -> (usize, usize) {
+    let c = s.pt(x, y);
+    s.add(C::Fix(c));
+    let k = s.circle(c, r);
+    s.add(C::Rad(k, r));
+    (k, c)
+}
+
+/// The fixed circle of radius 5 at (20, 15) and a point level with its centre at `x`
+/// (`circle_edge_tests.rs::circle_and_point`).
+fn circle_and_point(x: f64) -> (Scene, usize, usize, usize) {
+    let mut s = Scene::new();
+    let (k, c) = fixed_circle(&mut s, 20.0, 15.0, 5.0);
+    let p = s.pt(x, 15.0);
+    s.add(C::HPts(c, p));
+    (s, k, c, p)
+}
+
+/// A fixed circle of radius `ra` at the origin and a free one of radius `rb` at (`x`, 0)
+/// level with it (`circle_edge_tests.rs::two_circles`): both circles and the free centre.
+fn two_circles(ra: f64, x: f64, rb: f64) -> (Scene, usize, usize, usize) {
+    let mut s = Scene::new();
+    let (a, ca) = fixed_circle(&mut s, 0.0, 0.0, ra);
+    let cb = s.pt(x, 0.0);
+    let b = s.circle(cb, rb);
+    s.add(C::Rad(b, rb));
+    s.add(C::HPts(ca, cb));
+    (s, a, b, cb)
+}
+
+/// A fixed line along x from (0, 0) to (40, 0) and a circle of radius `r` about a free
+/// centre (`line_circle_tests.rs::line_and_circle`): the line, the circle, the line's start
+/// and the centre.
+fn line_and_circle(cx: f64, cy: f64, r: f64) -> (Scene, usize, usize, usize, usize) {
+    let mut s = Scene::new();
+    let (a, b) = (s.pt(0.0, 0.0), s.pt(40.0, 0.0));
+    let l = s.line(a, b);
+    s.add(C::Fix(a));
+    s.add(C::Fix(b));
+    let ci = s.pt(cx, cy);
+    let k = s.circle(ci, r);
+    s.add(C::Rad(k, r));
+    (s, l, k, a, ci)
+}
+
+fn edit(ci: usize, v: f64, want: Want) -> Step {
+    Step {
+        edit: vec![(ci, v)],
+        want,
+        ..Step::default()
+    }
+}
+
+fn want_at(at: Vec<(usize, f64, f64, f64)>, dof: Option<usize>) -> Want {
+    Want {
+        at,
+        dof,
+        ..Want::default()
+    }
+}
+
+/// The edge distances (SK10c): `circle_edge_tests.rs` and `line_circle_tests.rs`. Every
+/// position the tests state is a closed form (the gap plus the radii along the level line);
+/// the rows stating the pin's degrees of freedom or a kept side are `Pin`.
+fn edge_cases(out: &mut Vec<Case>) {
+    use Basis::{Pin, Truth};
+    {
+        let (mut s, k, _, p) = circle_and_point(32.0);
+        let d = s.add(C::PCDist(p, k, 7.0, false));
+        out.push(case(
+            "circle_edge_tests.rs::a_point_to_circle_distance_places_the_point_its_gap_from_the_edge",
+            Pin,
+            s,
+            vec![
+                step(Want::default()),
+                edit(d, 3.0, want_at(vec![at(p, 28.0, 15.0)], Some(0))),
+                edit(d, 0.0, want_at(vec![at(p, 25.0, 15.0)], None)),
+            ],
+        ));
+    }
+    {
+        let (mut s, k, _, p) = circle_and_point(22.0);
+        let d = s.add(C::PCDist(p, k, 3.0, true));
+        out.push(case(
+            "circle_edge_tests.rs::a_point_inside_the_circle_measures_how_far_within_the_edge_it_lies",
+            Truth,
+            s,
+            vec![
+                step(Want::default()),
+                edit(d, 1.0, want_at(vec![at(p, 24.0, 15.0)], None)),
+            ],
+        ));
+    }
+    {
+        let (mut s, a, b, cb) = two_circles(5.0, 20.0, 3.0);
+        let d = s.add(C::CircDist(a, b, 12.0, Lie::Apart));
+        out.push(case(
+            "circle_edge_tests.rs::two_circles_apart_are_placed_their_gap_from_each_other",
+            Pin,
+            s,
+            vec![
+                step(Want::default()),
+                edit(d, 4.0, want_at(vec![at(cb, 12.0, 0.0)], Some(0))),
+                edit(d, 0.0, want_at(vec![at(cb, 8.0, 0.0)], None)),
+            ],
+        ));
+    }
+    {
+        let (mut s, a, b, cb) = two_circles(5.0, 6.0, 3.0);
+        let d = s.add(C::CircDist(a, b, 2.0, Lie::Crossing));
+        out.push(case(
+            "circle_edge_tests.rs::crossing_circles_measure_how_far_they_overlap",
+            Truth,
+            s,
+            vec![edit(d, 1.0, want_at(vec![at(cb, 7.0, 0.0)], None))],
+        ));
+    }
+    for swap in [false, true] {
+        let (mut s, a, b, cb) = two_circles(10.0, 4.0, 3.0);
+        let (a, b) = if swap { (b, a) } else { (a, b) };
+        let d = s.add(C::CircDist(a, b, 3.0, Lie::Nested));
+        out.push(case(
+            &format!(
+                "circle_edge_tests.rs::nested_circles_measure_the_narrowest_gap_between_them#swap={swap}"
+            ),
+            Truth,
+            s,
+            vec![edit(d, 1.0, want_at(vec![at(cb, 6.0, 0.0)], None))],
+        ));
+    }
+    for swap in [false, true] {
+        for dimension_first in [false, true] {
+            for drive_inner in [false, true] {
+                // Two circles about the fixed origin, radii 20 and 10.
+                let mut s = Scene::new();
+                let outer = s.circle(0, 20.0);
+                let inner = s.circle(0, 10.0);
+                let (a, b) = if swap { (inner, outer) } else { (outer, inner) };
+                let wall = C::CircDist(a, b, 10.0, Lie::Nested);
+                let diameter = if drive_inner {
+                    C::Diam(inner, 20.0)
+                } else {
+                    C::Diam(outer, 40.0)
+                };
+                let kinds = if dimension_first {
+                    [diameter, wall]
+                } else {
+                    [wall, diameter]
+                };
+                for kind in kinds {
+                    s.add(kind);
+                }
+                let di = usize::from(!dimension_first);
+                let diameters = if drive_inner {
+                    [50.0, 6.0, 100.0, 20.0]
+                } else {
+                    [24.0, 200.0, 40.0, 30.0]
+                };
+                // The radii's values follow the points' (the origin alone), so "point 1" is
+                // the pair (outer radius, inner radius).
+                let mut steps = vec![step(Want::default())];
+                for dm in diameters {
+                    let ri = if drive_inner {
+                        dm / 2.0
+                    } else {
+                        dm / 2.0 - 10.0
+                    };
+                    steps.push(Step {
+                        edit: vec![(di, dm)],
+                        want: Want {
+                            at: vec![(1, ri + 10.0, ri, 1e-6)],
+                            ..Want::default()
+                        },
+                        ..Step::default()
+                    });
+                }
+                out.push(case(
+                    &format!(
+                        "circle_edge_tests.rs::nested_circles_keep_their_radius_order_after_diameter_edits#swap={swap},dimension_first={dimension_first},drive_inner={drive_inner}"
+                    ),
+                    Pin,
+                    s,
+                    steps,
+                ));
+            }
+        }
+    }
+    {
+        // The point 5 right of the centre and 8 from the edge: 13 from it, so 12 above.
+        let mut s = Scene::new();
+        let (k, c) = fixed_circle(&mut s, 20.0, 15.0, 5.0);
+        let p = s.pt(24.0, 26.0);
+        s.add(C::DX(c, p, 5.0));
+        s.add(C::PCDist(p, k, 8.0, false));
+        out.push(case(
+            "circle_edge_tests.rs::the_seed_places_them_by_construction#point",
+            Pin,
+            s,
+            vec![step(want_at(vec![at_tol(p, 25.0, 27.0, 1e-9)], Some(0)))],
+        ));
+        // Apart by 4, radii 5 and 3: the free centre 12 along the level line.
+        let (mut s, a, b, cb) = two_circles(5.0, 20.0, 3.0);
+        s.add(C::CircDist(a, b, 4.0, Lie::Apart));
+        out.push(case(
+            "circle_edge_tests.rs::the_seed_places_them_by_construction#circles",
+            Truth,
+            s,
+            vec![step(want_at(vec![at_tol(cb, 12.0, 0.0, 1e-9)], None))],
+        ));
+    }
+    // PointLineDistance, tests.rs and construct_tests.rs ------------------------------------
+    for value in [0.0, 1e-12] {
+        for (sx, sy) in [(2.0, 2.0), (3.0, 1.0)] {
+            // A fixed line through (1, 1) and (4, 4) and a free point at the start: dof 1,
+            // and a point-on-line added to it is redundant.
+            let mut s = Scene::new();
+            let (a, b) = (s.pt(1.0, 1.0), s.pt(4.0, 4.0));
+            let l = s.line(a, b);
+            s.add(C::Fix(a));
+            s.add(C::Fix(b));
+            let p = s.pt(sx, sy);
+            s.add(C::PLDist(p, l, value));
+            out.push(case(
+                &format!(
+                    "tests.rs::zero_distance_to_line_matches_point_on_line#value={value},start=({sx},{sy})"
+                ),
+                Pin,
+                s,
+                vec![
+                    step(want_ok(1)),
+                    Step {
+                        add: vec![C::OnLine(p, l)],
+                        want: Want {
+                            dof: Some(1),
+                            redundant: Some(1),
+                            ..Want::default()
+                        },
+                        ..Step::default()
+                    },
+                ],
+            ));
+        }
+    }
+    let r2 = std::f64::consts::FRAC_1_SQRT_2;
+    for point_line in [false, true] {
+        for (dname, dir) in [
+            ("x", (1.0, 0.0)),
+            ("y", (0.0, 1.0)),
+            ("diagonal", (r2, -r2)),
+        ] {
+            let mut s = Scene::new();
+            let p = s.pt(dir.0 * 5.0, dir.1 * 5.0);
+            let d = if point_line {
+                // A fixed line through the origin across the direction.
+                let along = (-dir.1 * 10.0, dir.0 * 10.0);
+                let (a, b) = (s.pt(-along.0, -along.1), s.pt(along.0, along.1));
+                let l = s.line(a, b);
+                s.add(C::Fix(a));
+                s.add(C::Fix(b));
+                s.add(C::PLDist(p, l, 5.0))
+            } else {
+                s.add(C::Dist(0, p, 5.0))
+            };
+            match dname {
+                "x" => {
+                    s.add(C::HPts(0, p));
+                }
+                "y" => {
+                    s.add(C::VPts(0, p));
+                }
+                _ => {
+                    let (a, b) = (
+                        s.pt(-dir.0 * 10.0, -dir.1 * 10.0),
+                        s.pt(dir.0 * 10.0, dir.1 * 10.0),
+                    );
+                    let l = s.line(a, b);
+                    s.add(C::Fix(a));
+                    s.add(C::Fix(b));
+                    s.add(C::OnLine(p, l));
+                }
+            }
+            // The pin states the distance from the origin and dof 0; a point-line distance
+            // keeps its side, so it is at the value along the direction.
+            let steps = [5.0, 0.0, 5.0]
+                .into_iter()
+                .map(|v| {
+                    let at = if point_line {
+                        vec![(p, dir.0 * v, dir.1 * v, 1e-6)]
+                    } else {
+                        Vec::new()
+                    };
+                    edit(d, v, want_at(at, Some(0)))
+                })
+                .collect();
+            out.push(case(
+                &format!(
+                    "tests.rs::zero_distance_edits_preserve_dimension_rank#point_line={point_line},direction={dname}"
+                ),
+                Pin,
+                s,
+                steps,
+            ));
+        }
+    }
+    for (name, qx, qy) in [("level", 10.0, 0.0), ("slanted", 8.0, 6.0)] {
+        // The same count of freedoms with the distance at its longest as in general: 12
+        // coordinates less 8 rows.
+        let mut s = Scene::new();
+        let (r0, r1) = (s.pt(qx, -5.0), s.pt(qx, 5.0));
+        let r = s.line(r0, r1);
+        let q = s.pt(qx, qy);
+        let (h0, h1) = (s.pt(0.0, 0.0), s.pt(20.0, 0.0));
+        let h = s.line(h0, h1);
+        let t = s.pt(qx + 4.0, 0.0);
+        s.add(C::Coin(h0, 0));
+        s.add(C::Hor(h));
+        s.add(C::Ver(r));
+        s.add(C::OnLine(q, r));
+        s.add(C::Dist(0, q, 10.0));
+        s.add(C::OnLine(t, h));
+        s.add(C::PLDist(t, r, 4.0));
+        out.push(case(
+            &format!("tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free#{name}"),
+            Pin,
+            s,
+            vec![step(want_ok(4))],
+        ));
+    }
+    {
+        // A free vertical axis, a mirrored pair, the near point 25 from the axis, and a
+        // distance to a free point: the pin's axis does not move.
+        let mut s = Scene::new();
+        let (a0, a1) = (s.pt(50.0, 0.0), s.pt(50.0, 100.0));
+        let axis = s.line(a0, a1);
+        let p = s.pt(25.0, 25.0);
+        let q = s.pt(75.0, 25.0);
+        s.add(C::Sym(p, q, axis));
+        s.add(C::Ver(axis));
+        s.add(C::PLDist(p, axis, 25.0));
+        let t = s.pt(50.0, 100.0);
+        s.add(C::Dist(p, t, 10.0));
+        // The pin's motion holds a mirror's axis (its MIRROR_AXIS_WEIGHT): least motion.
+        let mut cs = case(
+            "tests.rs::mirror_axis_does_not_drift_when_dimensioning_mirrored_geometry",
+            Pin,
+            s,
+            vec![step(want_at(
+                vec![at_tol(a0, 50.0, 0.0, 1e-6), at_tol(a1, 50.0, 100.0, 1e-6)],
+                None,
+            ))],
+        );
+        cs.least = true;
+        out.push(cs);
+    }
+
+    {
+        // A unit line and a point 1 from its end cannot be 10 from the line: the pin floats
+        // the cluster and leaves it, truth refuses it.
+        let mut s = Scene::new();
+        let (a, b, c) = (s.pt(0.0, 0.0), s.pt(20.0, 0.0), s.pt(10.0, 8.0));
+        let l = s.line(a, b);
+        s.add(C::Dist(a, b, 1.0));
+        s.add(C::Dist(b, c, 1.0));
+        s.add(C::PLDist(c, l, 10.0));
+        out.push(case(
+            "construct_tests.rs::a_tie_that_misses_floats_its_cluster",
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+
+    // line_circle_tests.rs ------------------------------------------------------------------
+    {
+        let (mut s, l, k, _, ci) = line_and_circle(20.0, 15.0, 5.0);
+        let d = s.add(C::LCDist(l, k, 10.0, false));
+        out.push(case(
+            "line_circle_tests.rs::a_line_to_circle_distance_places_the_circle_its_gap_from_the_line",
+            Pin,
+            s,
+            vec![
+                step(Want::default()),
+                edit(d, 7.0, want_at(vec![at(ci, 20.0, 12.0)], None)),
+                edit(d, 0.0, want_at(vec![at(ci, 20.0, 5.0)], None)),
+            ],
+        ));
+    }
+    {
+        let (mut s, l, k, _, ci) = line_and_circle(20.0, -15.0, 5.0);
+        let d = s.add(C::LCDist(l, k, 10.0, false));
+        out.push(case(
+            "line_circle_tests.rs::a_circle_below_the_line_stays_below_it",
+            Pin,
+            s,
+            vec![
+                step(Want::default()),
+                edit(d, 3.0, want_at(vec![at(ci, 20.0, -8.0)], None)),
+            ],
+        ));
+    }
+    {
+        let (mut s, l, k, _, ci) = line_and_circle(20.0, 3.0, 5.0);
+        let d = s.add(C::LCDist(l, k, 2.0, true));
+        out.push(case(
+            "line_circle_tests.rs::a_line_that_cuts_the_circle_measures_how_far_its_edge_reaches_past_it",
+            Truth,
+            s,
+            vec![
+                step(Want::default()),
+                edit(d, 4.0, want_at(vec![at(ci, 20.0, 1.0)], None)),
+            ],
+        ));
+    }
+    for (cy, inside, value, want) in [(15.0, false, 7.0, 12.0), (3.0, true, 4.0, 1.0)] {
+        let (mut s, l, k, a, ci) = line_and_circle(20.0, cy, 5.0);
+        s.add(C::DX(a, ci, 20.0));
+        s.add(C::LCDist(l, k, value, inside));
+        out.push(case(
+            &format!(
+                "line_circle_tests.rs::the_seed_places_the_centre_by_construction#inside={inside}"
+            ),
+            Pin,
+            s,
+            vec![step(want_at(vec![at_tol(ci, 20.0, want, 1e-9)], Some(0)))],
+        ));
+    }
+}
+
 /// `a_cluster_pinned_at_one_point_turns_about_it`: a rigid triangle with its first vertex
 /// jumped and held; the pin keeps the triangle's turn and moves it with the pin.
 fn cluster_pinned_row() -> Row {
@@ -2465,6 +3095,7 @@ fn cluster_pinned_row() -> Row {
 fn rows() -> Vec<Row> {
     let mut rows: Vec<Row> = cases().iter().map(run_case).collect();
     rows.push(cluster_pinned_row());
+    rows.extend(profile_rows());
     for l in LISTED.lines() {
         let l = l.trim();
         if l.is_empty() || l.starts_with('#') {
@@ -2545,4 +3176,608 @@ fn sketch_replay() {
 #[test]
 fn sketch_replay_is_deterministic() {
     assert_eq!(render(&rows()), render(&rows()));
+}
+
+/// Parallel, perpendicular and angle scenes (SK10c).
+fn angle_cases(out: &mut Vec<Case>) {
+    use Basis::{Pin, Truth};
+    use std::f64::consts::FRAC_PI_4;
+    // least_motion_tests.rs --------------------------------------------------------------------
+    {
+        // A reference of 1e-7 already horizontal, a line at 45 degrees to it: nothing to do.
+        let mut s = Scene::new();
+        let e = s.pt(1e-7, 0.0);
+        let f = s.pt(10.0, 10.0);
+        let (r, l) = (s.line(0, e), s.line(0, f));
+        s.add(C::Hor(r));
+        s.add(C::Ang(r, l, FRAC_PI_4, false));
+        out.push(case(
+            "least_motion_tests.rs::an_existing_short_angular_reference_still_solves",
+            Pin,
+            s,
+            vec![step(Want::default())],
+        ));
+    }
+    {
+        // Drag the line's end along its own 45 degrees in 20 held steps: every step solves and
+        // the reference keeps its length. (The pin's other four targets leave the line and
+        // assert only when a step solves; not translated.)
+        let mut s = Scene::new();
+        let e = s.pt(20.0, 0.0);
+        let f = s.pt(10.0, 10.0);
+        let (r, l) = (s.line(0, e), s.line(0, f));
+        s.add(C::Hor(r));
+        s.add(C::Ang(r, l, FRAC_PI_4, false));
+        let mut steps = vec![step(Want::default())];
+        for k in 1..=20 {
+            let t = 10.0 + k as f64 / 20.0;
+            steps.push(Step {
+                hold: vec![(f, t, t)],
+                want: Want {
+                    apart: vec![(0, e, 1e-4)],
+                    ..Want::default()
+                },
+                ..Step::default()
+            });
+        }
+        let mut cs = case(
+            "least_motion_tests.rs::dragging_an_angular_constrained_line_keeps_its_construction_reference#target=(11,11)",
+            Pin,
+            s,
+            steps,
+        );
+        cs.least = true;
+        out.push(cs);
+    }
+    // degenerate_line_tests.rs -----------------------------------------------------------------
+    for (vertical, sign, origin) in [
+        (false, 1.0, (0.0, 0.0)),
+        (true, 1.0, (0.0, 0.0)),
+        (false, -1.0, (0.0, 0.0)),
+        (true, -1.0, (0.0, 0.0)),
+        (false, 1.0, (25.0, -17.0)),
+        (true, 1.0, (25.0, -17.0)),
+    ] {
+        for length in [6.36e-8, 1.0] {
+            let mut s = Scene::new();
+            s.pts[0] = origin;
+            let d = if vertical { (0.0, sign) } else { (sign, 0.0) };
+            let arm = if vertical {
+                (-10.0, 12.0)
+            } else {
+                (12.0, 10.0)
+            };
+            let e = s.pt(origin.0 + d.0 * length, origin.1 + d.1 * length);
+            let f = s.pt(origin.0 + arm.0 * sign, origin.1 + arm.1 * sign);
+            let (axis, arm_line) = (s.line(0, e), s.line(0, f));
+            s.add(if vertical { C::Ver(axis) } else { C::Hor(axis) });
+            s.add(C::Ang(axis, arm_line, 30f64.to_radians(), false));
+            out.push(case(
+                &format!(
+                    "degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical={vertical},sign={sign},origin=({},{}),length={length}",
+                    origin.0, origin.1
+                ),
+                Pin,
+                s,
+                vec![step(Want {
+                    dir: vec![(0, e, d.0, d.1)],
+                    ..Want::default()
+                })],
+            ));
+        }
+    }
+    // construct_rounds_tests.rs ----------------------------------------------------------------
+    for perpendicular in [false, true] {
+        // The pin's test reads the seed only; the scene itself is contradictory (a horizontal
+        // line parallel to a vertical one, or perpendicular to another horizontal one), which
+        // truth refuses.
+        let mut s = Scene::new();
+        let (a, b) = (s.pt(0.0, 0.0), s.pt(40.0, 0.5));
+        let (c, d) = if perpendicular {
+            (s.pt(0.0, 30.0), s.pt(30.0, 30.4))
+        } else {
+            (s.pt(0.0, 30.0), s.pt(0.3, 60.0))
+        };
+        let (l1, l2) = (s.line(a, b), s.line(c, d));
+        s.add(C::Fix(a));
+        s.add(C::Fix(c));
+        s.add(C::Hor(l1));
+        s.add(C::Len(l1, 40.0));
+        s.add(if perpendicular {
+            C::Hor(l2)
+        } else {
+            C::Ver(l2)
+        });
+        s.add(C::Len(l2, 30.0));
+        s.add(if perpendicular {
+            C::Perp(l1, l2)
+        } else {
+            C::Par(l1, l2)
+        });
+        out.push(case(
+            &format!(
+                "construct_rounds_tests.rs::contradictory_levels_still_read_each_line_on_its_own#perpendicular={perpendicular}"
+            ),
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+    // tests.rs ---------------------------------------------------------------------------------
+    {
+        // The right side held 20.8 long against a left side of 20 between level top and
+        // bottom: no solve. (The pin's iteration counts are its own.)
+        let mut s = Scene::new();
+        let p: Vec<usize> = [(-6.0, -20.0), (23.5, -20.8), (23.5, 0.0), (-6.0, 0.0)]
+            .iter()
+            .map(|&(x, y)| s.pt(x, y))
+            .collect();
+        let [bottom, right, top, left] = [0, 1, 2, 3].map(|i| s.line(p[i], p[(i + 1) % 4]));
+        s.add(C::Hor(bottom));
+        s.add(C::Hor(top));
+        s.add(C::Ver(right));
+        s.add(C::Ver(left));
+        s.add(C::Len(left, 20.0));
+        s.add(C::Perp(top, left));
+        out.push(case(
+            "tests.rs::a_held_solve_that_cannot_succeed_stops_once_it_stalls",
+            Pin,
+            s,
+            vec![Step {
+                hold: vec![(p[1], 23.5, -20.8), (p[2], 23.5, 0.0)],
+                want: Want {
+                    fails: true,
+                    ..Want::default()
+                },
+                ..Step::default()
+            }],
+        ));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Profile detection (research 79 row SK11): scenes solved by `scx-sketch`, their curves
+// passed to `scx_planar::find_profiles`, the regions compared with what the pins test
+
+// ---------------------------------------------------------------------------------------
+// Profile detection (research 79 row SK11): scenes solved by `scx-sketch`, their curves
+// passed to `scx_planar::find_profiles`, the regions compared with what the pin's test
+// asserts (count, area, the pieces on the outline, the holes).
+// ---------------------------------------------------------------------------------------
+
+use scx_num::frame::Sense;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_planar::{Segment, find_profiles};
+
+/// A drawn curve of a profile scene, in the pin's drawing order.
+#[derive(Clone, Copy)]
+enum Piece {
+    Line(usize),
+    /// Counter-clockwise from the first point to the second, on the circle of that index.
+    Arc(usize, usize, usize),
+}
+
+/// What a profile test asserts of the regions found.
+struct ProfileWant {
+    /// The areas, least first, with a tolerance each.
+    areas: Vec<(f64, f64)>,
+    /// The number of input pieces on the outline of the first profile.
+    outer_pieces: Option<usize>,
+    /// The number of holes of the first profile.
+    holes: Option<usize>,
+}
+
+struct ProfileCase {
+    key: &'static str,
+    scene: Scene,
+    pieces: Vec<Piece>,
+    /// The resolution `find_profiles` joins and cuts at, mm.
+    resolution: f64,
+    want: ProfileWant,
+}
+
+fn profile_segments(c: &ProfileCase, v: &[f64]) -> Vec<Segment> {
+    let pt = |i: usize| {
+        let (x, y) = pos(v, i);
+        Point2::new(x, y)
+    };
+    c.pieces
+        .iter()
+        .map(|p| match *p {
+            Piece::Line(l) => Segment::line(pt(c.scene.lines[l].0), pt(c.scene.lines[l].1)),
+            Piece::Arc(k, a, b) => {
+                Segment::arc(pt(c.scene.circles[k].0), pt(a), pt(b), Sense::Forward)
+            }
+        })
+        .collect()
+}
+
+/// Solves the scene with `scx-sketch`, finds the profiles of the solved curves, and compares.
+fn run_profile_case(c: &ProfileCase) -> Row {
+    let key = c.key.to_string();
+    let differs = |detail: String| Row {
+        key: key.clone(),
+        outcome: "differs",
+        detail,
+    };
+    let mut vals: Vec<f64> = c.scene.pts.iter().flat_map(|&(x, y)| [x, y]).collect();
+    vals.extend(c.scene.circles.iter().map(|&(_, r)| r));
+    let built = match build(&c.scene, &mut Vec::new(), &vals, &[]) {
+        Ok(b) => b,
+        Err(e) => return differs(format!("scene refused: {e}")),
+    };
+    let solved = match scx_solve(&built, &vals, Some(&vals), false, &Stop::new()) {
+        Got::Solved { values, .. } => values,
+        Got::Conflict { named } => return differs(format!("solve conflict {named:?}")),
+        Got::Cancelled => return differs("solve cancelled".into()),
+        Got::Refused(why) => return differs(format!("solve refused: {why}")),
+    };
+    let worst = c
+        .scene
+        .cons
+        .iter()
+        .flat_map(|&cn| residuals(&c.scene, cn, &solved))
+        .fold(0.0f64, |w, r| w.max(r.abs()));
+    if worst > MET || !worst.is_finite() {
+        return differs(format!("a constraint is off by {worst:.2e}"));
+    }
+    let Some(res) = Resolution::new(Length::from_mm(c.resolution)) else {
+        return differs("bad resolution".into());
+    };
+    let found = match find_profiles(
+        &profile_segments(c, &solved),
+        res,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    ) {
+        Ok(f) => f.profiles,
+        Err(e) => return differs(format!("find_profiles refused: {e:?}")),
+    };
+    let mut got: Vec<f64> = found.iter().map(|p| p.region.area()).collect();
+    got.sort_by(f64::total_cmp);
+    let mut diffs = Vec::new();
+    if got.len() != c.want.areas.len() {
+        diffs.push(format!(
+            "{} profiles {got:.6?}, wanted {}",
+            got.len(),
+            c.want.areas.len()
+        ));
+    } else {
+        for (g, &(a, tol)) in got.iter().zip(&c.want.areas) {
+            if (g - a).abs() > tol {
+                diffs.push(format!("area {g}, wanted {a} within {tol:e}"));
+            }
+        }
+    }
+    if let (Some(n), Some(p)) = (c.want.outer_pieces, found.first())
+        && p.outer_pieces.len() != n
+    {
+        diffs.push(format!(
+            "{} pieces on the outline, wanted {n}",
+            p.outer_pieces.len()
+        ));
+    }
+    if let (Some(n), Some(p)) = (c.want.holes, found.first())
+        && p.region.holes().len() != n
+    {
+        diffs.push(format!("{} holes, wanted {n}", p.region.holes().len()));
+    }
+    if !diffs.is_empty() {
+        return differs(diffs.join("; "));
+    }
+    Row {
+        key,
+        outcome: "match-truth",
+        detail: format!("{} profiles, areas {got:.6?}", got.len()),
+    }
+}
+
+fn plain(areas: &[(f64, f64)]) -> ProfileWant {
+    ProfileWant {
+        areas: areas.to_vec(),
+        outer_pieces: None,
+        holes: None,
+    }
+}
+
+/// The pin's `tangent_joint_end_plate`: the end plate of #14256. `held` puts the arcs' ends on
+/// the lines and circles with constraints (the solver places them); otherwise they stay where
+/// the pin's solver left them. The horizontal line is raised by `lift`.
+fn end_plate(lift: f64, held: bool) -> (Scene, Vec<Piece>) {
+    let mut s = Scene::new();
+    let knee_x = (50.0_f64.powi(2) - 11.125_f64.powi(2)).sqrt();
+    let top_left = s.pt(-14.0, 90.0);
+    let top_right = s.pt(14.0, 90.0);
+    let shoulder = s.pt(14.0, 48.0);
+    let knee = s.pt(knee_x, 11.125);
+    let right_top = s.pt(90.0, 11.125);
+    let right_bottom = s.pt(90.0, -11.125);
+    let step_bottom = s.pt(25.0, -11.125);
+    let step_top = s.pt(25.0, 0.0);
+    let arc_start = s.pt(24.999_999_999_949_498, 5.025_035_674_136_865e-5);
+    let arc_end = s.pt(0.000_225_212_847_214_982_2, 24.999_999_999_324_313);
+    let ledge_right = s.pt(0.0, 25.0 + lift);
+    let ledge_left = s.pt(-14.0, 25.0 + lift);
+    let big = s.circle(0, 50.0);
+    let small = s.circle(0, 25.0);
+    let mut pieces = Vec::new();
+    let mut ls = Vec::new();
+    for (a, b) in [(top_left, top_right), (top_right, shoulder)] {
+        ls.push(s.line(a, b));
+    }
+    let first = ls.len();
+    for (a, b) in [
+        (right_top, knee),
+        (right_bottom, right_top),
+        (step_bottom, right_bottom),
+        (step_top, step_bottom),
+    ] {
+        ls.push(s.line(a, b));
+    }
+    let arc_pos = first;
+    let (ledge, closing) = (
+        s.line(ledge_left, ledge_right),
+        s.line(top_left, ledge_left),
+    );
+    let step = ls[first + 3];
+    pieces.extend(ls[..first].iter().map(|&l| Piece::Line(l)));
+    pieces.push(Piece::Arc(big, knee, shoulder));
+    pieces.extend(ls[arc_pos..].iter().map(|&l| Piece::Line(l)));
+    pieces.push(Piece::Arc(small, arc_start, arc_end));
+    pieces.extend([ledge, closing].map(Piece::Line));
+    for p in [
+        top_left,
+        top_right,
+        shoulder,
+        knee,
+        right_top,
+        right_bottom,
+        step_bottom,
+        step_top,
+        ledge_right,
+        ledge_left,
+    ] {
+        s.add(C::Fix(p));
+    }
+    s.add(C::Rad(big, 50.0));
+    s.add(C::Rad(small, 25.0));
+    s.add(C::OnCirc(knee, big));
+    s.add(C::OnCirc(shoulder, big));
+    if held {
+        s.add(C::OnCirc(arc_start, small));
+        s.add(C::OnCirc(arc_end, small));
+        s.add(C::OnLine(arc_start, step));
+        s.add(C::OnLine(arc_end, ledge));
+    } else {
+        s.add(C::Fix(arc_start));
+        s.add(C::Fix(arc_end));
+    }
+    (s, pieces)
+}
+
+fn end_plate_area() -> f64 {
+    let knee = (50.0_f64.powi(2) - 11.125_f64.powi(2)).sqrt();
+    let corners = [
+        (25.0, -11.125),
+        (90.0, -11.125),
+        (90.0, 11.125),
+        (knee, 11.125),
+        (14.0, 48.0),
+        (14.0, 90.0),
+        (-14.0, 90.0),
+        (-14.0, 25.0),
+        (0.0, 25.0),
+        (25.0, 0.0),
+    ];
+    let polygon: f64 = (0..corners.len())
+        .map(|i| {
+            let ((x0, y0), (x1, y1)) = (corners[i], corners[(i + 1) % corners.len()]);
+            x0 * y1 - x1 * y0
+        })
+        .sum();
+    // A circular segment of radius r and sweep t has area r^2 (t - sin t) / 2.
+    let segment = |r: f64, sweep: f64| r * r / 2.0 * (sweep - sweep.sin());
+    polygon / 2.0 + segment(50.0, 48.0_f64.atan2(14.0) - 11.125_f64.atan2(knee))
+        - segment(25.0, core::f64::consts::FRAC_PI_2)
+}
+
+fn profile_cases() -> Vec<ProfileCase> {
+    let mut out = Vec::new();
+
+    // A square standing on a longer line, a line hanging across it 2e-5 from the corner.
+    {
+        let mut s = Scene::new();
+        let long = (s.pt(0.0, 0.0), s.pt(3.0, 0.0));
+        let l0 = s.line(long.0, long.1);
+        let [a, b, c, d] =
+            [(1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0)].map(|(x, y)| s.pt(x, y));
+        let sides = [s.line(b, c), s.line(c, d), s.line(d, a)];
+        s.add(C::OnLine(a, l0));
+        s.add(C::OnLine(b, l0));
+        let (h0, h1) = (s.pt(1.0 - 2e-5, -0.5), s.pt(1.0 - 2e-5, 0.5));
+        let hang = s.line(h0, h1);
+        let mut pieces = vec![Piece::Line(l0)];
+        pieces.extend(sides.map(Piece::Line));
+        pieces.push(Piece::Line(hang));
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_crossing_next_to_a_corner_keeps_the_corner",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            want: plain(&[(1.0, 1e-4)]),
+        });
+    }
+
+    // A rectangle cut by a line, and a stray line ending 1e-3 from where it crosses a side.
+    {
+        let mut s = Scene::new();
+        let (ids, ls) = s.rect([(0.0, -1.0), (1.0, -1.0), (1.0, 1.0), (0.0, 1.0)]);
+        s.dimension_rect(ls, 1.0, 2.0);
+        s.add(C::Fix(ids[0]));
+        let (a, b) = (s.pt(-1.0, 0.0), s.pt(2.0, 0.0));
+        let cut = s.line(a, b);
+        let (c, d) = (s.pt(0.000_999_98, 0.000_009_9), s.pt(0.3, 0.6));
+        let stray = s.line(c, d);
+        let mut pieces: Vec<Piece> = ls.map(Piece::Line).to_vec();
+        pieces.extend([Piece::Line(cut), Piece::Line(stray)]);
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_crossing_next_to_a_stray_end_still_splits",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            // The stray end is 1e-5 from the cut line, inside the resolution, so the arrangement
+            // puts the cut at the end (9.9e-6 off the line): each half is off by half that
+            // times its width. The pin's exact 1e-9 is not asked of a resolution of 1e-4.
+            want: plain(&[(1.0, 1e-5), (1.0, 1e-5)]),
+        });
+    }
+
+    // A line overshooting a crossing line by 2e-5, a rectangle standing on it 1e-3 on.
+    {
+        let mut s = Scene::new();
+        let (a, b) = (s.pt(-2e-5, 0.0), s.pt(3.0, 0.0));
+        let base = s.line(a, b);
+        let (c, d) = (s.pt(0.0, -0.5), s.pt(0.0, 0.5));
+        let cross = s.line(c, d);
+        let x = 0.000_999_99;
+        let p: Vec<usize> = [(x, 0.000_009_9), (x, 1.0), (2.0, 1.0), (2.0, 0.0)]
+            .iter()
+            .map(|&(px, py)| s.pt(px, py))
+            .collect();
+        let mut pieces = vec![Piece::Line(base), Piece::Line(cross)];
+        for w in p.windows(2) {
+            pieces.push(Piece::Line(s.line(w[0], w[1])));
+        }
+        s.add(C::Fix(a));
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_crossing_next_to_an_overshooting_end_keeps_the_corner_beside_it",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            want: plain(&[(2.0 - x, 1e-4)]),
+        });
+    }
+
+    // A square whose side ends miss by 3e-5 to 5e-5. The pin leaves it open (its caller's join
+    // tolerance is tighter than the gaps); scx opens it at a resolution below the gaps and closes
+    // it at 1e-4, where every gap is within the resolution.
+    for (suffix, resolution, areas) in [
+        ("", 2e-5, vec![]),
+        ("#closes_at_1e-4", 1e-4, vec![(100.0, 1e-3)]),
+    ] {
+        let mut s = Scene::new();
+        let [bl, br, rb, tr, tl, lt, lb] = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.000_05, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+            (0.0, 10.000_03),
+            (0.0, 0.000_04),
+        ]
+        .map(|(x, y)| s.pt(x, y));
+        let pieces = [(bl, br), (rb, tr), (tr, tl), (lt, lb)]
+            .map(|(a, b)| Piece::Line(s.line(a, b)))
+            .to_vec();
+        out.push(ProfileCase {
+            key: leak(format!(
+                "tests.rs::profiles_keep_a_lone_short_piece_open{suffix}"
+            )),
+            scene: s,
+            pieces,
+            resolution,
+            want: plain(&areas),
+        });
+    }
+
+    // The end plate: arcs meeting lines at tangent joints, ends placed by the solver.
+    {
+        let (s, pieces) = end_plate(0.0, true);
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            want: ProfileWant {
+                areas: vec![(end_plate_area(), 1e-6)],
+                outer_pieces: Some(10),
+                holes: Some(0),
+            },
+        });
+    }
+
+    // Raised 1e-5, the line's end is off the arc's end by 2.25e-4: a real gap, the outline
+    // stays open (the arc's end stays where the pin's solver left it).
+    {
+        let (s, pieces) = end_plate(1e-5, false);
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint#lifted_1e-5_stays_open",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            want: plain(&[]),
+        });
+    }
+
+    // The arc's end as the pin's solver left it is 2.25e-4 along the tangent from the line's end.
+    // The pin joins it because each end lies on the other curve; `find_profiles` joins within
+    // its resolution only, so the outline is open at 1e-4 (recorded in the as-built section as a
+    // gap) and closes at 3e-4.
+    {
+        let (s, pieces) = end_plate(0.0, false);
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint#pin_solver_ends_at_3e-4",
+            scene: s,
+            pieces,
+            resolution: 3e-4,
+            want: ProfileWant {
+                areas: vec![(end_plate_area(), 1e-3)],
+                outer_pieces: Some(10),
+                holes: Some(0),
+            },
+        });
+    }
+
+    // An imported outline of 3000 short segments is one profile naming every piece.
+    {
+        let n = 3000usize;
+        let mut s = Scene::new();
+        let at = |k: usize| {
+            let a = core::f64::consts::TAU * k as f64 / n as f64;
+            (100.0 * a.cos(), 100.0 * a.sin())
+        };
+        let mut pieces = Vec::new();
+        for k in 0..n {
+            let (p0, p1) = (at(k), at(k + 1));
+            let (a, b) = (s.pt(p0.0, p0.1), s.pt(p1.0, p1.1));
+            pieces.push(Piece::Line(s.line(a, b)));
+        }
+        // The regular n-gon of circumradius 100.
+        let area = 0.5 * n as f64 * 100.0 * 100.0 * (core::f64::consts::TAU / n as f64).sin();
+        out.push(ProfileCase {
+            key: "profiles.rs::an_imported_outline_of_short_segments_is_one_profile",
+            scene: s,
+            pieces,
+            resolution: 1e-7,
+            want: ProfileWant {
+                areas: vec![(area, 1e-6)],
+                outer_pieces: Some(n),
+                holes: Some(0),
+            },
+        });
+    }
+    out
+}
+
+fn profile_rows() -> Vec<Row> {
+    profile_cases().iter().map(run_profile_case).collect()
+}
+
+/// A key built at run time, kept for the process (a handful of short strings).
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
 }

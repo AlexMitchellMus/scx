@@ -60,7 +60,7 @@ use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FittedUse, Given,
     LoopRecord, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -69,7 +69,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::Surface;
+use scx_surface::{Aim, GapError, Short, Surface, SurfaceError, pcurve_edge_gap};
 
 use crate::record::{self, Brep, Loop, Shell, Site, StructureCause};
 
@@ -416,6 +416,8 @@ pub fn build_as(
                 &mut edge_loops,
                 &mut given,
                 site,
+                budget,
+                stop,
             )?;
         }
         let poles = poles(&surf);
@@ -602,6 +604,8 @@ fn at_collapsed_sides(
     edge_loops: &mut [Vec<(EdgeId, Sense)>],
     given: &mut Vec<Given>,
     site: Site,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), BuildError> {
     let record_loops = f.loops.iter().filter_map(|l| match l {
         Loop::Edges { edges } => Some(edges),
@@ -654,11 +658,44 @@ fn at_collapsed_sides(
                 .accuracy()
                 .map_or(zone, |r| r.acc.length().mm().max(zone));
             let at = vx.point();
-            let collapses = (0..=8).all(|i| {
-                let t = f64::from(i) / 8.0;
-                let p = Point2::new(from.x + t * (to.x - from.x), from.y + t * (to.y - from.y));
-                (surf.point(p) - at).length() <= reach
-            });
+            // The whole segment's image within the reach of the vertex, certified by the gap
+            // search against the vertex as a constant curve (EC2b; nine points before). Not
+            // proved is not collapsed: the writer refuses the jump as before.
+            let (Some(segment), Some(point), Some(unit)) =
+                (uv_segment(from, to), constant(at), Extent1d::new(0.0, 1.0))
+            else {
+                continue;
+            };
+            let collapses = match pcurve_edge_gap(
+                surf,
+                &segment,
+                &point,
+                &unit,
+                Aim::Against(reach),
+                budget,
+                stop,
+            ) {
+                Ok(b) => b.exceeds(reach) == Some(false),
+                Err(GapError::Undecided {
+                    why: Short::Exhausted(e),
+                    ..
+                }) => {
+                    return Err(BuildError::at(
+                        site,
+                        BuildCause::Surface(SurfaceError::Exhausted(e)),
+                    ));
+                }
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => {
+                    return Err(BuildError::at(
+                        site,
+                        BuildCause::Surface(SurfaceError::Stopped),
+                    ));
+                }
+                Err(_) => false,
+            };
             if !collapses {
                 continue;
             }
@@ -669,15 +706,12 @@ fn at_collapsed_sides(
         }
         for &(pos, c, from, to) in inserts.iter().rev() {
             lp.insert(pos.min(lp.len()), (c, Sense::Forward));
-            let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
-            let line = kv.ok().and_then(|kv| {
-                NurbsCurve::new(kv, vec![[from.x, from.y], [to.x, to.y]], None).ok()
-            });
-            if let (Some(line), Some(interval)) = (line, Extent1d::new(0.0, 1.0)) {
+            if let (Some(pcurve), Some(interval)) = (uv_segment(from, to), Extent1d::new(0.0, 1.0))
+            {
                 given.push(Given {
                     edge: c,
                     sense: Sense::Forward,
-                    pcurve: Curve2::Nurbs(Arc::new(line)),
+                    pcurve,
                     interval,
                     bound: None,
                 });
@@ -685,6 +719,20 @@ fn at_collapsed_sides(
         }
     }
     Ok(())
+}
+
+/// The straight uv segment from `from` to `to` on `[0, 1]`: a collapsed side's pcurve.
+fn uv_segment(from: Point2, to: Point2) -> Option<Curve2> {
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;
+    let line = NurbsCurve::new(kv, vec![[from.x, from.y], [to.x, to.y]], None).ok()?;
+    Some(Curve2::Nurbs(Arc::new(line)))
+}
+
+/// The curve that stands at `p` over `[0, 1]`: a collapsed side's edge, for its gap.
+fn constant(p: Point3) -> Option<Curve> {
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;
+    let c = NurbsCurve::new(kv, vec![[p.x, p.y, p.z]; 2], None).ok()?;
+    Some(Curve::Nurbs(Arc::new(c)))
 }
 
 /// A uv jump between two uses past this is a jump the build looks into.

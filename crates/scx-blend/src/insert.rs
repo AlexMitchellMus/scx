@@ -90,7 +90,8 @@ use scx_ssi::SsiError;
 use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
-    PcurveAim, PcurveError, PcurveFit, PcurveFitError, Surface, pcurve_of, spline_pcurve,
+    Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface,
+    curve_curve_gap, pcurve_of, spline_pcurve,
 };
 
 use crate::corner::{self, At, Cap, CornerFace};
@@ -314,6 +315,13 @@ pub enum InsertError {
         /// The support.
         face: FaceId,
     },
+    /// Whether two edges of a support lie on one curve (the strip or ring between them of
+    /// no width) is not decided: their certified distance straddles the reach (research 80,
+    /// `EC2b`). Sampled feet would guess.
+    OneCurve {
+        /// The support.
+        face: FaceId,
+    },
     /// A rib's end is at no rail's end.
     Rib {
         /// The corner's vertex.
@@ -400,6 +408,7 @@ impl InsertError {
             | Self::ViaSetback { .. }
             | Self::Consumed { .. }
             | Self::Ring { .. }
+            | Self::OneCurve { .. }
             | Self::Unbounded { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -439,6 +448,7 @@ impl InsertError {
             Self::Trim { .. } => "blend_trim",
             Self::Consumed { .. } => "blend_consumed",
             Self::Ring { .. } => "blend_ring",
+            Self::OneCurve { .. } => "blend_one_curve",
             Self::Rib { .. } => "blend_rib",
             Self::Loop { .. } => "blend_loop",
             Self::LoopSense { .. } => "blend_loop_sense",
@@ -540,6 +550,11 @@ impl fmt::Display for InsertError {
             Self::Ring { face } => write!(
                 f,
                 "support {face:?} is left a ring of no width between two closed edges"
+            ),
+            Self::OneCurve { face } => write!(
+                f,
+                "whether two edges of support {face:?} lie on one curve is not decided \
+                 (research 80, EC2b)"
             ),
             Self::Rib { vertex } => write!(f, "a rib at {vertex:?} ends at no rail's end"),
             Self::Loop { face } => write!(f, "a loop of face {face:?} does not close"),
@@ -3421,13 +3436,24 @@ impl Insert<'_> {
                 },
                 _ => None,
             };
-            let Some(pair) = pair.filter(|p| self.coincident(*p)) else {
+            let one = || InsertError::OneCurve { face };
+            let pair = match pair {
+                Some(p) if self.coincident(p, budget)?.ok_or_else(one)? => Some(p),
+                _ => None,
+            };
+            let Some(pair) = pair else {
                 // a face that kept its width: a refusal only where it is a strip with more
                 // loops in it
-                let strip = rec.loops.iter().any(|l| match l.uses.as_slice() {
-                    [u, w] => u.edge != w.edge && self.coincident([u.edge, w.edge]),
-                    _ => false,
-                });
+                let mut strip = false;
+                for l in &rec.loops {
+                    if let [u, w] = l.uses.as_slice()
+                        && u.edge != w.edge
+                        && self.coincident([u.edge, w.edge], budget)?.ok_or_else(one)?
+                    {
+                        strip = true;
+                        break;
+                    }
+                }
                 if strip {
                     return Err(InsertError::Consumed {
                         face,
@@ -3485,7 +3511,10 @@ impl Insert<'_> {
             let Some(pair) = self.ring_pair(face) else {
                 continue;
             };
-            if !self.on_one_curve(pair) {
+            if !self
+                .on_one_curve(pair, budget)?
+                .ok_or(InsertError::OneCurve { face })?
+            {
                 continue;
             }
             let ring = InsertError::Ring { face };
@@ -3550,27 +3579,36 @@ impl Insert<'_> {
         (u.edge != w.edge && closed(u.edge) && closed(w.edge)).then_some([u.edge, w.edge])
     }
 
-    /// Whether edges `p` and `q` have the same ends and lie on one curve: `q`'s middle on
-    /// `p` within the reach.
-    fn coincident(&self, [p, q]: [EdgeId; 2]) -> bool {
+    /// Whether edges `p` and `q` have the same ends and lie on one curve
+    /// ([`Insert::on_one_curve`]); `None` where that is not decided.
+    fn coincident(
+        &self,
+        [p, q]: [EdgeId; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, InsertError> {
         let (Some(a), Some(b)) = (self.draft.edge(p), self.draft.edge(q)) else {
-            return false;
+            return Ok(Some(false));
         };
         let mut ea = a.ends();
         let mut eb = b.ends();
         ea.sort_unstable();
         eb.sort_unstable();
         if ea != eb {
-            return false;
+            return Ok(Some(false));
         }
-        self.on_one_curve([p, q])
+        self.on_one_curve([p, q], budget)
     }
 
-    /// Whether edge `q` lies on edge `p`'s curve: its quarter, half and three-quarter points
-    /// on `p` within the reach.
-    fn on_one_curve(&self, [p, q]: [EdgeId; 2]) -> bool {
+    /// Whether edge `q` lies on edge `p`'s curve: every point of `q` within the reach of
+    /// `p`, by the certified one-sided distance [`curve_curve_gap`] (`EC2b`; three sampled
+    /// feet before). `None` where the distance straddles the reach.
+    fn on_one_curve(
+        &self,
+        [p, q]: [EdgeId; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, InsertError> {
         let (Some(a), Some(b)) = (self.draft.edge(p), self.draft.edge(q)) else {
-            return false;
+            return Ok(Some(false));
         };
         let (
             EdgeShape::Curve {
@@ -3583,12 +3621,20 @@ impl Insert<'_> {
             },
         ) = (&a.geometry().shape, &b.geometry().shape)
         else {
-            return false;
+            return Ok(Some(false));
         };
-        [0.25, 0.5, 0.75].iter().all(|s| {
-            let t = ib.min() + ib.length() * s;
-            foot_on(ca, ia, cb.point(t)).is_some_and(|d| d <= self.reach)
-        })
+        match curve_curve_gap(cb, ib, ca, ia, Aim::Against(self.reach), budget, self.stop) {
+            Ok(g) => Ok(g.exceeds(self.reach).map(|over| !over)),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => Err(InsertError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(InsertError::Stopped),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Row `BL59`: edge `keep`, about to take `gone`'s place where [`Insert::consume`] removed

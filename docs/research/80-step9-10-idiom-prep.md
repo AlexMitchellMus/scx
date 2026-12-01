@@ -1139,7 +1139,7 @@ gap heal.
 | BL45f | blend | Rail on a NURBS support running on across that support's own seam (1213 truth V=131367.94; 4 of 15858 `geom_rail_at_seam`, 2 `blend_rail_at_seam`); with SE1's seam step or a period-aware rail. | BL45e, SE1 | — | Opus |
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
-| BL47b | blend | Roll-on build: past a smooth seam onto a NURBS round, a second piece from the crossing to the chain's join with the next link's supports (front plane plus the round), retraced from the crossing as the pin's `ProcessRollOver` does; the 6 `trace_roll_on` calls (1207 ×3, every-block, peg ×2; peg also needs BL52c's fade-out). | BL47, BL52d | — | Opus |
+| BL47b | blend | Roll-on build: past a smooth seam onto a NURBS round, a second piece from the crossing to the chain's join with the next link's supports (front plane plus the round), retraced from the crossing as the pin's `ProcessRollOver` does; the 6 `trace_roll_on` calls (1207 ×3, every-block, peg ×2; peg also needs BL52c's fade-out). **12-01 held (coordinator, for review):** built on branch `bl47b` (04a21688) but not merged. No call gains a build, and t_fillets takes 154–178 s against main's 88–92 s, because 1207 ×2 and every-block now build the next run's net face (6.3 s on 1207; 239 s against 6.7 s on every-block) before failing at its far-end cut (`geom_rib_trace`). That stop can't be decided without the net it cuts. Merge when BL7q/BL7p decide that cut or a cheaper net certificate exists; until then the plan keeps refusing `trace_roll_on`. For: no slow-down on main for zero gain. Against: the piece code waits on a branch and may need a re-merge. Also queued: name the start-side leave (UseEndOffVertex in a mirror window) as its own row. | BL47, BL52d | — | Opus |
 | BL52 | blend | Tangent-end run-out (9 t_fillets calls now `trace_tangent_end`, XT10; the pin builds `14283-chamfer-tangent-bore-edges#3` to truth): a round or chamfer whose edge ends where its faces meet tangentially. Stop the march at a certified angle off tangency and close the end on the faces' common tangent plane, not by marching into the singularity (rate grows as the angle off tangency to the -4). Overlaps BL46 (rounds that fade out at a tangent end); do them as one task | XT10 | — | Opus |
 | BL52a | blend | Tangent-end chamfer without the virtual ball: a setback chamfer station system with no 1/θ term, proved regular at the tangent end, so `14283-chamfer-tangent-bore-edges#3` builds to the pin's truth (80 BL52+BL46 as built) | BL52 | — | Opus |
 | BL52b | blend | Tangent-end endgame for rounds: blow up the tangent vertex (numerical-continuation endgame) so the certified march stays regular to the end, plus an insert end kind for rails meeting at a vertex; the 7 round calls (BL46's six, `cov-junction-y-junction-120-round#3`) (80 BL52+BL46 as built) | BL52 | — | Opus |
@@ -1157,6 +1157,7 @@ gap heal.
 | EC1 | correctness | Wrong-body probe from the pin's later fixes: 51 of the fixes the pin made after its pin date (11-26) mended a wrong or invalid body (booleans 8, shell/offset 11, fillet/chamfer 5, sweep/coil/revolve 10, import 7, queries 3, other 7). For each one in an operation scx has, rebuild the shape from its description as our own difftest case and run it in scx. A wrong body goes to the front of the queue; a named refusal or truth is recorded. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). The list is in the coordinator's private notes, not in this repo | — | — | Sonnet probe, Opus fixes |
 | EC2 | correctness | Sampled decisions: list every place scx decides a side, a crossing, a coincidence or a classification from sample points (e.g. `scx-bodyq` side.rs's 7 fractions, `scx-boolean` faceface.rs and imprint.rs's 16, `scx-brep` check/radial.rs's 3, `scx-offset` revolved.rs's 9, `scx-check` cross.rs's 9). For each, say whether the samples only find a candidate that is then proved, or are the decision itself. Make the second kind certified, or refused when unproved, per the 12-01 rule. Also check, in the same pass, every tolerance compared with a quantity of other units (a speed or a squared distance read as a length, the pin's WR-51 and curve-check family). Estimates (mass quadrature, tessellation) are out of scope. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | — | — | Opus |
 | EC2b | correctness | EC2 inventory families 4–12 (sampled decisions still deciding a side, a sign or a nesting), each moved to a certified test or refused by name, plus the units mismatch in scx-num `extent3d.rs` (L² compared with L). Work counts before/after per family. From research by @N3MI. | EC2 | — | Opus |
+| EC2c | correctness | EC2b family 5: where `pcurve_of` fails, `on_support` records the traced pcurve with `run.bound()`, which is not proved; on fillets `report-peg-concave-chamfer-d2#3` the analytic and traced rails are 0.0116 apart at the same parameter against a reach of 3.5e-5. Decide the claim geometrically (the rail lies on its support within the reach, by a certified distance, not a same-parameter gap), or refuse by name. Possible wrong-body risk, so it comes first. Also family 4 (procedural offset gap field) and family 10 (parametric gap through feet correspondence, without the 1.3e8 unit cost). From research by @N3MI. | EC2b | — | Opus |
 | EC3 | tests | Trigger matrix: the recurring edge cases (a notch or hole within 1e-5 of a seam, a pole or apex on a rim, a body far from the origin, faces flush or overlapping by the tolerance, a tangent contact at one point, a feature past an edge's end) as small shapes run through every scx operation, not only the one that reported them, so one operation's fix is guarded in all. Pairs with SE1, whose seam step covers the first case. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | EC1 | — | Sonnet |
 | SW1 | sweep | A rounded sweep path with a straight piece one tolerance long (1e-5) ends in an unnamed `Defect(Finish)`; 1e-7 is refused `Piece` and 1e-3 is truth. Build it to truth or refuse it by name; the ignored twin is in `ec3_matrix.rs`. Found by EC3 (from research by @N3MI). | EC3 | — | Opus |
 | SW1b | sweep | Probe twisted and shaped sweeps (rail.rs) across the same short-piece band as SW1 (1e-7..1e-3, floats around the zone, tiny arcs); any unnamed defect is built to truth or refused by name, reusing SW1's certified rail-edge lengths. | SW1 | — | Opus |
@@ -10220,3 +10221,122 @@ used; the volumes are derived here.
 - The pin: `offset/shell_seams.rs`, `topology/brep/seam_turn.rs`.
 - Abramowitz and Stegun 17.6 (complete elliptic integrals by the AGM); 25.4.29-30 (Gauss-Legendre); the trapezoid
   rule's spectral convergence for periodic analytic integrands (Trefethen and Weideman, SIAM Review 56, 2014).
+
+
+
+## EC2b as built (12-01)
+
+The EC2 inventory and its family list are @N3MI's research. This branch takes families 4-12 and
+the units fix. It lands the small families whose certified piece already exists and names the
+rest Open, as the brief allows. Every new decision reuses one certified piece: the gap search in
+`scx_surface::gap` (`pcurve_edge_gap`, `curve_curve_gap`) or `Ivl` interval arithmetic. No sampled
+path stays beside a certified one.
+
+**Landed.**
+- **Units fix, `scx-num` extent3d.rs `cone_bound_to`.** The centre offset's squared length was
+  compared with `EFF_ZERO * scale`, which is a length. That read every offset under
+  `1e-6 sqrt(scale)` as zero and gave the `+z` axis. It is now compared with
+  `EFF_ZERO_SQ * scale^2`. The pin has the same comparison; truth over pin. New test
+  `cone_axis_of_a_small_offset`: boxes `1e-8` apart give the `+x` axis.
+- **Family 7, the `scx-import-sc` build.rs collapsed-side part.** Nine points are replaced by
+  `pcurve_edge_gap` of the uv segment on the surface against the vertex, taken as a constant
+  curve.
+  - Not proved means not collapsed, and the writer refuses the jump as before.
+  - Exhausted and Stopped surface as `BuildCause::Surface`.
+  - `at_collapsed_sides` now takes the build's budget and stop.
+- **Family 8, `scx-blend` insert.rs `on_one_curve` and `coincident`.** Three fractions are
+  replaced by `curve_curve_gap` (the one-sided distance) against `reach`. There is no
+  conservative path here: an undecided pair refuses by name with the new
+  `InsertError::OneCurve { face }` (`blend_one_curve`, Unsupported).
+- **Family 11, `scx-repair` patch.rs `convex_corners`.** Each corner turn's sign is proved in
+  `Ivl`. A turn within rounding of straight is not convex and takes the n-sided patch, which does
+  not fold. This branch also moves a misplaced doc comment back to `plane_of`.
+
+**Decision: undecided falls to the conservative path, else refuses by name.**
+- For: every site except one already has a path that is right without the claim (writer
+  refusal, n-sided patch). Taking it keeps bodies building, and no unproved claim is
+  recorded.
+- Against: the conservative path can be heavier, for example an n-sided patch in place of a
+  Coons patch.
+- Adversarial check: is a conservative path ever wrong? The n-sided patch is the general
+  case, so it is always valid. A refused collapse leaves the jump to the writer's
+  existing named refusal.
+- `on_one_curve` has no such path: guessing "two curves" would split a face wrongly. So it
+  refuses (`OneCurve`). No test reaches that refusal.
+
+**The pin's approach.** The pin samples at every one of these sites (the same station counts),
+and that is why the scx port inherited them. Where the pin samples, we certify. No pin result
+differs on the difftest groups below.
+
+**Sources.**
+- The inventory (@N3MI).
+- scx's own gap module, a certified sup-distance search by interval subdivision (74 §109,
+  Patrikalakis-Maekawa ch. 6 on distance bounds).
+- e3_pair difftest: a `better` check (`pin_defects::e3_pair`). Where scx and the pin disagree,
+  it holds that the distances agree, that both angles are `PI` with the pin's axis `+z`, and
+  that scx's axis is the unit vector between the centres.
+- Interval arithmetic with outward rounding (Moore).
+
+**Work (throwaway counters, not committed; `-p scx-num -p scx-offset -p scx-import-sc
+-p scx-repair -p scx-blend`, all tests).**
+
+| Family | Calls | Before (sampled point evals) | After (gap budget units) |
+|---|---|---|---|
+| 7 collapse | 2 | 18 | 10 |
+| 8 one curve | 39 | 117 | 6,653 (171 per call) |
+| 11 convex | n/a | 3 float turns per corner | the same turns in `Ivl` (about 4x flops), no evaluations |
+| units fix | n/a | none | none |
+
+- Family 8 is 57x a small number: 39 calls in all.
+- The counting run on the first version also had family 5. Its numbers were 444,814 units
+  against 33,750 sampled points.
+- These are bounded searches charged to the caller's budget.
+
+**Open (named, not landed).**
+- **Family 5 (`scx-blend` geom.rs `analytic_rail`).** Tried and reverted. The fillets corpus
+  regressed on `report-peg-concave-chamfer-d2#3`, from built to `geom_rib_needs_general`:
+  - On the cylinder support, the same-parameter gap between the analytic rail and the traced
+    rail's lift is proved at least 0.0116, against a reach of 3.5e-5. The stations sit at the
+    trace's nodes, where the two parametrisations agree, so they never saw it.
+  - The claim the code needs is geometric: the analytic curve is the rail. Where `pcurve_of`
+    gives the closed form (bound 0), a parametric gap is the wrong measure. That claim needs a
+    one-sided gap from the pcurve's lift to the curve, which meets family 10's cost on
+    coincident curves.
+  - Possible defect, for its own row: where `pcurve_of` fails, `on_support` records the
+    traced pcurve with the analytic curve and `run.bound()`. The same-parameter gap there is
+    not proved within that bound, and on this case it was 300x the reach.
+- **Family 4 (`scx-offset` revolved.rs `SAMPLES`).** Tried and reverted. The new surfaces are
+  procedural revolved offsets with no exact net, so `pcurve_edge_gap` refuses them
+  (`GapError::Procedural`) at zero cost. Every revolved carry then fell to the join, which
+  refuses spheroids: four `offset_revolved` tests failed.
+  - Needs: a gap field for `Surface::Procedural` revolved offsets. The meridian offset is
+    certified regular, so a per-meridian bound may serve.
+- **Family 10 (`scx-check` cross.rs `FOLLOW_SAMPLES`).** Tried and reverted.
+  - `curve_curve_gap` of an intersection part against an edge that coincides with it costs up to
+    1.3e8 units per call. A one-sided distance between coincident curves by subdivision converges
+    only first order.
+  - `faces_cross::one_surface_pairs_are_settled_in_uv` went from 297 to 3,507 work on the
+    cylinder, and `offset_nurbs` ran past 28 minutes.
+  - Needs: a parametric gap through the feet's correspondence. Fit a reparametrisation from the
+    feet, then take the same-parameter gap, which is cheap, as the rail gap is.
+- **Family 6 (`scx-boolean` faceface.rs `has_width`, the dedup at :1991, `nurbs_foot`).** Larger.
+  Each needs its own bound (overlap width, the curve's distance over the cut span, a hull-reach
+  refusal). Left whole for its own row.
+- **Family 7, the rest.**
+  - `scx-ssi` march.rs `seam`: `Side::new` has no budget.
+  - `scx-surface` fit_pcurve.rs `closes`.
+  - Both need budget threading.
+- **Family 9 (`scx-surface` blend/net.rs `SAMPLE_U`/`SAMPLE_V`).** Reclassified, no change
+  needed now:
+  - a sampled net is labelled Unproven;
+  - `BlendNet::bound()` is `None` when any span is unproven;
+  - geom passes `None` for traced nets, so no sampled accuracy is recorded as certified.
+
+  Its certificate stays with the RG rows.
+- **Family 12 (`scx-teeth` separation.rs `sampled_angles`).** Reclassified: it is inside
+  `#[cfg(test)]` and test-only, so it is no product decision.
+- Noted, not in the inventory: geom.rs `on_net` decides `flipped` by one normal at the middle.
+
+**Tests.**
+- Added: `cone_axis_of_a_small_offset`, and the `e3_pair` difftest's `better` check.
+- None removed or weakened.

@@ -712,6 +712,7 @@ and a NURBS part later (coordinator ruling I).
 | SK10 | sketch | Missing constraint and curve kinds: circle and arc with radius, Tangent, Radius, Equal first (about 90 pin tests), then Parallel, Perpendicular, Angle, Concentric, the distances, ellipse, conic, spline (247 unsupported replay rows) | PR4 | — | Opus |
 | SK10b | sketch | First the 5 sketch_replay `differs` (scx gives other points, dof or a conflict where the pin solves): each a wrong answer to fix, or a different valid root the replay must accept by its own rule. Then SK10 slice 2: Tangent (line-arc), the point/line/circle distances, Diameter, Radius, Angle, Parallel, Perpendicular, Equal, Pierce, PatternRadius; and translate the replay scenes still marked Arc/Circle missing now that SK10 slice 1 has them (about 100 rows). | SK10 | — | Opus |
 | SK10c | sketch | The rest of SK10b: translate the 23 replay scenes still marked Arc/Circle missing, then SK10 slice 2: Tangent (line-arc), the point/line/circle distances, Diameter, Radius, Angle, Parallel, Perpendicular, Equal, Pierce, PatternRadius. Pin first: each kind's residual and seeding as solidcore writes them, each one equation with exact derivatives. Before/after scoreboard; no row costlier. | SK10b | — | Opus |
+| SK10d | sketch | The rest of SK10c: first the 6 short-reference angle rows that differ by name (the pin's direction-based reference row, #11001), then Tangent forms (8 rows), Pierce (4), the Equal/PatternRadius adapter mappings, LineAngle and SlotOverallLength. Pin first; one exact-derivative row per kind; before/after scoreboard; no row costlier. | SK10c | — | Opus |
 | SK11 | sketch | Wire SK3d `scx_planar::find_profiles` into the sketch replay: the 51 rows marked profile detection compare regions found from the solved curves with the pin's. Replay-side only unless a real gap shows. | SK3d, SK10 | — | Sonnet |
 | TE0 | num (docs + tests) | Settle the soundness basis of `Trig` over `Ivl`. Either show it uses research 70's proved `fmath` rounding (and correct `trig.rs`'s "measured, not proved"), or record it as measured. If it is measured, `bound.rs`'s proved series is ported as the enclosure source for TE1/TE2 | — | — | Opus |
 | TE1 | teeth | Create the crate (layers.txt after `scx-planar`). `Flank`, `Fillet` and `HubFlank` as exact `CurveFn<2>` over `T: Trig` (`fmath`). f64 `inv` keeps `fmath` `tan a - a`. The generic evaluator uses, near the base circle, the `inv` series with a written tail bound and the alternating `u - atan u` series, branch chosen from `ends()` over `Ivl`: tighter enclosures, no `better` label. Radii and thickness closed forms. `TeethRefusal` with a `Quantity` enum, geometric causes only; `MAX_*` counts on the Budget (R8). The pressure-angle domain argued as geometric or widened | — (FT3 built); TE0 before `bound.rs` is dropped | teeth → num, nurbs, planar | Opus |
@@ -3176,3 +3177,249 @@ refused-by-name 6 to 7, no other row changed.
   PointLineDistance 5, Pierce 4, Angle/Diameter/Parallel 3, CircleCircleDistance/Radius 2,
   Equal/PatternRadius/Perpendicular 1.
 - Mirror-axis heavy weight (`MIRROR_AXIS_WEIGHT`) is not adopted; no replay row needs it yet.
+
+## SK10c as built (11-30)
+
+SK10c translates the replay scenes marked `curve kind missing: Arc/Circle` and adds the slice 2
+kinds as scx idiom. Each kind is one `Constraint` variant: one length row, one generic body for
+f64, `Grad` and `Ivl`, so its derivatives are exact. Sides and contacts are the caller's (SK10
+decision 2).
+
+### Built
+
+`scx-sketch` gains these kinds:
+
+| Kind | Row |
+|---|---|
+| `PointLineDistance` | signed distance on the chosen side minus the distance |
+| `PointCircleDistance` | `|p - c| - r - gap`, sharing `OnCircle`'s arm |
+| `LineCircleDistance` | signed distance on the side minus `r + gap`, sharing `TangentLine`'s arm |
+| `CircleCircleDistance` | `d - (ra + rb + g)`, `d - (ra - rb - g)` or `d - (rb - ra - g)` by `Contact`, sharing `TangentCircles`'s arm |
+| `Parallel` | `cross * mean / (|d0| |d1|)` |
+| `Perpendicular` | `dot * mean / (|d0| |d1|)` |
+| `Angle` | `(|d0| + |d1|) tan((theta - angle) / 2)` in a half-angle form with no trigonometric function of the unknowns |
+
+`Angle`'s single pole is the opposite direction, which returns the typed
+`Degenerate::OppositeAngle`. `SystemError::BadAngle` refuses an angle that is not finite. Gaps and
+distances are checked when they are added: a distance must be finite and not negative, a gap only
+finite. A negative gap means the operands overlap or sit inside.
+
+Circles that share a centre point measure the wall between them from the radii alone: the
+distance between the centres is 0 by construction, not by value, so the row has no zero-vector
+pole. `reduce.rs` places points by these kinds the same way it places them by their zero-gap
+forms: the point-line locus is the parallel on the chosen side.
+
+Diameter is not a kind. The replay maps it to `Radius` at half the value. A second kind that
+differs from Radius only by a factor of 2 would be a pin shape. Equal and PatternRadius already
+exist as `EqualLength` and `EqualRadius`, so they need adapter mappings only (Open).
+
+How the pin does it: one residual per kind, scaled by an angle times the mean length for angles.
+The pin also has an unsigned distance and an `inside` flag. The replay translates them to scx
+sides: inside becomes a negative gap; apart becomes `Outside` with +v; crossing becomes `Outside`
+with -v; nested becomes `BInsideA` or `AInsideB`, chosen from the radii at the start and kept.
+For point-line and line-circle distances, the side is taken from the start and kept through edits
+and through 0, like the pin's `keep_sides_at_zero`.
+
+### Decisions (proposed coordinator rulings)
+
+1. **Gap kinds share their zero-gap arms.** For: one implementation per kind; at a gap of 0 the
+   new kind is bit-identical to the tangent or incidence kind it extends (`- 0.0`), and the work
+   counts show it. Against: an arm that serves two kinds must keep both kinds' documentation
+   true. Adversarial: `edge_distances_meet_their_closed_forms` checks each gap kind against its
+   zero-gap kind at 0 and against a closed form away from 0.
+2. **Angle in the half-angle form, not `atan2`.** For: it has no wrap discontinuity and no
+   trigonometric function of the unknowns. It has exactly one root and its pole is the opposite
+   direction, which gets a typed cause. To first order it equals the pin's angle times the mean
+   length. Against: far from the root it is not the arc length (it grows like tan). Adversarial:
+   a start near the opposite direction reaches the pole. It is refused by name
+   (`degenerate_operands_are_typed`) rather than handled by LM.
+3. **Shared centre point gives a radii-only row** (found by
+   `nested_circles_keep_their_radius_order_after_diameter_edits`). For: a tube wall is a common
+   sketch, and the zero-vector refusal there was an artefact of the formula. Against: a special
+   case keyed on variable identity. Adversarial: two different centre points that merely
+   coincide still take the general row. That row's derivative there is undefined, so the
+   `ZeroVector` refusal is still correct.
+4. **Diameter is folded into Radius in the adapter.** See Built above.
+
+### Replay
+
+`sketch_replay` went from 381 rows (84 pass, 297 not, 0 / 7 / 290 / 0) to 412 rows (125 pass,
+287 not, 0 / 11 / 276 / 0).
+
+Rows by outcome, before and after:
+
+| Outcome | Before | After |
+|---|---|---|
+| match-pin | 22 | 57 |
+| match-truth | 62 | 68 |
+| refused-by-name | 7 | 11 |
+| skipped-D | 55 | 58 |
+| unsupported | 234 | 210 |
+| differs | 1 | 8 |
+
+New rows that differ:
+- `mirror_axis_does_not_drift_when_dimensioning_mirrored_geometry`: the axis moves 4.94. The pin
+  keeps it still with a mirror-axis weight that scx has not adopted (SK10b Open). Both answers
+  meet every constraint.
+- 6 rows of `an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#length=6.36e-8`:
+  scx stalls and names the angle as a conflict. The scene is solvable. The 1.0-length variants
+  and the 1e-7 `an_existing_short_angular_reference_still_solves` (already met) pass. With an end
+  6e-8 away, the angle row's column for that end is about 1e8 times the arm's, and LM damping
+  freezes the arm.
+
+The 23 Arc/Circle scenes:
+- 13 are profile detection (SK3d, not built);
+- 5 need Spline;
+- 2 do not solve;
+- 1 is a pin counter (`pattern_upkeep`, skipped-D);
+- 2 became the edge-distance rows above.
+
+Other Arc/Circle scenes:
+- Scenes that only test a helper, an id, the saved form or refusals at add are recorded with that
+  reason. scx's `CircleVar` makes the wrong curve kinds unrepresentable.
+- The Diameter seed rows are skipped-D (the seed's radius table).
+- `contradictory_levels_still_read_each_line_on_its_own` asserts only the seed. It is translated
+  on truth: its scene is contradictory and refused by name.
+- `a_held_solve_that_cannot_succeed_stops_once_it_stalls` is refused by name. The pin's
+  iteration counts are its own.
+- `dragging_an_angular_constrained_line_keeps_its_construction_reference` is translated for the
+  target on the line only. For the other four targets the pin asserts only when a step solves.
+
+No row that existed before changed outcome.
+
+### Work counts (side-channel, uncommitted)
+
+The prints sum component LM trials and least-motion trials per solve over the replay's three
+runs.
+
+| | LM trials | least-motion trials | solves |
+|---|---|---|---|
+| The 91 cases solved before, before | 1632 | 261 | 957 |
+| The same cases, after | 1632 | 261 | 957 |
+
+No count changed for any case.
+
+The 52 new cases cost 1332 LM trials and 108 least-motion trials over 357 solves (three runs),
+which is 444, 36 and 119 per run.
+
+### Tests
+
+New in `system.rs`:
+- `direction_rows_meet_their_closed_forms`: Parallel, Perpendicular and Angle against sin, cos
+  and tan-half closed forms;
+- `edge_distances_meet_their_closed_forms`: each gap kind against its closed form and against
+  its zero-gap kind at 0;
+- `circles_about_one_centre_point_measure_the_radii`: the wall row and its exact derivatives.
+
+Changed in `system.rs`:
+- `kinds` gains the seven kinds;
+- `degenerate_operands_are_typed` gains the gap kinds and the `OppositeAngle` pole.
+
+The replay gains the `edge_cases` and `angle_cases` scenes, plus `dir` and `apart` checks in
+`Want`. No test was removed.
+
+### Checks
+
+- fmt: `FMT-OK`.
+- clippy `-p scx-sketch -p scx-difftest --all-targets -D warnings`: clean.
+- nextest of scx-sketch and scx-planar, full: `323 tests run: 323 passed, 0 skipped`.
+- Replay: `2 tests run: 2 passed, 566 skipped`.
+- xtask lint: `lint: passed`.
+
+### Follow-up (12-01): no false conflicts
+
+**Short reference.** A solvable scene reported as a conflict is a wrong answer. The 6
+`#length=6.36e-8` rows no longer report one: an unmet Parallel, Perpendicular or Angle whose line
+is shorter than the zone where the solve stopped is refused as `SolveError::Degenerate` with the
+new typed cause `Degenerate::ShortLine`. A line shorter than the zone has no resolved direction.
+The rows stay `differs` (the pin solves them) but now say why.
+
+The fix was not damping. A trace of the LM run showed the damping is not huge: the trace is about
+0.27. The gain ratio keeps rejecting steps, because moving an end 1e-7 from its partner by any
+step of useful size turns the reference line completely, so the linear model is wrong at every
+scale LM tries. Two attempts were measured and reverted:
+- lowering μ to the least diagonal's scale at the step floor still ends unmet;
+- `Prepare::AsGiven` meets the angle only by collapsing the reference to 2e-9 (34,734 trials).
+A direction-based reference row (the pin's #11001) is the real fix and stays Open.
+
+**Mirror axis.** `motion.rs` gains `MIRROR_AXIS_WEIGHT = 1e8`, the pin's weight, on both ends of a
+`Symmetric` constraint's axis line in the least-motion metric (as `SLIDE_WEIGHT` is for slides).
+The replay case now runs least motion, as the pin's solver always does, and matches the pin
+(`match-pin dof 5`). With the weight set to 1 it still differs (axis moved 4.27), so the weight
+is what holds it.
+
+**Replay.** Before: 412 rows, differs 8, match-pin 57, match-truth 68, refused-by-name 11,
+skipped-D 58, unsupported 210. After: differs 7, match-pin 58, otherwise unchanged. The 6
+short-reference rows changed text from conflict to the typed refusal. No other row changed. The
+adapter's refusal text changed from "degenerate at the start" to "degenerate", because the cause
+can now come where the solve stopped.
+After merging SK11 (main's profile replay): 415 rows, differs 7, match-pin 58, match-truth 77,
+refused-by-name 11, skipped-D 67, unsupported 195. Profile rows that SK10c had re-classed and
+SK11 left unreplayed now say "not yet replayed through find_profiles (SK11)".
+
+**Work counts** (side-channel prints, uncommitted, against the pushed SK10c tip):
+- all 143 cases: 2964 LM trials, 369 least-motion trials, 1314 solves, unchanged by the
+  `ShortLine` check (it runs only on the failure path);
+- the mirror case: 18 LM trials over 3 solves, unchanged, plus 585 least-motion trials (195 per
+  run), the cost of the least-motion objective the case now uses.
+
+**Tests.** `an_angle_from_a_line_shorter_than_the_zone_is_refused_not_a_conflict` in
+`tests/solve.rs`: lengths 6.36e-8 and 1e-7 give `ShortLine` on the angle; a length of 1 meets
+30 degrees within 1e-9.
+
+### Open
+
+- The short-reference angle (6 rows): now refused by name. Solving it needs the reference line
+  measured by its direction (the pin's #11001).
+- Least motion with the mirror-axis weight costs 195 trials on the one mirror case; the weight
+  conditions the metric badly.
+- Tangent forms (8 rows: fillets and arc tangency, mostly with Radius).
+- Pierce (4 rows; needs links to other sketches).
+- Equal and PatternRadius adapter mappings (2 rows).
+- `LineAngle` and `SlotOverallLength` in `hostile_lines_and_rounds`.
+- `touching_cluster_merges_are_left_to_lm#dx=32` (from SK10b).
+
+## SK11 as built (11-30)
+
+Replay-side only: `crates/scx-difftest/tests/diff/t_sketch_replay.rs` gains `profile_cases`, `run_profile_case` and `profile_rows` (one call added to `rows()`), at the end of the file. Nothing in `scx-sketch` or `scx-planar` changed.
+
+### What the replay does
+
+A profile case is a `Scene` (points, lines, circles, constraints), the list of drawn pieces (`Line`, or `Arc` counter-clockwise on a scene circle) and the resolution `find_profiles` runs at. The adapter solves the scene with `scx-sketch` (`build` and `scx_solve` as the other cases), checks every constraint met to `MET`, converts the solved pieces to `Segment`s, calls `scx_planar::find_profiles`, and compares what the pin's test asserts: the number of profiles, each area (closed forms, or the test's own tolerance), the pieces on the outline and the holes. A case the pin's test builds from points with no constraints still goes through the solver (points fixed or left free).
+
+### Count deltas (sketch_replay, 381 rows to 384)
+
+| | before | after |
+|---|---|---|
+| match-truth | 62 | 71 |
+| differs | 6 | 6 |
+| unsupported | 234 | 219 |
+| skipped-D | 55 | 64 |
+| total | 381 | 384 |
+
+The 51 profile-detection rows: 6 now replayed (plus 3 variants of two of them, so 9 new match-truth rows and 3 more total) and 45 re-classed with their true cause. Re-classing is not a worse outcome: 17 `profiles3d_tests.rs` rows say "3-D wire sketch" (the pin builds them from 3-D wires); 10 spline, cubic and conic rows say "Spline or cubic" and 2 "Ellipse" (`find_profiles` refuses general curves by name, SK3d 40.5 item 2); 4 text rows; 3 `merge_regions` / `enclosed_gaps` rows (sketch semantics over `Profile`, SK3d 40.2 item 5); 9 became `skipped-D` because they test the pin's island cache, edge limit, lobe removal, grid cells, sampled-outline box tests or whole-curve certificate, which `find_profiles` has no counterpart for. No `differs`, `match-*` or `refused-by-name` row got worse; no row was removed.
+
+### Replayed rows
+
+- `profiles_crossing_next_to_a_corner_keeps_the_corner`: one profile, area 1 (resolution 1e-4).
+- `profiles_crossing_next_to_a_stray_end_still_splits`: two profiles of area 1 within 1e-5 (see gap 1).
+- `profiles_crossing_next_to_an_overshooting_end_keeps_the_corner_beside_it`: one profile of area 2 - x.
+- `profiles_keep_a_lone_short_piece_open`: open (no profile) at resolution 2e-5, below the 3e-5 to 5e-5 gaps; variant `#closes_at_1e-4`: at 1e-4 every gap is within the resolution and the square (area 100) is a profile, which is the truth for that resolution.
+- `profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint`: the 10-piece end plate, arc ends placed by the `scx-sketch` solver (`OnLine` and `OnCirc` rows on each tangent joint): one profile, 10 outline pieces, no hole, area equal to the closed form (polygon plus the 50 mm arc's segment less the 25 mm arc's, `r^2 (t - sin t) / 2`) within 1e-6. Variants: raised 1e-5 with the ends left where they were stays open; the pin solver's ends (2.25e-4 along the tangent) close at 3e-4.
+- `an_imported_outline_of_short_segments_is_one_profile`: 3,000 solved lines, one profile naming all 3,000 pieces, area equal to the regular polygon's `n R^2 sin(2 pi / n) / 2`.
+
+### Gaps found in find_profiles (not fixed)
+
+1. **No tangent-joint rule.** The pin joins two ends up to 2.5e-4 apart when each lies on the other's curve (`TANGENT_JOIN_TOL`), beyond its 1e-4 corner join, because a solver holds a point on a line and on a tangent arc only to about `sqrt(2 r residual)` along the tangent (#14256). `find_profiles` joins within its one resolution. With the `scx-sketch` solver the ends come out within 1e-4 here (the replay row matches at 1e-4), and the pin's own ends (2.25e-4) close at a resolution of 3e-4, but a resolution of 3e-4 would also close the real 1e-5 gap of the lifted variant's neighbours at that scale. Not small: a join rule that tests the ends against the other curve belongs in DX9's `join`, with its own certificate. Refused by name: "tangent-joint join (ends on each other's curve beyond the resolution)". Proposed owner: a DX9 follow-up row.
+2. **A cut near a stray end is placed at the end.** A stray end within the resolution of a crossing line makes the arrangement's cluster vertex sit at the end, not on the line (9.9e-6 off in the stray-end row), so the two halves differ from 1 by 5e-6 where the pin's exact crossings give 1e-9. It is inside the resolution (the area moves by half the offset times the width); choosing the vertex position (the crossing, not the cluster's first member) is an arrangement change in `boolean.rs`, not a small one. The row is compared at 1e-5.
+3. **A resolution is not the pin's caller policy.** `profiles_keep_a_lone_short_piece_open` is open only at a resolution below its gaps; the pin keeps it open at 1e-4 (a short lone piece is "a gap, not a point", and its unique-nearest-end rule). Both results are recorded.
+
+Gaps already named in SK3d 40.5: splines, ellipses and cubics, text, the quadratic cut stage.
+
+### Open
+
+- The 10 rows blocked on splines, cubics and conics, the 2 on ellipses: the arrangement taking `Segment::Cubic` and `Ellipse`.
+- The 17 3-D wire rows: planar wires in 3-D are a 3-D-sketch feature, not `scx-sketch`.
+- Circle, arc and tangent rows of the profile tests (`profiles_rectangle_with_hole_and_split`, `profiles_split_at_crossings_and_touch_points` and the arc ones) belong to SK10b's scenes; once those exist they call `run_profile_case` with the same adapter.
+
+Sources: the pin's `AS/profiles.rs` and `tests.rs` (the test bodies and its tolerance constants), 79 SK3d as built, research 66 not needed (no new algorithm).
