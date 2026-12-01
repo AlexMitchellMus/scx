@@ -22,6 +22,9 @@ pub enum Degenerate {
     /// is zero, at which the distance has no derivative (in a ring that carries
     /// derivatives). Decided on the evaluated in-plane offset.
     PointOnCircleAxis,
+    /// The second line of an angle points exactly opposite the turn asked of it: the angle's
+    /// row (a half-angle tangent) has a pole there.
+    OppositeAngle,
 }
 
 impl fmt::Display for Degenerate {
@@ -32,6 +35,7 @@ impl fmt::Display for Degenerate {
             Self::ZeroVector => "the vector is zero",
             Self::RunAlongNormal => "the line runs along the plane's normal",
             Self::PointOnCircleAxis => "the point lies on the circle's axis",
+            Self::OppositeAngle => "the second line points opposite the angle asked",
         })
     }
 }
