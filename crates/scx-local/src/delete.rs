@@ -249,6 +249,7 @@ pub fn delete_faces(
         carry: None,
         wide: BTreeMap::new(),
         no_wide: false,
+        feet: crate::feet::Feet::default(),
     };
     let plan = plan(&mut work, &gone).map_err(lift)?;
     let calls = work.calls;

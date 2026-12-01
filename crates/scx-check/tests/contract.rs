@@ -426,10 +426,12 @@ fn one_face_set_inside_out_is_refused() {
 }
 
 /// A zero budget ends the certified sign as exhausted, a set stop flag as cancelled, both
-/// typed by kind; the structure tests come first and charge nothing.
+/// typed by kind; the structure tests come first and charge nothing. (On a torus: a
+/// sphere's faces are now taken whole by the closed form, research 87 QK2, and need no
+/// cells to pay for.)
 #[test]
 fn the_budget_and_the_stop_flag_end_it() {
-    let b = kind(Kind::Sphere, 0, 1);
+    let b = kind(Kind::Torus, 0, 1);
     match check_with(&b, &Settings::new().with_budget(0), &Stop::new()) {
         Err(e @ ContractError::Mass(MassError::Exhausted { .. })) => {
             assert_eq!(e.kind(), ErrorKind::Exhausted);
