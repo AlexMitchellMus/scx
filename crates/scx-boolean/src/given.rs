@@ -46,13 +46,13 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Operand};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::{Length, Resolution};
-use scx_surface::{OnSurface, SurfaceError, curve_on_surface};
+use scx_surface::{OnSurface, SurfaceError, curve_on_surface, read_as};
 
 use crate::boolean::{BooleanOp, Interference, NoItems, run};
 use crate::cells::Rule;
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, read_as, recorded};
+use crate::geom::{Operands, Side, recorded};
 
 /// An incidence of the two operands a caller states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
