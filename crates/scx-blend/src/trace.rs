@@ -553,14 +553,14 @@ fn run(
     if true_feet.is_some() && seed_blend.exact().is_none() {
         return Err(size_err(SizeError::AngleNotHeld { edge: e }));
     }
-    // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"). Its setbacks are
-    // held at every station only where no analytic class keeps the wedge fixed and its
-    // offsets are not proved unfolded (`wedge::unfold`): the chain's planar wedges conflict
-    // (the pin's stationwise case), or unequal setbacks meet a planar link (row BL54c)
+    // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"); its setbacks are held at
+    // every station only in the pin's stationwise case: the chain's planar wedges conflict and
+    // the asked setbacks are equal (80 "BL54c as built")
     if cusp.is_none()
-        && let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
+        && let Some(held @ [first, second]) = asked.held(e, reading.faces).map_err(size_err)?
         && seed_blend.exact().is_none()
-        && (m.conflicting || !m.fixed)
+        && m.conflicting
+        && first == second
     {
         size = DefSize::Setbacks(held);
         seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)

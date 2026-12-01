@@ -687,3 +687,23 @@ fn chamfer_corners_off_the_closed_forms_stay_refused_by_name() {
         }
     );
 }
+
+#[test]
+fn the_octahedron_chamfered_everywhere_has_the_closed_form_volume() {
+    // BL29: |x|+|y|+|z| <= 10, every edge chamfered by sqrt 6 on both faces (brep-bench's
+    // chamfer/octahedron-all-edges and its mitred form). Closed forms, as a set:
+    // mitred 2944/3 with 20 faces; cut by |x|,|y|,|z| <= 6 as well, 2752/3 with 26 faces.
+    let r = 10.0;
+    let body = octa(r);
+    let all: Vec<EdgeId> = octa_edges(r)
+        .iter()
+        .map(|(a, b, _, _)| edge_at(&body, a.midpoint(*b)))
+        .collect();
+    let asks = [equal(all, 6.0_f64.sqrt())];
+    let mitred = built(&body, &asks, &BlendOptions::default());
+    assert_eq!(mitred.faces().count(), 20);
+    close(vol(&mitred), 2944.0 / 3.0);
+    let cornered = built(&body, &asks, &facet());
+    assert_eq!(cornered.faces().count(), 26);
+    close(vol(&cornered), 2752.0 / 3.0);
+}

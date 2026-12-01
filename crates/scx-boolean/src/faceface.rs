@@ -36,7 +36,10 @@
 
 use core::f64::consts::TAU;
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use scx_algo::box_tree::BoxTree;
@@ -555,20 +558,42 @@ fn pieces(
     out
 }
 
-/// The parameter on `c` over `span` of a point within `reach` of it, or `None`: the
-/// inversion's foot inside the span, or an end of the span the point is at.
-fn cut_at(c: &Curve, span: &Extent1d, p: Point3, reach: f64) -> Option<f64> {
-    if let Curve::Nurbs(n) = c {
-        return nurbs_foot(n, span, p, reach);
+/// Where points are cut on a curve over a span ([`Cuts::at`]). A B-spline's windows between
+/// its knots and their hull balls are read once, at the first cut a call asks for, and
+/// shared by every later point along the same curve (SO1): a field path's curve has up to
+/// some 574k spans, and each point read them all afresh before.
+struct Cuts<'a> {
+    curve: &'a Curve,
+    span: &'a Extent1d,
+    windows: OnceCell<Windows>,
+}
+
+impl<'a> Cuts<'a> {
+    fn new(curve: &'a Curve, span: &'a Extent1d) -> Self {
+        Self {
+            curve,
+            span,
+            windows: OnceCell::new(),
+        }
     }
-    let inv = c.invert(p, Some(span)).ok()?;
-    let f = inv.foot();
-    if inv.is_inside() {
-        return (f.distance <= reach).then_some(f.at);
+
+    /// The parameter on the curve over the span of a point within `reach` of `p`, or
+    /// `None`: the inversion's foot inside the span, or an end of the span the point is at.
+    fn at(&self, p: Point3, reach: f64) -> Option<f64> {
+        let (c, span) = (self.curve, self.span);
+        if let Curve::Nurbs(n) = c {
+            let w = self.windows.get_or_init(|| Windows::new(n, span));
+            return nurbs_foot(n, w, p, reach);
+        }
+        let inv = c.invert(p, Some(span)).ok()?;
+        let f = inv.foot();
+        if inv.is_inside() {
+            return (f.distance <= reach).then_some(f.at);
+        }
+        [span.min(), span.max()]
+            .into_iter()
+            .find(|&t| c.point(t).distance(p) <= reach)
     }
-    [span.min(), span.max()]
-        .into_iter()
-        .find(|&t| c.point(t).distance(p) <= reach)
 }
 
 /// How far off a curve, in units of a point's distance from both surfaces, a cut is looked
@@ -576,23 +601,23 @@ fn cut_at(c: &Curve, span: &Extent1d, p: Point3, reach: f64) -> Option<f64> {
 /// 7 degrees.
 const OBLIQUE: f64 = 16.0;
 
-/// The cut on `c` at `p`, a point within `d` of both faces' surfaces that stands more than
+/// The cut on the curve of `cuts` at `p`, a point within `d` of both faces' surfaces that stands more than
 /// `d` off the curve: where the surfaces cross at an angle, a point within `d` of both lies
 /// within `d / s` of their curve, `s` the sine of half the narrower angle between them
 /// (`sqrt((1 - |cos|) / 2)`, the normals read at the curve's nearest point). `None` past
 /// that, past [`OBLIQUE`] times `d`, or where a surface has no normal there.
 fn oblique_cut(
     of: &[Of<'_>; 2],
-    c: &IntersectionCurve,
+    cuts: &Cuts<'_>,
     p: Point3,
     d: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, BooleanError> {
-    let Some(t) = cut_at(&c.curve, &c.span, p, OBLIQUE * d) else {
+    let Some(t) = cuts.at(p, OBLIQUE * d) else {
         return Ok(None);
     };
-    let q = c.curve.point(t);
+    let q = cuts.curve.point(t);
     let mut normals = [Vec3::ZERO; 2];
     for (n, o) in normals.iter_mut().zip(of) {
         let foot = face_foot(o.face, o.side, q, budget, stop)?;
@@ -691,25 +716,18 @@ fn closes(n: &NurbsCurve<2>) -> bool {
     }
 }
 
-/// The parameter of the point of the B-spline `n` over `span` nearest `p`, where it is
-/// within `reach` of `p`; `None` otherwise. Each knot span is searched apart: a line
+/// The parameter of the point of the B-spline `n` over its windows `w` nearest `p`, where
+/// it is within `reach` of `p`; `None` otherwise. Each knot span is searched apart: a line
 /// segment (degree 1, the field path's chords) by its exact foot, any other from each
 /// least of `SAMPLES` samples by Newton's method on `(C - p) . C'`, kept inside the span.
-fn nurbs_foot(n: &NurbsCurve<3>, span: &Extent1d, p: Point3, reach: f64) -> Option<f64> {
+fn nurbs_foot(n: &NurbsCurve<3>, w: &Windows, p: Point3, reach: f64) -> Option<f64> {
     const SAMPLES: usize = 16;
     let at = |t: f64| {
         n.point(t, Approach::Above)
             .ok()
             .map(|[x, y, z]| Point3::new(x, y, z))
     };
-    let (lo, hi) = (span.min(), span.max());
-    let mut breaks = vec![lo];
-    for &k in n.knots() {
-        if k > lo && k < hi && breaks.last().is_some_and(|&l| k > l) {
-            breaks.push(k);
-        }
-    }
-    breaks.push(hi);
+    let breaks = &w.breaks;
     let mut best: Option<(f64, f64)> = None;
     let offer = |t: f64, best: &mut Option<(f64, f64)>| {
         if let Some(q) = at(t) {
@@ -719,7 +737,7 @@ fn nurbs_foot(n: &NurbsCurve<3>, span: &Extent1d, p: Point3, reach: f64) -> Opti
             }
         }
     };
-    let order = span_order(n, &breaks, p);
+    let order = w.order(p);
     for (lb, j) in order {
         if lb > best.map_or(reach, |(_, e)| e.min(reach)) {
             break;
@@ -779,50 +797,109 @@ fn nurbs_foot(n: &NurbsCurve<3>, span: &Extent1d, p: Point3, reach: f64) -> Opti
     best.filter(|&(_, d)| d <= reach).map(|(t, _)| t)
 }
 
-/// The windows between `breaks` in the order of a lower bound of their distance from `p`,
-/// each with that bound: a polynomial span lies in the hull of its `degree + 1` control
-/// points, so in the ball about their centroid through the farthest of them, and no point
-/// of it is nearer `p` than that ball (less a rounding margin). A rational span has no
-/// such hull read here and gets the bound 0. Searching the nearest first lets
-/// `nurbs_foot` stop at the first window whose bound passes the best distance found:
-/// the answer is the same, as no point of that window or a later one can be nearer.
-fn span_order(n: &NurbsCurve<3>, breaks: &[f64], p: Point3) -> Vec<(f64, usize)> {
-    let knots = n.knots();
-    let points = n.points();
-    let deg = n.degree();
-    let bound = |a: f64| -> f64 {
-        if n.is_rational() {
-            return 0.0;
-        }
-        let i = knots.partition_point(|&k| k <= a).saturating_sub(1);
-        let i = i.clamp(deg, points.len().saturating_sub(1));
-        let Some(cps) = points.get(i.saturating_sub(deg)..=i) else {
-            return 0.0;
-        };
-        let mut c = [0.0; 3];
-        for q in cps {
-            for (ck, qk) in c.iter_mut().zip(q.iter()) {
-                *ck += qk;
+/// A B-spline's windows over a span: the breaks (the span's ends and the distinct knots
+/// inside it) and, for each window between two, the ball about the centroid of its knot
+/// span's `degree + 1` control points through the farthest of them. A polynomial span lies
+/// in their hull, so in that ball. A rational span has no such hull read here and gets no
+/// ball (its bound is 0).
+struct Windows {
+    breaks: Vec<f64>,
+    balls: Vec<Option<(Point3, f64)>>,
+}
+
+impl Windows {
+    fn new(n: &NurbsCurve<3>, span: &Extent1d) -> Self {
+        let (lo, hi) = (span.min(), span.max());
+        let mut breaks = vec![lo];
+        for &k in n.knots() {
+            if k > lo && k < hi && breaks.last().is_some_and(|&l| k > l) {
+                breaks.push(k);
             }
         }
-        let m = cps.len() as f64;
-        let c = Point3::new(c[0] / m, c[1] / m, c[2] / m);
-        let r = cps
+        breaks.push(hi);
+        let knots = n.knots();
+        let points = n.points();
+        let deg = n.degree();
+        let ball = |a: f64| -> Option<(Point3, f64)> {
+            if n.is_rational() {
+                return None;
+            }
+            let i = knots.partition_point(|&k| k <= a).saturating_sub(1);
+            let i = i.clamp(deg, points.len().saturating_sub(1));
+            let cps = points.get(i.saturating_sub(deg)..=i)?;
+            let mut c = [0.0; 3];
+            for q in cps {
+                for (ck, qk) in c.iter_mut().zip(q.iter()) {
+                    *ck += qk;
+                }
+            }
+            let m = cps.len() as f64;
+            let c = Point3::new(c[0] / m, c[1] / m, c[2] / m);
+            let r = cps
+                .iter()
+                .map(|q| c.distance(Point3::new(q[0], q[1], q[2])))
+                .fold(0.0, f64::max);
+            Some((c, r))
+        };
+        let balls = breaks
+            .windows(2)
+            .map(|w| w.first().and_then(|&a| ball(a)))
+            .collect();
+        Self { breaks, balls }
+    }
+
+    /// The windows in the order of a lower bound of their distance from `p`, each with that
+    /// bound: no point of a window's ball is nearer `p` than its centre's distance less its
+    /// radius (less a rounding margin). Searching the nearest first lets `nurbs_foot` stop
+    /// at the first window whose bound passes the best distance found: the answer is the
+    /// same, as no point of that window or a later one can be nearer.
+    ///
+    /// The order is lazy: the windows wait in a heap keyed by `(bound, index)`, the bound
+    /// keyed as [`f64::total_cmp`] orders it, and come out least first, so a search that
+    /// stops after a few windows never sorts the rest (SO1). The keys are distinct (the
+    /// index), so the sequence is the one a sort by that pair gives.
+    fn order(&self, p: Point3) -> SpanOrder {
+        let bound = |ball: &Option<(Point3, f64)>| -> f64 {
+            let Some((c, r)) = *ball else {
+                return 0.0;
+            };
+            let lb = c.distance(p) - r;
+            // Rounding of the centroid, radius and distance stays far inside this margin.
+            let lb = lb - 1e-12 * (c.distance(p) + r + 1.0);
+            if lb.is_finite() { lb.max(0.0) } else { 0.0 }
+        };
+        let keys: Vec<Reverse<(i64, usize)>> = self
+            .balls
             .iter()
-            .map(|q| c.distance(Point3::new(q[0], q[1], q[2])))
-            .fold(0.0, f64::max);
-        let lb = c.distance(p) - r;
-        // Rounding of the centroid, radius and distance stays far inside this margin.
-        let lb = lb - 1e-12 * (c.distance(p) + r + 1.0);
-        if lb.is_finite() { lb.max(0.0) } else { 0.0 }
-    };
-    let mut order: Vec<(f64, usize)> = breaks
-        .windows(2)
-        .enumerate()
-        .map(|(j, w)| (w.first().map_or(0.0, |&a| bound(a)), j))
-        .collect();
-    order.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-    order
+            .enumerate()
+            .map(|(j, b)| Reverse((total_key(bound(b)), j)))
+            .collect();
+        SpanOrder(BinaryHeap::from(keys))
+    }
+}
+
+/// [`Windows::order`]'s windows still to visit, least `(bound, index)` on top.
+struct SpanOrder(BinaryHeap<Reverse<(i64, usize)>>);
+
+impl Iterator for SpanOrder {
+    type Item = (f64, usize);
+
+    fn next(&mut self) -> Option<(f64, usize)> {
+        self.0.pop().map(|Reverse((k, j))| (from_total_key(k), j))
+    }
+}
+
+/// `x` as an integer ordered as [`f64::total_cmp`] orders the floats (the same mapping):
+/// its bits, with every bit but the sign flipped on a negative.
+fn total_key(x: f64) -> i64 {
+    let b = x.to_bits().cast_signed();
+    b ^ ((b >> 63).cast_unsigned() >> 1).cast_signed()
+}
+
+/// The float [`total_key`] maps to `k`: the flip keeps the sign, so it is its own inverse.
+fn from_total_key(k: i64) -> f64 {
+    let k = (k ^ ((k >> 63).cast_unsigned() >> 1).cast_signed()).cast_unsigned();
+    f64::from_bits(k)
 }
 
 /// The oriented normal of `s` at `uv`; `None` at a cone's apex and on a NURBS surface.
@@ -1775,6 +1852,7 @@ fn pole_points(
 ) -> Result<(), BooleanError> {
     let poles: Vec<Point3> = of.iter().flat_map(|o| poles(o.face.surface())).collect();
     for (c, _) in curves {
+        let cuts = Cuts::new(&c.curve, &c.span);
         for &pole in &poles {
             let taken = near.iter().any(|&i| {
                 merged([found, added.as_slice()], i)
@@ -1788,7 +1866,7 @@ fn pole_points(
             if matches!(c.curve, Curve::Nurbs(_)) {
                 budget.charge(1)?;
             }
-            let Some(t) = cut_at(&c.curve, &c.span, pole, zone) else {
+            let Some(t) = cuts.at(pole, zone) else {
                 continue;
             };
             let p = c.curve.point(t);
@@ -1904,15 +1982,16 @@ fn sections(
     let [oa, ob] = *of;
     let faces = [oa.face.id(), ob.face.id()];
     let mut cuts: Vec<(f64, usize)> = Vec::new();
+    let on_curve = Cuts::new(&c.curve, &c.span);
     for &i in near {
         let Some(p) = merged(points, i) else {
             continue;
         };
         budget.charge(1)?;
         let d = reach + p.gap;
-        let t = match cut_at(&c.curve, &c.span, p.at, d) {
+        let t = match on_curve.at(p.at, d) {
             Some(t) => Some(t),
-            None => oblique_cut(of, c, p.at, d, budget, stop)?,
+            None => oblique_cut(of, &on_curve, p.at, d, budget, stop)?,
         };
         if let Some(t) = t {
             cuts.push((t, i));
@@ -2009,9 +2088,10 @@ pub(crate) fn poles(s: &Surface) -> Vec<Point3> {
 /// passes. The nearest point is the curve's inversion (closed form for conics), as for the
 /// cuts.
 fn beside_pole(of: &[Of<'_>; 2], curve: &Curve, t: &Extent1d, zone: f64) -> bool {
+    let cuts = Cuts::new(curve, t);
     of.iter().flat_map(|o| poles(o.face.surface())).any(|p| {
         let near = |s: f64| curve.point(s).distance(p) <= zone;
-        !near(t.min()) && !near(t.max()) && cut_at(curve, t, p, zone).is_some()
+        !near(t.min()) && !near(t.max()) && cuts.at(p, zone).is_some()
     })
 }
 
@@ -2192,6 +2272,82 @@ pub(crate) fn circle_on_arc(
     start + len <= interval.max() + slack
 }
 
+/// The piece of the line `curve` over `t` with its one open end carried to the nearest
+/// point on the edge beyond it (in `cuts`), when the gap between them lies on one straight
+/// boundary edge of `of`: both gap ends within coincidence of that edge, inside it. A segment's
+/// distance to a line is convex along it and its foot runs between the ends' feet, so the whole
+/// gap is within coincidence of the edge and on the face's closure (`MR1o`: a far
+/// `cube-turned-a-hair`, where the window and the crossing differ by the input's rounding over
+/// the angle). `None` for any other curve or edge, or no such point.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn bridged(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: Of<'_>,
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<usize>; 2],
+    cuts: &[(f64, usize)],
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Extent1d, [usize; 2])>, BooleanError> {
+    let Curve::Line(_) = curve else {
+        return Ok(None);
+    };
+    // The open end, and the nearest point beyond it.
+    let (open, beyond) = match ends {
+        [Some(_), None] => (
+            t.max(),
+            cuts.iter()
+                .filter(|c| c.0 > t.max())
+                .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1))),
+        ),
+        [None, Some(_)] => (
+            t.min(),
+            cuts.iter()
+                .filter(|c| c.0 < t.min())
+                .max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1))),
+        ),
+        _ => return Ok(None),
+    };
+    let Some(&(at, i)) = beyond else {
+        return Ok(None);
+    };
+    let on = |p: Point3, budget: &mut Budget| -> Result<Vec<EdgeId>, BooleanError> {
+        Ok(match place(ops, ix, of, p, acc, Want::All, budget, stop)? {
+            Place::Boundary(edges) => edges.into_iter().map(|(e, _)| e).collect(),
+            _ => Vec::new(),
+        })
+    };
+    let first = on(curve.point(open), budget)?;
+    if first.is_empty() {
+        return Ok(None);
+    }
+    let second = on(curve.point(at), budget)?;
+    let body = ops.of(of.side);
+    let straight = first.iter().any(|e| {
+        second.contains(e)
+            && body.edge(*e).is_some_and(|ed| {
+                matches!(
+                    ed.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            })
+    });
+    if !straight {
+        return Ok(None);
+    }
+    Ok(match ends {
+        [Some(j), None] => Extent1d::new(t.min(), at).map(|t| (t, [j, i])),
+        [None, Some(j)] => Extent1d::new(at, t.max()).map(|t| (t, [i, j])),
+        _ => None,
+    })
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
@@ -2221,20 +2377,23 @@ fn lying(
     let lo = span.t.min();
     let hi = span.t.max();
     // The points on the edge: inside it by parameter, and at its ends.
-    let mut cuts: Vec<(f64, usize)> = ix
-        .edges
-        .get(k)
-        .and_then(|m| m.get(&span.edge))
-        .into_iter()
-        .flatten()
-        .copied()
-        .collect();
-    let ends = ed.ends();
-    for (v, t) in ends.into_iter().zip([interval.min(), interval.max()]) {
-        if let Some(&i) = ix.vertices.get(k).and_then(|m| m.get(&v)) {
-            cuts.push((t, i));
+    let edge_points = || {
+        let mut cuts: Vec<(f64, usize)> = ix
+            .edges
+            .get(k)
+            .and_then(|m| m.get(&span.edge))
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        for (v, t) in ed.ends().into_iter().zip([interval.min(), interval.max()]) {
+            if let Some(&i) = ix.vertices.get(k).and_then(|m| m.get(&v)) {
+                cuts.push((t, i));
+            }
         }
-    }
+        cuts
+    };
+    let mut cuts = edge_points();
     // A closed curve's span may be read a period away from the edge's interval (stage 2
     // takes it in the face's surface box): each point is also a cut a whole number of
     // periods away, where that falls in the span.
@@ -2304,6 +2463,31 @@ fn lying(
             if let Some(e) = along
                 && on_edge(ops, ix, of[0], curve, t, e, reach, worst, budget, stop)?
             {
+                continue;
+            }
+            // An open end where the window cut a line crossing a straight boundary edge at a
+            // small angle: the crossing the merge holds may lie beyond it by rounding over
+            // the angle. The gap to it on that edge bridges the piece to it.
+            if let Some((t, ends)) = bridged(
+                ops,
+                ix,
+                of[0],
+                curve,
+                t,
+                ends,
+                &edge_points(),
+                worst,
+                budget,
+                stop,
+            )? {
+                out.push(Lying {
+                    side,
+                    edge: span.edge,
+                    face: span.face,
+                    t,
+                    along,
+                    ends,
+                });
                 continue;
             }
             return Err(BooleanError::Defect(BooleanDefect::LooseSpan {

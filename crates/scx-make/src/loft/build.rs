@@ -27,6 +27,12 @@
 //! to it, turned toward the neighbour at the start and away from the one before at the end.
 //! The skin holds them on the rows' weights ([`Edge::Held`]), so a rational row's boundary
 //! derivative is that field exactly.
+//!
+//! **To a point.** [`loft_to_point`] runs on from the last section to an apex, taken as one
+//! more section collapsed onto it (the pin's `loft_to_point_through`, task `CO32b`): its row
+//! is the last section's curve with every control point on the apex, its weights kept. Each
+//! wall closes there on a collapsed edge, and there is no end cap. From one section the skin
+//! is of degree 1 across, so every wall is the exact cone or pyramid face on its segment.
 
 use std::sync::Arc;
 
@@ -100,7 +106,7 @@ impl Loft {
 pub struct LoftFaces {
     /// The cap on the first section.
     pub start: Option<FaceId>,
-    /// The cap on the last section.
+    /// The cap on the last section; none for a [`loft_to_point`].
     pub end: Option<FaceId>,
     /// The walls, wall `j` between segment `j` of every matched section.
     pub walls: Vec<FaceId>,
@@ -163,8 +169,50 @@ pub fn loft(
     if let Some(made) = super::flat::flat(&plan, *doc)? {
         return Ok(made);
     }
+    made(&plan, *doc)
+}
+
+/// The loft through `sections` and on to the point `apex`, leaving the first section by
+/// `start` (task `CO32b`): the apex is a section collapsed onto it (the [module](self)'s
+/// rule), so the loft ends there with no cap. One section gives the pyramid or cone on it.
+///
+/// The work is [`loft`]'s, with one more row in the skin.
+///
+/// # Errors
+///
+/// As [`loft`], counting the apex as a section (so one section at least), and refused for
+/// an apex not finite ([`LoftRefusal::NotFinite`] naming section `sections.len()`), within
+/// the resolution of the first section's plane when it is the only one
+/// ([`LoftRefusal::StepInPlane`]), or not past the last section's plane along the loft
+/// ([`LoftRefusal::ApexNotAhead`]). Sections of more than one piece are refused
+/// ([`LoftRefusal::ApexUndecided`]): the walls meet at the apex where the face-crossing check
+/// cannot yet decide them, so the body would not be certified.
+pub fn loft_to_point(
+    sections: &[Section],
+    apex: Point3,
+    start: LoftEnd,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let plan = Plan::build(
+        sections,
+        [start, LoftEnd::Free],
+        Some(apex),
+        *doc,
+        budget,
+        stop,
+    )?;
+    if plan.pieces() > 1 {
+        return Err(LoftError::Refused(LoftRefusal::ApexUndecided).into());
+    }
+    made(&plan, *doc)
+}
+
+/// The plain loft's body of `plan`.
+fn made(plan: &Plan, doc: Document) -> Result<Made<LoftFaces>, MakeError> {
     let skinned = plan.skin(&plan.curves, &plan.v)?;
-    let (body, faces) = plan.body(*doc, &skinned.surface)?;
+    let (body, faces) = plan.body(doc, &skinned.surface)?;
     Ok(Made {
         body,
         faces: LoftFaces {
@@ -190,13 +238,18 @@ pub fn loft(
 /// planes. At chord-length parameters a section that steps far sideways for a small rise
 /// gets a long step in `v`, the height's interpolant is not linear, and the walls overshoot
 /// the end planes (81 §34c; TP-sctests-b 81 §48).
-fn heights(placed: &[Placed]) -> Option<Vec<f64>> {
+///
+/// An `apex` after the last section is a row at its own height.
+fn heights(placed: &[Placed], apex: Option<Point3>) -> Option<Vec<f64>> {
     let first = placed.first()?;
     let n = first.n;
-    let h: Vec<f64> = placed
+    let mut h: Vec<f64> = placed
         .iter()
         .map(|p| (p.n.cross(n).length() <= PARALLEL).then(|| (p.origin - first.origin).dot(n)))
         .collect::<Option<_>>()?;
+    if let Some(a) = apex {
+        h.push((a - first.origin).dot(n));
+    }
     let rise = *h.last()?;
     let ordered = h.windows(2).all(|w| matches!(w, [a, b] if b > a));
     (ordered && rise.is_finite() && rise > 0.0).then(|| h.iter().map(|x| x / rise).collect())
@@ -212,6 +265,8 @@ pub(super) struct Plan {
     pub(super) curves: CompatibleCurves<3>,
     pub(super) v: Vec<f64>,
     pub(super) ends: [LoftEnd; 2],
+    /// The point the loft runs on to after the last section, its last row collapsed there.
+    apex: Option<Point3>,
     res: f64,
 }
 
@@ -230,7 +285,19 @@ impl Plan {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, LoftError> {
-        for (end, e) in [End::Start, End::End].into_iter().zip(how.ends) {
+        Self::build(sections, how.ends, None, doc, budget, stop)
+    }
+
+    /// The plan through `sections` left and reached by `ends`, on to `apex` when given.
+    fn build(
+        sections: &[Section],
+        ends: [LoftEnd; 2],
+        apex: Option<Point3>,
+        doc: Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, LoftError> {
+        for (end, e) in [End::Start, End::End].into_iter().zip(ends) {
             if let LoftEnd::Square { weight } = e
                 && !(weight.is_finite() && weight > 0.0)
             {
@@ -241,11 +308,23 @@ impl Plan {
             }
         }
         let res = doc.resolution().zone().mm();
-        let placed = matched(sections, res, budget, stop)?;
-        let curves = nurbs::curves(&placed)?;
+        if apex.is_some_and(|a| !a.is_finite()) {
+            return Err(LoftError::Refused(LoftRefusal::NotFinite {
+                section: sections.len(),
+            }));
+        }
+        let placed = matched(sections, apex, res, budget, stop)?;
+        if let (Some(a), Some(last)) = (apex, placed.last()) {
+            // Past the last plane along the loft, or the last wall folds back over it.
+            let ahead = (a - last.origin).dot(last.n);
+            if ahead.is_nan() || ahead <= res {
+                return Err(LoftError::Refused(LoftRefusal::ApexNotAhead));
+            }
+        }
+        let curves = nurbs::curves(&placed, apex)?;
         let cp = curves.knot_vector().point_count();
         let net = Net::new(curves.count(), cp, curves.points().to_vec())?;
-        let v = match heights(&placed) {
+        let v = match heights(&placed, apex) {
             Some(v) => v,
             None => {
                 grid_parameters(&net, Param::ChordLength)
@@ -257,7 +336,8 @@ impl Plan {
             placed,
             curves,
             v,
-            ends: how.ends,
+            ends,
+            apex,
             res,
         })
     }
@@ -345,7 +425,8 @@ impl Plan {
         Ok(Edge::Held(held))
     }
 
-    /// The body bounded by `skin`'s walls and the plane caps of its first and last rows.
+    /// The body bounded by `skin`'s walls and the plane caps of its first and last rows; with
+    /// an apex, the walls close on it, each by a collapsed edge, and there is no last cap.
     pub(super) fn body(
         &self,
         doc: Document,
@@ -359,8 +440,15 @@ impl Plan {
         let (v0, v1) = (dom.y_min(), dom.y_max());
         let nurbs_err = |e| MakeError::from(LoftError::from(e));
         let bottom = Arc::new(skin.iso(ParamAxis::V, v0).map_err(nurbs_err)?);
-        let top = Arc::new(skin.iso(ParamAxis::V, v1).map_err(nurbs_err)?);
+        let top = match self.apex {
+            None => Some(Arc::new(skin.iso(ParamAxis::V, v1).map_err(nurbs_err)?)),
+            Some(_) => None,
+        };
         let mut asm = Assembly::new(&doc)?;
+        let tip = match self.apex {
+            Some(a) => Some(asm.vertex(a)?),
+            None => None,
+        };
         let mut corners = Vec::with_capacity(n);
         for j in 0..n {
             let u = j as f64;
@@ -369,7 +457,13 @@ impl Plan {
                     .map(|p| Point3::new(p[0], p[1], p[2]))
                     .map_err(|e| MakeError::from(LoftError::from(e)))
             };
-            corners.push([asm.vertex(at(&bottom)?)?, asm.vertex(at(&top)?)?]);
+            let low = asm.vertex(at(&bottom)?)?;
+            let high = match (tip, &top) {
+                (Some(v), _) => v,
+                (None, Some(t)) => asm.vertex(at(t)?)?,
+                (None, None) => return Err(bad_matching()),
+            };
+            corners.push([low, high]);
         }
         let corner = |j: usize| corners.get(j % n.max(1)).copied().ok_or(bad_matching());
         let unit = |a: f64, b: f64| Extent1d::new(a, b).ok_or(MakeError::Defect(Defect::Interval));
@@ -380,9 +474,13 @@ impl Plan {
             let (here, next) = (corner(j)?, corner(j + 1)?);
             let along = unit(j as f64, (j + 1) as f64)?;
             let ([h0, h1], [n0, n1]) = (here, next);
-            for (side, curve, ends) in [(0, &bottom, [h0, n0]), (1, &top, [h1, n1])] {
-                let e = asm.edge(Curve::Nurbs(Arc::clone(curve)), along, ends)?;
-                if let Some(r) = rows.get_mut(side) {
+            let bottom_row = asm.edge(Curve::Nurbs(Arc::clone(&bottom)), along, [h0, n0])?;
+            if let Some(r) = rows.get_mut(0) {
+                r.push(bottom_row);
+            }
+            if let Some(t) = &top {
+                let e = asm.edge(Curve::Nurbs(Arc::clone(t)), along, [h1, n1])?;
+                if let Some(r) = rows.get_mut(1) {
                     r.push(e);
                 }
             }
@@ -404,6 +502,20 @@ impl Plan {
                 })
             };
             let (x, y) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
+            let high = match tip {
+                // The apex: this wall's own collapsed edge, over its unit interval from
+                // `(u1, v1)` back to `(u0, v1)` (the wall is one wide in `u`).
+                Some(v) => EdgeUse::new(
+                    asm.collapsed(v)?,
+                    Sense::Forward,
+                    line(Point2::new(u1, v1), -x, unit(0.0, 1.0)?)?,
+                ),
+                None => EdgeUse::new(
+                    edge(&rows[1], j)?,
+                    Sense::Reversed,
+                    line(Point2::new(0.0, v1), x, along)?,
+                ),
+            };
             let uses = vec![
                 EdgeUse::new(
                     edge(&rows[0], j)?,
@@ -415,11 +527,7 @@ impl Plan {
                     Sense::Forward,
                     line(Point2::new(u1, 0.0), y, across)?,
                 ),
-                EdgeUse::new(
-                    edge(&rows[1], j)?,
-                    Sense::Reversed,
-                    line(Point2::new(0.0, v1), x, along)?,
-                ),
+                high,
                 EdgeUse::new(
                     edge(&columns, j)?,
                     Sense::Reversed,
@@ -442,12 +550,15 @@ impl Plan {
             .collect();
         let end_loop: Vec<(EdgeId, Sense)> = rows[1].iter().map(|&e| (e, Sense::Forward)).collect();
         let start = asm.face(cap(first, -first.n)?, &[start_loop])?;
-        let end = asm.face(cap(last, last.n)?, &[end_loop])?;
+        let end = match tip {
+            Some(_) => None,
+            None => Some(asm.face(cap(last, last.n)?, &[end_loop])?),
+        };
         Ok((
             asm.finish()?,
             Written {
                 start: Some(start),
-                end: Some(end),
+                end,
                 walls,
             },
         ))

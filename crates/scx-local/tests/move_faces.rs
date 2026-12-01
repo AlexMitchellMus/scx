@@ -710,3 +710,54 @@ fn pockets_raised_until_they_overlap_on_a_curved_wall_are_refused() {
     let (want, _) = drum_two_pockets(61.0);
     moved(&body, &[wall], t(0.0, 0.0, 3.0), vol(&want));
 }
+
+/// The drum of radius 50 and height 120 about z drilled from the -x side with two holes of
+/// radius `r` along x, 20 deep from x = -60 and 10 apart (centres at z 55 and 65). Their
+/// rims on the drum's wall are exact pcurves (`OnChart`) in its uv (`CO29d`). Gives the
+/// body and the two hole walls.
+fn drum_two_holes(r: f64) -> (Brep, Vec<FaceId>) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::frame::Frame;
+    let d = doc();
+    let mut body = scx_make::cylinder(&plain(), mm(50.0), mm(120.0), &d)
+        .unwrap()
+        .body;
+    for z in [55.0, 65.0] {
+        let frame = Frame::new(Point3::new(-60.0, 0.0, z), Vec3::X, Vec3::Y).unwrap();
+        let cut = scx_make::cylinder(&frame, mm(r), mm(20.0), &d).unwrap();
+        body = with_cx(|cx| boolean(&body, &cut.body, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    }
+    let walls = body
+        .faces()
+        .filter(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9),
+        )
+        .map(scx_brep::Face::id)
+        .collect();
+    (body, walls)
+}
+
+#[test]
+fn drilled_holes_widened_until_they_overlap_on_a_drum_are_refused() {
+    // Each hole's wall offset 3 out is an r 6 bore; 10 apart, the two rims cross on the
+    // drum's wall, read through their exact pcurves. Unchecked this built a solid whose hole
+    // walls cross each other (the check's `faces_cross`).
+    let (body, walls) = drum_two_holes(3.0);
+    assert_eq!(walls.len(), 2);
+    match mv(&body, &walls, Motion::Offset(mm(-3.0))) {
+        Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopsCross { face }))) => {
+            assert!(
+                matches!(body.face(face).unwrap().surface(), Surface::Cylinder(c) if c.radius().mm() == 50.0),
+                "{face:?}"
+            );
+        }
+        other => panic!("{:?}", other.map(|d| d.report.work)),
+    }
+    // Widened 1.9 (r 4.9, 10 apart) both bores stay apart: the body is the drum drilled so.
+    let (want, _) = drum_two_holes(4.9);
+    let done = moved(&body, &walls, Motion::Offset(mm(-1.9)), vol(&want));
+    let crossed = with_cx(|cx| scx_check::faces_cross(&done.body, cx)).unwrap();
+    assert!(crossed.list.is_empty(), "{:?}", crossed.list);
+}
