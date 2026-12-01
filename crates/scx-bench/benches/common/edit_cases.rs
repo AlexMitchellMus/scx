@@ -68,6 +68,8 @@ pub enum Sel {
     At(Vec<Pt>),
     /// Every face whose surface is not a plane.
     NonPlanar,
+    /// Every face on a torus: a round whose rim a seam split in two.
+    Torus,
 }
 
 pub enum Act {
@@ -212,6 +214,25 @@ fn round_edges(at: Vec<Pt>, r: f64) -> St {
     St::Blend {
         asks: vec![Ask {
             pick: Pick::At(at),
+            meas: Meas::Round(r),
+        }],
+        facet: false,
+    }
+}
+
+/// A part on the z axis at `o` whose frame is turned `turn` radians about it: the same solid,
+/// with the seam of its surfaces at that angle.
+fn turned_part(o: Pt, turn: f64, shape: Shape) -> Solid {
+    Solid::Part(Part {
+        frame: placed(o, [0.0, 0.0, 1.0], [turn.cos(), turn.sin(), 0.0]),
+        shape,
+    })
+}
+/// The round of radius `r` on the rim circle of radius `rho` at height `z`.
+fn round_rim(z: f64, rho: f64, r: f64) -> St {
+    St::Blend {
+        asks: vec![Ask {
+            pick: Pick::Circle(vec![([0.0, 0.0, z], rho)]),
             meas: Meas::Round(r),
         }],
         facet: false,
@@ -416,10 +437,77 @@ fn edit_lookup(id: &str) -> Lookup {
             ];
             del_at(rv(&c), vec![rzp(mid(&c, 2))])
         }
-        "domed-post-cap-turned-rounds-deleted"
-        | "double-frustum-turned-rounds-deleted"
-        | "turned-post-cone-turned-rounds-deleted" => Lookup::No(
-            "turned-seam base: a Boolean union of a turned part plus a blend, not a turned profile",
+        // The seamed bases (CO34): the part above the rim is built with its frame turned about
+        // the axis, so its surface's seam is off the lower part's; their union has the rim as
+        // two edges, the round of the rim two faces, and both are deleted.
+        "domed-post-cap-turned-rounds-deleted" => {
+            // the ball about (0, 0, 3) cut to z >= 6 (the cap), united with the cylinder
+            edit(
+                plan(
+                    turned_part([0.0, 0.0, 3.0], 1.5, Shape::Sphere { radius: 5.0 }),
+                    vec![
+                        St::Bool(Op::Intersection, blk([-6.0, -6.0, 6.0], [12.0, 12.0, 3.0])),
+                        St::Bool(Op::Union, cyl([0.0; 3], 4.0, 6.0)),
+                        round_rim(6.0, 4.0, 1.0),
+                    ],
+                ),
+                vec![Step {
+                    sel: Sel::Torus,
+                    act: Act::Delete,
+                }],
+                false,
+            )
+        }
+        "double-frustum-turned-rounds-deleted" => edit(
+            plan(
+                turned_part(
+                    [0.0, 0.0, 4.0],
+                    2.0,
+                    Shape::Cone {
+                        radii: [5.0, 2.0],
+                        height: 4.0,
+                    },
+                ),
+                vec![
+                    St::Bool(
+                        Op::Union,
+                        Solid::Part(Part {
+                            frame: world([0.0; 3]),
+                            shape: Shape::Cone {
+                                radii: [3.0, 5.0],
+                                height: 4.0,
+                            },
+                        }),
+                    ),
+                    round_rim(4.0, 5.0, 1.0),
+                ],
+            ),
+            vec![Step {
+                sel: Sel::Torus,
+                act: Act::Delete,
+            }],
+            false,
+        ),
+        "turned-post-cone-turned-rounds-deleted" => edit(
+            plan(
+                turned_part(
+                    [0.0, 0.0, 6.0],
+                    1.0,
+                    Shape::Cone {
+                        radii: [5.0, 2.0],
+                        height: 4.0,
+                    },
+                ),
+                vec![
+                    St::Bool(Op::Union, cyl([0.0; 3], 5.0, 6.0)),
+                    round_rim(6.0, 5.0, 1.0),
+                ],
+            ),
+            vec![Step {
+                sel: Sel::Torus,
+                act: Act::Delete,
+            }],
+            false,
         ),
         "domed-post-round-deleted" => {
             let k7 = 7.0_f64.sqrt();
@@ -1302,21 +1390,39 @@ fn pipe_on_cube_edges(doc: Document) -> Result<Brep, String> {
     )
 }
 
+/// A quarter turn of radius 30 about z from angle `from` (radians from x) through `angle`.
+fn bend30(from: f64, angle: f64) -> Piece {
+    let (s, c) = from.sin_cos();
+    Piece::Arc {
+        centre: XP3::new(0.0, 0.0, 0.0),
+        axis: XV3::new(0.0, 0.0, 1.0).normalized().expect("unit"),
+        start: XP3::new(30.0 * c, 30.0 * s, 0.0),
+        angle,
+    }
+}
+
 fn narrowing_bend(doc: Document) -> Result<Brep, String> {
-    let (outer, holes) = {
-        let sq =
-            |c: f64, h: f64| -> Vec<Pt2> { vec![[c - h, -h], [c + h, -h], [c + h, h], [c - h, h]] };
-        (segs(&sq(0.0, 9.0)), vec![segs(&sq(0.0, 7.0))])
+    // The wall stays 2 thick, so the outside and the hole narrow by different laws: the
+    // outside's half-width 9 -> 6 over the quarter turn, the hole's 7 -> 4, the hole carried
+    // 6 degrees past each end at the same rate (half-width 7.2 -> 3.8) and subtracted.
+    let along = |half: f64, scale: f64, from: f64, angle: f64| -> Result<Brep, String> {
+        let r = region(segs(&square_at(half)), Vec::new(), doc)?;
+        let (s, c) = from.sin_cos();
+        let start = frm([30.0 * c, 30.0 * s, 0.0], [-s, c, 0.0], [c, s, 0.0])?;
+        let path =
+            Path::new(&[bend30(from, angle)], doc.resolution()).map_err(|e| deep_name(&e))?;
+        let shaped = PathFrame::Shaped(scx_make::Shape {
+            end_scale: scale,
+            ..scx_make::Shape::PLAIN
+        });
+        sweep(&r, &start, &path, &shaped, &doc)
+            .map(|m| m.body)
+            .map_err(|e| deep_name(&e))
     };
-    let r = region(outer, holes, doc)?;
-    let path = Path::new(&[z_arc(90.0)], doc.resolution()).map_err(|e| deep_name(&e))?;
-    let shaped = PathFrame::Shaped(scx_make::Shape {
-        end_scale: 6.0 / 9.0,
-        ..scx_make::Shape::PLAIN
-    });
-    sweep(&r, &arc_start()?, &path, &shaped, &doc)
-        .map(|m| m.body)
-        .map_err(|e| deep_name(&e))
+    let six = 6.0_f64.to_radians();
+    let outer = along(9.0, 6.0 / 9.0, 0.0, PI / 2.0)?;
+    let hole = along(7.2, 3.8 / 7.2, -six, PI / 2.0 + 2.0 * six)?;
+    boolean_of(&outer, &hole, Op::Difference, doc)
 }
 
 fn twisted_duct(doc: Document) -> Result<Brep, String> {
@@ -1472,6 +1578,13 @@ fn picked(body: &Brep, sel: &Sel) -> Result<Vec<FaceId>, String> {
                 }
             }
         }
+        Sel::Torus => {
+            out.extend(
+                body.faces()
+                    .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+                    .map(scx_brep::Face::id),
+            );
+        }
         Sel::NonPlanar => {
             out.extend(
                 body.faces()
@@ -1589,4 +1702,86 @@ fn pin_edit(c: &Edit) -> Result<(f64, f64), String> {
 
 pub fn pin_run(c: &Edit) -> Result<(f64, f64), String> {
     catch_unwind(AssertUnwindSafe(|| pin_edit(c))).unwrap_or_else(|_| Err("panic".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The seamed bases of CO34 build, and their rim round is two torus faces (the seam of the
+    /// turned part is off the other part's, so the rim is two edges), as the descriptions say.
+    /// The seamed rounds deleted (`CO34b`) give the unrounded union of the two parts: its
+    /// closed-form volume and area, each to 1e-9.
+    #[test]
+    fn the_seamed_rounds_deleted_give_the_unrounded_union() {
+        let frustum = |r0: f64, r1: f64, h: f64| {
+            (
+                PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1),
+                PI * (r0 + r1) * (h * h + (r0 - r1) * (r0 - r1)).sqrt(),
+            )
+        };
+        let (lo, lo_side) = frustum(3.0, 5.0, 4.0);
+        let (hi, hi_side) = frustum(5.0, 2.0, 4.0);
+        let cases = [
+            // a cylinder (r 4, h 6) under the cap of height 2 of a ball of radius 5
+            (
+                "edit/domed-post-cap-turned-rounds-deleted",
+                PI * 16.0 * 6.0 + PI * 4.0 * (15.0 - 2.0) / 3.0,
+                PI * (16.0 + 48.0 + 20.0),
+            ),
+            (
+                "edit/double-frustum-turned-rounds-deleted",
+                lo + hi,
+                PI * (9.0 + 4.0) + lo_side + hi_side,
+            ),
+            // a cylinder (r 5, h 6) under the upper frustum
+            (
+                "edit/turned-post-cone-turned-rounds-deleted",
+                PI * 25.0 * 6.0 + hi,
+                PI * (25.0 + 60.0 + 4.0) + hi_side,
+            ),
+        ];
+        for (id, vol, area) in cases {
+            let Some(Lookup::Case(case)) = lookup(id) else {
+                panic!("{id}: no recipe");
+            };
+            let body = scx_run(&case).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let acc = scx_mass::RelAccuracy::new(1e-12).expect("accuracy");
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let v = scx_mass::volume(&body, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+                .expect(id)
+                .value;
+            let a = scx_mass::area(&body, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+                .expect(id)
+                .value;
+            assert!((v - vol).abs() <= 1e-9 * vol, "{id}: volume {v} != {vol}");
+            assert!((a - area).abs() <= 1e-9 * area, "{id}: area {a} != {area}");
+        }
+    }
+
+    #[test]
+    fn the_seamed_bases_have_a_round_of_two_faces() {
+        for id in [
+            "edit/domed-post-cap-turned-rounds-deleted",
+            "edit/double-frustum-turned-rounds-deleted",
+            "edit/turned-post-cone-turned-rounds-deleted",
+        ] {
+            let Some(Lookup::Case(case)) = lookup(id) else {
+                panic!("{id}: no recipe");
+            };
+            let body = scx_b(&case.base, Document::default()).expect(id);
+            let tori = body
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+                .count();
+            assert_eq!(tori, 2, "{id}");
+            // the edit's answer is a body or a typed refusal, never a failed base
+            if let Err(e) = scx_run(&case) {
+                assert!(
+                    !e.starts_with("base:") && !e.starts_with("pick:"),
+                    "{id}: {e}"
+                );
+            }
+        }
+    }
 }

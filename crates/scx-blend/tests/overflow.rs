@@ -661,3 +661,31 @@ fn a_quarter_tube_rim_chamfer_ends_on_its_planes_through_the_axis() {
     let (_, v) = tube_rim(true, Size::Chamfer(Chamfer::Equal(mm(3.0))), Section::Chord);
     close(v, (720.0 * PI - 220.0 * PI / 3.0) / 4.0);
 }
+
+/// Row `BL36b`: a disc R13 x 2 with its top rim chamfered 3 and 3. The chord runs from
+/// `(rho, z) = (10, 2)` along `z = 12 - rho`, past the 2 mm wall, and meets the bottom at
+/// `rho = 12`: the wall is used up and the cone band runs onto the plane square to the axis
+/// (the crease path, as the tube's). Over `rho` in `[10, 12]` it takes `rho - 10` off the
+/// height, and the whole 2 over `[12, 13]`: `2 pi (int_10^12 rho (rho - 10) + 25) = 286 pi / 3`
+/// off `338 pi`.
+#[test]
+fn a_disc_rim_chamfer_past_its_wall_is_a_cone_onto_the_bottom() {
+    let body = made::cylinder(&Frame::WORLD, mm(13.0), mm(2.0), &Document::default())
+        .unwrap()
+        .body;
+    let e = rim_at(&body, 0.0, 0.0, 2.0, 13.0);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+        section: Section::Chord,
+    }];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = blend(&body, &asks, &mut cx).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    close(vol(out), 338.0 * PI - 286.0 * PI / 3.0);
+    assert_eq!(out.faces().len(), 3);
+    assert!(out.edge(rim_at(out, 0.0, 0.0, 0.0, 12.0)).is_some());
+}

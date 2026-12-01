@@ -1031,6 +1031,7 @@ crate, Q2).
 | CO32 | make | Wrong answers: loft square-to-octagon (dV 3.1e-2) and square-to-round (two cases, 3.6e-2); find whether pairing or skin is at fault; then loft to a point and spiral rails | CO10d | — | Opus |
 | CO33 | boolean | Boolean of a lofted or screwed NURBS wall (`coil`, `hollow-reducer`) | CO10d | — | Opus |
 | CO34 | bench | Recipe layer: the seamed base the three `*-turned-*` edit cases need | CO10d | — | Sonnet |
+| CO34b | local | `delete_faces` of a round split by seams into several faces: the faces deleted as one chain and the neighbours extended across (the three `*-turned-*` edit cases, from CO34) | CO34 | — | Opus |
 | CO32b | make | Loft to a point: the apex as a collapsed section, for the hull and the default loft (from CO32) | CO32 | — | Opus |
 | CO32c | make | Spiral-guide loft (from CO32) | CO32 | — | Opus |
 | CO29b | local | Loop-crossing check on curved faces by uv loops, as `extend::check_uv`, extended to traced pcurves (from CO29) | CO29 | — | Opus |
@@ -15289,3 +15290,357 @@ back on one host, single-threaded, twice each (repeats within 0.001%):
   `v` measured from its reference circle, not its apex) would let `along` drop decision 3.
 - Bodies of revolution with a waist, or with arcs (spheres, tori) in the chain, slid along their
   axis still go the union.
+
+## MR1j as built (12-01)
+
+MR1j was filed as a Boolean leaving two vertices 1e-15 apart in far variants. The only case under
+the row is `5300-fillet-tube-rim-as-wide-as-its-wall#3 far` (`VARIANTS_KNOWN` in `t_fillets.rs`),
+and on main 79fa07f0 it no longer keeps a duplicate vertex: it refuses `geom_rail_at_seam` on the
+far copy while the in-place case builds. No Boolean is involved. The fault is in the blend trace,
+in `crates/scx-blend/src/trace.rs`.
+
+**Diagnosis.** The tube (radii 9 and 10) has its outer top rim rounded by its wall's width (BL57),
+so the rail on the top annulus runs exactly along the annulus's inner rim. Two decisions on that
+rail read rounded values exactly, so their answers depend on where the body stands:
+- `closed::ball` asks whether the foot is strictly `Inside` the face. In place the foot lies on the
+  inner circle and fails. Far out, rounding puts it inside, but then `run`'s bound carries
+  `ROUNDING * (1 + |p|)`, about 1.7e-6 at 1e6, so the closed form is dropped anyway.
+- In the general march, `first_exit` at depth 0 on a `Near` cell falls back to `point_side`, an
+  exact point-in-face test on the end station's rounded uv. In place the foot reads inside and no
+  exit is found; the rail edge is made, and BL57 `rings()` merges it with the inner rim. Far out
+  the same foot lands about 1e-10 outside the inner circle, so an exit is bracketed right at the
+  seed. `geom` then refuses the closed rail as `AtSeam`.
+
+**Pin.** solidcore does not decide "on the face" by a bare point-in-face test for a rail that runs
+along a boundary. The fillet insertion asks `face_coincident_edge` (SMLib `FindCoincidentEdge`,
+`geom/tools.rs`): a boundary edge of the face coincident with the rail's curve within tolerance is
+reused, not crossed. scx already does the edge-level half of this after the trace, in BL57
+`rings()` / `on_one_curve`. MR1j adds the point-level half inside the trace.
+
+**Built.** `Tracer::along_boundary` asks whether rail `j` runs along a boundary edge of its face
+over a span. It holds when the feet at both ends of the span (the end station, and the station at
+`from`, solved only when the end matches) lie within `tol + accuracy` of one boundary edge. Each
+foot is tested by that edge's own inversion in space (`near_edge`: `invert_within` over the edge's
+span; the candidates are `leave::candidates`, as `on_seam_at_join` uses).
+
+In `first_exit`, a depth-0 `Near` cell whose rounded end foot reads `Outside` is an exit unless the
+rail runs along a boundary edge there. A rail that crosses an edge still exits at once, because its
+foot at `from` is away from the edge. A first cut tested the end foot alone. It broke
+`turn_nets::two_chamfers_on_nurbs_supports_mitre_as_on_the_planes`: a rail ending on the edge it
+crosses at a corner was kept on its face, and the mitre came out `Uncertified`. The both-ends rule
+fixes that. A rail that leaves the edge later is proved off a span later, and the bracket halves to
+the crossing as before. `stop` is threaded through `exit`, `first_exit`, `joint` and
+`cross_or_shorten` for the inversions.
+
+**Decision (proposed ruling): a boundary-tolerance test, not a certified-uv-box exit.**
+- Option A (chosen), test the span's two feet against the face's boundary edges in space.
+  - For: it is the pin's coincident-edge rule, applied pointwise. It is frame-free: a distance in
+    space is the same wherever the body stands. It runs only where an exit was about to be
+    declared on rounding alone.
+  - Against: it adds inversions at those exits. Mitigation: it is not a snap and merges nothing.
+    It only defers an exit by at most one span, and a real exit is still bracketed.
+- Option B, decide the depth-0 exit on the station's proved uv box (`cell_side` on `proved()`).
+  - For: fully certified.
+  - Against: a foot exactly on the boundary gives a box that straddles it, so the verdict stays
+    `Near` and the original fallback question comes back. It also touches every exit's decision.
+- Option C, measure the closed form's rounding term about the spine's local centre.
+  - For: it removes a world-scale term.
+  - Against: the in-place case already fails `ball`'s side check, so C alone does not fix the case;
+    left Open.
+- Adversarial check: can a rail that truly leaves its face be hidden? Only while its feet at both ends of a span are
+  within `tol` of one boundary edge, which is exactly the band where it is on the face to the
+  tolerance (the edge's own points are). Past the band, the next span's depth-0 test proves it
+  off. A foot within tol of an edge's curve but off the edge's span is not matched
+  (`Inversion::Outside`).
+
+**Tests.**
+- Added `scx-blend` `rim_full_width::a_tube_outer_rim_rounded_by_its_wall_far_out`. The relation
+  `equivariant(tube, far, round)` holds (measures and counts of the far round equal the in-place
+  round moved). The far body is sound, with 4 faces and the in-place vertex count. The in-place
+  closed forms are held by the existing `a_tube_outer_rim_rounded_by_its_wall`.
+- Removed the `VARIANTS_KNOWN` entry for `5300-fillet-tube-rim-as-wide-as-its-wall#3 far` (row
+  MR1j), on purpose: its cause text was stale, and the variant now holds.
+- No test was removed or weakened.
+
+**Work counts.** These come from a side-channel `eprintln` in `along_boundary` that was not
+committed. The run covered `fillets_corpus_progress` (307 calls) and `blend_replay_progress`.
+- The new test runs only where an exit was about to be declared on a rounded foot. That happened
+  1932 times. It made at most 6727 edge inversions (the candidates) and 36 extra station solves
+  (end foot on an edge; start foot checked).
+- It deferred no exit in either suite, so no outcome moved. Fillets stay at 160 truth, 19 built,
+  22 setback, 102 unsupported, 3 refused and 1 input, equal to `fillets_count.txt`.
+- The only deferral is the 5300 far rail.
+- Main's path did no such work, so this is added work on existing exits. Each exit already pays a
+  bracket of about 30 station solves, so the inversions are small next to that.
+
+**Checks** (after the counter was reverted):
+- fmt clean, `clippy -p scx-blend -p scx-difftest --all-targets -D warnings` clean, `xtask lint`
+  clean;
+- `nextest -p scx-blend -p scx-offset`: 485 passed, 6 skipped;
+- `nextest -p scx-difftest`: 567 passed, 1 skipped;
+- `wide_fillets_corpus_transformed` with `SCX_FILLETS_ONLY=5300-fillet-tube`: passes, with 5300
+  far held.
+
+**Open.**
+- Option C: the closed form's `ROUNDING * (1 + |p|)` term is world-scale, so far out every
+  closed-form run falls back to the march. That costs speed, not correctness.
+- A rail that leaves an edge and comes back within one span, by more than `tol`, is caught only
+  if a cell is proved `Outside`. This is unchanged from main.
+- The 1932 extra tests could share one `leave::candidates` list per tracer face (now built per
+  call).
+
+## CO34 as built (12-01)
+
+The recipe layer gains the seamed base the three `*-turned-*` edit cases need. Recipes only (`benches/common/edit_cases.rs`); no library source changed.
+
+**Recipe.** The descriptions make one part "turned" about the axis before the union: the same solid, its surface's seam moved, so the rim where the two parts meet is two edges and its round two faces. A part's frame carries the seam (`Part` frame x axis), so a turned part is the plain part with its frame x at `(cos t, sin t, 0)`: no new library constructor. `turned_part` builds it; the plan is a union of the two parts, then `round_rim` (a radius-1 round on the rim circle, picked by `Pick::Circle`), then the edit deletes every torus face (the new `Sel::Torus`, since the round's two faces have no fixed picking point once a seam splits them).
+- `domed-post-cap-turned-rounds-deleted`: ball about (0, 0, 3), radius 5, frame turned 1.5, cut to z >= 6 by a block, united with the cylinder (r 4, h 6).
+- `double-frustum-turned-rounds-deleted`: upper frustum (radii 5 to 2 at z = 4) turned 2.0, united with the lower (3 to 5).
+- `turned-post-cone-turned-rounds-deleted`: cone (5 to 2 at z = 6) turned 1.0, united with the cylinder (r 5, h 6).
+The pin has no recipe for a Boolean-of-parts base through `B::Plan`, so these run scx only (pin column "-", as the other plan bases).
+
+**Result.** All three bases build, and the round is two torus faces (a unit test holds it). The deletion is then refused by a typed name, `Unsupported/Delete/MixedLoops`: the gap is a ring of two faces whose rim circles are each two edges, which `delete_faces` does not heal (LO14 covers a cap with a ring of side faces, not a seam-split round). No body is returned, so none is wrong. The cause is a library gap, not the recipe; the plain-profile siblings (`domed-post-round-deleted`, `turned-post-round-deleted`) build.
+
+**Counts** (release `bbench --no-pin edit`, cases at fd392175, one binary built before and one after, run back to back; `perf stat -e instructions`, two runs each):
+
+| | no recipe | built / refused / wrong | instructions |
+|---|---|---|---|
+| before (6d41ad1c) | 3 | 41 / 9 / 0 | 1.2461G, 1.2441G |
+| after | 0 | 41 / 12 / 0 | 1.2867G, 1.2863G |
+
+The +41M (3.3%) is the three bases built (Booleans and a blend each) and their refused deletes. The 41 built cases run unchanged code.
+
+**Tests.** Added in `edit_cases.rs`: `the_seamed_bases_have_a_round_of_two_faces` (each base builds, has two torus faces, and the edit's answer is a body or a typed refusal, never `base:` or `pick:`). The existing `every_edit_draft_sweep_and_loft_case_has_a_recipe_or_a_reason` now sees no `Lookup::No` among the edit group. None changed or removed.
+
+**Checks.** fmt; clippy `-p scx-bench --all-targets -D warnings`; `xtask lint`; nextest of scx-bench (see the hand-back).
+
+**Open.**
+- `delete_faces` of a round split into two faces by seams (the three cases): the gap's rim circles are each two edges. A candidate is merging the round's faces first (they share one torus), then the known cap-and-ring route.
+## CO31 as built (12-01)
+
+CO31 asked for three sweep cases: a helix piece (the three helical pipes and the coil united with a rod), a round corner style, and a scaled section. This sitting builds the third and leaves the first two refused by name.
+
+**Pin.**
+- `sweep_placed` (solidcore-ops `sweep.rs`) tries a line sweep, an arc sweep, a sweep by segments, then a general curve sweep whose follow frame is fitted with no certified bound. `sweep_stations` skins sections placed at affine stations, with nothing bounding the skin between them.
+- `cornered.rs` refuses a helix ("no exact class: the procedural sweep's ledger path-spline") and an arc with an end scale ("ledger path-scaled").
+- `DraftCorner::Round` exists only for an extrude's offset corners (`OffsetCornerType::FilletCorner`). The pin has no round corner style for a sweep.
+- So the pin certifies none of the three. The route below keeps the pin's split (a plain sweep by kind, everything else on the procedural sweep) and replaces the uncertified skin with step 5's procedural path sweep (PK3b), whose net carries its own bound.
+
+**Built.**
+- `crates/scx-make/src/sweep/along.rs` (new). A perpendicular `Shape` with a twist or an end scale, along a smooth open path of lines and arcs, gets one wall per profile segment on `Procedural` over `Sweep::new(generator, range, PathMotion::new(path, twist, end_scale, res))`: the generator is the segment lifted to the start plane (a line, `arc_nurbs`, or for a circle `circle_nurbs`, the four rational quarter arcs over `[0, 1]` that are the procedural kind's own parameter of a conic). Each wall runs the whole path, `u` in arc length.
+  - Edges: each profile vertex's path is the `v = min` row of the net of the wall starting there (`net.iso(V, ..)`), the start rim the generator, the end rim the generator mapped by the end `Placement` (exact: lines to lines, arcs and circles to the rational curves with mapped controls). Face uses run counter-clockwise in `uv` (screw.rs's pattern). Two planar caps.
+  - Checks before building: a helix piece (`HelixPiece`), the start frame at the path's start along its tangent (`Placement`), the profile at its largest (`farthest * max(end_scale, 1)`) off every arc's axis (`TightArc`), an arc of a whole turn (`ArcTurn`), and a segment that is not a line, arc or circle (`Segment`).
+- `sweep/mod.rs`: `sweep` routes there after `placements` (the end placement is the last station's) when the orientation is perpendicular, the path has no corner and is not closed; every other frame keeps `NeedsKind { ProceduralSweep }`. `SweepFaces.walls` holds one entry for the whole path on this route. `screw::arc_nurbs`, `screw::circle_nurbs` and `walls::farthest` are now crate-visible; nothing else changes in them.
+- `scx-bench` `narrowing_bend`: the recipe was a uniform end scale along an R10 arc. The case is an R30 bend whose wall stays 2 thick (outside 9 -> 6, hole 7 -> 4), which no single end scale gives. It is now the outside swept 9 -> 6 minus the hole swept 7.2 -> 3.8 along the arc carried 6 degrees past each end (the same rate), by the Boolean, as `hollow_reducer` does.
+
+**Decisions.**
+1. **The scaled section on the procedural path sweep, not on exact kinds where they exist.**
+   - For: one implementation for every law on a smooth path (twist, scale, both). A scaled line sweep of a line segment is a plane and of a circle a cone, but those were refused before, so this adds no second path beside a certified one; the net is within the resolution's tolerance and records its proof.
+   - Against: a frustum or a tapered prism becomes a `Procedural` face where a cone or plane would be exact and cheaper downstream (the Boolean refuses NURBS pairs it would take as analytic ones).
+   - Adversarial check: is the net the law surface? Every built test body is judged against its closed form to 1e-7 relative (volume, and area for the frustum) and by the BR8 oracle; a wrong motion (wrong end frame, wrong scale law) moves the volume by far more. Open: exact kinds for the scaled line sweep.
+2. **The helix stays refused (`HelixPiece`).**
+   - For: measured on the main box in release, a helix pipe of three turns, r = 1, aiming at 5e-6: the fit took 140.5 s and ended `Unproven { bound 7.48e-6, ended: Cap }` with 465 x 146 knots; forty turns did not finish in 300 s. A wall that takes minutes and still misses the tolerance is not a sweep to ship.
+   - Against: the three helical pipes stay refused; the pin refuses them too.
+   - Adversarial check: would a coarser aim certify fast? The aim is the resolution's tolerance; loosening it per call would put an uncertified tier back. Open: a helix-aware net (a screw motion with a scale law, research PK3b's screw arm) that fits in reasonable time.
+3. **The round corner stays refused (`Lacks:CornerStyleRound` in the bench).** `sweep` has no corner style input and the pin has none for a sweep; the truth (two R3 cylinder runs plus a quarter ball wedge minus the quarter Steinmetz overlap) is known, so it is a named Open item, not a guess.
+4. **Unproven nets accepted with their bound**, as screw.rs does (04 12-01: Certified, or Unproven with a recorded conservative bound). Every net in the tests here certifies; the narrowing bend's side wall certified at 4.92e-6 in 0.02 s with 39 x 8 knots.
+
+**Sources.** Research PK3b/FT7 (the path motion and its net bound); the pin's `sweep_placed`, `sweep_stations`, `cornered.rs` and `DraftCorner` (above); Pappus's centroid theorem and Cavalieri's principle for the truths; the brep-bench case descriptions (MIT OR Apache-2.0) for the narrowing bend's wall. No other kernel's code read.
+
+**Work counts.** The plain route (`Shape::PLAIN`) returns before any of this: unchanged. Other frames run what they did before (`fractions`, `placements`), then one scan of the path's corners and the closed test (O(pieces), no geometry) before the old refusal; only calls refused before reach `along`. New route, release: the narrowing bend's outer sweep is 8 walls (see the bbench line below).
+
+**Counts (bbench).**
+- sweep (15 cases): 8 built / 7 refused / 0 wrong before and after. `narrowing-bend` moves from `Unsupported/NeedsKind` to `boolean:nurbs`: both swept bodies now build, and the Boolean refuses the procedural face pairs, as it does for `hollow-reducer` and `coil-united-with-a-leaning-rod`. The three helical pipes stay `HelixPiece`, `round-cornered-pipe` `Lacks:CornerStyleRound`.
+- swept (96 cases): 22 / 54 / 0 before and after; no row changed.
+
+**Tests.**
+- Added `crates/scx-make/tests/sweep_along.rs`: `a_square_tube_scaled_round_a_bend_has_its_closed_form_volume` (109440π/81, the hole scaled with the outside; 10 faces, 8 procedural), `a_scaled_circle_along_a_line_is_the_frustum` (volume and area of the frustum), `a_twisted_square_has_the_prism_volume` (Cavalieri), `a_helix_with_laws_and_a_profile_reaching_the_axis_are_refused_by_name` (`HelixPiece`, `TightArc`). Each body is checked as closed, fronts outside, and by the BR8 oracle, at 1e-7 relative.
+- Changed: `sweep_laws` `a_sweep_with_laws_checks_its_input_then_needs_the_procedural_kind` now takes its twisted sweep across a corner (a smooth path builds now); the rail and plain checks in it are unchanged.
+- Bench recipe `narrowing_bend` rewritten to the case (above).
+- None removed. No difftest entry: the pin has no certified counterpart (its route is the uncertified skin).
+
+**Checks.** fmt; clippy -p scx-make -p scx-bench --all-targets -D warnings clean; nextest -p scx-make -p scx-bench full, 464 passed, 9 skipped; `xtask lint` passed. No shared crate changed (no difftest, offset, boolean, blend or wasm run).
+
+**Open.**
+- A helix-aware net that fits in reasonable time (`HelixPiece`, 3 helical pipes and the coil).
+- A sweep corner style (round) input, for `round-cornered-pipe`.
+- The Boolean on procedural pairs (`narrowing-bend`, `hollow-reducer`).
+- Exact kinds (plane, cone) for scaled line sweeps; laws across corners, on closed paths, with other orientations and with rails (still `NeedsKind`).
+
+## CO7 as built (12-01)
+
+**What was asked.** brep-bench's thin bored walls (1e-3 to 3e-5) refused `classify_point` and
+`imprint_trace`: build each wall above tolerance, else refuse it by a typed thin-wall cause.
+
+**What was found.** On main at 4f416c2e the four brep-bench walls already build (volume error
+1e-11 to 1e-14 relative), from earlier rows. What still failed in the same family: cones hollowed
+to walls of 2e-5 to 1.2e-5 (twice the resolution and less) refused the `classify_point` defect.
+A piece's one inside point (`scan_uv`) lay within coincidence of the other operand's face, though
+stage 4 had not found the faces coincident, and the point classed `On` that face.
+
+**The pin.** p4.rs classifies a leftover component by points on its edges at a fixed fraction
+(0.45678), with its loose zero, and skips any classification that fails, trying the next point.
+Kept: try more points when one is not decisive. Left: points on edges (an edge of a thin wall is
+nearer the other face than any inside point is) and the silent skip with no named end; in scx
+every point tried is an inside point, and when none decides the piece is refused by name.
+
+**As built.** `classify::point_class`: when the first inside point classes `On` a face of the
+other operand (and not one `lies_on` places), `across` classes further inside points of the same
+piece, from `inner_uvs` (one per scan line, `SCANS_ACROSS`: the 5 scan fractions plus 4 nearer the
+face box sides), and takes the first that lies in a region. When every point lies on a face of the
+other, the piece is refused as `BooleanRefusal::ThinWall { operand, face, against }`
+(`thin_wall`). `scan_uv` and `inner_uvs` share one scan (`scan_each`). Cases that do not reach
+`On` run the same code as before.
+
+**Naming.** ThinWall versus CO8's `ThinnerThanResolution`. For a new name: CO8's cause is decided
+at the contacts before classification, from the gap between faces; this one is decided after
+imprinting, from points of a piece lying on the other's face, and names the piece's face and the
+face it lies on, which the contact cause cannot. Against: two names for the one physical fact (a
+wall thinner than the resolution). Adversarial check: could ThinWall hide a wrong placement that
+a better point would fix? It is reached only after every inside point on 9 scan lines at the
+densest sampling found lies on the other face, so the piece is within coincidence of it across its
+whole width; building it either way would be a guess. Could it fire on a wall above the
+resolution? Not in the probes: every wall from 1.2e-5 up builds.
+
+**Probes** (subtract, 1e-5 resolution, volume and area against closed form at 1e-9 relative):
+
+| wall | cylinder bored | cone hollowed |
+|---|---|---|
+| 1e-3 to 3e-5 | built | built |
+| 2e-5, 1.5e-5, 1.2e-5 | built | built (was `classify_point`) |
+| 1.1e-5 | built | `loop_sense` |
+| 1e-5 | `undecided_span` | `loose_span` |
+| 5e-6 | `no_exact_pcurve` | `thinner_than_resolution` |
+| 1e-6 | `thinner_than_resolution` | `thinner_than_resolution` |
+
+**Counts** (one host, back to back, `perf stat -e instructions:u`, bbench groups boolean,
+primitives, scale, tangent, `--no-pin`): base 218,409,859,804 / 218,409,848,025; after
+218,409,943,124 / 218,409,942,483 (+0.00004%). Outcomes identical (69 built, 2 refused: boxes-a-hair `near_without_boundary`,
+thin-lens `thinner_than_resolution`).
+
+**Tests.**
+- Added `crates/scx-boolean/tests/thin_wall.rs`:
+  `cylinders_bored_to_walls_above_the_resolution_hold_their_closed_forms` (walls 1e-3 to 1.2e-5),
+  `cones_hollowed_to_walls_above_the_resolution_hold_their_closed_forms` (1e-3 to 1.2e-5),
+  `walls_well_below_the_resolution_are_refused_by_name` (1e-6: `thinner_than_resolution` or
+  `thin_wall`).
+- None changed or removed.
+
+**Checks.** fmt, clippy -p scx-boolean --all-targets -D warnings and xtask lint pass; full nextest of scx-boolean 490 passed, scx-offset 213 passed (5 skipped), scx-difftest 567 passed.
+
+**Open.**
+- `ThinWall` has no test that reaches it: no probe ended there (walls below the band refuse at
+  the contacts first, CO8).
+- The at-resolution band (walls of 1e-5 to 1.1e-5, one resolution) still refuses by causes that
+  are not thin-wall: `undecided_span` (stage 4 judge, before the guard), `loose_span`,
+  `loop_sense`, and at 5e-6 `no_exact_pcurve`. Turning `UndecidedSpan` into a thin-wall cause
+  everywhere was judged too broad (it would hide spans undecided for other reasons; CO9's
+  at-resolution rounding). None builds a wrong body.
+
+## CO32b as built (12-01)
+
+A loft can now end at a point. The apex is taken as one more section collapsed onto it, for the default loft and for the hull. Code: `crates/scx-make/src/loft` (`build.rs`, `section.rs`, `nurbs.rs`, `hull.rs`, `error.rs`); tests: `crates/scx-make/tests/loft_to_point.rs`.
+
+**What the pin does.** The pin has two calls (`solidcore-ops/src/sweep.rs`):
+- `loft_to_point(section, apex)`: the base face on the section's curves, a planar triangle per line, and on each arc or spline a ruled surface from it to a degree 1 curve with both control points on the apex; then stitched and oriented. A circle alone is a cone.
+- `loft_to_point_through(sections, apex, params)`: the apex row is each base curve with every control point moved onto the apex, its knots and weights kept, and each wall is skinned through its column at the caller's parameters; stitched and oriented.
+
+Both keep the apex as a collapsed curve, and both build a body only when the kernel's stitch and solid check pass afterwards. I kept the pin's collapsed row (the last curve with its points on the apex, weights kept). I left its shape: scx writes the body with its topology known (walls, columns, one collapsed edge per wall at the apex), so there is no stitch and no after-the-fact solid check, and the call parameters are the loft's own (heights on parallel planes, chord length otherwise), not the caller's.
+
+**Built.**
+- `scx_make::loft::loft_to_point(sections: &[Section], apex: Point3, start: LoftEnd, doc, budget, stop) -> Result<Made<LoftFaces>, MakeError>`. The plan runs as `loft` with the apex as the last row (`nurbs::curves`): `matched` turns the first normal toward the apex when there is one section only; `heights` gives the apex its height on parallel planes. The skin is CN4's; each wall closes at the apex on its own collapsed edge; `LoftFaces::end` is `None`. The apex end has no choice of end condition, so the signature takes only `start` (no `Loft` whose second end would be ignored or refused).
+- `scx_make::loft::loft_hull_to_point(section: &Section, apex: Point3, doc) -> Result<Made<ApexFaces>, MakeError>`. The apex is a collapsed second section in the hull's support walk: one corner holding every normal (`Support::apex`). Each side gives a flat triangle (`Surface::Plane`) and each arc an exact oblique cone (rational quadratic × linear, the apex row repeated, closed by a collapsed edge). `ApexFaces { base, walls }` is its own type, so `HullFaces::end` stays a `FaceId`.
+- New refusal `LoftRefusal::ApexNotAhead` (`loft_apex_not_ahead`): with sections before it, the apex is within the resolution of the last section's plane, or behind it along the loft.
+- New refusal `LoftRefusal::ApexUndecided` (`loft_apex_undecided`): walls that `faces_cross` cannot yet decide where they meet at the apex. In `loft_to_point`, any section of more than one piece (a square to a point: every pair of NURBS walls comes back `SsiRefused`/`Unresolved` within 1e-3 of the apex, and with a square start the check ran 95 s). In `loft_hull_to_point`, a ruled wall beside any other (a half disk: the triangle's plane holds the cone's apex, so the pair is left undecided). Built and certified today: the default loft of one closed curve (a circle) through any sections to a point, the hull of an all-line convex section (flat triangles, plane-plane pairs decided) and of a circle. Refused, not built unchecked (coordinator's rule 12-01).
+- Other refusals are the existing ones, counting the apex as a section: `StepInPlane` (an apex in the only section's plane), `NotFinite { section: sections.len() }` (or `1` for the hull), `TooFewSections`, `NotConvex` (hull).
+
+**Certified or refused.** Each built body passes validity and `faces_cross` with nothing found and nothing undecided; the rest is refused as `ApexUndecided`. The construction argument behind it: one section and an apex: the skin is of degree 1 across, so each wall is the ruled surface `(1 - v) C(u) + v A` with `C` the section's exact curve. The map `(p, v) -> (1 - v) p + v A` is one to one for `v < 1` when `A` is off the plane, so the walls meet only along their shared rulings and at the apex: a cone or pyramid on any closed section is a valid solid, its volume `A h / 3`. The argument covers the refused cases too, but a proof outside the checker is not the certificate here, so they wait for the checker (Open).
+
+**Decision (proposed ruling).** Two named functions, the apex a `Point3` argument, collapsed inside.
+- For: the signatures say what is built. `Section` keeps its public fields (used by p21, weld, bench and tests); a point section as an empty loop would be a sentinel, and an enum section would ripple through every caller. It is the pin's split into `loft_to_point` and its through form, folded into one function since a section list of one is the plain case.
+- Against: two more public functions; a loft from a point to sections is the caller reversing the list; a point between sections (a pinch) is not offered.
+- Adversarial check: could the apex be a `LoftEnd` variant? `LoftEnd` says how the skin leaves a section; an apex is a row of the skin, and a square end at an apex has no plane to be square to. Could the hull take `Section` or point through one enum? Its two-section case would then need an `Option` end cap, weakening `HullFaces` for every existing caller.
+
+**Tests** (`crates/scx-make/tests/loft_to_point.rs`, 8, all new; none changed or removed):
+- `a_disk_to_a_point_is_the_cone`: V `1000π`, A `100π + 10π√1000`;
+- `an_apex_off_the_axis_keeps_the_volume`: two oblique apexes, one below the plane, V `100π · 12 / 3`;
+- `circles_on_the_way_to_the_apex_keep_the_cone`: circles r 10 and 5 at heights 0 and 10 to an apex at 20, V `100π · 20 / 3`, A `100π + 10π√500`;
+- `the_hull_and_the_default_agree_on_a_cone`: the two definitions give the same V and A on an oblique cone;
+- `a_loft_to_a_point_is_refused_by_name`: `StepInPlane`, `ApexNotAhead` (in and behind the last plane), `ApexUndecided` (a square), `NotFinite { section: 1 }`, `TooFewSections { count: 0 }`;
+- `the_hull_of_a_square_and_a_point_is_four_flat_triangles`: four `Plane` walls, V `4000`, A `400 + 4·10·√1000`;
+- `the_hull_of_a_disk_and_a_point_is_the_oblique_cone`: V above an off-axis apex, V and A below;
+- `a_hull_to_a_point_is_refused_by_name`: an L (`NotConvex { section: 0 }`), an apex in the plane (`StepInPlane`), a half disk (`ApexUndecided`), `NotFinite { section: 1 }`.
+All tolerances are 1e-9 relative, judged against closed forms; every built body passes validity and `faces_cross` (nothing found, nothing undecided).
+
+**Sources.** The pin's `loft_to_point` and `loft_to_point_through` (the collapsed row, weights kept); The NURBS Book §7.5 (the rational arc, as in `loft/nurbs.rs`) and the ruled surface between a curve and a degenerate curve (Piegl–Tiller ch. 10); Cavalieri's principle for the volume. No other kernel's code was read.
+
+**Counts** (perf stat `instructions:u`, release, back to back on one host, an uncommitted test running `loft` on square→octagon, square→disk and square→disk→square and `loft_hull` on the first two, 200 times each): base 2,692,177,165 / 2,692,177,632, after 2,692,717,508 / 2,692,716,855: +0.020%, about 540 instructions per existing call (the plan's apex option, one more capacity and match per row). Under the noise of any timing; no work added to a loft that already builds beyond that.
+
+**Open.**
+- `ApexUndecided` cases: the default loft of a section of more than one piece and the hull's mixed walls. Two ways in: decide the pairs exactly in `scx_check` (two ruled walls on a shared ruling through a common apex, or a plane through a cone's apex, meet in rulings in closed form), or write a degree 1 skin's flat walls as `Surface::Plane` as the hull does. Either lifts the refusal with no change to the API.
+- `loft/square-spire-on-four-guides` stays `Lacks:LoftToPoint` in the bench: its four ridges meet at the apex, and `loft_rails` refuses rails that meet (`RailsMeet`) and stations that shrink (`Shrinks`). A rail loft to a point needs the warp to accept stations collapsing at the last wire. Its truth is exact as a ruled wall between two ridges (degree 1 × 3).
+- A loft from an apex (reverse the sections), and a pinch between sections, are not offered.
+- A hull of more than one section and a point is not defined.
+## MR1o as built (12-01)
+
+**Row.** `cube-turned-a-hair` far refused `LooseSpan`; the row proposed moving the contact stage into the pair's local frame, as MR1f did for SSI (74 §85.6).
+
+**What the pin does.** The pin translates both operands by minus the centre of their joint box for the whole Boolean when that centre is more than 1000 from the origin (`merge/p1.rs` `temporary_brep_transform`). For near-coincident straight edges it relates them only under a certified Hausdorff bound (`merge/coincident_edges.rs` `certified_line_gap`).
+
+**Measured first: the local frame is not the cause.** The contact stage's edge-face pair was moved into the local frame (MR1f's origin rule, exact by Sterbenz, for `intersect_curve` and `curve_on_surface`). `Local` was taken for every pair of the case, and the far Union still refused the same way: `LooseSpan` on edge 6 of `a`. Diagnostics showed the following.
+- Edge `a`6 (a top edge of `a`) lies on `b`'s top face over `t ∈ [8.7e-6, 0.5000043]`. The upper end is where the face's uv window cut the line.
+- The same line crosses `b`'s side face 4, and the merge holds that crossing as a point, at `t = 0.5000056`. That is `1.3e-5` further along, beyond the `1e-5` reach.
+- Both numbers were computed in the local frame. The disagreement is in the input data. The far map rounded `b`'s top-face frame (which carries the window) and its side plane independently at `ulp(1e6)`. Where `a`6 crosses `b`'s top edge at θ = 0.001°, that `~1e-10` disagreement becomes `~1e-5` along the line.
+- No frame change removes rounding that is already in the operands. The same holds for the pin's whole-operation shift, since a shift by a 4s multiple is exact and keeps the rounding.
+- So the local-frame change was reverted (no added work, no effect). 74 §85.6's diagnosis is corrected here: the 1/θ amplification is real, but its source is the input's rounding, not the stage's arithmetic.
+
+**Built: a certified bridge for an open end** (`faceface.rs` `bridged`, called from `lying` only where it would otherwise refuse `LooseSpan`). A piece of a straight edge with one end open (cut by the window) is carried to the nearest merged point on the edge beyond that end when:
+- the open end and that point are both `Place::Boundary` of the face, within coincidence of one common straight boundary edge and inside it.
+
+Why this is certified: a segment's distance to a line is convex along the segment, and its foot runs between the ends' feet. So the whole gap lies within coincidence of the boundary edge, on the face's closure. This is the same convexity argument as the pin's `certified_line_gap`. Any other curve, a curved boundary edge, or no such point still refuses `LooseSpan` by name. There is no Unknown tier.
+- Decision (proposed ruling): bridge rather than widen the reach. For: it is exact about where it applies (line on straight edge), and it is certified by convexity. Against: it does not cover curved edges at a hair's angle. Adversarial check: a gap that leaves the boundary between its ends is impossible for a segment and a line (convexity), and a point beyond a corner fails "inside it" at one end.
+- `lying`'s cut gathering became a closure (`edge_points`) so the error path can re-read the edge's points. Same work on every other path.
+
+**Work counts** (main box, side-channel file counter, uncommitted). `bridged` runs only where `lying` used to return `LooseSpan`, so every case that built before does no more work. Across the full scx-boolean, scx-make and scx-offset suites (1120 tests) it ran 14 times:
+- 3 times in the far cube test, each bridged;
+- 11 times in five existing tests whose callers take a `LooseSpan` on the way, where it found no bridge (`None`), so the refusal and the result are unchanged. The cost there is at most two `place` calls before the same refusal: `a_boss_a_hair_past_a_cylinders_rim_joins` ×4, `a_boss_overhanging_a_frustums_rim_by_exactly_the_tolerance_joins`, `a_cut_whose_bottom_is_a_hair_above_a_stadium_holes_flat_side_removes_the_rest`, `a_pocket_tangent_to_a_bore_just_past_its_axis_cuts`, and `arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join`.
+
+**Truth.** `crates/scx-boolean/tests/turned_cubes.rs` checks Union, Intersect and Subtract against the closed forms in place, turned and a million out. The overlap of the two squares is an octagon of area `8a²/(1+sin t+cos t)`. Each result is contract-checked under `Contacts::Refused`, and its volume is checked at relative `1e-10` plus a rounding slack for the far coordinates. Before: in place and turned held, and far refused `LooseSpan`. After: all three hold.
+
+**Tests.** Added `turned_cubes.rs`: `the_pair_holds_its_closed_forms_in_place`, `the_pair_holds_its_closed_forms_turned` and `the_pair_holds_its_closed_forms_a_million_out`. None changed. None removed.
+
+**Checks.** fmt clean; `clippy -p scx-boolean --all-targets -D warnings` clean; xtask lint clean. Full nextest of scx-boolean, scx-make and scx-offset: 1120 passed, 23 skipped. Full scx-difftest: 567 passed, 1 skipped. `booleans_count.txt` unchanged, so no re-bless. After merging main (which brought MR1e's `on_edge`; the cut closure is renamed `edge_points`): scx-boolean, scx-make, scx-offset and scx-difftest together ran 1693, with 1692 passed and 1 failed. The failure is `ec3_matrix` `shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band`, and main at the merge parent fails it too (it is not this change: `bridged` is never reached there).
+
+**Open.** A curve other than a line, or a curved boundary edge, crossing at a hair's angle still refuses `LooseSpan`. That needs a certified curve-to-edge gap bound (as BL52b's certificates do). The mirrored variant was not added.
+
+## CO34b as built (12-01)
+
+`delete_faces` heals a ring round split by seams into several faces: the faces go as one chain and the two neighbours close across it (`scx-local` `delete.rs`, the **Split ring** closure). The three `*-turned-*` edit cases of CO34 now build to truth.
+
+**The gap.** A rim round whose two parts carry their seams at different angles is `n` torus faces (here two). Its gap is two cycles of `n` edges each, one on each neighbour, and the round's cross edges join each vertex of one cycle to one of the other. Before CO34b, `close` took two cycles only as a ring (one closed edge each) and sent anything else to the band route, which refused it as `MixedLoops`.
+
+**The pin.** solidcore's `blend/fillet_removal/chain.rs` (`delete_fillet_faces`, after SMLib) removes a closed chain of four-sided round sections. It reads each section's rails and end edges and puts each junction where the sharp curve (the supports' meet) crosses the plane of the cross edge's circle. Then it gives each section its own piece of the sharp curve between two junction points and proves the curve on both supports. `ring.rs` handles a single-face ring (two closed rails, at most one seam), which is today's scx `ring`. What we kept is the pin's shape: one junction per cross edge, both rail vertices merged there, and one new edge per section between consecutive junctions. What we left, and why:
+- The section's curve is not rebuilt from a classified spine and three points. scx already has the exact closed-form section of the two neighbours (`Work::section`, as `ring`), so the pieces come from that curve cut at the junctions.
+- The junction is not the cross-edge plane's meet. Where a seam (spoke) stands at a junction, the seam must run on to the new edge anyway, so the junction is the seam's hit with the other neighbour, as `ring` places it. With no spoke at a junction it is the foot, on the new curve, of the midpoint of the junction's two vertices. On an axisymmetric round that foot lies in the cross edge's plane, which is the pin's point.
+- There is no band reading by tangency and no four-sided requirement. `delete_faces` heals any faces. The chain is recognised by topology only: two cycles, each on one loop of one analytic neighbour, `n >= 2` uses each, and every cycle vertex on exactly one edge of the deleted faces alone, pairing the cycles one to one. Any other shape falls through to the route it took before.
+
+**Decision (proposed coordinator ruling): one closure for `n >= 2`, `ring` unchanged for `n = 1`.** For: the one-face ring keeps its fuse branch (LO12) and every existing case runs unchanged code, so nothing already built can move. Against: two closures for related shapes. A one-face ring is the `n = 1` chain whose "cross edge" is the face's own seam, so `ring` could fold in later. Adversarial check: could a gap that bands today (LO14) now match the chain first? A band's side cycle runs over several neighbours, and `chain_of` needs each cycle on one face, so no. bbench shows the 50 other edit cases with the same outcomes.
+
+**Checks inside the closure** (each a refusal, never a body): analytic neighbours (`Surface`); at most one spoke per junction vertex, unclaimed (`Junction`); a closed section piece, not tangent (`TangentMeet`); every junction point on that piece within the tolerance; consecutive junctions apart; the spokes reach their junctions (`extend`); each rail's middle falls on an arc whose ends are its own ends' junctions; every arc used once by each neighbour, with senses that fit the neighbours' shells (as `ring`). Any of these failing is `GapDoesNotClose { NoMeet }`. After that the plan goes through the same patch tests (`patch_meets`, `MeetsOtherFaces`), heal and finish as every closure.
+
+**Counts** (one host, release `bbench --no-pin`, one binary at 24eeef12 and one after, run back to back; `perf stat -e instructions`, two runs each):
+
+| | edit built / refused / wrong | edit group | the 50 other edit cases | the three turned cases |
+|---|---|---|---|---|
+| before | 41 / 12 / 0 | 1.2899G, 1.2861G | 1.2493G, 1.2466G | 52.0M, 52.1M (refused) |
+| after | 44 / 9 / 0 | 1.3652G, 1.3654G | 1.2486G, 1.2485G | 130.7M, 130.4M (built and measured) |
+
+Existing edits cost the same. The +78M is the three cases, which now heal, finish and get measured where before they stopped at the refusal.
+
+**Tests.** Added in `scx-bench` `edit_cases.rs`: `the_seamed_rounds_deleted_give_the_unrounded_union`, which holds each of the three edits to the closed-form volume and area of the unrounded union to 1e-9 (cylinder, ball cap `pi h^2 (3R - h) / 3` and `2 pi R h`, frustums). The truth test sits in scx-bench because building the seamed round needs scx-blend, which depends on scx-local, so scx-local's tests cannot build one. `the_seamed_bases_have_a_round_of_two_faces` is unchanged and still holds. No tests were changed or removed.
+
+**Checks.** fmt; clippy `-p scx-local -p scx-bench --all-targets -D warnings`; `xtask lint`; nextest of scx-local and scx-bench, full (tails in the hand-back).
+
+**Open.**
+- Fold the one-face `ring` into the chain closure as its `n = 1` case, keeping its fuse branch.
+- A split ring whose two neighbours are one surface (the fuse case with `n >= 2`) is refused `GapDoesNotClose`, not fused.

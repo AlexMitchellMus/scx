@@ -625,6 +625,34 @@ impl Build<'_> {
         }
     }
 
+    /// [`loops_error`] for `operand`'s face `f`'s loops, where an edge's curve off the
+    /// face's surface by no more than their coincidence is [`BooleanUnsupported::Pcurve`]: the
+    /// operands meet there, and its pcurve needs the edge's accuracy raised to the miss,
+    /// which a fit is refused too ([`certified`]).
+    fn loops_error(
+        &self,
+        e: &PcurveWriteError,
+        operand: scx_brep::Operand,
+        f: FaceId,
+    ) -> BooleanError {
+        if let PcurveWriteError::OffSurface { edge, miss, .. } = *e {
+            let acc = self
+                .draft
+                .edge(edge)
+                .and_then(|v| crate::geom::recorded(v.accuracy()));
+            let side = if operand == Side::A.operand() {
+                Side::A
+            } else {
+                Side::B
+            };
+            let face = self.ops.of(side).face(f).and_then(scx_brep::Face::accuracy);
+            if miss <= self.ops.coincidence(acc, face) {
+                return BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face: f });
+            }
+        }
+        loops_error(e, operand, f)
+    }
+
     /// The lying pieces inside a face, as cuts of that face.
     fn lying(&mut self, ff: &FaceFace) -> Result<(), BooleanError> {
         for l in &ff.lying {
@@ -812,7 +840,7 @@ impl Build<'_> {
                 let (lr, fitted) = self
                     .draft
                     .fitted_loops(view.surface(), &seq, &given, &self.doc, budget, stop)
-                    .map_err(|e| loops_error(&e, operand, f))?;
+                    .map_err(|e| self.loops_error(&e, operand, f))?;
                 certified(&fitted, operand, f)?;
                 lr
             } else {
@@ -994,7 +1022,7 @@ impl Build<'_> {
         let (alone, fitted) = self
             .draft
             .fitted_loops_alone(surface, &seqs, given, &self.doc, budget, stop)
-            .map_err(|e| loops_error(&e, operand, f))?;
+            .map_err(|e| self.loops_error(&e, operand, f))?;
         certified(&fitted, operand, f)?;
         // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or
         // clockwise (a hole), proved by the certified signed area (EC2: a sampled polygon's
