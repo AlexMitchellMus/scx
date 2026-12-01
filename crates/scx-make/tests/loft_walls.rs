@@ -9,9 +9,9 @@
 //! `a_circle_between_two_sections_splits_at_their_corners` /
 //! `a_circle_on_a_plane_facing_back_splits_at_the_corners`.
 //!
-//! The volume and area tests pass now. The tests that the walls are planes are ignored: every
-//! loft wall is the skinned NURBS, and plane walls for coplanar sections (R5) are deferred
-//! (research 75 section 13.57, "Plane walls (R5) are deferred"). Un-ignore them with R5.
+//! Two sections of lines with flat walls are made with plane walls (CO33). The test that three
+//! squares in line have plane walls is still ignored: more sections are the skinned NURBS, and
+//! plane walls for them (R5) are deferred (research 75 section 13.57). Un-ignore it with R5.
 
 #![allow(
     clippy::disallowed_methods,
@@ -157,9 +157,9 @@ fn two_parallel_squares_loft_to_the_frustum() {
     }
 }
 
-/// Plane walls (R5, deferred): the four walls of a duct of two squares are planes.
+/// Plane walls: the four walls of a duct of two squares are planes (CO33 made two sections of
+/// lines with flat walls as the polyhedron they are).
 #[test]
-#[ignore = "R5: plane walls for coplanar sections are deferred (research 75 section 13.57)"]
 fn two_parallel_squares_have_planar_walls() {
     for top in [100.0, 55.0] {
         let m = made(&[
