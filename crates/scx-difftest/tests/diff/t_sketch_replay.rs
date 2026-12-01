@@ -879,7 +879,7 @@ fn scx_solve(b: &Built, start: &[f64], reference: Option<&[f64]>, least: bool, s
         }
         Err(SolveError::Cancelled) => Got::Cancelled,
         Err(SolveError::Degenerate { constraint, cause }) => Got::Refused(format!(
-            "degenerate at the start: constraint {} ({cause})",
+            "degenerate: constraint {} ({cause})",
             b.owner[constraint.index()]
         )),
         Err(e) => Got::Refused(short(&e)),
@@ -2928,7 +2928,8 @@ fn edge_cases(out: &mut Vec<Case>) {
         s.add(C::PLDist(p, axis, 25.0));
         let t = s.pt(50.0, 100.0);
         s.add(C::Dist(p, t, 10.0));
-        out.push(case(
+        // The pin's motion holds a mirror's axis (its MIRROR_AXIS_WEIGHT): least motion.
+        let mut cs = case(
             "tests.rs::mirror_axis_does_not_drift_when_dimensioning_mirrored_geometry",
             Pin,
             s,
@@ -2936,7 +2937,9 @@ fn edge_cases(out: &mut Vec<Case>) {
                 vec![at_tol(a0, 50.0, 0.0, 1e-6), at_tol(a1, 50.0, 100.0, 1e-6)],
                 None,
             ))],
-        ));
+        );
+        cs.least = true;
+        out.push(cs);
     }
 
     {

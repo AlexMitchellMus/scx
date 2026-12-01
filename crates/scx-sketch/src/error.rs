@@ -25,6 +25,9 @@ pub enum Degenerate {
     /// The second line of an angle points exactly opposite the turn asked of it: the angle's
     /// row (a half-angle tangent) has a pole there.
     OppositeAngle,
+    /// A line whose direction a constraint sets is shorter than the zone where the solve
+    /// stopped: its direction is not resolved, and the turn asked of it could not be made.
+    ShortLine,
 }
 
 impl fmt::Display for Degenerate {
@@ -36,6 +39,7 @@ impl fmt::Display for Degenerate {
             Self::RunAlongNormal => "the line runs along the plane's normal",
             Self::PointOnCircleAxis => "the point lies on the circle's axis",
             Self::OppositeAngle => "the second line points opposite the angle asked",
+            Self::ShortLine => "a line is shorter than the zone, so its direction is not resolved",
         })
     }
 }

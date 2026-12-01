@@ -3325,11 +3325,50 @@ The replay gains the `edge_cases` and `angle_cases` scenes, plus `dir` and `apar
 - Replay: `2 tests run: 2 passed, 566 skipped`.
 - xtask lint: `lint: passed`.
 
+### Follow-up (12-01): no false conflicts
+
+**Short reference.** A solvable scene reported as a conflict is a wrong answer. The 6
+`#length=6.36e-8` rows no longer report one: an unmet Parallel, Perpendicular or Angle whose line
+is shorter than the zone where the solve stopped is refused as `SolveError::Degenerate` with the
+new typed cause `Degenerate::ShortLine`. A line shorter than the zone has no resolved direction.
+The rows stay `differs` (the pin solves them) but now say why.
+
+The fix was not damping. A trace of the LM run showed the damping is not huge: the trace is about
+0.27. The gain ratio keeps rejecting steps, because moving an end 1e-7 from its partner by any
+step of useful size turns the reference line completely, so the linear model is wrong at every
+scale LM tries. Two attempts were measured and reverted:
+- lowering μ to the least diagonal's scale at the step floor still ends unmet;
+- `Prepare::AsGiven` meets the angle only by collapsing the reference to 2e-9 (34,734 trials).
+A direction-based reference row (the pin's #11001) is the real fix and stays Open.
+
+**Mirror axis.** `motion.rs` gains `MIRROR_AXIS_WEIGHT = 1e8`, the pin's weight, on both ends of a
+`Symmetric` constraint's axis line in the least-motion metric (as `SLIDE_WEIGHT` is for slides).
+The replay case now runs least motion, as the pin's solver always does, and matches the pin
+(`match-pin dof 5`). With the weight set to 1 it still differs (axis moved 4.27), so the weight
+is what holds it.
+
+**Replay.** Before: 412 rows, differs 8, match-pin 57, match-truth 68, refused-by-name 11,
+skipped-D 58, unsupported 210. After: differs 7, match-pin 58, otherwise unchanged. The 6
+short-reference rows changed text from conflict to the typed refusal. No other row changed. The
+adapter's refusal text changed from "degenerate at the start" to "degenerate", because the cause
+can now come where the solve stopped.
+
+**Work counts** (side-channel prints, uncommitted, against the pushed SK10c tip):
+- all 143 cases: 2964 LM trials, 369 least-motion trials, 1314 solves, unchanged by the
+  `ShortLine` check (it runs only on the failure path);
+- the mirror case: 18 LM trials over 3 solves, unchanged, plus 585 least-motion trials (195 per
+  run), the cost of the least-motion objective the case now uses.
+
+**Tests.** `an_angle_from_a_line_shorter_than_the_zone_is_refused_not_a_conflict` in
+`tests/solve.rs`: lengths 6.36e-8 and 1e-7 give `ShortLine` on the angle; a length of 1 meets
+30 degrees within 1e-9.
+
 ### Open
 
-- The short-reference angle stall (6 rows): Marquardt column scaling, or measuring a reference
-  line by its direction (as the pin's #11001 does).
-- The mirror-axis weight (1 row).
+- The short-reference angle (6 rows): now refused by name. Solving it needs the reference line
+  measured by its direction (the pin's #11001).
+- Least motion with the mirror-axis weight costs 195 trials on the one mirror case; the weight
+  conditions the metric badly.
 - Tangent forms (8 rows: fillets and arc tangency, mostly with Radius).
 - Pierce (4 rows; needs links to other sketches).
 - Equal and PatternRadius adapter mappings (2 rows).

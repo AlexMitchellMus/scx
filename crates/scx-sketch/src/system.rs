@@ -702,6 +702,20 @@ impl Constraint {
         }
     }
 
+    /// Whether a line of a [`Constraint::Parallel`], [`Constraint::Perpendicular`] or
+    /// [`Constraint::Angle`] is shorter than `zone` at the local values `l`: its direction
+    /// is not resolved there, so a row that turns it cannot be met by moving its ends.
+    pub(crate) fn short_line(&self, l: [f64; MAX_LOCAL], zone: f64) -> bool {
+        match self {
+            Self::Parallel { .. } | Self::Perpendicular { .. } | Self::Angle { .. } => {
+                let [x0, y0, x1, y1, x2, y2, x3, y3] = l;
+                let hypot = scx_num::fmath::hypot;
+                hypot(x1 - x0, y1 - y0) < zone || hypot(x3 - x2, y3 - y2) < zone
+            }
+            _ => false,
+        }
+    }
+
     /// The turn an [`Constraint::Angle`] asks for (0 for the others).
     fn target_turn(&self) -> f64 {
         match *self {
