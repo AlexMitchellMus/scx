@@ -44,7 +44,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::Closed;
+use scx_surface::{Closed, Surface};
 
 use crate::cells::{self, Labels, Membership, Rule, pick};
 use crate::classify::{Classes, Joins, material_back};
@@ -502,7 +502,10 @@ fn merge(
         }
         if s0 == s1 {
             // One surface, so one natural normal: turned faces have material either side.
-            if turned {
+            // Faces of two operand faces on one procedural surface (a screw wall's pieces)
+            // stay as the operand had them: their joined loops would need pcurves no
+            // closed form writes and the fitter has no chart for (BO32).
+            if turned || matches!(s0, Surface::Procedural(_)) {
                 continue;
             }
         } else {

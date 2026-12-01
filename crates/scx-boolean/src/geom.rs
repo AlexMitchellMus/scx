@@ -1,15 +1,20 @@
 // Written for solidcorex. Apache-2.0.
 //! The operands as sides, coincidence, and the two feet every test uses.
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, Operand, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
+use scx_surface::Surface;
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 
@@ -198,4 +203,27 @@ fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> 
             .sum();
         gap2 > reach * reach
     })
+}
+
+/// The surface a curve or another face is intersected with for `surface` over `uv`, and the
+/// gap that adds (BO32). A procedural face is read through its net, as the pin reads its
+/// screw walls (they are their nets there; its `net_of`): the net and the definition share
+/// their `uv`, and the net's bound holds where its knots' box covers `uv`. Its certificate
+/// is the net's (`Procedural::proof`: certified, or a fit's conservative upper bound,
+/// 04 §1 12-01), and the read is taken only when it lies within `zone`, so the face's
+/// points stay one with the net's; the caller widens its reach by it. Any other surface,
+/// or a net past `zone` or short of `uv`, is read as itself with no gap (a procedural one
+/// is then refused by the intersector's own name).
+pub(crate) fn read_as<'s>(
+    surface: &'s Surface,
+    uv: &Extent2d,
+    zone: f64,
+) -> (Cow<'s, Surface>, f64) {
+    if let Surface::Procedural(p) = surface
+        && let Some((net, bound)) = p.net_over(uv)
+        && bound <= zone
+    {
+        return (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), bound);
+    }
+    (Cow::Borrowed(surface), 0.0)
 }

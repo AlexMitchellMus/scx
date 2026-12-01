@@ -1,0 +1,166 @@
+// Written for solidcorex. Apache-2.0.
+//! BO32: the Boolean on a screw's procedural walls (research 75 row BO32). The thread is
+//! MK6's square thread, 1 x 1 from radius 5 to 6 about the y axis, at pitch 2 (one turn
+//! unless said):
+//! at the angle `theta` it fills `5 <= r <= 6`, `lambda theta <= y <= 1 + lambda theta`,
+//! `lambda = 1 / pi`, so Pappus gives `V = 2 pi (36 - 25) / 2 = 11 pi`. Each cut's truth is
+//! the same integral over the part kept:
+//!
+//! - the rod about the axis, radius `5.5`, cuts the walls along helices: outside it
+//!   `turns pi (36 - 30.25)`; not built yet (a named refusal, see its test);
+//! - the plane `y = 1.5` cuts them along rulings: below it `5.5 int clamp(1.5 - theta / pi,
+//!   0, 1) d theta` over the turn, `5.5 pi`, and the same above.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_make::{Screw, Walls, block, cylinder, screw};
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_testkit::bodies::check::{Tolerance, violations};
+
+fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(z[0], z[1], z[2]),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap()
+}
+
+/// The square thread, one turn at pitch 2 about the y axis.
+fn thread(walls: Walls, turns: f64) -> Brep {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [p(5.0, 0.0), p(6.0, 0.0), p(6.0, 1.0), p(5.0, 1.0)];
+    let segs = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let motion = Screw {
+        pitch: 2.0,
+        turns,
+        law: vec![],
+        walls,
+    };
+    let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    screw(&region, &plain, &motion, &doc).unwrap().body
+}
+
+/// The rod about the y axis, radius `r`, from `y = -10` to `10`.
+fn rod(r: f64) -> Brep {
+    let f = frame([0.0, -10.0, 0.0], [0.0, 1.0, 0.0], [0.6, 0.0, 0.8]);
+    cylinder(
+        &f,
+        Length::from_mm(r),
+        Length::from_mm(20.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The slab `-10 <= x, z <= 10`, `lo <= y <= hi`.
+fn slab(lo: f64, hi: f64) -> Brep {
+    let f = frame([-10.0, lo, -10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let size = [20.0, hi - lo, 20.0].map(Length::from_mm);
+    block(&f, size, &Document::default()).unwrap().body
+}
+
+fn run(a: &Brep, b: &Brep, which: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let settings = Settings::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, which, &mut cx)
+        .unwrap_or_else(|e| panic!("{which:?}: {e:?}"))
+        .body
+}
+
+fn volume(body: &Brep) -> f64 {
+    scx_mass::volume(
+        body,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .value
+}
+
+fn procedural(body: &Brep) -> usize {
+    body.faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .count()
+}
+
+/// The result is a valid body, keeps procedural walls, and has the closed form's volume.
+fn assert_cut(what: &str, got: &Brep, want: f64) {
+    // Within the zone: a screw wall's edges lie on its net, within the net's bound of the
+    // definition (the operand itself is off by that at the default 1e-7).
+    let zone = Tolerance {
+        space: 1e-5,
+        uv: 1e-9,
+    };
+    let bad = violations(&got.edit(), zone);
+    assert!(bad.is_empty(), "{what}: {bad:?}");
+    assert!(procedural(got) > 0, "{what}: no procedural wall kept");
+    let v = volume(got);
+    assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} vs {want}");
+}
+
+/// A rod about the axis, radius `5.5`, cuts the walls along helices, and each helix leaves
+/// its face (at the wall's end, a piece's break, or the rod's seam) where the general
+/// intersector cannot yet close the last span's certificate: refused by name for every
+/// wall cut and turn tried, never a wrong body (truth: `turns pi (36 - 30.25)` outside).
+#[test]
+fn a_helix_leaving_a_wall_is_refused_by_name() {
+    for walls in [Walls::Pieces, Walls::Joined] {
+        for turns in [0.75, 1.0] {
+            let t = thread(walls, turns);
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let settings = Settings::new();
+            let doc = Document::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let e = boolean(&t, &rod(5.5), BooleanOp::Subtract, &mut cx).unwrap_err();
+            let named = format!("{e:?}");
+            assert!(
+                matches!(
+                    e,
+                    BooleanError::Unsupported(BooleanUnsupported::SsiPair { .. })
+                ) && (named.contains("Uncertified") || named.contains("Unresolved")),
+                "{walls:?} {turns}: {named}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_plane_square_to_the_axis_cuts_the_thread_along_rulings() {
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let t = thread(walls, 1.0);
+        let below = slab(-10.0, 1.5);
+        assert_cut(
+            "below the plane",
+            &run(&t, &below, BooleanOp::Intersect),
+            5.5 * PI,
+        );
+        assert_cut(
+            "above the plane",
+            &run(&t, &below, BooleanOp::Subtract),
+            5.5 * PI,
+        );
+    }
+}
