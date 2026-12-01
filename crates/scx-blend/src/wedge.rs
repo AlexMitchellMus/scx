@@ -41,13 +41,14 @@ const MAX_PIECES: usize = 1 << 12;
 /// How many of a chain's edge tolerances the smallest setback keeps at the widest wedge.
 const FOLD_MARGIN: f64 = 1000.0;
 
-/// `measured` with each link's chamfer wedge moved past where unequal sizes fold, and
-/// `fixed` set on each link whose fixed offsets are proved not to fold: every link of equal
-/// setbacks, and every link of unequal setbacks on a chain with no link between planes,
-/// measured at [`unfolded_wedge`] of the chain's widest wedge. A link of unequal setbacks on
-/// a chain with a planar link keeps the planar wedge, which the sizes must hold on the
-/// planes; it stays unfixed (its setbacks are held). A link whose size does not convert at
-/// its wedge is left as it is, for its run to refuse.
+/// `measured` with each link's chamfer wedge moved past where unequal sizes fold: every link
+/// of unequal setbacks on a chain with no link between planes is measured at
+/// [`unfolded_wedge`] of the chain's widest wedge. A link of unequal setbacks on a chain with
+/// a planar link keeps the planar wedge, which the sizes must hold on the planes (the pin has
+/// no fold check there either; a fold along the march is refused by its run). Every link
+/// then takes fixed offsets at its wedge, except a conflicting link of equal setbacks, which
+/// keeps its own wedge and is held (research 80, row `BL54c`). A link whose size does not convert
+/// at its wedge is left as it is, for its run to refuse.
 ///
 /// A chain of one closed edge has no point of its own but where its wedge is widest: its
 /// middle is opposite the seam, which is the edge's parameterisation, not the body. Such a
@@ -91,7 +92,7 @@ pub(crate) fn unfold(
         let Ok(mut at) = asked.at_wedge(link.edge(), reading.faces, wedge, section) else {
             continue;
         };
-        let fixed = if ring && !planar {
+        let moved = if ring && !planar {
             // the bound's gap moves the fold test's numerator by at most `|d_2 - d_1 cos a|
             // <= d_1 + d_2` times it: one tolerance, a thousandth of the margin
             let [d1, d2] = at.setbacks;
@@ -135,9 +136,8 @@ pub(crate) fn unfold(
             };
             Some(unfolded_wedge(wedge, [d1, d2], widest, margin))
         };
-        if let (Some(slot), Some(w)) = (measured.get_mut(k), fixed) {
+        if let (Some(slot), Some(w)) = (measured.get_mut(k), moved) {
             slot.wedge = Some(w);
-            slot.fixed = true;
         }
     }
     Ok(measured)
