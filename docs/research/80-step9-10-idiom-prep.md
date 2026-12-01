@@ -10978,9 +10978,19 @@ rational or polynomial piece of the row, so `C''` is smooth there. The enclosure
   unchanged; the cut is in the other 17 (272,303 -> 175,427).
 - Search seconds over those calls: 24.5 s on main against 37.3 s on the branch, and t_fillets wall time
   122.8 s against 241.9 s. The branch run had load average 55-61 against 25 for main's, and the two
-  calls whose points did not change ran 60 % slower, so the load explains most of the gap. A fair
-  timing is still owed. Each piece now pays two more jet evaluations, so a call whose points do not
-  drop costs a little more.
+  calls whose points did not change ran 60 % slower, so the load explains most of the gap. Each
+  piece now pays two more jet evaluations; the instruction counts below settle the net.
+- Instructions (`perf stat -e instructions`, both builds back to back on one host, whole process):
+
+  | run | main | branch | change |
+  |---|---|---|---|
+  | t_fillets (`fillets_corpus_progress`) | 7,880.8e9 | 7,874.9e9 | -0.07 % |
+  | bbench `chamfer/elliptic-hole-rim` | 622.4e9 | 602.1e9 | -3.3 % |
+
+  The two extra jets per piece cost less than the fewer points save, so the total does not go up. The
+  wall times above were not comparable (load), and these counts replace them.
+- Suites at the tip: scx-surface 594, scx-blend 271, scx-make 395, scx-offset 213, scx-boolean 487
+  passed; scx-difftest 567 run, none failed.
 - An exact Taylor expansion per span (polynomial rows only) changed nothing on these rows (left out).
 - Test: `a_rows_second_derivative_about_its_middle_is_narrower_and_still_encloses_it` (scx-surface
   gap tests). On a piece a tenth of a span of a 200-span cubic row far from the origin, it checks that
