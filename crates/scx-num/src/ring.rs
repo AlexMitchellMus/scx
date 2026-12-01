@@ -44,6 +44,14 @@ pub trait Ring:
     fn join_padded(self, _other: Self, _pad: f64) -> Self {
         self
     }
+
+    /// `(self / d, other / d)`: two quotients by one divisor. A ring whose division is a
+    /// product by a reciprocal it builds (a truncated series) takes the reciprocal once;
+    /// the quotients are the two divisions' own, bit for bit.
+    #[must_use]
+    fn div_pair(self, other: Self, d: Self) -> (Self, Self) {
+        (self / d, other / d)
+    }
 }
 
 impl Ring for f64 {
