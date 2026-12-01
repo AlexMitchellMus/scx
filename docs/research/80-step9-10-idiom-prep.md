@@ -11036,3 +11036,95 @@ twin gone too, the gate loses about 150 s of test time on that pair alone. No wo
 
 Open: the lofted-neck and drum-shell offset tests were not profiled; `seam_step`'s double build (a
 determinism check) could move to one small case.
+
+## BL23 as built (12-01)
+
+Row BL23: full rounds where rails meet, and law-curve intersection. Code in `scx-blend`
+(`plan.rs`, `trace.rs`); truth in `crates/scx-blend/tests/full_round.rs`, replay rows in
+`t_blend_replay` (`blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them`, 12 rows).
+
+**What was already there.** Most full rounds were built before this row. BL33's `Insert::consume`
+already removes a face whose one loop is two coincident edges and merges the rails with the certified
+`curve_curve_gap`. The slab half cylinder (`a_slab_top_rounded_from_both_sides_is_a_half_cylinder`),
+the pin's 14 x 6 bar rounded on two or four edges, the 6 x 6 post rounded to a cylinder, and the
+over-size refusal (`TooLarge`) all built to their closed forms at main. The pin's #19502 wall
+built with two plates at every radius and with one plate at r = 0.25.
+
+**The gap.** The #19502 wall on one plate at r = 0.4999 and 0.5 was refused
+`Unrolled { Leaves, Cap }`. The lower round (the wall's own edge, x 0..50, z = 9) ends on the plate's
+side x = 0. Its rail on the front face y = 0 (which the plate's front shares) runs on past the vertex
+for the trace's run-on reach, 3r. For r >= 1/3 that reach passes the plate's far side x = -1, so the
+rail left the front face onto x = -1. That face does not hold the vertex, so plan pushed
+`Overflow::Leaves`, and the crease's line cap refused because the rail's crossing of the end plane is
+not on an end-face edge. At r = 0.25 the run-on stays on the front face, the rail runs out, and
+BL35's run-out end builds it.
+
+**What the pin does.** `fillet_brep_pieces_along` (`BL/fillet_geom/p1.rs:2518`, #19502) splits the
+longer rail where the fillet B-rep splits it and certifies the coincident pieces by
+`coincidence_bound`. The run-on past the plate is not an issue there, because the pin's end is cut
+against the end face before its leave test.
+
+**What scx does.** One rule in `plan`, using BL35's existing end, applied only where the existing
+route refuses. A non-smooth leave whose face does not hold the edge's end vertex `v` is past its end
+face (`Plan::beyond`) when all of these hold:
+- the leave lies past `v` along the spine;
+- `v` has the run-out end's shape (`runout::end_face`): two other edges, each between one support and
+  one non-support face `F`;
+- `F` is a plane;
+- the leave point lies on the far side of `F` by more than its bound plus the tolerance, and the
+  edge's middle lies on the near side by more than the tolerance.
+
+The rail is on its face from the vertex to the leave, so it crosses `F` first (intermediate value
+theorem). Such a leave stays an `Overflow::Leaves` on the first try, so BL16's roll or crease keeps
+every blend it builds, at its old cost. Only if that refuses the leave (`Unrolled`) does `blend_once`
+re-plan with `plan_run_out`, where `Trace::run_out` sets that rail's end to `RunsOut` at the bracket's inner end. `end_at`
+then classifies the end as `RunsOut`, and geom's certified `runout::crossing` finds the cut, or refuses
+by name (`GeomError::RunOut`). Insertion needed nothing new: BL33's consume merges the coincident
+portion of the two rails (z = 9.5, x 0..50) and leaves the top rail's x -1..0 portion on the plate's
+front.
+
+**Law-curve intersection.** The pin's `SurfaceIntersector::do_law_intersection` (the old system's
+offset-surface spine trace with a `FilletLaw`) is not ported. In scx it is the certified trace with
+`EdgeLaw` (BL17, `tests/law.rs`): one implementation per case.
+- For: one trace, certified spans, and no second, uncertified tracer to keep in step.
+- Against: the pin's span-splitting heuristics (ratio 2.7) are not reproduced, so a law curve's knot
+  layout differs from the pin's.
+- Open: none known. A law case the trace refuses is a BL17 gap, not this row's.
+
+**Decision: plan rule versus a run-on reach cut at the end face.**
+- For the plan rule: the change is local and closed form. It reuses BL35's certified crossing, and it
+  touches only leaves that were overflows.
+- Against: it relies on a planar `F`. A curved end face still overflows and is refused by name, as
+  before.
+- Against: it is a first-try-then-fallback pair, which 04 §1 discourages: one implementation per case.
+  Ruled by the coordinator 12-01. A first version ran the run-out at once, which moved 6 pocket-rim
+  t_fillets cases that the roll or crease builds onto the run-out, three of them at 2-14% more work. The
+  roll goes first so those keep their route and cost. Both routes are certified or refuse by name, so
+  the order changes cost, not correctness.
+- Against: a refused case pays for the failed roll or crease and a second plan before the run-out.
+- Alternative rejected: shortening the trace's reach would change every run-out's trace, which is added
+  work on unchanged cases.
+
+**Certification.** A newly run-out end is Certified by `runout::crossing` (scan and bisection, with
+`invert_within`) or refused by name. There is no Unknown tier.
+
+**Measured.**
+Roll first, run-out only where the roll/crease refuses (Leaves overflow past a plane end face). Release, against main 243225b9: t_fillets 179 built, work identical on every case; t_blend_replay 239 existing rows identical outcome and work, the 12 #19502 rows build (work 108-210); scx-blend nextest 279 passed; clippy clean.
+
+**Tests.**
+- Added in `full_round.rs`, each checking solid, contract, volume and area to closed form, face count,
+  and bit-equal repeat:
+  - `a_wall_on_one_plate_rounded_apart_has_rails_on_its_front`
+  - `a_wall_on_one_plate_rounded_nearly_full_runs_out_on_the_plate`
+  - `a_wall_on_one_plate_rounded_full_is_a_half_cylinder_whose_rails_meet`
+  - `a_wall_between_two_plates_rounded_full_is_a_half_cylinder`
+  - `a_bar_rounded_on_four_edges_to_half_its_width_has_half_cylinder_ends`
+  - `a_bar_rounded_on_two_edges_to_half_its_width_has_one_half_cylinder_end`
+  - `a_square_post_rounded_on_all_four_edges_to_half_its_width_is_a_cylinder`
+  - `a_round_past_half_the_bar_s_width_is_too_large`
+- Replay: 12 rows of #19502 added to `t_blend_replay`.
+- None removed or weakened.
+
+Sources: the pin (`p1.rs:2518`, `blend.rs` #19502, kernel `tests.rs`
+`fillet_consuming_a_side_face_makes_a_full_round`, `law_radii.rs`, `surface_intersector/p4.rs`). The
+truth is closed form (Pappus sections, (1 - pi/4) r^2 per unit length).
