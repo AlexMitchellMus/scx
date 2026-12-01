@@ -28,9 +28,12 @@
 //! - `invert(p, domain)` picks one foot and says whether it lies [`Inversion::Inside`] the
 //!   domain, or [`Inversion::Outside`]; `None` is the kind's own domain. The foot is the
 //!   kind's nearest point either way: an outside foot is not moved to the domain's end.
-//! - [`Curve::invert`] and [`Curve2::invert`] dispatch; a NURBS curve's inversion is
-//!   [`Unsupported`](crate::CurveError::Unsupported) until its solve is built. A curve on
-//!   a chart's is a certified search under a budget ([`crate::chart_invert`]).
+//! - [`Curve::invert`] and [`Curve2::invert`] dispatch. A degree-1 NURBS curve's
+//!   inversion is a closed form; a higher degree's is a search under a budget
+//!   ([`Curve::invert_within`]), so [`Curve::invert`] refuses it as
+//!   [`Unsupported`](crate::CurveError::Unsupported), as does [`Curve2::invert`] for any
+//!   2-D NURBS curve. A curve on a chart's is a certified search under a budget
+//!   ([`crate::chart_invert`]).
 //!
 //! Every analytic arm is a closed form or a bounded polish (at most [`POLISH_STEPS`]
 //! Newton or bisection steps), so it takes no budget and cannot fail. A non-finite query
@@ -333,11 +336,15 @@ impl Curve {
     }
 
     /// The nearest point to `p`, inside `domain` or not (`None`: the kind's own domain);
-    /// see each kind's `invert`.
+    /// see each kind's `invert`. A degree-1 NURBS curve (a polyline, rational or not) is
+    /// answered in closed form, span by span, as [`Curve::invert_within`] answers it: the
+    /// nearest point inside `domain` when `domain` meets the curve's own (then
+    /// [`Inversion::Inside`]), else of the whole curve and [`Inversion::Outside`].
     ///
     /// # Errors
     ///
-    /// [`Unsupported::NurbsInversion`] for a NURBS curve.
+    /// [`Unsupported::NurbsInversion`] for a NURBS curve of degree 2 or more: its inversion
+    /// is a search under a budget, [`Curve::invert_within`].
     #[inline]
     pub fn invert(&self, p: Point3, domain: Option<&Extent1d>) -> Result<Inversion, CurveError> {
         match self {
@@ -346,14 +353,14 @@ impl Curve {
             Self::Ellipse(c) => Ok(c.invert(p, domain)),
             Self::Parabola(c) => Ok(c.invert(p, domain)),
             Self::Hyperbola(c) => Ok(c.invert(p, domain)),
-            Self::Nurbs(_) => Err(CurveError::Unsupported(Unsupported::NurbsInversion)),
+            Self::Nurbs(n) => crate::nurbs_invert::invert_linear(n, p, domain),
         }
     }
 }
 
 impl Curve {
-    /// [`Curve::invert`] for every kind, a NURBS curve's by a certified search over its Bezier
-    /// pieces (research 77 RY4) charged to `budget` and polled against `stop`: the nearest
+    /// [`Curve::invert`] for every kind, a NURBS curve's of degree 2 or more by a certified
+    /// search over its Bezier pieces (research 77 RY4) charged to `budget` and polled against `stop`: the nearest
     /// point of the curve inside `domain` when `domain` meets the curve's own (then the foot
     /// is [`Inversion::Inside`]), else of the whole curve and [`Inversion::Outside`]. The
     /// foot's distance is the least over that range to a gap of `1e-12` of its size, no less
@@ -1335,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn a_non_finite_query_gives_a_nan_foot_and_nurbs_is_unsupported() {
+    fn a_non_finite_query_gives_a_nan_foot_and_nurbs_above_degree_one_is_unsupported() {
         let f = Frame::new(
             Point3::new(0.0, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0),
@@ -1361,12 +1368,25 @@ mod tests {
         }
         let c = Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
         assert!(!c.invert(Point3::new(f64::NAN, 0.0, 0.0), None).is_inside());
-        let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        let n = NurbsCurve::new(k, vec![[0.0; 3], [1.0, 0.0, 0.0]], None).unwrap();
+        // Degree 2 needs the budgeted search, so the budget-free inversion refuses it by
+        // name; degree 1 is a closed form, and a non-finite query gives a NaN foot.
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let n = NurbsCurve::new(k, vec![[0.0; 3], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]], None).unwrap();
         let err = Curve::Nurbs(Arc::new(n))
             .invert(Point3::new(0.0, 0.0, 0.0), None)
             .unwrap_err();
         assert_eq!(err, CurveError::Unsupported(Unsupported::NurbsInversion));
+        let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = NurbsCurve::new(k, vec![[0.0; 3], [1.0, 0.0, 0.0]], None).unwrap();
+        let nurbs_line = Curve::Nurbs(Arc::new(n));
+        let at = nurbs_line
+            .invert(Point3::new(0.25, 3.0, 0.0), None)
+            .unwrap();
+        assert!(at.is_inside() && at.foot().at == 0.25 && at.foot().distance == 3.0);
+        let nan = nurbs_line
+            .invert(Point3::new(f64::NAN, 0.0, 0.0), None)
+            .unwrap();
+        assert!(!nan.is_inside() && nan.foot().at.is_nan());
         let line =
             Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
         assert_eq!(

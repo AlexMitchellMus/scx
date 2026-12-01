@@ -10150,3 +10150,41 @@ beyond the two measurement runs above (each `booleans_corpus_progress` passed:
 
 **Open.** If the corpus ever holds many threaded builds, the difftest's own volume and area
 of procedural and NURBS bodies is where the time goes (scx-mass), not the Boolean.
+
+## BO32c as built (12-01)
+
+**Where the refusal was.** Not `pick` itself: the Boolean places a part by `classify_point`,
+whose `rays::cast` asks `scx_surface::intersect_curve` for the ray's hits on every face. On a
+procedural face (the screw wall) that returns `SurfaceError::NurbsIntersection`, which
+`BodyqError::of_surface` names `Unsupported:Nurbs` at the face. `pick.rs` `face_hits` (the
+dips of `pick`) has the same gap and is left as it is: no case here reaches it.
+
+**The pin's method, in scx idiom.** The pin keeps a screw wall's face surface as its B-spline
+net with the definition riding along; a caller whose tolerance is at or above the net's bound
+reads the net, so its ray cast meets the net directly, the bound uncarried. scx keeps the
+definition as the face's surface, so `rays::cast` reads it through `geom::cast_as` (the
+Boolean's `read_as` rule, BO32): a procedural face whose `net_over` bound is within the
+body's resolution zone is cast against that net, and the gap is carried with each hit.
+
+**The certificate.** The net's hit search runs at the zone (no tolerance raised), and the
+definition lies within `gap <= zone` of the net, so every meeting of the ray with the wall is
+reported. Along the ray the definition's crossing lies within `gap / |n.d|` of the net's, so
+a hit's coincidence becomes `c + gap / |n.d|`. A hit decides the region only when it is a
+clean crossing inside the face, the net's and the definition's normals agree in sign and are
+both off grazing (`|n.d| > 1e-6`), the slack `gap / |n.d|` is within the hit's coincidence,
+and the hit lies past it from the point. Otherwise the ray is unclean and the next ray is
+tried, then `nearest_region`, as for any other face: a ray grazing within the bound is never
+read. An overlap's coincidence widens by `gap`. Non-procedural faces are unchanged
+(`gap = 0`, same tests in the same order).
+
+**Result.** Both walls (pieces, joined): a rod about the axis cutting a whole turn builds,
+certified, at `pi (36 - 30.25)`; 3/4 turn unchanged.
+
+**Tests.** `screw_boolean` `a_rod_about_the_axis_cuts_the_walls_along_helices`: the whole-turn
+case changes from expecting the `Unsupported:Nurbs` refusal to `assert_cut` at the closed
+form. Added `points_classify_against_the_walls_nets`: points in and out of the thread at the
+half turn, and the pair `(0, 1.2, +-5.5)` of which exactly one is inside, classify against
+the closed form, never `On` or an error. No test removed.
+
+**Open.** `cast_as` is a second copy of the Boolean's `read_as` rule; fold both into
+scx-surface if a third caller appears. `pick`'s dips on procedural faces still refuse.

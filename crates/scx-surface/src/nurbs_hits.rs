@@ -150,6 +150,9 @@ pub(crate) fn intersect(
     let Some(clip) = se.intersect(n.domain()) else {
         return Ok(Vec::new());
     };
+    if along_linear_boundary(c, ce, n, &clip, tol) {
+        return Ok(vec![CurveSurfaceHit::Overlap { t: *ce }]);
+    }
     let Some(hulls) = s.hulls() else {
         return Err(SurfaceError::Undecided { t: ce.mid() });
     };
@@ -158,6 +161,145 @@ pub(crate) fn intersect(
     };
     search.run(budget).map_err(SurfaceError::from)?;
     search.answer(budget).map_err(SurfaceError::from)
+}
+
+// ---------------------------------------------------------------- along a straight boundary
+
+/// Whether the line `c` lies, over all of `ce`, within `tol` of one span of a straight
+/// (degree-1) boundary of `n` inside `clip`: an [`CurveSurfaceHit::Overlap`] over `ce`,
+/// decided before any search (a box edge along a loft's polyline end, which [`Search`] cuts
+/// to [`ALONG_PIECES`] and leaves undecided).
+///
+/// A boundary is a side of the domain whose knots are clamped there, so the surface along it
+/// is its first or last row (or column) of the net; with degree 1 along it, each span is the
+/// segment of two control points, whatever the weights. Certificate: the two ends `P0`, `P1`
+/// of the line over `ce` (interval-evaluated) are within `tol` of the points `Q0`, `Q1` of
+/// one segment at their clamped projections (interval-evaluated, the points from the
+/// homogeneous net where rational). Then for every `l` in `[0, 1]` the point `(1 - l) Q0 +
+/// l Q1` is on the segment and within `(1 - l)|P0 - Q0| + l |P1 - Q1| <= tol` of the line's
+/// point at the same fraction, so all of `ce` lies within `tol` of the surface at the span's
+/// parameters, which must lie in `clip`.
+fn along_linear_boundary(
+    c: &Curve,
+    ce: &Extent1d,
+    n: &NurbsSurface<3>,
+    clip: &Extent2d,
+    tol: f64,
+) -> bool {
+    let Curve::Line(l) = c else {
+        return false;
+    };
+    if !(ce.min().is_finite() && ce.max().is_finite()) {
+        return false;
+    }
+    let ends = [ce.min(), ce.max()].map(|t| {
+        let p = l.point_over(Ivl::from(t));
+        [p.x, p.y, p.z]
+    });
+    let net = n.points();
+    let point = |i: usize, j: usize| -> Option<V3> {
+        match (n.weighted_points(), n.weights()) {
+            (Some(wp), Some(w)) => {
+                let (wp, w) = (wp.get(i, j)?, Ivl::from(*w.get(i, j)?));
+                Some(wp.map(|x| Ivl::from(x) / w))
+            }
+            _ => net.get(i, j).map(|p| p.map(Ivl::from)),
+        }
+    };
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let sides = [
+        (ParamAxis::U, false),
+        (ParamAxis::U, true),
+        (ParamAxis::V, false),
+        (ParamAxis::V, true),
+    ];
+    sides.into_iter().any(|(across, at_max)| {
+        let along = match across {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        if n.degree(along) != 1 || !clamped_at(n.knots(across), n.degree(across), at_max) {
+            return false;
+        }
+        let (domain, reach, span_of) = match across {
+            ParamAxis::U => (
+                n.domain().x_interval(),
+                clip.x_interval(),
+                clip.y_interval(),
+            ),
+            ParamAxis::V => (
+                n.domain().y_interval(),
+                clip.y_interval(),
+                clip.x_interval(),
+            ),
+        };
+        let reaches = if at_max {
+            reach.max() >= domain.max()
+        } else {
+            reach.min() <= domain.min()
+        };
+        if !reaches {
+            return false;
+        }
+        let (count, line) = match across {
+            ParamAxis::U => (cols, if at_max { rows - 1 } else { 0 }),
+            ParamAxis::V => (rows, if at_max { cols - 1 } else { 0 }),
+        };
+        let at = |k: usize| match across {
+            ParamAxis::U => point(line, k),
+            ParamAxis::V => point(k, line),
+        };
+        let knots = n.knots(along);
+        (0..count.saturating_sub(1)).any(|k| {
+            let (Some(&k0), Some(&k1)) = (knots.get(k + 1), knots.get(k + 2)) else {
+                return false;
+            };
+            if k0 >= k1 || k0 < span_of.min() || k1 > span_of.max() {
+                return false;
+            }
+            let (Some(a), Some(b)) = (at(k), at(k + 1)) else {
+                return false;
+            };
+            ends.iter().all(|&p| near_segment(p, a, b, tol))
+        })
+    })
+}
+
+/// Whether the knots' first (or, `at_max`, last) `degree + 1` are equal.
+fn clamped_at(knots: &[f64], degree: usize, at_max: bool) -> bool {
+    let end = if at_max { knots.last() } else { knots.first() };
+    let Some(&end) = end else {
+        return false;
+    };
+    let p1 = degree + 1;
+    knots.len() >= p1
+        && if at_max {
+            knots.iter().rev().take(p1).all(|&k| k == end)
+        } else {
+            knots.iter().take(p1).all(|&k| k == end)
+        }
+}
+
+/// Whether `p` is certainly within `tol` of the segment `a b`: of its point at the clamped
+/// projection of `p`'s middle, each enclosed by intervals.
+fn near_segment(p: V3, a: V3, b: V3, tol: f64) -> bool {
+    let mid = |x: V3| x.map(Ivl::mid);
+    let ([px, py, pz], [ax, ay, az], [bx, by, bz]) = (mid(p), mid(a), mid(b));
+    let d = [bx - ax, by - ay, bz - az];
+    let e = [px - ax, py - ay, pz - az];
+    let dd = d.iter().map(|x| x * x).sum::<f64>();
+    let s = if dd > 0.0 {
+        (e.iter().zip(&d).map(|(x, y)| x * y).sum::<f64>() / dd).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let s = Ivl::from(s);
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    let q: V3 = [a0 + s * (b0 - a0), a1 + s * (b1 - a1), a2 + s * (b2 - a2)];
+    let gap = sub(p, q);
+    let d2 = dot(gap, gap);
+    d2.is_finite() && d2.hi <= tol * tol * (1.0 - 4.0 * f64::EPSILON)
 }
 
 // ---------------------------------------------------------------- interval vectors

@@ -131,8 +131,8 @@ blend.rs::post_foot_blends_leave_the_body_intact_when_the_opening_is_too_short#r
 blend.rs::post_foot_blends_leave_the_body_intact_when_the_opening_is_too_short#round_fit_5 unsupported setback_Crowded
 blend.rs::post_foot_blends_stop_at_a_through_cut_corner#chamfer_rev0 unsupported BL9:_blend_corner_Turn
 blend.rs::post_foot_blends_stop_at_a_through_cut_corner#chamfer_rev1 unsupported BL9:_blend_corner_Turn
-blend.rs::post_foot_blends_stop_at_a_through_cut_corner#round_rev0 unsupported setback_Crowded
-blend.rs::post_foot_blends_stop_at_a_through_cut_corner#round_rev1 unsupported setback_Crowded
+blend.rs::post_foot_blends_stop_at_a_through_cut_corner#round_rev0 built truth -
+blend.rs::post_foot_blends_stop_at_a_through_cut_corner#round_rev1 built truth -
 blend.rs::rounds_and_chamfers_take_their_closed_forms#chamfer built truth -
 blend.rs::rounds_and_chamfers_take_their_closed_forms#chord built truth -
 blend.rs::rounds_and_chamfers_take_their_closed_forms#curvature built truth -

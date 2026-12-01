@@ -22,6 +22,7 @@ scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
+scx-bodyq = { path = "../scx-bodyq" }
 scx-check = { path = "../scx-check" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }

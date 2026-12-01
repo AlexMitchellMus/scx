@@ -6,6 +6,8 @@
 //!   quarter meridians) gives no doubled or lost hit;
 //! - a line tangent to the exact rational cylinder gives one tangent at the touching point;
 //! - a line along a ruling of a bilinear patch gives one overlap over the ruling;
+//! - a line along a straight span of a patch's boundary overlaps it with no search, rational
+//!   or not; one off the boundary, or a boundary outside the face's extent, is no overlap;
 //! - a circle crossing the sphere gives its two crossings;
 //! - the budget and the stop end the search with their errors; a search that finishes gives
 //!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
@@ -353,4 +355,69 @@ fn a_line_through_a_pole_is_undecided_or_right() {
         }
         Err(e) => assert!(matches!(e, SurfaceError::Undecided { .. }), "{e:?}"),
     }
+}
+
+/// Degree 2 in u, 1 in v (two spans, knot 0.5): the boundary `u = 0` is the polyline
+/// `(0, 0, 0) (1, 0, 0) (2, 0.5, 0)`; rational with weights 3 and 2 on interior points.
+fn strip(rational: bool) -> NurbsSurface<3> {
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [2.0, 0.5, 0.0],
+        [0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [2.0, 1.5, 1.0],
+        [0.0, 2.0, 0.0],
+        [1.0, 2.0, 0.0],
+        [2.0, 2.5, 0.0],
+    ];
+    let weights = rational
+        .then(|| Net::new(3, 3, vec![1.0, 3.0, 1.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0]).unwrap());
+    NurbsSurface::new(u, v, Net::new(3, 3, points).unwrap(), weights).unwrap()
+}
+
+#[test]
+fn a_line_along_a_straight_boundary_span_overlaps_it_with_no_search() {
+    for rational in [false, true] {
+        let s = Surface::from(strip(rational));
+        let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        // Along the first span, (0.2 + t, 0, 0).
+        let first = (
+            line([0.2, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            Extent1d::new(0.0, 0.6),
+        );
+        // Along the second, slanted span, (1 + t, 0.5 t, 0).
+        let second = (
+            line([1.0, 0.0, 0.0], [1.0, 0.5, 0.0]),
+            Extent1d::new(0.1, 0.9),
+        );
+        for (c, ce) in [first, second] {
+            let ce = ce.unwrap();
+            let mut budget = Budget::new(0);
+            let got = intersect_curve(&c, &ce, &s, &se, zone(), &mut budget, &Stop::new());
+            assert_eq!(got.unwrap(), vec![CurveSurfaceHit::Overlap { t: ce }]);
+            assert_eq!(budget.used(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_line_off_the_boundary_or_outside_the_extent_is_no_overlap() {
+    let s = Surface::from(strip(false));
+    let overlaps = |c: &Curve, se: &Extent2d| {
+        let ce = Extent1d::new(0.0, 0.6).unwrap();
+        let got = hits(c, &ce, &s, se).unwrap();
+        got.iter()
+            .any(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))
+    };
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    // 100 tolerances below the boundary, off the surface.
+    let below = line([0.2, 0.0, -100.0 * TOL], [1.0, 0.0, 0.0]);
+    assert!(!overlaps(&below, &whole));
+    // On the boundary, but the face's extent stops short of `u = 0`.
+    let on = line([0.2, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let inner = Extent2d::from_bounds(0.1, 0.0, 1.0, 1.0).unwrap();
+    assert!(!overlaps(&on, &inner));
 }
