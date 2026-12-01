@@ -198,7 +198,7 @@ cov-fillet-section-chamfer-box-edge-3#3 built truth
 cov-fillet-section-chamfer-pipe-on-plate-2#3 built truth
 cov-fillet-section-curvature-boss-root-r2#3 built truth
 cov-fillet-section-curvature-box-edge-r3#3 built truth
-cov-fillet-section-curvature-pipe-on-plate-r2#3 unsupported -
+cov-fillet-section-curvature-pipe-on-plate-r2#3 built truth
 cov-fillet-section-round-box-edge-r3#3 built truth
 cov-fillet-section-round-pipe-on-plate-r2#3 built truth
 cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 built truth

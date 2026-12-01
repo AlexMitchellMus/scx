@@ -245,8 +245,6 @@ impl Blend {
     /// - [`SectionError::NoJet`] where a support's jet at its foot is missing or not finite,
     ///   or the station's Jacobian is singular.
     /// - [`SectionError::NotFinite`] where a control point is not finite.
-    /// - [`SectionError::TopJetOffNormal`] where a Gⁿ section's top jet at a foot has a part
-    ///   along its support.
     pub fn section_at(
         &self,
         station: &Station,
@@ -331,16 +329,21 @@ const MIDDLE_BOTTOM: f64 = -1.0e6;
 /// The middle radius solve's steps at most.
 const MIDDLE_STEPS: usize = 200;
 
-/// Whether the jet `top` has a part across the unit normal `m` past rounding, relative to
-/// the first jet `first` (row BL56: the form takes the top jet along the normal only).
-pub(super) fn off_normal(top: Vec3, m: Vec3, first: Vec3) -> bool {
-    let across = top - m * m.dot(top);
-    let scale = sqrt(top.dot(top)).max(sqrt(first.dot(first)));
-    !(sqrt(across.dot(across)) <= OFF_NORMAL * scale)
+/// The jets of order `n` at each foot taken along that foot's unit normal only (row BL56).
+///
+/// The form's end controls are the feet's jets up to order `n`. The jets below `n` fix the
+/// contact of order `n` and are kept whole. The order-`n` jet's part along the support
+/// carries the feet's own order-`n` travel, which the wedge's frame does not see. Kept, it
+/// bends the section at the foot away from the support's normal section (Meusnier), so the
+/// pin keeps only the normal part `m (m · c_n)`. Between planes `c_n` is zero for `n >= 2`,
+/// so nothing changes there.
+pub(super) fn onto_normal(n: usize, jets: &mut [[Vec3; feet::JETS]; 2], normals: [Vec3; 2]) {
+    for (c, m) in jets.iter_mut().zip(normals) {
+        if let Some(top) = c.get_mut(n) {
+            *top = m * m.dot(*top);
+        }
+    }
 }
-
-/// The part of a top jet across the normal, relative to the jets, that is taken as rounding.
-const OFF_NORMAL: f64 = 1.0e-9;
 
 fn smooth(
     blend: &Blend,
@@ -355,15 +358,9 @@ fn smooth(
     if !(x > -1.0 && x < 1.0) {
         return Err(SectionError::NoWedge { cos: x });
     }
-    let (jets, normals) = feet::feet_jets(blend, station)
+    let (mut jets, normals) = feet::feet_jets(blend, station)
         .map_err(|feet::NoJets(s)| SectionError::NoJet { support: s })?;
-    for (support, (c, m)) in jets.iter().zip(normals).enumerate() {
-        if let Some(&top) = c.get(n)
-            && off_normal(top, m, c.get(1).copied().unwrap_or(top))
-        {
-            return Err(SectionError::TopJetOffNormal { support });
-        }
-    }
+    onto_normal(n, &mut jets, normals);
     match fullness {
         Fullness::EqualArea => {
             let u = 0.5 * acos_clamped(x);

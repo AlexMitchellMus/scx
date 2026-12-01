@@ -44,10 +44,6 @@ type R = Tay<Ser, E>;
 type RN<const N: usize> = Tay<Ser, N>;
 type VN<const N: usize> = Vec3<RN<N>>;
 
-/// The part of a top jet across the normal, relative to the jets, taken as rounding (row
-/// BL56; `section::off_normal` at a point).
-const OFF_NORMAL: f64 = 1.0e-9;
-
 /// Why a span has no series.
 pub(super) enum Fail {
     /// A support has no formula over `R`, or the section is not the equal-area one.
@@ -330,18 +326,12 @@ pub(super) fn controls(
             _ => Vec3::new(Ser::lift(0.0), Ser::lift(0.0), Ser::lift(0.0)),
         })
     };
-    let (c1, c2) = (jet(&p1), jet(&p2));
+    let (mut c1, mut c2) = (jet(&p1), jet(&p2));
+    // the top jet along the normal only (`section::onto_normal`, row BL56)
     let [m1, m2] = sol.feet.m;
-    for (c, m) in [(&c1, m1), (&c2, m2)] {
-        let (Some(&top), Some(&first)) = (c.get(n), c.get(1)) else {
-            return Err(Fail::Over);
-        };
-        let across = top - m * m.dot(top);
-        let scale = top.dot(top).value().lo.max(first.dot(first).value().lo);
-        let off = across.dot(across).value().hi;
-        if !(off <= OFF_NORMAL * OFF_NORMAL * scale) {
-            return Err(Fail::NoSeries);
-        }
+    for (c, m) in [(&mut c1, m1), (&mut c2, m2)] {
+        let top = c.get_mut(n).ok_or(Fail::Over)?;
+        *top = m * m.dot(*top);
     }
     if !c1
         .iter()

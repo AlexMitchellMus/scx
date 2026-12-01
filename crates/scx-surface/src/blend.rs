@@ -552,14 +552,6 @@ pub enum SectionError {
     },
     /// A control point is not finite.
     NotFinite,
-    /// A Gⁿ section's top jet at a foot has a part along the support (research 80 row
-    /// BL56): the feet's curves `F_i(1 + e)` of the shrinking ball are not straight beside a
-    /// curved support, and the form takes the jet of order `n` whole, which the section's
-    /// definition takes along the support's normal only. That section is not built.
-    TopJetOffNormal {
-        /// Which support, 0 or 1.
-        support: usize,
-    },
 }
 
 impl SectionError {
@@ -571,8 +563,7 @@ impl SectionError {
             Self::NoWedge { .. }
             | Self::WeightUndecided { .. }
             | Self::NoJet { .. }
-            | Self::NotFinite
-            | Self::TopJetOffNormal { .. } => ErrorKind::Unsupported,
+            | Self::NotFinite => ErrorKind::Unsupported,
         }
     }
 
@@ -586,7 +577,6 @@ impl SectionError {
             Self::MiddleRadiusUnreachable { .. } => "section_middle_radius_unreachable",
             Self::NoJet { .. } => "section_no_jet",
             Self::NotFinite => "section_not_finite",
-            Self::TopJetOffNormal { .. } => "section_top_jet_off_normal",
         }
     }
 }
@@ -612,10 +602,6 @@ impl fmt::Display for SectionError {
                 write!(f, "the station's Jacobian is singular")
             }
             Self::NotFinite => write!(f, "a control point of the section is not finite"),
-            Self::TopJetOffNormal { support } => write!(
-                f,
-                "the section's top jet at support {support}'s foot has a part along the support"
-            ),
         }
     }
 }
