@@ -11029,7 +11029,7 @@ twin gone too, the gate loses about 150 s of test time on that pair alone. No wo
 | Row | Scope | Target tests | Depends on | Model |
 |---|---|---|---|---|
 | XT12a | The algebra laws build every side before judging any, so a case refused `ssi_pair` skips without the 45-90 s of judging; a judged side that fails before a later side is refused still fails (judge the built sides, then report the refusal) | `rigid_motion::part_{0,1}` (-77/-90 s of their wall time), any refused torus case | none | Sonnet |
-| XT12b | The sample's torus families: rank cases by measured cost or give the torus families a case set the sample can afford (a torus against one box), so no sampled part is over ~30 s; the full sweep keeps every case | the nine slow sampled parts (~900 s summed; the gate's floor from 186 s to the next test, ~119 s) | XT12c helps | Opus |
+| XT12b | The sample's torus families: rank cases by measured cost or give the torus families a case set the sample can afford (a torus against one box), so no sampled part is over ~30 s; the full sweep keeps every case. **Built 12-01** (80 XT12b as built): measured ranking and side-by-side judging; the one-case families are left for a ruling | the nine slow sampled parts (~900 s summed; the gate's floor from 186 s to the next test, ~119 s) | XT12c helps | Opus |
 | XT12c | `widening_tiny` on the hot path: drop `#[cold]`/`#[inline(never)]` (measure), or a shorter exact form for the common end near 1e-300, bit for bit against the current one over its whole range | seam_step (13-14%), hole_rim/ellipse_rim/slant_rim (15-18%), drum, algebra | none | Opus |
 | XT12d | The tests judge one certified volume, not two: `holds`/`judge` take the volume the contract certified when its accuracy is enough, or the contract takes the asked accuracy | algebra, api_cases, drum (est. 20-40% of each, the second enclosure) | none | Sonnet |
 | XT12e | The blend net's own `Ser` (scx-surface `blend::net::ser`) gets the same index walk as scx-mass's. Built 12-01 ("XT12e/f as built") | hole_rim, ellipse_rim, slant_rim (7-9% self) | none | Sonnet |
@@ -11479,3 +11479,107 @@ scx-surface, scx-blend, scx-boolean and scx-offset gave 1686 passed and 20 skipp
 was not run.
 
 Open: none for these rows.
+## XT12b as built (12-01)
+
+Branch `xt12b` from main 998c5344 (after XT12a/d and XT12c). Row XT12b (80 XT12 measured). Tests only:
+`crates/scx-boolean/tests/algebra.rs`.
+
+**What each sampled case costs.** A local probe (not committed) ran every case of the gate's sample
+(`SCX_ALGEBRA_SAMPLE=1`, 154 cases) alone, in the test profile, and read the process CPU seconds of each.
+Then every case of each family whose sampled case cost over about 20 s was timed the same way. All
+other sampled cases cost under 1.1 s. The slow ones, by family:
+
+| Law, family | Sampled case (CPU s) | Other cases of the family (CPU s) | Verdict |
+|---|---|---|---|
+| associativity-union, quadric+torus | cyl/sphere/torus (108-121) | **cyl/cone/torus (59)**, sphere/cone/torus (108) | all pass |
+| rigid-motion union, box+torus | boxA/torus (36) | **boxC/torus (9)** | all skip `ssi_pair` |
+| rigid-motion intersection, box+torus | boxA/torus (64-75) | **boxC/torus (8)** | all skip `ssi_pair` |
+| rigid-motion difference, box+torus | boxA/torus (67-77) | torus/boxA (93), **boxC/torus (10)**, torus/boxC (13) | all skip `ssi_pair` |
+| associativity-union, quadric+torus+turned | cyl/turned/torus (73-77) | sphere/turned/torus (117) | all pass |
+| volume-relations, torus+turned | turned/torus (98-106) | torus/turned (109) | all pass |
+| rigid-motion difference, torus+turned | turned/torus (18-27) | torus/turned (33) | all skip `ssi_pair` |
+| distributivity, quadric | cyl/sphere/cone (46) | sphere/cyl/cone (44), cone/cyl/sphere (41, skips `nurbs`) | |
+| absorption-union, torus+turned | turned/torus (22-26) | torus/turned (24) | all skip `nurbs` |
+| de-morgan, torus+turned | turned/torus (125) | none | pass |
+| commutativity-intersection, torus+turned | turned/torus (97) | none | pass |
+| commutativity-union, torus+turned | turned/torus (79) | none | pass |
+| associativity-union, quadric | cyl/sphere/cone (97) | none | pass |
+| rigid-motion intersection, torus+turned | turned/torus (51) | none | skips `ssi_pair` |
+| determinism intersection, torus+turned | turned/torus (23) | none | pass |
+
+The piece ranks (`PIECES`) already pick the cheapest case in most families. Where a family has a much
+cheaper case, it is one of the same verdict kind (both pass, or both skip for the same cause), so taking
+it changes no coverage.
+
+**Built.**
+
+- *Measured ranking* (`MEASURED`, the row's first option). A table of `(law, label, CPU seconds)` for the
+  four families above where a cheaper case exists (every case of each family listed); `family` ranks a
+  case by its measured seconds, then its piece rank, and an unlisted case counts 0 s. The sample now
+  takes `cyl/cone/torus` for associativity-union's quadric+torus family and `boxC/torus` for the three
+  rigid-motion box+torus families. The distributivity quadric family is left alone: its cases differ by
+  less than the noise, and the cheapest one skips `nurbs` where the sampled one passes.
+- *Side by side inside a case*, as XT12a/d did between sides. De Morgan's two laws (two `equiv`s that
+  ran in turn) are judged on two scoped threads; the first law's verdict stands unless it passes, as
+  before. Volume-relations' five bodies (A, B, A - B, A and B, A or B) are built and judged on five scoped
+  threads, and the verdict is the first error in that order, as the short-circuiting `collect` gave.
+  This cuts wall time only: the calls and their arguments are the same.
+
+**No check is weaker; every verdict is the same.** The sample still takes one case of every (law,
+family); the full sweep (unset `SCX_ALGEBRA_SAMPLE`) is unchanged, since `MEASURED` only orders the
+sample. Every swapped case has its family's verdict kind. The side-by-side changes make every call that
+was made, with the same arguments, and read the verdicts in the old order; the only difference is work
+on a failing or refused case (the later law or bodies are now also computed and discarded), and a panic
+in a later body now fails the case where an earlier refusal used to hide it. Checked: the sorted
+`coverage` lines of the whole sampled run (58 lines, every law and shard) are identical on main and
+here, so the asserted and unsupported counts of every law are the same (rigid-motion 18 asserted / 6
+`ssi_pair`, associativity-union 8 / 3, as on main).
+
+**Measured.** Instructions are user-space counts of the test binary over one law's sampled parts, on
+server-class Zen 5 cores, before and after binaries run at once each pinned to its own core (two logical
+CPUs), cores swapped between repeats; three repeats, median shown (instruction counts on these tests
+moved 40% run to run in XT12a/d). Wall times there are on one core and show work, not the gate's wall.
+
+| Law's sampled parts | Change | Instructions main | here | Change | Wall s main | here |
+|---|---|---|---|---|---|---|
+| `associativity_of_union::part_{0..3}` | cyl/cone/torus | 3.840e12 | 2.887e12 | -24.8% | 166 | 126 |
+| `rigid_motion::part_{0..4}` | boxC/torus (three) | 4.636e12 | 1.970e12 | -57.5% | 199 | 84 |
+
+Pinned to one core each, the counts repeated to 0.01% (3.8402/3.8400/3.8402e12 and 2.8872/2.8874/2.8873e12;
+4.6359/4.6360/4.6359e12 and 1.96966/1.96967/1.96965e12). De Morgan and volume-relations make the same calls
+as before, so their instructions are unchanged by construction; they were not counted (time box): their
+change is wall time only, measured in the gate-style run below.
+
+Gate-style wall (whole sampled `scx-boolean` nextest, the host loaded by other builders; not interleaved,
+so indicative): the slowest algebra parts were 185 s (volume-relations `part_7`), 173, 165, 162, 146 s
+on main (algebra binary alone) and 92 s (commutativity-intersection `part_2`), 91, 91, 86, 82 s here
+(the whole crate, 486 tests, all pass).
+
+**What is not done, and why.** Five families have one case (de-morgan, commutativity-union and
+-intersection, rigid-motion intersection on turned/torus; associativity-union on cyl/sphere/cone): no
+ranking can make them cheaper, and their cost is the contract on a torus cut by an oblique plane
+(80 XT12a/d as built). The row's second option, sampling a torus against one box in place of these
+families, would stop the gate asserting a torus against the turned box (and the three-quadric union) at
+all, which is a weaker check; it is not done. *Proposed ruling:* keep them in the sample. For: the
+gate keeps every (law, family). Against: the gate's floor stays at the slowest of them (about 80-120 s
+of CPU each, 40-90 s wall under load), above the row's ~30 s. Adversarial check: is the turned/torus
+family redundant with box+torus? No: the turned box's faces meet the torus in general position
+(oblique planes), the box+torus cases in axis-aligned ones, and the torus families are where the known
+defects (`ssi_pair`, `nurbs`, `LooseSpan`) live. What would lift the floor is library work: XT12g (the
+contract refining to the asked volume) or a cheaper certified enclosure on torus faces.
+
+Sources: the cases' own costs (measured, above); cost-aware selection of a test sample is the standard
+idea of cost-cognizant test prioritization (Elbaum, Malishevsky, Rothermel, 2001), here limited to a
+representative of equal verdict kind per family. The pin has no counterpart (the sample is scx's).
+
+**Tests.** None added or removed. Changed: the sample's pick in four families
+(`associativity-union cyl/cone/torus` in place of `cyl/sphere/torus`; `rigid-motion union/intersection/
+difference boxC/torus` in place of `boxA/torus`), and the bodies of the de-morgan and volume-relations
+cases (side by side, same calls and verdicts).
+
+**Checks**: `cargo fmt --check -p scx-boolean` clean; `cargo clippy -p scx-boolean
+--all-targets -- -D warnings` clean; full `cargo nextest run -p scx-boolean` (`SCX_ALGEBRA_SAMPLE=1`, as
+the gate runs it): 486 passed, 11 skipped; main's algebra binary on the same host: 58 passed. Only tests
+changed, so no difftest.
+
+Open: the one-case families (ruling above); XT12g.
