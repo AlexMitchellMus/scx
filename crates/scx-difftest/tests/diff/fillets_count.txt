@@ -6,7 +6,7 @@
 1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3 built truth pin=built -
 1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim#3 unsupported - pin=built geom_run_out
 1080-chamfer-sloped-basin-1-mm-rim-half-its-width#3 unsupported - pin=built geom_run_out
-1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5#3 setback - pin=built NotPlanar
+1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5#3 built truth pin=built -
 1080-fillet-equal-slope-basin-1-mm-rim-loop-4#3 setback - pin=built NotPlanar
 1080-fillet-notched-block-top-outline-r7#3 built truth pin=built -
 1080-fillet-notched-block-top-outline-r8#3 built truth pin=built -

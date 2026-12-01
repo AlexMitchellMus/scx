@@ -111,6 +111,11 @@ const MAX_DEPTH: usize = 12;
 const SAMPLE_U: [f64; 3] = [0.25, 0.5, 0.75];
 const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
+/// How many times its own extent a net must stand from the origin to count as far
+/// ([`BlendNet::far_sampled`]): the mass crate's rule for moving a net face to its own
+/// origin (74 `MR1t`), so the two agree on which nets are far.
+pub const FAR_REACH: f64 = 1024.0;
+
 /// Why a span's certificate was not reached ([`SpanProof::Unproven`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -382,8 +387,16 @@ impl Layout {
 
 /// A homogeneous control point `(w P, w)`.
 type Hom<T> = [T; 4];
-/// A knot's control points and their derivatives along `t`, enclosed.
-type Enclosed = (Vec<Hom<Ivl>>, Vec<Hom<Ivl>>);
+/// A knot's control points and their derivatives along `t`, enclosed about the knot's
+/// own origin (row `MR1z`): its station's centre, so neither carries the rounding of a far
+/// coordinate through the weights' enclosure.
+#[derive(Debug, Clone, PartialEq)]
+struct Enclosed {
+    /// The origin the points are about.
+    origin: Vec3,
+    q: Vec<Hom<Ivl>>,
+    dq: Vec<Hom<Ivl>>,
+}
 
 /// A scalar the sections' formulas run in: `f64` at a station, [`Ser`] over a span.
 trait Field: Ring + core::ops::Neg<Output = Self> {
@@ -763,18 +776,26 @@ fn knot(blend: &Blend, layout: Layout, t: f64, memo: &mut SectionMemo) -> Result
     let s = station::solve(blend, t).map_err(NetError::Station)?;
     let x = station_x(&s);
     let ts = Ivl::from(t);
+    // enclosed about the station's centre (row `MR1z`): an enclosure about the world's origin
+    // carries each weight's width times the distance, so far out it is wider than any
+    // allowance; the stored points are the middles moved back by their weights
+    let origin = s.centre() - Point3::ORIGIN;
     let exact = station::over(blend, ts, x)
         .and_then(|ov| station_solved(blend, ts, x, &ov))
-        .and_then(|sol| exact_controls(blend, layout, &sol, Vec3::new(0.0, 0.0, 0.0), memo).ok())
+        .and_then(|sol| exact_controls(blend, layout, &sol, origin, memo).ok())
         .filter(|c| c.len() == layout.controls())
-        .map(|c| {
-            let v = c.iter().map(|h| h.map(|s| s.at(0))).collect::<Vec<_>>();
-            let d = c.iter().map(|h| h.map(|s| s.at(1))).collect::<Vec<_>>();
-            (v, d)
+        .map(|c| Enclosed {
+            origin,
+            q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
+            dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
         });
-    if let Some((v, d)) = &exact {
-        let q = v.iter().map(|h| h.map(Ivl::mid)).collect();
-        let dq = d.iter().map(|h| h.map(Ivl::mid)).collect();
+    if let Some(e) = &exact {
+        let world = |h: &Hom<Ivl>| -> Hom<f64> {
+            let [x, y, z, w] = h.map(Ivl::mid);
+            [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
+        };
+        let q = e.q.iter().map(world).collect();
+        let dq = e.dq.iter().map(world).collect();
         return Ok(Knot { t, x, q, dq, exact });
     }
     let q = section_controls(blend, layout, &s, memo)?;
@@ -880,7 +901,7 @@ fn certify(
     if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
     }
-    let (Some((qa, da)), Some((qb, db))) = (&a.exact, &b.exact) else {
+    let (Some(ea), Some(eb)) = (&a.exact, &b.exact) else {
         return Cert::Failed(Undecided::Break);
     };
     let stored = coefs(a, b);
@@ -912,15 +933,24 @@ fn certify(
     let h = Ivl::from(b.t) - Ivl::from(a.t);
     let h3 = h / Ivl::from(3.0);
     let h4 = (h.sqr().sqr() / Ivl::from(16.0)).hi;
-    let shift = |p: Hom<Ivl>| -> Hom<Ivl> {
+    // a homogeneous point about `from` moved to be about `o`: `x - w (o - from)`, the move
+    // enclosed, so a knot's points (about its own centre) and the stored world points
+    // (about the origin) are compared about the span's `o`
+    let shift_from = |p: Hom<Ivl>, from: Vec3| -> Hom<Ivl> {
         let [x, y, z, w] = p;
+        let by = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
         [
-            x - w * Ivl::from(o.x),
-            y - w * Ivl::from(o.y),
-            z - w * Ivl::from(o.z),
+            x - w * by(o.x, from.x),
+            y - w * by(o.y, from.y),
+            z - w * by(o.z, from.z),
             w,
         ]
     };
+    let world = Vec3::new(0.0, 0.0, 0.0);
+    let (sa, sb) = (
+        |p: Hom<Ivl>| shift_from(p, ea.origin),
+        |p: Hom<Ivl>| shift_from(p, eb.origin),
+    );
     let add = |p: Hom<Ivl>, d: Hom<Ivl>, s: Ivl| -> Hom<Ivl> {
         core::array::from_fn(|i| {
             p.get(i).copied().unwrap_or_else(Ivl::whole)
@@ -943,21 +973,16 @@ fn certify(
         let e4x = Ivl::from(mag3([x4, y4, z4]).hi) * Ivl::from(h4);
         let e4w = Ivl::from(w4.mag()) * Ivl::from(h4);
         let (Some(&pa), Some(&pda), Some(&pb), Some(&pdb)) =
-            (qa.get(j), da.get(j), qb.get(j), db.get(j))
+            (ea.q.get(j), ea.dq.get(j), eb.q.get(j), eb.dq.get(j))
         else {
             return Cert::Failed(Undecided::Break);
         };
-        let hermite = [
-            shift(pa),
-            shift(add(pa, pda, h3)),
-            shift(add(pb, pdb, -h3)),
-            shift(pb),
-        ];
+        let hermite = [sa(pa), sa(add(pa, pda, h3)), sb(add(pb, pdb, -h3)), sb(pb)];
         for (s, e) in stored.iter().zip(hermite) {
             let Some(&n) = s.get(j) else {
                 return Cert::Over;
             };
-            let n = shift(n.map(Ivl::from));
+            let n = shift_from(n.map(Ivl::from), world);
             least = least.min(n[3].lo);
             let [ex, ey, ez, ew] = e;
             let gx = mag3([n[0] - ex, n[1] - ey, n[2] - ez]) + e4x;
@@ -1808,6 +1833,48 @@ impl BlendNet {
                 _ => None,
             })
             .reduce(f64::max)
+    }
+
+    /// Where the net stands far out ([`FAR_REACH`] times its extent from the origin) and
+    /// every span is certified or stopped at the bisection floor ([`Undecided::Floor`]), at
+    /// least one: the largest of the certified bounds and the floor spans' sampled
+    /// distances. Not a bound (row `MR1z`): far out the knots' station boxes carry the
+    /// world's rounding, which the floor cannot halve, so the caller records it as sampled
+    /// (`Owed::FarNetSpan`). `None` in place, or where any span stopped for another cause.
+    #[must_use]
+    pub fn far_sampled(&self) -> Option<f64> {
+        let mut most = 0.0_f64;
+        let mut floor = false;
+        for s in &self.spans {
+            match s.proof {
+                SpanProof::Certified { bound } => most = most.max(bound),
+                SpanProof::Unproven {
+                    sampled,
+                    why: Undecided::Floor,
+                } if sampled.is_finite() => {
+                    floor = true;
+                    most = most.max(sampled);
+                }
+                _ => return None,
+            }
+        }
+        (floor && self.is_far()).then_some(most)
+    }
+
+    /// Whether the net's control points stand more than [`FAR_REACH`] times their extent
+    /// from the origin: where their world coordinates round at a size the net's own does
+    /// not explain.
+    fn is_far(&self) -> bool {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in self.net.points().points() {
+            for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
+                *l = l.min(*x);
+                *h = h.max(*x);
+            }
+        }
+        let extent = lo.iter().zip(&hi).fold(0.0_f64, |m, (l, h)| m.max(h - l));
+        let reach = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
+        extent.is_finite() && extent > 0.0 && reach.is_finite() && reach > FAR_REACH * extent
     }
 
     /// The first unproven span's cause, `None` when every span is certified.

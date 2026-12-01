@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Row `BL15s` (research 80): a ring torus and a cylinder on parallel axes, against the
-//! closed form `w = +- sqrt(r^2 - (rho(t) - R)^2)`: every branch's vertices lie on both
-//! surfaces, every closed-form point inside the extents lies within the branch's claim, a
+//! closed form `w = +- sqrt(r^2 - (rho(t) - R)^2)`: every branch's vertices lie within its
+//! claim of both surfaces, every closed-form point inside the extents lies within the branch's claim, a
 //! tangent node splits the branches, a single touch is a touch, and the coaxial tangent
 //! circle stays the closed forms' circle.
 
@@ -40,29 +40,42 @@ fn root(p: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// The closed curves the branches make, joined at seam nodes; every node is a seam's.
+/// The closed curves the branches make, joined where their ends meet (at a seam node, or on
+/// a rim along a periodic seam); every node is a seam's.
 fn curves(t: &Traced) -> usize {
     assert!(
         t.nodes.iter().all(|n| n.kind == NodeKind::Seam),
         "{:?}",
         t.nodes
     );
-    let mut parent: Vec<usize> = (0..t.nodes.len()).collect();
+    let mut ends: Vec<Point3> = Vec::new();
+    let mut parent: Vec<usize> = Vec::new();
     let mut closed = 0;
     for br in &t.branches {
-        match br.ends {
-            Ends::Closed => closed += 1,
-            Ends::Open {
-                start: End::Node(a),
-                end: End::Node(b),
-            } => {
-                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
-                parent[ra] = rb;
-            }
-            other @ Ends::Open { .. } => panic!("an open end {other:?}"),
+        if br.ends == Ends::Closed {
+            closed += 1;
+            continue;
         }
+        let pts = br.curve.points();
+        let (f, l) = (pts.first().unwrap(), pts.last().unwrap());
+        let mut ix = [0, 0];
+        for (k, q) in [p(f[0], f[1], f[2]), p(l[0], l[1], l[2])]
+            .into_iter()
+            .enumerate()
+        {
+            ix[k] = ends
+                .iter()
+                .position(|e| (*e - q).length() <= 1e-6)
+                .unwrap_or_else(|| {
+                    ends.push(q);
+                    parent.push(parent.len());
+                    ends.len() - 1
+                });
+        }
+        let (ra, rb) = (root(&mut parent, ix[0]), root(&mut parent, ix[1]));
+        parent[ra] = rb;
     }
-    let roots = (0..t.nodes.len())
+    let roots = (0..ends.len())
         .filter(|&i| root(&mut parent, i) == i)
         .count();
     closed + roots
@@ -157,12 +170,12 @@ fn check(name: &str, a: &Side, b: &Side, cx: f64, cy: f64, rk: f64, tol: f64) ->
                 .collect();
             for q in &pts {
                 assert!(
-                    on_torus(*q) <= 1e-9,
+                    on_torus(*q) <= claim.max(1e-9),
                     "{name}: off the torus {}",
                     on_torus(*q)
                 );
                 let ck = (hypot(q.x - cx, q.y - cy) - rk).abs();
-                assert!(ck <= 1e-9, "{name}: off the cylinder {ck}");
+                assert!(ck <= claim.max(1e-9), "{name}: off the cylinder {ck}");
             }
             (pts, claim)
         })
@@ -185,7 +198,9 @@ fn check(name: &str, a: &Side, b: &Side, cx: f64, cy: f64, rk: f64, tol: f64) ->
     t
 }
 
-/// Inside the annulus all round: two closed loops, above and below the torus's plane.
+/// Inside the annulus all round: two closed loops, above and below the torus's plane. With no
+/// tangency the general method answers (80 BL15s-perf as built), checked against the closed
+/// form all the same.
 #[test]
 fn generic_crossing_two_loops() {
     let (a, b) = (ring(), post(0.0, 10.0, 1.0, Sense::Forward));
