@@ -1078,16 +1078,26 @@ fn once_routed(
     // each smooth vertex's cap (row BL10), read off the body
     let mut caps = Vec::new();
     for (c, (v, route)) in plan.corners().iter().zip(routes) {
-        if let CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })) = route {
-            let refused = InsertError::Corner {
-                vertex: *v,
-                kind: c.kind(),
-            };
-            let [e] = c.blended() else {
+        let refused = InsertError::Corner {
+            vertex: *v,
+            kind: c.kind(),
+        };
+        match (route, c.blended()) {
+            (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), [e]) => {
+                budget.charge(1)?;
+                caps.push(corner::cap(body, plan, *v, *e).ok_or(refused)?);
+            }
+            (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), _) => {
                 return Err(refused);
-            };
-            budget.charge(1)?;
-            caps.push(corner::cap(body, plan, *v, *e).ok_or(refused)?);
+            }
+            // a crowded end's free cap (row BL14i)
+            (CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace)), [e]) => {
+                if let Some(cap) = crate::free_cap::free_cap(body, plan, *v, *e) {
+                    budget.charge(1)?;
+                    caps.push(cap);
+                }
+            }
+            _ => {}
         }
     }
     let mut draft = body.edit();
