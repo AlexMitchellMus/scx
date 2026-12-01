@@ -21,7 +21,8 @@
 //! no longer met), when a built body breaks the contract, or when a built body misses its
 //! truth. A built body with a round closed at a tangent vertex (its accuracy a backward bound)
 //! breaks the contract unless it passes [`forward::check`] (research 80 `BL52e`).
-//! `SCX_BLESS_FILLETS=1` rewrites the file. The whole table, scx and pin side by side,
+//! A count line is `key outcome verdict pin=<pin's category> <cause>`, the cause being
+//! scx's name for a call it does not build (`-` for a build). `SCX_BLESS_FILLETS=1` rewrites the file. The whole table, scx and pin side by side,
 //! goes to `fillets_outcomes.txt` in the test's temporary directory.
 //!
 //! **Transformed variants** (research 74 MR1, ignored: the slow tier). Every call scx builds,
@@ -875,6 +876,14 @@ fn row_line(r: &Row) -> String {
     )
 }
 
+/// The cause a count line carries: scx's name for a call it does not build, `-` for a build.
+fn cause(l: &Land) -> String {
+    match l {
+        Land::Built { .. } => "-".into(),
+        l => l.why(),
+    }
+}
+
 fn verdict_name(v: Verdict) -> &'static str {
     match v {
         Verdict::Met => "truth",
@@ -1146,10 +1155,12 @@ fn fillets_corpus_progress() {
         let _ = writeln!(table, "{}", row_line(r));
         let _ = writeln!(
             count,
-            "{} {} {}",
+            "{} {} {} pin={} {}",
             r.key,
             r.scx.category(),
-            verdict_name(r.verdict)
+            verdict_name(r.verdict),
+            r.pin.category(),
+            cause(&r.scx)
         );
         *by.entry(format!("{} {}", r.scx.category(), verdict_name(r.verdict)))
             .or_default() += 1;

@@ -1221,6 +1221,7 @@ fn once_routed(
         gone: Vec::new(),
         collapsed: Vec::new(),
         rings: Vec::new(),
+        handed: Vec::new(),
         stop: cx.stop,
     };
     ins.all(&all, &extra, &setbacks, tol, budget, &mut made, &mut filled)?;
@@ -1347,9 +1348,18 @@ fn refuse_ends(
                     }
                 }
                 // two end faces' three edges (row BL14h)
-                FaceEnd::Cuts { vertex, edge, .. } => {
+                FaceEnd::Cuts {
+                    vertex,
+                    edge,
+                    spoke,
+                    ..
+                } => {
                     let others = plan.corner(*vertex).map_or(&[][..], crate::Corner::others);
-                    if others.len() != 3 || !others.contains(edge) {
+                    let fits = match spoke {
+                        Some(s) => spoke_fits(others, s),
+                        None => others.len() == 3 && others.contains(edge),
+                    };
+                    if !fits {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
@@ -1362,6 +1372,22 @@ fn refuse_ends(
     }
     Ok(())
 }
+
+/// Whether a spoke end's corner (row `BL35s`) has the end face's two edges only, one of them
+/// the support's edge that goes.
+fn spoke_fits(others: &[EdgeId], s: &crate::Spoke) -> bool {
+    others.len() == 2 && others.contains(&s.0.edge)
+}
+
+/// Which of a spoke end's two cuts, in order from rail 0's end, lies beyond the end face's
+/// edge: the one at the run-out rail's end.
+fn spoke_piece(s: &crate::Spoke) -> usize {
+    usize::from(s.0.rail != 0)
+}
+
+/// A spoke end to build ([`Insert::add_spoke`]): the old vertex, the end face, the shape,
+/// the cut beyond the end face's edge and its pcurve on that face's surface.
+type SpokeEnd = (VertexId, FaceId, crate::Spoke, EdgeId, Curve2);
 
 /// A vertex made at an old vertex's corner, and the supports of the rails that end at it.
 struct NewVertex {
@@ -1405,6 +1431,9 @@ struct Insert<'a> {
     /// Each support of a whole-circle rail, one piece (row `BL57`): it may be left a ring
     /// of no width, between the rail and its other closed edge.
     rings: Vec<FaceId>,
+    /// Each rail piece past a same-surface edge at a plain join, with the face across it
+    /// (row `BL9o`).
+    handed: Vec<(FaceId, (EdgeId, Curve2, Extent1d))>,
     stop: &'a Stop,
 }
 
@@ -1459,6 +1488,7 @@ impl Insert<'_> {
         let mut mitred: Vec<(usize, usize, usize, Vec<EdgeId>)> = Vec::new();
         let mut cuts = Vec::new();
         let mut capped = Vec::new();
+        let mut spokes = Vec::new();
         for (c, got) in all.iter().enumerate() {
             let mut chain_ribs = Vec::with_capacity(got.len());
             for (r, f) in got.iter().enumerate() {
@@ -1499,6 +1529,7 @@ impl Insert<'_> {
                             vertex,
                             faces,
                             cuts: two,
+                            spoke,
                             ..
                         } => {
                             // two ribs through the shared edge's new end (row BL14h), or one
@@ -1506,11 +1537,17 @@ impl Insert<'_> {
                             // 0's end; each end face takes its own
                             let faces = *faces;
                             let mut chain = Vec::with_capacity(2);
-                            for (f, rib) in &**two {
+                            for (i, (f, rib)) in two.iter().enumerate() {
                                 let id = self.cut_rib(*vertex, rib, faces)?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *f })?;
-                                cuts.push((*f, id, on_face.clone(), rib.over()));
+                                // a spoke's piece beyond its edge bounds the new face (BL35s)
+                                match spoke {
+                                    Some(s) if spoke_piece(s) == i => {
+                                        spokes.push((*vertex, *f, *s, id, on_face.clone()));
+                                    }
+                                    _ => cuts.push((*f, id, on_face.clone(), rib.over())),
+                                }
                                 chain.push(id);
                             }
                             let first = chain.first().copied();
@@ -1553,13 +1590,23 @@ impl Insert<'_> {
             }
             let others = self.plan.corner(v).map(|c| c.others().to_vec());
             for x in others.unwrap_or_default() {
-                if !self.rolls.removes(x) {
+                if !self.rolls.removes(x) && !spokes.iter().any(|s| s.2.0.edge == x) {
                     self.reend(x, v, v, budget)?;
                 }
             }
         }
         for (x, w, v) in self.rolls.reends() {
             self.reend(x, w, v, budget)?;
+        }
+        let mut spoke_faces = Vec::new();
+        let mut spoke_edges = Vec::new();
+        for s in &spokes {
+            budget.charge(1)?;
+            self.add_spoke(s, &mut spoke_faces, &mut spoke_edges, budget)?;
+        }
+        // a rail piece handed across a same-surface edge closes its face's gap (row BL9o)
+        for (face, piece) in core::mem::take(&mut self.handed) {
+            self.close_gap_with(face, &[piece])?;
         }
         // a split closed rail starts where the edge before it now ends
         for (face, pieces) in core::mem::take(&mut self.splits) {
@@ -1644,6 +1691,7 @@ impl Insert<'_> {
             filled.push(self.add_fill(sc, &ids, budget, &mut touched, &mut fill_edges)?);
         }
         touched.extend(cap_faces);
+        touched.extend(spoke_faces);
         touched.sort_unstable();
         touched.dedup();
         let mut new_edges: Vec<EdgeId> = rails
@@ -1656,6 +1704,7 @@ impl Insert<'_> {
         new_edges.extend(ribs.iter().flatten().flatten());
         new_edges.extend(mitred.iter().flat_map(|m| m.3.iter().skip(1)));
         new_edges.extend(cap_edges);
+        new_edges.extend(spoke_edges);
         new_edges.extend(contact_edges);
         new_edges.extend(fill_edges);
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
@@ -1761,6 +1810,10 @@ impl Insert<'_> {
                     news.push(new);
                     slot.push((id, [v0, v1], piece));
                 }
+                let handed = crate::handoff::split_off(
+                    self.draft, self.plan, *ends, r, &mut news, slot, self.reach,
+                );
+                self.handed.extend(handed);
                 if news.len() > 1 && !closed {
                     chained.push(r.face());
                 } else if news.len() > 1 {
@@ -2219,6 +2272,151 @@ impl Insert<'_> {
         ))?;
         self.draft.derive(id, Origin::Vertex(v))?;
         Ok(id)
+    }
+
+    /// Builds a spoke end (row `BL35s`, research 80): the support's edge `e_k` on the end
+    /// face `F` goes; `F`'s edge `N` at its far vertex `W` re-ends where the cut crosses it,
+    /// `Q`; `N` from `W` to `Q` closes the face beyond's gap and the spoke line from the
+    /// run-out rail's end `R` to `W` the support's; and the new face on `F`'s surface, its
+    /// sides swapped, is bounded by the cut from `Q` to `R`, the spoke and `N`'s piece,
+    /// counter-clockwise in its uv.
+    fn add_spoke(
+        &mut self,
+        (v, f, s, cut, on_f): &SpokeEnd,
+        faces: &mut Vec<FaceId>,
+        edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let (v, f, at) = (*v, *f, s.0);
+        let bad = InsertError::Rib { vertex: v };
+        let sk = self
+            .draft
+            .edge(at.edge)
+            .ok_or_else(|| bad.clone())?
+            .fins()
+            .map(|g| g.face)
+            .find(|g| *g != f)
+            .ok_or_else(|| bad.clone())?;
+        for g in [sk, f] {
+            self.draft
+                .edit_face(g, |rec| {
+                    for l in &mut rec.loops {
+                        l.uses.retain(|u| u.edge != at.edge);
+                    }
+                })
+                .ok_or(InsertError::Loop { face: g })?;
+        }
+        self.draft.remove_edge(at.edge);
+        self.reend(at.across, at.far, v, budget)?;
+        let cut_geom = self
+            .draft
+            .edge(*cut)
+            .ok_or_else(|| bad.clone())?
+            .geometry()
+            .clone();
+        let EdgeShape::Curve {
+            interval: cut_over, ..
+        } = cut_geom.shape
+        else {
+            return Err(bad);
+        };
+        let point = |id: VertexId| self.draft.vertex(id).map(scx_brep::Vertex::point);
+        let [a, b] = cut_geom.ends;
+        let (pa, pb) = (
+            point(a).ok_or_else(|| bad.clone())?,
+            point(b).ok_or_else(|| bad.clone())?,
+        );
+        let (r, q) = if (pa - at.end).length() <= (pb - at.end).length() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let n_ends = self.draft.edge(at.across).map(scx_brep::Edge::ends);
+        if !n_ends.is_some_and(|e| e.contains(&q)) {
+            return Err(bad);
+        }
+        let w = at.far;
+        let rec = self
+            .draft
+            .face(f)
+            .ok_or(InsertError::Loop { face: f })?
+            .record()
+            .clone();
+        let plane = rec.surface.clone();
+        let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| bad.clone())?;
+        let mut pieces = vec![(*cut, [a, b], on_f.clone(), cut_over)];
+        // N's piece from W to Q in the face beyond, then the spoke from R to W in the support
+        let pw = point(w).ok_or_else(|| bad.clone())?;
+        let (pq, pr) = if r == a { (pb, pa) } else { (pa, pb) };
+        for (from, to, ends, host) in [(w, q, (pw, pq), at.beyond), (r, w, (pr, pw), sk)] {
+            let line = Line::through(ends.0, ends.1)
+                .map(Curve::Line)
+                .map_err(|_| bad.clone())?;
+            let id = self.draft.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: line.clone(),
+                    interval: unit,
+                },
+                [from, to],
+            ))?;
+            self.draft.derive(id, Origin::Vertex(v))?;
+            let surface = self
+                .draft
+                .face(host)
+                .ok_or(InsertError::Loop { face: host })?
+                .record()
+                .surface
+                .clone();
+            let on_host = pcurve_of(&line, &surface, unit, self.res)
+                .map_err(|_| InsertError::Loop { face: host })?;
+            self.close_gap(host, id, on_host, unit)?;
+            let on_new = pcurve_of(&line, &plane, unit, self.res)
+                .map_err(|_| InsertError::Loop { face: f })?;
+            pieces.push((id, [from, to], on_new, unit));
+            edges.push(id);
+            faces.push(host);
+        }
+        // the cut, then the edges on from its end back to its start
+        let mut uses = Vec::with_capacity(3);
+        let mut here = None;
+        while !pieces.is_empty() {
+            let k = match here {
+                None => 0,
+                Some(p) => pieces
+                    .iter()
+                    .position(|(_, ends, ..)| ends.contains(&p))
+                    .ok_or_else(|| bad.clone())?,
+            };
+            let (id, [s0, s1], pc, interval) = pieces.swap_remove(k);
+            let sense = if here.is_none_or(|p| p == s0) {
+                here = Some(s1);
+                Sense::Forward
+            } else {
+                here = Some(s0);
+                Sense::Reversed
+            };
+            uses.push(EdgeUse::new(
+                id,
+                sense,
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                },
+            ));
+        }
+        if here != Some(a) {
+            return Err(bad);
+        }
+        turn_outer(&mut uses, &plane, f)?;
+        let [front, back] = rec.sides;
+        let id = self.draft.add_face(FaceRecord::new(
+            plane,
+            [back, front],
+            vec![LoopRecord::new(uses)],
+        ))?;
+        self.draft.derive(id, Origin::Vertex(v))?;
+        faces.extend([id, f]);
+        Ok(())
     }
 
     /// The new vertex at old vertex `at`'s corner within the reach of `p`, else a new one;

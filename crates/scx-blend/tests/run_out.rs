@@ -32,7 +32,6 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -201,14 +200,15 @@ fn poly(pts: &[(f64, f64)]) -> Vec<Segment> {
 }
 
 /// The pin's `round_end_past_side_edge.rs` blocks: a step (the profile below, 20 deep) whose
-/// raised top-front edge is rounded `r`, and the same with its lower part sheared. At the
-/// step the end face is the riser, whose side edge on the front face is 2 long: a round of
-/// `r <= 2` crosses it (the cliff's cut, volume `8800 - 20 r^2 (1 - pi/4)`), and a larger
-/// one's front rail crosses only that edge's line, below its end, where the cut would need a
-/// face of its own across the lower part (research 80 `BL35` Open). That is refused by name
-/// (`geom_run_out`), never trimmed to a point off the edge.
+/// raised top-front edge is rounded `r`, and the same with its lower part sheared (its left
+/// end then the plane `x + y = 12` and its riser `x + y = 32`). At the step the end face is
+/// the riser, whose side edge on the front face is 2 long: a round of `r <= 2` crosses it
+/// (the cliff's cut), and a larger one's front rail crosses only that edge's line, below its
+/// end, where the cut beyond the lower top is a face of its own on the riser's plane (row
+/// `BL35s`, the spoke end). Either way the round removes its section `A = (1 - pi/4) r^2`
+/// between two parallel end planes 20 apart: `20 A`.
 #[test]
-fn a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_is_refused() {
+fn a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_grows_the_end_face() {
     let step = [
         (0.0, 0.0),
         (40.0, 0.0),
@@ -234,15 +234,13 @@ fn a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_is_refused() {
                 size: Size::Radius(mm(r)),
                 section: Section::Circle,
             };
-            if r <= 2.0 {
-                let want = 8800.0 - 20.0 * r * r * (1.0 - FRAC_PI_4);
-                let got = vol(&twice(&b, &[ask]));
-                assert!((got - want).abs() <= 1e-9 * want, "r {r}: {got} vs {want}");
-            } else {
-                let err = run(&b, &[ask]).expect_err("built");
-                assert_eq!(err.name(), "geom_run_out", "r {r}: {err}");
-                assert_eq!(err.kind(), ErrorKind::Unsupported, "r {r}");
-            }
+            let before = vol(&b);
+            let want = 20.0 * r * r * (1.0 - FRAC_PI_4);
+            let got = before - vol(&twice(&b, &[ask]));
+            assert!(
+                (got - want).abs() <= 1e-9 * before,
+                "r {r}: {got} vs {want}"
+            );
         }
     }
 }
