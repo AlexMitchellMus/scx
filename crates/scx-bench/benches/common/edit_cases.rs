@@ -1390,21 +1390,39 @@ fn pipe_on_cube_edges(doc: Document) -> Result<Brep, String> {
     )
 }
 
+/// A quarter turn of radius 30 about z from angle `from` (radians from x) through `angle`.
+fn bend30(from: f64, angle: f64) -> Piece {
+    let (s, c) = from.sin_cos();
+    Piece::Arc {
+        centre: XP3::new(0.0, 0.0, 0.0),
+        axis: XV3::new(0.0, 0.0, 1.0).normalized().expect("unit"),
+        start: XP3::new(30.0 * c, 30.0 * s, 0.0),
+        angle,
+    }
+}
+
 fn narrowing_bend(doc: Document) -> Result<Brep, String> {
-    let (outer, holes) = {
-        let sq =
-            |c: f64, h: f64| -> Vec<Pt2> { vec![[c - h, -h], [c + h, -h], [c + h, h], [c - h, h]] };
-        (segs(&sq(0.0, 9.0)), vec![segs(&sq(0.0, 7.0))])
+    // The wall stays 2 thick, so the outside and the hole narrow by different laws: the
+    // outside's half-width 9 -> 6 over the quarter turn, the hole's 7 -> 4, the hole carried
+    // 6 degrees past each end at the same rate (half-width 7.2 -> 3.8) and subtracted.
+    let along = |half: f64, scale: f64, from: f64, angle: f64| -> Result<Brep, String> {
+        let r = region(segs(&square_at(half)), Vec::new(), doc)?;
+        let (s, c) = from.sin_cos();
+        let start = frm([30.0 * c, 30.0 * s, 0.0], [-s, c, 0.0], [c, s, 0.0])?;
+        let path =
+            Path::new(&[bend30(from, angle)], doc.resolution()).map_err(|e| deep_name(&e))?;
+        let shaped = PathFrame::Shaped(scx_make::Shape {
+            end_scale: scale,
+            ..scx_make::Shape::PLAIN
+        });
+        sweep(&r, &start, &path, &shaped, &doc)
+            .map(|m| m.body)
+            .map_err(|e| deep_name(&e))
     };
-    let r = region(outer, holes, doc)?;
-    let path = Path::new(&[z_arc(90.0)], doc.resolution()).map_err(|e| deep_name(&e))?;
-    let shaped = PathFrame::Shaped(scx_make::Shape {
-        end_scale: 6.0 / 9.0,
-        ..scx_make::Shape::PLAIN
-    });
-    sweep(&r, &arc_start()?, &path, &shaped, &doc)
-        .map(|m| m.body)
-        .map_err(|e| deep_name(&e))
+    let six = 6.0_f64.to_radians();
+    let outer = along(9.0, 6.0 / 9.0, 0.0, PI / 2.0)?;
+    let hole = along(7.2, 3.8 / 7.2, -six, PI / 2.0 + 2.0 * six)?;
+    boolean_of(&outer, &hole, Op::Difference, doc)
 }
 
 fn twisted_duct(doc: Document) -> Result<Brep, String> {

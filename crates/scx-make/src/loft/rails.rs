@@ -550,7 +550,7 @@ mod tests {
             n: Vec3::Z,
             pieces: vec![arc(0.0, q), arc(q, 0.5 * q), arc(1.5 * q, 2.5 * q)],
         };
-        let curve = curves(core::slice::from_ref(&placed))
+        let curve = curves(core::slice::from_ref(&placed), None)
             .unwrap()
             .curve(0)
             .unwrap();
