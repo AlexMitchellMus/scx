@@ -13259,6 +13259,134 @@ built" and "80 SE1a as built".
   its seam matters. Build it with the first case that needs it.
 - 12060's circular-shoulder pair (two tangent walls) and 12034 still name `BL12`.
 
+## BL7r as built (12-01)
+
+Row BL7r (the ID BL7p was already taken, so this task runs as BL7r). It ports the pin's way of
+cutting an end rib where the certified cut finds none: the 18 fillets cases refused as
+`BL7n: geom_rib_trace` (11) and `BL7n: geom_rib_needs_general` (7). It lands under the Sampled
+tier (04 §1, 12-01; 80 UK1 as built) and is merged on top of UK1.
+
+**What the pin does.** When its general surface intersection does not return a piece through
+both rail ends, the pin traces the rib between the two known end points
+(`two_pnts_intersection`, over `point_based_surface_intersect`). The tracer steps along
+`n_A × n_B`, pulls each step back onto both surfaces by Newton iteration, and halves the step
+until the chord stays on both surfaces. The result is a sampled polyline with its pcurves. It
+carries no certificate.
+
+**What landed.**
+- `scx_blend::rib_march` (new, crate-private): `between(a, b, dom, ends, tol, reach, budget,
+  stop) -> Result<Marched, Miss>`. This is the pin's two-point march rewritten in scx idiom:
+  - the predictor runs along `n_A × n_B`;
+  - the corrector is Newton on `A(uv_A) = B(uv_B)` plus the plane `(A - q)·t = 0`, a 4x4 solve;
+  - a step is halved until its chord midpoint is within `tol` of both surfaces and the tangent
+    turns by less than 0.1 rad.
+  - It refuses (`Miss::Declined`):
+    - at a tangent point (`|n_A × n_B| < 1e-3`);
+    - when the step falls below `tol`;
+    - when the run grows past 8 times the chord;
+    - when either end does not correct onto the cut within `reach`.
+  - It spends the caller's `Budget` and honours its `Stop`.
+  - It returns a degree-1 curve on chord length, degree-1 pcurves on both surfaces, and the
+    largest gap it measured.
+- `geom.rs` `cut_between`: the certified cut (`cut_through`, the former body, unchanged) runs
+  first. Only its `RibTrace`/`RibNeedsGeneral` refusals fall through to `marched_rib`. A
+  declined march keeps the certified cut's refusal by name.
+  - This is one implementation per case: the march runs only where no certified rib exists.
+- `Rib` gains `sampled: Option<Arc<Recorded>>`:
+  - `None` on every certified rib;
+  - on a marched rib, `Recorded { acc: gap, basis: Basis::Sampled { owed: Owed::RibTrace } }`.
+  - insert's `sampled()` puts that record on the rib's edge (both the `Cut` and shared-rib
+    paths). UK1's `sampled_warnings` then reports it, and the count lands
+    `built sampled pin=built owed=RibTrace`.
+- The proof it owes (`Owed::RibTrace`): a Krawczyk box per station and a bound per span. This
+  runs on the same code path as the march, replacing its corrector and chord test, so the
+  certified rib takes the march's stations.
+
+**Nets are held.** On a NURBS (net) blend surface the march builds a rib, but the pieces after
+it do not yet hold. BL7q's held finding is the same: chamfer-slot#25 fell to a failed
+`blend_rib` and cov-junction#3 to `blend_too_large`, both worse than main. So `marched_rib`
+returns no rib for `Surface::Nurbs` and the case keeps its refusal. The only net the march
+built to truth (2708 curvature-continuous) stays refused with it.
+
+**Rows moved** (fillets_count.txt, all `unsupported - pin=built BL7n: ...` to
+`built sampled pin=built owed=RibTrace`). Each meets its truth, or the pin's mass where it has
+no truth:
+- 1207-fillet-concave-arc-at-boss#3
+- 1207-fillet-straight-edge-ending-on-boss#3
+- 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12
+- 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12
+- every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3
+- every-block-cylinder-crease-concave-arc-r2#3
+
+One more row changed text without changing its class: in 851-fillet-arc-then-top-front#3
+(`input -`, the Unfinished dump), two certified pcurve bounds moved by under 2%. That case
+reaches the cut; the likely cause is the declined march spending budget there, so the
+certifier's later subdivision sees less budget (not traced further).
+
+**Still refused by name (13).**
+- Tangent start (the march declines at `|n_A × n_B|` below 1e-3, as it should, since the
+  pin's tracer is unsound there):
+  - every-block-cylinder-tangent;
+  - report-bar-top-running-tangent;
+  - report-peg-step;
+  - 1207-bar-top-and-boss.
+- Tangent end: both report-concave rows, which the pin builds to truth.
+- Nets (held, above):
+  - 2708;
+  - every-block curvature#3;
+  - 16654-tube-joint;
+  - 4143;
+  - chamfer-slot#25;
+  - cov-junction#3.
+- 12060-round-closed-shoulder#0: declined.
+
+The tangent cases need BL52b's certified tangent-end algorithm, not the pin's tracer.
+
+**Decision (proposed ruling): put the march in scx-blend, not scx-ssi.**
+- For:
+  - It is a two-point rib march with blend-specific reach and end handling.
+  - scx-ssi is unchanged, so its dependents need no re-gate.
+  - It stays private until its proof lands.
+- Against: a general two-point marcher would serve SSI too.
+- Adversarial check: when the Krawczyk proof lands, the certified marcher belongs in scx-ssi
+  beside `general`. Moving it then costs one module, and no public API is fixed now.
+
+**Tests added** (`rib_march.rs`, each well under 1 s):
+- `tilted_plane_across_a_cylinder_marches_the_ellipse_arc`: the march of the cut by a tilted
+  plane across an r=2 cylinder, between ±60°. Every station lies on both surfaces within `tol`,
+  and both ends are met.
+- `a_tangent_plane_is_declined`.
+- `an_end_off_the_cut_is_declined`.
+
+None removed or weakened.
+
+**Checks.**
+- fmt: clean.
+- clippy -p scx-blend --all-targets -D warnings: clean.
+- xtask lint: passed.
+- Full nextest of scx-blend: 307 passed.
+- Full nextest of scx-difftest: 568 passed.
+- Fillets re-bless: 7 rows.
+- `xtask sampled-ledger`: 1 site, 6 cases.
+- scx-ssi was not touched, so no dependent re-gate was needed.
+
+**Work counts.** Measured as instructions:u on one pinned core, filtered to each touched case,
+twice each, main 5f2abc5f against the branch (side channel, not committed). Each run carries
+about 218.6M of fixed corpus load.
+- Built rows: about +0.20M each (drum ×2, every-block no-tangent-chain). This is the march
+  plus the blend now built past the cut, where main refused.
+- Cases where the march is tried and declined: about +0.20M each (every-block tangent,
+  report-bar-top tangent, report-concave solver-residues, chamfer-slot#25, every-block
+  curvature).
+- Remaining touched cases: -0.03M to -0.06M. This is the build-to-build offset; on those cases
+  the cut refuses before the march or the net check returns at once.
+- Untouched paths do no added work: the march runs only after a certified-cut refusal.
+
+**Open.**
+- The `RibTrace` proof.
+- Releasing nets once BL7q's downstream refusals are fixed.
+- The tangent-end cases (BL52b).
+
 ## BL35m as built (12-01)
 
 **Task.** Row BL35m (proposed in 80 BL35j as built): port the pin's `blend_corner::mixed` in scx idiom, with a three-part certificate (each patch's Bézier hull inside the walls' half-spaces and the box, a bound on the G1 defect across its seams, room for the trimmed blends), so the 7 t_fillets calls refused as `blend_rails_cross` build. **This is a first sub-step, handed back at the time box:** the corner's six vertices and the room part of the certificate. Nothing calls it yet, so every call keeps main's outcome.
@@ -13743,6 +13871,105 @@ the trial. The trial and both probes are reverted. No other check was run, since
 **Sources.** The pin's `blend/fillet_executive/session/trim_at_creases.rs` and
 `blend/fillet_overflow.rs` (read for the order of work and its size). The case files' own
 methods (the truth's definition of each body). "80 BL36c, BL36d, BL36e, BL16n as built".
+## UK1 as built (12-01)
+
+The Sampled tier of 04 §1 (12-01, "ported pin methods may merge before their proof, as
+Sampled"). It adds no sampled port: no code in the tree builds a Sampled record, so the ledger
+is empty. A test-only producer (`crates/scx-brep/tests/sampled.rs`) proves the plumbing.
+
+**What landed.**
+- `scx_num::cert::Basis::Sampled { owed: Owed }`. It is never a bound: the record's `acc` is what
+  the port measured, not a guarantee. `Owed` is a closed enum of named missing proofs:
+  `RibTrace`, `OverflowNotLine`, `SetbackNotPlanar`, `TraceAtSeam` and `RailsCross`, each
+  documented with the step it stands for. `Owed::pin_method()` names the pin method each one
+  stands in for. `Basis::join` combines two bases: Sampled dominates, and of two Sampled the
+  lesser `Owed` wins (a deterministic pick).
+- Wire: `BasisKind::Sampled = 4` (`sampled`), then an `OwedKind` tag (`rib_trace`, ...), so a
+  record reads `... sampled rib_trace`. Round trips are tested for every kind, and an unknown
+  word is refused as `BadToken { expected: "owed" }`.
+- Content hash: the Sampled basis and its owed kind are part of an entity's content. A memo
+  keyed on content therefore replays a Sampled result as Sampled and never shares a key with a
+  bound.
+- Propagation: heal's `larger()` joins the two bases; scx-deform's `widened()` keeps Sampled
+  rather than turning it into Measured; scale and transform already keep the basis. Unproven
+  and Measured are unchanged.
+- Warning: `WarningKind::Sampled { owed }`. `scx_brep::op::sampled_warnings(&Brep)` gives one
+  warning per Sampled edge (its own record or any use's bound, least owed) and per Sampled
+  vertex, in entity order. scx-blend's insert puts these warnings in its `Report`. Nothing is
+  added when the body has no Sampled record: one pass over the edges and vertices per blend
+  call, against the blend itself.
+- Count files: t_fillets lands `key built sampled pin=<cat> owed=<Kind>`; t_blend_replay lands
+  `key built sampled owed=<Kind>`; t_booleans lands `key built sampled owed=<Kind> pin=<cat>`.
+  - A Sampled build passes only on its truth. Where the case has no closed form, it passes on
+    the pin's mass instead (volume within 1e-6 relative, `tests/diff/sampled.rs`).
+  - Otherwise it lands `MISSED`, `differs` or `differs sampled`, which fails the run.
+  - Sampled ranks below a certified build, so a certified call that turns Sampled fails the
+    gate.
+- `cargo xtask sampled-ledger [--check]`.
+  - It greps `owed: Owed::<Kind>` in `crates/*/src`, skipping comments, test modules and
+    cert.rs, and greps `built sampled ... owed=<Kind>` rows in `*_count.txt`.
+  - It writes the table into 05 §7, between the markers.
+  - A count row whose kind has no site is an error.
+  - `--check` is a lint only, kept out of the gate by the docs-drift rule.
+
+- Transform and deform no longer drop a Sampled record that falls within the resolution,
+  because a dropped record would read as a bound. Other records are handled as before.
+- Cost: a full t_fillets run on one pinned core, `instructions:u`, main against the branch,
+  alternated twice. main took 6.4918e12 and 6.4924e12; the branch took 6.4923e12 and 6.4922e12.
+  The difference is within the run-to-run noise (+0.004% or less).
+- The full scx-difftest passes: 568 tests, with no count row changed.
+
+**How a builder marks a sampled port.**
+1. Build the port as usual: scx types and idiom, typed refusals for what it can't build.
+2. Where it records the result's accuracy, write the literal
+   `Basis::Sampled { owed: Owed::<Kind> }` at that site, choosing the kind that names the proof
+   step it skips. If no kind fits, add a variant to `Owed` with a doc comment naming the
+   missing proof step and its pin method, plus its wire word in scx-record's `OwedKind`. Never
+   reuse a kind for a different proof.
+3. Re-bless the affected count rows. They read `built sampled ... owed=<Kind>` and must meet
+   truth or the pin's mass.
+4. Run `cargo xtask sampled-ledger` and commit 05's block.
+5. When the proof lands, replace the literal with the certified basis. The rows then rise to
+   `built truth` / `Met`, the ledger row disappears, and nothing else changes: one
+   implementation per case.
+
+**Decisions** (proposed coordinator rulings):
+- *The warning carries only the owed kind; the method comes from `Owed::pin_method()`.*
+  - For: a single source, no strings in the type, and the wire and record stay small.
+  - Against: two ports owing the same proof in different pin methods would name one method.
+  - Adversarial check: a new port with a shared reason adds a variant, which the guide above
+    requires; the ledger's site column names the code exactly either way.
+- *Sampled dominates in `join`.*
+  - For: an op reading a Sampled entity can't claim more than it read.
+  - Against: a certified re-derivation downstream could have earned a bound. That op then
+    writes a fresh record and doesn't join, so the rule doesn't stop it.
+- *Count line layouts keep each file's existing column order*, with owed in the cause slot
+  (fillets) or right after `sampled`.
+  - For: the blessed parsers read only their first words, so no existing row changes.
+  - Against: the three files differ slightly, so the ledger finds `owed=` by word, not by
+    position.
+- *Pin mass for truthless cases, at 1e-6.* This is the booleans count's existing `built pin`
+  rule, so a Sampled build is held to the same bar as any build with no closed form.
+
+**Tests added.**
+- scx-num: `sampled_dominates_a_join_and_names_its_proof`.
+- scx-record: `sampled_records_round_trip_with_their_owed_proof`.
+- scx-brep `tests/sampled.rs`:
+  - `a_sampled_result_warns_by_entity_naming_its_owed_proof`;
+  - `a_sampled_record_is_part_of_the_content_a_cache_keys_on`;
+  - `a_transform_carries_sampled_never_a_bound`.
+- scx-difftest: `a_sampled_build_passes_only_on_its_truth_or_the_pin_s_mass`.
+- xtask: `a_site_and_its_cases_render_one_row` and `ident_stops_at_the_kind`.
+
+No test was removed or weakened.
+
+**Open.**
+- Surfaces carry no record. A boolean or offset that cuts new edges across a face bounded by
+  Sampled uses doesn't mark those edges Sampled. This must be settled before the first port
+  that builds faces is consumed downstream.
+- The other count files (offset, chamfer and the rest) have no Sampled outcome yet. They gain
+  one the same way when a port lands in their family.
+
 
 ## BL16r as built (12-01)
 

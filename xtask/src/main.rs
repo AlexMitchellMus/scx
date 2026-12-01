@@ -56,6 +56,10 @@
 //!
 //! - `api [--check | --snippets]`: the public API reference, `docs/api/` and the index in
 //!   `docs/11-api.md`, generated between markers from the library sources (`api.rs`).
+//! - `sampled-ledger [--check]`: the Sampled tier's ledger (04 §1, 12-01), every site building
+//!   a `Basis::Sampled` and every `built sampled` count row, by owed proof, generated between
+//!   markers in `docs/05-status.md` (`ledger.rs`). `--check` is a lint, not part of `lint` or
+//!   the gate.
 //!
 //! The manifests are read line by line, which is enough for the plain manifests this
 //! repository writes. The one dependency is `syn` (with `proc-macro2` and `quote`), for `api`,
@@ -64,6 +68,7 @@
 mod api;
 mod corpus;
 mod json;
+mod ledger;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -97,7 +102,8 @@ fn main() -> ExitCode {
         Some("bench") => bench(&root),
         Some("corpus") => corpus::run(&root, args.get(1..).unwrap_or(&[])),
         Some("api") => api::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets]>".to_string()),
+        Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
+        _ => Err("usage: cargo xtask <layers | headers | pin | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check]>".to_string()),
     };
     match result {
         Ok(msg) => {

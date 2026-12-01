@@ -2345,6 +2345,7 @@ pub(crate) fn rib_on(
         over,
         on_blend: pcurve_of(curve, &f.surface, over, res).map_err(CornerError::Pcurve)?,
         on_face: None,
+        sampled: None,
     })
 }
 
