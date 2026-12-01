@@ -10972,12 +10972,23 @@ Wip, time-boxed (1.5 h). One change, in `scx-surface`'s gap search on a NURBS su
 form `C''(m) + C'''(i)(i - m)` (mean value theorem, coordinate by coordinate). The piece is one
 rational or polynomial piece of the row, so `C''` is smooth there. The enclosure only ever narrows
 (it is a meet of two sound enclosures), so no bound is less sound.
-- Elliptic hole rim (chamfer): 121,118 -> 71,586 points.
+- Elliptic hole rim (chamfer, bbench): 121,118 -> 71,586 points.
+- t_fillets + replay, the same 19 calls, one host (probe on `within`, not committed): 872,712 -> 775,836
+  points (-11 %). The two largest calls (286,755 and 313,654 points, a row over [0, 57.3]) are
+  unchanged; the cut is in the other 17 (272,303 -> 175,427).
+- Search seconds over those calls: 24.5 s on main against 37.3 s on the branch, and t_fillets wall time
+  122.8 s against 241.9 s. The branch run had load average 55-61 against 25 for main's, and the two
+  calls whose points did not change ran 60 % slower, so the load explains most of the gap. A fair
+  timing is still owed. Each piece now pays two more jet evaluations, so a call whose points do not
+  drop costs a little more.
 - An exact Taylor expansion per span (polynomial rows only) changed nothing on these rows (left out).
+- Test: `a_rows_second_derivative_about_its_middle_is_narrower_and_still_encloses_it` (scx-surface
+  gap tests). On a piece a tenth of a span of a 200-span cubic row far from the origin, it checks that
+  the centred `C''` lies inside the basis form, is at least ten times narrower, and holds `C''` sampled
+  at 11 points.
 
 **Open.**
 - The tee's cost is on a cylinder support (`PcurveField` through `chart::self_gap`), not this path:
   not addressed.
-- The full t_fillets/bbench before/after table, the dependent suites (scx-boolean, scx-make,
-  scx-offset, scx-difftest in full), and a test pinning the narrower enclosure are to do.
+- The two largest t_fillets calls do not narrow; why is not yet known.
 - The same centred form for `S(p)''` and for the `vector_bound` of other fields is untried.
