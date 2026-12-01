@@ -30,6 +30,15 @@ impl FaceRecord {
         b.is_decided().then(|| b.is_bounded_region())
     }
 
+    /// Where `p` lies against the region the record's loops bound in uv, as
+    /// [`Face::contains_uv`] answers it for a face of a body; for a record in no body, such
+    /// as one loop being nested while a face is traced. The boundary tree is filled on
+    /// first read.
+    #[must_use]
+    pub fn contains_uv(&self, p: Point2) -> Option<UvSide> {
+        Boundary::of(self).side(self, p)
+    }
+
     /// The extent the face's region actually reaches in uv, where its loops bound it from
     /// outside: the box of its loops' points and pcurves, each side a coordinate of a point
     /// on them, within a tolerance of `1e-12` times the uv box's largest coordinate (at

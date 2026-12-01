@@ -32,13 +32,13 @@ use scx_testkit::bodies::made::torus;
 use super::face_face::{X, Z, ball, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, near, op, volume};
 use super::{cuboid, pt};
-use crate::{BooleanError, BooleanOp, BooleanUnsupported};
+use crate::BooleanOp;
 
 fn sphere_v(r: f64) -> f64 {
     4.0 / 3.0 * PI * r * r * r
 }
 
-fn ring(major: f64, minor: f64, doc: Document) -> Brep {
+pub(super) fn ring(major: f64, minor: f64, doc: Document) -> Brep {
     let frame = Frame::new(
         pt([0.0; 3]),
         Vec3::new(0.0, 0.0, 1.0),
@@ -77,18 +77,6 @@ fn touched(c: &Point, doc: Document) {
         .filter(|e| e.start().id() == e.end().id() && e.fins().len() == 1)
         .count();
     assert!(points >= 1, "{}: no point loop", c.name);
-}
-
-pub(super) fn non_manifold(a: &Brep, b: &Brep, which: BooleanOp, doc: Document, name: &str) {
-    let e = op(a, b, which, doc).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BooleanError::Unsupported(BooleanUnsupported::NonManifold { .. })
-        ),
-        "{name} {which:?}: {e:?}"
-    );
-    assert_eq!(e.name(), "non_manifold", "{name}");
 }
 
 /// The Boolean's result, checked. A body with no face is the empty result (the contract

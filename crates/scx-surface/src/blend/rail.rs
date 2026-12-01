@@ -39,6 +39,7 @@ use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 
 use super::net::{K, feet_coefficients};
 use super::station::{self, Over};
@@ -294,6 +295,57 @@ impl std::error::Error for RailError {}
 
 fn at4<T: Copy + Default>(x: [T; 4], i: usize) -> T {
     x.get(i).copied().unwrap_or_default()
+}
+
+/// A knot line of one support's NURBS surface, which a rail may cross: the support (`0`
+/// or `1`), the parameter it fixes and its value. A support's patches are read one
+/// polynomial piece at a time, so a rail crossing a line `C0` (or of any continuity) needs
+/// its crossing proved across both pieces ([`Blend::knot_crossing`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KnotLine {
+    /// The support whose surface the line is on.
+    pub support: usize,
+    /// The parameter the line fixes: `U` for the line `u = knot`.
+    pub axis: ParamAxis,
+    /// The knot.
+    pub knot: f64,
+}
+
+/// Where the rails cross a [`KnotLine`], proved by Krawczyk's test on the pinned system
+/// (research 80, `BL45b`, `BL45c`): the station's equations with the line's support's
+/// foot held on the line, unknowns the spine parameter and the three other feet's
+/// parameters. That support's jets there are the hull of its two pieces' (its normal
+/// narrowed to the arc between theirs), so the boxes hold every crossing of every surface
+/// between the pieces: one point where the line is smooth, and across a `C0` line the
+/// short run of stations whose foot rests on the crease.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KnotCrossing {
+    /// The crossing's spine parameters.
+    pub t: Ivl,
+    /// The feet's parameters `u1, v1, u2, v2` there, the line's the knot exactly.
+    pub x: [Ivl; 4],
+}
+
+impl Blend {
+    /// The rails' crossing of `line` near the station `s` ([`KnotCrossing`]): Newton's
+    /// root of the pinned system from `s`, then Krawczyk's test about it.
+    ///
+    /// # Errors
+    ///
+    /// [`RailError::KnotLine`] where a box the test tried met another knot line, and
+    /// [`RailError::NoBox`] where the support is not `0` or `1`, Newton does not
+    /// converge, or the test does not prove a box (the foot rests on the line for a run
+    /// too long for one box, as on a sharp convex crease); both at `s`'s parameter.
+    pub fn knot_crossing(&self, line: KnotLine, s: &Station) -> Result<KnotCrossing, RailError> {
+        let t = s.t();
+        if line.support > 1 || !line.knot.is_finite() {
+            return Err(RailError::NoBox { t: [t, t] });
+        }
+        station::pinned_over(self, line, t, station_x(s)).map_err(|miss| match miss {
+            station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
+            station::Miss::NoBox => RailError::NoBox { t: [t, t] },
+        })
+    }
 }
 
 fn station_x(s: &Station) -> [f64; 4] {

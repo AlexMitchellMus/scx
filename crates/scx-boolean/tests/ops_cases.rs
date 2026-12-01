@@ -27,7 +27,7 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Axis, Point3, Vec3};
 use scx_testkit::bodies::made::{block, cone, cylinder, sphere};
 
 fn mm(v: f64) -> Length {
@@ -130,6 +130,30 @@ impl Log {
         );
     }
 
+    /// The refusals seen are exactly `want`, and the defects exactly `known`: each a case's
+    /// label and the defect's name, the work each still waits on named where the test lists
+    /// it. A defect cleared fails the list as surely as a new one, so the list only shrinks.
+    fn expect_known(self, want: &[&str], known: &[(&str, &str)]) {
+        let (defects, refused): (Vec<_>, Vec<_>) =
+            self.0.into_iter().partition(|r| r.contains(": DEFECT"));
+        let mut seen: Vec<String> = defects
+            .iter()
+            .map(|d| {
+                let (case, defect) = d.split_once(": DEFECT Defect(").unwrap_or((d, ""));
+                let name = defect.split([' ', '(', ')']).next().unwrap_or("");
+                format!("{case}: {name}")
+            })
+            .collect();
+        seen.sort();
+        let mut listed: Vec<String> = known.iter().map(|(c, n)| format!("{c}: {n}")).collect();
+        listed.sort();
+        assert_eq!(
+            seen, listed,
+            "defects seen, against defects known: {defects:#?}"
+        );
+        Self(refused).expect(want, true);
+    }
+
     /// The refusals seen are exactly `want`. A `DEFECT` (the method's own failure, never a
     /// stated refusal) is a failure only when `strict`; the whole-case tests that set it are
     /// `#[ignore]`d with their cause.
@@ -156,6 +180,33 @@ fn volume(body: &Brep) -> f64 {
     )
     .unwrap()
     .value
+}
+
+/// The default resolution: the coincidence reach of made operands.
+const REACH: f64 = 1e-5;
+
+/// The area of `body`'s boundary.
+fn area(body: &Brep) -> f64 {
+    scx_mass::area(
+        body,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The faces of `body` flat in the plane z = `z0` (by their boxes).
+fn flat_at(body: &Brep, z0: f64) -> usize {
+    body.faces()
+        .filter_map(scx_brep::Face::bounding_box)
+        .filter(|b| {
+            b.max_at(Axis::Z) - b.min_at(Axis::Z) < 1e-3
+                && (0.5 * (b.max_at(Axis::Z) + b.min_at(Axis::Z)) - z0).abs() < 1e-3
+        })
+        .count()
 }
 
 fn near(got: f64, want: f64) -> bool {
@@ -291,34 +342,38 @@ fn a_block_on_a_void_is_kept_out_by_a_difference_and_shares_nothing_with_it() {
 }
 
 /// A cylinder cavity whose side touches the block's y = 5 wall along a line (and the x = 25 wall
-/// too, in the second cut): the contact leaves a slit in the wall, and the cavity's shell lies
-/// inside the block's, so both bound the one solid: its outer shell and a void.
+/// too, in the second cut): the contact is a slit in the wall (`BO31b`), an edge of four fins
+/// that joins the cavity's faces to the block's in one shell of the one solid, with the
+/// cavity a void region of its own.
 #[test]
 fn a_cavity_touching_the_outside_along_a_line_is_one_solid_with_a_void() {
     let mut log = Log::default();
-    for base in [[30.0, 7.5, 22.5], [27.5, 7.5, 22.5]] {
+    for (base, touches) in [([30.0, 7.5, 22.5], 1), ([27.5, 7.5, 22.5], 2)] {
         let b = blk([25.0, 5.0, 12.5], [20.0, 30.0, 22.5]);
         let cavity = cyl(base, 2.5, 10.0);
         let label = format!("{base:?}");
         if let Some(d) = log.ans(&label, &b, &cavity, BooleanOp::Subtract) {
             let want = 20.0 * 30.0 * 22.5 - PI * 2.5 * 2.5 * 10.0;
             one_solid_of(&d, want, &label);
-            assert_eq!(shells(&d), 2, "{label}: an outer shell and a void");
+            // The solid's boundary is one shell, joined through the edge of four fins; the
+            // void is a region of its own, apart from the outside but for the line.
+            assert_eq!(shells(&d), 1, "{label}: one shell, joined at the line");
+            let voids = d
+                .regions()
+                .filter(|r| !r.is_solid() && !r.is_outside())
+                .count();
+            assert_eq!(voids, 1, "{label}: a void");
+            let fours = d.edges().filter(|e| e.fins().len() == 4).count();
+            assert_eq!(fours, touches, "{label}: edges of four fins");
         }
         // The cavity is inside the block: their common part is the cavity.
         if let Some(back) = log.ans(&label, &cavity, &b, BooleanOp::Intersect) {
             assert!(near(volume(&back), PI * 2.5 * 2.5 * 10.0), "{label}");
         }
     }
-    log.expect(&CAVITY_REFUSED, true);
+    // Both were `NonManifold` before BO31b (a tangent line ending inside a kept face).
+    log.expect(&[], true);
 }
-
-/// Both cavities answer `Unsupported(NonManifold)` today: the cavity's side meets the wall in a
-/// tangent line that ends inside a kept face.
-const CAVITY_REFUSED: [&str; 2] = [
-    "[27.5, 7.5, 22.5] Subtract: non_manifold",
-    "[30.0, 7.5, 22.5] Subtract: non_manifold",
-];
 
 /// Two solids touching along a line at 1 to 1000 times the size, whose faces leave the line
 /// together and part as the square of the distance over the radius.
@@ -355,20 +410,10 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(strict: b
     log.expect(&REST_REFUSED, strict);
 }
 
-/// The union is non-manifold at every size (the touch is a line, whatever the scale); the
-/// intersections are empty.
-const REST_REFUSED: [&str; 10] = [
-    "k 1 order 0 Union: non_manifold",
-    "k 1 order 1 Union: non_manifold",
-    "k 10 order 0 Union: non_manifold",
-    "k 10 order 1 Union: non_manifold",
-    "k 40 order 0 Union: non_manifold",
-    "k 40 order 1 Union: non_manifold",
-    "k 100 order 0 Union: non_manifold",
-    "k 100 order 1 Union: non_manifold",
-    "k 1000 order 0 Union: non_manifold",
-    "k 1000 order 1 Union: non_manifold",
-];
+/// The union is two solids meeting at an edge of four fins at every size (the touch is a
+/// line, whatever the scale); the intersections are empty.
+// Every union was `NonManifold` before BO31b: the cylinder's side is slit along the line.
+const REST_REFUSED: [&str; 0] = [];
 
 #[test]
 fn two_large_cylinders_touching_along_a_line_unite_to_two_solids() {
@@ -396,14 +441,8 @@ fn two_large_cylinders_touching_along_a_line_unite_to_two_solids() {
     log.expect(&TWO_REFUSED, true);
 }
 
-const TWO_REFUSED: [&str; 6] = [
-    "k 1 order 0 Union: non_manifold",
-    "k 1 order 1 Union: non_manifold",
-    "k 100 order 0 Union: non_manifold",
-    "k 100 order 1 Union: non_manifold",
-    "k 1000 order 0 Union: non_manifold",
-    "k 1000 order 1 Union: non_manifold",
-];
+// Every union was `NonManifold` before BO31b: each wall is slit along the line.
+const TWO_REFUSED: [&str; 0] = [];
 
 /// A cylinder of radius 9 lying along x on a block's top face (z = 0), sunk `d` into it, joined.
 /// Up to the contact tolerance (1e-5) the two solids touch along the line; past it (2e-5) they
@@ -434,11 +473,10 @@ fn a_cylinder_sunk_a_hair_into_a_flat_face_joins_it() {
     log.expect(&SUNK_REFUSED, true);
 }
 
-const SUNK_REFUSED: [&str; 3] = [
-    "d 0.000001 Union: non_manifold",
-    "d 0.000005 Union: non_manifold",
-    "d 0.00001 Union: non_manifold",
-];
+/// At 1e-6 and 5e-6 the top face is slit along the line (`BO31b`): two solids meeting at an
+/// edge of four fins. At 1e-5 the line, 1e-5 off the top face, has no exact pcurve on it to
+/// slit with, so the contact stays refused.
+const SUNK_REFUSED: [&str; 1] = ["d 0.00001 Union: non_manifold"];
 
 /// A 0.68 mm sphere and a block whose edge runs 4.2e-6 deep inside it, across the sphere's seam,
 /// with a corner 9.8e-6 outside it: each of the union, the intersection and the difference is
@@ -912,7 +950,8 @@ fn a_cut_whose_bottom_is_a_hair_above_a_stadium_holes_flat_side_removes_the_rest
             one_solid_of(&r, want, label);
         }
     }
-    log.expect(&[], false);
+    // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
+    log.expect_known(&[], &[("flush Subtract", "LooseSpan")]);
 }
 
 /// A cylinder through the stadium whose circle is tangent to the stadium's flat bottom and its
@@ -939,7 +978,7 @@ fn a_cylinder_in_a_stadium_hole_tangent_at_its_vertex_cuts_nothing() {
             one_solid_of(&cut, want, &label);
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 /// A drum (radius 105.5, 82 high) with a 3 mm floor, a void of radius 102.5 above it and a hole
@@ -981,7 +1020,7 @@ fn a_drum_cut_on_its_void_ceiling_with_a_hole_through_both_is_two_valid_solids()
             one_solid_of(&r, want, label);
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 /// The length of the chord of the 40 cube drilled by the O18 holes along x, y and z and the O8
@@ -1082,7 +1121,7 @@ fn a_hole_crossing_equal_holes_a_hair_off_their_axes_cuts_a_drilled_cube() {
     }
     // The new hole's section meets the O8 holes' walls in NURBS curves, which a Boolean does
     // not build yet.
-    log.expect(&["crossfire Subtract: nurbs"], false);
+    log.expect(&["crossfire Subtract: nurbs"], true);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1113,7 +1152,8 @@ fn a_boss_overhanging_a_frustums_rim_by_exactly_the_tolerance_joins() {
         let want = PI * 3.0 * (4.0 + 2.0 + 1.0) / 3.0 + PI * 0.12 * 0.12 * 0.24;
         one_solid_of(&u, want, "boss");
     }
-    log.expect(&[], false);
+    // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
+    log.expect_known(&[], &[("boss Union", "LooseSpan")]);
 }
 
 /// The radius 2 ball cut flat at z = 1.2 (a cap edge of radius 1.6), less a notch of radius 0.19
@@ -1162,7 +1202,7 @@ fn a_notch_passing_within_a_tolerance_outside_a_balls_seam_corner_cuts_it() {
             assert!((v - want).abs() <= 1e-8 * want, "{label}: {v} vs {want}");
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 /// A frustum of radius 3 at z = 0 to 0.5 at z = 1000, its seam on +x, less a round notch of
@@ -1210,7 +1250,7 @@ fn a_round_notch_overlapping_a_cones_seam_backwards_is_cut() {
     ) {
         one_solid_of(&cut, frustum - removed, "notch");
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1354,7 +1394,44 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
             assert!((v - want).abs() <= 1e-7 * want, "{label}: {v} vs {want}");
         }
     }
-    log.expect(&[], false);
+    // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
+    log.expect_known(
+        &[],
+        &[
+            ("d 0.000005 Subtract", "Seeds"),
+            ("d 0.00001 Subtract", "Seeds"),
+        ],
+    );
+}
+
+/// A cylinder of radius 10 + d standing flush on one of radius 10, d under the coincidence reach:
+/// the wider disc's rim lies a hair outside the narrower disc, within the reach of its rim along
+/// its whole length, so the two rims are one edge and the union has no annulus at z = 0 (a touch,
+/// 04 12-01). One valid solid, its volume the closed form within the tolerance band (the
+/// reach times the body's area), in both operand orders.
+#[test]
+fn a_disc_a_hair_wider_than_a_coplanar_disc_joins_it_without_an_annulus() {
+    for d in [1e-9, 1e-8, 7.5e-8, 1e-7, 1e-6] {
+        let wide = cyl([0.0, 0.0, 0.0], 10.0 + d, 5.0);
+        let narrow = cyl([0.0, 0.0, -15.0], 10.0, 15.0);
+        let want = PI * (10.0 + d) * (10.0 + d) * 5.0 + PI * 100.0 * 15.0;
+        for (a, b, order) in [
+            (&wide, &narrow, "wide first"),
+            (&narrow, &wide, "narrow first"),
+        ] {
+            let label = format!("d {d:e}, {order}");
+            let u = run(a, b, BooleanOp::Union).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            proved(&u, &label);
+            assert_eq!(solids(&u), 1, "{label}");
+            assert_eq!(flat_at(&u, 0.0), 0, "{label}: no annulus");
+            let band = REACH * area(&u);
+            assert!(
+                (volume(&u) - want).abs() <= band,
+                "{label}: {} against {want}",
+                volume(&u)
+            );
+        }
+    }
 }
 
 /// The lower rim of the sphere of radius 10 clipped at z = `base_z` has radius sqrt(100 - z^2). A
@@ -1362,6 +1439,12 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
 /// rim is only one tolerance inside: the volume alone cannot tell the opening from a sealed
 /// cylindrical void, so one shell is asserted (a void would be a second). Beyond the rim the
 /// tool includes a thin slice outside the sphere.
+///
+/// Under the coincidence reach (`1e-5`, the default resolution) the two rims are one edge: the
+/// annulus between them is narrower than the zone, so it is a touch (04 12-01, the pin's
+/// rule). There the body has no face at z = `base_z` and its volume is the closed form within
+/// the tolerance band, the reach times the body's area (every face stands within the reach of
+/// its exact place). At the reach and beyond, the closed form at 1e-7 as before.
 #[test]
 fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
     let mut log = Log::default();
@@ -1389,6 +1472,7 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
         let below = blk([-11.0, -11.0, base_z - 11.0], [22.0, 22.0, 11.0]);
         let target = go(&upper, &below, BooleanOp::Subtract);
         let target_volume = volume(&target);
+        let target_area = area(&target);
         let rim = (100.0 - base_z * base_z).sqrt();
         for &offset in offsets {
             let radius = rim + offset;
@@ -1406,9 +1490,53 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
                 let h = -base_z - z0;
                 let want =
                     target_volume + PI * radius * radius * base_z + PI * h * h * (z0 + h / 3.0);
-                assert!(near(volume(&cut), want), "{label}: {}", volume(&cut));
+                if offset < 0.0 && -offset < REACH {
+                    // Sub-reach: touch, no annulus, closed form within the tolerance band.
+                    assert_eq!(flat_at(&cut, base_z), 0, "{label}: no annulus");
+                    assert_eq!(flat_at(&cut, 0.0), 1, "{label}: the bore's cap");
+                    let band = REACH * area(&cut);
+                    assert!(
+                        (volume(&cut) - want).abs() <= band,
+                        "{label}: {} against {want} within {band}",
+                        volume(&cut)
+                    );
+                } else {
+                    assert!(near(volume(&cut), want), "{label}: {}", volume(&cut));
+                }
+                // Beyond the reach the boundary tells the annulus apart (as the pin's check
+                // of this test does): the bore takes its disc of the bottom (all of it, and a
+                // zone of height `h` of the sphere, past the rim) and adds its wall of
+                // height `z0` and its top disc.
+                if offset.abs() > 1e-5 {
+                    let taken = PI * radius.min(rim).powi(2) + 2.0 * PI * 10.0 * h;
+                    let added = 2.0 * PI * radius * z0 + PI * radius * radius;
+                    let want = target_area + added - taken;
+                    assert!(near(area(&cut), want), "{label}: area {}", area(&cut));
+                }
             }
         }
     }
-    log.expect(&[], false);
+    // Rows proposed in research 81's "PR1j as built"; the sub-reach -5e-6 `LooseSpan` is
+    // cleared by PR1i's touch rule (04 12-01).
+    log.expect_known(
+        &[],
+        &[
+            (
+                "z -6, offset -0.0000125, seam [1.0, 0.0, 0.0] Subtract",
+                "NearWithoutBoundary",
+            ),
+            (
+                "z -6, offset 0.0000101, seam [1.0, 0.0, 0.0] Subtract",
+                "Trace",
+            ),
+            (
+                "z -6, offset 0.000011, seam [1.0, 0.0, 0.0] Subtract",
+                "Trace",
+            ),
+            (
+                "z -8, offset 0.0000125, seam [1.0, 0.0, 0.0] Subtract",
+                "Classify",
+            ),
+        ],
+    );
 }
