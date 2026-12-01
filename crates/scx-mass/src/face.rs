@@ -511,7 +511,7 @@ struct Inner<'a> {
     plane: Option<PlaneAxes>,
     /// Whether the samples' reported rounding bounds their noise ([`Terms::with_polygon`]):
     /// then a piece whose rules differ by no more than it passes, the rounding added to
-    /// its error, as the outer rule does for a pcurve's polygon (74 MR2a as built).
+    /// its error, as the outer rule does for a pcurve's polygon (74 `MR2a` as built).
     counted: bool,
 }
 
@@ -639,7 +639,7 @@ fn derivative_rounding(curve: &NurbsCurve<2>, a: f64, b: f64) -> f64 {
 }
 
 /// A bound of the rounding of a net's first derivative along `axis`, on every axis, over
-/// the spans `[lo, hi]` meets (74 MR2a as built): [`derivative_rounding`]'s for a surface.
+/// the spans `[lo, hi]` meets (74 `MR2a` as built): [`derivative_rounding`]'s for a surface.
 ///
 /// The derivative is `Σ N'_i(u) N_j(v) P_ij` (over `w` and less `w_u S` for a rational
 /// net). The `v` basis sums to one, so along `u` the terms are of the polygon's size times
@@ -1101,7 +1101,7 @@ fn attempt(
         None => (surface, Point3::new(0.0, 0.0, 0.0)),
     };
     // A moved net's derivatives are bounded from its polygon, and its inner rule reads that
-    // bound (74 MR2a as built); every face in place integrates as before, to the bit.
+    // bound (74 `MR2a` as built); every face in place integrates as before, to the bit.
     let terms = match local {
         Some(_) => Terms::of(evaluated).with_polygon(evaluated, (u_lo, u_hi), (v_lo, v_hi)),
         None => Terms::of(evaluated),
@@ -1192,7 +1192,7 @@ fn attempt(
                     }
                     // Where the inner rule passes on its samples' rounding (a moved net),
                     // `G` is off by up to its stated error however the outer rule cuts:
-                    // that too is a rounding, as the step control reads it (74 MR2a).
+                    // that too is a rounding, as the step control reads it (74 `MR2a`).
                     if inner.counted {
                         for (r, gerr) in out.rounding.iter_mut().zip(&ge) {
                             *r += gerr * dx;
@@ -1342,7 +1342,7 @@ mod tests {
 
     /// A net of short spans far out (a blend's net traced at the floor): its `u` derivative
     /// is far below its control points over the knot gap, so the evaluation rounds at the
-    /// terms' size, many times the plain model's (74 MR2a as built). The polygon bound
+    /// terms' size, many times the plain model's (74 `MR2a` as built). The polygon bound
     /// covers what the evaluation misses by, and is the larger by the terms' ratio.
     #[test]
     fn a_net_of_short_spans_has_its_polygons_rounding() {

@@ -1080,6 +1080,36 @@ const VARIANTS_KNOWN: &[relations::Known] = &[
         row: "MR1s",
     },
     relations::Known {
+        case: "cov-junction-tee-equal-round#3 mirrored",
+        cause: "the mirrored copy's cylinder face, trimmed by rational NURBS pcurves seen through its chart, exhausts the volume rule's pieces near u = pi (mass `StepControl`) where the result in place builds: the `OnChart` trim cause of MR1t, on main too",
+        row: "MR2a",
+    },
+    relations::Known {
+        case: "cov-junction-tee-equal-round#3 scaled x0.3",
+        cause: "the scaled x0.3 copy's cylinder face, trimmed by rational NURBS pcurves seen through its chart, exhausts the volume rule's pieces near u = pi (mass `StepControl`) where the result in place builds: the `OnChart` trim cause of MR1t, on main too",
+        row: "MR2a",
+    },
+    relations::Known {
+        case: "cov-junction-tee-equal-round#3 scaled x3",
+        cause: "the scaled x3 copy's cylinder face, trimmed by rational NURBS pcurves seen through its chart, exhausts the volume rule's pieces near u = pi (mass `StepControl`) where the result in place builds: the `OnChart` trim cause of MR1t, on main too",
+        row: "MR2a",
+    },
+    relations::Known {
+        case: "cov-junction-tee-equal-round#3 turned",
+        cause: "the turned copy's cylinder face, trimmed by rational NURBS pcurves seen through its chart, exhausts the volume rule's pieces near u = pi (mass `StepControl`) where the result in place builds: the `OnChart` trim cause of MR1t, on main too",
+        row: "MR2a",
+    },
+    relations::Known {
+        case: "cov-junction-tee-equal-round#3 far",
+        cause: "the far copy's trace plan stalls along an edge (`trace_stalled`, step at 1.8e-19) where the result in place builds, on main too",
+        row: "MR2a",
+    },
+    relations::Known {
+        case: "cov-junction-tee-offset-round#3 far",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a cylinder face trimmed by rational `OnChart` NURBS pcurves, the MR1t cause; on main the far copy refuses `blend_unbounded` before it (74 MR2a as built)",
+        row: "MR2a",
+    },
+    relations::Known {
         case: "cov-junction-tee-unequal-round#3 far",
         cause: "the far copy's trace is smooth since MR1s, but a rail of its blend net has no certified span bound (`blend_unbounded`) where the result in place builds and is proved valid",
         row: "MR1s",
