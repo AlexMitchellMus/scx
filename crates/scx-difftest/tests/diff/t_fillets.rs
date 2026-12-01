@@ -60,7 +60,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 use scx_testkit::relations;
 
+#[cfg(scx_pin_recorder)]
 use solidcore_ops as ops;
+
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self, Dec, Pins};
 
 mod forward;
 
@@ -675,8 +680,13 @@ fn one_size(asks: &[BlendAsk]) -> Option<f64> {
 }
 
 // ---------------------------------------------------------------------------------------
-// The pin
+// The pin (87 QK5, 80 QK10): the pin's landings are recorded in `fillets_pin.txt` by the
+// recorder package (`scx-pin-record`), which builds this file with `cfg(scx_pin_recorder)`;
+// the test reads them back and never calls the pin.
 
+// pin driver: begin
+
+#[cfg(scx_pin_recorder)]
 fn pin_run(c: &Call) -> Land {
     use ops::blend::{
         Blend, BlendOptions as PinOptions, ChamferSecond, Corners, SetBack as PinSetBack, Turn,
@@ -821,6 +831,110 @@ fn pin_run(c: &Call) -> Land {
     }
 }
 
+/// The record of the pin's landings, and the sources of its driver.
+const PIN_RECORD: &str = "fillets_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_fillets.rs"];
+
+fn pin_key(c: &Call) -> String {
+    format!("{}#{}", c.case, c.index)
+}
+
+/// What the pin is given for a call: its op, params and record, and the record's trust.
+fn pin_inputs(c: &Call) -> u64 {
+    pin_cache::hash(&format!("{} {} {} {}", c.op, c.params, c.trusted, c.record))
+}
+
+#[cfg(scx_pin_recorder)]
+fn enc_land(l: &Land) -> String {
+    fn word(e: &mut Enc, w: &str, t: &str) {
+        e.w(w);
+        e.s(t);
+    }
+    let mut e = Enc::default();
+    match l {
+        Land::Built {
+            volume, contract, ..
+        } => {
+            e.w("built");
+            match volume {
+                Ok(v) => {
+                    e.w("ok");
+                    e.f(*v);
+                }
+                Err(w) => {
+                    e.w("err");
+                    e.s(w);
+                }
+            }
+            match contract {
+                Ok(()) => e.w("ok"),
+                Err(w) => {
+                    e.w("err");
+                    e.s(w);
+                }
+            }
+        }
+        Land::Setback(w) => word(&mut e, "setback", w),
+        Land::Unsupported(w) => word(&mut e, "unsupported", w),
+        Land::Refused(w) => word(&mut e, "refused", w),
+        Land::Failed(w) => word(&mut e, "failed", w),
+        Land::Input(w) => word(&mut e, "input", w),
+    }
+    e.0
+}
+
+/// The pin's landing read back (its work is always 0 and it owes nothing).
+fn dec_land(d: &mut Dec<'_>) -> Result<Land, String> {
+    Ok(match d.w()?.as_str() {
+        "built" => {
+            let volume = match d.w()?.as_str() {
+                "ok" => Ok(d.f()?),
+                _ => Err(d.s()?),
+            };
+            let contract = match d.w()?.as_str() {
+                "ok" => Ok(()),
+                _ => Err(d.s()?),
+            };
+            Land::Built {
+                volume,
+                contract,
+                work: 0,
+                owed: None,
+            }
+        }
+        "setback" => Land::Setback(d.s()?),
+        "unsupported" => Land::Unsupported(d.s()?),
+        "refused" => Land::Refused(d.s()?),
+        "failed" => Land::Failed(d.s()?),
+        "input" => Land::Input(d.s()?),
+        w => return Err(format!("`{w}` is not a landing")),
+    })
+}
+
+/// Records the pin's landing on every call (the recorder's `fillets`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let cs = calls();
+    let pins = Pins::open("fillets", PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &cs,
+        || {
+            ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+                .unwrap();
+        },
+        |c| {
+            pins.record(
+                &pin_key(c),
+                pin_inputs(c),
+                || guarded(|| pin_run(c)),
+                enc_land,
+            )
+        },
+    );
+    pins.finish();
+}
+// pin driver: end
+
 // ---------------------------------------------------------------------------------------
 // The run
 
@@ -852,8 +966,11 @@ fn live(line: &str) {
     static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
     let mut f = FILE.lock().unwrap();
     if f.is_none() {
-        *f = std::fs::File::create(Path::new(env!("CARGO_TARGET_TMPDIR")).join("fillets_live.txt"))
-            .ok();
+        *f = std::fs::File::create(
+            Path::new(option_env!("CARGO_TARGET_TMPDIR").unwrap_or(env!("OUT_DIR")))
+                .join("fillets_live.txt"),
+        )
+        .ok();
     }
     if let Some(f) = f.as_mut() {
         let _ = writeln!(f, "{line}");
@@ -861,6 +978,7 @@ fn live(line: &str) {
 }
 
 fn run_all(cs: &[Call]) -> Vec<Row> {
+    let pins = Pins::open("fillets", PIN_RECORD, &PIN_DRIVERS);
     let next = AtomicUsize::new(0);
     let rows: Mutex<Vec<Option<Row>>> = Mutex::new((0..cs.len()).map(|_| None).collect());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -869,10 +987,6 @@ fn run_all(cs: &[Call]) -> Vec<Row> {
             std::thread::Builder::new()
                 .stack_size(256 << 20)
                 .spawn_scoped(s, || {
-                    ops::session::set_thread_fixes(
-                        solidcore::kernel::UpstreamFixes::NAMES.iter().copied(),
-                    )
-                    .unwrap();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(c) = cs.get(i) else { break };
@@ -883,7 +997,7 @@ fn run_all(cs: &[Call]) -> Vec<Row> {
                             None => guarded(|| scx_run(c)),
                         };
                         live(&format!("scx {key} {}", scx.category()));
-                        let pin = guarded(|| pin_run(c));
+                        let pin = pins.answer(&pin_key(c), pin_inputs(c), dec_land);
                         let row = Row {
                             key,
                             verdict: judged(c, &scx, &pin),
@@ -1239,7 +1353,8 @@ fn fillets_corpus_progress() {
             ));
         }
     }
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fillets_outcomes.txt");
+    let out = Path::new(option_env!("CARGO_TARGET_TMPDIR").unwrap_or(env!("OUT_DIR")))
+        .join("fillets_outcomes.txt");
     std::fs::write(&out, &table).unwrap();
     eprintln!("fillets: {} calls; scx {by:?}; pin {pin_by:?}", rows.len());
     if std::env::var_os(BLESS).is_some() {

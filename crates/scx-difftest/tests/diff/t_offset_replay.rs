@@ -27,10 +27,12 @@
 //! `offset_replay_count.txt`; a better one prints a note. `SCX_BLESS_OFFSET=1` rewrites the
 //! file. The count is deterministic: no timing, relative errors to two digits.
 //!
-//! **The pin's answers are recorded** (87 QK5): its landing on each case is read from
-//! `offset_pin.txt`, made against the pin commit in its first line (`pin_cache`). A moved pin,
-//! a missing case or a changed case fails and says to re-record with `SCX_RECORD_PIN=1`, which
-//! runs the pin live and rewrites the file. The landings are compared as live ones were.
+//! **The pin's answers are recorded** (87 QK5, 80 QK10): its landing on each case is read
+//! from `offset_pin.txt`, keyed by the pin commit, the case's inputs and the driver source
+//! (`pin_cache`). The test never calls the pin: the recorder package `scx-pin-record` builds
+//! this file with `cfg(scx_pin_recorder)` (the pin's side below) and writes the record. A
+//! moved pin, a changed driver, or a missing or changed case fails and names the command that
+//! regenerates it. The landings are compared as live ones were.
 
 #![allow(clippy::disallowed_methods, clippy::expect_used)]
 
@@ -52,9 +54,12 @@ use scx_offset::{Join, OffsetError, Thicken, offset_faces, offset_sheet, shell, 
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
+#[cfg(scx_pin_recorder)]
 use solidcore_ops as ops;
 
-use crate::pin_cache::{self, Dec, Enc, Pins};
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self, Dec, Pins};
 
 const BLESS: &str = "SCX_BLESS_OFFSET";
 const COUNT: &str = include_str!("offset_replay_count.txt");
@@ -598,215 +603,222 @@ fn run_scx(c: &Case) -> Land {
 }
 
 // ---------------------------------------------------------------------------------------
-// The pin's side
+// The pin's side: built by the recorder only (`cfg(scx_pin_recorder)`, 80 QK10)
 
-fn fixes() {
-    ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
-        .expect("fixes");
-}
+// pin driver: begin
+#[cfg(scx_pin_recorder)]
+mod pin_side {
+    use super::*;
 
-fn v2(x: f64, y: f64) -> solidcore_record::Vec2 {
-    solidcore_record::Vec2::new(x, y)
-}
+    fn fixes() {
+        ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+            .expect("fixes");
+    }
 
-fn build_pin(s: &Src) -> Result<ops::Body, String> {
-    let e = |e: ops::Error| format!("{e:?}");
-    Ok(match s {
-        Src::Box { lo, size } => ops::make_box(*lo, *size).map_err(e)?,
-        Src::Cyl { o, r, h } => ops::make_cylinder(*o, *r, *h).map_err(e)?,
-        Src::Cone { o, r0, r1, h } => ops::make_cone(*o, *r0, *r1, *h).map_err(e)?,
-        Src::Sphere { c, r } => ops::make_sphere(*c, *r).map_err(e)?,
-        Src::Op(a, op, b) => {
-            let (a, b) = (build_pin(a)?, build_pin(b)?);
-            let pop = match op {
-                BooleanOp::Union => ops::BooleanOp::Union,
-                BooleanOp::Subtract => ops::BooleanOp::Subtract,
-                BooleanOp::Intersect => ops::BooleanOp::Intersect,
-            };
-            ops::boolean::boolean(a, b, pop)
-                .map_err(e)?
-                .ok_or_else(|| "empty".to_owned())?
-        }
-        Src::Prism { pts, h } => {
-            let pts: Vec<_> = pts.iter().map(|p| v2(p[0], p[1])).collect();
-            let region = solidcore_record::Region2 {
-                outer: solidcore_record::Loop2::polygon(&pts),
-                holes: vec![],
-            };
-            ops::prism::extrude_planar_regions(&solidcore_record::Plane::XY, &[region], 0.0, *h)
-                .map_err(e)?
-        }
-        Src::Blend {
-            base,
-            edges,
-            chamfer,
-            size,
-        } => {
-            let base = build_pin(base)?;
-            let ids: Vec<usize> = match edges {
-                Edges::All => (0..base.counts().map_err(e)?[1]).collect(),
-                Edges::Through(ps) => {
-                    use solidcore_record::brep::Curve as C;
-                    let (record, _) = base.to_record().map_err(e)?;
-                    let mut out = Vec::new();
-                    for p in ps {
-                        let near: Vec<usize> = record
-                            .edges
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, ed)| {
-                                (0..=4096).any(|i| {
-                                    let t = f64::from(i) / 4096.0;
-                                    let q = match &ed.curve {
-                                        C::Line { start, end } => {
-                                            [0, 1, 2].map(|m| start[m] + t * (end[m] - start[m]))
-                                        }
-                                        C::Circle { frame, radius } => {
-                                            let (sn, cs) = (t * 2.0 * PI).sin_cos();
-                                            [0, 1, 2].map(|m| {
-                                                frame.origin[m]
-                                                    + radius
-                                                        * (cs * frame.x_axis[m]
-                                                            + sn * frame.y_axis[m])
-                                            })
-                                        }
-                                        _ => return false,
-                                    };
-                                    (0..3).map(|m| (q[m] - p[m]).powi(2)).sum::<f64>().sqrt() < 0.05
-                                })
-                            })
-                            .map(|(i, _)| i)
-                            .collect();
-                        match near.as_slice() {
-                            [one] => out.push(*one),
-                            _ => return Err(format!("{} edges through {p:?}", near.len())),
-                        }
-                    }
-                    out
-                }
-            };
-            let sizes = vec![*size; ids.len()];
-            let kind = if *chamfer {
-                ops::Blend::Chamfer
-            } else {
-                ops::Blend::Round
-            };
-            ops::blend(&base, kind, &ids, &sizes, &[], ops::Corners::Filled).map_err(e)?;
-            base
-        }
-        Src::Plate { l, h, r } => {
-            use ops::sweep::Curve;
-            let line = |a: [f64; 2], b: [f64; 2]| Curve::Line {
-                start: [a[0], 0.0, a[1]],
-                end: [b[0], 0.0, b[1]],
-            };
-            let (l, h, r) = (*l, *h, *r);
-            let curves = if r == 0.0 {
-                vec![
-                    line([0.0, 0.0], [l, 0.0]),
-                    line([l, 0.0], [l, h]),
-                    line([l, h], [0.0, h]),
-                    line([0.0, h], [0.0, 0.0]),
-                ]
-            } else {
-                let corner = |c: [f64; 2], from: [f64; 3]| Curve::Arc {
-                    center: [c[0], 0.0, c[1]],
-                    axis: [0.0, 1.0, 0.0],
-                    reference: from,
-                    radius: r,
-                    start: 0.0,
-                    end: PI / 2.0,
+    fn v2(x: f64, y: f64) -> solidcore_record::Vec2 {
+        solidcore_record::Vec2::new(x, y)
+    }
+
+    fn build_pin(s: &Src) -> Result<ops::Body, String> {
+        let e = |e: ops::Error| format!("{e:?}");
+        Ok(match s {
+            Src::Box { lo, size } => ops::make_box(*lo, *size).map_err(e)?,
+            Src::Cyl { o, r, h } => ops::make_cylinder(*o, *r, *h).map_err(e)?,
+            Src::Cone { o, r0, r1, h } => ops::make_cone(*o, *r0, *r1, *h).map_err(e)?,
+            Src::Sphere { c, r } => ops::make_sphere(*c, *r).map_err(e)?,
+            Src::Op(a, op, b) => {
+                let (a, b) = (build_pin(a)?, build_pin(b)?);
+                let pop = match op {
+                    BooleanOp::Union => ops::BooleanOp::Union,
+                    BooleanOp::Subtract => ops::BooleanOp::Subtract,
+                    BooleanOp::Intersect => ops::BooleanOp::Intersect,
                 };
-                vec![
-                    line([l, 0.0], [r, 0.0]),
-                    corner([r, r], [0.0, 0.0, -1.0]),
-                    line([0.0, r], [0.0, h - r]),
-                    corner([r, h - r], [-1.0, 0.0, 0.0]),
-                    line([r, h], [l, h]),
-                    line([l, h], [l, 0.0]),
-                ]
-            };
-            ops::sweep::planar_faces(&curves).map_err(e)?
-        }
-    })
-}
-
-/// The record indices of the faces a pick names (the pin).
-fn faces_pin(record: &solidcore_record::brep::Brep, pick: Pick) -> Vec<usize> {
-    use solidcore_record::brep::Surface as S;
-    record
-        .faces
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| match (pick, &f.surface) {
-            (
-                Pick::Plane(n, at),
-                S::Plane {
-                    origin,
-                    u_axis,
-                    v_axis,
-                },
-            ) => {
-                let m = [
-                    u_axis[1] * v_axis[2] - u_axis[2] * v_axis[1],
-                    u_axis[2] * v_axis[0] - u_axis[0] * v_axis[2],
-                    u_axis[0] * v_axis[1] - u_axis[1] * v_axis[0],
-                ];
-                let len = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
-                let s = (n[0] * m[0] + n[1] * m[1] + n[2] * m[2]) / len;
-                let h = n[0] * origin[0] + n[1] * origin[1] + n[2] * origin[2];
-                s.abs() > 1.0 - 1e-9 && (h - at).abs() < 1e-6
+                ops::boolean::boolean(a, b, pop)
+                    .map_err(e)?
+                    .ok_or_else(|| "empty".to_owned())?
             }
-            (Pick::Kind("cone"), S::Cone { .. })
-            | (Pick::Kind("cylinder"), S::Cylinder { .. })
-            | (Pick::Kind("sphere"), S::Sphere { .. }) => true,
-            _ => false,
+            Src::Prism { pts, h } => {
+                let pts: Vec<_> = pts.iter().map(|p| v2(p[0], p[1])).collect();
+                let region = solidcore_record::Region2 {
+                    outer: solidcore_record::Loop2::polygon(&pts),
+                    holes: vec![],
+                };
+                ops::prism::extrude_planar_regions(&solidcore_record::Plane::XY, &[region], 0.0, *h)
+                    .map_err(e)?
+            }
+            Src::Blend {
+                base,
+                edges,
+                chamfer,
+                size,
+            } => {
+                let base = build_pin(base)?;
+                let ids: Vec<usize> = match edges {
+                    Edges::All => (0..base.counts().map_err(e)?[1]).collect(),
+                    Edges::Through(ps) => {
+                        use solidcore_record::brep::Curve as C;
+                        let (record, _) = base.to_record().map_err(e)?;
+                        let mut out = Vec::new();
+                        for p in ps {
+                            let near: Vec<usize> = record
+                                .edges
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, ed)| {
+                                    (0..=4096).any(|i| {
+                                        let t = f64::from(i) / 4096.0;
+                                        let q = match &ed.curve {
+                                            C::Line { start, end } => [0, 1, 2]
+                                                .map(|m| start[m] + t * (end[m] - start[m])),
+                                            C::Circle { frame, radius } => {
+                                                let (sn, cs) = (t * 2.0 * PI).sin_cos();
+                                                [0, 1, 2].map(|m| {
+                                                    frame.origin[m]
+                                                        + radius
+                                                            * (cs * frame.x_axis[m]
+                                                                + sn * frame.y_axis[m])
+                                                })
+                                            }
+                                            _ => return false,
+                                        };
+                                        (0..3).map(|m| (q[m] - p[m]).powi(2)).sum::<f64>().sqrt()
+                                            < 0.05
+                                    })
+                                })
+                                .map(|(i, _)| i)
+                                .collect();
+                            match near.as_slice() {
+                                [one] => out.push(*one),
+                                _ => return Err(format!("{} edges through {p:?}", near.len())),
+                            }
+                        }
+                        out
+                    }
+                };
+                let sizes = vec![*size; ids.len()];
+                let kind = if *chamfer {
+                    ops::Blend::Chamfer
+                } else {
+                    ops::Blend::Round
+                };
+                ops::blend(&base, kind, &ids, &sizes, &[], ops::Corners::Filled).map_err(e)?;
+                base
+            }
+            Src::Plate { l, h, r } => {
+                use ops::sweep::Curve;
+                let line = |a: [f64; 2], b: [f64; 2]| Curve::Line {
+                    start: [a[0], 0.0, a[1]],
+                    end: [b[0], 0.0, b[1]],
+                };
+                let (l, h, r) = (*l, *h, *r);
+                let curves = if r == 0.0 {
+                    vec![
+                        line([0.0, 0.0], [l, 0.0]),
+                        line([l, 0.0], [l, h]),
+                        line([l, h], [0.0, h]),
+                        line([0.0, h], [0.0, 0.0]),
+                    ]
+                } else {
+                    let corner = |c: [f64; 2], from: [f64; 3]| Curve::Arc {
+                        center: [c[0], 0.0, c[1]],
+                        axis: [0.0, 1.0, 0.0],
+                        reference: from,
+                        radius: r,
+                        start: 0.0,
+                        end: PI / 2.0,
+                    };
+                    vec![
+                        line([l, 0.0], [r, 0.0]),
+                        corner([r, r], [0.0, 0.0, -1.0]),
+                        line([0.0, r], [0.0, h - r]),
+                        corner([r, h - r], [-1.0, 0.0, 0.0]),
+                        line([r, h], [l, h]),
+                        line([l, h], [l, 0.0]),
+                    ]
+                };
+                ops::sweep::planar_faces(&curves).map_err(e)?
+            }
         })
-        .map(|(i, _)| i)
-        .collect()
-}
+    }
 
-fn run_pin(c: &Case) -> Land {
-    fixes();
-    let body = match build_pin(&c.src) {
-        Ok(b) => b,
-        Err(w) => return Land::Input(format!("build {}", name_of(&w))),
-    };
-    let picks = |ps: &[Pick]| -> Result<(Vec<usize>, ops::Order), Land> {
-        let (record, order) = body
-            .to_record()
-            .map_err(|e| Land::Input(format!("record {}", name_of(&format!("{e:?}")))))?;
-        let mut ids = Vec::new();
-        for &p in ps {
-            let v = faces_pin(&record, p);
-            match v.as_slice() {
-                [i] => ids.push(*i),
-                _ => return Err(Land::Input(format!("{} faces for {p:?}", v.len()))),
+    /// The record indices of the faces a pick names (the pin).
+    fn faces_pin(record: &solidcore_record::brep::Brep, pick: Pick) -> Vec<usize> {
+        use solidcore_record::brep::Surface as S;
+        record
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| match (pick, &f.surface) {
+                (
+                    Pick::Plane(n, at),
+                    S::Plane {
+                        origin,
+                        u_axis,
+                        v_axis,
+                    },
+                ) => {
+                    let m = [
+                        u_axis[1] * v_axis[2] - u_axis[2] * v_axis[1],
+                        u_axis[2] * v_axis[0] - u_axis[0] * v_axis[2],
+                        u_axis[0] * v_axis[1] - u_axis[1] * v_axis[0],
+                    ];
+                    let len = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
+                    let s = (n[0] * m[0] + n[1] * m[1] + n[2] * m[2]) / len;
+                    let h = n[0] * origin[0] + n[1] * origin[1] + n[2] * origin[2];
+                    s.abs() > 1.0 - 1e-9 && (h - at).abs() < 1e-6
+                }
+                (Pick::Kind("cone"), S::Cone { .. })
+                | (Pick::Kind("cylinder"), S::Cylinder { .. })
+                | (Pick::Kind("sphere"), S::Sphere { .. }) => true,
+                _ => false,
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn run_pin(c: &Case) -> Land {
+        fixes();
+        let body = match build_pin(&c.src) {
+            Ok(b) => b,
+            Err(w) => return Land::Input(format!("build {}", name_of(&w))),
+        };
+        let picks = |ps: &[Pick]| -> Result<(Vec<usize>, ops::Order), Land> {
+            let (record, order) = body
+                .to_record()
+                .map_err(|e| Land::Input(format!("record {}", name_of(&format!("{e:?}")))))?;
+            let mut ids = Vec::new();
+            for &p in ps {
+                let v = faces_pin(&record, p);
+                match v.as_slice() {
+                    [i] => ids.push(*i),
+                    _ => return Err(Land::Input(format!("{} faces for {p:?}", v.len()))),
+                }
             }
+            Ok((ids, order))
+        };
+        let r = match &c.act {
+            Act::Shell { open, t } => match picks(open) {
+                Ok((ids, o)) => ops::shell(&body, &o, &ids, *t),
+                Err(l) => return l,
+            },
+            Act::Move { faces, d } => match picks(faces) {
+                Ok((ids, o)) => ops::offset_faces(&body, &o, &ids, *d),
+                Err(l) => return l,
+            },
+            Act::Thicken { t, symmetric } => ops::thicken(&body, *t, *symmetric),
+            Act::SheetOffset { d } => ops::offset_sheet(&body, *d),
+        };
+        match r {
+            Err(e) => Land::Refused(name_of(&format!("{e:?}"))),
+            Ok(()) => judge(
+                c.truth,
+                body.volume(1e-8)
+                    .map_err(|e| Land::Failed(format!("volume {}", name_of(&format!("{e:?}"))))),
+            ),
         }
-        Ok((ids, order))
-    };
-    let r = match &c.act {
-        Act::Shell { open, t } => match picks(open) {
-            Ok((ids, o)) => ops::shell(&body, &o, &ids, *t),
-            Err(l) => return l,
-        },
-        Act::Move { faces, d } => match picks(faces) {
-            Ok((ids, o)) => ops::offset_faces(&body, &o, &ids, *d),
-            Err(l) => return l,
-        },
-        Act::Thicken { t, symmetric } => ops::thicken(&body, *t, *symmetric),
-        Act::SheetOffset { d } => ops::offset_sheet(&body, *d),
-    };
-    match r {
-        Err(e) => Land::Refused(name_of(&format!("{e:?}"))),
-        Ok(()) => judge(
-            c.truth,
-            body.volume(1e-8)
-                .map_err(|e| Land::Failed(format!("volume {}", name_of(&format!("{e:?}"))))),
-        ),
     }
 }
+// pin driver: end
 
 // ---------------------------------------------------------------------------------------
 // Closed forms
@@ -1736,9 +1748,18 @@ fn run_cases(cs: &[&Case], pins: &Pins) -> Vec<(Land, Land)> {
         .collect()
 }
 
-/// The record of the pin's answers (`pin_cache`, 87 QK5), beside the count file.
-const PIN_RECORD_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/offset_pin.txt");
+// pin driver: begin
+/// The record of the pin's answers (`pin_cache`, 87 QK5), beside the count file, and the
+/// sources of its driver.
+const PIN_RECORD: &str = "offset_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_offset_replay.rs"];
 
+/// What the pin is given: the body, the act and the truth the landing is judged against.
+fn pin_inputs(c: &Case) -> u64 {
+    pin_cache::hash(&format!("{:?} {:?} {:?}", c.src, c.act, c.truth))
+}
+
+#[cfg(scx_pin_recorder)]
 fn enc_land(e: &mut Enc, l: &Land) {
     match l {
         Land::Truth { contract } => {
@@ -1782,22 +1803,37 @@ fn dec_land(d: &mut Dec<'_>) -> Result<Land, String> {
     })
 }
 
-/// The pin's landing on a case: the recorded one, or the live one when recording. Keyed by
-/// the case's name and a hash of what the pin is given (the body, the act and the truth the
-/// landing is judged against).
-fn pin_land(pins: &Pins, c: &Case) -> Land {
-    let inputs = format!("{:?} {:?} {:?}", c.src, c.act, c.truth);
-    pins.answer(
-        &c.name,
-        pin_cache::hash(&inputs),
-        || guarded(|| run_pin(c)),
-        |l| {
-            let mut e = Enc::default();
-            enc_land(&mut e, l);
-            e.0
+#[cfg(scx_pin_recorder)]
+fn enc(l: &Land) -> String {
+    let mut e = Enc::default();
+    enc_land(&mut e, l);
+    e.0
+}
+
+/// Records the pin's landing on every case (the recorder's `offset`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let all = cases();
+    let pins = Pins::open("offset", PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &all,
+        || {},
+        |c| {
+            pins.record(
+                &c.name,
+                pin_inputs(c),
+                || guarded(|| pin_side::run_pin(c)),
+                enc,
+            );
         },
-        dec_land,
-    )
+    );
+    pins.finish();
+}
+// pin driver: end
+
+/// The pin's recorded landing on a case.
+fn pin_land(pins: &Pins, c: &Case) -> Land {
+    pins.answer(&c.name, pin_inputs(c), dec_land)
 }
 
 #[test]
@@ -1810,10 +1846,8 @@ fn offset_replay() {
         .iter()
         .filter(|c| only.as_ref().is_none_or(|o| c.name.contains(o.as_str())))
         .collect();
-    // a filtered run records into the file's rows; a whole one replaces them
-    let pins = Pins::open("t_offset_replay", PIN_RECORD_FILE, only.is_some());
+    let pins = Pins::open("offset", PIN_RECORD, &PIN_DRIVERS);
     let landed = run_cases(&picked, &pins);
-    pins.finish();
     for (c, (scx, pin)) in picked.iter().zip(landed) {
         let l = line(c, &scx, &pin);
         if only.is_some() {
