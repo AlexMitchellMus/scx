@@ -61,7 +61,7 @@ use crate::face::{fail, reference};
 use crate::kronrod::Meter;
 use crate::patch::{self, P3, PatchFail};
 use crate::sign_memo;
-use crate::tseries::{Ser, len};
+use crate::tseries::{LEN, SMALL, SMALL_TOP, Ser, len};
 
 /// The order a cell starts at.
 const FIRST_ORDER: usize = 3;
@@ -69,6 +69,8 @@ const FIRST_ORDER: usize = 3;
 pub const ORDER: usize = 8;
 /// The order of a strip's bound.
 const STRIP_ORDER: usize = 4;
+// A strip evaluates in the small capacity.
+const _: () = assert!(STRIP_ORDER <= SMALL_TOP);
 /// The cells an enclosure may hold before it settles.
 pub const CELL_BUDGET: usize = 1 << 17;
 /// The splits a cell may take.
@@ -626,7 +628,12 @@ fn reach(b: &Extent3d, z0: f64) -> f64 {
 }
 
 /// The surface's point on the patch holding `near`, at series `u` and `v`.
-fn eval(face: Face<'_>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, MassError> {
+fn eval<const L: usize>(
+    face: Face<'_>,
+    u: &Ser<L>,
+    v: &Ser<L>,
+    near: Point2,
+) -> Result<P3<L>, MassError> {
     patch::eval(face.surface(), u, v, near).map_err(|e| match e {
         PatchFail::Kind => MassError::Unsupported(MassUnsupported::NoSeries { face: face.id() }),
         PatchFail::Table => MassError::Defect(MassDefect::IntegrandNotFinite {
@@ -918,7 +925,12 @@ fn gap_at(
         return Ok(Ivl::whole());
     };
     let near = Point2::new(u.mid(), v.mid());
-    let s = eval(face, &Ser::constant(u, 0), &Ser::constant(v, 0), near)?;
+    let s = eval(
+        face,
+        &Ser::<SMALL>::constant(u, 0),
+        &Ser::constant(v, 0),
+        near,
+    )?;
     let c = target_at(target, Ivl::from(t), 0);
     let first = |x: &Vec<[Ivl; 3]>| x.first().copied().unwrap_or([Ivl::whole(); 3]);
     let c0 = first(&c);
@@ -975,7 +987,7 @@ fn join_length(face: Face<'_>, e: Point2, d: Vec2) -> Result<Ivl, MassError> {
     };
     let (mut su, mut sv) = (Ivl::from(0.0), Ivl::from(0.0));
     for n in near {
-        let p = eval(face, &Ser::var_t(u, 1), &Ser::var_s(v, 1), n)?;
+        let p = eval(face, &Ser::<SMALL>::var_t(u, 1), &Ser::var_s(v, 1), n)?;
         su = su.hull(norm(p.map(|c| c.at(1, 0))));
         sv = sv.hull(norm(p.map(|c| c.at(0, 1))));
     }
@@ -1230,7 +1242,7 @@ impl<'a> Engine<'a, '_> {
     }
 
     /// The span's `v(t, s) = a + s (b - a)` in series.
-    fn span_v(ends: (End, End), vt: &Ser, s: &Ser) -> Ser {
+    fn span_v<const L: usize>(ends: (End, End), vt: &Ser<L>, s: &Ser<L>) -> Ser<L> {
         let at = |e: End| match e {
             End::Const(c) => Ser::lift(c),
             End::Curve => *vt,
@@ -1240,7 +1252,7 @@ impl<'a> Engine<'a, '_> {
     }
 
     /// The integrand `-(Φ_z - z0)(Φ_t x Φ_s)_z` of `Φ`.
-    fn integrand(phi: &P3, z0: f64) -> Ser {
+    fn integrand<const L: usize>(phi: &P3<L>, z0: f64) -> Ser<L> {
         let [x, y, z] = phi;
         let (xt, xs, yt, ys) = (x.deriv_t(), x.deriv_s(), y.deriv_t(), y.deriv_s());
         let jac = xt * ys - yt * xs;
@@ -1333,7 +1345,7 @@ impl<'a> Engine<'a, '_> {
             let c = trace.coeffs(memo, &p, Ivl::new(t0, t1), 1);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
-            let (ut, vt) = (Ser::in_t(&cu, 1), Ser::in_t(&cv, 1));
+            let (ut, vt) = (Ser::<SMALL>::in_t(&cu, 1), Ser::in_t(&cv, 1));
             let vv = Self::span_v(ends, &vt, &Ser::var_s(Ivl::new(s0, s1), 1));
             let mut range: Option<Ivl> = None;
             for q in &near {
@@ -1395,9 +1407,29 @@ impl<'a> Engine<'a, '_> {
     }
 
     /// One smooth run `[t0, t1]` of a span cell: the Taylor part at its middle, degree
-    /// `n - 1`, its remainder, and the remainder's weights along `t` and `s`.
+    /// `n - 1`, its remainder, and the remainder's weights along `t` and `s`; in series of
+    /// the least capacity that holds the remainder's degree `n`.
     #[allow(clippy::too_many_arguments)]
     fn series_part(
+        memo: &mut Memo<'a>,
+        piece: (&Piece<'a>, Trace),
+        fc: Face<'a>,
+        ends: (End, End),
+        t: (f64, f64),
+        s: (f64, f64, f64),
+        n: usize,
+        at: (Point2, f64),
+    ) -> Result<(Ivl, Ivl, f64, f64), MassError> {
+        if n < SMALL_TOP {
+            Self::series_part_in::<SMALL>(memo, piece, fc, ends, t, s, n, at)
+        } else {
+            Self::series_part_in::<LEN>(memo, piece, fc, ends, t, s, n, at)
+        }
+    }
+
+    /// [`Engine::series_part`] in series of capacity `L`, which holds degree `n + 1`.
+    #[allow(clippy::too_many_arguments)]
+    fn series_part_in<const L: usize>(
         memo: &mut Memo<'a>,
         (p, trace): (&Piece<'a>, Trace),
         fc: Face<'a>,
@@ -1409,11 +1441,11 @@ impl<'a> Engine<'a, '_> {
     ) -> Result<(Ivl, Ivl, f64, f64), MassError> {
         let tm = t0 + (t1 - t0) / 2.0;
         // The Taylor part at the middle, degree n - 1.
-        let mut series = |t: Ivl, s: Ivl, n: usize| -> Result<Ser, MassError> {
+        let mut series = |t: Ivl, s: Ivl, n: usize| -> Result<Ser<L>, MassError> {
             let c = trace.coeffs(memo, p, t, n);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
-            let (ut, vt) = (Ser::in_t(&cu, n), Ser::in_t(&cv, n));
+            let (ut, vt) = (Ser::<L>::in_t(&cu, n), Ser::in_t(&cv, n));
             let sv = Ser::var_s(s, n);
             let phi = eval(fc, &ut, &Self::span_v(ends, &vt, &sv), near)?;
             Ok(Self::integrand(&phi, z0))
@@ -1515,11 +1547,11 @@ impl<'a> Engine<'a, '_> {
         let s = fc.surface();
         // D(t) = S(pcurve(t)) - C(t) in series.
         let diff =
-            |memo: &mut Memo<'a>, t: Ivl, n: usize, near: Point2| -> Result<[Ser; 3], MassError> {
+            |memo: &mut Memo<'a>, t: Ivl, n: usize, near: Point2| -> Result<P3<SMALL>, MassError> {
                 let c = memo.coeffs(&path, t, n);
                 let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
                 let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
-                let phi = eval(fc, &Ser::in_t(&cu, n), &Ser::in_t(&cv, n), near)?;
+                let phi = eval(fc, &Ser::<SMALL>::in_t(&cu, n), &Ser::in_t(&cv, n), near)?;
                 let e = memo.target(target, t, n);
                 let mut out = phi;
                 for (k, o) in out.iter_mut().enumerate() {
@@ -1531,7 +1563,7 @@ impl<'a> Engine<'a, '_> {
                 }
                 Ok(out)
             };
-        let coeff = |d: &[Ser; 3], k: usize| norm(d.map(|x| x.at(k, 0)));
+        let coeff = |d: &P3<SMALL>, k: usize| norm(d.map(|x| x.at(k, 0)));
         let (dl, dh) = (Ivl::from(t0) - Ivl::from(tm), Ivl::from(t1) - Ivl::from(tm));
         let (_, abs) = moments(dl, dh, n);
         let get = |k: usize| abs.get(k).copied().unwrap_or(Ivl::whole());
