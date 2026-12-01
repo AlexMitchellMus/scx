@@ -129,15 +129,16 @@ pub(crate) fn face_foot(
 /// lies in it, so no foot is within `reach`. A nearer one is inverted by the certified
 /// search over its Bézier pieces ([`Curve::invert_within`], research 77 RY4), charged to
 /// `budget` and polled against `stop`: a foot farther than `reach` is `None`, so `p` is
-/// proved clear of the edge (80 `BO23h` as built). A foot within `reach` is refused, as
-/// before the search: what a point on a NURBS edge feeds (a contact, a boundary sample)
-/// is not yet read by imprint.
+/// proved clear of the edge (80 `BO23h` as built). A foot within `reach` of a curved one
+/// (degree 2 or more) is refused, as before the search: what a point on such an edge feeds
+/// (a contact, a boundary sample) is not yet read by imprint. A polyline's foot (degree 1,
+/// a closed form) is answered as any other curve's.
 ///
 /// # Errors
 ///
 /// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`] from the search;
-/// [`BooleanUnsupported::Nurbs`] at the edge for a NURBS edge whose foot is within `reach`
-/// of `p`, or whose weights are not all positive.
+/// [`BooleanUnsupported::Nurbs`] at the edge for a NURBS edge of degree 2 or more whose
+/// foot is within `reach` of `p`, or whose weights are not all positive.
 pub(crate) fn edge_foot(
     edge: Edge<'_>,
     side: Side,
@@ -172,7 +173,9 @@ pub(crate) fn edge_foot(
         return Ok(None);
     }
     let f = inv.foot();
-    if matches!(curve, Curve::Nurbs(_)) {
+    if let Curve::Nurbs(n) = curve
+        && n.degree() > 1
+    {
         return if f.distance > reach {
             Ok(None)
         } else {

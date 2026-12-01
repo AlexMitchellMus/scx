@@ -12981,7 +12981,8 @@ built" and @N3MI's survey. No outside source was needed: no design is chosen her
 
 1. `edge_foot` runs the certified Bézier-piece search `Curve::invert_within` (research 77 RY4), as scx-bodyq's edge foot already does. It is charged to the call's budget and polled against its stop. The pin's Newton iteration was not kept, because it is uncertified: it can miss a nearer foot.
    - A NURBS foot farther than `reach` proves the point clear of the edge.
-   - A NURBS foot within `reach` is still refused as `Unsupported::Nurbs` at the edge.
+   - A foot within `reach` of a NURBS edge of degree 2 or more is still refused as `Unsupported::Nurbs` at the edge.
+   - A degree-1 NURBS edge (a polyline) is answered like any other curve. Main (BL45k) gave `Curve::invert` a closed form for it, and main builds rows through such feet (443, 2003 and 561-loft among them), so refusing them would end those rows worse.
    - The rule lives once, in `edge_foot`, for all five callers: `ve` and `boundary_near` in contact, `place` and `spread_end` in faceface, and `merged` in imprint_curves.
 2. Imprint now refuses by name a face whose pieces fail to trace or fit when a NURBS curve bounds or cuts that face. This covers `Defect(Trace)` and `Defect(Loops)` only.
    - If a NURBS edge bounds the face, the refusal is `Unsupported::Nurbs` at that edge.
@@ -12990,26 +12991,36 @@ built" and @N3MI's survey. No outside source was needed: no design is chosen her
    - The cause is conservative. Before the search such a call stopped at the rim, and how imprint reads a NURBS rim or cut there is not settled.
    - Only failing paths change. On the 253 calls that build on both main and the branch, the budget work is identical (1,793,640 units).
 
+3. Contact `ef` refuses a tangent hit of a NURBS edge of degree 2 or more on a face as `Unsupported::Nurbs` at the edge. Such a touch meets the face in one point, and imprint does not yet make that point's topology. scx-offset's ec1_probe coiled wire at yc0=-9.5 touches both end faces at a point, and the lifted wall let it build as a separate void shell with no touch vertex (4 shells, wrong topology). It is refused again, as its test expects.
+
 **Why a foot within reach stays refused.** With the full lift, which also returns feet within reach, 75 calls built. But it broke two things:
 - Six calls ended worse than main: ladder/06-threads 017, 023, 027 and 028, and sweeps/968-90deg, all imprint_loops; and threads/4726, imprint_trace.
 - The algebra torus cases broke (11 cases: Loops, NoVolume, ~1e-9 volume diffs).
 
 In those algebra cases only the `place` site fired. Contacts and boundary samples on a traced edge are not yet read correctly by imprint.
 
-**Results, branch against main.** 48 rows were re-blessed in `booleans_count.txt`:
+**Results, branch against main (2cda8dc0).** 51 rows were re-blessed in `booleans_count.txt`:
 - 44 go from nurbs to built truth+pin. These are booleans 4008 and 4505; ladder/06-threads 001-016, 019, 020, 022, 025 and 026; ladder/11 004-housing; plastic cov-plastic-assign-rule-drafts-the-boss; sweeps 3156, 4008, 4708, 793-coil-cut-by-a-box#6 and 968-60deg; and threads 1250, 1395, 1995, 2038 (both), 2193, 2209 (both), 2406, 2526, 2822, 3311, 3952 and 4149.
 - 3 go from nurbs to built pin: 4879#6 and 793-coil-split#6 and #13.
-- 4683#6 goes from nurbs to ssi_pair, a named refusal.
+- Four pin=built rows move between named refusals, none from built: 4683#6 and ladder/04-spline-profiles 011#6 go from nurbs to ssi_pair; sweeps/3088#6 goes from nurbs to non_manifold; sweeps/4305#6 goes from ssi_pair to nurbs (it now stops at a NURBS edge before reaching the pair).
+- No row main builds is refused on the branch.
 - 968-90deg#6 stays at nurbs. It is now refused by the imprint rim rule (operand 1, face 0, whose pcurve fit jumps at 5e-6 on edge 9).
 - 4726#6 stays at nurbs. It is now refused at face 1 of operand 0, where traced sections cut the face and its trace fails. Every NURBS foot the search found there was clear by at least 1.5e-2 (reach 1e-5).
 
-No other row moved. No tolerance was raised. The 11 algebra torus cases and the crossfire ops case keep their outcomes. No test was added, changed or removed: the corpus rows are the tests.
+No other row moved. No tolerance was raised. The 11 algebra torus cases and the crossfire ops case keep their outcomes.
 
-**Work.** instructions:u for t_booleans, main against the branch, back to back on one pinned core:
-- Whole corpus: 6.03e12 on main, 16.6e9 per call (363 calls). The branch is 1.78e13 (49e9 per call): the 47 newly built calls now do their full work instead of stopping at the wall.
-- Calls whose outcome is unchanged add no budget work (above). The fillets subset (26 calls, none moved) runs 741,310,545 instructions on main and 741,316,118 on the branch (+0.0008 %).
+**Test changed.** scx-offset `ec1_probe::coiled_wire_cut_from_a_shaft_end`. At yc0=-9 the cut now builds, and the test certifies it against truth instead of expecting a refusal:
+- Volume 160π − 9π² + π/3 to 1e-9. The wire's tube removes 9π² from the shaft; the part of the end cap standing above the end face adds back, by Pappus, 4π·(2/3)·0.5³ = π/3. The body measures 414.8755825.
+- Topology 6 faces and 8 edges: the shaft's 3 faces plus the tube, its start cap and the remaining end cap; the shaft's 3 edges plus the rail, the start-cap circle, the end cap's lower half circle, the radial segment and the tube's trace on the end face.
+- At yc0=-9.5 the wire touches both end faces at a point. It stays refused by name (`Nurbs`, by the `ef` tangent rule above), as before.
+
+**Work.** instructions:u for t_booleans on one pinned performance core, main 2cda8dc0 against the branch:
+- Whole corpus: 6.18e12 on main (363 calls), 1.79e13 on the branch, +1.17e13. Calls whose outcome is the same on both sides did identical budget work at the wip before the merge (253 calls, 1,793,640 units; not re-checked after it), so the added instructions are the 47 new builds doing their full work instead of stopping at the wall, about 2.5e11 per new build on average.
+- The five dearest new builds, measured case by case (each case's other calls refuse or build alike on both sides): booleans/4505#6 +2.37e12; ladder/06-threads 002#6 +7.34e11, 016#6 +5.99e11, 001#6 +4.54e11 and 006#6 +4.43e11. Together they are 39 % of the added work.
+- Unpinned counts on this hybrid machine split across core types and are not comparable; only pinned counts are quoted.
 
 **Open.**
 - Why 968-90deg's pcurve fit jumps and 4726's trace fails, now that the wall is lifted.
 - Reading points within reach of a NURBS edge (the full lift's +28 calls).
+- The cost of the new thread and coil builds (4505#6 alone is 2.4e12 instructions).
 - 4683#6's Cylinder/Nurbs pair.

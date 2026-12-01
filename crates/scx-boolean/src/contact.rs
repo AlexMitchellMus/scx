@@ -569,6 +569,15 @@ fn ef(
                     continue;
                 }
                 let tangent = contact == HitContact::Tangent;
+                // A curved NURBS edge touching the face (a lofted or swept rim grazing it) meets it
+                // in a point whose topology imprint does not yet make: refused at the edge,
+                // as before `edge_foot`'s search (80 `BO23h` as built).
+                if tangent && matches!(curve, Curve::Nurbs(n) if n.degree() > 1) {
+                    return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                        operand: side.operand(),
+                        at: Entity::Edge(e),
+                    }));
+                }
                 let mine = Member {
                     on: On::Edge { edge: e, t },
                     point,
