@@ -7,6 +7,17 @@
 //!   `w`, the difference taken before the weight so the enclosure is as wide as `D`, not as
 //!   the coordinates; each coefficient is the midpoint of its enclosure and a bound of its
 //!   half width.
+//! - **Lazy pieces.** A traced curve has up to 10^5-10^6 spans and an answer needs a few, so
+//!   a piece is built only when the search reaches it (research 87 `QK1`). The curve's
+//!   [`SpanTree`] (built once per curve, shared by its clones) holds each span's control
+//!   points' box, which holds the span's piece (the weights are positive), and unions of
+//!   them. Its nodes and spans wait in a heap by the squared distance from the query to
+//!   their box, rounded down; before a piece is taken, every node or span whose bound is not
+//!   above the piece's is opened, so the search takes the pieces in the order it would if
+//!   every span had been built first. A built piece's bound is the greater of its own and
+//!   its box's (both hold). The seed is the nearest end of a span's part of the range,
+//!   found the same way, and the gap's size is the box of the spans in the range (the
+//!   Bezier points of a span the range cuts).
 //! - **Bound.** `|C - q|^2 = N / W` with `N = D . D` and `W = w^2`, of degree `2p`; it is no
 //!   less than `min_k N_k / W_k`, made certain by the running error ([`Bounded`]). The bound is
 //!   exact where the distance is constant (a circle queried at its centre, whole at once) and
@@ -20,8 +31,9 @@
 //!   carries an ulp of that coordinate, so a curve 1e4 from the origin cannot certify a
 //!   smaller gap (the lesson of `RY3b` for surfaces).
 //!
-//! One unit of the [`Budget`] for each piece taken and each Newton evaluation; the [`Stop`] is
-//! polled at the same places. Both end the search with an error, never a partial foot.
+//! One unit of the [`Budget`] for each node or span opened, each piece taken and each Newton
+//! evaluation; the [`Stop`] is polled at the same places. Both end the search with an error,
+//! never a partial foot.
 //!
 //! The search runs over `domain` (cut to the curve's own) when it meets it, so the foot is
 //! [`Inversion::Inside`]; when it does not meet it the search runs over the whole curve and
@@ -29,12 +41,14 @@
 
 use core::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
+use scx_nurbs::span_tree::{SpanBox, SpanTree, span_box};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::error::{CurveError, Unsupported};
@@ -296,6 +310,237 @@ impl Search<'_> {
     }
 }
 
+/// The piece of span `s` over `[x, y]` for the query `q`: its enclosed controls and bound.
+fn build(
+    curve: &NurbsCurve<3>,
+    s: usize,
+    x: f64,
+    y: f64,
+    q: [f64; 3],
+) -> Result<Piece, CurveError> {
+    let homog = controls(curve, s, x, y, Some(q)).ok_or(UNSUPPORTED)?;
+    if homog
+        .iter()
+        .any(|h| h.w.lo.partial_cmp(&0.0) != Some(Ordering::Greater))
+    {
+        return Err(UNSUPPORTED);
+    }
+    let d = [0, 1, 2].map(|k| {
+        homog
+            .iter()
+            .filter_map(|h| h.p.get(k).copied())
+            .collect::<Vec<_>>()
+    });
+    let w = homog.iter().map(|h| h.w).collect();
+    Piece::new(x, y, d, w)
+}
+
+/// A lower bound of `|x - q|^2` over the box `b`, rounded down; infinite for an empty box.
+fn box_sq(b: &SpanBox<3>, q: [f64; 3]) -> f64 {
+    let mut sum = 0.0;
+    for ((&l, &h), &c) in b.lo.iter().zip(&b.hi).zip(&q) {
+        let g = if c < l {
+            l - c
+        } else if c > h {
+            c - h
+        } else {
+            0.0
+        };
+        sum += g * g;
+    }
+    // Each gap is within half an ulp, its square and the sum within a few: `16 eps` covers
+    // them with room.
+    sum * (1.0 - 16.0 * f64::EPSILON)
+}
+
+/// What the box heap holds: a node of the span tree, or one span (by its first knot).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Item {
+    Node(usize),
+    Span(usize),
+}
+
+/// A box heap entry: least bound first, then the item's order.
+struct Boxed {
+    key: f64,
+    item: Item,
+}
+
+impl PartialEq for Boxed {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for Boxed {}
+impl PartialOrd for Boxed {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Boxed {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .key
+            .total_cmp(&self.key)
+            .then(other.item.cmp(&self.item))
+    }
+}
+
+/// The span tree read for one query over one range.
+struct Walk<'a> {
+    tree: &'a SpanTree<3>,
+    knots: &'a [f64],
+    q: [f64; 3],
+    range: Extent1d,
+}
+
+impl Walk<'_> {
+    /// Span `s`'s part `[x, y]` of the range, when it has one of positive length.
+    fn part(&self, s: usize) -> Option<(f64, f64)> {
+        let (&a, &b) = (self.knots.get(s)?, self.knots.get(s + 1)?);
+        let (x, y) = (a.max(self.range.min()), b.min(self.range.max()));
+        (x < y).then_some((x, y))
+    }
+
+    /// The parameter range of node `i`'s run of spans.
+    fn node_range(&self, i: usize) -> Option<(f64, f64)> {
+        let node = self.tree.nodes().get(i)?;
+        let spans = self.tree.spans();
+        let first = *spans.get(node.run.start)?;
+        let last = *spans.get(node.run.end.checked_sub(1)?)?;
+        Some((*self.knots.get(first)?, *self.knots.get(last + 1)?))
+    }
+
+    /// Whether node `i`'s run can meet the range (some span of it may have a part).
+    fn meets(&self, i: usize) -> bool {
+        self.node_range(i)
+            .is_some_and(|(lo, hi)| lo < self.range.max() && hi > self.range.min())
+    }
+
+    /// Queues node `i`'s halves, or a leaf's spans that have a part, by their boxes' bounds.
+    fn open(&self, curve: &NurbsCurve<3>, i: usize, boxes: &mut BinaryHeap<Boxed>) {
+        let Some(node) = self.tree.nodes().get(i) else {
+            return;
+        };
+        match node.halves {
+            Some(halves) => {
+                for h in halves {
+                    if let Some(n) = self.tree.nodes().get(h).filter(|_| self.meets(h)) {
+                        boxes.push(Boxed {
+                            key: box_sq(&n.bbox, self.q),
+                            item: Item::Node(h),
+                        });
+                    }
+                }
+            }
+            None => {
+                for &s in self.tree.spans().get(node.run.clone()).unwrap_or_default() {
+                    if self.part(s).is_some() {
+                        boxes.push(Boxed {
+                            key: box_sq(&span_box(curve, s), self.q),
+                            item: Item::Span(s),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// The box of the curve over the range: the spans' control boxes where a span lies
+    /// wholly in it, the Bezier points of a span's part where the range cuts it.
+    fn size(&self, curve: &NurbsCurve<3>) -> Result<([f64; 3], [f64; 3]), CurveError> {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        let mut add = |l: &[f64; 3], h: &[f64; 3]| {
+            for k in 0..3 {
+                if let (Some(a), Some(b), Some(&x), Some(&y)) =
+                    (lo.get_mut(k), hi.get_mut(k), l.get(k), h.get(k))
+                {
+                    *a = a.min(x);
+                    *b = b.max(y);
+                }
+            }
+        };
+        let mut stack = if self.tree.nodes().is_empty() {
+            Vec::new()
+        } else {
+            vec![0]
+        };
+        while let Some(i) = stack.pop() {
+            let (Some(node), Some((a, b))) = (self.tree.nodes().get(i), self.node_range(i)) else {
+                continue;
+            };
+            if !(a < self.range.max() && b > self.range.min()) {
+                continue;
+            }
+            if a >= self.range.min() && b <= self.range.max() {
+                add(&node.bbox.lo, &node.bbox.hi);
+                continue;
+            }
+            if let Some([l, r]) = node.halves {
+                stack.push(r);
+                stack.push(l);
+                continue;
+            }
+            for &s in self.tree.spans().get(node.run.clone()).unwrap_or_default() {
+                let Some((x, y)) = self.part(s) else { continue };
+                if self.knots.get(s) == Some(&x) && self.knots.get(s + 1) == Some(&y) {
+                    let bx = span_box(curve, s);
+                    add(&bx.lo, &bx.hi);
+                    continue;
+                }
+                for h in controls(curve, s, x, y, None).ok_or(UNSUPPORTED)? {
+                    let w = mid(h.w);
+                    let v = h.p.map(|c| mid(c) / w);
+                    add(&v, &v);
+                }
+            }
+        }
+        Ok((lo, hi))
+    }
+
+    /// Takes into `search` the nearest end of a span's part of the range (the least `t` of
+    /// equal ones), walking the tree best first by box: a node whose box is farther than
+    /// the nearest end so far holds no nearer end.
+    fn seed(
+        &self,
+        curve: &NurbsCurve<3>,
+        search: &mut Search<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), CurveError> {
+        let mut boxes = BinaryHeap::new();
+        if !self.tree.nodes().is_empty() {
+            boxes.push(Boxed {
+                key: 0.0,
+                item: Item::Node(0),
+            });
+        }
+        while let Some(Boxed { key, item }) = boxes.pop() {
+            if key > search.best_sq {
+                break;
+            }
+            Search::tick(budget, stop)?;
+            match item {
+                Item::Node(i) => self.open(curve, i, &mut boxes),
+                Item::Span(s) => {
+                    let Some((x, y)) = self.part(s) else { continue };
+                    for t in [x, y] {
+                        if let Some(sq) = search.sq_at(t) {
+                            let nearer =
+                                sq < search.best_sq || (sq == search.best_sq && t < search.best_t);
+                            if nearer {
+                                search.best_sq = sq;
+                                search.best_t = t;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The nearest point of a degree-1 `curve` to `p` over `over`, in closed form (no search).
 ///
 /// Each span `[a, b]` is the segment `A B` of its two control points, reached by the
@@ -432,47 +677,9 @@ pub(crate) fn invert(
     let Some((search, inside)) = range(curve, p, domain) else {
         return Ok(nan_foot());
     };
-    let degree = curve.degree();
+    let tree = Arc::clone(curve.span_tree());
     let knots = curve.knots();
     let q = [p.x, p.y, p.z];
-    let mut pieces = Vec::new();
-    // The knots do not fall: the spans the range meets start at the last knot not past its
-    // start (found by search) and end at the first not before its end. Each piece built is
-    // charged, so a curve of many spans pays for its spans.
-    let first = degree.max(
-        knots
-            .partition_point(|&k| k <= search.min())
-            .saturating_sub(1),
-    );
-    for s in first..curve.points().len() {
-        let (a, b) = (
-            knots.get(s).copied().unwrap_or(f64::NAN),
-            knots.get(s + 1).copied().unwrap_or(f64::NAN),
-        );
-        if a >= search.max() {
-            break;
-        }
-        let (x, y) = (a.max(search.min()), b.min(search.max()));
-        if x.partial_cmp(&y) != Some(Ordering::Less) {
-            continue;
-        }
-        Search::tick(budget, stop)?;
-        let homog = controls(curve, s, x, y, Some(q)).ok_or(UNSUPPORTED)?;
-        if homog
-            .iter()
-            .any(|h| h.w.lo.partial_cmp(&0.0) != Some(Ordering::Greater))
-        {
-            return Err(UNSUPPORTED);
-        }
-        let d = [0, 1, 2].map(|k| {
-            homog
-                .iter()
-                .filter_map(|h| h.p.get(k).copied())
-                .collect::<Vec<_>>()
-        });
-        let w = homog.iter().map(|h| h.w).collect();
-        pieces.push(Piece::new(x, y, d, w)?);
-    }
     let mut search = Search {
         curve,
         q: p,
@@ -481,44 +688,90 @@ pub(crate) fn invert(
         best_t: search.min(),
         eps: 0.0,
     };
+    let walk = Walk {
+        tree: &tree,
+        knots,
+        q,
+        range: search.domain,
+    };
     // A domain of one value, or one no span meets: the point there.
     if let Some(sq) = search.sq_at(search.best_t) {
         search.best_sq = sq;
     }
-    let mut scale = q.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for piece in &pieces {
-        for (sq, t) in piece.ends() {
-            search.take(sq, t);
-        }
-        for (k, c) in piece.d.iter().enumerate() {
-            for (x, w) in c.iter().zip(&piece.w) {
-                let v = mid(*x) / mid(*w) + q.get(k).copied().unwrap_or(0.0);
-                if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                    *l = l.min(v);
-                    *h = h.max(v);
-                }
-                scale = scale.max(v.abs());
-            }
-        }
-    }
+    // The size of the problem, from the boxes of the spans the range meets.
+    let (lo, hi) = walk.size(curve)?;
+    let scale = lo
+        .iter()
+        .chain(&hi)
+        .chain(&q)
+        .filter(|x| x.is_finite())
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
     let diagonal = lo
         .iter()
         .zip(&hi)
         .map(|(l, h)| if h >= l { (h - l) * (h - l) } else { 0.0 })
         .sum::<f64>()
         .sqrt();
+    // The seed: the nearest end of a span's part of the range, the first (least `t`) of
+    // equal ones, found best first by box.
+    walk.seed(curve, &mut search, budget, stop)?;
     let seed = search.best_t;
     search.newton(seed, budget, stop)?;
     search.eps = (GAP_REL * (diagonal + search.best_sq.sqrt())).max(NOISE * scale);
     let floor = DEPTH_FLOOR * (search.domain.max() - search.domain.min());
-    let mut heap = BinaryHeap::new();
-    let mut seq = 0_u64;
-    for piece in pieces {
-        seq += 1;
-        heap.push(Queued { seq, piece });
+    // Two heaps: the tree's nodes and spans not yet built, by their boxes' bound, and the
+    // built pieces, by their own. Before a piece is taken, every node or span whose bound is
+    // not above the piece's is opened, so the piece taken is the least of all the curve's
+    // (by bound, then sequence) as if every span had been built first: the result does not
+    // depend on the tree's shape. A node or span at or past the target is dropped: the
+    // target only falls, and every piece under it is bounded by its box.
+    let mut boxes: BinaryHeap<Boxed> = BinaryHeap::new();
+    if !tree.nodes().is_empty() {
+        boxes.push(Boxed {
+            key: 0.0,
+            item: Item::Node(0),
+        });
     }
-    while let Some(Queued { piece, .. }) = heap.pop() {
+    let mut heap = BinaryHeap::new();
+    // Initial pieces are ordered by span index, halves after every span (as when every
+    // span was queued first, in order).
+    let mut seq = u64::try_from(knots.len()).unwrap_or(u64::MAX);
+    loop {
+        while let Some(top) = boxes.peek() {
+            let target = search.target_sq();
+            if top.key >= target {
+                boxes.clear();
+                break;
+            }
+            if heap
+                .peek()
+                .is_some_and(|p: &Queued| top.key > p.piece.lb_sq)
+            {
+                break;
+            }
+            let Some(Boxed { key, item }) = boxes.pop() else {
+                break;
+            };
+            Search::tick(budget, stop)?;
+            match item {
+                Item::Node(i) => walk.open(curve, i, &mut boxes),
+                Item::Span(s) => {
+                    let Some((x, y)) = walk.part(s) else { continue };
+                    let mut piece = build(curve, s, x, y, q)?;
+                    // Both bounds hold the span's distance: keep the greater.
+                    piece.lb_sq = piece.lb_sq.max(key);
+                    if piece.lb_sq < target {
+                        heap.push(Queued {
+                            seq: u64::try_from(s).unwrap_or(u64::MAX),
+                            piece,
+                        });
+                    }
+                }
+            }
+        }
+        let Some(Queued { piece, .. }) = heap.pop() else {
+            break;
+        };
         if piece.lb_sq >= search.target_sq() {
             break; // the least bound left: every other is no lower
         }
