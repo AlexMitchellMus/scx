@@ -931,11 +931,6 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
-        case: "5300-fillet-tube-rim-as-wide-as-its-wall#3 far",
-        cause: "the untransformed result keeps two vertices 1e-15 apart (`VerticesWithinCoincidence`)",
-        row: "MR1j",
-    },
-    relations::Known {
         case: "862-fillet-curvature-continuous-box-edge#3 far",
         cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
         row: "MR1t",
