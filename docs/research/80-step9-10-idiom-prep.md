@@ -1135,6 +1135,8 @@ gap heal.
 | BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
 | BL45d | blend | Knot-line crossing, face net: carry BL45c's hulled box and margin σ into the face net's spans so the 7 `rail_knot_line` calls build with certified faces across C0 knots | BL45c | — | Opus |
+| BL45e | blend | Finish BL45c step 2 from wip `bl45c-wip`: rails cross C0 knot lines certified (side blends from split, σ and joint gap both spans) and the net builds across joints; the 7 `rail_knot_line` calls now stop at the NURBS face's own seam. Before merge, restore refusal cost (16x on 1213): refuse a closed edge on a closed NURBS face before tracing, or cheaper piece spans; bbench before/after; explain the 2907/5157 work drop. | BL45c | — | Opus |
+| BL45f | blend | Rail on a NURBS support running on across that support's own seam (1213 truth V=131367.94; 4 of 15858 `geom_rail_at_seam`, 2 `blend_rail_at_seam`); with SE1's seam step or a period-aware rail. | BL45e, SE1 | — | Opus |
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
 | BL47b | blend | Roll-on build: past a smooth seam onto a NURBS round, a second piece from the crossing to the chain's join with the next link's supports (front plane plus the round), retraced from the crossing as the pin's `ProcessRollOver` does; the 6 `trace_roll_on` calls (1207 ×3, every-block, peg ×2; peg also needs BL52c's fade-out). | BL47, BL52d | — | Opus |
@@ -1142,6 +1144,7 @@ gap heal.
 | BL52a | blend | Tangent-end chamfer without the virtual ball: a setback chamfer station system with no 1/θ term, proved regular at the tangent end, so `14283-chamfer-tangent-bore-edges#3` builds to the pin's truth (80 BL52+BL46 as built) | BL52 | — | Opus |
 | BL52b | blend | Tangent-end endgame for rounds: blow up the tangent vertex (numerical-continuation endgame) so the certified march stays regular to the end, plus an insert end kind for rails meeting at a vertex; the 7 round calls (BL46's six, `cov-junction-y-junction-120-round#3`) (80 BL52+BL46 as built) | BL52 | — | Opus |
 | BL52c | blend | Build BL52b's certified tangent-end endgame for rounds: first the single closing box on the tee and Y calls (C), then the blow-up station system (A: x = x_e + sξ, t = t_e − s, nested D1<Ser> normal row) through rails and net to the vertex, plus an insert vertex end kind; the five pin-built calls (tube-tee, tee-equal, edge-tangent, two pegs) checked by volume interval and fine mesh (80 "BL52b as built") | BL52b | — | Opus |
+| BL52e | blend | Commit the forward truth check BL52d ran locally (each blend face on a graded grid against the exact rolling-ball envelope) as a t_fillets check every unrefused BackwardTangent call must pass; then two rounds vanishing at one vertex (equal-tube-tee): built and forward-checked, or refused by name. | BL52d | — | Opus |
 | BL53 | blend | Slow cone chamfers: a single blend call chamfering the README pulley's 4 web edges, or the enclosure's 4 boss feet (cones), takes about 515 ms against 1.3 ms for the 12-edge rounded block (82 "README3 as built"); profile it, find the cost (station count, SSI, setback or checks), fix it with the same bodies (bytes or closed forms) | — | — | Opus |
 | BL54 | blend | Chamfers on curved supports: (1) a certified fold check so a held-setback chamfer whose feet leave the wedge refuses by name, never builds (BL17c decision 3 is false on curved supports, 80 "BL52a as built"); (2) analysis plus an adversarial pass on the chamfer definition on curved supports, fixed offsets against held setbacks, scored against every corpus truth (14283, 2893-elliptical, t_fillets, blend replay), then a ruling and the build if it moves | BL52a | — | Opus |
 | BL54a | blend | Chamfers on curved supports with the pin's fixed offsets: measure the wedge once (from the chain's planar anchor, or else the narrowest wedge at the edge middles), then trace as an offset round; 14283 and 2893-elliptical checked against truth; BL17c's tilted-bar test updated and named (80 "BL54 as built") | BL54 | — | Opus |
@@ -8673,6 +8676,7 @@ counted.
 | Row | Scope | Target calls | Depends on | Model |
 |---|---|---|---|---|
 | BO23e | `edge_foot` reads a NURBS edge by `Curve::invert_within` (budget and stop the Boolean's), hull cull kept in front; the 3 `Defect(Build)` (sweeps/793 coils) and the `Defect(Loops)` (booleans/21687#7) it exposes found and fixed, and the 3 budget runs either built or kept refused by name, so no call lands worse; per-call time and work before/after, and the harness's mass cost on the new bodies measured (if `scx_mass` dominates, a separate MA row, not this one) | the 33 built above, first wall lifted for all 94 | RY4 (built) | Opus |
+| MA8 | NURBS face quadrature per patch (or a cached span lookup) instead of the general jet at every node: booleans/4505 spends ~100 s measuring volume and area after BO23e, setting t_booleans wall time (137 s vs 54 s base). | Same mass results to 1e-8; t_booleans back near base. | BO23e | Opus |
 | BO23f | The general intersector's branch certificate closed to the asked tolerance (refine or re-fit the span whose on-surface or to-intersection bound is over it) instead of returning a looser branch; long helices (thousands of control points) in budget | 42 `Uncertified`: 37 Cylinder/NURBS threads and coils, 4 Cone/NURBS chamfered threads, sweeps/4683; what each meets next re-surveyed in the row | BO23e | Opus |
 | BO23g | `intersect_curve` for a NURBS curve against a NURBS surface: Bézier pieces of the curve against Bézier patches, hull culling and certified roots as `nurbs_hits`, undecided refused by name (lifts 77 Q5) | 13 at `given`: the 5 refused there today (sweeps/1856#108, 968 ×2, tessellation/1615, threads/4149) and the 8 behind the first wall | none for the 5; BO23e for the 8 | Opus |
 | BO23h | Residue after BO23e-g, re-surveyed first: `Unresolved` subdivisions (sweeps/5037, ladder/04/012), the end root on a NURBS face (sweeps/1391), the fitted pcurve (booleans/3011#11) | 4 | BO23e-g | Opus |
@@ -9631,6 +9635,214 @@ over SW1's short-piece band. The band is clean, so this is a probe test and no c
 - **Work counts.** No code path changed: none added.
 - **Checks.** `cargo fmt --all -- --check` clean; `cargo clippy -p scx-offset --all-targets -- -D warnings`
   `Finished`; `cargo nextest run -p scx-offset -E 'test(named_across_the_band)'`: 2 passed; xtask lint passed.
+
+## BL52d as built (12-01)
+
+BL52c's closing piece is wired through trace, net, geometry and insert. Its accuracy is recorded as what it is: a **backward** bound. Near an ill-conditioned tangent end a backward bound does not bound the forward error, so a call is unrefused only once a forward truth check passes for it.
+
+**What is built.**
+- **Trace.** A new `TraceEnd::Vanishes { vertex }`. One small function, `vanishing`, marks the tangent ends of an edge; a tangent end that is also a join stays refused (`TangentEnd`). The march's failure arm calls `Tracer::close`, which inverts the vertex on each support and calls `Blend::tangent_close`. `Run` keeps the closes (`Run::closes`, `Run::backward`), and the rails run on over the chord (`rail_curve_closed`).
+- **Net.** `SpanProof::Closing { gap, sampled }`, with `CLOSE_SPANS = 4` spans for each closing piece (`BlendNet::closed`). The sections are built from the chord's straight feet (`station::feet_at`).
+  - `BlendNet::bound` is `None` once any span is closing. `bound_open` is the forward bound of the rest, and `backward` is the largest `gap / 2`.
+  - `Procedural::new` reads a closing net as `NetProof::Unproven` (bound infinite), not `Certified`.
+- **Plan and route.** `EndKind::Vanishes` applies where every blended edge's run vanishes at the vertex, on both rails. It is built for one edge. Where two or more rounds vanish at one vertex it is `Unsupported { row: "BL52d" }`, because nothing yet builds their meeting.
+- **Geometry.** A vanishing end is `EndAt::Corner(v)` (no new `FaceEnd`). A run with closes takes the net path, never the exact round. The rail bound is `bound_open` plus the run's bound.
+- **Insert.** The two rails share one new vertex at `v`. The rib there is a `Collapsed` edge whose blend-side use is the net's section line from rail to rail. The rail uses are recorded `Basis::Unproven(Cert { claim: BackwardTangent, bound: gap / 2, method: Interval })`, with accuracy `max(forward, backward)`.
+- **Record.** `Claim::BackwardTangent` (wire tag 6, `backward_tangent`; content word 6).
+
+**Forward truth check (local measurement, not committed).** This compares each built blend face, on a grid of 2001 x 17 points graded toward both `u` ends, against the exact rolling-ball envelope of the body's two cylinders. The envelope's spine is the intersection of the cylinders' offsets, solved in closed form. The forward error at a point is `| dist(p, spine) - r |`; "rail off its support" is the rail points' distance from the cylinder.
+
+| call | outcome | forward error (worst / at the ends) | rail off its support | volume |
+|---|---|---|---|---|
+| tee-equal | **built** | 1.5e-9 / 1.5e-9 (3 faces: 1.5e-9, 1.5e-12, 6.0e-11) | 1.4e-9 | 15727.078235 (no volume truth; the pin gives the same) |
+| equal-tube-tee | refused: `Unsupported` BL52d (two rounds vanish at vertex 4) | - | - | truth [75823, 76020] not reached |
+| edge-tangent | refused: `End(RunsOut)` at vertex 2, BL10 | - | - | truth [9395, 9622] not reached |
+| peg r2 | refused: as edge-tangent | - | - | - |
+| peg r1.5 / r3 | refused: as edge-tangent | - | - | - |
+| y-120 | refused: `ViaSetback` (ball, not planar) | - | - | stays refused (BL52b) |
+
+- **Tee-equal passes.** Its forward error is at most 1.5e-9 over the whole face, including the tangent ends, against the default zone of 1e-5. Its backward bound is about 1e-11.
+- **The three single-edge calls now pass the tangent end.** They then stop at their other end, vertex 2. There edge 1's run has rail 0 ending on a support boundary and rail 1 running out, which is a run-out end `runout::end_face` does not cut (row BL10). That refusal is not this row's.
+- **y-120** now reaches its corner and is refused there as a setback. It was unsupported at the trace before.
+
+**Why edge-tangent and peg r2 print identical numbers.** Their inputs are byte-identical bodies making the same `blend_dropping` call: edges 15 and 1 at r 2, picked in the other order. So the trace and the close are the same. Their truths differ. Edge-tangent has a volume interval; peg r2 has invariants only (bbox (0,0,0)..(48,16,20), G1 seams, no corner patch).
+
+**Counts** (fillets corpus, 0 MISSED before and after):
+- tee-equal: unsupported to built.
+- y-120: unsupported to setback.
+- Every other call lands as before.
+
+**Tests.**
+- Added `closes_an_equal_tee_net_and_rails_at_the_tangent_point` (scx-surface `blend::close::tests`). It closes the tee's net over [1e-3, 0.2] to 0 and checks that:
+  - `bound` is `None`, `bound_open` is the open net's, and `backward = gap / 2`;
+  - there are `CLOSE_SPANS` closing spans;
+  - the domain starts at 0, and every net point at `u = 0` is within 1e-9 of `(0, 0, R)`;
+  - `rail_curve_closed` with no spans is `None`.
+- No test removed or changed.
+
+**Open.**
+1. Two rounds vanishing at one vertex (equal-tube-tee): their rails meet at one point from two faces.
+2. The run-out end at the pegs' and edge-tangent's vertex 2 (BL10).
+3. A committed forward check: the measurement above runs only in a local patch.
+## BL9o as built (12-01)
+
+**Built.** At a plain join, a rail can leave its face across the join vertex's other edge `x`
+before the join. If `x` parts two faces of one surface (flange-ledge#20: edge 9 splits the
+housing cylinder into faces 3 and 4), the rail now runs on to the join on the face across `x`.
+The new module is `crates/scx-blend/src/handoff.rs`:
+- `extend` runs in geom, before the ends are read. It finds the rail that ends `Boundary` while
+  the other ends `Join`, and the edge `x` in the corner's `others()` that ends at the vertex,
+  has fins `{own, g}` and has the same surface on both faces. It then extends that rail's run
+  to the join parameter, but only after a proof (below). If such an edge exists and the proof
+  fails, it refuses with the new `GeomError::HandOff { edge, face }` (`geom_hand_off`).
+- `split_off` runs in insert's `rails`. The rail is cut where `x` crosses it (BL33b's
+  `crossings`). The piece past the cut comes out of the own face's uses and is recorded in the
+  new `Insert::handed` field. In `all`, before the split rails reconnect, it is closed into
+  `g`'s loop with `close_gap_with`. The pcurve is the rail's own support uv, since the surface
+  is the same; `fit_face` shifts it by periods.
+
+The call sites are one line each: geom `face()`, insert `rails`, and the loop in `all`. Neither
+call site is in trace.rs.
+
+**The pin.** `fillet_geom/p2.rs` `calc_rail_int_edgeuse_with_solvers` keeps searching for the
+side edge across a vertex, stepping from face to face (`side_edgeuse_across_rolled_edge`,
+`side_edgeuse_across_seam_vertex`, bounded by `SIDE_EDGE_CHAIN_STEPS`). The idea is kept: the
+rail belongs to the next face across a shared vertex. The pin's form is left. It walks a
+use-chain with a step cap and has no proof. Here the trace's certified rail cells decide.
+
+**Proof (Certified).** The region is from the join parameter to the far side of the trace's
+bracket. Each span cell of the rail over that region is wrapped by periods to the face's uv box
+and must be one of:
+- `Inside` g;
+- within the bracket, `Inside` the own face;
+- `Near` with its surface box (`box_over`) within reach of `x`'s box and clear of `x`'s end
+  vertices.
+
+An undecided cell is halved on the exact rail (`station_from`, `rail_knot`, `rail_cells`), at
+most 10 times. Spans must cover the region. Together with the trace's proof up to the bracket,
+this places every rail point in the own face, in `g`, or on `x` away from its ends.
+
+**Decision (proposed ruling): refuse rather than fall back when the proof fails.**
+- For: the old path always leaves a gap in `g` between the join rib's foot and the rail's
+  crossing. On #20 that gap gave `blend_loop` once BL7p's cut was present, so no correct body
+  comes from the old path in this configuration.
+- Against: a call that builds today by some other route would turn into a refusal.
+- Adversarial check: the full fillets and replay corpora show no call reaching `geom_hand_off`
+  and no built call changed.
+
+**Decision (proposed ruling): re-land the held BL7p commit a4220226 here.** It is applied with
+`round_cut` and `round_cuts` taking the round's uv box `re`.
+- For: #20 needs it to reach v8 at all. BL33b's `crossings` fixed the v9 and v10 Join defect it
+  was held for. #20 now builds to its truth.
+- Against: it touches scx-ssi `zeros.rs`, so the dependent full suites must pass (see the
+  checks).
+- It also moves 5 calls from `geom_rib_needs_general` to `geom_rib_trace`. Both are refused, and
+  the move is a more specific cause:
+  - 16654#16;
+  - 2708#3;
+  - 4143#3;
+  - every-block-cylinder-crease#3;
+  - report-peg-front#3.
+
+**Counts.**
+- t_fillets: `report-round-branch-tube-under-flange-ledge#20` went from `unsupported
+  geom_rib_needs_general` to `built [truth]`, V=264541.685255 against a truth of 264541.685039
+  (relative 8e-10). The 5 cause moves above. Nothing else changed. `fillets_count.txt` is
+  re-blessed.
+- t_blend_replay: unchanged. 167 built; every outcome line is identical.
+- bbench `--no-pin fillet chamfer`: unchanged. Chamfer 27/0/0; fillet 32/6/0.
+
+**Work.** On the 174 calls built both before and after, the w= sum is 362358 before and 362358
+after: none changed. The new #20 build costs w=21579. The proof's cost lies only on calls where
+the hand-off applies.
+
+**Tests.** No test was removed or weakened. a4220226 adds
+`a_slanted_end_face_cuts_a_conic_net_on_its_wall` (tests/geom.rs). The truth test for the
+hand-off is the corpus row #20, `built [truth]` against its truth volume, now blessed.
+
+**Open.**
+- A unit test that builds a split-cylinder join outside the corpus.
+- The same-surface test is `Surface` equality. A face pair with equal geometry stored under
+  different frames is not handed off; it is refused, or keeps the old path.
+- That the cut is unique rests on BL33b's `crossing` grid (32 samples).
+- A hand-off across more than one edge (a chain of faces) is not handled. The pin walks up to
+  `SIDE_EDGE_CHAIN_STEPS`.
+
+**Sources.** The pin's `fillet_geom/p2.rs`, read for the method. Our trace's `wrap` and the
+`side_of_cell` certificate. No other kernel was consulted: the case is a topology hand-off
+inside our certified trace, and the pin's walk was the only prior art needed.
+## SE1b2 as built (12-01)
+
+A follow-up to SE1b, built on @N3MI's seam proposal (see "SE1 design (12-01)").
+
+**Built.**
+- *`SeamShape` is refused before the hull.* The checks of whether the turn can carry a face move out of the turn into
+  one function, `carried`. `seam_room(.., Loops)` and `turn_seam` both call it, so there is one implementation.
+  - It checks that each seam edge is a curve used by that face alone.
+  - It checks that each rim is one closed circle about the axis.
+  - It checks that only the seam edges and the rims meet a moved vertex anywhere in the body.
+  - `seam_room(.., Loops)` now refuses such a face as `SeamShape` before building its hull. `turn_seam` runs the check
+    before its crossing hulls and its writes. Only the rim's landing on the turned vertex, which needs the turn's
+    angle, stays in the turn.
+- *The axis bound uses the piece's real distance off the axis.* `Hull::axis_reach` used to be the whole reach of a
+  point taken as on the axis, which included the edge's tolerance. It is now that point's own distance from the axis,
+  with rounding.
+  - The certificate: by the convex-hull property, the piece's exact curve lies within that distance of the sector
+    over its other control points. A seam `delta` from the sector can therefore meet the exact curve only within
+    `2 off / sin delta` of the axis, and that must lie within the tolerance of the vertex there.
+  - For a ruling through a cone's apex or a meridian through a sphere's pole, whose control point is the vertex
+    itself, `off` is a rounding (about 1e-13 mm). The bound then clears at the default tolerance.
+
+**Decisions (proposed rulings).**
+1. *Refuse an uncarriable face in `seam_room`, even one whose seam already sits clear.*
+   - For: a refused turn now costs a layout and an edge scan, not a hull and a crossing pass. Callers that want to
+     move the seam learn the outcome before paying for it.
+   - Against: `seam_room(.., Loops)` no longer reports `Clear` for a face the turn could not carry. In the offset
+     groups, 17 of the earlier 34 `Clear` rooms are now `SeamShape`. No caller acted on those `Clear` rooms.
+2. *The edge's tolerance at the pole is a corner, not a crossing.*
+   - For: every edge that ends at a vertex lies within tolerance of the others there, over `tol / sin(angle)`. That
+     is how every corner works, and the checker accepts it.
+   - The certified part: the exact curves meet only at the vertex, within its tolerance.
+   - Against: for a narrow gap the seam runs within tolerance of a ruling over `tol / sin delta`. The gap rule only
+     bounds `delta` below by a tolerance angle.
+   - Adversarial check: could an exact curve cross the seam away from the pole? Only within `2 off / sin delta` of
+     the axis, and that radius is held within the vertex's tolerance. A control point off the axis by more than
+     rounding, for example a pole vertex 0.5 zone off, still refuses the face.
+
+**Work.** Measured on the step in `cargo test -p scx-difftest --test diff -- t_offset t_seam`, with side-channel
+timers that were applied and reverted. Before is the main at the time (SE1b); after is this row.
+
+| | Before | After |
+|---|---|---|
+| Rooms | 34 `Clear`, 4 `Turn` (all 4 refused `SeamShape` in the turn) | 17 `Clear`, 21 `SeamShape` before the hull |
+| Step time, 57 calls | 16.7 ms | 1.16 ms |
+| Slowest call | 12.7 ms | 0.18 ms |
+| Outcomes | 3 passed | 3 passed, entries unchanged |
+
+**Tests.**
+- Restored, `turn_then_turn_back_is_the_identity_per_kind`: it again asserts that every kind turned. Cone and sphere
+  faces turn at the default tolerance, and the axis refusals are no longer skipped. `SeamShape` from `seam_room` is
+  skipped, as `NoGap` is.
+- Changed, `a_pole_on_the_loops_needs_its_vertex_tolerance`: it is now the reverse of SE1b's version.
+  - It finds a cone or sphere face whose loops meet the axis and which turns at the default tolerance.
+  - It sets the accuracy of the face's vertices on the axis to nought.
+  - That face is then refused as `ApexInRegion` or `PoleInBand`, and at least one face is refused this way.
+- None removed.
+
+**Check tails.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-brep -p scx-offset --all-targets -- -D warnings`: `Finished`.
+- `cargo nextest run --no-fail-fast -p scx-brep -p scx-local -p scx-offset -p scx-blend -p scx-make`: `1212 tests run:
+  1212 passed (18 slow), 13 skipped`. This includes the drum `a_drum_drilled_short_of_its_seam_shells_closed`.
+- Difftests t_offset, t_offset_replay and t_seam: `3 passed; 0 failed`.
+- `cargo run -q -p xtask -- lint`: passed.
+
+**Open.**
+- A tighter corner rule for very narrow gaps at a pole (decision 2, Against).
+- A test body with a pole control point off the axis by more than rounding.
+
+**Sources.** SE1a's and SE1b's sources; Piegl and Tiller, The NURBS Book (the convex-hull property); @N3MI's seam
+proposal.
 
 ## BL35s as built (12-01)
 

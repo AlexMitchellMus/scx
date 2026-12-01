@@ -80,6 +80,7 @@ mod error;
 mod fill;
 mod free_cap;
 mod geom;
+mod handoff;
 mod insert;
 mod leave;
 mod overflow;

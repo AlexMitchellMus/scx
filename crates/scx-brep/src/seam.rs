@@ -437,7 +437,11 @@ fn wedge(frame: &Frame, points: &[Point3], reach: f64) -> (Wedge, Option<f64>) {
             return (Wedge::Wide, on_axis);
         }
         if r <= reach {
-            on_axis = Some(reach);
+            // The point's own distance from the axis, with rounding: the piece's exact
+            // curve lies within it of the sector over the other points (its tolerance is
+            // the corner every edge at the pole's vertex shares, not a crossing).
+            let off = r + ROUNDING * scale;
+            on_axis = Some(on_axis.map_or(off, |a: f64| a.max(off)));
             continue;
         }
         let t = (fmath::atan2(b, a) / core::f64::consts::TAU).rem_euclid(1.0);
@@ -531,8 +535,9 @@ impl Hull {
         &self.arcs
     }
 
-    /// The largest reach (mm, with rounding) of a piece that stood on the axis; nought for
-    /// a hull that does not touch it.
+    /// The largest distance from the axis (mm, with rounding) of a point taken as on it,
+    /// that is, how far a piece through the axis may stand off it; nought for a hull that
+    /// does not touch it.
     #[must_use]
     pub const fn axis_reach(&self) -> f64 {
         self.axis_reach
@@ -938,6 +943,57 @@ fn layout(read: &FaceRead, frame: &Frame) -> Layout {
     }
 }
 
+/// Whether the turn can carry `lay` as it is, before any hull or record is built: every
+/// seam edge is a curve used by `face` alone, every rim is one closed circle about the
+/// axis, and only the seam edges and the rims meet a moved vertex in the whole body
+/// (`edges`: each edge's id, ends, and whether a face other than `face` uses it).
+///
+/// # Errors
+///
+/// `SeamShape`, naming the first edge the turn cannot carry.
+fn carried(
+    read: &FaceRead,
+    frame: &Frame,
+    lay: &Layout,
+    face: FaceId,
+    edges: impl Iterator<Item = (EdgeId, [VertexId; 2], bool)>,
+) -> Result<(), SeamError> {
+    let shape_err = |edge| SeamError::SeamShape { face, edge };
+    if lay.seams.is_empty() {
+        return Ok(());
+    }
+    let ours: Vec<EdgeId> = lay
+        .seams
+        .iter()
+        .chain(&lay.rims)
+        .filter_map(|&i| read.edges.get(i).map(|e| e.id))
+        .collect();
+    for e in lay.seams.iter().filter_map(|&i| read.edges.get(i)) {
+        if !matches!(e.shape, EdgeShape::Curve { .. }) {
+            return Err(shape_err(e.id));
+        }
+    }
+    for e in lay.rims.iter().filter_map(|&i| read.edges.get(i)) {
+        let EdgeShape::Curve { curve, .. } = &e.shape else {
+            return Err(shape_err(e.id));
+        };
+        // A closed circle about the axis, started at a moved vertex.
+        if e.ends[0] != e.ends[1] || !about_axis(curve, frame, e.reach) {
+            return Err(shape_err(e.id));
+        }
+    }
+    for (id, ends, shared) in edges {
+        let seam = lay
+            .seams
+            .iter()
+            .any(|&i| read.edges.get(i).is_some_and(|e| e.id == id));
+        if (seam && shared) || (ends.iter().any(|v| lay.moved.contains(v)) && !ours.contains(&id)) {
+            return Err(shape_err(id));
+        }
+    }
+    Ok(())
+}
+
 /// The hull of `edges` about `frame`'s axis.
 fn hull_of(read: &FaceRead, frame: &Frame, edges: &[usize], margin: f64) -> Hull {
     let mut hull = Hull::new();
@@ -951,8 +1007,10 @@ fn hull_of(read: &FaceRead, frame: &Frame, edges: &[usize], margin: f64) -> Hull
 
 /// Whether a seam at `at` (turns) stays clear of `hull`'s pieces that stand on the axis
 /// beyond the tolerance of the face's vertex there (decision 5 of `SE1a`, made a condition
-/// in `SE1b`). A seam `delta` from the hull comes within the reach of a piece through the
-/// axis only within `2 reach / sin delta` of the axis; that radius, as a distance from the
+/// in `SE1b`, tightened in `SE1b2`). A piece through the axis lies within `off` (its
+/// points' distance from the axis, [`Hull::axis_reach`]) of the sector over its other
+/// points, so a seam `delta` from the hull can meet the piece's exact curve only within
+/// `2 off / sin delta` of the axis; that radius, as a distance from the
 /// pole or apex along the surface's meridian, must lie within the tolerance of every
 /// vertex of the face on the axis. A hull off the axis is clear; one on it with no vertex
 /// there, or on a surface whose meridian near the axis has no bound here, is not.
@@ -1030,7 +1088,8 @@ fn axis_refusal(surface: &Surface, face: FaceId) -> SeamError {
 /// [`SeamError`]: an absent face or edge; a face with no seam or none a rotation can turn
 /// (`NotClosed`, `ClosedBSpline`, `NoAxis`); a region whose hull is the whole turn, or whose
 /// widest gap is under three tolerance angles (`NoGap`); a footprint or band that reaches
-/// a pole (`PoleInBand`) or a cone's apex (`ApexInRegion`).
+/// a pole (`PoleInBand`) or a cone's apex (`ApexInRegion`); for [`Region::Loops`], a face
+/// whose seam the turn cannot carry (`SeamShape`), refused before its hull is built.
 pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom, SeamError> {
     let read = read_body(body, face)?;
     let frame = seam_frame(&read.surface, face)?;
@@ -1038,6 +1097,15 @@ pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom,
     let hull = match region {
         Region::Loops => {
             let lay = layout(&read, &frame);
+            // A face the turn cannot carry is refused before its hull is built.
+            carried(
+                &read,
+                &frame,
+                &lay,
+                face,
+                body.edges()
+                    .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face))),
+            )?;
             let hull = hull_of(&read, &frame, &lay.rest, 0.0);
             let room = place(&hull, face)?;
             let at = match room {
@@ -1316,6 +1384,15 @@ fn wrapping_moves(
     by: f64,
     face: FaceId,
 ) -> Result<Moves, SeamError> {
+    carried(
+        read,
+        frame,
+        lay,
+        face,
+        draft
+            .edges()
+            .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face))),
+    )?;
     // The new seam must cross none of the face's other edges.
     for &i in &lay.rest {
         if let Some(e) = read.edges.get(i)
@@ -1325,27 +1402,9 @@ fn wrapping_moves(
         }
     }
     let shape_err = |edge| SeamError::SeamShape { face, edge };
-    // Only the seam edges and the rims may meet a moved vertex, in the whole body.
-    let carried: Vec<EdgeId> = lay
-        .seams
-        .iter()
-        .chain(&lay.rims)
-        .filter_map(|&i| read.edges.get(i).map(|e| e.id))
-        .collect();
-    for e in draft.edges() {
-        if e.ends().iter().any(|v| lay.moved.contains(v)) && !carried.contains(&e.id()) {
-            return Err(shape_err(e.id()));
-        }
-    }
     let affine = rot.affine();
     let mut edges = Vec::new();
     for e in lay.seams.iter().filter_map(|&i| read.edges.get(i)) {
-        if draft
-            .edge(e.id)
-            .is_some_and(|v| v.fins().any(|f| f.face != face))
-        {
-            return Err(shape_err(e.id));
-        }
         let EdgeShape::Curve { curve, interval } = &e.shape else {
             return Err(shape_err(e.id));
         };
@@ -1376,10 +1435,6 @@ fn wrapping_moves(
         let EdgeShape::Curve { curve, interval } = &e.shape else {
             return Err(shape_err(e.id));
         };
-        // A closed circle about the axis, started at a moved vertex.
-        if e.ends[0] != e.ends[1] || !about_axis(curve, frame, e.reach) {
-            return Err(shape_err(e.id));
-        }
         let Some(&(_, _, to)) = vertices.iter().find(|(v, _, _)| *v == e.ends[0]) else {
             return Err(shape_err(e.id));
         };

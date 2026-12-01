@@ -339,6 +339,18 @@ pub fn classify(
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
+        // a round that vanishes at a tangent vertex (research 80 `BL52d`): no rib, its rails
+        // meet at the vertex; where two rounds vanish there, nothing builds their meeting
+        CornerKind::End(kind @ EndKind::Vanishes) => {
+            let event = CornerEvent::End(kind);
+            match blended {
+                [_] => CornerRoute::Built(event),
+                _ => CornerRoute::Unsupported {
+                    event,
+                    row: "BL52d",
+                },
+            }
+        }
         // a run-out end at one end face (row BL35, crate::runout): that face's cut
         CornerKind::End(kind @ EndKind::RunsOut) => {
             let event = CornerEvent::End(kind);

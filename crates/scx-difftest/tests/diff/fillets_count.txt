@@ -210,7 +210,7 @@ cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 built truth
 cov-junction-boss-tilt-00-root-round#3 built -
 cov-junction-boss-tilt-20-root-round#3 unsupported -
 cov-junction-boss-tilt-40-root-round#3 unsupported -
-cov-junction-tee-equal-round#3 unsupported -
+cov-junction-tee-equal-round#3 built -
 cov-junction-tee-oblique-round#3 built -
 cov-junction-tee-oblique-unequal-round#3 built -
 cov-junction-tee-offset-round#3 built -
@@ -233,7 +233,7 @@ cov-junction-wedge-135-chamfer#3 built truth
 cov-junction-wedge-135-round#3 built truth
 cov-junction-wedge-150-chamfer#3 built truth
 cov-junction-wedge-150-round#3 built truth
-cov-junction-y-junction-120-round#3 unsupported -
+cov-junction-y-junction-120-round#3 setback -
 every-block-cylinder-crease-block-top-edge-r2-curvature#3 unsupported -
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 unsupported -
 every-block-cylinder-crease-concave-arc-r2#3 unsupported -
@@ -302,6 +302,6 @@ report-peg-front-round-r1-5-then-concave-round-r3#3 unsupported -
 report-peg-front-round-then-concave-round-r2#3 unsupported -
 report-peg-step-front-and-concave-rounds-together-r2#3 unsupported -
 report-peg-step-front-round-r2#3 unsupported -
-report-round-branch-tube-under-flange-ledge#20 unsupported -
+report-round-branch-tube-under-flange-ledge#20 built truth
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#25 unsupported -
