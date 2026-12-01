@@ -14179,3 +14179,40 @@ multi-crossing seam start, tested on a slope, round and groove block. The other 
 **Sources.** scx-boolean `faceface.rs` (`traced_as`, `read_as`, BO32); scx-make `face.rs`,
 `sheet_blend/fillet.rs`, `revolve.rs`, `screw.rs`; scx-blend `trace.rs`, `trace/roll_on.rs`,
 `crease.rs`; the case's expected-volume method (18823); "80 BL16q, BL16r, BL36c as built".
+
+## BL15t as built (12-01)
+
+BL15r's Roll-over (`scx_blend::rollover`, `B ∪ (W ∩ P)`) joins main, hooked in `insert::once` before `refuse_corners` when a route is unsupported. Three of the seven `a_fin_top_*` blend_replay rows move from `unsupported BL10` to `built truth`:
+- `a_fin_top_round_on_a_tube_with_its_seam_elsewhere_rolls_over_the_root_rounds`
+- `a_fin_top_round_past_the_fin_s_sides_rolls_over_the_root_rounds`
+- `a_fin_top_round_that_stays_on_the_root_rounds_adds_the_closed_form#-0.31_0.85`
+
+The four at y0 -0.62 keep `unsupported BL10: blend corner End(RunsOut)`; no row got worse.
+
+**Decision 1: accept round rims.** BL15r declined when `C`'s rims ran on into rounds; with BL15s's tube intersection (`W`'s torus against the root rounds) the union answers, so the decline is dropped.
+- For: the rows need it, and the boolean either answers exactly or refuses by name.
+- Against: a rim round that is not a cylinder about `C`'s axis reaches the general intersector. It refuses there rather than building wrong, so the risk is a refusal, not a bad body.
+
+**Decision 2: a chain with no run takes its round from the edge (`crease::blend_of`).** At y0 -0.31 the chain run on across `C`'s seam vertex keeps no run in its trace, so `concave` found no blend. It now reads the round of the edge alone, by crease's off-face `section` (the same read crease uses for an off-face round).
+- For: one definition of a round's section; no new geometry.
+- Against: it bypasses the trace, so a section that the trace would have refused could be used. The section is still exact (closed form from the ask and the two faces), and the union checks the result against both bodies.
+
+**Decision 3: `scx_boolean::geom::edge_foot` treats a foot at the edge's own end, within reach of the query point, as the vertex's coincidence (`Ok(None)`), not a refusal.** The cut's traced NURBS edge ends on a vertex of the body; the degree>1 foot check refused there. Every caller (contact vertex/edge, imprint, faceface rim) already handles the vertex case separately, so `None` hands it to that path.
+- For: the vertex rule owns that point; refusing double-counted it.
+- Against: an edge that truly passes near its own end twice (a tight loop) would lose the interior foot. Only the end within reach of both `p` and the foot is dropped, so the interior foot of a loop farther than `reach` is kept.
+
+**Dropped: a Sampled fallback.** A spike routed the `tube::parallel` node to the Sampled tier (`Owed::TangentNode`); on these rows the trace certified and the fallback never fired, so all of it was removed (no scx-num, scx-ssi or scx-record change; the sampled ledger is unchanged).
+
+**Reverted: filtering seam edges in `runout::end_face`.** At y0 -0.62 the fixture's root round on the fin side lies on the tube's seam line, so the run-out vertex meets the seam edge as a third edge. Filtering it only moved the refusal to `refuse_ends` (`FaceEnd::Cut` → `InsertError::Crowded`, BL14g). BL15r's diagnosis of these rows (the corner) was wrong: they refuse in the fixture's root round, before the roll-over.
+
+**Work counts** (instructions:u, debug difftest, `taskset -c 2`, main 7018f67e against the branch after its merge of 8afbea55, twice each). The 7 `a_fin_top_*` rows: main 516,086,191 and 516,086,133; branch 55,582,704,620 and 55,582,701,240 (x108: three rows now build the roll-over's revolve, extrude and two booleans instead of refusing at the corner; the four refused rows still refuse there). The 4 torus rows of `t_booleans`: main 181,704,473,971 and 181,704,475,643; branch 181,715,050,963 and 181,715,046,044 (+0.006%, the end check in `edge_foot`). Other pairs pay one end-point check per refused NURBS foot.
+
+**Tests.** The three replay rows above (blend_replay count file), no new unit tests; the end rule is covered by the existing contact and imprint vertex tests in scx-boolean.
+
+**Checks.** After the merge of main: `cargo fmt --check` clean; `cargo clippy -p scx-blend -p scx-boolean --all-targets -- -D warnings` clean; `xtask lint` passed; `cargo nextest run --no-fail-fast -p scx-blend -p scx-boolean -p scx-make -p scx-offset -p scx-difftest`: `2040 tests run: 2040 passed (99 slow), 26 skipped`; no count line changed besides the three above.
+
+**Sources.** The pin's rollover (order of work); research 80 BL15r and BL15s; Várady et al. on vertex blends (roll-over as a set operation). No other kernel's code was read.
+
+**Open.**
+- The roll-over's cost on the built rows (about 18 G instructions each in debug); a profile is the next step if these rows join a hot path.
+- The four y0 -0.62 rows: the end-face cut at a seam vertex (`refuse_ends` Crowded) when a root round's rim lies on the tube's seam.
