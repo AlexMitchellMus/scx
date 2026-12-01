@@ -10739,8 +10739,10 @@ fell. Two unrelated ladder rows whose reason text was stale in the count file ar
 **Work.** No added work on existing paths except one surface lookup per Off roll (the cylinder test)
 before the old plane code, which moved unchanged into `At::plane_crossing`. The new path's cost is one
 quadratic, two arc inversions per end and a five-point hull per end face. t_fillets is unchanged in
-outcomes (307 calls; scx built truth 160, refused truth 3, unsupported 102; see the timing line in the
-05 clause). None of its calls reach the tangent roll.
+outcomes (307 calls; scx built truth 160, refused truth 3, unsupported 102, both sides).
+Wall time on the shared main box (load 30-90): base 128 s and 102 s warm, bl25 160 s and 126 s warm. The
+same bl25 build ran 158-201 s earlier, so the gap is not yet separated from this host's spread. Open: a
+quiet-host or counted comparison (the new code adds one surface lookup per Off roll). None of its calls reach the tangent roll.
 
 **Tests.**
 - Added in `tangent_rollover.rs`:
