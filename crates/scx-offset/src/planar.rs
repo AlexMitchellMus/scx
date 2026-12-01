@@ -319,6 +319,8 @@ impl Soup {
         let mut on = Vec::new();
         // Each use's corners at its start and end, by (edge, face).
         let mut ends: BTreeMap<(EdgeId, FaceId), (usize, usize)> = BTreeMap::new();
+        // Each corner of four faces read once, so every face round it takes one split.
+        let mut splits: BTreeMap<VertexId, Split> = BTreeMap::new();
         for face in body.faces() {
             let Some(me) = face_in(face.id()) else {
                 return Ok(None);
@@ -387,6 +389,25 @@ impl Soup {
                         }
                         let first = b.corner(fk, a, s).ok_or_else(|| topology(asks))?;
                         let second = b.corner(fk, s, bk).ok_or_else(|| topology(asks))?;
+                        (first, second)
+                    } else if let Some(o) = match splits
+                        .entry(u.start().id())
+                        .or_insert_with(|| split(u.start(), ins, tol))
+                    {
+                        Split::Kept => None,
+                        Split::Joins(x, y) => joined_to((*x, *y), face.id()),
+                    } {
+                        // A corner of four faces that parts into an edge, this face one of
+                        // the two it joins (`split`): two corners, through the joined face.
+                        let Some(g) = face_in(o) else {
+                            return Ok(None);
+                        };
+                        let ok = b.plane(Pl {
+                            n: g.n,
+                            c: g.h + g.d,
+                        });
+                        let first = b.corner(fk, a, ok).ok_or_else(|| topology(asks))?;
+                        let second = b.corner(fk, ok, bk).ok_or_else(|| topology(asks))?;
                         (first, second)
                     } else {
                         let c = b.corner(fk, a, bk).ok_or_else(|| topology(asks))?;
@@ -687,6 +708,147 @@ fn canonical(pl: Pl) -> (Vec3, f64) {
         }
     }
     (pl.n * sign, pl.c * sign)
+}
+
+/// How a corner of the body parts in the raw offset.
+#[derive(Debug, Clone, Copy)]
+enum Split {
+    /// The default corners: three faces, faces on parallel planes, or four round a corner
+    /// neither convex nor concave (whose corners close up only where the moved planes
+    /// still meet in one point; else the raw offset is not closed and the change of
+    /// topology is refused).
+    Kept,
+    /// Four faces round a convex or concave corner: the two named, opposite at the corner,
+    /// become neighbours along a new edge.
+    Joins(FaceId, FaceId),
+}
+
+/// The face `me` joins at a split corner, if it is one of the pair.
+fn joined_to(pair: (FaceId, FaceId), me: FaceId) -> Option<FaceId> {
+    match pair {
+        (x, y) if x == me => Some(y),
+        (x, y) if y == me => Some(x),
+        _ => None,
+    }
+}
+
+/// How the corner `v` parts (research 80 `OF13 as built`). Four plane faces round a
+/// corner move to planes that in general no longer meet in one point, and each face's
+/// default corner (its plane with its two neighbours') leaves a gap: the corner becomes an
+/// edge between two opposite faces (the pin's wr657 lesson, "the corner becomes the edge the
+/// offset needs"). Near a convex corner the body is the intersection of the four faces'
+/// half-spaces, so the moved corner is their intersection's: faces `b` and `d` join when the
+/// meet of `a`, `b` and `d` lies inside `c`'s moved half-space, else `a` and `c` join. Near a
+/// concave corner the body is the union, and the test turns round. Faces on one plane,
+/// three faces, or moved planes that still meet in one point keep the default corners.
+fn split(v: scx_brep::Vertex<'_>, ins: &[In], tol: f64) -> Split {
+    let edges: Vec<_> = v.edges().collect();
+    if edges.len() != 4 {
+        return Split::Kept;
+    }
+    let face_in = |f: FaceId| ins.iter().find(|i| i.id == f).copied();
+    let mut faces: Vec<FaceId> = Vec::with_capacity(4);
+    let mut pairs: Vec<(FaceId, FaceId)> = Vec::with_capacity(4);
+    for e in &edges {
+        let fins: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        let [x, y] = fins.as_slice() else {
+            return Split::Kept;
+        };
+        if x == y {
+            return Split::Kept;
+        }
+        pairs.push((*x.min(y), *x.max(y)));
+        for f in [*x, *y] {
+            if !faces.contains(&f) {
+                faces.push(f);
+            }
+        }
+    }
+    faces.sort_unstable();
+    let Ok(four) = <[FaceId; 4]>::try_from(faces) else {
+        return Split::Kept;
+    };
+    let Some(planes) = four
+        .iter()
+        .map(|&f| face_in(f))
+        .collect::<Option<Vec<In>>>()
+    else {
+        return Split::Kept;
+    };
+    for (i, p) in planes.iter().enumerate() {
+        for q in planes.iter().skip(i + 1) {
+            if p.n.cross(q.n).max_dimension() <= 1e-9 {
+                return Split::Kept;
+            }
+        }
+    }
+    // Convex: every far end of the corner's edges behind every face's own plane; concave:
+    // in front of every one it does not lie on.
+    let ends: Vec<Vec3> = edges
+        .iter()
+        .map(|e| {
+            let far = if e.start().id() == v.id() {
+                e.end()
+            } else {
+                e.start()
+            };
+            far.point().to_vec()
+        })
+        .collect();
+    let side = |s: f64| s.abs() <= tol;
+    let convex = planes
+        .iter()
+        .all(|p| ends.iter().all(|q| p.n.dot(*q) - p.h <= tol));
+    let concave = planes
+        .iter()
+        .all(|p| ends.iter().all(|q| p.n.dot(*q) - p.h >= -tol))
+        && !planes
+            .iter()
+            .all(|p| ends.iter().all(|q| side(p.n.dot(*q) - p.h)));
+    if !convex && !concave {
+        return Split::Kept;
+    }
+    // The faces opposite each other share no edge at the corner: (a, c) and (b, d).
+    let meets = |x: FaceId, y: FaceId| pairs.contains(&(x.min(y), x.max(y)));
+    let [f0, f1, f2, f3] = four;
+    let (a, b, c, d) = if !meets(f0, f1) {
+        (f0, f2, f1, f3)
+    } else if !meets(f0, f2) {
+        (f0, f1, f2, f3)
+    } else {
+        (f0, f1, f3, f2)
+    };
+    if meets(a, c) || meets(b, d) {
+        return Split::Kept;
+    }
+    let moved = |f: FaceId| planes.iter().find(|p| p.id == f).map(|p| (p.n, p.h + p.d));
+    let (Some(ma), Some(mb), Some(mc), Some(md)) = (moved(a), moved(b), moved(c), moved(d)) else {
+        return Split::Kept;
+    };
+    let Some(at) = meet3(ma, mb, md) else {
+        return Split::Joins(a, c);
+    };
+    let (nc, cc) = mc;
+    // The moved planes still meet in one point: the default corners close up.
+    if (nc.dot(at) - cc).abs() <= tol {
+        return Split::Kept;
+    }
+    let inside = nc.dot(at) <= cc;
+    if inside == convex {
+        Split::Joins(b, d)
+    } else {
+        Split::Joins(a, c)
+    }
+}
+
+/// The point on three planes `n . x = c`, `None` when they do not meet in one.
+fn meet3(p1: (Vec3, f64), p2: (Vec3, f64), p3: (Vec3, f64)) -> Option<Vec3> {
+    let (c23, c31, c12) = (p2.0.cross(p3.0), p3.0.cross(p1.0), p1.0.cross(p2.0));
+    let det = p1.0.dot(c23);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    Some((c23 * p1.1 + c31 * p2.1 + c12 * p3.1) / det)
 }
 
 /// Planes and corners by key, for the raw offset.

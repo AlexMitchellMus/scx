@@ -24,9 +24,18 @@
 //!   [`Sphere`] about it. The plane square to the axis is the circle class's centre on the
 //!   axis (the corner of three planes, rounded edge then corner).
 //!
-//! Every other blend is `None`: a Gⁿ or conic section, a chord width where the radius varies
-//! along the round, a NURBS or procedural support, and the classes a ball sweeps that are
-//! not one of these kinds (the pin's rational and nodal classes, a spindle torus).
+//! - **A rolling ball whose radius grows linearly between two planes** (research 80 row
+//!   `BL56c`). A [`super::Law`] of [`super::LawRound::RollingBall`] whose values lie on a
+//!   line, between two planes along their line: the ball's centre `c` runs along a line at
+//!   the rate `c'` and its radius at the rate `r'`, and the envelope of the balls is the
+//!   [`Cone`] about the centres' line through each ball's characteristic circle, centred at
+//!   `c - (r r' / |c'|^2) c'` with radius `r cos φ` (`sin φ = r' / |c'|`), its half-angle
+//!   `φ` ([`law_cone`]). Its rails are the cone's rulings where the planes touch it.
+//!
+//! Every other blend is `None`: a Gⁿ or conic section, a chord width or a cross-section
+//! round where the radius varies along the round, a NURBS or procedural support, and the
+//! classes a ball sweeps that are not one of these kinds (the pin's rational and nodal
+//! classes, a spindle torus).
 //!
 //! The decision reads each support at its rail's point at one spine parameter (the domain's
 //! middle), which seeds which of the meeting points is the centre, as the rails seed the
@@ -45,7 +54,9 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use super::{Blend, Section, Side, Size, Support};
+use scx_curve::Curve;
+
+use super::{Blend, Law, LawRound, Measure, Section, Side, Size, Support};
 use crate::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 /// How close to zero, relative to the problem's scale (lengths) or to one (directions), a
@@ -94,6 +105,12 @@ impl Blend {
         match self.section {
             Section::Circle | Section::Chord => {}
             _ => return None,
+        }
+        if let Size::Law(law) = self.size
+            && law.round() == LawRound::RollingBall
+            && law.varies()
+        {
+            return law_cone(&self.supports, &self.spine, &law, self.section);
         }
         let a = analyse(self)?;
         match (a.class, self.section) {
@@ -418,7 +435,11 @@ fn kind(s: &Surface) -> Option<(Kind, f64)> {
 
 /// The spine parameter the supports are read at: the domain's middle, or its one end.
 fn seed_param(blend: &Blend) -> f64 {
-    match blend.spine.domain() {
+    spine_seed(&blend.spine)
+}
+
+fn spine_seed(spine: &Curve) -> f64 {
+    match spine.domain() {
         ParamDomain::Periodic { period, base, .. } => base + period / 2.0,
         ParamDomain::Bounded(e) => e.mid(),
         ParamDomain::AtLeast { from, .. } => from,
@@ -798,4 +819,96 @@ fn circle_chord(m: &Meridian, a: &Analysis) -> Option<ExactRound> {
     Cone::new(frame(m.at(p.y), m.a)?, Length::from_mm(p.x), half, sense)
         .ok()
         .map(ExactRound::Cone)
+}
+
+// ---------------------------------------------------------------- a rolling ball's law
+
+/// The rolling-ball round of a varying radius law where it is an analytic surface (module
+/// docs, research 80 row `BL56c`): the [`Cone`] through the balls' characteristic circles,
+/// for a [`Section::Circle`] between two planes along a [`Curve::Line`] spine on their line,
+/// of a [`Measure::Radius`] law of [`LawRound::RollingBall`] whose Bernstein values lie on a
+/// line. `None` for any other such blend, and where the centres stand still or the radius
+/// grows as fast as they move (`|r'| >= |c'|`, no envelope).
+///
+/// The pin's law round (`NetForm::station_rows`) moves the arc's centre from `m` to
+/// `m + k m'` with `k = (rho_1 - m)·m' / m'·m'`; on a straight spine between planes `m` is
+/// affine in the spine parameter, so every station's circle lies on one cone, built here
+/// from two stations (the seed and one unit on).
+pub(super) fn law_cone(
+    supports: &[Support; 2],
+    spine: &Curve,
+    law: &Law,
+    section: Section,
+) -> Option<ExactRound> {
+    if section != Section::Circle
+        || law.measure() != Measure::Radius
+        || law.round() != LawRound::RollingBall
+        || !linear(law.values())
+    {
+        return None;
+    }
+    let Curve::Line(line) = spine else {
+        return None;
+    };
+    let t0 = spine_seed(spine);
+    let [s0, s1] = supports;
+    let [a, b] = [read(s0, t0)?, read(s1, t0)?];
+    let (Kind::Plane { n: n0 }, Kind::Plane { n: n1 }) = (a.kind, b.kind) else {
+        return None;
+    };
+    let dir = line.direction();
+    let (Some(e), Some(along)) = (dir.normalized(), n0.cross(n1).normalized()) else {
+        return None;
+    };
+    if !parallel(e.as_vec(), along.as_vec()) {
+        return None;
+    }
+    // the centre in the station plane at `t`: each plane's offset by its side times `r`
+    let det = n0.dot(n1.cross(dir));
+    let centre = |t: f64| -> Option<(Point3, f64)> {
+        let r = law.at(t);
+        let q = line.point(t);
+        let d0 = n0.dot(a.p - q) + a.side * r;
+        let d1 = n1.dot(b.p - q) + b.side * r;
+        let y = (n1.cross(dir) * d0 + dir.cross(n0) * d1) * (1.0 / det);
+        (det != 0.0 && y.is_finite() && r > 0.0).then(|| (q + y, r))
+    };
+    let (c0, r0) = centre(t0)?;
+    let (c1, r1) = centre(t0 + 1.0)?;
+    let dc = c1 - c0;
+    let w = dc.length();
+    let sin = (r1 - r0) / w;
+    if !(w > 0.0 && sin != 0.0 && sin.abs() < 1.0) {
+        return None;
+    }
+    let cos = ((1.0 - sin) * (1.0 + sin)).sqrt();
+    let o = c0 - dc * (r0 * (r1 - r0) / (w * w));
+    let z = dc * (1.0 / w);
+    // the seam (`u = 0`) opposite the feet, so a rail (a ruling) is never on it: each
+    // foot is `-side n` from its centre
+    let away = n0 * a.side + n1 * b.side;
+    // `Reversed` runs `v` down the frame's z, so the frame takes `z` times the sense to keep
+    // the radius growing along `dc`
+    let sense = round_sense(s0.side());
+    Cone::new(
+        Frame::new(o, z * sense.sign(), away)?,
+        Length::from_mm(r0 * cos),
+        fmath::asin(sin),
+        sense,
+    )
+    .ok()
+    .map(ExactRound::Cone)
+}
+
+/// Whether Bernstein values lie on a line: the polynomial is of degree one at most.
+fn linear(values: &[f64]) -> bool {
+    let (Some(&first), Some(&last)) = (values.first(), values.last()) else {
+        return false;
+    };
+    let n = values.len().saturating_sub(1).max(1) as f64;
+    let scale = values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    values.iter().enumerate().all(|(i, &v)| {
+        let on = first + (last - first) * (i as f64 / n);
+        (v - on).abs() <= ROUNDING * scale
+    })
 }

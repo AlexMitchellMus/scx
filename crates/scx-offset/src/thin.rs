@@ -1,149 +1,199 @@
 // Written for solidcorex. Apache-2.0.
-//! Thin pins (research 80 `OF8`): an inward shell of a body with a pin no wider than twice
-//! the wall.
+//! Thin features (research 80 `OF8`, `OF9`, `OF13`): an inward shell of a body with a pin,
+//! boss or cone no wider than twice the wall.
 //!
-//! A pin whose radius the wall reaches holds no cavity: its side's inset collapses, and the
-//! offset refuses. The shell is still defined: with the pin's side and caps taken off (the
-//! footprint dropped from the face it stands on, [`scx_local::delete_faces`]) the body's
-//! offset is the cavity, the face under the pin running on across its footprint as a mitred
-//! offset does; the shell is the whole body, the pin left solid, less that cavity.
+//! A feature whose material the wall reaches through holds no cavity: its sides' insets
+//! collapse or cross, and the offset refuses. The shell is still defined: with the feature's
+//! faces taken off (the footprint dropped from the face it stands on,
+//! [`scx_local::delete_faces`]) the body's offset is the cavity, the face under the feature
+//! running on across its footprint as a mitred offset does; the shell is the whole body, the
+//! feature left solid, less that cavity.
 //!
-//! **Certificate.** A pin is taken off only where every point in it lies within the wall of
-//! the body's boundary, so no cavity is lost:
+//! **The feature.** A plane face, the *base*, neither open nor curved, and one of its loops,
+//! the *footprint*: the feature is every face reached from the faces across the footprint
+//! without crossing the base. It is a feature only when none of its faces meets the base
+//! elsewhere, none is open, and every point of its edges lies on the base's outer side.
+//! Then the feature is a solid standing on the base over the footprint, bounded by its
+//! faces and the footprint's disc in the base plane.
 //!
-//! - its side is one cylinder face whose inset by the wall collapses (radius `r <= |t|`, the
-//!   offset's own test, which also proves the material is inside the cylinder);
-//! - its other faces are planes bounded by the side alone (the caps);
-//! - every other edge of the side lies on one plane face (the base), whose normal is the
-//!   cylinder's axis, and none of the pin's faces is open.
+//! **Certificate.** A feature is taken off only where every point in it lies within the wall
+//! of the body's boundary, so no cavity is lost. Its faces are planes, cylinders and cones:
+//! each is ruled, so along any direction its extent is its edges' (a line on the face carries
+//! a linear function to the face's boundary), and the footprint's disc has its loop's extent.
+//! The feature is thin when along some direction `u` in the base plane it is no wider than
+//! twice the wall. From any point `p` of it the line through `p` along `u` runs parallel to
+//! the base, so it leaves the feature through the feature's own faces (the body's boundary),
+//! on both sides, at most that width apart: one of the two is at most the wall away. The
+//! directions read are the base's axes, the normals of the feature's planes, and for each
+//! cylinder or cone the direction across its axis in the base plane (and square to that);
+//! a line's extent is its ends', a circle's or ellipse's that of the whole curve (never
+//! less than the arc's). Any other face or edge kind is not certified.
 //!
-//! Then the pin is `{ρ <= r}` between the base plane, across the axis, and the caps: from any
-//! point in it the ray straight out from the axis, along which the base plane does not
-//! change, leaves the pin within `r` through the side or a cap, both on the body's boundary.
-//!
-//! **Bosses of planes** (research 80 `OF9`). A boss whose top `cap` is a plane bounded by
-//! plane sides alone, each side square to the cap and bounded by the cap, its neighbour
-//! sides and one base plane parallel to the cap (the same for every side), is taken off
-//! the same way when:
-//!
-//! - the section is convex (every corner of the cap lies on the material side of every
-//!   side's plane), and the cap lies on the far side of the base from the material below;
-//! - two sides face opposite ways at most twice the wall apart.
-//!
-//! Then from any point of the boss the nearer of those two sides is at most the wall
-//! away along a line square to it, at the same height, through the convex section: the
-//! foot lies on that side's face, which runs from the base to the cap. No cavity is lost.
-//!
-//! The pin's lesson (`thin_features.rs`, solidcore#3353): every pin whose inset collapses is
-//! taken off together, before one offset of what is left, never one shell per pin. Not
-//! built (Open in research 80 `OF8 as built`): bosses of other faces, pins on curved
-//! faces or across a tilted base, pins on an open face, outward shells (an outward wall never
-//! collapses a convex pin).
+//! This covers the cylinder pins of `OF8` (width `2r`), the convex prism bosses of `OF9`
+//! (two opposite sides), and (`OF13`) bosses of planes that are not convex, cones and
+//! frustums, and pins tilted on their base. The pin's lesson (`thin_features.rs`,
+//! solidcore#3353): every thin feature is taken off together, before one offset of what is
+//! left, never one shell per feature. The pin finds features across convex edges and
+//! takes one off where its room test shows no cavity (a test that proves a cavity, not its
+//! absence); here the width proves there is none. Not built (research 80 `OF13 as built`):
+//! features on curved bases or on an open face, faces of other kinds (a dome), outward
+//! shells (an outward wall never fills a convex feature).
 
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Face, FaceId, FaceSide};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide};
+use scx_curve::Curve;
 use scx_local::LocalError;
-use scx_num::budget::Budget;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use crate::error::{OffsetError, OffsetFacesError, OffsetSurfaceError};
-use crate::faces::offset_surfaces;
+use crate::error::OffsetError;
 use crate::join::{Join, offset_faces};
 use crate::shell::{Shelled, by_boolean};
 
-/// How close the base's normal is to the pin's axis (the sine of their angle).
-const AXIAL: f64 = 1.0e-9;
+/// How close two directions are to parallel (the sine of their angle).
+const PARALLEL: f64 = 1.0e-9;
 
-/// The faces of every pin of `body` the inward wall `t < 0` collapses (module docs), the
-/// sides and their caps, ascending; empty when there is none.
-pub(crate) fn thin_pins(
-    body: &Brep,
-    opened: &BTreeSet<FaceId>,
-    t: Length,
-    cx: &Cx<'_>,
-) -> Vec<FaceId> {
+/// The faces of every thin feature of `body` the inward wall `t < 0` reaches through (module
+/// docs), ascending; empty when there is none.
+pub(crate) fn thin_pins(body: &Brep, opened: &BTreeSet<FaceId>, t: Length) -> Vec<FaceId> {
     let mut out: BTreeSet<FaceId> = BTreeSet::new();
+    if t.mm() >= 0.0 {
+        return Vec::new();
+    }
     for face in body.faces() {
-        if let Some(pin) = pin(body, face.id(), opened, t, cx) {
-            out.extend(pin);
+        if opened.contains(&face.id()) {
+            continue;
         }
-        if let Some(boss) = boss(body, face.id(), opened, t) {
-            out.extend(boss);
+        let Some((o, n)) = outward_plane(face) else {
+            continue;
+        };
+        for lp in face.loops() {
+            if let Some(feature) = feature(body, face.id(), lp, (o, n), opened, t) {
+                out.extend(feature);
+            }
         }
     }
     out.into_iter().collect()
 }
 
-/// The pin whose side is `side` (the side and its caps), when it is one the wall `t`
-/// collapses.
-fn pin(
+/// The feature standing on `base` over the loop `footprint`, when it is one (module docs) and
+/// thin for the wall `t`.
+fn feature(
     body: &Brep,
-    side: FaceId,
+    base: FaceId,
+    footprint: scx_brep::Loop<'_>,
+    (o, n): (Point3, Vec3),
     opened: &BTreeSet<FaceId>,
     t: Length,
-    cx: &Cx<'_>,
 ) -> Option<Vec<FaceId>> {
-    let face = body.face(side)?;
-    let Surface::Cylinder(c) = face.surface() else {
+    let tol = body.resolution().xsect().mm();
+    let rim: BTreeSet<EdgeId> = footprint.uses().map(|u| u.edge().id()).collect();
+    let mut found: BTreeSet<FaceId> = BTreeSet::new();
+    let mut todo: Vec<FaceId> = Vec::new();
+    for u in footprint.uses() {
+        for f in u.edge().fins().map(|f| f.face).filter(|&f| f != base) {
+            if found.insert(f) {
+                todo.push(f);
+            }
+        }
+    }
+    while let Some(f) = todo.pop() {
+        if opened.contains(&f) {
+            return None;
+        }
+        for u in body.face(f)?.uses() {
+            let e = u.edge();
+            for g in e.fins().map(|x| x.face) {
+                if g == base {
+                    // The feature meets the base only round its footprint.
+                    if !rim.contains(&e.id()) {
+                        return None;
+                    }
+                } else if found.insert(g) {
+                    todo.push(g);
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    // The directions across the feature, in the base plane.
+    let fr = body.face(base)?;
+    let Surface::Plane(bp) = fr.surface() else {
         return None;
     };
-    if t.mm() >= 0.0 || opened.contains(&side) {
-        return None;
-    }
-    // The offset's own test: the side's inset collapses (a closed form, no box read).
-    let collapses = matches!(
-        offset_surfaces(body, &[(side, t)], 0.0, &mut Budget::unlimited(), cx.stop),
-        Err(OffsetFacesError::Face {
-            cause: OffsetSurfaceError::Collapses { .. },
-            ..
-        })
-    );
-    if !collapses {
-        return None;
-    }
-    let axis = c.frame().z().as_vec();
-    let mut caps: BTreeSet<FaceId> = BTreeSet::new();
-    let mut base: Option<FaceId> = None;
-    for u in face.uses() {
-        let others: Vec<FaceId> = u
-            .edge()
-            .fins()
-            .map(|f| f.face)
-            .filter(|&f| f != side)
-            .collect();
-        // A seam (both fins on the side) borders nothing else.
-        let Some(&n) = others.first() else { continue };
-        if others.len() != 1 || opened.contains(&n) {
-            return None;
-        }
-        let neighbour = body.face(n)?;
-        let Surface::Plane(pl) = neighbour.surface() else {
-            return None;
-        };
-        let bounded_by_side = neighbour
-            .uses()
-            .all(|w| w.edge().fins().all(|f| f.face == n || f.face == side));
-        if bounded_by_side {
-            caps.insert(n);
-        } else {
-            match base {
-                None => base = Some(n),
-                Some(b) if b == n => {}
-                Some(_) => return None,
-            }
-            if pl.frame().z().as_vec().cross(axis).length() > AXIAL {
-                return None;
+    let mut dirs: Vec<Vec3> = vec![bp.frame().x().as_vec(), bp.frame().y().as_vec()];
+    let mut across = |v: Vec3| {
+        let w = v - n * n.dot(v);
+        if let Some(u) = w.normalized() {
+            let u = u.as_vec();
+            if w.length() > PARALLEL {
+                dirs.push(u);
+                dirs.push(n.cross(u));
             }
         }
+    };
+    let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
+    for &f in &found {
+        let face = body.face(f)?;
+        match face.surface() {
+            Surface::Plane(pl) => across(pl.frame().z().as_vec()),
+            Surface::Cylinder(c) => across(n.cross(c.frame().z().as_vec())),
+            Surface::Cone(c) => across(n.cross(c.frame().z().as_vec())),
+            _ => return None,
+        }
+        edges.extend(face.uses().map(|u| u.edge().id()));
     }
-    if caps.is_empty() || base.is_none() {
+    // Every edge's extent along each direction, and on the base's outer side.
+    let mut lo = vec![f64::INFINITY; dirs.len()];
+    let mut hi = vec![f64::NEG_INFINITY; dirs.len()];
+    let mut low = f64::INFINITY;
+    let mut take = |c: Point3, reach: &dyn Fn(Vec3) -> f64| {
+        for (i, &u) in dirs.iter().enumerate() {
+            let (m, r) = (u.dot(c.to_vec()), reach(u));
+            if let (Some(l), Some(h)) = (lo.get_mut(i), hi.get_mut(i)) {
+                *l = l.min(m - r);
+                *h = h.max(m + r);
+            }
+        }
+        low = low.min(n.dot(c - o) - reach(n));
+    };
+    for e in edges {
+        let edge = body.edge(e)?;
+        match edge.shape() {
+            EdgeShape::Collapsed => take(edge.start().point(), &|_| 0.0),
+            EdgeShape::Curve { curve, .. } => match curve {
+                Curve::Line(_) => {
+                    take(edge.start().point(), &|_| 0.0);
+                    take(edge.end().point(), &|_| 0.0);
+                }
+                Curve::Circle(c) => {
+                    let (fz, r) = (c.frame().z().as_vec(), c.radius().mm());
+                    take(c.frame().origin(), &|u: Vec3| {
+                        r * (u - fz * fz.dot(u)).length()
+                    });
+                }
+                Curve::Ellipse(c) => {
+                    let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+                    let (a, b) = (c.semi_x().mm(), c.semi_y().mm());
+                    take(c.frame().origin(), &|u: Vec3| {
+                        scx_num::fmath::hypot(a * fx.dot(u), b * fy.dot(u))
+                    });
+                }
+                _ => return None,
+            },
+        }
+    }
+    if low < -tol {
         return None;
     }
-    Some(core::iter::once(side).chain(caps).collect())
+    let wall = 2.0 * -t.mm() + tol;
+    let thin = lo.iter().zip(&hi).any(|(l, h)| h - l <= wall);
+    thin.then(|| found.into_iter().collect())
 }
 
 /// The inward shell of `body` by the wall `thickness` with `opened` open, its thin pins
@@ -160,7 +210,7 @@ pub(crate) fn shell_without_pins(
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    let pins = thin_pins(body, opened, thickness, cx);
+    let pins = thin_pins(body, opened, thickness);
     if pins.is_empty() {
         return Ok(None);
     }
@@ -205,78 +255,4 @@ fn outward_plane(face: Face<'_>) -> Option<(Point3, Vec3)> {
         _ => return None,
     };
     Some((pl.frame().origin(), n))
-}
-
-/// The boss of planes whose top is `cap` (its sides and the cap), when the inward wall `t`
-/// reaches every point of it (module docs, `OF9`).
-fn boss(body: &Brep, cap: FaceId, opened: &BTreeSet<FaceId>, t: Length) -> Option<Vec<FaceId>> {
-    let half = -t.mm();
-    if half <= 0.0 || opened.contains(&cap) {
-        return None;
-    }
-    let tol = body.resolution().zone().mm();
-    let top = body.face(cap)?;
-    let (c0, axis) = outward_plane(top)?;
-    let other = |fins: Vec<FaceId>, me: FaceId| -> Option<FaceId> {
-        let fins: Vec<FaceId> = fins.into_iter().filter(|&f| f != me).collect();
-        match fins.as_slice() {
-            [one] => Some(*one),
-            _ => None,
-        }
-    };
-    let mut sides: BTreeSet<FaceId> = BTreeSet::new();
-    for u in top.uses() {
-        sides.insert(other(u.edge().fins().map(|f| f.face).collect(), cap)?);
-    }
-    if sides.len() < 3 {
-        return None;
-    }
-    let corners: Vec<Point3> = top.uses().map(|u| u.start().point()).collect();
-    let mut walls: Vec<(Point3, Vec3)> = Vec::with_capacity(sides.len());
-    let mut base: Option<FaceId> = None;
-    for &s in &sides {
-        let face = body.face(s)?;
-        if opened.contains(&s) {
-            return None;
-        }
-        let (p, n) = outward_plane(face)?;
-        if n.dot(axis).abs() > AXIAL {
-            return None;
-        }
-        // Convex: every corner of the cap on the material side of this side.
-        if corners.iter().any(|&q| (q - p).dot(n) > tol) {
-            return None;
-        }
-        for w in face.uses() {
-            let o = other(w.edge().fins().map(|f| f.face).collect(), s)?;
-            if o == cap || sides.contains(&o) {
-                continue;
-            }
-            match base {
-                None => base = Some(o),
-                Some(b) if b == o => {}
-                Some(_) => return None,
-            }
-        }
-        walls.push((p, n));
-    }
-    let base = base?;
-    if opened.contains(&base) {
-        return None;
-    }
-    let (b0, bn) = outward_plane(body.face(base)?)?;
-    // The base faces the cap's way and lies below it.
-    if bn.cross(axis).length() > AXIAL || bn.dot(axis) <= 0.0 || (c0 - b0).dot(axis) <= tol {
-        return None;
-    }
-    let thin = walls.iter().enumerate().any(|(i, &(p, n))| {
-        walls
-            .iter()
-            .skip(i + 1)
-            .any(|&(q, m)| (n + m).length() <= AXIAL && (q - p).dot(-n) <= 2.0 * half + tol)
-    });
-    if !thin {
-        return None;
-    }
-    Some(core::iter::once(cap).chain(sides).collect())
 }

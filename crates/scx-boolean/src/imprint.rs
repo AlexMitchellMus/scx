@@ -99,8 +99,9 @@ pub(crate) struct Imprint {
 /// and whether it runs against `b`'s.
 type Shared = BTreeMap<(EdgeId, usize), (EdgeId, bool)>;
 
-/// A traced cycle: its loop as written alone, its uv samples and twice its signed area.
-type Ring = (ExactLoop, Vec<Point2>, f64);
+/// A traced cycle: its loop as written alone, whether it runs counter-clockwise in uv
+/// (proved), and it alone as a face (for its point test).
+type Ring = (ExactLoop, bool, FaceRecord);
 
 /// One piece of an operand edge in the draft.
 #[derive(Debug, Clone, Copy)]
@@ -993,66 +994,74 @@ impl Build<'_> {
             .fitted_loops_alone(surface, &seqs, given, &self.doc, budget, stop)
             .map_err(|e| loops_error(&e, operand, f))?;
         certified(&fitted, operand, f)?;
+        // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or
+        // clockwise (a hole), proved by the certified signed area (EC2: a sampled polygon's
+        // area turns where a chord's sag outweighs a thin loop's area), and the point test
+        // of a piece, filled on first read.
+        let sides = [ShellId::from_raw(0); 2]; // unread by the area and the uv test
         let mut rings: Vec<Ring> = Vec::with_capacity(alone.len());
         for lr in alone {
-            let ring = ring(lr.record());
-            let area = shoelace(&ring);
-            rings.push((lr, ring, area));
+            let rec = FaceRecord::new(surface.clone(), sides, vec![lr.record().clone()]);
+            let outer = rec.is_bounded_region().ok_or(BooleanError::Unsupported(
+                BooleanUnsupported::LoopSense { operand, face: f },
+            ))?;
+            rings.push((lr, outer, rec));
         }
         // Pieces: the counter-clockwise cycles; each clockwise one is a hole of the
-        // smallest piece holding a point on its own exact curve (as the pin nests a loop by
+        // innermost piece holding a point on its own exact curve (as the pin nests a loop by
         // a point on it), judged against the piece's exact pcurves: a sampled polygon, or a
         // point a set step off the hole, misses a hole within that step of its piece's rim.
         let mut holes: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        let mut outer: Vec<(usize, f64, Option<FaceRecord>)> = Vec::new();
-        for (i, (_, _, area)) in rings.iter().enumerate() {
-            if *area > 0.0 {
+        for (i, (_, outer, _)) in rings.iter().enumerate() {
+            if *outer {
                 holes.entry(i).or_default();
-                outer.push((i, *area, None));
             }
         }
-        for (i, (lr, _, area)) in rings.iter().enumerate() {
-            if *area > 0.0 {
+        // Where `q`s, points on one loop, lie against `rec`'s region: the first they show.
+        let side_of = |rec: &FaceRecord, qs: &[Point2]| {
+            qs.iter().find_map(|&q| match rec.contains_uv(q) {
+                Some(s @ (UvSide::Inside | UvSide::Outside)) => Some(s),
+                _ => None,
+            })
+        };
+        for (i, (lr, outer, _)) in rings.iter().enumerate() {
+            if *outer {
                 continue;
             }
             let on = on_loop(lr.record());
             let edges: BTreeSet<EdgeId> = lr.record().uses.iter().map(|u| u.edge).collect();
-            let mut around: Option<(usize, f64)> = None;
-            for (j, a, rec) in &mut outer {
-                if around.is_some_and(|(_, b)| b <= *a) {
-                    continue;
-                }
-                let piece = rings.get(*j).ok_or_else(trace_err)?;
+            let mut around: Vec<usize> = Vec::new();
+            for (j, (piece, is_piece, rec)) in rings.iter().enumerate() {
                 // A piece along the hole's own edges (a cut's other side) lies beside it,
                 // never around it.
-                if piece
-                    .0
-                    .record()
-                    .uses
-                    .iter()
-                    .any(|u| edges.contains(&u.edge))
-                {
+                if !is_piece || piece.record().uses.iter().any(|u| edges.contains(&u.edge)) {
                     continue;
                 }
-                let rec = rec.get_or_insert_with(|| {
-                    FaceRecord::new(
-                        surface.clone(),
-                        [ShellId::from_raw(0); 2], // unread by the uv test
-                        vec![piece.0.record().clone()],
-                    )
-                });
-                let side = on
-                    .iter()
-                    .find_map(|&q| match rec.contains_uv(q) {
-                        Some(s @ (UvSide::Inside | UvSide::Outside)) => Some(s),
-                        _ => None,
-                    })
-                    .ok_or_else(trace_err)?;
-                if side == UvSide::Inside {
-                    around = Some((*j, *a));
+                if side_of(rec, &on).ok_or_else(trace_err)? == UvSide::Inside {
+                    around.push(j);
                 }
             }
-            let (around, _) = around.ok_or_else(trace_err)?;
+            // Pieces around the hole nest one in another: the hole's is the innermost, the
+            // one inside every other (by a point on it against each other's exact pcurves,
+            // in place of comparing sampled areas).
+            let mut inner = None;
+            for &j in &around {
+                let (piece, _, _) = rings.get(j).ok_or_else(trace_err)?;
+                let at = on_loop(piece.record());
+                let mut within = true;
+                for &k in around.iter().filter(|&&k| k != j) {
+                    let (_, _, rec) = rings.get(k).ok_or_else(trace_err)?;
+                    if side_of(rec, &at).ok_or_else(trace_err)? != UvSide::Inside {
+                        within = false;
+                        break;
+                    }
+                }
+                if within {
+                    inner = Some(j);
+                    break;
+                }
+            }
+            let around = inner.ok_or_else(trace_err)?;
             holes.entry(around).or_default().push(i);
         }
         // Each cycle is in one piece, as its outer loop or a hole: each loop is taken once.
@@ -1431,11 +1440,6 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3) -> Option<usize> {
     })
 }
 
-/// A loop's samples in uv, in its own direction.
-pub(crate) fn ring(lp: &LoopRecord) -> Vec<Point2> {
-    ring_of(lp, SAMPLES)
-}
-
 /// A loop's `samples` per use in uv, in its own direction.
 pub(crate) fn ring_of(lp: &LoopRecord, samples: usize) -> Vec<Point2> {
     let mut out = Vec::with_capacity(lp.uses.len() * samples);
@@ -1457,49 +1461,9 @@ pub(crate) fn ring_of(lp: &LoopRecord, samples: usize) -> Vec<Point2> {
     out
 }
 
-/// Twice the signed area of the closed polygon `ring`.
-pub(crate) fn shoelace(ring: &[Point2]) -> f64 {
-    let n = ring.len();
-    (0..n)
-        .filter_map(|i| Some((ring.get(i)?, ring.get((i + 1) % n)?)))
-        .map(|(a, b)| a.x * b.y - b.x * a.y)
-        .sum()
-}
-
-/// Whether `q`, or `q` moved by a whole period, lies inside the closed polygon `ring`.
-pub(crate) fn contains(ring: &[Point2], q: Point2, periods: [Option<f64>; 2]) -> bool {
-    let shifts = |p: Option<f64>| -> Vec<f64> { p.map_or_else(|| vec![0.0], |p| vec![0.0, -p, p]) };
-    for du in shifts(periods[0]) {
-        for dv in shifts(periods[1]) {
-            if crossings(ring, Point2::new(q.x + du, q.y + dv)) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Even-odd: whether `q` is inside the closed polygon `ring`.
-fn crossings(ring: &[Point2], q: Point2) -> bool {
-    let n = ring.len();
-    let mut inside = false;
-    for i in 0..n {
-        let (Some(a), Some(b)) = (ring.get(i), ring.get((i + 1) % n)) else {
-            continue;
-        };
-        if (a.y > q.y) != (b.y > q.y) {
-            let x = a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x);
-            if q.x < x {
-                inside = !inside;
-            }
-        }
-    }
-    inside
-}
-
 /// Points on `lp`'s exact pcurves in uv: each use's middle, then its quarters, so a test
 /// one cannot settle (it lies on another loop) has others to try.
-fn on_loop(lp: &LoopRecord) -> Vec<Point2> {
+pub(crate) fn on_loop(lp: &LoopRecord) -> Vec<Point2> {
     let mut out = Vec::with_capacity(lp.uses.len() * 3);
     for f in [0.5, 0.25, 0.75] {
         for u in &lp.uses {

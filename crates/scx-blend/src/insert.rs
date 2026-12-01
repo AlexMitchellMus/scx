@@ -86,9 +86,12 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::SsiError;
 use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
-use scx_surface::{PcurveError, pcurve_of};
+use scx_surface::{
+    PcurveAim, PcurveError, PcurveFit, PcurveFitError, Surface, pcurve_of, spline_pcurve,
+};
 
 use crate::corner::{self, At, Cap, CornerFace};
 use crate::crease::CreaseError;
@@ -101,9 +104,6 @@ use crate::{
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
-
-/// The samples of each use in a loop's signed area.
-const SAMPLES: u32 = 8;
 
 /// The blend operation has no items to skip: it finishes whole or fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +267,15 @@ pub enum InsertError {
         /// The cause.
         cause: CornerError,
     },
+    /// The mitre of two chamfers or chords on curved supports is not traced: the general
+    /// intersector refuses their two nets, or no branch joins the turn's ends certified to
+    /// the resolution's approximation tolerance (row `BL9n`).
+    Mitre {
+        /// The vertex.
+        vertex: VertexId,
+        /// The intersector's cause.
+        cause: SsiError,
+    },
     /// A chain's faces are refused.
     Geom {
         /// The chain.
@@ -313,6 +322,14 @@ pub enum InsertError {
     /// A face's loop does not close: an end face has no gap for its rib, or a pcurve needs a
     /// period's shift its kind cannot take.
     Loop {
+        /// The face.
+        face: FaceId,
+    },
+    /// A new face's loop whose turn in uv the certified signed area does not show (a
+    /// sliver within its enclosures' width), so whether to run it the other way is not
+    /// decided; a sampled polygon's area would guess (research 80, EC2). The face named is
+    /// the one the new face is made beside.
+    LoopSense {
         /// The face.
         face: FaceId,
     },
@@ -377,6 +394,7 @@ impl InsertError {
             | Self::TooSmall { .. } => ErrorKind::Refused,
             Self::Overflow(_)
             | Self::Unrolled { .. }
+            | Self::LoopSense { .. }
             | Self::Corner { .. }
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
@@ -386,6 +404,7 @@ impl InsertError {
             Self::Plan(cause) => cause.kind(),
             Self::Fill { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
+            Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
@@ -414,6 +433,7 @@ impl InsertError {
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
+            Self::Mitre { .. } => "blend_mitre",
             Self::Geom { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
             Self::Trim { .. } => "blend_trim",
@@ -421,6 +441,7 @@ impl InsertError {
             Self::Ring { .. } => "blend_ring",
             Self::Rib { .. } => "blend_rib",
             Self::Loop { .. } => "blend_loop",
+            Self::LoopSense { .. } => "blend_loop_sense",
             Self::Side { .. } => "blend_side",
             Self::Finish(_) => "blend_finish",
             Self::Full => "blend_full",
@@ -464,6 +485,10 @@ impl fmt::Display for InsertError {
         match self {
             Self::OtherDocument => write!(f, "the body is under another document's resolution"),
             Self::Plan(cause) => write!(f, "{cause}"),
+            Self::LoopSense { face } => write!(
+                f,
+                "a loop on {face:?} turns no way its certified area shows (research 80, EC2)"
+            ),
             Self::Overflow(o) => write!(f, "a rail leaves its face early, {o:?} (row BL16)"),
             Self::Unrolled { overflow, why } => {
                 write!(
@@ -489,6 +514,12 @@ impl fmt::Display for InsertError {
             }
             Self::CornerSolve { vertex, cause } => {
                 write!(f, "the corner at {vertex:?} does not close: {cause}")
+            }
+            Self::Mitre { vertex, cause } => {
+                write!(
+                    f,
+                    "the mitre of two nets at {vertex:?} is not traced: {cause}"
+                )
             }
             Self::Geom { chain, cause } => write!(f, "chain {chain}'s faces: {cause}"),
             Self::Crease { chain, cause } => {
@@ -977,37 +1008,78 @@ fn once(
         let end = CornerEvent::End(EndKind::OnEndFace);
         (*r == CornerRoute::Built(end) && c.others().len() == 3).then_some(*v)
     });
-    // a rail leaving partway: the rounds continued and cut at the creases (row BL36c), on
-    // plans whose corners are all built here (a setback corner keeps the routed path)
+    // a rail leaving partway, or a round off its face that the analytic roll does not take:
+    // the rounds continued and cut at the creases (rows BL36c, BL36d), on plans whose corners
+    // are all built here (a setback corner keeps the routed path). The roll answered here is
+    // kept for the routed path, so it is solved once.
     let built = routes
         .iter()
         .all(|(_, r)| matches!(r, CornerRoute::Built(_)));
+    let mut rolled = None;
     if two.is_none()
         && built
         && let Some(overflow) = crate::crease::leaves(body, plan)
     {
-        let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
-        crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
-        return Ok(made);
+        let rolls = rolls(body, plan, asks, budget, cx)?;
+        if rolls.is_none() {
+            let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
+            crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+            return Ok(made);
+        }
+        rolled = rolls;
     }
-    let made = once_routed(body, plan, asks, routes, opts, budget, cx).map_err(|e| match two {
-        Some(vertex) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
-            vertex,
-            event: CornerEvent::End(EndKind::OnEndFace),
-            why: SetbackWhy::Crowded,
-        },
-        _ => e,
-    })?;
+    let made =
+        once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| match two {
+            Some(vertex) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
+                vertex,
+                event: CornerEvent::End(EndKind::OnEndFace),
+                why: SetbackWhy::Crowded,
+            },
+            _ => e,
+        })?;
     crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)
 }
 
+/// The analytic roll ([`plan_overflow`]) of a plan with an [`Overflow::Off`], where it takes
+/// every one: a strip of one line edge between planes (or a rim) is rolled, every other off
+/// chain is the crease trim's (`None`, as for a plan with no off chain).
+fn rolls(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<OverflowPlan>, InsertError> {
+    if !plan
+        .overflows()
+        .iter()
+        .any(|o| matches!(o, Overflow::Off { .. }))
+    {
+        return Ok(None);
+    }
+    let tolerance = cx.doc.resolution().approx();
+    let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
+    match plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop) {
+        Ok(rolls) => Ok(Some(rolls)),
+        // a roll blocked on its face (both rails off, or a new end off the edge it trims)
+        // stays refused: the crease trim's region would run past both faces there, which
+        // it does not certify (5158, 4782)
+        Err(InsertError::Unrolled { why, .. }) if !matches!(why, RollWhy::Blocked { .. }) => {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// [`once`] past its corner refusals.
+#[allow(clippy::too_many_arguments)]
 fn once_routed(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
+    rolled: Option<OverflowPlan>,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -1039,7 +1111,10 @@ fn once_routed(
         }
     }
     let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
-    let rolls = plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?;
+    let rolls = match rolled {
+        Some(rolls) => rolls,
+        None => plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?,
+    };
     let mut all = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
         let got = match rolls.roll(chain) {
@@ -1069,12 +1144,15 @@ fn once_routed(
                 sine,
                 drift,
             },
+            CornerError::Exhausted(x) => InsertError::Exhausted(x),
+            CornerError::Stopped => InsertError::Stopped,
+            CornerError::Trace(cause) => InsertError::Mitre { vertex: *v, cause },
             cause => InsertError::CornerSolve { vertex: *v, cause },
         };
         match route {
             CornerRoute::Built(CornerEvent::Turn(_)) => {
                 budget.charge(1)?;
-                corner::mitre(body, &mut all, *v, reach, res).map_err(solve)?;
+                corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop).map_err(solve)?;
             }
             CornerRoute::Built(CornerEvent::Ball) => {
                 budget.charge(1)?;
@@ -1561,7 +1639,7 @@ impl Insert<'_> {
                         .find(|m| (m.0, m.1, m.2) == (chain, run, k))
                         .map_or(&[][..], |m| m.3.as_slice())
                 });
-                let face = self.add_face(f, rail, *rib, chains)?;
+                let face = self.add_face(f, rail, *rib, chains, tol, budget)?;
                 chain_ids.push(face);
                 made.push(MadeFace {
                     face,
@@ -2018,12 +2096,7 @@ impl Insert<'_> {
         if !fit_loop(&mut uses, 0, &surface.domain()) {
             return Err(face_bad(like_id));
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, surface, like_id)?;
         // the sides: the blend face's, where the normals agree at its rib's middle
         let Some(FaceEnd::Rounded { slot, rib, .. }) = like.ends().get(lk) else {
             return Err(bad);
@@ -2166,12 +2239,7 @@ impl Insert<'_> {
         if at != Some(rib_geom.ends[0]) {
             return Err(bad);
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, plane, cap.spokes[0].face)?;
         let id = self.draft.add_face(FaceRecord::new(
             plane.clone(),
             cap.sides,
@@ -2314,12 +2382,7 @@ impl Insert<'_> {
         if here != Some(a) {
             return Err(bad);
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, &plane, f)?;
         let [front, back] = rec.sides;
         let id = self.draft.add_face(FaceRecord::new(
             plane,
@@ -3045,6 +3108,8 @@ impl Insert<'_> {
         rails: &[Vec<Piece>; 2],
         ribs: [EdgeId; 2],
         chains: [&[EdgeId]; 2],
+        tol: f64,
+        budget: &mut Budget,
     ) -> Result<FaceId, InsertError> {
         let e = f.edge();
         let ends = |pieces: &[Piece]| match (pieces.first(), pieces.last()) {
@@ -3068,9 +3133,9 @@ impl Insert<'_> {
         };
         let res = self.res;
         // end `k`'s uses, from `from` to `to`: its one rib, or its mitred chain walked
-        let end_uses = |k: usize,
-                        from: VertexId,
-                        to: VertexId|
+        let mut end_uses = |k: usize,
+                            from: VertexId,
+                            to: VertexId|
          -> Result<Vec<EdgeUse>, InsertError> {
             let bad = InsertError::Rib { vertex: from };
             let edge_ends = |id: EdgeId| self.draft.edge(id).map(scx_brep::Edge::ends);
@@ -3127,16 +3192,26 @@ impl Insert<'_> {
                         return Err(bad);
                     };
                     let over = interval(id).ok_or(bad)?;
-                    if let Some(pc) = against_rib(f, rib, edge_curve(id), res) {
-                        return Ok(vec![EdgeUse::new(id, sense, pc?)]);
+                    let stop = self.stop;
+                    if let Some(got) = against_rib(f, rib, edge_curve(id), res, tol, budget, stop) {
+                        let (geom, bound) = got?;
+                        let mut u = EdgeUse::new(id, sense, geom);
+                        u.bound = bound;
+                        return Ok(vec![u]);
                     }
                     Ok(vec![EdgeUse::new(id, sense, pc(rib.on_blend(), over))])
                 }
                 _ => Err(bad),
             }
         };
-        let end_rib = end_uses(1, e0, e1).map_err(|_| InsertError::Rib { vertex: e0 })?;
-        let start_rib = end_uses(0, s1, s0).map_err(|_| InsertError::Rib { vertex: s0 })?;
+        let rib_err = |vertex: VertexId| {
+            move |e: InsertError| match e {
+                InsertError::Exhausted(_) | InsertError::Stopped => e,
+                _ => InsertError::Rib { vertex },
+            }
+        };
+        let end_rib = end_uses(1, e0, e1).map_err(rib_err(e0))?;
+        let start_rib = end_uses(0, s1, s0).map_err(rib_err(s0))?;
         let [rail0, rail1] = f.rails();
         let mut uses =
             Vec::with_capacity(rails[0].len() + rails[1].len() + end_rib.len() + start_rib.len());
@@ -3171,12 +3246,7 @@ impl Insert<'_> {
         if !fitted {
             return Err(InsertError::Loop { face: rail0.face() });
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, surface, rail0.face())?;
         // the sides: support 0's (or 1's where rail 0 is a pole), where the normals agree at
         // the rail's middle
         let rail0 = if rail0.is_pole() { rail1 } else { rail0 };
@@ -3468,7 +3538,7 @@ impl Insert<'_> {
             Plane as Flat, PlanesIntersection, intersect_three_planes, intersect_two_planes,
         };
         let flat = |draft: &Draft, f: FaceId| match &draft.face(f)?.record().surface {
-            scx_surface::Surface::Plane(p) => Some(Flat::new(p.frame().origin(), p.frame().z())),
+            Surface::Plane(p) => Some(Flat::new(p.frame().origin(), p.frame().z())),
             _ => None,
         };
         let Some(e) = self.draft.edge(keep) else {
@@ -3880,17 +3950,28 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
 /// A use whose bound is not certified, or not a length.
 struct Uncertified;
 
+/// A use's image and its recorded bound (`None` within the tolerance).
+type Placed = (UseGeom, Option<Arc<Recorded>>);
+
 /// A join's rib where the shared edge runs against this face's rib (row `BL31b`): the edge
 /// was made first by the link across the join, whose rails are in the other order (a pole's
 /// run beside a link whose supports swap sides), so the rib's pcurve would run the wrong way
 /// along it. The pcurve is then the edge's own on the round, over the edge's interval. `None`
 /// where the edge runs with the rib, as every join did before.
+///
+/// A round that is a net (a spindle torus has no exact kind here, row `BL55`) has no closed
+/// form for an edge an exact neighbour made (its circle): the pcurve is then fitted on the
+/// net, whose points the face's are exactly, within `tol`, and its certified bound is
+/// recorded with the use.
 fn against_rib(
     f: &BlendFace,
     rib: &Rib,
     edge: Option<(&Curve, Extent1d)>,
     res: Resolution,
-) -> Option<Result<UseGeom, InsertError>> {
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Result<Placed, InsertError>> {
     let (curve, over) = edge?;
     let start = curve.point(over.min());
     let span = rib.over();
@@ -3926,13 +4007,58 @@ fn against_rib(
         }
         got => got,
     };
-    Some(
-        pc.map(|pc| UseGeom::Pcurve {
-            curve: pc.reversed(),
+    let side = InsertError::Side { edge: f.edge() };
+    Some(match (pc, f.surface()) {
+        (Ok(pc), _) => Ok((
+            UseGeom::Pcurve {
+                curve: pc.reversed(),
+                interval: over,
+            },
+            None,
+        )),
+        (Err(PcurveError::NoClosedForm { .. }), Surface::Procedural(p)) => p
+            .exact_net()
+            .and_then(|n| {
+                on_net(
+                    &Surface::Nurbs(Arc::new(n.clone())),
+                    curve,
+                    over,
+                    res,
+                    tol,
+                    budget,
+                    stop,
+                )
+            })
+            .unwrap_or(Err(side)),
+        (Err(_), _) => Err(side),
+    })
+}
+
+/// The pcurve of `curve` over `over` on `net` fitted within `tol`, with its recorded bound;
+/// `None` where the fit is refused.
+fn on_net(
+    net: &Surface,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Result<Placed, InsertError>> {
+    let fit = match spline_pcurve(curve, net, over, PcurveAim::within(tol), res, budget, stop) {
+        Ok(fit) => fit,
+        Err(PcurveFitError::Exhausted(x)) => return Some(Err(InsertError::Exhausted(x))),
+        Err(PcurveFitError::Stopped) => return Some(Err(InsertError::Stopped)),
+        Err(_) => return None,
+    };
+    let bound = use_bound(Some(fit.bound), tol).ok()?;
+    Some(Ok((
+        UseGeom::Pcurve {
+            curve: PcurveFit::Fitted(fit).curve(),
             interval: over,
-        })
-        .map_err(|_| InsertError::Side { edge: f.edge() }),
-    )
+        },
+        bound,
+    )))
 }
 
 /// The uv points a use starts and ends at.
@@ -4030,30 +4156,24 @@ fn fit_loop_on(
     true
 }
 
-/// The signed area of a loop's polygon in uv, sampled along each use in its sense.
-fn signed_area(uses: &[EdgeUse]) -> f64 {
-    let mut pts = Vec::new();
-    for u in uses {
-        let UseGeom::Pcurve { curve, interval } = &u.geom else {
-            continue;
-        };
-        for k in 0..SAMPLES {
-            let s = f64::from(k) / f64::from(SAMPLES);
-            let s = match u.sense {
-                Sense::Forward => s,
-                Sense::Reversed => 1.0 - s,
-            };
-            pts.push(curve.point(interval.min() + interval.length() * s));
+/// Runs `uses`, a new face's one loop on `surface`, counter-clockwise in uv (the region
+/// inside it), turning it where its certified signed area is proved negative; refused as
+/// [`InsertError::LoopSense`] (naming `face`) where the sign does not show.
+fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Result<(), InsertError> {
+    let lp = LoopRecord::new(core::mem::take(uses));
+    let outer = lp.is_outer(surface);
+    *uses = lp.uses;
+    match outer {
+        Some(true) => Ok(()),
+        Some(false) => {
+            uses.reverse();
+            for u in uses.iter_mut() {
+                u.sense = u.sense.reversed();
+            }
+            Ok(())
         }
+        None => Err(InsertError::LoopSense { face }),
     }
-    let n = pts.len();
-    let mut area = 0.0;
-    for k in 0..n {
-        if let (Some(a), Some(b)) = (pts.get(k), pts.get((k + 1) % n)) {
-            area += a.x * b.y - b.x * a.y;
-        }
-    }
-    0.5 * area
 }
 
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot
@@ -4077,7 +4197,7 @@ fn crossing(
     curve: &Curve,
     interval: &Extent1d,
     r: &FaceRail,
-    support: &scx_surface::Surface,
+    support: &Surface,
     reach: f64,
 ) -> Option<f64> {
     let side = |t: f64| -> Option<f64> {

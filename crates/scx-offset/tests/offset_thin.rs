@@ -3,7 +3,9 @@
 //! half ball shelled open at a flat through its poles (research 80 `OF8`, `OF11`; the PR2
 //! offset replay's cases, 81 §61). Each result is held to its closed-form volume, the check
 //! (`Solid`) and equal record bytes on a second run; a pin on a curved face keeps the
-//! wall's refusal.
+//! wall's refusal. Research 80 `OF13`: a frustum, a boss of planes that is not
+//! convex and a tilted pin, each no wider than twice the wall, stay solid; a pin on an open
+//! face, and (for now) a cone to its apex, keep the wall's refusal.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -58,6 +60,11 @@ fn cyl(o: [f64; 3], r: f64, h: f64) -> Brep {
 }
 fn bx(o: [f64; 3], s: [f64; 3]) -> Brep {
     scx_make::block(&at(o), s.map(mm), &doc()).unwrap().body
+}
+fn cone(o: [f64; 3], radii: [f64; 2], h: f64) -> Brep {
+    scx_make::cone(&at(o), radii.map(mm), mm(h), &doc())
+        .unwrap()
+        .body
 }
 fn ball(r: f64) -> Brep {
     scx_make::sphere(&at([0.0; 3]), mm(r), &doc()).unwrap().body
@@ -220,4 +227,94 @@ fn a_half_ball_shells_open_at_a_flat_through_its_poles() {
             );
         }
     }
+}
+
+/// The 20 x 20 x 10 block with `feature` on its top, shelled closed by `t`: the cavity is the
+/// block's, `t` in from every face, and the feature (of volume `above` over the top) keeps
+/// its volume (research 80 `OF13`).
+fn feature_held(feature: &Brep, above: f64, t: f64) {
+    let b = op(&bx([0.0; 3], [20.0, 20.0, 10.0]), feature, BooleanOp::Union);
+    let s = 2.0 * t;
+    let want = 4000.0 + above - (20.0 - s) * (20.0 - s) * (10.0 - s);
+    held(&b, &[], -t, want);
+}
+
+#[test]
+fn a_frustum_no_wider_than_twice_the_wall_stays_solid() {
+    // Radii 1.2 to 0.6 over 3: 2.4 across at its foot, the wall 1.3.
+    let (r0, r1, h) = (1.2_f64, 0.6_f64, 3.0_f64);
+    let f = cone([10.0, 10.0, 10.0], [r0, r1], h);
+    feature_held(&f, PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1), 1.3);
+}
+
+#[test]
+fn a_cone_to_its_apex_keeps_the_walls_refusal() {
+    // The cone r 1 h 3 is certified thin for the wall 1.1, but taking its face off (its
+    // apex a collapsed edge) is refused by `delete_faces`, so the wall's refusal stands
+    // (research 80 `OF13 as built`, Open). Its truth when built: the block's cavity, the
+    // cone's pi r^2 h / 3 kept.
+    let b = op(
+        &bx([0.0; 3], [20.0, 20.0, 10.0]),
+        &cone([10.0, 10.0, 10.0], [1.0, 0.0], 3.0),
+        BooleanOp::Union,
+    );
+    let e = shelled(&b, &[], -1.1).unwrap_err();
+    assert!(
+        matches!(e, OffsetError::WallTooThin { face: Some(_), .. }),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn an_l_shaped_boss_stays_solid() {
+    // An L of two arms 1 wide, 3 x 3 over all and 2 high: 3 across both ways, the wall 1.6.
+    let foot = [
+        [8.0, 8.0],
+        [11.0, 8.0],
+        [11.0, 9.0],
+        [9.0, 9.0],
+        [9.0, 11.0],
+        [8.0, 11.0],
+    ];
+    let mut corners: Vec<Point3> = foot.iter().map(|p| Point3::new(p[0], p[1], 9.0)).collect();
+    corners.extend(foot.iter().map(|p| Point3::new(p[0], p[1], 12.0)));
+    let mut rings: Vec<Vec<usize>> = vec![(0..6).rev().collect(), (6..12).collect()];
+    for i in 0..6 {
+        let j = (i + 1) % 6;
+        rings.push(vec![i, j, j + 6, i + 6]);
+    }
+    let f = scx_make::polyhedron(&corners, &rings, &doc()).unwrap().body;
+    feature_held(&f, 5.0 * 2.0, 1.6);
+}
+
+#[test]
+fn a_tilted_pin_stays_solid() {
+    // A pin r 1 tilted 30 degrees from upright, its axis through the top at (10, 10, 10) and
+    // its top cap square to it: the part above the top is r^2 pi times the axis's length
+    // above it (a slanted cut of a cylinder holds what a square one does at its centre).
+    let (s, c) = (0.5_f64, 0.75_f64.sqrt());
+    let axis = Vec3::new(s, 0.0, c);
+    let foot = Point3::new(10.0 - s * 2.0 / c, 10.0, 8.0);
+    let frame = Frame::new(foot, axis, Vec3::new(c, 0.0, -s)).unwrap();
+    let pin = scx_make::cylinder(&frame, mm(1.0), mm(6.0), &doc())
+        .unwrap()
+        .body;
+    feature_held(&pin, PI * (6.0 - 2.0 / c), 1.1);
+}
+
+#[test]
+fn a_pin_on_an_open_face_keeps_the_walls_refusal() {
+    // The face a pin stands on is open: the pin is not a feature of the shell (module docs
+    // of `thin`), so the wall's refusal stands.
+    let b = op(
+        &bx([0.0; 3], [20.0, 20.0, 10.0]),
+        &cyl([10.0, 10.0, 10.0], 0.5, 2.0),
+        BooleanOp::Union,
+    );
+    let top = plane(&b, [0.0, 0.0, 1.0], 10.0);
+    let e = shelled(&b, &[top], -0.6).unwrap_err();
+    assert!(
+        matches!(e, OffsetError::WallTooThin { face: Some(_), .. }),
+        "{e:?}"
+    );
 }

@@ -416,6 +416,13 @@ pub enum GeomError {
     },
     /// The tolerance is not finite and above zero.
     Tolerance,
+    /// A rolling ball of varying radius whose face is not its exact cone cut by one end
+    /// face at each end (research 80 row `BL56c`): the envelope's net, its joins and its
+    /// corners are not built.
+    RollingBallLaw {
+        /// The traced edge.
+        edge: EdgeId,
+    },
     /// The rails' runs leave no width.
     Empty {
         /// The traced edge.
@@ -475,6 +482,7 @@ impl GeomError {
             | Self::CapShort { .. }
             | Self::RunOut { .. }
             | Self::PoleEnd { .. }
+            | Self::RollingBallLaw { .. }
             | Self::Net { .. }
             | Self::Surface { .. }
             | Self::Orient { .. }
@@ -498,6 +506,7 @@ impl GeomError {
             Self::CapShort { .. } => "geom_cap_short",
             Self::RunOut { .. } => "geom_run_out",
             Self::PoleEnd { .. } => "geom_pole_end",
+            Self::RollingBallLaw { .. } => "geom_rolling_ball_law",
             Self::Tolerance => "geom_tolerance",
             Self::Empty { .. } => "geom_empty",
             Self::Net { .. } => "geom_net",
@@ -548,6 +557,11 @@ impl fmt::Display for GeomError {
                 f,
                 "the round along edge {edge:?} stands at a pole and ends at vertex {vertex:?} \
                  other than at a join or a corner"
+            ),
+            Self::RollingBallLaw { edge } => write!(
+                f,
+                "the rolling ball of varying radius along edge {edge:?} is built only as its \
+                 cone cut by an end face at each end (row BL56c)"
             ),
             Self::Tolerance => write!(f, "the tolerance is not finite and above zero"),
             Self::Empty { edge } => write!(f, "the rails along edge {edge:?} span nothing"),
@@ -838,6 +852,16 @@ fn face(
             _ => None,
         }
     });
+    // a rolling ball of varying radius is its exact cone alone (row BL56c): no net (the
+    // envelope's is not built), and each end the cone's cut by an end face, not a section
+    // of the cross-section round
+    if law_varies(blend)
+        && (exact.is_none()
+            || run.closed().is_some()
+            || !ends.iter().all(|at| matches!(at, EndAt::Cut(..))))
+    {
+        return Err(GeomError::RollingBallLaw { edge: e });
+    }
     let ctx = Ctx {
         body,
         run,
@@ -1709,14 +1733,33 @@ fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Cur
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
     let foot = at(t0);
-    let curve = crate::closed::rigid(run.blend().spine(), foot, t0)?;
     let reach = run.bound() + tol;
-    (0..CHECKS)
-        .all(|k| {
+    let holds = |curve: &Curve| {
+        (0..CHECKS).all(|k| {
             let t = over.min() + over.length() * k as f64 / (CHECKS - 1) as f64;
             (curve.point(t) - at(t)).length() <= reach
         })
-        .then_some(curve)
+    };
+    if let Some(curve) = crate::closed::rigid(run.blend().spine(), foot, t0)
+        && holds(&curve)
+    {
+        return Some(curve);
+    }
+    // a rolling ball of varying radius on a straight spine (row BL56c): the rail is the
+    // cone's ruling, the line through the run's end feet at the spine's rate
+    if !law_varies(run.blend()) || !matches!(run.blend().spine(), Curve::Line(_)) {
+        return None;
+    }
+    let (a, b) = (at(over.min()), at(over.max()));
+    let d = (b - a) * (1.0 / over.length());
+    let curve = Curve::Line(Line::new(a - d * over.min(), d).ok()?);
+    holds(&curve).then_some(curve)
+}
+
+/// Whether `blend` is a rolling ball whose radius varies (row `BL56c`).
+fn law_varies(blend: &Blend) -> bool {
+    matches!(blend.size(), scx_surface::blend::Size::Law(law)
+        if law.round() == scx_surface::blend::LawRound::RollingBall && law.varies())
 }
 
 /// Sub-boxes of a spoke end's lower piece in its room check (row `BL35s`).

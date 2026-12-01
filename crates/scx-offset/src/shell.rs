@@ -149,6 +149,10 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   (`TopologyChanges` among them, also for a cavity that reaches the outside);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
 ///   [`OffsetError::Defect`].
+///
+/// Before the faces are offset, the seam of each face that wraps about its axis is turned
+/// clear of its loops, and turned back after on the faces the shell keeps ([`crate::seams`],
+/// research 80 `SE1b`).
 pub fn shell(
     body: &Brep,
     open: &[FaceId],
@@ -163,6 +167,24 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
+    match crate::seams::clear(body, cx) {
+        None => hollow(body, open, thickness, join, cx),
+        Some(cleared) => {
+            let done = hollow(&cleared.body, open, thickness, join, cx)?;
+            Ok(crate::seams::back(cleared, done, cx))
+        }
+    }
+}
+
+/// [`shell`] past its argument checks and seam step.
+fn hollow(
+    body: &Brep,
+    open: &[FaceId],
+    thickness: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    let t = thickness.mm();
     let pair = pair(body)?;
     let mut opened: BTreeSet<FaceId> = BTreeSet::new();
     for &f in open {
@@ -1057,10 +1079,21 @@ pub fn offset_sheet(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     match pair(body) {
-        Ok(_) => {
-            let asks: Vec<(FaceId, Length)> = body.faces().map(|f| (f.id(), distance)).collect();
-            offset_faces(body, &asks, join, cx)
-        }
+        // The seams of the wrapping faces turned clear of their loops first, and turned
+        // back after where the offset kept the face (research 80 `SE1b`).
+        Ok(_) => match crate::seams::clear(body, cx) {
+            None => {
+                let asks: Vec<(FaceId, Length)> =
+                    body.faces().map(|f| (f.id(), distance)).collect();
+                offset_faces(body, &asks, join, cx)
+            }
+            Some(cleared) => {
+                let asks: Vec<(FaceId, Length)> =
+                    cleared.body.faces().map(|f| (f.id(), distance)).collect();
+                let done = offset_faces(&cleared.body, &asks, join, cx)?;
+                Ok(crate::seams::back(cleared, done, cx))
+            }
+        },
         Err(OffsetError::NotSolid) => {
             let d = distance.mm();
             if !d.is_finite() {

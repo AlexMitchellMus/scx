@@ -247,7 +247,72 @@ fn a_rail_leaving_partway_is_trimmed_at_the_crease() {
 }
 
 #[test]
-fn a_concave_rail_leaving_partway_is_refused_as_partway() {
+fn a_round_wider_than_its_wall_is_trimmed_at_the_crease() {
+    // an L in (x, y), 10 long in z: a wall 1 thick and 5 high on a base 4 wide and 2 high.
+    // The wall's outer top edge rounded at 2 is off the wall's 1 mm top (row BL36d): its
+    // section, the square [0, 2] x [3, 5] less the ball about (2, 3), is kept where it lies
+    // in the wall, x <= 1, so the round takes `int_1^2 (2 - sqrt(4 - u^2)) du`
+    // `= 2 - 2 pi/3 + sqrt(3)/2` per length (the pin's crease trim, as its 2845 stepped wall)
+    let body = prism(
+        &[
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 2.0],
+            [1.0, 2.0],
+            [1.0, 5.0],
+            [0.0, 5.0],
+        ],
+        10.0,
+    );
+    let e = edge_at(&body, p(0.0, 5.0, 5.0));
+    let got = run(&body, e, 2.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let lost = 10.0 * (2.0 - 2.0 * PI / 3.0 + 3.0_f64.sqrt() / 2.0);
+    close(vol(out), 110.0 - lost);
+    for m in &got.made {
+        let Surface::Cylinder(c) = out.face(m.face()).unwrap().surface() else {
+            panic!("{:?}", out.face(m.face()).unwrap().surface());
+        };
+        close(c.radius().mm(), 2.0);
+    }
+}
+
+#[test]
+fn two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting() {
+    // a 10 x 10 x 5 block whose vertical edge at (10, 10) is broken by a 1e-4 flat at 45
+    // degrees: both edges of the flat rounded at 1 are off it, and truth is one quarter
+    // cylinder about (9, 9) across both, which two separately cut rounds do not build
+    let body = prism(
+        &[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 9.9999],
+            [9.9999, 10.0],
+            [0.0, 10.0],
+        ],
+        5.0,
+    );
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![
+            edge_at(&body, p(10.0, 9.9999, 2.5)),
+            edge_at(&body, p(9.9999, 10.0, 2.5)),
+        ],
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let err = blend(&body, &asks, &mut cx).unwrap_err();
+    let InsertError::Unrolled { why, .. } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(matches!(why, RollWhy::Interacts { .. }), "{why:?}");
+}
+
+#[test]
+fn a_concave_rail_leaving_partway_is_refused_as_concave() {
     // the same narrowing floor, 2 high, against a wall 5 high along y = 0: the inside edge
     // rounded at 2 adds material, which the crease trim does not take
     let doc = Document::default();
@@ -275,7 +340,7 @@ fn a_concave_rail_leaving_partway_is_refused_as_partway() {
         matches!(**overflow, Overflow::Leaves { .. }),
         "{overflow:?}"
     );
-    assert_eq!(*why, RollWhy::Partway);
+    assert_eq!(*why, RollWhy::Concave);
 }
 
 #[test]
@@ -503,4 +568,96 @@ fn a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
     let err = run(&body, e, 12.0).unwrap_err();
     assert_eq!(err.name(), "blend_unrolled", "{err:?}");
     assert_eq!(err.kind(), ErrorKind::Unsupported);
+}
+
+/// A tube about z from radius 8 to 10, 20 high; a quarter of it (between the planes `x = 0`
+/// and `y = 0`) for `quarter`.
+fn tube(quarter: bool) -> Brep {
+    use scx_num::frame::Sense;
+    let doc = Document::default();
+    let o = Point2::new(0.0, 0.0);
+    let region = if quarter {
+        let segs = vec![
+            Segment::line(Point2::new(8.0, 0.0), Point2::new(10.0, 0.0)),
+            Segment::arc(
+                o,
+                Point2::new(10.0, 0.0),
+                Point2::new(0.0, 10.0),
+                Sense::Forward,
+            ),
+            Segment::line(Point2::new(0.0, 10.0), Point2::new(0.0, 8.0)),
+            Segment::arc(
+                o,
+                Point2::new(0.0, 8.0),
+                Point2::new(8.0, 0.0),
+                Sense::Reversed,
+            ),
+        ];
+        Region::new(segs, vec![], doc.resolution()).unwrap()
+    } else {
+        Region::new(
+            vec![Segment::circle(o, 10.0, Sense::Forward)],
+            vec![vec![Segment::circle(o, 8.0, Sense::Reversed)]],
+            doc.resolution(),
+        )
+        .unwrap()
+    };
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(20.0)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The tube's outer top edge blended at `size`: the top is 2 wide, so the blend is off it
+/// and runs on past the inner wall, cut there.
+fn tube_rim(quarter: bool, size: Size, section: Section) -> (Blended, f64) {
+    let body = tube(quarter);
+    let e = if quarter {
+        let s = fmath::sin(PI / 4.0) * 10.0;
+        edge_at(&body, p(s, s, 20.0))
+    } else {
+        rim_at(&body, 0.0, 0.0, 20.0, 10.0)
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size,
+        section,
+    }];
+    let got = blend(&body, &asks, &mut cx).unwrap();
+    sound(&got.done.body);
+    assert!(!got.made.is_empty());
+    let v = vol(&got.done.body);
+    (got, v)
+}
+
+#[test]
+fn a_tube_rim_chamfer_past_its_top_is_a_cone_cut_by_the_inner_wall() {
+    // the chamfer's line z = 27 - rho takes rho - 7 off the height at each radius past the
+    // inner wall (rho in [8, 10]): 2 pi int rho (rho - 7) = 220 pi / 3 off 720 pi
+    let (_, v) = tube_rim(
+        false,
+        Size::Chamfer(Chamfer::Equal(mm(3.0))),
+        Section::Chord,
+    );
+    close(v, 720.0 * PI - 220.0 * PI / 3.0);
+}
+
+#[test]
+fn a_tube_rim_round_past_its_top_is_a_torus_cut_by_the_inner_wall() {
+    // the round's circle about (rho, z) = (7, 17), radius 3, takes 3 - sqrt(9 - (rho - 7)^2)
+    // at each radius in [8, 10]: 2 pi (54 - I), I = int_1^3 (u + 7) sqrt(9 - u^2) du
+    let (_, v) = tube_rim(false, Size::Radius(mm(3.0)), Section::Circle);
+    let i = 8.0 * 8.0_f64.sqrt() / 3.0
+        + 7.0 * (9.0 * PI / 4.0 - (8.0_f64.sqrt() / 2.0 + 4.5 * fmath::asin(1.0 / 3.0)));
+    close(v, 720.0 * PI - 2.0 * PI * (54.0 - i));
+}
+
+#[test]
+fn a_quarter_tube_rim_chamfer_ends_on_its_planes_through_the_axis() {
+    // the quarter of the whole tube's: its end faces x = 0 and y = 0 hold the axis, so the
+    // turned region ends on them
+    let (_, v) = tube_rim(true, Size::Chamfer(Chamfer::Equal(mm(3.0))), Section::Chord);
+    close(v, (720.0 * PI - 220.0 * PI / 3.0) / 4.0);
 }
