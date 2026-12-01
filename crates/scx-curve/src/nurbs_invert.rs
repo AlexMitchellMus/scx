@@ -296,7 +296,128 @@ impl Search<'_> {
     }
 }
 
+/// The nearest point of a degree-1 `curve` to `p` over `over`, in closed form (no search).
+///
+/// Each span `[a, b]` is the segment `A B` of its two control points, reached by the
+/// fraction `l(s) = wb s / (wa (1 - s) + wb s)` of `s = (t - a)/(b - a)`, increasing in `s`
+/// (the weights are positive). The span's part in `over` is `l` over `[l(sx), l(sy)]`; the
+/// nearest point of a segment is the projection `(p - A).(B - A) / |B - A|^2` clamped to it,
+/// and `s = l wa / (wb (1 - l) + l wa)` inverts the fraction exactly. A clamped foot is the
+/// range's end itself, never a round trip through `l`. The nearest of the spans' feet is the
+/// answer, the first (least `t`) of equal ones.
+fn linear(curve: &NurbsCurve<3>, p: Point3, over: Extent1d) -> Result<Foot, CurveError> {
+    let knots = curve.knots();
+    let points = curve.points();
+    let weight = |i: usize| curve.weights().map_or(Some(1.0), |w| w.get(i).copied());
+    let side = |t: f64| {
+        if t >= over.max() {
+            Approach::Below
+        } else {
+            Approach::Above
+        }
+    };
+    let q = [p.x, p.y, p.z];
+    let mut best: Option<Foot> = None;
+    for s in 1..points.len() {
+        let (Some(&a), Some(&b)) = (knots.get(s), knots.get(s + 1)) else {
+            return Err(UNSUPPORTED);
+        };
+        let (x, y) = (a.max(over.min()), b.min(over.max()));
+        if !(a < b && x <= y) {
+            continue;
+        }
+        let (Some(pa), Some(pb), Some(wa), Some(wb)) =
+            (points.get(s - 1), points.get(s), weight(s - 1), weight(s))
+        else {
+            return Err(UNSUPPORTED);
+        };
+        let frac = |t: f64| {
+            let u = (t - a) / (b - a);
+            wb * u / (wa * (1.0 - u) + wb * u)
+        };
+        let ab = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let ap = [q[0] - pa[0], q[1] - pa[1], q[2] - pa[2]];
+        let len_sq: f64 = ab.iter().map(|c| c * c).sum();
+        let along: f64 = ab.iter().zip(&ap).map(|(u, v)| u * v).sum();
+        let (lx, ly) = (frac(x), frac(y));
+        // A point segment (`len_sq` 0) is nearest everywhere: its range's start.
+        let l = if len_sq > 0.0 { along / len_sq } else { lx };
+        let t = if l <= lx {
+            x
+        } else if l >= ly {
+            y
+        } else {
+            let u = l * wa / (wb * (1.0 - l) + l * wa);
+            (a + (b - a) * u).clamp(x, y)
+        };
+        let c = curve.point(t, side(t)).map_err(|_| UNSUPPORTED)?;
+        let point = Point3::new(c[0], c[1], c[2]);
+        let distance = (p - point).length();
+        if best.is_none_or(|f| distance < f.distance) {
+            best = Some(Foot {
+                at: t,
+                point,
+                distance,
+            });
+        }
+    }
+    match best {
+        Some(foot) => Ok(foot),
+        None => Err(UNSUPPORTED),
+    }
+}
+
+/// The foot of a non-finite query: every part NaN, outside (as evaluation gives).
+fn nan_foot() -> Inversion {
+    let nan = f64::NAN;
+    Inversion::Outside(Foot {
+        at: nan,
+        point: Point3::new(nan, nan, nan),
+        distance: nan,
+    })
+}
+
+/// The range searched for `p` and whether its foot is inside `domain`: `domain` cut to the
+/// curve's own when they meet, else the curve's own; `None` for a non-finite query.
+fn range(curve: &NurbsCurve<3>, p: Point3, domain: Option<&Extent1d>) -> Option<(Extent1d, bool)> {
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+        return None;
+    }
+    let own = curve.domain();
+    Some(match domain {
+        Some(d) => d.intersect(own).map_or((own, false), |i| (i, true)),
+        None => (own, true),
+    })
+}
+
+/// The nearest point of a degree-1 `curve` to `p` over `domain`, in closed form ([`linear`]):
+/// inside `domain` when it meets the curve's own, as [`invert`]. It takes no budget.
+///
+/// # Errors
+///
+/// [`Unsupported::NurbsInversion`] for a curve that is not degree 1.
+pub(crate) fn invert_linear(
+    curve: &NurbsCurve<3>,
+    p: Point3,
+    domain: Option<&Extent1d>,
+) -> Result<Inversion, CurveError> {
+    if curve.degree() != 1 {
+        return Err(UNSUPPORTED);
+    }
+    let Some((search, inside)) = range(curve, p, domain) else {
+        return Ok(nan_foot());
+    };
+    let foot = linear(curve, p, search)?;
+    Ok(if inside {
+        Inversion::Inside(foot)
+    } else {
+        Inversion::Outside(foot)
+    })
+}
+
 /// The nearest point of `curve` to `p` over `domain` (`None`: the curve's own).
+///
+/// A degree-1 curve is answered in closed form ([`linear`]); a higher degree by the search.
 pub(crate) fn invert(
     curve: &NurbsCurve<3>,
     p: Point3,
@@ -305,18 +426,11 @@ pub(crate) fn invert(
     stop: &Stop,
 ) -> Result<Inversion, CurveError> {
     stop.check().map_err(|_| CurveError::Stopped)?;
-    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
-        let nan = f64::NAN;
-        return Ok(Inversion::Outside(Foot {
-            at: nan,
-            point: Point3::new(nan, nan, nan),
-            distance: nan,
-        }));
+    if curve.degree() == 1 {
+        return invert_linear(curve, p, domain);
     }
-    let own = curve.domain();
-    let (search, inside) = match domain {
-        Some(d) => d.intersect(own).map_or((own, false), |i| (i, true)),
-        None => (own, true),
+    let Some((search, inside)) = range(curve, p, domain) else {
+        return Ok(nan_foot());
     };
     let degree = curve.degree();
     let knots = curve.knots();
