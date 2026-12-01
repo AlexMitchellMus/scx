@@ -1159,6 +1159,7 @@ gap heal.
 | EC2 | correctness | Sampled decisions: list every place scx decides a side, a crossing, a coincidence or a classification from sample points (e.g. `scx-bodyq` side.rs's 7 fractions, `scx-boolean` faceface.rs and imprint.rs's 16, `scx-brep` check/radial.rs's 3, `scx-offset` revolved.rs's 9, `scx-check` cross.rs's 9). For each, say whether the samples only find a candidate that is then proved, or are the decision itself. Make the second kind certified, or refused when unproved, per the 12-01 rule. Also check, in the same pass, every tolerance compared with a quantity of other units (a speed or a squared distance read as a length, the pin's WR-51 and curve-check family). Estimates (mass quadrature, tessellation) are out of scope. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | — | — | Opus |
 | EC2b | correctness | EC2 inventory families 4–12 (sampled decisions still deciding a side, a sign or a nesting), each moved to a certified test or refused by name, plus the units mismatch in scx-num `extent3d.rs` (L² compared with L). Work counts before/after per family. From research by @N3MI. | EC2 | — | Opus |
 | EC2c | correctness | EC2b family 5: where `pcurve_of` fails, `on_support` records the traced pcurve with `run.bound()`, which is not proved; on fillets `report-peg-concave-chamfer-d2#3` the analytic and traced rails are 0.0116 apart at the same parameter against a reach of 3.5e-5. Decide the claim geometrically (the rail lies on its support within the reach, by a certified distance, not a same-parameter gap), or refuse by name. Possible wrong-body risk, so it comes first. Also family 4 (procedural offset gap field) and family 10 (parametric gap through feet correspondence, without the 1.3e8 unit cost). From research by @N3MI. | EC2b | — | Opus |
+| EC2d | perf | EC2c's certified rail gap on a net (`pcurve_edge_gap` through `on_support`) costs about 0.3M points per fallback call (872,712 over 19 t_fillets/replay calls, 1,890,483 over 18 bbench calls), and its second-allowance bound is loose (tee: 1.643e-5). Find where the points go and cut them without loosening any recorded bound. | EC2c | — | Opus |
 | EC3 | tests | Trigger matrix: the recurring edge cases (a notch or hole within 1e-5 of a seam, a pole or apex on a rim, a body far from the origin, faces flush or overlapping by the tolerance, a tangent contact at one point, a feature past an edge's end) as small shapes run through every scx operation, not only the one that reported them, so one operation's fix is guarded in all. Pairs with SE1, whose seam step covers the first case. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | EC1 | — | Sonnet |
 | SW1 | sweep | A rounded sweep path with a straight piece one tolerance long (1e-5) ends in an unnamed `Defect(Finish)`; 1e-7 is refused `Piece` and 1e-3 is truth. Build it to truth or refuse it by name; the ignored twin is in `ec3_matrix.rs`. Found by EC3 (from research by @N3MI). | EC3 | — | Opus |
 | SW1b | sweep | Probe twisted and shaped sweeps (rail.rs) across the same short-piece band as SW1 (1e-7..1e-3, floats around the zone, tiny arcs); any unnamed defect is built to truth or refused by name, reusing SW1's certified rail-edge lengths. | SW1 | — | Opus |
@@ -11281,3 +11282,55 @@ side need not be judged (a weaker check).
 Checks: `cargo fmt --check` and `cargo clippy -p scx-boolean --test algebra -D warnings` clean; `xtask lint`
 passed; full `cargo nextest run -p scx-boolean` (SCX_ALGEBRA_SAMPLE=1, as the gate runs it) 485 passed.
 Only tests changed, so no difftest.
+
+## EC2d as built (12-01)
+
+Wip, time-boxed (1.5 h). One change, in `scx-surface`'s gap search on a NURBS support
+(`gap/nurbs.rs`, `PcurveOnNurbs::over`).
+
+**Where the points went.** Measured with a throwaway probe (not committed) on every `within` call:
+- t_fillets + replay: 19 calls, 872,712 points, 29.9 s of search. bbench elliptic rims: 33k-121k points
+  each, 1-5 s. The tee (cylinder support): 282,589 points at the first allowance, then 64,029 (fails)
+  plus 251,623 at the second.
+- The true gap is about nought on most calls (lower end 0 to 1e-9), but each proved upper bound ends
+  just under the allowance: the search stops only when the bracket decides. The piece bounds stay
+  loose because `C''` (the row's second derivative) is enclosed by the basis form over the piece. On
+  an elliptic rim's 13,259-knot row, a `C''` of about 6 is enclosed as 2.7e5 on a piece a tenth of
+  its span, while `S(p)''` is enclosed within 1-300.
+- Seeding is not the cost. Cutting at the knot union only, or at the pcurve's knots only, moved the
+  points by under 2 % (35,234 / 35,049 / 34,570 on one rim).
+
+**Change.** `C''` over a piece with no knot of the row strictly inside it is met with its centred
+form `C''(m) + C'''(i)(i - m)` (mean value theorem, coordinate by coordinate). The piece is one
+rational or polynomial piece of the row, so `C''` is smooth there. The enclosure only ever narrows
+(it is a meet of two sound enclosures), so no bound is less sound.
+- Elliptic hole rim (chamfer, bbench): 121,118 -> 71,586 points.
+- t_fillets + replay, the same 19 calls, one host (probe on `within`, not committed): 872,712 -> 775,836
+  points (-11 %). The two largest calls (286,755 and 313,654 points, a row over [0, 57.3]) are
+  unchanged; the cut is in the other 17 (272,303 -> 175,427).
+- Search seconds over those calls: 24.5 s on main against 37.3 s on the branch, and t_fillets wall time
+  122.8 s against 241.9 s. The branch run had load average 55-61 against 25 for main's, and the two
+  calls whose points did not change ran 60 % slower, so the load explains most of the gap. Each
+  piece now pays two more jet evaluations; the instruction counts below settle the net.
+- Instructions (`perf stat -e instructions`, both builds back to back on one host, whole process):
+
+  | run | main | branch | change |
+  |---|---|---|---|
+  | t_fillets (`fillets_corpus_progress`) | 7,880.8e9 | 7,874.9e9 | -0.07 % |
+  | bbench `chamfer/elliptic-hole-rim` | 622.4e9 | 602.1e9 | -3.3 % |
+
+  The two extra jets per piece cost less than the fewer points save, so the total does not go up. The
+  wall times above were not comparable (load), and these counts replace them.
+- Suites at the tip: scx-surface 594, scx-blend 271, scx-make 395, scx-offset 213, scx-boolean 487
+  passed; scx-difftest 567 run, none failed.
+- An exact Taylor expansion per span (polynomial rows only) changed nothing on these rows (left out).
+- Test: `a_rows_second_derivative_about_its_middle_is_narrower_and_still_encloses_it` (scx-surface
+  gap tests). On a piece a tenth of a span of a 200-span cubic row far from the origin, it checks that
+  the centred `C''` lies inside the basis form, is at least ten times narrower, and holds `C''` sampled
+  at 11 points.
+
+**Open.**
+- The tee's cost is on a cylinder support (`PcurveField` through `chart::self_gap`), not this path:
+  not addressed.
+- The two largest t_fillets calls do not narrow; why is not yet known.
+- The same centred form for `S(p)''` and for the `vector_bound` of other fields is untried.
