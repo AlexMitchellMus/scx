@@ -43,6 +43,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
@@ -187,6 +188,43 @@ fn bracket(lower: f64, upper: f64) -> Bracket {
 // ---------------------------------------------------------------------------------------
 // A pcurve on a NURBS surface.
 
+/// `C''` over `i` met with its centred form `C''(m) + C'''(i) (i - m)` about `i`'s middle
+/// `m`, where the curve is smooth over `i` (a NURBS curve with no knot strictly inside it:
+/// one rational or polynomial piece), by the mean value theorem coordinate by coordinate;
+/// else `d2` as it is. The basis form of `C''` over an interval grows with the control
+/// points' size over the span's length squared, the centred one with `C'''` times half
+/// `i`'s width: on a row of 13,000 knots it took the gap search on an elliptic rim from
+/// 121,118 points to 71,586 (research 80, EC2d as built).
+fn second_about_middle(curve: &Curve, i: Ivl, d2: Vec3<Ivl>) -> Vec3<Ivl> {
+    let smooth = match curve {
+        Curve::Nurbs(n) => {
+            let ks = n.knots();
+            ks.partition_point(|&k| k <= i.lo) == ks.partition_point(|&k| k < i.hi)
+        }
+        _ => true,
+    };
+    if !smooth || i.hi.partial_cmp(&i.lo) != Some(std::cmp::Ordering::Greater) {
+        return d2;
+    }
+    let m = 0.5 * i.lo + 0.5 * i.hi;
+    let at = curve.jet_over::<Ivl, 2>(Ivl::from(m), Approach::Above).d[1];
+    let third = curve.jet_over::<Ivl, 3>(i, Approach::Above).d[2];
+    let dt = i - Ivl::from(m);
+    let meet = |x: Ivl, c: Ivl, d: Ivl| {
+        let e = c + d * dt;
+        if e.lo <= x.hi && e.hi >= x.lo {
+            Ivl::new(x.lo.max(e.lo), x.hi.min(e.hi))
+        } else {
+            x
+        }
+    };
+    Vec3::new(
+        meet(d2.x, at.x, third.x),
+        meet(d2.y, at.y, third.y),
+        meet(d2.z, at.z, third.z),
+    )
+}
+
 /// `|S(p(t)) - C(t)|` on a NURBS surface.
 pub(super) struct PcurveOnNurbs<'a> {
     pub(super) n: &'a NurbsSurface<3>,
@@ -219,7 +257,8 @@ impl Field for PcurveOnNurbs<'_> {
         let Some(sj) = chain(&s, u, v) else {
             return f64::INFINITY;
         };
-        let c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
+        let mut c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
+        c.d[1] = second_about_middle(self.curve, i, c.d[1]);
         piece_bound(
             minus(sj, jets3(c.point, c.d[0], c.d[1])),
             (ga, gb),
