@@ -93,6 +93,7 @@ mod overflow;
 mod plan;
 mod query;
 mod rib_march;
+mod rollover;
 mod room;
 mod runout;
 mod setback;

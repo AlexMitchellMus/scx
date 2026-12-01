@@ -461,6 +461,29 @@ pub(crate) fn crease(
     Ok((at, changes, made, Vec::new()))
 }
 
+/// The round's definition of `edge` alone, its supports the edge's faces as the round
+/// stands on them (a chain whose trace kept no run, research 80 `BL15t`); `None` where the
+/// section is not one this module reads.
+///
+/// # Errors
+///
+/// A spent budget or a stop, or a reading of the edge that fails.
+pub(crate) fn blend_of(
+    body: &Brep,
+    ask_index: usize,
+    ask: &BlendAsk,
+    edge: EdgeId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Blend>, InsertError> {
+    let mut flats = Flats::default();
+    Ok(
+        section(body, 0, ask_index, ask, edge, true, &mut flats, budget, cx)?
+            .ok()
+            .and_then(|r| r.blend),
+    )
+}
+
 /// The round of `edge`: its section from the edge's faces and the ask's size.
 #[allow(clippy::too_many_arguments)]
 fn section(
@@ -1360,7 +1383,7 @@ fn oriented(corners: &[Point3], rings: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
 /// The composed Booleans' changes as the blend's own: region `i`'s round face (operand
 /// `i + 1`, `table[i]`) is made along its edge, the rest of each region is new, and the
 /// regions' coincidences are dropped (the blend has no other operand).
-fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> Changes {
+pub(crate) fn own(mut c: Changes, table: &[(FaceId, EdgeId)]) -> Changes {
     let map = |o: &Origin| match *o {
         Origin::Operand(op, Entity::Face(f)) => op
             .index()

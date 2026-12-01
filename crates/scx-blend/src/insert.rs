@@ -1116,6 +1116,17 @@ fn once(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+    // a concave chain along a plane's whole boundary on a cylinder, ending where the
+    // cylinder runs on into rounds at a rim (research 80 `BL15r`): built whole, where the
+    // routed path refuses its ends
+    if routes
+        .iter()
+        .any(|(_, r)| matches!(r, CornerRoute::Unsupported { .. }))
+        && let Some(made) = crate::rollover::concave(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
+    }
     refuse_corners(body, plan, asks, opts, routes)?;
     let two = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
         let end = CornerEvent::End(EndKind::OnEndFace);
