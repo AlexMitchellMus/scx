@@ -15190,3 +15190,100 @@ None changed or removed.
 - Prisms with holes: the front would start as several loops, which the simulation already runs, but the domain check takes one floor loop.
 - Sides drafted about a plane other than the floor.
 - A partly drafted prism (some sides vertical): it needs `s = 0` lines.
+## MR1j as built (12-01)
+
+MR1j was filed as a Boolean leaving two vertices 1e-15 apart in far variants. The only case under
+the row is `5300-fillet-tube-rim-as-wide-as-its-wall#3 far` (`VARIANTS_KNOWN` in `t_fillets.rs`),
+and on main 79fa07f0 it no longer keeps a duplicate vertex: it refuses `geom_rail_at_seam` on the
+far copy while the in-place case builds. No Boolean is involved. The fault is in the blend trace,
+in `crates/scx-blend/src/trace.rs`.
+
+**Diagnosis.** The tube (radii 9 and 10) has its outer top rim rounded by its wall's width (BL57),
+so the rail on the top annulus runs exactly along the annulus's inner rim. Two decisions on that
+rail read rounded values exactly, so their answers depend on where the body stands:
+- `closed::ball` asks whether the foot is strictly `Inside` the face. In place the foot lies on the
+  inner circle and fails. Far out, rounding puts it inside, but then `run`'s bound carries
+  `ROUNDING * (1 + |p|)`, about 1.7e-6 at 1e6, so the closed form is dropped anyway.
+- In the general march, `first_exit` at depth 0 on a `Near` cell falls back to `point_side`, an
+  exact point-in-face test on the end station's rounded uv. In place the foot reads inside and no
+  exit is found; the rail edge is made, and BL57 `rings()` merges it with the inner rim. Far out
+  the same foot lands about 1e-10 outside the inner circle, so an exit is bracketed right at the
+  seed. `geom` then refuses the closed rail as `AtSeam`.
+
+**Pin.** solidcore does not decide "on the face" by a bare point-in-face test for a rail that runs
+along a boundary. The fillet insertion asks `face_coincident_edge` (SMLib `FindCoincidentEdge`,
+`geom/tools.rs`): a boundary edge of the face coincident with the rail's curve within tolerance is
+reused, not crossed. scx already does the edge-level half of this after the trace, in BL57
+`rings()` / `on_one_curve`. MR1j adds the point-level half inside the trace.
+
+**Built.** `Tracer::along_boundary` asks whether rail `j` runs along a boundary edge of its face
+over a span. It holds when the feet at both ends of the span (the end station, and the station at
+`from`, solved only when the end matches) lie within `tol + accuracy` of one boundary edge. Each
+foot is tested by that edge's own inversion in space (`near_edge`: `invert_within` over the edge's
+span; the candidates are `leave::candidates`, as `on_seam_at_join` uses).
+
+In `first_exit`, a depth-0 `Near` cell whose rounded end foot reads `Outside` is an exit unless the
+rail runs along a boundary edge there. A rail that crosses an edge still exits at once, because its
+foot at `from` is away from the edge. A first cut tested the end foot alone. It broke
+`turn_nets::two_chamfers_on_nurbs_supports_mitre_as_on_the_planes`: a rail ending on the edge it
+crosses at a corner was kept on its face, and the mitre came out `Uncertified`. The both-ends rule
+fixes that. A rail that leaves the edge later is proved off a span later, and the bracket halves to
+the crossing as before. `stop` is threaded through `exit`, `first_exit`, `joint` and
+`cross_or_shorten` for the inversions.
+
+**Decision (proposed ruling): a boundary-tolerance test, not a certified-uv-box exit.**
+- Option A (chosen), test the span's two feet against the face's boundary edges in space.
+  - For: it is the pin's coincident-edge rule, applied pointwise. It is frame-free: a distance in
+    space is the same wherever the body stands. It runs only where an exit was about to be
+    declared on rounding alone.
+  - Against: it adds inversions at those exits. Mitigation: it is not a snap and merges nothing.
+    It only defers an exit by at most one span, and a real exit is still bracketed.
+- Option B, decide the depth-0 exit on the station's proved uv box (`cell_side` on `proved()`).
+  - For: fully certified.
+  - Against: a foot exactly on the boundary gives a box that straddles it, so the verdict stays
+    `Near` and the original fallback question comes back. It also touches every exit's decision.
+- Option C, measure the closed form's rounding term about the spine's local centre.
+  - For: it removes a world-scale term.
+  - Against: the in-place case already fails `ball`'s side check, so C alone does not fix the case;
+    left Open.
+- Adversarial check: can a rail that truly leaves its face be hidden? Only while its feet at both ends of a span are
+  within `tol` of one boundary edge, which is exactly the band where it is on the face to the
+  tolerance (the edge's own points are). Past the band, the next span's depth-0 test proves it
+  off. A foot within tol of an edge's curve but off the edge's span is not matched
+  (`Inversion::Outside`).
+
+**Tests.**
+- Added `scx-blend` `rim_full_width::a_tube_outer_rim_rounded_by_its_wall_far_out`. The relation
+  `equivariant(tube, far, round)` holds (measures and counts of the far round equal the in-place
+  round moved). The far body is sound, with 4 faces and the in-place vertex count. The in-place
+  closed forms are held by the existing `a_tube_outer_rim_rounded_by_its_wall`.
+- Removed the `VARIANTS_KNOWN` entry for `5300-fillet-tube-rim-as-wide-as-its-wall#3 far` (row
+  MR1j), on purpose: its cause text was stale, and the variant now holds.
+- No test was removed or weakened.
+
+**Work counts.** These come from a side-channel `eprintln` in `along_boundary` that was not
+committed. The run covered `fillets_corpus_progress` (307 calls) and `blend_replay_progress`.
+- The new test runs only where an exit was about to be declared on a rounded foot. That happened
+  1932 times. It made at most 6727 edge inversions (the candidates) and 36 extra station solves
+  (end foot on an edge; start foot checked).
+- It deferred no exit in either suite, so no outcome moved. Fillets stay at 160 truth, 19 built,
+  22 setback, 102 unsupported, 3 refused and 1 input, equal to `fillets_count.txt`.
+- The only deferral is the 5300 far rail.
+- Main's path did no such work, so this is added work on existing exits. Each exit already pays a
+  bracket of about 30 station solves, so the inversions are small next to that.
+
+**Checks** (after the counter was reverted):
+- fmt clean, `clippy -p scx-blend -p scx-difftest --all-targets -D warnings` clean, `xtask lint`
+  clean;
+- `nextest -p scx-blend -p scx-offset`: 485 passed, 6 skipped;
+- `nextest -p scx-difftest`: 567 passed, 1 skipped;
+- `wide_fillets_corpus_transformed` with `SCX_FILLETS_ONLY=5300-fillet-tube`: passes, with 5300
+  far held.
+
+**Open.**
+- Option C: the closed form's `ROUNDING * (1 + |p|)` term is world-scale, so far out every
+  closed-form run falls back to the march. That costs speed, not correctness.
+- A rail that leaves an edge and comes back within one span, by more than `tol`, is caught only
+  if a cell is proved `Outside`. This is unchanged from main.
+- The 1932 extra tests could share one `leave::candidates` list per tracer face (now built per
+  call).
