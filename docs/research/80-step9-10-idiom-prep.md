@@ -11762,3 +11762,40 @@ on `t_fillets`; the amendment removes them from release.
 reject than `apart` for curved end faces (a pair is asked whenever neither face is a plane).
 
 Sources: the pin (`band_cuts.rs`, `round_room.rs`); 80 BL40 as built and its 04 row; 80 BL7a as built (open question 1). No outside source was read: the design reuses a certified test already ruled on, and the new reject (`apart`) is a plain half-space bound.
+
+## BL54c as built (12-01)
+
+Row BL54c: the held-setback switch is retired. A chamfer's setbacks are held at every station in one case only, the pin's stationwise case: the chain's planar wedges conflict and the asked setbacks are equal (`Chamfer::Equal`, or `Distances` of two equal lengths). Every other chamfer takes fixed offsets at its link's wedge, the one path BL54a and BL54b established.
+
+**What the pin does.** `two_offsets.rs` sets `stationwise = conflicting_planes && uniform && Distances([a, b]) with a == b`, and uses `at_every_station` for those edges only. Every other edge takes `ChamferDefinition::new(size, wedge)` at its wedge: the chain's planar anchor, the link's own wedge where planar wedges conflict, or `unfolded_wedge` where there is no planar link. The pin has no fold check where a planar link keeps the planar wedge. Kept: all of it. `uniform` (no differently sized chamfer on the same chain) always holds here, since one size is asked for a whole chain.
+
+### The moves
+
+- `trace::run`: the held branch was `m.conflicting || !m.fixed`. It is now `m.conflicting && first == second`. Two cases move from held setbacks to fixed offsets:
+  - unequal setbacks on a chain with a planar link, not conflicting: fixed offsets at the planar wedge (was held);
+  - conflicting planar wedges with unequal setbacks: fixed offsets at the link's own wedge (was held).
+- `Measured::fixed` and its setting in `wedge::unfold` are removed: nothing reads them. `unfold` still moves an unequal chain without a planar link past its fold, and leaves a link with a planar link at the planar wedge.
+- The BL54 fold proof (`in_wedge`, `trace_leaves_wedge`) now guards only the stationwise case. A fixed-offset fold along a march is refused by the march's own `Folds`, as for any offset round.
+- No other path moved: exact classes, rounds and chains between planes are as before.
+
+### Outcomes
+
+- t_fillets and t_blend_replay: no call changes outcome. Blessing both count files with the branch binary and with the base binary gives the same two line differences against the committed files (`851-fillet-arc-then-top-front#3` text, and `blend_hollow ... #with_the_inside_round` refused instead of BL16), so those two are drift already on main, not this change; the files are left as committed.
+- Truth volumes: unchanged.
+
+### Work counts (perf stat, instructions:u, same host back to back, `--test-threads=1`)
+
+| Suite | Base | Branch | Change |
+|---|---|---|---|
+| t_fillets | 6492039458270 | 6491756275303 | -283182967 (-0.004%) |
+| t_blend_replay | 84153457584 | 84153853464 | +395880 (+0.0005%) |
+
+A second base run of t_fillets in the first session gave 6492687159114 (host load moves it by about 0.01%), so both changes are within the run-to-run spread: no call in either corpus reaches the retired held branch.
+
+### Tests
+
+No test is changed or removed. Full unfiltered nextest of scx-blend passes. `an_unequal_chamfer_takes_offsets_that_do_not_fold_where_the_wedge_varies` and the seam tests still hold; no corpus or test call took the retired branch with a result that differed. No new test was added: the stationwise case's held body and the offsets path are both covered by the tests above, and the retired cases (unequal sizes beside a planar link; conflicting planes with unequal sizes) have no corpus call that builds today.
+
+### Open
+
+- A fixed-offset chamfer of unequal sizes with a planar link has no fold bound, as in the pin; a fold is refused along the march.
