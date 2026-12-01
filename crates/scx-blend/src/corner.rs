@@ -287,6 +287,13 @@ pub fn classify(
             Err(SetbackWhy::UnequalSizes)
         }
     };
+    // plane rounds; at a turn, also a cylinder and a torus on one plane support (row `BL54d`)
+    let planar = |event: CornerEvent, sharp: usize| {
+        blended.iter().all(|&e| plane_round(body, e))
+            || (matches!(event, CornerEvent::Turn(_))
+                && sharp == 1
+                && crate::turn::plane_turn(body, plan, corner))
+    };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
         let ask = |e: EdgeId| ask_of(plan, asks, e);
@@ -311,7 +318,7 @@ pub fn classify(
             via(event, SetbackWhy::AskedSetback)
         } else if let Err(why) = sizes(event) {
             via(event, why)
-        } else if !blended.iter().all(|&e| plane_round(body, e)) {
+        } else if !planar(event, sharp) {
             via(event, SetbackWhy::NotPlanar)
         } else if corner.others().len() != sharp {
             via(event, SetbackWhy::Crowded)
@@ -2081,6 +2088,13 @@ pub enum CornerError {
     /// The general intersector refuses the two nets, or no branch joins the mitre's ends
     /// certified to the resolution's approximation tolerance (row `BL9n`).
     Trace(SsiError),
+    /// The mitre of a cylinder and a torus round on one plane support (row `BL54d`) is not
+    /// fitted within half the resolutions approximation tolerance: the fits certified
+    /// bound, in mm (infinite where the fit refused).
+    Fit {
+        /// The bound, in mm.
+        bound: f64,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The stop was set.
@@ -2105,6 +2119,10 @@ impl fmt::Display for CornerError {
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c:?}"),
             Self::NotNet { edge } => write!(f, "the face of edge {edge:?} is not a net"),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
+            Self::Fit { bound } => write!(
+                f,
+                "the mitre of two rounds is fitted only within {bound:e} mm"
+            ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
         }
@@ -2316,7 +2334,7 @@ fn trim_rail(
 }
 
 /// The rib of `curve` over `over` on blend face `f`.
-fn rib_on(
+pub(crate) fn rib_on(
     f: &BlendFace,
     curve: &Curve,
     over: Extent1d,
@@ -2366,6 +2384,14 @@ pub(crate) fn mitre(
     // two nets (chamfers or chords on curved supports, row `BL9n`)
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+    }
+    // a cylinder and a torus on one plane support (row `BL54d`)
+    if matches!(
+        (face_at(all, a)?.exact, face_at(all, b)?.exact),
+        (Some(ExactRound::Cylinder(_)), Some(ExactRound::Torus(_)))
+            | (Some(ExactRound::Torus(_)), Some(ExactRound::Cylinder(_)))
+    ) {
+        return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     let (ca, ua) = axis(face_at(all, a)?, a.2)?;
     let (cb, ub) = axis(face_at(all, b)?, b.2)?;

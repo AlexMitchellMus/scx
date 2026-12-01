@@ -1687,6 +1687,8 @@ cells, interval Newton) took 20-115 ms per solve; this one 150-500 µs. The midd
 from 260 µs to 55 µs per call with Illinois in place of bisection.
 
 **Open.**
+- Before ready (wip): scx-offset `ec1_probe::coiled_wire_cut_from_a_shaft_end` expects a Nurbs refusal for cutting a coiled wire from a shaft end. It now builds: a valid solid of volume 413.828384965, which is the shaft less exactly the tube's volume. The tube touches the shaft's end face at yc0 = -9.5, so whether this body is correct is not yet settled. Until it is, the test is left as it was and fails.
+- The full nextest needs a rerun. The run of scx-boolean, scx-difftest and scx-offset was stopped near its end; its only failures were the two ec1_probe cases, and the equal-bore case now passes. scx-ssi and scx-boolean passed earlier (643/643).
 1. Uniqueness of the root rests on `I` falling in `w`; a proof (or a certified sign of `I'` over
    the bracket) would close it. The tests check the slope's sign along the range.
 2. The integrand's interval evaluation leaves about `2e-14` relative; a centred form would
@@ -13257,98 +13259,6 @@ built" and "80 SE1a as built".
   its seam matters. Build it with the first case that needs it.
 - 12060's circular-shoulder pair (two tangent walls) and 12034 still name `BL12`.
 
-## UK1 as built (12-01)
-
-The Sampled tier of 04 §1 (12-01, "ported pin methods may merge before their proof, as
-Sampled"). It adds no sampled port: no code in the tree builds a Sampled record, so the ledger
-is empty. A test-only producer (`crates/scx-brep/tests/sampled.rs`) proves the plumbing.
-
-**What landed.**
-- `scx_num::cert::Basis::Sampled { owed: Owed }`. It is never a bound: the record's `acc` is what
-  the port measured, not a guarantee. `Owed` is a closed enum of named missing proofs:
-  `RibTrace`, `OverflowNotLine`, `SetbackNotPlanar`, `TraceAtSeam` and `RailsCross`, each
-  documented with the step it stands for. `Owed::pin_method()` names the pin method each one
-  stands in for. `Basis::join` combines two bases: Sampled dominates, and of two Sampled the
-  lesser `Owed` wins (a deterministic pick).
-- Wire: `BasisKind::Sampled = 4` (`sampled`), then an `OwedKind` tag (`rib_trace`, ...), so a
-  record reads `... sampled rib_trace`. Round trips are tested for every kind, and an unknown
-  word is refused as `BadToken { expected: "owed" }`.
-- Content hash: the Sampled basis and its owed kind are part of an entity's content. A memo
-  keyed on content therefore replays a Sampled result as Sampled and never shares a key with a
-  bound.
-- Propagation: heal's `larger()` joins the two bases; scx-deform's `widened()` keeps Sampled
-  rather than turning it into Measured; scale and transform already keep the basis. Unproven
-  and Measured are unchanged.
-- Warning: `WarningKind::Sampled { owed }`. `scx_brep::op::sampled_warnings(&Brep)` gives one
-  warning per Sampled edge (its own record or any use's bound, least owed) and per Sampled
-  vertex, in entity order. scx-blend's insert puts these warnings in its `Report`. Nothing is
-  added when the body has no Sampled record: one pass over the edges and vertices per blend
-  call, against the blend itself.
-- Count files: t_fillets lands `key built sampled pin=<cat> owed=<Kind>`; t_blend_replay lands
-  `key built sampled owed=<Kind>`; t_booleans lands `key built sampled owed=<Kind> pin=<cat>`.
-  - A Sampled build passes only on its truth. Where the case has no closed form, it passes on
-    the pin's mass instead (volume within 1e-6 relative, `tests/diff/sampled.rs`).
-  - Otherwise it lands `MISSED`, `differs` or `differs sampled`, which fails the run.
-  - Sampled ranks below a certified build, so a certified call that turns Sampled fails the
-    gate.
-- `cargo xtask sampled-ledger [--check]`.
-  - It greps `owed: Owed::<Kind>` in `crates/*/src`, skipping comments, test modules and
-    cert.rs, and greps `built sampled ... owed=<Kind>` rows in `*_count.txt`.
-  - It writes the table into 05 §7, between the markers.
-  - A count row whose kind has no site is an error.
-  - `--check` is a lint only, kept out of the gate by the docs-drift rule.
-
-**How a builder marks a sampled port.**
-1. Build the port as usual: scx types and idiom, typed refusals for what it can't build.
-2. Where it records the result's accuracy, write the literal
-   `Basis::Sampled { owed: Owed::<Kind> }` at that site, choosing the kind that names the proof
-   step it skips. If no kind fits, add a variant to `Owed` with a doc comment naming the
-   missing proof step and its pin method, plus its wire word in scx-record's `OwedKind`. Never
-   reuse a kind for a different proof.
-3. Re-bless the affected count rows. They read `built sampled ... owed=<Kind>` and must meet
-   truth or the pin's mass.
-4. Run `cargo xtask sampled-ledger` and commit 05's block.
-5. When the proof lands, replace the literal with the certified basis. The rows then rise to
-   `built truth` / `Met`, the ledger row disappears, and nothing else changes: one
-   implementation per case.
-
-**Decisions** (proposed coordinator rulings):
-- *The warning carries only the owed kind; the method comes from `Owed::pin_method()`.*
-  - For: a single source, no strings in the type, and the wire and record stay small.
-  - Against: two ports owing the same proof in different pin methods would name one method.
-  - Adversarial check: a new port with a shared reason adds a variant, which the guide above
-    requires; the ledger's site column names the code exactly either way.
-- *Sampled dominates in `join`.*
-  - For: an op reading a Sampled entity can't claim more than it read.
-  - Against: a certified re-derivation downstream could have earned a bound. That op then
-    writes a fresh record and doesn't join, so the rule doesn't stop it.
-- *Count line layouts keep each file's existing column order*, with owed in the cause slot
-  (fillets) or right after `sampled`.
-  - For: the blessed parsers read only their first words, so no existing row changes.
-  - Against: the three files differ slightly, so the ledger finds `owed=` by word, not by
-    position.
-- *Pin mass for truthless cases, at 1e-6.* This is the booleans count's existing `built pin`
-  rule, so a Sampled build is held to the same bar as any build with no closed form.
-
-**Tests added.**
-- scx-num: `sampled_dominates_a_join_and_names_its_proof`.
-- scx-record: `sampled_records_round_trip_with_their_owed_proof`.
-- scx-brep `tests/sampled.rs`:
-  - `a_sampled_result_warns_by_entity_naming_its_owed_proof`;
-  - `a_sampled_record_is_part_of_the_content_a_cache_keys_on`;
-  - `a_transform_carries_sampled_never_a_bound`.
-- scx-difftest: `a_sampled_build_passes_only_on_its_truth_or_the_pin_s_mass`.
-- xtask: `a_site_and_its_cases_render_one_row` and `ident_stops_at_the_kind`.
-
-No test was removed or weakened.
-
-**Open.**
-- Surfaces carry no record. A boolean or offset that cuts new edges across a face bounded by
-  Sampled uses doesn't mark those edges Sampled. This must be settled before the first port
-  that builds faces is consumed downstream.
-- The other count files (offset, chamfer and the rest) have no Sampled outcome yet. They gain
-  one the same way when a port lands in their family.
-
 ## BL7r as built (12-01)
 
 Row BL7r (the ID BL7p was already taken, so this task runs as BL7r). It ports the pin's way of
@@ -13476,6 +13386,80 @@ about 218.6M of fixed corpus load.
 - The `RibTrace` proof.
 - Releasing nets once BL7q's downstream refusals are fixed.
 - The tangent-end cases (BL52b).
+
+## BL35m as built (12-01)
+
+**Task.** Row BL35m (proposed in 80 BL35j as built): port the pin's `blend_corner::mixed` in scx idiom, with a three-part certificate (each patch's Bézier hull inside the walls' half-spaces and the box, a bound on the G1 defect across its seams, room for the trimmed blends), so the 7 t_fillets calls refused as `blend_rails_cross` build. **This is a first sub-step, handed back at the time box:** the corner's six vertices and the room part of the certificate. Nothing calls it yet, so every call keeps main's outcome.
+
+**What the pin does.** `calc_mixed_vert_geom` (pin `blend/blend_corner/mixed.rs`) places the corner's vertices after both blends are traced: `X` and `V` from the trace; `A` and `B` each as a global curve-surface intersection of one blend's wall rail with the other's rail on `T` swept along `T`'s normal (`rail_wall`, a ruled B-spline reaching `4 (|V X| + 1)`), seeded at `X`; `P` and `Q` as global curve-curve intersections of each wall rail with a segment of the seam's line, keeping the one nearest `V` on the seam's side for `P` and past `V` for `Q`. Which blend is `B1` comes from the ring (`classify_mixed`): the convex one.
+
+**What scx does (`scx_blend::mixed_vertices`).** The same points by the same definitions, in closed form:
+
+- The ring is read from the plan's corner at `V`: two blended edges and one other edge (the seam), `T` their common plane support, each blend's other support its wall. The seam must be a line through `V` along `T`'s normal. A drafted peg's fourth edge beyond the seam is not taken (the plan routes it elsewhere).
+- The rails are the blend faces' own for an analytic round (`geom::analytic_rail`, now `pub(crate)`: the spine's rigid copy through the traced feet, checked against the traced rail within its bound), over each rail's traced run. One implementation of the rail serves both.
+- Every curve the corner reads is then a line, or a circle whose plane is parallel to `T`. Seen along `T`'s normal each is a line or a circle in `T`'s frame, and the pin's swept-rail intersection is exactly a plane crossing of two such views: line-line, line-circle (the stable quadratic) or circle-circle. The crossing is lifted back onto the curve it belongs to, which keeps its height. `P` and `Q` are where each wall rail's view passes through `V`'s view (the seam's line seen end on).
+- Which crossing: `X` must lie inside both rails' runs on `T`; `A` and `B` inside their wall rail's run and ahead of `V` towards `X`; exactly one must remain, else `MixedError::Crossing { point, found }`. `B1` is the blend whose wall rail meets the seam edge (`P` along the seam from `V`), `B2` the one whose rail meets its line past `V`; anything else is `SeamSides`. On the peg `B1` is the convex front blend, as in the pin, for either order of the asked edges.
+- Room (certificate part 3): `X ≠ V`, `X ≠ A`, `A ≠ P`, `X ≠ B`, `B ≠ Q`, each by more than the plan's tolerance, else `NoRoom { point }`.
+
+**Decision (proposed coordinator ruling): closed-form crossings, not the pin's global intersections.**
+
+- For: on every curve kind the corner takes, the swept-rail surface is a plane or a cylinder along `T`'s normal, so the pin's surface intersection reduces to a 2-D crossing with at most two roots, exact up to rounding and with no seed or search. The global intersector's result was still filtered by a nearest-to-`X` choice; here the choice is a stated rule (inside the runs, ahead of `V`), which refuses rather than guesses when two remain.
+- Against: a rail of another kind (a law round's tilted rail, a NURBS round's rail, a circle not parallel to `T`) is refused (`RailNotFlat`, `NotClosedForm`) where the pin would intersect it.
+- Adversarial check: is "ahead of `V` towards `X`" ever wrong? `A` and `B` bound the corner on the walls between the trims and the seam, and both blends leave `V` along the common tangent that points to `X`; a crossing behind `V` lies on the run-out rail's continuation past the vertex (the concave arc's rail runs on past `V` on the cylinder, crossing `y = d` again at `x = 40 + √(16d − d²)`), which is no corner point. Without the rule `B` was not unique on the peg (two inside the run), so the rule is needed, and it was checked against the closed forms below.
+
+**Not built (Open, the rest of BL35m).**
+
+1. The trims: `B1` cut by `B2`'s prism from `X` to `A`, `B2` by `B1`'s from `X` to `B` (for the chamfer an ellipse arc and a hyperbola arc, exact; for rounds a curve of two quadrics, to be fitted with a bound).
+2. The split curve `X–V` in `T` and the faces `L (X, A, P, V)` and `U (X, V, Q, B)`: scx-make's `coons` gives the chamfer's G0 patches with certified side bounds; for rounds, `n_sided_tangent`'s neighbour tangency certificate (`OuterJoin`) is the G1 bound across the seams (certificate part 2).
+3. Certificate part 1: each patch's Bézier hull inside the walls' half-spaces and the unblended box.
+4. Insert: one constructor for the six-vertex corner (seven edges, the seam split at `P`, a new edge `V–Q` on `F2`, `T` trimmed at `X`), then route `CornerRoute::RailsCross` to it.
+5. The rounds' far end: on the peg `faces` refuses the concave round's other end (vertex `(40, 16, 10)`, `RibNeedsGeneral`, row BL7n) for r2, so the rounds' calls need that end too before they can build.
+
+**Tests.** Added `crates/scx-blend/tests/mixed_vertices.rs`:
+
+- `the_peg_s_mixed_corner_has_its_six_vertices_in_closed_form`: on the tangent peg, chamfer d2 and rounds r2, r5, r7, with the edges asked in either order, `B1` is the front edge and the six vertices are their closed forms (`X = V + (−√(32d), d, 0)`, `A = V + (−√(d² + 16d), 0, −d)`, `B = V + (−√(16d − d²), d, d)`, `P, Q = V ∓ (0, 0, d)`) to 1e-9.
+- `a_corner_that_is_not_mixed_is_refused_by_name`: a single blended edge's corner is `mixed_not_mixed`, `Unsupported`.
+
+No test was changed or removed.
+
+**Work.** No existing path calls the new code, so no work is added to any call. t_fillets by instructions:u, one pinned core, back to back: main 6.4341e12, branch 6.4365e12 and 6.4324e12 (±0.03%, noise). `mixed_vertices` costs two analytic rails per blend (each checked at the geom's `CHECKS` stations), four plane crossings (at most one square root each) and up to six curve inversions in closed form.
+
+### BL35m step 2: the chamfered corner's edges and faces (12-01)
+
+**Task.** The coordinator's next sub-step: wire `mixed_vertices` into Insert so the 7 `blend_rails_cross` calls build, taking the smallest certified subset that moves a row; then (rule change of 12-01) port the pin's construction for the trims, the conic and the patches wherever a certificate is the blocker, ready to mark `Sampled`.
+
+**What landed.** `scx_blend::mixed_edges` builds the pin's `calc_mixed_edge_geom` for a chamfered corner, on the corner from `mixed_vertices`:
+
+- The trims (Open 1 above, for chamfers): each blend's analytic surface cut by the other blend's rail on `T` swept along `T`'s normal (a line's prism is a plane, a circle's a cylinder), in closed form by `scx_ssi::analytic::intersect` over the boxes of the trim's ends' feet. The one piece through both ends is kept, else `MixedError::Trim`. On the peg `X–A` is the front chamfer's plane cut by the cylinder `R = 8 + d` (an ellipse) and `X–B` the arc's cone cut by the plane `y = d` (a hyperbola). The pin fits these as surface-surface intersections; here they are exact.
+- The walls' rail pieces `A–P` and `B–Q` (the rails over the vertices' feet), and the seam's lines `P–V` and `V–Q`.
+- The inflection `X–V` in `T`, the pin's chamfer rule: the rational quadratic `[X, S, V]` leaving `X` along the bisector of the trimlines' directions seen in `T`, arriving along the convex edge's direction seen in `T` (the pin's `chain`, read from the plan's `Bend`), `S` where those tangents meet (else `InflectionTangentsMiss`, the pin's name), middle weight `cos` of half the turn.
+- `MixedEdges::lower` and `upper` give `L (X, A, P, V)` and `U (X, V, Q, B)` as four sides round each loop, which scx-make's `coons` takes. A round is refused as `mixed_not_chamfer`: its conic leaves `X` along the corner's asymptotic direction, which needs the trimlines' curvature and is not built.
+
+**scx-make: a hyperbola's exact form.** `coons` refused the hyperbola side (`patch_curve_form`). `nurbs_form::exact_form` now takes a hyperbola as rational quadratic arcs: the branch is the affine image of `(cosh t, sinh t)`, whose arc over `[−h, h]` has middle point `(1 / cosh h, 0)` and middle weight `cosh h`, so each arc's middle point is `c + (H(m) − c) / w` at the middle parameter, as the ellipse's is with `cos`. Arcs are at most 2 of the parameter (weights at most `cosh 1`). The circle and ellipse arcs share the one helper and are unchanged. `ruled` and the patches take a hyperbola side now where they refused it.
+
+**Decision (proposed coordinator ruling): the pin's chamfer patches as scx-make's bilinear Coons, not `coons_chamfer`.**
+
+- For: the chamfer's continuity is G0, and `coons` certifies each side's distance from the patch (the `SpanBound`s, inside the zone on the peg). One constructor serves every four-sided fill.
+- Against: the pin's `coons_chamfer` blends the two trims' chords by the height of `d0` above `c1`'s plane, so the interior differs from the bilinear patch, and the mass differs by the volume between the two. On the peg at d2 that volume is a small part of a corner a few mm across, against a 1e-3 relative mass tolerance on a body of about 9400 mm³; it is unmeasured until the corner builds.
+- Adversarial: if the difference shows past the tolerance once the corner builds, `coons_chamfer` is a blend of two ruled surfaces and the tensor-linear of the cross sides, all exact NURBS operations, so it can be added as a second constructor on the same sides.
+
+**Not built (Open, updated).**
+
+1. Insert (Open 4 above) is the blocker, not a certificate: the blend faces must end at the trims (a new end kind beside the planar sections `corner::setback` cuts), `T` must lose the corner between the rails and `X–V`, `F1` must end at `A–P`, the seam must split at `P` with `P–V` bounding `L`, and `F2` must take the new edge `V–Q`. None of the 7 rows moves until that lands.
+2. Certificate part 1 (each patch's hull inside the walls' half-spaces and the box) is not built; with the rule change it is the step owed when the corner is marked `Sampled`, on the same path (`mixed_edges` then `coons`).
+3. Rounds: the asymptotic direction at `X` for the conic, the trims as fitted quadric intersections, and the far vertex (BL7n), so the six round rows stay `blend_rails_cross`.
+4. No case of the 7 has a mass in its truth (`expected.volume_mm3`); `built truth` is out of reach for all of them, and the best outcome is `built -` with the contract and the bounding box holding.
+
+**Tests.** Added to `crates/scx-blend/tests/mixed_vertices.rs`:
+
+- `the_peg_s_chamfered_mixed_corner_has_its_seven_edges_on_their_surfaces`: chamfer d2; each edge joins its two vertices; at 33 stations `X–A` is on the front chamfer's plane and on the cylinder `R = 8 + d`, `X–B` on the arc's cone and on `y = d`, `A–P` on `F1`'s rail, `B–Q` on `F2`'s, `X–V` in `T`; `X–V` leaves `X` along the trimlines' bisector and reaches `V` along `+x`.
+- `the_chamfered_corner_s_faces_are_coons_patches_on_their_sides`: `coons` builds `L` and `U` and every side's proved bound is inside the zone.
+- `a_rounded_mixed_corner_s_edges_are_refused_by_name`: r2 is `mixed_not_chamfer`.
+
+Added to `crates/scx-make/src/nurbs_form.rs`: `a_hyperbola_s_form_lies_on_its_branch` (a tilted hyperbola over a short and a long span: the form's ends are the branch's, and 65 stations are on the branch and in its plane to 1e-12). No test was changed or removed.
+
+**Work.** No blend path calls `mixed_edges`; the hyperbola form adds work only where a hyperbola side was refused before. The touched case (`report-peg-front-and-concave-chamfers-together-d2`) by instructions:u (core), one pinned core, filtered run, main and branch back to back twice: main 4.6922e9 and 4.6897e9, branch 4.6890e9 and 4.6882e9 (noise). Full scx-difftest: 567 passed, 1 skipped, no count changed.
+
 ## XT12h as built (12-01)
 
 **Task.** XT12g's Open item: make the contract's certified Taylor-model cell cheaper on the torus bodies
@@ -13543,3 +13527,445 @@ forms bit for bit. None added or removed.
 **Open.**
 - A tighter certified remainder or fewer cells (changes values; needs a truth study against the cell cap).
 - `Ivl` mul copies (~6%) and `plus` (7%) remain; both are already branch-light.
+
+## BL54d as built (12-01)
+
+**Built (a sub-step).** A turn of a cylinder round and a torus round of one radius, whose spines lie
+in one plane off a shared plane support, now mitres on the exact curve the two rounds meet in. Before,
+it went to the setback as `NotPlanar`. One fillets row moves:
+- `485-fillet-d-prism-top-outline-arc-and-flat#3`: `setback NotPlanar` to `built truth`.
+
+The other ten `pin=built NotPlanar` rows stay `setback NotPlanar`. Each is blocked somewhere other
+than the corner's geometry:
+
+| rows | face kinds at the corner | where it stops past the corner (measured with the NotPlanar refusal skipped, uncommitted) |
+|---|---|---|
+| 1080 basin ×5 | rounds on sloped and NURBS walls | the edge trace, `BL16: blend_unrolled NotLine` and run-out (BL16n's ground) |
+| 851 `top-front-and-arc` | cylinder and torus on the top plane (this row's shape) | the torus run's far end at the knife edge, `BL7n: geom_rib_trace` |
+| 851 `arc-and-upright` | a torus and a cylinder sharing the cylinder wall, not a plane | the same `BL7n` end |
+| 851 `top-front-and-upright` | two cylinders whose side rails reach the circular sharp edge 0.174 mm apart | the pin's `FilletXSideFace` shape (row `BL22b`'s) |
+| 851 `three-edges-at-knife-edge-arc-corner` | three rounds, a ball corner | not a turn |
+| 3779 `all-spline-spans` | rounds on NURBS supports, two nets | the general intersector, `Unresolved` at the rounds' tangential node on the shared support |
+
+**What the pin does.** A turn mitre is the intersection of the two rounds
+(`fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, a march of the two surfaces). Only two equal
+cylinders with meeting axes get a closed form (`blend_corner.rs` `exact_mitre_curve`, the ellipse
+scx already builds). A cylinder against a torus is marched.
+
+**Why not the general intersector.** Two rounds that share a support are tangent to each other
+where their rails cross on it, so the mitre starts at a tangential node. Measured with the `NotPlanar`
+refusal skipped and the exact faces handed to `scx_ssi::general::intersect` (uncommitted), 485 ends
+`Unresolved` there: order-2 contact, which the tracer refuses by design. The march works for the pin
+because it does not certify.
+
+**The closed form.** On a plane support both spines lie in the plane `Π` at the radius `r` off it,
+and each round's profile planes hold the support's normal. A point at `δ` in `Π` from a spine and `h`
+off `Π` is `√(δ² + h²)` from it, so the points `r` from both spines are those whose foot in `Π` is the
+same `δ` from both spines, lifted `h = √(r² − δ²)` toward the support. With the ball's angle `t` about
+its spine, `δ = r sin t` and `h = r cos t`. The foot is where the cylinder's offset line at `δ` meets
+the torus's offset circle at `R ± δ`: one square root. In `Π` that is a parabola, the bisector of a
+line and a circle. `t` runs from 0, the spines' crossing on the support, to the side point where both
+side rails leave across the sharp edge. Every point is exactly on both rounds, but the curve is not
+rational.
+
+**What changed (scx-blend).**
+- `turn.rs`:
+  - `Spines`: the plane, the frame and the torus's spine circle, read from the rounds' exact forms.
+    It refuses unless the radii agree, the cylinder's axis is parallel to the support, the torus's
+    axis is normal to it, and both spines are `r` off it on one side (to the resolution's
+    approximation tolerance).
+  - `Lift`: the closed form above as a `CurveFn`, so interval and jet arithmetic evaluate it.
+  - `plane_turn`: the route check. Both runs are this pair, the shared support is a plane, and the
+    two side rails leave at one point within four tolerances and the runs' bound, a point on both
+    rounds.
+  - `plane_mitre`: the solve. The rib is `fit_within` of `Lift`, a cubic, certified within half the
+    resolution's approximation tolerance at every parameter. The four rails are trimmed at its
+    ends. A circle's foot is folded into its run's period, because `invert_within` may answer `2π`
+    for `0`. Both faces end `Rounded` on the rib, with `pcurve_of` pcurves.
+- `corner.rs`: `classify` lets a turn past `NotPlanar` where `plane_turn` holds. `mitre` sends a
+  cylinder and torus pair to `plane_mitre`. New `CornerError::Fit { bound }`. `rib_on` is
+  `pub(crate)`.
+- `insert.rs` `once`: a pass with such a turn that cannot finish elsewhere (an `Unsupported` answer)
+  answers the corner's refusal before the row, `ViaSetback NotPlanar`. This is `BL14h`'s rule, with
+  the same reason. 851 `top-front-and-arc` passes the route, but its torus run's other end is `BL7n`,
+  which ranks below the setback. Defects, a spent budget and a stop are answered as they are.
+
+**Decisions (proposed coordinator rulings).**
+1. *Closed form and a certified fit* (chosen), or a Sampled port of the pin's march.
+   - For: the curve's points are exact, and `fit_within`'s bound counts every rounding, so the rib is
+     Certified. No proof is owed and no tolerance is raised. One cubic of a few spans replaces a
+     march.
+   - Against: it covers only a cylinder and a torus on a plane. Two tori (a circle-circle bisector,
+     a conic) and a curved shared support stay refused.
+   - Adversarial check: the fit is bounded against `Lift`, not against the rounds. `Lift` lies on
+     both rounds in exact arithmetic, so the gap is the fit's bound plus `Lift`'s rounding (a few
+     ulps of the part size, far under the aim's other half). The unit test checks the fit against
+     both spines at 257 points.
+2. *An unfinished pass answers `NotPlanar`* (chosen), or refuse at the route any pair whose runs end
+   badly elsewhere.
+   - For: the corner is not the cause, and the route cannot know a far end's fate. It is the
+     precedent `BL14h` already set.
+   - Against: it uses an error for control flow, and a row that will one day build is hidden behind
+     the setback name.
+   - Adversarial check: only `ErrorKind::Unsupported` answers are mapped. A defect in the new solve
+     (`blend_corner_solve`) still shows, so a wrong mitre cannot hide behind the setback.
+
+**Tests.**
+- `turn.rs` unit, 2 new, about 0.01 s:
+  - `the_mitre_is_at_the_radius_from_both_spines_and_its_fit_is_certified`. On a D-shaped top, it
+    checks `Lift` against both spines to 1e-12 at 65 points, its ends at the spines' crossing (on
+    `√14`, closed form) and at the side point, and the fit as `Within`. The fit's points are checked
+    within the aim of both spines at 257 points.
+  - `spines_off_one_plane_are_not_the_rows`.
+- Difftest: `fillets_count.txt` is re-blessed for one row, `485-fillet-d-prism-top-outline-arc-and-flat#3`,
+  which is now built and meets truth (V = 2353.478912).
+
+No tests were changed or removed.
+
+**Work counts.** `instructions:u` of `t_fillets` `fillets_corpus_progress`, filtered runs only (the whole
+corpus was not run), main d4c7390c and the branch, twice each, back to back on one pinned core:
+- `485-fillet-d-prism-top-outline-arc-and-flat`: main 2 767 594 257 and 2 767 594 688, branch
+  2 935 384 262 and 2 935 122 632. That is +167.7 M (+6.1 %), the cost of building the row, which main
+  refused at classify.
+- `851-fillet` (17 rows): main 29 930 770 489 and 29 930 684 019, branch 29 954 652 823 and
+  29 956 273 011. That is +24.7 M (+0.08 %): the route check at every turn, and `top-front-and-arc`'s
+  built mitre before its pass falls back to `NotPlanar`.
+
+**Checks.** fmt, clippy `-D warnings` (scx-blend, all targets), `xtask lint`, and the full nextest of
+scx-blend (306 tests) and scx-difftest (567 tests) pass.
+
+**Open.**
+- Two tori on a plane: the circle-circle bisector.
+- A torus against the cylinder wall it shares (851 `arc-and-upright`): the shared support is not a
+  plane.
+- The 1080 basin rows wait on BL16n. The 851 torus rows wait on a certified `BL7n` cut at the knife
+  edge. 3779 needs a certified start at the tangential node of two nets.
+
+## BL16n as built (12-01)
+
+**Gap.** The 15 `unsupported pin=built BL16: blend_unrolled NotLine` rows of
+`fillets_count.txt`, by the curve each crease-trim edge runs along:
+- 1080 lofted basins (3): `1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5#3`,
+  `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3`, `1080-fillet-sloped-basin-1-mm-rim-r4#3`.
+  The rim edges are degree-1 NURBS lines between the top plane and the loft's walls, which are
+  NURBS surfaces that are planes.
+- 18823 chamfer chains along a slot wall (11: the ten `chain-and-wall-window` rows and
+  `18823-chamfer-slot-wall-edge-running-on-into-a-round#3`): a line, then the plane ∩ blend
+  round curve, then a plane ∩ cylinder ellipse.
+- `round-slot-back-wall-across-a-rounded-groove-r0-9#25` (1): a round across a line, a blend
+  curve and a cylinder curve.
+
+**What the pin does.** `fillet_overflow.rs` (the fork's `SmFilletOverflow.cpp`,
+`TrimAtCreases`) keeps the blend sheet built on the continued faces, sections it by the body's
+faces past the cliffs (`creases`), splits it along the creases (`pieces_in_face`), carries a
+support face on along its plane (`extend`), and sews. It reads a NURBS wall as a plane by
+`plane_of` (`sm_PlaneOf`, a flatness test on the control net), so the lofted basins look like
+plane walls to it.
+
+**Built.** The 1080 group, certified:
+- `flat::line_of`: a NURBS edge is the line through its ends where every control point lies
+  within the approximation tolerance of that line, and their projections run one way. By the
+  convex hull property (Piegl and Tiller §4.2, positive weights) the curve is then within the
+  tolerance of the line and covers the segment once.
+- `flat::Flats::plane`: a NURBS face is a plane where `scx_surface::recognize` proves one
+  within the approximation tolerance over its uv box, clipped to the surface's domain as
+  `scx-bodyq`'s `recognized` clips it. Each face is read once. An end face is read only when an
+  end cut first asks for it.
+- The Booleans refuse a NURBS face with a plane lying on it: `SsiPair Unresolved`, measured
+  with a local-only probe. So before them the trim puts each face it proved onto its plane with
+  `scx_local::replace_faces` (LO3). The edges between planes become their exact lines. The
+  trim refuses `NotPlane` if any vertex of such a face would move past the tolerance (two near
+  parallel planes). A replace failure is the new typed cause `CreaseError::Flatten(LocalError)`.
+  scx-local moves from a dev-dependency to a dependency of scx-blend (layers: local 28 <
+  blend 31).
+
+Rows moved, re-blessed in `fillets_count.txt`: those three, from `unsupported` to
+`built truth`. The volumes match the truth and the pin. One other row changed text only:
+`851-fillet-arc-then-top-front#3` is `input` on both sides, and a pcurve bound in its Debug
+dump differs in the fifth digit. main's binary gives the same value today, so the blessed text was already stale on main; this is not a change of this branch. No other row moved.
+
+**Decision, proposed ruling: read NURBS planes and lines under proof, and put the faces on
+their planes before the Booleans.**
+- For: certified (hull, recognition certificate, exact replace, vertex-move bound). It leaves
+  every other path untouched: NURBS faces were refused before, and a plane face returns at
+  once. It reuses LO3 rather than a second resurfacing.
+- Against: the output's walls are planes, not the input's NURBS. They are the same within the
+  tolerance and the same as the truth, but the face's surface kind changes. Each proved face
+  costs one recognition.
+- Rejected:
+  - Reading NURBS planes inside the Boolean's SSI. That is shared code, and it would change
+    every Boolean.
+  - Building a NURBS-wall region. That leaves the same coincident pair.
+- Adversarial check: could a face proved a plane over its uv box differ from the plane where
+  the region meets it? No. The region lies within the face's own box, and `recognize` bounds
+  the whole box. A vertex moved past the tolerance is refused.
+
+**Not built (Open).** The 12 chain rows. Their section changes along the chain (line, blend
+curve, ellipse), so the trim's region is not an extrude or revolve of one section, and no exact
+region exists. The pin builds them by sectioning the blend sheet itself (`TrimAtCreases`). That
+is a different method: section the run's own NURBS faces against the body, then sew. It is not
+blocked only by a missing proof, so it is not a candidate for the 12-01 Sampled rule as it
+stands. Proposed follow-up: a row to port `TrimAtCreases` sheet sectioning over scx's
+certified SSI. Also not taken in this sitting: Concave (3), Blocked (2) and Cap (1).
+
+**Tests** (scx-blend `overflow`, 1 added, none changed or removed):
+`a_round_wider_than_a_wall_written_as_nurbs_is_trimmed_at_the_crease`. The L wall of
+`a_round_wider_than_its_wall_is_trimmed_at_the_crease` with the edge's two faces written as
+degree-1 NURBS planes, with fitted pcurves. The round removes the closed form
+`10 (2 - 2π/3 + √3/2)`, the body checks as a solid and passes its contract, and the made face
+is the exact cylinder of radius 2. It runs in 0.02 s.
+
+**Work counts.** instructions:u, one pinned core, filtered runs, twice each, main against the branch:
+`1080-` rows 44.7e9 on main against 630.9e9 on the branch; `18823` 27.8e9 on both (unchanged).
+The whole added cost is on the three rows that were refused before and now build:
+loop-0-5 9.0e9, r4 0.2e9, and 2-past-the-rim 296e9 per run. On 2-past-the-rim, side-channel
+timing puts about 20.5 s in `replace_faces` (3 faces), against 0.05 ms for the three
+recognitions and 4 ms for the Booleans. The profile there is the pcurve-on-NURBS gap bound
+(`scx_surface::gap::nurbs::PcurveOnNurbs`, interval NURBS enclosure) on the edges the
+replacement meets again against the NURBS faces that stay. No existing path got slower.
+Proposed follow-up: make that gap bound cheaper in `replace_faces` (or give it exact
+pcurves where the neighbour allows), not on this branch, since it only touches rows that
+were refused before.
+The new code's own cost on its rows (the corpus `w`): 2383, 479 and
+480 (all three were refused before).
+
+**Checks.** fmt; clippy -p scx-blend --all-targets -D warnings; `xtask lint`; nextest
+scx-blend, full: 301 passed, 1 skipped; full scx-difftest: 567 passed, 1 ignored.
+
+**Sources.** Piegl and Tiller, *The NURBS Book*, §4.2 (strong convex hull). The pin's
+`blend/fillet_overflow.rs` (`plane_of`, `creases`, `pieces_in_face`, `extend`). scx's
+`scx_surface::recognize` and `scx_local::replace_faces` (research 78 LO3).
+## BO23h as built (12-01)
+
+**Survey on main.** These are the t_booleans outcomes on main:
+
+| Outcome | Calls | Cause |
+|---|---|---|
+| built truth+pin | 191 | |
+| unsupported nurbs | 99 | 98 stop at an edge: `edge_foot` refuses every NURBS edge whose control hull lies within reach (the edge-foot wall). 1 stops at a face: 4829#6, face 2 of operand 0. |
+| built pin | 41 | |
+| built unchecked | 18 | |
+| unsupported ssi_pair | 6 | 2992#111: Cylinder/Nurbs, Uncertified. The two fillet "three-edges" and "g2-corner" #6 calls: Nurbs/Plane, Uncertified. 3897#6: Cylinder/Torus, Unresolved (size 6.7e-6). 1615#6: Nurbs/Nurbs, Unresolved (size 6.7e-6). 1753#6: Cone/Cylinder, Uncertified. |
+| built truth | 3 | |
+| non_manifold | 2 | 1649#6 and fillets/20421#8 |
+| other | 3 | 20390#11 Defect(Seeds); pocket-grazing#9 Defect(Trace); one operand refusal |
+
+2891, 4092 and 4683#6 also sit behind the wall on main.
+
+**What the pin does.** It projects a point onto any curve by Newton iteration from samples. So it never refuses at an edge foot.
+
+**What was built.**
+
+1. `edge_foot` runs the certified Bézier-piece search `Curve::invert_within` (research 77 RY4), as scx-bodyq's edge foot already does. It is charged to the call's budget and polled against its stop. The pin's Newton iteration was not kept, because it is uncertified: it can miss a nearer foot.
+   - A NURBS foot farther than `reach` proves the point clear of the edge.
+   - A foot within `reach` of a NURBS edge of degree 2 or more is still refused as `Unsupported::Nurbs` at the edge.
+   - A degree-1 NURBS edge (a polyline) is answered like any other curve. Main (BL45k) gave `Curve::invert` a closed form for it, and main builds rows through such feet (443, 2003 and 561-loft among them), so refusing them would end those rows worse.
+   - The rule lives once, in `edge_foot`, for all five callers: `ve` and `boundary_near` in contact, `place` and `spread_end` in faceface, and `merged` in imprint_curves.
+2. Imprint now refuses by name a face whose pieces fail to trace or fit when a NURBS curve bounds or cuts that face. This covers `Defect(Trace)` and `Defect(Loops)` only.
+   - If a NURBS edge bounds the face, the refusal is `Unsupported::Nurbs` at that edge.
+   - If a traced section cuts the face and an operand has a NURBS edge, it is `Unsupported::Nurbs` at the face. Without that operand condition, scx-offset's ec1_probe equal-bore case at a 1e-3 miss, an analytic pair, turned from Loops into nurbs. So the condition stays.
+   - The check runs on the error path only.
+   - The cause is conservative. Before the search such a call stopped at the rim, and how imprint reads a NURBS rim or cut there is not settled.
+   - Only failing paths change. On the 253 calls that build on both main and the branch, the budget work is identical (1,793,640 units).
+
+3. Contact `ef` refuses a tangent hit of a NURBS edge of degree 2 or more on a face as `Unsupported::Nurbs` at the edge. Such a touch meets the face in one point, and imprint does not yet make that point's topology. scx-offset's ec1_probe coiled wire at yc0=-9.5 touches both end faces at a point, and the lifted wall let it build as a separate void shell with no touch vertex (4 shells, wrong topology). It is refused again, as its test expects.
+
+**Why a foot within reach stays refused.** With the full lift, which also returns feet within reach, 75 calls built. But it broke two things:
+- Six calls ended worse than main: ladder/06-threads 017, 023, 027 and 028, and sweeps/968-90deg, all imprint_loops; and threads/4726, imprint_trace.
+- The algebra torus cases broke (11 cases: Loops, NoVolume, ~1e-9 volume diffs).
+
+In those algebra cases only the `place` site fired. Contacts and boundary samples on a traced edge are not yet read correctly by imprint.
+
+**Results, branch against main (2cda8dc0).** 51 rows were re-blessed in `booleans_count.txt`:
+- 44 go from nurbs to built truth+pin. These are booleans 4008 and 4505; ladder/06-threads 001-016, 019, 020, 022, 025 and 026; ladder/11 004-housing; plastic cov-plastic-assign-rule-drafts-the-boss; sweeps 3156, 4008, 4708, 793-coil-cut-by-a-box#6 and 968-60deg; and threads 1250, 1395, 1995, 2038 (both), 2193, 2209 (both), 2406, 2526, 2822, 3311, 3952 and 4149.
+- 3 go from nurbs to built pin: 4879#6 and 793-coil-split#6 and #13.
+- Four pin=built rows move between named refusals, none from built: 4683#6 and ladder/04-spline-profiles 011#6 go from nurbs to ssi_pair; sweeps/3088#6 goes from nurbs to non_manifold; sweeps/4305#6 goes from ssi_pair to nurbs (it now stops at a NURBS edge before reaching the pair).
+- No row main builds is refused on the branch.
+- 968-90deg#6 stays at nurbs. It is now refused by the imprint rim rule (operand 1, face 0, whose pcurve fit jumps at 5e-6 on edge 9).
+- 4726#6 stays at nurbs. It is now refused at face 1 of operand 0, where traced sections cut the face and its trace fails. Every NURBS foot the search found there was clear by at least 1.5e-2 (reach 1e-5).
+
+No other row moved. No tolerance was raised. The 11 algebra torus cases and the crossfire ops case keep their outcomes.
+
+**Test changed.** scx-offset `ec1_probe::coiled_wire_cut_from_a_shaft_end`. At yc0=-9 the cut now builds, and the test certifies it against truth instead of expecting a refusal:
+- Volume 160π − 9π² + π/3 to 1e-9. The wire's tube removes 9π² from the shaft; the part of the end cap standing above the end face adds back, by Pappus, 4π·(2/3)·0.5³ = π/3. The body measures 414.8755825.
+- Topology 6 faces and 8 edges: the shaft's 3 faces plus the tube, its start cap and the remaining end cap; the shaft's 3 edges plus the rail, the start-cap circle, the end cap's lower half circle, the radial segment and the tube's trace on the end face.
+- At yc0=-9.5 the wire touches both end faces at a point. It stays refused by name (`Nurbs`, by the `ef` tangent rule above), as before.
+
+**Work.** instructions:u for t_booleans on one pinned performance core, main 2cda8dc0 against the branch:
+- Whole corpus: 6.18e12 on main (363 calls), 1.79e13 on the branch, +1.17e13. Calls whose outcome is the same on both sides did identical budget work at the wip before the merge (253 calls, 1,793,640 units; not re-checked after it), so the added instructions are the 47 new builds doing their full work instead of stopping at the wall, about 2.5e11 per new build on average.
+- The five dearest new builds, measured case by case (each case's other calls refuse or build alike on both sides): booleans/4505#6 +2.37e12; ladder/06-threads 002#6 +7.34e11, 016#6 +5.99e11, 001#6 +4.54e11 and 006#6 +4.43e11. Together they are 39 % of the added work.
+- Unpinned counts on this hybrid machine split across core types and are not comparable; only pinned counts are quoted.
+
+**Open.**
+- Why 968-90deg's pcurve fit jumps and 4726's trace fails, now that the wall is lifted.
+- Reading points within reach of a NURBS edge (the full lift's +28 calls).
+- The cost of the new thread and coil builds (4505#6 alone is 2.4e12 instructions).
+- 4683#6's Cylinder/Nurbs pair.
+
+
+## BL16q as built (12-01)
+
+**Outcome: spike only, no code merged.** The 12 `unsupported pin=built BL16: blend_unrolled
+NotLine` rows of `fillets_count.txt` stay as they are on main. No row moved, no test added,
+changed or removed. What stops each group, measured with local-only probes (reverted):
+
+- **The 11 18823 rows** (ten `chain-and-wall-window` and `chamfer-slot-wall-edge-running-on-into-a-round`).
+  The chain is edges 29 (slope), 25 (the r1 round) and 35 (the r3 groove), all against face 16,
+  the slot's inner wall (a plane). The `Off` is edge 35 on face 16: the chamfer's foot on the
+  wall lies past the slot's back wall (the plane y = -7.2811) at the edge's middle. A trial
+  that started the march at the quarters and eighths of the edge instead found the foot off the
+  wall at every one of them. So the whole last link's section lies past the back wall on the wall
+  side, and the wall rail leaves onto the back wall already on edge 25. The body truth keeps
+  only the chamfer in front of the back wall. That piece is the traced (varying, not exact)
+  sheet sectioned by the back wall's plane. The trial was dropped: it moved no row, and two
+  rows and the r0.9 row changed their refusal from `NotLine` to an unproved station at the new
+  start. Those names are less exact.
+- **`round-slot-back-wall-across-a-rounded-groove-r0-9#25`.** The `Off` is edge 23 on face 7,
+  the groove's r1 round (a cylinder). The 0.9 ball's foot is off that narrow round at the
+  edge's middle. It touches the slope and the groove, which run on tangentially from the round.
+  Truth (the case's own method) rolls the ball over the smooth top. That is the pin's tangent
+  rollover (`fillet_solver/p5`), not its crease trim. scx's crease path refuses this shape as
+  `Rollover` (80 BL36d decision 2). It reports `NotLine` here only because `section` runs first.
+
+**Does the BL36c route extend?** Not as it stands. BL36c, BL36d and BL36e take each round's
+region `W` as one section extruded or revolved. Here the section changes along the chain
+(chamfer offsets held across slope, round and groove), so no exact `W` exists (80 BL16n). The
+route would extend only with a `W` bounded by the traced sheet. That needs three pieces, none
+of which exists today:
+1. a trace on the supports continued past their faces for an `Off` link (scx-blend `trace`:
+   today the first station is refused `StartsOutside`, and the march stops when both rails have
+   exited);
+2. a solid built from the traced sheet, the two support strips between the edge and each rail
+   (here a plane, a plane, a cylinder and a cylinder) and the two end cuts (no scx-make
+   constructor takes a procedural face);
+3. `scx_boolean` subtracting it. The sheet is procedural (`traced_as` refuses a net that cannot
+   stand for it), its rails lie on the body's own faces, and its strips are coincident with the
+   body's faces. Not tried, and a shared-code risk.
+
+The pin's own method is a different one, the session's `trim_at_creases` (3787 lines) over
+`fillet_overflow.rs` (1468 lines). It sections the sheet by the faces past the cliffs, splits it
+in both faces, extends a support and sews. Porting it means a second implementation beside the
+Boolean crease trim, which 04 forbids. Neither fits in one sitting.
+
+**Not a Sampled candidate.** The 12-01 rule covers a ported method whose proof is missing.
+Here the method is missing, as BL16n found. Marking anything Sampled would need one of the
+three pieces above built first.
+
+**Proposed rows (coordinator):**
+- `BL16r`: a continued-support trace for an `Off` link (piece 1, scx-blend). It gives the sheet
+  the other two pieces need. Certified as today's march: the same spans, with no face exit.
+- `BL16s`: a sheet-bounded region `W` and the Boolean subtract (pieces 2 and 3), gated on a
+  probe of `scx_boolean` with one procedural face against planes and cylinders, coincident
+  strips included. This keeps BL36c's one implementation. If the probe fails, the alternative
+  is the pin's sheet sectioning, which needs a ruling on replacing the region route.
+- The r0.9 row belongs with the tangent rollover rows (`Rollover`, 80 BL36d), not with crease
+  trims. A small separate change would give it its exact name: check `Rollover` before
+  `section` in `crease`. Measure it over the whole of t_fillets first, since it can rename other
+  rows.
+
+**Work counts.** None: nothing changed on any path.
+
+**Checks.** Filtered t_fillets (`SCX_FILLETS_ONLY=18823`, `round-slot-back`) on main and with
+the trial. The trial and both probes are reverted. No other check was run, since no code changed.
+
+**Sources.** The pin's `blend/fillet_executive/session/trim_at_creases.rs` and
+`blend/fillet_overflow.rs` (read for the order of work and its size). The case files' own
+methods (the truth's definition of each body). "80 BL36c, BL36d, BL36e, BL16n as built".
+## UK1 as built (12-01)
+
+The Sampled tier of 04 §1 (12-01, "ported pin methods may merge before their proof, as
+Sampled"). It adds no sampled port: no code in the tree builds a Sampled record, so the ledger
+is empty. A test-only producer (`crates/scx-brep/tests/sampled.rs`) proves the plumbing.
+
+**What landed.**
+- `scx_num::cert::Basis::Sampled { owed: Owed }`. It is never a bound: the record's `acc` is what
+  the port measured, not a guarantee. `Owed` is a closed enum of named missing proofs:
+  `RibTrace`, `OverflowNotLine`, `SetbackNotPlanar`, `TraceAtSeam` and `RailsCross`, each
+  documented with the step it stands for. `Owed::pin_method()` names the pin method each one
+  stands in for. `Basis::join` combines two bases: Sampled dominates, and of two Sampled the
+  lesser `Owed` wins (a deterministic pick).
+- Wire: `BasisKind::Sampled = 4` (`sampled`), then an `OwedKind` tag (`rib_trace`, ...), so a
+  record reads `... sampled rib_trace`. Round trips are tested for every kind, and an unknown
+  word is refused as `BadToken { expected: "owed" }`.
+- Content hash: the Sampled basis and its owed kind are part of an entity's content. A memo
+  keyed on content therefore replays a Sampled result as Sampled and never shares a key with a
+  bound.
+- Propagation: heal's `larger()` joins the two bases; scx-deform's `widened()` keeps Sampled
+  rather than turning it into Measured; scale and transform already keep the basis. Unproven
+  and Measured are unchanged.
+- Warning: `WarningKind::Sampled { owed }`. `scx_brep::op::sampled_warnings(&Brep)` gives one
+  warning per Sampled edge (its own record or any use's bound, least owed) and per Sampled
+  vertex, in entity order. scx-blend's insert puts these warnings in its `Report`. Nothing is
+  added when the body has no Sampled record: one pass over the edges and vertices per blend
+  call, against the blend itself.
+- Count files: t_fillets lands `key built sampled pin=<cat> owed=<Kind>`; t_blend_replay lands
+  `key built sampled owed=<Kind>`; t_booleans lands `key built sampled owed=<Kind> pin=<cat>`.
+  - A Sampled build passes only on its truth. Where the case has no closed form, it passes on
+    the pin's mass instead (volume within 1e-6 relative, `tests/diff/sampled.rs`).
+  - Otherwise it lands `MISSED`, `differs` or `differs sampled`, which fails the run.
+  - Sampled ranks below a certified build, so a certified call that turns Sampled fails the
+    gate.
+- `cargo xtask sampled-ledger [--check]`.
+  - It greps `owed: Owed::<Kind>` in `crates/*/src`, skipping comments, test modules and
+    cert.rs, and greps `built sampled ... owed=<Kind>` rows in `*_count.txt`.
+  - It writes the table into 05 §7, between the markers.
+  - A count row whose kind has no site is an error.
+  - `--check` is a lint only, kept out of the gate by the docs-drift rule.
+
+- Transform and deform no longer drop a Sampled record that falls within the resolution,
+  because a dropped record would read as a bound. Other records are handled as before.
+- Cost: a full t_fillets run on one pinned core, `instructions:u`, main against the branch,
+  alternated twice. main took 6.4918e12 and 6.4924e12; the branch took 6.4923e12 and 6.4922e12.
+  The difference is within the run-to-run noise (+0.004% or less).
+- The full scx-difftest passes: 568 tests, with no count row changed.
+
+**How a builder marks a sampled port.**
+1. Build the port as usual: scx types and idiom, typed refusals for what it can't build.
+2. Where it records the result's accuracy, write the literal
+   `Basis::Sampled { owed: Owed::<Kind> }` at that site, choosing the kind that names the proof
+   step it skips. If no kind fits, add a variant to `Owed` with a doc comment naming the
+   missing proof step and its pin method, plus its wire word in scx-record's `OwedKind`. Never
+   reuse a kind for a different proof.
+3. Re-bless the affected count rows. They read `built sampled ... owed=<Kind>` and must meet
+   truth or the pin's mass.
+4. Run `cargo xtask sampled-ledger` and commit 05's block.
+5. When the proof lands, replace the literal with the certified basis. The rows then rise to
+   `built truth` / `Met`, the ledger row disappears, and nothing else changes: one
+   implementation per case.
+
+**Decisions** (proposed coordinator rulings):
+- *The warning carries only the owed kind; the method comes from `Owed::pin_method()`.*
+  - For: a single source, no strings in the type, and the wire and record stay small.
+  - Against: two ports owing the same proof in different pin methods would name one method.
+  - Adversarial check: a new port with a shared reason adds a variant, which the guide above
+    requires; the ledger's site column names the code exactly either way.
+- *Sampled dominates in `join`.*
+  - For: an op reading a Sampled entity can't claim more than it read.
+  - Against: a certified re-derivation downstream could have earned a bound. That op then
+    writes a fresh record and doesn't join, so the rule doesn't stop it.
+- *Count line layouts keep each file's existing column order*, with owed in the cause slot
+  (fillets) or right after `sampled`.
+  - For: the blessed parsers read only their first words, so no existing row changes.
+  - Against: the three files differ slightly, so the ledger finds `owed=` by word, not by
+    position.
+- *Pin mass for truthless cases, at 1e-6.* This is the booleans count's existing `built pin`
+  rule, so a Sampled build is held to the same bar as any build with no closed form.
+
+**Tests added.**
+- scx-num: `sampled_dominates_a_join_and_names_its_proof`.
+- scx-record: `sampled_records_round_trip_with_their_owed_proof`.
+- scx-brep `tests/sampled.rs`:
+  - `a_sampled_result_warns_by_entity_naming_its_owed_proof`;
+  - `a_sampled_record_is_part_of_the_content_a_cache_keys_on`;
+  - `a_transform_carries_sampled_never_a_bound`.
+- scx-difftest: `a_sampled_build_passes_only_on_its_truth_or_the_pin_s_mass`.
+- xtask: `a_site_and_its_cases_render_one_row` and `ident_stops_at_the_kind`.
+
+No test was removed or weakened.
+
+**Open.**
+- Surfaces carry no record. A boolean or offset that cuts new edges across a face bounded by
+  Sampled uses doesn't mark those edges Sampled. This must be settled before the first port
+  that builds faces is consumed downstream.
+- The other count files (offset, chamfer and the rest) have no Sampled outcome yet. They gain
+  one the same way when a port lands in their family.

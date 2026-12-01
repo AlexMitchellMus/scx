@@ -66,6 +66,10 @@
 //! predicate holds, claiming the least only where the predicate is proved monotone
 //! ([`ScaleClaim`]).
 //!
+//! `BL35m`, first step: [`mixed_vertices`] places the six vertices of the Mixed corner where
+//! two blends of opposite convexity cross on a common plane (the corner refused as
+//! `blend_rails_cross`), in closed form, with the room the corner needs.
+//!
 //! `BL14b`, the Setback's G1 fill: [`setback_fill`] fills that hole with scx-make's n-sided
 //! patch made tangent to each round's cylinder and each face's plane, with the certificate
 //! of the normals' angle along every side and inside ([`SetbackFill::is_g1`]), and
@@ -78,11 +82,13 @@ mod corner;
 mod crease;
 mod error;
 mod fill;
+mod flat;
 mod free_cap;
 mod geom;
 mod handoff;
 mod insert;
 mod leave;
+mod mixed;
 mod overflow;
 mod plan;
 mod query;
@@ -108,6 +114,7 @@ pub use fill::{
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
+pub use mixed::{MixedEdges, MixedError, MixedPoint, MixedVertices, mixed_edges, mixed_vertices};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,

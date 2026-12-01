@@ -33,11 +33,15 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Resolution};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 use scx_ssi::SsiError;
 use scx_ssi::general::OnSurface;
-use scx_surface::{Definition, Surface, pcurve_of};
+use scx_surface::blend::ExactRound;
+use scx_surface::{Cylinder, Definition, Plane, Surface, Torus, pcurve_of};
 
 use crate::corner::{At, CornerError};
 use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run};
@@ -381,4 +385,458 @@ pub(crate) fn net_mitre(
         }
     }
     Ok(())
+}
+
+/// The plane both spines of a cylinder and a torus round lie in, where they share a plane
+/// support at the radius `r` of both (row `BL54d`), as [`Lift`] reads it: everything but the
+/// branch and its end.
+#[derive(Debug, Clone, Copy)]
+struct Spines {
+    /// The cylinder's axis point: the origin of the spines' plane.
+    origin: Point3,
+    /// Along the cylinder's axis.
+    x: Vec3,
+    /// Across it, in the spines' plane.
+    y: Vec3,
+    /// Out of the spines' plane, toward the shared support.
+    w: Vec3,
+    /// Both rounds' radius.
+    r: f64,
+    /// The torus's spine: its centre in `(x, y)` and its radius.
+    centre: (f64, f64),
+    major: f64,
+}
+
+impl Spines {
+    /// The spines of `cyl` and `tor` on the plane support `plane`, where both lie in the
+    /// plane `r` off it on one side, within `tol` (a distance; an angle over the spines'
+    /// size). `None` otherwise.
+    fn of(cyl: &Cylinder, tor: &Torus, plane: &Plane, tol: f64) -> Option<Self> {
+        let r = cyl.radius().mm();
+        let major = tor.major().mm();
+        let n = plane.frame().z().as_vec();
+        let po = plane.frame().origin();
+        let (co, d) = (cyl.frame().origin(), cyl.frame().z().as_vec());
+        let (to, k) = (tor.frame().origin(), tor.frame().z().as_vec());
+        let angle = tol / r.max(major).max(1.0);
+        let (hc, ht) = ((co - po).dot(n), (to - po).dot(n));
+        let fits = (tor.minor().mm() - r).abs() <= tol
+            && d.dot(n).abs() <= angle
+            && k.cross(n).length() <= angle
+            && (hc - ht).abs() <= tol
+            && (hc.abs() - r).abs() <= tol
+            && major > r;
+        if !fits {
+            return None;
+        }
+        let y = n.cross(d).normalized()?.as_vec();
+        let x = y.cross(n);
+        let w = if hc > 0.0 { -n } else { n };
+        let c = to - co;
+        Some(Self {
+            origin: co,
+            x,
+            y,
+            w,
+            r,
+            centre: (c.dot(x), c.dot(y)),
+            major,
+        })
+    }
+
+    /// Where the spines cross nearest `near` (projected onto their plane), as `x`; `None`
+    /// where they do not cross at an angle.
+    fn crossing(&self, near: Point3) -> Option<f64> {
+        let (cx, cy) = self.centre;
+        let disc = self.major * self.major - cy * cy;
+        if !(disc > 0.0) {
+            return None;
+        }
+        let root = disc.sqrt();
+        let at = (near - self.origin).dot(self.x);
+        Some(if (at - (cx + root)).abs() <= (at - (cx - root)).abs() {
+            cx + root
+        } else {
+            cx - root
+        })
+    }
+
+    /// The mitre from the spines' crossing `xc` to the side point `p` (where both side rails
+    /// leave), as a [`Lift`]; `None` where `p` is not on both rounds within `reach` or
+    /// stands at the crossing.
+    fn lift(&self, xc: f64, p: Point3, reach: f64) -> Option<Lift> {
+        let q = p - self.origin;
+        let (px, py, h) = (q.dot(self.x), q.dot(self.y), q.dot(self.w));
+        let (cx, cy) = self.centre;
+        let rho = fmath::hypot(px - cx, py - cy);
+        let (da, db) = (py.abs(), (rho - self.major).abs());
+        if !((da - db).abs() <= reach) {
+            return None;
+        }
+        let delta = 0.5 * (da + db);
+        if !((fmath::hypot(delta, h) - self.r).abs() <= reach) {
+            return None;
+        }
+        let end = fmath::atan2(delta, h);
+        if !(end > 0.0 && end < core::f64::consts::PI) {
+            return None;
+        }
+        Some(Lift {
+            spines: *self,
+            sides: (py.signum(), (rho - self.major).signum()),
+            branch: (xc - cx).signum(),
+            domain: Extent1d::new(0.0, end)?,
+        })
+    }
+}
+
+/// The turn mitre of a cylinder and a torus round on one plane support (row `BL54d`), by
+/// the angle `t` of the balls about their spines from the shared support: in the spines'
+/// plane its foot is where both spines are `r sin t` off (on the sides `sides`), the
+/// cylinder's offset line met by the torus's offset circle on the branch `branch` (the
+/// crossing's side of the circle's centre), and it stands `r cos t` out toward the support.
+/// Every point is at `r` from both spines: on both rounds.
+#[derive(Debug, Clone, Copy)]
+struct Lift {
+    spines: Spines,
+    sides: (f64, f64),
+    branch: f64,
+    domain: Extent1d,
+}
+
+impl CurveFn<3> for Lift {
+    fn domain(&self) -> Extent1d {
+        self.domain
+    }
+
+    fn breaks(&self) -> &[f64] {
+        &[]
+    }
+
+    fn eval<T: Trig>(&self, t: T) -> [T; 3] {
+        let s = &self.spines;
+        let (sin, cos) = t.sin_cos();
+        let delta = T::lift(s.r) * sin;
+        let y = T::lift(self.sides.0) * delta;
+        let rho = T::lift(s.major) + T::lift(self.sides.1) * delta;
+        let dy = y - T::lift(s.centre.1);
+        let x = T::lift(s.centre.0) + T::lift(self.branch) * (rho * rho - dy * dy).sqrt();
+        let h = T::lift(s.r) * cos;
+        let at = |o: f64, ex: f64, ey: f64, ew: f64| {
+            T::lift(o) + x * T::lift(ex) + y * T::lift(ey) + h * T::lift(ew)
+        };
+        let (o, ex, ey, ew) = (s.origin, s.x, s.y, s.w);
+        [
+            at(o.x, ex.x, ey.x, ew.x),
+            at(o.y, ex.y, ey.y, ew.y),
+            at(o.z, ex.z, ey.z, ew.z),
+        ]
+    }
+}
+
+/// The cylinder, torus and plane of a turn of two rounds on one plane support (row
+/// `BL54d`): `exact` the rounds' forms in the corner's order, `shared` the support both
+/// rails reach; with the cylinder's index.
+fn plane_pair(
+    exact: [Option<ExactRound>; 2],
+    shared: &Surface,
+) -> Option<(Cylinder, Torus, Plane, usize)> {
+    let Surface::Plane(plane) = shared else {
+        return None;
+    };
+    match exact {
+        [Some(ExactRound::Cylinder(c)), Some(ExactRound::Torus(t))] => Some((c, t, *plane, 0)),
+        [Some(ExactRound::Torus(t)), Some(ExactRound::Cylinder(c))] => Some((c, t, *plane, 1)),
+        _ => None,
+    }
+}
+
+/// Whether the turn at `corner` is [`plane_mitre`]'s (row `BL54d`): a cylinder and a torus
+/// round of one radius whose spines lie in one plane off a shared plane support, crossing
+/// there, and whose two rails beside the sharp edge leave their supports at one point on
+/// both rounds, within four tolerances and the runs' bound. Read at the route, off the
+/// plan's traces; the solve checks the same ends again.
+pub(crate) fn plane_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let v = corner.vertex();
+    let ([a, b], [s]) = (corner.blended(), corner.others()) else {
+        return false;
+    };
+    let (Some(at), Some(sharp)) = (body.vertex(v).map(scx_brep::Vertex::point), body.edge(*s))
+    else {
+        return false;
+    };
+    let beside: Vec<_> = sharp.fins().map(|f| f.face).collect();
+    let mut bound = 0.0_f64;
+    let mut ends = Vec::with_capacity(2);
+    let mut exact = Vec::with_capacity(2);
+    let mut shared = Vec::with_capacity(2);
+    for e in [*a, *b] {
+        let Some(run) = run_of(plan, e) else {
+            return false;
+        };
+        exact.push(run.exact());
+        bound = bound.max(run.bound());
+        let Some(j) = run.faces().iter().position(|f| beside.contains(f)) else {
+            return false;
+        };
+        let (Some(support), Some(t)) = (run.blend().supports().get(j), run.rails().get(j).copied())
+        else {
+            return false;
+        };
+        let Some(&other) = run.faces().get(1 - j) else {
+            return false;
+        };
+        shared.push(other);
+        let foot = |t: f64| support.surface().point(support.rail().point(t));
+        let [p0, p1] = [foot(t[0]), foot(t[1])];
+        ends.push(if (p0 - at).length() <= (p1 - at).length() {
+            p0
+        } else {
+            p1
+        });
+    }
+    let tol = body.resolution().approx().mm();
+    let reach = 4.0 * tol + bound;
+    let ([fa, fb], [pa, pb], &[ea, eb]) = (shared.as_slice(), ends.as_slice(), exact.as_slice())
+    else {
+        return false;
+    };
+    let Some(face) = body.face(*fa).filter(|_| fa == fb) else {
+        return false;
+    };
+    let Some((cyl, tor, plane, _)) = plane_pair([ea, eb], face.surface()) else {
+        return false;
+    };
+    let Some(spines) = Spines::of(&cyl, &tor, &plane, tol) else {
+        return false;
+    };
+    let p = *pa + (*pb - *pa) * 0.5;
+    (*pa - *pb).length() <= reach
+        && spines
+            .crossing(at)
+            .and_then(|xc| spines.lift(xc, p, reach))
+            .is_some()
+}
+
+/// Solves the turn mitre at `v` of a cylinder and a torus round on one plane support, `[a,
+/// b]` (row `BL54d`; [`plane_turn`] routes it): the curve both rounds meet in, from their
+/// rails' crossing on the shared support to the point where their side rails leave across
+/// the sharp edge, ends both faces as their one rib; each rail is trimmed to its end of it.
+///
+/// The mitre is exact in closed form ([`Lift`]) but not rational: the rib is its cubic fit
+/// ([`fit_within`]) with a certified same-parameter bound within half the resolution's
+/// approximation tolerance, so the rib lies on both rounds within that bound.
+///
+/// # Errors
+///
+/// [`CornerError::Shape`] where the faces are not such a pair or the side point is not on
+/// both; [`CornerError::Apart`] where the side rails end apart, or a rail end misses the
+/// mitre's end; [`CornerError::Fit`] where the fit is not certified within the aim;
+/// [`CornerError::Trim`] and [`CornerError::Pcurve`] for the rails and the rib;
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plane_mitre(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    [a, b]: [At; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let (Some((a0, a1)), Some((b0, b1))) = (pair(fa, fb), pair(fb, fa)) else {
+        return Err(CornerError::Faces);
+    };
+    let support = body.face(a0.face).ok_or(CornerError::Faces)?;
+    let (cyl, tor, plane, _) =
+        plane_pair([fa.exact, fb.exact], support.surface()).ok_or(CornerError::Shape)?;
+    let tol = res.approx().mm();
+    let spines = Spines::of(&cyl, &tor, &plane, tol).ok_or(CornerError::Shape)?;
+    let end = |r: &FaceRail, k: usize| {
+        r.curve
+            .point(if k == 0 { r.over.min() } else { r.over.max() })
+    };
+    let (xa, xb) = (end(a1, a.2), end(b1, b.2));
+    let gap = (xa - xb).length();
+    if !(gap <= reach) {
+        return Err(CornerError::Apart { gap });
+    }
+    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let lift = spines
+        .crossing(vertex)
+        .and_then(|xc| spines.lift(xc, xa + (xb - xa) * 0.5, reach))
+        .ok_or(CornerError::Shape)?;
+    let aim = FitAim {
+        within: 0.5 * tol,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let fitted = fit_within(&lift, &aim, budget, stop).map_err(|e| match e {
+        FitError::Exhausted(x) => CornerError::Exhausted(x),
+        FitError::Stopped(_) => CornerError::Stopped,
+        _ => CornerError::Fit {
+            bound: f64::INFINITY,
+        },
+    })?;
+    if fitted.ended != Ended::Within || !(fitted.bound <= aim.within) {
+        return Err(CornerError::Fit {
+            bound: fitted.bound,
+        });
+    }
+    let over = lift.domain;
+    let curve = Curve::Nurbs(Arc::new(fitted.curve));
+    let (c, x) = (curve.point(over.min()), curve.point(over.max()));
+    // each rail's end: the shared ones at the crossing, the side ones at the side point
+    let mut ts = Vec::with_capacity(4);
+    for (rail, p) in [(a0, c), (a1, x), (b0, c), (b1, x)] {
+        let (t, d) = rail_foot(rail, p, budget, stop)?;
+        if !(d <= reach) {
+            return Err(CornerError::Apart { gap: d });
+        }
+        // a circle's foot, in the period of its run
+        ts.push(match rail.curve.domain().period() {
+            Some(period) => t - period * ((t - rail.over.mid()) / period).round(),
+            None => t,
+        });
+    }
+    let [ta0, ta1, tb0, tb1] = ts.as_slice() else {
+        return Err(CornerError::Faces);
+    };
+    let first = |f: &BlendFace, g: &BlendFace| {
+        let [r0, _] = &f.rails;
+        g.rails.iter().any(|q| q.face == r0.face)
+    };
+    let (sh_a, sh_b) = (first(fa, fb), first(fb, fa));
+    for (at, shared_first, ts) in [(a, sh_a, [*ta0, *ta1]), (b, sh_b, [*tb0, *tb1])] {
+        let f = all
+            .get_mut(at.0)
+            .and_then(|f| f.get_mut(at.1))
+            .ok_or(CornerError::Faces)?;
+        let (edge, surface) = (f.edge, f.surface.clone());
+        let [r0, r1] = &mut f.rails;
+        let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
+        for (rail, t) in [(shared, ts[0]), (side, ts[1])] {
+            trim(body, rail, at.2, t, res, edge)?;
+            rail.on_blend =
+                pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
+        }
+        let rib = crate::corner::rib_on(f, &curve, over, res)?;
+        if let Some(e) = f.ends.get_mut(at.2) {
+            *e = FaceEnd::Rounded {
+                vertex: v,
+                slot: 0,
+                rib,
+            };
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    //! Row `BL54d`'s truth: the mitre of a cylinder and a torus round on one plane is the
+    //! curve at the radius from both spines; its fit is certified within the aim, and every
+    //! point of the fit stands within the aim of both rounds.
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::fit::{CurveFn, Ended, FitAim, fit_within};
+    use scx_surface::{Cylinder, Plane, Torus};
+
+    use super::Spines;
+
+    const R: f64 = 0.5;
+
+    /// The rounds of a D-shaped top at `z = 10`: the flat side along `y = 0`, the arc of
+    /// radius 5 about `(0, 3)`, meeting at `(4, 0, 10)`; both rounds of radius `R`.
+    fn d_top() -> (Cylinder, Torus, Plane) {
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let cyl = Frame::new(Point3::new(0.0, R, 10.0 - R), x, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let tor = Frame::new(Point3::new(0.0, 3.0, 10.0 - R), z, x).unwrap();
+        let top = Frame::new(Point3::new(0.0, 0.0, 10.0), z, x).unwrap();
+        (
+            Cylinder::new(cyl, Length::from_mm(R), Sense::Forward).unwrap(),
+            Torus::new(
+                tor,
+                Length::from_mm(5.0 - R),
+                Length::from_mm(R),
+                Sense::Forward,
+            )
+            .unwrap(),
+            Plane::new(top),
+        )
+    }
+
+    /// The distances from `p` to the cylinder's axis and to the torus's spine circle.
+    fn to_spines(p: Point3) -> (f64, f64) {
+        let a = fmath::hypot(p.y - R, p.z - (10.0 - R));
+        let rho = fmath::hypot(p.x, p.y - 3.0);
+        (a, fmath::hypot(rho - (5.0 - R), p.z - (10.0 - R)))
+    }
+
+    #[test]
+    fn the_mitre_is_at_the_radius_from_both_spines_and_its_fit_is_certified() {
+        let (cyl, tor, plane) = d_top();
+        let spines = Spines::of(&cyl, &tor, &plane, 1e-9).unwrap();
+        let xc = spines.crossing(Point3::new(4.0, 0.0, 10.0)).unwrap();
+        assert!((xc - 14.0_f64.sqrt()).abs() < 1e-12);
+        let side = Point3::new(4.0, 0.0, 10.0 - R);
+        let lift = spines.lift(xc, side, 1e-9).unwrap();
+        let dom = lift.domain;
+        let at = |t: f64| {
+            let [x, y, z] = lift.eval(t);
+            Point3::new(x, y, z)
+        };
+        assert!((at(dom.min()) - Point3::new(xc, R, 10.0)).length() < 1e-12);
+        assert!((at(dom.max()) - side).length() < 1e-12);
+        for k in 0..=64 {
+            let (a, b) = to_spines(at(dom.min() + dom.length() * f64::from(k) / 64.0));
+            assert!(
+                (a - R).abs() < 1e-12 && (b - R).abs() < 1e-12,
+                "{k}: {a} {b}"
+            );
+        }
+        let within = 0.5 * Resolution::DEFAULT.approx().mm();
+        let aim = FitAim {
+            within,
+            degree: 3,
+            start: None,
+            end: None,
+        };
+        let fit = fit_within(&lift, &aim, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(fit.ended, Ended::Within);
+        assert!(fit.bound <= within, "{}", fit.bound);
+        let curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(fit.curve));
+        for k in 0..=256 {
+            let t = dom.min() + dom.length() * f64::from(k) / 256.0;
+            let (a, b) = to_spines(curve.point(t));
+            assert!(
+                (a - R).abs() <= within && (b - R).abs() <= within,
+                "{k}: {a} {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn spines_off_one_plane_are_not_the_rows() {
+        let (cyl, _, plane) = d_top();
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let low = Frame::new(Point3::new(0.0, 3.0, 9.0), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        let tor = Torus::new(
+            low,
+            Length::from_mm(4.5),
+            Length::from_mm(R),
+            Sense::Forward,
+        )
+        .unwrap();
+        assert!(Spines::of(&cyl, &tor, &plane, 1e-9).is_none());
+    }
 }

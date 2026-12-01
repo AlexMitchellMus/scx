@@ -356,7 +356,8 @@ fn scaled(
     }
     let k = grow.max(1.0);
     let acc = rec.acc.length() * k;
-    if acc.mm() <= zone.mm() {
+    // a Sampled record stays at any size: dropping it would read as a bound
+    if acc.mm() <= zone.mm() && rec.basis.owed().is_none() {
         return Ok(None);
     }
     let up = |mut c: Cert| {
