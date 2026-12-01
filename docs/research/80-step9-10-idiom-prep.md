@@ -8602,3 +8602,64 @@ What was checked:
 5. Families 7 to 9: closedness by an interval bound on the two edge curves' distance; net
    accuracy by its certificate (RG rows).
 6. Families 10 to 12, and the units fix.
+
+## EC2 built (12-01)
+
+Fix-plan items 1 and 2 (families 1 and 2), and item 2's family 3, from @N3MI's edge-case
+research. Every (b) site in those families now decides a loop's turn by the certified sign of
+its area, or refuses by name.
+
+**One certified loop area, reused rather than ported.** scx-brep already proves a face's
+region through `Boundary` (`FaceRecord::is_bounded_region`): the loop's pieces closed by
+gaps, the area `sum ∮ (u - c) dv` enclosed piece by piece (lines and circles in closed
+form, other curves by the mean value form), refined until the sign shows. A loop alone is a
+one-loop face, so `LoopRecord::is_outer(&Surface) -> Option<bool>` is that test (`Some(true)`
+counter-clockwise, `Some(false)` clockwise, `None` undecided). The pin's `loop_area_sign`
+(Taylor models on cells) was the alternative.
+- For reuse: one implementation per case, and scx-local's delete and scx-step's assembly
+  already sign loops this way.
+- Against: the mean value form's width falls only as a part's length squared. A thin
+  crescent between ellipse arcs stays undecided where the pin's order-8 model decides it.
+- Answer: `part_area` meets the mean value form with a second-order Taylor form (Moore,
+  Kearfott and Cloud, *Introduction to Interval Analysis*, ch. 9). The form is used where
+  the curve is C2 over the part: ellipse, parabola, hyperbola, or a NURBS part with no knot
+  inside. It is tried only from the second refinement, so a loop that shows its sign at
+  once does no more work. The refinements now go to 256 parts per use: a small loop of
+  fitted NURBS pcurves on a torus (corpus `sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub`)
+  is still at `[-1.8e-4, 1.7e-3]` after 64 parts, because its knots keep it on the
+  first-order form, and is decided at 128.
+
+**Sites.**
+- scx-boolean imprint.rs trace: each loop alone is signed. Undecided is
+  `BooleanUnsupported::LoopSense { operand, face }` ("loop_sense"). A hole's piece is the
+  innermost piece around it: a point on each candidate's own curve is `Inside` every other
+  candidate, by the exact `contains_uv`. This replaces "the smallest sampled area".
+- build.rs one-face ordering (two sites): proved outer loops first. An undecided loop stays
+  in walk order, because the face's own `Boundary` decides its region later.
+- build.rs seam split: a hole goes with a loop by its proved turn and the exact
+  `contains_uv` of the alone loop. Undecided is `LoopSense`.
+- scx-blend insert.rs (three sites, `turn_outer`): reverse a clockwise loop. Undecided is
+  `InsertError::LoopSense { face }` ("blend_loop_sense", Unsupported).
+- scx-brep draft/heal.rs (three sites, `outer_first`): undecided, or two outer loops, leaves
+  the group as it is (`Why::Loops`), as before.
+- scx-brep check/geometry.rs: a sampled orientation that looks wrong is cleared when the
+  certified sign proves it right. A sampled pass is not re-proved (check leniency, as
+  noted).
+- Family 3: imprint_curves' region point is now classify's `inner_uv_of`, which proves its
+  point `Inside` by `contains_uv`. One scan implementation.
+
+**Truth.** `scx-brep/tests/loop_area_crescent.rs`: a half ellipse (semi-axes 1 and 1.2)
+back along a 64-gon just inside it, with a true area of +0.006. Its 16-per-use shoelace is
+about -0.006. `is_outer` is `Some(true)` forward and `Some(false)` reversed. Its sign needs
+the second-order form: by estimate, the mean value form is still about ±0.4 wide at 64 parts.
+
+**Work (throwaway counters, not committed).**
+- boolean difftest group: 6,208 loops signed at the EC2 sites (35,177 uses). Before, 562,832
+  sampled point evaluations (16 per use). Now 46,228 enclosed curved parts, plus the pieces'
+  boxes the tree builds (4 per curved use).
+- 6,909 refinement levels in all, so 1.11 per loop. 7 loops stayed undecided. All are
+  ordering sites of zero-area loops, and none refuses.
+- All face area signs over the group: 66,258 calls, 69,987 levels, 278,524 parts, of which
+  23,148 are second-order.
+- The group's run is 51-52 s, with `booleans_corpus_progress` at its record.
+- Targeted tests: 2,032 loops, 305,248 samples before, against 4,892 parts after.
