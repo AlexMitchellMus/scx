@@ -14673,6 +14673,18 @@ AC11 (field-path vertex density to match the curve's real bend, `zeros.rs` `arc`
 
 **Sources.** Farin and Piegl–Tiller (Bézier subdivision, Hermite spans); Patrikalakis–Maekawa (interval Taylor bounds); the BO29 per-partial weighting; the pin's field-path sampling.
 
+## CO27 as built (11-30)
+
+The three recipe gaps of 74 CO10e as built are closed in `benches/common/swept_cases.rs`. Recipes only: no library source changed.
+
+- `ellipsoid-pushed-aslant-through-plate`: `Tool::Ellipsoid`, the unit NURBS ball with each coordinate scaled (`nurbs_ellipsoid_scx` in `shell_cases.rs`, the ball's own constructor with three radii; scaling a rational surface's control points is exact), moved to its centre.
+- `rounded-block-slid-aslant`: `Tool::Rounded`, the box blended on all twelve edges at r 1 (`scx_blend`, as `fillet/box-all-edges`); the corners come out as balls.
+- `creased-bar-turned-through-ring-sector`: the bar as a `polyhedron` of 12 corners (sections at h = -4, 0, 4) and 10 faces (two caps, eight trapezoids folding at the crease).
+
+Truth tests (`cargo nextest run -p scx-bench`, 40 passed): the ellipsoid volume is `4/3 pi abc`; the rounded block is Steiner's `abc + S r + pi(a+b+c) r^2 + 4/3 pi r^3` and area `S + 2 pi (a+b+c) r + 4 pi r^2` on the inner 8 x 4 x 2 box; the drafted bar is two prismatoids, `V = 2 (4/6)(A0 + 4 Am + A1)`, and its area is two caps plus the trapezoids, all at 1e-6.
+
+Counts (release, `bbench swept --no-pin`): 13 built / 63 refused / 0 wrong before and after. The three cases moved from recipe-gap names to the library's own: `Unsupported/TriaxialEllipsoid` to `Unsupported/Lean`, `Unsupported/RoundedBlockTool` to `Unsupported/Quadrics`, `Unsupported/DraftedBarTool` to `Unsupported/Turned`. Cost: none on library paths.
+
 ## CO24 as built (12-01)
 
 CO24 asked for a screw motion in `sweep_solid`. This sitting lands its first step: the screw is checked, normalized and classified face by face; a screw with no advance is built as the turn; everything else is refused by a finer name than before. No screwed body is built yet. Two prerequisites are missing, and both are named below.
