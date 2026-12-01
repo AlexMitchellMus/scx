@@ -9723,3 +9723,29 @@ three pass after merging main (its `scx-surface` intersect change).
 **Open.** The opt-in `Settings` contract switch from BO31 is
 still proposed, not built. Near the contact tolerance (the 1e-5 sunk cylinder) the line has no
 exact pcurve on the face and stays refused.
+
+## BO31c as built (12-01)
+
+**Cause.** BO31b builds a tangent line ending inside a kept face as an edge of four fins. The
+shell of `wr657-all-chamfered-shell--1-open-chamfer0-refused` (t_offset_replay, truth
+refuse) is a Boolean of the body and its offset; that Boolean now built such an edge and
+the shell returned it (volume off by 1.0) where it refused `Boolean.Unsupported.NonManifold`
+before. An offset or a shell is a manifold solid: it cannot pass an edge contact on.
+
+**Built.** `scx_boolean::manifold(&Brep)` refuses a body with an edge of more than two fins
+as `BooleanUnsupported::NonManifold { at: Edge }` (one pass over the edges). scx-offset
+checks every Boolean it builds with it: `by_boolean` (shell and thin wall) after
+`boolean_given`, and `solid_boolean` for the Booleans of `terms` and `regions`. The case
+refuses again as before; nothing else in t_offset_replay changes.
+
+**Consumers checked.** Offset (shell, thin, terms, regions): now refuse. Local replace and
+delete: refuse by name already (`NonManifold { edge }`). Blends: refuse by name already
+(`NotTwoFaces`). Features: exit through the contract with an explicit `Contacts` choice.
+STEP read: refuses by name (`Pending { waits: NonManifold }`). Booleans that are themselves
+the result (frames cut, sweep unions, mesh unions, pattern) pass the Boolean's body on as
+the Boolean does (BO31).
+
+**Re-blessed.** t_step_replay `smlib/export/tests.rs::a_blind_hole_tangent_to_a_side_leaves_the_side_a_crack`:
+unsupported `input_boolean_Unsupported` to unsupported `read_pending_NonManifold`. The
+Boolean now builds the blind hole tangent to a side (four fins along the contact line), the
+writer writes it, and the reader names the edge of four uses it cannot yet build.

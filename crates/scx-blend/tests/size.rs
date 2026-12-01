@@ -534,6 +534,51 @@ fn held_setbacks(blend: &Blend, st: &scx_surface::blend::Station) -> [f64; 2] {
     [(x - f1).length(), (x - f2).length()]
 }
 
+/// An equal chamfer where the wedge varies keeps the offsets of the wedge it was measured
+/// at, the pin's definition and the one the curved-support truths take (80 "BL54 as
+/// built"): the trace is the round of that one radius, so its setbacks match each other at
+/// every station and drift from the size asked away from where the wedge was read. This
+/// replaces `BL17c`'s held setbacks for equal sizes on purpose (row `BL54a`).
+#[test]
+fn an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies() {
+    let (body, rim, _) = tilted_bar();
+    let chain = Chain::new(&body, &[rim]).unwrap();
+    let got = trace(
+        &body,
+        &chain,
+        Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        Section::Chord,
+        mm(1e-4),
+        &mut Budget::new(1_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    let run = &got.runs()[0];
+    let blend = run.blend();
+    assert!(run.exact().is_none());
+    assert!(
+        matches!(blend.size(), DefSize::Constant(_)),
+        "{:?}",
+        blend.size()
+    );
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+    for span in run.spans() {
+        let st = blend
+            .station_from(span.t()[0], span.controls().map(|c| c[0]))
+            .unwrap();
+        let [a, b] = held_setbacks(blend, &st);
+        assert!((a - b).abs() < 1e-9, "{a} {b}");
+        least = least.min(a);
+        most = most.max(a);
+    }
+    // the size holds where the wedge was read, inside the run, and drifts either side
+    assert!(least < 1.0 && most > 1.0, "{least}..{most}");
+    assert!(most - least > 1e-2, "{least}..{most}");
+}
+
+/// Unequal setbacks where the wedge varies are still held at every station (row BL17c):
+/// at the narrowest wedge their fixed offsets fold on this rim (the second setback runs past
+/// the edge at 110°) until row `BL54b` moves the wedge as the pin's `unfolded_wedge` does.
 #[test]
 fn a_chamfer_holds_its_setbacks_where_the_wedge_varies() {
     let (body, rim, top) = tilted_bar();

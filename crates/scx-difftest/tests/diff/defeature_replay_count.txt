@@ -1,4 +1,4 @@
-delete_face.rs::delete_a_round_ending_on_a_ridge unsupported input_blend_blend_via_setback
+delete_face.rs::delete_a_round_ending_on_a_ridge unsupported Unsupported:Delete:Junction
 delete_face.rs::delete_fillet_chamfer_hole_and_boss_faces#blind_hole match-truth -
 delete_face.rs::delete_fillet_chamfer_hole_and_boss_faces#boss match-truth -
 delete_face.rs::delete_fillet_chamfer_hole_and_boss_faces#chamfer match-truth -
