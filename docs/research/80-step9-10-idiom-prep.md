@@ -15061,3 +15061,23 @@ t_fillets::fillets_corpus_progress, t_slice::t_slice and t_offset_replay::offset
 recorded pin answers instead of calling the pin; no tests added or removed. CPU 932 to 533 s and
 458 to 232 s for the two corpus suites. scx-difftest still links the pin (diff! harness, pin unit
 checks, smaller outcome tests); converted next by follow-up tasks.
+## BL62 as built (12-01)
+
+Parity first: the 14 fillets rows the pin builds where scx refused with `Crowded` (setback) or `blend_rails_cross`.
+
+**Built.** At a two-end-face end (rows `BL14h`, `BL14j`), the end faces' shared edge `x` can cross the round at a rail end. The end is then one cut on the other face, from rail end to rail end. On a net round that cut is marched (row `BL7r`'s two-point march, Sampled, `Owed::RibTrace`). Row `BL7s` keeps a net's marched rib inside the end face's uv box. The one cut is the exception: `OnFace::Extended` lets it run on the face's surface past the face. This is the pin's Nx1 end (`fillet_corner/topology/nx1_end.rs`), which extends the end face to cover the round. Every other end rib stays `OnFace::Within`.
+
+- For: there is no new Owed kind, because the march is the existing ported method. The exception covers only the one-cut path, where both ends of the rib are fixed rail ends on the face's surface.
+- Against: nothing bounds how far past the face the rib may run. The pin bounds its extension by 7.5 x radius (`find_surface_extension_dist_at_corner`). Here the march between two fixed ends is the bound, and the mass check is the guard. No corpus row runs far.
+- I also tried a fallback for an `x` that gives no single crossing: `P` taken at the rail end that lies on both end faces. It moved no row. On `report-drafted-peg-front-and-concave-rounds-together-r2` it turned the refusal into a `blend_trim` failure, because `P` lies past `x`'s bounded edge and `x` cannot be trimmed to it. On `report-drafted-peg-front-round-r2` both rail ends lie on both faces. So the fallback was dropped.
+
+**Rows moved** (now `built sampled owed=RibTrace`; there is no truth, so they are judged against the pin's mass, which they match to the printed digits): `15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3` (V 4819.076629) and `15505-chamfer-end-cap-on-one-cylinder-face#3` (V 4820.062314).
+
+**Still refused (Open).**
+- `14755-round-between-cone-and-plane-chamfers#0` and both drafted-peg rows: `x` gives no single crossing. The pin's extended end-face surface with its own crossing is the port still owed.
+- `4365` and `4369`: the overflow of a multi-edge chain (row `BL16`).
+- The 7 `blend_rails_cross` rows: the Mixed corner's Insert topology (pin `blend_corner/mixed.rs`, `fillet_corner/topology/mixed.rs`, `mixed_3x2.rs`, about 2,800 lines) is not ported.
+
+**Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main 675eb24d vs branch). Between-two-faces: 5,606,018,443 and 5,606,017,698 vs 6,172,161,694 and 6,172,162,952. On-one-face: 4,939,383,865 and 4,939,384,835 vs 5,530,194,011 and 5,530,192,679. The extra 0.57-0.59e9 is the body that is now built and checked where main refused. No other row's path changes.
+
+**Tests.** There is no new truth test, because the moved rows have no truth. The two re-blessed fillets rows are the guard. No test was removed.
