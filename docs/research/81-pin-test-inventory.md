@@ -7545,6 +7545,8 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR1e | boolean | Charge the uncharged loop behind `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6` (234 s, then `nurbs`) to `Budget`; fold into PR1a (81 §63) | PR1a | Opus |
 | PR1f | difftest, make | Thread an earlier Boolean's result as the next operand (11 calls) and add a `sweep`-along-path constructor to scx-make (10 calls) (81 §63) | PR1d | Opus |
 | PR1g | boolean | Chained sweep and extrude results fail: `sweeps/5323#8` `loose_span` and `5324#24` `build` (the case's final union, closed form V=3200); both surfaced by PR1f (81 §67) | PR1f | Opus |
+| PR1i | boolean | A curve lying within tol outside a coplanar disc's rim (booleans/3011#8 depth 1e-8, fillets/20421#8 7.5e-8, the grazing union's Defect(LooseSpan)): start from how the pin decides touch vs crossing here, then build it so these rows build their truth or refuse by name, with no wrong body (PR1h's bore 5e-6 inside a clipped sphere rim must keep its closed form) (81 §71) | PR1h | Opus |
+| PR1j | boolean | Make the clipped-sphere bore test strict (`log.expect(&[], true)`) and clear its 12 tolerated defects (Trace, NearWithoutBoundary, Classify, LooseSpan): each offset builds its truth or refuses by name; then sweep scx-boolean tests for other non-strict logs hiding defects and list them (81 "PR1i as built") | PR1i | Opus |
 | PR2 | difftest | Replay the pin's offset and shell tests (about 150 rows, 81 §58; `offset/tests.rs` first) like PR1 | TP-resort | Sonnet |
 | PR3 | difftest | Replay the pin's blend tests beyond `t_fillets` (about 800 rows, 81 §58; `tests/blend.rs`, `kernel/blend.rs`, `tangent_rollover`, `blend_bead_section`, `wr697_ball_corner` first) like PR1 | TP-resort | Sonnet |
 | PR4 | difftest | Replay the pin's sketch tests (about 330 rows): an adapter from the pin's constraint kinds to `scx_sketch::Constraint`, then solve, degrees of freedom and conflicts compared | TP-resort | Sonnet |
@@ -8490,3 +8492,265 @@ No test was removed or weakened.
 the mitred-tube union: built from testkit cylinders cut by half-spaces it did not reproduce the shared
 half-edge, so the cause is covered by the scx-surface test and the replay row. `crashes/2357#270` and the other
 PR1b/PR1d defects stay open.
+
+## 71. PR1h as built (11-30)
+
+PR1h repairs three test results that PR1g (§70) changed. The commit before PR1g passes all three tests,
+and PR1g's merge fails all three.
+
+**Cause (measured, not guessed).** PR1g changed the `Path::clip` window test from `uv_in(mid)` to
+`uv_near(mid, se, tol)`. Throwaway logging printed every window that the tol rule keeps and a strict test
+drops. In the bore case (`a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`, z = -6), the
+curve is the rim circle of radius 8. The face is the bore's coplanar cap, of radius 8 + offset, and its uv
+box is ±(8 + offset). The circle crosses each box side out and back. That gives four windows, about 1e-3
+wide in parameter, where the circle lies past the side by 3.7e-6 to 1e-5. Every one of those is within
+tol. Each window's middle is its farthest point, so a check of "within tol over the whole window" keeps
+them too. With the windows kept, the whole circle reads as lying on the cap. The coplanar annulus of width
+5e-6 merges away. The body is proved and has one shell. Its volume is 2292.3154, the value for a bore of
+radius exactly 8, against the closed form 2292.3169: the bore wall moved by the 5e-6 offset
+(2·π·8·6·5e-6 = 1.5e-3). The grazing union in `api_cases` has the same shape: an arc past the box side
+`y = 0` by 2.6e-7 over a 6.4e-4 window that starts at the arc's end. The touching case PR1g fixed
+(`tangent_side.rs`, the mitre ellipse) is a different kind. That window is 5.6e-8 wide and its middle is
+2e-14 past the side: a double root split by rounding.
+
+**Fix.** The window slack is now `Path::rounding(target)`, the existing bound on the rounding of a curve
+point's distance in the target's axes (64 ulps of the scale, about 4e-13 here). `tol` is no longer used.
+A double root split by rounding stays one span (its middle lies 20x inside the slack). A curve that truly
+crosses out and back, by any amount above rounding, is cut there. The `along` branch (a side the curve runs
+along within tol) is unchanged.
+
+**What PR1g's gain rested on.** Two of PR1g's seven better replay rows were the tol window, not the
+touching fix. The same logging shows them. `booleans/3011#8` is a circle of radius 10 + 1e-8 past a
+coplanar disc's box sides by 1e-8. `fillets/20421#8` is a circle of radius 12.5 past one side by 7.5e-8.
+Both have the bore's shape: a circle a hair outside a coplanar disc's rim, with no edge crossing. No
+window-local test separates 1e-8 and 7.5e-8 (kept) from 5e-6 (cut) without an arbitrary depth fraction of
+tol. Both rows return to their pre-PR1g lines, `failed loose_span` and `failed classify_seeds`: typed
+defects, not bodies. They are re-blessed in `booleans_count.txt`, and that file was changed on purpose for
+these two rows. The other five PR1g rows keep their gains: 4058#6, 025#6, 5323#8, 5323#12 and 5324#24.
+
+**Decisions (JUDGED, for review).**
+- *Slack is rounding (chosen) vs tol (PR1g) vs a depth fraction of tol.*
+  - For: no wrong body. The bore at 5e-6 inside the rim keeps its exact volume, and the touching double
+    root stays one span.
+  - Against: 3011#8 and 20421#8 go back to typed defects. By the SS4 depth rule (04 11-27, 11-30), a
+    circle within tol of a coplanar rim is a touch. Under that reading the merged body at 5e-6 is a
+    tolerant answer, the bore test's exact closed form at offset -5e-6 asks for more than the rule gives,
+    and PR1g's tol rule would be the consistent one.
+  - Adversarial check: a depth fraction (say tol/100) would keep all of PR1g's rows and drop the bore.
+    It has no source and would move the failure to whichever case sits at the fraction. Rejected.
+- *Proposed coordinator ruling (open):* if the SS4 depth rule is meant to govern lying-curve clips as well,
+  restore the tol slack. Then judge `ops_cases` offsets inside tol by the merged sliver's volume (as
+  `a_box_face_a_hair_inside_a_cylinder_wall_unites` judges its lens), and expect the grazing union's
+  `no_exact_pcurve` refusal (before PR1g it was a `LooseSpan` defect, tolerated by the non-strict log).
+  That would bring 3011#8 and 20421#8 back. It is a ruling, not a builder's choice, because it changes what
+  a test asserts.
+
+**Tests.**
+- `scx-surface/tests/tangent_side.rs`, new `a_curve_crossing_out_by_under_tol_leaves_a_gap`. The mitre
+  ellipse with the face's side moved 5e-6 inward, at tol 1e-5, gives two pieces with the closed-form gap
+  `2π ± acos(1 - 1e-6)` between them. With PR1g's rule it gives one piece (checked).
+- `scx-make/tests/relations.rs`: `frustum along turned` and `frustum along scaled x0.3` leave the known
+  list. They now hold, and that is an improvement from PR1g (the ring loop order in `spliced`). The cause
+  text of the remaining `slot along far` entry no longer points at a removed entry.
+- No test was removed or weakened. The two re-blessed replay rows are listed above.
+
+**Added work.** None. There is one `rounding()` per clip call, about 20 flops, and the same single
+`uv_near` per window as PR1g.
+
+**Checks (lane).** `cargo fmt --check` clean. Clippy (scx-surface, scx-make, scx-difftest,
+all targets, `-D warnings`) clean. Full nextest of scx-surface, scx-boolean, scx-make and scx-blend:
+1658 run, 1656 passed, 2 failed. Both failures are `scx-blend::identify`
+(`the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns` and
+`a_tangent_line_and_arc_round_is_one_chain_of_two`, `not_yet` expects `Unsupported`, gets `Ok`). They
+fail the same way on main 1a8448f2 with PR1h's change reverted, so they are not caused by PR1h. t_booleans:
+`test result: ok. 1 passed` against the re-blessed file.
+
+**Open.** The coordinator ruling above. The `identify` failures on main (removal of multi-round chains now
+succeeds; the `not_yet` expectations are stale or the removal is wrong — needs its own row).
+
+## PR1i as built (11-30)
+
+**Outcome: stopped with measurements, no code change.** The brief's stop rule applies: the rows PR1i
+names cannot be told apart from PR1h's bore except by an arbitrary fraction of the coincidence reach, and
+the bore at -5e-6 does not build its closed form in scx today. A coordinator ruling is needed before
+building.
+
+**How the pin decides.** For coincident faces (`face_intersect_breps_cached` in `topology/face/p3.rs`)
+the pin takes each face's own boundary curves as the section curves and classifies each curve on both
+faces (`curve_on_classify_mut_with_seams` in `query/face/p2.rs`): it intersects the curve with the face's
+vertices and boundary edges within the faces' zone tolerance, raises an edge's tolerance when an interval
+runs along it (`classify_edge_interval`), and classifies the intervals between. It decides against the
+real boundary edges within the zone tolerance (1e-5 here), not against a uv box. A curve within that
+distance of a boundary edge along its whole length is on the edge: a touch, whatever its depth.
+
+**The pin's outcomes** (throwaway probe through `solidcore-ops`, faces listed by surface):
+
+| case | pin result |
+|---|---|
+| bore 8-5e-6 and 8-1e-8 inside the clipped sphere rim at z=-6 (subtract) | 4 faces (sphere, top plane, the bore's cap, the bore wall); no face at z=-6; the sphere face has the same area for both offsets, so it ends on the rim circle and meets the bore wall within tolerance. The annulus is merged away at both depths. |
+| cylinder r 10+d on r 10, flush at z=0 (union), d = 1e-9 … 1e-7 | 3 faces: the two walls are merged into one cylinder of radius 10+d |
+| the same, d = 1e-6 … 9e-6 | 4 faces (two walls, two caps): no annulus at z=0, merged away |
+
+So the pin treats a 5e-6 sliver exactly as a 1e-8 one: both are touches. Its own bore test checks the
+annulus area only for |offset| > 1e-5 ("once the rims are farther apart than their coincidence tolerance").
+Its volume check passes at -5e-6 only because the pin's volume of the merged body matches; scx's volume of
+the same merged shape is off by the missing annulus term, about 6.5e-7 relative (PR1h's 2292.3154 against
+2292.3169), which fails the 1e-7 `near` check.
+
+**scx today** (f074cfc2, same probe through `scx_boolean::boolean`, release and debug the same):
+
+| case | scx result |
+|---|---|
+| bore offsets -5e-6, -2e-6, -1e-6, -1e-7, -1e-8 | `Defect(LooseSpan)` on every one |
+| bore -1e-5 | builds |
+| bore -1.5e-5 | `Defect(Trace)` |
+| flush d = 1e-9 … 9e-6 | `Defect(LooseSpan)` on every one; d = 1.5e-5 `Defect(Trace)` |
+
+With `log.expect(&[], true)` set for one run (not committed), `a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`
+reports 12 defects out of 14 cases, -5e-6 among them (`LooseSpan`). Only offsets -1e-5 and 0 build. The test
+passes because `log.expect(&[], false)` tolerates defects. So PR1h's "the bore builds its closed form
+again" is not what the tree does: the -5e-6 case is a tolerated defect. That is no wrong body, but it is not
+a built one either.
+
+**Why stop.** The depths in play are 1e-8 (3011#8), 7.5e-8 (20421#8), 2.6e-7 (the grazing api case) and
+5e-6 (the bore). The reach is the same for all of them: `coincident(Resolution::DEFAULT = 1e-5, …)`, and the
+made operands carry no accuracy of their own. Candidates for a rule that is not a fraction of tol:
+- The pin's rule, and 04's SS4 depth rule (a penetration no deeper than coincidence is a touch): every case
+  is a touch, the slivers are merged, and the bore at -5e-6 loses its annulus. That is a wrong body only if
+  the 1e-7 volume check is the truth at depths under the reach. The tolerance model itself cannot hold a
+  face narrower than its zone: the annulus's two rims would be one edge within tolerance.
+- Operand accuracy: 3011's records carry 2e-5, so 1e-8 there is noise. But the bore and the grazing union
+  are both made bodies with exact geometry, so this rule puts the grazing case (2.6e-7) on the bore's side.
+  It cannot clear the grazing union without also merging the bore.
+- Rounding (`Path::rounding`, about 1e-13 here): every depth is far above it; that is PR1h's rule, which
+  gives the LooseSpan defects above.
+Anything that builds 2.6e-7 as a touch and 5e-6 as a sliver needs a threshold between them, such as
+reach/20. That is an arbitrary fraction of tol.
+
+**Proposed ruling.** Take the pin's rule (it is also SS4): a lying curve within the coincidence reach of a
+boundary edge along its whole length is on that edge, so it is a touch. Decide this against the real edge
+(`place` already finds `Place::Boundary` within the reach), not against `Path::clip`'s uv box. Below the
+reach, the bore test's truth is then "no annulus, volume within the tolerance band", not the 1e-7 closed
+form; the pin's test draws the same line at 1e-5. This changes a test's expectation, so it needs the
+coordinator's ruling first. The other option keeps the bore check and refuses every case under the reach by
+name (no body for 3011#8, 20421#8 or the grazing union).
+
+**Sources.** The pin (above). Parasolid's and ACIS's public docs describe tolerant modelling the same way:
+an edge's tolerance is the radius of a tube within which other geometry lies on it, so geometry inside
+the tube is coincident, not a sliver. Neither documents a depth fraction inside the tube.
+
+**Work counts.** No change, no added work. **Tests.** None added or removed. **Checks.** None needed: docs
+only.
+
+**Open.** The ruling above. The bore test's 12 tolerated defects (Trace, NearWithoutBoundary,
+Classify and LooseSpan, at offsets on both sides of the reach) are not PR1i's scope and need their own row.
+
+## PR1j as built (11-30)
+
+**Task.** Make the clipped-sphere bore test (`ops_cases`
+`a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`) hold its 14 cases to their truth or a
+named refusal, and list every other non-strict log in scx-boolean, scx-make and scx-blend with the
+defects it hides (81 "PR1i as built", the 12-01 PR1i ruling).
+
+**Step 1: the non-strict sweep.** Each non-strict log was run with its defects printed (throwaway
+print, not committed).
+
+| suite / test | defects tolerated today |
+|---|---|
+| ops_cases `a_cut_whose_bottom_is_a_hair_above_a_stadium_holes_flat_side_removes_the_rest` | flush: LooseSpan (1 of 2 cases) |
+| ops_cases `a_boss_overhanging_a_frustums_rim_by_exactly_the_tolerance_joins` | its one case: Union LooseSpan |
+| ops_cases `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it` | d 5e-6 and d 1e-5: Seeds on face 1 (2 of 7) |
+| ops_cases bore test | 12 of 14 before this change, 5 after (below) |
+| ops_cases `a_cylinder_in_a_stadium_hole_tangent_at_its_vertex_cuts_nothing`, `a_drum_cut_on_its_void_ceiling…`, `a_hole_crossing_equal_holes…`, `a_notch_passing_within_a_tolerance_outside_a_balls_seam_corner_cuts_it`, `a_round_notch_overlapping_a_cones_seam_backwards_is_cut` | none: these can be made strict |
+| api_cases `a_pocket_tangent_to_a_bore_just_past_its_axis_cuts` | LooseSpan (its strict `_whole` twin is `#[ignore]`d with the cause) |
+| api_cases `a_boss_a_hair_past_a_cylinders_rim_joins` | r 5 and r 0.5, past by 1e-6 and 1e-7: LooseSpan, 4 cases (`_whole` ignored) |
+| api_cases `arcs_tangent_to_bowing_past_or_grazing…` | grazing: LooseSpan (`_whole` ignored) |
+| api_cases `a_box_face_beside_a_spheres_poles_cuts_its_cap` | 36 × Build: deltas 1e-5…6e-5 × turns 0 and -1.57 × 3 ops (`_whole` ignored) |
+| api_cases `a_cone_lying_on_a_face_along_a_generator…` | R3 r0: turn 30 Loops × 3, turn 137 LooseSection × 3 (`_whole` ignored) |
+| api_cases `sphere_box_edges`, `box_face_a_hair_inside_a_cylinder_wall` | none: their strict `_whole` twins pass |
+| tp_kernel_d (the `None` branch takes any `Err`) | none seen: the branch could assert `Ok` |
+| scx-make relations, fast sweeps | 35 not judged, all `Unsupported` (ObliqueArc, Turned, Surface, Quadrics) or no mirror image: no defect |
+| scx-make relations, far sweep (`#[ignore]`d slow tier) | fails on main: its KNOWN entry "slot along far" (MR1e, LooseSpan) is stale, the case now holds. Removed here. |
+| scx-blend relations, fast and wide | 28 and 145 held, none not judged |
+
+**How the pin does it.** The pin's test (`solidcore-ops/tests/boolean.rs`
+`check_clipped_sphere_bores`) builds all 14 cases and checks the bottom annulus's area (inner bores)
+or the missing bottom face (outer bores) beyond 1e-5, ray hits, one shell, the volume to 1e-7 and
+full validity. It nests a hole by a point ON the hole (`loop_sample_uv_point`: an edge use at
+parameter 0.5) tested with the exact `ContainsUVPoint` of the outer loop (face p4,
+`assert_test_face37`), not with a polygon.
+
+**Cause of 6 of the 12 defects.** `imprint::trace` nested each clockwise cycle by a point
+`1e-4 × chord` to the left of its longest 16-sample chord, tested by even-odd crossings against
+16-sample polygons of the counter-clockwise cycles. A hole whose rim lies within about 3e-4 of its
+piece's rim (the bore at -1e-4 leaves a 1e-4 annulus on an r = 8 disc whose 16-gon inradius is
+7.85) gets a point outside every polygon: `Trace`. The same miss cost the outer bores at +1.25e-5,
++1.5e-5 and +2e-5, where the cylinder's cut sits as close to the rim.
+
+**Built.** `trace` now nests each hole by points on its own exact pcurves (each use's middle, then
+its quarters, so a point that lands on another loop has others), tested with the exact
+enclosure-based `FaceRecord::contains_uv` (new, public, scx-brep: `Face::contains_uv` for a record in
+no body) against each counter-clockwise cycle that does not share an edge with the hole (a cut's
+other side lies beside it, never around it); the smallest container by area wins, as before. Each
+candidate's record and boundary tree is made once per trace, on first need. The sampled-polygon
+helpers `span`, `may_contain` and `left_of` are removed (no other caller); `contains` stays for
+build.rs.
+
+Decision (proposed ruling): exact test throughout, not polygon first with an exact fallback.
+For: one path, the pin's own rule, no near-rim miss left; the cost is small (below). Against: each
+piece with a hole now builds a boundary tree; a polygon-first path would add nothing where the
+polygon answers. Adversarial check: can the polygon be right where the exact test is undecided?
+The exact test answers `Near`/`None` only for a point within rounding of the piece's boundary; the
+hole's middle and quarter points are all that close only when the hole runs along the piece, where
+the polygon's answer is a guess too: that case still refuses `Trace`.
+
+**Results.** Bore test: 12 defects → 5. The cases -1e-4, -2e-5, -1.5e-5 (inner) and +1.25e-5,
++1.5e-5, +2e-5 (outer) build, and each matches its closed form: volume, one solid and one shell,
+`scx_check::contract`, and (new in the test, after the pin's check) the boundary area,
+`A_target + 2πr·z0 + πr² − π·min(r, rim)² − 2π·10·h`, which tells the 1e-4…1.5e-5 annulus apart at
+the 1e-7 check. The test now lists its remaining defects exactly (`Log::expect_known`): a defect
+cleared or a new one fails it, so the list only shrinks. The turned seam (-2e-5) builds too.
+
+**Work counts** (throwaway counters, t_booleans, 363 calls): 288 traces nest at least one hole;
+957 holes, 770 pieces, 577 boundary trees made, 5,454 exact queries; the nesting step takes 257 ms
+in all (median 9.5 µs, largest 82 ms) of a 56 s run (before: 54.7 s, the same run; load-level
+noise). bbench boolean: 31 traces, 105 holes, 51 trees, 181 queries. Before, the same holes ran
+one polygon test per piece whose span held the point.
+
+**Checks.** t_booleans: identical buckets (built pin 41, truth 3, truth+pin 181, unchecked 18;
+failed build 1, classify_point 3, classify_seeds 2, exhausted 2, imprint_trace 1, loose_span 1;
+unsupported 110), no row worse. bbench boolean: 20/0/0 before and after, row for row identical.
+fmt clean; clippy -p scx-brep -p scx-boolean -p scx-make --all-targets -D warnings clean; xtask
+lint passed. Full unfiltered nextest of scx-surface, scx-boolean, scx-make, scx-blend and scx-brep:
+`1846 tests run: 1846 passed (74 slow), 23 skipped`. scx-make relations' ignored wide sweeps:
+pass (the far sweep failed before the stale KNOWN entry went). No difftest entry: the pin's nesting
+is inside its face builder, with no comparable function.
+
+**Tests.** Changed on purpose: the bore test now asserts the area truth beyond the reach and the
+exact defect list in place of tolerating any defect (`Log::expect_known`). Removed on purpose:
+`tests/imprint.rs` `a_span_rules_out_only_what_the_crossings_do`, which proved that the BO28 span
+prefilter never ruled out a point the polygon test held; that prefilter and the polygon nesting it
+served are gone. scx-make relations' KNOWN loses its stale "slot along far" entry (the far sweep
+failed on it).
+
+**Sources.** The pin (p4 `loop_sample_uv_point`, `SmLoop::ContainsUVPoint`, the bore test); scx-brep's
+`Boundary` (enclosure point-in-region, research 63 §6.9); Haines, "Point in Polygon Strategies"
+(Graphics Gems IV) on crossing tests, whose answer is only as good as the polygon; Patrikalakis and
+Maekawa ch. 7 on trimmed-surface inclusion against the exact trimming curves.
+
+**Open (proposed rows).**
+- PR1j-b: offset -1.25e-5, `NearWithoutBoundary` on the sphere: the bore's bottom circle lies
+  0.8 reach (1e-5) from the sphere; the touch is found with no boundary to carry it. Near PR1i's
+  sub-reach rule; check after it lands.
+- PR1j-c: outer bores +1.01e-5 and +1.1e-5, `Trace` on the bore's wall: the cycle walk reaches a
+  half twice (`trace`, the `next` pick at a vertex), about 60 ms each.
+- PR1j-d: z -8 at +1.25e-5, `Classify` on face 17 (the section within a tolerance of the cutter's
+  cap).
+- PR1j-e: build.rs's piece nesting still uses the 16-sample polygon `contains`: the same near-rim
+  miss; move it to `FaceRecord::contains_uv`.
+- PR1j-f: the step-1 table's other defects (stadium flush, frustum boss and pocket/boss/arc
+  LooseSpan, drill Seeds, 36 Build on the sphere poles, cone Loops/LooseSection). Done here: the
+  five defect-free ops_cases tests are strict, and the stadium, frustum-boss and drill tests list
+  their defects exactly (`expect_known`), so no ops_cases log tolerates an unlisted defect.
+- tp_kernel_d's `None` branch can assert `Ok` (no error seen).
+- -5e-6 stays PR1i's (LooseSpan; the 12-01 ruling's no-annulus truth).

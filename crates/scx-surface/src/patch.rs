@@ -65,6 +65,23 @@ impl Jet {
         Point3::new(self.p.x.mid(), self.p.y.mid(), self.p.z.mid())
     }
 
+    /// The componentwise hull of two enclosures of jets: it holds every jet of the form
+    /// `(1 - θ) J_a + θ J_b`, `θ` in `[0, 1]`, of any jets the two hold (each component's
+    /// blend lies between its ends). Two pieces that meet along a knot line give a jet
+    /// there for each; their hull holds every surface between them.
+    #[must_use]
+    pub fn hull(&self, b: &Self) -> Self {
+        let h = |x: Vec3<Ivl>, y: Vec3<Ivl>| Vec3::new(x.x.hull(y.x), x.y.hull(y.y), x.z.hull(y.z));
+        Self {
+            p: h(self.p, b.p),
+            su: h(self.su, b.su),
+            sv: h(self.sv, b.sv),
+            suu: h(self.suu, b.suu),
+            suv: h(self.suv, b.suv),
+            svv: h(self.svv, b.svv),
+        }
+    }
+
     fn is_finite(&self) -> bool {
         [self.p, self.su, self.sv, self.suu, self.suv, self.svv]
             .iter()
@@ -130,16 +147,19 @@ impl<'s> Patch<'s> {
     /// The patch of `surface` whose home holds the point `m` (the knot span above it, or the
     /// arc there); `None` when a NURBS span cannot be found (a parameter not finite).
     pub fn at(surface: &'s Surface, m: Point2) -> Option<Self> {
+        Self::at_from(surface, m, [Approach::Above, Approach::Above])
+    }
+
+    /// [`Patch::at`] with the side each direction's knot span is taken from where `m` lies
+    /// on a knot line: `sides[0]` in `u`, `sides[1]` in `v` (the span below a knot from
+    /// [`Approach::Below`], above it from [`Approach::Above`]). Both pieces that meet along a
+    /// knot line are then reachable, as a proof that holds either side of it needs.
+    pub fn at_from(surface: &'s Surface, m: Point2, sides: [Approach; 2]) -> Option<Self> {
+        let [side_u, side_v] = sides;
         let home = match surface {
             Surface::Nurbs(n) => {
-                let su = n
-                    .knot_vector(ParamAxis::U)
-                    .span(m.x, Approach::Above)
-                    .ok()?;
-                let sv = n
-                    .knot_vector(ParamAxis::V)
-                    .span(m.y, Approach::Above)
-                    .ok()?;
+                let su = n.knot_vector(ParamAxis::U).span(m.x, side_u).ok()?;
+                let sv = n.knot_vector(ParamAxis::V).span(m.y, side_v).ok()?;
                 Home::Span([su, sv])
             }
             _ => Home::Arc(m),

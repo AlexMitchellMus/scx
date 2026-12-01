@@ -14586,3 +14586,89 @@ On the branch before the merge of main (server, lane):
 
 - AC11 (proposed): the field path's vertex density. `k`'s `lead² d2` term is about 150 times the curves' curvature here. Bound it per arc, or size the cubic by its Hermite error, and contract, valid and measure fall with it.
 - A cone, sphere or torus chart could take the same pass with their own foot formulas.
+
+## MR1r as built (11-30)
+
+Task (74 §94, CO13 Open): a half torus whose tube is profiled as two arcs reported
+`Defect/Loops` against a torus cavity; the one-circle profile built.
+
+**Cause.** Two causes, one already fixed on main. (1) The `Defect/Loops` itself: the two-arc
+torus faces split into a pair whose seams lie apart; merging the kept pieces removed every
+inside edge and each loop wound alone (`PcurveWriteError::Winds`). PR1b (a362a1bd, "merged faces
+keep slits where their seams do not meet") fixed that before this branch started: the new test
+fails at a362a1bd~1 with `Defect(Loops { operand: Operand(1), face: FaceId(5) })` and passes from
+a362a1bd on volume. (2) What remained: the result still depended on the profile. Pieces of one
+circle written in two frames (the second arc's x axis turned by pi) were not joined, because
+`join_plan` asked for structurally equal curves, so degree-2 vertices stayed: counts
+[f, e, v] were [4, 7..9, 5..7] against one circle's [4, 6, 4].
+
+**Built.** `scx-boolean` build stage, `join_plan`: two circle edges are one curve when their
+centres, radii and signed normals agree within the coincidence reach
+(`ops.coincidence(recorded(acc), recorded(acc))`, equal accuracies only); the second edge's
+interval is read in the first's frame (shift by the angle of its x axis, `scx_num::fmath::atan2`)
+and the run must meet end to start within the reach over the radius, or modulo the period, and
+span at most one period. Equal curves take the unchanged path (slack 0). `apply_join` still
+rewrites the pcurves exactly and reverts on Unsupported, so anything it cannot join keeps the
+vertex (no new refusal, no new body shape).
+
+**Decision (proposed ruling).** Join across frames in the build stage, not normalise frames at
+the profile or in `revolve`. For: the cause is general (any two operands cutting one circle with
+their own starts), one place covers revolve, cut and imprint, and no profile is special-cased.
+Against: a tolerant comparison in the join is a second notion of "same curve" beside structural
+equality. Adversarial check: a circle near but not on the other (offset by more than the reach,
+or a tilted normal) is refused by `one_circle` (offset plus 2 r tilt bound against reach);
+a join spanning more than one turn is refused by the period check; ellipses and other conics are
+not joined (Open).
+
+**Counts.** bbench (release, --no-pin) before/after identical: shell 51/0/0, boolean 20/0/0
+(37 cases, 17 no recipe); per-case outcomes equal. t_booleans before/after identical: 363 calls,
+built truth+pin 179, pin 41, truth 3, unchecked 18, same failures (build 1, classify_point 5,
+classify_seeds 1, exhausted 2, imprint_trace 1, loose_section 1) and unsupported; 51.1 s before,
+50.1 s after (same host). **Added work** (throwaway eprintln, not committed): t_booleans reaches
+the new circle branch 0 times. bbench shell+boolean reaches it 4 times (half-torus-open-ends 2,
+both accepted; rounded-hemisphere-hollowed-past-its-round 2, refused by `one_circle`); 16 joins
+applied in all, 2 through the new branch. Cost per call: a few vector ops and one atan2.
+
+**Tests.** New `scx-make/tests/torus_profiles.rs`:
+`a_half_torus_less_a_torus_cavity_whatever_its_tubes_profile` (every body/tool profile pair,
+cavity whole and turned past both ends; Pappus volume and area to 1e-9, `Class::Solid`, equal
+record bytes on rerun, counts [4, 6, 4] for all). Extended
+`scx-offset/tests/offset_shell.rs::a_half_torus_open_at_its_ends` to both profiles, held to
+6 pi^2 1.75 and equal counts. No test removed or weakened.
+
+**Checks.** fmt, clippy (scx-boolean, scx-make, scx-offset, --all-targets -D warnings), nextest
+torus_profiles, offset_shell, scx-boolean merge/ring_union/seam_slits, xtask lint, difftest
+t_booleans (unchanged).
+
+**Sources.** Research 81 (Region joins pieces of one curve in scx_planar, the same idea in 2D);
+the existing `join_plan` and PR1b's slit handling in this crate. No other kernel's code or paper
+was read for this narrow fix (flagged): the choice rests on the analysis above.
+
+**Open.** Ellipses (and other conics) written in two frames are not joined. The two-arc input
+body itself keeps its extra seam edges (only results are joined).
+
+## AC11 parked (12-01)
+
+AC11 (field-path vertex density to match the curve's real bend, `zeros.rs` `arc`) is parked. No code lands; this records what was tried for the next attempt.
+
+**Tried.**
+- Vertex density per strip. The arc's `sigma` range is halved exactly (`Bernstein2::restrict`, its error bound as in `Bounded::quarter`) until each strip needs at most 4 vertices, to depth 12. Each strip takes its own curvature bound from second partials over 8×8 parts of the square (one Taylor form over a quarter-turn rational cell overstates `S_uu` about 13× and `S_u` about 6.5×; 8×8 parts bring both to about 1.25×). Decisions (classify, slack windows, touch, rims) keep the one-box bounds, because tighter bounds there changed refusals and broke tests.
+- Field-side chord bend bounded per run of 16 spans, over each run's own hull, instead of one bound over the whole branch box (that bound overstated `S_uu` several times and refused the certificate: `on_f` 1.5e-5 against a 5e-6 bar).
+
+**Found.**
+- At the chord-ideal density (sag `bar/2` by the strip's true curvature), 9 Boolean algebra laws fail. They hold volume and area to 1e-9 relative, far tighter than the 5e-6 bar certifies, and passed before only because base oversampled about 12× in spans (cubic error scales as step³). A margin of 4× the chord-ideal span count (`SPAN_SHARE` 4, sag `bar/32`) keeps every law. On the seam-cut test case that is 39082 vertices, against 5012 at the true curvature and about 20282 in base, so the gain is about 2×, not the 150× overestimate of `k`.
+- At `SPAN_SHARE` 4, new bodies build that refused before; each passes its test's validity check and 1e-8 volume check: the cone pole case, all four cylinder-seam pole cases, 24 of the roll-face pole cases, and the NURBS sphere cap against a NURBS block (closed-form volume).
+- The round on the traced hole rim (`scx-blend` `hole_rim`) fails with an `scx-mass` step-control defect on one face, at the test's 1e-12 volume. The chamfer passes, at about 1.1× to 2.6× base wall time depending on density.
+
+**Ruled out as the defect's cause, by bisection.**
+- Vertex density and placement: it fails at `SPAN_SHARE` 4 and 8, and with strip splitting off.
+- The field-side per-run bend and the 8-part first-partial bound in `field.rs`.
+- The fine second partials reaching the arc's certificate (`ArcOut` `d2` back to the one-box bound).
+
+**Remaining suspects.** The earlier `field.rs` changes against 5d16e082 that every bisect run kept: `along_step`, the per-span `along` weighting in `bend_n`, and `d2_join` with the per-partial `[d2; 3]` in rim runs. Next: revert those to 5d16e082 with `zeros.rs` density kept, then rerun `hole_rim`.
+
+**Open.** AC11b: an a-posteriori (Hermite) span certificate, so that density follows measured error rather than a bound. Separately, whether the 1e-9 algebra laws should be stated against the bar rather than relying on oversampling.
+
+**Pin.** The pin places field-path vertices by sampling: midpoint bisection with chord at most 0.02 of the size and measured sag within 0.06/8 of the step, depth 4 to 16, then Hermite inserts. That is not a proof, and its tolerance is looser than ours. Our certificate must bound the sag, so its rule is not taken as is; the a-posteriori idea goes to AC11b.
+
+**Sources.** Farin and Piegl–Tiller (Bézier subdivision, Hermite spans); Patrikalakis–Maekawa (interval Taylor bounds); the BO29 per-partial weighting; the pin's field-path sampling.

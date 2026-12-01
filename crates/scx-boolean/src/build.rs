@@ -13,7 +13,7 @@
 //!   two surfaces has its loops written exact on the survivor's.
 //! - **Vertices.** An edge no kept face bounds goes, and a vertex no edge ends at; a
 //!   vertex left between two edges on one curve, bounding the same faces, goes too: the
-//!   edges are one.
+//!   edges are one. Two circles that are one circle in two frames are one curve.
 //! - **Shells.** Each set of kept faces connected across edges two faces bound bounds one
 //!   solid region, with a shell on each side: the shells of its lowest face of `a` where it
 //!   has one, else new ones. An edge more than two bound (the result touching itself or
@@ -91,11 +91,11 @@ pub(crate) struct Built {
     pub(crate) cells: Option<BTreeMap<RegionId, Membership>>,
 }
 
-/// Whether the result loses the tangent contact `e` at `side`'s face `of`: no kept piece
-/// of `of` is cut by `e`, yet one runs across `e`'s midpoint (inside it, or too near its
-/// boundary to tell). Where the pieces of `of` round `e` are all dropped (a cell's wall,
-/// or a face coincident with a kept face of the other side, in a walls build), the
-/// result has no face of `of` there to lose the contact in.
+/// The kept piece of `side`'s face `of` that loses the tangent contact `e`, if one does:
+/// no kept piece of `of` is cut by `e`, yet one runs across `e`'s midpoint (inside it, or
+/// too near its boundary to tell). Where the pieces of `of` round `e` are all dropped (a
+/// cell's wall, or a face coincident with a kept face of the other side, in a walls
+/// build), the result has no face of `of` there to lose the contact in.
 fn loses(
     m: &Imprint,
     e: EdgeId,
@@ -103,7 +103,7 @@ fn loses(
     of: FaceId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<Option<FaceId>, BooleanError> {
     let pieces: Vec<_> = m
         .pieces
         .get(&(side, of))
@@ -115,7 +115,7 @@ fn loses(
         .iter()
         .any(|f| f.uses().any(|u| u.record().edge == e))
     {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(EdgeShape::Curve { curve, interval }) =
         m.draft.edge(e).and_then(scx_brep::Edge::shape)
@@ -132,10 +132,123 @@ fn loses(
             .foot()
             .at;
         if !matches!(view.contains_uv(uv), Some(UvSide::Outside)) {
-            return Ok(true);
+            return Ok(Some(view.id()));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Keeps the tangent contact `e` that piece `p` would lose (research 75, `BO31b`) as a slit in `p`: `e`
+/// used both ways, either as a loop of its own (both ends inside `p`) or spliced into the
+/// loop that passes its one end on `p`'s boundary. `e` then bounds `p` twice beside the
+/// other side's two faces, the edge of four fins in radial order that D5 builds and the
+/// seam case already gives (75 BO31 as built): where the line lies no longer decides the
+/// outcome. `false` where the slit has no such place (both ends on `p`'s boundary, an end
+/// it passes twice, a closed `e`) or no exact pcurve on `p`: the contact is then refused.
+fn slit(
+    m: &mut Imprint,
+    e: EdgeId,
+    p: FaceId,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(edge) = m.draft.edge(e) else {
+        return Err(defect());
+    };
+    let ends = edge.geometry().ends;
+    let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
+        return Err(defect());
+    };
+    if ends[0] == ends[1] {
+        return Ok(false);
+    }
+    let mid = curve.point(0.5 * (interval.min() + interval.max()));
+    let face = m.draft.face(p).ok_or_else(defect)?;
+    let surface = face.surface().clone();
+    let periods = {
+        let d = surface.domain();
+        [d.u.period(), d.v.period()]
+    };
+    // The loops' uses passing each end: (loop, the use that arrives there).
+    let mut arrive: [Vec<(usize, usize)>; 2] = [Vec::new(), Vec::new()];
+    for (l, lp) in face.record().loops.iter().enumerate() {
+        for (i, u) in lp.uses.iter().enumerate() {
+            let g = m.draft.edge(u.edge).ok_or_else(defect)?.geometry();
+            let to = g.end(u.sense);
+            for (k, v) in ends.iter().enumerate() {
+                if to == *v {
+                    arrive.get_mut(k).ok_or_else(defect)?.push((l, i));
+                }
+            }
+        }
+    }
+    let [a0, a1] = &arrive;
+    // Out from the boundary end and back, or both ways from the start for a loop alone.
+    let (seq, at) = match (a0.as_slice(), a1.as_slice()) {
+        ([], []) => ([(e, Sense::Forward), (e, Sense::Reversed)], None),
+        ([at], []) => ([(e, Sense::Forward), (e, Sense::Reversed)], Some(*at)),
+        ([], [at]) => ([(e, Sense::Reversed), (e, Sense::Forward)], Some(*at)),
+        _ => return Ok(false),
+    };
+    let Ok(mut written) = m.draft.exact_loops(&surface, &[seq.to_vec()], &doc) else {
+        return Ok(false);
+    };
+    let Some(mut lr) = written.pop() else {
+        return Err(defect());
+    };
+    // Where the slit's uv must start: the arriving use's end, or for a loop alone the
+    // face's own uv of the contact's middle.
+    let (want, got) = if let Some((l, i)) = at {
+        let u = face
+            .record()
+            .loops
+            .get(l)
+            .and_then(|lp| lp.uses.get(i))
+            .ok_or_else(defect)?;
+        (use_end(u, true), lr.uses.first().map(|u| use_end(u, false)))
+    } else {
+        let domain = face.uv_box();
+        let uv = surface
+            .invert(mid, None, domain.as_ref(), budget, stop)
+            .map_err(|_| defect())?
+            .foot()
+            .at;
+        let half = lr.uses.first().and_then(|u| match &u.geom {
+            UseGeom::Pcurve { curve, interval } => {
+                Some(curve.point(0.5 * (interval.min() + interval.max())))
+            }
+            UseGeom::Point(_) => None,
+        });
+        (uv, half)
+    };
+    let got = got.ok_or_else(defect)?;
+    let shift = [
+        periods[0].map_or(0.0, |t| ((want.x - got.x) / t).round()),
+        periods[1].map_or(0.0, |t| ((want.y - got.y) / t).round()),
+    ];
+    if shift != [0.0, 0.0] {
+        for u in &mut lr.uses {
+            let Some(g) = moved_by_periods(&surface, &u.geom, shift) else {
+                return Ok(false);
+            };
+            u.geom = g;
+        }
+    }
+    budget.charge(1)?;
+    m.draft
+        .edit_face(p, |r| match at {
+            None => r.loops.push(lr),
+            Some((l, i)) => {
+                if let Some(lp) = r.loops.get_mut(l) {
+                    let tail = lp.uses.split_off(i + 1);
+                    lp.uses.append(&mut lr.uses);
+                    lp.uses.extend(tail);
+                }
+            }
+        })
+        .ok_or_else(defect)?;
+    Ok(true)
 }
 
 /// Selects, merges and finishes `m`'s draft for `rule`, `a`'s regions the cells `labels`
@@ -194,32 +307,54 @@ pub(crate) fn build(
     };
     // A tangent line or circle that ends inside a face (BO22): a section, or an edge of
     // one side lying inside the other's face. That face's trace drops it as a cut that
-    // dangles, so where both sides of it are kept the result would lose the contact.
+    // dangles, so where both sides of it are kept the result would lose the contact: the
+    // piece across it is slit along it (BO31b), and refused where it cannot be.
     let lost = |at: FaceId| {
         Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
             at: Entity::Face(at),
         }))
     };
-    for (s, &e) in ff.sections.iter().zip(&m.sections) {
+    let mut slits: Vec<(EdgeId, FaceId, FaceId)> = Vec::new();
+    for (i, s) in ff.sections.iter().enumerate() {
+        let e = *m.sections.get(i).ok_or_else(defect)?;
         if s.contact != analytic::Contact::Tangent || !keeps(s.faces) {
             continue;
         }
         for (side, of) in [Side::A, Side::B].into_iter().zip(s.faces) {
-            if loses(&m, e, side, of, budget, stop)? {
-                return lost(of);
+            if let Some(p) = loses(&m, e, side, of, budget, stop)? {
+                if !slit(&mut m, e, p, doc, budget, stop)? {
+                    return lost(of);
+                }
+                slits.push((e, p, of));
             }
         }
     }
-    for (l, &e) in ff.lying.iter().zip(&m.lying) {
-        let Some(e) = e else { continue };
+    for (i, l) in ff.lying.iter().enumerate() {
+        let Some(e) = m.lying.get(i).copied().flatten() else {
+            continue;
+        };
         let other = l.side.other();
         let edge_kept = ops.of(l.side).edge(l.edge).is_some_and(|x| {
             x.fins()
                 .any(|f| kept.values().any(|k| (k.side, k.of) == (l.side, f.face)))
         });
         let face_kept = kept.values().any(|k| (k.side, k.of) == (other, l.face));
-        if edge_kept && face_kept && loses(&m, e, other, l.face, budget, stop)? {
-            return lost(l.face);
+        if !(edge_kept && face_kept) {
+            continue;
+        }
+        if let Some(p) = loses(&m, e, other, l.face, budget, stop)? {
+            if !slit(&mut m, e, p, doc, budget, stop)? {
+                return lost(l.face);
+            }
+            slits.push((e, p, l.face));
+        }
+    }
+    // A slit is a contact only beside two faces of the other side: else the line bounds
+    // nothing kept there, and it stays refused as before.
+    for &(e, p, of) in &slits {
+        let fins: Vec<_> = m.draft.edge(e).ok_or_else(defect)?.fins().collect();
+        if fins.len() != 4 || fins.iter().filter(|f| f.face == p).count() != 2 {
+            return lost(of);
         }
     }
     stop.check()?;
@@ -957,6 +1092,50 @@ const fn period(c: &Curve) -> Option<f64> {
     }
 }
 
+/// The interval of `curve` from `i0`'s start running on through `i1`, when `i1` starts where
+/// `i0` ends, up to a whole period and `slack` (radians or the curve's parameter) besides
+/// rounding; `None` if it does not, or if the two pass more than a period.
+fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<Extent1d> {
+    let shift = i0.max() - i1.min();
+    let period = period(curve);
+    let fits = shift.abs() <= 1e-12 * (1.0 + i0.max().abs()) + slack
+        || period.is_some_and(|p| {
+            let k = (shift / p).round();
+            k != 0.0 && (shift - k * p).abs() <= 1e-12 * (1.0 + p) + slack
+        });
+    if !fits {
+        return None;
+    }
+    let end = i1.max() + shift;
+    if period.is_some_and(|p| end - i0.min() > p * (1.0 + 1e-12)) {
+        return None;
+    }
+    Extent1d::new(i0.min(), end)
+}
+
+/// Whether `b` is the circle `a` written in another frame, every point of `b` within
+/// `reach` of `a`'s point at the same place: `Some((at, slack))`, `b`'s parameter `t` being
+/// `a`'s `t + at`, and `slack` the angle `reach` spans on `a`. Both must run the same way
+/// about one axis (their normals by sense within `reach` over the radius). The bound: the
+/// centres' distance, the radii's difference and the radius times twice the normals'
+/// distance (the tilt carrying `b`'s plane onto `a`'s moves no point further) sum to at
+/// most `reach`.
+fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Option<(f64, f64)> {
+    let (fa, fb) = (a.frame(), b.frame());
+    let (sa, sb) = (a.sense().sign(), b.sense().sign());
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let tilt = (fa.z().as_vec() * sa - fb.z().as_vec() * sb).length();
+    let off = (fa.origin() - fb.origin()).length() + (ra - rb).abs() + 2.0 * rb * tilt;
+    let near = off <= reach && ra > reach;
+    if !near {
+        return None;
+    }
+    // `b`'s start on `a`: its x axis in `a`'s (x, sense y).
+    let x = fb.x().as_vec();
+    let at = scx_num::fmath::atan2(x.dot(fa.y().as_vec()) * sa, x.dot(fa.x().as_vec()));
+    Some((at, reach / ra))
+}
+
 /// How two edges become one: `keep` absorbs `gone`, over `interval` from `ends[0]` to
 /// `ends[1]`.
 struct Join {
@@ -1005,22 +1184,17 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     let keep = first.id().min(second.id());
     let gone = first.id().max(second.id());
     let (curve, interval) = if c0 == c1 {
-        // Run on: the second starts where the first ends, up to a period.
-        let shift = i0.max() - i1.min();
-        let period = period(c0);
-        let fits = shift.abs() <= 1e-12 * (1.0 + i0.max().abs())
-            || period.is_some_and(|p| {
-                let k = (shift / p).round();
-                k != 0.0 && (shift - k * p).abs() <= 1e-12 * (1.0 + p)
-            });
-        if !fits {
+        (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)
+    } else if let (Curve::Circle(k0), Curve::Circle(k1)) = (c0, c1) {
+        // One circle written in two frames (a profile's two arcs, each turned or cut with
+        // its own start; MR1r): the second's interval read in the first's frame runs on.
+        if first.accuracy() != second.accuracy() {
             return None;
         }
-        let end = i1.max() + shift;
-        if period.is_some_and(|p| end - i0.min() > p * (1.0 + 1e-12)) {
-            return None;
-        }
-        (c0.clone(), Extent1d::new(i0.min(), end)?)
+        let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
+        let (at, slack) = one_circle(k0, k1, reach)?;
+        let i1 = Extent1d::new(i1.min() + at, i1.max() + at)?;
+        (c0.clone(), run_on(c0, *i0, i1, slack)?)
     } else if let (Curve::Line(l0), Curve::Line(l1)) = (c0, c1) {
         // One line within the edges' coincidence: every end of both pieces lies that near
         // the kept line, so the absorbed piece runs along it nowhere farther (a near-coplanar

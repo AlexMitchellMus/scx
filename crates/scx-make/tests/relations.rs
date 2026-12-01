@@ -95,25 +95,7 @@ fn motions() -> Vec<(&'static str, Motion)> {
 
 /// Known failures of the relations, each with its cause and the row proposed to fix it
 /// (research 74 MR1).
-const KNOWN: &[Known] = &[
-    Known {
-        case: "frustum along turned",
-        cause: "the sweep's union (`boolean_all`) refuses with a defect, `LooseSpan`, on the \
-                turned frustum, the same sweep at the base placement building",
-        row: "MR1e",
-    },
-    Known {
-        case: "frustum along scaled x0.3",
-        cause: "as `frustum along turned`: `LooseSpan` in the union",
-        row: "MR1e",
-    },
-    Known {
-        case: "slot along far",
-        cause: "as `frustum along turned`: `LooseSpan` in the union, the slot a million \
-                millimetres out",
-        row: "MR1e",
-    },
-];
+const KNOWN: &[Known] = &[];
 
 fn sweeps(maps: &[Map], sweep: &mut Sweep) {
     for (name, body) in rel::shapes(&doc()).unwrap() {

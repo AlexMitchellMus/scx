@@ -92,7 +92,7 @@ use crate::invert::{self, Closest, Inversion, Periods};
 mod base;
 mod blend;
 mod draft;
-mod dual;
+pub(crate) mod dual;
 mod in_volume;
 mod offset;
 mod path;
