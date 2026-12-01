@@ -12813,6 +12813,228 @@ whose near side is the loose one (which `bend_over` does not cover) is found and
   spans closes it. It needs a sharper tangent foot.
 - The edge-foot wall (BO23e-b, held) stands in front of all 42 calls on main.
 
+## BL38c as built (12-01)
+
+**Task.** The two post_foot round rows BL38b left refused as `setback_Crowded` (80 BL38b as
+built, Open): `round_fit_5` should build on a whole-edge spoke, and `round_asked_6` should be
+refused naming the size that fits. Also the stale hollow row in blend_replay_count.txt.
+
+**The pin.** `blend_corner/separate_ends` checks `has_room(at, end, size)`, which holds when the
+spoke edge is at least the size long (equality builds), so fit_5 builds there with the foot on
+the rim's far vertex. Otherwise it returns `Limited { size, edge }`, which surfaces as
+`TooLarge` with the support's limit: asked_6 is `TooLarge{5}`. Kept: the same two rules (room
+up to equality builds; past it, the room names the fit). Left: the pin's `has_room` flag and its
+search for the limit; scx gives the spoke a kind and finds the fit in closed form.
+
+**Built.**
+- `corner::SpokeKind` replaces `Spoke::split: bool`: `Lean` (the BL10/BL14i lean spoke),
+  `Split` (along the edge, foot inside it), `Whole` (along the edge, foot on its far vertex
+  within tolerance), `Short { room }` (along the edge, foot past its end). `Whole` and `Short`
+  are given only under `Next::InLoop`, which only the two-cap path uses, so BL10 and BL14i caps
+  cannot change.
+- `free_cap::two_caps` is split into `turn_caps` (the old preconditions) and `apart` (the old
+  proof); `apart` accepts Whole spokes as along their edge. `two_caps_room` gives, for a
+  Crowded turn whose caps have a Short spoke, the least `k = room / |foot - point|` over the
+  Short spokes, scales every cap's feet by k about its point (the rounds are plane-line, so the
+  feet are linear in the size), re-kinds the spokes, and re-runs `apart` on the scaled caps. If
+  they are proved apart it returns the edge and k.
+- insert: `refuse_corners` refuses such a turn as `InsertError::TooLarge { edge, fits }` with
+  `fits = scaled_size(ask, k)` before the general Crowded refusal; a turn without a fit keeps
+  `setback_Crowded`. `whole_spokes` registers the Whole spoke's far vertex as the corner's new
+  vertex for that face, so rails and ribs end on it through `vertex_at`; `add_cap` moves the
+  whole rim edge (its geometry and its pcurve on the cap plane) out of the support face's loop
+  into the cap's loop. The cap is then bounded by rib, upright spoke and rim, and the opening's
+  wall stays coplanar beside it as in BL38b.
+
+**Decisions (proposed rulings).**
+- Closed-form fit, not a search. For: exact (fit_5 is named as 5 to 1e-9 and builds), no extra
+  builds; the BL38b proof is re-used unchanged on the scaled caps. Against: only for plane-line
+  rounds, which is all `turn_caps` admits. Adversarial check: is the scaled pair the build at
+  that size? Yes: for plane-line rounds the rail is the edge offset by the size, so every foot
+  is `point + k (foot - point)`; and `apart` on the scaled caps is the same proof the build runs.
+- Whole within tolerance builds; Short refuses. For: matches the pin's `has_room` equality and
+  the truth (at r = 5 the floor foot is exactly the rim vertex). Against: a spoke a hair longer
+  than the size is Split and takes the existing split path; one a hair shorter than tolerance
+  past is Whole; neither is a new case.
+- Strict blend_replay gate (see below). For: a rise was silent, so the file went stale and a
+  later fall back to the stale rank would have passed. Against: a rise now asks for a re-bless.
+
+**The stale hollow row.** `blend_replay_progress` failed only when a case's rank fell (built,
+refused, unsupported, differs). The hollow `with_the_inside_round` rose from unsupported to
+`refused blend_breaks_through` on an earlier merge, which passed silently. The comparison is now
+strict: any line that differs from the file fails, naming whether it rose, fell or changed. The
+row is re-blessed.
+
+**Outcomes.** `round_fit_5` builds to truth (V = 12900 + 20 * 25 (1 - pi/4), the contract
+checks pass). `round_asked_6` is `refused blend_too_large` (was `unsupported setback_Crowded`).
+rev0/rev1, the chamfer rows and BL29b's routing are unchanged. Re-blessed in
+blend_replay_count.txt: `round_fit_5`, `round_asked_6`, hollow `with_the_inside_round`.
+
+**Tests.** Added `too_large::rounds_ending_apart_past_an_openings_rim_name_its_length_and_build_at_it`
+(the refusal names 5 to 1e-9, an asked edge, and the fit builds to the closed-form volume).
+Changed: `blend_replay_progress` is strict. None removed.
+
+**Measured.** perf stat instructions:u over t_fillets with --test-threads 1 on one pinned core,
+main b027b44f then the branch, back to back, no multiplexing: 6,492,734,831,455 to
+6,493,102,113,991 (+367M, +0.006%). The added work on existing paths is the spoke-kind check in
+`cap_by` (one interval length) and `whole_spokes` (a pass over the caps, empty unless a Whole
+spoke exists); `two_caps_room` runs only on the Crowded refusal path. No t_fillets outcome
+moves; fillets_count.txt is unchanged. Full scx-blend + scx-offset nextest: 508 passed; full
+scx-difftest: 567 run, only the three re-blessed rows differed.
+
+**Open.** The chamfer post_foot rows stay `unsupported BL9:_blend_corner_Turn` (chamfer caps are
+not plane-round). A Short spoke on a turn that is not plane-line still refuses as Crowded.
+
+Sources: the pin's `blend_corner/separate_ends` (`has_room`, `Limited`) and its post_foot tests,
+read for reference; 80 BL14i, BL38a and BL38b as built. No outside source was read.
+
+## XT12g as built (12-01)
+
+Branch `xt12g` from main 826190eb. Row XT12g (80 XT12a/d as built: `contract` takes an asked volume
+accuracy, or returns the volume enclosure it reached with its width, so a test judges one certified
+volume; build the refinement only if it costs less than the estimate it removes, measured on the slow
+torus body first).
+
+**How the pin does it.** The pin's contract (`validation/soundness`) asks only `volume_sign`, which stops
+as soon as the enclosure excludes zero, or early when the settled cells already hold zero. Its
+`enclose_volume(width)` refines to an asked width, with a `floor`/`least` stop, and is a separate call;
+the pin's tests that measure a volume use the estimate. So the pin does not judge by the certified
+volume either. scx's contract refines past the sign to four widths from zero (`net_volume_certified`,
+for `contract_since`'s chains) and keeps that enclosure per shell.
+
+**Measured first** (throwaway probe in `algebra.rs`, not committed; main box, one thread each, the algebra
+pool's turned box and torus: A their intersection, B their union; seconds of wall, the host shared):
+
+| Body | Contract | Estimate at 1e-9 (its error) | Enclosure to 1e-2 | 1e-4 | 1e-6 | 1e-8 |
+|---|---|---|---|---|---|---|
+| A, turned ∩ torus (36.03) | 20.4 s | 3.0 s (5.2e-9) | 25.8 s, 25k cells | 68.3 s, 44k | 138 s, cell cap (width 1.1e-4) | 177 s, cell cap (same) |
+| B, turned ∪ torus (529.04) | 15.7 s | 4.9 s (2.0e-8) | 24.7 s, 30k | 55.3 s, 42k | 116.8 s, 108k | 187.8 s, cell cap (width 2.2e-4) |
+
+The certified enclosure to 1e-4 costs 11-23 times the estimate at 1e-9, and it reaches the cell cap
+(`CELL_BUDGET`, 131072 cells) before 1e-6 on body A, so the tests' 1e-9 is out of reach at any cost the
+cap allows. Both estimates lie inside every enclosure (they agree, and the estimate's error is honest
+here). Most of the contract's own cost is the sign itself: on body B one shell's bare sign
+(`net_volume_signed`) took 15.8 s and the firm enclosure 21.3 s. A flat profile of the sign is the
+Taylor-model arithmetic (`Ivl` multiply 15%, `Ser<55>` product 11% and quotient 6%, `Ser<21>`
+product 6%, NURBS jets over boxes), with no single hot spot to remove. **So the refinement is not
+built**: by the row's own condition it adds work rather than removing it, and it cannot replace the
+estimate.
+
+**What is built instead: the enclosure the contract reached, for free.**
+- `scx_check::Proved::volume() -> Ivl`: the solid regions' volume, the sum (rounded outward) of the
+  certified volumes of every solid region's shells as test 5 signed them (outer shells positive, a
+  cavity's lining negative; procedural faces read as their nets). `Proved` keeps it beside the body
+  (`Proved { body, volume }`); `contract` and `contract_since` compute it from the shells they signed.
+  No refinement is added: it is the enclosure already in hand, with whatever width the sign took.
+- The algebra judge (`crates/scx-boolean/tests/algebra.rs`, `judge`) now fails a body whose volume
+  estimate at 1e-9, taken within its error, misses the certified enclosure: the true volume is in both,
+  so a miss is a defect in one of them. The check runs after the old verdicts (contract, volume, area),
+  so every earlier verdict is read as before; it only adds a way to fail. No tolerance is changed.
+
+**Decisions.**
+- *Return the reached enclosure rather than refine (proposed ruling).* For: free, certified, and it turns
+  the estimate the tests rely on into one checked against a proof on every judged body. Against: it
+  does not lower the cost floor, which was the row's aim; the floor is the certified sign on the torus
+  bodies (15-20 s here, 80-120 CPU s on the slow sampled cases), and lowering it needs a cheaper cell
+  (fewer setup cells along long traced trims, or a cheaper Taylor model on torus faces), not a change
+  of what the contract is asked. Adversarial check: is a 20%-wide enclosure a useful check of a
+  1e-9 estimate? It catches only gross errors (a face counted with the wrong sign, a dropped face or
+  strip, a wrong `shift`), but those are exactly the estimate's failure modes the 1e-9 agreement
+  between two sides of a law cannot see when both sides share them.
+- *A field on `Proved`, not a second contract signature.* For: one signature per operation; the value is
+  a by-product of the proof, so it belongs to what the proof returns. Against: `Proved` grows by an
+  `Ivl`. A contract taking an accuracy would add a parameter every caller passes and nearly all ignore.
+- *Not added to `api_cases`' `holds` or `drum`.* They compare against closed forms or a quadrature
+  already; the same cross-check could be added there later at no cost.
+
+**Work.** None added on any path but one interval sum per contract over the solid regions' shells
+(a few additions). Instructions:u, `t_booleans` (scx-difftest), main box, each run pinned to its own core:
+main 6.18272e12, branch 6.18253e12 (-0.003%, run-to-run noise; no change).
+
+**Tests.** Added: `scx-check` `contract::the_proved_volume_holds_the_true_volume` (the block, cylinder,
+frustum, sphere and torus closed forms at the origin, tilted and far lie in `Proved::volume`; on three
+generated cavities the estimate meets it and lies below the outer shell's volume alone, so the lining is
+counted). Changed: the algebra `judge` gains the cross-check above (an added way to fail; nothing
+relaxed). None removed.
+
+**Checks.**
+`cargo fmt --check` clean; `cargo clippy -p scx-check -p scx-boolean --all-targets -- -D warnings` clean;
+`xtask lint` passed; nextest `scx-check` 97 passed, 1 skipped; full `scx-boolean` (`SCX_ALGEBRA_SAMPLE=1`,
+as the gate runs it) 495 passed, 12 skipped, so no judged body's estimate misses its certified
+enclosure; full `scx-difftest` 567 passed, 1 skipped, nothing re-blessed. scx-num, scx-algo and
+scx-nurbs are not touched, so wasm was not run.
+
+Open: lowering the contract's floor on torus bodies (a cheaper certified cell or fewer setup cells),
+which XT12g does not do; the same free cross-check in `api_cases` and `drum`.
+
+## SE1c as built (12-01)
+
+Row SE1c, from @N3MI's seam proposal (see "SE1 design (12-01)"), checked against BL25 as it stands on main.
+**Outcome: no hook built. The direct roll-over is proved free of the seam by a new test, and the pin's
+#19505 seam turn belongs to a different construction, which is not ported yet.**
+
+**What BL25 does on main.** "80 BL25 as built" draws the whole-length tangent roll-over directly in BL16's strip
+topology. It has no trace and no Boolean across the cylinder beyond. The contact is checked to lie strictly
+inside the rim's end-arc interval (`inside_arc`, a whole turn either way), and the end arcs are re-ended there.
+The coordinator ruling of 12-01 (04, BL25 row) retired SE1c's hook for these rows, on BL25's argument. That
+argument was not tested: no test placed the rim's seam inside the arc that the roll consumes.
+
+**What the pin does.** The #19505 turn is `chain_off_seams` / `seams_back` in `blend_corner/rollover.rs`, called
+from `solidcore-ops` `chain_alone`. It is the second pass of the **corner** Roll-over event (#10876, #19476): a fin
+top's round whose concave chain runs on across a closed tube's seam vertex, where the session's two solvers
+need a whole section at the seam's vertex to join. The pin's tests are the `a_fin_top_*` family in
+`solidcore-ops/tests/tangent_rollover.rs`: the tube-with-fin fixture, seam in the fin's side, built off the seam
+and put back on its ruling, and refused at 0.93. The whole-length roll-over (`fillet_tangent_rollover.rs`, the
+17 replay rows) does not call it. The SE1 design table's "BL25's second pass" ran the two constructions
+together. None of the 17 `tangent_rollover` replay rows has a seam vertex on its chain. The `a_fin_top_*` tests
+are not replayed in scx (81 inventory rows 4109-4115, status N).
+
+**Built.** One test in `crates/scx-blend/tests/tangent_rollover.rs`:
+`the_roll_over_holds_wherever_the_rim_s_seam_lies`. On BL25's concave step (3, 2, 1.5) and convex block
+(3, 2, 1.4), the rim cylinder's seam is turned by each k/64 of a turn with SE1a's `turn_seam` (the same point
+set, a new parameterisation; the face does not wrap, so ids stay). The roll-over is then run on the result.
+- Each of the 128 runs must pass `check` as a solid and the contract.
+- Each volume must match the closed form (Green's theorem, as in the file's other tests) to 1e-9.
+- Each must keep the face count.
+- The test also asserts that, on each side, at least one placement puts the seam strictly inside the arc
+  from the far edge to the contact (the case BL25's "Against" left to the interval test).
+- All pass, so the interval test carries the seam and no turn is needed.
+
+**Decision (proposed coordinator ruling): no seam hook in the whole-length roll-over; SE1c moves to the corner
+Roll-over port.**
+- For: the construction never parameterises across the cylinder. A hook would add a `seam_room` hull and two
+  turns (rewritten pcurves) to every roll for no outcome change. It would also be a second mechanism for a case
+  the interval test already covers, proved by the new test.
+- Against: it departs from a literal reading of the row ("BL25's second pass needs it"). A future multi-face
+  chain on the Boolean path (BL25 Open) might need the turn after all.
+- Adversarial check: the test turns the seam onto every 1/64 placement, including inside the consumed arc on
+  both the concave and the convex side. A seam on the contact itself would need a non-dyadic turn, which
+  `turn_seam` cannot make. Such a seam is the arc's own interior point, the same case as the inside
+  placements. A closed rim cylinder (a wrapping face) is refused `NotStrip` before any seam matters, so no
+  wrapping face reaches the draft.
+- Proposed: SE1c is re-pointed to the corner Roll-over's second pass (BL15 Open 3, the pin's #10876/#19476
+  event). The `a_fin_top_*` fixtures become its replay targets when that event is ported, and SE1a's `turn_seam`
+  / `turn_back` are its tools, as in SE1b and SE1d.
+
+**Rows.** The 17 `tangent_rollover` blend_replay rows: 15 at target, and r38_refused and r40_refused stay
+`unsupported BL16:_blend_unrolled_Blocked` (the ball runs off both faces, not a seam). All are as on main, and
+no source changed. No count file was re-blessed. Full scx-difftest: 567 run, 567 passed, 1 skipped.
+
+**Work.** No library code changed, so there is no added work on any path. The new test costs 0.43 s (128 rolls
+and checks). The t_fillets instruction count was not measured, because the compiled scx crates are those of
+main.
+
+**Tests.** Added: `the_roll_over_holds_wherever_the_rim_s_seam_lies` (and its helpers `seam_turned`,
+`seam_in_the_roll`). None changed or removed.
+
+**Sources.** The pin: `blend_corner/rollover.rs` (`chain_off_seams`, `seams_back`), `solidcore-ops/src/blend.rs`
+`chain_alone`, `fillet_tangent_rollover.rs`, and the `a_fin_top_*` tests. "80 BL25 as built", "80 SE1a as
+built" and @N3MI's survey. No outside source was needed: no design is chosen here beyond whether to build.
+
+**Open.**
+- The corner Roll-over's second pass and its seam turn (#19505), with the fin-on-tube fixtures.
+- BL25's Open: multi-face chains, cones and tori beyond, and the both-faces roll for r38/r40.
+
 ## BL45l as built (12-01)
 
 Task: bring the two costly calls left by BL45k (80 BL45k as built) near main's cost, with no

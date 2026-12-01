@@ -10188,3 +10188,48 @@ the closed form, never `On` or an error. No test removed.
 
 **Open.** `cast_as` is a second copy of the Boolean's `read_as` rule; fold both into
 scx-surface if a third caller appears. `pick`'s dips on procedural faces still refuse.
+
+## BO32f as built (12-01)
+
+**What.** The Boolean's `read_as` and the body query's `cast_as` (BO32c) were one rule in
+two copies. It now lives once in scx-surface (`read_as`, with `one_period`, moved from
+scx-boolean's `faceface.rs` unchanged), and the Boolean's face-face, contact and given-curve
+stages, the body query's ray cast and `pick`'s `face_hits` all call it. `geom::cast_as` is
+gone.
+
+**One difference between the two copies, now closed.** `cast_as` asked the net of the face's
+box as it stood; `read_as` first cut it to one period or the domain (`one_period`, CO33,
+BO23), so a face closing around a screw wall's profile, whose box is a few ulps past the
+net's knots, is read through its net. The ray cast now takes that too. No outcome table
+moved (below), so no corpus case lies in that gap.
+
+**`face_hits`.** A procedural face's crossings are the net's, within its bound of the
+definition (a hit's `depth` and `at` carry no more than that; no tolerance is raised). That
+alone was not enough: a ray that crosses no face of a screw still refused at its dip
+(`dip_toward_surface`: no offset surface of a net to meet), for every wall piece it did not
+cross. A procedural face's dips are now ruled out by its certified hulls (`Surface::hulls`,
+the net's bound added, so they hold the definition): a ray farther than `reach` from every
+Bezier hull along one of sixteen directions square to it has no dip there, and the face goes
+on to its boundary as any other. A ray that comes within `reach` of a hull still refuses by
+name (`Unsupported:Nurbs` at the face), as before. Cost: one hull extraction and
+16 x (patches) dot-range tests per procedural face the ray does not cross, only on faces
+that refused before.
+
+**Tests.** Added `a_pick_ray_meets_the_walls_through_their_nets` (scx-make `screw_boolean`):
+rays along `+y` at `x = 0`, `z = +-5.5` meet the lower and upper walls at depths 5.5, 6.5
+on one side and 6.5, 7.5 on the other (closed form, within 1e-5), on procedural faces, both
+wall kinds. It refuses `Unsupported:Nurbs` on main. None changed or removed. New `face_hits`
+builds: pick on a screw (this test) only; no corpus case reaches it.
+
+**Checks and counts.** fmt, clippy -D warnings (scx-surface, -bodyq, -boolean, -make,
+all targets) and xtask lint clean. Full nextest of scx-bodyq, -boolean, -make, -surface,
+-offset and -difftest: 2695 run, 2694 passed, the one failure being the new test's first
+draft (wrong ray, on a seam between wall pieces), fixed and rerun with `screw_boolean` 5/5;
+nothing else failed. Difftest (also run on its own earlier: 567 of 567) unchanged, no count
+file re-blessed. Instructions:u (`taskset -c 0-15`, main against branch, back to
+back): `t_booleans` (the `diff` binary filtered) 6,189,557,699,096 against 6,189,919,546,026,
++0.006%; the scx-bodyq test binaries total 55,472,589,347 against 55,472,407,613, -0.000%
+(largest per-binary: round_face +0.106%, ray_edges -0.157% on small counts).
+
+**Open.** A ray within `reach` of a procedural face it does not cross (an aperture pick of a
+screw) still refuses at the dip; it needs a certified distance from a ray to a net.

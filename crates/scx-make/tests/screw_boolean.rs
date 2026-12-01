@@ -14,10 +14,10 @@
 
 use core::f64::consts::PI;
 
-use scx_bodyq::{PointClass, classify_point};
+use scx_bodyq::{PointClass, classify_point, pick};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Entity, EntityKind};
 use scx_make::{Screw, Walls, block, cylinder, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -178,6 +178,50 @@ fn points_classify_against_the_walls_nets() {
         }
         let (a, b) = (inside([0.0, 1.2, 5.5]), inside([0.0, 1.2, -5.5]));
         assert!(a != b, "{walls:?}: a quarter turn either way ({a}, {b})");
+    }
+}
+
+/// A pick ray meets a screw wall through its net (`BO32f`). A quarter turn either way of the
+/// half turn (`x = 0`, `z = +-5.5`) the thread fills `0.5 <= y <= 1.5` on one side and
+/// `1.5 <= y <= 2.5` on the other, so a ray along `+y` from `y = -5` enters the lower wall
+/// and leaves by the upper at depths `5.5` and `6.5` on one side, `6.5` and `7.5` on the
+/// other, each within the net's bound of the definition, on a procedural face. The walls
+/// the ray misses (the other piece of each, every hull of which it clears) are no dip.
+#[test]
+fn a_pick_ray_meets_the_walls_through_their_nets() {
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let t = thread(walls, 1.0);
+        let depths = |z: f64| {
+            let hits = pick(
+                &t,
+                Point3::new(0.0, -5.0, z),
+                Vec3::new(0.0, 1.0, 0.0),
+                EntityKind::Face,
+                Length::from_mm(0.0),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{walls:?} {z}: {e:?}"));
+            for h in &hits {
+                let Entity::Face(f) = h.entity else {
+                    panic!("{walls:?} {z}: {h:?}")
+                };
+                assert!(h.distance == 0.0, "{walls:?} {z}: {h:?}");
+                assert!(
+                    matches!(t.face(f).unwrap().surface(), Surface::Procedural(_)),
+                    "{walls:?} {z}: {h:?}"
+                );
+            }
+            hits.iter().map(|h| h.depth).collect::<Vec<_>>()
+        };
+        let (a, b) = (depths(5.5), depths(-5.5));
+        let is = |d: &[f64], lo: f64| {
+            d.len() == 2 && (d[0] - lo).abs() < 1e-5 && (d[1] - lo - 1.0).abs() < 1e-5
+        };
+        assert!(
+            is(&a, 5.5) && is(&b, 6.5) || is(&a, 6.5) && is(&b, 5.5),
+            "{walls:?}: {a:?} {b:?}"
+        );
     }
 }
 

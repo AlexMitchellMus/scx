@@ -741,3 +741,76 @@ fn fins_out_of_radial_order_do_not_finish() {
         assert!(d.finish(&Document::default()).is_err(), "swap {swap:?}");
     }
 }
+
+/// XT12g: [`Proved::volume`] holds each primitive's closed-form volume, at the origin, tilted
+/// and far, and a generated cavity's volume (its lining counted negative), as the estimate
+/// at 1e-9 gives it within its error.
+#[test]
+fn the_proved_volume_holds_the_true_volume() {
+    use core::f64::consts::PI;
+    let doc = Document::default();
+    let holds = |b: &Brep, truth: f64, what: &str| {
+        let v = check(b).unwrap().volume();
+        assert!(
+            v.lo <= truth && truth <= v.hi,
+            "{what}: {truth} not in {v:?}"
+        );
+    };
+    for (i, f) in frames().iter().enumerate() {
+        let (r, h, rr) = (2.0, 3.0, 1.0);
+        holds(
+            &block(f, [mm(2.0), mm(3.0), mm(5.0)], &doc).unwrap().body,
+            30.0,
+            &format!("block {i}"),
+        );
+        holds(
+            &cylinder(f, mm(r), mm(h), &doc).unwrap().body,
+            PI * r * r * h,
+            &format!("cylinder {i}"),
+        );
+        holds(
+            &cone(f, [mm(r), mm(rr)], mm(h), &doc).unwrap().body,
+            PI * h * (r * r + r * rr + rr * rr) / 3.0,
+            &format!("frustum {i}"),
+        );
+        holds(
+            &sphere(f, mm(r), &doc).unwrap().body,
+            4.0 / 3.0 * PI * r * r * r,
+            &format!("sphere {i}"),
+        );
+        holds(
+            &torus(f, mm(3.0), mm(1.0), &doc).unwrap().body,
+            2.0 * PI * PI * 3.0,
+            &format!("torus {i}"),
+        );
+    }
+    for seed in 0..3 {
+        let g = kind(Kind::Cavity, seed, 1);
+        let e = volume(
+            &g,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut Scratch::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let v = check(&g).unwrap().volume();
+        assert!(
+            v.lo <= e.value + e.error && e.value - e.error <= v.hi,
+            "cavity {seed}: {e:?} not in {v:?}"
+        );
+        // The lining counts: the solid's volume is below its outer shell's alone.
+        let outer = g
+            .regions()
+            .find(|r| r.is_solid())
+            .and_then(|r| r.shells().next())
+            .unwrap();
+        let ow =
+            scx_mass::enclose_shell(&g, outer.id(), 1e-6, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+        assert!(
+            e.value + e.error < ow.lo,
+            "cavity {seed}: the lining was not counted"
+        );
+    }
+}

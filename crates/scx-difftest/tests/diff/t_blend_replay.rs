@@ -17,9 +17,11 @@
 //!   names unsupported;
 //! - `differs <what> <relative error>`: built, but off the closed form (or the contract).
 //!
-//! **The gate.** The test fails when a case lands lower than the file records (built, refused,
-//! unsupported, differs, in that order), when a recorded case is missing, or when a built case
-//! fails its truth. `SCX_BLESS_BLEND_REPLAY=1` rewrites the file. `SCX_BLEND_REPLAY_ONLY=text`
+//! **The gate.** The test fails when a case's line differs from the file's: it lands lower
+//! than the file records (built, refused, unsupported, differs, in that order), or higher, or
+//! at the same rank by another name (a rise is re-blessed, so the file is never stale and a
+//! later fall back to the old rank is caught); and when a recorded case is missing, or a
+//! built case fails its truth. `SCX_BLESS_BLEND_REPLAY=1` rewrites the file. `SCX_BLEND_REPLAY_ONLY=text`
 //! runs the cases whose ids hold `text`.
 //!
 //! This is the first slice of the pin's blend tests: the rest are listed in research 81 §60.
@@ -2639,6 +2641,144 @@ fn plate_arc_end(cs: &mut Vec<Case>) {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// The fin on the tube (`tangent_rollover.rs`, #19476 and #19505)
+
+/// The tube's radius, the Root rounds' radius, the fin's thickness and the height of its top.
+const TUBE: f64 = 10.0;
+const ROOT: f64 = 1.0;
+const FIN: f64 = 0.62;
+const FIN_TOP: f64 = 55.0;
+
+/// #19476's part with its fin at `y0`: a tube of radius [`TUBE`] and height 75 about z (its
+/// seam the ruling x = 10, y = 0) with a fin 6 long, [`FIN`] thick and [`FIN_TOP`] high on it
+/// at x = 9..15, its sides the planes y = `y0` and y = `y0` + [`FIN`], the fin's root rounded
+/// [`ROOT`] on both sides.
+fn tube_with_fin(y0: f64) -> Result<Brep, Out> {
+    let b = union(
+        &cyl([0.0; 3], TUBE, 75.0),
+        &bx([9.0, y0, 0.0], [6.0, FIN, FIN_TOP]),
+    );
+    let on_tube = |y: f64| [(TUBE * TUBE - y * y).sqrt(), y, 30.0];
+    let roots = edges_at(&b, &[on_tube(y0 + FIN), on_tube(y0)])?;
+    blend_body(&b, &[round(&roots, ROOT)], &BlendOptions::default()).map_err(|e| match e {
+        Ok(e) => landed(&e),
+        Err(o) => o,
+    })
+}
+
+/// One side of the fin (the plane y = `y`, its Root round's axis at y = `yc`): W, where the
+/// Root round's top arc meets the side's top edge; V, where that arc meets the tube; and W's
+/// distance from the tube's axis.
+fn fin_side(y: f64, yc: f64) -> ([f64; 2], [f64; 2], f64) {
+    let d = TUBE + ROOT;
+    let cx = (d * d - yc * yc).sqrt();
+    ([cx, y], [TUBE / d * cx, TUBE / d * yc], cx.hypot(y))
+}
+
+/// The volume the fin top's round `r` adds: the torus the ball sweeps about the tube's axis
+/// (its centre [`TUBE`] + r from the axis, r above the fin's top) over the fin top's face, cut
+/// flush with the fin's sides and the Root rounds continued upward. At distance p from the
+/// axis the torus stands r - sqrt(r^2 - (TUBE + r - p)^2) above the top, and the face spans
+/// the angle from one side to the other: on each side the Root round's arc up to W, then the
+/// side's line. With p = TUBE + r - r sin(phi) the integrand is smooth; Simpson's rule between
+/// the values of phi where a side's boundary passes W.
+fn fin_top_round_volume(y0: f64, r: f64) -> f64 {
+    let y1 = y0 + FIN;
+    let d = TUBE + ROOT;
+    let (_, _, wp) = fin_side(y1, y1 + ROOT);
+    let (_, _, wm) = fin_side(y0, y0 - ROOT);
+    let centre = |yc: f64| yc.atan2((d * d - yc * yc).sqrt());
+    let (ap, am) = (centre(y1 + ROOT), centre(y0 - ROOT));
+    let span = |p: f64| {
+        let delta = ((p * p + d * d - ROOT * ROOT) / (2.0 * d * p))
+            .min(1.0)
+            .acos();
+        let hi = if p < wp { ap - delta } else { (y1 / p).asin() };
+        let lo = if p < wm { am + delta } else { (y0 / p).asin() };
+        hi - lo
+    };
+    let f = |phi: f64| {
+        let p = TUBE + r - r * phi.sin();
+        r * (1.0 - phi.cos()) * p * span(p) * r * phi.cos()
+    };
+    let mut cuts = vec![0.0, PI / 2.0];
+    for w in [wp, wm] {
+        let s = (TUBE + r - w) / r;
+        if s > 0.0 && s < 1.0 {
+            cuts.push(s.asin());
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    let simpson = |a: f64, b: f64| {
+        let n = 4000;
+        let h = (b - a) / f64::from(n);
+        let inner: f64 = (1..n)
+            .map(|i| f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+            .sum();
+        (f(a) + f(b) + inner) * h / 3.0
+    };
+    cuts.windows(2).map(|w| simpson(w[0], w[1])).sum()
+}
+
+/// The fin top's round `r` on [`tube_with_fin`]`(y0)`, asked on the fin top's edge against the
+/// tube, judged against the input's volume plus [`fin_top_round_volume`] (or a refusal).
+fn fin_top_round(y0: f64, r: f64, refused: bool) -> Out {
+    go(|| {
+        let b = tube_with_fin(y0)?;
+        let y = y0 + 0.2;
+        let e = edge_at(&b, [(TUBE * TUBE - y * y).sqrt(), y, FIN_TOP])?;
+        let want = if refused {
+            Want::Refusal
+        } else {
+            let before = scx_volume(&b).map_err(|e| Out::Differs(format!("input_volume? {e}")))?;
+            let v = before + fin_top_round_volume(y0, r);
+            Want::Volume(v, 1e-6 / v)
+        };
+        Ok(blend(
+            &b,
+            &[round(&[e], r)],
+            &BlendOptions::default(),
+            &want,
+        ))
+    })
+}
+
+/// The `a_fin_top_*` tests of `tangent_rollover.rs`: the corner Roll-over's concave chain asked
+/// on its own (#19476), and its seam turn where the tube's seam lies in a fin side (#19505).
+fn fin_on_tube(cs: &mut Vec<Case>) {
+    let f = "tangent_rollover.rs";
+    let stays = "a_fin_top_round_that_stays_on_the_root_rounds_adds_the_closed_form";
+    for (y0, r) in [(-0.62, 0.5), (-0.62, 0.85), (-0.31, 0.85)] {
+        case(cs, format!("{f}::{stays}#{y0}_{r}"), move || {
+            fin_top_round(y0, r, false)
+        });
+    }
+    for (name, y0) in [
+        (
+            "a_fin_top_round_past_the_fin_s_sides_rolls_over_the_root_rounds",
+            -0.31,
+        ),
+        (
+            "a_fin_top_round_on_a_tube_with_its_seam_elsewhere_rolls_over_the_root_rounds",
+            2.0,
+        ),
+        (
+            "a_fin_top_round_whose_seam_lies_in_the_fin_s_side_rolls_over_the_root_rounds",
+            -0.62,
+        ),
+    ] {
+        case(cs, format!("{f}::{name}"), move || {
+            fin_top_round(y0, 1.0, false)
+        });
+    }
+    case(
+        cs,
+        format!("{f}::a_fin_top_round_whose_seam_lies_in_the_fin_s_side_stays_refused_at_0_93"),
+        || fin_top_round(-0.62, 0.93, true),
+    );
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cs = Vec::new();
     blend_rs(&mut cs);
@@ -2654,6 +2794,7 @@ fn all_cases() -> Vec<Case> {
     walls(&mut cs);
     hollow(&mut cs);
     boss_rounds(&mut cs);
+    fin_on_tube(&mut cs);
     ends_and_joins(&mut cs);
     plate_arc_end(&mut cs);
     cs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -2728,12 +2869,25 @@ fn blend_replay_progress() {
         std::fs::write(COUNT_FILE, &text).unwrap();
         return;
     }
-    let was: BTreeMap<String, u8> = COUNT.lines().filter_map(parse_rank).collect();
+    let was: BTreeMap<String, (u8, &str)> = COUNT
+        .lines()
+        .filter_map(|l| {
+            let (id, rank) = parse_rank(l)?;
+            Some((id, (rank, l.split_once(' ')?.1)))
+        })
+        .collect();
     let mut bad = Vec::new();
     for (id, o) in &rows {
+        let now = o.line();
         match was.get(id) {
-            None => bad.push(format!("{id}: not in the count file ({})", o.line())),
-            Some(r) if o.rank() < *r => bad.push(format!("{id}: fell to {}", o.line())),
+            None => bad.push(format!("{id}: not in the count file ({now})")),
+            Some((r, _)) if o.rank() < *r => bad.push(format!("{id}: fell to {now}")),
+            // strict (row BL38c): a rise or a new name is a change the file must record, so
+            // a stale row cannot hide a later fall to its recorded rank
+            Some((r, line)) if *line != now => {
+                let how = if o.rank() > *r { "rose" } else { "changed" };
+                bad.push(format!("{id}: {how} to {now} from {line} (re-bless)"));
+            }
             _ => {}
         }
     }
