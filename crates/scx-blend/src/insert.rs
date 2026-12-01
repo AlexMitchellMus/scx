@@ -1221,6 +1221,7 @@ fn once_routed(
         gone: Vec::new(),
         collapsed: Vec::new(),
         rings: Vec::new(),
+        handed: Vec::new(),
         stop: cx.stop,
     };
     ins.all(&all, &extra, &setbacks, tol, budget, &mut made, &mut filled)?;
@@ -1405,6 +1406,9 @@ struct Insert<'a> {
     /// Each support of a whole-circle rail, one piece (row `BL57`): it may be left a ring
     /// of no width, between the rail and its other closed edge.
     rings: Vec<FaceId>,
+    /// Each rail piece past a same-surface edge at a plain join, with the face across it
+    /// (row `BL9o`).
+    handed: Vec<(FaceId, (EdgeId, Curve2, Extent1d))>,
     stop: &'a Stop,
 }
 
@@ -1560,6 +1564,10 @@ impl Insert<'_> {
         }
         for (x, w, v) in self.rolls.reends() {
             self.reend(x, w, v, budget)?;
+        }
+        // a rail piece handed across a same-surface edge closes its face's gap (row BL9o)
+        for (face, piece) in core::mem::take(&mut self.handed) {
+            self.close_gap_with(face, &[piece])?;
         }
         // a split closed rail starts where the edge before it now ends
         for (face, pieces) in core::mem::take(&mut self.splits) {
@@ -1761,6 +1769,10 @@ impl Insert<'_> {
                     news.push(new);
                     slot.push((id, [v0, v1], piece));
                 }
+                let handed = crate::handoff::split_off(
+                    self.draft, self.plan, *ends, r, &mut news, slot, self.reach,
+                );
+                self.handed.extend(handed);
                 if news.len() > 1 && !closed {
                     chained.push(r.face());
                 } else if news.len() > 1 {

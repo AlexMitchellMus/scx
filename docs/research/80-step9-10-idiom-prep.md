@@ -9684,3 +9684,90 @@ BL52c's closing piece is wired through trace, net, geometry and insert. Its accu
 1. Two rounds vanishing at one vertex (equal-tube-tee): their rails meet at one point from two faces.
 2. The run-out end at the pegs' and edge-tangent's vertex 2 (BL10).
 3. A committed forward check: the measurement above runs only in a local patch.
+## BL9o as built (12-01)
+
+**Built.** At a plain join, a rail can leave its face across the join vertex's other edge `x`
+before the join. If `x` parts two faces of one surface (flange-ledge#20: edge 9 splits the
+housing cylinder into faces 3 and 4), the rail now runs on to the join on the face across `x`.
+The new module is `crates/scx-blend/src/handoff.rs`:
+- `extend` runs in geom, before the ends are read. It finds the rail that ends `Boundary` while
+  the other ends `Join`, and the edge `x` in the corner's `others()` that ends at the vertex,
+  has fins `{own, g}` and has the same surface on both faces. It then extends that rail's run
+  to the join parameter, but only after a proof (below). If such an edge exists and the proof
+  fails, it refuses with the new `GeomError::HandOff { edge, face }` (`geom_hand_off`).
+- `split_off` runs in insert's `rails`. The rail is cut where `x` crosses it (BL33b's
+  `crossings`). The piece past the cut comes out of the own face's uses and is recorded in the
+  new `Insert::handed` field. In `all`, before the split rails reconnect, it is closed into
+  `g`'s loop with `close_gap_with`. The pcurve is the rail's own support uv, since the surface
+  is the same; `fit_face` shifts it by periods.
+
+The call sites are one line each: geom `face()`, insert `rails`, and the loop in `all`. Neither
+call site is in trace.rs.
+
+**The pin.** `fillet_geom/p2.rs` `calc_rail_int_edgeuse_with_solvers` keeps searching for the
+side edge across a vertex, stepping from face to face (`side_edgeuse_across_rolled_edge`,
+`side_edgeuse_across_seam_vertex`, bounded by `SIDE_EDGE_CHAIN_STEPS`). The idea is kept: the
+rail belongs to the next face across a shared vertex. The pin's form is left. It walks a
+use-chain with a step cap and has no proof. Here the trace's certified rail cells decide.
+
+**Proof (Certified).** The region is from the join parameter to the far side of the trace's
+bracket. Each span cell of the rail over that region is wrapped by periods to the face's uv box
+and must be one of:
+- `Inside` g;
+- within the bracket, `Inside` the own face;
+- `Near` with its surface box (`box_over`) within reach of `x`'s box and clear of `x`'s end
+  vertices.
+
+An undecided cell is halved on the exact rail (`station_from`, `rail_knot`, `rail_cells`), at
+most 10 times. Spans must cover the region. Together with the trace's proof up to the bracket,
+this places every rail point in the own face, in `g`, or on `x` away from its ends.
+
+**Decision (proposed ruling): refuse rather than fall back when the proof fails.**
+- For: the old path always leaves a gap in `g` between the join rib's foot and the rail's
+  crossing. On #20 that gap gave `blend_loop` once BL7p's cut was present, so no correct body
+  comes from the old path in this configuration.
+- Against: a call that builds today by some other route would turn into a refusal.
+- Adversarial check: the full fillets and replay corpora show no call reaching `geom_hand_off`
+  and no built call changed.
+
+**Decision (proposed ruling): re-land the held BL7p commit a4220226 here.** It is applied with
+`round_cut` and `round_cuts` taking the round's uv box `re`.
+- For: #20 needs it to reach v8 at all. BL33b's `crossings` fixed the v9 and v10 Join defect it
+  was held for. #20 now builds to its truth.
+- Against: it touches scx-ssi `zeros.rs`, so the dependent full suites must pass (see the
+  checks).
+- It also moves 5 calls from `geom_rib_needs_general` to `geom_rib_trace`. Both are refused, and
+  the move is a more specific cause:
+  - 16654#16;
+  - 2708#3;
+  - 4143#3;
+  - every-block-cylinder-crease#3;
+  - report-peg-front#3.
+
+**Counts.**
+- t_fillets: `report-round-branch-tube-under-flange-ledge#20` went from `unsupported
+  geom_rib_needs_general` to `built [truth]`, V=264541.685255 against a truth of 264541.685039
+  (relative 8e-10). The 5 cause moves above. Nothing else changed. `fillets_count.txt` is
+  re-blessed.
+- t_blend_replay: unchanged. 167 built; every outcome line is identical.
+- bbench `--no-pin fillet chamfer`: unchanged. Chamfer 27/0/0; fillet 32/6/0.
+
+**Work.** On the 174 calls built both before and after, the w= sum is 362358 before and 362358
+after: none changed. The new #20 build costs w=21579. The proof's cost lies only on calls where
+the hand-off applies.
+
+**Tests.** No test was removed or weakened. a4220226 adds
+`a_slanted_end_face_cuts_a_conic_net_on_its_wall` (tests/geom.rs). The truth test for the
+hand-off is the corpus row #20, `built [truth]` against its truth volume, now blessed.
+
+**Open.**
+- A unit test that builds a split-cylinder join outside the corpus.
+- The same-surface test is `Surface` equality. A face pair with equal geometry stored under
+  different frames is not handed off; it is refused, or keeps the old path.
+- That the cut is unique rests on BL33b's `crossing` grid (32 samples).
+- A hand-off across more than one edge (a chain of faces) is not handled. The pin walks up to
+  `SIDE_EDGE_CHAIN_STEPS`.
+
+**Sources.** The pin's `fillet_geom/p2.rs`, read for the method. Our trace's `wrap` and the
+`side_of_cell` certificate. No other kernel was consulted: the case is a topology hand-off
+inside our certified trace, and the pin's walk was the only prior art needed.
