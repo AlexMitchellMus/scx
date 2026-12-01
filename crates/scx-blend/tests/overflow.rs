@@ -11,7 +11,7 @@
 //! contract. A round too wide for both its faces is refused by name. A rail leaving partway
 //! runs on and is trimmed at the crease (row `BL36c`): a narrowing cap's round and a pocket's
 //! rim chamfer and round, mitred at its corners, against their closed forms; a concave one
-//! is refused by name.
+//! is refused by name. A wall written as NURBS planes is trimmed the same (row `BL16n`).
 
 #![allow(
     clippy::unwrap_used,
@@ -21,6 +21,7 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -29,6 +30,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -264,6 +266,66 @@ fn a_round_wider_than_its_wall_is_trimmed_at_the_crease() {
         ],
         10.0,
     );
+    let e = edge_at(&body, p(0.0, 5.0, 5.0));
+    let got = run(&body, e, 2.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let lost = 10.0 * (2.0 - 2.0 * PI / 3.0 + 3.0_f64.sqrt() / 2.0);
+    close(vol(out), 110.0 - lost);
+    for m in &got.made {
+        let Surface::Cylinder(c) = out.face(m.face()).unwrap().surface() else {
+            panic!("{:?}", out.face(m.face()).unwrap().surface());
+        };
+        close(c.radius().mm(), 2.0);
+    }
+}
+
+/// `body` with the plane faces through `q` written as the degree-1 NURBS surfaces of their
+/// planes over a wide uv box (as a loft writes its flat walls), their pcurves fitted.
+fn written_as_nurbs(body: &Brep, q: Point3) -> Brep {
+    let doc = Document::default();
+    let mut draft = body.edit();
+    let over = Extent2d::from_bounds(-50.0, -50.0, 50.0, 50.0).unwrap();
+    for f in body.faces() {
+        let Surface::Plane(plane) = f.surface() else {
+            continue;
+        };
+        if (q - plane.frame().origin()).dot(*plane.frame().z()).abs() > 1e-9 {
+            continue;
+        }
+        let nurbs = Surface::Nurbs(Arc::new(plane.to_nurbs(&over).unwrap()));
+        draft.edit_face(f.id(), |r| r.surface = nurbs).unwrap();
+        draft
+            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+#[test]
+fn a_round_wider_than_a_wall_written_as_nurbs_is_trimmed_at_the_crease() {
+    // the L wall above with the edge's two faces NURBS surfaces that are planes (row BL16n,
+    // the corpus's 1080 lofted basins): each is proved its plane and put on it, and the
+    // round takes the same `2 - 2 pi/3 + sqrt(3)/2` per length
+    let body = written_as_nurbs(
+        &prism(
+            &[
+                [0.0, 0.0],
+                [4.0, 0.0],
+                [4.0, 2.0],
+                [1.0, 2.0],
+                [1.0, 5.0],
+                [0.0, 5.0],
+            ],
+            10.0,
+        ),
+        p(0.0, 5.0, 5.0),
+    );
+    let nurbs = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .count();
+    assert_eq!(nurbs, 2);
     let e = edge_at(&body, p(0.0, 5.0, 5.0));
     let got = run(&body, e, 2.0).unwrap();
     let out = &got.done.body;
