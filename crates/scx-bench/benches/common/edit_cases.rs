@@ -1710,6 +1710,55 @@ mod tests {
 
     /// The seamed bases of CO34 build, and their rim round is two torus faces (the seam of the
     /// turned part is off the other part's, so the rim is two edges), as the descriptions say.
+    /// The seamed rounds deleted (`CO34b`) give the unrounded union of the two parts: its
+    /// closed-form volume and area, each to 1e-9.
+    #[test]
+    fn the_seamed_rounds_deleted_give_the_unrounded_union() {
+        let frustum = |r0: f64, r1: f64, h: f64| {
+            (
+                PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1),
+                PI * (r0 + r1) * (h * h + (r0 - r1) * (r0 - r1)).sqrt(),
+            )
+        };
+        let (lo, lo_side) = frustum(3.0, 5.0, 4.0);
+        let (hi, hi_side) = frustum(5.0, 2.0, 4.0);
+        let cases = [
+            // a cylinder (r 4, h 6) under the cap of height 2 of a ball of radius 5
+            (
+                "edit/domed-post-cap-turned-rounds-deleted",
+                PI * 16.0 * 6.0 + PI * 4.0 * (15.0 - 2.0) / 3.0,
+                PI * (16.0 + 48.0 + 20.0),
+            ),
+            (
+                "edit/double-frustum-turned-rounds-deleted",
+                lo + hi,
+                PI * (9.0 + 4.0) + lo_side + hi_side,
+            ),
+            // a cylinder (r 5, h 6) under the upper frustum
+            (
+                "edit/turned-post-cone-turned-rounds-deleted",
+                PI * 25.0 * 6.0 + hi,
+                PI * (25.0 + 60.0 + 4.0) + hi_side,
+            ),
+        ];
+        for (id, vol, area) in cases {
+            let Some(Lookup::Case(case)) = lookup(id) else {
+                panic!("{id}: no recipe");
+            };
+            let body = scx_run(&case).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let acc = scx_mass::RelAccuracy::new(1e-12).expect("accuracy");
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let v = scx_mass::volume(&body, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+                .expect(id)
+                .value;
+            let a = scx_mass::area(&body, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+                .expect(id)
+                .value;
+            assert!((v - vol).abs() <= 1e-9 * vol, "{id}: volume {v} != {vol}");
+            assert!((a - area).abs() <= 1e-9 * area, "{id}: area {a} != {area}");
+        }
+    }
+
     #[test]
     fn the_seamed_bases_have_a_round_of_two_faces() {
         for id in [

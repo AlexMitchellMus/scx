@@ -473,14 +473,17 @@ fn is_circle(segments: &[Segment]) -> bool {
 }
 
 /// The sections matched one to one (the [module](self)'s rules), each with the same number of
-/// pieces, piece `j` of each bounding wall `j`.
+/// pieces, piece `j` of each bounding wall `j`. `apex` is a point the loft runs on to after
+/// the last section (a collapsed section, task `CO32b`): with one section only, the first
+/// normal is turned toward it.
 pub(super) fn matched(
     sections: &[Section],
+    apex: Option<Point3>,
     res: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Placed>, LoftError> {
-    if sections.len() < 2 {
+    if sections.len() + usize::from(apex.is_some()) < 2 {
         return Err(LoftError::Refused(LoftRefusal::TooFewSections {
             count: sections.len(),
         }));
@@ -495,8 +498,11 @@ pub(super) fn matched(
         let (_, c) = area_centroid(&own);
         middles.push(s.frame.origin() + *s.frame.x() * c.x + *s.frame.y() * c.y);
     }
-    let (Some(first), Some(&m0), Some(&m1)) = (sections.first(), middles.first(), middles.get(1))
-    else {
+    let (Some(first), Some(&m0), Some(m1)) = (
+        sections.first(),
+        middles.first(),
+        middles.get(1).copied().or(apex),
+    ) else {
         return Err(LoftError::Defect(LoftDefect::Matching));
     };
     let z0 = *first.frame.z();

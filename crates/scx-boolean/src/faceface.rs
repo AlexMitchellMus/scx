@@ -2272,6 +2272,82 @@ pub(crate) fn circle_on_arc(
     start + len <= interval.max() + slack
 }
 
+/// The piece of the line `curve` over `t` with its one open end carried to the nearest
+/// point on the edge beyond it (in `cuts`), when the gap between them lies on one straight
+/// boundary edge of `of`: both gap ends within coincidence of that edge, inside it. A segment's
+/// distance to a line is convex along it and its foot runs between the ends' feet, so the whole
+/// gap is within coincidence of the edge and on the face's closure (`MR1o`: a far
+/// `cube-turned-a-hair`, where the window and the crossing differ by the input's rounding over
+/// the angle). `None` for any other curve or edge, or no such point.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn bridged(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: Of<'_>,
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<usize>; 2],
+    cuts: &[(f64, usize)],
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Extent1d, [usize; 2])>, BooleanError> {
+    let Curve::Line(_) = curve else {
+        return Ok(None);
+    };
+    // The open end, and the nearest point beyond it.
+    let (open, beyond) = match ends {
+        [Some(_), None] => (
+            t.max(),
+            cuts.iter()
+                .filter(|c| c.0 > t.max())
+                .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1))),
+        ),
+        [None, Some(_)] => (
+            t.min(),
+            cuts.iter()
+                .filter(|c| c.0 < t.min())
+                .max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1))),
+        ),
+        _ => return Ok(None),
+    };
+    let Some(&(at, i)) = beyond else {
+        return Ok(None);
+    };
+    let on = |p: Point3, budget: &mut Budget| -> Result<Vec<EdgeId>, BooleanError> {
+        Ok(match place(ops, ix, of, p, acc, Want::All, budget, stop)? {
+            Place::Boundary(edges) => edges.into_iter().map(|(e, _)| e).collect(),
+            _ => Vec::new(),
+        })
+    };
+    let first = on(curve.point(open), budget)?;
+    if first.is_empty() {
+        return Ok(None);
+    }
+    let second = on(curve.point(at), budget)?;
+    let body = ops.of(of.side);
+    let straight = first.iter().any(|e| {
+        second.contains(e)
+            && body.edge(*e).is_some_and(|ed| {
+                matches!(
+                    ed.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            })
+    });
+    if !straight {
+        return Ok(None);
+    }
+    Ok(match ends {
+        [Some(j), None] => Extent1d::new(t.min(), at).map(|t| (t, [j, i])),
+        [None, Some(j)] => Extent1d::new(at, t.max()).map(|t| (t, [i, j])),
+        _ => None,
+    })
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
@@ -2301,20 +2377,23 @@ fn lying(
     let lo = span.t.min();
     let hi = span.t.max();
     // The points on the edge: inside it by parameter, and at its ends.
-    let mut cuts: Vec<(f64, usize)> = ix
-        .edges
-        .get(k)
-        .and_then(|m| m.get(&span.edge))
-        .into_iter()
-        .flatten()
-        .copied()
-        .collect();
-    let ends = ed.ends();
-    for (v, t) in ends.into_iter().zip([interval.min(), interval.max()]) {
-        if let Some(&i) = ix.vertices.get(k).and_then(|m| m.get(&v)) {
-            cuts.push((t, i));
+    let edge_points = || {
+        let mut cuts: Vec<(f64, usize)> = ix
+            .edges
+            .get(k)
+            .and_then(|m| m.get(&span.edge))
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        for (v, t) in ed.ends().into_iter().zip([interval.min(), interval.max()]) {
+            if let Some(&i) = ix.vertices.get(k).and_then(|m| m.get(&v)) {
+                cuts.push((t, i));
+            }
         }
-    }
+        cuts
+    };
+    let mut cuts = edge_points();
     // A closed curve's span may be read a period away from the edge's interval (stage 2
     // takes it in the face's surface box): each point is also a cut a whole number of
     // periods away, where that falls in the span.
@@ -2384,6 +2463,31 @@ fn lying(
             if let Some(e) = along
                 && on_edge(ops, ix, of[0], curve, t, e, reach, worst, budget, stop)?
             {
+                continue;
+            }
+            // An open end where the window cut a line crossing a straight boundary edge at a
+            // small angle: the crossing the merge holds may lie beyond it by rounding over
+            // the angle. The gap to it on that edge bridges the piece to it.
+            if let Some((t, ends)) = bridged(
+                ops,
+                ix,
+                of[0],
+                curve,
+                t,
+                ends,
+                &edge_points(),
+                worst,
+                budget,
+                stop,
+            )? {
+                out.push(Lying {
+                    side,
+                    edge: span.edge,
+                    face: span.face,
+                    t,
+                    along,
+                    ends,
+                });
                 continue;
             }
             return Err(BooleanError::Defect(BooleanDefect::LooseSpan {
