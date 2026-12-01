@@ -141,6 +141,7 @@ pub(crate) fn piece(
         scale,
         vanish: [None, None],
         entry: None,
+        past: [false, false],
     };
 
     // the first station: the same ball as the run's (the round is tangent to the face it
@@ -234,6 +235,7 @@ pub(crate) fn piece(
         exact,
         closed: None,
         closes: [None, None],
+        past: [false; 2],
     }))
 }
 
