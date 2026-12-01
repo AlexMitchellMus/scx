@@ -77,7 +77,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::UvDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -1984,6 +1984,7 @@ impl Insert<'_> {
                 }
                 let over = r.over();
                 let bound = match backward_of(f) {
+                    _ if f.far_sampled() => far_sampled_bound(r.bound()),
                     Some(back) => backward_bound(r.bound(), back),
                     None => use_bound(r.bound(), tol),
                 }
@@ -4493,6 +4494,21 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
             method: Method::Krawczyk,
             reads: Reads::NONE,
         }),
+    })))
+}
+
+/// The recorded accuracy of a use on a far net whose certificate stopped at the bisection
+/// floor (row `MR1z`): `sampled` is what the net's samples and the trace measured, not a bound,
+/// so the record is [`Basis::Sampled`], kept even within the tolerance so the body says
+/// what it owes.
+fn far_sampled_bound(sampled: Option<f64>) -> Result<Option<Arc<Recorded>>, Uncertified> {
+    let s = sampled.ok_or(Uncertified)?;
+    let acc = Accuracy::new(Length::from_mm(s.max(f64::EPSILON))).ok_or(Uncertified)?;
+    Ok(Some(Arc::new(Recorded {
+        acc,
+        basis: Basis::Sampled {
+            owed: Owed::FarNetSpan,
+        },
     })))
 }
 

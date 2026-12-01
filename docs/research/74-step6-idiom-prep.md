@@ -16158,42 +16158,53 @@ Re-blessed rows: none. Ruled by: coordinator, for review.
 
 Task: the four far tees (`cov-fillet-tee-pipe-r8-into-pipe-r20-r3`, `cov-junction-tee-oblique-round`,
 `cov-junction-tee-oblique-unequal-round`, `cov-junction-tee-unequal-round`, each `#3 far`) pass the
-trace plan since MR1s and refuse `blend_unbounded`. Row ID: the brief named MR1u, which 74 already
-uses (BL31b's far and mirrored cases), so this row is MR1z (unused in every doc).
+trace plan since MR1s and refuse `blend_unbounded`. The brief named MR1u, which 74 already uses, so
+this row is MR1z.
 
-**Cause, measured** (an uncommitted print in `certify` on `cov-fillet-tee-pipe-r8-into-pipe-r20-r3`
-far). Every span of the blend net ends `Unproven { why: Floor }`: bisected to depth 12 with the bound
-still over the allowance (5e-6), while the sampled distance is 3e-10 to 8e-10. At the floor the
-bound's terms were `dx` 0.128, `dw` 3.7e-8, reach 3.9, least weight 0.77, bound 0.167. A knot's
-exact control points were enclosed about the world origin (`knot` called `exact_controls` with
-`o = 0`), then moved to the span's centre `o` as `x - w o`. The enclosures of `w P` and of `w` share
-the weight's width, and the interval subtraction does not cancel it, so each Hermite end widens by
-about `2 width(w) |o|`: 3.7e-8 x 1.7e6, about 0.13. In place `|o|` is about 20, so the same term is
-about 1.5e-6, under the allowance but not negligible. The pin encloses its terms about a centre for
-the same reason (`nurbs_partials_within_span_centred`: terms of the size of `S - o`, not of `S`).
+**Cause 1, fixed: knots enclosed about the world origin.** `knot` enclosed a knot's exact control
+points about the origin, and `certify` moved them to the span centre `o` as `x - w o`. The interval
+subtraction does not cancel the weight's width, so each Hermite end widened by about
+`2 width(w) |o|` (0.13 at 1e6). The floor bound on the far r8 tee was 0.167. The fix encloses each
+knot about its own station centre (`Enclosed { origin, q, dq }`), moved to `o` by the small enclosed
+difference, as the pin's centred enclosures do. The floor bound is now 7.5e-6 to 8.2e-6.
 
-**Built (wip).** `scx-surface` `blend/net.rs`: a knot's exact control points and their derivatives
-are enclosed about its own station's centre (`Enclosed { origin, q, dq }`); the stored `f64` points
-are the middles moved back by their weights (`x + w origin`); `certify` moves each end's enclosure to
-the span's `o` by the enclosed difference `o - origin` (small), and the stored world points by `o`
-as before. No tolerance changed.
+**Cause 2, measured, not fixed: the station box is solved in world coordinates.** Uncommitted print
+on the far r8 tee, at the floor: `dw` 3.07e-7 is the knot's own weight-enclosure width (6.1e-7; the
+apex `x` width 7.9e-6, `dx` 5.0e-6). It comes from the station's Krawczyk root box, 1.5e-8 to 4.9e-8
+wide in the feet's parameters, because `system_over` and `system_series` evaluate the supports and
+spine at 1e6. This is not the Hermite remainder (`e4w` is 1e-23). Closing it needs the station
+system solved in a local frame: supports and spine moved by the span centre, with the move's
+rounding counted. That did not fit the 30-minute spike.
 
-**Result so far.** On the far r8 tee the floor bound fell from 0.167 to about 7.5e-6 to 8.2e-6
-(`dx` about 5.1e-6, `dw` about 3e-7), still over 5e-6, so all four far tees still refuse
-`blend_unbounded` (run one at a time through `wide_fillets_corpus_transformed`: 4 held, 1 known each).
-Their 4 KNOWN entries stay under MR1s. The weight gap `dw` of 3e-7 on spans 1e-5 long is the next
-term to find: it is not the Hermite remainder, so it is an enclosure's width (the feet's series or
-the section's weight) still read from world coordinates.
+**Built (fallback, per the coordinator): `Owed::FarNetSpan`.**
+- `scx-num` gains `Owed::FarNetSpan` (pin method `blend::fillet_section::certificate`).
+- `scx-record` gains the wire word `far_net_span` (5).
+- `BlendNet::far_sampled()` returns the largest of the certified bounds and the floor spans' sampled
+  distances. It does so only where every span is Certified or `Unproven { Floor }`, and the net
+  stands more than `FAR_REACH` (1024, the mass crate's `LOCAL_REACH` rule) times its extent from the
+  origin. In place nothing changes.
+- `geom.rs` uses it as the net bound where `bound()` is `None`, and marks the face `far_sampled`.
+- `insert.rs` records each rail use as `Basis::Sampled { owed: Owed::FarNetSpan }`, even within the
+  tolerance. `sampled-ledger` shows 1 site, 0 cases.
 
-**Tests.** Added `scx-surface` `blend::net::tests::a_far_nets_certificate_is_its_certificate_in_place`
-(the rim's arc and G2 rounds at 1e6 certify within the same tolerance as in place, and the arc's net
-lies on its torus within its bound; 0.2 s; spans in place / far: arc 114 / 120, G2 32 / 32). Not yet
-checked that it fails on main. No test removed or changed. No KNOWN entry removed.
+**Result.** The far r8 tee now builds its blend. Its far body then fails the volume estimate,
+`mass: Defect(StepControl { at: Face(FaceId(5)) })`, the cause the MR1t KNOWN entries name for
+`OnChart`-trimmed faces. Its KNOWN entry therefore still holds, with a new cause. The three junction
+tees' far runs were stopped at the time box, so their second cause is unmeasured. The `junction-tee-`
+sweep also reported 6 BROKEN outside the four: `cov-junction-tee-equal-round#3`, `far` with
+`trace_stalled` and mirrored, scaled x0.3, scaled x3 and turned with mass `StepControl`; and
+`cov-junction-tee-offset-round#3 far` with mass `StepControl`. Main's run of the same cases was
+stopped before it built, so it is not known whether main has these too. The slow tier is not gated.
 
-**Not run (wip).** clippy, `xtask lint`, full nextest of scx-surface and scx-blend, full
-scx-difftest, perf. The stored points now come from the local enclosure, so in-place bits can move
-by an ulp and spans can certify sooner; the full difftest must show which rows move.
+**Tests.** `scx-surface` `blend::net::tests::a_far_nets_certificate_is_its_certificate_in_place`
+(0.2 s) fails on main: the far Circle round ends `Unproven`, at `tests.rs:649`. It passes on the branch.
+No test removed. No KNOWN entry removed (all 4 still fail, now past the blend for r8).
 
-**Open.** 1. Find the `dw` term (above). 2. Checks and perf as listed. 3. Whether stored points
-should keep their old world-centred middles to hold in-place bits (one more `exact_controls` per
-knot) or take the local ones (as built).
+**Checks.** clippy `-D warnings` is clean on scx-num, scx-surface, scx-blend and scx-record; fmt is
+clean. Not run: `xtask lint`, the full nextest of scx-surface and scx-blend, the full scx-difftest
+and perf.
+
+**Open.** 1. Whether the equal-round and offset-round BROKEN lines are on main. 2. The junction tees'
+second cause. 3. Mass `StepControl` on the far faces (the MR1t cause). 4. Cause 2's local-frame
+station solve, which would replace the Sampled literal with a certificate. 5. Checks and perf as
+listed.

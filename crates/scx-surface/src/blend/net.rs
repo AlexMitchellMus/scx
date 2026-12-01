@@ -111,6 +111,11 @@ const MAX_DEPTH: usize = 12;
 const SAMPLE_U: [f64; 3] = [0.25, 0.5, 0.75];
 const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
+/// How many times its own extent a net must stand from the origin to count as far
+/// ([`BlendNet::far_sampled`]): the mass crate's rule for moving a net face to its own
+/// origin (74 `MR1t`), so the two agree on which nets are far.
+pub const FAR_REACH: f64 = 1024.0;
+
 /// Why a span's certificate was not reached ([`SpanProof::Unproven`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -383,7 +388,7 @@ impl Layout {
 /// A homogeneous control point `(w P, w)`.
 type Hom<T> = [T; 4];
 /// A knot's control points and their derivatives along `t`, enclosed about the knot's
-/// own origin (row MR1z): its station's centre, so neither carries the rounding of a far
+/// own origin (row `MR1z`): its station's centre, so neither carries the rounding of a far
 /// coordinate through the weights' enclosure.
 #[derive(Debug, Clone, PartialEq)]
 struct Enclosed {
@@ -771,7 +776,7 @@ fn knot(blend: &Blend, layout: Layout, t: f64, memo: &mut SectionMemo) -> Result
     let s = station::solve(blend, t).map_err(NetError::Station)?;
     let x = station_x(&s);
     let ts = Ivl::from(t);
-    // enclosed about the station's centre (row MR1z): an enclosure about the world's origin
+    // enclosed about the station's centre (row `MR1z`): an enclosure about the world's origin
     // carries each weight's width times the distance, so far out it is wider than any
     // allowance; the stored points are the middles moved back by their weights
     let origin = s.centre() - Point3::ORIGIN;
@@ -1828,6 +1833,48 @@ impl BlendNet {
                 _ => None,
             })
             .reduce(f64::max)
+    }
+
+    /// Where the net stands far out ([`FAR_REACH`] times its extent from the origin) and
+    /// every span is certified or stopped at the bisection floor ([`Undecided::Floor`]), at
+    /// least one: the largest of the certified bounds and the floor spans' sampled
+    /// distances. Not a bound (row `MR1z`): far out the knots' station boxes carry the
+    /// world's rounding, which the floor cannot halve, so the caller records it as sampled
+    /// (`Owed::FarNetSpan`). `None` in place, or where any span stopped for another cause.
+    #[must_use]
+    pub fn far_sampled(&self) -> Option<f64> {
+        let mut most = 0.0_f64;
+        let mut floor = false;
+        for s in &self.spans {
+            match s.proof {
+                SpanProof::Certified { bound } => most = most.max(bound),
+                SpanProof::Unproven {
+                    sampled,
+                    why: Undecided::Floor,
+                } if sampled.is_finite() => {
+                    floor = true;
+                    most = most.max(sampled);
+                }
+                _ => return None,
+            }
+        }
+        (floor && self.is_far()).then_some(most)
+    }
+
+    /// Whether the net's control points stand more than [`FAR_REACH`] times their extent
+    /// from the origin: where their world coordinates round at a size the net's own does
+    /// not explain.
+    fn is_far(&self) -> bool {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in self.net.points().points() {
+            for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
+                *l = l.min(*x);
+                *h = h.max(*x);
+            }
+        }
+        let extent = lo.iter().zip(&hi).fold(0.0_f64, |m, (l, h)| m.max(h - l));
+        let reach = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
+        extent.is_finite() && extent > 0.0 && reach.is_finite() && reach > FAR_REACH * extent
     }
 
     /// The first unproven span's cause, `None` when every span is certified.
