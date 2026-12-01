@@ -48,6 +48,8 @@ fn main() {
     }
     for (name, run) in RECORDERS {
         if names.is_empty() || names.iter().any(|n| n == name) {
+            // Only reported, never part of a record.
+            #[allow(clippy::disallowed_types)]
             let t = std::time::Instant::now();
             run();
             println!("record {name}: {:.1} s", t.elapsed().as_secs_f64());

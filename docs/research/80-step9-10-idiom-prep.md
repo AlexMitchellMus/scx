@@ -14603,3 +14603,156 @@ The rest of the old path moved unchanged into `traced_here`.
 
 Open: higher-order closed-form spans, so that the node case's branches are sparse too.
 
+
+## QK10 as built (12-01)
+
+**ID.** The brief named this task QK7, but research 87 already uses QK7 ("Surface approximation:
+rank cheaply, certify at the end"), and QK8 and QK9 too. It is QK10 here.
+
+**What.** The pin's answers for the four slowest pin-calling suites are recorded, and the tests read
+only the records. A new workspace package, `crates/scx-pin-record` (outside default-members, like
+scx-difftest), is the one place that runs the pin for those answers. Its example `record` builds the
+difftest's own sources with `cfg(scx_pin_recorder)`, which switches on each test's pin side, and
+writes the record files beside the count files:
+
+| Recorder | Test | Record file | Rows |
+|---|---|---|---|
+| `booleans` | `t_booleans::booleans_corpus_progress` | `booleans_pin.txt` | 363 |
+| `fillets` | `t_fillets::fillets_corpus_progress` | `fillets_pin.txt` | 307 |
+| `slice` | `t_slice::t_slice` | `slice_pin.txt` (QK5's, re-keyed) | 68 |
+| `offset` | `t_offset_replay::offset_replay` | `offset_pin.txt` (QK5's, re-keyed) | 98 |
+
+`cargo run -p scx-pin-record --example record` runs every recorder; `-- booleans slice` runs those;
+`--all` rewrites every row. The test binary has no live path and no `SCX_RECORD_PIN` any more: the
+pin side of these four files is `#[cfg(scx_pin_recorder)]` and is not compiled into it.
+
+**Key.** The file's header is `# pin <commit> driver <hash>`. The driver hash is FNV-1a over the
+test file's regions between `// pin driver: begin` and `// pin driver: end` lines (the pin side,
+the input hash, the encoder and the `record` function), or the whole file when it marks none. Each
+row is `<case> <input hash> <answer>`, as in QK5. The input hash covers what the pin is given:
+`t_booleans` the key, op, kind and operand tree; `t_fillets` the op, its parameters, the trusted
+flag and the record path; `t_slice` and `t_offset_replay` as in QK5.
+
+**Failing.** A header with another pin commit, or with another driver hash, fails the test before
+any case runs. The message says which (the driver changed, or the record is missing or from another
+pin) and names the command, for example `cargo run -p scx-pin-record --example record -- fillets`.
+A missing case, a changed input hash or an unreadable row fails the same way, naming the case.
+
+**Recording.** By default the recorder keeps every row whose case is still present with the same
+input hash, runs the pin only on the missing or changed cases, drops rows for cases that no longer
+exist, and writes the file only if a byte changed. A header change (a new pin commit or a changed
+driver) or `--all` drops every row and records them all. The cases run on a worker pool (256 MB
+stacks), as the tests ran them.
+
+**Decisions (proposed rulings).**
+
+1. *The recorder is an example target of its own package, not a binary.* For: the layers rule
+   lets the difftest role use `serde_json` and `flate2` only as dev-dependencies, and an example
+   gets dev-dependencies; `cargo run -p scx-pin-record --example record` is one command. Against:
+   an example is less discoverable than `src/bin`. Adversarial check: a `[[bin]]` would need the
+   pin and the external crates as normal dependencies, which `xtask lint`'s layer check refuses
+   for the difftest role; widening the rule for one tool is the larger change.
+2. *The recorder compiles the test files themselves (`#[path]` plus a cfg), not a copy of the pin
+   side.* For: one source for the case list, the input hash and the encoder, so the recorder and
+   the test cannot disagree on a key; the pin side stays next to the scx side it is compared with.
+   Against: the test files carry `cfg(scx_pin_recorder)` items. Adversarial check: moving the pin
+   side into the recorder crate would duplicate `cases()` and every hash and codec, and a drift
+   between the copies would be silent until a re-record.
+3. *Driver regions are delimited by markers, not by function names.* For: a reviewer sees what the
+   hash covers, and a change elsewhere in the file (the scx side, the judging) does not force a
+   re-record. Against: code the pin side calls outside the markers (`guarded`, shared case
+   builders) is not covered. Adversarial check: hashing whole files would force a re-record on
+   every scx-side edit of these four files; the uncovered helpers either do
+   not touch the pin's answer (`guarded` only catches panics) or are inputs the input hash covers.
+4. *The record is read back with the same `Dec` and judged exactly as live answers were.* The
+   count files are unchanged in format and content.
+
+**Not recorded: the other pin calls.** The four suites above took 326 of the 2,067 test-seconds of
+a full run on main; most of the rest is the `diff!` harness (`t_algo` 656 s, `t_nurbs` 475 s). The
+rest of scx-difftest still calls the pin live, in about 50 files: the
+`diff!` harness (464 invocations, 3,000 to 10,000 seeded cases each, compared value by value against
+`facade::s`), the pin's unit-style checks (`pin_geom_truths`, `pin_quadric`, `pin_project`,
+`pin_extent`, `t_btree`, `t_gsolve`), and the smaller outcome difftests (`t_slice7`, `t_local`,
+`t_taper`, `t_sheet`, `t_mass`, `t_bodies`, `t_seam`, `t_ssi`, `t_p21`). The *_replay suites the
+brief named (`t_blend_replay`, `t_sketch_replay`, `t_step_replay`, `t_cadir_replay`,
+`t_defeature_replay`) never call the pin: they replay the pin's tests as scx-only checks, so there
+was nothing to record. The coordinator ruled (12-01) that removing the pin from the test build comes first, because
+it slows the gates; the rest is converted by follow-up tasks from this branch, and the `diff!`
+records were not sized. For the harness, a record holds each case's fingerprint (`Out`: the float
+bits, integers and text the comparison already uses), keyed by the test's seed and an input hash,
+since the inputs are regenerated from the seed. `run_better` (11 uses) also hands the pin's typed
+result to its check, so those checks must be rewritten to take the recorded `Out`, or be
+recorded with their verdicts. `t_booleans` and `t_fillets` still open
+the rig's records through `pin_record::tree` (the pin's record writer), which is a pin call too.
+
+**Proposed homes for the pin-only checks.** The unit checks of the pin itself (`pin_geom_truths`,
+`pin_quadric`, `pin_project`, `pin_extent`, the pin-defect `holds` checks) test the pin, not scx;
+they belong in `scx-pin-record` as its own tests, run when the pin moves.
+
+**Build dependency.** `cargo tree -p scx-difftest -e normal,dev` still lists solidcore,
+solidcore-record, solidcore-ops, solidcore-convert and solidcore-step: the remaining files above
+need them. Removing them from scx-difftest is the end state once the rest is recorded or moved.
+
+**What it saves, measured, not built.** A cold, uncached `cargo build -p scx-difftest --tests` on
+the main box (32 threads, shared with other work) took 648 s wall and 2,628 s of CPU. The five pin
+crates are 937 of the 2,495 unit-seconds (38%): `solidcore` alone 631 s, `solidcore-record` 148 s,
+`solidcore-ops` 111 s, `solidcore-step` 33 s, `solidcore-convert` 9 s. `solidcore` is the critical
+path: it ends at 637 s of the 648 s. The next-longest unit is `scx-surface` at 222 s, so with the
+pin gone a cold build would be bounded by the scx crates' own chain (its length not measured). The test binary's link would lose the pin's objects too; that was not measured.
+With a warm sccache the pin's compile is a cache hit, and only the link and the cache lookups are
+saved.
+
+**Time.** CPU seconds (user) of the test binary run alone, `--exact`, on a 24-core build host (main 57fa3518 vs
+branch), under other load:
+
+| Test | main user s | branch user s | main wall s | branch wall s |
+|---|---|---|---|---|
+| `t_booleans::booleans_corpus_progress` | 931.6 | 533.1 | 132.7 | 97.0 |
+| `t_fillets::fillets_corpus_progress` | 457.7 | 232.0 | 46.7 | 51.9 |
+| `t_slice::t_slice` (recorded since QK5) | 25.7 | 29.3 | 20.9 | 25.7 |
+| `t_offset_replay::offset_replay` (recorded since QK5) | 2.7 | 2.6 | 0.9 | 1.0 |
+
+Wall times there were noisy (load 28-38 on 24 cores): two back-to-back nextest rounds gave
+`t_booleans` 132/118 s on main and 89/145 s on the branch, so the CPU column is the measure. The ten
+slowest tests of a full run are otherwise `diff!` shards (`t_algo::poly_from_roots_*`,
+`t_nurbs::nurbs_elevate_*`, `t_nurbs_surface_edit::nurbs_surface_elevate`) that this change does
+not touch. A full run of the branch passed (568 passed, 1 skipped). Recording all four takes
+about 240 s wall (booleans 57 s, fillets 101 s, offset 51 s, slice 31 s); a re-run with nothing
+missing takes seconds.
+
+**Proofs.** (1) Changing `block-3x4x5`'s recorded pin volume in `slice_pin.txt` from 60 to 62
+fails `t_slice` ("pin Volume: truth 60, pin 62"); a change of 6e-8 relative passes, as it is
+inside the test's tolerance. (2) A line added inside a driver region of `t_offset_replay.rs` fails
+the test before any case runs: "the code that drives the pin changed since it was made (... driver
+7abfad2e11df8efe, now ... 6e26efd7c24c5250): regenerate it with `cargo run -p scx-pin-record
+--example record -- offset`". (3) A deleted row fails naming the case and the same command. (4) The
+recorder then records only that one answer ("1 answers recorded, 98 rows") and the file is
+byte-identical to before; a second run records 0.
+
+**Checks.** `cargo fmt --all --check`, `cargo clippy -p scx-difftest -p scx-pin-record
+--all-targets -- -D warnings` and `cargo run -q -p xtask -- lint` pass.
+
+**Extending it to another test.** Put the test's pin calls in a `#[cfg(scx_pin_recorder)]` item
+(a `mod pin_side` keeps the imports with it) between `// pin driver: begin` and `// pin driver: end`
+lines, together with the input hash, the encoder and a `#[cfg(scx_pin_recorder)] pub fn record()`
+that opens `Pins::open("<suite>", "<suite>_pin.txt", &["<file>.rs", ...])` and calls
+`pins.record(case, input_hash, || run_the_pin(case), encode)` for each case (or `pin_cache::par`
+over them), then `pins.finish()`. The test opens the same file and reads
+`pins.answer(case, input_hash, decode)`. Add the file to `examples/record.rs` (a `#[path]` module
+and a `RECORDERS` entry), add any crates the pin side needs to `scx-pin-record`'s dev-dependencies,
+run the recorder and check in the file. Anything the test still names from the pin outside the cfg
+keeps the pin linked.
+
+**Open.** Record or move the remaining pin calls (the list above), then drop the pin from
+scx-difftest's dependencies; `pin_record::tree` for the corpus suites; corpus JSON is read from the
+pin checkout's `tests/kernel_cases` (data, not a link, but it ties the test to the checkout).
+
+**Proposed 04 row.** QK10: the pin's answers for t_booleans, t_fillets, t_slice and
+t_offset_replay are recorded by the new package scx-pin-record (`cargo run -p scx-pin-record
+--example record [-- names] [--all]`, missing-only by default); the tests read records only, keyed by
+pin commit, a hash of the marked driver regions and a per-case input hash, and a stale, missing or
+changed entry fails naming that command. Tests changed: t_booleans::booleans_corpus_progress,
+t_fillets::fillets_corpus_progress, t_slice::t_slice and t_offset_replay::offset_replay read
+recorded pin answers instead of calling the pin; no tests added or removed. CPU 932 to 533 s and
+458 to 232 s for the two corpus suites. scx-difftest still links the pin (diff! harness, pin unit
+checks, smaller outcome tests); converted next by follow-up tasks.
