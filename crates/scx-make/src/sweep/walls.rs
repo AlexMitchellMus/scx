@@ -158,7 +158,7 @@ impl Place {
 
 /// A path piece as the sweep builds it.
 #[derive(Debug, Clone, Copy)]
-enum Run {
+pub(super) enum Run {
     Line,
     /// About the unit `axis` through `foot`, the radial direction `u` at the start, of
     /// `radius`, over `angle` (a whole turn exactly for a closed path of this one piece).
@@ -489,7 +489,7 @@ impl Plan {
 ///   r theta + 32 gamma_32 (|c| + r)` of `r theta`.
 ///
 /// The check samples 8 segments (scx-brep's `check::geometry`); the bounds hold for up to 16.
-fn rail_length(run: Run, a: Point3, b: Point3) -> Bounded {
+pub(super) fn rail_length(run: Run, a: Point3, b: Point3) -> Bounded {
     let size = |p: Point3| (p - Point3::ORIGIN).length();
     match run {
         Run::Line => {
