@@ -262,6 +262,12 @@ pub fn spheroid_profile(a: f64, c: f64) -> Vec<Pc> {
 /// five along the meridian (v) with their weights, the first and last meridian points the
 /// poles, of radius `r` about the origin.
 fn nurbs_ball_scx(r: f64) -> Result<NurbsSurface<3>, String> {
+    nurbs_ellipsoid_scx([r; 3])
+}
+
+/// The biquadratic NURBS ellipsoid with semi-axes `r` along x, y and z about the origin: the
+/// ball with each coordinate scaled, which is exact for a rational surface.
+pub fn nurbs_ellipsoid_scx(r: [f64; 3]) -> Result<NurbsSurface<3>, String> {
     let h = FRAC_1_SQRT_2;
     let circle: [([f64; 2], f64); 9] = [
         ([1.0, 0.0], 1.0),
@@ -277,7 +283,7 @@ fn nurbs_ball_scx(r: f64) -> Result<NurbsSurface<3>, String> {
     let (mut points, mut weights) = (Vec::new(), Vec::new());
     for (c, w) in circle {
         for (m, v) in NURBS_MERIDIAN {
-            points.push([r * m[0] * c[0], r * m[0] * c[1], r * m[1]]);
+            points.push([r[0] * m[0] * c[0], r[1] * m[0] * c[1], r[2] * m[1]]);
             weights.push(w * v);
         }
     }
