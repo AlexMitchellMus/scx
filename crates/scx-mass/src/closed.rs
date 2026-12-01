@@ -22,6 +22,7 @@
 
 use core::f64::consts::PI;
 
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_surface::Surface;
@@ -43,6 +44,20 @@ pub(crate) fn rect_angles(
     v: (Ivl, Ivl),
 ) -> Option<Ivl> {
     Some(Kind::of(surface, z0)?.rect(phi, v))
+}
+
+/// As [`rect`] for the surface of the same kind, sizes and sense on `frame` in place of its
+/// own, over the angles `phi` about `frame`'s axis and `theta` the kind's own `v` angle (a
+/// sphere's latitude, a torus's tube angle, in radians) or height (a cylinder's, a cone's):
+/// a re-charted face's band (the `rechart` module).
+pub(crate) fn rect_on(
+    surface: &Surface,
+    frame: &Frame,
+    z0: f64,
+    phi: (Ivl, Ivl),
+    theta: (Ivl, Ivl),
+) -> Option<Ivl> {
+    Some(Kind::on(surface, Some(frame), z0)?.rect_in(phi, theta))
 }
 
 /// `tan(pi/8)` as `scx-curve`'s arcs hold it.
@@ -115,6 +130,11 @@ fn i(x: f64) -> Ivl {
 
 impl Kind {
     fn of(surface: &Surface, z0: f64) -> Option<Self> {
+        Self::on(surface, None, z0)
+    }
+
+    /// As [`Kind::of`], on `frame` in place of the surface's own when given.
+    fn on(surface: &Surface, on: Option<&Frame>, z0: f64) -> Option<Self> {
         let (frame, sense, shape) = match surface {
             Surface::Sphere(s) => (s.frame(), s.sense(), Shape::Sphere { r: s.radius().mm() }),
             Surface::Cylinder(s) => (s.frame(), s.sense(), Shape::Cylinder { r: s.radius().mm() }),
@@ -136,6 +156,7 @@ impl Kind {
             ),
             _ => return None,
         };
+        let frame = on.unwrap_or(frame);
         let det = sense.sign();
         // The surface's own layouts (`scx-surface`): a sphere's `u` is a turn over `[0, 1]`
         // and `v` the latitude over `[0, 1]`; a cylinder's `u` runs over its period `2 pi r`
@@ -174,8 +195,14 @@ impl Kind {
             VAxis::Turn => arc_angle(v, 0.25, false),
             VAxis::Latitude => arc_angle(v, 0.5, true),
         };
-        let p = |u, v| self.prim(u, theta(v));
-        (p(phi.1, v.1) - p(phi.0, v.1)) - (p(phi.1, v.0) - p(phi.0, v.0))
+        self.rect_in(phi, (theta(v.0), theta(v.1)))
+    }
+
+    /// The integral over the angle range `phi` and the range `theta` of the formulas' own
+    /// `v` (an angle in radians, or a height).
+    fn rect_in(&self, phi: (Ivl, Ivl), theta: (Ivl, Ivl)) -> Ivl {
+        let p = |u, v| self.prim(u, v);
+        (p(phi.1, theta.1) - p(phi.0, theta.1)) - (p(phi.1, theta.0) - p(phi.0, theta.0))
     }
 
     /// `P(phi, theta)`.

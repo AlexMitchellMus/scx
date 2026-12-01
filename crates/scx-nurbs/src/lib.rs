@@ -17,6 +17,8 @@
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
 //!   sections), with the curve edits applied to all of them at once, bit for bit.
 //!
+//! - [`span_tree`]: a curve's knot spans in a hierarchy of control-point boxes, built once
+//!   per curve ([`NurbsCurve::span_tree`]), for searches that reach only the spans they need;
 //! - [`fit`]: parameterisations, knot vectors, interpolation with end conditions and
 //!   least squares, on banded solves (FT2).
 //!
@@ -46,6 +48,7 @@ mod knots;
 mod point;
 mod removal;
 mod reverse;
+pub mod span_tree;
 mod trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};
