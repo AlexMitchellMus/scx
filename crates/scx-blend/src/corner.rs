@@ -52,6 +52,7 @@ use core::fmt;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Ellipse};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -59,6 +60,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{PcurveError, Plane, Sphere, Surface, pcurve_of};
 
@@ -411,10 +413,12 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// reach it at one point ([`chord_turn_closes`]); three or more at a vertex of as many edges
 /// take the facet through their rails' crossings where those lie on one plane
 /// ([`ChamferCorner::Facet`]), or run on until their planes meet, each ending on its chain
-/// of ridges ([`ChamferCorner::Mitre`], [`apex_ends`]). The rest (a turn whose rails reach
-/// the sharp edge apart, a law's ruled chord, curved supports, a crowded vertex, skew
-/// crossings under the facet, a mitre whose ridges leave the vertex's cone) are row
-/// `BL22b`'s, or the vertex blend's where a setback is asked.
+/// of ridges ([`ChamferCorner::Mitre`], [`apex_ends`]). On curved supports the faces are
+/// nets, and two at a turn whose side rails leave at one point ([`crate::turn::closes`])
+/// mitre on the curve the nets meet in (row `BL9n`). The rest (a turn whose rails reach the
+/// sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
+/// vertex, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
+/// row `BL22b`'s, or the vertex blend's where a setback is asked.
 fn chord_corner(
     body: &Brep,
     plan: &Plan,
@@ -439,6 +443,9 @@ fn chord_corner(
     let law = blended
         .iter()
         .any(|&e| ask_of(plan, asks, e).is_none_or(|a| matches!(a.size, Size::Law(_))));
+    // curved supports: a turn of two nets, whose mitre the general intersector traces
+    // (row `BL9n`, [`crate::turn`])
+    let curved = || !blended.iter().all(|&e| plane_round(body, e));
     if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
         CornerRoute::ViaSetback {
             event,
@@ -447,9 +454,12 @@ fn chord_corner(
         }
     } else if event == CornerEvent::Setback
         || law
-        || !blended.iter().all(|&e| plane_round(body, e))
         || corner.others().len() != sharp
-        || (sharp == 1 && !chord_turn_closes(body, plan, asks, corner))
+        || (if curved() {
+            sharp != 1 || !crate::turn::closes(body, plan, corner)
+        } else {
+            sharp == 1 && !chord_turn_closes(body, plan, asks, corner)
+        })
         // a chamfer as deep as its neighbours together (the facet lies along it, or beyond),
         // or four whose crossings lie on no one plane
         || (event == CornerEvent::Facet && facet_crossings(body, plan, asks, corner).is_none())
@@ -1690,6 +1700,18 @@ pub enum CornerError {
     Shape,
     /// A rib has no closed-form pcurve.
     Pcurve(PcurveError),
+    /// A face at a turn of curved supports is not its blend's net (row `BL9n`).
+    NotNet {
+        /// The round's edge.
+        edge: EdgeId,
+    },
+    /// The general intersector refuses the two nets, or no branch joins the mitre's ends
+    /// certified to the resolution's approximation tolerance (row `BL9n`).
+    Trace(SsiError),
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The stop was set.
+    Stopped,
 }
 
 impl fmt::Display for CornerError {
@@ -1708,6 +1730,10 @@ impl fmt::Display for CornerError {
             Self::Wide => write!(f, "the ball's feet span a hemisphere"),
             Self::Shape => write!(f, "a rib or ball has no closed form"),
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c:?}"),
+            Self::NotNet { edge } => write!(f, "the face of edge {edge:?} is not a net"),
+            Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => write!(f, "stopped"),
         }
     }
 }
@@ -1923,12 +1949,15 @@ fn short_arc(a: f64, b: f64) -> Option<Extent1d> {
 
 /// Solves a mitre at `v`: trims both rounds' rails at their bisector plane and ends both on
 /// the one ellipse they meet in there.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn mitre(
     body: &Brep,
     all: &mut [Vec<BlendFace>],
     v: VertexId,
     reach: f64,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), CornerError> {
     let at = ends_at(all, v);
     let [a, b] = at.as_slice() else {
@@ -1937,6 +1966,10 @@ pub(crate) fn mitre(
     let (a, b) = (*a, *b);
     if let (Some(pa), Some(pb)) = (plane_of(face_at(all, a)?), plane_of(face_at(all, b)?)) {
         return chord_mitre(body, all, v, [a, b], [pa, pb], reach, res);
+    }
+    // two nets (chamfers or chords on curved supports, row `BL9n`)
+    if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
+        return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     let (ca, ua) = axis(face_at(all, a)?, a.2)?;
     let (cb, ub) = axis(face_at(all, b)?, b.2)?;
