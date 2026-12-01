@@ -14551,3 +14551,21 @@ The rest of the old path moved unchanged into `traced_here`.
 
 Open: higher-order closed-form spans, so that the node case's branches are sparse too.
 
+
+## QK1 as built (12-01)
+
+Row QK1 of research 87 (the slowest tests), built on branch `qk1`; the record is "87 QK1 as
+built" and "87 QK3 as found". In short:
+
+- `scx_nurbs::span_tree`: a NURBS curve's span tree (control-point boxes, unions of them),
+  built on first use, shared by clones, outside equality and `Debug`.
+- `scx_curve::nurbs_invert`: interval pieces built lazily, best box first; the pieces are
+  taken in the eager search's order, the answer is deterministic, and each box opened costs
+  one budget unit (far fewer than before on long curves).
+- `scx_local::feet`: a replacement plan's memo of feet on NURBS curves (72 of 96 inversions in
+  cone repeat one before).
+- Instructions (one pinned core, twice each): cone 2.009e12 to 5.472e11, overlap 1.730e12 to
+  5.320e11, turned 1.294e12 to 4.879e11, shell_seam 9.538e11 to 3.896e11.
+- QK3 (§6 Q1): the 10^5-span trims are the field path's graph-cell arcs, spaced for a chord's
+  sag against a piece-wide surface bound at a coincidence-sized bar, and kept whole after the
+  cubic upgrade. Two certified fixes are proposed (87 "QK3 as found"), not built.

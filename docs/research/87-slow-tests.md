@@ -359,3 +359,42 @@ the volume quadrature, the enclosure set-up), which QK3 addresses at the source.
 **Checks.** All four tests pass. Unit tests: the tree's leaves cover every span once and
 every box holds its curve's samples; a clone shares the tree and equality ignores it; the
 existing inversion tests (certified gaps, budgets, domains, rational curves) pass unchanged.
+
+## QK3 as found (12-01): where the 10^5-span trims come from (§6 Q1)
+
+**Answer (MEASURED).** Not the march. The trims in cone are made by the **field path**
+(`scx_ssi::general::field`, SM6a): one side (the cone or cylinder) has an implicit form, so
+the zero set of `f(x(s, t))` is traced over the NURBS side's net cells. Local counters on
+the cone test (8e8db9d0, never committed) saw no branch from `march::certify` at all, and
+6 176 graph-cell arcs of more than 200 vertices each, 12.8 M vertices in all; the largest
+arcs have 4 093 vertices across one cell of side 1/64. Each vertex becomes a span: the
+cubic branch keeps every vertex (module docs, "Cubic branches"), so a trim crossing a few
+hundred cells has 10^5-10^6 spans.
+
+**Why so many vertices (READ, MEASURED).** `zeros.rs` (`ArcOut` for a graph cell) spaces an
+arc's vertices so that the chord's sag `k h^2 / 8` stays within half the bar, with
+`k = |phi2| h_tau j_tau + lead^2 d2`. The bar is capped at the coincidence
+(`bar.min(tol)`, here 1.25e-6 mm: `TRACE_ASK` 0.25 of the approximation tolerance). In every
+one of the 6 176 arcs the second term dominates: `lead^2 d2 = 84` against `0.065` for the
+zero set's own bend, where `d2` (about 199) is the bound of the net surface's second
+derivatives over the whole net piece (`derivative_bounds`), taken term by term. So the count
+is `len sqrt(k / (4 bar))`: set by a coincidence-sized bar and a piece-wide surface bound,
+and kept whole after the cubic upgrade, where a cubic span's own error is `O(h^4)`, not the
+chord's `O(h^2)`.
+
+**Fix (not built: no certified fix fits the time box).** Two candidates, either of which
+must keep the certificate:
+
+1. *Cubic spacing after the upgrade.* Once the branch is cubic, merge runs of spans while a
+   merged span's certificate holds: each merged span re-proved against both surfaces (the
+   march's `residual` and Krawczyk tests in `march/certify.rs` are the template), never
+   inferred from the chords. The cubic's error bound `h^4 max|C''''| / 384` against the bar
+   suggests about 20x fewer spans at these sizes (JUDGED).
+2. *Tighter `d2` per cell.* Bound the surface's second derivative over the cell (or the
+   arc's box) rather than the whole net piece, and along the arc's direction rather than
+   term by term (`along`, BO29, already does this for the field side). This shrinks `k` and
+   so the vertex count by `sqrt` of the ratio (JUDGED), with no new proof (the bound is still a bound).
+
+(2) is the smaller change and is certified by construction; (1) is the larger gain. Both
+change results' bits (fewer vertices), so each needs the difftest and the corpus counts.
+Proposed as a row for review: **QK3a** (2), then **QK3b** (1) measured after it.
