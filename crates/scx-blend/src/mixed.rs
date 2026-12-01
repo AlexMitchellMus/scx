@@ -345,7 +345,7 @@ fn run_faces(plan: &Plan, e: EdgeId) -> Result<[FaceId; 2], MixedError> {
 
 /// The surface of face `f`.
 fn surface(body: &Brep, f: FaceId) -> Option<&Surface> {
-    body.face(f).map(|x| x.surface())
+    body.face(f).map(scx_brep::Face::surface)
 }
 
 /// The unit direction from `vertex` into the seam, a line along `n`.
@@ -375,7 +375,7 @@ fn seam_direction(
     let d = far - near;
     let len = d.length();
     // the line runs through V, square to the top within the tolerance over its length
-    if (near - v).length() > tol || !(len > tol) || d.cross(n).length() > tol {
+    if (near - v).length() > tol || len.is_nan() || len <= tol || d.cross(n).length() > tol {
         return Err(refuse);
     }
     Ok(d * (1.0 / len))
@@ -463,7 +463,7 @@ fn crossings(a: Flat, b: Flat) -> Vec<Point2> {
         (Flat::Circle { c: c0, r: r0 }, Flat::Circle { c: c1, r: r1 }) => {
             let dc = c1 - c0;
             let dd = dc.length();
-            if !(dd > 0.0) || dd > r0 + r1 || dd < (r0 - r1).abs() {
+            if dd.is_nan() || dd <= 0.0 || dd > r0 + r1 || dd < (r0 - r1).abs() {
                 return vec![];
             }
             let a = (r0 * r0 - r1 * r1 + dd * dd) / (2.0 * dd);
