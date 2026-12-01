@@ -14222,7 +14222,16 @@ repeat (two thirds or more of them), the tensor product and the quotient for eve
 bookkeeping. Reaching 0.5e12 needs fewer jets, that is, a different quadrature (lower
 order, or adaptive splitting stopped earlier). That changes the masses in the last bits, and
 it needs a proof that the new certificate is as tight, which this row does not give. It is
-Open (below). CORPUS_LINE THREADS_LINE WALL_LINE
+Open (below).
+
+The whole boolean corpus (`t_booleans::booleans_corpus_progress` unfiltered, twice each):
+main 1.619e13 and 1.619e13, branch 1.168e13 and 1.168e13 (-28%). The 1e13 target is not
+met either. The other top calls, on one pinned core: `002-external-m10x1-fine` 7.35e11 to
+5.00e11, `016-external-m10-left-hand` 6.03e11 to 3.67e11, `1395-long-external-m6-thread-24-turns`
+4.67e11 to 3.13e11, `001-external-m10-full` 4.67e11 to 3.03e11 (repeat runs agree to 1e-5). No
+counted call is slower. The added work on every jet is one table lookup per direction and
+one compare per span hint. The outcome table, V and A to 9 decimals over the corpus's 363
+rows, is byte for byte the same on main and the branch.
 
 Tests: `jets_are_the_surface_jets_bit_for_bit` (scx-nurbs-surface: a rational 2x3-degree
 patch, at knots on both sides, outside the domain, repeated parameters, NaN and inf errors,
