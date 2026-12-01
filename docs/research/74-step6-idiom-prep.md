@@ -15141,3 +15141,73 @@ certificate, which 04 §1 (12-01) does not allow.
 - The near-cylinder cone (radii 4 and 4.0001) swept along its axis refuses `Pcurve`/`Classify` at
   some placements and is wrong by 1e-6 to 1e-5 relative at small scale: MR1f's family
   (frame-dependent near-tangency); row MR1y (wrong volumes first).
+
+## CO7 as built (12-01)
+
+**What was asked.** brep-bench's thin bored walls (1e-3 to 3e-5) refused `classify_point` and
+`imprint_trace`: build each wall above tolerance, else refuse it by a typed thin-wall cause.
+
+**What was found.** On main at 4f416c2e the four brep-bench walls already build (volume error
+1e-11 to 1e-14 relative), from earlier rows. What still failed in the same family: cones hollowed
+to walls of 2e-5 to 1.2e-5 (twice the resolution and less) refused the `classify_point` defect.
+A piece's one inside point (`scan_uv`) lay within coincidence of the other operand's face, though
+stage 4 had not found the faces coincident, and the point classed `On` that face.
+
+**The pin.** p4.rs classifies a leftover component by points on its edges at a fixed fraction
+(0.45678), with its loose zero, and skips any classification that fails, trying the next point.
+Kept: try more points when one is not decisive. Left: points on edges (an edge of a thin wall is
+nearer the other face than any inside point is) and the silent skip with no named end; in scx
+every point tried is an inside point, and when none decides the piece is refused by name.
+
+**As built.** `classify::point_class`: when the first inside point classes `On` a face of the
+other operand (and not one `lies_on` places), `across` classes further inside points of the same
+piece, from `inner_uvs` (one per scan line, `SCANS_ACROSS`: the 5 scan fractions plus 4 nearer the
+face box sides), and takes the first that lies in a region. When every point lies on a face of the
+other, the piece is refused as `BooleanRefusal::ThinWall { operand, face, against }`
+(`thin_wall`). `scan_uv` and `inner_uvs` share one scan (`scan_each`). Cases that do not reach
+`On` run the same code as before.
+
+**Naming.** ThinWall versus CO8's `ThinnerThanResolution`. For a new name: CO8's cause is decided
+at the contacts before classification, from the gap between faces; this one is decided after
+imprinting, from points of a piece lying on the other's face, and names the piece's face and the
+face it lies on, which the contact cause cannot. Against: two names for the one physical fact (a
+wall thinner than the resolution). Adversarial check: could ThinWall hide a wrong placement that
+a better point would fix? It is reached only after every inside point on 9 scan lines at the
+densest sampling found lies on the other face, so the piece is within coincidence of it across its
+whole width; building it either way would be a guess. Could it fire on a wall above the
+resolution? Not in the probes: every wall from 1.2e-5 up builds.
+
+**Probes** (subtract, 1e-5 resolution, volume and area against closed form at 1e-9 relative):
+
+| wall | cylinder bored | cone hollowed |
+|---|---|---|
+| 1e-3 to 3e-5 | built | built |
+| 2e-5, 1.5e-5, 1.2e-5 | built | built (was `classify_point`) |
+| 1.1e-5 | built | `loop_sense` |
+| 1e-5 | `undecided_span` | `loose_span` |
+| 5e-6 | `no_exact_pcurve` | `thinner_than_resolution` |
+| 1e-6 | `thinner_than_resolution` | `thinner_than_resolution` |
+
+**Counts** (one host, back to back, `perf stat -e instructions:u`, bbench groups boolean,
+primitives, scale, tangent, `--no-pin`): base 218,409,859,804 / 218,409,848,025; after
+218,409,943,124 / 218,409,942,483 (+0.00004%). Outcomes identical (69 built, 2 refused: boxes-a-hair `near_without_boundary`,
+thin-lens `thinner_than_resolution`).
+
+**Tests.**
+- Added `crates/scx-boolean/tests/thin_wall.rs`:
+  `cylinders_bored_to_walls_above_the_resolution_hold_their_closed_forms` (walls 1e-3 to 1.2e-5),
+  `cones_hollowed_to_walls_above_the_resolution_hold_their_closed_forms` (1e-3 to 1.2e-5),
+  `walls_well_below_the_resolution_are_refused_by_name` (1e-6: `thinner_than_resolution` or
+  `thin_wall`).
+- None changed or removed.
+
+**Checks.** fmt, clippy -p scx-boolean --all-targets -D warnings and xtask lint pass; full nextest of scx-boolean 490 passed, scx-offset 213 passed (5 skipped), scx-difftest 567 passed.
+
+**Open.**
+- `ThinWall` has no test that reaches it: no probe ended there (walls below the band refuse at
+  the contacts first, CO8).
+- The at-resolution band (walls of 1e-5 to 1.1e-5, one resolution) still refuses by causes that
+  are not thin-wall: `undecided_span` (stage 4 judge, before the guard), `loose_span`,
+  `loop_sense`, and at 5e-6 `no_exact_pcurve`. Turning `UndecidedSpan` into a thin-wall cause
+  everywhere was judged too broad (it would hide spans undecided for other reasons; CO9's
+  at-resolution rounding). None builds a wrong body.
