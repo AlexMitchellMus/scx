@@ -620,10 +620,8 @@ pub fn sweep(
             document: doc.resolution(),
         }));
     }
-    let stops: Vec<Stop> = fractions(path, frame, doc)?
-        .into_iter()
-        .map(Stop::At)
-        .collect();
+    let at = fractions(path, frame, doc)?;
+    let stops: Vec<Stop> = at.iter().copied().map(Stop::At).collect();
     let placed = placements(path, plane.z(), frame, &stops, doc)?;
     // A perpendicular profile along a smooth open path: its walls on the procedural path
     // sweep, which carries the twist and the end scale exactly (module `along`).
@@ -631,9 +629,8 @@ pub fn sweep(
         && shape.orientation == Orientation::Perpendicular
         && path.corners().next().is_none()
         && !path.is_closed(doc.resolution())
-        && let Some(end) = placed.last()
     {
-        return along::build(profile, plane, path, shape, end, *doc);
+        return along::build(profile, plane, path, shape, (&at, &placed), *doc);
     }
     // Any other frame (another orientation, rails, a corner, a closed path): one wall per
     // profile segment on the procedural sweep surface of that segment carried by `placed`,
