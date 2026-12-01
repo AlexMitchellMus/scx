@@ -122,7 +122,7 @@
 3369-fillet-edge-ends-on-tangent-seam#3 setback -
 3655-chamfer-edge-order-box#3 built truth
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth
-3779-chamfer-all-spline-spans#3 unsupported -
+3779-chamfer-all-spline-spans#3 built -
 3779-fillet-all-spline-spans#3 setback -
 3868-chamfer-concave-edge-adds-material#3 built truth
 4055-chamfer-bar-edge-over-joined-pin#3 unsupported -
