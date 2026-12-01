@@ -14331,3 +14331,97 @@ It was not committed.
 **Sources.** scx-blend `trace.rs`, `trace/roll_on.rs`, `plan.rs` (`roll_on`, `Seam`), `geom.rs`
 (`roll_on_run`), `insert.rs` (`rolls`); scx-boolean `boolean`; "80 BL47b, BL16r, BL16s as built".
 The pin was not consulted: the findings are this case's geometry, measured.
+
+## BL60 as built (12-01)
+
+**Gap.** The ten `setback pin=built NotPlanar` rows of `fillets_count.txt`: the five 1080
+basin rims, `3779-fillet-all-spline-spans#3`, and four 851 rows. `corner::classify` routes a
+corner to the setback as `NotPlanar` when a blended edge at it is not a `Curve::Line` between
+two `Surface::Plane` faces. Which of the three reasons holds at each corner, measured with the
+`NotPlanar` refusal skipped (uncommitted, local only):
+
+| rows | why the corner is not planar | past the corner, refusal skipped |
+|---|---|---|
+| 1080 basins ×5 | NURBS planes and NURBS lines: the loft's walls and the rim edges, not recognised | loop-0-5 builds; the rest stop at `BL16: blend_unrolled Interacts` or a mirror refusal |
+| 3779 `all-spline-spans` | truly curved: rounds on NURBS supports that are not planes | `blend_mitre`, the tangential node on the shared support |
+| 851 ×4 | truly curved: cylinders and tori meet at the corner | `BL7n: geom_rib_trace`; on `top-front-and-upright` the corner solve does not close, so the guard is right |
+
+**Built (scx-blend `flat.rs`, `insert.rs`).** Where every edge blended at a `NotPlanar` corner
+is a line by `flat::line_of` and both its faces are planes by `flat::Flats::plane` (BL16n's
+certified readings: the convex hull of the control net, and `scx_surface::recognize`), the
+NURBS faces there are put on their planes with `scx_local::replace_faces`. A vertex that
+would move past the tolerance (`crease::moved`) leaves the body as it was. The blend is then
+run again on that body. The corner is now plain and takes the corner it would have taken on
+plane faces. The flatten's changes are composed before the blend's (`Changes::then`), so face
+lineage reads through. The second pass finds no NURBS planes, so it does not recurse.
+
+A flattened pass that cannot finish leaves the body to the path before the row, and the
+corner answers `setback NotPlanar` as it did. That covers a refused replace (`Unsupported`),
+a refused pass (`Unsupported`), and a flat corner that does not close (`CornerSolve`). A spent
+budget, a stop, and any other defect are answered as they are. A replace the local operation
+refuses for any other reason is the new typed cause `InsertError::Flatten { vertex, cause }`.
+
+**Rows.** One row moves, re-blessed by hand in `fillets_count.txt`:
+- `1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5#3`: `setback NotPlanar` to `built truth`.
+
+The other nine stay `setback NotPlanar`:
+- 1080 `loop-4`, `r4-4-edges`: the flat pass stops at `BL16: blend_unrolled Interacts` (the
+  overflow of chain 0 changes chain 1's faces).
+- 1080 `r4-2-edges`: `replace_faces` refuses: the section of one edge stays `Unresolved`
+  against a NURBS face that is not replaced.
+- 1080 `r0-5-4-edges`: on the flat body, the corner solve's two rail ends are 0.17 mm apart.
+- 3779 and the four 851 rows: truly curved corners. They need the pin's curved setback fill
+  (`blend_setback`, about 12k lines; `curved.rs` alone is 2.6k) or a march mitre. Neither is
+  a proof missing from a method scx already has, so no Sampled port is made here.
+
+**Decisions** (proposed rulings).
+- *Flatten the corner's faces first, then blend the plain body.*
+  - For: certified (hull, recognition certificate, exact replace, vertex-move bound). It
+    reuses BL16n's readings and LO3's replace rather than teaching every corner solver NURBS
+    planes. Nothing changes where there are no NURBS planes at a `NotPlanar` corner.
+  - Against: as in BL16n, the output's walls are planes and not the input's NURBS. They match
+    within the tolerance. A refused flat pass costs the replace and a second plan.
+- *A flat corner that does not close answers `NotPlanar`, not the defect.*
+  - For: no row ends worse than before the row. The refusal is the corner's real state on the
+    input body. The cause is recorded here as Open.
+  - Against: a `CornerSolve` defect on the flat body is a real gap in the plane corner. It is
+    hidden from the count until that row is taken up.
+  - Adversarial check: could this mask a defect on a body with no NURBS planes? No. The
+    fall-back runs only after a flatten, and only for the flattened pass's error.
+- *No Sampled port for the curved corners.* The pin's method is a different construction,
+  not a certified method missing only its proof (04 §1, 12-01).
+
+**Tests** (scx-blend `nurbs_support`, 1 added, none changed or removed):
+`a_turn_on_nurbs_planes_is_mitred_on_the_planes`. A 10 mm block with its top, front and left
+faces written as NURBS planes. It rounds the two top edges that meet at a corner at r = 1 and
+r = 2. It checks:
+- the volume against the closed form `1000 − 2(10(1 − π/4)r² − r³(5/6 − π/4))`, the same as
+  the plain block's, to 1e-9;
+- the body is sound;
+- the face count and the made count match the plain block's;
+- no NURBS face is left.
+
+It runs in 0.23 s.
+
+**Work counts.** instructions:u on one pinned core, filtered runs (`1080-fillet`), twice each,
+main against the branch: 291.85e9 and 291.84e9 on main, against 292.01e9 and 291.98e9 on the
+branch. That is +0.15e9 (0.05%), and it is all on the five basin rows, which were refused
+before. That cost covers the recognitions, the replaces, and the second plan on the four
+rows that fall back. Nothing changes on a corner with no NURBS planes: there
+`corner_flats` returns at once. The new code's own cost on loop-0-5 (the corpus `w`) is 2385.
+
+**Checks.** fmt; clippy -p scx-blend --all-targets -D warnings; `xtask lint`; nextest
+scx-blend, full: 320 passed, 1 skipped; full scx-difftest after merging main: 568 passed,
+1 skipped. No Sampled site was added, so the sampled ledger is unchanged.
+
+**Sources.** Piegl and Tiller, *The NURBS Book*, §4.2 (strong convex hull). The pin's
+`blend/blend_setback` (curved corners, for the rows left) and `blend/fillet_overflow.rs`
+(`plane_of`). Row BL16n (`flat::line_of`, `Flats::plane`), BL54d (the answer-the-prior-refusal
+rule), and research 78 LO3 (`scx_local::replace_faces`).
+
+**Open.**
+- `r0-5-4-edges`: the plane corner solve leaves two rail ends 0.17 mm apart on the flat body.
+  That is a plane-corner case scx does not close yet.
+- `loop-4` and `r4-4-edges`: BL16's `Interacts`.
+- `r4-2-edges`: `replace_faces` sectioning against a NURBS neighbour.
+- The five truly curved rows: the pin's curved setback fill.
