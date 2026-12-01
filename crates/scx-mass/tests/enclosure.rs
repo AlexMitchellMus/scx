@@ -404,3 +404,67 @@ fn a_shell_is_counted_from_its_own_side() {
         "{inner:?} {outer:?}"
     );
 }
+
+/// Research 87 QK2: a sphere face trimmed by one circle about another axis than its poles'
+/// is re-charted about the circle's axis and taken whole by the closed form. Its enclosure
+/// holds the cap's closed form `pi h^2 (3 r - h) / 3` to the width asked, the cut beside
+/// both poles (offset near zero, the slow case) and a thin cap alike. (On a frame turned
+/// or tilted, the walk's strip boxes refuse this body, `NoBox`, before the re-chart is
+/// reached, with or without it.)
+#[test]
+fn a_cap_cut_beside_the_poles_holds_its_closed_form() {
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::sphere_cap;
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let r = 4.0;
+    for offset in [2e-5 * r, 1.5, r - 2e-3] {
+        let d = Document::default();
+        let cap = sphere_cap(&frame, Length::from_mm(r), Length::from_mm(offset), &d).unwrap();
+        let h = r - offset;
+        let want = PI * h * h * (3.0 * r - h) / 3.0;
+        let width = 1e-9 * r * r * r;
+        let e = enclose(&cap.body, width);
+        assert!(e.holds(want), "{offset}: {e:?} want {want}");
+        assert!(
+            e.width() <= width && e.settle == Settle::Reached,
+            "{offset}: {e:?}"
+        );
+        assert_outward(&cap.body, "cap");
+    }
+}
+
+/// A whole sphere, its one loop a slit out and back along the seam meridian: re-charted
+/// about the meridian's axis, the slit bounds nothing and the face is taken whole.
+#[test]
+fn a_sphere_slit_along_its_seam_holds_its_closed_form() {
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::sphere;
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    for r in [1.0, 4.0] {
+        let d = Document::default();
+        let ball = sphere(&frame, Length::from_mm(r), &d).unwrap();
+        let want = 4.0 * PI * r * r * r / 3.0;
+        let width = 1e-9 * r * r * r;
+        let e = enclose(&ball.body, width);
+        assert!(e.holds(want), "{r}: {e:?} want {want}");
+        assert!(
+            e.width() <= width && e.settle == Settle::Reached,
+            "{r}: {e:?}"
+        );
+        assert_outward(&ball.body, "ball");
+    }
+}

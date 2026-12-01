@@ -60,6 +60,7 @@ use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{fail, reference};
 use crate::kronrod::Meter;
 use crate::patch::{self, P3, PatchFail};
+use crate::rechart;
 use crate::sign_memo;
 use crate::tseries::{LEN, SMALL, SMALL_TOP, Ser, len};
 
@@ -500,7 +501,7 @@ fn reduce(x: f64, period: Option<f64>) -> f64 {
 struct Set<'a> {
     faces: Vec<FaceData<'a>>,
     z0: f64,
-    /// The caps' bound.
+    /// The caps' bound, and the weighted values of the faces taken whole ([`rechart`]).
     caps: Ivl,
 }
 
@@ -1909,12 +1910,22 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets) -> Result<Set<'a>, MassErr
     let mut data = Vec::new();
     let mut perimeter = Ivl::from(0.0);
     let mut reach_all = 0.0_f64;
+    let mut whole = Ivl::from(0.0);
     for &(f, w) in faces {
         let (pieces, strips, per) = walk(f, z0)?;
         perimeter = perimeter + per * Ivl::from(w.abs());
         for s in &strips {
             reach_all = reach_all.max(s.reach);
         }
+        // A face the closed form takes whole: its value, and no cells. Its walk still
+        // runs (its refusals stand) and its corners stay in the caps.
+        let (pieces, strips) = match rechart::value(f, z0) {
+            Some(v) => {
+                whole = whole + v * Ivl::from(w);
+                (Vec::new(), Vec::new())
+            }
+            None => (pieces, strips),
+        };
         // The base: the lowest sampled v.
         let base = lowest_v(&pieces);
         let base = if base.is_finite() { base } else { 0.0 };
@@ -1931,7 +1942,7 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets) -> Result<Set<'a>, MassErr
     Ok(Set {
         faces: data,
         z0,
-        caps: caps_bound(perimeter, reach_all),
+        caps: caps_bound(perimeter, reach_all) + whole,
     })
 }
 

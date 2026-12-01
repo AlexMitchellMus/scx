@@ -314,3 +314,69 @@ other test slows (the corpus counts).
   meet the coincidence. QK3's builder answers this first.
 - **Q2.** Should QK2's frame change live in `enclose`, or should the Boolean record the cap's
   sphere with the cut's axis? The second helps every later consumer, but changes records.
+
+## QK2 as built (12-01)
+
+**Where.** `scx-mass` `rechart` (new), called from `enclose`'s face preparation. That
+answers Q2: the frame change lives in the enclosure, and records are unchanged. The face's
+walk still runs, so its refusals stand and its perimeter still sizes the caps' bound. A
+face the re-chart takes gets no cells or strips; its weighted value is added to the caps'
+term.
+
+**What.** It applies to a sphere face whose loops are arcs of circles about one axis through
+its centre, plus collapsed edges and slits. A slit is an edge a loop runs both ways, as a
+seam does. The new chart is the same sphere on the first circle's axes. `Frame::from_axes`
+keeps their bits, so the chart is a rigid rotation of the parametrisation: the same point
+set, the same normal, and the face still lies left of its loops. In it every arc is an
+iso-latitude line. Arc t maps to longitude `alpha + zeta sigma t`, and the latitude is
+`atan2(s h, rho)`.
+
+By Green's theorem in the engine's convention, each arc adds `closed::rect_on` from a base
+latitude to its own. The base is the pole the loops' net turn holds (+1 north, -1 south),
+or any latitude when the turn is 0. Slits are skipped: their two runs cancel in any chart.
+A face bounded only by slits is the whole sphere, a cap grown from pole to pole.
+`closed::rect_on` is `closed::rect` on a given frame, the same enclosed primitive.
+
+**Certified pad.** The pad is twice the sum of three terms:
+- Between: the flux between the true surface and boundary and the charted ones. `d` bounds
+  how far each circle lies from its latitude circle (centre, radius, axis tilt), plus
+  `2 R eps` for the frame.
+- Axes: the frame's defect from orthonormal, `eps`, over the swept domain.
+- Gaps: a column for the arcs' longitudes not closing to whole turns.
+
+Any other trim leaves the face to the old cells. That covers non-circle edges, circles off
+the axis, a use without a pcurve, a loop of more than one turn, and every non-sphere face.
+
+**Not done.** Cylinder, cone and torus faces are not covered. On a frame turned or tilted
+from the axes, the made cap body is refused by the walk's strip boxes (`NoBox`) before the
+re-chart is reached, with or without it. That is an existing limit of the walk, recorded in
+the new test's doc.
+
+**Numbers.** `api_cases::a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, pinned to
+one core, instructions:u:
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| main 8e8db9d0 | 1.7292e12, 185.7 s | 1.7292e12, 183.7 s |
+| qk2 | BRANCH1 | BRANCH2 |
+
+Of the 129 faces the enclosure meets in this test, all 30 sphere faces now take the closed
+form (debug count, not committed). The planes keep their cells.
+
+**Tests.**
+- `scx-mass` `enclosure::a_cap_cut_beside_the_poles_holds_its_closed_form` (new): cuts at
+  offsets near 0, 1.5 and near r, against `pi h^2 (3r - h) / 3`.
+- `enclosure::a_sphere_slit_along_its_seam_holds_its_closed_form` (new): the whole made
+  sphere against `4 pi r^3 / 3`.
+- `scx-testkit` `bodies::made::sphere_cap` (new builder): a sphere cut by a plane about the
+  frame's y axis, with exact pcurves.
+
+## QK6 as built (12-01)
+
+Removed `api_cases::a_box_face_beside_a_spheres_poles_cuts_its_cap` on purpose. This was
+the lenient twin (`poles_cases(false)`). It ran the 42 cases: 7 offsets, times 2 seam
+placements, times union, intersect and subtract. It proved that every answer holds the
+closed-form volume and that no refusal is seen, while letting method defects pass. The
+strict twin, `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, runs the same cases
+with the same checks and also asserts that no defect is left. It proves everything the
+lenient twin did. Its doc now says so.

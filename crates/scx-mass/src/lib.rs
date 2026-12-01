@@ -62,6 +62,7 @@ mod integrand;
 mod kronrod;
 mod memo;
 mod patch;
+mod rechart;
 mod rounding;
 mod sign_memo;
 mod spec;
