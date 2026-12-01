@@ -128,6 +128,109 @@ pub enum Basis {
     Unproven(Cert),
     /// Taken from an imported file that cannot be measured.
     Stated,
+    /// Built by a ported pin method that scx has not yet certified (04 §1, 12-01 Sampled
+    /// tier): the accuracy is the pin method's own sampled check, not a bound, and `owed`
+    /// names the proof that would make it one. Never presented, stored or used downstream as
+    /// a bound; an entity computed from a Sampled one is Sampled ([`Basis::join`]).
+    Sampled {
+        /// The missing proof.
+        owed: Owed,
+    },
+}
+
+impl Basis {
+    /// The proof owed, where the basis is [`Basis::Sampled`].
+    #[must_use]
+    pub const fn owed(&self) -> Option<Owed> {
+        match *self {
+            Self::Sampled { owed } => Some(owed),
+            _ => None,
+        }
+    }
+
+    /// The basis of a value computed from two recorded ones, where `self` is the one the
+    /// caller keeps: Sampled dominates, so a value read from a Sampled entity is Sampled
+    /// (the lesser [`Owed`] of two, for determinism); otherwise `self`.
+    #[must_use]
+    pub fn join(self, other: Self) -> Self {
+        match (self.owed(), other.owed()) {
+            (Some(a), Some(b)) => Self::Sampled { owed: a.min(b) },
+            (None, Some(owed)) => Self::Sampled { owed },
+            _ => self,
+        }
+    }
+}
+
+/// A named missing proof: why a [`Basis::Sampled`] result is not certified yet. A closed
+/// enum, one variant per proof step a port owes, so the ledger (`cargo xtask
+/// sampled-ledger`) counts sites and cases per kind and certification is queued by kind.
+/// A port that owes a proof no variant names adds one, with its doc saying what the proof
+/// is and which pin method the port follows ([`Owed::pin_method`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Owed {
+    /// A rib (a cross-section curve between rails) traced by the pin's sampled stations:
+    /// owed a certified bound of the traced rib from the exact section (a Krawczyk box per
+    /// station and a span bound between them).
+    RibTrace,
+    /// A round run over a wall whose overflow rim is not a line (the pin's
+    /// `fillet_overflow`): owed a certified rim curve on the wall and its pcurve bound.
+    OverflowNotLine,
+    /// A setback corner patch on supports that are not planar (the pin's `blend_setback`):
+    /// owed a certified bound of the patch's boundary on its curved supports.
+    SetbackNotPlanar,
+    /// A rail traced across its support's own seam (a periodic support's parameter wrap):
+    /// owed a period-aware rail certificate across the wrap.
+    TraceAtSeam,
+    /// Two rails of one round that cross (the pin builds the crossing by its sampled
+    /// trim): owed a certified crossing point and the split rails' bounds.
+    RailsCross,
+}
+
+impl Owed {
+    /// Every kind, in order.
+    pub const ALL: [Self; 5] = [
+        Self::RibTrace,
+        Self::OverflowNotLine,
+        Self::SetbackNotPlanar,
+        Self::TraceAtSeam,
+        Self::RailsCross,
+    ];
+
+    /// The kind's name, as count files and warnings print it (`owed=<name>`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RibTrace => "RibTrace",
+            Self::OverflowNotLine => "OverflowNotLine",
+            Self::SetbackNotPlanar => "SetbackNotPlanar",
+            Self::TraceAtSeam => "TraceAtSeam",
+            Self::RailsCross => "RailsCross",
+        }
+    }
+
+    /// The kind named `name`, the inverse of [`Owed::name`].
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.name() == name)
+    }
+
+    /// The pin method a port owing this proof follows (a module of solidcore's `blend`),
+    /// for the result warning.
+    #[must_use]
+    pub const fn pin_method(self) -> &'static str {
+        match self {
+            Self::RibTrace => "blend::fillet_geom",
+            Self::OverflowNotLine => "blend::fillet_overflow",
+            Self::SetbackNotPlanar => "blend::blend_setback",
+            Self::TraceAtSeam | Self::RailsCross => "blend::fillet_solver",
+        }
+    }
+}
+
+impl core::fmt::Display for Owed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// An entity's recorded accuracy and its basis. Stored as `Option<Recorded>` on an edge,
@@ -169,5 +272,42 @@ mod tests {
             basis: Basis::Certified(cert),
         };
         assert!(matches!(rec.basis, Basis::Certified(c) if c.reads.keys() == [10, 11]));
+    }
+
+    #[test]
+    fn sampled_dominates_a_join_and_names_its_proof() {
+        let cert = Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: Length::from_mm(1.0e-7),
+            method: Method::Krawczyk,
+            reads: Reads::NONE,
+        };
+        let rib = Basis::Sampled {
+            owed: Owed::RibTrace,
+        };
+        let seam = Basis::Sampled {
+            owed: Owed::TraceAtSeam,
+        };
+        for kept in [
+            Basis::Measured,
+            Basis::Stated,
+            Basis::Certified(cert),
+            Basis::Unproven(cert),
+        ] {
+            assert_eq!(kept.join(rib), rib);
+            assert_eq!(rib.join(kept), rib);
+            // Unproven and Measured are unchanged by a join of non-Sampled bases.
+            assert_eq!(kept.join(Basis::Measured), kept);
+            assert_eq!(kept.owed(), None);
+        }
+        assert_eq!(seam.join(rib), rib);
+        assert_eq!(rib.join(seam), rib);
+        assert_eq!(rib.owed(), Some(Owed::RibTrace));
+        for o in Owed::ALL {
+            assert_eq!(Owed::from_name(o.name()), Some(o));
+            assert_eq!(o.to_string(), o.name());
+            assert!(o.pin_method().starts_with("blend::"));
+        }
+        assert_eq!(Owed::from_name("ribtrace"), None);
     }
 }

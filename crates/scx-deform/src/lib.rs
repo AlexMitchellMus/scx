@@ -356,7 +356,8 @@ fn scaled(
     }
     let k = grow.max(1.0);
     let acc = rec.acc.length() * k;
-    if acc.mm() <= zone.mm() {
+    // a Sampled record stays at any size: dropping it would read as a bound
+    if acc.mm() <= zone.mm() && rec.basis.owed().is_none() {
         return Ok(None);
     }
     let up = |mut c: Cert| {
@@ -374,8 +375,8 @@ fn scaled(
 /// A recorded bound widened by a fit's certified `bound` on top of the map's stretch: the
 /// image curve stands within the scaled reach (the record's, or the zone's for `None`) of
 /// the image faces, and the fit within `bound` of the image curve, so within their sum.
-/// The sum is not one certificate: a certificate becomes `Unproven` with the sum, any other
-/// basis `Measured`.
+/// The sum is not one certificate: a certificate becomes `Unproven` with the sum, a
+/// `Sampled` basis stays `Sampled` (04 §1, 12-01), any other basis `Measured`.
 fn widened(
     rec: Option<&Arc<Recorded>>,
     grow: f64,
@@ -392,6 +393,7 @@ fn widened(
         Some(Basis::Certified(c) | Basis::Unproven(c)) => {
             Basis::Unproven(Cert { bound: total, ..c })
         }
+        Some(b @ Basis::Sampled { .. }) => b,
         _ => Basis::Measured,
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))

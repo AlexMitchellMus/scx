@@ -380,15 +380,17 @@ fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d) -> Option<Extent1d> {
 }
 
 /// The larger of two recorded accuracies, as a bound no longer proved. Equal ones are
-/// kept as they are.
+/// kept as they are. A Sampled basis on either side dominates ([`Basis::join`]).
 fn larger(a: Option<&Arc<Recorded>>, b: Option<&Arc<Recorded>>) -> Option<Arc<Recorded>> {
     match (a, b) {
         (None, None) => None,
         _ if a == b => a.cloned(),
         (Some(r), None) | (None, Some(r)) => Some(Arc::new(unproved(r))),
         (Some(r), Some(s)) => {
-            let big = if r.acc >= s.acc { r } else { s };
-            Some(Arc::new(unproved(big)))
+            let (big, small) = if r.acc >= s.acc { (r, s) } else { (s, r) };
+            let mut kept = unproved(big);
+            kept.basis = kept.basis.join(small.basis);
+            Some(Arc::new(kept))
         }
     }
 }
