@@ -9609,3 +9609,25 @@ trace closed on its vertex (decision 5).
   is not used.
 - @N3MI's seam proposal (in "SE1 design (12-01)").
 - Abramowitz and Stegun 17.6: complete elliptic integrals by the AGM.
+
+## SW1b as built (12-01)
+
+SW1b probes the shaped and railed sweeps (`PathFrame::Shaped` other than `Shape::PLAIN`, and `PathFrame::Railed`)
+over SW1's short-piece band. The band is clean, so this is a probe test and no code change.
+
+- **Probe.** `shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band` in `ec3_matrix.rs` runs 815
+  sweeps: 163 paths times 5 frames. The paths are the rounded path with its straight piece at 41 log-spaced
+  lengths in 1e-7..1e-3, at zone x (1 +- 10^-k) for k 1..15 and at 21 floats round the zone; an open path ending
+  in a line of the same lengths; and 41 tiny arcs whose inner rail is 0.5..2.5 zone. The frames are a twist of
+  0.5, an end scale of 1.5, the parallel and direction orientations, and one line rail. Paths `Path::new`
+  refuses (`Piece`) are skipped, as SW1 covers them.
+- **Result.** 693 are `Unsupported(NeedsKind { ProceduralSweep })`, since a non-plain sweep is not built yet, and
+  122 are `Refused(Law)` from `placements`. None is a defect or a body.
+- **Why nothing more is needed.** `fractions` and `placements` work from the path's frames, not from the edges a
+  build makes. The rail edges SW1 certifies exist only in the plain sweep's walls today.
+- **Open.** When the procedural sweep (step 5) builds walls, its vertex curves need SW1's `rail_length` check, or
+  their own certified bound if they are not lines or circles. This test then becomes the truth-or-named band for
+  them.
+- **Work counts.** No code path changed: none added.
+- **Checks.** `cargo fmt --all -- --check` clean; `cargo clippy -p scx-offset --all-targets -- -D warnings`
+  `Finished`; `cargo nextest run -p scx-offset -E 'test(named_across_the_band)'`: 2 passed; xtask lint passed.
