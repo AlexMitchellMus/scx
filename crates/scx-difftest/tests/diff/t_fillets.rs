@@ -931,43 +931,23 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
-        case: "862-fillet-curvature-continuous-box-edge#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
-        row: "MR1t",
-    },
-    relations::Known {
         case: "cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
-        row: "MR1t",
-    },
-    relations::Known {
-        case: "cov-fillet-section-curvature-boss-root-r2#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
-        row: "MR1t",
-    },
-    relations::Known {
-        case: "cov-fillet-section-curvature-box-edge-r3#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a cone face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",
         row: "MR1t",
     },
     relations::Known {
         case: "cov-fillet-section-curvature-pipe-on-plate-r2#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a cylinder face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",
         row: "MR1t",
     },
     relations::Known {
         case: "every-hole-top-rim-r1-curvature#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
-        row: "MR1t",
-    },
-    relations::Known {
-        case: "every-l-bracket-inside-bend-r3-curvature#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a cylinder face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",
         row: "MR1t",
     },
     relations::Known {
         case: "cov-junction-tee-oblique-round#3 far",
-        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        cause: "the far copy's trace is smooth since MR1s, but a rail of its blend net has no certified span bound (`blend_unbounded`) where the result in place builds and is proved valid",
         row: "MR1s",
     },
     relations::Known {
@@ -1052,17 +1032,17 @@ const VARIANTS_KNOWN: &[relations::Known] = &[
     },
     relations::Known {
         case: "cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 far",
-        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        cause: "the far copy's trace is smooth since MR1s, but a rail of its blend net has no certified span bound (`blend_unbounded`) where the result in place builds and is proved valid",
         row: "MR1s",
     },
     relations::Known {
         case: "cov-junction-tee-oblique-unequal-round#3 far",
-        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        cause: "the far copy's trace is smooth since MR1s, but a rail of its blend net has no certified span bound (`blend_unbounded`) where the result in place builds and is proved valid",
         row: "MR1s",
     },
     relations::Known {
         case: "cov-junction-tee-unequal-round#3 far",
-        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        cause: "the far copy's trace is smooth since MR1s, but a rail of its blend net has no certified span bound (`blend_unbounded`) where the result in place builds and is proved valid",
         row: "MR1s",
     },
 ];
