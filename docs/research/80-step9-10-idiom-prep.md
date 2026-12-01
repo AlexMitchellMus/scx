@@ -8171,3 +8171,88 @@ closed face's seam; SE1a reads at least one before building.
 
 Open: whether the boolean hook earns its cost (SE1e decides by measurement); whether the offset cone-side row is a
 seam case at all; the v seam of a closed-profile surface of revolution (left out with closed B-splines).
+
+## BO23s survey (12-01)
+
+Survey only; no code changed. Measured on main 4b2e152f with t_booleans (363 calls; 99 `unsupported nurbs`, all
+built by the pin, 88 of them to truth). Method: a throwaway probe (not committed) tagged every
+`BooleanUnsupported::Nurbs` and `BodyqUnsupported::Nurbs` construction with its source line and printed each
+operand's surface kinds and the refused entity's curve or surface; a second probe lifted the first wall (below) to
+see what stands behind it, and a third printed the `Debug` of every non-`nurbs` refusal and of the loose certificate.
+
+### Where the 99 stop today (first wall)
+
+| site | stage | calls | what is refused |
+|---|---|---|---|
+| `geom::edge_foot` | 2 (contact and vertex tests in `contact.rs`; the same helper serves faceface and imprint) | 94 | the foot of a point on a NURBS edge (a traced intersection or a lofted/swept rim) whose control hull lies within `reach`: `edge_foot` still calls `Curve::invert`, which has no NURBS arm, so it refuses `Nurbs { at: Edge }` |
+| `given::of_edge_face` | 2 (edge against face) | 5 | `intersect_curve` of a NURBS edge against a NURBS face: `SurfaceError::NurbsIntersection`, the pair 77 Q5 deferred |
+| classify (`scx-bodyq`), pcurve fit, imprint, faceface's own NURBS arm | 3-6 | 0 | none of the 99 reaches them first |
+
+By folder: ladder 30 (25 of them 06-threads), sweeps 23, booleans 19, threads 19, plastic 4, crashes 2, shell 1,
+tessellation 1. The refused edge's two faces, over the 99: NURBS and cylinder 35, NURBS and plane 33, NURBS and
+NURBS 11, cone and plane 9, cylinder and plane 6, plane and plane 5, sphere and plane 1.
+
+Not a refusal: the probe found no wrong body. The 99 are refused before any body is written.
+
+### What stands behind the first wall (probe: `edge_foot` by `Curve::invert_within`, RY4's certified inversion)
+
+| outcome of the 99 with the first wall lifted | calls | cause, from the error's `Debug` |
+|---|---|---|
+| built | 33 | all within 7.8e-8 relative of the pin's volume and area (28 to truth, 5 pin-only); e.g. booleans/4505 coil through a cylinder wall, sweeps/443 loft intersect cone, threads/2038, 4191, 5146, ladder/06-threads/015 nut, booleans/1195 text cut, crashes/4542 fluted wall |
+| `ssi_pair` `Uncertified` | 42 | stage 4: the general intersector's branch certificate is just looser than `Resolution::approx` (debug on ladder/06-threads/001: `to_intersection` 4.99e-6 and `on_surface` 6.34e-6 on the cylinder against 5e-6, curve of 3964 control points, one helix). Pairs: Cylinder/NURBS 37 (every modelled thread on a shaft or in a hole, sweeps/2552, 2891, 3088, crashes/4092), Cone/NURBS 4 (threads 006, 017, 027, 028, chamfered ends), NURBS/Plane 1 (sweeps/4683). `faceface::traced` refuses it rather than write an edge with no accuracy (73 §25.2) |
+| `nurbs` at `given` | 13 | NURBS edge against NURBS face, as the 5 above (booleans/1140, 13462#16, 3604; ladder 04/011, 06/007, 11/004 housing; sweeps/1140, 1856#10x, 968 ×2; tessellation/1615; threads/2526, 4149) |
+| `nurbs` at a face (`of_surface` `Undecided`) | 1 | sweeps/1391: an analytic edge against a NURBS face undecided at t≈1e-7, an end of the edge on the face |
+| `ssi_pair` `Unresolved` | 2 | sweeps/5037 (Plane/NURBS), ladder/04/012 (Cylinder/Cylinder beside a NURBS rib) |
+| `failed build` (`Defect(Build)`) | 3 | sweeps/793 coil cut by a box, coil split by a plane (#6, #13) |
+| `failed exhausted` (5,000,000 units) | 3 | sweeps/3936 loft on a cylinder, 561 extrude the end face of a loft, 561 extrude the start face of a coil |
+| `failed imprint_loops` (`Defect(Loops)`) | 1 | booleans/21687#7 |
+| `no_exact_pcurve` | 1 | booleans/3011#11, revolved dome 1e-8 off its mirror |
+
+Flags from the probe: the 7 `failed` calls land worse than today's refusal (the harness rejects that), so lifting the
+wall alone is not mergeable; 4 of them are defects the Boolean catches in itself (`Defect`) and must be
+found before or with the lift. Cost: t_booleans went from 52 s to 1239-1679 s on the same host with the lift. A
+profile sample of the slow stretch was 96% in `scx_mass::face::attempt` (the harness's volume and area of the newly
+built NURBS bodies: the MA-nurbs enclosure cost 75 §13.85e records), and two built calls charge 1.2M and 2.0M units
+(booleans/4505, sweeps/443). Per-call times were not taken; the build row takes them.
+
+### What each waits on, and how the pin builds it
+
+- **The NURBS edge foot (94).** Waits on nothing: RY4 (`Curve::invert_within`, certified per Bézier piece) is
+  built and unused here; `edge_foot` keeps the hull cull in front of it. The pin finds edge-against-face contacts
+  through the topology solver (`intersect/topology_solver/p2.rs` `solve_edge_face` → `solve_curve_face`) and a
+  point's foot on a NURBS curve by Newton from a seed (`nurbs/crv_geom.rs` `closest_pt`), uncertified.
+- **The loose certificate (42).** Waits on the general intersector (SM9, built) closing its branch certificate to
+  the tolerance it was asked for: today the march returns a branch whose bound is a little over `approx` and
+  faceface refuses it. The pin marches the same pairs (`intersect/surface_intersector`, `surface_tracer.rs`) to its
+  tolerance and keeps the curve without a bound, which is not portable (04 §1, 12-01).
+- **NURBS curve against NURBS surface (13).** Waits on an arm 77 Q5 deferred: `intersect_curve` answers a NURBS
+  curve against an analytic surface span by span (RY1) and an analytic curve against a NURBS surface by patch
+  search (`nurbs_hits`), but refuses both NURBS. 77 Q5's "against" foresaw this. The pin uses one routine for every
+  pair, `Surface::global_curve_intersect` (`surface/surface/p8.rs`): cache-tree leaf boxes, a global solve per leaf
+  pair, then combined and culled.
+- **The rest (10).** Two `Unresolved` subdivisions, one undecided end root, one pcurve with no exact form, three
+  build defects, three budget runs. Each has one or two calls; they are named in the rows below, not designed here.
+
+### Blends
+
+None of the blend refusals goes through these sites. t_fillets (bl55's table at 6758e195) has 125 unsupported, none
+from scx-boolean (its crease subtraction never refuses `nurbs` there); the NURBS-dependent ones are blend-internal:
+`geom_rib_needs_general` 13 and `geom_rib_trace` 7 (blend_replay: 4 and 1), BL7n's closed-form rib cut and traced
+end; `trace_undecided` 9 and the NURBS knot-line `trace_rail` 7, the rail tracer's. So the rows below unlock 0 blend
+calls by count. BO23f's work is in the same march BL14h traces ribs with, so it may move some `geom_rib_trace`; not
+counted.
+
+### Proposed build rows (by calls unlocked)
+
+| Row | Scope | Target calls | Depends on | Model |
+|---|---|---|---|---|
+| BO23e | `edge_foot` reads a NURBS edge by `Curve::invert_within` (budget and stop the Boolean's), hull cull kept in front; the 3 `Defect(Build)` (sweeps/793 coils) and the `Defect(Loops)` (booleans/21687#7) it exposes found and fixed, and the 3 budget runs either built or kept refused by name, so no call lands worse; per-call time and work before/after, and the harness's mass cost on the new bodies measured (if `scx_mass` dominates, a separate MA row, not this one) | the 33 built above, first wall lifted for all 94 | RY4 (built) | Opus |
+| BO23f | The general intersector's branch certificate closed to the asked tolerance (refine or re-fit the span whose on-surface or to-intersection bound is over it) instead of returning a looser branch; long helices (thousands of control points) in budget | 42 `Uncertified`: 37 Cylinder/NURBS threads and coils, 4 Cone/NURBS chamfered threads, sweeps/4683; what each meets next re-surveyed in the row | BO23e | Opus |
+| BO23g | `intersect_curve` for a NURBS curve against a NURBS surface: Bézier pieces of the curve against Bézier patches, hull culling and certified roots as `nurbs_hits`, undecided refused by name (lifts 77 Q5) | 13 at `given`: the 5 refused there today (sweeps/1856#108, 968 ×2, tessellation/1615, threads/4149) and the 8 behind the first wall | none for the 5; BO23e for the 8 | Opus |
+| BO23h | Residue after BO23e-g, re-surveyed first: `Unresolved` subdivisions (sweeps/5037, ladder/04/012), the end root on a NURBS face (sweeps/1391), the fitted pcurve (booleans/3011#11) | 4 | BO23e-g | Opus |
+
+Not proposed: a classify (RY3, built) or fitter (BO24, built) row; none of the 99 reaches either first, and the 33
+built through both. Order: BO23e first (it gates 94 of the 99), BO23g's 5 can run beside it, then BO23f.
+
+Open: what stands behind BO23f's 42 (a third wall is not yet seen); whether the mass cost belongs to the Boolean's
+rows or to an MA row; per-call times.
