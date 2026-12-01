@@ -10655,3 +10655,118 @@ after 3 halvings; that is to be confirmed.
     over the trig chart) is loose. A sharper piece bound there, such as the chord bound with the
     sphere's closed-form distance `| |S(p) - c| - r |`, or a Taylor-model piece bound, would help
     more than a first try.
+
+
+## BL25 as built (12-01)
+
+Rows BL25 and SE1c, built together: the whole-length tangent roll-over in `scx-blend`
+(`overflow.rs`, inside BL16's analytic roll), truth in `crates/scx-blend/tests/tangent_rollover.rs`.
+
+**What the pin does.** `fillet_tangent_rollover.rs` with `session/tangent_rollover.rs`. Before the
+trace, it swaps the round's support on the rolled side for the face beyond the strip, flipping the
+offset where the normals oppose. The closed-form decision (`tangent_rollover_supports`, `offset_meet`,
+`offset_folds`) covers planes and cylinders parallel to a straight edge. The strip face is consumed. A
+convex ball larger than the round beyond is refused because its offset folds. The pin's second pass then
+traces the new pair and trims it with a Boolean, and that is where it needs the cylinders' seams turned
+off the chain (the SE1c step, #19505).
+
+**What scx does.** It keeps the pin's decision and its supports: the kept plane and the cylinder beyond,
+with the side flipped where the strip's normal opposes the cylinder's. It does not use the pin's
+trace-and-Boolean. The new round is drawn directly in BL16's Off-strip topology: the strip and its far
+edge are consumed, the cylinder's end arcs are re-ended at the contact, and the end faces are cut.
+
+- The ball's centre slides along the kept plane's offset until it lies at the cylinder's offset by the
+  ball, `r1 ± r`. That is one quadratic.
+- Of the roots whose contact lies on the cylinder face's end arc, it takes the nearer one: the ball rolls
+  on from where it stood. A half-round boss has a root on each side of its axis, and the farther one
+  would pass through the boss.
+- The far rail is the contact line on the cylinder.
+- The round is the exact cylinder that `line_class` already gives for a plane and a parallel cylinder.
+
+**Checks (all before the draft, by name).**
+- The cylinder must be parallel to the edge and tangent to the strip along the far edge (else
+  `NotPlane`). Its face must be one loop of four edges holding the far edge and both end arcs (else
+  `NotStrip`).
+- The contact must lie strictly inside the end arc (else `NoCrossing`).
+- On each end face, the changed region is bounded by the convex hull of the corner, both feet, the
+  contact, and the meeting of the cylinder's tangents at the far edge and the contact. That region is not
+  convex in the concave case, which is why the hull is used. The tangent meeting is refused past about
+  140 degrees of arc.
+- No other edge of the end face may cross that hull (Cyrus–Beck, else `Blocked`), and each new end must lie
+  on the edge it trims.
+- New refusal: `RollWhy::Folds { face }`, when `r1 - r <= tol` for a ball inside the cylinder. It is
+  `ErrorKind::Refused`, a real refusal of the asked size, so `rolls()` does not hand it to the crease trim.
+  `RollWhy::refuses()` names it.
+
+**Certification (04 §1, 12-01).** Certified. Every decision is closed-form: the quadratic, the
+interval tests, and a convex hull clip on exact lines. The round is an exact cylinder, and the
+end-face cuts are exact. There is no sampled step, so there is no Unproven tier here.
+
+**SE1c (the seam hook): not needed by this construction; proposed retired for these rows.**
+- For: the direct draft never traces or Booleans across the cylinder. It re-ends the cylinder's end arcs
+  at a contact that is checked to lie strictly inside the arc's own interval, taken a whole turn either
+  way, so a seam inside the face does not matter. A closed cylinder (no four-edge strip) is refused as
+  `NotStrip` before any seam could arise.
+- Against: a chain whose cylinder face is a strip with its seam between the far edge and the contact is
+  covered by the interval test, not by a turned seam. That differs from the pin, which turns the seam.
+- Adversarial check: all 15 built rows pass `check` as solids and their volumes match closed form. None
+  needed a turn.
+- Open: SE1a's `seam_room` and turn stay available if a multi-face chain (below) needs the Boolean
+  path.
+
+**Rows (blend_replay, the 17 `tangent_rollover` targets; base be135cdd versus bl25, main box).**
+
+| Rows | Before | After |
+|---|---|---|
+| full_length_rollover_builds (concave) ×5 | unsupported Concave (roll NotPlane, crease fallback) | built truth |
+| full_length_convex_rollover_builds ×5 | unsupported Rollover (same) | built truth |
+| boss r26, r28, r30 | unsupported Concave | built truth |
+| not_rolled_over 3_1_2.5, 3_2_2.4 (want refusal) | unsupported Rollover | refused Folds (truth) |
+| boss r38_refused, r40_refused (want refusal) | unsupported Concave | unsupported Blocked |
+
+That is 15 of 17 at target. Whole replay: 239 cases, built 185, refused 19, unsupported 35, and no row
+fell. Two unrelated ladder rows whose reason text was stale in the count file are kept as main has them.
+
+- On r38 and r40, the rolled ball's foot on the kept face lands past that face's end (x ≈ +0.47 for r38).
+  The ball would have to roll off both faces. That is the `Blocked` of BL16's "too wide for both faces"
+  test, which stays `Unsupported`: a second roll there is a step to come, not proof that no round
+  exists.
+- Proposed ruling: keep them Unsupported rather than call them Refused.
+  - For: honest. BL16 treats the same case the same way.
+  - Against: the pin refuses them, and the row says Refusal.
+  - Open: a both-faces roll would decide them.
+
+**Work.** No added work on existing paths except one surface lookup per Off roll (the cylinder test)
+before the old plane code, which moved unchanged into `At::plane_crossing`. The new path's cost is one
+quadratic, two arc inversions per end and a five-point hull per end face. t_fillets is unchanged in
+outcomes (307 calls; scx built truth 160, refused truth 3, unsupported 102, both sides).
+Wall time on the shared main box (load 30-90): base 128 s and 102 s warm, bl25 160 s and 126 s warm. The
+same bl25 build ran 158-201 s earlier, so the gap is not yet separated from this host's spread. Counted (uncommitted stderr counters, main 498d556e versus bl25 688a1858):
+- t_fillets: identical on both, with 0 `rolled_over` calls (254 `plan_overflow`, 39 `At::roll`, 45 `rolls`, 41 crease trims, 580 traces).
+- t_blend_replay: traces 603 = 603 and `plan_overflow` 325 = 325. Crease trims fall 33 → 16.
+- `rolled_over` runs 17 times, all on the 17 target rows (15 succeed). Those rows lose their 17 crease
+  attempts.
+- Cases whose outcome did not change do no added solve or trace. Their only extra work is one
+  surface-kind lookup per `At::roll`.
+- Coordinator ruling 12-01: SE1c is retired for these rows, and r38/r40 stay Unsupported (Blocked: the
+  ball runs off both faces). None of its calls reach the tangent roll.
+
+**Tests.**
+- Added in `tangent_rollover.rs`:
+  - `a_concave_round_past_a_rounded_rim_rolls_onto_the_rim`: four steps, volume by Green's theorem on
+    the section's lines and arcs, `check` solid, face count.
+  - `a_convex_round_past_a_rounded_rim_rolls_inside_the_rim`: three blocks.
+  - `a_round_within_its_strip_is_not_rolled_over`: the control.
+  - `a_convex_round_larger_than_the_rim_beyond_is_refused_by_name`: `Folds`, Refused.
+- blend_replay_count.txt re-blessed: 15 rows up, none down.
+- None removed or weakened.
+
+**Sources.** The pin, as above. The blending survey (Vida, Martin and Várady) and Hoschek–Lasser's
+blending chapter: the rolling-ball blend between a plane and a cylinder is the offset-intersection
+cylinder used here. Parasolid's public blend documentation separates "cliff-edge" from "rolling over a
+smooth edge" overflow, matching BL16 versus BL25.
+
+**Open.**
+- Chains of several tangent faces beyond the strip (only one cylinder is rolled onto here).
+- Cones and tori beyond.
+- The both-faces roll for r38 and r40.
