@@ -418,16 +418,16 @@ enum Wedge {
     Wide,
 }
 
-/// The wedge of `points` about `frame`'s axis, widened by `reach` plus rounding; whether a
-/// point stood within the reach of the axis.
-fn wedge(frame: &Frame, points: &[Point3], reach: f64) -> (Wedge, bool) {
+/// The wedge of `points` about `frame`'s axis, widened by `reach` plus rounding; the reach
+/// with rounding where a point stood within it of the axis.
+fn wedge(frame: &Frame, points: &[Point3], reach: f64) -> (Wedge, Option<f64>) {
     let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
     let scale = points
         .iter()
         .map(|&p| (p - o).length() + o.to_vec().length())
         .fold(0.0, f64::max);
     let reach = reach + ROUNDING * scale;
-    let mut on_axis = false;
+    let mut on_axis = None;
     let mut at: Vec<(f64, f64)> = Vec::with_capacity(points.len());
     for &p in points {
         let w = p - o;
@@ -437,7 +437,7 @@ fn wedge(frame: &Frame, points: &[Point3], reach: f64) -> (Wedge, bool) {
             return (Wedge::Wide, on_axis);
         }
         if r <= reach {
-            on_axis = true;
+            on_axis = Some(reach);
             continue;
         }
         let t = (fmath::atan2(b, a) / core::f64::consts::TAU).rem_euclid(1.0);
@@ -496,6 +496,7 @@ pub struct Hull {
     arcs: Vec<(f64, f64)>,
     whole: bool,
     on_axis: bool,
+    axis_reach: f64,
     widen: f64,
 }
 
@@ -530,8 +531,18 @@ impl Hull {
         &self.arcs
     }
 
-    fn push(&mut self, (w, axis): (Wedge, bool)) -> bool {
-        self.on_axis |= axis;
+    /// The largest reach (mm, with rounding) of a piece that stood on the axis; nought for
+    /// a hull that does not touch it.
+    #[must_use]
+    pub const fn axis_reach(&self) -> f64 {
+        self.axis_reach
+    }
+
+    fn push(&mut self, (w, axis): (Wedge, Option<f64>)) -> bool {
+        if let Some(r) = axis {
+            self.on_axis = true;
+            self.axis_reach = self.axis_reach.max(r);
+        }
         match w {
             Wedge::Arc {
                 start,
@@ -938,6 +949,69 @@ fn hull_of(read: &FaceRead, frame: &Frame, edges: &[usize], margin: f64) -> Hull
     hull
 }
 
+/// Whether a seam at `at` (turns) stays clear of `hull`'s pieces that stand on the axis
+/// beyond the tolerance of the face's vertex there (decision 5 of `SE1a`, made a condition
+/// in `SE1b`). A seam `delta` from the hull comes within the reach of a piece through the
+/// axis only within `2 reach / sin delta` of the axis; that radius, as a distance from the
+/// pole or apex along the surface's meridian, must lie within the tolerance of every
+/// vertex of the face on the axis. A hull off the axis is clear; one on it with no vertex
+/// there, or on a surface whose meridian near the axis has no bound here, is not.
+/// `tolerance` gives a vertex's point and tolerance (mm).
+fn axis_clear(
+    read: &FaceRead,
+    frame: &Frame,
+    hull: &Hull,
+    at: f64,
+    tolerance: impl Fn(VertexId) -> Option<(Point3, f64)>,
+) -> bool {
+    if !hull.touches_axis() {
+        return true;
+    }
+    if hull.is_whole() {
+        return false;
+    }
+    // The angle from the seam to the nearest arc, radians, a quarter turn at most.
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let mut delta = quarter;
+    for &(s, w) in hull.arcs() {
+        if (at - s).rem_euclid(1.0) <= w {
+            return false;
+        }
+        let d = (s - at).rem_euclid(1.0).min((at - s - w).rem_euclid(1.0));
+        delta = delta.min(d * core::f64::consts::TAU);
+    }
+    // The bound is grown by a part in 10^12 to cover its own rounding.
+    let radius = 2.0 * hull.axis_reach() / fmath::sin(delta) * (1.0 + 1e-12);
+    // From the radius off the axis to the distance from the pole or apex: a cone's
+    // meridian leaves the apex at its half-angle, a sphere's square to the axis, so a point
+    // within a quarter turn of the pole lies within sqrt 2 of its radius.
+    let per = match &read.surface {
+        Surface::Sphere(_) => core::f64::consts::SQRT_2,
+        Surface::Cone(c) => 1.0 / fmath::sin(c.half_angle().abs()),
+        _ => return false,
+    };
+    let distance = radius * per;
+    if !distance.is_finite() {
+        return false;
+    }
+    let (o, z) = (frame.origin(), frame.z().as_vec());
+    let mut any = false;
+    for v in read.edges.iter().flat_map(|e| e.ends) {
+        let Some((p, tol)) = tolerance(v) else {
+            return false;
+        };
+        let w = p - o;
+        if (w - z * w.dot(z)).length() > hull.axis_reach().max(tol) {
+            continue;
+        }
+        any = true;
+        if distance > tol {
+            return false;
+        }
+    }
+    any
+}
+
 /// Names the refusal of a region that reaches the axis, by the surface's kind.
 fn axis_refusal(surface: &Surface, face: FaceId) -> SeamError {
     match surface {
@@ -964,7 +1038,24 @@ pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom,
     let hull = match region {
         Region::Loops => {
             let lay = layout(&read, &frame);
-            hull_of(&read, &frame, &lay.rest, 0.0)
+            let hull = hull_of(&read, &frame, &lay.rest, 0.0);
+            let room = place(&hull, face)?;
+            let at = match room {
+                SeamRoom::Clear { .. } => 0.0,
+                SeamRoom::Turn { by, .. } => by,
+            };
+            let tolerance = |v: VertexId| {
+                body.vertex(v).map(|v| {
+                    (
+                        v.point(),
+                        v.accuracy().map_or(zone, |a| a.acc.length().mm()),
+                    )
+                })
+            };
+            if !axis_clear(&read, &frame, &hull, at, tolerance) {
+                return Err(axis_refusal(&read.surface, face));
+            }
+            return Ok(room);
         }
         Region::Footprint(points) => {
             let mut hull = Hull::new();
@@ -1379,6 +1470,24 @@ pub fn turn_back(
                 .iter()
                 .any(|&i| hull_of(&read, &frame, &[i], 0.0).holds(input))
             {
+                continue;
+            }
+            // The seam back at its input place must clear the pieces on the axis too.
+            let tolerance = |v: VertexId| {
+                draft.vertex(v).map(|v| {
+                    (
+                        v.point(),
+                        v.accuracy().map_or(zone, |a| a.acc.length().mm()),
+                    )
+                })
+            };
+            if !axis_clear(
+                &read,
+                &frame,
+                &hull_of(&read, &frame, &lay.rest, 0.0),
+                input,
+                tolerance,
+            ) {
                 continue;
             }
         }

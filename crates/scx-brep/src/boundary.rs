@@ -60,9 +60,23 @@ pub enum UvSide {
 const PARTS: usize = 4;
 /// The most halvings of a part whose box is not finite: up to 64 pieces per part.
 const SPLITS: u32 = 6;
-/// The further cuts of each part, in turn, until the signed area's sign shows: up to 64
-/// parts per use.
-const AREA_REFINE: [usize; 5] = [1, 2, 4, 8, 16];
+/// The further cuts of each part, in turn, until the signed area's sign shows (up to 256
+/// parts per use), and whether a smooth part takes the second-order form too
+/// ([`part_area`]): a loop whose sign shows at once does no more work than the mean value
+/// form's, and a thin one between curved edges gains the form whose width falls as the
+/// part's length cubed. The last two cuts are for a small loop of fitted NURBS pcurves,
+/// whose knots keep the first-order form (a sliver on a torus that the 64th parts leave
+/// at `[-1.8e-4, 1.7e-3]`). Research 80, EC2.
+const AREA_REFINE: [(usize, bool); 8] = [
+    (1, false),
+    (1, true),
+    (2, true),
+    (4, true),
+    (8, true),
+    (16, true),
+    (32, true),
+    (64, true),
+];
 /// Pieces per leaf of the box tree.
 const LEAF: usize = 4;
 /// Halvings of one piece before a point meeting its box is [`UvSide::Near`].
@@ -547,8 +561,8 @@ impl Tree {
     /// The sign of the chains' signed area, refined until it shows; each loop `seed` kept
     /// taking its parts from it (`seed` about this tree's centre).
     fn area_sign(&mut self, rec: &FaceRecord, seed: Option<&Seed>) -> Option<Ordering> {
-        for (at, k) in AREA_REFINE.into_iter().enumerate() {
-            let a = self.area(rec, at, k, seed);
+        for (at, (k, taylor)) in AREA_REFINE.into_iter().enumerate() {
+            let a = self.area(rec, at, k, taylor, seed);
             let Some(a) = a else {
                 // Only whole refinements are kept.
                 self.areas.truncate(at * self.runs.len());
@@ -565,9 +579,16 @@ impl Tree {
     }
 
     /// An enclosure of `sum ∮ (u - c) dv` over every chain, each curved part cut `k` more
-    /// times (refinement `at`, the next not tried): the sum of the runs' parts in loop
-    /// order, each kept in `areas`.
-    fn area(&mut self, rec: &FaceRecord, at: usize, k: usize, seed: Option<&Seed>) -> Option<Ivl> {
+    /// times, a smooth one's second-order form met where `taylor` (refinement `at`, the
+    /// next not tried): the sum of the runs' parts in loop order, each kept in `areas`.
+    fn area(
+        &mut self,
+        rec: &FaceRecord,
+        at: usize,
+        k: usize,
+        taylor: bool,
+        seed: Option<&Seed>,
+    ) -> Option<Ivl> {
         let c = Ivl::from(self.hull?.mid().x);
         self.areas.reserve_exact(self.runs.len());
         let mut total = Ivl::from(0.0);
@@ -582,7 +603,7 @@ impl Tree {
             });
             let part = match kept {
                 Some(a) => a,
-                None => self.run_area(rec, run, c, k)?,
+                None => self.run_area(rec, run, c, k, taylor)?,
             };
             self.areas.push(part);
             total = total + part;
@@ -591,9 +612,8 @@ impl Tree {
     }
 
     /// Run `run`'s part of [`Tree::area`]: a straight piece's integral exactly, a circular
-    /// part's in closed form, any other curved part's by the mean value form
-    /// `(b - a) (u(I) - c) v'(I)`.
-    fn run_area(&self, rec: &FaceRecord, run: &Run, c: Ivl, k: usize) -> Option<Ivl> {
+    /// part's in closed form, any other curved part's by [`part_area`].
+    fn run_area(&self, rec: &FaceRecord, run: &Run, c: Ivl, k: usize, taylor: bool) -> Option<Ivl> {
         let mut total = Ivl::from(0.0);
         for i in run.first..run.end {
             let piece = self.pieces.get(i as usize)?;
@@ -618,10 +638,7 @@ impl Tree {
                         } else {
                             let mut sum = Ivl::from(0.0);
                             for (a, b) in parts(lo, hi, k) {
-                                let j = curve.enclose_jet_over(a, b);
-                                let [d] = j.d;
-                                let w = Ivl::from(b) - Ivl::from(a);
-                                sum = sum + w * (j.point.x - c) * d.y;
+                                sum = sum + part_area(curve, a, b, c, taylor);
                             }
                             if rev { neg(sum) } else { sum }
                         }
@@ -811,6 +828,49 @@ fn split(seg: &Seg<'_>, a: f64, b: f64, r: u8, q: (Ivl, Ivl)) -> f64 {
         }
     }
     0.5 * (a + b)
+}
+
+/// `∫ (u - c) v' dt` over `[a, b]` of `curve`, enclosed: the mean value form
+/// `(b - a) (u(I) - c) v'(I)`; where `taylor` and the curve is smooth over the part (an
+/// ellipse, parabola or hyperbola, or a NURBS curve with no knot inside it), met with the
+/// second-order Taylor form about a middle `m`,
+/// `(b - a) g(m) + g'(m) ∫ (t - m) + g''(I) ∫ (t - m)^2 / 2` with `g = (u - c) v'` and
+/// `g'' = u'' v' + 2 u' v'' + (u - c) v'''`, whose remainder is enclosed so because
+/// `(t - m)^2 >= 0` (Moore, Kearfott and Cloud, *Introduction to Interval Analysis*,
+/// ch. 9). The mean value form's width falls as the part's length squared, this one's as
+/// its cube. Research 80, EC2.
+fn part_area(curve: &Curve2, a: f64, b: f64, c: Ivl, taylor: bool) -> Ivl {
+    let j = curve.enclose_jet_over(a, b);
+    let [d] = j.d;
+    let w = Ivl::from(b) - Ivl::from(a);
+    let first = w * (j.point.x - c) * d.y;
+    let smooth = match curve {
+        Curve2::Ellipse(_) | Curve2::Parabola(_) | Curve2::Hyperbola(_) => true,
+        Curve2::Nurbs(n) => !n.knots().iter().any(|&t| a < t && t < b),
+        _ => false,
+    };
+    if !(taylor && smooth) {
+        return first;
+    }
+    let m = 0.5 * (a + b);
+    let p = curve.jet_over::<Ivl, 2>(Ivl::from(m), Approach::Above);
+    let [p1, p2] = p.d;
+    let um = p.point.x - c;
+    let g = um * p1.y;
+    let g1 = p1.x * p1.y + um * p2.y;
+    let q = curve.enclose_derivs_over::<3>(Ivl::new(a, b));
+    let [q1, q2, q3] = q.d;
+    let g2 = q2.x * q1.y + Ivl::from(2.0) * q1.x * q2.y + (q.point.x - c) * q3.y;
+    let (ra, rb) = (Ivl::from(a) - Ivl::from(m), Ivl::from(b) - Ivl::from(m));
+    let m1 = (rb * rb - ra * ra) * Ivl::from(0.5);
+    let m2 = (rb * rb * rb - ra * ra * ra) / Ivl::from(6.0);
+    let second = w * g + g1 * m1 + g2 * m2;
+    let (lo, hi) = (first.lo.max(second.lo), first.hi.min(second.hi));
+    if second.is_finite() && lo <= hi {
+        Ivl::new(lo, hi)
+    } else {
+        first
+    }
 }
 
 /// What a piece or subtree adds to a winding number.

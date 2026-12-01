@@ -153,7 +153,8 @@ pub enum ReplaceUnsupported {
         /// The vertex.
         vertex: VertexId,
     },
-    /// A closed edge whose new curve is a traced loop with no period to take a turn of.
+    /// A closed edge whose new curve is a traced section with no period that does not close
+    /// on the edge's vertex (a seam cut it short).
     ClosedTraced {
         /// The edge.
         edge: EdgeId,
@@ -1528,7 +1529,19 @@ impl Work<'_, '_> {
         }
         let period = curve.domain().period();
         if closed && period.is_none() {
-            return Err(ReplaceUnsupported::ClosedTraced { edge: e }.into());
+            // A traced section that closes on the vertex, both its ends there, is one turn
+            // as it is: its whole interval. A section the surfaces' seams cut short is not
+            // (the shell's seam step turns them clear first, research 80 `SE1b`).
+            return match curve.domain() {
+                ParamDomain::Bounded(whole)
+                    if [whole.min(), whole.max()]
+                        .iter()
+                        .all(|&t| curve.point(t).distance(p0) <= self.tol) =>
+                {
+                    Ok((curve, whole))
+                }
+                _ => Err(ReplaceUnsupported::ClosedTraced { edge: e }.into()),
+            };
         }
         let t1 = match period {
             Some(per) if closed => t0 + per,

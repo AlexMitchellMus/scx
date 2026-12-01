@@ -15,12 +15,16 @@ use scx_blend::{
     Bend, BlendAsk, CornerKind, EndKind, JoinKind, Overflow, Plan, PlanError, Size, TraceEnd,
     TraceError, plan,
 };
+use std::sync::Arc;
+
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
@@ -289,6 +293,53 @@ fn a_line_asked_alone_runs_on_past_the_smooth_vertex_into_the_arc() {
         [Overflow::Unsettled { chain: 0, run: 0, cause: TraceError::NoCrossing { edge, .. } }]
             if *edge == line
     ));
+}
+
+/// `body` with face `f`'s surface rewritten as its NURBS image over the face's box.
+fn as_nurbs(body: &Brep, f: scx_brep::FaceId) -> Brep {
+    let face = body.faces().find(|x| x.id() == f).unwrap();
+    let b = face.uv_box().unwrap();
+    let over = Extent2d::from_bounds(
+        b.x_interval().min(),
+        b.y_interval().min(),
+        b.x_interval().max(),
+        b.y_interval().max(),
+    )
+    .unwrap();
+    let image = face.surface().to_nurbs(&over).unwrap();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn a_line_asked_alone_rolls_on_across_the_smooth_seam_onto_a_nurbs_round() {
+    // as above with the cylinder as its NURBS image: the wall rail's crossing of the seam
+    // is certified across the seam's fence (row `BL47`), but nothing ends the round there,
+    // so the ball rolls on onto the cylinder, which is refused by name
+    let body = line_and_arc(4.0);
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let body = as_nurbs(&body, wall);
+    let line = edge_at(&body, p(5.0, 0.0, 4.0));
+    let err = plan_of(&body, &[ask(vec![line], 1.0)]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            PlanError::Trace {
+                ask: 0,
+                cause: TraceError::RollOn { edge, face, .. },
+            } if edge == line && face == wall
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]

@@ -586,8 +586,9 @@ pub fn fractions(path: &Path, frame: &PathFrame, doc: &Document) -> Result<Vec<f
 /// - The plain sweep's: [`Refusal::Placement`] when `plane` is not at the path's start along
 ///   its tangent; [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
 ///   [`Refusal::ClosedTurned`] when the swept profile would meet itself or its ends not
-///   meet, at the first piece that does; [`Refusal::Path`] for a closed path that doubles
-///   back where it closes; [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`],
+///   meet, at the first piece that does; [`Refusal::ShortPiece`] for a piece whose edge
+///   along the path is not provably longer than the resolution; [`Refusal::Path`] for a
+///   closed path that doubles back where it closes; [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`],
 ///   [`Unsupported::Segment`] for a profile segment that is not a line, arc or circle, and
 ///   [`Unsupported::SpindleTorus`] for a profile arc whose circle crosses an arc piece's
 ///   axis outside it; a [`Defect`](crate::Defect) when the body does not finish, or
