@@ -44,6 +44,13 @@
 //! certificate cannot be reached: a Gⁿ section (its feet's series in two variables is not
 //! yet built), a support's knot line crossed by the feet, the bisection floor, the budget.
 //!
+//! # Across a rail joint (row `BL45c`)
+//!
+//! Where the trace crossed a support's knot line ([`super::RailJoint`]), the net is built
+//! by [`Blend::to_nurbs_across`]: each run between joints on the blend with the crossed
+//! support cut to the piece its stations lie on, so no span meets the line, `C0` at the
+//! joint, and the spans at the joint owing the spread of the sections across it.
+//!
 //! # Fit modes (row BL26)
 //!
 //! [`NetFit`] is the caller's choice of what a span may spend, with no retry:
@@ -88,7 +95,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
 
 use super::section::SectionMemo;
 use super::station::{self, Over, SizeAt};
-use super::{Blend, Section, SectionError, Station, StationError};
+use super::{Blend, NetJoint, Section, SectionError, Station, StationError};
 use crate::Surface;
 
 mod deboor;
@@ -259,6 +266,12 @@ pub enum NetError {
         /// The section's order.
         order: super::SmoothOrder,
     },
+    /// A net across a rail joint ([`Blend::to_nurbs_across`]) not proved: a support not
+    /// split at the joint's line, or the sections of the stations across it not enclosed.
+    Joint {
+        /// The joint's spine parameter.
+        t: f64,
+    },
     /// The caller's stop flag was set.
     Stopped,
 }
@@ -268,7 +281,9 @@ impl NetError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Refused | Self::ContactNeedsExact { .. } => ErrorKind::Refused,
+            Self::Refused | Self::ContactNeedsExact { .. } | Self::Joint { .. } => {
+                ErrorKind::Refused
+            }
             Self::Station(e) => e.kind(),
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
@@ -285,6 +300,7 @@ impl NetError {
             Self::Section(_) => "blend_net_section",
             Self::Net(_) => "blend_net_overflow",
             Self::ContactNeedsExact { .. } => "blend_net_contact_needs_exact",
+            Self::Joint { .. } => "blend_net_joint",
             Self::Stopped => "stopped",
         }
     }
@@ -302,6 +318,9 @@ impl fmt::Display for NetError {
                 "a {order:?} section holds its contact only with fit exact, not {}",
                 fit.name()
             ),
+            Self::Joint { t } => {
+                write!(f, "the net across the rail joint at t = {t} is not proved")
+            }
             Self::Stopped => write!(f, "stopped"),
         }
     }
@@ -362,6 +381,12 @@ trait Field: Ring + core::ops::Neg<Output = Self> {
 impl Field for f64 {
     fn root(self) -> Self {
         sqrt(self)
+    }
+}
+
+impl Field for Ivl {
+    fn root(self) -> Self {
+        self.sqrt()
     }
 }
 
@@ -1032,6 +1057,8 @@ pub struct BlendNet {
     knots: Vec<Knot>,
     spans: Vec<SpanBound>,
     recertified: usize,
+    /// The rail joints the net crosses, in order ([`Blend::to_nurbs_across`]).
+    joints: Vec<NetJoint>,
     net: NurbsSurface<3>,
 }
 
@@ -1072,12 +1099,7 @@ impl Blend {
         }
         let mut memo = SectionMemo::new();
         let cuts = cuts(self.spine(), along);
-        let mut layout = match self.section() {
-            Section::Chord => Layout::Chord,
-            Section::Circle => Layout::Arc,
-            Section::Conic(rho) => Layout::Conic(rho.get() / (1.0 - rho.get())),
-            Section::Smooth { order, .. } => Layout::Smooth(super::section::order_of(order)),
-        };
+        let mut layout = self.layout();
         if layout == Layout::Arc && wide_angle(self, &cuts) {
             layout = Layout::TwoArcs;
         }
@@ -1101,6 +1123,211 @@ impl Blend {
             self, along, tolerance, fit, layout, pieces, budget, stop, &mut memo,
         )
     }
+}
+
+impl Blend {
+    /// The net's form down `v` before the wide-angle test.
+    fn layout(&self) -> Layout {
+        match self.section() {
+            Section::Chord => Layout::Chord,
+            Section::Circle => Layout::Arc,
+            Section::Conic(rho) => Layout::Conic(rho.get() / (1.0 - rho.get())),
+            Section::Smooth { order, .. } => Layout::Smooth(super::section::order_of(order)),
+        }
+    }
+
+    /// [`Blend::to_nurbs`] across the rail joints `joints` its trace crossed ([`RailJoint`]):
+    /// between two joints the net is the blend with each crossed support cut to the piece
+    /// its stations there lie on (the piece continued past the line by its polynomial, as
+    /// the rails are), so no span meets a line. At a joint the net is `C0`: the span after
+    /// it starts at the span before it's last control row, which its certificate compares
+    /// with its own exact section there, so the gap is held. Each span with an end within
+    /// the joint's `P.t` also owes the distance between any two sections of stations
+    /// across the line, on either piece or between them: the homogeneous control points of
+    /// every such section are enclosed from the feet in the joint's proved box (the crossed
+    /// support read through the hull of its pieces' jets), and with `dX`, `dw` their widths,
+    /// `R` their reach from the box's centre and `w~` their least weight, two sections are
+    /// within `(max dX_j + R max dw_j) / w~` (step 5's bound). Joints outside the run are
+    /// not read; with none inside it this is [`Blend::to_nurbs`].
+    ///
+    /// [`RailJoint`]: super::RailJoint
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Blend::to_nurbs`], and [`NetError::Joint`] where a joint's `P.t` meets
+    /// the run's end, a support is not cut at a joint's line, or the sections across a
+    /// joint are not enclosed.
+    pub fn to_nurbs_across(
+        &self,
+        along: Extent1d,
+        joints: &[NetJoint],
+        tolerance: f64,
+        fit: NetFit,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BlendNet, NetError> {
+        let (t0, t1) = (along.min(), along.max());
+        let mut inside: Vec<NetJoint> = Vec::new();
+        for j in joints {
+            if j.ts.hi < t0 || j.ts.lo > t1 {
+                continue;
+            }
+            if !(j.ts.lo > t0 && j.ts.hi < t1) || inside.last().is_some_and(|p| p.ts.hi >= j.ts.lo)
+            {
+                return Err(NetError::Joint { t: j.t });
+            }
+            inside.push(*j);
+        }
+        if inside.is_empty() {
+            return self.to_nurbs(along, tolerance, fit, budget, stop);
+        }
+        check(along, tolerance, fit)?;
+        if let Section::Smooth { order, .. } = self.section()
+            && fit != NetFit::Exact
+        {
+            return Err(NetError::ContactNeedsExact { fit, order });
+        }
+        // region k is the blend cut below each later joint and above each earlier one
+        let regions = (0..=inside.len())
+            .map(|k| {
+                inside
+                    .iter()
+                    .enumerate()
+                    .try_fold(self.clone(), |b, (i, j)| {
+                        let low = if i < k { !j.low_below } else { j.low_below };
+                        side(&b, j, low).ok_or(NetError::Joint { t: j.t })
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let ends: Vec<f64> = core::iter::once(t0)
+            .chain(inside.iter().map(|j| j.t))
+            .chain(core::iter::once(t1))
+            .collect();
+        let mut memo = SectionMemo::new();
+        let runs = ends
+            .windows(2)
+            .map(|w| match w {
+                [a, b] => Extent1d::new(*a, *b).ok_or(NetError::Refused),
+                _ => Err(NetError::Refused),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut layout = self.layout();
+        if layout == Layout::Arc
+            && regions
+                .iter()
+                .zip(&runs)
+                .any(|(b, r)| wide_angle(b, &cuts(b.spine(), *r)))
+        {
+            layout = Layout::TwoArcs;
+        }
+        let owed = inside
+            .iter()
+            .map(|j| crossing_owed(self, layout, j).ok_or(NetError::Joint { t: j.t }))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut done: Vec<(Knot, Knot, SpanProof)> = Vec::new();
+        let mut recertified = 0;
+        for (k, (b, run)) in regions.iter().zip(&runs).enumerate() {
+            let mut knots = cuts(b.spine(), *run)
+                .iter()
+                .map(|&t| knot(b, layout, t, &mut memo))
+                .collect::<Result<Vec<_>, _>>()?;
+            // C0 at the joint: the row before it is this run's first
+            if let (Some(first), Some((_, last, _))) = (knots.first_mut(), done.last()) {
+                first.q.clone_from(&last.q);
+            }
+            let pieces = knots
+                .windows(2)
+                .filter_map(|w| match w {
+                    [lo, hi] => Some(Piece {
+                        lo: lo.clone(),
+                        hi: hi.clone(),
+                        kept: None,
+                        depth: 0,
+                    }),
+                    _ => None,
+                })
+                .collect();
+            let (mut spans, n) = decide(
+                b, *run, tolerance, fit, layout, pieces, budget, stop, &mut memo,
+            )?;
+            recertified += n;
+            // the spans touching a joint's P.t owe its sections' spread
+            let joint_ends = [
+                k.checked_sub(1)
+                    .and_then(|i| inside.get(i).zip(owed.get(i))),
+                inside.get(k).zip(owed.get(k)),
+            ];
+            for (lo, hi, proof) in &mut spans {
+                for (j, o) in joint_ends.iter().flatten() {
+                    let meets = lo.t <= j.ts.hi && hi.t >= j.ts.lo;
+                    if let (true, SpanProof::Certified { bound }) = (meets, &mut *proof) {
+                        *bound = (Ivl::from(*bound) + Ivl::from(**o)).hi;
+                    }
+                }
+            }
+            done.extend(spans);
+        }
+        build(
+            self,
+            along,
+            tolerance,
+            fit,
+            layout,
+            &done,
+            recertified,
+            inside,
+        )
+    }
+}
+
+/// `b` on the `low` side of `j`'s line ([`Blend::piece`]): `b` itself where its support
+/// already ends at the line on that side (cut there by an earlier joint on the same line's
+/// support), `None` where it lies wholly on the other side.
+fn side(b: &Blend, j: &NetJoint, low: bool) -> Option<Blend> {
+    let Surface::Nurbs(n) = b.supports().get(j.line.support)?.surface() else {
+        return None;
+    };
+    let d = n.knot_vector(j.line.axis).domain();
+    if j.line.knot >= d.max() {
+        return low.then(|| b.clone());
+    }
+    if j.line.knot <= d.min() {
+        return (!low).then(|| b.clone());
+    }
+    b.piece(j.line, low)
+}
+
+/// The distance between any two sections of stations across `j`'s line (on either piece
+/// or between them), rounded up: [`Blend::to_nurbs_across`]'s owed term. `None` where the
+/// sections are not enclosed (a Gⁿ section, read only from [`Blend::section_at`], among them).
+fn crossing_owed(blend: &Blend, layout: Layout, j: &NetJoint) -> Option<f64> {
+    let cf = station::crossing_feet(blend, j.line, j.ts, j.x)?;
+    let feet = Feet {
+        f: cf.f,
+        c: cf.c,
+        r: cf.r,
+        m: cf.m,
+    };
+    let o = Vec3::new(cf.f[0].x.mid(), cf.f[0].y.mid(), cf.f[0].z.mid());
+    let ctrl = controls(layout, &feet, o)?;
+    let width = |x: Ivl| Ivl::from(x.hi) - Ivl::from(x.lo);
+    let (mut dx, mut dw, mut reach, mut least) = (
+        Ivl::from(0.0),
+        Ivl::from(0.0),
+        Ivl::from(0.0),
+        f64::INFINITY,
+    );
+    for [x, y, z, w] in ctrl {
+        if !(w.lo > 0.0) {
+            return None;
+        }
+        least = least.min(w.lo);
+        dx = dx.hull(mag3([width(x), width(y), width(z)]));
+        dw = dw.hull(width(w));
+        reach = reach.hull(mag3([x / w, y / w, z / w]));
+    }
+    let owed = ((Ivl::from(dx.hi) + Ivl::from(reach.hi) * Ivl::from(dw.hi)) / Ivl::from(least)).hi;
+    owed.is_finite().then_some(owed)
 }
 
 fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
@@ -1147,6 +1374,7 @@ fn wide_angle(blend: &Blend, cuts: &[f64]) -> bool {
 }
 
 /// Every piece decided (bisected where over the tolerance), then the net built.
+#[allow(clippy::too_many_arguments)]
 fn finish(
     blend: &Blend,
     along: Extent1d,
@@ -1158,6 +1386,37 @@ fn finish(
     stop: &Stop,
     memo: &mut SectionMemo,
 ) -> Result<BlendNet, NetError> {
+    let (done, recertified) = decide(
+        blend, along, tolerance, fit, layout, pieces, budget, stop, memo,
+    )?;
+    build(
+        blend,
+        along,
+        tolerance,
+        fit,
+        layout,
+        &done,
+        recertified,
+        Vec::new(),
+    )
+}
+
+/// The decided spans, in order, and how many were certified (or found unproven) here.
+type Decided = (Vec<(Knot, Knot, SpanProof)>, usize);
+
+/// Every piece decided, bisected where over the tolerance.
+#[allow(clippy::too_many_arguments)]
+fn decide(
+    blend: &Blend,
+    along: Extent1d,
+    tolerance: f64,
+    fit: NetFit,
+    layout: Layout,
+    pieces: Vec<Piece>,
+    budget: &mut Budget,
+    stop: &Stop,
+    memo: &mut SectionMemo,
+) -> Result<Decided, NetError> {
     let mut stack: Vec<Piece> = pieces.into_iter().rev().collect();
     let mut done: Vec<(Knot, Knot, SpanProof)> = Vec::new();
     let mut recertified = 0;
@@ -1237,7 +1496,7 @@ fn finish(
         }
         done.push((p.lo, p.hi, proof));
     }
-    build(blend, along, tolerance, fit, layout, &done, recertified)
+    Ok((done, recertified))
 }
 
 /// The halves of `lo..hi` pushed, the lower on top; where the middle has no station, the
@@ -1282,6 +1541,7 @@ fn bisect(
 }
 
 /// The net of the decided spans, in order.
+#[allow(clippy::too_many_arguments)]
 fn build(
     blend: &Blend,
     along: Extent1d,
@@ -1290,6 +1550,7 @@ fn build(
     layout: Layout,
     done: &[(Knot, Knot, SpanProof)],
     recertified: usize,
+    joints: Vec<NetJoint>,
 ) -> Result<BlendNet, NetError> {
     let cols = layout.controls();
     let mut ku = Vec::new();
@@ -1361,6 +1622,7 @@ fn build(
         knots,
         spans,
         recertified,
+        joints,
         net,
     })
 }
@@ -1429,6 +1691,7 @@ impl BlendNet {
 
     /// The net of the same blend over `along`: the spans inside it kept with their
     /// certificates, the spans its ends cut or add certified ([`BlendNet::recertified`]).
+    /// A net across rail joints is built afresh over `along` ([`Blend::to_nurbs_across`]).
     ///
     /// # Errors
     ///
@@ -1439,6 +1702,17 @@ impl BlendNet {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
+        if !self.joints.is_empty() {
+            // a joined net's runs are each a cut blend: built afresh over the new run
+            return self.blend.to_nurbs_across(
+                along,
+                &self.joints,
+                self.tolerance,
+                self.fit,
+                budget,
+                stop,
+            );
+        }
         check(along, self.tolerance, self.fit)?;
         let (t0, t1) = (along.min(), along.max());
         let blend = &self.blend;

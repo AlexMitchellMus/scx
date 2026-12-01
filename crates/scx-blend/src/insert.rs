@@ -290,6 +290,15 @@ pub enum InsertError {
         /// The support.
         face: FaceId,
     },
+    /// A closed edge's rail on face `face` meets the face's own seam edge `seam` (both its
+    /// fins on the face) where no crossing of it is found: a rail that runs on across a
+    /// NURBS support's seam is not built (research 80, `BL45c`).
+    AtSeam {
+        /// The seam edge.
+        seam: EdgeId,
+        /// The rail's face.
+        face: FaceId,
+    },
     /// An edge at the chain's corner does not reach a rail's end, or cannot be trimmed
     /// there.
     Trim {
@@ -400,7 +409,8 @@ impl InsertError {
             | Self::ViaSetback { .. }
             | Self::Consumed { .. }
             | Self::Ring { .. }
-            | Self::Unbounded { .. } => ErrorKind::Unsupported,
+            | Self::Unbounded { .. }
+            | Self::AtSeam { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::Fill { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
@@ -436,6 +446,7 @@ impl InsertError {
             Self::Mitre { .. } => "blend_mitre",
             Self::Geom { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
+            Self::AtSeam { .. } => "blend_rail_at_seam",
             Self::Trim { .. } => "blend_trim",
             Self::Consumed { .. } => "blend_consumed",
             Self::Ring { .. } => "blend_ring",
@@ -528,6 +539,10 @@ impl fmt::Display for InsertError {
             Self::Unbounded { edge, face } => write!(
                 f,
                 "the rail of edge {edge:?} on face {face:?} has no certified bound"
+            ),
+            Self::AtSeam { seam, face } => write!(
+                f,
+                "a closed edge's rail on face {face:?} meets its seam {seam:?} with no crossing found"
             ),
             Self::Trim { edge, vertex } => write!(
                 f,
@@ -1886,10 +1901,17 @@ impl Insert<'_> {
                 .surface
                 .clone();
             budget.charge(1)?;
+            let seam = e.fins().filter(|fin| fin.face == r.face()).count() == 2;
             let t = crossing(&curve, &interval, r, &support, self.reach)
                 .filter(|t| over.min() < *t && *t < over.max());
             match t {
                 Some(t) => cuts.push(t),
+                None if closed && seam => {
+                    return Err(InsertError::AtSeam {
+                        seam: x,
+                        face: r.face(),
+                    });
+                }
                 None if closed => return Err(InsertError::Trim { edge: x, vertex: v }),
                 None => {}
             }

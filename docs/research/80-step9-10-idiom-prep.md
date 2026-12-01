@@ -9633,3 +9633,109 @@ over SW1's short-piece band. The band is clean, so this is a probe test and no c
 - **Work counts.** No code path changed: none added.
 - **Checks.** `cargo fmt --all -- --check` clean; `cargo clippy -p scx-offset --all-targets -- -D warnings`
   `Finished`; `cargo nextest run -p scx-offset -E 'test(named_across_the_band)'`: 2 passed; xtask lint passed.
+
+## BL45e as built (12-01)
+
+BL45e finishes BL45c step 2 (Decision 3 of "80 BL45c as built") from the wip and adds a pre-march seam
+refusal, so the 7 `rail_knot_line` calls cost about what they did before.
+
+**BL45c step 2 as built.**
+- `RailJoint` (scx-surface `blend/rail.rs`): a rail crossing a `KnotLine` as two blends joined at one
+  station. The near blend's crossed support is the piece the march comes from, the far blend's the piece
+  it goes on to, each continued past the line as its own polynomial. Both pieces' rails are proved to cross
+  inside BL45c's box `P`, and the crossed unknown's rate keeps one strict sign over each span.
+- `JointEnd` and `Blend::rail_span_at`: a span with an end at a joint adds the joint's debt per unknown
+  (`σ` and the joint gap, Decision 3) to its deviation. A span with no joint adds nothing (below).
+- The trace (`trace.rs`): `Tracer::cross`, `joint` and `cross_or_shorten`. A step refused at a knot line
+  looks for the one line the feet cross (`crossed_line`), proves the joint, pushes the near span and
+  goes on with the tracer on the far piece. Otherwise it halves the step at most `JOINT_HALVINGS` times,
+  then the refusal stands. The tracer keeps the crossed joints (`joints()`).
+- The net (`blend/net.rs`): `NetJoint` and `Blend::to_nurbs_across` build the face net across the joints
+  with the same box, so BL45d's face side is carried by the same proof.
+- Backstops: `geom_rail_at_seam` and `blend_rail_at_seam` (`GeomError::AtSeam`, `InsertError::AtSeam`)
+  name a rail that stops at a closed NURBS face's own seam. They stay as backstops; no corpus call reaches
+  them now (below).
+
+**BL45e: the seam refusal before the march.** With step 2 the 7 calls crossed their knot lines and then
+stopped at the NURBS face's own seam, at about 16x the old refusal's time on 1213. `trace::run` now asks
+`seam_crossed` first, right after the closed-chain dispatch and before any march, and refuses
+`TraceError::AtSeam { edge, face }` (`trace_at_seam`, Unsupported).
+
+- **The certificate (topological, no numbers).** The edge `e` is closed (its start and end are one
+  vertex). One of its two faces is NURBS with no period on either axis, and the loop holding `e` also
+  holds another edge twice (a seam). That seam edge cuts the face, so in `uv` `e` runs from one side of
+  the cut to the other. Each rail beside `e` lies on a strip to `e` inside the face, so it too runs from
+  one side to the other. Yet it closes on itself in space, so it must meet the cut, and a rail on a NURBS
+  support does not run across its seam (BL45f).
+- **Cost.** One pass over the face's loop uses per closed edge, which is nothing next to one station
+  solve.
+- **Truth.** The 7 calls stay Unsupported, now named before the march. No other outcome moves.
+
+**The 2907/5157 work drop.** On main `b24c6e67` the t_fillets work of
+`2907-chamfer-two-end-outlines-rounded-top#3` (874) and `5157-chamfer-bottom-loop-of-box-with-rounded-corners#3`
+(532) is unchanged by this branch, with truth unchanged. The only work change the wip made on those
+tables came from `rail_span`'s deviation: it added `Ivl::from(by)` with `by = 0` on every span, and
+`Ivl` always rounds outward, so adding a zero still raised the bound by one ulp. That moved the march's
+step sizes by a hair (3779 chamfer 7720 to 7752 under the wip). The brief's figures (2907 2770 to 2756,
+5157 1750 to 1735) are not in the t_fillets or bbench tables on this main, so they are read as the same
+one-ulp drift on another count. The debt is now added only where a joint is owed, and the tables match
+main exactly.
+
+### Decisions (proposed rulings)
+1. **Refuse before the march, on topology alone.**
+   - For: it is sound by the strip argument above and costs a loop walk. It returns the refusal cost to
+     the base without touching the march, and it names the cause (`trace_at_seam`) where the old text
+     named a symptom (`rail_knot_line`).
+   - Against: it refuses before knowing whether the rail would cross a knot line at all, so a call that
+     would have stopped somewhere else gets the seam's name.
+   - Adversarial check: can it refuse a rail that would build? Only if a rail beside a closed edge on a
+     non-periodic face holding a seam closed without meeting the seam. That needs the strip from the rail
+     to the edge to leave the face, which a blend's support strip does not. A periodic NURBS face (one
+     whose domain says so) is not refused, nor is any analytic face, whose rails cross seams today.
+2. **Keep the geom and insert `AtSeam` refusals as backstops.**
+   - For: a seam met by another route (an open chain, a face with an inner seam the certificate does not
+     see) is still named, never a defect.
+   - Against: two code paths the corpus no longer reaches.
+   - Adversarial check: both are refusals, so they cannot make a wrong body.
+3. **Add a joint's debt only where a joint is owed.**
+   - For: a span with no joint has the same bound, bit for bit, as before step 2, so no work moves.
+   - Against: none found.
+
+**What the pin does.** It builds all 7 calls (1213 truth V=131367.94): its rail runs on across the face's
+seam. That is BL45f, kept as the shape to port.
+
+### Sources
+- "80 BL45b as built" and "80 BL45c as built" (the crossing proof and Decision 3).
+- Neumaier, *Interval Methods for Systems of Equations* §1: outward rounding of interval sums.
+- Piegl and Tiller, *The NURBS Book* §5.3: splitting at a full-multiplicity knot.
+
+### Work counts
+- Every edge: one `seam_crossed` check (closed-edge test; for closed edges, one walk of each face's
+  loops). No stations.
+- Spans with no joint: unchanged, bit for bit (Decision 3).
+- t_fillets (307 calls): the outcome table equals main's apart from the 7 calls' text
+  (`plan_trace trace_rail (... knot line is crossed)` to `plan_trace trace_at_seam`). No work unit moves.
+
+### Timings
+The host was shared (load average about 73), so these are coarse.
+- The 1213 call (`SCX_FILLETS_ONLY=1213`, t_fillets): 9.05 s on main, 5.53 s here. The wip took about 16x
+  the old refusal's time on it; the refusal is now before any march.
+- `15858-round-spline-loft-equal`: 1.69 s on main, 3.48 s here, in separate runs under the load above;
+  the 7 calls now do less work than on main (no march at all), so this is load.
+- bbench `--no-pin fillet chamfer`, same cache: 190.3 s on main, 288.6 s here. Every row is the same
+  except `fillet/elliptic-hole-rim`, which hit bbench's per-case timeout. Run alone, alternately, it builds
+  on both in about the same time (main 46.5 s and 47.9 s, here 48.5 s): load, not the change.
+
+### Checks
+- `cargo fmt --all --check` clean; `cargo clippy -p scx-surface -p scx-blend --all-targets -- -D warnings`
+  clean; xtask lint passed.
+- Full unfiltered nextest of scx-surface, scx-blend and scx-boolean: 1329 tests. One failure,
+  `scx-boolean::api_cases a_box_face_beside_a_spheres_poles_cuts_its_cap`, which fails the same way at main
+  `b24c6e67`. The new test failed on its first run (the face's box passed the period by a rounding, so
+  `to_nurbs` refused it); it now builds the image over one exact turn and passes.
+- Difftest `t_fillets`: passes; the outcome table is main's apart from the 7 renamed refusals.
+- Difftest `t_blend_replay`: passes.
+
+### Open
+- BL45f: the rail on across its NURBS support's own seam (1213 truth V=131367.94, 6 of 15858), with SE1's
+  seam step or a period-aware rail. It drops `seam_crossed` for the case it builds.

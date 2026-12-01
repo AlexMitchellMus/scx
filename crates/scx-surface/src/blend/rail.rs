@@ -43,7 +43,8 @@ use scx_nurbs_surface::ParamAxis;
 
 use super::net::{K, feet_coefficients};
 use super::station::{self, Over};
-use super::{Blend, Station, StationError};
+use super::{Blend, Station, StationError, Support};
+use crate::Surface;
 use crate::patch::Patch;
 
 /// How far past each end, as a fraction of the span, the span's box is proved: the end
@@ -364,6 +365,214 @@ impl Blend {
     }
 }
 
+/// A [`RailJoint`] as the blend's net reads it ([`Blend::to_nurbs_across`]): the joint's
+/// parameter, the line, which of its pieces holds the stations below the joint, and the box
+/// `ts x x` proved to hold every station across the line on either piece.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NetJoint {
+    pub(super) t: f64,
+    pub(super) line: KnotLine,
+    pub(super) low_below: bool,
+    pub(super) ts: Ivl,
+    pub(super) x: [Ivl; 4],
+}
+
+impl NetJoint {
+    /// The joint's spine parameter.
+    #[must_use]
+    pub const fn t(&self) -> f64 {
+        self.t
+    }
+}
+
+/// What a span with one end at a [`RailJoint`] owes it ([`Blend::rail_span_at`]): the
+/// joint's parameter, the deviation it adds per unknown (`u1, v1, u2, v2`), and the crossed
+/// unknown with the sign its rate must keep over the span.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointEnd {
+    /// The joint's spine parameter.
+    pub t: f64,
+    /// Added to the span's deviation, per unknown.
+    pub by: [f64; 4],
+    /// The crossed unknown, of `u1, v1, u2, v2`.
+    pub index: usize,
+    /// The sign of its rate along `t`, `1` or `-1`.
+    pub sign: f64,
+}
+
+/// A rail crossing a [`KnotLine`] as two blends joined at one station (the pin's sided
+/// station at a `C0` knot, research 80 `BL45c` decision 3): the near blend, whose crossed
+/// support is the piece the march comes from, and the far blend, on the piece it goes on
+/// to; each piece's polynomial continued past the line, so neither sees it. The stored
+/// rails are joined `C0` at `t`, the near span's end shared by the far span.
+///
+/// The proof: [`Blend::knot_crossing`] encloses every crossing of every surface between
+/// the pieces in `P = (t, x)`; both pieces' rails cross the line in `P`, with the crossed
+/// unknown's rate of one strict sign over `P.t` and over each span next to the joint, so
+/// each crosses once. Before `P.t` the exact rail is the near piece's and after it the
+/// far piece's; inside it, the exact foot is within `width(P.x) + (L_near + L_far)
+/// width(P.t)` of either (`L` each piece's rate over `P.t`), which both spans owe, the far
+/// one also the joint's gap `|x_far(t) - x_near(t)|`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RailJoint {
+    /// The joint's spine parameter, the middle of `P.t`.
+    pub t: f64,
+    /// The blend on the piece the march comes from.
+    pub near: Blend,
+    /// The blend on the piece the march goes on to.
+    pub far: Blend,
+    /// The near blend's knot at `t`.
+    pub near_knot: RailKnot,
+    /// The far blend's knot at `t`.
+    pub far_knot: RailKnot,
+    /// What the near blend's span to `t` owes.
+    pub near_end: JointEnd,
+    /// What the far blend's span from `t` owes.
+    pub far_end: JointEnd,
+    /// What the blend's net across the joint reads ([`Blend::to_nurbs_across`]).
+    pub net: NetJoint,
+}
+
+impl Blend {
+    /// This blend with `line`'s support cut to one piece of it, `below` the line or above
+    /// it ([`scx_nurbs_surface::NurbsSurface::split`]); `None` for a support that is not a
+    /// NURBS surface or a knot the split refuses.
+    pub(super) fn piece(&self, line: KnotLine, below: bool) -> Option<Self> {
+        let mut supports = self.supports().clone();
+        let s = supports.get_mut(line.support)?;
+        let Surface::Nurbs(n) = s.surface() else {
+            return None;
+        };
+        let (lo, hi) = n.split(line.axis, line.knot).ok()?;
+        let cut = if below { lo } else { hi };
+        *s = Support::new(
+            Arc::new(Surface::Nurbs(Arc::new(cut))),
+            s.side(),
+            s.rail().clone(),
+        );
+        Self::new(supports, self.spine().clone(), self.size(), self.section()).ok()
+    }
+
+    /// The rails' crossing of `line` met by a march along `dir` (`1` or `-1` in `t`) as a
+    /// [`RailJoint`]: [`Blend::knot_crossing`]'s box from Newton started at `t` and `seed`,
+    /// both pieces' rates over it, and each piece's knot at its middle.
+    ///
+    /// # Errors
+    ///
+    /// [`RailError::KnotLine`] over `P.t` (or at `t` before it is found) where the crossing
+    /// is not proved, a piece's rates over it are not enclosed, the crossed unknown's rate
+    /// is not of one strict sign over it on both pieces, or a piece's knot at its middle is
+    /// not found.
+    pub fn rail_joint(
+        &self,
+        line: KnotLine,
+        t: f64,
+        seed: [Point2; 2],
+        dir: f64,
+    ) -> Result<RailJoint, RailError> {
+        let refuse = |t: [f64; 2]| RailError::KnotLine { t };
+        if line.support > 1 || !line.knot.is_finite() || !t.is_finite() {
+            return Err(refuse([t, t]));
+        }
+        let [p, q] = seed;
+        let p_box = station::pinned_over(self, line, t, [p.x, p.y, q.x, q.y])
+            .map_err(|_| refuse([t, t]))?;
+        let pt = [p_box.t.lo, p_box.t.hi];
+        let index = line.index();
+        let mid = p_box.x.map(Ivl::mid);
+        let radius: [f64; 4] = core::array::from_fn(|i| {
+            sweep(
+                0.5 * (at4i(p_box.x, i).hi - at4i(p_box.x, i).lo),
+                at4(mid, i),
+            )
+        });
+        // each piece's rates over P
+        let rates = |b: &Self| -> Option<([Ivl; 4], [Ivl; 4])> {
+            let ov = station::over_box(b, p_box.t, mid, radius)?;
+            let c = feet_coefficients(b, p_box.t, mid, &ov)?;
+            let r: [Ivl; 4] = core::array::from_fn(|i| {
+                c.get(i)
+                    .and_then(|r| r.get(1))
+                    .copied()
+                    .unwrap_or_else(Ivl::whole)
+            });
+            r.iter().all(|v| v.is_finite()).then_some((r, ov.root))
+        };
+        let (below, above) = (
+            self.piece(line, true).ok_or_else(|| refuse(pt))?,
+            self.piece(line, false).ok_or_else(|| refuse(pt))?,
+        );
+        let ((rb, xb), (ra, xa)) = (
+            rates(&below).ok_or_else(|| refuse(pt))?,
+            rates(&above).ok_or_else(|| refuse(pt))?,
+        );
+        let (cb, ca) = (at4i(rb, index), at4i(ra, index));
+        let sign = if cb.lo > 0.0 && ca.lo > 0.0 {
+            1.0
+        } else if cb.hi < 0.0 && ca.hi < 0.0 {
+            -1.0
+        } else {
+            return Err(refuse(pt));
+        };
+        // every station across the line, on either piece, has its feet in the hull of the
+        // pieces' proved boxes over P.t
+        let net = NetJoint {
+            t: p_box.t.mid(),
+            line,
+            low_below: sign > 0.0,
+            ts: p_box.t,
+            x: core::array::from_fn(|i| at4i(xb, i).hull(at4i(xa, i))),
+        };
+        // the march meets the piece the rail leaves first
+        let (near, far) = if sign * dir > 0.0 {
+            (below, above)
+        } else {
+            (above, below)
+        };
+        let tj = p_box.t.mid();
+        let at = [
+            Point2::new(at4(mid, 0), at4(mid, 1)),
+            Point2::new(at4(mid, 2), at4(mid, 3)),
+        ];
+        let knot = |b: &Self| -> Result<RailKnot, RailError> {
+            let st = b.station_from(tj, at).map_err(|_| refuse(pt))?;
+            b.rail_knot(&st)
+        };
+        let (near_knot, far_knot) = (knot(&near)?, knot(&far)?);
+        let w = Ivl::from(p_box.t.hi) - Ivl::from(p_box.t.lo);
+        let owed: [Ivl; 4] = core::array::from_fn(|i| {
+            let x = at4i(p_box.x, i);
+            let l = Ivl::from(at4i(rb, i).mag()) + Ivl::from(at4i(ra, i).mag());
+            Ivl::from(x.hi) - Ivl::from(x.lo) + l * w
+        });
+        let (xn, xf) = (near_knot.x(), far_knot.x());
+        let by: [f64; 4] = owed.map(|o| o.hi);
+        let far_by: [f64; 4] = core::array::from_fn(|i| {
+            let gap = (Ivl::from(at4(xf, i)) - Ivl::from(at4(xn, i))).mag();
+            (at4i(owed, i) + Ivl::from(gap)).hi
+        });
+        if !(by.iter().chain(&far_by).all(|v| v.is_finite())) {
+            return Err(refuse(pt));
+        }
+        let end = |by| JointEnd {
+            t: tj,
+            by,
+            index,
+            sign,
+        };
+        Ok(RailJoint {
+            t: tj,
+            near,
+            far,
+            near_knot,
+            far_knot,
+            near_end: end(by),
+            far_end: end(far_by),
+            net,
+        })
+    }
+}
+
 fn station_x(s: &Station) -> [f64; 4] {
     let [p, q] = s.uv();
     [p.x, p.y, q.x, q.y]
@@ -460,6 +669,36 @@ impl Blend {
     /// [`RailError::KnotLine`], [`RailError::NoSeries`] or [`RailError::Branch`] where the
     /// certificate is not reached.
     pub fn rail_span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
+        self.span_by(a, b, None)
+    }
+
+    /// [`Blend::rail_span`] for a span with one end at `joint`'s parameter: the span's
+    /// deviation widened by what the joint owes (its [`JointEnd::by`]), and the crossed
+    /// unknown's rate proved of the joint's sign over the span's box, so the rail crosses
+    /// the line once, at the joint ([`Blend::rail_joint`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Blend::rail_span`]; [`RailError::KnotLine`] where neither end is at the joint or
+    /// the crossed unknown's rate is not proved of the joint's sign.
+    pub fn rail_span_at(
+        &self,
+        a: &RailKnot,
+        b: &RailKnot,
+        joint: &JointEnd,
+    ) -> Result<RailSpan, RailError> {
+        if !(a.t() == joint.t || b.t() == joint.t) {
+            return Err(RailError::KnotLine { t: [a.t(), b.t()] });
+        }
+        self.span_by(a, b, Some(joint))
+    }
+
+    fn span_by(
+        &self,
+        a: &RailKnot,
+        b: &RailKnot,
+        joint: Option<&JointEnd>,
+    ) -> Result<RailSpan, RailError> {
         let t = [a.t(), b.t()];
         if !(a.t() < b.t() && b.t().is_finite() && a.t().is_finite()) {
             return Err(RailError::Order { t });
@@ -518,13 +757,25 @@ impl Blend {
             return Err(RailError::Branch { t });
         }
         let c = feet_coefficients(self, ts, mid, &ov).ok_or(RailError::NoSeries { t })?;
+        if let Some(j) = joint {
+            let rate = c
+                .get(j.index)
+                .and_then(|r| r.get(1))
+                .copied()
+                .unwrap_or_else(Ivl::whole);
+            if !(j.sign * rate.lo > 0.0 && j.sign * rate.hi > 0.0) {
+                return Err(RailError::KnotLine { t });
+            }
+        }
         let h4 = (hi.sqr().sqr() / Ivl::from(16.0)).hi;
         let deviation: [f64; 4] = core::array::from_fn(|i| {
             let x4 = c
                 .get(i)
                 .and_then(|r| r.get(K - 1))
                 .map_or(f64::INFINITY, |v| v.mag());
-            (Ivl::from(at4(gap, i)) + Ivl::from(h4) * Ivl::from(x4)).hi
+            let own = Ivl::from(at4(gap, i)) + Ivl::from(h4) * Ivl::from(x4);
+            // a joint's debt only where one is owed: adding a zero still rounds up
+            joint.map_or(own, |j| own + Ivl::from(at4(j.by, i))).hi
         });
         if !deviation.iter().all(|d| d.is_finite()) {
             return Err(RailError::NoSeries { t });
@@ -681,8 +932,9 @@ fn at4i(x: [Ivl; 4], i: usize) -> Ivl {
 }
 
 /// One rail (`support` 0 or 1) over consecutive certified `spans` as a cubic NURBS curve in
-/// its support's uv, `C1` at every interior knot (each knot's derivative is shared by the
-/// spans either side of it); `None` for no spans, a support other than 0 or 1, spans that
+/// its support's uv, each span's end the next one's start: `C1` at a knot whose derivative
+/// the spans either side share, `C0` at a [`RailJoint`] (the far span's start is the near
+/// span's end, which the far span's deviation owes); `None` for no spans, a support other than 0 or 1, spans that
 /// do not follow one another, or a curve the NURBS layer refuses.
 #[must_use]
 pub fn rail_curve(spans: &[RailSpan], support: usize) -> Option<Curve2> {

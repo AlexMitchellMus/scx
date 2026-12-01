@@ -642,7 +642,7 @@ const BOX_STEPS: usize = 8;
 
 impl KnotLine {
     /// The feet's unknown the line pins, of `u1, v1, u2, v2`.
-    fn index(self) -> usize {
+    pub(super) fn index(self) -> usize {
         let d = match self.axis {
             ParamAxis::U => 0,
             ParamAxis::V => 1,
@@ -807,6 +807,94 @@ fn pinned_system(
             .all(|x| x.is_finite());
         Ok(ok.then_some((f, columns)))
     })
+}
+
+/// Every station of every surface between `line`'s two pieces (each continued past the
+/// line, and the crease between them) at a `t` of `ts` whose feet's parameters lie in `x`:
+/// the feet, their unit normals towards the ball, the centre and the first radius, as the
+/// net's sections read them, enclosed (the centre and radius whole for setbacks, whose
+/// chord reads only the feet). The line's support is read through the hull of its
+/// pieces' jets with [`crease_normal`]'s normal, as [`pinned_system`] reads it on the line.
+/// `None` where an enclosure is not finite or the box leaves a piece along another line.
+pub(super) fn crossing_feet(
+    blend: &Blend,
+    line: KnotLine,
+    ts: Ivl,
+    x: [Ivl; 4],
+) -> Option<CrossingFeet> {
+    let [s1, s2] = blend.supports();
+    let surfaces = [s1.surface(), s2.surface()];
+    let signs = [s1.side().sign(), s2.side().sign()];
+    let homes = uvs(x.map(Ivl::mid));
+    let mut boxes = [[Ivl::from(0.0); 2]; 2];
+    let mut feet = Vec::with_capacity(2);
+    for (s, ((surface, sign), home)) in surfaces.iter().zip(signs).zip(homes).enumerate() {
+        let (u, v) = (*x.get(2 * s)?, *x.get(2 * s + 1)?);
+        *boxes.get_mut(s)? = [u, v];
+        if s != line.support {
+            if !in_piece(surface, home, u, v) {
+                return None;
+            }
+            let h = Patch::at(surface, home)?.jet(u, v)?;
+            feet.push((h.p, foot(&h, sign).m));
+            continue;
+        }
+        // the box straddles the line: each side of it within its own piece
+        let k = line.knot;
+        let (across, sides) = match line.axis {
+            ParamAxis::U => (u, [Approach::Below, Approach::Above]),
+            ParamAxis::V => (v, [Approach::Above, Approach::Below]),
+        };
+        let at = match line.axis {
+            ParamAxis::U => Point2::new(k, home.y),
+            ParamAxis::V => Point2::new(home.x, k),
+        };
+        let part = |lo: f64, hi: f64| -> bool {
+            let side = Ivl::new(lo, hi);
+            let h = 0.5 * (lo + hi);
+            match line.axis {
+                ParamAxis::U => in_piece(surface, Point2::new(h, home.y), side, v),
+                ParamAxis::V => in_piece(surface, Point2::new(home.x, h), u, side),
+            }
+        };
+        let below_ok = across.lo >= k || part(across.lo, k);
+        let above_ok = part(k, across.hi.max(k));
+        if !(below_ok && above_ok) {
+            return None;
+        }
+        let l = Patch::at_from(surface, at, sides)?.jet(u, v)?;
+        let h = Patch::at(surface, at)?.jet(u, v)?;
+        let both = l.hull(&h);
+        let m = crease_normal(&foot(&l, sign), &foot(&h, sign), foot(&both, sign).m);
+        feet.push((both.p, m));
+    }
+    let [(p1, m1), (p2, m2)] = <[(Vec3<Ivl>, Vec3<Ivl>); 2]>::try_from(feet).ok()?;
+    // the centre off the first foot (a chamfer's chord reads only the feet)
+    let r = match size_at(blend.size(), ts) {
+        SizeAt::Radii(r1, _) => r1,
+        SizeAt::Width(w) => {
+            let g = m1 - m2;
+            w / g.dot(g).sqrt()
+        }
+        SizeAt::Setbacks(..) => Ivl::whole(),
+    };
+    let c = p1 + m1 * r;
+    let out = CrossingFeet {
+        f: [p1, p2],
+        m: [m1, m2],
+        c,
+        r,
+    };
+    let fin = |v: Vec3<Ivl>| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+    out.f.iter().chain(&out.m).all(|v| fin(*v)).then_some(out)
+}
+
+/// [`crossing_feet`]'s enclosures.
+pub(super) struct CrossingFeet {
+    pub(super) f: [Vec3<Ivl>; 2],
+    pub(super) m: [Vec3<Ivl>; 2],
+    pub(super) c: Vec3<Ivl>,
+    pub(super) r: Ivl,
 }
 
 /// The crossing of `line` by the rails, from the station at `t` with feet's parameters `x`
