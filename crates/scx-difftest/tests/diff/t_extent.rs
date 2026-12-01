@@ -397,9 +397,7 @@ diff!(
     better = crate::pin_defects::e3_pair,
     |a: B, b: B| m::e3(a).zip(m::e3(b)).map(|(e, f)| (
         (e.min_distance_squared(&f), e.min_distance(&f)),
-        e.cone_bound_to(&f)
-            .ok()
-            .map(|(v, t)| ([v.x, v.y, v.z], t)),
+        e.cone_bound_to(&f).ok().map(|(v, t)| ([v.x, v.y, v.z], t)),
     ))
 );
 diff!(e3_union_intersect_far, |a: B, b: B| m::e3(a)

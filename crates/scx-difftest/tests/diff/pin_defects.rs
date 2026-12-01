@@ -5756,18 +5756,21 @@ pub fn e3_pair() -> crate::harness::Better<([f64; 6], [f64; 6]), E3Pair, E3Pair>
             if xt != std::f64::consts::PI || st != std::f64::consts::PI || sa != [0.0, 0.0, 1.0] {
                 return Err(format!("not the overlap case: scx {xt}, pin {st} {sa:?}"));
             }
-            let d: [f64; 3] = std::array::from_fn(|i| {
-                (b[i] + b[i + 3]) / 2.0 - (a[i] + a[i + 3]) / 2.0
-            });
+            let d: [f64; 3] =
+                std::array::from_fn(|i| (b[i] + b[i + 3]) / 2.0 - (a[i] + a[i + 3]) / 2.0);
             let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
             if len.is_nan() || len <= 0.0 {
                 return Err("the centres coincide".into());
             }
-            let off = (0..3).map(|i| (xa[i] - d[i] / len).abs()).fold(0.0, f64::max);
+            let off = (0..3)
+                .map(|i| (xa[i] - d[i] / len).abs())
+                .fold(0.0, f64::max);
             if off > 1e-6 {
                 return Err(format!("axis {xa:?}, centres {d:?}"));
             }
-            Ok(Verdict::Better(format!("the axis between centres {len:e} apart")))
+            Ok(Verdict::Better(format!(
+                "the axis between centres {len:e} apart"
+            )))
         },
     }
 }
