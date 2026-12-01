@@ -347,6 +347,13 @@ A face bounded only by slits is the whole sphere, a cap grown from pole to pole.
 Any other trim leaves the face to the old cells. That covers non-circle edges, circles off
 the axis, a use without a pcurve, a loop of more than one turn, and every non-sphere face.
 
+**Thin bodies.** A closed form's pad can be wider than a thin body's whole volume. An
+example is `thin_lens::a_finer_resolution_builds_the_true_lens`, at 1e-7 and 1e-8, where
+the pad left the sign undecided. So when the run with whole faces stops short of its
+target, the cells alone run too, and the two true enclosures are intersected (`settle` in
+`enclose`). The result is never less certain than the cells' alone. The cells' second run
+is paid only in that case.
+
 **Not done.** Cylinder, cone and torus faces are not covered. On a frame turned or tilted
 from the axes, the made cap body is refused by the walk's strip boxes (`NoBox`) before the
 re-chart is reached, with or without it. That is an existing limit of the walk, recorded in
@@ -368,6 +375,9 @@ form (debug count, not committed). The planes keep their cells.
   offsets near 0, 1.5 and near r, against `pi h^2 (3r - h) / 3`.
 - `enclosure::a_sphere_slit_along_its_seam_holds_its_closed_form` (new): the whole made
   sphere against `4 pi r^3 / 3`.
+- `enclosure::the_budget_and_the_stop_flag_end_it` (changed): it now runs on a torus. A
+  sphere's faces are taken whole and need no cells, so a zero budget no longer runs out on
+  one. The pin's two budget cases it stands for still hold.
 - `scx-testkit` `bodies::made::sphere_cap` (new builder): a sphere cut by a plane about the
   frame's y axis, with exact pcurves.
 

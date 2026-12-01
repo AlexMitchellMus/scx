@@ -285,10 +285,12 @@ fn a_sheet_shell_is_zero() {
 }
 
 /// The pin's `a_budget_of_zero_refines_nothing` and `a_spent_budget_leaves_the_sign_undecided`:
-/// a budget that cannot pay is exhausted, never a sign; a set stop flag cancels.
+/// a budget that cannot pay is exhausted, never a sign; a set stop flag cancels. (On a
+/// torus: a sphere's faces are now taken whole by the closed form, research 87 QK2, and
+/// need no cells to pay for.)
 #[test]
 fn the_budget_and_the_stop_flag_end_it() {
-    let b = finish(mapped_draft(Kind::Sphere, 2, EYE, [0.0; 3]));
+    let b = finish(mapped_draft(Kind::Torus, 2, EYE, [0.0; 3]));
     let shell = b
         .regions()
         .find(|r| r.is_solid())
