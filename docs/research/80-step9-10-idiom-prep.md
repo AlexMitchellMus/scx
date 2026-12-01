@@ -14267,6 +14267,58 @@ allowance within 5,000 points. Main takes 15,682 points and fails; the branch ta
 **Sources.** Piegl and Tiller, *The NURBS Book*, §2-§5 (basis support, knot multiplicity and
 continuity). scx's own `scx_num::jet::interval::vector_bound` and `NurbsSurface::partials_over_piece`.
 
+## QK5 as built (12-01)
+
+**What.** `t_slice` and `t_offset_replay` no longer rerun the pin on every gate. The pin's answers
+are recorded per case in `tests/diff/slice_pin.txt` and `tests/diff/offset_pin.txt`, beside the count
+files (87 §2.5, QK5). `tests/diff/pin_cache.rs` holds the mechanism.
+
+**Format.** First line `# pin <commit>` (the commit `build.rs` checks, passed to the tests as
+`SCX_PIN_COMMIT`). Then one line per case, sorted by name: `<name> <input hash> <tokens>`. A float
+is its 16 hex digits of bits, so it is exact; a string is percent-escaped; the second pin run of a
+`t_slice` case is `=` when it equals the first. The input hash is FNV-1a of the inputs the pin is
+given (`t_slice`: the recipe's base, steps and lineage and the points' bits; `t_offset_replay`: the
+body, the act and the truth). The files are 306 KB and 7 KB.
+
+**Use.** Replay is the default. The test reads the recorded answer and judges it exactly as it
+judged the live one: `judge_pin`, the pin-defect `holds` checks and the lineage and determinism
+checks for `t_slice` (both recorded runs are kept, so the run-twice comparison is the same), and
+the landing ranks against the count file for `t_offset_replay`. The pin is not run. A record
+whose commit is not the pin this build links, a case the file lacks, or a case whose input hash
+differs fails with a message naming `SCX_RECORD_PIN=1 cargo nextest run -p scx-difftest --test diff
+<test>`. That command runs the pin live on every case, rewrites the file (a filtered
+`SCX_OFFSET_ONLY` run adds to its rows) and judges the live answers. Re-recording an unchanged
+pin and recipe set changes no byte.
+
+**One change to the types.** `PinOutcome::Error::kind` is now `PinKind { code, name }` (the pin's
+`ErrorKind::code` and its `Debug` text), since a recorded answer has no enum value. `is_error`
+compares codes; the printed text is unchanged.
+
+**t_booleans and t_fillets** keep only scx's own counts in their files (`SCX_BLESS_*`); they do
+not record the pin's answers, so there was no mechanism to reuse. Both run the pin live. Extending
+`pin_cache` to them would be cheap (one `Pins::answer` call per pin call, with an encoder for the
+pin's result), but it is not done here.
+
+**Not seen by the hash.** The code that drives the pin (what is asked of it, how it is read back)
+is not in the hash. A change to `pin_run`, `pin_facts` or `run_pin` must re-record.
+
+**Proof it bites.** A hand edit of block-3x4x5's recorded volume (one bit pattern, +2^40) made
+`t_slice` fail with `block-3x4x5 (primitives_solid): pin Volume: truth 60, pin 60.0078125`; the
+original file passes. A changed input hash fails `t_offset_replay` with the re-record message.
+`t_offset_replay` ranks only scx's landing against its count file and prints the pin's, as before,
+so a hand edit of a pin landing there alone is printed, not failed; that comparison is unchanged.
+
+**Time (main box, one test per run under a shared lane).**
+
+| Test | Before | After |
+|---|---|---|
+| `t_slice` | 70.9 s | 28.7 s |
+| `t_offset_replay` | 60.1 s | 1.8 s |
+
+What `t_slice` still spends is scx's side and the point sets (not the pin).
+
+**Proposed 04 row.** `| 12-01 | Ruled 12-01 (coordinator), for review | QK5: the pin's answers to the cases of t_slice and t_offset_replay are recorded in slice_pin.txt and offset_pin.txt, keyed by the pin commit and a hash of each case's inputs; a stale or missing record fails with a re-record message; SCX_RECORD_PIN=1 re-records. Accepted. | For: the pin is locked and 91-92% of both tests; the comparison is unchanged. Against: a change to the code that drives the pin is not seen by the hash. Open: t_booleans and t_fillets could use the same mechanism. | 80 QK5 as built |`
+
 ## BL16t as built (12-01)
 
 Handed back after the spike, with nothing built. Step 1 (B, a multi-crossing seam start) is larger
@@ -14550,6 +14602,75 @@ The rest of the old path moved unchanged into `traced_here`.
 **Work counts** (instructions:u, debug, one pinned core, twice each): 03388467 (before BL15s) 1,455,500,200,907 and 1,455,500,143,861; db2a0194 (after) 2,349,042,823,576 and 2,349,042,935,196 (+61%); branch 1,455,506,143,800 and 1,455,507,629,626 (+0.0004% over before: the walk in `tangent`). Only this test was counted; other pairs pay the kind check in `Pair::of` as before.
 
 Open: higher-order closed-form spans, so that the node case's branches are sparse too.
+
+## BO23j as built (12-01)
+
+Spike only: no code change lands. BO23j is the remaining `unsupported nurbs pin=built` rows of
+t_booleans (41 calls on main 03388467). The ID was unused. This section buckets them by the
+exact refusal site and measures what lifting each site does, so the port can be staffed site by
+site. It ran out of its time box before a port could be built, gated and blessed.
+
+**Method.** An uncommitted side-channel probe tagged each `BooleanUnsupported::Nurbs` construction
+site (and, for `edge_foot`, its caller and the edge's degree), and the harness printed the tag
+beside each refusal. A second uncommitted switch let `edge_foot` return a foot within reach of a
+curved NURBS edge for chosen callers only, instead of refusing it. Neither is committed.
+
+**Buckets (41 calls).**
+
+| Site | Calls | What refuses |
+|---|---|---|
+| `faceface::place` (stage 4 boundary test of a section sample) | 18 (10 degree 2, 8 degree 3) | foot within reach of a curved NURBS rim edge |
+| `contact::boundary_near` (an edge-face hit tested against the face's rim) | 10 (6 deg 2, 3 deg 3, 1 deg 5) | foot within reach |
+| `contact::ve` (vertex against an edge) | 7 (5 deg 2, 2 deg 3) | foot within reach |
+| `contact::ef` tangent touch | 4 | a curved NURBS edge touching a face (4829, 4092, 04/012, 4305) |
+| imprint error path | 2 | 968-90deg (rim, after `imprint_loops`), 4726 (traced cut, after `imprint_trace`) |
+
+Every `edge_foot` refusal is a foot *within reach*: the certified search (`invert_within`) found
+the foot in each, at distances of 1e-15 or 0 against a reach of 1e-5 where logged. None stops at
+an inversion failure. So the foot is not what is unproven: these are points that truly lie on a
+curved NURBS edge, and what is missing is the downstream reading of such a point (stage 4's
+boundary classing and imprint's contact topology), which is the BO23h open item.
+
+**What lifting does (t_booleans, branch probe against main, unfiltered runs).**
+
+| Lifted callers | Corpus rows that move | Worse rows | Other suites |
+|---|---|---|---|
+| `place` only | 13 (11 to built truth+pin, 2 to built pin; 5037 to ssi_pair) | none | algebra absorption: 5 torus cases turn from `nurbs` skips into defects (NoVolume ×4, Build) |
+| `boundary_near` only, or `ve` only | 0 (each stops at the next site, `place`) | none | algebra unchanged |
+| all five callers | 22 to built (18 truth+pin, 4 pin); 3011 to `no_exact_pcurve`, 3604 and 5037 to `ssi_pair` | none | 9 algebra torus cases fail (absorption 5, partition 3: Loops/NoVolume; distributivity: one Loops and two volume/area splits of about 3e-9 relative between the two sides); scx-offset ec3 `shell_of_a_lofted_neck_on_a_cylinder` (neck now TRUTH, shell refused `Replace`: expectations to update, not worse); scx-boolean ops_cases crossfire moves nurbs to ssi_pair (a named refusal to another) |
+
+The rows that move with every caller lifted: from `place`, 1195, 3456, 4701, 4825, 04/010,
+the three plastic rows, shell/391, 396, 2038, 4191 and 5146; from `boundary_near`, 13462#9,
+3968, 4011, 4431, 4542, 06/018, 2552, 844 and 20691. The `ve` bucket (1140 ×2, 13462#16, 3011,
+1391, 3936, 561) and the four 06-threads `place` rows (017, 023, 027, 028) stay refused by the
+next site.
+
+The algebra torus cases are coincident-surface laws (a body against its own Boolean with a
+sphere, abut or cone, so a traced NURBS edge lies on the other operand's torus face). Main
+refuses them `nurbs`, so they skip; lifted, they reach stage 5-7 with sections running along a
+traced rim and fail, which is worse.
+Lifting `place` and `boundary_near` together (without `ve`, `merged` or `spread_end`) already
+reproduces all three distributivity failures, so the algebra breakage needs only those two sites.
+
+**Proposed shape of the port (for the next builder).**
+- `Owed::NurbsEdgeFoot` (new): a point placed on a curved NURBS edge through its certified foot
+  within reach; owed the certificate that the contact's topology (on the rim versus crossing it)
+  is what imprint builds. Pin method: its point-on-curve projection and imprint.
+- Carry it as a field on the contact/point members that `edge_foot` produces, and record the
+  imprint vertex or boundary piece made from it with `Basis::Sampled { owed: Owed::NurbsEdgeFoot }`.
+- Keep BO23h's error-path rule: a stage 5-7 defect after such a foot is refused `Unsupported::Nurbs`
+  at that edge, which returns the absorption and partition cases to their skips. The two
+  distributivity splits of about 3e-9 are builds, not defects, and need their own look first
+  (the two sides read the same traced edges differently).
+- Expected yield, from the lift: 22 rows to built sampled, none worse in the corpus.
+
+**Cost.** Unpinned wall time of one t_booleans run on the main box: main 234 s; `place` lifted
+588 s; all lifted 341 s (load varied; not instructions:u). Per-call instruction counts were not
+taken, since nothing lands.
+
+**Open.** The port above; the `ve` bucket's next site; the 4 tangent touches; 968-90deg and 4726.
+
+Tests: none added, changed or removed.
 
 ## BL62 as built (12-01)
 

@@ -26,6 +26,11 @@
 //! **The gate.** The test fails when a case's scx landing ranks below the one in
 //! `offset_replay_count.txt`; a better one prints a note. `SCX_BLESS_OFFSET=1` rewrites the
 //! file. The count is deterministic: no timing, relative errors to two digits.
+//!
+//! **The pin's answers are recorded** (87 QK5): its landing on each case is read from
+//! `offset_pin.txt`, made against the pin commit in its first line (`pin_cache`). A moved pin,
+//! a missing case or a changed case fails and says to re-record with `SCX_RECORD_PIN=1`, which
+//! runs the pin live and rewrites the file. The landings are compared as live ones were.
 
 #![allow(clippy::disallowed_methods, clippy::expect_used)]
 
@@ -48,6 +53,8 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use solidcore_ops as ops;
+
+use crate::pin_cache::{self, Dec, Enc, Pins};
 
 const BLESS: &str = "SCX_BLESS_OFFSET";
 const COUNT: &str = include_str!("offset_replay_count.txt");
@@ -1701,7 +1708,7 @@ fn line(c: &Case, scx: &Land, pin: &Land) -> String {
 
 /// Runs every case on its own worker (scx, then the pin), as `t_fillets` does, and gives
 /// the landings back in case order, so the written lines do not depend on the schedule.
-fn run_cases(cs: &[&Case]) -> Vec<(Land, Land)> {
+fn run_cases(cs: &[&Case], pins: &Pins) -> Vec<(Land, Land)> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let next = AtomicUsize::new(0);
@@ -1715,7 +1722,7 @@ fn run_cases(cs: &[&Case]) -> Vec<(Land, Land)> {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(c) = cs.get(i) else { break };
-                        let row = (guarded(|| run_scx(c)), guarded(|| run_pin(c)));
+                        let row = (guarded(|| run_scx(c)), pin_land(pins, c));
                         rows.lock().expect("rows")[i] = Some(row);
                     }
                 })
@@ -1729,6 +1736,70 @@ fn run_cases(cs: &[&Case]) -> Vec<(Land, Land)> {
         .collect()
 }
 
+/// The record of the pin's answers (`pin_cache`, 87 QK5), beside the count file.
+const PIN_RECORD_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/offset_pin.txt");
+
+fn enc_land(e: &mut Enc, l: &Land) {
+    match l {
+        Land::Truth { contract } => {
+            e.w("truth");
+            e.u(u64::from(*contract));
+        }
+        Land::Refused(n) => {
+            e.w("refused");
+            e.s(n);
+        }
+        Land::Unsupported(n) => {
+            e.w("unsupported");
+            e.s(n);
+        }
+        Land::Differs(x) => {
+            e.w("differs");
+            e.f(*x);
+        }
+        Land::Failed(w) => {
+            e.w("failed");
+            e.s(w);
+        }
+        Land::Input(w) => {
+            e.w("input");
+            e.s(w);
+        }
+    }
+}
+
+fn dec_land(d: &mut Dec<'_>) -> Result<Land, String> {
+    Ok(match d.w()?.as_str() {
+        "truth" => Land::Truth {
+            contract: d.u()? != 0,
+        },
+        "refused" => Land::Refused(d.s()?),
+        "unsupported" => Land::Unsupported(d.s()?),
+        "differs" => Land::Differs(d.f()?),
+        "failed" => Land::Failed(d.s()?),
+        "input" => Land::Input(d.s()?),
+        w => return Err(format!("`{w}` is not a landing")),
+    })
+}
+
+/// The pin's landing on a case: the recorded one, or the live one when recording. Keyed by
+/// the case's name and a hash of what the pin is given (the body, the act and the truth the
+/// landing is judged against).
+fn pin_land(pins: &Pins, c: &Case) -> Land {
+    let inputs = format!("{:?} {:?} {:?}", c.src, c.act, c.truth);
+    pins.answer(
+        &c.name,
+        pin_cache::hash(&inputs),
+        || guarded(|| run_pin(c)),
+        |l| {
+            let mut e = Enc::default();
+            enc_land(&mut e, l);
+            e.0
+        },
+        dec_land,
+    )
+}
+
 #[test]
 fn offset_replay() {
     let all = cases();
@@ -1739,7 +1810,11 @@ fn offset_replay() {
         .iter()
         .filter(|c| only.as_ref().is_none_or(|o| c.name.contains(o.as_str())))
         .collect();
-    for (c, (scx, pin)) in picked.iter().zip(run_cases(&picked)) {
+    // a filtered run records into the file's rows; a whole one replaces them
+    let pins = Pins::open("t_offset_replay", PIN_RECORD_FILE, only.is_some());
+    let landed = run_cases(&picked, &pins);
+    pins.finish();
+    for (c, (scx, pin)) in picked.iter().zip(landed) {
         let l = line(c, &scx, &pin);
         if only.is_some() {
             eprintln!("{l}");

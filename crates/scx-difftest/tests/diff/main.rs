@@ -20,6 +20,7 @@ mod facade;
 mod harness;
 mod odes;
 mod pin_arc;
+mod pin_cache;
 mod pin_defects;
 mod pin_extent;
 mod pin_geom_truths;
