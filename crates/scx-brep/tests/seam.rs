@@ -75,7 +75,6 @@ fn same_records(a: &Brep, b: &Brep, what: &str) {
 #[test]
 fn turn_then_turn_back_is_the_identity_per_kind() {
     let mut turned_any = [0_usize; 4];
-    let mut axis = [0_usize; 4];
     for (k, kind) in KINDS.into_iter().enumerate() {
         for size in 1..=3 {
             for seed in 0..3 {
@@ -84,12 +83,7 @@ fn turn_then_turn_back_is_the_identity_per_kind() {
                     let what = format!("{} n{size} s{seed} {f:?}", kind.name());
                     let room = match seam_room(&b, f, &Region::Loops) {
                         Ok(r) => r,
-                        Err(SeamError::NoGap { .. }) => continue,
-                        // A pole or apex on the loops the bound does not clear (SE1b).
-                        Err(SeamError::PoleInBand { .. } | SeamError::ApexInRegion { .. }) => {
-                            axis[k] += 1;
-                            continue;
-                        }
+                        Err(SeamError::NoGap { .. } | SeamError::SeamShape { .. }) => continue,
                         Err(e) => panic!("{what}: {e}"),
                     };
                     let SeamRoom::Turn { by, gap } = room else {
@@ -126,51 +120,68 @@ fn turn_then_turn_back_is_the_identity_per_kind() {
             }
         }
     }
-    // The generated cone and sphere faces meet their apex or pole at a vertex within the
-    // resolution, which the axis bound does not clear: refused by name (SE1b).
-    assert!(turned_any[0] > 0 && turned_any[3] > 0, "{turned_any:?}");
-    assert!(
-        (1..3).all(|k| turned_any[k] + axis[k] > 0),
-        "{turned_any:?} {axis:?}"
-    );
+    assert!(turned_any.iter().all(|&n| n > 0), "{turned_any:?}");
 }
 
-/// The axis bound (SE1b): a cone or sphere face whose loops meet the apex or pole at a
-/// vertex within the resolution is refused by name; with that vertex's accuracy loosened
-/// past the bound, the same face is placed.
+/// The axis bound (`SE1b`): a cone or sphere face whose loops meet the apex or pole is
+/// placed at the default tolerance, the exact curves through the axis meeting the seam
+/// there only within the vertex's tolerance; with that vertex's accuracy tightened to
+/// nought, the same face is refused by name where a piece of its loops stands on the axis.
 #[test]
 fn a_pole_on_the_loops_needs_its_vertex_tolerance() {
-    let mut loosened = 0;
+    let mut tightened = 0;
     for (kind, apex) in [(Kind::Cone, true), (Kind::Sphere, false)] {
         for (size, seed) in (1..=3).flat_map(|n| (0..3).map(move |s| (n, s))) {
             let b = body(kind, seed, size);
             for f in closed(&b) {
-                match seam_room(&b, f, &Region::Loops) {
-                    Err(SeamError::ApexInRegion { face }) if apex => assert_eq!(face, f),
-                    Err(SeamError::PoleInBand { face }) if !apex => assert_eq!(face, f),
-                    _ => continue,
-                }
+                let what = format!("{} n{size} s{seed} {f:?}", kind.name());
                 let frame = seam_frame(b.face(f).unwrap().surface(), f).unwrap();
                 let (o, z) = (frame.origin(), frame.z().as_vec());
-                let mut d = b.edit();
-                for v in b.vertices() {
-                    let w = v.point() - o;
-                    if (w - z * w.dot(z)).length() <= 1e-6 {
-                        d.vertex_mut(v.id()).unwrap().accuracy = Some(Arc::new(Recorded {
-                            acc: Accuracy::new(Length::from_mm(1e-2)).unwrap(),
-                            basis: Basis::Measured,
-                        }));
+                let mut on_axis = Vec::new();
+                for u in b
+                    .face(f)
+                    .unwrap()
+                    .record()
+                    .loops
+                    .iter()
+                    .flat_map(|l| &l.uses)
+                {
+                    for v in b.edge(u.edge).unwrap().ends() {
+                        let w = b.vertex(v).unwrap().point() - o;
+                        if (w - z * w.dot(z)).length() <= 1e-6 && !on_axis.contains(&v) {
+                            on_axis.push(v);
+                        }
                     }
                 }
-                let (loose, _) = d.finish(&doc()).unwrap();
-                match seam_room(&loose, f, &Region::Loops) {
-                    Ok(_) | Err(SeamError::NoGap { .. }) => loosened += 1,
-                    Err(e) => panic!("{} n{size} s{seed} {f:?}: {e}", kind.name()),
+                if on_axis.is_empty() {
+                    continue;
                 }
+                match seam_room(&b, f, &Region::Loops) {
+                    Ok(SeamRoom::Turn { .. }) => {}
+                    Ok(SeamRoom::Clear { .. })
+                    | Err(SeamError::NoGap { .. } | SeamError::SeamShape { .. }) => continue,
+                    Err(e) => panic!("{what}: {e}"),
+                }
+                let mut d = b.edit();
+                for &v in &on_axis {
+                    d.vertex_mut(v).unwrap().accuracy = Some(Arc::new(Recorded {
+                        acc: Accuracy::new(Length::from_mm(0.0)).unwrap(),
+                        basis: Basis::Measured,
+                    }));
+                }
+                let (tight, _) = d.finish(&doc()).unwrap();
+                match seam_room(&tight, f, &Region::Loops) {
+                    Err(SeamError::ApexInRegion { face }) if apex => assert_eq!(face, f),
+                    Err(SeamError::PoleInBand { face }) if !apex => assert_eq!(face, f),
+                    // Only the seam and the rims meet the axis: no piece of the hull does.
+                    Ok(_) => continue,
+                    other => panic!("{what}: {other:?}"),
+                }
+                tightened += 1;
             }
         }
     }
-    assert!(loosened > 0);
+    assert!(tightened > 0);
 }
 
 /// A clear room turns nothing and turns nothing back; a face whose surface the operation
