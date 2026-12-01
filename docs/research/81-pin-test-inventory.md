@@ -8860,8 +8860,8 @@ imprint_trace 1, loose_span 1; unsupported 107). bbench boolean: 20/0/0 before a
 row identical.
 
 **Checks.** fmt clean; clippy -p scx-boolean --all-targets -D warnings clean; xtask lint passed.
-Full unfiltered nextest of scx-surface, scx-boolean, scx-make, scx-blend and scx-brep: see the
-hand-back.
+Full unfiltered nextest of scx-surface, scx-boolean, scx-make, scx-blend and scx-brep, after
+merging main: `1875 tests run: 1875 passed (73 slow), 23 skipped`.
 
 **Open.** A truth case for the moved-holes branch: a hole inside a seam-split piece of a sphere's
 or pipe's spline twin (none exists; the branch was untested with the polygon too).
