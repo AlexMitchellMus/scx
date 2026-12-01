@@ -52,14 +52,19 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::{Plane, Surface};
 
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache;
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::Pins;
+#[cfg(not(scx_pin_recorder))]
 use crate::pin_defects;
-
+use crate::pin_got::{Got, PinCall, dec_got, pin_call};
+#[cfg(scx_pin_recorder)]
 use solidcore_ops as ops;
 
 // ---------------------------------------------------------------------------------------
 // The case
-
-type Got = Vec<(&'static str, Result<f64, String>)>;
 
 /// Which side a truth is asked of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,7 +177,7 @@ pub struct Case7 {
     pub solid: bool,
     scx: fn() -> Run7,
     /// The pin's run, or why it has none.
-    pin: Result<fn() -> Got, &'static str>,
+    pin: Result<PinCall, &'static str>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -375,15 +380,18 @@ fn annulus(c: [f64; 2], outer: f64, inner: f64) -> Region {
 // ---------------------------------------------------------------------------------------
 // The pin's side: helpers
 
+#[cfg(scx_pin_recorder)]
 fn fixes() {
     ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
         .unwrap();
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_err(e: impl core::fmt::Debug) -> String {
     format!("{e:?}")
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_read(b: &ops::Body, m: M) -> Got {
     let mut out: Got = Vec::new();
     if m.volume {
@@ -401,6 +409,7 @@ fn pin_read(b: &ops::Body, m: M) -> Got {
     out
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_body(r: Result<ops::Body, ops::Error>, m: M) -> Got {
     fixes();
     match r {
@@ -409,14 +418,17 @@ fn pin_body(r: Result<ops::Body, ops::Error>, m: M) -> Got {
     }
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_box(lo: [f64; 3], hi: [f64; 3]) -> ops::Body {
     ops::make_box(lo, [0, 1, 2].map(|i| hi[i] - lo[i])).unwrap()
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_boolean(a: ops::Body, b: ops::Body, op: ops::BooleanOp) -> Result<ops::Body, ops::Error> {
     ops::boolean::boolean(a, b, op).and_then(|o| o.ok_or(ops::Error::Empty))
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_fold(
     first: ops::Body,
     rest: Vec<ops::Body>,
@@ -429,10 +441,12 @@ fn pin_fold(
     Ok(acc)
 }
 
+#[cfg(scx_pin_recorder)]
 fn v2(x: f64, y: f64) -> solidcore_record::Vec2 {
     solidcore_record::Vec2::new(x, y)
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> solidcore_record::Region2 {
     solidcore_record::Region2 {
         outer: solidcore_record::Loop2::polygon(&[v2(x0, y0), v2(x1, y0), v2(x1, y1), v2(x0, y1)]),
@@ -440,6 +454,7 @@ fn pin_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> solidcore_record::Region2 {
     }
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_disc(c: [f64; 2], r: f64) -> solidcore_record::Region2 {
     solidcore_record::Region2 {
         outer: solidcore_record::Loop2::circle(v2(c[0], c[1]), r),
@@ -447,6 +462,7 @@ fn pin_disc(c: [f64; 2], r: f64) -> solidcore_record::Region2 {
     }
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_annulus(c: [f64; 2], outer: f64, inner: f64) -> solidcore_record::Region2 {
     solidcore_record::Region2 {
         outer: solidcore_record::Loop2::circle(v2(c[0], c[1]), outer),
@@ -461,16 +477,19 @@ fn pin_annulus(c: [f64; 2], outer: f64, inner: f64) -> solidcore_record::Region2
     }
 }
 
+#[cfg(scx_pin_recorder)]
 fn line3(a: [f64; 3], b: [f64; 3]) -> ops::sweep::Curve {
     ops::sweep::Curve::Line { start: a, end: b }
 }
 
 /// The profile `(x, y)` of a revolve in scx (the axis is the frame's y axis) as the pin's
 /// curve in the xz plane about z.
+#[cfg(scx_pin_recorder)]
 fn xz(p: [f64; 2]) -> [f64; 3] {
     [p[0], 0.0, p[1]]
 }
 
+#[cfg(scx_pin_recorder)]
 fn arc3(c: [f64; 2], r: f64, start: f64, end: f64) -> ops::sweep::Curve {
     // counter-clockwise in the profile's (x, y) is counter-clockwise about -y in (x, z)
     ops::sweep::Curve::Arc {
@@ -483,6 +502,7 @@ fn arc3(c: [f64; 2], r: f64, start: f64, end: f64) -> ops::sweep::Curve {
     }
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_revolve(
     profile: &[ops::sweep::Curve],
     angle: f64,
@@ -545,6 +565,7 @@ fn scx_all(name: &str, boxes: &[([f64; 3], [f64; 3])], op: BooleanOp, m: M) -> R
     )
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_all(boxes: &[([f64; 3], [f64; 3])], op: ops::BooleanOp, m: M) -> Got {
     fixes();
     let bodies: Vec<ops::Body> = boxes.iter().map(|&(lo, hi)| pin_box(lo, hi)).collect();
@@ -585,7 +606,11 @@ fn cases_boolean() -> Vec<Case7> {
                     VAF,
                 )
             },
-            pin: Ok(|| pin_all(&chain_boxes(), ops::BooleanOp::Union, VA)),
+            pin: Ok(pin_call!(pin_all(
+                &chain_boxes(),
+                ops::BooleanOp::Union,
+                VA
+            ))),
         },
         Case7 {
             name: "all-union-3-cubes",
@@ -593,7 +618,11 @@ fn cases_boolean() -> Vec<Case7> {
             wants: vec![both("volume", l_volume), both("area", l_area)],
             solid: true,
             scx: || scx_all("all-union-3-cubes", &three_cubes(), BooleanOp::Union, VA),
-            pin: Ok(|| pin_all(&three_cubes(), ops::BooleanOp::Union, VA)),
+            pin: Ok(pin_call!(pin_all(
+                &three_cubes(),
+                ops::BooleanOp::Union,
+                VA
+            ))),
         },
         Case7 {
             name: "all-intersect-3-cubes",
@@ -608,7 +637,11 @@ fn cases_boolean() -> Vec<Case7> {
                     VA,
                 )
             },
-            pin: Ok(|| pin_all(&three_cubes(), ops::BooleanOp::Intersect, VA)),
+            pin: Ok(pin_call!(pin_all(
+                &three_cubes(),
+                ops::BooleanOp::Intersect,
+                VA
+            ))),
         },
         Case7 {
             name: "all-subtract-2-cubes",
@@ -623,7 +656,11 @@ fn cases_boolean() -> Vec<Case7> {
                     VA,
                 )
             },
-            pin: Ok(|| pin_all(&three_cubes(), ops::BooleanOp::Subtract, VA)),
+            pin: Ok(pin_call!(pin_all(
+                &three_cubes(),
+                ops::BooleanOp::Subtract,
+                VA
+            ))),
         },
         Case7 {
             name: "all-union-chain-3-spheres",
@@ -640,7 +677,7 @@ fn cases_boolean() -> Vec<Case7> {
                     VA,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 fixes();
                 let s = three_spheres();
                 let mut it = s.iter().map(|&(o, r)| ops::make_sphere(o, r).unwrap());
@@ -649,7 +686,7 @@ fn cases_boolean() -> Vec<Case7> {
                     ops::boolean::union_all(std::iter::once(first).chain(it).collect()),
                     VA,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "boolean-union-3-spheres-folded",
@@ -676,13 +713,13 @@ fn cases_boolean() -> Vec<Case7> {
                 run.body = Some(acc);
                 run
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 fixes();
                 let s = three_spheres();
                 let mut it = s.iter().map(|&(o, r)| ops::make_sphere(o, r).unwrap());
                 let first = it.next().unwrap();
                 pin_body(pin_fold(first, it.collect(), ops::BooleanOp::Union), VA)
-            }),
+            })),
         },
     ]
 }
@@ -796,6 +833,7 @@ fn crossing() -> (Brep, Brep) {
     )
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_imprint(a: ops::Body, b: ops::Body, m: M) -> Got {
     fixes();
     match ops::boolean::imprint(a, b) {
@@ -825,14 +863,14 @@ fn cases_imprint() -> Vec<Case7> {
                     VAF,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 let (lo, hi) = ([0.0; 3], [2.0; 3]);
                 pin_imprint(
                     pin_box(lo, hi),
                     pin_box([1.0, 1.0, 0.5], [3.0, 3.0, 1.5]),
                     VAF,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "imprint-resting-box-faces",
@@ -853,13 +891,13 @@ fn cases_imprint() -> Vec<Case7> {
                     VAF,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_imprint(
                     pin_box([0.0; 3], [2.0, 2.0, 1.0]),
                     pin_box([0.5, 0.5, 1.0], [1.5, 1.5, 2.0]),
                     VAF,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "imprint-resting-box-edges",
@@ -1173,6 +1211,7 @@ fn planar_run(name: &str, a: &Brep, b: &Brep, op: BooleanOp) -> Run7 {
     done(name, with_cx(|cx| scx_boolean::planar(a, b, op, cx)), AREA)
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_planar(
     a: solidcore_record::Region2,
     b: solidcore_record::Region2,
@@ -1215,13 +1254,13 @@ fn cases_planar() -> Vec<Case7> {
                     BooleanOp::Union,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_planar(
                     pin_rect(0.0, 0.0, 2.0, 1.0),
                     pin_rect(1.0, 0.0, 3.0, 1.0),
                     ops::BooleanOp::Union,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "planar-rects-intersect",
@@ -1236,13 +1275,13 @@ fn cases_planar() -> Vec<Case7> {
                     BooleanOp::Intersect,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_planar(
                     pin_rect(0.0, 0.0, 2.0, 1.0),
                     pin_rect(1.0, 0.0, 3.0, 1.0),
                     ops::BooleanOp::Intersect,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "planar-discs-union",
@@ -1258,13 +1297,13 @@ fn cases_planar() -> Vec<Case7> {
                     BooleanOp::Union,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_planar(
                     pin_disc([0.0, 0.0], 1.0),
                     pin_disc([1.0, 0.0], 1.0),
                     ops::BooleanOp::Union,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "planar-discs-subtract",
@@ -1279,13 +1318,13 @@ fn cases_planar() -> Vec<Case7> {
                     BooleanOp::Subtract,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_planar(
                     pin_disc([0.0, 0.0], 1.0),
                     pin_disc([1.0, 0.0], 1.0),
                     ops::BooleanOp::Subtract,
                 )
-            }),
+            })),
         },
     ]
 }
@@ -1319,7 +1358,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
                     VAF,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_body(
                     ops::prism::extrude_planar_regions(
                         &solidcore_record::Plane::XY,
@@ -1329,7 +1368,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
                     ),
                     VA,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "prism-annulus",
@@ -1353,7 +1392,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
                     VAF,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_body(
                     ops::prism::extrude_planar_regions(
                         &solidcore_record::Plane::XY,
@@ -1363,7 +1402,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
                     ),
                     VA,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "sheet-two-regions",
@@ -1397,7 +1436,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
                     AREA_FACES,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 fixes();
                 let curve = |r: f64| ops::sweep::Curve::Arc {
                     center: [0.0; 3],
@@ -1408,7 +1447,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
                     end: TAU,
                 };
                 pin_body(ops::sweep::planar_faces(&[curve(2.0), curve(1.0)]), AREA)
-            }),
+            })),
         },
     ]
 }
@@ -1460,6 +1499,7 @@ fn horn() -> Region {
     disc([1.0, 0.0], 1.0)
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_rect_profile() -> Vec<ops::sweep::Curve> {
     let p = [[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]];
     (0..4)
@@ -1481,7 +1521,10 @@ fn cases_revolve() -> Vec<Case7> {
             wants: vec![both("volume", 3.0 * PI), both("area", 12.0 * PI)],
             solid: true,
             scx: || revolve_case("revolve-rect-full", ring_rect, scx_make::Turn::Full),
-            pin: Ok(|| pin_body(pin_revolve(&pin_rect_profile(), TAU, true), VA)),
+            pin: Ok(pin_call!(pin_body(
+                pin_revolve(&pin_rect_profile(), TAU, true),
+                VA
+            ))),
         },
         Case7 {
             name: "revolve-rect-quarter",
@@ -1490,7 +1533,10 @@ fn cases_revolve() -> Vec<Case7> {
             wants: vec![both("volume", 0.75 * PI), both("area", 3.0 * PI + 2.0)],
             solid: true,
             scx: || revolve_case("revolve-rect-quarter", ring_rect, QUARTER),
-            pin: Ok(|| pin_body(pin_revolve(&pin_rect_profile(), FRAC_PI_2, true), VA)),
+            pin: Ok(pin_call!(pin_body(
+                pin_revolve(&pin_rect_profile(), FRAC_PI_2, true),
+                VA
+            ))),
         },
         Case7 {
             name: "revolve-triangle-cone",
@@ -1499,7 +1545,7 @@ fn cases_revolve() -> Vec<Case7> {
             wants: vec![both("volume", PI / 3.0), both("area", PI * (1.0 + SQRT_2))],
             solid: true,
             scx: || revolve_case("revolve-triangle-cone", cone_triangle, scx_make::Turn::Full),
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 let p = |a: [f64; 2], b: [f64; 2]| line3(xz(a), xz(b));
                 pin_body(
                     pin_revolve(
@@ -1513,7 +1559,7 @@ fn cases_revolve() -> Vec<Case7> {
                     ),
                     VA,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "revolve-half-disc-sphere",
@@ -1521,7 +1567,7 @@ fn cases_revolve() -> Vec<Case7> {
             wants: vec![both("volume", 4.0 * PI / 3.0), both("area", 4.0 * PI)],
             solid: true,
             scx: || revolve_case("revolve-half-disc-sphere", half_disc, scx_make::Turn::Full),
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_body(
                     pin_revolve(
                         &[
@@ -1533,7 +1579,7 @@ fn cases_revolve() -> Vec<Case7> {
                     ),
                     VA,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "revolve-circle-ring-torus",
@@ -1542,12 +1588,12 @@ fn cases_revolve() -> Vec<Case7> {
             wants: vec![both("volume", 6.0 * PI * PI), both("area", 12.0 * PI * PI)],
             solid: true,
             scx: || revolve_case("revolve-circle-ring-torus", tube, scx_make::Turn::Full),
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_body(
                     pin_revolve(&[arc3([3.0, 0.0], 1.0, 0.0, TAU)], TAU, true),
                     VA,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "revolve-circle-horn-torus",
@@ -1556,12 +1602,12 @@ fn cases_revolve() -> Vec<Case7> {
             wants: vec![both("volume", 2.0 * PI * PI), both("area", 4.0 * PI * PI)],
             solid: true,
             scx: || revolve_case("revolve-circle-horn-torus", horn, scx_make::Turn::Full),
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 pin_body(
                     pin_revolve(&[arc3([1.0, 0.0], 1.0, 0.0, TAU)], TAU, true),
                     VA,
                 )
-            }),
+            })),
         },
         Case7 {
             name: "revolve-sheet-rect",
@@ -1581,7 +1627,10 @@ fn cases_revolve() -> Vec<Case7> {
                     AREA,
                 )
             },
-            pin: Ok(|| pin_body(pin_revolve(&pin_rect_profile(), TAU, false), AREA)),
+            pin: Ok(pin_call!(pin_body(
+                pin_revolve(&pin_rect_profile(), TAU, false),
+                AREA
+            ))),
         },
     ]
 }
@@ -1610,6 +1659,7 @@ fn cone_wall(h: f64, r0: f64, r1: f64) -> f64 {
     PI * (r0 + r1) * (h * h + (r0 - r1) * (r0 - r1)).sqrt()
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_hollow(outer: [f64; 2], inner: [f64; 2], h: f64) -> Got {
     fixes();
     let cone = |r: [f64; 2]| {
@@ -1648,7 +1698,7 @@ fn cases_radial() -> Vec<Case7> {
             ],
             solid: true,
             scx: || radial_cone([2.0, 1.0], [1.0, 0.5], 3.0),
-            pin: Ok(|| pin_hollow([2.0, 1.0], [1.0, 0.5], 3.0)),
+            pin: Ok(pin_call!(pin_hollow([2.0, 1.0], [1.0, 0.5], 3.0))),
         },
         Case7 {
             name: "radial-hinged-top",
@@ -1664,7 +1714,7 @@ fn cases_radial() -> Vec<Case7> {
             ],
             solid: true,
             scx: || radial_cone([2.0, 1.0], [1.0, 1.0], 3.0),
-            pin: Ok(|| pin_hollow([2.0, 1.0], [1.0, 1.0], 3.0)),
+            pin: Ok(pin_call!(pin_hollow([2.0, 1.0], [1.0, 1.0], 3.0))),
         },
     ]
 }
@@ -1676,6 +1726,7 @@ fn torus_run(major: f64, minor: f64) -> Run7 {
     )
 }
 
+#[cfg(scx_pin_recorder)]
 fn pin_torus(major: f64, minor: f64) -> Got {
     pin_body(ops::make_torus([0.0; 3], major, minor), VA)
 }
@@ -1690,7 +1741,7 @@ fn cases_torus() -> Vec<Case7> {
             wants: vec![both("volume", tv(3.0, 1.0)), both("area", ta(3.0, 1.0))],
             solid: true,
             scx: || torus_run(3.0, 1.0),
-            pin: Ok(|| pin_torus(3.0, 1.0)),
+            pin: Ok(pin_call!(pin_torus(3.0, 1.0))),
         },
         Case7 {
             name: "torus-thin-tube",
@@ -1701,7 +1752,7 @@ fn cases_torus() -> Vec<Case7> {
             ],
             solid: true,
             scx: || torus_run(100.0, 0.01),
-            pin: Ok(|| pin_torus(100.0, 0.01)),
+            pin: Ok(pin_call!(pin_torus(100.0, 0.01))),
         },
         Case7 {
             name: "torus-near-horn",
@@ -1709,7 +1760,7 @@ fn cases_torus() -> Vec<Case7> {
             wants: vec![both("volume", tv(1.01, 1.0)), both("area", ta(1.01, 1.0))],
             solid: true,
             scx: || torus_run(1.01, 1.0),
-            pin: Ok(|| pin_torus(1.01, 1.0)),
+            pin: Ok(pin_call!(pin_torus(1.01, 1.0))),
         },
     ]
 }
@@ -1952,7 +2003,7 @@ fn cases_section_blend() -> Vec<Case7> {
                 Err(e) => Run7::failed(format!("{e:?}")),
             }
         },
-        pin: Ok(|| {
+        pin: Ok(pin_call!({
             use solidcore::sweep::section_blend as sb;
             let (sections, crown) = parabola_sections();
             let pin_sections: Vec<Vec<sb::SectionFrame>> = sections
@@ -2000,7 +2051,7 @@ fn cases_section_blend() -> Vec<Case7> {
                 }
                 Err(e) => vec![("off-cylinder", Err(pin_err(e)))],
             }
-        }),
+        })),
     }]
 }
 
@@ -2171,7 +2222,7 @@ fn cases_sheet_blend() -> Vec<Case7> {
                     VF,
                 )
             },
-            pin: Ok(|| {
+            pin: Ok(pin_call!({
                 fixes();
                 let b = pin_box([0.0; 3], [10.0, 6.0, 8.0]);
                 let (_, order) = b.to_record().unwrap();
@@ -2204,7 +2255,7 @@ fn cases_sheet_blend() -> Vec<Case7> {
                     },
                     None => vec![("volume", Err("no edge picked".into()))],
                 }
-            }),
+            })),
         },
         Case7 {
             name: "blend-cylinder-rim-solid",
@@ -2293,7 +2344,7 @@ fn cases_20408() -> Vec<Case7> {
             run.unreadable = Some("scx has no reader for the SMLib record format");
             run
         },
-        pin: Ok(|| {
+        pin: Ok(pin_call!({
             fixes();
             let dir = concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -2331,8 +2382,41 @@ fn cases_20408() -> Vec<Case7> {
                 Ok(None) => vec![("volume-lost", Err("empty".into()))],
                 Err(e) => vec![("volume-lost", Err(pin_err(e)))],
             }
-        }),
+        })),
     }]
+}
+
+// ---------------------------------------------------------------------------------------
+// The record of the pin's answers (`pin_cache`, 80 QK10, QK13): the whole file is the driver
+// (the pin calls sit among the cases), so any edit to it asks for a new record.
+
+const PIN_RECORD: &str = "slice7_pin.txt";
+const PIN_DRIVERS: [&str; 2] = ["t_slice7.rs", "pin_got.rs"];
+
+/// The record, opened once per process.
+fn pins() -> &'static Pins {
+    static PINS: std::sync::OnceLock<Pins> = std::sync::OnceLock::new();
+    PINS.get_or_init(|| Pins::open("slice7", PIN_RECORD, &PIN_DRIVERS))
+}
+
+/// Records the pin's answer to every case that has one (the recorder's `slice7`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let pins = Pins::open("slice7", PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &cases(),
+        || {},
+        |c| {
+            if let Ok(call) = &c.pin {
+                pins.record(c.name, call.inputs(c.name), call.run, |g| {
+                    let mut e = Enc::default();
+                    crate::pin_got::enc_got(&mut e, g);
+                    e.0
+                });
+            }
+        },
+    );
+    pins.finish();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2469,10 +2553,9 @@ fn run_case(c: &Case7) -> Out7 {
     let b = (c.scx)();
     let scx = judge_scx(c, &a, &b);
     let mut findings = Vec::new();
-    let pin = match c.pin {
-        Ok(run) => {
-            // the pin's body is a thread's own: run it on this thread, twice for determinism
-            let got = run();
+    let pin = match &c.pin {
+        Ok(call) => {
+            let got = pins().answer(c.name, call.inputs(c.name), dec_got);
             for w in c.wants.iter().filter(|w| w.who != Who::Scx) {
                 match got.iter().find(|(k, _)| *k == w.what) {
                     Some((_, Ok(v))) if w.holds(*v) => {}
@@ -2519,6 +2602,7 @@ fn run_case(c: &Case7) -> Out7 {
 }
 
 /// The finding is covered by an entry of `pin_defects::slice7`.
+#[cfg(not(scx_pin_recorder))]
 fn covers(d: &pin_defects::PinDefect7, f: &Finding7) -> bool {
     d.case == f.case && d.what == f.what
 }
@@ -2542,6 +2626,7 @@ fn bless(outs: &[(&Case7, Out7)]) {
     std::fs::write(WORK_FILE, text).expect("write the work baseline");
 }
 
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn t_slice7() {
     let cs = cases();
@@ -2711,6 +2796,7 @@ fn t_slice7() {
 
 /// The harness catches what it exists to catch: an unrecorded pin contradiction and a stale
 /// entry (the pin's side is not needed, only the judging).
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn t_slice7_controls() {
     // a truth outside the tolerance is a finding, one inside is not

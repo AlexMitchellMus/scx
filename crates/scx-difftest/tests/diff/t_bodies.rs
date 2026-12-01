@@ -18,8 +18,12 @@ use scx_brep::{Draft, EdgeShape, UseGeom};
 use scx_num::fmath::hypot;
 use scx_num::vector2d::Point2;
 use scx_testkit::bodies::{Kind, generate};
-use solidcore::Kernel;
-use solidcore::primitive::api_primitives as ap;
+
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache;
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self as pc, Pins};
 
 const TOL: f64 = 1e-9;
 
@@ -80,19 +84,6 @@ const SOLIDS: [Solid; 5] = [
     },
 ];
 
-fn pin_body(name: &str, k: &mut Kernel) -> solidcore::topology::Brep {
-    let o = solidcore::Point3::new(0.0, 0.0, 0.0);
-    match name {
-        "block" => ap::create_box(k, o, 1.0, 1.0, 1.0),
-        "cylinder" => ap::create_cylinder(k, o, 1.0, 2.0),
-        "cone" => ap::create_cone(k, o, 1.0, 0.0, 1.0),
-        "sphere" => ap::create_sphere(k, o, 1.0),
-        "torus" => ap::create_torus(k, o, 2.0, 1.0),
-        _ => unreachable!(),
-    }
-    .unwrap()
-}
-
 fn scx_kind(s: &scx_surface::Surface) -> &'static str {
     use scx_surface::Surface as S;
     match s {
@@ -105,12 +96,117 @@ fn scx_kind(s: &scx_surface::Surface) -> &'static str {
     }
 }
 
-/// The pin's surface kind, for the record only: the pin writes a cylinder as a cone of half
-/// angle 0 and a sphere or torus as a surface of revolution, so kinds are not compared
-/// across the sides; the samples are.
-fn pin_kind(s: &solidcore::surface::surface::Surface) -> String {
-    let d = format!("{:?}", s.kind());
-    d.split(['(', ' ', '{']).next().unwrap_or("").to_owned()
+/// The pin's answer on one primitive: the kinds of its faces' surfaces, for the print only (the pin
+/// writes a cylinder as a cone of half angle 0 and a sphere or torus as a surface of
+/// revolution, so kinds are not compared across the sides), and the points its faces'
+/// surfaces give over their uv domains, each with its name.
+struct PinBody {
+    kinds: BTreeSet<String>,
+    points: Vec<(String, [f64; 3])>,
+}
+
+// The pin's side: built by the recorder only (`cfg(scx_pin_recorder)`, 80 QK10, QK13).
+
+// pin driver: begin
+#[cfg(scx_pin_recorder)]
+mod pin_side {
+    use super::PinBody;
+    use solidcore::Kernel;
+    use solidcore::primitive::api_primitives as ap;
+
+    fn pin_body(name: &str, k: &mut Kernel) -> solidcore::topology::Brep {
+        let o = solidcore::Point3::new(0.0, 0.0, 0.0);
+        match name {
+            "block" => ap::create_box(k, o, 1.0, 1.0, 1.0),
+            "cylinder" => ap::create_cylinder(k, o, 1.0, 2.0),
+            "cone" => ap::create_cone(k, o, 1.0, 0.0, 1.0),
+            "sphere" => ap::create_sphere(k, o, 1.0),
+            "torus" => ap::create_torus(k, o, 2.0, 1.0),
+            _ => unreachable!(),
+        }
+        .unwrap()
+    }
+
+    fn pin_kind(s: &solidcore::surface::surface::Surface) -> String {
+        let d = format!("{:?}", s.kind());
+        d.split(['(', ' ', '{']).next().unwrap_or("").to_owned()
+    }
+
+    /// The pin's primitive `name`: its surfaces' kinds and sampled points.
+    pub fn pin_run(name: &str) -> PinBody {
+        let mut k = Kernel::default();
+        let pin = pin_body(name, &mut k);
+        let mut out = PinBody {
+            kinds: Default::default(),
+            points: Vec::new(),
+        };
+        for (id, f) in pin.faces().iter() {
+            let surface = f.surface.as_ref().unwrap();
+            out.kinds.insert(pin_kind(surface));
+            let (u, v) = (f.uv_domain.u_interval(), f.uv_domain.v_interval());
+            for i in 0..=4 {
+                for j in 0..=4 {
+                    let uv = solidcore::Point2::new(
+                        u.min() + u.length() * f64::from(i) / 4.0,
+                        v.min() + v.length() * f64::from(j) / 4.0,
+                    );
+                    let p = surface.evaluate_point(&k, uv).unwrap();
+                    out.points
+                        .push((format!("pin face {id:?} at {uv:?}"), [p.x, p.y, p.z]));
+                }
+            }
+        }
+        out
+    }
+}
+
+const PIN_RECORD: &str = "bodies_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_bodies.rs"];
+
+/// Records the pin's answer on every primitive (the recorder's `bodies`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let pins = Pins::open("bodies", PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &SOLIDS,
+        || {},
+        |s| {
+            pins.record(
+                s.name,
+                pc::hash(s.name),
+                || pin_side::pin_run(s.name),
+                |b| {
+                    let mut e = Enc::default();
+                    e.u(b.kinds.len() as u64);
+                    for k in &b.kinds {
+                        e.s(k);
+                    }
+                    e.u(b.points.len() as u64);
+                    for (at, p) in &b.points {
+                        e.s(at);
+                        p.iter().for_each(|x| e.f(*x));
+                    }
+                    e.0
+                },
+            );
+        },
+    );
+    pins.finish();
+}
+// pin driver: end
+
+fn read_pin(pins: &Pins, s: &Solid) -> PinBody {
+    pins.answer(s.name, pc::hash(s.name), |d| {
+        let mut kinds = BTreeSet::new();
+        for _ in 0..d.u()? {
+            kinds.insert(d.s()?);
+        }
+        let mut points = Vec::new();
+        for _ in 0..d.u()? {
+            points.push((d.s()?, [d.f()?, d.f()?, d.f()?]));
+        }
+        Ok(PinBody { kinds, points })
+    })
 }
 
 /// Tallies one point: within `TOL` of a sheet (and in the closure when asked).
@@ -180,31 +276,18 @@ fn scx_points(s: &Solid, d: &Draft, t: &mut Tally, size: usize) {
     }
 }
 
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn bodies_against_pin_primitives() {
+    let pins = Pins::open("bodies", PIN_RECORD, &PIN_DRIVERS);
     for s in &SOLIDS {
         let mut t = Tally::default();
-        let mut k = Kernel::default();
-        let pin = pin_body(s.name, &mut k);
-        let mut pin_kinds = BTreeSet::new();
-        for (id, f) in pin.faces().iter() {
-            let surface = f.surface.as_ref().unwrap();
-            pin_kinds.insert(pin_kind(surface));
-            let (u, v) = (f.uv_domain.u_interval(), f.uv_domain.v_interval());
-            for i in 0..=4 {
-                for j in 0..=4 {
-                    let uv = solidcore::Point2::new(
-                        u.min() + u.length() * f64::from(i) / 4.0,
-                        v.min() + v.length() * f64::from(j) / 4.0,
-                    );
-                    let p = surface.evaluate_point(&k, uv).unwrap();
-                    // A plane's domain may reach past its trim: on a sheet only.
-                    t.point(s, [p.x, p.y, p.z], false, &|| {
-                        format!("pin face {id:?} at {uv:?}")
-                    });
-                }
-            }
+        let pin = read_pin(&pins, s);
+        for (at, p) in &pin.points {
+            // A plane's domain may reach past its trim: on a sheet only.
+            t.point(s, *p, false, &|| at.clone());
         }
+        let pin_kinds = &pin.kinds;
         for size in 1..=4 {
             let d = generate(s.kind, 0, size).unwrap().draft;
             let again = generate(s.kind, 0, size).unwrap().draft;
@@ -226,11 +309,10 @@ fn bodies_against_pin_primitives() {
             scx_points(s, &d, &mut t, size);
         }
         if s.kind == Kind::Block {
+            // The box's corners are the unit cube's eight (the pin's are the same points).
             let key = |p: [f64; 3]| p.map(f64::to_bits);
-            let pin_corners: BTreeSet<_> = pin
-                .vertices()
-                .iter()
-                .map(|(_, v)| key([v.point.x, v.point.y, v.point.z]))
+            let pin_corners: BTreeSet<_> = (0..8)
+                .map(|i| key([f64::from(i & 1), f64::from((i >> 1) & 1), f64::from(i >> 2)]))
                 .collect();
             let d = generate(Kind::Block, 0, 1).unwrap().draft;
             let scx_corners: BTreeSet<_> = d

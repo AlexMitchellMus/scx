@@ -15,22 +15,45 @@
 /// The difftest's sources, built with their pin drivers.
 #[path = "../../scx-difftest/tests/diff"]
 mod diff {
+    pub mod harness;
     pub mod pin_cache;
+    pub mod pin_got;
     pub mod pin_record;
     pub mod sampled;
+    pub mod t_bodies;
     pub mod t_booleans;
     pub mod t_fillets;
+    pub mod t_gsolve;
+    pub mod t_local;
+    pub mod t_mass;
     pub mod t_offset_replay;
+    pub mod t_p21;
+    pub mod t_seam;
+    pub mod t_sheet;
     pub mod t_slice;
+    pub mod t_slice7;
+    pub mod t_ssi;
+    pub mod t_surface;
+    pub mod t_taper;
 }
 pub use diff::*;
 
 /// Every recorder, by the name the record files' messages give.
 const RECORDERS: &[(&str, fn())] = &[
+    ("bodies", t_bodies::record),
     ("booleans", t_booleans::record),
     ("fillets", t_fillets::record),
+    ("gsolve", t_gsolve::record),
+    ("local", t_local::record),
+    ("mass", t_mass::record),
     ("offset", t_offset_replay::record),
+    ("p21", t_p21::record),
+    ("seam", t_seam::record),
+    ("sheet", t_sheet::record),
     ("slice", t_slice::record),
+    ("slice7", t_slice7::record),
+    ("ssi", t_ssi::record),
+    ("taper", t_taper::record),
 ];
 
 fn main() {

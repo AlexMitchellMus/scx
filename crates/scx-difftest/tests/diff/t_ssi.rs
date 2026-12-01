@@ -22,7 +22,12 @@
 //! The pieces are in a fixed order (by a weighted sum of their numbers), so the order of
 //! construction is not compared. The pin's `Crossing` is scx's `Transversal`.
 
+#[cfg(scx_pin_recorder)]
+use crate::harness::{Args, seed_of};
 use crate::harness::{Gen, SplitMix64, Tol, run_defect_tol};
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self, Dec, Pins};
 use crate::t_surface::Kind;
 
 use scx_num::frame::Frame;
@@ -50,7 +55,10 @@ pub struct Case {
     pub frame: [[f64; 3]; 3],
     pub plane: [[f64; 3]; 3],
     pub half: f64,
-    #[expect(dead_code, reason = "read through `Debug`, in the report")]
+    #[cfg_attr(
+        not(scx_pin_recorder),
+        expect(dead_code, reason = "read through `Debug`, in the report")
+    )]
     pub aim: &'static str,
 }
 
@@ -431,18 +439,32 @@ pub mod x {
 }
 
 /// The pin's side.
+// pin driver: begin
 pub mod s {
-    use super::{Case, HEIGHT, Kind, Piece, Print, conic, ends, sorted};
+    #[cfg(scx_pin_recorder)]
+    use super::{Case, HEIGHT, Kind};
+    use super::{Piece, Print, conic, ends, sorted};
     use solidcore::curve::curve::{Curve, CurveKind};
+    #[cfg(scx_pin_recorder)]
     use solidcore::geom::axis2_placement::Axis2Placement;
+    #[cfg(scx_pin_recorder)]
     use solidcore::geom::extent2d::Extent2d;
+    #[cfg(scx_pin_recorder)]
     use solidcore::surface::cone::p1::Cone;
+    #[cfg(scx_pin_recorder)]
     use solidcore::surface::plane::Plane;
+    #[cfg(scx_pin_recorder)]
     use solidcore::surface::sphere::Sphere;
-    use solidcore::surface::surface::p2::{Surface, SurfaceIntersection, TsectCurveType};
+    #[cfg(scx_pin_recorder)]
+    use solidcore::surface::surface::p2::Surface;
+    use solidcore::surface::surface::p2::{SurfaceIntersection, TsectCurveType};
+    #[cfg(scx_pin_recorder)]
     use solidcore::surface::torus::{Torus, TorusOptions};
-    use solidcore::{Kernel, Point3, Vec2, Vec3};
+    use solidcore::{Kernel, Point3};
+    #[cfg(scx_pin_recorder)]
+    use solidcore::{Vec2, Vec3};
 
+    #[cfg(scx_pin_recorder)]
     fn pin(f: &scx_num::frame::Frame) -> (Point3, Vec3, Vec3) {
         let o = f.origin();
         let (x, y) = (*f.x(), *f.y());
@@ -453,10 +475,12 @@ pub mod s {
         )
     }
 
+    #[cfg(scx_pin_recorder)]
     fn square(h: f64) -> Extent2d {
         Extent2d::from_bounds(-h, -h, h, h)
     }
 
+    #[cfg(scx_pin_recorder)]
     pub fn surface(c: &Case, k: &Kernel) -> Surface {
         let (o, x, y) = pin(&c.surface_frame());
         match c.kind {
@@ -493,6 +517,7 @@ pub mod s {
         }
     }
 
+    #[cfg(scx_pin_recorder)]
     pub fn plane(c: &Case) -> (Plane, Extent2d) {
         let (o, x, y) = pin(&c.plane_frame());
         let e = square(c.half);
@@ -501,6 +526,7 @@ pub mod s {
         (p, e)
     }
 
+    #[cfg(scx_pin_recorder)]
     pub fn answer(c: &Case) -> Option<(bool, SurfaceIntersection)> {
         let k = Kernel::default();
         let s = surface(c, &k);
@@ -564,6 +590,78 @@ pub mod s {
             .collect();
         sorted("pieces", pieces)
     }
+}
+
+const PIN_RECORD: &str = "ssi_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_ssi.rs"];
+const TEST: &str = "ssi_section_by_plane";
+
+/// What the pin is given: the case, by its `Debug` text.
+fn pin_inputs(c: &Case) -> u64 {
+    pin_cache::hash(&format!("{c:?}"))
+}
+
+/// The case's row: its hash, which names it in the pool.
+fn row(c: &Case) -> String {
+    format!("{TEST}/{:016x}", pin_inputs(c))
+}
+
+#[cfg(scx_pin_recorder)]
+fn enc_print(e: &mut Enc, p: &Print) {
+    e.s(p.0);
+    e.u(p.1.len() as u64);
+    for (class, contact, nums) in &p.1 {
+        e.s(class);
+        e.s(contact);
+        e.u(nums.len() as u64);
+        nums.iter().for_each(|x| e.f(*x));
+    }
+}
+
+fn leak(s: String) -> &'static str {
+    // a handful of class words per case, read once per process
+    Box::leak(s.into_boxed_str())
+}
+
+fn dec_print(d: &mut Dec<'_>) -> Result<Print, String> {
+    let outcome = leak(d.s()?);
+    let mut pieces = Vec::new();
+    for _ in 0..d.u()? {
+        let (class, contact) = (leak(d.s()?), leak(d.s()?));
+        let nums = (0..d.u()?).map(|_| d.f()).collect::<Result<Vec<_>, _>>()?;
+        pieces.push((class, contact, nums));
+    }
+    Ok((outcome, pieces))
+}
+
+/// Records the pin's section on every case of the test's pool (the recorder's `ssi`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let pins = Pins::open("ssi", PIN_RECORD, &PIN_DRIVERS);
+    let cases = <(Case,) as Args>::cases(&mut SplitMix64(seed_of(TEST)));
+    pin_cache::par(
+        &cases,
+        || {},
+        |(c,)| {
+            pins.record(
+                &row(c),
+                pin_inputs(c),
+                || s::print(&s::answer(c)),
+                |p| {
+                    let mut e = Enc::default();
+                    enc_print(&mut e, p);
+                    e.0
+                },
+            );
+        },
+    );
+    pins.finish();
+}
+// pin driver: end
+
+/// The pin's recorded fingerprint of `c`.
+fn recorded(pins: &Pins, c: &Case) -> Print {
+    pins.answer(&row(c), pin_inputs(c), dec_print)
 }
 
 /// The check against the exact sections (testkit T5) for the inputs where scx and the pin
@@ -1110,13 +1208,15 @@ pub mod truth {
     }
 }
 
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn ssi_section_by_plane() {
+    let pins = Pins::open("ssi", PIN_RECORD, &PIN_DRIVERS);
     run_defect_tol(
-        "ssi_section_by_plane",
+        TEST,
         TOL,
         &crate::pin_defects::ssi_section_by_plane(),
         |(c,): (Case,)| x::print(&x::answer(&c)),
-        |(c,): (Case,)| s::print(&s::answer(&c)),
+        |(c,): (Case,)| recorded(&pins, &c),
     );
 }
