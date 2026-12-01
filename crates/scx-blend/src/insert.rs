@@ -1103,7 +1103,10 @@ fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk
 /// cannot finish (an [`ErrorKind::Unsupported`] answer), the pass answers the refusal
 /// such a corner had before, [`InsertError::ViaSetback`] for want of room
 /// ([`SetbackWhy::Crowded`]), so that a corner the cuts cannot prove is refused by the
-/// same name as before. A defect, a spent budget or a stop is answered as it is.
+/// same name as before. A turn of a cylinder and a torus on one plane support (row
+/// `BL54d`) is tried the same way: past it, an unfinished pass answers its refusal before
+/// the row ([`SetbackWhy::NotPlanar`]). A defect, a spent budget or a stop is answered as
+/// it is.
 fn once(
     body: &Brep,
     plan: &Plan,
@@ -1138,14 +1141,32 @@ fn once(
         }
         rolled = rolls;
     }
+    // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
+    // finish elsewhere answers the refusal the corner had before the row
+    let plane = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
+        (*r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
+            && crate::turn::plane_turn(body, plan, c))
+        .then_some(*v)
+    });
     let made =
-        once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| match two {
-            Some(vertex) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
-                vertex,
-                event: CornerEvent::End(EndKind::OnEndFace),
-                why: SetbackWhy::Crowded,
-            },
-            _ => e,
+        once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| {
+            match (two, plane) {
+                (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => {
+                    InsertError::ViaSetback {
+                        vertex,
+                        event: CornerEvent::End(EndKind::OnEndFace),
+                        why: SetbackWhy::Crowded,
+                    }
+                }
+                (None, Some(vertex)) if e.kind() == ErrorKind::Unsupported => {
+                    InsertError::ViaSetback {
+                        vertex,
+                        event: CornerEvent::Turn(TurnKind::Mitre),
+                        why: SetbackWhy::NotPlanar,
+                    }
+                }
+                _ => e,
+            }
         })?;
     crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)

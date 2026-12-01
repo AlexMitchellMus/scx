@@ -141,7 +141,7 @@
 4782-fillet-full-round-two-end-verticals#3 built truth pin=built -
 4782-fillet-two-end-verticals-past-a-full-round-reduce-fit#3 built truth pin=built -
 4782-fillet-two-end-verticals-past-a-full-round#3 refused truth pin=refused blend_too_large
-485-fillet-d-prism-top-outline-arc-and-flat#3 setback - pin=built NotPlanar
+485-fillet-d-prism-top-outline-arc-and-flat#3 built truth pin=built -
 4859-chamfer-inside-corner-of-thin-wall-ring#3 built truth pin=built -
 4989-chamfer-top-edge-of-drafted-face#3 built truth pin=built -
 5129-fillet-concave-edge-where-cylinder-meets-block#3 built truth pin=built -

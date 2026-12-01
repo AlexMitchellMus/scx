@@ -225,8 +225,7 @@ impl Arcs {
         let one = T::lift(1.0);
         let tt = tau * tau;
         let d = one + tt;
-        let c = (one - tt) / d;
-        let s = (tau + tau) / d;
+        let (c, s) = (one - tt).div_pair(tau + tau, d);
         let (cm, sm) = self.mid(piece.q);
         let (cm, sm) = (T::lift(cm), T::lift(sm));
         (cm * c - sm * s, sm * c + cm * s)
