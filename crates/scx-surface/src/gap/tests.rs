@@ -1176,33 +1176,43 @@ mod self_chart {
 #[test]
 fn a_rows_second_derivative_about_its_middle_is_narrower_and_still_encloses_it() {
     use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-    let spans = 200_usize;
+    let spans = 200_u32;
     let mut knots = vec![0.0; 4];
-    knots.extend((1..spans).map(|i| i as f64 / spans as f64));
+    knots.extend((1..spans).map(|i| f64::from(i) / f64::from(spans)));
     knots.extend([1.0; 4]);
     let pts = (0..spans + 3)
         .map(|i| {
-            let a = i as f64 / (spans + 2) as f64;
-            [100.0 + a.cos(), a.sin(), 0.01 * i as f64]
+            let a = f64::from(i) / f64::from(spans + 2);
+            [100.0 + a.cos(), a.sin(), 0.01 * f64::from(i)]
         })
         .collect();
     let c = Curve::Nurbs(Arc::new(
         NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap(),
     ));
-    let (lo, hi) = (0.4021, 0.4021 + 0.1 / spans as f64);
+    let (lo, hi) = (0.4021, 0.4021 + 0.1 / f64::from(spans));
     let i = Ivl::new(lo, hi);
     let basis = c.jet_over::<Ivl, 2>(i, Approach::Above).d[1];
     let centred = super::nurbs::second_about_middle(&c, i, basis);
-    for (b, m) in [(basis.x, centred.x), (basis.y, centred.y), (basis.z, centred.z)] {
+    for (b, m) in [
+        (basis.x, centred.x),
+        (basis.y, centred.y),
+        (basis.z, centred.z),
+    ] {
         assert!(b.lo <= m.lo && m.hi <= b.hi, "{m:?} outside {b:?}");
     }
     let width = |v: Vec3<Ivl>| (v.x.hi - v.x.lo).max(v.y.hi - v.y.lo).max(v.z.hi - v.z.lo);
-    assert!(width(centred) * 10.0 < width(basis), "{centred:?} against {basis:?}");
+    assert!(
+        width(centred) * 10.0 < width(basis),
+        "{centred:?} against {basis:?}"
+    );
     for k in 0..=10 {
         let t = lo + (hi - lo) * f64::from(k) / 10.0;
         let s = c.jet_over::<Ivl, 2>(Ivl::from(t), Approach::Above).d[1];
         for (m, v) in [(centred.x, s.x), (centred.y, s.y), (centred.z, s.z)] {
-            assert!(m.lo <= v.hi && v.lo <= m.hi, "C''({t}) = {v:?} outside {m:?}");
+            assert!(
+                m.lo <= v.hi && v.lo <= m.hi,
+                "C''({t}) = {v:?} outside {m:?}"
+            );
         }
     }
 }
