@@ -12991,4 +12991,4 @@ built" and @N3MI's survey. No outside source was needed: no design is chosen her
 
 No test was changed or removed.
 
-**Work.** No existing path calls the new code, so no work is added to any call. `mixed_vertices` costs two analytic rails per blend (each checked at the geom's `CHECKS` stations), four plane crossings (at most one square root each) and up to six curve inversions in closed form.
+**Work.** No existing path calls the new code, so no work is added to any call. t_fillets by instructions:u, one pinned core, back to back: main 6.4341e12, branch 6.4365e12 and 6.4324e12 (±0.03%, noise). `mixed_vertices` costs two analytic rails per blend (each checked at the geom's `CHECKS` stations), four plane crossings (at most one square root each) and up to six curve inversions in closed form.
