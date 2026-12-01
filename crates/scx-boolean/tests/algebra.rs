@@ -241,22 +241,36 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
             shells,
         }
     } else {
-        let settings = Settings::new();
-        let mut scratch = Scratch::new();
-        let stop = Stop::new();
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        match scx_check::contract(body, &mut cx, Contacts::Radial) {
+        // The contract, the volume and the area read the body alone and do not depend on one
+        // another, so they run side by side (XT12a): the verdict is read in the order
+        // contract, volume, area, so it is the same one as when they ran in turn. The
+        // contract keeps its place on this thread; the points follow it.
+        let (proved, v, a) = std::thread::scope(|s| {
+            let v = s.spawn(|| estimate(body, scx_mass::volume));
+            let a = s.spawn(|| estimate(body, scx_mass::area));
+            let settings = Settings::new();
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let proved = scx_check::contract(body, &mut cx, Contacts::Radial);
+            (
+                proved.map(|_| ()),
+                v.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                a.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            )
+        });
+        match proved {
             // Where the contract's volume enclosure still cannot settle a sign beside a
             // traced edge of many spans (73 §25.5; 75 §13.85e settles the suite's cases),
             // the body is judged on by its measure and points.
-            Ok(_)
+            Ok(())
             | Err(scx_check::ContractError::Mass(scx_mass::MassError::Unsupported(
                 scx_mass::MassUnsupported::SignUndecided { .. },
             ))) => {}
             Err(e) => return Err(Verdict::Fail(format!("contract: {e:?}"))),
         }
-        let v = estimate(body, scx_mass::volume).map_err(Verdict::Fail)?;
-        let a = estimate(body, scx_mass::area).map_err(Verdict::Fail)?;
+        let v = v.map_err(Verdict::Fail)?;
+        let a = a.map_err(Verdict::Fail)?;
         Measure {
             volume: v.value,
             volume_err: v.error,
@@ -354,9 +368,23 @@ fn built(parts: &[Part], e: &E, seed: u64) -> Result<Measure, Verdict> {
     }
 }
 
+/// Two sides, each built and judged on its own thread (XT12a): a side refused after the other
+/// is judged still has the other's verdict, and the pair costs the slower side, not both.
+/// What comes back is each side's result, as `built` gives it, in the order given.
+fn built_pair(
+    left: (&[Part], &E, u64),
+    right: (&[Part], &E, u64),
+) -> (Result<Measure, Verdict>, Result<Measure, Verdict>) {
+    std::thread::scope(|s| {
+        let r = s.spawn(|| built(right.0, right.1, right.2));
+        let l = built(left.0, left.1, left.2);
+        (l, r.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+    })
+}
+
 /// `l` and `r` are equivalent.
 fn equiv(parts: &[Part], l: &E, r: &E, seed: u64) -> Verdict {
-    let (ml, mr) = match (built(parts, l, seed), built(parts, r, mix(&[seed, 1]))) {
+    let (ml, mr) = match built_pair((parts, l, seed), (parts, r, mix(&[seed, 1]))) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(Verdict::Fail(m)), _) | (_, Err(Verdict::Fail(m))) => return Verdict::Fail(m),
         (Err(v), _) | (_, Err(v)) => return v,
@@ -1307,7 +1335,7 @@ fn cases_rigid_motion() -> Vec<Case> {
                     1 => i(p(a), p(b)),
                     _ => d(p(a), p(b)),
                 };
-                let (m0, m1) = match (built(&plain, &e, seed), built(&far, &e, seed)) {
+                let (m0, m1) = match built_pair((&plain, &e, seed), (&far, &e, seed)) {
                     (Ok(x), Ok(y)) => (x, y),
                     (Err(Verdict::Fail(m)), _) | (_, Err(Verdict::Fail(m))) => {
                         return Verdict::Fail(m);
