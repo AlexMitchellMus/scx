@@ -1704,6 +1704,7 @@ impl Insert<'_> {
                         FaceEnd::Seam { vertex, rib } => self.shared(*vertex, SEAM_RIB, rib)?,
                         FaceEnd::Cut { vertex, face, rib } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
+                            self.sampled(id, rib);
                             if self.plan.corner(*vertex).map(crate::Corner::kind)
                                 == Some(CornerKind::Join(JoinKind::Cliff))
                             {
@@ -1717,6 +1718,7 @@ impl Insert<'_> {
                         }
                         FaceEnd::Capped { vertex, rib } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
+                            self.sampled(id, rib);
                             capped.push((*vertex, f.edge(), id, rib.over()));
                             id
                         }
@@ -2300,6 +2302,7 @@ impl Insert<'_> {
             return Ok(id);
         }
         let id = self.rib(vertex, rib.curve(), rib.over())?;
+        self.sampled(id, rib);
         self.ribs.push((key, id));
         Ok(id)
     }
@@ -2927,6 +2930,14 @@ impl Insert<'_> {
         Ok(id)
     }
 
+    /// Records a marched rib's edge `id` as Sampled (row `BL7r`): the march's sampled
+    /// accuracy, owed the rib's certificate; a certified rib's edge is left as made.
+    fn sampled(&mut self, id: EdgeId, rib: &Rib) {
+        if let (Some(rec), Some(g)) = (rib.sampled.as_ref(), self.draft.edge_mut(id)) {
+            g.accuracy = Some(Arc::clone(rec));
+        }
+    }
+
     /// One of two end faces' ribs at `at` (row `BL14h`): its end at a rail's end is that
     /// rail's vertex, its other end the vertex where the end `faces` meet the round, made by
     /// the first rib and found by the second.
@@ -2968,6 +2979,7 @@ impl Insert<'_> {
             [a, b],
         ))?;
         self.draft.derive(id, Origin::Vertex(at))?;
+        self.sampled(id, rib);
         Ok(id)
     }
 

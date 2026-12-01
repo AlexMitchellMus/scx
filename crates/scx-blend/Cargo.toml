@@ -26,6 +26,8 @@ scx-ssi = { path = "../scx-ssi" }
 scx-surface = { path = "../scx-surface" }
 # The room check's certified crossing test of a blend's new faces (BL40).
 scx-check = { path = "../scx-check" }
+# The crease trim: NURBS faces proved planes put on their planes before its Booleans (BL16n).
+scx-local = { path = "../scx-local" }
 # The crease trim: each round's region taken away from the body (BL36c).
 scx-boolean = { path = "../scx-boolean" }
 # The crease trim's section, extruded along the edge (BL36c).
@@ -35,8 +37,6 @@ scx-planar = { path = "../scx-planar" }
 [dev-dependencies]
 # The blended bodies' volume (BL8c's truth).
 scx-mass = { path = "../scx-mass" }
-# Rounds made here, found and taken off again (research 78 LO6's round trips).
-scx-local = { path = "../scx-local" }
 # Determinism: a repeat run gives the same record bytes (BL10's truth).
 scx-record = { path = "../scx-record" }
 # The result relations (research 74 MR1).
