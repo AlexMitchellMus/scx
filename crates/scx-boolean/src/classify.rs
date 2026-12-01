@@ -46,7 +46,7 @@ use scx_num::vector3d::Point3;
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side};
+use crate::geom::{Operands, Side, face_foot};
 use crate::imprint::{Imprint, SAMPLES, ring_of};
 
 /// Where a piece of one operand lies against the other.
@@ -149,10 +149,19 @@ pub(crate) fn classify(
                 stop.check()?;
                 let q = inside(ops, m, side, p)?;
                 let other = ops.of(side.other());
-                let PointClass::On(Entity::Face(g)) =
-                    classify_point(other, q, budget, stop).map_err(|e| bodyq(e, side, p))?
-                else {
-                    continue;
+                let ot = on_theirs(ops, side, mine, theirs, q, budget, stop)?;
+                let g = match ot {
+                    Some(true) => theirs,
+                    Some(false) => continue,
+                    None => {
+                        let PointClass::On(Entity::Face(g)) =
+                            classify_point(other, q, budget, stop)
+                                .map_err(|e| bodyq(e, side, p))?
+                        else {
+                            continue;
+                        };
+                        g
+                    }
                 };
                 let pair = match side {
                     Side::A => (mine, g),
@@ -450,6 +459,38 @@ fn bodyq(e: BodyqError, side: Side, f: FaceId) -> BooleanError {
         }
         _ => BooleanError::Defect(BooleanDefect::Classify { operand, face: f }),
     }
+}
+
+/// Whether the point `q` of a piece of `mine` (of `side`) lies on the coincident face
+/// `theirs` of the other side: its foot on `theirs` within coincidence, and inside or
+/// outside the face's region as the face's own test proves. `None` when the test cannot
+/// tell (the foot lies near the region's boundary, or farther than coincidence).
+///
+/// The pieces are cut along `theirs`'s imprinted boundary, so a piece lies wholly in its
+/// region or wholly out of it, and one point proves which: a sliver narrower than twice
+/// the coincidence has every point within coincidence of that boundary, where a point
+/// classification answers the boundary edge, not the face.
+fn on_theirs(
+    ops: Operands<'_>,
+    side: Side,
+    mine: FaceId,
+    theirs: FaceId,
+    q: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, BooleanError> {
+    let (Some(fm), Some(ft)) = (ops.of(side).face(mine), ops.of(side.other()).face(theirs)) else {
+        return Err(BooleanError::Defect(BooleanDefect::Draft));
+    };
+    let foot = face_foot(ft, side.other(), q, budget, stop)?;
+    if foot.distance > ops.coincidence(fm.accuracy(), ft.accuracy()) {
+        return Ok(None);
+    }
+    Ok(match foot.side {
+        Some(UvSide::Inside) => Some(true),
+        Some(UvSide::Outside) => Some(false),
+        Some(UvSide::Near) | None => None,
+    })
 }
 
 /// A point inside the draft face `f` of `side`, away from its boundary.

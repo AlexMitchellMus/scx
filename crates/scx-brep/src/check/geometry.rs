@@ -243,6 +243,7 @@ fn face_check(
     for (direction, (d, h)) in [dom.u, dom.v].iter().zip(hull).enumerate() {
         if let (Some(period), Some(h)) = (d.period(), h)
             && too_wide(period, h, &rings, direction)
+            && !one_place(surface, &rings, direction, period, h, res)
         {
             return Err(GeometryCause::FaceWraps {
                 face: id,
@@ -251,6 +252,32 @@ fn face_check(
         }
     }
     Ok(())
+}
+
+/// Whether the loops' span past the period in the closed direction `k` is one place: at
+/// every sample, the point that far back along `k` lies within the zone of it. A loop
+/// whose vertex at a seam stands off the seam by less than the zone (a merged point's gap
+/// within the resolution, recorded as exact) spans the period by that much in uv, and
+/// within the zone two places are one.
+fn one_place(
+    surface: &Surface,
+    rings: &[Vec<Point2>],
+    k: usize,
+    period: f64,
+    (lo, hi): (f64, f64),
+    res: Resolution,
+) -> bool {
+    let over = hi - lo - period;
+    let zone = res.zone().mm();
+    over.is_finite()
+        && rings.iter().flatten().all(|p| {
+            let q = if k == 0 {
+                Point2::new(p.x - over, p.y)
+            } else {
+                Point2::new(p.x, p.y - over)
+            };
+            dist(surface.point(*p), surface.point(q)) <= zone
+        })
 }
 
 /// Whether loops whose samples span `(lo, hi)` along the closed direction `k` of period

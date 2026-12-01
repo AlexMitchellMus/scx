@@ -1540,3 +1540,125 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
         ],
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// One place or two (EC1b)
+
+/// A 20 mm block bored along `z` (radius 3 at x = y = 10), less a cylinder of the same radius
+/// along `x` whose axis passes `d` from the bore's: block less both cylinders, plus the
+/// Steinmetz solid's `16 r^3 / 3` they share (exact at `d = 0`, within `d` times the bore's
+/// area beyond). Axes within the tolerance are one place (the pin's Miller-Goldman snap);
+/// the run up to twice the tolerance is refused by name while its sections are fitted or
+/// unresolved (EC1b, after @N3MI's survey).
+#[test]
+fn a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused() {
+    let r = 3.0;
+    let want = 8000.0 - 2.0 * PI * r * r * 20.0 + 16.0 * r * r * r / 3.0;
+    let bored = go(
+        &blk([0.0; 3], [20.0; 3]),
+        &cyl([10.0, 10.0, -1.0], r, 22.0),
+        BooleanOp::Subtract,
+    );
+    let mut log = Log::default();
+    for (seam, ds) in [
+        (
+            [0.0, 0.0, 1.0],
+            &[0.0, 1e-9, 1e-7, 1e-6, 5e-6, 1e-5, 1.5e-5, 2e-5, 1e-4][..],
+        ),
+        // The cutter's seam turned 45 degrees: the snapped section crosses it elsewhere.
+        (
+            [0.0, 0.5_f64.sqrt(), 0.5_f64.sqrt()],
+            &[1e-7, 1e-6, 1e-5][..],
+        ),
+    ] {
+        for &d in ds {
+            let label = format!("d {d}, seam {seam:?}");
+            let xc = cyl_on(
+                &frame([-1.0, 10.0 + d, 10.0], [1.0, 0.0, 0.0], seam),
+                r,
+                22.0,
+            );
+            if let Some(cut) = log.ans(&label, &bored, &xc, BooleanOp::Subtract) {
+                proved(&cut, &label);
+                assert_eq!(solids(&cut), 1, "{label}");
+                let band = (1e-7 * want).max(d * area(&cut));
+                let v = volume(&cut);
+                assert!(
+                    (v - want).abs() <= band,
+                    "{label}: {v} against {want} within {band}"
+                );
+            }
+        }
+    }
+    // Sections fitted off the cutter by the skew (5e-6), or near-meeting axes the closed form
+    // no longer snaps and the general path does not yet resolve (1e-5 to 2e-5).
+    log.expect(
+        &[
+            "d 0.000005, seam [0.0, 0.0, 1.0] Subtract: no_exact_pcurve",
+            "d 0.00001, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
+            "d 0.000015, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
+            "d 0.00002, seam [0.0, 0.0, 1.0] Subtract: ssi_pair",
+            "d 0.00001, seam [0.0, 0.7071067811865476, 0.7071067811865476] Subtract: ssi_pair",
+        ],
+        true,
+    );
+}
+
+/// Two cylinders of radius 3 and height 10 side by side, overlapping by `ov`, united: under
+/// the tolerance they touch (two solids, the closed form within the tolerance band), beyond
+/// it one solid less their lens.
+#[test]
+fn cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refused() {
+    let r = 3.0;
+    let mut log = Log::default();
+    for ov in [0.0, 1e-9, 1e-7, 1e-6, 5e-6, 1e-5, 1.5e-5, 2e-5, 3e-5, 1e-4] {
+        let label = format!("ov {ov}");
+        let a = cyl([0.0; 3], r, 10.0);
+        let b = cyl([2.0 * r - ov, 0.0, 0.0], r, 10.0);
+        let lens = if ov > 0.0 {
+            lens_area(r, 2.0 * r - ov)
+        } else {
+            0.0
+        };
+        let want = (2.0 * PI * r * r - lens) * 10.0;
+        if let Some(u) = log.ans(&label, &a, &b, BooleanOp::Union) {
+            proved(&u, &label);
+            let v = volume(&u);
+            if ov < REACH {
+                assert_eq!(solids(&u), 2, "{label}: a touch");
+                let band = REACH * area(&u);
+                assert!(
+                    (v - want).abs() <= band,
+                    "{label}: {v} against {want} within {band}"
+                );
+            } else {
+                assert_eq!(solids(&u), 1, "{label}");
+                assert!(near(v, want), "{label}: {v} against {want}");
+            }
+        }
+    }
+    // At the tolerance itself the two walls' sections are fitted past the edges' reach.
+    log.expect(&["ov 0.00001 Union: no_exact_pcurve"], true);
+}
+
+/// Two 4 mm blocks stacked or side by side, overlapping by `ov` around the tolerance, united:
+/// one block of `128 - 16 ov` at every overlap (EC1b's cleanest reproducer: planes only).
+/// The overlap is a face pair one place apart within the tolerance and two beyond; either
+/// way the union is one solid of the closed form.
+#[test]
+fn blocks_overlapping_by_about_the_tolerance_unite_to_one_block() {
+    for ov in [0.0, 5e-6, 1e-5, 1.5e-5, 2e-5, 3e-5] {
+        for (how, lo) in [
+            ("stacked", [0.0, 0.0, 4.0 - ov]),
+            ("side by side", [4.0 - ov, 0.0, 0.0]),
+        ] {
+            let label = format!("{how}, ov {ov}");
+            let u = go(
+                &blk([0.0; 3], [4.0; 3]),
+                &blk(lo, [4.0; 3]),
+                BooleanOp::Union,
+            );
+            one_solid_of(&u, 128.0 - 16.0 * ov, &label);
+        }
+    }
+}
