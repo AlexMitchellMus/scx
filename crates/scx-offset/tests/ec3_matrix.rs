@@ -268,7 +268,7 @@ const EXPECT: &[(&str, &str)] = &[
     ("end 0.0000001 sweep", "REFUSED Piece"),
     ("end 0.00001 shell", "TRUTH"),
     ("end 0.00001 offset", "TRUTH"),
-    ("end 0.00001 sweep", "DEFECT Finish"),
+    ("end 0.00001 sweep", "REFUSED ShortPiece"),
     ("end 0.001 shell", "TRUTH"),
     ("end 0.001 offset", "TRUTH"),
     ("end 0.001 sweep", "TRUTH"),
@@ -1298,19 +1298,86 @@ fn blocks_overlapping_by_the_tolerance_join() {
     }
 }
 
+/// SW1 (80 "SW1 as built"; found by EC3 from research by @N3MI): a straight piece exactly
+/// one resolution long is refused by name, `ShortPiece`, since its rail edges are not
+/// provably longer than the resolution (they were an unnamed `Defect(Finish)`).
 #[test]
-#[ignore = "EC3: unnamed Defect (Finish) sweeping a profile round a path with a straight piece one tolerance long"]
-fn sweep_round_a_path_with_a_one_tolerance_straight_piece_builds() {
+fn sweep_round_a_path_with_a_one_tolerance_straight_piece_is_refused_by_name() {
     let e = tol();
-    let (pieces, len) = rounded_path(2.0 + 2.0 * e, 6.0, 1.0, [0.0; 3]);
-    let want = 0.5 * (len - 2.0 * PI * 0.55);
-    truth(
-        &swept_on(
-            &rect_region(0.3, 0.8, -0.5, 0.5),
-            &start_plane([0.0; 3]),
-            &pieces,
-        ),
-        want,
-        1e-9,
+    let (pieces, _) = rounded_path(2.0 + 2.0 * e, 6.0, 1.0, [0.0; 3]);
+    let r = swept_on(
+        &rect_region(0.3, 0.8, -0.5, 0.5),
+        &start_plane([0.0; 3]),
+        &pieces,
     );
+    assert_eq!(cls(&r, f64::NAN, 1e-9), "REFUSED ShortPiece", "{r:?}");
+}
+
+/// SW1: across the whole band 1e-7..1e-3 for the straight piece, and round the resolution
+/// to the last bits, a rounded sweep path is truth or refused by name, never a defect; the
+/// named refusal is only within a relative 1e-6 of the resolution. Likewise a tiny arc piece
+/// whose inner rail is about the resolution long.
+#[test]
+fn sweep_round_a_path_with_a_short_piece_is_truth_or_named_across_the_band() {
+    let zone = tol();
+    let rect = rect_region(0.3, 0.8, -0.5, 0.5);
+    let mut es: Vec<f64> = (0..=40)
+        .map(|k| 1e-7 * 10f64.powf(f64::from(k) / 10.0))
+        .collect();
+    for k in 1..=15 {
+        let d = 10f64.powi(-k);
+        es.extend([zone * (1.0 + d), zone * (1.0 - d)]);
+    }
+    es.extend((0..=20).map(|k| f64::from_bits(zone.to_bits() - 10 + k)));
+    for e in es {
+        let (pieces, len) = rounded_path(2.0 + 2.0 * e, 6.0, 1.0, [0.0; 3]);
+        let got = cls(
+            &swept_on(&rect, &start_plane([0.0; 3]), &pieces),
+            0.5 * (len - 2.0 * PI * 0.55),
+            1e-9,
+        );
+        let near = (e / zone - 1.0).abs() <= 1e-6;
+        let ok = match got.as_str() {
+            "REFUSED Piece" => e <= zone,
+            "REFUSED ShortPiece" => near,
+            "TRUTH" => e > zone && (near || e > zone * (1.0 + 1e-6)),
+            _ => false,
+        };
+        assert!(ok, "e = {e:e}: {got}");
+    }
+    // A tiny arc of radius 5 about (1, 5, 0) between two unit lines; the profile's rails
+    // run at radius 4.2..4.7, the inner one `4.2 th` long.
+    for k in 0..=40 {
+        let th = zone / 4.2 * (0.5 + 0.05 * f64::from(k));
+        let (c, s) = (th.cos(), th.sin());
+        let end = p3(1.0 + 5.0 * s, 5.0 - 5.0 * c, 0.0);
+        let pieces = [
+            Piece::Line {
+                from: p3(0.0, 0.0, 0.0),
+                to: p3(1.0, 0.0, 0.0),
+            },
+            Piece::Arc {
+                centre: p3(1.0, 5.0, 0.0),
+                axis: unit(0.0, 0.0, 1.0),
+                start: p3(1.0, 0.0, 0.0),
+                angle: th,
+            },
+            Piece::Line {
+                from: end,
+                to: p3(end.x + c, end.y + s, 0.0),
+            },
+        ];
+        let got = cls(
+            &swept_on(&rect, &start_plane([0.0; 3]), &pieces),
+            0.5 * (2.0 + 4.45 * th),
+            1e-9,
+        );
+        let inner = 4.2 * th;
+        let ok = match got.as_str() {
+            "REFUSED ShortPiece" => inner <= zone * (1.0 + 1e-6),
+            "TRUTH" => inner > zone,
+            _ => false,
+        };
+        assert!(ok, "inner rail {inner:e}: {got}");
+    }
 }

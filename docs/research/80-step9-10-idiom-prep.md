@@ -9380,3 +9380,84 @@ Calls that were certified before do no new work. The `by_forms` refactor moves t
 
 - **BL47b, build the roll-on.** Make a second piece from the crossing t* to the chain's join. Its supports are the front plane and the earlier round, the same as the next link's run: trace it as that run, started at the crossing station. The 6 `trace_roll_on` calls go through it. Peg ×2 then also need BL52c's fade-out (`trace_tangent_end` on edge 1).
 - **A general fence** for curved supports or NURBS seams: the ruled surface of the support normal along the edge, read by the NURBS system, which is transversal there.
+
+## SW1 as built (12-01)
+
+SW1, found by EC3 from research by @N3MI. A rounded sweep path whose straight piece is one resolution (1e-5 mm)
+long ended in an unnamed `Defect(Finish)`; it is now refused by name, `Refusal::ShortPiece { piece, length }`,
+and no defect is left anywhere in the band 1e-7..1e-3.
+
+**Cause.** `Path::new` refuses a line piece no longer than the zone, judging `from.distance(to)`. The sweep's
+mitre check judges the same analytic length less the mitres' reach. The body's finish judges something else:
+the rail edge between the placed section vertices, measured as its sampled polygon (8 segments,
+`scx-brep::check::geometry`, `EdgeTooShort` when not longer than the zone). At e = zone the piece came out a few
+ulps above the zone and the rail at 9.999999999992e-6, so two differently rounded numbers decided the same
+boundary differently. A dense probe (1e-7..1e-3 log-spaced, zone x (0.9..1.5), zone x (1 +- 1e-15..1e-1), and the
+40 floats round the zone) found the defect at e = zone only: below it `Path::new` refused `Piece`; above it
+(1.0000001 zone up) everything was truth.
+
+**What the pin does.** The pin sweeps piece by piece (`sweep/segments.rs`, `sweep_along_segments`) and checks
+the path in `curve/path.rs` (`segments_join`): a line's length must be certified above the length tolerance,
+`distance(end, start).above(tol.length)`, an arc's radius as a `Bounded` above it. It has no rule for the rails
+the profile draws, so a near-zone piece passes its check and the edge falls to the body check, as here. Kept: its
+idiom, a certified comparison that refuses what it cannot prove. Left: judging the path piece rather than the
+edges the body will carry.
+
+**Built.** `crates/scx-make/src/sweep/walls.rs`: after the sections are placed, `Plan::new` measures, for each
+piece and each profile vertex, the rail edge the build will make (`rail_length`), as a `Bounded` from
+`scx_num::certified`: a line rail's computed length with a bound covering the line's sampled polygon (end
+rounding and the samples' distance from the line, `gamma_20 l + 32 gamma_2 (|a| + |b| + l)`), an arc rail's
+`r theta` with the chord sag of 16 samples (`r theta^3 / 1536`) and the samples' rounding. It refuses
+`ShortPiece` unless the length is `Verdict::Yes` above the zone. `crates/scx-make/src/error.rs`: the variant, its
+name `short_piece` and its message. The docs of `sweep` and `walls` list it.
+
+**Decisions (proposed ruling).**
+1. Refuse rather than build. For: a rail no longer than the zone is an edge the body cannot carry at its own
+   accuracy; building would need the piece dropped and its neighbours joined, which changes the path the caller
+   gave (and the volume by up to zone x area). Against: the caller asked for a path `Path::new` accepted, so a
+   refusal past it is a second gate. Adversarial: could the sweep merge the short piece into a neighbour? Only by
+   moving a tangent join, which is a different path; and the band shows the refusal only within a relative
+   ~1e-9 of the zone for lines (1.000000001e-5 the largest refused), so nothing a caller would draw is lost.
+2. Check the rails, not the piece. For: the rails are what the finish measures; one check covers line and arc
+   pieces and every profile vertex (an arc turning an inner vertex through about the zone had the same defect
+   shape). Against: costs pieces x vertices lengths per sweep. Adversarial: would tightening `Path::new` (piece
+   certified above zone + margin) do? No: an arc's rail is `r_v theta` for each vertex radius, not the path's
+   length, so the path cannot know it.
+3. A new variant rather than reusing `MitresMeet`. For: the walls do not fold; the piece is simply as short as
+   the accuracy, and `length` tells the caller by how much. Against: one more name. Adversarial: callers match
+   `Refused(_)` by kind, so the variant costs them nothing.
+
+**Proof.** Certified: the bound is a rigorous over-estimate of the gap between the computed length and the
+polygon the finish measures (stated in `rail_length`'s doc), so `Yes` means the finish passes; `No` and
+`Undecided` refuse by name. The bound holds for up to 16 samples (the check takes 8).
+
+**Tests.** `ec3_matrix.rs`: the twin `sweep_round_a_path_with_a_one_tolerance_straight_piece_builds` (ignored)
+is changed to `..._is_refused_by_name`, asserting `REFUSED ShortPiece` at e = zone exactly; the matrix cell
+"end 0.00001 sweep" expects `REFUSED ShortPiece` (was `DEFECT Finish`). New
+`sweep_round_a_path_with_a_short_piece_is_truth_or_named_across_the_band`: 41 log-spaced e in 1e-7..1e-3, zone x
+(1 +- 10^-k) for k 1..15 and 21 floats round the zone, each `Piece` (e <= zone), `ShortPiece` (within 1e-6 of
+the zone) or truth to 1e-9 by Pappus; and 41 tiny arcs whose inner rail is 0.5..2.5 zone, each `ShortPiece` or
+truth. No test removed.
+
+**Work counts** (throwaway counter and timer in `Plan::new`, not committed; scx-make `sweep` and
+`ec3_matrix` binaries, debug, 96 plain-sweep plans): before 0, after 1757 certified rail lengths, mean 18 a sweep
+(12 for a 3-piece path and a 4-vertex profile, 36 for the 9-piece rounded path), 515 ns a sweep, 28 ns each.
+Nothing else on the path changes.
+
+**Sources.** The pin: `sweep/segments.rs`, `curve/path.rs` (`segments_join`), for the method above. OCCT's
+public documentation of `ShapeFix_Wire::FixSmall` and `BRepCheck`: an edge no longer than its tolerance is a
+"small edge" that a healing pass removes or merges into its neighbours, i.e. the same edge-against-own-tolerance
+test; we refuse instead of healing (decision 1). Higham, Accuracy and Stability of Numerical Algorithms, for the
+`gamma_n` bounds `scx_num::certified` uses.
+
+**Check tails.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-make -p scx-offset --all-targets -- -D warnings`: `Finished`.
+- `cargo nextest run -p scx-make -p scx-offset -E 'binary(sweep) | binary(ec3_matrix) | test(sweep::)'`: `50
+  tests run: 50 passed`.
+- `cargo run -q -p xtask -- lint`: `lint: passed`.
+- `cargo test -p scx-difftest --test diff t_booleans` (it sweeps line paths through `scx_make::sweep`):
+  `booleans_corpus_progress ... ok`.
+
+**Open.** Twisted and shaped sweeps (`rail.rs`) take their own rails; they were not probed for near-zone pieces.
+The EC3 table above still shows the old cell.
