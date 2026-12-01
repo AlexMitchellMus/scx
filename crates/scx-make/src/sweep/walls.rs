@@ -67,7 +67,8 @@ pub struct SweepFaces {
     pub end: Option<FaceId>,
     /// The walls, `[piece][loop][segment]`: each path piece's in order; loop 0 is the
     /// profile's outer loop and loop `1 + k` hole `k`, each segment at its index as given to
-    /// [`Region::new`], whichever way the region turned the loop.
+    /// [`Region::new`], whichever way the region turned the loop. A sweep with a twist or
+    /// an end scale has one entry for the whole path: each wall runs its length.
     pub walls: Vec<Vec<Vec<FaceId>>>,
 }
 
@@ -710,7 +711,7 @@ fn reach(segments: &[Segment], d: (f64, f64)) -> f64 {
 }
 
 /// The farthest a point of the loop `segments` is from the profile's origin.
-fn farthest(segments: &[Segment]) -> f64 {
+pub(super) fn farthest(segments: &[Segment]) -> f64 {
     let mut most = 0.0_f64;
     for s in segments {
         let p = s.start();

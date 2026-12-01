@@ -1333,6 +1333,45 @@ mod tests {
 
     const SQUARE: [(f64, f64); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
 
+    /// A closed degree-1 NURBS loop of `n` points about the origin, at radius 1 and 0.9 in
+    /// turn: a pcurve of many short spans that turns all the way round.
+    fn zigzag(n: usize) -> LoopRecord {
+        let pts: Vec<[f64; 2]> = (0..=n)
+            .map(|i| {
+                let a = TAU * (i % n) as f64 / n as f64;
+                let r = if i % 2 == 0 { 1.0 } else { 0.9 };
+                [r * fmath::cos(a), r * fmath::sin(a)]
+            })
+            .collect();
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(|i| i as f64));
+        knots.push(n as f64);
+        let curve = scx_nurbs::NurbsCurve::<2>::new(
+            scx_nurbs::KnotVector::new(1, knots).unwrap(),
+            pts,
+            None,
+        )
+        .unwrap();
+        LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(std::sync::Arc::new(curve)),
+                interval: Extent1d::new(0.0, n as f64).unwrap(),
+            },
+        )])
+    }
+
+    #[test]
+    fn a_nurbs_loop_of_many_spans_has_its_area_decided() {
+        // Over a run of many spans the mean value form sums their turns and cannot tell
+        // the area's sign (sweeps/793's coil cut by a box had no box); span by span it can.
+        let f = face(plane(), vec![zigzag(400)]);
+        let b = Boundary::build(&f).uv_box().expect("a decided box");
+        assert!(b.min().x <= -0.99 && b.max().x >= 0.99, "{b:?}");
+        assert!(b.min().y <= -0.99 && b.max().y >= 0.99, "{b:?}");
+    }
+
     #[test]
     fn a_boundary_tree_stays_small() {
         // Research 63 §6.9 measured about 0.6 to 0.9 KB a face; a bound catches a regression
