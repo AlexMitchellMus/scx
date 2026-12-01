@@ -1254,6 +1254,10 @@ struct NewVertex {
     faces: Vec<FaceId>,
 }
 
+/// An end of a ridge (row `BL59`): its vertex, the vertex's new place, and each other edge
+/// there with the end it re-ends (0 or 1) and that end's new parameter.
+type RidgeEnd = (VertexId, Point3, Vec<(EdgeId, usize, f64)>);
+
 /// An edge with its pcurve on a face, over its interval.
 type OnFace = (EdgeId, Curve2, Extent1d);
 
@@ -2989,6 +2993,7 @@ impl Insert<'_> {
                 .remove_face(face)
                 .ok_or(InsertError::Loop { face })?;
             self.gone.push(face);
+            self.ridge(keep, gone, budget)?;
             let beside = self.merge_edge(face, gone, keep)?;
             touched.extend(beside);
             new_edges.push(keep);
@@ -3131,12 +3136,234 @@ impl Insert<'_> {
         })
     }
 
+    /// Row `BL59`: edge `keep`, about to take `gone`'s place where [`Insert::consume`] removed
+    /// a face narrower than the reach, put on the common line of the two planes beside the
+    /// pair (two chamfers meeting at
+    /// their fit, or a chamfer's rail within the reach of the edge across), each end where
+    /// that line meets a third plane at its vertex, else the line's foot, and every other edge
+    /// there re-ended at it. The sliver drops symmetrically to the ridge the planes make:
+    /// each face stays on its own plane, where keeping one of the two edges left the other
+    /// plane's face a sliver's width off its edge (the volume off by about the sliver's width
+    /// times the face's moment, against `w²/4` per length here). `false`, nothing changed,
+    /// where the faces beside are not two planes that meet, an end would move past the reach,
+    /// or an edge at an end does not pass within the tolerance of its new place.
+    fn ridge(
+        &mut self,
+        keep: EdgeId,
+        gone: EdgeId,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        use scx_algo::geom::plane::{
+            Plane as Flat, PlanesIntersection, intersect_three_planes, intersect_two_planes,
+        };
+        let flat = |draft: &Draft, f: FaceId| match &draft.face(f)?.record().surface {
+            scx_surface::Surface::Plane(p) => Some(Flat::new(p.frame().origin(), p.frame().z())),
+            _ => None,
+        };
+        let Some(e) = self.draft.edge(keep) else {
+            return Ok(false);
+        };
+        let ends = e.ends();
+        if ends[0] == ends[1] {
+            return Ok(false);
+        }
+        let mut beside: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        if let Some(g) = self.draft.edge(gone) {
+            beside.extend(g.fins().map(|f| f.face));
+        }
+        beside.sort_unstable();
+        beside.dedup();
+        let &[fa, fb] = beside.as_slice() else {
+            return Ok(false);
+        };
+        let (Some(pa), Some(pb)) = (flat(self.draft, fa), flat(self.draft, fb)) else {
+            return Ok(false);
+        };
+        let Some(PlanesIntersection::Line { point, direction }) = intersect_two_planes(&pa, &pb)
+        else {
+            return Ok(false);
+        };
+        let on = self.res.approx().mm();
+        // each end's new place, and each other edge there with its new end parameter
+        let mut moves: Vec<RidgeEnd> = Vec::with_capacity(2);
+        for v in ends {
+            budget.charge(1)?;
+            let Some(p) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
+                return Ok(false);
+            };
+            let others: Vec<EdgeId> = self
+                .draft
+                .vertex(v)
+                .map_or_else(Vec::new, |x| x.edges().map(scx_brep::Edge::id).collect());
+            let others: Vec<EdgeId> = others
+                .into_iter()
+                .filter(|&x| x != keep && x != gone)
+                .collect();
+            let mut thirds: Vec<FaceId> = others
+                .iter()
+                .filter_map(|&x| self.draft.edge(x))
+                .flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>())
+                .filter(|f| *f != fa && *f != fb)
+                .collect();
+            thirds.sort_unstable();
+            thirds.dedup();
+            let planes: Vec<Flat> = thirds.iter().filter_map(|&f| flat(self.draft, f)).collect();
+            let q = if planes.is_empty() {
+                point + *direction * (p - point).dot(*direction)
+            } else {
+                let Some(q) = planes
+                    .iter()
+                    .filter_map(|c| intersect_three_planes(&pa, &pb, c))
+                    .find(|q| (*q - p).length() <= self.reach)
+                else {
+                    return Ok(false);
+                };
+                q
+            };
+            if !((q - p).length() <= self.reach) {
+                return Ok(false);
+            }
+            let mut trims = Vec::with_capacity(others.len());
+            for x in others {
+                let Some(edge) = self.draft.edge(x) else {
+                    return Ok(false);
+                };
+                let geom = edge.geometry();
+                let EdgeShape::Curve { curve, interval } = &geom.shape else {
+                    return Ok(false);
+                };
+                let k = match geom.ends {
+                    [a, b] if a == v && b == v => return Ok(false),
+                    [a, _] if a == v => 0,
+                    _ => 1,
+                };
+                let inv = match curve.invert_within(q, None, budget, self.stop) {
+                    Ok(inv) => inv,
+                    Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(false),
+                };
+                let foot = inv.foot();
+                if !(foot.distance <= on) {
+                    return Ok(false);
+                }
+                let old = if k == 0 {
+                    interval.min()
+                } else {
+                    interval.max()
+                };
+                let mut s = foot.at;
+                if let Some(period) = curve.domain().period() {
+                    s += period * ((old - s) / period).round();
+                }
+                let kept = if k == 0 {
+                    interval.max()
+                } else {
+                    interval.min()
+                };
+                if !((s - kept) * (old - kept) > 0.0) {
+                    return Ok(false);
+                }
+                trims.push((x, k, s));
+            }
+            moves.push((v, q, trims));
+        }
+        let (Some(q0), Some(q1)) = (moves.first().map(|m| m.1), moves.get(1).map(|m| m.1)) else {
+            return Ok(false);
+        };
+        let Ok(line) = Line::through(q0, q1) else {
+            return Ok(false);
+        };
+        let curve = Curve::Line(line);
+        let Some(over) = Extent1d::new(0.0, 1.0) else {
+            return Ok(false);
+        };
+        let mut pcs = Vec::with_capacity(2);
+        for f in [fa, fb] {
+            let Some(surface) = self.draft.face(f).map(|x| x.record().surface.clone()) else {
+                return Ok(false);
+            };
+            let Ok(pc) = pcurve_of(&curve, &surface, over, self.res) else {
+                return Ok(false);
+            };
+            pcs.push((f, pc));
+        }
+        // every check passed: write
+        for (v, q, trims) in moves {
+            if let Some(rec) = self.draft.vertex_mut(v) {
+                rec.point = q;
+            }
+            for n in &mut self.verts {
+                if n.id == v {
+                    n.point = q;
+                }
+            }
+            for (x, k, s) in trims {
+                let Some(g) = self.draft.edge_mut(x) else {
+                    continue;
+                };
+                let EdgeShape::Curve { interval, .. } = &mut g.shape else {
+                    continue;
+                };
+                let Some(new) = (if k == 0 {
+                    Extent1d::new(s, interval.max())
+                } else {
+                    Extent1d::new(interval.min(), s)
+                }) else {
+                    continue;
+                };
+                *interval = new;
+                let mut on_faces: Vec<FaceId> = self
+                    .draft
+                    .edge(x)
+                    .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect());
+                on_faces.sort_unstable();
+                on_faces.dedup();
+                for f in on_faces {
+                    self.draft.edit_face(f, |rec| {
+                        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                            if u.edge == x
+                                && let UseGeom::Pcurve { interval, .. } = &mut u.geom
+                            {
+                                *interval = new;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        if let Some(g) = self.draft.edge_mut(keep) {
+            g.shape = EdgeShape::Curve {
+                curve,
+                interval: over,
+            };
+        }
+        for (f, pc) in pcs {
+            self.draft.edit_face(f, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == keep {
+                        let sense = u.sense;
+                        *u = EdgeUse::new(
+                            keep,
+                            sense,
+                            UseGeom::Pcurve {
+                                curve: pc.clone(),
+                                interval: over,
+                            },
+                        );
+                    }
+                }
+            });
+        }
+        Ok(true)
+    }
+
     /// Merges vertex `gone` into `keep`: every edge ending at `gone` ends at `keep`.
     fn merge_vertex(&mut self, gone: VertexId, keep: VertexId) -> Result<(), InsertError> {
         let edges: Vec<EdgeId> = self
             .draft
             .vertex(gone)
-            .map_or_default(|v| v.edges().map(scx_brep::Edge::id).collect());
+            .map_or_else(Vec::new, |v| v.edges().map(scx_brep::Edge::id).collect());
         for e in edges {
             if let Some(g) = self.draft.edge_mut(e) {
                 for end in &mut g.ends {
@@ -3182,7 +3409,7 @@ impl Insert<'_> {
         let mut faces: Vec<FaceId> = self
             .draft
             .edge(gone)
-            .map_or_default(|e| e.fins().map(|f| f.face).collect());
+            .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect());
         faces.sort_unstable();
         faces.dedup();
         // the direction `gone` runs against `keep`'s, at `gone`'s middle
