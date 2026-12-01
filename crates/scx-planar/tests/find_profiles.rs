@@ -393,9 +393,9 @@ fn a_line_ending_on_the_middle_of_a_side_cuts_it() {
 }
 
 #[test]
-fn circles_that_touch_at_a_point_are_refused_as_undecided_not_guessed() {
-    // The certified crossings cannot say whether two circles tangent within the resolution
-    // cross; the Boolean refuses them the same way (research 79 `SK3d`, Open).
+fn circles_that_touch_inside_at_a_point_are_refused_as_a_pinch_not_guessed() {
+    // Tangent within the resolution, the circles touch at (5, 0) (research 79 `SK12`); the
+    // crescent between them is pinched there, which no region holds.
     let e = find_profiles(
         &[circle(0.0, 0.0, 5.0), circle(2.0, 0.0, 3.0)],
         res(1e-7),
@@ -403,7 +403,7 @@ fn circles_that_touch_at_a_point_are_refused_as_undecided_not_guessed() {
         &Stop::new(),
     )
     .unwrap_err();
-    assert_eq!(e, ProfilesError::Arrangement(RegionBooleanError::Undecided));
+    assert_eq!(e, ProfilesError::Arrangement(RegionBooleanError::Pinched));
 }
 
 #[test]
