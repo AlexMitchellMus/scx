@@ -293,6 +293,15 @@ pub(crate) fn replace_open(
     };
     let calls = work.calls;
     let new = std::mem::take(&mut work.new);
+    let mut dropped_from: Vec<FaceId> = Vec::new();
+    for &e in &plan.dropped {
+        dropped_from.extend(
+            body.edge(e)
+                .ok_or_else(|| absent(e.into()))?
+                .fins()
+                .map(|f| f.face),
+        );
+    }
     let wide = std::mem::take(&mut work.wide);
     let mut draft = body.edit();
     for (face, surface) in new.iter().chain(&wide) {
@@ -305,6 +314,15 @@ pub(crate) fn replace_open(
         let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
         rec.point = *p;
         rec.accuracy = None;
+    }
+    for &f in &dropped_from {
+        let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
+        for lp in &mut rec.loops {
+            lp.uses.retain(|u| !plan.dropped.contains(&u.edge));
+        }
+    }
+    for &e in &plan.dropped {
+        draft.remove_edge(e).ok_or_else(|| absent(e.into()))?;
     }
     for (e, (curve, interval)) in &plan.edges {
         let geom: &mut EdgeGeom = draft.edge_mut(*e).ok_or_else(|| absent((*e).into()))?;
@@ -351,7 +369,7 @@ pub(crate) fn replace_open(
     let protected: BTreeSet<EdgeId> = body
         .edges()
         .map(scx_brep::Edge::id)
-        .filter(|e| !plan.edges.contains_key(e))
+        .filter(|e| !plan.edges.contains_key(e) && !plan.dropped.contains(e))
         .collect();
     draft
         .heal(&protected, cx.doc)
@@ -479,6 +497,9 @@ struct Plan {
     edges: BTreeMap<EdgeId, (Curve, Extent1d)>,
     /// Every face with a fin on a changed edge, and the replaced faces.
     faces: BTreeSet<FaceId>,
+    /// The collapsed edges (poles) the new surfaces leave off the body (research 80 `OF16`):
+    /// removed with their uses.
+    dropped: BTreeSet<EdgeId>,
 }
 
 /// How a moved vertex is placed.
@@ -489,6 +510,9 @@ enum Placing {
     Lone(FaceId),
     /// Where one of its edges' curves meets a surface of one of its faces.
     Hit,
+    /// A pole of its face that the new surfaces leave off the body: on the section of its
+    /// two faces nearest the new pole ([`Work::pole_leaves`]).
+    Leaves(FaceId),
 }
 
 /// A certified traced section ([`Work::trace`]).
@@ -697,12 +721,17 @@ impl Work<'_, '_> {
             placing.insert(v, how);
         }
         let mut collapsed: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut dropped: BTreeSet<EdgeId> = BTreeSet::new();
         for &e in &touched {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             if matches!(edge.geometry().shape, EdgeShape::Collapsed) {
                 let at = edge.geometry().ends[0];
                 if matches!(placing.get(&at), Some(Placing::Hit) | None) {
-                    return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
+                    let Some(g) = self.pole_leaves(at, e)? else {
+                        return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
+                    };
+                    placing.insert(at, Placing::Leaves(g));
+                    dropped.insert(e);
                 }
                 collapsed.insert(e);
             }
@@ -749,6 +778,7 @@ impl Work<'_, '_> {
                     self.carry.as_ref().map_or(old, |c| c.map.apply(old))
                 }
                 Placing::Lone(g) => self.lone_point(v, *g)?,
+                Placing::Leaves(g) => self.leaving_point(v, *g, &curves)?,
                 Placing::Hit => {
                     let (p, apex) = self.vertex(v, &changed, &curves, &boxed(&corners)?)?;
                     at_apex.extend(apex);
@@ -775,6 +805,7 @@ impl Work<'_, '_> {
             vertices,
             edges,
             faces,
+            dropped,
         })
     }
 
@@ -873,6 +904,97 @@ impl Work<'_, '_> {
             }
         }
         Ok(Some(g))
+    }
+
+    /// The cone face whose pole `v` is (the end of collapsed edge `pole`), when the new
+    /// surfaces leave that pole off the body (research 80 `OF16`): `v`'s other two edges both
+    /// run between the cone and one plane face, and the new apex lies past that plane, on its
+    /// air side, by more than the intersection tolerance. The pole is then no point of the
+    /// body: its edge goes, and `v` stays on the section of the two faces, where the old
+    /// edges become one curve. A half cone cut through its axis, shelled or with its cut moved
+    /// in, is such a body. `None` otherwise (an apex on the plane is the lone pole's case, one
+    /// on the material side would make the pole a point inside the face).
+    fn pole_leaves(&mut self, v: VertexId, pole: EdgeId) -> Result<Option<FaceId>, LocalError> {
+        let body = self.body;
+        let [g] = self.around(pole)?[..] else {
+            return Ok(None);
+        };
+        let kinds = (body.face(g).map(scx_brep::Face::surface), self.surface(g));
+        if !matches!(kinds, (Some(Surface::Cone(_)), Some(Surface::Cone(_)))) {
+            return Ok(None);
+        }
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut plane: Option<FaceId> = None;
+        let mut count = 0_usize;
+        for e in vx.edges() {
+            if e.id() == pole {
+                continue;
+            }
+            if matches!(e.geometry().shape, EdgeShape::Collapsed) {
+                return Ok(None);
+            }
+            let h = match self.fins(e.id())? {
+                [a, b] if a == g && b != g => b,
+                [a, b] if b == g && a != g => a,
+                _ => return Ok(None),
+            };
+            if plane.is_some_and(|p| p != h) {
+                return Ok(None);
+            }
+            plane = Some(h);
+            count += 1;
+        }
+        let (Some(h), 2) = (plane, count) else {
+            return Ok(None);
+        };
+        let Surface::Plane(pl) = self.surface_of(h)?.clone() else {
+            return Ok(None);
+        };
+        let face = body.face(h).ok_or_else(|| absent(h.into()))?;
+        let (front, back) = (
+            face.shell(scx_brep::FaceSide::Front).region().is_solid(),
+            face.shell(scx_brep::FaceSide::Back).region().is_solid(),
+        );
+        if front == back {
+            return Ok(None);
+        }
+        let n = pl.normal(Point2::new(0.0, 0.0)).as_vec();
+        let out = if front { -n } else { n };
+        let apex = self.lone_point(v, g)?;
+        let off = (apex - pl.frame().origin()).dot(out);
+        Ok((off > self.tol).then_some(g))
+    }
+
+    /// Where vertex `v`, the pole of cone face `g` that leaves the body, goes: the foot of the
+    /// new apex on the section its other edges lie on (one curve through the place, so any
+    /// point of it between their far ends would do; the foot is the one fixed by the faces).
+    fn leaving_point(
+        &mut self,
+        v: VertexId,
+        g: FaceId,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+    ) -> Result<Point3, LocalError> {
+        let apex = self.lone_point(v, g)?;
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let edges: Vec<EdgeId> = vx
+            .edges()
+            .filter(|e| !matches!(e.geometry().shape, EdgeShape::Collapsed))
+            .map(scx_brep::Edge::id)
+            .collect();
+        let Some(&e) = edges.first() else {
+            return Err(LocalDefect::Boundary.into());
+        };
+        let Some(NewCurve::Pieces(ps, _)) = curves.get(&e) else {
+            return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
+        };
+        let Some(c) = nearest_piece(ps, apex, self.budget, self.stop) else {
+            return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
+        };
+        let at = c
+            .invert_within(apex, None, self.budget, self.stop)?
+            .foot()
+            .at;
+        Ok(c.point(at))
     }
 
     /// Where the lone vertex `v` of face `g` goes on its new surface: the sphere's pole on
