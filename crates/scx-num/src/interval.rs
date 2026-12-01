@@ -16,10 +16,11 @@
 //! Fork: `sm_Ivl` and its helpers in `source/SMLib/src/SmFilletSection.cpp`
 //! (tangency-labs/smlib@11ea2d9); see [`super`] for the table.
 //!
-//! Deviations: the widening and the products whose result is subnormal are computed in
-//! integers where the floating operation would be subnormal, bit for bit the same values
-//! (an Intel core's microcode assist on every subnormal result made them 17 to 25 times
-//! slower; [`round_up`], `product`).
+//! Deviations: the widening and the products whose result is subnormal are computed
+//! without a subnormal operation (the widening in floating point scaled into the normal
+//! range, the products in integers), bit for bit the same values (an Intel core's microcode
+//! assist on every subnormal result made them 17 to 25 times slower; [`round_up`],
+//! `product`).
 
 use core::ops::{Add, Div, Mul, Sub};
 
@@ -69,16 +70,62 @@ const WIDEN_TINY: f64 = 9.0e-293;
 /// to even), then the sum with 1e-300 rounded to 1e-300's grid (ties to an even
 /// significand). Every other `x` (0, a normal product, infinities, NaN) takes the
 /// expression itself.
+///
+/// Those two roundings are done in floating point scaled into the normal range
+/// ([`widening_scaled`]), which inlines to a few operations; the integer form
+/// ([`widening_tiny`]) is kept for the rare product the scaled one cannot round alone.
 #[inline]
 fn widening(x: f64) -> f64 {
     let a = x.abs();
-    if a > 0.0
-        && a < WIDEN_TINY
-        && let Some(w) = widening_tiny(a)
-    {
-        return w;
+    if a > 0.0 && a < WIDEN_TINY {
+        if let Some(w) = widening_scaled(a) {
+            return w;
+        }
+        if let Some(w) = widening_tiny(a) {
+            return w;
+        }
     }
     a * WIDEN_REL + WIDEN_ABS
+}
+
+/// `2^600`, exact.
+const TWO_600: f64 = f64::from_bits((1023 + 600) << 52);
+/// `2^-474`, exact.
+const TWO_M474: f64 = f64::from_bits((1023 - 474) << 52);
+/// `2^-600`, exact.
+const TWO_M600: f64 = f64::from_bits((1023 - 600) << 52);
+/// [`WIDEN_REL`] `2^474`, exact (a power-of-two scaling of a normal number).
+const WIDEN_REL_S: f64 = WIDEN_REL * f64::from_bits((1023 + 474) << 52);
+/// [`WIDEN_ABS`] `2^600`, exact.
+const WIDEN_ABS_S: f64 = WIDEN_ABS * TWO_600;
+/// `2^52`: adding it rounds a number in `[0, 2^52)` to an integer, ties to even.
+const TWO_52: f64 = f64::from_bits((1023 + 52) << 52);
+
+/// [`widening`] for a positive `a` under [`WIDEN_TINY`], in floating point scaled by
+/// `2^1074` and `2^600` so that nothing is subnormal; `None` where the product lands on a
+/// half-integer of the subnormal grid, which this form cannot round alone. That is rare
+/// where the ends are hot (0.06-0.3% of the tiny ends in the slowest tests) and common only
+/// near [`WIDEN_TINY`], where the product's own grid is half a unit.
+///
+/// Bit for bit the expression where it answers:
+/// - `p = (a 2^600) (WIDEN_REL 2^474)` is `a WIDEN_REL` in units of `2^-1074`, rounded to 53
+///   bits: both scalings are exact (`a 2^600 >= 2^-474`, normal), and the product is normal
+///   and under `WIDEN_TINY WIDEN_REL 2^1074 = 4.2e15 < 2^52`.
+/// - `n = (p + 2^52) - 2^52` is `p` rounded to an integer, ties to even. Rounding is monotone
+///   and every half-integer under `2^52` is a double, so the exact product and `p` round to
+///   the same integer unless `p` is a half-integer: that case is refused. `n` is then the
+///   subnormal product `a * WIDEN_REL` in units of `2^-1074`.
+/// - `(WIDEN_ABS 2^600 + n 2^-474) 2^-600` is that product plus `WIDEN_ABS`, rounded once:
+///   the sum scaled by `2^600` with both terms normal or 0 (rounding commutes with a power-
+///   of-two scaling while nothing is subnormal), scaled back exactly (the sum is normal).
+#[inline]
+fn widening_scaled(a: f64) -> Option<f64> {
+    let p = (a * TWO_600) * WIDEN_REL_S;
+    let n = (p + TWO_52) - TWO_52;
+    if (p - n).abs() == 0.5 {
+        return None;
+    }
+    Some((WIDEN_ABS_S + n * TWO_M474) * TWO_M600)
 }
 
 /// The integer significand and the exponent of a positive finite `x`:
@@ -143,7 +190,8 @@ fn shift_rounded(q: u128, sh: u64, odd: impl Fn(u128) -> bool) -> u128 {
 }
 
 /// [`widening`] for a positive finite `a` under [`WIDEN_TINY`], in integers; `None` where the
-/// exponents leave the cases worked out (never for these constants).
+/// exponents leave the cases worked out (never for these constants). Reached only where
+/// [`widening_scaled`] refuses a tie.
 #[cold]
 #[inline(never)]
 fn widening_tiny(a: f64) -> Option<f64> {
@@ -749,6 +797,93 @@ mod tests {
         ] {
             same(x);
         }
+    }
+
+    /// The scaled widening is the integer one and the expression bit for bit where it
+    /// answers, and refuses only a product on a half-integer of the subnormal grid: on
+    /// every subnormal binade and every binade under the threshold (random significands, a
+    /// fixed seed), and densely at both roundings' boundaries, where a double rounding would
+    /// show: the doubles nearest each product `m + 1/2` (the first rounding's ties) and each
+    /// product `(2k + 1) 2^24` (the second's, a half of 1e-300's grid), eight either side.
+    #[test]
+    fn the_scaled_widening_is_the_integer_one_bit_for_bit() {
+        let expr = |x: f64| x * WIDEN_REL + WIDEN_ABS;
+        let mut refused = 0_usize;
+        let mut check = |a: f64| {
+            if !(a > 0.0 && a < WIDEN_TINY) {
+                return;
+            }
+            let e = expr(a);
+            let t = widening_tiny(a).expect("the integer form answers every tiny end");
+            assert_eq!(
+                t.to_bits(),
+                e.to_bits(),
+                "{a:e}: integer {t:e} against {e:e}"
+            );
+            assert_eq!(widening(a).to_bits(), e.to_bits(), "{a:e}");
+            if let Some(s) = widening_scaled(a) {
+                assert_eq!(s.to_bits(), e.to_bits(), "{a:e}: {s:e} against {e:e}");
+            } else {
+                // only a half-integer product, exactly as rounded to 53 bits
+                let p = (a * TWO_600) * WIDEN_REL_S;
+                assert_eq!(p.fract(), 0.5, "{a:e} refused off a tie");
+                refused += 1;
+            }
+        };
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        // biased exponents 0 (subnormal) to the threshold's (about 9e-293: 52)
+        let top = WIDEN_TINY.to_bits() >> 52;
+        for e in 0..=top {
+            for _ in 0..20_000 {
+                check(f64::from_bits((e << 52) | (next() & ((1 << 52) - 1))));
+            }
+            check(f64::from_bits(e << 52));
+            check(f64::from_bits((e << 52) | ((1 << 52) - 1)));
+        }
+        for bits in 1..4096 {
+            check(f64::from_bits(bits));
+        }
+        // the doubles nearest a product `target` (in units of 2^-1074), eight either side
+        let around = |target: f64, check: &mut dyn FnMut(f64)| {
+            let a = (target / WIDEN_REL_S) * TWO_M600;
+            let b = a.to_bits();
+            for d in 0..=16 {
+                check(f64::from_bits((b + d).saturating_sub(8)));
+            }
+        };
+        let limit = (WIDEN_TINY * TWO_600) * WIDEN_REL_S;
+        // products from 2^-2 to the threshold's, 64 targets in each binade, plus the
+        // ends near the hot 1e-300 to 1e-290
+        let mut targets = Vec::new();
+        let mut lo = 0.25_f64;
+        while lo < limit {
+            for _ in 0..64 {
+                let m = (lo + (next() >> 11) as f64 * lo / (1_u64 << 53) as f64).floor();
+                targets.push(m + 0.5);
+                let k = (m / f64::from(1_u32 << 25)).floor();
+                targets.push((2.0 * k + 1.0) * f64::from(1_u32 << 24));
+            }
+            lo *= 2.0;
+        }
+        for x in [1.0e-300, 2.0e-300, 3.0e-300, 1.0e-299, 1.0e-295, 1.0e-290] {
+            let m = ((x * TWO_600) * WIDEN_REL_S).floor();
+            for j in 0..256 {
+                targets.push(m + f64::from(j) + 0.5);
+            }
+        }
+        for t in targets {
+            if t < limit {
+                around(t, &mut check);
+            }
+        }
+        // the ties were met, so the integer form's part was checked too
+        assert!(refused > 0);
     }
 
     #[test]
