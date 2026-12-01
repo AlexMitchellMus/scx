@@ -35,6 +35,7 @@
 //! place the boundary crosses the other face is a stage-2 contact.
 
 use core::f64::consts::TAU;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -60,7 +61,7 @@ use scx_surface::{Closed, Surface, SurfaceKind};
 use crate::boolean::Interference;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
+use crate::geom::{Operands, Side, edge_foot, face_foot, read_as, recorded};
 use crate::points::Point;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
@@ -1489,7 +1490,8 @@ fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
 ///
 /// [`BooleanUnsupported::SsiPair`] for a pair of analytic faces whose intersection has no
 /// closed form here (72 §5.2); [`BooleanUnsupported::Nurbs`] for a procedural face in a
-/// pair (a NURBS one goes to the general intersector, BO23);
+/// pair whose net cannot stand for it (`traced_as`; a NURBS face and a procedural face's
+/// net go to the general intersector, BO23, BO32);
 /// [`BooleanDefect::UndecidedSpan`], [`BooleanDefect::LooseSection`] and
 /// [`BooleanDefect::LooseSpan`] for the method's own failures; [`BooleanError::Exhausted`]
 /// and [`BooleanError::Cancelled`].
@@ -1503,6 +1505,41 @@ pub(crate) fn face_face(
     let out = pairs(ops, found, &mut added, budget, stop)?;
     found.points.extend(added);
     Ok(out)
+}
+
+/// What the general intersector reads for `o` over its uv box `uv`, and the gap that adds
+/// ([`read_as`]; the pair's accuracy then holds it).
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::Nurbs`] for a procedural face whose net cannot stand for it (its
+/// knots' box short of `uv`, or its bound past the zone).
+fn traced_as<'s>(
+    o: &Of<'s>,
+    uv: &Extent2d,
+    res: Resolution,
+) -> Result<(Cow<'s, Surface>, f64), BooleanError> {
+    let read = read_as(o.face.surface(), uv, res.zone().mm());
+    if matches!(*read.0, Surface::Procedural(_)) {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: o.side.operand(),
+            at: scx_brep::Entity::Face(o.face.id()),
+        }));
+    }
+    Ok(read)
+}
+
+/// `acc` widened by `bound` (a bound of 0 leaves it as it is).
+fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
+    if bound <= 0.0 {
+        return acc;
+    }
+    let extra = Accuracy::new(Length::from_mm(bound));
+    match (acc, extra) {
+        (Some(a), Some(e)) => Accuracy::new(a.sum(e)),
+        (None, e) => e,
+        (a, None) => a,
+    }
 }
 
 /// [`face_face`], the branch points made merged points into `added` (numbered after
@@ -1539,15 +1576,6 @@ fn pairs(
                 face: face_b,
             },
         ];
-        for o in &of {
-            // Procedural faces have no patch enclosure for the general intersector yet.
-            if matches!(o.face.surface(), Surface::Procedural(_)) {
-                return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                    operand: o.side.operand(),
-                    at: scx_brep::Entity::Face(o.face.id()),
-                }));
-            }
-        }
         let uv = |o: &Of<'_>| {
             o.face.uv_box().ok_or_else(|| {
                 BooleanError::Defect(BooleanDefect::NoUvBox {
@@ -1559,12 +1587,17 @@ fn pairs(
         let [oa, ob] = of;
         let (ua, ub) = (uv(&oa)?, uv(&ob)?);
         let (sa, sb) = (face_a.surface(), face_b.surface());
+        let (ta, tb) = (traced_as(&oa, &ua, res)?, traced_as(&ob, &ub, res)?);
         budget.charge(1)?;
+        // A procedural face is worked through its net: the intersectors read the net as
+        // the exact surface it is, and the side's accuracy then holds the net's bound too,
+        // so the curves found and their reach keep it (BO32).
         let acc = [
             pa.accuracy.unwrap_or(Accuracy::ZERO),
             pb.accuracy.unwrap_or(Accuracy::ZERO),
         ];
-        let reach = ops.coincidence(pa.accuracy, pb.accuracy);
+        let (acc_a, acc_b) = (widened(pa.accuracy, ta.1), widened(pb.accuracy, tb.1));
+        let reach = ops.coincidence(acc_a, acc_b);
         let kinds = [SurfaceKind::of(sa), SurfaceKind::of(sb)];
         // No closed form here: the pair is dropped when its faces provably cannot touch
         // (`apart`, a few hundred box tests), else the general intersector (73 row SM9)
@@ -1612,15 +1645,12 @@ fn pairs(
             let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
             let seams = [seams(face_a, wa), seams(face_b, wb)];
             let within = res.approx();
-            let traced = general::intersect(sa, &wa, sb, &wb, acc, res, within, budget, stop)
+            let (na, nb) = (&*ta.0, &*tb.0);
+            let traced = general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
                 .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
             Found::traced(traced, res, seams).map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
         };
-        let worst = if pa.accuracy >= pb.accuracy {
-            pa.accuracy
-        } else {
-            pb.accuracy
-        };
+        let worst = if acc_a >= acc_b { acc_a } else { acc_b };
         let overlaps: Vec<Overlap> = found_here
             .coincident
             .into_iter()
@@ -1641,6 +1671,15 @@ fn pairs(
             &of,
             (&found_here.curves, &found_here.branches),
             reach,
+            (&found.points, added),
+            &mut near,
+            budget,
+            stop,
+        )?;
+        pole_points(
+            &of,
+            &found_here.curves,
+            res.zone().mm() + reach,
             (&found.points, added),
             &mut near,
             budget,
@@ -1713,6 +1752,72 @@ fn merged([found, added]: [&[Point]; 2], i: usize) -> Option<&Point> {
     found
         .get(i)
         .or_else(|| i.checked_sub(found.len()).and_then(|k| added.get(k)))
+}
+
+/// The points where a pair's curves pass a pole of either face's surface within `zone`
+/// (the pole zone of the body's check, the use's reach plus the edge's) at no merged point
+/// `near` lists: each the curve's point nearest the pole, a new merged point (no anchor,
+/// on both faces) pushed to `added` and to `near` when inside both faces (`BO33b`). A use
+/// lifting that near a pole is at the pole there, so the body's check holds an edge that
+/// passes it to end there (`PoleNotVertex`): the sections cut each curve at the point, and
+/// the pieces end at a vertex beside the pole as a seam crossing there already ends them.
+/// A pole within coincidence of the other face is a merged point already, and its curve
+/// is cut there.
+fn pole_points(
+    of: &[Of<'_>; 2],
+    curves: &[(IntersectionCurve, bool)],
+    zone: f64,
+    (found, added): (&[Point], &mut Vec<Point>),
+    near: &mut Vec<usize>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let poles: Vec<Point3> = of.iter().flat_map(|o| poles(o.face.surface())).collect();
+    for (c, _) in curves {
+        for &pole in &poles {
+            let taken = near.iter().any(|&i| {
+                merged([found, added.as_slice()], i)
+                    .is_some_and(|q| q.at.distance(pole) <= zone + q.gap)
+            });
+            if taken {
+                continue;
+            }
+            // A conic's nearest point is closed form, as `branches`' distances are; a
+            // B-spline's is a foot search.
+            if matches!(c.curve, Curve::Nurbs(_)) {
+                budget.charge(1)?;
+            }
+            let Some(t) = cut_at(&c.curve, &c.span, pole, zone) else {
+                continue;
+            };
+            let p = c.curve.point(t);
+            let mut on: [Vec<On>; 2] = Default::default();
+            let mut gap = 0.0_f64;
+            for (o, slot) in of.iter().zip(&mut on) {
+                let foot = face_foot(o.face, o.side, p, budget, stop)?;
+                if foot.side != Some(UvSide::Inside) {
+                    break;
+                }
+                gap = gap.max(foot.distance);
+                slot.push(On::Face {
+                    face: o.face.id(),
+                    uv: foot.uv,
+                });
+            }
+            if on.iter().any(Vec::is_empty) {
+                continue;
+            }
+            near.push(found.len() + added.len());
+            added.push(Point {
+                at: p,
+                anchor: None,
+                gap,
+                on,
+                tangent: false,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The branch points of a pair's answer (the closed forms' tangent points, the general
@@ -1850,6 +1955,11 @@ fn sections(
         match judge(ops, ix, of, &curve, t, acc, budget, stop)? {
             Verdict::Drop | Verdict::Along(..) => {}
             Verdict::Keep => {
+                if beside_pole(of, &curve, &t, ops.a.resolution().zone().mm() + reach) {
+                    return Err(BooleanError::Unsupported(
+                        BooleanUnsupported::SectionBesidePole { faces },
+                    ));
+                }
                 let ends = match ends {
                     [Some(i), Some(j)] => Some([i, j]),
                     [None, None] if closed => None,
@@ -1877,6 +1987,31 @@ fn sections(
         }
     }
     Ok(())
+}
+
+/// The poles of `s` the body's check holds pcurves to: a sphere's two, a cone's apex, a
+/// closed torus's.
+pub(crate) fn poles(s: &Surface) -> Vec<Point3> {
+    match s {
+        Surface::Sphere(k) => k.poles().iter().map(|p| p.point).collect(),
+        Surface::Cone(k) => vec![k.pole().point],
+        Surface::Torus(k) => k.pole().map(|p| p.point).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the kept piece `t` of `curve` passes within `zone` of a pole of either face's
+/// surface while neither of its ends is that near (`BO33b`). `zone` is the pole zone of the
+/// body's check, the use's reach plus the edge's: a pcurve point lifting that near a pole
+/// is at the pole there, so a use passing it must end at it. A piece cut at the pole (a
+/// pole vertex within coincidence of the other face is a merged point) ends there and
+/// passes. The nearest point is the curve's inversion (closed form for conics), as for the
+/// cuts.
+fn beside_pole(of: &[Of<'_>; 2], curve: &Curve, t: &Extent1d, zone: f64) -> bool {
+    of.iter().flat_map(|o| poles(o.face.surface())).any(|p| {
+        let near = |s: f64| curve.point(s).distance(p) <= zone;
+        !near(t.min()) && !near(t.max()) && cut_at(curve, t, p, zone).is_some()
+    })
 }
 
 /// Whether a kept piece of a section ends open on an edge that dips across the other side's

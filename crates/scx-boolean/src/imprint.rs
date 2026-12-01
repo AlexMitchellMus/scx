@@ -783,9 +783,11 @@ impl Build<'_> {
         budget.charge(1)?;
         // The pcurves the writer takes in place of a fit: the sections' traced ones, and on a
         // NURBS face each boundary piece's own from the operand (its uv is the operand's: a
-        // seam's two uses stand a span apart, which no period of a bounded `u` moves).
+        // seam's two uses stand a span apart, which no period of a bounded `u` moves). A
+        // procedural face has no chart for the fitter either, so its pieces keep theirs too
+        // (BO32).
         let mut given = self.given.get(&(side, f)).cloned().unwrap_or_default();
-        if matches!(view.surface(), Surface::Nurbs(_)) {
+        if matches!(view.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
             for (p, s, u) in loops.iter().flatten() {
                 if p.shared {
                     continue;

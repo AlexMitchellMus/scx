@@ -202,9 +202,10 @@ impl CellGridError {
                 RegionBooleanError::Exhausted(_) => ErrorKind::Exhausted,
                 RegionBooleanError::Stopped => ErrorKind::Cancelled,
                 RegionBooleanError::Defect => ErrorKind::Defect,
-                RegionBooleanError::Undecided | RegionBooleanError::GeneralCurve => {
-                    ErrorKind::Unsupported
-                }
+                RegionBooleanError::Undecided
+                | RegionBooleanError::GeneralCurve
+                | RegionBooleanError::TouchAtResolution
+                | RegionBooleanError::Pinched => ErrorKind::Unsupported,
             },
             _ => ErrorKind::Refused,
         }

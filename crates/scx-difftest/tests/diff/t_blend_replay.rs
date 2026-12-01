@@ -646,6 +646,36 @@ fn blend_rs(cs: &mut Vec<Case>) {
             }
         }
     }
+
+    // a_full_round_whose_rails_meet_along_part_of_one_of_them (#19502, row BL23)
+    let id = format!("{f}::a_full_round_whose_rails_meet_along_part_of_one_of_them");
+    let parts: [(&[f64], f64, f64); 2] = [(&[-1.0], 1200.0, 51.0), (&[-1.0, 50.0], 1400.0, 52.0)];
+    for (plates, v0, top) in parts {
+        for reversed in [false, true] {
+            for r in [0.25, 0.4999, 0.5] {
+                let name = format!("{id}#p{}_rev{}_r{r}", plates.len(), u8::from(reversed));
+                case(cs, name, move || {
+                    go(|| {
+                        let mut b = bx([0.0, 0.0, 9.0], [50.0, 20.0, 1.0]);
+                        for &x in plates {
+                            b = union(&b, &bx([x, 0.0, 0.0], [1.0, 20.0, 10.0]));
+                        }
+                        let mut es = edges_at(&b, &[[25.0, 0.0, 10.0], [25.0, 0.0, 9.0]])?;
+                        if reversed {
+                            es.reverse();
+                        }
+                        let want = v0 - (1.0 - PI / 4.0) * r * r * (top + 50.0);
+                        Ok(blend(
+                            &b,
+                            &[round(&es, r)],
+                            &BlendOptions::default(),
+                            &Want::Volume(want, 1e-9),
+                        ))
+                    })
+                });
+            }
+        }
+    }
 }
 
 type Ask<'a> = &'a dyn Fn(&Brep) -> Result<BlendAsk, Out>;

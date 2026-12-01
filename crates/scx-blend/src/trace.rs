@@ -235,6 +235,24 @@ impl Trace {
     pub fn runs(&self) -> &[Run] {
         &self.runs
     }
+
+    /// Row `BL23`: rail `rail` of run `run`, which left its face at end `end` only past the
+    /// end face's plane ([`crate::plan`]), runs out there instead, at `t`, the last
+    /// parameter it was on its face; its leave there is dropped from a closed-form run's.
+    pub(crate) fn run_out(&mut self, run: usize, rail: usize, end: usize, t: f64) {
+        let Some(r) = self.runs.get_mut(run) else {
+            return;
+        };
+        if let Some(slot) = r.ends.get_mut(rail).and_then(|e| e.get_mut(end)) {
+            *slot = TraceEnd::RunsOut { t };
+        }
+        if let Some(slot) = r.rails.get_mut(rail).and_then(|e| e.get_mut(end)) {
+            *slot = t;
+        }
+        if let Some(c) = &mut r.closed {
+            c.leaves.retain(|l| !(l.rail() == rail && l.end() == end));
+        }
+    }
 }
 
 /// The round or chamfer of `size` and `section` along `chain` of `body`, its rails

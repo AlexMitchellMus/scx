@@ -838,6 +838,18 @@ fn bisect_up(
 }
 
 /// One blend of `asks` ([`blend_with`] without the size search).
+/// Row `BL23`: whether `e` refuses the roll or crease of a leave of `plan` past its planar
+/// end face ([`Plan::beyond`]).
+fn past_end_face(plan: &Plan, e: &InsertError) -> bool {
+    match e {
+        InsertError::Unrolled { overflow, .. } => matches!(
+            **overflow,
+            Overflow::Leaves { chain, run, leave } if plan.beyond(chain, run, &leave)
+        ),
+        _ => false,
+    }
+}
+
 fn blend_once(
     body: &Brep,
     asks: &[BlendAsk],
@@ -855,7 +867,25 @@ fn blend_once(
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
     {
-        let (out, changes, made, fills) = once(body, &plan, asks, &routes, opts, &mut budget, cx)?;
+        let (out, changes, made, fills) =
+            match once(body, &plan, asks, &routes, opts, &mut budget, cx) {
+                // row BL23: a rail leaving past its planar end face whose roll or crease is
+                // refused runs out at the end face instead (row BL35's end); a blend the roll
+                // builds keeps its route
+                Err(e) if past_end_face(&plan, &e) => {
+                    let plan = plan::plan_run_out(body, asks, tolerance, &mut budget, cx.stop)
+                        .map_err(InsertError::Plan)?;
+                    let routes = route(body, &plan, asks, opts);
+                    if routes
+                        .iter()
+                        .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
+                    {
+                        return Err(e);
+                    }
+                    once(body, &plan, asks, &routes, opts, &mut budget, cx)?
+                }
+                made => made?,
+            };
         return Ok(Blended {
             done: Done::new(out, changes, Report::empty(budget.used())),
             made,
