@@ -53,6 +53,7 @@ mod sheet_blend;
 mod sphere;
 mod sweep;
 mod sweep_general;
+mod sweep_revolved;
 mod sweep_screw;
 mod sweep_solid;
 mod sweep_turn;
