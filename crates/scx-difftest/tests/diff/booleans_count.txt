@@ -15,9 +15,9 @@ booleans/17167-cylinder-touching-a-torus-seam-r10#8 built truth+pin
 booleans/17167-cylinder-touching-a-torus-seam-r2-5#8 built truth+pin
 booleans/1717-two-overlapping-sphere-cuts#6 built truth+pin
 booleans/1730-cut-short-of-far-face-keeps-skin#6 built truth+pin
-booleans/17439-cylinder-cavity-along-x-touching-the-floor#8 unsupported non_manifold
-booleans/17439-cylinder-cavity-touching-a-wall-along-a-line#8 unsupported non_manifold
-booleans/17439-cylinder-cavity-touching-two-walls-along-lines#8 unsupported non_manifold
+booleans/17439-cylinder-cavity-along-x-touching-the-floor#8 built truth+pin
+booleans/17439-cylinder-cavity-touching-a-wall-along-a-line#8 built truth+pin
+booleans/17439-cylinder-cavity-touching-two-walls-along-lines#8 built truth+pin
 booleans/1858-shallow-cuts-after-earlier-pocket#6 built truth+pin
 booleans/1865-tube-and-sector-meeting-along-cylinder-walls#6 built truth+pin
 booleans/18828-slanted-foot-flush-with-joined-rounded-plate#6 built truth+pin
@@ -43,7 +43,7 @@ booleans/2826-cut-up-to-face-leaves-no-skin#6 built truth+pin
 booleans/2896-join-arm-end-into-ring-wall#6 built truth+pin
 booleans/2896-join-arm-end-near-ring-wall-gap#6 built truth+pin
 booleans/2904-countersunk-hole-with-distant-body#7 built pin
-booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 failed loose_span
+booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 built truth+pin
 booleans/3011-revolved-dome-1e-8-off-joined-to-its-mirror#11 unsupported nurbs
 booleans/3012-filleted-boxes-1e-4-apart-cut-reversed#12 failed classify_point
 booleans/3012-filleted-boxes-1e-4-apart-cut#12 failed classify_point
