@@ -608,8 +608,6 @@ fn corner_at(
     })
 }
 
-/// The end of the chain holding `e` at its open end `v`.
-#[allow(clippy::too_many_arguments)]
 /// Whether every run of the `blended` edges at `v` vanishes there, both rails
 /// ([`TraceEnd::Vanishes`]).
 fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
@@ -629,6 +627,7 @@ fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
     !runs.is_empty() && runs.len() == blended.len() && runs.into_iter().all(at_v)
 }
 
+/// The end of the chain holding `e` at its open end `v`.
 #[allow(clippy::too_many_arguments)]
 fn end_at(
     body: &Brep,

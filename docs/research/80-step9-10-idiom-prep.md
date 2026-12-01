@@ -10069,3 +10069,25 @@ The topology is the pin's degenerate corner (`fillet_corner`), rewritten as one 
 
 - Removed on purpose: `tests/run_out.rs::a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_is_refused`. It proved that r > 2 on the step was refused as `geom_run_out`. That shape now builds.
 - Added in its place: `a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_grows_the_end_face`. It covers the step and a sheared step, r ∈ {1.5, 2.5, 3, 4, 6}. It checks that the removed volume is 20·r²(1 − π/4) to 1e-9·before, that the result checks as a valid solid, and that two runs encode identically.
+
+## BL52e as built (12-01)
+
+**The forward check is committed.** It lives in `t_fillets/forward.rs`. A built body with a closing face, which is a blend net with `BlendNet::backward`, breaks the contract unless every such face passes:
+- The face is checked on a 401 x 9 grid, graded cubically toward both `u` ends. It is measured against the exact rolling-ball envelope of its two cylinder supports.
+- The envelope's spine is the intersection of the offset cylinders. It is sampled at 720 angles on each root and refined on both roots near the nearest sample, because the roots cross at a tangent point.
+- A point is off the envelope by `|dist(p, spine) - r|`, and the rail points must lie on a cylinder. Both must be within the zone (1e-5).
+- A closing round on any other supports, or of more than one size, has no truth here and fails, so it cannot pass unchecked.
+- With the radius perturbed by 1e-4, tee-equal fails at 4.1e-5, so the check catches what it should.
+- The whole t_fillets run took 125.7 s before and 118.0 s after. The check adds no visible cost, and the difference is noise between runs.
+
+**Two rounds vanishing at one vertex are built.** For equal-tube-tee, both rounds close at the side tangent point. Each face has its own collapsed rib, and all four rails end at one shared vertex. The disk of faces around that vertex is manifold: support, round, support, round. Nothing new was needed beyond routing `EndKind::Vanishes` as built for any number of rounds; the BL52d insert already shares the vertex (`vertex_at` within reach).
+- Contract: passes.
+- Volume: 75855.198906, inside the truth [75823, 76020]. The pin gives the same.
+- Forward error: 1.0e-9 at worst over its four faces, with rails 1.0e-9 off their supports.
+- Tee-equal stays at 1.4e-9.
+
+**Counts.** equal-tube-tee moves from unsupported to built. Nothing else moves. Work: the only code change is the corner route of a vanishing vertex, so no other call does new work.
+
+**Tests.** No test removed or changed. The forward check runs inside `fillets_corpus_progress`.
+
+**Open.** A forward truth for closing rounds on supports other than two cylinders. Until then, such a call fails this check, so it cannot land built unchecked. The run-out end of the pegs and edge-tangent stays with BL10.
