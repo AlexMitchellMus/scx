@@ -192,6 +192,12 @@ pub enum Owed {
     /// (supports and spine moved by their centre), after which the centred certificate the
     /// pin uses (`blend::fillet_section::certificate`) closes as it does in place.
     FarNetSpan,
+    /// A rib traced by the pin's sampled stations up to a tangent end, where the round and
+    /// its end face touch (the pin's `tangent_end_rib`), and closed onto that end by a
+    /// chord (row `BL7s`): owed what [`Owed::RibTrace`] owes away from the end, and a
+    /// bound of the closing piece `[0, t*]` next to the end, where no Krawczyk box
+    /// exists (the surfaces' normals agree there).
+    RibTangentEnd,
     /// A Boolean's traced intersection branch whose span certificate (research 73 §4.8)
     /// stays over half the zone, taken by the pin's sampled span test (row `BO40`; the pin's
     /// `intersect::surface_intersector::test_span_accuracy`, five points a span against the
@@ -204,13 +210,14 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
         Self::TraceAtSeam,
         Self::RailsCross,
         Self::FarNetSpan,
+        Self::RibTangentEnd,
         Self::TracedSpan,
     ];
 
@@ -224,6 +231,7 @@ impl Owed {
             Self::TraceAtSeam => "TraceAtSeam",
             Self::RailsCross => "RailsCross",
             Self::FarNetSpan => "FarNetSpan",
+            Self::RibTangentEnd => "RibTangentEnd",
             Self::TracedSpan => "TracedSpan",
         }
     }
@@ -244,6 +252,7 @@ impl Owed {
             Self::SetbackNotPlanar => "blend::blend_setback",
             Self::TraceAtSeam | Self::RailsCross => "blend::fillet_solver",
             Self::FarNetSpan => "blend::fillet_section::certificate",
+            Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::TracedSpan => "intersect::surface_intersector::test_span_accuracy",
         }
     }

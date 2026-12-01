@@ -14603,6 +14603,310 @@ The rest of the old path moved unchanged into `traced_here`.
 
 Open: higher-order closed-form spans, so that the node case's branches are sparse too.
 
+## BO23j as built (12-01)
+
+Spike only: no code change lands. BO23j is the remaining `unsupported nurbs pin=built` rows of
+t_booleans (41 calls on main 03388467). The ID was unused. This section buckets them by the
+exact refusal site and measures what lifting each site does, so the port can be staffed site by
+site. It ran out of its time box before a port could be built, gated and blessed.
+
+**Method.** An uncommitted side-channel probe tagged each `BooleanUnsupported::Nurbs` construction
+site (and, for `edge_foot`, its caller and the edge's degree), and the harness printed the tag
+beside each refusal. A second uncommitted switch let `edge_foot` return a foot within reach of a
+curved NURBS edge for chosen callers only, instead of refusing it. Neither is committed.
+
+**Buckets (41 calls).**
+
+| Site | Calls | What refuses |
+|---|---|---|
+| `faceface::place` (stage 4 boundary test of a section sample) | 18 (10 degree 2, 8 degree 3) | foot within reach of a curved NURBS rim edge |
+| `contact::boundary_near` (an edge-face hit tested against the face's rim) | 10 (6 deg 2, 3 deg 3, 1 deg 5) | foot within reach |
+| `contact::ve` (vertex against an edge) | 7 (5 deg 2, 2 deg 3) | foot within reach |
+| `contact::ef` tangent touch | 4 | a curved NURBS edge touching a face (4829, 4092, 04/012, 4305) |
+| imprint error path | 2 | 968-90deg (rim, after `imprint_loops`), 4726 (traced cut, after `imprint_trace`) |
+
+Every `edge_foot` refusal is a foot *within reach*: the certified search (`invert_within`) found
+the foot in each, at distances of 1e-15 or 0 against a reach of 1e-5 where logged. None stops at
+an inversion failure. So the foot is not what is unproven: these are points that truly lie on a
+curved NURBS edge, and what is missing is the downstream reading of such a point (stage 4's
+boundary classing and imprint's contact topology), which is the BO23h open item.
+
+**What lifting does (t_booleans, branch probe against main, unfiltered runs).**
+
+| Lifted callers | Corpus rows that move | Worse rows | Other suites |
+|---|---|---|---|
+| `place` only | 13 (11 to built truth+pin, 2 to built pin; 5037 to ssi_pair) | none | algebra absorption: 5 torus cases turn from `nurbs` skips into defects (NoVolume ×4, Build) |
+| `boundary_near` only, or `ve` only | 0 (each stops at the next site, `place`) | none | algebra unchanged |
+| all five callers | 22 to built (18 truth+pin, 4 pin); 3011 to `no_exact_pcurve`, 3604 and 5037 to `ssi_pair` | none | 9 algebra torus cases fail (absorption 5, partition 3: Loops/NoVolume; distributivity: one Loops and two volume/area splits of about 3e-9 relative between the two sides); scx-offset ec3 `shell_of_a_lofted_neck_on_a_cylinder` (neck now TRUTH, shell refused `Replace`: expectations to update, not worse); scx-boolean ops_cases crossfire moves nurbs to ssi_pair (a named refusal to another) |
+
+The rows that move with every caller lifted: from `place`, 1195, 3456, 4701, 4825, 04/010,
+the three plastic rows, shell/391, 396, 2038, 4191 and 5146; from `boundary_near`, 13462#9,
+3968, 4011, 4431, 4542, 06/018, 2552, 844 and 20691. The `ve` bucket (1140 ×2, 13462#16, 3011,
+1391, 3936, 561) and the four 06-threads `place` rows (017, 023, 027, 028) stay refused by the
+next site.
+
+The algebra torus cases are coincident-surface laws (a body against its own Boolean with a
+sphere, abut or cone, so a traced NURBS edge lies on the other operand's torus face). Main
+refuses them `nurbs`, so they skip; lifted, they reach stage 5-7 with sections running along a
+traced rim and fail, which is worse.
+Lifting `place` and `boundary_near` together (without `ve`, `merged` or `spread_end`) already
+reproduces all three distributivity failures, so the algebra breakage needs only those two sites.
+
+**Proposed shape of the port (for the next builder).**
+- `Owed::NurbsEdgeFoot` (new): a point placed on a curved NURBS edge through its certified foot
+  within reach; owed the certificate that the contact's topology (on the rim versus crossing it)
+  is what imprint builds. Pin method: its point-on-curve projection and imprint.
+- Carry it as a field on the contact/point members that `edge_foot` produces, and record the
+  imprint vertex or boundary piece made from it with `Basis::Sampled { owed: Owed::NurbsEdgeFoot }`.
+- Keep BO23h's error-path rule: a stage 5-7 defect after such a foot is refused `Unsupported::Nurbs`
+  at that edge, which returns the absorption and partition cases to their skips. The two
+  distributivity splits of about 3e-9 are builds, not defects, and need their own look first
+  (the two sides read the same traced edges differently).
+- Expected yield, from the lift: 22 rows to built sampled, none worse in the corpus.
+
+**Cost.** Unpinned wall time of one t_booleans run on the main box: main 234 s; `place` lifted
+588 s; all lifted 341 s (load varied; not instructions:u). Per-call instruction counts were not
+taken, since nothing lands.
+
+**Open.** The port above; the `ve` bucket's next site; the 4 tangent touches; 968-90deg and 4726.
+
+Tests: none added, changed or removed.
+## BL7s as built (12-01)
+
+Row BL7s takes the 13 fillets rows still refused `BL7n: geom_rib_trace` or
+`geom_rib_needs_general` after BL7r. Under 04 §1 (12-01, parity first) the pin's method is
+ported as Sampled where no certified path exists. 8 rows move; 5 stay refused by name, none worse.
+
+**Causes, largest group first.**
+1. Tangent end, 5 rows: one rail end is where the round touches the end face, so
+   `|n_A × n_B| < 1e-3` and BL7r's march has no direction there:
+   - report-fillet-bar-top-edge-running-tangent-into-cylinder#3;
+   - report-peg-step-front-round-r2#3;
+   - every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3;
+   - report-fillet-concave-arc-bar-top-into-cylinder#3 and its solver-residues twin.
+2. Nets, 6 rows: BL7r held every NURBS round. 2708#3 and every-block curvature#3 build to
+   truth; chamfer-slot#25 and cov-junction#3 fall downstream (BL7q's finding); 16654
+   tube-joint#16 and 4143#3 do not march (below).
+3. A closed shoulder whose tangent end is where two branches of the cut cross:
+   12060-round-closed-shoulder-at-tangent-seam#0. The march stepped over the crossing and ran
+   round the loop until its length cap.
+4. Ends not on one cut: 1207-fillet-bar-top-edge-and-boss-arc-together#3, one rib's
+   non-tangent end has feet 2.47 mm apart on the two surfaces, so it is no cut by that face.
+
+`scx_ssi::general` does not cover the `needs_general` rows: the certified cut runs it first,
+and these rows are its refusals (`RibNeedsGeneral` from `cut_through`/`round_cut`).
+
+**What the pin does at a tangent end.** `blend/fillet_geom/tangent_end_rib.rs`
+(`sm_TangentEndRib`) builds the rib section by section from the tangent end, Krawczyk on
+graded pieces, and leaves the closing piece `[0, t*]` with no box. We keep one marcher (BL7r's)
+and give it the same shape: march from the regular end, close on the tangent end with a chord.
+
+**What landed.**
+- `rib_march::between`: if exactly one end is tangent, it marches from the other end and
+  closes on the tangent end (reversed back when the start is the tangent one). If both ends
+  are tangent, it still declines. The tangent end must have its two feet within `tol` and lie
+  within `reach` of its given place (`touching`).
+- `close`: the closing chord must leave the last station within `TURN` of the march tangent.
+  The end's feet are taken again by Gauss-Newton from the last station's parameters
+  (`Pair::foot`), so a periodic parameter does not wrap. Both pcurves' straight runs must map
+  within `tol` of the chord at 16 stations.
+- The march toward a tangent end:
+  - steps no further than half the way left, so it cannot jump a branch crossing (12060, the
+    concave pair);
+  - tries the close when a step fails near the end, before halving;
+  - lets a chord sag at most `TANGENT_SAG = 0.1` of `tol`. The face it bounds thins to nothing
+    there, so the area error is sag times the rib's length. At the full `tol`, 12060
+    (truth to 1e-5 mm^3) missed by 3.3e-5; at 0.1 it is 3e-6 off.
+- `Owed::RibTangentEnd` (scx-num `cert`, record kind `rib_tangent_end`), pin method
+  `blend::fillet_geom::tangent_end_rib`. It owes what `RibTrace` owes away from the end, plus a
+  bound on the closing piece where no Krawczyk box exists. Ribs with no tangent end keep
+  `RibTrace`.
+- Nets: `marched_rib` no longer refuses every NURBS round. A net's marched rib must lie in
+  the end face's uv box (`in_face_box`, period-aware), else the certified refusal stands.
+  The cut of the face's surface beyond the face is what failed downstream in BL7q;
+  chamfer-slot#25 and cov-junction#3 now stop at that check, refused as on main.
+
+**Decision: one marcher with a tangent close, not a second tangent-end tracer.**
+- For: one implementation per case. The pin's graded Krawczyk pieces are the certified form
+  of the same stations, which `Owed::RibTangentEnd` records as owed.
+- Against: the pin's section-by-section build from the tangent end is better conditioned
+  where the surfaces nearly coincide.
+- Adversarial check: the close is checked at 16 stations on both surfaces, and every moved
+  row meets its truth. A rib with too wide a near-tangent band fails the close and stays
+  refused.
+
+**Decision: the uv box, not a downstream retry, for nets.**
+- For: it is the exact cause BL7q found, and it is cheap (one pass over the control points).
+- Against: a concave net round whose end grows past its face's box would be refused. None is
+  in the corpus.
+
+**Rows moved** (`unsupported - pin=built BL7n: ...` to `built sampled pin=built`):
+- owed=RibTangentEnd:
+  - 12060-round-closed-shoulder-at-tangent-seam#0;
+  - every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3;
+  - report-fillet-bar-top-edge-running-tangent-into-cylinder#3;
+  - report-fillet-concave-arc-bar-top-into-cylinder#3;
+  - report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3;
+  - report-peg-step-front-round-r2#3.
+- owed=RibTrace (nets):
+  - 2708-fillet-curvature-continuous-angled-ends#3;
+  - every-block-cylinder-crease-block-top-edge-r2-curvature#3.
+
+Every one meets its truth (the 5 report/every-block/12060 rows to printed precision, 2708 to
+2.2e-8 relative).
+
+**Still refused by name (5).**
+- 1207-bar-top-and-boss#3 (`geom_rib_needs_general`): ends not on one cut (cause 4).
+- 16654-tube-joint#16 (`geom_rib_trace`): a net; the regular end does not correct onto
+  the cut.
+- 4143#3 (`geom_rib_trace`): a net; the step halves below `tol`.
+- chamfer-slot#25 and cov-junction#3 (`geom_rib_needs_general`): the rib leaves the end face's
+  box.
+
+**Tests added**: `rib_march::a_tangent_end_is_closed_on_by_a_chord`. It uses a cylinder r2
+about z and a cylinder r1 about y through (1,0,0), which touch at (2,0,0); the rib is
+`x = 1 + sqrt(1 - z^2)`, `y = sqrt(4 - x^2)`. The test marches both ways and checks:
+- the ends;
+- every vertex on both surfaces within 1e-9;
+- the chord midpoints within `tol`;
+- the y > 0 branch.
+
+**Test changed**: `closed_cliff::a_closed_round_at_a_tangent_cliff_stays_refused_by_name`
+became `a_closed_round_at_a_tangent_cliff_builds_to_its_truth`. It is the scx form of 12060's
+round, so it is now held to that case's hand-derived volume, to 1e-5 mm^3, and the body must
+check sound. This is on purpose: the refusal it pinned is the one this row lifts. No test is
+removed or weakened.
+
+**Cost** (instructions:u, whole case filtered, one pinned core, main 4e8cd095 against the
+branch; two runs each, which agreed to 1e-6):
+
+| case | main | branch | change |
+|---|---|---|---|
+| 2708 (now built) | 2.48e10 | 1.66e11 | +1.41e11 |
+| every-block curvature (now built) | 1.64e10 | 5.82e10 | +4.18e10 |
+| report-concave pair (now built) | 2.73e10 | 3.35e10 | +6.1e9 |
+| 12060 round (now built) | 1.34e9 | 4.25e9 | +2.9e9 |
+| every-block tangent (now built) | 1.21e9 | 2.86e9 | +1.7e9 |
+| report-bar-top (now built) | 9.07e8 | 2.37e9 | +1.5e9 |
+| report-peg-step (now built) | 1.20e9 | 2.67e9 | +1.5e9 |
+| cov-junction (refused) | 1.655e10 | 1.697e10 | +4.2e8 (+2.5%) |
+| 4143 (refused) | 1.322e11 | 1.326e11 | +4.1e8 (+0.3%) |
+| 16654 tube-joint (refused) | 3.319e10 | 3.327e10 | +8.5e7 (+0.3%) |
+| chamfer-slot (refused) | 4.910e9 | 4.911e9 | +1.0e6 |
+| 1207 bar-top-and-boss (refused) | 5.264e9 | 5.246e9 | -1.7e7 |
+
+No new build is over 3e11. Three refusals cost more because the net march now runs before it
+is refused: cov-junction by 2.5%, which is its march and the box check; 4143 and 16654 by
+0.3%.
+
+**Checks.**
+- fmt: clean.
+- clippy -p scx-blend -p scx-num -p scx-record -p scx-difftest --all-targets -D warnings:
+  clean.
+- xtask lint: passed.
+- nextest of scx-blend, scx-num and scx-record: 819 passed.
+- Full nextest of scx-difftest: 568 passed.
+- wasm32-wasip1 tests of scx-num, scx-algo and scx-nurbs: 162, 246 and 94 passed.
+- `xtask sampled-ledger`: 3 sites, 14 cases.
+- Re-blessed by hand: the 8 rows above.
+
+Sources: the pin's `tangent_end_rib.rs` and `two_pnts_intersection`, and BL7r's march.
+
+## BL16u as built (12-01)
+
+The trace and plan halves of the step BL16t named, certified by the march. The insert does not
+splice them yet, so a blend that needs them is planned and built or refused as before.
+
+**Built.**
+1. *A link on a neighbour's support* (`trace/neighbour.rs`). Where a link's first station puts a
+   foot off its face (`StartsOutside`, or a `Station` that does not solve), each face across a
+   smooth seam of that face, in loop order, is tried as that slot's support: the seed is the
+   original point inverted onto the neighbour, the side is carried across the seam by the two
+   natural normals there, and the run is marched as any other (both rails on their faces, each
+   span proved). The first that marches wins; one that does not start on its face or fails its
+   march moves on, and with none the link refuses as before. Not tried with a law size, true
+   feet or a continued rail (`trace_past`).
+2. *Chained roll-ons* (`trace/roll_on.rs` `chained`, `plan.rs` `roll_on`). A roll-on piece is
+   marched with its rolled-on rail allowed to leave its face (`march_piece`): whole when both
+   rails reach the join, else its leave (a smooth seam, the same end) rolls it on again, up to
+   eight pieces, until a whole piece meets the next link on the same faces. Each piece becomes
+   a `Seam` with the piece traced at plan time (`Seam::traced`, `Planned::rolled`), and geom
+   takes the traced piece instead of retracing it.
+3. *Leaves across a G1 seam onto an analytic face.* An analytic face's form has a double root
+   there (no sign change), so it read `NoCrossing`. Where nothing else crossed, it is read across
+   the edge's fence as a NURBS face's undecided crossing is; a cylinder support's ruling now has
+   a fence (the plane through the axis and the ruling).
+4. *Entry points* (`plan_across_seams`, `trace_across_seams`, `Plan::on_neighbours`). 1-3 run
+   only through these. `plan`, `trace` and `leaves` are unchanged, so the insert, which plans
+   with `plan`, builds or refuses every blend as main does, with no added work.
+
+**Tests** (`tests/seam_neighbour.rs`, a slope, an r1 round, an r3 groove and an r1 round again,
+cut by an oblique wall, with an equal chamfer 0.5 along the wall):
+- `a_link_whose_ball_misses_its_round_runs_on_the_neighbour_to_the_closed_form`: the rounds
+  turning 20° and 12°. Each round's link runs on (groove, wall) and (top, wall), its feet within
+  1e-6 of the closed form (the wall foot `r` along the wall's normal from a centre `r` off the
+  profile; the profile foot at the `x` where the ball touches the wall). Measured misses are
+  about 1e-7 and 1e-14.
+- `a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form`: the groove's link
+  rolls onto the second round and again onto the top, and the first top's link onto the first
+  round and again onto the groove. Each link gives three faces with two seams, the expected
+  profile faces, and every rail point within 1e-6 of the closed form.
+- `the_groove_blocks_blend_is_refused_by_name_as_before`: `blend_with` refuses
+  `Unrolled { NotLine }`, as main does.
+
+Each test runs under 0.2 s.
+
+**Decisions.**
+- *Swap before the march, not at a crossing.* The pin's recovery (the roll-over of a spring
+  curve past a smooth edge) swaps the support where a traced rail crosses the seam. A link whose
+  first station is already past the seam has no crossing to swap at. For: one march, certified
+  as any run. Against: neighbours are tried in loop order and the first that marches wins, so two
+  smooth neighbours that both march would be decided by order. Open: no case has two.
+- *New entry points, not a fallback in the insert.* A first cut planned with 1-3 and, where
+  they were used, planned again without them. It moved four scx-blend plan tests (a leave
+  across a G1 seam read where `NoCrossing` was expected, and three end/setback routes), and
+  made the refused rows plan twice. For separate entry points: `plan` and the insert do no
+  added work and change no result; the capability is still planned, traced and tested.
+  Against: until the insert splices them, `plan_across_seams` has only tests as callers.
+  Open: the insert splice, below.
+
+**Rows.** None moved. The 15 rows of 18823 keep `blend_unrolled NotLine`, the two
+report-peg-concave rows and 1207-…-partial-chain#3 keep `plan_trace trace_roll_on`.
+
+**Work counts** (instructions:u of the filtered `t_fillets` run, pin side included, debug
+profile, one pinned core, twice each; main 95bfb69b against the branch): 18823 27,201,957,010 /
+27,201,953,345 against 27,197,877,657 / 27,197,866,251; report-peg-concave-round 12,681,472,875 /
+12,669,561,548 against 12,678,792,956 / 12,678,793,282; 1207-…-partial-chain 6,178,150,035 /
+6,178,142,868 against 6,176,402,396 / 6,176,392,001. All within 0.1 %: `plan` and the insert do
+no added work. The new entry points cost about 0.3 s for the twice-rolled test's plan.
+
+**Open.** The insert. A neighbour run's support does not hold its edge, so its rail has no use
+to replace. A chained piece's two seams share one rib key (`SEAM_RIB` at the join), and the
+second seam's edge must be re-ended where the piece crosses it, not at its own wall vertex. Per
+the 12-01 parity ruling, that is next ported from the pin as Sampled: its seam-crossing trace
+and `trim_at_creases`, with A (the 18823 back-wall trim) after it.
+
+**Sources.** scx-blend `trace.rs`, `trace/roll_on.rs`, `leave.rs`, `leave/fence.rs`, `plan.rs`,
+`geom.rs`, `insert.rs`; "80 BL16t, BL16s, BL16r, BL47b as built". The pin's recovery was read
+only for the order of work (swap at a crossing).
+
+## QK1 as built (12-01)
+
+Row QK1 of research 87 (the slowest tests), built on branch `qk1`; the record is "87 QK1 as
+built" and "87 QK3 as found". In short:
+
+- `scx_nurbs::span_tree`: a NURBS curve's span tree (control-point boxes, unions of them),
+  built on first use, shared by clones, outside equality and `Debug`.
+- `scx_curve::nurbs_invert`: interval pieces built lazily, best box first; the pieces are
+  taken in the eager search's order, the answer is deterministic, and each box opened costs
+  one budget unit (far fewer than before on long curves).
+- `scx_local::feet`: a replacement plan's memo of feet on NURBS curves (72 of 96 inversions in
+  cone repeat one before).
+- Instructions (one pinned core, twice each): cone 2.009e12 to 5.472e11, overlap 1.730e12 to
+  5.320e11, turned 1.294e12 to 4.879e11, shell_seam 9.538e11 to 3.896e11.
+- QK3 (§6 Q1): the 10^5-span trims are the field path's graph-cell arcs, spaced for a chord's
+  sag against a piece-wide surface bound at a coincidence-sized bar, and kept whole after the
+  cubic upgrade. Two certified fixes are proposed (87 "QK3 as found"), not built.
 
 ## BO40 as built (12-01)
 

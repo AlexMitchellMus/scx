@@ -314,3 +314,167 @@ other test slows (the corpus counts).
   meet the coincidence. QK3's builder answers this first.
 - **Q2.** Should QK2's frame change live in `enclose`, or should the Boolean record the cap's
   sphere with the cut's axis? The second helps every later consumer, but changes records.
+
+## QK1 as built (12-01)
+
+Branch `qk1`. Certified curve inversion now builds only the pieces its search reaches, and a
+replacement's plan keeps the feet it has found.
+
+- **Span tree** (`scx_nurbs::span_tree`). Each NURBS curve holds, built on first use and
+  shared by its clones (`OnceLock<Arc<_>>`, not part of equality or `Debug`), a tree over its
+  non-empty spans: each span's box is the box of its `p + 1` control points, which holds the
+  span's piece because the weights are positive (convex hull); each node's box is the union of
+  its halves' (leaves of up to 8 spans, split at the middle span, so the tree depends only on
+  the curve).
+- **Lazy pieces** (`scx_curve::nurbs_invert`). The search keeps two heaps: the tree's nodes
+  and spans by a rounded-down bound of the squared distance from the query to their box, and
+  the built pieces by their bound as before. Before a piece is taken, every box whose bound is
+  not above the piece's is opened (a node into its halves, a span into its piece, whose bound
+  is the greater of its own and its box's: both hold). So pieces are taken in the order the
+  eager search would take them with those bounds, whatever the tree's shape, and the result is
+  deterministic. A box whose bound reaches the best found is dropped. The seed is the nearest
+  end of a span's part of the range, found by the same tree, and the gap's scale is the box of
+  the spans in the range. Each node or span opened costs one unit of the budget, as a piece
+  taken does; on these curves that is far fewer units than before, so a budget is spent less
+  often (more certain, never less).
+- **Plan memo** (`scx_local::feet`). `Work` carries the feet found on NURBS curves during one
+  plan, keyed by the curve (shared allocation or equal), the point's bits and the domain's
+  bits; the search is deterministic, so a repeat returns the same foot, bit for bit. Only
+  answers are kept: a search stopped or out of budget runs again.
+
+**Counts** (instructions:u, one pinned core, main 8e8db9d0 against the branch, twice each;
+both runs of each agreed to 1e-7; wall from the same runs):
+
+| Test | Main instr | Branch instr | Main s | Branch s |
+|---|---|---|---|---|
+| move_faces `a_hole_across_a_cone_seam_widened_builds` | 2.009e12 | 5.472e11 (-73%) | 213, 228 | 85, 45 |
+| move_faces `drilled_holes_widened_until_they_overlap_on_a_drum_are_refused` | 1.730e12 | 5.320e11 (-69%) | 192, 140 | 83, 41 |
+| seam_step `a_hole_turned_across_a_drum_s_seam` | 1.294e12 | 4.879e11 (-62%) | 107, 140 | 64, 54 |
+| shell_seam `a_drum_drilled_short_of_its_seam_shells_closed` | 9.538e11 | 3.896e11 (-59%) | 114, 83 | 41, 36 |
+
+The walls are from a loaded host; the instruction counts are the measure. What remains in
+these tests is the other consumers that are linear in the trims' spans (§2.2: the gap check,
+the volume quadrature, the enclosure set-up), which QK3 addresses at the source.
+
+**Checks.** All four tests pass. Unit tests: the tree's leaves cover every span once and
+every box holds its curve's samples; a clone shares the tree and equality ignores it; the
+existing inversion tests (certified gaps, budgets, domains, rational curves) pass unchanged.
+
+**Corpus (one pinned run each, instructions:u).** `t_booleans` 11 707 433 617 336 on main,
+11 707 379 022 980 on the branch (-0.0005 %); `t_fillets` 6 349 807 483 191 on main,
+6 329 717 709 669 on the branch (-0.32 %). Both pass and neither gets dearer. Walls were 1060 s
+to 1322 s and 755 s to 555 s, but the host was loaded, so the counts are the measure.
+
+## QK3 as found (12-01): where the 10^5-span trims come from (§6 Q1)
+
+**Answer (MEASURED).** Not the march. The trims in cone are made by the **field path**
+(`scx_ssi::general::field`, SM6a): one side (the cone or cylinder) has an implicit form, so
+the zero set of `f(x(s, t))` is traced over the NURBS side's net cells. Local counters on
+the cone test (8e8db9d0, never committed) saw no branch from `march::certify` at all, and
+6 176 graph-cell arcs of more than 200 vertices each, 12.8 M vertices in all; the largest
+arcs have 4 093 vertices across one cell of side 1/64. Each vertex becomes a span: the
+cubic branch keeps every vertex (module docs, "Cubic branches"), so a trim crossing a few
+hundred cells has 10^5-10^6 spans.
+
+**Why so many vertices (READ, MEASURED).** `zeros.rs` (`ArcOut` for a graph cell) spaces an
+arc's vertices so that the chord's sag `k h^2 / 8` stays within half the bar, with
+`k = |phi2| h_tau j_tau + lead^2 d2`. The bar is capped at the coincidence
+(`bar.min(tol)`, here 1.25e-6 mm: `TRACE_ASK` 0.25 of the approximation tolerance). In every
+one of the 6 176 arcs the second term dominates: `lead^2 d2 = 84` against `0.065` for the
+zero set's own bend, where `d2` (about 199) is the bound of the net surface's second
+derivatives over the whole net piece (`derivative_bounds`), taken term by term. So the count
+is `len sqrt(k / (4 bar))`: set by a coincidence-sized bar and a piece-wide surface bound,
+and kept whole after the cubic upgrade, where a cubic span's own error is `O(h^4)`, not the
+chord's `O(h^2)`.
+
+**Fix (not built: no certified fix fits the time box).** Two candidates, either of which
+must keep the certificate:
+
+1. *Cubic spacing after the upgrade.* Once the branch is cubic, merge runs of spans while a
+   merged span's certificate holds: each merged span re-proved against both surfaces (the
+   march's `residual` and Krawczyk tests in `march/certify.rs` are the template), never
+   inferred from the chords. The cubic's error bound `h^4 max|C''''| / 384` against the bar
+   suggests about 20x fewer spans at these sizes (JUDGED).
+2. *Tighter `d2` per cell.* Bound the surface's second derivative over the cell (or the
+   arc's box) rather than the whole net piece, and along the arc's direction rather than
+   term by term (`along`, BO29, already does this for the field side). This shrinks `k` and
+   so the vertex count by `sqrt` of the ratio (JUDGED), with no new proof (the bound is still a bound).
+
+(2) is the smaller change and is certified by construction; (1) is the larger gain. Both
+change results' bits (fewer vertices), so each needs the difftest and the corpus counts.
+Proposed as a row for review: **QK3a** (2), then **QK3b** (1) measured after it.
+## QK2 as built (12-01)
+
+**Where.** `scx-mass` `rechart` (new), called from `enclose`'s face preparation. That
+answers Q2: the frame change lives in the enclosure, and records are unchanged. The face's
+walk still runs, so its refusals stand and its perimeter still sizes the caps' bound. A
+face the re-chart takes gets no cells or strips; its weighted value is added to the caps'
+term.
+
+**What.** It applies to a sphere face whose loops are arcs of circles about one axis through
+its centre, plus collapsed edges and slits. A slit is an edge a loop runs both ways, as a
+seam does. The new chart is the same sphere on the first circle's axes. `Frame::from_axes`
+keeps their bits, so the chart is a rigid rotation of the parametrisation: the same point
+set, the same normal, and the face still lies left of its loops. In it every arc is an
+iso-latitude line. Arc t maps to longitude `alpha + zeta sigma t`, and the latitude is
+`atan2(s h, rho)`.
+
+By Green's theorem in the engine's convention, each arc adds `closed::rect_on` from a base
+latitude to its own. The base is the pole the loops' net turn holds (+1 north, -1 south),
+or any latitude when the turn is 0. Slits are skipped: their two runs cancel in any chart.
+A face bounded only by slits is the whole sphere, a cap grown from pole to pole.
+`closed::rect_on` is `closed::rect` on a given frame, the same enclosed primitive.
+
+**Certified pad.** The pad is twice the sum of three terms:
+- Between: the flux between the true surface and boundary and the charted ones. `d` bounds
+  how far each circle lies from its latitude circle (centre, radius, axis tilt), plus
+  `2 R eps` for the frame.
+- Axes: the frame's defect from orthonormal, `eps`, over the swept domain.
+- Gaps: a column for the arcs' longitudes not closing to whole turns.
+
+Any other trim leaves the face to the old cells. That covers non-circle edges, circles off
+the axis, a use without a pcurve, a loop of more than one turn, and every non-sphere face.
+
+**Thin bodies.** A closed form's pad can be wider than a thin body's whole volume. An
+example is `thin_lens::a_finer_resolution_builds_the_true_lens`, at 1e-7 and 1e-8, where
+the pad left the sign undecided. So when the run with whole faces stops short of its
+target, the cells alone run too, and the two true enclosures are intersected (`settle` in
+`enclose`). The result is never less certain than the cells' alone. The cells' second run
+is paid only in that case.
+
+**Not done.** Cylinder, cone and torus faces are not covered. On a frame turned or tilted
+from the axes, the made cap body is refused by the walk's strip boxes (`NoBox`) before the
+re-chart is reached, with or without it. That is an existing limit of the walk, recorded in
+the new test's doc.
+
+**Numbers.** `api_cases::a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, pinned to
+one core, instructions:u:
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| main 8e8db9d0 | 1.7292e12, 185.7 s | 1.7292e12, 183.7 s |
+| qk2 | 2.5073e10, 5.0 s | 2.5077e10, 6.0 s |
+
+Of the 129 faces the enclosure meets in this test, all 30 sphere faces now take the closed
+form (debug count, not committed). The planes keep their cells.
+
+**Tests.**
+- `scx-mass` `enclosure::a_cap_cut_beside_the_poles_holds_its_closed_form` (new): cuts at
+  offsets near 0, 1.5 and near r, against `pi h^2 (3r - h) / 3`.
+- `enclosure::a_sphere_slit_along_its_seam_holds_its_closed_form` (new): the whole made
+  sphere against `4 pi r^3 / 3`.
+- `enclosure::the_budget_and_the_stop_flag_end_it` (changed): it now runs on a torus. A
+  sphere's faces are taken whole and need no cells, so a zero budget no longer runs out on
+  one. The pin's two budget cases it stands for still hold.
+- `scx-testkit` `bodies::made::sphere_cap` (new builder): a sphere cut by a plane about the
+  frame's y axis, with exact pcurves.
+
+## QK6 as built (12-01)
+
+Removed `api_cases::a_box_face_beside_a_spheres_poles_cuts_its_cap` on purpose. This was
+the lenient twin (`poles_cases(false)`). It ran the 42 cases: 7 offsets, times 2 seam
+placements, times union, intersect and subtract. It proved that every answer holds the
+closed-form volume and that no refusal is seen, while letting method defects pass. The
+strict twin, `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, runs the same cases
+with the same checks and also asserts that no defect is left. It proves everything the
+lenient twin did. Its doc now says so.
