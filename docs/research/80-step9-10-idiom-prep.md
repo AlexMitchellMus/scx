@@ -11753,7 +11753,9 @@ pin beside scx on every core, and the counters are multiplexed), so they cannot 
 the medians differ by less than the spread, in both directions. The amended release build
 adds no work by construction: the neighbour branch `continue`s before `apart` or the crossing
 test, so the only additions per room call are the supports set and the set of the pass's new
-faces (a walk of each new face's edges). As first built it added 44 043 crossing-test units
+faces (a walk of each new face's edges); on review these went behind
+`cfg!(debug_assertions)` too, so a release build runs main's BL40 code unchanged (the
+neighbour set stays empty and every pair goes to the crossing test as on main). As first built it added 44 043 crossing-test units
 on `t_fillets`; the amendment removes them from release.
 
 **Open.** Trimming instead of refusing, if a case ever reaches the invariant; a cheaper

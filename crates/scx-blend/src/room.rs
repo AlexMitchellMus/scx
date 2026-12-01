@@ -216,9 +216,14 @@ pub(crate) fn room(
         );
     }
     let mut pairs = BTreeSet::new();
-    // (new face, neighbour) pairs asked under row BL28
+    // (new face, neighbour) pairs asked under row BL28, in debug builds only: everything of
+    // that row sits behind `cfg!(debug_assertions)`, so a release build runs BL40's check alone
     let mut neighbours = BTreeSet::new();
-    let fresh: BTreeSet<FaceId> = new.iter().map(|&(id, _)| id).collect();
+    let fresh: BTreeSet<FaceId> = if cfg!(debug_assertions) {
+        new.iter().map(|&(id, _)| id).collect()
+    } else {
+        BTreeSet::new()
+    };
     for &(id, by) in &new {
         let Some(face) = out.face(id) else {
             continue;
@@ -227,11 +232,13 @@ pub(crate) fn room(
             continue;
         };
         let near = vertices(face);
-        let round = match by {
-            Breaker::Round { .. } => made.iter().find(|m| m.face() == id),
-            Breaker::Fill { .. } => None,
+        let on = match by {
+            Breaker::Round { .. } if cfg!(debug_assertions) => made
+                .iter()
+                .find(|m| m.face() == id)
+                .map(|m| supports(face, m)),
+            Breaker::Round { .. } | Breaker::Fill { .. } => None,
         };
-        let on = round.map(|m| supports(face, m));
         for other in out.faces_meeting(bx) {
             let o = other.id();
             if o == id || other.bounding_box().is_none() {
@@ -241,8 +248,7 @@ pub(crate) fn room(
                 .loops()
                 .any(|l| l.uses().any(|u| near.contains(&u.start().id())))
             {
-                // row BL28's neighbour pairs are an invariant asked in debug builds only
-                let Some(on) = on.as_ref().filter(|_| cfg!(debug_assertions)) else {
+                let Some(on) = &on else {
                     continue;
                 };
                 if on.contains(&o) || fresh.contains(&o) || apart(out, face, other) {
@@ -260,9 +266,13 @@ pub(crate) fn room(
         CheckError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
         _ => InsertError::Stopped,
     };
-    let (near, far): (Vec<_>, Vec<_>) = pairs
-        .into_iter()
-        .partition(|&(a, b)| neighbours.contains(&(a, b)) || neighbours.contains(&(b, a)));
+    let (near, far): (Vec<_>, Vec<_>) = if cfg!(debug_assertions) {
+        pairs
+            .into_iter()
+            .partition(|&(a, b)| neighbours.contains(&(a, b)) || neighbours.contains(&(b, a)))
+    } else {
+        (Vec::new(), pairs.into_iter().collect())
+    };
     let (found, _undecided) =
         scx_check::faces_cross_pairs(out, &far, budget, stop).map_err(lift)?;
     if !near.is_empty() {
