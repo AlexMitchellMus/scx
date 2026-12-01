@@ -8838,3 +8838,32 @@ The edge-tangent call and peg r2 report the same edge and numbers: the same part
 3. The face net over the closing piece, its bound from the same `gap`.
 4. The insert end kind for rails meeting at a vertex.
 5. Truth checks once built: edge-tangent against its volume interval [9395, 9622]; tee-equal, equal-tube-tee and the pegs against a fine mesh. y-120 stays refused.
+
+## BL56c as built (12-01)
+
+Step 2 of row BL56b, first half: a rolling ball whose radius grows linearly between two planes is built as its exact envelope, a right circular cone. The characteristic circle in the net, for every other law, is not built; those laws keep the refusal.
+
+**Surface.**
+- `exact::law_cone` builds `ExactRound::Cone` for a circle-section, radius-measured, `RollingBall` law whose values are linear, on a line spine parallel to the two planes' line, with both supports planes. The pin's envelope, rewritten: the ball centre at two spine parameters (a closed-form solve of the two offset planes), the axis along the centres' line, the half-angle `asin(r'/|c'|)`, and the radius `r cos` at the characteristic circle `c - (r r'/|c'|^2) c'`. The frame takes `z` times the round's sense, so a `Reversed` cone still opens along the centres' line. Its seam sits opposite the feet, so a rail is never on it.
+- `Blend::new` refuses a varying rolling-ball law only when `law_cone` finds no cone.
+
+**Net.** `geom::face` builds a varying rolling-ball law only through the exact round, on an open run with both ends cut. Anything else is refused as `GeomError::RollingBallLaw` (`geom_rolling_ball_law`, Unsupported) rather than marching a cross-section net. `analytic_rail` gains a second form for a varying law about a line spine: the line through the end feet, checked by the same `holds` as the rigid rail.
+
+**Counts.**
+- `t_fillets`: `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` goes from unsupported to built truth, with V = 11956.222427, the pin's and the corpus truth's. A closed form for the swept section gives 12000 - a(0.2)·124/0.6 = 11956.22242673587.
+- The wide sweep holds on every relation copy, the mirrored one included, so the MR1t known entry "far" is stale and is removed.
+- `t_blend_replay` is unchanged.
+- bbench: fillet 32/6/0 and chamfer 27/0/0, unchanged.
+
+**Work.**
+- Before, the cone row was refused at `Blend::new` and did no work.
+- After, it builds in 193 units. That is two plane reads and two centre solves in `Blend::new` and in `exact()`, plus the closed-form face.
+- Every other face pays one `matches!` in the `geom` guard. The chord rail runs only when the rigid rail fails and the law varies.
+
+**Tests.** In scx-blend `tests/law.rs`, `a_varying_rolling_ball_law_is_refused_by_name_and_a_constant_one_builds` is replaced on purpose by `a_linear_rolling_ball_law_is_its_cone_and_a_curved_one_is_refused_by_name`. The new test checks:
+- the cone and its half-angle, both ways;
+- the removed volume against a Simpson integral of the section;
+- the cubic law refused as `RollingBallLaw`;
+- the constant law's cylinder, unchanged.
+
+**Open (BL56c step 2).** The characteristic circle in a marched net, for laws that are not linear or supports that are not planes, is deferred. It needs feet series to order 5 (`c'` to order 4) and a certificate for the envelope's circle. Until then those laws keep `blend_rolling_ball_law` / `geom_rolling_ball_law`.
