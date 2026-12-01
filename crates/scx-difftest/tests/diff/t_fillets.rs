@@ -931,38 +931,18 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
-        case: "862-fillet-curvature-continuous-box-edge#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
-        row: "MR1t",
-    },
-    relations::Known {
         case: "cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
-        row: "MR1t",
-    },
-    relations::Known {
-        case: "cov-fillet-section-curvature-boss-root-r2#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
-        row: "MR1t",
-    },
-    relations::Known {
-        case: "cov-fillet-section-curvature-box-edge-r3#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a cone face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",
         row: "MR1t",
     },
     relations::Known {
         case: "cov-fillet-section-curvature-pipe-on-plate-r2#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a cylinder face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",
         row: "MR1t",
     },
     relations::Known {
         case: "every-hole-top-rim-r1-curvature#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
-        row: "MR1t",
-    },
-    relations::Known {
-        case: "every-l-bracket-inside-bend-r3-curvature#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a cylinder face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",
         row: "MR1t",
     },
     relations::Known {
