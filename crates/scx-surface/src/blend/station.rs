@@ -459,6 +459,41 @@ fn system_over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<impl Fn([Ivl; 4]) 
     })
 }
 
+/// A bound on the two offset points' distance `|v1 - v2|` along a straight run of feet
+/// (research 80, `BL52c`): the feet's parameters `mid + s d` for every `s` in `steps`, over
+/// the spine run `ts`, each support's patch homed at `home`. `mid` encloses the run's middle
+/// and `y` the whole run. The centred form along the run, `g(mid) + (J(y) d) steps` with
+/// `g = v1 - v2`, keeps that every unknown moves with the same `s`: a box's own enclosure
+/// would let each foot move apart and bound only by the box's width. The distance is zero
+/// where the run holds a station, and bounds how far each of its pairs of feet stands from
+/// a ball tangent to both supports. [`Miss::KnotLine`] where `y` leaves a home piece,
+/// [`Miss::NoBox`] where the system has no enclosure there.
+pub(super) fn gap_along(
+    blend: &Blend,
+    ts: Ivl,
+    home: [f64; 4],
+    mid: [Ivl; 4],
+    y: [Ivl; 4],
+    d: [Ivl; 4],
+    steps: Ivl,
+) -> Result<f64, Miss> {
+    let value = system_over(blend, ts, home).ok_or(Miss::NoBox)?;
+    let [c1, c2] = value(mid)?.ok_or(Miss::NoBox)?.centres;
+    let columns = value(y)?.ok_or(Miss::NoBox)?.columns;
+    let zero = Ivl::from(0.0);
+    let mut slope = Vec3::new(zero, zero, zero);
+    for (col, dk) in columns.iter().zip(d) {
+        let [x, y, z, _] = *col;
+        slope = slope + Vec3::new(x, y, z) * dk;
+    }
+    let gap = reach(c1 - c2 + slope * steps, Point3::ORIGIN);
+    if gap.is_finite() {
+        Ok(gap)
+    } else {
+        Err(Miss::NoBox)
+    }
+}
+
 /// The box about `x` of radii `radius`.
 fn boxed(x: [f64; 4], radius: [f64; 4]) -> [Ivl; 4] {
     core::array::from_fn(|i| {
