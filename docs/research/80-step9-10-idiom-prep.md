@@ -13809,7 +13809,15 @@ as a chord, an exact cone. `trace_past` with no face equals `trace`.
 
 **Work counts.** `trace` adds one bool test per face-side query and one per run (the closed-run
 guard). Counted on the touched rows (filtered `SCX_FILLETS_ONLY=18823` t_fillets, main 9a89df5c
-against the branch, twice each, one pinned core): see the table below.
+against the branch, twice each, one pinned core, `instructions:u`):
+
+| run | main | branch |
+|---|---|---|
+| 1 | 25,782,699,695 | 25,773,344,246 |
+| 2 | 25,782,698,405 | 25,773,343,908 |
+
+The branch is 0.04% lower, within codegen noise: no added work on the existing path. The
+whole of t_fillets was not run for counts (only the gate's one full run).
 
 **Checks.** fmt; clippy -p scx-blend --all-targets -D warnings; xtask lint; scx-blend nextest
 (full); the full scx-difftest once at the end.
