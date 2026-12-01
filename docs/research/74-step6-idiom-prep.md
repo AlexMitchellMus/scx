@@ -15758,3 +15758,242 @@ A loft can now follow spiral guides. Code: `crates/scx-make/src/loft/spiral.rs` 
 - The tapering square: a first guess that follows the rails (rotate each station by the rails' mean turn before the warp), so a half turn does not collapse to the axis.
 - `faces_cross` on the blade's four NURBS walls ran past 10 minutes and was stopped, so the blade test checks validity and the closed forms, not wall crossings.
 - A spiral whose angle is not linear in height (variable pitch) is not covered.
+## CO33 as built (12-01)
+
+Row CO33: the Boolean of a lofted or screwed NURBS wall, bbench `hollow-reducer` and `coil`.
+Both build now, at their truths.
+
+**Where main stopped.** Recipes as in `edit_cases.rs` (`hollow_reducer`, `coil_with_rod`):
+- `hollow-reducer`: `boolean:nurbs`, `Unsupported(Nurbs { operand: Operand(1), at: Edge(EdgeId(2)) })`.
+  Both square lofts were skinned NURBS walls with NURBS row and column edges, and the
+  Boolean reads no NURBS edge.
+- `coil`: `boolean:nurbs`, `Unsupported(Nurbs { operand: Operand(0), at: Face(FaceId(0)) })`
+  from `traced_as`, after 10 ms. The screw wall's net is within the zone (bound 4.76e-6
+  against 1e-5). But the face's uv box spans the profile's periodic direction as
+  `[-2e-300, 1.0000000000000004]`, a few ulps past the net's `[0, 1]`. So `net_over` answered
+  `None`, and `read_as` left the wall procedural.
+
+**How the pin builds them.**
+- `hollow-reducer`: the pin's `planar_sides` (solidcore-ops `sweep.rs`) makes a loft of two
+  sections of lines, equal in number, whose every side is flat (fourth corner within 1e-9 of
+  the plane of the other three), as plane faces stitched together. Otherwise it skins.
+- `coil`: the pin intersects the screw wall through its own approximation and has no
+  periodic overshoot to meet.
+
+**Built.**
+1. `scx-make/src/loft/flat.rs` (`flat`, called first in `loft` once the plan is made) is the
+   pin's `planar_sides` in scx idiom. It applies to two placed sections, both ends free, all
+   pieces lines, equal count n >= 3. Corners are the pieces' starts. Rings are the bottom
+   reversed, the top, and the walls `[j, j+1, n+j+1, n+j]`. Each wall is accepted when its
+   corners' largest offset from their mean plane is within the zone, the same rule
+   `read_as` uses for a procedural net. The check is certified because the bilinear wall
+   lies in its corners' convex hull, so the plane stands for it within that offset. Each
+   ring must also have area above zone², and the signed volume must be nonzero; the rings
+   are turned inward-out when it is negative. The body is made by `scx_make::polyhedron`,
+   which checks flatness, area and a positive volume again (refusing `Inward` otherwise).
+   Any loft that fails a test keeps the skin. One implementation per case: a two-section
+   duct of lines with flat walls is only ever the polyhedron. The certificate is
+   `through 0`, `wires 2`, with no spans and nothing raised.
+2. `scx-boolean` `read_as` asks the procedural surface for its net over
+   `one_period(surface, uv)`, the window the general intersector already reads. A box
+   spanning a whole period and some ulps more is cut to one period. The face covers each
+   point of the period once, and the net covers the period whole, so this reading is the
+   same surface. `one_period` became `pub(crate)`. This is not BL45j's code: scx-curve and
+   scx-ssi are untouched.
+
+**Decisions** (proposed rulings).
+- Plane walls by the polyhedron, not a plane-detecting skin. For: it is the pin's method;
+  the walls are exact planes, so the Boolean's analytic plane paths run (the reducer is
+  0.003 s); `polyhedron` rechecks the result. Against: it adds a second way of making a loft
+  body. Adversarial check: could a duct the skin would make be made differently? Only when
+  every wall is flat within the zone, and then both are the same solid within the zone.
+  Square ends, guides, turned tops and more than two sections all keep the skin (tested).
+- Flatness within the zone (1e-5), not the pin's 1e-9. For: it is the same certified bound
+  under which `read_as` swaps a wall for its net. Against: a wall warped by 1e-6 becomes
+  flat. That stays within the zone, so it is the same solid.
+- The periodic window inside `read_as`, not a widened `net_over`. For: one call site serves
+  every reader (traced, contact, given), using the window the intersector already trusts.
+  Against: `geom` now imports from `faceface`. Accepted as a `pub(crate)` path; a move to
+  `geom` can follow.
+
+**Truth.**
+- `hollow-reducer` volume is 5119.999999999998, against the frustum difference
+  `40/3 (4·144 + 4·36 + 4·72) − 40/3 (4·100 + 4·16 + 4·40) = 5120`.
+- The coil's tube is `7π²` (Pappus), the rod `60π`; the union lies between the rod and
+  their sum. Its volume is 255.25976709835416; the oracle's in `corpus/brep-bench.tsv` is
+  255.25976710721136 (|Δ| 8.9e-9, against the walls' read bound times their area,
+  1e-5 × 480 = 4.8e-3). The common part (`Intersect`) is refused
+  `Unsupported(Pcurve { operand 0, face 3 })` by name: a cut wall's trimming curve has no
+  certified pcurve yet. The test asserts that refusal.
+
+**Work** (perf stat instructions:u, cpu_core counter, main box; the probe rows release on
+core 23, one run each; the test rows the test profile, main `edfe16c1` on core 22 and CO33 on
+core 23 at the same time, one run each):
+
+| case | main | CO33 | note |
+|---|---|---|---|
+| `hollow-reducer` (probe: two lofts, Subtract) | 5,975,435 (refused `nurbs`) | 7,410,530 (built, 5120) | refusal becomes a body |
+| `coil` (probe: screw, rod, Union, volume at 1e-9) | 89,265,708 (refused `nurbs`) | 177,784,951,485 (built) | the union is about 0.3 s; nearly all of this is the volume integral |
+| difftest `t_booleans` (whole group, one thread) | 5,861,533,308,544 | 5,861,541,482,032 | +0.00014%; output identical |
+| scx-make `loft` | 3,624,127,876 | 3,619,959,106 | -0.1% |
+| scx-make `loft_ends` | 18,207,971 | 18,658,401 | +2.5% (small binary) |
+| scx-make `loft_facing` | 1,288,371,509 | 1,284,985,143 | -0.3% |
+| scx-make `loft_hull` | 2,027,841,488 | 2,027,840,708 | 0 |
+| scx-make `loft_rails` | 2,690,531,595 | 2,693,242,006 | +0.1% |
+| scx-make `loft_slab_tp` | 23,188,333 | 22,516,419 | -2.9% (small binary) |
+| scx-make `loft_to_point` | 3,677,406,648 | 3,674,148,834 | -0.1% |
+| scx-make `loft_walls` | 284,218,782 | 276,678,902 | -2.7%: its two-square lofts are now polyhedra |
+
+The test outcomes are identical, apart from `loft_walls::two_parallel_squares_have_planar_walls`,
+which went from ignored to ok. The perf counter on the two cores also put a small
+`cpu_atom` count beside some rows; the `cpu_core` count is the one given.
+
+**Tests.**
+- Added, in `scx-make/tests/loft_flat.rs`:
+  - `a_frustum_loft_has_plane_walls`
+  - `an_oblique_prism_loft_has_plane_walls`
+  - `a_turned_top_or_a_square_end_keeps_the_skin`
+  - `the_hollow_reducer_is_the_frustums_difference`
+- Added, in `scx-make/tests/screw_boolean.rs`: `the_coil_unites_with_a_leaning_rod` (the gate: a valid union keeping its screw walls, and the `Intersect` refused `Pcurve`, 0.5 s), and `the_coil_union_has_its_truth_volume` (ignored for time, about 14 s, run with `--run-ignored only`: the volumes against Pappus and the oracle's bound).
+- Changed: `loft_walls.rs` `two_parallel_squares_have_planar_walls` is un-ignored (R5 for
+  two sections). `three_squares_in_line_have_planar_walls_whichever_way_they_run` stays
+  ignored.
+- Removed: none.
+
+**Open.**
+- Plane walls for more than two sections in line (R5 proper).
+- The coil's `Intersect`: `Pcurve` on the screw wall.
+- `scx-offset` `ec3_matrix::shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band`
+  fails on main `bcf35a63` too (a twisted sweep with a 1e-5 piece builds where the test wants
+  a refusal); it is not from this change.
+- Coil speed: the union is about 0.3 s, but the volume integrals over its screw walls take about 14 s at `1e-9`, so the truth test is ignored. Making those integrals faster is a follow-up.
+- A move of `one_period` into `geom`.
+
+
+## CO29e as built (12-01)
+
+**Status: built, for review.** A first hand-back (wip) refused one cone case falsely; fixed
+by the scaled check below.
+
+**Task.** CO29d's enclosure check (`loops::uv_boxes_apart`) left two gaps on curved faces
+whose rims `uv_loops` cannot read: a loop that crosses itself was never checked, and loops
+were compared in raw uv only, so two loops meeting across the seam (the chart wraps) could
+pass. Close both, certified, and find whether either builds a wrong body today.
+
+**The pin.** solidcore checks neither in the operation. Its gate is `refuse_unsound` (the
+whole validation after a local operation; failures beyond the input's refuse). There face
+test 38 (`sm_AssertTestFace38`, `do_loops_intersect_in_uv`) intersects the uv trims of every
+pair of *different* loops in raw uv (`GlobalCurveIntersect` at the zone mapped to uv), with
+no period shift and no loop against itself. The seam is covered by the record instead: every
+periodic face carries seam edges, trims must not jump a period (`AssertNoPeriodicJump`), so
+each face's loops live in one window of its chart and raw uv is that window. A loop that
+crosses itself is met only in the offset (`crossing_loops.rs`, `classify_one_loop` cuts it
+where it crosses and keeps the simple loops), not in a check. Kept from the pin: raw uv where
+the face is cut by a seam edge. Departed: the self-crossing and wrapped-loop checks are ours,
+certified by enclosures, since scx's replacement does not run a whole validation after.
+
+**Sweep** (release, a scratch test not committed; truth the body drilled directly by boolean,
+its volume, `faces_cross` empty and class Solid; holes of r 3 drilled 20 to 25 deep from +x
+at y = +6 and -6, either side of the u = 0 seam, or one at y = 0.5 across it):
+
+| case (drum, cone, sphere, torus) | main | co29e |
+|---|---|---|
+| both widened 1.5 (apart) | right x4 | right x4 |
+| both widened 3.5 (overlap across the seam) | `LoopsCross` x4 | `LoopsCross` x4 |
+| one moved -9 in y (overlaps the other) | `LoopsCross` x3; torus `Section` unsupported | same |
+| one moved -4 in y (across the seam, apart) | right x4 | right x4 |
+| one across the seam widened 1 | right x4 | right x4 |
+| two overlapping bores (one loop with two inward corners) moved apart or shrunk until the loop would cross itself | `GapDoesNotClose` (drum, cone, sphere; the torus pair does not drill) | same |
+
+**False refusal, fixed.** The first hand-back refused the cone case above as
+`LoopCrossesItself`. The cone's u counts turns (period 1) and its v is length, so in raw uv the
+arc leaving the seam vertex at about 88 degrees in the model left it at about 6 degrees: a
+hairpin no run direction covers, whose halved pieces next to the vertex came within the zone.
+The check now reads uv scaled per face (`uv_scale`, below) and the corner opens to its model
+angle.
+
+No wrong body today in either gap on these four surfaces. Seam: every body here carries seam
+edges, so a rim pushed across the seam crosses the seam edge, part of the outer loop, and
+the raw-uv check already refuses `LoopsCross`. Self-crossing: the moves that would make one
+loop cross itself are refused earlier (`GapDoesNotClose`: the edge where the two bores meet
+has no section once they part). Both gaps are still real for a face with no seam edge or a
+loop that turns round the face, and for a loop crossing itself that the replacement does
+build; the check now covers them.
+
+**Built** (`loops::uv_boxes_apart`, scx-local only):
+- *Lift.* Each loop is read in order and each use lifted by the whole periods that join its
+  start to the use before's end; the loop's turn (whole periods once round) is kept. A joint
+  that no whole number of periods closes within the zone (a pole) is a broken joint.
+- *Seam.* A periodic direction is checked across the period when the face has no seam edge
+  along it (an edge it uses twice, a period apart) or a loop turns round it. Then each box is
+  also met with every other moved by whole periods, as many as the boxes' spread reaches (at
+  most four), only copies that land on the boxes' span being kept. Faces cut by a seam keep
+  raw uv, as the pin.
+- *Self.* Two pieces of one loop that meet need not be told apart when one run advances
+  through both along one of sixteen exact directions (`RUN_DIRS`, integer vectors such as
+  (2, 1)), read from the enclosure of the pcurve's first derivative (`Curve2::enclose_jet_over`,
+  which also gives the box, so no extra evaluation): a stretch whose tangents all have a
+  positive component along one direction is one to one. Runs follow the loop's order through
+  unbroken joints and wrap round; a piece seen a period on is matched to the loop's next lap
+  by its turn. A piece that advances along no direction is halved until it does or is no
+  wider than the zone (below it, a turn back is a touch at the resolution).
+- *Scale.* Boxes, tangents, the zone tests and the shift copies are read in uv scaled
+  per direction by a bound on the surface's speed there (`uv_scale`): a cylinder's u by the
+  quarter arc's top speed over pi/2 (its v is length); a cone's u by a turn's top speed times
+  the larger |rho| over the loops' v hull, its v by sqrt(1 + k^2); a sphere's and a torus's
+  by their radii (torus u by major + minor). The rim's arcs are rational quarter arcs, whose
+  speed per unit parameter lies in [sqrt 2, 4(sqrt 2 - 1)], so the scale is the top of the
+  speed bound, rounded up. NURBS and procedural faces keep raw uv. The map is linear and
+  positive, so no certificate rests on it: disjoint boxes stay disjoint and a tangent
+  advancing along a direction still advances along its image. It only sets which wedges
+  open far enough to be read and, with the zone measured in about model length, where
+  `Near` and `NearItself` start (no nearer than the model zone, since every factor bounds the
+  speed from above).
+- *Verdicts.* Different loops meeting at zone size: `Near` (`LoopsCross`); one loop's pieces
+  apart along it meeting at zone size: `NearItself` (`LoopCrossesItself`); neighbours, or one
+  edge's two uses a period apart, that no run shows apart at zone size, the budget, or a
+  non-finite box: `Unchecked` (`LoopsUnchecked`). A single-loop face is now checked too.
+
+**Choices, for and against** (proposed coordinator ruling):
+- Runs by tangent direction versus arc-length neighbourhoods. For: certified (strict
+  monotonicity along a direction is injective), scale free, so splitting near another loop
+  does not cascade into false self-touches; one evaluation gives box and tangent. Against: a
+  corner turning past about 153 degrees (a wedge thinner than about 27 degrees) has no
+  common direction and refuses as `LoopsUnchecked`; loose derivative enclosures (near a
+  pole) the same. Adversarial: could a run hide a crossing? Only if a tangent enclosure
+  failed to hold the tangent; `enclose_jet_over` is an enclosure by contract.
+- Shift only where no seam edge cuts the direction. For: the pin's model; a seam pair's two
+  uses coincide a period apart and would never separate. Against: a face cut by a seam edge
+  along part of its height only, with a loop wrapping elsewhere, is shifted (the wrap is
+  seen) and its seam pair then refuses `LoopsUnchecked`: a refusal, never a wrong body.
+- Sixteen exact integer directions versus `sin_cos`. For: deterministic across targets, opposite
+  directions are a rotation of the bits. Against: uneven spacing (26.6 and 18.4 degrees).
+
+**Tests.** Added `holes_at_a_torus_seam_widened_are_told_apart_across_it` (move_faces.rs):
+bores either side of the torus's meridian seam widened 3.5 refused `LoopsCross`, widened 1.5
+built to the drilled body's volume, one bore across the seam widened 1 built right with
+`faces_cross` empty. Added `a_hole_across_a_cone_seam_widened_builds` (move_faces.rs; a
+hole across a cone frustum's seam widened 1 builds to the drilled r 4 volume, `faces_cross`
+empty; refused on the first hand-back). Added `loops::tests::a_loop_that_comes_back_across_itself_is_found`
+(unit, a hand-made plane sheet): an L-shaped loop is `Apart`; the same with its inner corner
+pulled through the bottom edge, so one edge crosses another of the loop, is `NearItself`
+(the `LoopCrossesItself` branch); a spike of about 11 degrees is not read as crossing. None
+changed or removed.
+
+**Cost.** `perf stat -e instructions:u`, release move_faces (25 tests; the torus and cone
+seam tests and the slow drilled-holes-on-a-drum test skipped), one thread pinned to one
+core, main 9faef8dc then co29e back to back twice: 59 843 896 474 / 59 843 895 394 before,
+59 843 562 847 / 59 843 563 452 after: -0.0006 %. The
+check runs only on faces `uv_loops` does not read, so working cases elsewhere pay nothing.
+scx-local nextest 195 passed; scx-difftest 567 passed, 1 ignored (unchanged).
+
+**Proposed 04 row.** CO29e: `uv_boxes_apart` checks a loop against itself (tangent-direction
+runs certify a stretch one to one; pieces apart along the loop meeting at zone size refuse
+`LoopCrossesItself`) and, where no seam edge cuts a periodic direction or a loop wraps, every
+loop against the others a whole period on; read in uv scaled by a per-face bound on the
+surface's speed (linear, so certification is unchanged) so uv wedges keep their model angles.
+The pin checks neither in the operation (face test 38 is raw uv, different loops only; its
+seam edges keep each face in one chart window). Ruled by: coordinator, for review.
+
+**Open.** A move that builds a self-crossing loop on an `OnChart` face end to end; pockets swept across the seam; a seamless periodic face
+(none of the makers builds one) to pin the shifted branch end to end.

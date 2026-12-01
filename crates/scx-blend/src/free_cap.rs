@@ -39,6 +39,7 @@
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -60,14 +61,35 @@ pub(crate) fn free_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Opti
     if *b != e || !corner::plane_round(body, e) {
         return None;
     }
+    // two plane end faces are row BL14h's cut; the free cap takes a two-end-face end only
+    // where an end face is curved (row BL38a)
     let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
     let supports: [FaceId; 2] = faces.try_into().ok()?;
-    if corner::two_end_faces(body, c.others(), supports).is_some() {
-        return None;
+    if let Some((_, ends)) = corner::two_end_faces(body, c.others(), supports) {
+        let planar = |f: FaceId| {
+            body.face(f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        };
+        if ends.iter().all(|&f| planar(f)) {
+            return None;
+        }
     }
     let cap = corner::cap(body, plan, v, e)?;
-    if !cap.spokes.iter().all(|s| s.split) {
-        return None;
+    let tol = body.resolution().approx().mm();
+    // a spoke that is no edge runs across its support from the vertex to the foot: no other
+    // edge of that face may come near it (row BL38a)
+    for s in cap.spokes.iter().filter(|s| !s.split) {
+        let seg = Extent3d::hull([cap.point, s.foot])?.expanded(tol)?;
+        let face = body.face(s.face)?;
+        for u in face.loops().flat_map(scx_brep::Loop::uses) {
+            let g = u.edge();
+            if g.id() == e || g.id() == s.next {
+                continue;
+            }
+            if g.bounding_box().is_none_or(|b| b.intersect(seg).is_some()) {
+                return None;
+            }
+        }
     }
     let Surface::Plane(p) = &cap.plane else {
         return None;
@@ -79,7 +101,7 @@ pub(crate) fn free_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Opti
         u: Vec3::from(frame.x()),
         w: Vec3::from(frame.y()),
         feet: cap.spokes.map(|s| s.foot),
-        tol: body.resolution().approx().mm(),
+        tol,
     };
     let bx = Extent3d::hull([cap.point, tri.feet[0], tri.feet[1]])?;
     for f in body.faces_meeting(bx) {
@@ -123,8 +145,20 @@ impl Triangle {
                 let dir = self.n.cross(m);
                 let len2 = dir.dot(dir);
                 if len2 <= ALONG * ALONG {
-                    // parallel: clear only off the plane
-                    return (p.frame().origin() - self.o).dot(self.n).abs() > tol;
+                    // parallel: clear off the plane; on it, where the face's uv box lies
+                    // across a line from the triangle (row BL38a)
+                    if (p.frame().origin() - self.o).dot(self.n).abs() > tol {
+                        return true;
+                    }
+                    let Some(b) = uv else { return false };
+                    let corners = [
+                        (b.x_min(), b.y_min()),
+                        (b.x_max(), b.y_min()),
+                        (b.x_max(), b.y_max()),
+                        (b.x_min(), b.y_max()),
+                    ]
+                    .map(|(x, y)| self.flat(p.point(Point2::new(x, y))));
+                    return self.apart(&corners);
                 }
                 // a point of both planes: `n.y = 0`, `m.y = b` about the vertex
                 let b = (p.frame().origin() - self.o).dot(m);
@@ -133,6 +167,9 @@ impl Triangle {
             }
             Surface::Cylinder(c) => {
                 let a = Vec3::from(c.frame().z());
+                if a.dot(self.n).abs() >= 1.0 - ALONG {
+                    return self.arc_clear(c, uv);
+                }
                 if a.dot(self.n).abs() > ALONG {
                     return false;
                 }
@@ -199,6 +236,75 @@ impl Triangle {
             }
             _ => false,
         }
+    }
+
+    /// Whether a cylinder face whose axis is square to the plane misses the open triangle
+    /// (row `BL38a`): off the plane over its uv box's axial range, or its circle's arc over
+    /// the box's angular range on the far closed side of one of [`Self::apart`]'s lines.
+    /// The arc is read from three points (its ends and middle); the most a line's signed
+    /// distance reaches on it is at an end, or at the circle's point farthest along the
+    /// line's normal where that lies on the arc's side of its chord.
+    fn arc_clear(
+        &self,
+        c: &scx_surface::Cylinder,
+        uv: Option<scx_num::extent2d::Extent2d>,
+    ) -> bool {
+        let tol = self.tol;
+        let Some(b) = uv else { return false };
+        let along = |v: f64| (c.point(Point2::new(b.x_min(), v)) - self.o).dot(self.n);
+        let (lo, hi) = (along(b.y_min()), along(b.y_max()));
+        if (lo > tol && hi > tol) || (lo < -tol && hi < -tol) {
+            return true;
+        }
+        let rho = c.radius().mm();
+        let centre = self.flat(c.frame().origin());
+        let at = |u: f64| self.flat(c.point(Point2::new(u, b.y_min())));
+        let (u0, u1) = (b.x_min(), b.x_max());
+        let whole = c.domain().u.period().is_some_and(|t| u1 - u0 >= t);
+        let ends = [at(u0), at(0.5 * (u0 + u1)), at(u1)];
+        let [p0, pm, p1] = ends;
+        // the arc holds the circle's point `q` where `q` is on its middle's side of the chord
+        let on_arc = |q: [f64; 2]| {
+            whole || {
+                let s = side_of(p0, p1, pm);
+                s.abs() > tol && side_of(p0, p1, q) * s.signum() >= -tol
+            }
+        };
+        // the most `g(p) = k.p + k0` reaches on the arc
+        let most = |k: [f64; 2], k0: f64| {
+            let g = |p: [f64; 2]| k[0] * p[0] + k[1] * p[1] + k0;
+            let kl = fmath::hypot(k[0], k[1]);
+            let far = [centre[0] + rho * k[0] / kl, centre[1] + rho * k[1] / kl];
+            let mut m = g(p0).max(g(p1));
+            if kl.is_nan() || kl <= 0.0 || on_arc(far) {
+                m = m.max(g(far));
+            }
+            m
+        };
+        let [_, f0, f1] = self.corners();
+        let by_side = sides(self.corners()).iter().any(|&(a, bb, cc)| {
+            let inward = side_of(a, bb, cc).signum();
+            let d = [bb[0] - a[0], bb[1] - a[1]];
+            let l = fmath::hypot(d[0], d[1]);
+            if inward == 0.0 || l.is_nan() || l <= 0.0 {
+                return false;
+            }
+            // `inward * side_of(a, b, p)`, linear in `p`
+            let k = [-d[1] * inward / l, d[0] * inward / l];
+            let k0 = -(k[0] * a[0] + k[1] * a[1]);
+            most(k, k0) <= tol
+        });
+        let unit = |p: [f64; 2]| {
+            let l = fmath::hypot(p[0], p[1]);
+            (l > 0.0).then(|| [p[0] / l, p[1] / l])
+        };
+        let by_corner = match (unit(f0), unit(f1)) {
+            (Some(a), Some(bb)) => {
+                unit([a[0] + bb[0], a[1] + bb[1]]).is_some_and(|m| most(m, 0.0) <= tol)
+            }
+            _ => false,
+        };
+        by_side || by_corner
     }
 
     /// Whether the line through `p` along `d` misses the open triangle.
@@ -346,5 +452,58 @@ mod tests {
             &cyl(Point3::new(0.0, 9.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
             None
         ));
+    }
+
+    #[test]
+    fn a_cylinder_square_to_the_cap_is_clear_off_its_corner_and_not_around_it() {
+        let t = tri();
+        let cyl = |origin: Point3| {
+            let frame = scx_num::frame::Frame::new(
+                origin,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .expect("frame");
+            scx_surface::Cylinder::new(
+                frame,
+                scx_num::units::Length::from_mm(5.0),
+                scx_num::frame::Sense::Forward,
+            )
+            .expect("cylinder")
+        };
+        let whole = |c: &scx_surface::Cylinder, v0: f64, v1: f64| {
+            let p = c.domain().u.period().expect("periodic");
+            scx_num::extent2d::Extent2d::from_bounds(0.0, v0, p, v1)
+        };
+        // the whole circle behind the vertex: clear by the corner's line
+        let behind = cyl(Point3::new(-6.0, -1.0, -6.0));
+        assert!(t.arc_clear(&behind, whole(&behind, 0.0, 2.0)));
+        // the whole circle about the cap: not proved
+        let about = cyl(Point3::new(1.0, -1.0, 1.0));
+        assert!(!t.arc_clear(&about, whole(&about, 0.0, 2.0)));
+        // the same, its face wholly on one side of the cap's plane: clear
+        assert!(t.arc_clear(&about, whole(&about, 2.0, 3.0)));
+        // no box: not proved
+        assert!(!t.arc_clear(&about, None));
+    }
+
+    #[test]
+    fn a_coplanar_plane_is_clear_only_when_its_box_is_apart() {
+        let t = tri();
+        let frame = scx_num::frame::Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .expect("frame");
+        let plane = Surface::Plane(scx_surface::Plane::new(frame));
+        let bx =
+            |a: f64, b: f64, c: f64, d: f64| scx_num::extent2d::Extent2d::from_bounds(a, b, c, d);
+        // a box wholly behind the vertex
+        let behind = bx(-5.0, -5.0, -1.0, -1.0);
+        assert!(t.clear_of(&plane, behind));
+        // a box over the cap
+        assert!(!t.clear_of(&plane, bx(-1.0, -1.0, 1.0, 1.0)));
+        assert!(!t.clear_of(&plane, None));
     }
 }
