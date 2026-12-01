@@ -56,6 +56,7 @@ use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
@@ -1242,17 +1243,21 @@ impl Found {
         res: Resolution,
         seams: [[Option<f64>; 2]; 2],
         surfaces: [&Surface; 2],
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Self, SsiError> {
         let tol = res.approx();
         let mut arcs: Vec<Arc3> = Vec::with_capacity(t.branches.len());
-        for b in t.branches {
+        for mut b in t.branches {
             let c = &b.certificate;
             let loose = c.to_intersection > tol
                 || c.on_surface
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
             let sampled = if loose {
-                let Some(dev) = sampled_deviation(&b.curve, &b.pcurves, surfaces, tol.mm()) else {
+                let Some((curve, pcurves, dev)) =
+                    refit(&b.curve, &b.pcurves, surfaces, tol.mm(), budget, stop)?
+                else {
                     let d = b.curve.domain();
                     let at = b
                         .curve
@@ -1260,6 +1265,8 @@ impl Found {
                         .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
                     return Err(SsiError::Uncertified { at });
                 };
+                b.curve = Arc::new(curve);
+                b.pcurves = pcurves;
                 Some(dev)
             } else {
                 None
@@ -1480,6 +1487,121 @@ fn worse(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     }
 }
 
+/// A loose branch as the pin's intersector would emit it: refitted to cubic spans (the pin
+/// marches Hermite cubics, so its curves have few spans where the certified march's chords,
+/// at a sag within half the bar, have thousands), each of the curve and its two pcurves within
+/// a quarter of the bar of the branch's own, through the same ends on the same parameter, and
+/// then judged as a whole by the pin's span test ([`sampled_deviation`]). `None` where a fit
+/// does not come within its aim ([`scx_nurbs::fit::MAX_CONTROL_POINTS`] reached included) or the test fails:
+/// the branch is then refused as before.
+pub(crate) fn refit(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    surfaces: [&Surface; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], f64)>, SsiError> {
+    // The refit spends at most a share of what the call has left, charged to it after: a
+    // branch too costly to refit stays refused, and the call keeps the rest to build with.
+    // A refit that runs out records the batch it was charging past its share; the call is
+    // charged the share at most.
+    let share = budget.remaining() / REFIT_BUDGET_SHARE;
+    let mut own = Budget::new(share);
+    let out = refit_within(curve, pcurves, surfaces, tol, &mut own, stop);
+    budget.charge(own.used().min(share))?;
+    out
+}
+
+/// [`refit`] within the budget it is given.
+fn refit_within(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    surfaces: [&Surface; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], f64)>, SsiError> {
+    let aim = tol * REFIT_SHARE;
+    let Some(c3) = fitted(curve, aim, budget, stop)? else {
+        return Ok(None);
+    };
+    let mut out: [Option<Curve2>; 2] = [None, None];
+    for (o, p) in out.iter_mut().zip(pcurves) {
+        let Curve2::Nurbs(n) = p else {
+            return Ok(None);
+        };
+        // The uv aim: the 3D aim over the most the curve moves in space per unit of uv along
+        // the branch (sampled; the test after judges the result in space).
+        let Some(rate) = space_per_uv(curve, n) else {
+            return Ok(None);
+        };
+        let Some(f) = fitted(n, aim / rate, budget, stop)? else {
+            return Ok(None);
+        };
+        *o = Some(Curve2::Nurbs(Arc::new(f)));
+    }
+    let [Some(pa), Some(pb)] = out else {
+        return Ok(None);
+    };
+    let pcurves = [pa, pb];
+    Ok(sampled_deviation(&c3, &pcurves, surfaces, tol).map(|dev| (c3, pcurves, dev)))
+}
+
+/// The share of the bar each refitted curve may stray from the branch's own ([`refit`]).
+const REFIT_SHARE: f64 = 0.25;
+
+/// The share of the call's remaining budget a refit may spend, as its divisor ([`refit`]).
+const REFIT_BUDGET_SHARE: u64 = 4;
+
+/// How many points of the branch [`space_per_uv`] samples.
+const RATE_SAMPLES: u32 = 64;
+
+/// `source` as a cubic within `aim` of it on its own parameter ([`fit_within`]); `None` where
+/// the search ends short of the aim.
+fn fitted<const D: usize>(
+    source: &NurbsCurve<D>,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NurbsCurve<D>>, SsiError> {
+    let want = FitAim {
+        within: aim,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    match fit_within(source, &want, budget, stop) {
+        Ok(f) if f.ended == Ended::Within => Ok(Some(f.curve)),
+        Err(FitError::Stopped(_)) => Err(SsiError::Stopped),
+        // Short of the aim, out of the refit's budget, or a fit refused: not refitted.
+        Ok(_) | Err(_) => Ok(None),
+    }
+}
+
+/// The most `curve` moves in space per unit `pcurve` moves in uv, over [`RATE_SAMPLES`] steps
+/// of their common parameter; `None` where it is not finite and positive.
+fn space_per_uv(curve: &NurbsCurve<3>, pcurve: &NurbsCurve<2>) -> Option<f64> {
+    let d = curve.domain();
+    let at = |i: u32| d.min() + (d.max() - d.min()) * f64::from(i) / f64::from(RATE_SAMPLES);
+    let mut rate = 0.0_f64;
+    let mut last: Option<(Point3, Point2)> = None;
+    for i in 0..=RATE_SAMPLES {
+        let t = at(i);
+        let [x, y, z] = curve.point(t, Approach::Above).ok()?;
+        let [u, v] = pcurve.point(t, Approach::Above).ok()?;
+        let (p, q) = (Point3::new(x, y, z), Point2::new(u, v));
+        if let Some((p0, q0)) = last {
+            let du = q.distance(q0);
+            if du > 0.0 {
+                rate = rate.max(p.distance(p0) / du);
+            }
+        }
+        last = Some((p, q));
+    }
+    (rate.is_finite() && rate > 0.0).then_some(rate)
+}
+
 /// How many points of each span the sampled span test checks: the pin's `NUM_TEST_POINTS`.
 const SPAN_SAMPLES: u32 = 5;
 
@@ -1487,7 +1609,7 @@ const SPAN_SAMPLES: u32 = 5;
 /// sampled span test no plane pair to solve: the branch stays refused.
 const SAMPLED_PARALLEL: f64 = 1e-12;
 
-/// The pin's sampled span test (`intersect::surface_tracer::compute_span_deviation_base`,
+/// The pin's sampled span test (`intersect::surface_intersector::test_span_accuracy`,
 /// ported for BO40): on each knot span of `curve`, [`SPAN_SAMPLES`] interior points, each
 /// the curve's point `p` and each pcurve's point `S_i(uv_i(t))` on its surface. The
 /// intersection near `p` is solved to first order on the plane across the curve (the two
@@ -1497,7 +1619,7 @@ const SAMPLED_PARALLEL: f64 = 1e-12;
 /// where every sample is within `tol`; `None` where one is not, where a pcurve is not on
 /// the curve's parameter, or where the normals are parallel (a tangent contact the solve
 /// cannot place). A sampled test, not a bound: the result is Sampled (`Owed::TracedSpan`).
-fn sampled_deviation(
+pub(crate) fn sampled_deviation(
     curve: &NurbsCurve<3>,
     pcurves: &[Curve2; 2],
     surfaces: [&Surface; 2],
@@ -1519,7 +1641,7 @@ fn sampled_deviation(
     breaks.dedup();
     let mut worst = 0.0_f64;
     for w in breaks.windows(2) {
-        let (k0, k1) = (w[0], w[1]);
+        let &[k0, k1] = w else { continue };
         for i in 1..=SPAN_SAMPLES {
             let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
             let [x, y, z] = curve.point(t, Approach::Above).ok()?;
@@ -1816,7 +1938,7 @@ fn pairs(
                 let (na, nb) = (&*ta.0, &*tb.0);
                 let traced = general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
-                Found::traced(traced, res, seams, [na, nb])
+                Found::traced(traced, res, seams, [na, nb], budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
             };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };

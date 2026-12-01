@@ -1,0 +1,109 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's sampled span test and the refit of a loose traced branch (BO40), on two planes
+//! whose intersection is a line: every answer is worked by hand.
+
+use std::sync::Arc;
+
+use scx_curve::Curve2;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Plane, Surface};
+
+use crate::faceface::{refit, sampled_deviation};
+
+/// The bar the tests judge by: the boolean's half zone.
+const TOL: f64 = 5e-6;
+
+/// `z = 0` (uv the world's x and y) and `y = 0` (u along x, v along -z): they meet on the x
+/// axis, where both pcurves are `(10 t, 0)`.
+fn planes() -> [Surface; 2] {
+    let side = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    [
+        Surface::from(Plane::new(Frame::WORLD)),
+        Surface::from(Plane::new(side)),
+    ]
+}
+
+/// The polyline through `points` on `0..=1`, its knots evenly spaced.
+fn polyline<const D: usize>(points: Vec<[f64; D]>) -> NurbsCurve<D> {
+    let n = points.len() - 1;
+    let mut knots = vec![0.0];
+    knots.extend((0..=n).map(|i| i as f64 / n as f64));
+    knots.push(1.0);
+    NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap()
+}
+
+/// The x axis from 0 to 10 in `spans` chords, lifted `lift` off both planes at its middle
+/// knot (zero for the intersection itself), with its exact pcurves.
+fn branch(spans: usize, lift: f64) -> (NurbsCurve<3>, [Curve2; 2]) {
+    let at = |i: usize| 10.0 * i as f64 / spans as f64;
+    let curve = polyline(
+        (0..=spans)
+            .map(|i| {
+                let l = if i == spans / 2 { lift } else { 0.0 };
+                [at(i), -l, l]
+            })
+            .collect(),
+    );
+    let pc = || {
+        Curve2::Nurbs(Arc::new(polyline(
+            (0..=spans).map(|i| [at(i), 0.0]).collect(),
+        )))
+    };
+    (curve, [pc(), pc()])
+}
+
+#[test]
+fn the_span_test_takes_the_intersection_and_refuses_a_curve_off_it() {
+    let [a, b] = planes();
+    let (on, pcurves) = branch(8, 0.0);
+    let dev = sampled_deviation(&on, &pcurves, [&a, &b], TOL).unwrap();
+    assert!(dev < 1e-12, "{dev}");
+    // Lifted 1e-4 off both planes at the middle knot: the samples beside it are off by more
+    // than the bar.
+    let (off, pcurves) = branch(8, 1e-4);
+    assert_eq!(sampled_deviation(&off, &pcurves, [&a, &b], TOL), None);
+    // Within the bar: taken, its deviation the samples' largest (under the lift).
+    let (near, pcurves) = branch(8, 1e-6);
+    let dev = sampled_deviation(&near, &pcurves, [&a, &b], TOL).unwrap();
+    assert!(dev > 0.0 && dev < 2e-6, "{dev}");
+}
+
+#[test]
+fn a_branch_of_many_chords_is_refitted_to_few_spans_on_the_same_ends() {
+    let [a, b] = planes();
+    let (on, pcurves) = branch(4096, 0.0);
+    let (curve, fitted, dev) = refit(
+        &on,
+        &pcurves,
+        [&a, &b],
+        TOL,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(dev < TOL, "{dev}");
+    assert!(curve.knots().len() < 64, "{} knots", curve.knots().len());
+    assert_eq!(curve.domain(), on.domain());
+    for (f, p) in fitted.iter().zip(&pcurves) {
+        assert_eq!(f.domain(), p.domain());
+    }
+}
+
+#[test]
+fn a_refit_out_of_budget_leaves_the_branch_refused() {
+    let [a, b] = planes();
+    let (on, pcurves) = branch(4096, 0.0);
+    let mut budget = Budget::new(4);
+    let got = refit(&on, &pcurves, [&a, &b], TOL, &mut budget, &Stop::new()).unwrap();
+    assert!(got.is_none());
+    assert!(budget.used() <= 4);
+}

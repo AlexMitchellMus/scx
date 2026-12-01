@@ -129,6 +129,7 @@ empty or the owner accepts the named kinds.
 
 | Owed | Sites | Cases |
 |---|---|---|
-| `FarNetSpan` | `scx-blend/src/insert.rs:4522` | none |
+| `FarNetSpan` | `scx-blend/src/insert.rs:4593` | none |
 | `RibTrace` | `scx-blend/src/geom.rs:1986` | 6: fillets_count: 1207-fillet-concave-arc-at-boss#3, fillets_count: 1207-fillet-straight-edge-ending-on-boss#3, fillets_count: 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12, fillets_count: 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12, fillets_count: every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3, fillets_count: every-block-cylinder-crease-concave-arc-r2#3 |
+| `TracedSpan` | `scx-boolean/src/faceface.rs:114` | 1: booleans_count: sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 |
 <!-- sampled-ledger:end -->
