@@ -314,3 +314,48 @@ other test slows (the corpus counts).
   meet the coincidence. QK3's builder answers this first.
 - **Q2.** Should QK2's frame change live in `enclose`, or should the Boolean record the cap's
   sphere with the cut's axis? The second helps every later consumer, but changes records.
+
+## QK1 as built (12-01)
+
+Branch `qk1`. Certified curve inversion now builds only the pieces its search reaches, and a
+replacement's plan keeps the feet it has found.
+
+- **Span tree** (`scx_nurbs::span_tree`). Each NURBS curve holds, built on first use and
+  shared by its clones (`OnceLock<Arc<_>>`, not part of equality or `Debug`), a tree over its
+  non-empty spans: each span's box is the box of its `p + 1` control points, which holds the
+  span's piece because the weights are positive (convex hull); each node's box is the union of
+  its halves' (leaves of up to 8 spans, split at the middle span, so the tree depends only on
+  the curve).
+- **Lazy pieces** (`scx_curve::nurbs_invert`). The search keeps two heaps: the tree's nodes
+  and spans by a rounded-down bound of the squared distance from the query to their box, and
+  the built pieces by their bound as before. Before a piece is taken, every box whose bound is
+  not above the piece's is opened (a node into its halves, a span into its piece, whose bound
+  is the greater of its own and its box's: both hold). So pieces are taken in the order the
+  eager search would take them with those bounds, whatever the tree's shape, and the result is
+  deterministic. A box whose bound reaches the best found is dropped. The seed is the nearest
+  end of a span's part of the range, found by the same tree, and the gap's scale is the box of
+  the spans in the range. Each node or span opened costs one unit of the budget, as a piece
+  taken does; on these curves that is far fewer units than before, so a budget is spent less
+  often (more certain, never less).
+- **Plan memo** (`scx_local::feet`). `Work` carries the feet found on NURBS curves during one
+  plan, keyed by the curve (shared allocation or equal), the point's bits and the domain's
+  bits; the search is deterministic, so a repeat returns the same foot, bit for bit. Only
+  answers are kept: a search stopped or out of budget runs again.
+
+**Counts** (instructions:u, one pinned core, main 8e8db9d0 against the branch, twice each;
+both runs of each agreed to 1e-7; wall from the same runs):
+
+| Test | Main instr | Branch instr | Main s | Branch s |
+|---|---|---|---|---|
+| move_faces `a_hole_across_a_cone_seam_widened_builds` | 2.009e12 | 5.472e11 (-73%) | 213, 228 | 85, 45 |
+| move_faces `drilled_holes_widened_until_they_overlap_on_a_drum_are_refused` | 1.730e12 | 5.320e11 (-69%) | 192, 140 | 83, 41 |
+| seam_step `a_hole_turned_across_a_drum_s_seam` | 1.294e12 | 4.879e11 (-62%) | 107, 140 | 64, 54 |
+| shell_seam `a_drum_drilled_short_of_its_seam_shells_closed` | 9.538e11 | 3.896e11 (-59%) | 114, 83 | 41, 36 |
+
+The walls are from a loaded host; the instruction counts are the measure. What remains in
+these tests is the other consumers that are linear in the trims' spans (§2.2: the gap check,
+the volume quadrature, the enclosure set-up), which QK3 addresses at the source.
+
+**Checks.** All four tests pass. Unit tests: the tree's leaves cover every span once and
+every box holds its curve's samples; a clone shares the tree and equality ignores it; the
+existing inversion tests (certified gaps, budgets, domains, rational curves) pass unchanged.

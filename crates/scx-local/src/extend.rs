@@ -222,6 +222,7 @@ pub fn extend_sheet(
             carry: None,
             wide: BTreeMap::new(),
             no_wide: false,
+            feet: crate::feet::Feet::default(),
         },
         d,
         corners: [Point3::ORIGIN; 8],
