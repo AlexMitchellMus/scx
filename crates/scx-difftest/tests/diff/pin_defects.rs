@@ -5730,3 +5730,44 @@ fn ps_set_truth(pts: &Pts, tol: f64, out: &SetOut) -> Result<(), String> {
     let _ = normal;
     ps_tight_least(pts, tight, None)
 }
+
+/// `e3_pair`'s result: the two distances, and the cone's axis and half angle.
+pub type E3Pair = Option<((f64, f64), Option<([f64; 3], f64)>)>;
+
+/// The cone of directions between overlapping boxes whose centres are a small distance
+/// apart: the pin compares the offset's squared length with a length, so every offset
+/// under `1e-6 sqrt(scale)` reads as none and the axis is `+z`. The check: the distances
+/// agree with the pin; both half angles are `PI`; the pin's axis is `+z`; scx's is the unit
+/// vector from `a`'s centre to `b`'s.
+pub fn e3_pair() -> crate::harness::Better<([f64; 6], [f64; 6]), E3Pair, E3Pair> {
+    crate::harness::Better {
+        reason: "the pin reads a small centre offset of overlapping boxes as none",
+        check: |(a, b), x, s| {
+            use crate::harness::{Verdict, want};
+            let (Some(x), Some(s)) = (x, s) else {
+                return Err("both or neither take these boxes".into());
+            };
+            if want(x.0) != want(s.0) {
+                return Err("the distances differ".into());
+            }
+            let (Some((xa, xt)), Some((sa, st))) = (x.1, s.1) else {
+                return Err("both or neither give a cone".into());
+            };
+            if xt != std::f64::consts::PI || st != std::f64::consts::PI || sa != [0.0, 0.0, 1.0] {
+                return Err(format!("not the overlap case: scx {xt}, pin {st} {sa:?}"));
+            }
+            let d: [f64; 3] = std::array::from_fn(|i| {
+                (b[i] + b[i + 3]) / 2.0 - (a[i] + a[i + 3]) / 2.0
+            });
+            let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if len.is_nan() || len <= 0.0 {
+                return Err("the centres coincide".into());
+            }
+            let off = (0..3).map(|i| (xa[i] - d[i] / len).abs()).fold(0.0, f64::max);
+            if off > 1e-6 {
+                return Err(format!("axis {xa:?}, centres {d:?}"));
+            }
+            Ok(Verdict::Better(format!("the axis between centres {len:e} apart")))
+        },
+    }
+}

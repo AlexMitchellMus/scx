@@ -390,12 +390,18 @@ diff!(e3_with_bounds, |a: B, x: f64| m::e3(a).map(|e| (
 )));
 diff!(e3_evaluate, |a: B, x: f64, y: f64, z: f64| m::e3(a)
     .map(|e| e.evaluate(x, y, z)));
-diff!(e3_pair, |a: B, b: B| m::e3(a).zip(m::e3(b)).map(
-    |(e, f)| (
+// The cone's axis as plain numbers, so the check can read both sides' (`EC2b`: the pin reads
+// a small centre offset of overlapping boxes as none).
+diff!(
+    e3_pair,
+    better = crate::pin_defects::e3_pair,
+    |a: B, b: B| m::e3(a).zip(m::e3(b)).map(|(e, f)| (
         (e.min_distance_squared(&f), e.min_distance(&f)),
-        e.cone_bound_to(&f),
-    )
-));
+        e.cone_bound_to(&f)
+            .ok()
+            .map(|(v, t)| ([v.x, v.y, v.z], t)),
+    ))
+);
 diff!(e3_union_intersect_far, |a: B, b: B| m::e3(a)
     .zip(m::e3(b))
     .map(|(e, f)| (
