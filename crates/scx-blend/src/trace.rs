@@ -33,6 +33,9 @@ use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::size::{Chamfer, Size, SizeError};
 
+mod roll_on;
+pub(crate) use roll_on::{Crossing, next_of as roll_on_next, piece as roll_on_piece};
+
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// The depth of the halving that tells a span's cell against a face where the whole cell is
