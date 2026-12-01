@@ -472,9 +472,10 @@ fn contact_order(d: impl Fn(f64) -> f64, h: f64) -> f64 {
     2.0 * order_of_distance(&d, 0.5 * h) - order_of_distance(&d, h)
 }
 
-/// Contact of order `n + 1`: off a cylinder near its foot the Gⁿ section strays by `h^(n+1)`
-/// at parameter distance `h`. On the floor beside that cylinder it strays by no more: the
-/// `h^(n+1)` term there is small, so the order seen lies between `n + 1` and `n + 2`.
+/// Contact of order `n + 1` at least: off a cylinder near its foot the Gⁿ section strays by
+/// `h^(n+1)` or less at parameter distance `h`. With the top jet along the normal only (row
+/// BL56) the order seen off the cylinder lies between `n + 1` and `n + 2` (4.0, 4.0 and 5.0
+/// for G2, G3 and G4), as on the floor beside it.
 /// Between two planes that term vanishes and it strays by `h^(n+2)` (the pin's
 /// `two_planes_meet_the_section_at_order_n_plus_2`). Orders are read by
 /// [`contact_order`].
@@ -486,7 +487,7 @@ fn smooth_section_meets_its_supports_with_contact_of_order_n_plus_1() {
         let c = b.section_at(&s, &mut SectionMemo::new()).unwrap();
         let curve = c.curve();
         let got = contact_order(|h| off_cylinder(at(curve, 1.0 - h), big), 0.01);
-        assert!((got - (n + 1.0)).abs() < 0.1, "{order:?} cylinder: {got}");
+        assert!(got > n + 0.9 && got < n + 2.1, "{order:?} cylinder: {got}");
         let got = contact_order(|h| at(curve, h).z.abs(), 0.01);
         assert!(got > n + 0.9 && got < n + 2.1, "{order:?} floor: {got}");
         for w in [
