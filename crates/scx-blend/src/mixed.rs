@@ -1,0 +1,509 @@
+// Written for solidcorex. Apache-2.0.
+//! The certified Mixed corner's vertices (row `BL35m`, first step; research 80 "`BL35m` as
+//! built"): where two blends of opposite convexity leave a vertex `V` along one tangent on a
+//! common plane face `T` ([`CornerRoute::RailsCross`](crate::corner::CornerRoute::RailsCross),
+//! the tangent peg's front edge and concave arc), the six vertices of the pin's Mixed corner
+//! (`blend::blend_corner::mixed`, `calc_mixed_vert_geom`), in closed form.
+//!
+//! **The corner.** `B1` and `B2` are the two blends, `F1` and `F2` their other supports (the
+//! walls), meeting at `V` on the unblended seam, a line along `T`'s normal. On `T` the blends'
+//! rails cross at `X`. Each blend is trimmed by the other's rail on `T` swept along `T`'s
+//! normal: `A` is where `B1`'s wall rail crosses that prism of `B2`'s rail, `B` where `B2`'s
+//! wall rail crosses `B1`'s. `P` is where `B1`'s wall rail crosses the seam's line on the
+//! seam's side of `V`, `Q` where `B2`'s crosses it past `V`. Which blend is `B1` is read from
+//! that: the one whose wall rail meets the seam edge itself.
+//!
+//! **Closed form.** Every curve the corner reads is a line or a circle whose plane is
+//! parallel to `T` (the seam a line along `T`'s normal), so each crossing is one of two such
+//! curves seen along `T`'s normal: a line and a line, a line and a circle, or two circles in
+//! `T`'s frame, solved in closed form and lifted back onto the curve it lies on, which keeps
+//! its height above `T`. Each crossing is taken only inside the runs of the rails it lies on,
+//! `A` and `B` only ahead of `V` towards `X` (a rail that runs out at `V` runs on past it,
+//! where the other prism crosses it a second time), and only where exactly one is there: no search, no seed, no tolerance raised. The rails
+//! are the blend faces' own for an analytic round (a line along a line, a coaxial circle along
+//! a circle, through the traced feet); a round that is not analytic, a curve
+//! of another kind, or a crossing that is missing or not unique is refused by name
+//! ([`MixedError`]).
+//!
+//! **What this step proves.** The vertices are exact up to the closed forms' rounding, and
+//! the corner has room: `X` lies strictly inside both rails' runs and off `V`, `A` and `B`
+//! off the seam (`A ≠ P`, `B ≠ Q`), `P` and `Q` on opposite sides of `V`. That is the third
+//! part of the corner's certificate ("room for the trimmed blends"). The corner's faces (the
+//! pin's Coons patches `L` and `U`) and their hull and G1 certificates are the row's next
+//! steps; until they land the corner stays refused as `blend_rails_cross`.
+
+use core::fmt;
+
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::{Curve, Inversion};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+use crate::{CornerKind, Plan};
+
+/// One of the Mixed corner's vertices, as the module docs name them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MixedPoint {
+    /// The rails' crossing on `T`.
+    X,
+    /// A wall rail across the other blend's rail swept along `T`'s normal: `A` for the
+    /// plan's first blended edge (before the seam says which blend is `B1`).
+    A,
+    /// The same for the plan's second blended edge.
+    B,
+    /// A wall rail across the seam's line (`P` or `Q`, before the sides are read).
+    Seam,
+}
+
+/// The six vertices of a Mixed corner ([`mixed_vertices`]) and the entities they lie on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MixedVertices {
+    /// The corner's vertex.
+    pub vertex: VertexId,
+    /// The blends' common face, a plane.
+    pub top: FaceId,
+    /// The unblended seam at `V`, a line along `T`'s normal.
+    pub seam: EdgeId,
+    /// `B1` (the blend whose wall rail meets the seam edge), then `B2`.
+    pub blends: [EdgeId; 2],
+    /// `F1` and `F2`, the blends' other supports.
+    pub walls: [FaceId; 2],
+    /// The rails' crossing on `T`.
+    pub x: Point3,
+    /// `B1`'s wall rail across `B2`'s prism.
+    pub a: Point3,
+    /// `B1`'s wall rail across the seam.
+    pub p: Point3,
+    /// The vertex.
+    pub v: Point3,
+    /// `B2`'s wall rail across the seam's line past `V`.
+    pub q: Point3,
+    /// `B2`'s wall rail across `B1`'s prism.
+    pub b: Point3,
+}
+
+/// Why a Mixed corner's vertices are not placed ([`mixed_vertices`]). Every cause is
+/// [`ErrorKind::Unsupported`]: the corner is one this step does not place in closed form.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum MixedError {
+    /// The plan has no corner at the vertex of two blended edges and one other.
+    NotMixed {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// A blended edge has no traced run of an analytic round, or its rails are not the
+    /// spine's rigid copies.
+    NotClosedForm {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The two blends share no plane support.
+    NoPlaneTop,
+    /// The seam is not a line along the top's normal through the vertex.
+    SeamNotNormal {
+        /// The seam.
+        edge: EdgeId,
+    },
+    /// A rail is neither a line nor a circle whose plane is parallel to the top.
+    RailNotFlat {
+        /// The blended edge whose rail it is.
+        edge: EdgeId,
+    },
+    /// A crossing is missing inside its rails' runs, or not unique there.
+    Crossing {
+        /// Which.
+        point: MixedPoint,
+        /// How many crossings lie inside the runs.
+        found: usize,
+    },
+    /// The wall rails do not cross the seam's line one on each side of the vertex.
+    SeamSides,
+    /// Two of the corner's vertices coincide, so a trimmed blend or a side has no length.
+    NoRoom {
+        /// The vertex that meets another.
+        point: MixedPoint,
+    },
+}
+
+impl MixedError {
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NotMixed { .. } => "mixed_not_mixed",
+            Self::NotClosedForm { .. } => "mixed_not_closed_form",
+            Self::NoPlaneTop => "mixed_no_plane_top",
+            Self::SeamNotNormal { .. } => "mixed_seam_not_normal",
+            Self::RailNotFlat { .. } => "mixed_rail_not_flat",
+            Self::Crossing { .. } => "mixed_crossing",
+            Self::SeamSides => "mixed_seam_sides",
+            Self::NoRoom { .. } => "mixed_no_room",
+        }
+    }
+
+    /// Every cause is [`ErrorKind::Unsupported`].
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Unsupported
+    }
+}
+
+impl fmt::Display for MixedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {self:?}", self.name())
+    }
+}
+
+impl std::error::Error for MixedError {}
+
+/// A curve seen along the top's normal, in the top's frame.
+#[derive(Debug, Clone, Copy)]
+enum Flat {
+    /// `o + t d`, by the curve's own parameter.
+    Line { o: Point2, d: Vec2 },
+    /// Centre and radius.
+    Circle { c: Point2, r: f64 },
+}
+
+/// One blend's rails: on the top, then on its wall, each with its run.
+#[derive(Debug, Clone)]
+struct Rails {
+    edge: EdgeId,
+    wall: FaceId,
+    top: (Curve, Extent1d),
+    on_wall: (Curve, Extent1d),
+}
+
+/// The six vertices of the Mixed corner at `vertex` (module docs), from `plan`'s traced runs,
+/// within `tolerance` (the plan's): the crossings' tests that a point lies inside a run
+/// and that two vertices differ read it, and nothing else.
+///
+/// Work: per blend one closed-form rail per support; then four plane crossings of two lines
+/// or circles and two seam crossings, each a few products and at most one square root.
+///
+/// # Errors
+///
+/// [`MixedError`], each named in its variant.
+pub fn mixed_vertices(
+    body: &Brep,
+    plan: &Plan,
+    vertex: VertexId,
+    tolerance: Length,
+) -> Result<MixedVertices, MixedError> {
+    let tol = tolerance.mm();
+    let corner = plan
+        .corners()
+        .iter()
+        .find(|c| c.vertex() == vertex)
+        .filter(|c| {
+            matches!(
+                c.kind(),
+                CornerKind::Mixed | CornerKind::Meet { bend: None }
+            ) && c.blended().len() == 2
+                && c.others().len() == 1
+        })
+        .ok_or(MixedError::NotMixed { vertex })?;
+    let (&[e0, e1], &[seam]) = (corner.blended(), corner.others()) else {
+        return Err(MixedError::NotMixed { vertex });
+    };
+    let v = body
+        .vertex(vertex)
+        .ok_or(MixedError::NotMixed { vertex })?
+        .point();
+    let (r0, r1) = (run_faces(plan, e0)?, run_faces(plan, e1)?);
+    let top = r0
+        .iter()
+        .copied()
+        .find(|f| r1.contains(f) && matches!(surface(body, *f), Some(Surface::Plane(_))))
+        .ok_or(MixedError::NoPlaneTop)?;
+    let Some(Surface::Plane(plane)) = surface(body, top) else {
+        return Err(MixedError::NoPlaneTop);
+    };
+    let frame = *plane.frame();
+    let n = frame.z().as_vec();
+    let along = seam_direction(body, seam, vertex, n, tol)?;
+    let (ra, rb) = (rails(plan, e0, top, tol)?, rails(plan, e1, top, tol)?);
+    let flat =
+        |c: &Curve, e: EdgeId| flat(c, &frame, tol).ok_or(MixedError::RailNotFlat { edge: e });
+    let (ft0, ft1) = (flat(&ra.top.0, e0)?, flat(&rb.top.0, e1)?);
+    let (fw0, fw1) = (flat(&ra.on_wall.0, e0)?, flat(&rb.on_wall.0, e1)?);
+
+    // X: the rails on T cross inside both runs
+    let x = one(
+        MixedPoint::X,
+        crossings(ft0, ft1)
+            .into_iter()
+            .filter_map(|p| lift(&ra.top.0, ft0, &frame, p))
+            .filter(|&p| inside(&ra.top, p, tol) && inside(&rb.top, p, tol)),
+    )?;
+    // each wall rail across the other blend's rail on T swept along T's normal, on the
+    // corner's side of V: a run-out rail runs on past V, where the prism crosses it again
+    let toward = x - v;
+    let ahead = |p: Point3| (p - v).dot(toward) > 0.0;
+    let across = |r: &Rails, point: MixedPoint, fw: Flat, ft: Flat| {
+        one(
+            point,
+            crossings(fw, ft)
+                .into_iter()
+                .filter_map(|p| lift(&r.on_wall.0, fw, &frame, p))
+                .filter(|&p| inside(&r.on_wall, p, tol) && ahead(p)),
+        )
+    };
+    let walls = [
+        across(&ra, MixedPoint::A, fw0, ft1)?,
+        across(&rb, MixedPoint::B, fw1, ft0)?,
+    ];
+    // each wall rail across the seam's line: the seam is seen as V's point
+    let at_seam = |r: &Rails, fw: Flat| {
+        let s = local(&frame, v);
+        let hits = match fw {
+            Flat::Line { o, d } => {
+                let foot = o + d * ((s - o).dot(d) / d.dot(d));
+                ((foot - s).length() <= tol).then_some(foot)
+            }
+            Flat::Circle { c, r } => (((s - c).length() - r).abs() <= tol).then_some(s),
+        };
+        one(
+            MixedPoint::Seam,
+            hits.and_then(|p| lift(&r.on_wall.0, fw, &frame, p))
+                .into_iter()
+                .filter(|&p| inside(&r.on_wall, p, tol)),
+        )
+    };
+    let seams = [at_seam(&ra, fw0)?, at_seam(&rb, fw1)?];
+    // B1 crosses the seam edge (along it from V), B2 its line past V
+    let side = |p: Point3| (p - v).dot(along);
+    let b1 = match (side(seams[0]) > tol, side(seams[1]) > tol) {
+        (true, false) if side(seams[1]) < -tol => 0,
+        (false, true) if side(seams[0]) < -tol => 1,
+        _ => return Err(MixedError::SeamSides),
+    };
+    let (r0, r1) = (&ra, &rb);
+    let ([w0, w1], [s0, s1]) = (walls, seams);
+    let (rail1, rail2, a, p, q, b) = if b1 == 0 {
+        (r0, r1, w0, s0, s1, w1)
+    } else {
+        (r1, r0, w1, s1, s0, w0)
+    };
+    let out = MixedVertices {
+        vertex,
+        top,
+        seam,
+        blends: [rail1.edge, rail2.edge],
+        walls: [rail1.wall, rail2.wall],
+        x,
+        a,
+        p,
+        v,
+        q,
+        b,
+    };
+    room(&out, tol)?;
+    Ok(out)
+}
+
+/// The room the corner needs: `X` off `V`, `A` off `P`, `B` off `Q`, `X` off `A` and `B`.
+fn room(m: &MixedVertices, tol: f64) -> Result<(), MixedError> {
+    let apart = |p: Point3, q: Point3| (p - q).length() > tol;
+    for (ok, point) in [
+        (apart(m.x, m.v), MixedPoint::X),
+        (apart(m.x, m.a) && apart(m.a, m.p), MixedPoint::A),
+        (apart(m.x, m.b) && apart(m.b, m.q), MixedPoint::B),
+    ] {
+        if !ok {
+            return Err(MixedError::NoRoom { point });
+        }
+    }
+    Ok(())
+}
+
+/// The one point of `found`, or the count.
+fn one(point: MixedPoint, found: impl Iterator<Item = Point3>) -> Result<Point3, MixedError> {
+    let all: Vec<Point3> = found.collect();
+    match all.as_slice() {
+        [p] => Ok(*p),
+        _ => Err(MixedError::Crossing {
+            point,
+            found: all.len(),
+        }),
+    }
+}
+
+/// The faces of `e`'s traced run, support order.
+fn run_faces(plan: &Plan, e: EdgeId) -> Result<[FaceId; 2], MixedError> {
+    crate::runout::run_of(plan, e)
+        .map(|(run, _)| run.faces())
+        .ok_or(MixedError::NotClosedForm { edge: e })
+}
+
+/// The surface of face `f`.
+fn surface(body: &Brep, f: FaceId) -> Option<&Surface> {
+    body.face(f).map(|x| x.surface())
+}
+
+/// The unit direction from `vertex` into the seam, a line along `n`.
+fn seam_direction(
+    body: &Brep,
+    seam: EdgeId,
+    vertex: VertexId,
+    n: Vec3,
+    tol: f64,
+) -> Result<Vec3, MixedError> {
+    let refuse = MixedError::SeamNotNormal { edge: seam };
+    let e = body.edge(seam).ok_or(refuse)?;
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = e.shape()
+    else {
+        return Err(refuse);
+    };
+    let v = body.vertex(vertex).ok_or(refuse)?.point();
+    let (p0, p1) = (line.point(interval.min()), line.point(interval.max()));
+    let (near, far) = if (p0 - v).length() <= (p1 - v).length() {
+        (p0, p1)
+    } else {
+        (p1, p0)
+    };
+    let d = far - near;
+    let len = d.length();
+    // the line runs through V, square to the top within the tolerance over its length
+    if (near - v).length() > tol || !(len > tol) || d.cross(n).length() > tol {
+        return Err(refuse);
+    }
+    Ok(d * (1.0 / len))
+}
+
+/// `e`'s closed-form rails, on `top` and on its wall, each over its run: an analytic round's
+/// rails as the blend faces take them ([`crate::geom::analytic_rail`], the spine's rigid
+/// copy through the traced feet, checked against the traced rail within its bound).
+fn rails(plan: &Plan, e: EdgeId, top: FaceId, tol: f64) -> Result<Rails, MixedError> {
+    let refuse = MixedError::NotClosedForm { edge: e };
+    let (run, _) = crate::runout::run_of(plan, e).ok_or(refuse)?;
+    if run.exact().is_none() {
+        return Err(refuse);
+    }
+    let faces = run.faces();
+    let k = faces.iter().position(|&f| f == top).ok_or(refuse)?;
+    let rail = |j: usize| -> Result<(Curve, Extent1d), MixedError> {
+        let s = run.blend().supports().get(j).ok_or(refuse)?;
+        let [t0, t1] = *run.rails().get(j).ok_or(refuse)?;
+        let over = Extent1d::new(t0.min(t1), t0.max(t1)).ok_or(refuse)?;
+        let curve = crate::geom::analytic_rail(run, s, over, tol).ok_or(refuse)?;
+        Ok((curve, over))
+    };
+    let wall = faces.get(1 - k).copied().ok_or(refuse)?;
+    Ok(Rails {
+        edge: e,
+        wall,
+        top: rail(k)?,
+        on_wall: rail(1 - k)?,
+    })
+}
+
+/// `c` seen along `frame`'s z: a line not along it, or a circle whose axis is along it,
+/// within `tol` over the circle's radius.
+fn flat(c: &Curve, frame: &Frame, tol: f64) -> Option<Flat> {
+    let n = frame.z().as_vec();
+    match c {
+        Curve::Line(l) => {
+            let d = l.direction();
+            let d2 = Vec2::new(d.dot(frame.x().as_vec()), d.dot(frame.y().as_vec()));
+            (d2.length() > 1e-3 * d.length()).then_some(Flat::Line {
+                o: local(frame, l.origin()),
+                d: d2,
+            })
+        }
+        Curve::Circle(k) => {
+            let r = k.radius().mm();
+            (k.frame().z().as_vec().cross(n).length() * r <= tol).then_some(Flat::Circle {
+                c: local(frame, k.frame().origin()),
+                r,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The crossings of two flat curves, in the frame.
+fn crossings(a: Flat, b: Flat) -> Vec<Point2> {
+    match (a, b) {
+        (Flat::Line { o: p, d: u }, Flat::Line { o: q, d: w }) => {
+            let den = cross(u, w);
+            if den.abs() <= 1e-12 * u.length() * w.length() {
+                return vec![];
+            }
+            vec![p + u * (cross(q - p, w) / den)]
+        }
+        (Flat::Line { o, d }, Flat::Circle { c, r })
+        | (Flat::Circle { c, r }, Flat::Line { o, d }) => {
+            // |o + t d - c|^2 = r^2, its roots in the stable pair
+            let f = o - c;
+            let (qa, qb, qc) = (d.dot(d), 2.0 * f.dot(d), f.dot(f) - r * r);
+            let disc = qb * qb - 4.0 * qa * qc;
+            if disc < 0.0 {
+                return vec![];
+            }
+            let m = -0.5 * (qb + qb.signum() * disc.sqrt());
+            let mut ts = if m == 0.0 {
+                vec![0.0]
+            } else {
+                vec![m / qa, qc / m]
+            };
+            ts.dedup();
+            ts.into_iter().map(|t| o + d * t).collect()
+        }
+        (Flat::Circle { c: c0, r: r0 }, Flat::Circle { c: c1, r: r1 }) => {
+            let dc = c1 - c0;
+            let dd = dc.length();
+            if !(dd > 0.0) || dd > r0 + r1 || dd < (r0 - r1).abs() {
+                return vec![];
+            }
+            let a = (r0 * r0 - r1 * r1 + dd * dd) / (2.0 * dd);
+            let h = (r0 * r0 - a * a).max(0.0).sqrt();
+            let m = c0 + dc * (a / dd);
+            let perp = Vec2::new(-dc.y, dc.x) * (1.0 / dd);
+            vec![m + perp * h, m + perp * (-h)]
+        }
+    }
+}
+
+/// `u x w`, the plane cross product.
+fn cross(u: Vec2, w: Vec2) -> f64 {
+    u.x * w.y - u.y * w.x
+}
+
+/// The point of `c` (seen as `f`) that `p` is the view of; `None` where `f` is not `c`'s view.
+fn lift(c: &Curve, f: Flat, frame: &Frame, p: Point2) -> Option<Point3> {
+    match (c, f) {
+        (Curve::Line(l), Flat::Line { o, d }) => Some(l.point((p - o).dot(d) / d.dot(d))),
+        (Curve::Circle(k), Flat::Circle { c: c2, .. }) => {
+            let off = p - c2;
+            Some(k.frame().origin() + frame.x().as_vec() * off.x + frame.y().as_vec() * off.y)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `p` lies on the rail within its run (its ends included), within `tol`.
+fn inside((c, over): &(Curve, Extent1d), p: Point3, tol: f64) -> bool {
+    let near_end = |t: f64| (c.point(t) - p).length() <= tol;
+    match c.invert(p, Some(over)) {
+        Ok(Inversion::Inside(f)) => f.distance <= tol,
+        Ok(Inversion::Outside(_)) => near_end(over.min()) || near_end(over.max()),
+        Err(_) => false,
+    }
+}
+
+/// `p` in `frame`'s x and y.
+fn local(frame: &Frame, p: Point3) -> Point2 {
+    let d = p - frame.origin();
+    Point2::new(d.dot(frame.x().as_vec()), d.dot(frame.y().as_vec()))
+}

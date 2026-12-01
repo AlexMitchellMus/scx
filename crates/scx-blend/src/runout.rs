@@ -238,7 +238,7 @@ fn end_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<usize> {
 }
 
 /// The traced run of `e`, with its leaves.
-fn run_of(plan: &Plan, e: EdgeId) -> Option<(&Run, &[Leave])> {
+pub(crate) fn run_of(plan: &Plan, e: EdgeId) -> Option<(&Run, &[Leave])> {
     for c in plan.chains() {
         let Some(trace) = c.trace() else { continue };
         if let Some(i) = trace.runs().iter().position(|r| r.edge() == e) {
