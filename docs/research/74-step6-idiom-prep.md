@@ -1043,6 +1043,7 @@ crate, Q2).
 | MR1d | make | sweep_solid merges collinear edges at a degree-2 vertex after its union, so counts do not depend on scale (74 §80.5) | MR1 | — | Sonnet |
 | MR1e | boolean | LooseSpan in boolean_all of coaxial prisms (sweep_solid on turned, x0.3 and far frusta and slots) (74 §80.5) | MR1 | — | Opus |
 | MR1f | boolean | near-tangent brep-bench cases that build in place refuse when moved, mirrored or far (classify_point, ssi_pair, loose_span) (74 §80.5) | MR1 | — | Opus |
+| MR1y | boolean | WRONG VOLUME (top priority): the near-cylinder cone `made::cone` r 4 / 4.0001, h 6, frame at (1, -2, 0.5) with axis (0.2, -0.3, 1), swept by `sweep_solid` along its axis by k axis lengths (d = |k| sqrt 1.13). Truth V = 2 pi (16 + 4·4.0001 + 4.0001²) + pi 4.0001² d, times s³ under a scale s (k 0.5: 328.3182409; k 3: 461.9072720; k -2: 408.4716596). Wrong (relative, over 1e-6): k 0.5 under scale 0.05-0.45 (1.7e-6 to 1.9e-6; turned 1.04e-6); k 3 under scale 0.05 (7.0e-6; turned 2.1e-6); k -2 under scale 0.05 and 0.1 (7.5e-6; turned 1.03e-5). Refused: k 0.5 identity, all rotations, scale 0.7-100 and far (`Unsupported(Pcurve)` face 0); k 3 scale 0.1 (`Pcurve`), 0.2 and 0.3 (`Defect(Classify)` face 5); k -2 scale 0.2 (`Pcurve`), 0.3 and 0.45 (`Classify` face 3); k -2 beyond scale 0.45 and k 40 not yet probed. Find why a near-tangent coaxial union builds a wrong body at small scale (certify or refuse by name) and make the refusals frame-independent (MR1f's family) (74 MR1e as built) | MR1 | — | Opus |
 | MR1g | mass | StepControl on balls a million out (74 §80.5) | MR1 | — | Opus |
 | MR1h | import | FaceUnbounded under a radial contract (74 §80.5) | MR1 | — | Opus |
 | MR1i | check | check undecided on fillet variants (74 §80.5) | MR1 | — | Opus |
@@ -15070,3 +15071,73 @@ No case that builds gains an exact check. The added time is the filter on faces 
 - *Exact pcurves (`Curve2::OnChart`) are not read.* A drum with two drilled holes widened until they overlap still builds a body `faces_cross` rejects (hole walls crossing about 2 to 10 deep). Reading them needs a uv chain whose distance from the curve is bounded, for example chords with a sag bound from `OnChart::enclose_jet_over`. This is a new row (CO29c).
 - Conics other than arcs (ellipse pcurves) and rational traced curves leave a face unchecked.
 - Faces whose uv loops cross a seam are unchecked.
+## MR1e as built (12-01)
+
+Task (74 §80.5, MR1e): `sweep_solid`'s union refused with `Defect(LooseSpan)` on the coaxial
+sweeps: the frustum turned and scaled by 0.3, and the slot far out.
+
+**Cause.** In each case a rim circle of the body (the frustum's small rim, the slot's arc) lies
+on a coincident circular boundary edge of a prism's coplanar cap. Stage 4 (`lying` in
+`scx-boolean`'s `faceface.rs`) reads the stage-2 span a period past the seam and cuts it at the
+face's uv window. The circle is tangent to that window at its extreme points, so rounding in
+the moved frame decides the cut, and a piece is left with an open end. That is frame-dependent:
+the base placement built, the moved one refused.
+
+**Pin.** `face_intersect_breps_cached` and `curve_on_classify_mut_with_seams` classify a
+coincident face's boundary curve against the real boundary edges within the zone tolerance: a
+curve within tolerance of a boundary edge along its whole length is a touch. PR1i (9a884ccf)
+already put that rule in `lying` as `along_ends`, which reads both ends of the piece against the
+edge. On main 3980dd62 every MR1e case builds (relations KNOWN is empty; the cases were removed
+from it by PR1h/PR1j). What was left is that `along_ends` is a sampled check (two ends), not a
+certificate, which 04 §1 (12-01) does not allow.
+
+**Built.**
+- `build.rs`: `circle_gap(a, b, flip)`, the closed-form bound `one_circle` (MR1r) already used
+  (centres' distance + radii's difference + `2 rb |na sa - nb sb flip|`), plus the rounding of
+  that sum. `one_circle` now calls it; its answers are unchanged.
+- `faceface.rs`: `on_edge` replaces the bare `along_ends` call. A circle piece along a circular
+  boundary edge is decided by `circle_on_arc`: the two circles within `reach` everywhere by
+  `circle_gap` (either sense, the sense taken from the normals), the edge's radius over `reach`,
+  and the piece's angles, read on the edge's circle, inside the edge's interval widened by
+  `reach / rb` (modulo the period; a full-circle edge needs no angle check). If it fails, the
+  piece is refused as before, `Defect(LooseSpan)`, by name. Every other pair still goes to
+  `along_ends` (unchanged).
+
+**Decisions.**
+1. Certify the circle-on-circle-edge case in closed form; keep `along_ends` for the others.
+   - For: the MR1e family is circles on circular edges, and the bound is the one MR1r already
+     relies on, so there is one notion of "the same circle" in the crate. It does less work than
+     the two point inversions it replaces, and it reads no sampled point.
+   - Against: lines and other curves along edges stay on `along_ends`, a sampled check.
+   - Adversarial check: a rim 1e-6 wider than the cap, against a reach of 1e-7, is refused;
+     a piece running past a quarter arc, or starting before it, is refused; the same piece read a
+     period on is accepted (the seam reading that caused MR1e).
+2. No change to the cut or the uv-window: the window decides where the pieces are, and the
+   certificate decides whether an open-ended piece is the edge's touch, independent of where it
+   was cut.
+
+**Counts** (side-channel eprintln, not committed).
+- Before (main + test): `along_ends` fired 4 times in t_booleans (one case:
+  `3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8`, four quarter pieces of a circle on
+  a full-circle edge), 0 in relations, the new sweep test and a 332-case probe of the four
+  stock shapes under the maps; 0 `LooseSpan`.
+- After: the 4 are certified by `circle_on_arc` (gap 2.0e-8 against reach 1e-5); 0 fall back to
+  `along_ends` in t_booleans, relations or the sweep test (the probe was run before only). t_booleans outcomes are identical; that case's work goes from
+  w=146 to w=138. Relations: 40 + 9 + 13 held, 0 broken, 0 known, unchanged.
+
+**Tests.**
+- Added `crates/scx-make/tests/sweep_solid.rs`
+  `coaxial_sweeps_under_maps_are_their_closed_forms`: the block, cylinder, frustum and slot swept
+  along their axis by 0.5, 3 and -2 axis lengths, under the identity and the wide maps (turned,
+  mirrored, scaled x3 and x0.3, far), against closed-form volume and area (72 cases), within the
+  measure's stated error plus the map's rounding.
+- Added `crates/scx-boolean/src/tests/face_face.rs`
+  `circle_on_arc_is_certified_by_its_gap_and_angles`.
+- No test removed or weakened.
+
+**Open.**
+- `along_ends` stays a sampled check for non-circle pairs (lines along line edges first); a
+  closed form for line-on-segment is the same shape and is the next step.
+- The near-cylinder cone (radii 4 and 4.0001) swept along its axis refuses `Pcurve`/`Classify` at
+  some placements and is wrong by 1e-6 to 1e-5 relative at small scale: MR1f's family
+  (frame-dependent near-tangency); row MR1y (wrong volumes first).
