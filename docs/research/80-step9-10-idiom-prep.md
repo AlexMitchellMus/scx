@@ -12887,3 +12887,40 @@ not plane-round). A Short spoke on a turn that is not plane-line still refuses a
 
 Sources: the pin's `blend_corner/separate_ends` (`has_room`, `Limited`) and its post_foot tests,
 read for reference; 80 BL14i, BL38a and BL38b as built. No outside source was read.
+
+## BL35m as built (12-01)
+
+**Task.** Row BL35m (proposed in 80 BL35j as built): port the pin's `blend_corner::mixed` in scx idiom, with a three-part certificate (each patch's Bézier hull inside the walls' half-spaces and the box, a bound on the G1 defect across its seams, room for the trimmed blends), so the 7 t_fillets calls refused as `blend_rails_cross` build. **This is a first sub-step, handed back at the time box:** the corner's six vertices and the room part of the certificate. Nothing calls it yet, so every call keeps main's outcome.
+
+**What the pin does.** `calc_mixed_vert_geom` (pin `blend/blend_corner/mixed.rs`) places the corner's vertices after both blends are traced: `X` and `V` from the trace; `A` and `B` each as a global curve-surface intersection of one blend's wall rail with the other's rail on `T` swept along `T`'s normal (`rail_wall`, a ruled B-spline reaching `4 (|V X| + 1)`), seeded at `X`; `P` and `Q` as global curve-curve intersections of each wall rail with a segment of the seam's line, keeping the one nearest `V` on the seam's side for `P` and past `V` for `Q`. Which blend is `B1` comes from the ring (`classify_mixed`): the convex one.
+
+**What scx does (`scx_blend::mixed_vertices`).** The same points by the same definitions, in closed form:
+
+- The ring is read from the plan's corner at `V`: two blended edges and one other edge (the seam), `T` their common plane support, each blend's other support its wall. The seam must be a line through `V` along `T`'s normal. A drafted peg's fourth edge beyond the seam is not taken (the plan routes it elsewhere).
+- The rails are the blend faces' own for an analytic round (`geom::analytic_rail`, now `pub(crate)`: the spine's rigid copy through the traced feet, checked against the traced rail within its bound), over each rail's traced run. One implementation of the rail serves both.
+- Every curve the corner reads is then a line, or a circle whose plane is parallel to `T`. Seen along `T`'s normal each is a line or a circle in `T`'s frame, and the pin's swept-rail intersection is exactly a plane crossing of two such views: line-line, line-circle (the stable quadratic) or circle-circle. The crossing is lifted back onto the curve it belongs to, which keeps its height. `P` and `Q` are where each wall rail's view passes through `V`'s view (the seam's line seen end on).
+- Which crossing: `X` must lie inside both rails' runs on `T`; `A` and `B` inside their wall rail's run and ahead of `V` towards `X`; exactly one must remain, else `MixedError::Crossing { point, found }`. `B1` is the blend whose wall rail meets the seam edge (`P` along the seam from `V`), `B2` the one whose rail meets its line past `V`; anything else is `SeamSides`. On the peg `B1` is the convex front blend, as in the pin, for either order of the asked edges.
+- Room (certificate part 3): `X ≠ V`, `X ≠ A`, `A ≠ P`, `X ≠ B`, `B ≠ Q`, each by more than the plan's tolerance, else `NoRoom { point }`.
+
+**Decision (proposed coordinator ruling): closed-form crossings, not the pin's global intersections.**
+
+- For: on every curve kind the corner takes, the swept-rail surface is a plane or a cylinder along `T`'s normal, so the pin's surface intersection reduces to a 2-D crossing with at most two roots, exact up to rounding and with no seed or search. The global intersector's result was still filtered by a nearest-to-`X` choice; here the choice is a stated rule (inside the runs, ahead of `V`), which refuses rather than guesses when two remain.
+- Against: a rail of another kind (a law round's tilted rail, a NURBS round's rail, a circle not parallel to `T`) is refused (`RailNotFlat`, `NotClosedForm`) where the pin would intersect it.
+- Adversarial check: is "ahead of `V` towards `X`" ever wrong? `A` and `B` bound the corner on the walls between the trims and the seam, and both blends leave `V` along the common tangent that points to `X`; a crossing behind `V` lies on the run-out rail's continuation past the vertex (the concave arc's rail runs on past `V` on the cylinder, crossing `y = d` again at `x = 40 + √(16d − d²)`), which is no corner point. Without the rule `B` was not unique on the peg (two inside the run), so the rule is needed, and it was checked against the closed forms below.
+
+**Not built (Open, the rest of BL35m).**
+
+1. The trims: `B1` cut by `B2`'s prism from `X` to `A`, `B2` by `B1`'s from `X` to `B` (for the chamfer an ellipse arc and a hyperbola arc, exact; for rounds a curve of two quadrics, to be fitted with a bound).
+2. The split curve `X–V` in `T` and the faces `L (X, A, P, V)` and `U (X, V, Q, B)`: scx-make's `coons` gives the chamfer's G0 patches with certified side bounds; for rounds, `n_sided_tangent`'s neighbour tangency certificate (`OuterJoin`) is the G1 bound across the seams (certificate part 2).
+3. Certificate part 1: each patch's Bézier hull inside the walls' half-spaces and the unblended box.
+4. Insert: one constructor for the six-vertex corner (seven edges, the seam split at `P`, a new edge `V–Q` on `F2`, `T` trimmed at `X`), then route `CornerRoute::RailsCross` to it.
+5. The rounds' far end: on the peg `faces` refuses the concave round's other end (vertex `(40, 16, 10)`, `RibNeedsGeneral`, row BL7n) for r2, so the rounds' calls need that end too before they can build.
+
+**Tests.** Added `crates/scx-blend/tests/mixed_vertices.rs`:
+
+- `the_peg_s_mixed_corner_has_its_six_vertices_in_closed_form`: on the tangent peg, chamfer d2 and rounds r2, r5, r7, with the edges asked in either order, `B1` is the front edge and the six vertices are their closed forms (`X = V + (−√(32d), d, 0)`, `A = V + (−√(d² + 16d), 0, −d)`, `B = V + (−√(16d − d²), d, d)`, `P, Q = V ∓ (0, 0, d)`) to 1e-9.
+- `a_corner_that_is_not_mixed_is_refused_by_name`: a single blended edge's corner is `mixed_not_mixed`, `Unsupported`.
+
+No test was changed or removed.
+
+**Work.** No existing path calls the new code, so no work is added to any call. `mixed_vertices` costs two analytic rails per blend (each checked at the geom's `CHECKS` stations), four plane crossings (at most one square root each) and up to six curve inversions in closed form.
