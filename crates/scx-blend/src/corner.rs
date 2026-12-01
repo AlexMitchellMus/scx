@@ -80,6 +80,10 @@ pub enum TurnKind {
     /// The two rounds meet on their bisector plane; two chords or chamfers, on the line their
     /// planes meet in (row `BL15`).
     Mitre,
+    /// The two rounds end apart, each on its own free cap square to its edge, the caps
+    /// meeting on the one edge their supports share at the vertex: an opening in their
+    /// shared floor starts at the vertex (row `BL38b`, the pin's separate ends).
+    Apart,
 }
 
 /// How three or more chords or chamfers meeting at a corner are built (rows `BL15`,
@@ -387,7 +391,19 @@ pub fn classify(
                 CornerRoute::Unsupported { event, row: "BL12" }
             }
         }
-        CornerKind::Turn => closed(CornerEvent::Turn(TurnKind::Mitre), 1),
+        // two rounds that end apart, each on its own free cap (row BL38b): only where no
+        // closed form takes the turn, as a crowded one
+        CornerKind::Turn => match closed(CornerEvent::Turn(TurnKind::Mitre), 1) {
+            CornerRoute::ViaSetback {
+                why: SetbackWhy::Crowded,
+                ..
+            } if blended.iter().all(|&e| ball_round(plan, asks, e))
+                && crate::free_cap::two_caps(body, plan, v).is_some() =>
+            {
+                CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
+            }
+            route => route,
+        },
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
         CornerKind::Meet { bend: Some(_) } if all_chords(plan, asks, blended) => {
             chord_corner(body, plan, asks, corner, opts)
@@ -1192,6 +1208,8 @@ const APEX: f64 = 1e-9;
 #[derive(Debug, Clone)]
 pub(crate) struct Cap {
     pub(crate) vertex: VertexId,
+    /// The round's edge.
+    pub(crate) edge: EdgeId,
     pub(crate) point: Point3,
     /// The spokes, in the run's support order.
     pub(crate) spokes: [Spoke; 2],
@@ -1207,6 +1225,45 @@ pub(crate) struct Cap {
 /// it: a held cap, research 80 `BL10` Open), or runs through the foot but is no line or ends
 /// short of it.
 pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
+    cap_by(body, plan, v, e, Next::One)
+}
+
+/// How a cap's spoke finds its support's next edge at the vertex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// The support's one edge at the vertex besides the round's (row `BL10`).
+    One,
+    /// The edge beside the round's in the support's loop at the vertex: the edge that
+    /// bounds the same sector of the support there, where the support passes through the
+    /// vertex more than once (row `BL38b`).
+    InLoop,
+}
+
+/// The edge beside `e` in `face`'s loop at `v`; `None` where `e` is used other than once in
+/// the face or its use does not end at `v` on one side only.
+fn in_loop(body: &Brep, face: FaceId, v: VertexId, e: EdgeId) -> Option<EdgeId> {
+    let f = body.face(face)?;
+    let mut found = f
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter(|u| u.record().edge == e);
+    let u = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let at_end = u.end().id() == v;
+    let at_start = u.start().id() == v;
+    let beside = match (at_start, at_end) {
+        (false, true) => u.next(),
+        (true, false) => u.prev(),
+        _ => return None,
+    };
+    let id = beside.record().edge;
+    (id != e).then_some(id)
+}
+
+/// [`cap`], the spokes' next edges found as `next` says.
+pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Next) -> Option<Cap> {
     let tol = body.resolution().approx().mm();
     let run = planned_of(plan, e)?
         .trace()?
@@ -1237,14 +1294,17 @@ pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Ca
         let foot = s.surface().point(s.rail().point(t));
         let w = foot - point;
         let d = w.length();
-        let on: Vec<EdgeId> = others
-            .iter()
-            .copied()
-            .filter(|&x| {
-                body.edge(x)
-                    .is_some_and(|g| g.fins().any(|f| f.face == face))
-            })
-            .collect();
+        let on: Vec<EdgeId> = match next {
+            Next::One => others
+                .iter()
+                .copied()
+                .filter(|&x| {
+                    body.edge(x)
+                        .is_some_and(|g| g.fins().any(|f| f.face == face))
+                })
+                .collect(),
+            Next::InLoop => in_loop(body, face, v, e).into_iter().collect(),
+        };
         let [next] = on.as_slice() else {
             return None;
         };
@@ -1299,6 +1359,7 @@ pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Ca
     };
     Some(Cap {
         vertex: v,
+        edge: e,
         point,
         spokes,
         plane: Surface::Plane(Plane::new(frame)),
