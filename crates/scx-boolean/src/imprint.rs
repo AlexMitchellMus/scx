@@ -761,6 +761,59 @@ impl Build<'_> {
         Ok(out)
     }
 
+    /// `e` for `side`'s face `f` (record `rec`, cut by `cuts`), or, where `e` is a trace or
+    /// fit defect and the face meets a NURBS curve the operands carry, a refusal by name: at
+    /// a NURBS edge bounding the face, else at the face when a traced section cuts it and an
+    /// operand has a NURBS edge. Before `edge_foot`'s search such calls stopped at that
+    /// operand's NURBS edge (80 `BO23h` as built); how imprint reads a NURBS rim or a cut
+    /// beside one there is not yet settled. Runs on the error path only.
+    fn on_rim(
+        &self,
+        e: BooleanError,
+        side: Side,
+        f: FaceId,
+        rec: &FaceRecord,
+        cuts: &[EdgeId],
+    ) -> BooleanError {
+        if !matches!(
+            e,
+            BooleanError::Defect(BooleanDefect::Trace { .. } | BooleanDefect::Loops { .. })
+        ) {
+            return e;
+        }
+        let nurbs = |s: &EdgeShape| {
+            matches!(
+                s,
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(_),
+                    ..
+                }
+            )
+        };
+        let operand = side.operand();
+        let refuse = |at| BooleanError::Unsupported(BooleanUnsupported::Nurbs { operand, at });
+        if let Some(u) = rec.loops.iter().flat_map(|l| &l.uses).find(|u| {
+            self.ops
+                .of(side)
+                .edge(u.edge)
+                .is_some_and(|x| nurbs(x.shape()))
+        }) {
+            return refuse(Entity::Edge(u.edge));
+        }
+        let traced_cut = cuts.iter().any(|&c| {
+            self.draft
+                .edge(c)
+                .is_some_and(|v| nurbs(&v.geometry().shape))
+        });
+        let nurbs_operand = [Side::A, Side::B]
+            .iter()
+            .any(|&s| self.ops.of(s).edges().any(|x| nurbs(x.shape())));
+        if traced_cut && nurbs_operand {
+            return refuse(Entity::Face(f));
+        }
+        e
+    }
+
     /// Imprints `side`'s face `f`.
     fn face(
         &mut self,
@@ -840,7 +893,9 @@ impl Build<'_> {
                 let (lr, fitted) = self
                     .draft
                     .fitted_loops(view.surface(), &seq, &given, &self.doc, budget, stop)
-                    .map_err(|e| self.loops_error(&e, operand, f))?;
+                    .map_err(|e| {
+                        self.on_rim(self.loops_error(&e, operand, f), side, f, rec, &cuts)
+                    })?;
                 certified(&fitted, operand, f)?;
                 lr
             } else {
@@ -882,7 +937,8 @@ impl Build<'_> {
                 f,
                 budget,
                 stop,
-            )?
+            )
+            .map_err(|e| self.on_rim(e, side, f, rec, &cuts))?
         };
         let surface = view.surface().clone();
         let mut ids = Vec::with_capacity(written.len());

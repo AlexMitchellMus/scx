@@ -1687,6 +1687,8 @@ cells, interval Newton) took 20-115 ms per solve; this one 150-500 µs. The midd
 from 260 µs to 55 µs per call with Illinois in place of bisection.
 
 **Open.**
+- Before ready (wip): scx-offset `ec1_probe::coiled_wire_cut_from_a_shaft_end` expects a Nurbs refusal for cutting a coiled wire from a shaft end. It now builds: a valid solid of volume 413.828384965, which is the shaft less exactly the tube's volume. The tube touches the shaft's end face at yc0 = -9.5, so whether this body is correct is not yet settled. Until it is, the test is left as it was and fails.
+- The full nextest needs a rerun. The run of scx-boolean, scx-difftest and scx-offset was stopped near its end; its only failures were the two ec1_probe cases, and the equal-bore case now passes. scx-ssi and scx-boolean passed earlier (643/643).
 1. Uniqueness of the root rests on `I` falling in `w`; a proof (or a certified sign of `I'` over
    the bracket) would close it. The tests check the slope's sign along the range.
 2. The integrand's interval evaluation leaves about `2e-14` relative; a centred form would
@@ -12447,3 +12449,59 @@ whose near side is the loose one (which `bend_over` does not cover) is found and
 - 2891's tangent branch: a vertex error of 1e-5 is the coincidence itself, so no refinement of
   spans closes it. It needs a sharper tangent foot.
 - The edge-foot wall (BO23e-b, held) stands in front of all 42 calls on main.
+
+## BO23h as built (12-01)
+
+**Survey on main.** These are the t_booleans outcomes on main:
+
+| Outcome | Calls | Cause |
+|---|---|---|
+| built truth+pin | 191 | |
+| unsupported nurbs | 99 | 98 stop at an edge: `edge_foot` refuses every NURBS edge whose control hull lies within reach (the edge-foot wall). 1 stops at a face: 4829#6, face 2 of operand 0. |
+| built pin | 41 | |
+| built unchecked | 18 | |
+| unsupported ssi_pair | 6 | 2992#111: Cylinder/Nurbs, Uncertified. The two fillet "three-edges" and "g2-corner" #6 calls: Nurbs/Plane, Uncertified. 3897#6: Cylinder/Torus, Unresolved (size 6.7e-6). 1615#6: Nurbs/Nurbs, Unresolved (size 6.7e-6). 1753#6: Cone/Cylinder, Uncertified. |
+| built truth | 3 | |
+| non_manifold | 2 | 1649#6 and fillets/20421#8 |
+| other | 3 | 20390#11 Defect(Seeds); pocket-grazing#9 Defect(Trace); one operand refusal |
+
+2891, 4092 and 4683#6 also sit behind the wall on main.
+
+**What the pin does.** It projects a point onto any curve by Newton iteration from samples. So it never refuses at an edge foot.
+
+**What was built.**
+
+1. `edge_foot` runs the certified Bézier-piece search `Curve::invert_within` (research 77 RY4), as scx-bodyq's edge foot already does. It is charged to the call's budget and polled against its stop. The pin's Newton iteration was not kept, because it is uncertified: it can miss a nearer foot.
+   - A NURBS foot farther than `reach` proves the point clear of the edge.
+   - A NURBS foot within `reach` is still refused as `Unsupported::Nurbs` at the edge.
+   - The rule lives once, in `edge_foot`, for all five callers: `ve` and `boundary_near` in contact, `place` and `spread_end` in faceface, and `merged` in imprint_curves.
+2. Imprint now refuses by name a face whose pieces fail to trace or fit when a NURBS curve bounds or cuts that face. This covers `Defect(Trace)` and `Defect(Loops)` only.
+   - If a NURBS edge bounds the face, the refusal is `Unsupported::Nurbs` at that edge.
+   - If a traced section cuts the face and an operand has a NURBS edge, it is `Unsupported::Nurbs` at the face. Without that operand condition, scx-offset's ec1_probe equal-bore case at a 1e-3 miss, an analytic pair, turned from Loops into nurbs. So the condition stays.
+   - The check runs on the error path only.
+   - The cause is conservative. Before the search such a call stopped at the rim, and how imprint reads a NURBS rim or cut there is not settled.
+   - Only failing paths change. On the 253 calls that build on both main and the branch, the budget work is identical (1,793,640 units).
+
+**Why a foot within reach stays refused.** With the full lift, which also returns feet within reach, 75 calls built. But it broke two things:
+- Six calls ended worse than main: ladder/06-threads 017, 023, 027 and 028, and sweeps/968-90deg, all imprint_loops; and threads/4726, imprint_trace.
+- The algebra torus cases broke (11 cases: Loops, NoVolume, ~1e-9 volume diffs).
+
+In those algebra cases only the `place` site fired. Contacts and boundary samples on a traced edge are not yet read correctly by imprint.
+
+**Results, branch against main.** 48 rows were re-blessed in `booleans_count.txt`:
+- 44 go from nurbs to built truth+pin. These are booleans 4008 and 4505; ladder/06-threads 001-016, 019, 020, 022, 025 and 026; ladder/11 004-housing; plastic cov-plastic-assign-rule-drafts-the-boss; sweeps 3156, 4008, 4708, 793-coil-cut-by-a-box#6 and 968-60deg; and threads 1250, 1395, 1995, 2038 (both), 2193, 2209 (both), 2406, 2526, 2822, 3311, 3952 and 4149.
+- 3 go from nurbs to built pin: 4879#6 and 793-coil-split#6 and #13.
+- 4683#6 goes from nurbs to ssi_pair, a named refusal.
+- 968-90deg#6 stays at nurbs. It is now refused by the imprint rim rule (operand 1, face 0, whose pcurve fit jumps at 5e-6 on edge 9).
+- 4726#6 stays at nurbs. It is now refused at face 1 of operand 0, where traced sections cut the face and its trace fails. Every NURBS foot the search found there was clear by at least 1.5e-2 (reach 1e-5).
+
+No other row moved. No tolerance was raised. The 11 algebra torus cases and the crossfire ops case keep their outcomes. No test was added, changed or removed: the corpus rows are the tests.
+
+**Work.** instructions:u for t_booleans, main against the branch, back to back on one pinned core:
+- Whole corpus: 6.03e12 on main, 16.6e9 per call (363 calls). The branch is 1.78e13 (49e9 per call): the 47 newly built calls now do their full work instead of stopping at the wall.
+- Calls whose outcome is unchanged add no budget work (above). The fillets subset (26 calls, none moved) runs 741,310,545 instructions on main and 741,316,118 on the branch (+0.0008 %).
+
+**Open.**
+- Why 968-90deg's pcurve fit jumps and 4726's trace fails, now that the wall is lifted.
+- Reading points within reach of a NURBS edge (the full lift's +28 calls).
+- 4683#6's Cylinder/Nurbs pair.
