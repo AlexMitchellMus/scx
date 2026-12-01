@@ -14633,3 +14633,41 @@ became `a_closed_round_at_a_tangent_cliff_builds_to_its_truth`. It is the scx fo
 round, so it is now held to that case's hand-derived volume, to 1e-5 mm^3, and the body must
 check sound. This is on purpose: the refusal it pinned is the one this row lifts. No test is
 removed or weakened.
+
+**Cost** (instructions:u, whole case filtered, one pinned core, main 4e8cd095 against the
+branch; two runs each, which agreed to 1e-6):
+
+| case | main | branch | change |
+|---|---|---|---|
+| 2708 (now built) | 2.48e10 | 1.66e11 | +1.41e11 |
+| every-block curvature (now built) | 1.64e10 | 5.82e10 | +4.18e10 |
+| report-concave pair (now built) | 2.73e10 | 3.35e10 | +6.1e9 |
+| 12060 round (now built) | 1.34e9 | 4.25e9 | +2.9e9 |
+| every-block tangent (now built) | 1.21e9 | 2.86e9 | +1.7e9 |
+| report-bar-top (now built) | 9.07e8 | 2.37e9 | +1.5e9 |
+| report-peg-step (now built) | 1.20e9 | 2.67e9 | +1.5e9 |
+| cov-junction (refused) | 1.655e10 | 1.697e10 | +4.2e8 (+2.5%) |
+| 4143 (refused) | 1.322e11 | 1.326e11 | +4.1e8 (+0.3%) |
+| 16654 tube-joint (refused) | 3.319e10 | 3.327e10 | +8.5e7 (+0.3%) |
+| chamfer-slot (refused) | 4.910e9 | 4.911e9 | +1.0e6 |
+| 1207 bar-top-and-boss (refused) | 5.264e9 | 5.246e9 | -1.7e7 |
+
+No new build is over 3e11. Three refusals cost more because the net march now runs before it
+is refused: cov-junction by 2.5%, which is its march and the box check; 4143 and 16654 by
+0.3%.
+
+**Checks.**
+- fmt: clean.
+- clippy -p scx-blend -p scx-num -p scx-record -p scx-difftest --all-targets -D warnings:
+  clean.
+- xtask lint: passed.
+- nextest of scx-blend, scx-num and scx-record: 819 passed.
+- Full nextest of scx-difftest: 568 passed.
+- wasm32-wasip1 tests of scx-num, scx-algo and scx-nurbs: 162, 246 and 94 passed.
+- `xtask sampled-ledger`: 3 sites, 14 cases.
+- Re-blessed by hand: the 8 rows above.
+
+Sources: the pin's `tangent_end_rib.rs` and `two_pnts_intersection`, and Patrikalakis-Maekawa
+§5.8.2 on marching near tangential intersections, where a step across a singular point jumps
+branches.
+
