@@ -8283,3 +8283,59 @@ Step 1 of row BL56b: the variable-radius round is named on the request. The enve
 - scx-record round-trips a rolling-ball law through `ball_law`.
 
 **Next (BL56b step 2).** `ExactRound::Cone` for a plane-plane linear law, then the characteristic circle in the net (see "BL56 as built", Open).
+
+## BL54a as built (12-01)
+
+Row BL54a: chamfers on curved supports take the pin's fixed offsets.
+
+### What the pin does
+
+- Each chamfered edge is measured at its middle. An edge between two planes keeps its own wedge.
+- Any other edge takes the wedge of its chain's edges between planes (the planar anchor), counting only edges of the same chain and size.
+  - If those planar wedges differ by more than the rounding of a measured angle (64 eps / sin w), the edge keeps its own wedge and is marked conflicting.
+  - With no planar edge, it takes the narrowest wedge of the chain.
+- The sizes are turned into offsets once, at that wedge, and the chamfer is traced as an offset round.
+- Held (stationwise) setbacks are used only where the planar wedges conflict and the sizes are uniform equal distances.
+
+### What landed
+
+- `chain::measure_chain` reads each link at its middle once and gives its reading, its chain wedge and whether it conflicts. It is the pin's rule rewritten over scx's chain, with no extra budget beyond the reading `run` already made.
+- `trace::run` uses that reading, turns the sizes into offsets at the chain wedge, and keeps held setbacks only when the link conflicts or the setbacks are unequal. The BL54 check (`trace_leaves_wedge`) still guards every held run.
+- One implementation per case:
+  - equal setbacks without a conflict: fixed offsets;
+  - unequal setbacks: held until BL54b (fixed offsets fold there, see below);
+  - conflicting planar wedges: held, the pin's stationwise case.
+
+### Decision: unequal sizes stay held until BL54b
+
+- For: the tilted bar (wedge 70 to 110 degrees, sizes 1.0 and 0.6, measured at 70) folds under fixed offsets; its second setback is about -0.014 at 110. The pin avoids that with `unfolded_wedge`, which is BL54b. Without it, fixed offsets would build a folded chamfer there.
+- Against: unequal chamfers on curved supports still differ from the pin until BL54b.
+- Adversarial check: "the middle measure depends on the seam of a closed single-edge rim, so the chamfer changes with where the seam lies." True for the pin as well: it measures at the parameter middle. Matching the pin keeps the same bodies as the reference; no corpus count changed with it. A seam-free measure (the narrowest wedge over the whole edge) would differ from the pin and needs a truth case to justify it. Recorded as Open.
+
+### Deliberate test change
+
+- BL17c's tilted-bar test for equal sizes now expects fixed offsets: `an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies` (tests/size.rs) checks a constant offset section whose setbacks drift with the wedge (most minus least above 1e-2). It replaces the held-setback expectation for equal sizes on purpose.
+- `a_chamfer_holds_its_setbacks_where_the_wedge_varies` (unequal sizes) is unchanged and now says why: until BL54b.
+
+### Outcome changes
+
+- t_fillets counts, t_blend_replay counts: unchanged.
+- One refusal changes its cause: `chamfer-slot-back-wall-across-a-rounded-groove-0-4#25` was unsupported at `BL16: blend_unrolled Chain`, now unsupported at `plan_trace trace_station` (edge 23, plane against the groove cylinder: the station at t = -0.253 is not proved, residual 0.069). The same failure appears with the edge's own wedge (offset 0.932) instead of the anchor (0.966), so it is the station proof of an offset round at this size, not the wedge choice. The round of r 0.9 on the same edge traces. It stays unsupported, as before; the pin builds it.
+- 14283 (equal, truth V 740832.7227): now traced with fixed offsets; still unsupported at `trace_tangent_end` (edge 17's faces meet tangentially at its end). It needs BL52b's tangent-end endgame.
+- 2893-elliptical (unequal 2-distance): stays held (BL54b) and still fails at `blend_trim`.
+- bbench chamfer: 27 built and 1 scx, row for row as before.
+
+### Work counts
+
+- `measure_chain` replaces the per-run middle reading (same count) and adds one `decide_sides` per link (no budget, no iteration). No added work on held runs.
+
+### Checks
+
+- fmt, `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean.
+- Full unfiltered nextest of scx-blend: 234 of 234 pass (1 skipped).
+
+### Open
+
+- BL54b: `unfolded_wedge` for unequal sizes, then 2893-elliptical's blend_trim.
+- The station proof on the rounded-groove chamfer (above).
+- Seam dependence of the middle measure on closed single-edge rims (pin convention).
