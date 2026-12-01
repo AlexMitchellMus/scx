@@ -83,7 +83,7 @@ pub fn regen(name: &str) -> String {
 /// One record file.
 pub struct Pins {
     /// The recorder's name for this file (what [`regen`] takes).
-    name: &'static str,
+    name: String,
     path: String,
     header: String,
     /// The file's rows; when recording in full, none.
@@ -106,14 +106,14 @@ fn parse(text: &str) -> (Option<&str>, BTreeMap<String, String>) {
 impl Pins {
     /// Opens the record `file` (a name under [`DIR`]) of recorder `name`, whose pin driver
     /// lives in `drivers` (see [`driver_hash`]).
-    pub fn open(name: &'static str, file: &str, drivers: &[&str]) -> Self {
+    pub fn open(name: &str, file: &str, drivers: &[&str]) -> Self {
         let path = format!("{DIR}{file}");
         let header = format!("# pin {PIN} driver {:016x}", driver_hash(drivers));
         let text = std::fs::read_to_string(&path).ok();
         let (head, rows) = text.as_deref().map(parse).unwrap_or_default();
         let head = head.unwrap_or("(none)").to_owned();
         let pins = Self {
-            name,
+            name: name.to_owned(),
             path,
             header,
             rows,
@@ -148,9 +148,14 @@ impl Pins {
                 "the pin record {}: {why} (`{head}`, now `{}`): regenerate it with `{}`",
                 pins.path,
                 pins.header,
-                regen(name)
+                regen(&pins.name)
             );
         }
+    }
+
+    /// Whether the record holds case `name` (with any inputs).
+    pub fn has(&self, name: &str) -> bool {
+        self.rows.contains_key(&esc(name))
     }
 
     /// The recorded answer to case `name` whose inputs hash to `inputs`, decoded by `dec`.
@@ -163,7 +168,7 @@ impl Pins {
         dec: impl FnOnce(&mut Dec<'_>) -> Result<T, String>,
     ) -> T {
         let path = &self.path;
-        let redo = format!("regenerate it with `{}`", regen(self.name));
+        let redo = format!("regenerate it with `{}`", regen(&self.name));
         let Some(row) = self.rows.get(&esc(name)) else {
             panic!("case {name} is not in the pin record {path}: {redo}");
         };
