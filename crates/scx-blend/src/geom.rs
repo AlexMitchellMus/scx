@@ -804,7 +804,7 @@ pub(crate) fn chain_faces(
     for s in planned.seams() {
         stop.check()?;
         budget.charge(1)?;
-        let piece = roll_on_run(body, runs, s, tol, budget, stop)?;
+        let piece = roll_on_run(body, runs, planned.rolled(), s, tol, budget, stop)?;
         let seams = planned.seam_ends(s.piece);
         out.push(face(
             body,
@@ -827,6 +827,7 @@ pub(crate) fn chain_faces(
 fn roll_on_run(
     body: &Brep,
     runs: &[Run],
+    rolled: &[Run],
     s: &Seam,
     tol: f64,
     budget: &mut Budget,
@@ -837,6 +838,12 @@ fn roll_on_run(
         crate::TraceError::Stopped => GeomError::Stopped,
         cause => GeomError::RollOn { cause },
     };
+    if let Some(i) = s.traced {
+        return rolled
+            .get(i)
+            .cloned()
+            .ok_or(GeomError::Empty { edge: s.boundary });
+    }
     let (Some(run), Some(next)) = (runs.get(s.run), runs.get(s.next)) else {
         return Err(GeomError::Empty { edge: s.boundary });
     };

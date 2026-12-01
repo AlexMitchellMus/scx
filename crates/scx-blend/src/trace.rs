@@ -33,8 +33,11 @@ use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::size::{Chamfer, Size, SizeError};
 
+mod neighbour;
 mod roll_on;
-pub(crate) use roll_on::{Crossing, next_of as roll_on_next, piece as roll_on_piece};
+pub(crate) use roll_on::{
+    Crossing, chained as roll_on_chained, next_of as roll_on_next, piece as roll_on_piece,
+};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -288,7 +291,71 @@ pub fn trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
-    traced(body, chain, size, section, tolerance, &[], budget, stop)
+    traced(
+        body,
+        chain,
+        size,
+        section,
+        tolerance,
+        &[],
+        false,
+        budget,
+        stop,
+    )
+}
+
+/// Row `BL16u`: [`trace`], with a link whose foot is off its face from the start (where
+/// [`trace`] refuses [`TraceError::StartsOutside`]) traced on a smooth neighbour of that face
+/// instead, the first in the face's loop order whose run starts on its face and marches. The
+/// insert does not splice such a run yet, so [`crate::blend`] plans with [`trace`].
+///
+/// # Errors
+///
+/// [`trace`]'s.
+pub fn trace_across_seams(
+    body: &Brep,
+    chain: &Chain,
+    size: Size,
+    section: Section,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    traced(
+        body,
+        chain,
+        size,
+        section,
+        tolerance,
+        &[],
+        true,
+        budget,
+        stop,
+    )
+}
+
+/// [`trace_across_seams`], and whether a run was traced off its edge's own faces before it
+/// ended.
+pub(crate) fn trace_tried(
+    body: &Brep,
+    chain: &Chain,
+    size: Size,
+    section: Section,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> (Result<Trace, TraceError>, bool) {
+    traced_off(
+        body,
+        chain,
+        size,
+        section,
+        tolerance,
+        &[],
+        true,
+        budget,
+        stop,
+    )
 }
 
 /// Row `BL16r`: [`trace`] with every rail on a face of `past` marched on its support
@@ -319,7 +386,9 @@ pub fn trace_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
-    traced(body, chain, size, section, tolerance, past, budget, stop)
+    traced(
+        body, chain, size, section, tolerance, past, true, budget, stop,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -330,6 +399,47 @@ fn traced(
     section: Section,
     tolerance: Length,
     past: &[FaceId],
+    neighbours: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    traced_off(
+        body, chain, size, section, tolerance, past, neighbours, budget, stop,
+    )
+    .0
+}
+
+/// [`traced`], and whether a run was traced off its edge's own faces (row `BL16u`) before
+/// it ended, with a trace or a refusal.
+#[allow(clippy::too_many_arguments)]
+fn traced_off(
+    body: &Brep,
+    chain: &Chain,
+    size: Size,
+    section: Section,
+    tolerance: Length,
+    past: &[FaceId],
+    neighbours: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> (Result<Trace, TraceError>, bool) {
+    let mut off = false;
+    let trace = trace_links(
+        body, chain, size, section, tolerance, past, neighbours, &mut off, budget, stop,
+    );
+    (trace, off)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn trace_links(
+    body: &Brep,
+    chain: &Chain,
+    size: Size,
+    section: Section,
+    tolerance: Length,
+    past: &[FaceId],
+    neighbours: bool,
+    off: &mut bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
@@ -366,7 +476,7 @@ fn traced(
         } else {
             [edge_of(next), edge_of(prev)]
         };
-        runs.push(run(
+        let r = run(
             body,
             link.edge(),
             m,
@@ -376,9 +486,12 @@ fn traced(
             section,
             tolerance.mm(),
             past,
+            neighbours,
             budget,
             stop,
-        )?);
+        )?;
+        *off |= !r.faces().iter().all(|f| edge.fins().any(|x| x.face == *f));
+        runs.push(r);
     }
     Ok(Trace { runs })
 }
@@ -508,6 +621,7 @@ fn run(
     section: Section,
     tol: f64,
     past: &[FaceId],
+    neighbours: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Run, TraceError> {
@@ -570,6 +684,7 @@ fn run(
     let reach = 2.0 * d_hi + r_hi;
 
     let mut seeds = [Point2::ORIGIN; 2];
+    let mut nears = [reading.p; 2];
     let mut supports = Vec::with_capacity(2);
     for (k, face_id) in reading.faces.iter().enumerate() {
         let face = body
@@ -595,8 +710,9 @@ fn run(
             })?
             .foot()
             .at;
-        if let Some(slot) = seeds.get_mut(k) {
+        if let (Some(slot), Some(n)) = (seeds.get_mut(k), nears.get_mut(k)) {
             *slot = seed;
+            *n = near;
         }
         let side = sides.get(k).copied().unwrap_or(Side::Front);
         supports.push(Support::new(Arc::new(s.clone()), side, placeholder(seed)?));
@@ -718,7 +834,7 @@ fn run(
             stop,
         )
     };
-    match go(&tracer, budget) {
+    let traced = match go(&tracer, budget) {
         Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) if ring => {
             let spine = centre_spine(
                 curve,
@@ -739,7 +855,40 @@ fn run(
             go(&Tracer { blend, ..tracer }, budget).map_err(|_| first)
         }
         r => r,
+    };
+    // a foot off its face at the first station may lie on a smooth neighbour of that face
+    // the whole length of the link (row BL16u, [`neighbour`])
+    let slots: &[usize] = match &traced {
+        Err(TraceError::StartsOutside { face, .. }) if reading.faces.first() == Some(face) => &[0],
+        Err(TraceError::StartsOutside { .. }) => &[1],
+        Err(TraceError::Station { .. }) => &[0, 1],
+        _ => &[],
+    };
+    if !neighbours
+        || slots.is_empty()
+        || true_feet.is_some()
+        || law.is_some()
+        || tracer.past != [false; 2]
+    {
+        return traced;
     }
+    let start = neighbour::Start {
+        reading: &reading,
+        tm,
+        seeds,
+        near: nears,
+        lims,
+        reach,
+        joins,
+        size,
+        section,
+    };
+    for &k in slots {
+        if let Some(run) = neighbour::on_neighbour(&tracer, &start, k, budget, stop)? {
+            return Ok(run);
+        }
+    }
+    traced
 }
 
 /// The march of `tracer`'s blend both ways from its first station at `tm` to `lims` (or the

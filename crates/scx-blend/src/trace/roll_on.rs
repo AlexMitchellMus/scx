@@ -14,11 +14,14 @@
 //! is not the run's ball at the crossing, or whose march leaves a face or runs out before the
 //! join, is not built, and the plan refuses the call by name ([`TraceError::RollOn`]).
 
+use std::sync::Arc;
+
+use super::neighbour::side_across;
 use super::{FOCAL, Run, TraceEnd, Tracer, curvature_toward, placeholder};
-use scx_brep::{Brep, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
-use scx_surface::blend::{Blend, RailSpan, Support, rail_curve};
+use scx_surface::blend::{Blend, RailSpan, Side, Support, rail_curve};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -31,6 +34,8 @@ pub(crate) struct Crossing {
     pub(crate) end: usize,
     pub(crate) vertex: VertexId,
     pub(crate) onto: FaceId,
+    /// The rail that crosses: its support is the one swapped for the round's.
+    pub(crate) rail: usize,
 }
 
 /// The piece of `run` past its smooth crossing `at`, on the supports of `next` (the chain's
@@ -55,7 +60,6 @@ pub(crate) fn piece(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Run>, TraceError> {
-    let e = run.edge();
     // the shared face keeps its slot; the other slot's support is the round's, as `next`
     // holds it
     let Some(keep) = (0..2).find(|&j| next.faces().contains(pick(&run.faces(), j))) else {
@@ -66,12 +70,47 @@ pub(crate) fn piece(
         return Ok(None);
     };
     let kept = *pick(&run.faces(), keep);
-    // the run's rail on the shared face runs on to the join: the ball crosses there whole
-    let joined = TraceEnd::Join { vertex: at.vertex };
-    if pick(&run.ends(), keep).get(at.end) != Some(&joined) {
+    if *pick(&run.faces(), swap) == at.onto || *pick(&next.faces(), 1 - n) != kept {
         return Ok(None);
     }
-    if *pick(&run.faces(), swap) == at.onto || *pick(&next.faces(), 1 - n) != kept {
+    let round = pick(next.blend().supports(), n);
+    match march_piece(body, run, at, swap, round.side(), tol, scale, budget, stop)? {
+        Some(p) if p.whole => Ok(Some(p.run)),
+        _ => Ok(None),
+    }
+}
+
+/// A piece of a roll-on as marched: whole where both rails reach the join on their faces,
+/// else its rolled-on rail leaves its face first (at a [`TraceEnd::Boundary`]), the kept
+/// rail reaching the join.
+pub(crate) struct Marched {
+    pub(crate) run: Run,
+    pub(crate) whole: bool,
+}
+
+/// The piece of `run` past `at` with slot `swap`'s support swapped for the face `at.onto`'s
+/// surface on `side`, marched to the join (the module docs). `None` where it is not a
+/// roll-on piece: `run`'s kept rail does not run on to the join, the first ball is not the
+/// run's, a foot starts off its face, or the march leaves the faces otherwise than by the
+/// rolled-on rail alone.
+#[allow(clippy::too_many_arguments)]
+fn march_piece(
+    body: &Brep,
+    run: &Run,
+    at: Crossing,
+    swap: usize,
+    side: Side,
+    tol: f64,
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Marched>, TraceError> {
+    let e = run.edge();
+    let keep = 1 - swap;
+    let kept = *pick(&run.faces(), keep);
+    // the run's rail on the shared face runs on to the join: the ball crosses there whole
+    let joined = TraceEnd::Join { vertex: at.vertex };
+    if pick(&run.ends(), keep).get(at.end) != Some(&joined) || kept == at.onto {
         return Ok(None);
     }
     let faces = if keep == 0 {
@@ -114,23 +153,24 @@ pub(crate) fn piece(
     } else {
         [inv.foot().at, kept_uv]
     };
-    let (kept_s, round_s) = (pick(own.supports(), keep), pick(next.blend().supports(), n));
-    let (a, b) = if keep == 0 {
-        (kept_s, round_s)
+    let kept_s = pick(own.supports(), keep);
+    let round_s = Support::new(
+        Arc::new(round.surface().clone()),
+        side,
+        placeholder(*pick(&seeds, swap))?,
+    );
+    let kept_s = Support::new(
+        kept_s.shared().clone(),
+        kept_s.side(),
+        placeholder(kept_uv)?,
+    );
+    let pair = if keep == 0 {
+        [kept_s, round_s]
     } else {
-        (round_s, kept_s)
+        [round_s, kept_s]
     };
-    let [u0, u1] = seeds;
-    let blend = Blend::new(
-        [
-            Support::new(a.shared().clone(), a.side(), placeholder(u0)?),
-            Support::new(b.shared().clone(), b.side(), placeholder(u1)?),
-        ],
-        own.spine().clone(),
-        own.size(),
-        own.section(),
-    )
-    .map_err(|cause| TraceError::Blend { cause })?;
+    let blend = Blend::new(pair, own.spine().clone(), own.size(), own.section())
+        .map_err(|cause| TraceError::Blend { cause })?;
     let tracer = Tracer {
         body,
         edge: e,
@@ -174,7 +214,9 @@ pub(crate) fn piece(
                 fits: 1.0 / kk,
             });
         }
-        if tracer.point_side(k, uv)? == UvSide::Outside {
+        // the rolled-on foot is the run's at its certified crossing, on the seam: it may read
+        // just off the round there, and the march decides whether it runs on onto it
+        if k != swap && tracer.point_side(k, uv)? == UvSide::Outside {
             return Ok(None);
         }
     }
@@ -184,28 +226,49 @@ pub(crate) fn piece(
         .rail_knot(&first)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
     let leg = tracer.march(&k0, dir, limit, Some(at.vertex), budget, stop)?;
-    // both rails reach the join on their faces: the piece ends on the next link's section
-    if leg.out || leg.reached != limit || leg.exits.iter().any(Option::is_some) {
+    // the kept rail reaches the join on its face; the rolled-on rail does too (a whole
+    // piece), or leaves its face first (a piece that rolls on again, row BL16u)
+    if leg.out || leg.reached != limit || pick(&leg.exits, keep).is_some() {
         return Ok(None);
     }
+    let exit = *pick(&leg.exits, swap);
     let mut spans: Vec<RailSpan> = leg.spans;
     let mut joints = leg.joints;
     if dir < 0.0 {
         spans.reverse();
         joints.reverse();
     }
-    let lo_hi = if dir > 0.0 {
-        [at.t, limit]
-    } else {
-        [limit, at.t]
+    let lo_hi = |stop_at: f64| {
+        if dir > 0.0 {
+            [at.t, stop_at]
+        } else {
+            [stop_at, at.t]
+        }
     };
-    let mut ends = [TraceEnd::RunsOut { t: at.t }; 2];
-    if let Some(slot) = ends.get_mut(at.end) {
-        *slot = TraceEnd::Join { vertex: at.vertex };
+    let mut rails = [lo_hi(limit); 2];
+    let mut ends = [[TraceEnd::RunsOut { t: at.t }; 2]; 2];
+    for (j, end) in ends.iter_mut().enumerate() {
+        if let Some(slot) = end.get_mut(at.end) {
+            *slot = match exit {
+                Some(bracket) if j == swap => TraceEnd::Boundary { bracket },
+                _ => TraceEnd::Join { vertex: at.vertex },
+            };
+        }
+    }
+    if let (Some(bracket), Some(r)) = (exit, rails.get_mut(swap)) {
+        *r = lo_hi(bracket[1]);
     }
     let mut curves = Vec::with_capacity(2);
-    for j in 0..2 {
-        curves.push(match rail_curve(&spans, j) {
+    for (j, [lo, hi]) in rails.iter().enumerate() {
+        let own: Vec<RailSpan> = spans
+            .iter()
+            .filter(|s| {
+                let [a, b] = s.t();
+                exit.is_none() || (*lo <= a && b <= *hi)
+            })
+            .copied()
+            .collect();
+        curves.push(match rail_curve(&own, j) {
             Some(c) => c,
             None => placeholder(*pick(&seeds, j))?,
         });
@@ -224,19 +287,106 @@ pub(crate) fn piece(
     )
     .map_err(|cause| TraceError::Blend { cause })?;
     let exact = blend.exact();
-    Ok(Some(Run {
-        edge: e,
-        faces,
-        blend,
-        spans,
-        joints,
-        rails: [lo_hi; 2],
-        ends: [ends; 2],
-        exact,
-        closed: None,
-        closes: [None, None],
-        past: [false; 2],
+    Ok(Some(Marched {
+        run: Run {
+            edge: e,
+            faces,
+            blend,
+            spans,
+            joints,
+            rails,
+            ends,
+            exact,
+            closed: None,
+            closes: [None, None],
+            past: [false; 2],
+        },
+        whole: exit.is_none(),
     }))
+}
+
+/// The most pieces one roll-on is chained through (row `BL16u`): each crosses one more
+/// smooth seam before the join. The corpus chains two; a chain past this is refused.
+const MOST_PIECES: usize = 8;
+
+/// A chained roll-on (row `BL16u`): the pieces past run `k`'s smooth crossing `at` (over the
+/// seam `boundary`), each but the last rolling on again across the next smooth seam of its
+/// face before the join, with the crossing and seam each starts at; and the run of the
+/// chain's other link at the join the last piece's section is on. `None` where it is not
+/// such a roll-on: a piece is not built ([`march_piece`]), leaves its face otherwise than
+/// across a smooth seam, or the last piece's faces are not a link's at the join.
+///
+/// # Errors
+///
+/// The march's own, the crossing's ([`crate::leaves`]), the budget's and the stop's.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn chained(
+    body: &Brep,
+    runs: &[Run],
+    k: usize,
+    at: Crossing,
+    boundary: EdgeId,
+    tol: f64,
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Vec<(Crossing, EdgeId, Run)>, usize)>, TraceError> {
+    let Some(first) = runs.get(k) else {
+        return Ok(None);
+    };
+    let mut pieces: Vec<(Crossing, EdgeId, Run)> = Vec::new();
+    let (mut at, mut boundary) = (at, boundary);
+    for _ in 0..MOST_PIECES {
+        let cur = pieces.last().map_or(first, |p| &p.2);
+        let swap = at.rail;
+        let from = *pick(&cur.faces(), swap);
+        let Some(own) = cur.blend().supports().get(swap).map(Support::side) else {
+            return Ok(None);
+        };
+        let Some(side) = side_across(body, boundary, from, at.onto, own, budget, stop)? else {
+            return Ok(None);
+        };
+        let Some(m) = march_piece(body, cur, at, swap, side, tol, scale, budget, stop)? else {
+            return Ok(None);
+        };
+        if m.whole {
+            let faces = m.run.faces();
+            let next = runs.iter().enumerate().position(|(i, r)| {
+                i != k
+                    && r.edge() != first.edge()
+                    && r.faces() == faces
+                    && body
+                        .edge(r.edge())
+                        .is_some_and(|x| x.ends().contains(&at.vertex))
+            });
+            pieces.push((at, boundary, m.run));
+            return Ok(next.map(|n| (pieces, n)));
+        }
+        // the rolled-on rail leaves its face before the join: across a smooth seam, it
+        // rolls on again from there
+        let leaves = match crate::leave::leaves_in(body, &m.run, true, budget, stop) {
+            Ok(ls) => ls,
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        let Some(l) = leaves
+            .iter()
+            .find(|l| l.rail() == swap && l.end() == at.end && l.smooth())
+        else {
+            return Ok(None);
+        };
+        let [a, b] = l.t();
+        let next_at = Crossing {
+            t: 0.5 * (a + b),
+            end: at.end,
+            vertex: at.vertex,
+            onto: l.onto(),
+            rail: swap,
+        };
+        pieces.push((at, boundary, m.run));
+        (at, boundary) = (next_at, l.edge());
+    }
+    Ok(None)
 }
 
 /// The run of the chain's other link at `at.vertex` that lies on `at.onto`, the one

@@ -14811,3 +14811,81 @@ is refused: cov-junction by 2.5%, which is its march and the box check; 4143 and
 - Re-blessed by hand: the 8 rows above.
 
 Sources: the pin's `tangent_end_rib.rs` and `two_pnts_intersection`, and BL7r's march.
+
+## BL16u as built (12-01)
+
+The trace and plan halves of the step BL16t named, certified by the march. The insert does not
+splice them yet, so a blend that needs them is planned and built or refused as before.
+
+**Built.**
+1. *A link on a neighbour's support* (`trace/neighbour.rs`). Where a link's first station puts a
+   foot off its face (`StartsOutside`, or a `Station` that does not solve), each face across a
+   smooth seam of that face, in loop order, is tried as that slot's support: the seed is the
+   original point inverted onto the neighbour, the side is carried across the seam by the two
+   natural normals there, and the run is marched as any other (both rails on their faces, each
+   span proved). The first that marches wins; one that does not start on its face or fails its
+   march moves on, and with none the link refuses as before. Not tried with a law size, true
+   feet or a continued rail (`trace_past`).
+2. *Chained roll-ons* (`trace/roll_on.rs` `chained`, `plan.rs` `roll_on`). A roll-on piece is
+   marched with its rolled-on rail allowed to leave its face (`march_piece`): whole when both
+   rails reach the join, else its leave (a smooth seam, the same end) rolls it on again, up to
+   eight pieces, until a whole piece meets the next link on the same faces. Each piece becomes
+   a `Seam` with the piece traced at plan time (`Seam::traced`, `Planned::rolled`), and geom
+   takes the traced piece instead of retracing it.
+3. *Leaves across a G1 seam onto an analytic face.* An analytic face's form has a double root
+   there (no sign change), so it read `NoCrossing`. Where nothing else crossed, it is read across
+   the edge's fence as a NURBS face's undecided crossing is; a cylinder support's ruling now has
+   a fence (the plane through the axis and the ruling).
+4. *Entry points* (`plan_across_seams`, `trace_across_seams`, `Plan::on_neighbours`). 1-3 run
+   only through these. `plan`, `trace` and `leaves` are unchanged, so the insert, which plans
+   with `plan`, builds or refuses every blend as main does, with no added work.
+
+**Tests** (`tests/seam_neighbour.rs`, a slope, an r1 round, an r3 groove and an r1 round again,
+cut by an oblique wall, with an equal chamfer 0.5 along the wall):
+- `a_link_whose_ball_misses_its_round_runs_on_the_neighbour_to_the_closed_form`: the rounds
+  turning 20° and 12°. Each round's link runs on (groove, wall) and (top, wall), its feet within
+  1e-6 of the closed form (the wall foot `r` along the wall's normal from a centre `r` off the
+  profile; the profile foot at the `x` where the ball touches the wall). Measured misses are
+  about 1e-7 and 1e-14.
+- `a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form`: the groove's link
+  rolls onto the second round and again onto the top, and the first top's link onto the first
+  round and again onto the groove. Each link gives three faces with two seams, the expected
+  profile faces, and every rail point within 1e-6 of the closed form.
+- `the_groove_blocks_blend_is_refused_by_name_as_before`: `blend_with` refuses
+  `Unrolled { NotLine }`, as main does.
+
+Each test runs under 0.2 s.
+
+**Decisions.**
+- *Swap before the march, not at a crossing.* The pin's recovery (the roll-over of a spring
+  curve past a smooth edge) swaps the support where a traced rail crosses the seam. A link whose
+  first station is already past the seam has no crossing to swap at. For: one march, certified
+  as any run. Against: neighbours are tried in loop order and the first that marches wins, so two
+  smooth neighbours that both march would be decided by order. Open: no case has two.
+- *New entry points, not a fallback in the insert.* A first cut planned with 1-3 and, where
+  they were used, planned again without them. It moved four scx-blend plan tests (a leave
+  across a G1 seam read where `NoCrossing` was expected, and three end/setback routes), and
+  made the refused rows plan twice. For separate entry points: `plan` and the insert do no
+  added work and change no result; the capability is still planned, traced and tested.
+  Against: until the insert splices them, `plan_across_seams` has only tests as callers.
+  Open: the insert splice, below.
+
+**Rows.** None moved. The 15 rows of 18823 keep `blend_unrolled NotLine`, the two
+report-peg-concave rows and 1207-…-partial-chain#3 keep `plan_trace trace_roll_on`.
+
+**Work counts** (instructions:u of the filtered `t_fillets` run, pin side included, debug
+profile, one pinned core, twice each; main 95bfb69b against the branch): 18823 27,201,957,010 /
+27,201,953,345 against 27,197,877,657 / 27,197,866,251; report-peg-concave-round 12,681,472,875 /
+12,669,561,548 against 12,678,792,956 / 12,678,793,282; 1207-…-partial-chain 6,178,150,035 /
+6,178,142,868 against 6,176,402,396 / 6,176,392,001. All within 0.1 %: `plan` and the insert do
+no added work. The new entry points cost about 0.3 s for the twice-rolled test's plan.
+
+**Open.** The insert. A neighbour run's support does not hold its edge, so its rail has no use
+to replace. A chained piece's two seams share one rib key (`SEAM_RIB` at the join), and the
+second seam's edge must be re-ended where the piece crosses it, not at its own wall vertex. Per
+the 12-01 parity ruling, that is next ported from the pin as Sampled: its seam-crossing trace
+and `trim_at_creases`, with A (the 18823 back-wall trim) after it.
+
+**Sources.** scx-blend `trace.rs`, `trace/roll_on.rs`, `leave.rs`, `leave/fence.rs`, `plan.rs`,
+`geom.rs`, `insert.rs`; "80 BL16t, BL16s, BL16r, BL47b as built". The pin's recovery was read
+only for the order of work (swap at a crossing).
