@@ -9884,3 +9884,188 @@ Chamfers of unequal sizes on curved supports take fixed offsets at a wedge where
 
 - BL54c: unequal sizes on a chain with a planar link stay held. The pin keeps the planar wedge there without a fold check.
 - The cost of localising the station on non-circular rims (2893-elliptical +5453).
+
+
+## OF16 as built (12-01)
+
+Branch `of16`. One change in `scx-local` (`replace.rs`): a cone's pole that the new surfaces
+leave off the body is dropped, not refused. One truth label fixed in the offset replay. The
+ringed countersink at ±2 stays refused, now with the reason recorded.
+
+**The four cases, each with its closed-form truth.**
+
+| Case | Truth | Before | Here |
+|---|---|---|---|
+| Half cone (radius 3, height 5, apex on the cut y = 0) shelled 0.3 | `7.5 pi - B(3 - 0.3 sqrt 1.36, 0.3, 0.3)` | `Replace(Collapsed)` | built, Certified |
+| Same, cut moved in 0.3 | `B(3, 0, 0.3)` | `Replace(Collapsed)` | built, Certified |
+| Countersink cone moved out 3.5 (past the well's foot) | `19200 - 64 pi - (pi h / 3 (R^2 + 2R + 4) - 4 pi h)`, with `R = 8.5 - 3.5 sqrt 2` and `h = 6.5 - 3.5 sqrt 2` | `TopologyChanges` (the well), truth label `refuse` | still `TopologyChanges` naming the well; label now `vol` |
+| Ringed countersink (cone from radius 3.99) moved ±2 | two different bodies, so no single truth | `TopologyChanges` (ring at -2, cone at +2) | refused, label stays `refuse` |
+
+`B(r0, z0, a)` is the volume of the cone of radius `r0 - 0.6 z` beyond the plane y = `a`, from
+z = `z0` up: `(F(r0 - 0.6 z0) - F(a)) / 0.6`, where
+`F(r) = r^3/3 acos(a/r) - (2a/3) r sqrt(r^2 - a^2) + (a^3/3) ln(r + sqrt(r^2 - a^2))`. That is
+the integral of the cap area `r^2 acos(a/r) - a sqrt(r^2 - a^2)`. EC3's Simpson value agrees to
+1e-14.
+
+**Half cone: the pole leaves the body (`Work::pole_leaves`, `Placing::Leaves`).** Whether the
+cut moves in or the shell moves every face in, the new cone's apex (0, 0, 5 - 0.3·k) lies on the
+air side of the new cut plane y = 0.3. So the apex is no point of the body. The cone face ends
+on the cut along one hyperbola, and the old apex vertex becomes an ordinary point on it.
+
+Before, `Work::plan` refused any collapsed edge whose vertex had to be placed by a hit. Now that
+vertex is accepted in one shape only, all checked exactly on the new surfaces:
+- the collapsed edge's fins are on one face whose old and new surfaces are both cones;
+- the vertex's two other edges are both non-collapsed, and both run between that cone and one
+  face whose new surface is a plane;
+- the new apex (`lone_point`) lies on the plane's air side by more than the intersection
+  tolerance. The air side is the outward normal, read from which side of the face is solid.
+
+The vertex then goes to the foot of the new apex on the section curve of its edges. The two
+edges keep their own pieces of the section. The collapsed edge is removed with its loop uses.
+Anything else keeps `Collapsed`. That includes an apex on the plane, which is the lone pole's
+case, and an apex on the material side, which would make the pole a point inside the plane
+face and so change the topology.
+
+The pin does not build this case (EC3 found it). This is our own placement, rewritten from
+`Placing::Lone`'s use of the new cone's pole.
+
+- For: exact tests on the new surfaces only (a pole point, a plane side). The change touches
+  only the former error path. One placement covers both the shell and the cut moved in.
+- Against: only a cone pole between two edges on one plane. A pole between two different faces,
+  or on a curved face, stays refused.
+- Adversarial: the apex within tolerance of the plane is refused (a degenerate join, not a
+  leave). Moving the cut out (apex on the material side) stays refused (test). A pole on
+  a sphere or torus never reaches the check, because the old and new surfaces must both be
+  cones. The two edges' curves meet at the foot because they are pieces of one section and
+  the foot is on that section, so no gap is left.
+
+**Countersink at 3.5: truth label fixed, still unsupported.** Past d = 4.5/sqrt 2 the moved cone
+meets the block's floor before the well's wall, so the well face closes. Two readings agree on
+the body:
+- the winding of the moved faces;
+- deleting the well face and then moving the cone.
+
+That body is the block less the hole and the frustum under the moved cone, radius `R` on the
+floor to 2, height `h`. So OF10's ruling holds: one offset exists, and the row's label moves
+from `refuse` to that volume.
+
+It is not built here. Building it needs the well face to vanish inside the join (a
+topology-change event), and the delete route stops at `delete_faces` (`GapDoesNotClose`,
+`NoMeet` in `ring()`). So the row stays `unsupported:TopologyChanges`, naming the well. The pin
+refuses it as `FaceCloses` naming the same face.
+
+**Ringed countersink at ±2: refused on purpose.** Here the ring (the plane annulus from 3.99 to
+4 at z = 1.5) or the cone closes, and the two readings give different bodies:
+- Deleting the closing face and then moving the cone gives (i): the ring vanishes and the cone
+  meets the well wall. Probed (throwaway): -2 gives 18689.0948, and +2 gives 18902.8897.
+  - These equal `V(3.99) ∓ 2 pi (6 s_v ∓ J)` to 1e-15, with `s_v = 2 side / 1.99`,
+    `side = sqrt(1.99^2 + 4)` and `J = ((4^3 - 3.99^3)/3 - 3.99 (16 - 3.99^2)/2) / 0.995`.
+- Extending every face (`Join::Extend`) and resolving by winding gives a different body:
+  - at -2, the ring runs on outward and turns inside out;
+  - at +2, the cone vanishes and the ring spans radius 2 to 4.
+
+Which is meant is a choice the request does not make.
+
+- For keeping `refuse`: two valid bodies, and choosing one is a change of topology the caller
+  did not ask for. The pin refuses both as `FaceCloses` ("keeping the ring would turn it inside
+  out"), naming the ring at -2 and the cone at +2. scx's gate already names the same faces.
+- Against: (i) is the body a designer most likely means, and it is cheap to reach by delete
+  then move. A face-vanishing option could build it on request.
+- Adversarial: at -2 the vanishing face is the ring, but at +2 it is the cone itself (which (ii)
+  removes). A rule "drop the closing face" would pick (i) at -2 and (ii) at +2. Those are
+  different bodies from one rule, so no single rule is sound without the caller's word.
+
+**Work counts** (throwaway prints, not committed).
+- `pole_leaves` runs only where `Work::plan` used to return `Collapsed`, so cases that built
+  before do no added work.
+- Full offset replay: 0 calls before and after.
+- `scx-offset`, `scx-local` and `scx-blend` tests (630): 7 calls, 6 of them leaving. All are in
+  the half-cone tests (EC3's cells and the new file); the 7th is the cut moved out, refused.
+  Before, the same 7 replacements returned `Collapsed`.
+- Dropping the edge costs one pass over the loops of the cone face and the plane face.
+
+**Replay** (`offset_replay_count.txt` re-blessed). One row moves:
+`countersink-cone-moves-out-3.5-past-the-wells-foot` goes from `truth=refuse` to `truth=vol`.
+scx still lands `unsupported:TopologyChanges` and the pin lands `refused`. The pin tally moves one
+row from refused-as-truth (17) to refused (6). No scx row changes, and none is worse. The half
+cone is not in the replay; EC3 and `offset_half_cone.rs` hold it.
+
+**Tests.**
+- `offset_half_cone.rs` (new):
+  - the half cone shelled 0.3, and its cut moved in 0.3: each closed-form volume to 1e-9
+    relative, the checker's `Solid`, and equal record bytes on a second run;
+  - the cut moved out 0.3 stays refused.
+- Changed on purpose: `ec3_matrix` EXPECT "apex shell" and "apex offset", from `REFUSED Replace`
+  to `TRUTH` (the cells' truths are unchanged).
+- `t_offset_replay`: the 3.5 row's truth, from `Refuse` to `Vol`.
+- No test removed or weakened. OF10's
+  `a_countersinks_cone_moved_past_the_wells_foot_is_refused` still holds, because the row is
+  still not built.
+
+**Checks.**
+- fmt clean.
+- `clippy -p scx-local -p scx-offset -p scx-difftest --all-targets -D warnings` clean.
+- nextest `-p scx-offset -p scx-local -p scx-blend`: 630 passed.
+- `t_offset_replay`: passed, re-blessed.
+- `xtask lint`: passed.
+
+**Sources.**
+- The pin's countersink tests (`FaceCloses`) and its replace.
+- Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 1986), offsets as
+  regularized erosions, for the readings of the ±2 case.
+
+**Open.**
+- The 3.5 row: a vanishing-face event in the join, or a `delete_faces` ring that closes
+  against the floor.
+- The ±2 rows, if a face-vanishing option is ever asked for.
+- Cone poles between two different faces.
+
+## BL35s as built (12-01)
+
+**Task.** Row BL35s: BL35's case B, the spoke end. A run-out rail crosses its support edge `e_k`'s line only past `e_k`'s far end, so the end face must grow. BL35 left these refused as `geom_run_out`.
+
+**What the 7 `geom_run_out` t_fillets calls are.** The row named 6; the baseline on main has 7. A side-channel probe (throwaway `eprintln`, reverted) showed that none of them is a spoke:
+
+- 3 × 1080 sloped basin (chamfer ×2, fillet r0.5; pin truth): the crossing lies on `e_k`'s line *before* `v`, not past its far end. `e_k` is a degree-1, two-point NURBS, and inversion does not extend it. A trial that read such a curve as its line found the crossing. But the next step then refused all three as `BL7n` rib-needs-general, so the trial was dropped (see Decision).
+- 16654 drum rim, cov oblique bar arc, cov boss tilt 20: no sign change of the side function (curved `e_k` or curved rail). The pin refuses boss tilt 20 as too large.
+- peg front chamfer d1: the crossing is 4.27 off a curved edge (the corner behind `BL35j`).
+
+The spoke shape is the pin's own test, `round_end_past_side_edge` in blend_replay: a stepped block, with a round on the riser's lower edge whose radius exceeds the step.
+
+**Built (case B, a spoke).** Take the riser `F`, the side edge `E = e_k` from `v` to its far end `W`, and `N`, `W`'s edge between `F` and the step face `X`. Rail `k` crosses `E`'s line past `W` at `R`.
+
+- `runout::spoke` certifies the shape from topology and margins only:
+  - `F`, `X` and `S_k` are planes; `E` and `N` are lines; `W` has exactly 3 edges.
+  - The rail's direction, `E`'s direction and `X`'s outward direction clear each other by `CLEAR = 1e-2`.
+- `geom::round_spoke` takes the round's full cut by `F` and intersects it with `N`'s line. It keeps the hit `Q` only if it is the unique hit strictly inside both `N` and the cut. It splits the cut at `Q` into a lower piece and an upper piece.
+- `runout::clear` is the room check: no other face may come within reach of the box around `W`, `R`, `Q` and 16 `enclose_over` sub-boxes of the lower piece.
+- The end is `FaceEnd::Cuts` with `spoke: Some(Spoke)`. Insert (new functions only: `spoke_fits`, `spoke_piece`, `add_spoke`):
+  - removes `E` and `v`;
+  - re-ends `e_j` and `N` (at `Q`);
+  - puts the upper piece into `F`'s gap;
+  - closes `X` with a new line `W–Q` and `S_k` with a new spoke line `R–W`;
+  - adds the new face `D` on `F`'s plane (sides swapped), looping lower piece, spoke and `N`-piece, counter-clockwise by signed area.
+- Any check that fails leaves the call `GeomError::RunOut` (`geom_run_out`) by name.
+
+The topology is the pin's degenerate corner (`fillet_corner`), rewritten as one certified constructor. It has no repair pass.
+
+**Decision: build only the certified planar spoke; keep the 1080 calls on `geom_run_out`.**
+
+- For:
+  - Every built spoke is exact: the result is planar and line-bounded except for the round, and its volume is checked to 1e-9 against the closed form.
+  - The 1080 trial only renamed a refusal. Keeping it would also have let a re-end parameter past a NURBS edge's knots reach Insert. A rename that brings a new hazard is not worth carrying.
+- Against: none of the 7 t_fillets calls moves.
+- Open: the 1080 crossing before `v` is real and pin-truth. It needs the straight-NURBS crossing and the rib-needs-general step, together.
+
+**Results.**
+
+- blend_replay (re-blessed): 5 `round_end_past_side_edge` rows (r2.5, r3, r4, r6, oblique r3) go from `unsupported geom_run_out` to `built truth`.
+  - ladder_012 reads `BL7n: plan_trace_trace_blend` (it was `BL7n` with another cause). Unchanged main gives the same, so the count on main was stale. It is the same rank.
+- t_fillets: unchanged (no outcome differs from the baseline).
+
+**Work.** In t_fillets no call that built before changes, and the sum of `w` is identical. The new code runs only when a run-out crossing is past `E`'s far end, which was refused before. Its cost there is a few topology checks, one curve-curve intersection and one room box query.
+
+**Tests.**
+
+- Removed on purpose: `tests/run_out.rs::a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_is_refused`. It proved that r > 2 on the step was refused as `geom_run_out`. That shape now builds.
+- Added in its place: `a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_grows_the_end_face`. It covers the step and a sheared step, r ∈ {1.5, 2.5, 3, 4, 6}. It checks that the removed volume is 20·r²(1 − π/4) to 1e-9·before, that the result checks as a valid solid, and that two runs encode identically.

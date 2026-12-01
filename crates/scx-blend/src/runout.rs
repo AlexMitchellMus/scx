@@ -27,11 +27,13 @@
 //! The vertex's other edges then re-end at the rails' ends and `F` takes the cut, as for any
 //! cut by an end face ([`crate::insert`]): nothing new is written there.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::{CurveError, Inversion};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::vector3d::Vec3;
+use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use crate::{Leave, Plan, Run, TraceEnd};
 
@@ -89,6 +91,9 @@ pub(crate) fn end_face(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Opti
 pub(crate) enum Missed {
     /// No crossing of the support's edge on the end face, or one beyond its end.
     NoCrossing,
+    /// The crossing, at this parameter, lies on the edge's curve past its far end (the end
+    /// that is not the vertex): the end may be a spoke ([`spoke`], row `BL35s`).
+    PastFar(f64),
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The read was stopped.
@@ -198,22 +203,27 @@ pub(crate) fn crossing(
     } else {
         (interval.max(), interval.min())
     };
-    let on = match curve.invert_within(p, Some(interval), budget, stop) {
-        Ok(Inversion::Inside(f)) => f.distance,
+    let (on, past_far) = match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(Inversion::Inside(f)) => (f.distance, None),
         // past the end nearer the point (by distance: a periodic curve's parameter wraps)
         Ok(Inversion::Outside(f)) => {
             let to = |x: f64| (p - curve.point(x)).length();
             let (dn, df) = (to(near), to(far));
-            if df < dn { df } else { f.distance }
+            if df < dn {
+                (df, Some(f.distance))
+            } else {
+                (f.distance, None)
+            }
         }
         Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         Err(_) => return Err(Missed::NoCrossing),
     };
-    if on <= reach {
-        Ok(t)
-    } else {
-        Err(Missed::NoCrossing)
+    match past_far {
+        _ if on <= reach => Ok(t),
+        // on the curve itself, past the far end
+        Some(own) if own <= reach => Err(Missed::PastFar(t)),
+        _ => Err(Missed::NoCrossing),
     }
 }
 
@@ -264,5 +274,187 @@ fn runs_out(plan: &Plan, body: &Brep, v: VertexId, e: EdgeId) -> bool {
     run.ends().iter().enumerate().any(|(j, ends)| {
         matches!(ends.get(end), Some(TraceEnd::RunsOut { .. }))
             && !leaves.iter().any(|l| l.rail() == j && l.end() == end)
+    })
+}
+
+/// The least sine of the angle by which a spoke's faces must clear each other's planes
+/// ([`spoke`]): nearer than that the end is refused, not built.
+const CLEAR: f64 = 1e-2;
+
+/// A run-out rail's end past its support edge's far end (row `BL35s`, research 80's
+/// "BL35s as built"): the support `S_k`'s edge `e_k = S_k ∩ F` runs from the vertex `v` to
+/// its far vertex `W`, where `F`'s next edge `N` (between `F` and a face `X`) and `S_k`'s
+/// next edge `M` (between `S_k` and `X`) leave; the rail crosses `e_k`'s line past `W` at
+/// `R`. The round cut by `F`'s plane then reaches below `X`: the part of the cut beyond `N`
+/// is a new face on `F`'s plane facing the round, bounded by the cut from `N` to `R`, the
+/// spoke from `R` back along `e_k`'s line to `W`, and `N` from `W` to where the cut crosses
+/// it. `e_k` and `v` go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SpokeAt {
+    /// The rail that ran out.
+    pub(crate) rail: usize,
+    /// Its support's edge on the end face, `e_k`.
+    pub(crate) edge: EdgeId,
+    /// That edge's far vertex, `W`.
+    pub(crate) far: VertexId,
+    /// The end face's next edge at `W`, `N`.
+    pub(crate) across: EdgeId,
+    /// The support's next edge at `W`, `M`.
+    pub(crate) along: EdgeId,
+    /// The face beyond both, `X`.
+    pub(crate) beyond: FaceId,
+    /// The rail's end, `R`.
+    pub(crate) end: Point3,
+}
+
+/// The spoke end of rail `k` of `run` at `v` on end face `f`, where the rail crosses its
+/// support's edge's line past the far end at parameter `t`, by the faces' shape and their
+/// planes (no search): `S_k`, `F` and `X` planes, `e_k` and `N` lines, `W` with the three
+/// edges `e_k`, `N` and `M` only; `M` leaving `W` into `F`'s outer side and the spoke
+/// running into `X`'s inner side, each by more than [`CLEAR`]; `R` on `e_k`'s line past `W`
+/// by more than `reach`. `None` otherwise (refused as before).
+pub(crate) fn spoke(
+    body: &Brep,
+    run: &Run,
+    k: usize,
+    f: FaceId,
+    v: VertexId,
+    t: f64,
+    reach: f64,
+) -> Option<SpokeAt> {
+    let sk = *run.faces().get(k)?;
+    let s = run.blend().supports().get(k)?;
+    let r = s.surface().point(s.rail().point(t));
+    let faces = |x: EdgeId| -> Option<[FaceId; 2]> {
+        let fs: Vec<FaceId> = body.edge(x)?.fins().map(|g| g.face).collect();
+        let [a, b]: [FaceId; 2] = fs.try_into().ok()?;
+        (a != b).then_some([a, b])
+    };
+    let e = body
+        .vertex(v)?
+        .edges()
+        .find(|x| faces(x.id()).is_some_and(|fs| fs.contains(&sk) && fs.contains(&f)))?;
+    let (ek, start) = (e.id(), e.start().id());
+    let w = if start == v { e.end().id() } else { start };
+    if w == v
+        || !matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let at_w: Vec<EdgeId> = body.vertex(w)?.edges().map(scx_brep::Edge::id).collect();
+    if at_w.len() != 3 || !at_w.contains(&ek) {
+        return None;
+    }
+    let mut across = None;
+    let mut along = None;
+    for &x in at_w.iter().filter(|&&x| x != ek) {
+        match faces(x)? {
+            [a, g] | [g, a] if a == f && g != sk => across = Some((x, g)),
+            [a, g] | [g, a] if a == sk && g != f => along = Some((x, g)),
+            _ => return None,
+        }
+    }
+    let ((n, beyond), (m, x2)) = (across?, along?);
+    if beyond != x2 {
+        return None;
+    }
+    let plane = |g: FaceId| -> Option<Vec3> { outward(body, g) };
+    let (out_f, out_x) = (plane(f)?, plane(beyond)?);
+    plane(sk)?;
+    if !matches!(
+        body.edge(n)?.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        }
+    ) {
+        return None;
+    }
+    let (pv, pw) = (body.vertex(v)?.point(), body.vertex(w)?.point());
+    let u = Vec3::from((pw - pv).normalized()?);
+    // M leaves W into F's outer side, the spoke runs into X's inner side
+    let m_out = leaving(body, m, w)?;
+    if !(m_out.dot(out_f) > CLEAR && u.dot(out_x) < -CLEAR) {
+        return None;
+    }
+    let past = (r - pw).dot(u);
+    let off = (r - pw) - u * past;
+    (past > reach && off.length() <= reach).then_some(SpokeAt {
+        rail: k,
+        edge: ek,
+        far: w,
+        across: n,
+        along: m,
+        beyond,
+        end: r,
+    })
+}
+
+/// The unit outward normal of plane face `g` (away from the solid); `None` for any other
+/// surface.
+fn outward(body: &Brep, g: FaceId) -> Option<Vec3> {
+    let face = body.face(g)?;
+    let Surface::Plane(p) = face.surface() else {
+        return None;
+    };
+    let n = Vec3::from(p.frame().z());
+    Some(if face.shell(FaceSide::Front).region().is_solid() {
+        -n
+    } else {
+        n
+    })
+}
+
+/// The unit tangent of edge `x` leaving its end `w`.
+fn leaving(body: &Brep, x: EdgeId, w: VertexId) -> Option<Vec3> {
+    let edge = body.edge(x)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    if edge.start().id() == w {
+        curve
+            .tangent_dir(interval.min(), Approach::Above)
+            .map(Vec3::from)
+    } else if edge.end().id() == w {
+        curve
+            .tangent_dir(interval.max(), Approach::Below)
+            .map(|d| -Vec3::from(d))
+    } else {
+        None
+    }
+}
+
+/// Whether the body leaves room for a spoke's new face, whose box (with the round's cut
+/// over it) is `region`: no face but the support, the end face and the face beyond meets
+/// it, and no edge of those three but `e_k`, `N` and `M` does, within `reach`. Every other
+/// part of the body is then clear of the new face, so it bounds the solid there alone.
+pub(crate) fn clear(
+    body: &Brep,
+    s: &SpokeAt,
+    own: [FaceId; 2],
+    region: Extent3d,
+    reach: f64,
+) -> bool {
+    let Some(grown) = region.expanded(reach) else {
+        return false;
+    };
+    let [sk, f] = own;
+    let mine = [sk, f, s.beyond];
+    if body.faces_meeting(grown).any(|g| !mine.contains(&g.id())) {
+        return false;
+    }
+    let skip = [s.edge, s.across, s.along];
+    body.edges().all(|x| {
+        if skip.contains(&x.id()) || !x.fins().any(|g| mine.contains(&g.face)) {
+            return true;
+        }
+        x.bounding_box()
+            .is_some_and(|b| b.are_disjoint(&grown, 0.0))
     })
 }
