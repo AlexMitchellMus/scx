@@ -8171,3 +8171,41 @@ closed face's seam; SE1a reads at least one before building.
 
 Open: whether the boolean hook earns its cost (SE1e decides by measurement); whether the offset cone-side row is a
 seam case at all; the v seam of a closed-profile surface of revolution (left out with closed B-splines).
+
+## BL33b as built (12-01)
+
+**Scope.** The BL33 row as written (4 bbench fillet and 1 chamfer `blend_trim` refusals) was built and accepted on 11-30. This follow-up takes the four t_fillets `Trim` calls that FG1 assigned to "BL33 (BL39)". In each, a seam or side edge of a support crosses a rail inside the rail's run, rather than at a corner, and `reend` found no vertex there. All four calls now build. The change is confined to `crates/scx-blend/src/insert.rs`.
+
+**What the pin does.** `session/original_trim.rs` splits each rail at every point where an edge of its support meets it, then trims the support edges at those points. `trim_at_creases.rs` does the same for crease edges. We keep that idea, rewritten as three steps of `Insert`:
+1. *Rail cuts at crossings.* `crossings` now covers a closed rail (one ring corner) as well as an open rail whose corner is a smooth join (`CornerKind::Join(JoinKind::Plain)`). A closed rail cuts at every edge of the corner's star that crosses inside its run. An open rail cuts only where an edge crosses strictly inside the run, not at either end. Knots go through `vertex_at`, so a crossing that lands on an existing vertex reuses it.
+2. *Chain connect.* An open rail split at a crossing leaves several pieces on the same support face. The pieces are gathered per face (`chained`) and handed to `connect` once both rails are in. `connect` now orders any number of seam blocks: from each block's end it walks the rail pieces until the next block starts, and returns `Loop` on any inconsistency. With a single block it gives the same result as before.
+3. *Own-rib section on a procedural round.* `against_rib` returned `Side` when `pcurve_of` had no closed form (a NURBS rib on the procedural round between two quadrics). When the join's section is the face's own rib run back (the same span, with both ends within the resolution of the edge's ends), the rib's own pcurve is used, reversed over the edge's interval.
+
+**Certification.**
+- A crossing comes from a 32-cell grid plus bisection of the signed offset, and is accepted only if its foot on the edge lies within the reach. That a-posteriori check is the bound. A root the grid misses leaves the old `Trim { edge, vertex }` refusal, by name. It never builds a body.
+- The own-rib pcurve applies only on an exact span match with the ends within the resolution. Every other `NoClosedForm` still refuses `Side`.
+- `connect` builds nothing it cannot close: any block that does not chain returns `Loop`.
+- Each of the four bodies passes the contract and is a sound solid.
+
+**Outcomes** (t_fillets, 307 calls; the pin is unchanged):
+
+| call | before | after | truth |
+|---|---|---|---|
+| cov-fillet-exact-oblique-plane-cylinder-rim-r2#3 | failed blend_trim | built truth, 6214.410264 | manifest (analytic) |
+| cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 | failed blend_trim | built truth, 21765.707385 | manifest (analytic) |
+| cov-junction-tee-offset-round#3 | failed blend_trim | built, 13459.438339 (equals the pin's) | none |
+| 2893-chamfer-two-distances-elliptical-rim#3 | failed blend_trim | built, 1727.533256 (pin 1725.224872) | none |
+
+- Totals: built truth 131 → 133, built (no truth) 14 → 16, failed 4 → 0. Nothing else moved.
+- The elliptical chamfer builds under today's held-setback definition. BL54a (the pin's fixed offsets, measured once) is the row that would move it towards the pin's 1725.22; its difference here is the definition, not the trim.
+- blend_replay: unchanged (87 cases, same rows). bbench: unchanged (chamfer 27/0/0, fillet 32/6/0).
+
+**Work counts** (the t_fillets `w=` side-channel): every previously built call keeps the same count except `4332-two-distance-chamfer-of-spline-rim#3`, 9333 → 9347 (+14, 0.15%: one extra foot per open smooth-join rail end). The four new builds cost 7062, 69410, 5016 and 7672.
+
+**Tests.** I drafted a unit test, a cylinder cut by the plane z = 20 + x/2 with its rim rounded, across 12 seam angles. scx's boolean always gives a single closed rim, and it built to truth (within 3e-9) both before and after the change. So it did not reach the split case, and it was dropped. The t_fillets truth rows (oblique and cone) are the regression cover.
+
+**Open.**
+- The tee and the elliptical chamfer have no truth.
+- An open rail whose corner is not a smooth join still refuses `Trim` by name.
+
+**Sources.** The pin: `fillet_executive/session/original_trim.rs` and `trim_at_creases.rs`, read for the method only. The case JSONs' analytic truths. This doc: "FG1 as built" (the triage row), "BL33 as built", "BL54 as built".
