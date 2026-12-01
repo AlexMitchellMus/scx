@@ -73,7 +73,7 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Curve2, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -81,11 +81,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_planar::{PlanarError, Region, Segment};
+use scx_planar::{PlanarError, Region};
 use scx_surface::{CurveSurfaceHit, Cylinder, Plane, Surface, intersect_curve};
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
-use crate::loops::plane_loops;
+use crate::loops::{plane_loops, uv_loops};
 use crate::replace::{Work, absent};
 
 /// How the surface is continued past its old trim. On a plane or a cylinder each is the
@@ -1055,37 +1055,13 @@ fn check_loops(body: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> 
     Ok(())
 }
 
-/// A curved face's loops as uv polygons, when every pcurve is straight in uv and each loop closes
-/// in uv (it crosses no seam), checked as a region; any other face is left unchecked here,
-/// as before (research 78, `LO8n` as built).
+/// A curved face's loops in its uv ([`uv_loops`]: every pcurve straight or a traced cubic, no
+/// loop across a seam), checked as a region; any other face is left unchecked here, as
+/// before (research 78, `LO8n` as built; traced pcurves since task `CO29b`).
 fn check_uv(body: &Brep, face: scx_brep::Face<'_>) -> Result<(), LocalError> {
-    let mut loops: Vec<Vec<Segment>> = Vec::new();
-    for lp in face.loops() {
-        let mut ends: Vec<(Point2, Point2)> = Vec::new();
-        for u in lp.uses() {
-            match u.geom() {
-                UseGeom::Pcurve {
-                    curve: c @ (Curve2::Line(_) | Curve2::AngleLine(_)),
-                    interval,
-                } => {
-                    let (a, b) = (c.point(interval.min()), c.point(interval.max()));
-                    ends.push(if u.sense() == Sense::Forward {
-                        (a, b)
-                    } else {
-                        (b, a)
-                    });
-                }
-                UseGeom::Point(_) => {}
-                UseGeom::Pcurve { .. } => return Ok(()),
-            }
-        }
-        let tol = body.resolution().zone().mm();
-        let next = ends.iter().cycle().skip(1);
-        if ends.len() < 2 || ends.iter().zip(next).any(|(a, b)| a.1.distance(b.0) > tol) {
-            return Ok(());
-        }
-        loops.push(ends.iter().map(|&(a, b)| Segment::line(a, b)).collect());
-    }
+    let Some(mut loops) = uv_loops(face, body.resolution().zone().mm()) else {
+        return Ok(());
+    };
     if loops.is_empty() {
         return Ok(());
     }

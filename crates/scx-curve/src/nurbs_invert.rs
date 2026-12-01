@@ -322,15 +322,27 @@ pub(crate) fn invert(
     let knots = curve.knots();
     let q = [p.x, p.y, p.z];
     let mut pieces = Vec::new();
-    for s in degree..curve.points().len() {
+    // The knots do not fall: the spans the range meets start at the last knot not past its
+    // start (found by search) and end at the first not before its end. Each piece built is
+    // charged, so a curve of many spans pays for its spans.
+    let first = degree.max(
+        knots
+            .partition_point(|&k| k <= search.min())
+            .saturating_sub(1),
+    );
+    for s in first..curve.points().len() {
         let (a, b) = (
             knots.get(s).copied().unwrap_or(f64::NAN),
             knots.get(s + 1).copied().unwrap_or(f64::NAN),
         );
+        if a >= search.max() {
+            break;
+        }
         let (x, y) = (a.max(search.min()), b.min(search.max()));
         if x.partial_cmp(&y) != Some(Ordering::Less) {
             continue;
         }
+        Search::tick(budget, stop)?;
         let homog = controls(curve, s, x, y, Some(q)).ok_or(UNSUPPORTED)?;
         if homog
             .iter()
