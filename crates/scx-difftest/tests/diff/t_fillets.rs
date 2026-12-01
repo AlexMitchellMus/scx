@@ -19,7 +19,9 @@
 //! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
 //! lands worse than `fillets_count.txt` records (a built call no longer built, a truth met
 //! no longer met), when a built body breaks the contract, or when a built body misses its
-//! truth. A count line is `key outcome verdict pin=<pin's category> <cause>`, the cause being
+//! truth. A built body with a round closed at a tangent vertex (its accuracy a backward bound)
+//! breaks the contract unless it passes [`forward::check`] (research 80 `BL52e`).
+//! A count line is `key outcome verdict pin=<pin's category> <cause>`, the cause being
 //! scx's name for a call it does not build (`-` for a build). `SCX_BLESS_FILLETS=1` rewrites the file. The whole table, scx and pin side by side,
 //! goes to `fillets_outcomes.txt` in the test's temporary directory.
 //!
@@ -46,6 +48,7 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::ZONE_DEFAULT;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -53,6 +56,8 @@ use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 use scx_testkit::relations;
 
 use solidcore_ops as ops;
+
+mod forward;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";
 const COUNT: &str = include_str!("fillets_count.txt");
@@ -610,7 +615,8 @@ fn scx_run(c: &Call) -> Land {
             let body = b.done.body;
             let contract = scx_check::contract(&body, &mut cx, scx_check::Contacts::Refused)
                 .map(|_| ())
-                .map_err(|e| format!("{e:?}"));
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|()| forward::check(&body, one_size(&asks), ZONE_DEFAULT));
             Land::Built {
                 volume: scx_volume(&body),
                 contract,
@@ -619,6 +625,12 @@ fn scx_run(c: &Call) -> Land {
         }
         Err(e) => landed(&e),
     }
+}
+
+/// The one ball radius every ask shares, for [`forward::check`].
+fn one_size(asks: &[BlendAsk]) -> Option<f64> {
+    let r = asks.first()?.size.scale().mm();
+    asks.iter().all(|a| a.size.scale().mm() == r).then_some(r)
 }
 
 // ---------------------------------------------------------------------------------------

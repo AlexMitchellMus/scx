@@ -59,7 +59,7 @@
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 unsupported - pin=built geom_run_out
 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 unsupported - pin=built BL7n: geom_rib_trace
 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 unsupported - pin=built BL7n: geom_rib_trace
-16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 unsupported - pin=built BL9: blend_corner End(Vanishes)
+16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built - pin=built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 built - pin=built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 unsupported - pin=built BL7n: geom_rib_trace
 16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(13) })

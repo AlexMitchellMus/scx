@@ -7547,6 +7547,7 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR1g | boolean | Chained sweep and extrude results fail: `sweeps/5323#8` `loose_span` and `5324#24` `build` (the case's final union, closed form V=3200); both surfaced by PR1f (81 §67) | PR1f | Opus |
 | PR1i | boolean | A curve lying within tol outside a coplanar disc's rim (booleans/3011#8 depth 1e-8, fillets/20421#8 7.5e-8, the grazing union's Defect(LooseSpan)): start from how the pin decides touch vs crossing here, then build it so these rows build their truth or refuse by name, with no wrong body (PR1h's bore 5e-6 inside a clipped sphere rim must keep its closed form) (81 §71) | PR1h | Opus |
 | PR1j | boolean | Make the clipped-sphere bore test strict (`log.expect(&[], true)`) and clear its 12 tolerated defects (Trace, NearWithoutBoundary, Classify, LooseSpan): each offset builds its truth or refuses by name; then sweep scx-boolean tests for other non-strict logs hiding defects and list them (81 "PR1i as built") | PR1i | Opus |
+| PR1k | boolean | The 7 t_booleans calls still `failed` that the pin builds (wrong-body priority, XT11b): `classify_point` 3012 both cut orders (filleted boxes 1e-4 apart); `classify_seeds` 20390 and fillets/20421#8; `exhausted` 4829 and sweeps/4305#6; `imprint_trace` pocket-grazing-a-slanted-face. Each builds to truth or refuses by name, by the EC1b one-place rule where it applies | PR1b, EC1b | Opus |
 | PR2 | difftest | Replay the pin's offset and shell tests (about 150 rows, 81 §58; `offset/tests.rs` first) like PR1 | TP-resort | Sonnet |
 | PR3 | difftest | Replay the pin's blend tests beyond `t_fillets` (about 800 rows, 81 §58; `tests/blend.rs`, `kernel/blend.rs`, `tangent_rollover`, `blend_bead_section`, `wr697_ball_corner` first) like PR1 | TP-resort | Sonnet |
 | PR4 | difftest | Replay the pin's sketch tests (about 330 rows): an adapter from the pin's constraint kinds to `scx_sketch::Constraint`, then solve, degrees of freedom and conflicts compared | TP-resort | Sonnet |
@@ -8865,3 +8866,97 @@ merging main: `1875 tests run: 1875 passed (73 slow), 23 skipped`.
 
 **Open.** A truth case for the moved-holes branch: a hole inside a seam-split piece of a sphere's
 or pipe's spline twin (none exists; the branch was untested with the polygon too).
+
+## EC1b as built (12-01)
+
+**Task.** EC1's probe (from @N3MI's research) found valid inputs ending in a Defect: a 20 mm
+block bored along z (r = 3) less an x-cylinder of the same radius whose axis passes `d` from the
+bore's (`Defect(Build)` at d = 1e-7 and 1e-6, `Defect(Loops)` at 1e-5); two r = 3, h = 10
+cylinders overlapping by `ov` around the tolerance, united; and the cleanest reproducer, two
+4 mm blocks stacked or side by side overlapping by 1x the tolerance (`Defect(Piece)`) or 2x
+(`Defect(Classify)`), flush being truth. Each must build to truth or be refused by name, by one
+rule rather than a patch per case. Also the moved-holes truth case PR1j-e left open.
+
+**How the pin does it** (@N3MI's survey). One place or two within tolerance: two entities are
+one place when they are within coincidence, which is the larger of their tolerances, not their
+sum; the zone is the resolution (1e-5). Each stage asks that same question of what it holds.
+
+**Built.** The one rule applied where each stage decided it differently:
+
+- (a) `faceface::has_width`: an overlap piece has width when its centroid stands more than half
+  the reach from every side's middle (width beyond the reach, the max), not more than the reach
+  (width beyond twice it, the sum). The 1x-tolerance block overlap is now a piece, as stage 2
+  already treated it.
+- (b) `faceface::place`/`judge`: a sample within coincidence of several boundary edges keeps all
+  of them; the piece runs along the nearest of those every sample is within coincidence of (by
+  its largest distance), so a short piece at a corner, within reach of the edge it runs along
+  and of the one across its end, is decided by the whole piece and not by the first sample's
+  first edge (the `Piece` defect).
+- (c) `classify::on_theirs`: a coincident piece is placed against the coincident face by that
+  face's exact uv test at the piece's inside point, before the point classification. The pieces
+  are cut along that face's imprinted boundary, so one point proves the whole piece in or out; a
+  sliver narrower than twice the coincidence has every point within coincidence of the boundary,
+  where the point classification answers the edge (the `Classify` defect). Near or off the face,
+  the point classification decides as before.
+- (d) `scx_brep::check::geometry`: a face whose loops span the period by more than the rounding
+  slack is not `FaceWraps` when the span past the period is one place: every sample and the
+  point that far back along the closed direction within the zone. The skewed-bore case's merged
+  seam point (gap d/2, below the resolution and recorded exact) put a loop's vertex off the seam
+  in uv (the `Build` defect at 1e-7 and 1e-6).
+- (e) `scx_ssi::analytic::quadric::miller_goldman`: the snap onto the shared sphere must clear
+  the tolerance by the rounding of evaluating the sections (16 eps times the scale). A move of
+  exactly the tolerance left the sections that far off `b` plus rounding, past the edge's reach
+  (`OffSurface`, mapped to `Defect(Loops)` at d = 1e-5); at the boundary the general path
+  decides, and refuses by name today.
+
+Decision (proposed ruling): the max rule in every stage, a boundary case going to the stage
+that can refuse by name. For: one rule (the pin's), each defect traced to a stage that answered
+"two places" where another answered "one"; no tolerance widened past the zone. Against: (c)
+trusts the imprint's cut, so a piece whose cut edge is a merged edge displaced up to the
+tolerance could be judged by a point that edge's displacement moved; (d) relaxes a global brep
+check by the zone; (a) admits thinner overlap pieces into stage 2. Adversarial checks: (c) a
+merged cut edge leaves no sliver (the merge is the one-place answer), and `Near` falls back to
+the point classification; (d) only spans already past the period are looked at, and only when
+every sample's two places coincide within the zone, the same zone the merge used; (a) stage 2
+already decided such pieces as two places (`judge`), so (a) removes a disagreement rather than
+adding a decision; (e) only moves the boundary by rounding, toward the general path.
+
+**Results.** Truth tests, strict (contract, closed-form volume, refusals listed exactly):
+
+- Blocks stacked and side by side, ov 0, 5e-6, 1e-5, 1.5e-5, 2e-5, 3e-5: all one block of
+  `128 - 16 ov` (was `Piece` at 1x, `Classify` at 2x).
+- Skewed bore, d 0, 1e-9, 1e-7, 1e-6, 1e-4: one solid, the Steinmetz closed form
+  `8000 - 2 pi r^2 20 + 16 r^3 / 3` within d times the area; d 5e-6 `no_exact_pcurve` (the
+  sections, fitted on the cutter, raise its edges' accuracy); d 1e-5, 1.5e-5, 2e-5 `ssi_pair`
+  (Unresolved: near-meeting axes the snap no longer takes). With the cutter's seam turned 45
+  degrees: 1e-7, 1e-6 truth, 1e-5 `ssi_pair`.
+- Cylinders, ov 0 to 5e-6: a touch, two solids within the tolerance band; 1.5e-5 to 1e-4: one
+  solid less the lens, closed form; 1e-5 `no_exact_pcurve` (the pin itself errs at 1.5e-5).
+- Moved holes (PR1j-e's open case): `nurbs::holes_in_a_seam_split_piece_go_with_their_end`, two
+  balls subtracted either side of the NURBS unit sphere's seam, the cap `x >= 1/2` intersected:
+  `one_loop` moves a hole held by the split piece's second loop; volume to 4e-14.
+
+t_booleans: identical buckets before and after (built pin 41, truth 3, truth+pin 185, unchecked
+18; failed build 1, classify_point 3, classify_seeds 2, exhausted 2, imprint_trace 1;
+unsupported 107). bbench boolean: 20/0/0 before and after, row for row identical.
+
+**Work counts** (throwaway counters, t_booleans; bbench boolean in brackets): `place` edge feet
+98,918 [677] as before, plus 4,395 [18] after the first hit (+4.4%; before it stopped at the
+first); `on_theirs` 2,273 [47] face feet, each deciding its piece and replacing a point
+classification (a ray cast); fallbacks 0; `one_place` 0 (reached only by the probe cases).
+
+**Checks** (after merging main ea1b827b). fmt clean; clippy -p scx-boolean -p scx-brep -p scx-ssi
+--all-targets -D warnings clean; xtask lint passed. Full unfiltered nextest of scx-surface,
+scx-boolean, scx-make, scx-blend, scx-brep and scx-ssi: `2054 tests run: 2052 passed, 2 failed,
+28 skipped`. The two: `scx-brep::finish each_broken_geometry_is_refused_with_its_cause`, a real
+catch (a side going twice round passed (d), its span past the period a whole turn, every point
+on itself), fixed (d only looks at spans past by less than half the period), and the test passes
+again with the scx-brep suite rerun; `scx-boolean::api_cases
+a_box_face_beside_a_spheres_poles_cuts_its_cap` fails the same way on main ea1b827b (36
+`loop_sense` refusals against none listed), not this change. t_booleans, two
+alternating rounds each on the main box's lane (load 27-37): main 111 s and 122 s, this branch
+105 s and 126 s, within the noise; buckets identical in all four.
+
+**Open.** The refusals above: the skewed bore at 5e-6 and the cylinders at 1e-5 need certified
+fitted pcurves within the edges' reach; the skewed bore from 1e-5 to 2e-5 needs the general path
+to resolve near-meeting axes. Each is a named refusal today.

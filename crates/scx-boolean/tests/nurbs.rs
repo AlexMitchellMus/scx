@@ -255,3 +255,36 @@ fn nurbs_faces_reach_their_stage() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A kept piece of a closed NURBS face crossed by its seam is two faces, one at each end of
+/// the `u` range (`build::one_loop`), and a hole inside the piece goes with the end that holds
+/// it (PR1j-e, the holes placed by `FaceRecord::contains_uv`). The unit NURBS sphere's seam is
+/// the meridian through `+x`; the cap `x >= 1/2` straddles it, and two small balls centred
+/// just inside the sphere, one each side of the seam, each leave a hole in the cap's sphere
+/// face (with one hole held by the split piece's second loop). The common part is the cap
+/// less the two balls' lenses with the unit ball.
+#[test]
+fn holes_in_a_seam_split_piece_go_with_their_end() {
+    let doc = Document::default();
+    let cap = PI * 0.25 * (3.0 - 0.5) / 3.0;
+    // Ball centres 0.95 from the origin (a ball centred on the sphere meets it where the
+    // general intersector does not yet certify the NURBS twin's curve).
+    let (r, d, y, z) = (0.1_f64, 0.95_f64, 0.3_f64, 0.1_f64);
+    let lens = sphere_lens_volume(1.0, r, d);
+    let n = (d * d - y * y - z * z).sqrt();
+    let mut tool = cuboid([0.5, -2.0, -2.0], [3.0, 2.0, 2.0], doc);
+    for c in [[n, y, z], [n, -y, -z]] {
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        tool = boolean(&tool, &ball(c, r, doc), BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+    }
+    let s0 = all(&ball([0.0; 3], 1.0, doc));
+    let body = run(&s0, &tool, BooleanOp::Intersect, doc).unwrap();
+    let v = volume(&body).unwrap();
+    let want = cap - 2.0 * lens;
+    assert!((v - want).abs() <= 1e-6 * want, "volume {v} want {want}");
+}

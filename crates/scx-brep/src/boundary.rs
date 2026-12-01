@@ -77,6 +77,12 @@ const AREA_REFINE: [(usize, bool); 8] = [
     (32, true),
     (64, true),
 ];
+/// The rounds of halving past the last cut ([`Tree::adapt_sign`]), and the most curved
+/// parts they may make: a part beside a pole of the surface (a curve passing `1e-5` from
+/// a sphere's pole) has a `v'` enclosure of its length over that distance, which only
+/// parts of about that length tame, and those are few.
+const ADAPT_ROUNDS: u32 = 24;
+const ADAPT_PARTS: usize = 4096;
 /// Pieces per leaf of the box tree.
 const LEAF: usize = 4;
 /// Halvings of one piece before a point meeting its box is [`UvSide::Near`].
@@ -575,6 +581,65 @@ impl Tree {
                 return Some(Ordering::Less);
             }
         }
+        self.adapt_sign(rec)
+    }
+
+    /// The sign of the last cut's area with its widest curved parts halved in rounds:
+    /// each round halves every curved part at least half as wide as the widest, until the
+    /// sign shows, [`ADAPT_ROUNDS`] pass or the parts would pass [`ADAPT_PARTS`]. Where the
+    /// uniform cuts leave a few parts wide (beside a pole), this reaches them alone.
+    fn adapt_sign(&self, rec: &FaceRecord) -> Option<Ordering> {
+        let c = Ivl::from(self.hull?.mid().x);
+        let (k, taylor) = *AREA_REFINE.last()?;
+        let mut fixed = Ivl::from(0.0);
+        let mut curved: Vec<(&Curve2, f64, f64, bool, Ivl)> = Vec::new();
+        for run in &self.runs {
+            for i in run.first..run.end {
+                match self.piece_area(rec, run, i, c)? {
+                    Contrib::Fixed(a) => fixed = fixed + a,
+                    Contrib::Curved(curve, lo, hi, rev) => {
+                        for (a, b) in parts(lo, hi, k) {
+                            curved.push((curve, a, b, rev, part_area(curve, a, b, c, taylor)));
+                        }
+                    }
+                }
+            }
+        }
+        let signed = |rev: bool, a: Ivl| if rev { neg(a) } else { a };
+        for _ in 0..ADAPT_ROUNDS {
+            let total = curved
+                .iter()
+                .fold(fixed, |t, &(_, _, _, rev, a)| t + signed(rev, a));
+            if !total.is_finite() {
+                return None;
+            }
+            if total.lo > 0.0 {
+                return Some(Ordering::Greater);
+            }
+            if total.hi < 0.0 {
+                return Some(Ordering::Less);
+            }
+            let widest = curved.iter().map(|p| p.4.hi - p.4.lo).fold(0.0, f64::max);
+            let wide = |a: Ivl| a.hi - a.lo >= 0.5 * widest;
+            let more = curved.iter().filter(|p| wide(p.4)).count();
+            if more == 0 || curved.len() + more > ADAPT_PARTS {
+                return None;
+            }
+            let mut next = Vec::with_capacity(curved.len() + more);
+            for &(curve, a, b, rev, area) in &curved {
+                if !wide(area) {
+                    next.push((curve, a, b, rev, area));
+                    continue;
+                }
+                let m = 0.5 * (a + b);
+                if !(a < m && m < b) {
+                    return None;
+                }
+                next.push((curve, a, m, rev, part_area(curve, a, m, c, taylor)));
+                next.push((curve, m, b, rev, part_area(curve, m, b, c, taylor)));
+            }
+            curved = next;
+        }
         None
     }
 
@@ -616,36 +681,53 @@ impl Tree {
     fn run_area(&self, rec: &FaceRecord, run: &Run, c: Ivl, k: usize, taylor: bool) -> Option<Ivl> {
         let mut total = Ivl::from(0.0);
         for i in run.first..run.end {
-            let piece = self.pieces.get(i as usize)?;
-            let end = self.end_of(run, i)?;
-            let straight = |a: P, b: P| ((a.x + b.x) * Ivl::from(0.5) - c) * (b.y - a.y);
             total = total
-                + match piece.src {
-                    Src::Gap => straight(piece.start, end),
-                    Src::Part {
-                        lp,
-                        us,
-                        lo,
-                        hi,
-                        rev,
-                    } => {
-                        let curve = pcurve(rec, lp, us)?;
-                        if matches!(curve, Curve2::Line(_)) {
-                            straight(piece.start, end)
-                        } else if let Curve2::Circle(circle) = curve {
-                            let sum = arc_area(circle, curve, lo, hi, c)?;
-                            if rev { neg(sum) } else { sum }
-                        } else {
-                            let mut sum = Ivl::from(0.0);
-                            for (a, b) in parts(lo, hi, k) {
-                                sum = sum + part_area(curve, a, b, c, taylor);
-                            }
-                            if rev { neg(sum) } else { sum }
+                + match self.piece_area(rec, run, i, c)? {
+                    Contrib::Fixed(a) => a,
+                    Contrib::Curved(curve, lo, hi, rev) => {
+                        let mut sum = Ivl::from(0.0);
+                        for (a, b) in parts(lo, hi, k) {
+                            sum = sum + part_area(curve, a, b, c, taylor);
                         }
+                        if rev { neg(sum) } else { sum }
                     }
                 };
         }
         total.is_finite().then_some(total)
+    }
+
+    /// Piece `i` of `run`'s part of the area: a straight piece's integral exactly and a
+    /// circular part's in closed form, or the curved part to cut.
+    fn piece_area<'r>(
+        &self,
+        rec: &'r FaceRecord,
+        run: &Run,
+        i: u32,
+        c: Ivl,
+    ) -> Option<Contrib<'r>> {
+        let piece = self.pieces.get(i as usize)?;
+        let end = self.end_of(run, i)?;
+        let straight = |a: P, b: P| ((a.x + b.x) * Ivl::from(0.5) - c) * (b.y - a.y);
+        Some(match piece.src {
+            Src::Gap => Contrib::Fixed(straight(piece.start, end)),
+            Src::Part {
+                lp,
+                us,
+                lo,
+                hi,
+                rev,
+            } => {
+                let curve = pcurve(rec, lp, us)?;
+                if matches!(curve, Curve2::Line(_)) {
+                    Contrib::Fixed(straight(piece.start, end))
+                } else if let Curve2::Circle(circle) = curve {
+                    let sum = arc_area(circle, curve, lo, hi, c)?;
+                    Contrib::Fixed(if rev { neg(sum) } else { sum })
+                } else {
+                    Contrib::Curved(curve, lo, hi, rev)
+                }
+            }
+        })
     }
 
     /// The end of piece `i` of `run`: the next piece's start, round the loop.
@@ -871,6 +953,13 @@ fn part_area(curve: &Curve2, a: f64, b: f64, c: Ivl, taylor: bool) -> Ivl {
     } else {
         first
     }
+}
+
+/// What a piece adds to the signed area: its enclosure, or the curved part `[lo, hi]` of
+/// a pcurve (run backwards where the flag is set) to cut.
+enum Contrib<'r> {
+    Fixed(Ivl),
+    Curved(&'r Curve2, f64, f64, bool),
 }
 
 /// What a piece or subtree adds to a winding number.
@@ -1532,8 +1621,8 @@ mod tests {
     #[test]
     fn a_pcurve_that_encloses_only_in_pieces_is_boxed() {
         // A band round a cylinder between two rings, each ring's pcurve through the chart's
-        // inverse: a quarter of a ring has a 3-D box reaching the axis, so its uv
-        // enclosure is not finite, and the tree halves it until it is.
+        // inverse: half a ring has a 3-D box holding the axis, so its uv enclosure is
+        // not finite, and the tree halves it until it is.
         use std::sync::Arc;
 
         use scx_curve::{Chart, ChartKind, Circle, Curve, OnChart};
@@ -1564,10 +1653,10 @@ mod tests {
                 .unwrap(),
             ))
         };
-        let quarter = ring(0.0).point_over(Ivl::new(0.0, 0.5 * core::f64::consts::PI));
+        let half = ring(0.0).point_over(Ivl::new(0.0, core::f64::consts::PI));
         assert!(
-            uv_box(quarter).is_none(),
-            "the case needs a quarter that does not enclose"
+            uv_box(half).is_none(),
+            "the case needs a half that does not enclose"
         );
         let pc = |curve: Curve2, sense: Sense| {
             EdgeUse::new(
