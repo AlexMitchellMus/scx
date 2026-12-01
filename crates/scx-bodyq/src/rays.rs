@@ -11,11 +11,14 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Contact, CurveSurfaceHit, Cylinder, Surface, SurfaceError, intersect_curve};
 
 use crate::error::{BodyqDefect, BodyqError};
-use crate::geom::{ABOVE, coincidence, loose, may_reach, recorded, segment_distance, slab};
+use crate::geom::{
+    ABOVE, cast_as, coincidence, loose, may_reach, recorded, segment_distance, slab,
+};
 
 /// The ray directions, tried in this order (72 §12.4 row 2).
 ///
@@ -125,21 +128,16 @@ pub(crate) fn cast(
         let se = face
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-        let found = match intersect_curve(
-            &curve,
-            &ce,
-            face.surface(),
-            &se,
-            body.resolution(),
-            budget,
-            stop,
-        ) {
-            Ok(found) => found,
-            // A NURBS face the search cannot decide a box of (a ray through a pole, a
-            // root it cannot certify): the ray decides nothing, and the next is tried.
-            Err(SurfaceError::Undecided { .. }) => return Ok(Cast::Unclean),
-            Err(e) => return Err(BodyqError::of_surface(e, face.id())),
-        };
+        // A procedural face is cast against its net (`BO32c`), `gap` the net's bound.
+        let (target, gap) = cast_as(face.surface(), &se, body.resolution().zone().mm());
+        let found =
+            match intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop) {
+                Ok(found) => found,
+                // A NURBS face the search cannot decide a box of (a ray through a pole, a
+                // root it cannot certify): the ray decides nothing, and the next is tried.
+                Err(SurfaceError::Undecided { .. }) => return Ok(Cast::Unclean),
+                Err(e) => return Err(BodyqError::of_surface(e, face.id())),
+            };
         for h in found {
             let hit = match h {
                 CurveSurfaceHit::Point { t, uv, contact, .. } => {
@@ -147,28 +145,25 @@ pub(crate) fn cast(
                     if side == Some(UvSide::Outside) {
                         continue;
                     }
-                    let clean =
-                        (contact == Contact::Crossing && side == Some(UvSide::Inside) && t > c)
+                    let crossing =
+                        contact == Contact::Crossing && side == Some(UvSide::Inside) && t > c;
+                    let (clean, c) = if gap > 0.0 {
+                        net_crossing(*face, &target, uv, d, t, c, gap, crossing)
+                    } else {
+                        let clean = crossing
                             .then(|| face.surface().normal(uv, ABOVE))
                             .flatten()
                             .and_then(|n| {
                                 let nd = n.dot(d);
-                                (nd.abs() > GRAZE).then(|| {
-                                    // The natural normal points to the front: a ray running
-                                    // along it starts behind the face.
-                                    let from = if nd > 0.0 {
-                                        FaceSide::Back
-                                    } else {
-                                        FaceSide::Front
-                                    };
-                                    face.shell(from).region().id()
-                                })
+                                (nd.abs() > GRAZE).then(|| behind(*face, nd))
                             });
+                        (clean, c)
+                    };
                     Hit { t, c, clean }
                 }
                 CurveSurfaceHit::Overlap { t } => Hit {
                     t: t.min(),
-                    c,
+                    c: c + gap,
                     clean: None,
                 },
             };
@@ -232,6 +227,60 @@ pub(crate) fn cast(
         }
     }
     Ok(Cast::Clean(answer))
+}
+
+/// The region on the start's side of `face`, for a ray whose direction meets the face's
+/// natural normal with dot `nd`: the normal points to the front, so a ray running along it
+/// starts behind the face.
+fn behind(face: Face<'_>, nd: f64) -> RegionId {
+    let from = if nd > 0.0 {
+        FaceSide::Back
+    } else {
+        FaceSide::Front
+    };
+    face.shell(from).region().id()
+}
+
+/// A crossing at `t` (`uv`) of the net `net` of a procedural `face`, `gap` its bound: what
+/// it tells and the coincidence it is judged at (`BO32c`).
+///
+/// The definition lies within `gap` of the net at the same uv, and the net's search (at the
+/// zone, `gap` within it) reports every place the ray comes within the zone of the net, so
+/// it reports every place the ray meets the definition. Where it reports one transversal
+/// crossing, the ray's stretch within the zone of the net holds every crossing of the
+/// definition there, and the ray's points before and after that stretch are on the net's two
+/// sides and on the definition's same two (each is farther from the net than the gap). The
+/// definition's crossing is within `gap / |n . d|` of the net's along the ray, so the hit is
+/// judged at its coincidence `c` plus that, and it is clean only where that is within `c`
+/// (the ray meets the net at `|n . d| >= gap / c`), the net's normal and the definition's
+/// agree in side, and `crossing` (a transversal crossing inside the face, past the start's
+/// coincidence) holds. A ray grazing the net within its bound is unclean, never read.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one hit's reading, as the cast has it"
+)]
+fn net_crossing(
+    face: Face<'_>,
+    net: &Surface,
+    uv: Point2,
+    d: Vec3,
+    t: f64,
+    c: f64,
+    gap: f64,
+    crossing: bool,
+) -> (Option<RegionId>, f64) {
+    let Some(n) = net.normal(uv, ABOVE) else {
+        return (None, c + gap / GRAZE);
+    };
+    let nd = n.dot(d);
+    let along = gap / nd.abs().max(GRAZE);
+    let agrees = face
+        .surface()
+        .normal(uv, ABOVE)
+        .is_some_and(|m| m.dot(d) * nd > 0.0 && m.dot(d).abs() > GRAZE);
+    let clean = (crossing && nd.abs() > GRAZE && along <= c && agrees && t > c + along)
+        .then(|| behind(face, nd));
+    (clean, c + along)
 }
 
 /// The ray's neighbourhood an edge must keep out of: a thin cylinder about it.
