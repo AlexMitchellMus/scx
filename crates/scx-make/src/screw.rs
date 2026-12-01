@@ -714,7 +714,7 @@ fn nurbs(knots: Vec<f64>, pts: &[Point3], w: Vec<f64>) -> Result<NurbsCurve<3>, 
 /// The arc about `c` from `p` to `q` in `sense`, lifted to space: rational quadratic pieces
 /// of equal angle, at most a quarter turn each, over `[0, 1]`, its ends `p` and `q`
 /// exactly.
-fn arc_nurbs(
+pub(crate) fn arc_nurbs(
     c: Point2,
     p: Point2,
     q: Point2,
@@ -757,7 +757,7 @@ fn arc_nurbs(
 
 /// The circle `o + a cos + b sin` as its four standard rational quarter arcs over `[0, 1]`:
 /// a procedural sweep's own form of a circle generator, the parameter its quarter-arc one.
-fn circle_nurbs(o: Point3, a: Vec3, b: Vec3) -> Result<NurbsCurve<3>, MakeError> {
+pub(crate) fn circle_nurbs(o: Point3, a: Vec3, b: Vec3) -> Result<NurbsCurve<3>, MakeError> {
     let cs = [
         (1.0, 0.0),
         (1.0, 1.0),

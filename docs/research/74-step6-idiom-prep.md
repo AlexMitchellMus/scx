@@ -15001,3 +15001,54 @@ So the route below is our own, from these three pieces in scx idiom (`revolve_sh
 - None removed.
 
 **Open.** A turn across the body's own axis (12 cases) and a leaning torus slide (3) need envelope face kinds; the bull-nose path's union waits on the Boolean's torus pairs.
+
+## CO31 as built (12-01)
+
+CO31 asked for three sweep cases: a helix piece (the three helical pipes and the coil united with a rod), a round corner style, and a scaled section. This sitting builds the third and leaves the first two refused by name.
+
+**Pin.**
+- `sweep_placed` (solidcore-ops `sweep.rs`) tries a line sweep, an arc sweep, a sweep by segments, then a general curve sweep whose follow frame is fitted with no certified bound. `sweep_stations` skins sections placed at affine stations, with nothing bounding the skin between them.
+- `cornered.rs` refuses a helix ("no exact class: the procedural sweep's ledger path-spline") and an arc with an end scale ("ledger path-scaled").
+- `DraftCorner::Round` exists only for an extrude's offset corners (`OffsetCornerType::FilletCorner`). The pin has no round corner style for a sweep.
+- So the pin certifies none of the three. The route below keeps the pin's split (a plain sweep by kind, everything else on the procedural sweep) and replaces the uncertified skin with step 5's procedural path sweep (PK3b), whose net carries its own bound.
+
+**Built.**
+- `crates/scx-make/src/sweep/along.rs` (new). A perpendicular `Shape` with a twist or an end scale, along a smooth open path of lines and arcs, gets one wall per profile segment on `Procedural` over `Sweep::new(generator, range, PathMotion::new(path, twist, end_scale, res))`: the generator is the segment lifted to the start plane (a line, `arc_nurbs`, or for a circle `circle_nurbs`, the four rational quarter arcs over `[0, 1]` that are the procedural kind's own parameter of a conic). Each wall runs the whole path, `u` in arc length.
+  - Edges: each profile vertex's path is the `v = min` row of the net of the wall starting there (`net.iso(V, ..)`), the start rim the generator, the end rim the generator mapped by the end `Placement` (exact: lines to lines, arcs and circles to the rational curves with mapped controls). Face uses run counter-clockwise in `uv` (screw.rs's pattern). Two planar caps.
+  - Checks before building: a helix piece (`HelixPiece`), the start frame at the path's start along its tangent (`Placement`), the profile at its largest (`farthest * max(end_scale, 1)`) off every arc's axis (`TightArc`), an arc of a whole turn (`ArcTurn`), and a segment that is not a line, arc or circle (`Segment`).
+- `sweep/mod.rs`: `sweep` routes there after `placements` (the end placement is the last station's) when the orientation is perpendicular, the path has no corner and is not closed; every other frame keeps `NeedsKind { ProceduralSweep }`. `SweepFaces.walls` holds one entry for the whole path on this route. `screw::arc_nurbs`, `screw::circle_nurbs` and `walls::farthest` are now crate-visible; nothing else changes in them.
+- `scx-bench` `narrowing_bend`: the recipe was a uniform end scale along an R10 arc. The case is an R30 bend whose wall stays 2 thick (outside 9 -> 6, hole 7 -> 4), which no single end scale gives. It is now the outside swept 9 -> 6 minus the hole swept 7.2 -> 3.8 along the arc carried 6 degrees past each end (the same rate), by the Boolean, as `hollow_reducer` does.
+
+**Decisions.**
+1. **The scaled section on the procedural path sweep, not on exact kinds where they exist.**
+   - For: one implementation for every law on a smooth path (twist, scale, both). A scaled line sweep of a line segment is a plane and of a circle a cone, but those were refused before, so this adds no second path beside a certified one; the net is within the resolution's tolerance and records its proof.
+   - Against: a frustum or a tapered prism becomes a `Procedural` face where a cone or plane would be exact and cheaper downstream (the Boolean refuses NURBS pairs it would take as analytic ones).
+   - Adversarial check: is the net the law surface? Every built test body is judged against its closed form to 1e-7 relative (volume, and area for the frustum) and by the BR8 oracle; a wrong motion (wrong end frame, wrong scale law) moves the volume by far more. Open: exact kinds for the scaled line sweep.
+2. **The helix stays refused (`HelixPiece`).**
+   - For: measured on the main box in release, a helix pipe of three turns, r = 1, aiming at 5e-6: the fit took 140.5 s and ended `Unproven { bound 7.48e-6, ended: Cap }` with 465 x 146 knots; forty turns did not finish in 300 s. A wall that takes minutes and still misses the tolerance is not a sweep to ship.
+   - Against: the three helical pipes stay refused; the pin refuses them too.
+   - Adversarial check: would a coarser aim certify fast? The aim is the resolution's tolerance; loosening it per call would put an uncertified tier back. Open: a helix-aware net (a screw motion with a scale law, research PK3b's screw arm) that fits in reasonable time.
+3. **The round corner stays refused (`Lacks:CornerStyleRound` in the bench).** `sweep` has no corner style input and the pin has none for a sweep; the truth (two R3 cylinder runs plus a quarter ball wedge minus the quarter Steinmetz overlap) is known, so it is a named Open item, not a guess.
+4. **Unproven nets accepted with their bound**, as screw.rs does (04 12-01: Certified, or Unproven with a recorded conservative bound). Every net in the tests here certifies; the narrowing bend's side wall certified at 4.92e-6 in 0.02 s with 39 x 8 knots.
+
+**Sources.** Research PK3b/FT7 (the path motion and its net bound); the pin's `sweep_placed`, `sweep_stations`, `cornered.rs` and `DraftCorner` (above); Pappus's centroid theorem and Cavalieri's principle for the truths; the brep-bench case descriptions (MIT OR Apache-2.0) for the narrowing bend's wall. No other kernel's code read.
+
+**Work counts.** The plain route (`Shape::PLAIN`) returns before any of this: unchanged. Other frames run what they did before (`fractions`, `placements`), then one scan of the path's corners and the closed test (O(pieces), no geometry) before the old refusal; only calls refused before reach `along`. New route, release: the narrowing bend's outer sweep is 8 walls (see the bbench line below).
+
+**Counts (bbench).**
+- sweep (15 cases): 8 built / 7 refused / 0 wrong before and after. `narrowing-bend` moves from `Unsupported/NeedsKind` to `boolean:nurbs`: both swept bodies now build, and the Boolean refuses the procedural face pairs, as it does for `hollow-reducer` and `coil-united-with-a-leaning-rod`. The three helical pipes stay `HelixPiece`, `round-cornered-pipe` `Lacks:CornerStyleRound`.
+- swept (96 cases): 22 / 54 / 0 before and after; no row changed.
+
+**Tests.**
+- Added `crates/scx-make/tests/sweep_along.rs`: `a_square_tube_scaled_round_a_bend_has_its_closed_form_volume` (109440π/81, the hole scaled with the outside; 10 faces, 8 procedural), `a_scaled_circle_along_a_line_is_the_frustum` (volume and area of the frustum), `a_twisted_square_has_the_prism_volume` (Cavalieri), `a_helix_with_laws_and_a_profile_reaching_the_axis_are_refused_by_name` (`HelixPiece`, `TightArc`). Each body is checked as closed, fronts outside, and by the BR8 oracle, at 1e-7 relative.
+- Changed: `sweep_laws` `a_sweep_with_laws_checks_its_input_then_needs_the_procedural_kind` now takes its twisted sweep across a corner (a smooth path builds now); the rail and plain checks in it are unchanged.
+- Bench recipe `narrowing_bend` rewritten to the case (above).
+- None removed. No difftest entry: the pin has no certified counterpart (its route is the uncertified skin).
+
+**Checks.** fmt; clippy -p scx-make -p scx-bench --all-targets -D warnings clean; nextest -p scx-make -p scx-bench full, 464 passed, 9 skipped; `xtask lint` passed. No shared crate changed (no difftest, offset, boolean, blend or wasm run).
+
+**Open.**
+- A helix-aware net that fits in reasonable time (`HelixPiece`, 3 helical pipes and the coil).
+- A sweep corner style (round) input, for `round-cornered-pipe`.
+- The Boolean on procedural pairs (`narrowing-bend`, `hollow-reducer`).
+- Exact kinds (plane, cone) for scaled line sweeps; laws across corners, on closed paths, with other orientations and with rails (still `NeedsKind`).

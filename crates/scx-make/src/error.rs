@@ -252,7 +252,8 @@ pub enum Unsupported {
         at: SegmentRef,
     },
     /// A sweep's helix piece: its walls are not of an analytic kind, and the procedural
-    /// kind is not made yet.
+    /// path sweep's net along a helix does not certify in reasonable time (three turns of a
+    /// unit circle: over two minutes, the bound short of the tolerance).
     HelixPiece {
         /// The path piece.
         piece: usize,
