@@ -15758,3 +15758,130 @@ A loft can now follow spiral guides. Code: `crates/scx-make/src/loft/spiral.rs` 
 - The tapering square: a first guess that follows the rails (rotate each station by the rails' mean turn before the warp), so a half turn does not collapse to the axis.
 - `faces_cross` on the blade's four NURBS walls ran past 10 minutes and was stopped, so the blade test checks validity and the closed forms, not wall crossings.
 - A spiral whose angle is not linear in height (variable pitch) is not covered.
+
+## CO29e as built (12-01)
+
+**Status: built, for review.** A first hand-back (wip) refused one cone case falsely; fixed
+by the scaled check below.
+
+**Task.** CO29d's enclosure check (`loops::uv_boxes_apart`) left two gaps on curved faces
+whose rims `uv_loops` cannot read: a loop that crosses itself was never checked, and loops
+were compared in raw uv only, so two loops meeting across the seam (the chart wraps) could
+pass. Close both, certified, and find whether either builds a wrong body today.
+
+**The pin.** solidcore checks neither in the operation. Its gate is `refuse_unsound` (the
+whole validation after a local operation; failures beyond the input's refuse). There face
+test 38 (`sm_AssertTestFace38`, `do_loops_intersect_in_uv`) intersects the uv trims of every
+pair of *different* loops in raw uv (`GlobalCurveIntersect` at the zone mapped to uv), with
+no period shift and no loop against itself. The seam is covered by the record instead: every
+periodic face carries seam edges, trims must not jump a period (`AssertNoPeriodicJump`), so
+each face's loops live in one window of its chart and raw uv is that window. A loop that
+crosses itself is met only in the offset (`crossing_loops.rs`, `classify_one_loop` cuts it
+where it crosses and keeps the simple loops), not in a check. Kept from the pin: raw uv where
+the face is cut by a seam edge. Departed: the self-crossing and wrapped-loop checks are ours,
+certified by enclosures, since scx's replacement does not run a whole validation after.
+
+**Sweep** (release, a scratch test not committed; truth the body drilled directly by boolean,
+its volume, `faces_cross` empty and class Solid; holes of r 3 drilled 20 to 25 deep from +x
+at y = +6 and -6, either side of the u = 0 seam, or one at y = 0.5 across it):
+
+| case (drum, cone, sphere, torus) | main | co29e |
+|---|---|---|
+| both widened 1.5 (apart) | right x4 | right x4 |
+| both widened 3.5 (overlap across the seam) | `LoopsCross` x4 | `LoopsCross` x4 |
+| one moved -9 in y (overlaps the other) | `LoopsCross` x3; torus `Section` unsupported | same |
+| one moved -4 in y (across the seam, apart) | right x4 | right x4 |
+| one across the seam widened 1 | right x4 | right x4 |
+| two overlapping bores (one loop with two inward corners) moved apart or shrunk until the loop would cross itself | `GapDoesNotClose` (drum, cone, sphere; the torus pair does not drill) | same |
+
+**False refusal, fixed.** The first hand-back refused the cone case above as
+`LoopCrossesItself`. The cone's u counts turns (period 1) and its v is length, so in raw uv the
+arc leaving the seam vertex at about 88 degrees in the model left it at about 6 degrees: a
+hairpin no run direction covers, whose halved pieces next to the vertex came within the zone.
+The check now reads uv scaled per face (`uv_scale`, below) and the corner opens to its model
+angle.
+
+No wrong body today in either gap on these four surfaces. Seam: every body here carries seam
+edges, so a rim pushed across the seam crosses the seam edge, part of the outer loop, and
+the raw-uv check already refuses `LoopsCross`. Self-crossing: the moves that would make one
+loop cross itself are refused earlier (`GapDoesNotClose`: the edge where the two bores meet
+has no section once they part). Both gaps are still real for a face with no seam edge or a
+loop that turns round the face, and for a loop crossing itself that the replacement does
+build; the check now covers them.
+
+**Built** (`loops::uv_boxes_apart`, scx-local only):
+- *Lift.* Each loop is read in order and each use lifted by the whole periods that join its
+  start to the use before's end; the loop's turn (whole periods once round) is kept. A joint
+  that no whole number of periods closes within the zone (a pole) is a broken joint.
+- *Seam.* A periodic direction is checked across the period when the face has no seam edge
+  along it (an edge it uses twice, a period apart) or a loop turns round it. Then each box is
+  also met with every other moved by whole periods, as many as the boxes' spread reaches (at
+  most four), only copies that land on the boxes' span being kept. Faces cut by a seam keep
+  raw uv, as the pin.
+- *Self.* Two pieces of one loop that meet need not be told apart when one run advances
+  through both along one of sixteen exact directions (`RUN_DIRS`, integer vectors such as
+  (2, 1)), read from the enclosure of the pcurve's first derivative (`Curve2::enclose_jet_over`,
+  which also gives the box, so no extra evaluation): a stretch whose tangents all have a
+  positive component along one direction is one to one. Runs follow the loop's order through
+  unbroken joints and wrap round; a piece seen a period on is matched to the loop's next lap
+  by its turn. A piece that advances along no direction is halved until it does or is no
+  wider than the zone (below it, a turn back is a touch at the resolution).
+- *Scale.* Boxes, tangents, the zone tests and the shift copies are read in uv scaled
+  per direction by a bound on the surface's speed there (`uv_scale`): a cylinder's u by the
+  quarter arc's top speed over pi/2 (its v is length); a cone's u by a turn's top speed times
+  the larger |rho| over the loops' v hull, its v by sqrt(1 + k^2); a sphere's and a torus's
+  by their radii (torus u by major + minor). The rim's arcs are rational quarter arcs, whose
+  speed per unit parameter lies in [sqrt 2, 4(sqrt 2 - 1)], so the scale is the top of the
+  speed bound, rounded up. NURBS and procedural faces keep raw uv. The map is linear and
+  positive, so no certificate rests on it: disjoint boxes stay disjoint and a tangent
+  advancing along a direction still advances along its image. It only sets which wedges
+  open far enough to be read and, with the zone measured in about model length, where
+  `Near` and `NearItself` start (no nearer than the model zone, since every factor bounds the
+  speed from above).
+- *Verdicts.* Different loops meeting at zone size: `Near` (`LoopsCross`); one loop's pieces
+  apart along it meeting at zone size: `NearItself` (`LoopCrossesItself`); neighbours, or one
+  edge's two uses a period apart, that no run shows apart at zone size, the budget, or a
+  non-finite box: `Unchecked` (`LoopsUnchecked`). A single-loop face is now checked too.
+
+**Choices, for and against** (proposed coordinator ruling):
+- Runs by tangent direction versus arc-length neighbourhoods. For: certified (strict
+  monotonicity along a direction is injective), scale free, so splitting near another loop
+  does not cascade into false self-touches; one evaluation gives box and tangent. Against: a
+  corner turning past about 153 degrees (a wedge thinner than about 27 degrees) has no
+  common direction and refuses as `LoopsUnchecked`; loose derivative enclosures (near a
+  pole) the same. Adversarial: could a run hide a crossing? Only if a tangent enclosure
+  failed to hold the tangent; `enclose_jet_over` is an enclosure by contract.
+- Shift only where no seam edge cuts the direction. For: the pin's model; a seam pair's two
+  uses coincide a period apart and would never separate. Against: a face cut by a seam edge
+  along part of its height only, with a loop wrapping elsewhere, is shifted (the wrap is
+  seen) and its seam pair then refuses `LoopsUnchecked`: a refusal, never a wrong body.
+- Sixteen exact integer directions versus `sin_cos`. For: deterministic across targets, opposite
+  directions are a rotation of the bits. Against: uneven spacing (26.6 and 18.4 degrees).
+
+**Tests.** Added `holes_at_a_torus_seam_widened_are_told_apart_across_it` (move_faces.rs):
+bores either side of the torus's meridian seam widened 3.5 refused `LoopsCross`, widened 1.5
+built to the drilled body's volume, one bore across the seam widened 1 built right with
+`faces_cross` empty. Added `a_hole_across_a_cone_seam_widened_builds` (move_faces.rs; a
+hole across a cone frustum's seam widened 1 builds to the drilled r 4 volume, `faces_cross`
+empty; refused on the first hand-back). Added `loops::tests::a_loop_that_comes_back_across_itself_is_found`
+(unit, a hand-made plane sheet): an L-shaped loop is `Apart`; the same with its inner corner
+pulled through the bottom edge, so one edge crosses another of the loop, is `NearItself`
+(the `LoopCrossesItself` branch); a spike of about 11 degrees is not read as crossing. None
+changed or removed.
+
+**Cost.** `perf stat -e cpu_core/instructions/u`, release move_faces (25 tests, the new
+torus test and the slow widened-holes test skipped), one thread pinned to one core, main
+then co29e back to back twice: 59 771 277 432 / 59 771 278 910 before, 59 771 989 096 /
+59 771 988 804 after: +0.001 %. The check runs only on faces `uv_loops` does not read, so
+working cases elsewhere pay nothing. scx-local nextest 669 passed, 9 skipped.
+
+**Proposed 04 row.** CO29e: `uv_boxes_apart` checks a loop against itself (tangent-direction
+runs certify a stretch one to one; pieces apart along the loop meeting at zone size refuse
+`LoopCrossesItself`) and, where no seam edge cuts a periodic direction or a loop wraps, every
+loop against the others a whole period on; read in uv scaled by a per-face bound on the
+surface's speed (linear, so certification is unchanged) so uv wedges keep their model angles.
+The pin checks neither in the operation (face test 38 is raw uv, different loops only; its
+seam edges keep each face in one chart window). Ruled by: coordinator, for review.
+
+**Open.** A move that builds a self-crossing loop on an `OnChart` face end to end; pockets swept across the seam; a seamless periodic face
+(none of the makers builds one) to pin the shifted branch end to end.
