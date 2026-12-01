@@ -194,7 +194,7 @@ fn bracket(lower: f64, upper: f64) -> Bracket {
 /// else `d2` as it is. The basis form of `C''` over an interval grows with the control
 /// points' size over the span's length squared, the centred one with `C'''` times half
 /// `i`'s width: on a row of 13,000 knots it took the gap search on an elliptic rim from
-/// 121,118 points to 71,586 (research 80, EC2d as built).
+/// 121,118 points to 71,586 (research 80, the `EC2d` as-built notes).
 fn second_about_middle(curve: &Curve, i: Ivl, d2: Vec3<Ivl>) -> Vec3<Ivl> {
     let smooth = match curve {
         Curve::Nurbs(n) => {
