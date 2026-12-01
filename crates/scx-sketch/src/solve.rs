@@ -56,7 +56,7 @@ use scx_num::units::{Length, Resolution};
 use crate::chol::{Dense, Pattern};
 use crate::error::{Degenerate, ResidualError};
 use crate::motion::{self, Refinement};
-use crate::reduce::{self, Reduction, VarMap};
+use crate::reduce::{self, Reduction, Turns, VarMap};
 use crate::system::{Constraint, ConstraintId, MAX_LOCAL, Part, System, Var};
 
 /// The damping's start, a share of the normal matrix's mean diagonal (MNT's `τ` for a start
@@ -955,7 +955,16 @@ pub fn solve_for(
 ) -> Result<Solved, SolveError> {
     let sel = vec![true; system.constraints().len()];
     solve_selected(
-        system, &sel, start, start, resolution, prepare, objective, budget, stop,
+        system,
+        &sel,
+        start,
+        start,
+        resolution,
+        prepare,
+        objective,
+        budget,
+        stop,
+        Turns::Held,
     )
 }
 
@@ -995,7 +1004,16 @@ pub fn solve_from(
     }
     let sel = vec![true; system.constraints().len()];
     solve_selected(
-        system, &sel, start, reference, resolution, prepare, objective, budget, stop,
+        system,
+        &sel,
+        start,
+        reference,
+        resolution,
+        prepare,
+        objective,
+        budget,
+        stop,
+        Turns::Held,
     )
 }
 
@@ -1105,7 +1123,16 @@ pub fn solve_part_for(
         }
     }
     solve_selected(
-        system, &sel, start, start, resolution, prepare, objective, budget, stop,
+        system,
+        &sel,
+        start,
+        start,
+        resolution,
+        prepare,
+        objective,
+        budget,
+        stop,
+        Turns::Held,
     )
 }
 
@@ -1121,6 +1148,7 @@ fn solve_selected(
     objective: Objective,
     budget: &mut Budget,
     stop: &Stop,
+    turns: Turns,
 ) -> Result<Solved, SolveError> {
     if start.len() != system.len_vars() {
         return Err(SolveError::Start(StartError::Length {
@@ -1134,6 +1162,7 @@ fn solve_selected(
         }));
     }
     let zone = resolution.zone().mm();
+    let given = system;
     // A distance the zone cannot tell from zero is coincidence (research 79 SK9).
     let snapped = system.snapped(zone);
     let system = snapped.as_ref().unwrap_or(system);
@@ -1162,7 +1191,7 @@ fn solve_selected(
     let red = match prepare {
         Prepare::AsGiven => reduce::as_given(system, seed, sel),
         Prepare::Construct => {
-            let red = reduce::reduce(system, seed, reference, zone, sel);
+            let red = reduce::reduce(system, seed, reference, zone, sel, turns);
             // A reduced start at which an LM residual refuses (a slide's foot on another
             // point, say) is not used: the system is solved as given.
             let refuses = system
@@ -1289,6 +1318,23 @@ fn solve_selected(
                 residual: w,
             });
         }
+    }
+    // An angle met by turning a level or plumb line kept that line's sense from the start;
+    // a solution may need the other, so an unmet constraint is judged by the solve that
+    // leaves every angle to the iteration.
+    if !unmet.is_empty() && red.turned {
+        return solve_selected(
+            given,
+            sel,
+            start,
+            reference,
+            resolution,
+            prepare,
+            objective,
+            budget,
+            stop,
+            Turns::Free,
+        );
     }
     // A line shorter than the zone has no resolved direction: an unmet turn of one is a
     // degenerate operand, not a conflict, and is refused by that name.
