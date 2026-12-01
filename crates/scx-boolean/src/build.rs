@@ -253,9 +253,27 @@ fn slit(
 
 /// Selects, merges and finishes `m`'s draft for `rule`, `a`'s regions the cells `labels`
 /// says; with the cell of each of the result's regions where `cells` (a selection whose
-/// regions are each one cell: the merge's walls).
+/// regions are each one cell: the merge's walls). A defect after a point was placed on a
+/// curved NURBS edge through its foot is refused at that edge ([`FaceFace::after_feet`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
+    ops: Operands<'_>,
+    m: Imprint,
+    ff: &FaceFace,
+    cls: &Classes,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    cells: bool,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Built, BooleanError> {
+    selected(ops, m, ff, cls, rule, labels, cells, doc, budget, stop).map_err(|e| ff.after_feet(e))
+}
+
+/// [`build`], a defect as it is.
+#[allow(clippy::too_many_arguments)]
+fn selected(
     ops: Operands<'_>,
     mut m: Imprint,
     ff: &FaceFace,
@@ -398,6 +416,7 @@ pub(crate) fn build(
         .filter(|(_, k)| !near.contains(&(k.side, k.of)))
         .map(|(&f, _)| f)
         .collect();
+    m.record_sampled();
     let (body, changes) = m.draft.finish(&doc).map_err(|_| defect())?;
     // A result that cannot be enclosed (a face or an edge with no box) is one its own
     // queries (classification, mass, the contract) cannot answer for: not a result.

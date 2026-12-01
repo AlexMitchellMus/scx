@@ -283,7 +283,10 @@ const EXPECT: &[(&str, &str)] = &[
     ),
     ("dome on chamfered block", "TRUTH"),
     ("shell dome on chamfered block", "TRUTH"),
-    ("neck on cylinder", "REFUSED Nurbs"),
+    // BO23k: the neck's NURBS edge foot is placed as the pin places it (Sampled), so the
+    // union is built and the shell of the result is what refuses.
+    ("neck on cylinder", "TRUTH"),
+    ("shell neck on cylinder", "REFUSED Replace"),
     ("shell loft neck alone", "REFUSED Replace"),
     ("stitch closed sheet solid", "TRUTH"),
     ("tangent boolean intersect", "TRUTH"),

@@ -297,6 +297,7 @@ pub fn split_faces(
         points,
         spans: Vec::new(),
         touched: Touched::default(),
+        feet: BTreeSet::new(),
     };
     let ff = FaceFace {
         sections: cuts
