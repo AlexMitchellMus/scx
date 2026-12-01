@@ -3181,7 +3181,7 @@ impl Insert<'_> {
             Plane as Flat, PlanesIntersection, intersect_three_planes, intersect_two_planes,
         };
         let flat = |draft: &Draft, f: FaceId| match &draft.face(f)?.record().surface {
-            scx_surface::Surface::Plane(p) => Some(Flat::new(p.frame().origin(), p.frame().z())),
+            Surface::Plane(p) => Some(Flat::new(p.frame().origin(), p.frame().z())),
             _ => None,
         };
         let Some(e) = self.draft.edge(keep) else {
