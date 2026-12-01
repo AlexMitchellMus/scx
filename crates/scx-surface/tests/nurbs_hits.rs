@@ -7,8 +7,8 @@
 //! - a line tangent to the exact rational cylinder gives one tangent at the touching point;
 //! - a line along a ruling of a bilinear patch gives one overlap over the ruling;
 //! - a circle crossing the sphere gives its two crossings;
-//! - a NURBS curve stays [`SurfaceError::NurbsIntersection`]; the budget and the stop end the
-//!   search with their errors; a search that finishes gives the same bits under any budget.
+//! - the budget and the stop end the search with their errors; a search that finishes gives
+//!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
 
 #![allow(
     missing_docs,
@@ -295,18 +295,8 @@ fn a_circle_crosses_the_sphere_twice() {
 }
 
 #[test]
-fn a_nurbs_curve_is_named_and_the_budget_and_stop_end_the_search() {
+fn the_budget_and_stop_end_the_search() {
     let (s, se) = sphere(Point3::new(0.0, 0.0, 0.0), 1.0);
-    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-    let n = scx_nurbs::NurbsCurve::new(k, vec![[-2.0, 0.1, 0.0], [2.0, 0.1, 0.0]], None).unwrap();
-    let e = hits(
-        &Curve::Nurbs(std::sync::Arc::new(n)),
-        &Extent1d::new(0.0, 1.0).unwrap(),
-        &s,
-        &se,
-    )
-    .unwrap_err();
-    assert_eq!(e, SurfaceError::NurbsIntersection);
     let c = line([-3.0, 0.1, 0.2], [1.0, 0.05, 0.02]);
     let ce = Extent1d::new(-10.0, 10.0).unwrap();
     let mut budget = Budget::new(3);

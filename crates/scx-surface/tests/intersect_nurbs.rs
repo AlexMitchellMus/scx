@@ -787,9 +787,11 @@ fn nurbs_budget_stop_and_surface_are_typed() {
         run(&mut Budget::unlimited(), &stop).unwrap_err(),
         SurfaceError::Stopped
     );
-    // A NURBS curve on a NURBS surface: not built here.
+    // A NURBS curve on a NURBS surface (BO23g): the two circles of radius 2 in z = 0, about
+    // the origin and about (1, 0, 0), cross at x = 1/2, y = +-sqrt(15)/2, on the twin's
+    // equator knot line.
     let nurbs_s = Surface::from(s.to_nurbs(&se).unwrap());
-    let e = intersect_curve(
+    let got = intersect_curve(
         &c,
         &domain(&c),
         &nurbs_s,
@@ -798,6 +800,8 @@ fn nurbs_budget_stop_and_surface_are_typed() {
         &mut Budget::unlimited(),
         &Stop::new(),
     )
-    .unwrap_err();
-    assert_eq!(e, SurfaceError::NurbsIntersection);
+    .unwrap();
+    let y = 15.0f64.sqrt() / 2.0;
+    let want = [[0.5, y, 0.0], [0.5, -y, 0.0]];
+    points_are(&c, &nurbs_s, &got, &want, Contact::Crossing, 1e-6);
 }

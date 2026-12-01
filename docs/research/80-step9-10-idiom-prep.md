@@ -10340,3 +10340,107 @@ differs on the difftest groups below.
 **Tests.**
 - Added: `cone_axis_of_a_small_offset`, and the `e3_pair` difftest's `better` check.
 - None removed or weakened.
+
+## BO23g as built (12-01)
+
+`intersect_curve` (and `curve_on_surface`) now searches a NURBS curve against a NURBS surface
+instead of refusing it as `NurbsIntersection`; that error is left for a procedural surface. It
+lifts 77 Q5.
+
+**The pin's method.** `Surface::global_curve_intersect` (solidcore `surface/surface/p8.rs`) runs, in
+order:
+- a degenerate-curve case and a line case;
+- a quick coincidence check (`curve_coincidence_found`, `spans_in_plane`) that gives range
+  solutions;
+- `CsiGlobalSolver`: the curve's cache tree of spans against the surface's tree of Bézier patches,
+  with pseudo-box culling and a Newton local solve per leaf pair (`local_solve_branch`, p9.rs). Its
+  roots carry no certificate.
+
+**What was built.** The pin's order of work is kept: curve spans against Bézier patches, with
+boxes culled first. Each leaf solve, though, is the one certified search RY2 already runs for
+analytic curves (`nurbs_hits`), not a Newton step. In `nurbs_hits`:
+- the curve's range is its domain clipped to `ce`;
+- the curve is cut at its knots into Bézier pieces, each with the box of its control hull
+  (`Curve::enclose_over`);
+- a patch-tree node is culled when the union of the piece boxes, or every piece box, misses it;
+- on a surviving patch, each piece whose box meets the patch's grown hull box is searched
+  separately in `(u, v, t)` by `scx_algo::global_solve`. The search uses Krawczyk on `S - C`,
+  foot proofs for grazes, and reads stretches into overlaps, all as for a conic;
+- the curve over a `t` box is enclosed by `Curve::enclose_derivs_over::<1>`. For a non-NURBS curve
+  this is bit-identical to the `jet_over(t, Above)` it replaces.
+
+Every hit is Certified as RY2's are. A search that cannot decide returns `Undecided { t }`, and the
+Boolean's `given::of_edge_face` names that as `Unsupported(Nurbs { at: Edge })`. So there is no
+Unknown tier, and one implementation serves every curve kind.
+
+**Decisions** (proposed coordinator rulings):
+- *Per-piece search, not one search over the whole curve.*
+  - For: no `t` box holds a knot, so the enclosures stay polynomial and tight and Krawczyk stays
+    sound across C1 or C0 joins. Culling is per piece, as the pin culls per span.
+  - Against: on a patch, the number of jobs grows with the pieces that meet it, and a long helix
+    of thousands of spans scans its pieces linearly at every tree node.
+  - Adversarial check: the 5 target calls and the corpus showed no slow-down outside the built
+    case. A two-level piece grouping is left Open for BO23f's long helices.
+- *No port of the pin's coincidence pre-pass.*
+  - For: the certified search already reads coincident stretches into `Overlap`, which the saddle
+    ruling test proves.
+  - Against: the pin's pre-pass is cheaper on wholly coincident spans.
+  - Adversarial check: an uncertified pre-pass would be a second implementation beside the
+    certified one, which 04 §1 12-01 forbids.
+
+**Counts** (t_booleans, the 5 target calls):
+
+| Call | before | after |
+|---|---|---|
+| sweeps/1856#108 | unsupported nurbs | built truth+pin (V, A to truth) |
+| tessellation/1615#6 | unsupported nurbs | unsupported ssi_pair (the next wall) |
+| sweeps/968 60deg #6, 90deg #6 | unsupported nurbs | unsupported nurbs, now at BO23e's wall |
+| threads/4149#6 | unsupported nurbs | unsupported nurbs, now at BO23e's wall |
+
+The 968 and 4149 calls no longer stop at `given`. A throwaway probe in `given::of_edge_face`,
+never committed, saw no NURBS error there. They now stop at the edge foot (BO23e), so they
+join the 8 that wait on BO23e.
+
+Across all 363 calls:
+- `unsupported nurbs` went from 99 to 97, `built truth+pin` from 186 to 187, and
+  `unsupported ssi_pair` from 7 to 8;
+- no other row of the outcomes table changed, work included, so no work was added on
+  existing paths;
+- the newly built call's own work is w=118394.
+
+Times on one build host, as the test reports them:
+- the whole t_booleans run took 70 s before and 63 s after (one run measured 181 s while the
+  host was loaded);
+- per call after: sweeps/1856#108 6.2 s, tessellation/1615 0.25 s, 968 60deg and 90deg 0.2 s
+  each.
+
+**Tests.**
+- Added `tests/nurbs_curve_hits.rs`:
+  - one-span and multi-span NURBS lines against the rational sphere, checked against the
+    quadratic's roots and against the analytic line, with budget determinism, exhaustion and stop;
+  - a NURBS circle crossing the sphere at its closed-form points;
+  - NURBS lines tangent to the rational cylinder (at the seam, across a knot line, skew), giving
+    one Tangent each;
+  - a ruling of a bilinear patch, giving an Overlap clipped by the patch;
+  - a cubic spline across a biquadratic plane, crossing at every sign change of its height.
+- Changed, because a refusal became an answer:
+  - `nurbs_hits.rs` `a_nurbs_curve_is_named_and_the_budget_and_stop_end_the_search` is renamed
+    `the_budget_and_stop_end_the_search`. Its NURBS-curve refusal moved to the new file as truth
+    tests.
+  - `intersect.rs` `nurbs_budget_and_stop_are_typed` now asserts the crossings at (±1, 0, 0).
+  - `intersect_nurbs.rs` `nurbs_budget_stop_and_surface_are_typed` now asserts the closed-form
+    crossings at (1/2, ±√15/2, 0).
+  - scx-local `draft.rs` `a_nurbs_section_across_a_traced_nurbs_edge_is_refused_typed` is now
+    `a_draft_through_a_nurbs_hole_under_a_nurbs_top_is_refused_naming_both`. The `EdgeCut`
+    refusal became the true answer: its body has the same geometry as
+    `a_draft_through_a_nurbs_walled_hole_is_refused_naming_both`, so the test asserts that
+    test's `BreaksThrough` with the same closed-form bound, and that a 5 degree draft keeps
+    clear at V = 32000 - 80 - 8000 tan 5.
+  - scx-offset `offset_nurbs.rs` `a_vertex_of_three_nurbs_faces_is_undecided_by_name` is now
+    `an_all_nurbs_block_offset_by_d_is_the_block_grown_by_2d`. The `Undecided` refusal became
+    the 12 mm cube (V 1728, A 864) and is checked to be deterministic.
+- None removed or weakened.
+
+**Open.**
+- The grouping of pieces for long helices (with BO23f).
+- The 8 calls behind BO23e's wall.
