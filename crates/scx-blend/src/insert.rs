@@ -97,11 +97,12 @@ use scx_surface::{
 use crate::corner::{self, At, Cap, CornerFace};
 use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, setback_fill};
+use crate::geom::chain_faces;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy,
-    classify, faces, plan,
+    classify, plan,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -1179,14 +1180,16 @@ fn once_routed(
         None => plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?,
     };
     let mut all = Vec::with_capacity(plan.chains().len());
+    let mut blends_of = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
-        let got = match rolls.roll(chain) {
-            Some(roll) => vec![roll.face().clone()],
-            None => faces(body, plan, chain, tolerance, opts.fit, budget, cx.stop)
+        let (got, blends) = match rolls.roll(chain) {
+            Some(roll) => (vec![roll.face().clone()], vec![roll.blend().clone()]),
+            None => chain_faces(body, plan, chain, tolerance, opts.fit, budget, cx.stop)
                 .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
         refuse_ends(plan, routes, &fills, chain, &got)?;
         all.push(got);
+        blends_of.push(blends);
     }
     // corners after every chain's rails (04, BL8c Q3): each solved from all its rounds
     let tol = tolerance.mm();
@@ -1287,7 +1290,16 @@ fn once_routed(
         handed: Vec::new(),
         stop: cx.stop,
     };
-    ins.all(&all, &extra, &setbacks, tol, budget, &mut made, &mut filled)?;
+    ins.all(
+        &all,
+        &blends_of,
+        &extra,
+        &setbacks,
+        tol,
+        budget,
+        &mut made,
+        &mut filled,
+    )?;
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
@@ -1428,6 +1440,7 @@ fn refuse_ends(
                 }
                 FaceEnd::Join { .. }
                 | FaceEnd::Rounded { .. }
+                | FaceEnd::Seam { .. }
                 | FaceEnd::Capped { .. }
                 | FaceEnd::Mitred { .. } => {}
             }
@@ -1500,6 +1513,21 @@ struct Insert<'a> {
     stop: &'a Stop,
 }
 
+/// The slot a roll-on's seam rib (row `BL47b`) is shared under at its join vertex, apart
+/// from the join's own section there (`None`) and a solved corner's ribs (small slots).
+const SEAM_RIB: Option<usize> = Some(usize::MAX);
+
+/// The old vertices a face's new vertices are made at: its edge's ends, except that a
+/// roll-on's seam end (row `BL47b`) is made at the join it rolls on to.
+fn seam_keys(f: &BlendFace, ends: [VertexId; 2]) -> [VertexId; 2] {
+    let key = |end: &FaceEnd, v: VertexId| match end {
+        FaceEnd::Seam { vertex, .. } => *vertex,
+        _ => v,
+    };
+    let ([a, b], [va, vb]) = (f.ends(), ends);
+    [key(a, va), key(b, vb)]
+}
+
 /// One piece of a rail: its edge, end vertices and run of spine parameters.
 type Piece = (EdgeId, [VertexId; 2], Extent1d);
 
@@ -1514,6 +1542,7 @@ impl Insert<'_> {
     fn all(
         &mut self,
         all: &[Vec<BlendFace>],
+        blends_of: &[Vec<Blend>],
         extra: &[CornerFace],
         setbacks: &[SetbackCorner],
         tol: f64,
@@ -1538,7 +1567,7 @@ impl Insert<'_> {
                             cause: GeomError::Empty { edge: e },
                         })?;
                 corners.extend(ends);
-                olds.push(ends);
+                olds.push(seam_keys(f, ends));
             }
             rails.push(self.rails(got, &olds, tol, budget)?);
         }
@@ -1570,6 +1599,7 @@ impl Insert<'_> {
                         FaceEnd::Rounded { vertex, slot, rib } => {
                             self.shared(*vertex, Some(*slot), rib)?
                         }
+                        FaceEnd::Seam { vertex, rib } => self.shared(*vertex, SEAM_RIB, rib)?,
                         FaceEnd::Cut { vertex, face, rib } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
                             if self.plan.corner(*vertex).map(crate::Corner::kind)
@@ -1699,16 +1729,7 @@ impl Insert<'_> {
                 chain,
                 cause: GeomError::NoChain { chain },
             })?;
-            let blends: Vec<&Blend> = match (self.rolls.roll(chain), planned.trace()) {
-                (Some(roll), _) => vec![roll.blend()],
-                (None, Some(trace)) => trace.runs().iter().map(crate::Run::blend).collect(),
-                (None, None) => {
-                    return Err(InsertError::Geom {
-                        chain,
-                        cause: GeomError::NoTrace { chain },
-                    });
-                }
-            };
+            let blends = blends_of.get(chain).map_or(&[][..], Vec::as_slice);
             let mut chain_ids = Vec::with_capacity(got.len());
             for (run, ((f, blend), (rail, rib))) in
                 got.iter().zip(blends).zip(rail.iter().zip(rib)).enumerate()
@@ -1828,7 +1849,8 @@ impl Insert<'_> {
                     edge: f.edge(),
                     face: r.face(),
                 })?;
-                let closed = ends[0] == ends[1];
+                let is_piece = self.is_piece(f);
+                let closed = ends[0] == ends[1] && !is_piece;
                 let mut cuts = Vec::new();
                 for v in if closed { &ends[..1] } else { &ends[..] } {
                     for t in self.crossings(*v, r, closed, budget)? {
@@ -1885,6 +1907,10 @@ impl Insert<'_> {
                 } else if closed {
                     self.rings.push(r.face());
                 }
+                if is_piece {
+                    self.splice_piece(r.face(), &news, [first, last], ends[0])?;
+                    continue;
+                }
                 let (old, against) = self.rolls.replaced(r.face(), f.edge());
                 self.replace_use(r.face(), old, &news, against)?;
             }
@@ -1906,6 +1932,89 @@ impl Insert<'_> {
             self.splits.push((face, pieces));
         }
         Ok(rails)
+    }
+
+    /// Whether `f` is a roll-on's piece past a seam (row `BL47b`): its seam end is at the
+    /// join, not at its edge's own vertex there (the run before the seam ends at its own).
+    fn is_piece(&self, f: &BlendFace) -> bool {
+        let Some(ends) = self.draft.edge(f.edge()).map(scx_brep::Edge::ends) else {
+            return false;
+        };
+        f.ends()
+            .iter()
+            .zip(ends)
+            .any(|(end, v)| matches!(end, FaceEnd::Seam { vertex, .. } if *vertex != v))
+    }
+
+    /// A roll-on piece's rail (row `BL47b`) put in its support's loop: between the two uses
+    /// that end at its end vertices `ends` (or at the old join `join`, whose other edge is
+    /// re-ended to the piece's end later). Its support's other rails are in place by then
+    /// (the piece follows its chain's runs), so the loop has exactly one such gap.
+    fn splice_piece(
+        &mut self,
+        face: FaceId,
+        news: &[EdgeUse],
+        ends: [VertexId; 2],
+        join: VertexId,
+    ) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let rec = self
+            .draft
+            .face(face)
+            .ok_or_else(|| bad.clone())?
+            .record()
+            .clone();
+        let span = |u: &EdgeUse| {
+            let [a, b] = self.draft.edge(u.edge).map(scx_brep::Edge::ends)?;
+            Some(if u.sense == Sense::Forward {
+                [a, b]
+            } else {
+                [b, a]
+            })
+        };
+        let [p0, p1] = ends;
+        let mut at = None;
+        for (li, l) in rec.loops.iter().enumerate() {
+            let n = l.uses.len();
+            for k in 0..n {
+                let (Some(u), Some(w)) = (l.uses.get(k), l.uses.get((k + 1) % n)) else {
+                    continue;
+                };
+                let (Some([_, from]), Some([to, _])) = (span(u), span(w)) else {
+                    return Err(bad);
+                };
+                let sense = match (from, to) {
+                    (a, b) if a == b => continue,
+                    (a, b) if (a == p0 || a == join) && b == p1 => Sense::Forward,
+                    (a, b) if a == p0 && b == join => Sense::Forward,
+                    (a, b) if (a == p1 || a == join) && b == p0 => Sense::Reversed,
+                    (a, b) if a == p1 && b == join => Sense::Reversed,
+                    _ => continue,
+                };
+                if at.replace((li, k + 1, sense)).is_some() {
+                    return Err(bad);
+                }
+            }
+        }
+        let (li, k, sense) = at.ok_or_else(|| bad.clone())?;
+        let mut put: Vec<EdgeUse> = news
+            .iter()
+            .cloned()
+            .map(|mut x| {
+                x.sense = sense;
+                x
+            })
+            .collect();
+        if sense == Sense::Reversed {
+            put.reverse();
+        }
+        self.draft
+            .edit_face(face, |rec| {
+                if let Some(l) = rec.loops.get_mut(li) {
+                    l.uses.splice(k..k, put);
+                }
+            })
+            .ok_or(bad)
     }
 
     /// A pole's rail (row `BL31b`): one vertex at its point, made at both old ends of the
@@ -3296,6 +3405,7 @@ impl Insert<'_> {
                         FaceEnd::Join { rib, .. }
                         | FaceEnd::Cut { rib, .. }
                         | FaceEnd::Rounded { rib, .. }
+                        | FaceEnd::Seam { rib, .. }
                         | FaceEnd::Capped { rib, .. },
                     ),
                     None,

@@ -15002,6 +15002,75 @@ So the route below is our own, from these three pieces in scx idiom (`revolve_sh
 
 **Open.** A turn across the body's own axis (12 cases) and a leaning torus slide (3) need envelope face kinds; the bull-nose path's union waits on the Boolean's torus pairs.
 
+## CO29b and CO32d as built (12-01)
+
+CO29b runs the loop-crossing check of CO29 on curved faces, read in their uv. CO32d refuses a moved face whose own loop crosses itself. Both are in `crates/scx-local` (`loops.rs`, `replace.rs`, `extend.rs`). Each refusal has its own name: `ReplaceRefusal::LoopsCross` (two loops of one face cross; now on curved faces too) and the new `ReplaceRefusal::LoopCrossesItself` (one loop crosses itself).
+
+**Pin.**
+- solidcore's offset executive (`offset/offset_executive/crossing_loops.rs`, `cut_at_crossings_refusing_touch`) intersects every pair of edge uses in uv. On a face of one loop it takes all pairs and skips single touches at shared vertices.
+- It runs that one-loop check only on faces with an inverted edge (`inverted_faces`). That is its free filter.
+- In local operations, a face whose loops cross is refused (`LoopCrossing::Unmerged`).
+- The face assert (`topology/face/assert_tests.rs`, `do_loops_intersect_in_uv`) checks loop pairs only, with box pruning.
+- scx already refuses an edge that flips (`GapDoesNotClose` in `Work::edge`), so the inverted-edge filter has nothing to select here. It is replaced by a box-and-joint filter (below). The exact decision stays `scx_planar::Region::new`, as in CO29.
+
+**What was built.**
+- `loops::uv_loops` reads a curved face's loops in its uv:
+  - a straight pcurve (`Line`, `AngleLine`) as a line;
+  - a traced pcurve (polynomial clamped NURBS of degree 1 to 3) as its Bezier spans over the use's interval, each a cubic;
+  - a pole's point use as nothing.
+  - Any other pcurve, or a loop that does not close in uv within the zone (one across a seam), leaves the face unchecked (`None`).
+  - `extend::check_uv` now reads through it, so the extend check covers traced pcurves too.
+- `loops_hold` (after every replacement) checks plane faces as before and curved faces by `uv_loops`. Faces of a single loop are checked now (CO32d). A crossing or touch inside one loop gives `LoopCrossesItself`; between two loops, `LoopsCross`. Hole-outside and hole-in-hole are judged on planes only: on a curved face, which uv loop is outer is the record's order, not geometry.
+- The free filter `loops_apart` clears a face with no exact work when:
+  - each loop passes `loop_clear`:
+    - at every joint, a line through the joint square to the mean direction has every other hull point of the incoming segment strictly on one side and of the outgoing one on the other (`joint_clear`);
+    - an x-sorted sweep finds no two non-adjacent segments whose boxes meet, or, where boxes meet, a line separates their hulls (`hulls_apart`);
+  - and the holes clear the outer loop and each other by box, with the parity of a ray cast placing each hole inside.
+  - Hulls: a line's ends; a cubic's control points; an arc in pieces of at most 90 degrees, each with its tangents' meeting point.
+- Only a face the filter does not clear goes to `Region::new`.
+
+**Decisions.**
+- *Filter in place of the pin's inverted-edge trigger.*
+  - For: in scx the inverted edge is refused before this check, so the pin's trigger would select nothing. The box sweep is O(n log n) on segments that are already read.
+  - Against: the filter is our own shape, not the pin's. A clear loop it cannot show goes to the exact check (more work, never a wrong answer).
+- *Arc boxes from the hull, not the whole circle.*
+  - For: a long shallow arc's circle box met the far side of its own loop, which sent the plane faces next to a cylinder to the exact check. CO29's hole test uses the same boxes and is unchanged in what it proves.
+  - Against: three trig calls per arc.
+- *Ray-cast parity on any outer kind.*
+  - For: an outer box past the point in x crosses the ray, mod 2, as often as its ends lie on the two sides. No outer box holds the point. So arcs and cubics take the free path; before, a non-line outer loop always went to the exact check.
+  - Against: none found.
+- *Curved faces: crossings only.*
+  - For: uv outer order is not geometric (a drum's outer loop is the record's choice).
+  - Against: a hole lying outside the outer loop in uv on a curved face is not caught; that needs the surface's own orientation.
+
+**Wrong bodies shown before refusing.**
+- On a53cb7b6 (curved and one-loop checks off by a local switch, not committed), both new refusals built bodies that `scx_check::faces_cross` rejects, each classed `Solid`:
+  - a slot floor moved 15 out through the far wall: volume 6800 (the true body is the plate cut in two, 7200), with faces crossing 4 deep;
+  - two drum pockets with one raised into the other: pocket walls crossing 2 deep.
+- No case went from built-correct to refused. On the bbench edit group the one refusal is the same case and name (`holes-widened-until-merged`, `LoopsCross`).
+
+**Counts.**
+- bbench edit (no pin, release): built/refused/wrong 41/9/0 before (a53cb7b6) and 41/9/0 after.
+- Added work, counted locally on a53cb7b6 and on co29b (timer and count around `loops_hold`, not committed):
+
+| run | `loops_hold` calls | faces passed | exact `Region` checks | time in `loops_hold` |
+|---|---|---|---|---|
+| scx-local tests (`move_faces`, `draft`, `extend`, `replace`), the 30 that build and that both runs share; main box, each call timed as the mean of 100 | — | — | 2 → 2 | 182 µs → 245 µs in all |
+| bbench edit (release, a loaded build machine) | 4 → 4 | 18 → 18 | 1 → 1 (the refused case) | 25 µs → 52 µs in all |
+
+No case that builds gains an exact check. The added time is the filter on faces it now reads (one-loop faces, curved faces): about 2 µs a move on the tests, against moves of milliseconds. A first version cost 4× this. It boxed an arc by its whole circle, required straight outer loops for the ray cast, and built each hull three times. Each of those sent built cases to the exact check (1.1 ms on a traced face) or repeated work; all three are fixed above.
+
+**Tests.**
+- Added in `crates/scx-local/tests/move_faces.rs`:
+  - `a_slot_floor_moved_out_through_the_far_wall_is_refused_not_built_inside_out`: `LoopCrossesItself` on a cap; moved 6 instead, the closed-form volume 9600 − 2080;
+  - `pockets_raised_until_they_overlap_on_a_curved_wall_are_refused`: `LoopsCross` on the drum's wall; raised 3 instead, the volume of the drum cut that way.
+- None changed or removed.
+
+**Open.**
+- *Exact pcurves (`Curve2::OnChart`) are not read.* A drum with two drilled holes widened until they overlap still builds a body `faces_cross` rejects (hole walls crossing about 2 to 10 deep). Reading them needs a uv chain whose distance from the curve is bounded, for example chords with a sag bound from `OnChart::enclose_jet_over`. This is a new row (CO29c).
+- Conics other than arcs (ellipse pcurves) and rational traced curves leave a face unchecked.
+- Faces whose uv loops cross a seam are unchecked.
+
 ## CO30 as built (12-01)
 
 CO30 asked for a draft whose drafted faces meet and consume a face: the bbench cases `box-top-drafted-away` (the hip roof), `l-block-sides-drafted-until-its-arms-close` and `t-block-sides-drafted-until-its-bar-and-stem-close`, all three refused `Refused/Replace/GapDoesNotClose` after CO10d.
