@@ -8867,3 +8867,54 @@ Step 2 of row BL56b, first half: a rolling ball whose radius grows linearly betw
 - the constant law's cylinder, unchanged.
 
 **Open (BL56c step 2).** The characteristic circle in a marched net, for laws that are not linear or supports that are not planes, is deferred. It needs feet series to order 5 (`c'` to order 4) and a certificate for the envelope's circle. Until then those laws keep `blend_rolling_ball_law` / `geom_rolling_ball_law`.
+
+## BL36e as built (12-01)
+
+**Outcome: circular edges on the crease trim, built where certified.**
+- t_fillets: 3 calls the pin builds to truth now build to truth: 851-chamfer-arc-top-edge-9-5#3 (work 27), 1113-chamfer-arc-top-edge-full-wall-height#3 (27), 2893-chamfer-two-distances-past-the-bottom#3 (22). Each was `NotLine`.
+- 2 calls move from `NotLine` to `blend_crease`: 851-fillet-arc-top-edge-9-5#3 and 851-fillet-arc-top-edge-full-wall-height#3 (the boolean refuses, below).
+- Every other call keeps its outcome and its work count. The replay is unchanged. No wrong body.
+
+### What the pin does
+The same `TrimAtCreases` as BL36c/d (`fillet_executive/session/trim_at_creases.rs`): the round's sheet on the supports continued past their faces, sectioned by the body's faces and sewn. On an arc edge the sheet is the torus (a round) or cone (a chord) about the edge's axis.
+
+### What was built (`crease.rs`)
+1. **Turned rounds.** `section` takes a `Curve::Circle` edge whose faces are coaxial with it (planes square to the axis, coaxial cylinders and cones; else `NotPlane`). The section is the same in every plane through the axis; it is read at the edge's middle and turned back to the start. `Round` carries the turn (`Turned`: centre, axis, radius, sweep, whole). Each `Off` rail is the edge's circle moved to its foot, padded past the edge's ends.
+2. **The region** (`turned_region`): the section in the plane through the axis at the start, revolved (`scx_make::revolve`) through the sweep, or a whole turn for a whole circle. An end on a plane through the axis ends the turn there. Another end plane cuts it with a box on its kept side. The made face is found as the torus (or the chord's cone, plane or cylinder) through three points of the section at three angles.
+3. **End cuts** (`turned_cap`): an end face through the axis, or square to the radius at the vertex (the 851 tip's tangent face y = 0). For the latter, the section must lie wholly past the plane at the vertex and wholly before it at the far end. Each rail off its face must cross the plane on an edge at the vertex (`crossing`), else `Cap`. A whole circle has no ends. A mitre between turned rounds is taken only in a plane through the axis (`NotMirror` otherwise).
+4. **Straying** (`strayed`): a turned region sweeps through material about the axis and can reach another feature. After each subtraction, a face it cut must be one of the edge's faces, a face across a face the round is off, or a face at the edge's ends; otherwise it is refused as `Blocked`. This keeps `a_rim_roll_blocked_by_another_edge_is_refused_by_name` (a second hole inside the rim's roll) refused. Without the guard that test built a body no truth checks.
+
+### Certification
+The region's faces are exact (planes, the torus, the cone or cylinder by revolve). The boolean certifies the sections and the classification. Nothing is fitted. The three new t_fillets builds match the pin's truth volumes. The new tests check closed forms.
+
+### Refused by name, Open
+- **The 851 arc fillets** (`blend_crease`, the boolean's `SsiPair` Torus × Plane `Unresolved`): the tangent end plane y = 0 meets the round's torus at a singular point of the section (near the axis plane x = 62.15). The pin builds both. Open: an end at a plane tangent to the edge needs the boolean's singular-crossing case, or an end built without a plane through that point.
+- **1080 sloped basin** (chamfer 2-past-the-rim, fillet r4, equal-slope loop): the edges are degree-1 NURBS lines between NURBS planes, so they stay `NotLine`. Reading them as lines was tried and dropped: the faces then stop at `NotPlane`, and the crease's planes would all need a NURBS-plane reading. Open.
+- **Ellipse edges** (the 14 18823-chain-and-wall-window rows, 18823-chamfer-slot-wall-edge-running-on-into-a-round, chamfer-slot-back-wall- and round-slot-back-wall-across-a-rounded-groove#25) stay `NotLine`: an ellipse's section changes along it, so no region turns or extrudes. Four of the 18823 rows are overlap-refused by the pin too.
+- **BL36b overlap**: 2893-chamfer-two-distances-past-the-bottom is also in BL36b's cone band; it now builds here to truth, so BL36b has one row fewer to take.
+
+### Tests
+`crates/scx-blend/tests/overflow.rs`, all against closed forms:
+- New: `a_tube_rim_chamfer_past_its_top_is_a_cone_cut_by_the_inner_wall`, a tube 8 to 10 by 20, its outer top rim chamfered 3. The cone takes `2π ∫₈¹⁰ ρ(ρ − 7) dρ = 220π/3`.
+- New: `a_tube_rim_round_past_its_top_is_a_torus_cut_by_the_inner_wall`, the same rim rounded 3, with the torus taken by Pappus over the section's part in [8, 10].
+- New: `a_quarter_tube_rim_chamfer_ends_on_its_planes_through_the_axis`, a quarter tube (end faces through the axis): a quarter of the whole chamfer's volume.
+- Unchanged: `a_rim_roll_blocked_by_another_edge_is_refused_by_name` still expects `blend_unrolled`. Its cause is now `Blocked` from `strayed` (base: `NotLine`).
+- No test removed.
+
+### Decisions (proposed rulings)
+1. **A circular edge's region is its section revolved.**
+   - For: one Boolean per round as BL36c/d, the pin's torus/cone sheet, every surface exact.
+   - Against: a revolve and up to two box intersections per round.
+2. **A region reaching a face it has no business with is refused (`strayed`).**
+   - For: no wrong body near a second feature.
+   - Against: may refuse a body the pin builds where the reach is benign; none in t_fillets.
+3. **The NURBS-line reading is not taken.**
+   - For: it built nothing (its faces are NURBS planes).
+   - Against: 1080 stays refused.
+
+### Checks
+- fmt; `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean.
+- nextest scx-blend: 259 of 259.
+- Difftests t_fillets and t_blend_replay: pass, fillets_count re-blessed (3 rows to `built truth`).
+- `xtask lint`: passed.
+- bbench `--no-pin fillet chamfer`, main vs branch: chamfer 27/0/0 and fillet 32/6/0 both, the same 6 not built.
