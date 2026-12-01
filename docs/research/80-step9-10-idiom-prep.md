@@ -7639,6 +7639,7 @@ scx-blend `test(free_cap) | test(cap) | test(end) | test(corner)`: 59 passed; di
 - `NotPlanar` springs (11) and the `Ball Section` pair (2): not started.
 - A free cap whose spokes lean away (new lines on the supports) instead of running along existing
   lines is not taken (BL10's held cap).
+
 ## BL56 as built (11-30)
 
 Row BL56: two wrong bodies, refused first, then built where the section could be made right.
@@ -7897,3 +7898,62 @@ The vertex geometry of the two is the same shape, so no local rule builds both. 
   - `NotStrip`/`Blocked`: the roll-over strip of BL16 (`fillet_cliff_overflow.rs`).
 - Plans mixing a setback corner with a `Leaves`.
 - Concave `Leaves`: the region would be added, not subtracted.
+## BL14j as built (12-01)
+
+**Landed (group 1 of 3: the Crowded calls, partial).** A BL14h two-end-face end whose shared
+edge `x` crosses the round exactly at one rail's end (a concave end: the crossing is on `x`'s
+extension past the corner) is now one cut on the other end face, from rail end to rail end; the
+rail's own face is left whole. This is the pin's choice for these ends: cap on the face whose
+plane holds both side edges. `geom::round_cuts` searches `x` over its interval widened by its own
+length each way (within half the rest of a period on a closed curve and within a bounded curve's
+domain), then compares the crossing `P` with the rail ends at `4 tol + run bound`: one rail's end
+gives one cut, both gives the old `Crossing` refusal, neither gives BL14h's two cuts unchanged.
+`FaceEnd::Cuts` now carries `faces: [FaceId; 2]` and a slice of one or two cuts. In insert.rs the
+ends loop reads `faces` from the end, and `cut_rib` tags a found end vertex with both end faces
+(the shared edge ends there). insert.rs `consume` and overflow.rs are untouched.
+
+**Outcomes.** t_fillets, diffed against the base run:
+- the two 15768 calls (`ledge-concave-edge-beside-bore`, `-mirror`) go from `setback Crowded` to
+  `built truth` (V = 43914.279834, the pin's);
+- 10876 goes from `setback Crowded` to `unsupported BL10: blend_corner End(AtSmooth)`. Its end now
+  builds, and the next corner (a smooth one, which the pin reaches by `roll_over_seam_end`) is
+  refused by name. Both outcomes are refusals; the rank goes from 4 to 3;
+- no other outcome changed.
+
+`fillets_count.txt` is re-blessed for those three rows. `blend_replay_count.txt` is unchanged.
+
+**Proof.** The one cut is the same exact cut by the plane face as BL14h's (`cut_between`), so it is
+Certified as before. The only new decision is `|P - q| <= 4 tol + run bound`, which uses the
+recorded bound of the round.
+
+**Not fixed, refused by name (same outcome as before).**
+- **Net crossings.** In 14755, 15505 x2 and the drafted peg x2, the round is a procedural net
+  whose crossing lies beyond the spine's bounded domain: 14755's spine is [0, 10.75] against an
+  `along` from -1.72, and the peg's spine ends at 40. In 15505, the single cut leaves face 12's
+  uv box. A trial that traced the net cut on the fitted grid and ran the net past its ends turned
+  six other refusals from `rib_needs_general` into `rib_trace`, and one unsupported call into a
+  failed `blend_trim`. It was withdrawn. These ends need the spine extended past its domain first, and meet BL7p's held net-round cut
+  (80 BL7p as built); they wait on its ruling.
+- **Overflow.** 3369, 4365 and 4369 fail as `Unrolled` in overflow.rs, which is BL36c's.
+
+**Work counts** (the budget's work per call, t_fillets release, base run against this one):
+- 4141: 2857 to 2886 (+29, the wider `x` search);
+- the two 15768 calls: 62 each (they now build);
+- every other call: unchanged.
+
+**Tests.** The corpus rows above are the body-level checks: the two 15768 calls meet their truth
+volume, and the count file asserts it. The BL14h two-cut tests (`two_end_faces`) are unchanged
+and pass.
+
+**Checks.**
+- fmt clean.
+- `cargo clippy -p scx-blend --all-targets -- -D warnings` clean.
+- nextest scx-blend: all passed.
+- difftest t_fillets (release): passed after re-bless.
+- t_blend_replay and xtask lint: see the hand-back.
+
+**Open.** The net-crossing ends (above); 10876's smooth corner (roll-over at a seam end); group 2
+(11 NotPlanar springs); group 3 (the Ball Section pair).
+
+**Sources.** The pin (`blend_corner/nx1_end.rs` multi-neighbour end, the cap on the face holding
+both side edges; `roll_over_seam_end` for 10876); BL14h as built (80).
