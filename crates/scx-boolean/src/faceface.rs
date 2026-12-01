@@ -59,13 +59,13 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface, Traced};
-use scx_surface::{Closed, Surface, SurfaceKind};
+use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
 
 use crate::boolean::Interference;
 use crate::build::circle_gap;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::geom::{Operands, Side, edge_foot, face_foot, read_as, recorded};
+use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
 use crate::points::Point;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
@@ -1511,29 +1511,6 @@ fn moved(n: &NurbsCurve<2>, d: Point2) -> Option<NurbsCurve<2>> {
 /// at it are one curve in space; a crossing is a vertex of the curves through it.
 const fn joins(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Seam | NodeKind::Pole)
-}
-
-/// `uv` with each periodic direction it spans a whole period or more of replaced by the
-/// surface's own period, `[base, base + period]`. A face's box is a rounded-out enclosure,
-/// so a face that closes around the surface (a whole cylinder wall) has one a few ulps wider
-/// than the period, which the surface's NURBS image refuses. A face covers each point of
-/// its surface once, so the period covers it whole; the general intersector's answer is in
-/// 3D, so nothing downstream reads which window it was traced in.
-///
-/// A bounded direction is cut back to the domain the same way: a NURBS surface has no
-/// points past its knots and a sphere none past its poles, and the few ulps a rounded box
-/// pokes past them left the patch enclosure and the NURBS image nothing to read (BO23).
-pub(crate) fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
-    let d = s.domain();
-    let axis = |dom: ParamDomain, e: Extent1d| match dom {
-        ParamDomain::Periodic { period, base, .. } if e.length() >= period => {
-            Extent1d::new(base, base + period).unwrap_or(e)
-        }
-        ParamDomain::Bounded(b) => e.intersect(b).unwrap_or(e),
-        _ => e,
-    };
-    let (u, v) = (axis(d.u, uv.x_interval()), axis(d.v, uv.y_interval()));
-    Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()).unwrap_or(uv)
 }
 
 /// Each direction's period where the box `uv` spans one whole period of `face`'s surface

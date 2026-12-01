@@ -45,7 +45,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
-    Cone, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, Torus, intersect_curve,
+    Cone, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, Torus, intersect_curve, read_as,
 };
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
@@ -232,16 +232,11 @@ fn face_hits(
     let se = face
         .uv_box()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-    let found = intersect_curve(
-        &curve,
-        &ce,
-        face.surface(),
-        &se,
-        body.resolution(),
-        budget,
-        stop,
-    )
-    .map_err(|e| BodyqError::of_surface(e, face.id()))?;
+    // A procedural face is read through its net (`BO32f`), as the ray cast reads it: a
+    // crossing is the net's, within its bound of the definition.
+    let (target, _gap) = read_as(face.surface(), &se, body.resolution().zone().mm());
+    let found = intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
+        .map_err(|e| BodyqError::of_surface(e, face.id()))?;
     let before = out.len();
     for h in found {
         match h {
@@ -303,6 +298,47 @@ fn face_hits(
     Ok(())
 }
 
+/// Whether the ray stays farther than `reach` from every Bezier hull of a procedural
+/// `surface` (false where it has none). A hull is cleared by a direction square to the ray
+/// along which its range lies farther than `reach` from the ray's constant value there:
+/// any direction proves, so sixteen about the ray are tried. The hulls hold the definition
+/// (the net's bound added).
+fn misses_hulls(surface: &Surface, ray: &Ray, reach: f64) -> bool {
+    let Some(hulls) = surface.hulls() else {
+        return false;
+    };
+    let dirs = square_to(ray.d);
+    (0..).map_while(|k| hulls.get(k)).all(|h| {
+        dirs.iter().any(|&n| {
+            let at = n.dot(ray.p - Point3::ORIGIN);
+            let r = h.range_along(n);
+            // The rounding of the dot and of the direction being square to the ray is far below the slack.
+            let slack = reach + 1e-9 * (1.0 + at.abs() + r.lo.abs().max(r.hi.abs()));
+            r.lo > at + slack || r.hi < at - slack
+        })
+    })
+}
+
+/// Sixteen unit directions square to the unit `d`.
+fn square_to(d: Vec3) -> Vec<Vec3> {
+    let hint = if d.x.abs() <= d.y.abs() && d.x.abs() <= d.z.abs() {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if d.y.abs() <= d.z.abs() {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let e = d.cross(hint);
+    let e = e * (1.0 / e.dot(e).sqrt());
+    let f = d.cross(e);
+    (0..16)
+        .map(|k| {
+            let a = core::f64::consts::TAU * f64::from(k) / 16.0;
+            e * scx_num::fmath::cos(a) + f * scx_num::fmath::sin(a)
+        })
+        .collect()
+}
+
 /// The ray's nearest approaches to a sphere, cylinder, cone or torus face's own surface, where
 /// the ray does not cross it, inside the face: each dip of the foot's distance where the ray
 /// meets the surface offset by `reach`. None for a plane (a ray not crossing a trimmed plane
@@ -346,6 +382,13 @@ fn dip_toward_surface(
         )
         .map(Surface::Torus),
         Surface::Plane(_) => return Ok(Vec::new()),
+        // A procedural face has no offset surface to meet (`BO32f`). Its certified hulls
+        // hold the definition (the net's bound added): a ray that stays farther than `reach`
+        // from every one has no dip here, and the face goes on to its boundary; a ray that
+        // comes within `reach` of one is refused.
+        Surface::Procedural(_) if misses_hulls(face.surface(), ray, reach) => {
+            return Ok(Vec::new());
+        }
         _ => {
             return Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
                 at: Entity::Face(face.id()),

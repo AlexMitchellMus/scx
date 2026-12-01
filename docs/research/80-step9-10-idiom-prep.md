@@ -11587,6 +11587,371 @@ the gate runs it): 486 passed, 11 skipped; main's algebra binary on the same hos
 changed, so no difftest.
 
 Open: the one-case families (ruling above); XT12g.
+
+## BL45h-inv / BL45i / BL45j as built (12-01)
+
+Two parts. Part 1, a closed-form inversion of a degree-1 NURBS curve, ships alone as branch
+`bl45h-inv` from main. Part 2, BL45f/g rebased onto main with part 1 on top (branch `bl45h`),
+misses the merge bar and is kept as a wip record only. Part 1 also misses the bar on the Boolean
+corpus (below), so `bl45h-inv` is a wip as well: neither branch should merge as it stands.
+
+### Part 1: a degree-1 NURBS curve's foot over an interval
+`Curve::invert(p, Some(interval))` refused every NURBS curve as `Unsupported(NurbsInversion)`,
+even a polyline. That refusal hid the 15858 seam edge's foot (80 BL45g as built, Findings).
+
+**The pin's method.** `Curve::drop_point` (solidcore `curve/curve/p6.rs`) runs a local solve
+from a guess, else `global_point_solve` over the interval, and snaps to an end. A degree-1
+B-spline goes through the same general solver, with no special case. The interval clips the
+search, so the foot is the nearest point inside it. That is also scx's contract for a NURBS
+curve in `Curve::invert_within` (research 77 RY4).
+
+**What was built** (`scx-curve::nurbs_invert::linear`, `invert_linear`):
+- Each span `[a, b]` is the segment `A B` of its two control points.
+- The segment is reached by the fraction `l(s) = wb s / (wa (1 - s) + wb s)`, which increases
+  because the weights are positive.
+- The foot on the span is the projection `(p - A).(B - A)/|B - A|^2`, clamped to `[l(sx), l(sy)]`
+  for the span's part of the range. It maps back exactly through `s = l wa / (wb (1 - l) + l wa)`.
+- A clamped foot is the range's end itself. The nearest span's foot wins, with the least `t` on a
+  tie. A point span (repeated control point) answers its range's start.
+- `Curve::invert` answers degree 1 this way. It clips to the interval when the interval meets the
+  domain (`Inside`), else searches the whole curve (`Outside`), the same contract as
+  `invert_within`.
+- `invert_within` takes the same closed form for degree 1 instead of the branch and bound, so
+  there is one implementation per case. It charges no budget.
+- Degree 2 and up: `Curve::invert` still refuses, by name. Its error now says that the inversion
+  needs the budgeted search, `Curve::invert_within`, which already holds the certified search.
+
+**Decisions** (proposed coordinator rulings):
+1. *Closed form for degree 1, in both entry points.*
+   - For: the answer is the exact minimizer, up to rounding. It costs one projection per span, with
+     no budget and no search, and replaces a certified search that reached the same answer to a gap
+     of 1e-12.
+   - Against: callers of `invert_within` on degree-1 curves see a foot that can differ in the last
+     ulps from the search's.
+   - Adversarial check: could the closed form miss a nearer point? On one span the squared distance
+     is convex in `l`, and `l` is monotone in `s`. So the clamped projection is the span's minimum,
+     and the minimum over spans is the curve's. Every test compares the two entry points bit for bit.
+2. *No general NURBS search inside `Curve::invert`.*
+   - For: `Curve::invert` is the budget-free API, and every analytic arm is a closed form or a
+     bounded polish. A hidden `Budget::unlimited()` search there would add unbounded work to the
+     roughly 40 call sites that now refuse NURBS cheaply. `invert_within` already serves the general
+     case under a budget.
+   - Against: callers such as `foot_on` in scx-blend insert still refuse a curved NURBS edge until
+     they move to `invert_within`.
+   - Adversarial check: the 15858 seam edges are degree 1, so the target is met without it.
+3. *Clip, not place.* For a NURBS curve the interval clips the search, as in the pin's
+   `drop_point` and in `invert_within`. An analytic line instead places its global foot. A NURBS
+   curve has no extension past its domain to place a foot on.
+
+**Tests.**
+- Added `crates/scx-curve/tests/linear_foot.rs`, with closed-form expectations:
+  - `a_polyline_foot_is_the_nearest_legs_projection`;
+  - `an_interval_clips_the_polyline_and_one_past_its_domain_is_outside`;
+  - `a_rational_segments_foot_inverts_its_weighted_parameter`: weights 1 and 3, `s = x/(12 - 2x)`,
+    also 12,000 mm out;
+  - `a_point_on_a_nurbs_line_is_its_own_foot`: the 15858 shape, at 0.964 of the line;
+  - `a_repeated_control_point_is_a_span_of_one_point`.
+  Each test checks that `Curve::invert` equals `invert_within` and that the budget used is 0.
+- Changed: `invert.rs` `a_non_finite_query_gives_a_nan_foot_and_nurbs_is_unsupported` is renamed
+  `..._and_nurbs_above_degree_one_is_unsupported`. Its degree-1 refusal was the old premise. It now
+  asserts the refusal on a degree-2 curve, a degree-1 foot (`at` 0.25, distance 3) and a NaN foot
+  for a NaN query.
+- Removed: none.
+
+### Part 2: BL45f/g on main, re-timed
+`bl45h` is the bl45g work (bf8b5d74..aec90893, net) applied to main d2f8f872 as one commit, with
+part 1 on top. The calls were timed with `perf stat -e instructions` over the whole test process
+(`t_fillets::fillets_corpus_progress`, `SCX_FILLETS_ONLY=<case>`). Each case ran on main and then
+on the branch, back to back on one host. The pin's side runs in both.
+
+| call | main (instr) | main outcome | bl45h (instr) | bl45h outcome |
+|---|---|---|---|---|
+| 1213#3 | 55.7e9 | unsupported | 1,073.3e9 (19x) | unsupported `blend_unbounded` |
+| 15858 chamfer-spline-loft-larger-end-rim | 24.0e9 | unsupported | 220.6e9 (9x) | built, contract holds |
+| 15858 round-circle-loft-larger-end-rim | 1.6e9 | unsupported | 1,500.5e9 (960x) | built, breaks the contract: `Mass(SignUndecided)` |
+| 15858 round-loft-circle-to-ellipse 7e-11 | 32.3e9 | unsupported | 6,260.3e9 (194x) | refused `blend_too_large` (worse) |
+| 15858 round-loft-circle-to-ellipse 7e-9 | 32.5e9 | unsupported | 916.9e9 (28x) | failed `blend_finish` (worse) |
+| 15858 round-spline-loft-equal-sections-rim | 22.7e9 | unsupported | 818.0e9 (36x) | built, breaks the contract: `Mass(SignUndecided)` |
+| 15858 round-spline-loft-larger-end-rim | 28.6e9 | unsupported | 480.1e9 (17x) | built, contract holds |
+
+So with part 1 the seam edge's foot is found, and the 15858 calls go on into insert. Two build a
+body that keeps the contract: the chamfer and the larger-end round. Their cases grade the
+invariants (one closed solid, the loft's faces plus the blend's), not the volume, and the pin
+builds them too. The other four break the contract (mass sign undecided on two), refuse worse
+(`blend_too_large`) or fail (`blend_finish`). Every call costs 9x to 960x main's instructions. 1213 still ends `blend_unbounded` after the net, at 19x. The bar (no call costs more than on main, and no outcome moves except toward truth) is not
+met. A trace-time refusal on main's terms would amount to main's `AtSeam` for every corpus call,
+which undoes BL45f for them. So it was not built in this time box, and part 1 ships alone.
+
+### bl45h-inv: work on existing callers
+Checks on `bl45h-inv`: fmt, clippy and the xtask lint are clean. scx-curve passed 130,
+scx-surface 594, scx-blend 279, scx-boolean 486, scx-make 418 and scx-offset 213. The difftest
+ran 567: 566 passed and `t_booleans::booleans_corpus_progress` failed.
+
+`Curve::invert` now answers a degree-1 NURBS curve. So the Boolean's callers (`section`, `geom`,
+`faceface` and the imprint and split steps) go past their old `unsupported nurbs` refusal on 8
+corpus calls. Every one of the 8 is built by the pin:
+
+| call | main | bl45h-inv |
+|---|---|---|
+| booleans/2003-mirror-feature-join-flush-with-mirror-plane#6 | unsupported nurbs | built truth+pin |
+| booleans/3671-intersect-tool-in-top-face-beside-rib#6 | unsupported nurbs | built truth+pin |
+| ladder/10-patterns-and-mirrors/004-mirror-body-joined#6 | unsupported nurbs | built truth+pin |
+| sweeps/443-loft-intersect-cone-meets-wall-below-top#6 | unsupported nurbs | built truth+pin |
+| sweeps/96-shallow-loft-cut-starting-in-the-top-face#6 | unsupported nurbs | built truth+pin |
+| sweeps/2891-twisted-sweep-cut-through-a-tube#6 | unsupported nurbs | unsupported ssi_pair |
+| booleans/21687-insert-intersect-chamfered-block-corner#7 | unsupported nurbs | failed imprint_loops (worse) |
+| sweeps/561-extrude-the-end-face-of-a-loft#6 | unsupported nurbs | failed exhausted (worse) |
+
+The whole `t_booleans` process, timed back to back on one host, took 7,089e9 instructions on
+main and 7,736e9 on `bl45h-inv` (+9%). The rise is the 8 calls doing real work where they used
+to refuse; the per-call split was not measured. The Boolean work rows (`slice_work.txt`, from
+`t_slice` and `t_local`) re-bless the same on main and on `bl45h-inv`, so calls that already
+built do no added work. Main's committed `slice_work.txt` already differs from main's own run;
+that drift is on main and not part of this change.
+
+So part 1 lifts 5 calls to truth but drops 2 to worse failures. It does not meet the bar until
+those two are diagnosed (the imprint loop on the chamfered corner, and the exhausted budget on
+the loft's end face).
+
+### Open
+- `bl45h-inv`: diagnose 21687#7 (`imprint_loops`) and 561#6 (`exhausted`), the two calls the
+  new degree-1 foot lets past the old refusal into worse failures. Then measure the cost
+  per call of the 8 changed calls before it merges.
+- BL45f/g (`bl45h`): the round bodies across the unrolled seam are unsound (mass sign undecided on
+  circle-loft and equal-sections). `blend_finish` fails on the 7e-9 case. The net costs about
+  30-600 s per call. Each needs a diagnosis before the branch can merge.
+- Move the callers that meet curved NURBS edges (scx-blend `foot_on` and `crossing`) to
+  `invert_within`.
+- A 2-D degree-1 NURBS curve (`Curve2::invert`) still refuses. The same closed form fits it.
+
+### Sources
+- The pin's `Curve::drop_point` / `global_point_solve` (the order of work, and the clipped
+  contract).
+- Piegl and Tiller, *The NURBS Book*, section 4.2 (the rational degree-1 segment and its
+  parametrization).
+
+### BL45i: the two worse calls diagnosed, the cost split per call (wip)
+BL45i took `bl45h-inv` (with main 6d41ad1c already merged) to diagnose the two calls that land
+worse, and to split the cost by call. Neither call is fixed in the time box, so `bl45i` stays a
+wip: the `t_booleans` counts are not re-blessed (that would record two worse outcomes as the
+baseline) and the difftest still fails on `booleans_corpus_progress`.
+
+**Diagnosis.**
+- *21687#7, `failed imprint_loops`.* The degree-1 foot now places the insert's points on the
+  chamfer's edge (operand A, a degree-1 NURBS edge along `y = 0, z = 0.3`) through
+  `geom::edge_foot`. The reach there is the coincidence zone, 4e-5 mm. The insert's corner
+  is 0.00015 mm past the block's, so its side leaves that edge by up to 1.59e-5 mm (the
+  case's 5.6e-6 rad). Every foot is inside the reach, so the side is taken as lying on the
+  chamfer. On the insert's face 11 the pcurve writer then meets edge 12. That edge lies 1.125e-5 mm
+  off the face at `t = 0.375`, past the edge's own reach, and the writer refuses it as
+  `PcurveWriteError::OffSurface`. `loops_error` maps that refusal to the defect `Loops`. So an edge is
+  identified across the zone without its accuracy being raised (D10's sum), and the
+  pcurve writer then catches the gap. This is a coincidence-raise defect in the imprint, not in
+  the inversion. The fix is to raise the identified edge's accuracy to the gap, as the BO24
+  fitter's `raise` does, or to refuse by name where the identification crosses more than the
+  edge's reach. The pin builds the call (V 2.28658, truth).
+- *561#6, `failed exhausted`.* The box's bottom vertices now land on the loft's degree-1 top
+  edges (distance 0), so the Boolean goes on to `contact::ef`. There each box edge, which runs along
+  the loft's top boundary, is met with the loft's NURBS side face by `intersect_curve`
+  (`scx-surface::nurbs_hits`). A line lying on a NURBS face's boundary edge keeps the
+  grazing search in `feet` (via `all_feet`, `tick`) until the 5,000,000-unit budget is
+  spent. Backtraces at 0.5M, 2M and 4M units all sit in the same frame. No `given` fact covers
+  the pair, so `curve_on_surface` is not used. The defect is in `nurbs_hits`, not the inversion: an edge
+  overlapping a NURBS face's boundary is not recognised as an `Overlap` early. The fix belongs
+  there (or a `given` fact from the two end vertices lying on the face's boundary edge). The
+  pin builds the call (V 41333.3, truth).
+
+**Cost per call** (`perf stat -e instructions:u`, the whole test process filtered to one
+case with `SCX_BOOLEANS_ONLY`, `taskset -c 2`, main then branch back to back on one host; the
+pin's side runs in both):
+
+| call | main | bl45i | change | outcome on bl45i |
+|---|---|---|---|---|
+| 2003#6 | 0.962e9 | 1.001e9 | +0.04e9 | built truth+pin (w=503) |
+| 3671#6 | 0.916e9 | 0.925e9 | +0.01e9 | built truth+pin (w=133) |
+| 004-mirror-body-joined#6 | 1.369e9 | 1.457e9 | +0.09e9 | built truth+pin (w=530) |
+| 443#6 | 3.53e9 | 139.9e9 | +136.4e9 | built truth+pin (w=1,011,399) |
+| 96#6 | 1.090e9 | 1.140e9 | +0.05e9 | built truth+pin (w=11,905) |
+| 2891#6 | 26.5e9 | 211.4e9 | +184.9e9 | unsupported ssi_pair |
+| 21687#7 | 1.227e9 | 1.244e9 | +0.02e9 | failed imprint_loops |
+| 561#6 | 1.85e9 | 326.7e9 | +324.8e9 | failed exhausted |
+
+The whole `t_booleans` process took 7,077.5e9 instructions on main and 7,724.3e9 on
+the branch, +646.8e9 (+9.1%). The eight rows sum to +646.3e9, so the rise sits entirely in
+the eight changed calls. The outcome tables (`booleans_outcomes.txt`, with each built call's
+`Report::work`) of the two runs differ only on these eight lines. Every call that built on main
+spends the same work units on the branch. 561 (exhaustion), 2891 (refused after an SSI
+search) and 443 (built, but 40x) carry the rise.
+
+**Main's `slice_work.txt`.** On main 6d41ad1c, `SCX_BLESS_WORK=1` over `t_slice` and `t_local`
+rewrites 30 rows of the committed file (for example `coplanar-offset-0.1c` 586 to 626,
+`block-minus-itself` 1056 to 1068). So the committed baseline does lag main's own run. That drift is on
+main and is not touched here.
+
+**Tests.** Added, changed and removed are as in BL45h part 1 (added `crates/scx-curve/tests/linear_foot.rs`
+with its five tests; changed `invert.rs`
+`a_non_finite_query_gives_a_nan_foot_and_nurbs_above_degree_one_is_unsupported`; removed
+none). BL45i adds or changes no test. The temporary instrumentation (budget backtraces, foot
+and pcurve-refusal prints) was local only and is not committed.
+
+**Checks.** Only the difftest runs above were made on this tip; the branch's code is
+`bl45h-inv`'s unchanged (its checks: 80 BL45h-inv / BL45i as built, "work on existing callers"). fmt,
+clippy, the xtask lint and the nextest suites were not rerun, since no code changed.
+
+### Open (BL45i)
+- 21687#7: raise the accuracy of an edge identified onto a face across more than its reach
+  (or refuse by name at that identification), then re-run.
+- 561#6: make `nurbs_hits` (or a `given` fact) recognise an edge along a NURBS face's
+  boundary as an overlap, instead of exhausting the budget.
+- 2891#6 (+185e9 to an `ssi_pair` refusal) and 443#6 (40x to build) want a cost look before
+  merging.
+- Then re-bless `booleans_count.txt`, naming the five lifted calls, and run the full gate.
+
+### BL45j as built (12-01, wip)
+BL45j is `bl45i` (the degree-1 closed-form foot, code unchanged) merged with main 9faef8dc, plus one cost fix in
+scx-ssi. It is a wip: two of the three held points are met, the cost point is not.
+
+**1. 21687#7 (`imprint_loops`).** Main's BO23e-a (80 BO23e-a as built) already maps an edge off a face within
+their coincidence to `Unsupported::Pcurve` (`no_exact_pcurve`) instead of `Defect(Loops)`. With the merge the
+call ends `unsupported no_exact_pcurve`, a named refusal of main's rank. Raising the edge's accuracy to the
+1.125e-5 mm miss is the certified fix, but BO23e-a tried it and it exposed a `classify_seeds` defect, so it was
+not retried here (Open). The pin builds the call (V 2.28658, truth).
+
+**2. 561#6 (`exhausted`).** BO23e-a's `ALONG_PIECES` cap in `nurbs_hits` returns `Undecided` after 32,768 kept
+pieces along a patch's edge, so the call now ends `unsupported nurbs`, named, not by budget. It still spends
+20.0e9 instructions against main's 1.85e9 reaching the cap. Not done here: recognising the line along the
+loft's degree-1 boundary edge as an `Overlap` up front (both ends on the boundary edge at distance 0, the edge
+and the boundary span collinear), which would make the call both cheap and decidable.
+
+**3. Cost.** The profile of 2891#6 put 46% of its instructions in `scx_ssi::general::zeros::trace_cell`, and
+26% (self) in one `Vec` built by `filter` in `Cell::edge`: each square edge scanned its whole grid line's cuts
+for the ones inside it. The line's cuts are sorted and deduplicated (`Cell::cuts`), so the stops inside
+`(a, b)` are now one run found by two `partition_point`s. Same stops in the same order, so no result moves.
+
+- For: a pure algorithmic saving on a shared path (every general SSI trace), no behaviour change.
+- Against: none found; it adds a bound check (`get(lo..hi)`) that cannot fail since `lo <= hi <= len`.
+- Adversarial check: `hi` is clamped to `lo`, so a degenerate `a >= b` gives no stops, as the filter did.
+
+443#6 builds truth+pin at 24x main. Its profile sits in the pcurve fitter's certificate
+(`fit_pcurve` `certify`, `gap::pcurve_edge_gap` over the loft's NURBS surface, interval `derivs_over`),
+the cost of certifying the cut's pcurves on the loft, not a search that fails. Making it near main's cost is a
+fitter task (Open); it was not refused, since it builds to truth.
+
+**Cost per call** (`perf stat -e instructions:u`, whole test process filtered with `SCX_BOOLEANS_ONLY`,
+`taskset -c 5`, main 9faef8dc then the branch, back to back on one host; the pin's side runs in both):
+
+| call | main | bl45j | change | outcome on bl45j |
+|---|---|---|---|---|
+| 2003#6 | 0.963e9 | 1.001e9 | +0.04e9 | built truth+pin |
+| 3671#6 | 0.916e9 | 0.926e9 | +0.01e9 | built truth+pin |
+| 004-mirror-body-joined#6 | 1.369e9 | 1.457e9 | +0.09e9 | built truth+pin |
+| 443#6 | 3.53e9 | 85.08e9 | +81.5e9 | built truth+pin |
+| 96#6 | 1.088e9 | 1.134e9 | +0.05e9 | built truth+pin |
+| 2891#6 | 26.50e9 | 108.12e9 (151.0e9 before the `Cell::edge` fix) | +81.6e9 | unsupported ssi_pair |
+| 21687#7 | 1.226e9 | 1.244e9 | +0.02e9 | unsupported no_exact_pcurve |
+| 561#6 | 1.85e9 | 20.03e9 | +18.2e9 | unsupported nurbs |
+| sweeps/4305#6 | 109.96e9 | 109.99e9 | +0.03e9 | unsupported ssi_pair (was unsupported nurbs) |
+
+The whole `t_booleans` process (unfiltered, `taskset -c 12-15`, main 9faef8dc then the branch, back to back) took
+6,189.9e9 instructions on main and 6,371.6e9 on the branch, +181.6e9 (+2.9%; BL45i measured +646.8e9). The
+outcome tables of the two runs differ on nine lines, these eight and sweeps/4305#6 (below); every call that
+built on main reports the same `work` on the branch.
+
+**Counts.** `booleans_count.txt` re-blessed: 2003#6, 3671#6, ladder 004-mirror-body-joined#6, 443#6 and 96#6
+move from `unsupported nurbs` to `built truth+pin`; 2891#6 to `unsupported ssi_pair`; 21687#7 to
+`unsupported no_exact_pcurve`; sweeps/4305#6 from `unsupported nurbs` to `unsupported ssi_pair` (its face
+pair now reaches the general SSI, which refuses it; 109.96e9 on main, 109.99e9 on the branch); 561#6 stays `unsupported nurbs`. No other line moves.
+
+**Tests.** Added, changed and removed are BL45h part 1's (added `crates/scx-curve/tests/linear_foot.rs`, five
+tests; changed `invert.rs` `a_non_finite_query_gives_a_nan_foot_and_nurbs_above_degree_one_is_unsupported`;
+removed none). BL45j adds no test: the `Cell::edge` change is covered by the scx-ssi suite and the difftest's
+SSI groups, which must give the same results.
+
+**Checks** (on this tip's code): `cargo fmt --all --check` clean; `cargo clippy -p scx-curve -p scx-ssi
+-p scx-boolean --all-targets -- -D warnings` clean; `cargo run -q -p xtask -- lint` passed; `cargo nextest run -p
+scx-curve -p scx-ssi -p scx-boolean`: 770 tests run, 770 passed, 17 skipped; `cargo nextest run -p scx-difftest`
+(full, after the re-bless): 567 tests run, 567 passed, 1 skipped. `slice_work.txt` drift on main is left alone
+(a separate row).
+
+### Open (BL45j)
+- 443#6: 24x main to build, in the pcurve fitter's certificate over the loft's NURBS face.
+- 2891#6: still +81.6e9 to an `ssi_pair` refusal; the rest of the cost is the general SSI trace itself.
+  A cheaper early refusal needs a cause decided before the trace.
+- 561#6: recognise a line along a degree-1 NURBS boundary edge as an `Overlap` (or a `given` fact) instead
+  of cutting to the `ALONG_PIECES` cap.
+- 21687#7: raise the identified edge's accuracy to the miss once BO23e-b's `classify_seeds` defect is fixed.
+
+## BL45k as built (12-01)
+
+BL45j (above) merged with main, plus one fix for 561#6. 2891#6 and 443#6 are diagnosed and left.
+
+**561#6: a line along a straight boundary span.** The box edge runs along the loft's end edge, a
+degree-1 boundary of the NURBS face, and `nurbs_hits` cut it into pieces until the `ALONG_PIECES`
+cap and left it undecided (`unsupported nurbs`). `nurbs_hits::intersect` now checks first, before
+any search, whether a line lies along one span of a degree-1 boundary: the surface is degree 1 along
+that side and clamped across it, the clip reaches the domain edge, and the span's knots lie inside
+the clip. That boundary span is then the straight segment between two control points (homogeneous
+points divided by weight when rational; a clamped degree-1 row is a polyline whatever the weights).
+If both ends of the line, evaluated in `Ivl`, lie within the tolerance of points on that segment, the
+segment's convexity puts every point between them within it too. The answer is
+`Overlap { t: extent }`, certified, with no search budget spent. Anything else falls through to the
+existing search unchanged. Cost on other calls: a few float tests per line-on-NURBS query.
+
+The pin builds 561#6. Its curve-surface path was not re-read for this fix; the up-front test and
+its certificate are ours.
+
+**2891#6** (perf record, then side-channel prints, uncommitted): the only expensive pair is the
+general trace of a cylinder against the twisted sweep's NURBS face (398,875 budget units, against 57
+for each of the other four pairs). The trace completes, then one branch's certificate fails the bar:
+`to_intersection` 1.49e-5 against a bar of 5e-6 (`on_surface` 4.6e-6 and 2.5e-6 pass), over 2,245
+points. The Boolean then refuses it `Uncertified` (`ssi_pair`). The loose bound is the cubic's reach
+error plus the chain sag, and both are known only once the branch is traced. No bound available
+before the trace decides it, so an early refusal would need a new pre-trace certificate (Open). The
+cost is the trace, not a retry.
+
+**443#6** (built truth+pin): 24x main, in the pcurve fitter's certificate over the loft's NURBS face
+(BL45j). Not cut: no cheaper bound was found that keeps the certificate. Left as the price of a
+call that now builds.
+
+**Work** (`perf stat -e instructions:u`, filtered `t_booleans`, main 87667dde then the branch
+back to back, `taskset -c 5`):
+
+| call | main | branch | outcome (main to branch) |
+| --- | ---: | ---: | --- |
+| 2003#6 | 0.96e9 | 1.00e9 | unsupported nurbs to built truth+pin |
+| 3671#6 | 0.92e9 | 0.93e9 | unsupported nurbs to built truth+pin |
+| ladder 004#6 | 1.37e9 | 1.46e9 | unsupported nurbs to built truth+pin |
+| 443#6 | 3.53e9 | 85.08e9 | unsupported nurbs to built truth+pin |
+| 96#6 | 1.09e9 | 1.13e9 | unsupported nurbs to built truth+pin |
+| 2891#6 | 26.50e9 | 108.12e9 | unsupported nurbs to unsupported ssi_pair |
+| 21687#7 | 1.23e9 | 1.24e9 | unsupported nurbs to unsupported no_exact_pcurve |
+| 561#6 | 1.85e9 | 2.00e9 | unsupported nurbs to built truth+pin (BL45j: 20.03e9, unsupported nurbs) |
+| sweeps/4305#6 | 109.95e9 | 109.97e9 | unsupported nurbs to unsupported ssi_pair |
+
+Each figure is the whole filtered process (start-up included). 561#6 is back to 1.08x main, and it
+now builds.
+
+**Counts.** `booleans_count.txt` re-blessed: as BL45j, with 561#6 moving from `unsupported nurbs`
+to `built truth+pin`.
+
+**Tests.** Added in `crates/scx-surface/tests/nurbs_hits.rs`:
+`a_line_along_a_straight_boundary_span_overlaps_it_with_no_search` (a rational and a non-rational
+strip, degree 2 by 1. The line along the v = 0.5 span gives exactly `Overlap { extent }` with a
+zero budget, 0 units used) and `a_line_off_the_boundary_or_outside_the_extent_is_no_overlap` (100
+tol below the boundary, and a clip that starts inside the span: neither is decided by the new
+test). BL45h part 1's tests stay: `linear_foot.rs` (5 added) and the `invert.rs` change. None removed.
+
+**Checks** (this tip): `cargo fmt --all --check` clean; `cargo clippy -p scx-surface -p scx-curve -p scx-ssi
+-p scx-boolean --all-targets -- -D warnings` clean; `xtask lint` passed; `cargo nextest run -p scx-curve -p scx-ssi
+-p scx-boolean -p scx-surface -p scx-make -p scx-blend -p scx-offset`: 2315 tests run, 2315 passed, 33 skipped;
+`cargo nextest run -p scx-difftest` (full, after the re-bless): 567 tests run, 567 passed, 1 skipped.
+
+### Open (BL45k)
+- 2891#6: +81.6e9 to an `ssi_pair` refusal. Needs a pre-trace bound on the cubic's reach error over
+  the cylinder/sweep pair, or a cheaper trace.
+- 443#6: the pcurve fitter's certificate cost over the loft's NURBS face.
+- 21687#7: as BL45j.
+
 ## BO23e-a as built (12-01)
 
 BO23e lifted `edge_foot` to read NURBS edges and fixed what that exposed. With the lift, a vertex's foot on a traced
@@ -12449,6 +12814,149 @@ whose near side is the loose one (which `bend_over` does not cover) is found and
 - 2891's tangent branch: a vertex error of 1e-5 is the coincidence itself, so no refinement of
   spans closes it. It needs a sharper tangent foot.
 - The edge-foot wall (BO23e-b, held) stands in front of all 42 calls on main.
+
+## BL38c as built (12-01)
+
+**Task.** The two post_foot round rows BL38b left refused as `setback_Crowded` (80 BL38b as
+built, Open): `round_fit_5` should build on a whole-edge spoke, and `round_asked_6` should be
+refused naming the size that fits. Also the stale hollow row in blend_replay_count.txt.
+
+**The pin.** `blend_corner/separate_ends` checks `has_room(at, end, size)`, which holds when the
+spoke edge is at least the size long (equality builds), so fit_5 builds there with the foot on
+the rim's far vertex. Otherwise it returns `Limited { size, edge }`, which surfaces as
+`TooLarge` with the support's limit: asked_6 is `TooLarge{5}`. Kept: the same two rules (room
+up to equality builds; past it, the room names the fit). Left: the pin's `has_room` flag and its
+search for the limit; scx gives the spoke a kind and finds the fit in closed form.
+
+**Built.**
+- `corner::SpokeKind` replaces `Spoke::split: bool`: `Lean` (the BL10/BL14i lean spoke),
+  `Split` (along the edge, foot inside it), `Whole` (along the edge, foot on its far vertex
+  within tolerance), `Short { room }` (along the edge, foot past its end). `Whole` and `Short`
+  are given only under `Next::InLoop`, which only the two-cap path uses, so BL10 and BL14i caps
+  cannot change.
+- `free_cap::two_caps` is split into `turn_caps` (the old preconditions) and `apart` (the old
+  proof); `apart` accepts Whole spokes as along their edge. `two_caps_room` gives, for a
+  Crowded turn whose caps have a Short spoke, the least `k = room / |foot - point|` over the
+  Short spokes, scales every cap's feet by k about its point (the rounds are plane-line, so the
+  feet are linear in the size), re-kinds the spokes, and re-runs `apart` on the scaled caps. If
+  they are proved apart it returns the edge and k.
+- insert: `refuse_corners` refuses such a turn as `InsertError::TooLarge { edge, fits }` with
+  `fits = scaled_size(ask, k)` before the general Crowded refusal; a turn without a fit keeps
+  `setback_Crowded`. `whole_spokes` registers the Whole spoke's far vertex as the corner's new
+  vertex for that face, so rails and ribs end on it through `vertex_at`; `add_cap` moves the
+  whole rim edge (its geometry and its pcurve on the cap plane) out of the support face's loop
+  into the cap's loop. The cap is then bounded by rib, upright spoke and rim, and the opening's
+  wall stays coplanar beside it as in BL38b.
+
+**Decisions (proposed rulings).**
+- Closed-form fit, not a search. For: exact (fit_5 is named as 5 to 1e-9 and builds), no extra
+  builds; the BL38b proof is re-used unchanged on the scaled caps. Against: only for plane-line
+  rounds, which is all `turn_caps` admits. Adversarial check: is the scaled pair the build at
+  that size? Yes: for plane-line rounds the rail is the edge offset by the size, so every foot
+  is `point + k (foot - point)`; and `apart` on the scaled caps is the same proof the build runs.
+- Whole within tolerance builds; Short refuses. For: matches the pin's `has_room` equality and
+  the truth (at r = 5 the floor foot is exactly the rim vertex). Against: a spoke a hair longer
+  than the size is Split and takes the existing split path; one a hair shorter than tolerance
+  past is Whole; neither is a new case.
+- Strict blend_replay gate (see below). For: a rise was silent, so the file went stale and a
+  later fall back to the stale rank would have passed. Against: a rise now asks for a re-bless.
+
+**The stale hollow row.** `blend_replay_progress` failed only when a case's rank fell (built,
+refused, unsupported, differs). The hollow `with_the_inside_round` rose from unsupported to
+`refused blend_breaks_through` on an earlier merge, which passed silently. The comparison is now
+strict: any line that differs from the file fails, naming whether it rose, fell or changed. The
+row is re-blessed.
+
+**Outcomes.** `round_fit_5` builds to truth (V = 12900 + 20 * 25 (1 - pi/4), the contract
+checks pass). `round_asked_6` is `refused blend_too_large` (was `unsupported setback_Crowded`).
+rev0/rev1, the chamfer rows and BL29b's routing are unchanged. Re-blessed in
+blend_replay_count.txt: `round_fit_5`, `round_asked_6`, hollow `with_the_inside_round`.
+
+**Tests.** Added `too_large::rounds_ending_apart_past_an_openings_rim_name_its_length_and_build_at_it`
+(the refusal names 5 to 1e-9, an asked edge, and the fit builds to the closed-form volume).
+Changed: `blend_replay_progress` is strict. None removed.
+
+**Measured.** perf stat instructions:u over t_fillets with --test-threads 1 on one pinned core,
+main b027b44f then the branch, back to back, no multiplexing: 6,492,734,831,455 to
+6,493,102,113,991 (+367M, +0.006%). The added work on existing paths is the spoke-kind check in
+`cap_by` (one interval length) and `whole_spokes` (a pass over the caps, empty unless a Whole
+spoke exists); `two_caps_room` runs only on the Crowded refusal path. No t_fillets outcome
+moves; fillets_count.txt is unchanged. Full scx-blend + scx-offset nextest: 508 passed; full
+scx-difftest: 567 run, only the three re-blessed rows differed.
+
+**Open.** The chamfer post_foot rows stay `unsupported BL9:_blend_corner_Turn` (chamfer caps are
+not plane-round). A Short spoke on a turn that is not plane-line still refuses as Crowded.
+
+Sources: the pin's `blend_corner/separate_ends` (`has_room`, `Limited`) and its post_foot tests,
+read for reference; 80 BL14i, BL38a and BL38b as built. No outside source was read.
+
+## SE1c as built (12-01)
+
+Row SE1c, from @N3MI's seam proposal (see "SE1 design (12-01)"), checked against BL25 as it stands on main.
+**Outcome: no hook built. The direct roll-over is proved free of the seam by a new test, and the pin's
+#19505 seam turn belongs to a different construction, which is not ported yet.**
+
+**What BL25 does on main.** "80 BL25 as built" draws the whole-length tangent roll-over directly in BL16's strip
+topology. It has no trace and no Boolean across the cylinder beyond. The contact is checked to lie strictly
+inside the rim's end-arc interval (`inside_arc`, a whole turn either way), and the end arcs are re-ended there.
+The coordinator ruling of 12-01 (04, BL25 row) retired SE1c's hook for these rows, on BL25's argument. That
+argument was not tested: no test placed the rim's seam inside the arc that the roll consumes.
+
+**What the pin does.** The #19505 turn is `chain_off_seams` / `seams_back` in `blend_corner/rollover.rs`, called
+from `solidcore-ops` `chain_alone`. It is the second pass of the **corner** Roll-over event (#10876, #19476): a fin
+top's round whose concave chain runs on across a closed tube's seam vertex, where the session's two solvers
+need a whole section at the seam's vertex to join. The pin's tests are the `a_fin_top_*` family in
+`solidcore-ops/tests/tangent_rollover.rs`: the tube-with-fin fixture, seam in the fin's side, built off the seam
+and put back on its ruling, and refused at 0.93. The whole-length roll-over (`fillet_tangent_rollover.rs`, the
+17 replay rows) does not call it. The SE1 design table's "BL25's second pass" ran the two constructions
+together. None of the 17 `tangent_rollover` replay rows has a seam vertex on its chain. The `a_fin_top_*` tests
+are not replayed in scx (81 inventory rows 4109-4115, status N).
+
+**Built.** One test in `crates/scx-blend/tests/tangent_rollover.rs`:
+`the_roll_over_holds_wherever_the_rim_s_seam_lies`. On BL25's concave step (3, 2, 1.5) and convex block
+(3, 2, 1.4), the rim cylinder's seam is turned by each k/64 of a turn with SE1a's `turn_seam` (the same point
+set, a new parameterisation; the face does not wrap, so ids stay). The roll-over is then run on the result.
+- Each of the 128 runs must pass `check` as a solid and the contract.
+- Each volume must match the closed form (Green's theorem, as in the file's other tests) to 1e-9.
+- Each must keep the face count.
+- The test also asserts that, on each side, at least one placement puts the seam strictly inside the arc
+  from the far edge to the contact (the case BL25's "Against" left to the interval test).
+- All pass, so the interval test carries the seam and no turn is needed.
+
+**Decision (proposed coordinator ruling): no seam hook in the whole-length roll-over; SE1c moves to the corner
+Roll-over port.**
+- For: the construction never parameterises across the cylinder. A hook would add a `seam_room` hull and two
+  turns (rewritten pcurves) to every roll for no outcome change. It would also be a second mechanism for a case
+  the interval test already covers, proved by the new test.
+- Against: it departs from a literal reading of the row ("BL25's second pass needs it"). A future multi-face
+  chain on the Boolean path (BL25 Open) might need the turn after all.
+- Adversarial check: the test turns the seam onto every 1/64 placement, including inside the consumed arc on
+  both the concave and the convex side. A seam on the contact itself would need a non-dyadic turn, which
+  `turn_seam` cannot make. Such a seam is the arc's own interior point, the same case as the inside
+  placements. A closed rim cylinder (a wrapping face) is refused `NotStrip` before any seam matters, so no
+  wrapping face reaches the draft.
+- Proposed: SE1c is re-pointed to the corner Roll-over's second pass (BL15 Open 3, the pin's #10876/#19476
+  event). The `a_fin_top_*` fixtures become its replay targets when that event is ported, and SE1a's `turn_seam`
+  / `turn_back` are its tools, as in SE1b and SE1d.
+
+**Rows.** The 17 `tangent_rollover` blend_replay rows: 15 at target, and r38_refused and r40_refused stay
+`unsupported BL16:_blend_unrolled_Blocked` (the ball runs off both faces, not a seam). All are as on main, and
+no source changed. No count file was re-blessed. Full scx-difftest: 567 run, 567 passed, 1 skipped.
+
+**Work.** No library code changed, so there is no added work on any path. The new test costs 0.43 s (128 rolls
+and checks). The t_fillets instruction count was not measured, because the compiled scx crates are those of
+main.
+
+**Tests.** Added: `the_roll_over_holds_wherever_the_rim_s_seam_lies` (and its helpers `seam_turned`,
+`seam_in_the_roll`). None changed or removed.
+
+**Sources.** The pin: `blend_corner/rollover.rs` (`chain_off_seams`, `seams_back`), `solidcore-ops/src/blend.rs`
+`chain_alone`, `fillet_tangent_rollover.rs`, and the `a_fin_top_*` tests. "80 BL25 as built", "80 SE1a as
+built" and @N3MI's survey. No outside source was needed: no design is chosen here beyond whether to build.
+
+**Open.**
+- The corner Roll-over's second pass and its seam turn (#19505), with the fin-on-tube fixtures.
+- BL25's Open: multi-face chains, cones and tori beyond, and the both-faces roll for r38/r40.
 
 ## BO23h as built (12-01)
 

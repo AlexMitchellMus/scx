@@ -13,12 +13,12 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Contact, CurveSurfaceHit, Cylinder, Surface, SurfaceError, intersect_curve};
+use scx_surface::{
+    Contact, CurveSurfaceHit, Cylinder, Surface, SurfaceError, intersect_curve, read_as,
+};
 
 use crate::error::{BodyqDefect, BodyqError};
-use crate::geom::{
-    ABOVE, cast_as, coincidence, loose, may_reach, recorded, segment_distance, slab,
-};
+use crate::geom::{ABOVE, coincidence, loose, may_reach, recorded, segment_distance, slab};
 
 /// The ray directions, tried in this order (72 §12.4 row 2).
 ///
@@ -129,7 +129,7 @@ pub(crate) fn cast(
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
         // A procedural face is cast against its net (`BO32c`), `gap` the net's bound.
-        let (target, gap) = cast_as(face.surface(), &se, body.resolution().zone().mm());
+        let (target, gap) = read_as(face.surface(), &se, body.resolution().zone().mm());
         let found =
             match intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop) {
                 Ok(found) => found,

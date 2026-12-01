@@ -28,11 +28,13 @@
 use scx_brep::{EdgeShape, Entity, Face, FaceId, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::frame::Sense;
+use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
-use scx_surface::Surface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::{Definition, Surface};
+use std::sync::Arc;
 
 use crate::breaks::{Dir, crossings, curve_breaks, surface_breaks};
 use crate::closure::{self, Strip};
@@ -311,6 +313,124 @@ fn reachable_on(surface: &Surface, pcurve_far: f64, min: Point3, max: Point3, si
         }
     }
     plain.max(far_noise(far, size))
+}
+
+/// How far out, in multiples of its own extent, a net may sit before it is evaluated
+/// about its own origin ([`Local`]). Its control points then round at up to this times its
+/// size, and a rational net's derivatives amplify that by its weights' change, which the
+/// integrator's rounding model does not follow (bench fillets `far`, 74 `MR1t` as built).
+/// Below it, every body the corpus builds in place is left as it was, to the bit.
+const LOCAL_REACH: f64 = 1024.0;
+
+/// A net face evaluated about a local origin (74 `MR1t` as built).
+///
+/// A NURBS net's point and partials are sums of its control points, so they round at the
+/// size of those points: a net a million units out gives partials whose rounding (`eps` of
+/// the distance, times the weights' change for a rational net, `(A' - w' S) / w`) is far
+/// above anything their own size tells; the step control can then neither meet the
+/// accuracy nor see why. Moved to `c`, its points are of the net's own size wherever it
+/// sits, and its integrals round as they do in place.
+///
+/// Only nets move. An analytic kind's [`Terms::Frame`] already carries its origin's
+/// rounding, and moving one gained nothing on the far bench (74 `MR1t` as built).
+///
+/// `c` is the middle of the net's extent truncated to a multiple of `4 s`, `s` the least
+/// power of two at least that extent, as the general intersector's local frame (74 §85.2):
+/// each coordinate is then within a few `s` of a multiple of `s` no smaller than its own
+/// last place, so the move is exact. It is checked, not assumed: every moved coordinate's
+/// two-sum error is zero, or there is no move.
+struct Local {
+    /// The local origin, in the world.
+    c: Vec3,
+    /// The net moved by `-c`, on the same `uv` (a blend's face read as its net).
+    net: Surface,
+    /// Its largest moved control-point coordinate: what its points round at.
+    far: f64,
+}
+
+impl Local {
+    /// The local frame of a face on `surface` with reference `reference`: a NURBS surface or
+    /// a blend's face read as its net (74 §89.2). `None` for every other kind, for a net
+    /// within [`LOCAL_REACH`] times its extent of the origin (in place: its world points are
+    /// already of its size) and where the move would not be exact.
+    fn of(surface: &Surface, reference: Point3) -> Option<Self> {
+        let net: &NurbsSurface<3> = match surface {
+            Surface::Nurbs(n) => n,
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => b.net(),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in net.points().points() {
+            for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
+                *l = l.min(*x);
+                *h = h.max(*x);
+            }
+        }
+        let extent = lo
+            .iter()
+            .zip(&hi)
+            .fold(0.0_f64, |m, (l, h)| larger(h - l, m));
+        if !(extent.is_finite() && extent > 0.0) {
+            return None;
+        }
+        let reach = lo
+            .iter()
+            .chain(&hi)
+            .fold(0.0_f64, |m, x| larger(x.abs(), m));
+        if reach <= LOCAL_REACH * extent {
+            return None;
+        }
+        let s = binade(extent);
+        let step = 4.0 * if s < extent { 2.0 * s } else { s };
+        let snap = |l: f64, h: f64| ((0.5 * l + 0.5 * h) / step).trunc() * step;
+        let c = [snap(lo[0], hi[0]), snap(lo[1], hi[1]), snap(lo[2], hi[2])];
+        if c == [0.0; 3] || !c.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        let d = [-c[0], -c[1], -c[2]];
+        let exact = |p: [f64; 3], q: [f64; 3]| {
+            p.iter()
+                .zip(&q)
+                .zip(&d)
+                .all(|((x, y), d)| *y == *x + d && two_sum_error(*x, *d, *y) == 0.0)
+        };
+        // The face's reference moves with it, exactly too.
+        let r = [reference.x, reference.y, reference.z];
+        if !exact(r, [r[0] + d[0], r[1] + d[1], r[2] + d[2]]) {
+            return None;
+        }
+        let c = Vec3::new(c[0], c[1], c[2]);
+        let moved = net.transformed(&Affine::translation(-c)).ok()?;
+        let mut far = 0.0_f64;
+        for (p, q) in net.points().points().iter().zip(moved.points().points()) {
+            if !exact(*p, *q) {
+                return None;
+            }
+            far = q.iter().fold(far, |m, y| larger(y.abs(), m));
+        }
+        Some(Self {
+            c,
+            net: Surface::Nurbs(Arc::new(moved)),
+            far,
+        })
+    }
+
+    /// The relative accuracy the moved net's coordinates can give ([`reachable_on`] in the
+    /// local frame): its box less `c`, its moved control points, and its pcurves.
+    fn reachable(&self, pcurve_far: f64, min: Point3, max: Point3, size: f64) -> f64 {
+        let (min, max) = (min - self.c, max - self.c);
+        reachable_on(&self.net, pcurve_far.max(self.far), min, max, size)
+    }
+}
+
+/// The exact error `(x + d) - y` of `y = fl(x + d)` (Knuth's two-sum).
+fn two_sum_error(x: f64, d: f64, y: f64) -> f64 {
+    let dd = y - x;
+    let xx = y - dd;
+    (x - xx) + (d - dd)
 }
 
 /// The rounding of coordinates up to `far`, over `size`.
@@ -767,43 +887,50 @@ pub(crate) const FIRST_WORK: u64 = 200_000;
 /// the rounding times the face's scale is added to the stated error. A request the
 /// coordinates allow never reaches the second attempt and its result is the same bits as
 /// without it.
+///
+/// A net face far out ([`LOCAL_REACH`]) is first moved to its own origin ([`Local`]),
+/// exactly, and the test is made on the moved coordinates: it then integrates as it does in
+/// place (74 `MR1t` as built). Every other face is evaluated where it is, as before.
 pub(crate) fn integrate(
     face: Face<'_>,
     set: Set,
     accuracy: f64,
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
-    let noise = match face.bounding_box() {
-        Some(b) => reachable_on(
-            face.surface(),
-            pcurve_far(face),
-            b.min(),
-            b.max(),
-            b.max_length(),
-        ),
-        None => 0.0,
+    let Some(b) = face.bounding_box() else {
+        return attempt(face, set, accuracy / 10.0, 0.0, None, meter);
+    };
+    let (min, max, size) = (b.min(), b.max(), b.max_length());
+    let far = pcurve_far(face);
+    // A net face far out is evaluated about its own origin, where its terms round at its
+    // size; then only what that frame still cannot give is the coordinates'.
+    let local = Local::of(face.surface(), reference(b.mid(), size));
+    let noise = match &local {
+        Some(l) => l.reachable(far, min, max, size),
+        None => reachable_on(face.surface(), far, min, max, size),
     };
     if noise <= accuracy / 10.0 {
-        return attempt(face, set, accuracy / 10.0, 0.0, meter);
+        return attempt(face, set, accuracy / 10.0, 0.0, local.as_ref(), meter);
     }
     meter.allow(Some(FIRST_WORK));
-    let first = attempt(face, set, accuracy / 10.0, 0.0, meter);
+    let first = attempt(face, set, accuracy / 10.0, 0.0, local.as_ref(), meter);
     meter.allow(None);
     match first {
         Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-            attempt(face, set, noise, noise, meter)
+            attempt(face, set, noise, noise, local.as_ref(), meter)
         }
         done => done,
     }
 }
 
 /// One attempt of [`integrate`]: each piece held to `held`, `reported` times the scale added
-/// to the error.
+/// to the error, the surface evaluated about `local`'s origin where there is one.
 fn attempt(
     face: Face<'_>,
     set: Set,
     held: f64,
     reported: f64,
+    local: Option<&Local>,
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
     let id: FaceId = face.id();
@@ -868,12 +995,17 @@ fn attempt(
     for (d, s) in density.iter_mut().zip(&scale) {
         *d = s / uv_area;
     }
+    // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it).
+    let (evaluated, origin) = match local {
+        Some(l) => (&l.net, Point3::new(0.0, 0.0, 0.0) + l.c),
+        None => (surface, Point3::new(0.0, 0.0, 0.0)),
+    };
     let inner = Inner {
-        surface,
+        surface: evaluated,
         set,
-        reference: reference - Point3::new(0.0, 0.0, 0.0),
-        terms: Terms::of(surface),
-        plane: PlaneAxes::of(surface),
+        reference: reference - origin,
+        terms: Terms::of(evaluated),
+        plane: PlaneAxes::of(evaluated),
         base,
         accuracy: held,
         density,

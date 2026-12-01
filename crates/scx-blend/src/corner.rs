@@ -935,7 +935,7 @@ fn apex_route(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> O
 }
 
 /// The planned chain holding `e`.
-fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
+pub(crate) fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
     plan.chains()
         .iter()
         .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
@@ -1182,16 +1182,44 @@ const ONE_BALL: f64 = 1e-9;
 const SQUARE: f64 = 1e-9;
 
 /// One side of a cap at a smooth vertex ([`cap_spokes`]): the support `face`, the rail's
-/// foot on it at the vertex, and its edge `next` at the vertex besides the round's, which
-/// either leans away from the round (the spoke is a new line on `face` from the foot to the
-/// vertex) or runs from the vertex through the foot (`split`: the edge is split at the foot,
-/// and its piece to the vertex is the spoke, between the cap and its other face).
+/// foot on it at the vertex, its edge `next` at the vertex besides the round's, and how
+/// the spoke lies along that edge ([`SpokeKind`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Spoke {
     pub(crate) face: FaceId,
     pub(crate) foot: Point3,
     pub(crate) next: EdgeId,
-    pub(crate) split: bool,
+    pub(crate) kind: SpokeKind,
+}
+
+impl Spoke {
+    /// Whether the spoke runs along its next edge (split there, or the whole of it).
+    pub(crate) fn along(&self) -> bool {
+        matches!(self.kind, SpokeKind::Split | SpokeKind::Whole)
+    }
+}
+
+/// How a cap's spoke lies against its support's next edge at the vertex.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SpokeKind {
+    /// The edge leans away from the round: the spoke is a new line on the support from the
+    /// foot to the vertex.
+    Lean,
+    /// The edge is a line from the vertex through the foot and on past it: it is split at
+    /// the foot, and its piece to the vertex is the spoke, between the cap and its other
+    /// face.
+    Split,
+    /// The edge is a line from the vertex whose far vertex is the foot (row `BL38c`): the
+    /// whole edge is the spoke, between the cap and its other face, and the rail ends on
+    /// that vertex. Read only beside a loop's neighbour ([`Next::InLoop`]).
+    Whole,
+    /// The edge is a line from the vertex toward the foot that ends short of it, `room`
+    /// long (row `BL38c`): the size is too large for the support. Read only beside a
+    /// loop's neighbour ([`Next::InLoop`]); no cap is built on it.
+    Short {
+        /// The edge's length, in mm.
+        room: f64,
+    },
 }
 
 /// The least cosine between the edge's direction out through a smooth vertex and a next
@@ -1265,6 +1293,7 @@ fn in_loop(body: &Brep, face: FaceId, v: VertexId, e: EdgeId) -> Option<EdgeId> 
 /// [`cap`], the spokes' next edges found as `next` says.
 pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Next) -> Option<Cap> {
     let tol = body.resolution().approx().mm();
+    let next_rule = next;
     let run = planned_of(plan, e)?
         .trace()?
         .runs()
@@ -1323,15 +1352,20 @@ pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Nex
         };
         let tau = Vec3::from(nc.tangent_dir(nt, nside)?) * nsign;
         let lean = tau.dot(out);
-        // along the spoke: the edge's line holds the foot, and reaches past it
-        let along = matches!(nc, Curve::Line(_))
-            && tau.dot(w) > 0.0
-            && (tau.cross(w)).length() <= tol
-            && (g.start().point() - g.end().point()).length() > d + tol;
-        let split = if along {
-            true
+        // along the spoke: the edge's line holds the foot, and reaches past it (split), ends
+        // on it (whole) or short of it (row BL38c: the last two beside a loop's neighbour
+        // only, so BL10's and BL14i's caps keep their one rule)
+        let on_line =
+            matches!(nc, Curve::Line(_)) && tau.dot(w) > 0.0 && (tau.cross(w)).length() <= tol;
+        let len = (g.start().point() - g.end().point()).length();
+        let kind = if on_line && len > d + tol {
+            SpokeKind::Split
+        } else if on_line && next_rule == Next::InLoop && len >= d - tol {
+            SpokeKind::Whole
+        } else if on_line && next_rule == Next::InLoop {
+            SpokeKind::Short { room: len }
         } else if lean > LEAN {
-            false
+            SpokeKind::Lean
         } else {
             return None;
         };
@@ -1339,7 +1373,7 @@ pub(crate) fn cap_by(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId, next: Nex
             face,
             foot,
             next: *next,
-            split,
+            kind,
         });
     }
     let spokes: [Spoke; 2] = spokes.try_into().ok()?;
