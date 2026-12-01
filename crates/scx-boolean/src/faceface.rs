@@ -46,6 +46,7 @@ use scx_algo::box_tree::BoxTree;
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -98,6 +99,20 @@ pub(crate) struct Section {
     /// has no exact pcurve, in place of a fit. `None` for the closed forms' curves (whose
     /// pcurves are exact) and for a side whose pcurve jumps (a seam crossed).
     pub(crate) pcurves: [Option<Curve2>; 2],
+    /// The record of a curve taken by the pin's sampled span test (BO40): its sampled
+    /// deviation, [`Basis::Sampled`] owing `Owed::TracedSpan`; `None` for a certified or
+    /// closed-form curve. Stage 5 writes it as the section's edge's accuracy.
+    pub(crate) sampled: Option<Arc<Recorded>>,
+}
+
+/// The record of a branch taken by the sampled span test with deviation `dev`.
+fn sampled_record(dev: f64) -> Arc<Recorded> {
+    Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(dev)).unwrap_or(Accuracy::ZERO),
+        basis: Basis::Sampled {
+            owed: Owed::TracedSpan,
+        },
+    })
 }
 
 /// An operand edge lying on a face of the other operand over a piece inside that face.
@@ -1150,6 +1165,10 @@ struct Found {
     /// Each curve's B-spline pcurves as [`Section::pcurves`] holds them, in `curves`'
     /// order.
     given: Vec<[Option<NurbsCurve<2>>; 2]>,
+    /// Each curve's sampled deviation where its branch was taken by the pin's sampled span
+    /// test ([`sampled_deviation`], `Owed::TracedSpan`), in `curves`' order; `None` where
+    /// its certificate holds.
+    sampled: Vec<Option<f64>>,
     points: Vec<Point3>,
     /// Where curves cross, the surfaces tangent there (two equal cylinders whose axes
     /// meet): the curves are cut there, and the point is a vertex of each piece.
@@ -1196,6 +1215,7 @@ impl Found {
         };
         Some(Self {
             given: vec![[None, None]; curves.len()],
+            sampled: vec![None; curves.len()],
             curves,
             points,
             branches,
@@ -1211,11 +1231,18 @@ impl Found {
     /// joined into one curve, and an arc that comes back to its own start is a closed loop.
     /// Ends at crossings (and at any node not joined) are cut there by the merged points as
     /// any curve's are, or the piece is loose. The intersector is asked for
-    /// `Resolution::approx` (half the zone), and a branch whose certificate is still looser
-    /// (the march's, beside a node) is refused `Uncertified`: the edge is written with no
-    /// accuracy, and with the whole zone as the bar the later stages built wrong or
-    /// undecided bodies (73 §25.2, §27).
-    fn traced(t: Traced, res: Resolution, seams: [[Option<f64>; 2]; 2]) -> Result<Self, SsiError> {
+    /// `Resolution::approx` (half the zone). A branch whose certificate is still looser
+    /// (the march's, beside a node) is taken by the pin's own test instead, its spans
+    /// sampled against the same bar ([`sampled_deviation`], BO40), and kept Sampled
+    /// (`Owed::TracedSpan`); one that fails the samples too is refused `Uncertified`: with
+    /// the whole zone as the bar the later stages built wrong or undecided bodies (73
+    /// §25.2, §27). `surfaces` are the two the branches were traced on.
+    fn traced(
+        t: Traced,
+        res: Resolution,
+        seams: [[Option<f64>; 2]; 2],
+        surfaces: [&Surface; 2],
+    ) -> Result<Self, SsiError> {
         let tol = res.approx();
         let mut arcs: Vec<Arc3> = Vec::with_capacity(t.branches.len());
         for b in t.branches {
@@ -1224,14 +1251,19 @@ impl Found {
                 || c.on_surface
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
-            if loose {
-                let d = b.curve.domain();
-                let at = b
-                    .curve
-                    .point(d.min(), Approach::Above)
-                    .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
-                return Err(SsiError::Uncertified { at });
-            }
+            let sampled = if loose {
+                let Some(dev) = sampled_deviation(&b.curve, &b.pcurves, surfaces, tol.mm()) else {
+                    let d = b.curve.domain();
+                    let at = b
+                        .curve
+                        .point(d.min(), Approach::Above)
+                        .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
+                    return Err(SsiError::Uncertified { at });
+                };
+                Some(dev)
+            } else {
+                None
+            };
             let node = |e: End| match e {
                 End::Node(k) => t.nodes.get(k).filter(|n| joins(n.kind)).map(|_| k),
                 End::Rim(_) => None,
@@ -1263,6 +1295,7 @@ impl Found {
                 ends,
                 rims,
                 closed,
+                sampled,
             });
         }
         // Join at each seam or pole node met by exactly one arc's end and another's (or
@@ -1303,6 +1336,7 @@ impl Found {
                 ends: [a.ends[0], b.ends[1]],
                 rims: [a.rims[0], b.rims[1]],
                 closed: false,
+                sampled: worse(a.sampled, b.sampled),
             };
             let (lo, hi) = (i.min(j), i.max(j));
             arcs.remove(hi);
@@ -1347,6 +1381,7 @@ impl Found {
                     [a.rims[0], b.rims[1]]
                 },
                 closed,
+                sampled: worse(a.sampled, b.sampled),
             };
             let (lo, hi) = (i.min(j), i.max(j));
             arcs.remove(hi);
@@ -1386,6 +1421,7 @@ impl Found {
             }
         }
         let given = arcs.iter().map(|a| a.pcurves.clone()).collect();
+        let sampled = arcs.iter().map(|a| a.sampled).collect();
         let curves = arcs
             .into_iter()
             .map(|a| {
@@ -1401,6 +1437,7 @@ impl Found {
         Ok(Self {
             curves,
             given,
+            sampled,
             points: t.touches.into_iter().map(|p| p.point).collect(),
             branches: t
                 .nodes
@@ -1431,6 +1468,83 @@ struct Arc3 {
     /// Whether it starts, and ends, across a rim.
     rims: [bool; 2],
     closed: bool,
+    /// Its sampled deviation where it was taken by the sampled span test (`Found::sampled`).
+    sampled: Option<f64>,
+}
+
+/// The larger of two sampled deviations, where either is one.
+fn worse(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+/// How many points of each span the sampled span test checks: the pin's `NUM_TEST_POINTS`.
+const SPAN_SAMPLES: u32 = 5;
+
+/// Normals closer to parallel than this (the squared sine of their angle) leave the
+/// sampled span test no plane pair to solve: the branch stays refused.
+const SAMPLED_PARALLEL: f64 = 1e-12;
+
+/// The pin's sampled span test (`intersect::surface_tracer::compute_span_deviation_base`,
+/// ported for BO40): on each knot span of `curve`, [`SPAN_SAMPLES`] interior points, each
+/// the curve's point `p` and each pcurve's point `S_i(uv_i(t))` on its surface. The
+/// intersection near `p` is solved to first order on the plane across the curve (the two
+/// tangent planes at the surface points and the plane through `p` across `n_a x n_b`, as
+/// the pin's local point solve does by Newton); the deviation at the sample is the largest
+/// of `p`'s distance from that point and from both surface points. The branch's deviation,
+/// where every sample is within `tol`; `None` where one is not, where a pcurve is not on
+/// the curve's parameter, or where the normals are parallel (a tangent contact the solve
+/// cannot place). A sampled test, not a bound: the result is Sampled (`Owed::TracedSpan`).
+fn sampled_deviation(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    surfaces: [&Surface; 2],
+    tol: f64,
+) -> Option<f64> {
+    let d = curve.domain();
+    if pcurves
+        .iter()
+        .any(|p| !matches!(p.domain(), ParamDomain::Bounded(pd) if pd == d))
+    {
+        return None;
+    }
+    let mut breaks: Vec<f64> = curve
+        .knots()
+        .iter()
+        .copied()
+        .filter(|&k| k >= d.min() && k <= d.max())
+        .collect();
+    breaks.dedup();
+    let mut worst = 0.0_f64;
+    for w in breaks.windows(2) {
+        let (k0, k1) = (w[0], w[1]);
+        for i in 1..=SPAN_SAMPLES {
+            let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            let [x, y, z] = curve.point(t, Approach::Above).ok()?;
+            let p = Point3::new(x, y, z);
+            let mut on = [(Point3::ORIGIN, Vec3::ZERO); 2];
+            for (o, (pc, s)) in on.iter_mut().zip(pcurves.iter().zip(surfaces)) {
+                let uv = pc.point(t);
+                let n = s.normal(uv, [Approach::Above; 2])?;
+                *o = (s.point(uv), Vec3::from(n));
+            }
+            let [(sa, na), (sb, nb)] = on;
+            let along = na.cross(nb);
+            let den = along.dot(along);
+            if den <= SAMPLED_PARALLEL {
+                return None;
+            }
+            let delta = (nb.cross(along) * na.dot(sa - p) + along.cross(na) * nb.dot(sb - p)) / den;
+            let dev = delta.length().max(sa.distance(p)).max(sb.distance(p));
+            if dev.is_nan() || dev > tol {
+                return None;
+            }
+            worst = worst.max(dev);
+        }
+    }
+    Some(worst)
 }
 
 /// The first arc `i` ending across a rim where arc `j` starts across one at the same point
@@ -1675,36 +1789,36 @@ fn pairs(
                 ))?;
                 apart(sa, xa, sb, xb, reach, budget)
             };
-        let found_here = if let Closed::Solved(answer) =
-            analytic::intersect(sa, &ua, sb, &ub, acc, res)
-        {
-            match Found::closed(answer) {
-                Some(f) => f,
-                // A kind of answer this stage does not read yet: refused at the first
-                // region `apart` could not clear.
-                None => match undecided(budget)? {
-                    Some(x) => {
-                        let cause = SsiError::Unresolved {
-                            at: x.mid(),
-                            size: Length::from_mm(x.max_length()),
-                        };
-                        return Err(BooleanError::of_ssi(cause, fa, fb, kinds));
-                    }
-                    None => continue,
-                },
-            }
-        } else {
-            if undecided(budget)?.is_none() {
-                continue;
-            }
-            let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
-            let seams = [seams(face_a, wa), seams(face_b, wb)];
-            let within = res.approx();
-            let (na, nb) = (&*ta.0, &*tb.0);
-            let traced = general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
-            Found::traced(traced, res, seams).map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
-        };
+        let found_here =
+            if let Closed::Solved(answer) = analytic::intersect(sa, &ua, sb, &ub, acc, res) {
+                match Found::closed(answer) {
+                    Some(f) => f,
+                    // A kind of answer this stage does not read yet: refused at the first
+                    // region `apart` could not clear.
+                    None => match undecided(budget)? {
+                        Some(x) => {
+                            let cause = SsiError::Unresolved {
+                                at: x.mid(),
+                                size: Length::from_mm(x.max_length()),
+                            };
+                            return Err(BooleanError::of_ssi(cause, fa, fb, kinds));
+                        }
+                        None => continue,
+                    },
+                }
+            } else {
+                if undecided(budget)?.is_none() {
+                    continue;
+                }
+                let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
+                let seams = [seams(face_a, wa), seams(face_b, wb)];
+                let within = res.approx();
+                let (na, nb) = (&*ta.0, &*tb.0);
+                let traced = general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
+                Found::traced(traced, res, seams, [na, nb])
+                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
+            };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
         let overlaps: Vec<Overlap> = found_here
             .coincident
@@ -1749,7 +1863,12 @@ fn pairs(
             budget,
             stop,
         )?;
-        for ((c, closed), given) in found_here.curves.iter().zip(&found_here.given) {
+        for (((c, closed), given), sampled) in found_here
+            .curves
+            .iter()
+            .zip(&found_here.given)
+            .zip(&found_here.sampled)
+        {
             sections(
                 ops,
                 &ix,
@@ -1757,7 +1876,7 @@ fn pairs(
                 &near,
                 &of,
                 c,
-                given,
+                (given, *sampled),
                 *closed,
                 reach,
                 worst,
@@ -2039,7 +2158,7 @@ fn sections(
     near: &[usize],
     of: &[Of<'_>; 2],
     c: &IntersectionCurve,
-    given: &[Option<NurbsCurve<2>>; 2],
+    (given, sampled): (&[Option<NurbsCurve<2>>; 2], Option<f64>),
     closed: bool,
     reach: f64,
     acc: Option<Accuracy>,
@@ -2130,6 +2249,7 @@ fn sections(
                     contact: c.contact,
                     ends,
                     pcurves: pcurves.clone(),
+                    sampled: sampled.map(sampled_record),
                 });
             }
         }

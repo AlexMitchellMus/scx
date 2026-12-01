@@ -502,16 +502,17 @@ impl Build<'_> {
             let [Some(v0), Some(v1)] = ends else {
                 return Err(BooleanError::Defect(BooleanDefect::Draft));
             };
-            let e = self
-                .draft
-                .add_edge(EdgeGeom::new(
-                    EdgeShape::Curve {
-                        curve: s.curve.clone(),
-                        interval: s.t,
-                    },
-                    [v0, v1],
-                ))
-                .map_err(draft_defect)?;
+            // A curve taken by the pin's sampled span test (BO40) carries its Sampled
+            // record; a certified one is within half the zone and records none.
+            let mut geom = EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: s.curve.clone(),
+                    interval: s.t,
+                },
+                [v0, v1],
+            );
+            geom.accuracy.clone_from(&s.sampled);
+            let e = self.draft.add_edge(geom).map_err(draft_defect)?;
             self.draft
                 .derive(e, Origin::Face(fa))
                 .map_err(draft_defect)?;
@@ -707,7 +708,12 @@ impl Build<'_> {
                     .draft
                     .edge_mut(e)
                     .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-                g.accuracy = measured(need);
+                // A Sampled edge stays Sampled (its gap joins the record it has).
+                let basis = g
+                    .accuracy
+                    .as_ref()
+                    .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
+                g.accuracy = measured(need).map(|r| Arc::new(Recorded { basis, ..*r }));
             }
         }
         self.made = made;

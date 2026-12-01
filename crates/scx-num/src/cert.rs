@@ -192,17 +192,25 @@ pub enum Owed {
     /// (supports and spine moved by their centre), after which the centred certificate the
     /// pin uses (`blend::fillet_section::certificate`) closes as it does in place.
     FarNetSpan,
+    /// A Boolean's traced intersection branch whose span certificate (research 73 §4.8)
+    /// stays over half the zone, taken by the pin's sampled span test (row `BO40`; the pin's
+    /// `intersect::surface_tracer::compute_span_deviation_base`, five points a span against
+    /// the approximation tolerance): owed a certified bound of the branch at half the zone,
+    /// span by span (the march's Krawczyk test and residual enclosures closed on the spans
+    /// that stop short today, beside a node or on a long rational span).
+    TracedSpan,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
         Self::TraceAtSeam,
         Self::RailsCross,
         Self::FarNetSpan,
+        Self::TracedSpan,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -215,6 +223,7 @@ impl Owed {
             Self::TraceAtSeam => "TraceAtSeam",
             Self::RailsCross => "RailsCross",
             Self::FarNetSpan => "FarNetSpan",
+            Self::TracedSpan => "TracedSpan",
         }
     }
 
@@ -224,8 +233,8 @@ impl Owed {
         Self::ALL.into_iter().find(|o| o.name() == name)
     }
 
-    /// The pin method a port owing this proof follows (a module of solidcore's `blend`),
-    /// for the result warning.
+    /// The pin method a port owing this proof follows (a module of solidcore's `blend` or
+    /// `intersect`), for the result warning.
     #[must_use]
     pub const fn pin_method(self) -> &'static str {
         match self {
@@ -234,6 +243,7 @@ impl Owed {
             Self::SetbackNotPlanar => "blend::blend_setback",
             Self::TraceAtSeam | Self::RailsCross => "blend::fillet_solver",
             Self::FarNetSpan => "blend::fillet_section::certificate",
+            Self::TracedSpan => "intersect::surface_tracer::compute_span_deviation_base",
         }
     }
 }
@@ -317,7 +327,9 @@ mod tests {
         for o in Owed::ALL {
             assert_eq!(Owed::from_name(o.name()), Some(o));
             assert_eq!(o.to_string(), o.name());
-            assert!(o.pin_method().starts_with("blend::"));
+            assert!(
+                o.pin_method().starts_with("blend::") || o.pin_method().starts_with("intersect::")
+            );
         }
         assert_eq!(Owed::from_name("ribtrace"), None);
     }
