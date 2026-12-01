@@ -408,6 +408,10 @@ pub(crate) struct Measured {
     pub(crate) wedge: Option<f64>,
     /// The chain's planar wedges differ: the link keeps its own.
     pub(crate) conflicting: bool,
+    /// Both its faces are planes.
+    pub(crate) between_planes: bool,
+    /// Its fixed offsets at `wedge` are proved not to fold ([`crate::wedge::unfold`]).
+    pub(crate) fixed: bool,
 }
 
 /// [`Measured`] for each of `chain`'s links in order, for a ball of size `size` (mm, the
@@ -471,6 +475,8 @@ pub(crate) fn measure_chain(
                 reading,
                 wedge,
                 conflicting,
+                between_planes: matches!(w, Some((_, true))),
+                fixed: false,
             }
         })
         .collect()

@@ -538,7 +538,9 @@ fn held_setbacks(blend: &Blend, st: &scx_surface::blend::Station) -> [f64; 2] {
 /// at, the pin's definition and the one the curved-support truths take (80 "BL54 as
 /// built"): the trace is the round of that one radius, so its setbacks match each other at
 /// every station and drift from the size asked away from where the wedge was read. This
-/// replaces `BL17c`'s held setbacks for equal sizes on purpose (row `BL54a`).
+/// replaces `BL17c`'s held setbacks for equal sizes on purpose (row `BL54a`). The rim is
+/// one closed edge, so it is read at its widest wedge, not opposite its seam (row `BL54b`):
+/// the size holds there, and the setbacks grow from it everywhere else.
 #[test]
 fn an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies() {
     let (body, rim, _) = tilted_bar();
@@ -571,20 +573,24 @@ fn an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies() {
         least = least.min(a);
         most = most.max(a);
     }
-    // the size holds where the wedge was read, inside the run, and drifts either side
-    assert!(least < 1.0 && most > 1.0, "{least}..{most}");
+    // the size holds at the widest wedge and grows where the wedge narrows
+    assert!(least > 1.0 - 1e-9 && most > 1.0, "{least}..{most}");
     assert!(most - least > 1e-2, "{least}..{most}");
 }
 
-/// Unequal setbacks where the wedge varies are still held at every station (row BL17c):
-/// at the narrowest wedge their fixed offsets fold on this rim (the second setback runs past
-/// the edge at 110°) until row `BL54b` moves the wedge as the pin's `unfolded_wedge` does.
+/// Unequal sizes where the wedge varies take fixed offsets that do not fold (row `BL54b`):
+/// on this rim the narrowest wedge's offsets would put the second setback past the edge at
+/// 110 degrees. The rim is one closed edge, so the chamfer is measured at its widest wedge,
+/// wherever its seam lies, and every station keeps both setbacks positive. This replaces
+/// `BL17c`'s held setbacks for unequal sizes on purpose; held setbacks themselves are still
+/// checked here on the same supports and spine.
 #[test]
-fn a_chamfer_holds_its_setbacks_where_the_wedge_varies() {
+fn an_unequal_chamfer_takes_offsets_that_do_not_fold_where_the_wedge_varies() {
     let (body, rim, top) = tilted_bar();
+    let want_along_top = [1.0, 0.6];
     let size = Size::Chamfer(Chamfer::Distances {
-        first: mm(1.0),
-        second: mm(0.6),
+        first: mm(want_along_top[0]),
+        second: mm(want_along_top[1]),
         along: top,
     });
     let traced = || {
@@ -604,49 +610,53 @@ fn a_chamfer_holds_its_setbacks_where_the_wedge_varies() {
     let run = &got.runs()[0];
     let blend = run.blend();
     assert!(run.exact().is_none());
+    assert!(
+        matches!(blend.size(), DefSize::Offsets(_)),
+        "{:?}",
+        blend.size()
+    );
     let k = usize::from(run.faces()[1] == top);
-    let want = if k == 0 { [1.0, 0.6] } else { [0.6, 1.0] };
-    assert!(matches!(
-        blend.size(),
-        DefSize::Setbacks([a, b]) if a.mm() == want[0] && b.mm() == want[1]
-    ));
-    // the same chamfer with the middle's offsets held instead: its setbacks drift
-    let mid = run.spans()[run.spans().len() / 2];
-    let offsets = {
-        let st = blend
-            .station_from(mid.t()[0], mid.controls().map(|c| c[0]))
-            .unwrap();
-        Blend::new(
-            blend.supports().clone(),
-            blend.spine().clone(),
-            DefSize::Offsets(st.offsets().map(mm)),
-            Section::Chord,
-        )
-        .unwrap()
+    let want = if k == 0 {
+        want_along_top
+    } else {
+        [want_along_top[1], want_along_top[0]]
     };
-    let (mut worst, mut drift) = (0.0_f64, 0.0_f64);
+    let (mut least, mut drift) = (f64::INFINITY, 0.0_f64);
     for span in run.spans() {
-        let seed = span.controls().map(|c| c[0]);
-        let st = blend.station_from(span.t()[0], seed).unwrap();
-        let got = held_setbacks(blend, &st);
-        for (g, w) in got.iter().zip(want) {
-            worst = worst.max((g - w).abs());
-        }
-        let off = offsets.station_from(span.t()[0], seed).unwrap();
-        for (g, w) in held_setbacks(&offsets, &off).iter().zip(want) {
+        let st = blend
+            .station_from(span.t()[0], span.controls().map(|c| c[0]))
+            .unwrap();
+        for (g, w) in held_setbacks(blend, &st).iter().zip(want) {
+            least = least.min(*g);
             drift = drift.max((g - w).abs());
         }
     }
-    assert!(worst < 1e-9, "held setbacks off by {worst}");
-    assert!(
-        drift > 1e-2,
-        "the wedge varies: offsets' setbacks drift {drift}"
-    );
+    assert!(least > 0.0, "a setback folds: {least}");
+    assert!(drift > 1e-2, "the wedge varies: setbacks drift {drift}");
     // a second trace gives the same spans, bit for bit
     assert_eq!(traced().runs()[0].spans(), run.spans());
-    // the net over the middle span is certified, its rows' ends on the held feet
+    // held setbacks on the same supports and spine hold the sizes at every station
+    let held = Blend::new(
+        blend.supports().clone(),
+        blend.spine().clone(),
+        DefSize::Setbacks(want.map(mm)),
+        Section::Chord,
+    )
+    .unwrap();
+    let mut worst = 0.0_f64;
+    for span in run.spans() {
+        let st = held
+            .station_from(span.t()[0], span.controls().map(|c| c[0]))
+            .unwrap();
+        for (g, w) in held_setbacks(&held, &st).iter().zip(want) {
+            worst = worst.max((g - w).abs());
+        }
+    }
+    assert!(worst < 1e-9, "held setbacks off by {worst}");
+    // the held net over the middle span is certified, its rows' ends on the held feet
+    let mid = run.spans()[run.spans().len() / 2];
     let along = Extent1d::new(mid.t()[0], mid.t()[1]).unwrap();
-    let net = blend
+    let net = held
         .to_nurbs(
             along,
             1e-6,
@@ -657,7 +667,7 @@ fn a_chamfer_holds_its_setbacks_where_the_wedge_varies() {
         .unwrap();
     let bound = net.bound().unwrap();
     assert!(bound <= 1e-6, "{bound}");
-    let st = blend
+    let st = held
         .station_from(mid.t()[0], mid.controls().map(|c| c[0]))
         .unwrap();
     for (v, foot) in [0.0, 1.0].into_iter().zip(st.feet()) {

@@ -254,6 +254,7 @@ pub fn trace(
     let n = links.len();
     let mut runs = Vec::with_capacity(n);
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
+    let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let has_prev = k > 0 || chain.is_closed();
         let has_next = k + 1 < n || chain.is_closed();
@@ -520,13 +521,13 @@ fn run(
         return Err(size_err(SizeError::AngleNotHeld { edge: e }));
     }
     // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"). Its setbacks are
-    // held at every station only where no analytic class keeps the wedge fixed and either
-    // the chain's planar wedges conflict at equal setbacks (the pin's stationwise case) or
-    // the setbacks are unequal, which fixed offsets can fold until row BL54b moves the wedge
+    // held at every station only where no analytic class keeps the wedge fixed and its
+    // offsets are not proved unfolded (`wedge::unfold`): the chain's planar wedges conflict
+    // (the pin's stationwise case), or unequal setbacks meet a planar link (row BL54c)
     if cusp.is_none()
         && let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
         && seed_blend.exact().is_none()
-        && (m.conflicting || held[0] != held[1])
+        && (m.conflicting || !m.fixed)
     {
         size = DefSize::Setbacks(held);
         seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
