@@ -236,8 +236,33 @@ pub(crate) fn replace_carrying(
 
 /// [`replace_carrying`] before the plane faces' loops are checked ([`loops_hold`]), with
 /// the faces whose loops were met again: for a caller with its own, more precise check of
-/// the same faces to run first.
+/// the same faces to run first. The wrapping neighbours of the replaced faces have their
+/// seams turned clear of their loops first and turned back after (research 80 `SE1d`).
 pub(crate) fn replace_open(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    carry: Option<Carry>,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
+    let replaced: BTreeSet<FaceId> = with
+        .iter()
+        .filter(|(f, s)| body.face(*f).is_some_and(|g| g.surface() != s))
+        .map(|(f, _)| *f)
+        .collect();
+    if replaced.is_empty() || body.resolution() != cx.doc.resolution() {
+        return replace_core(body, with, carry, cx);
+    }
+    match crate::seams::clear(body, &replaced, cx) {
+        None => replace_core(body, with, carry, cx),
+        Some(cleared) => {
+            let (done, touched) = replace_core(&cleared.body, with, carry, cx)?;
+            Ok((crate::seams::back(cleared, done, cx), touched))
+        }
+    }
+}
+
+/// [`replace_open`] past its seam step.
+fn replace_core(
     body: &Brep,
     with: &[(FaceId, Surface)],
     carry: Option<Carry>,
