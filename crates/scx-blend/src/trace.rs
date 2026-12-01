@@ -117,6 +117,7 @@ pub struct Run {
     closed: Option<Closed>,
     joints: Vec<NetJoint>,
     closes: [Option<TangentClose>; 2],
+    past: [bool; 2],
 }
 
 impl Run {
@@ -130,6 +131,14 @@ impl Run {
     #[must_use]
     pub const fn faces(&self) -> [FaceId; 2] {
         self.faces
+    }
+
+    /// Which rails run on their supports continued past their faces ([`trace_past`]):
+    /// such a rail is not judged against its face, so it ends only at a join or the
+    /// march's limit, wherever its face ends.
+    #[must_use]
+    pub const fn past(&self) -> [bool; 2] {
+        self.past
     }
 
     /// The blend, its rails the traced ones.
@@ -279,6 +288,51 @@ pub fn trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
+    traced(body, chain, size, section, tolerance, &[], budget, stop)
+}
+
+/// Row `BL16r`: [`trace`] with every rail on a face of `past` marched on its support
+/// continued past the face, the plane or other surface extended, not trimmed. Such a rail
+/// never leaves: its first foot may lie off its face (where [`trace`] refuses
+/// [`TraceError::StartsOutside`], an [`crate::Overflow::Off`] link), and it runs on to the
+/// join or the march's limit ([`Run::past`]). A rail on any other face ends where it
+/// leaves, as in [`trace`]. Each span is certified as [`trace`]'s are, on the support's
+/// surface, so [`Run::bound`] holds for the continued rails too; a run with a continued
+/// rail is always marched, never the closed-form run (that one ends its rails on the
+/// face's boundary), and its [`Run::exact`] is the blend's own closed form where the
+/// supports allow one (a chamfer between planes is a plane).
+///
+/// The sheet runs past the face for a later cut: by the faces beyond it, which this does
+/// not do.
+///
+/// # Errors
+///
+/// As [`trace`], less [`TraceError::StartsOutside`] on a face of `past`.
+#[allow(clippy::too_many_arguments)]
+pub fn trace_past(
+    body: &Brep,
+    chain: &Chain,
+    size: Size,
+    section: Section,
+    tolerance: Length,
+    past: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    traced(body, chain, size, section, tolerance, past, budget, stop)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn traced(
+    body: &Brep,
+    chain: &Chain,
+    size: Size,
+    section: Section,
+    tolerance: Length,
+    past: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
     let links = chain.links();
     let n = links.len();
     let mut runs = Vec::with_capacity(n);
@@ -321,6 +375,7 @@ pub fn trace(
             size,
             section,
             tolerance.mm(),
+            past,
             budget,
             stop,
         )?);
@@ -438,6 +493,8 @@ struct Tracer<'a> {
     /// At the run's start and end, where the round vanishes ([`vanishing`]): the edge's
     /// parameter and vertex there.
     vanish: [Option<(f64, VertexId)>; 2],
+    /// The rails on their supports continued past their faces ([`trace_past`]).
+    past: [bool; 2],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -450,6 +507,7 @@ fn run(
     asked: Size,
     section: Section,
     tol: f64,
+    past: &[FaceId],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Run, TraceError> {
@@ -576,6 +634,7 @@ fn run(
         scale: asked.scale().mm(),
         entry: None,
         vanish: [None, None],
+        past: reading.faces.map(|f| past.contains(&f)),
     };
 
     let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
@@ -600,7 +659,8 @@ fn run(
             law_held(l, tb, lims[1], 0.5 * low),
         ];
     }
-    if law.is_none() {
+    // a continued rail is marched: the closed-form run ends its rails on the faces' edges
+    if law.is_none() && tracer.past == [false; 2] {
         let ask = closed::Ask {
             body,
             edge: e,
@@ -625,6 +685,7 @@ fn run(
                 closed: Some(m.closed),
                 joints: Vec::new(),
                 closes: [None, None],
+                past: [false; 2],
             });
         }
     }
@@ -883,6 +944,7 @@ fn march_run(
         closed: None,
         joints,
         closes: [bwd.close, fwd.close],
+        past: tracer.past,
     })
 }
 
@@ -1316,6 +1378,9 @@ impl Tracer<'_> {
     }
 
     fn point_side(&self, j: usize, uv: Point2) -> Result<UvSide, TraceError> {
+        if self.past.get(j).copied().unwrap_or(false) {
+            return Ok(UvSide::Inside);
+        }
         let face = self.face(j)?;
         let cell = Extent2d::from_point(uv)
             .ok_or_else(|| TraceError::RegionUnproved { face: face.id() })?;
@@ -1325,6 +1390,9 @@ impl Tracer<'_> {
     }
 
     fn cell_side(&self, j: usize, cell: Extent2d) -> Result<UvSide, TraceError> {
+        if self.past.get(j).copied().unwrap_or(false) {
+            return Ok(UvSide::Inside);
+        }
         let c = self.wrap(j, cell)?;
         Ok(self.face(j)?.side_of_cell(c).unwrap_or(UvSide::Near))
     }

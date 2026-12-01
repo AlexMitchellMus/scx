@@ -442,6 +442,10 @@ fn recorded(w: &mut dyn Words, r: Option<&Recorded>) {
             cert(w, c);
         }
         Basis::Stated => w.word(3),
+        Basis::Sampled { owed } => {
+            w.word(4);
+            w.word(*owed as u64);
+        }
     }
 }
 

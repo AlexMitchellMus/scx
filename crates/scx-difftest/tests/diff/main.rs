@@ -27,6 +27,7 @@ mod pin_project;
 mod pin_quadric;
 mod pin_record;
 mod pin_truths;
+mod sampled;
 mod solvers;
 mod t_algo;
 mod t_bern;

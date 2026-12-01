@@ -379,6 +379,7 @@ pub(crate) fn net_mitre(
                     over,
                     on_blend,
                     on_face: None,
+                    sampled: None,
                 },
             };
         }

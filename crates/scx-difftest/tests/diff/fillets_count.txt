@@ -31,8 +31,8 @@
 1207-fillet-bar-top-edge-and-boss-arc-together#3 unsupported - pin=built BL7n: geom_rib_needs_general
 1207-fillet-box-end-edge-into-unblended-round-partial-chain#3 built truth pin=built -
 1207-fillet-box-end-edge-into-unblended-round#3 built truth pin=built -
-1207-fillet-concave-arc-at-boss#3 unsupported - pin=built BL7n: geom_rib_needs_general
-1207-fillet-straight-edge-ending-on-boss#3 unsupported - pin=built BL7n: geom_rib_trace
+1207-fillet-concave-arc-at-boss#3 built sampled pin=built owed=RibTrace
+1207-fillet-straight-edge-ending-on-boss#3 built sampled pin=built owed=RibTrace
 1213-round-end-circle-of-bent-tube#3 unsupported - pin=built plan_trace trace_at_seam (closed edge EdgeId(2)'s rail must cross face FaceId(0)'s own seam, which a rail on a NURBS support does not run across)
 12342-round-wall-and-ledge-edges-r2-5#0 built truth pin=built -
 12342-round-wall-and-ledge-edges-r5-refused#0 unsupported - pin=refused BL16: blend_unrolled Interacts
@@ -57,8 +57,8 @@
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 built truth pin=built -
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 built truth pin=built -
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 unsupported - pin=built geom_run_out
-16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 unsupported - pin=built BL7n: geom_rib_trace
-16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 unsupported - pin=built BL7n: geom_rib_trace
+16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 built sampled pin=built owed=RibTrace
+16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 built sampled pin=built owed=RibTrace
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built - pin=built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 built - pin=built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 unsupported - pin=built BL7n: geom_rib_trace
@@ -235,8 +235,8 @@ cov-junction-wedge-150-chamfer#3 built truth pin=built -
 cov-junction-wedge-150-round#3 built truth pin=built -
 cov-junction-y-junction-120-round#3 setback - pin=refused NotPlanar
 every-block-cylinder-crease-block-top-edge-r2-curvature#3 unsupported - pin=built BL7n: geom_rib_trace
-every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 unsupported - pin=built BL7n: geom_rib_trace
-every-block-cylinder-crease-concave-arc-r2#3 unsupported - pin=built BL7n: geom_rib_needs_general
+every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=RibTrace
+every-block-cylinder-crease-concave-arc-r2#3 built sampled pin=built owed=RibTrace
 every-block-cylinder-crease-cylinder-top-rim-r2#3 built truth pin=built -
 every-block-cylinder-crease-top-edge-after-arc-round-r1#3 unsupported - pin=built geom_tangent_end
 every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 unsupported - pin=built BL7n: geom_rib_trace

@@ -19,6 +19,9 @@
 //! - `built pin`: no closed form for the call, and scx's volume and area equal the pin's at 1e-6;
 //! - `built unchecked`: scx built, and nothing to judge it by (no closed form and the pin
 //!   refused or was not measurable);
+//! - `built sampled owed=<Kind>`: built by a ported method scx has not certified
+//!   (`Basis::Sampled`, 04 §1 12-01) and meeting the closed form, or with none the pin's
+//!   volume and area at 1e-6; otherwise `differs sampled owed=<Kind>`, which fails the run;
 //! - `differs truth <rel>` / `differs pin <rel>`: scx built and the volume is off the closed
 //!   form, or (no closed form) off the pin's volume or area, by a relative error at most the
 //!   power of ten shown;
@@ -51,10 +54,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
+use super::sampled;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -149,6 +154,8 @@ struct Shape {
     area: Result<f64, String>,
     /// scx's work units (none for the pin): the outcome table only, never the count.
     work: u64,
+    /// The least proof scx's body owes, where it is Sampled (04 §1, 12-01); `None` for the pin.
+    owed: Option<Owed>,
 }
 
 /// How one side lands.
@@ -249,6 +256,19 @@ fn line(c: &Call, scx: &Land, pin: &Land) -> Line {
             };
             if c.refusal_expected && c.truth.is_none() {
                 return mk("differs truth built-not-refused".into(), 2, true);
+            }
+            if let Some(o) = s.owed {
+                // A Sampled build passes on its truth, or with none on the pin's mass.
+                let met = c
+                    .truth
+                    .as_ref()
+                    .map(|(want, tol)| s.volume.as_ref().is_ok_and(|v| within(*v, *want, tol)));
+                let pin_ok = c.truth.is_none() && pin_same == Some(true);
+                return if met == Some(true) || pin_ok {
+                    mk(format!("built {}", sampled::words(o)), 4, false)
+                } else {
+                    mk(format!("differs sampled owed={o}"), 2, true)
+                };
             }
             match (&c.truth, &s.volume) {
                 (Some((want, tol)), Ok(v)) if within(*v, *want, tol) => {
@@ -724,6 +744,7 @@ fn scx_run(c: &Call) -> Land {
                 volume: if empty { Ok(0.0) } else { scx_volume(&d.body) },
                 area: if empty { Ok(0.0) } else { scx_area(&d.body) },
                 work: d.report.work,
+                owed: sampled::owed(&d.body),
             })
         }
         Err(e) => landed(&e),
@@ -773,12 +794,14 @@ fn pin_run(c: &Call) -> Land {
             volume: b.volume(ACCURACY).map_err(|e| e.to_string()),
             area: b.area(ACCURACY).map_err(|e| e.to_string()),
             work: 0,
+            owed: None,
         }),
         Ok(None) => Land::Built(Shape {
             empty: true,
             volume: Ok(0.0),
             area: Ok(0.0),
             work: 0,
+            owed: None,
         }),
         Err(e) => {
             let t = e.to_string();
@@ -945,6 +968,7 @@ fn rank_of(text: &str) -> u8 {
         (Some("built"), Some("truth+pin")) => 8,
         (Some("built"), Some("truth")) | (Some("refused"), Some("truth")) => 7,
         (Some("built"), Some("pin")) => 6,
+        (Some("built"), Some("sampled")) => 4,
         (Some("built"), _) => 5,
         (Some("refused" | "unsupported"), _) => 3,
         (Some("differs"), _) => 2,
