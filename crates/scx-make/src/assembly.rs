@@ -95,6 +95,16 @@ impl<'d> Assembly<'d> {
 
     /// A new shell in the outside region for a sheet's connected piece: both sides of each
     /// of its faces.
+    /// A sheet assembly whose every face (by [`Self::face`]) goes in one shell with the
+    /// outside on both sides: one connected sheet.
+    pub(crate) fn one_sheet(doc: &'d Document) -> Result<Self, MakeError> {
+        let mut asm = Self::sheets(doc);
+        let shell = asm.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
+        asm.outside = Some(shell);
+        asm.solid = Some(shell);
+        Ok(asm)
+    }
+
     pub(crate) fn sheet_shell(&mut self) -> Result<[ShellId; 2], MakeError> {
         let shell = self.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
         Ok([shell, shell])

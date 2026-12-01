@@ -1114,12 +1114,14 @@ mod tests {
     }
 
     #[test]
-    fn the_bull_nose_path_is_refused_by_one_of_its_pieces() {
+    fn the_bull_nose_path_is_refused_at_joining_its_pieces() {
+        // Each piece builds (two slides and a turn of a body with a torus face); the
+        // Boolean refuses their union with a surface pair it cannot yet intersect.
         let Some(Lookup::Case(c)) = lookup("swept/bull-nose-along-line-arc-line") else {
             panic!()
         };
         let e = scx_run(&c).unwrap_err();
-        assert!(e.starts_with("Unsupported/"), "{e}");
+        assert_eq!(e, "Boolean/Unsupported/SsiPair");
     }
 
     #[test]

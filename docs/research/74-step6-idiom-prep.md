@@ -14946,3 +14946,58 @@ CO26 asked for general motions in `sweep_solid`: a carry along a curve, a turn c
 - An exact planar trochoid region would build `square-on-a-planet-carrier`.
 - Both are new rows, not this one.
 - The cut cases wait on BO32 (procedural faces in the Boolean).
+
+## CO25 as built (12-01)
+
+CO25 asked for spheres, cones and tori in `sweep_solid`: 18 bbench swept cases were refused `Unsupported/Turned` and 7 torus slides `Unsupported/Surface`. This sitting builds a body of revolution turned about an axis parallel to its own, and one with a torus face slid square to its axis, both exactly, and names every other case.
+
+**Pin.** The pin has no whole-body sweep of a body of revolution. Its nearest pieces:
+- `sweep::directed::revolve`, a profile revolved about an axis: the same construction the band and the halves use here;
+- WR-697's swept turn, which fills a blend corner with the end section revolved about the side edge (an exact torus): the same reduction of a turn to a revolved section;
+- `stitch_and_orient`, which joins faces built to meet into a shell.
+So the route below is our own, from these three pieces in scx idiom (`revolve_sheet`, `extrude` walls, `scx_stitch::stitch`).
+
+**Built.**
+- `crates/scx-make/src/sweep_revolved.rs` (new).
+  - `axis_of` finds the body's axis `B`: every face is a plane normal to it, a cylinder, cone or torus on it, or a sphere centred on it. A body whose only curved faces are spheres about one centre takes the line through that centre along the hint (the turn's axis). Any other face returns that face, and the caller keeps its old refusal.
+  - `hull` sections the body by the plane through `B` and the motion's reference (the turn's axis, the slide's direction), unites the faces' regions with the planar Boolean, and takes the region on the far side. Its rising chain from the lowest to the highest point of greatest `x` is the boundary of the filled body `T'`; its points within `zone` of `B` are put on it, so the chain meets its mirror exactly (MR1's sweep equivariance caught a ball whose section centre sat 4e-16 off the axis under a turned map). `M` is that chain with its mirror, `Mh` its right half, `reach` the greatest `|x|` over `M`, and `gap` the greatest `|x|` over `M` minus the section (the hole), also by the planar Boolean.
+  - **Swept set.** For a motion under which every circle about `B` that meets the body meets `M` in one arc of the motion's path, the swept set is `T'` at the start, the band `M` sweeps, and `T'` at the end: `S = H_back ∪ Band ∪ end(H_front)`. Its volume is `V(T') + θ d A(M)` for a turn and `V(T') + L A(M)` for a slide (Pappus).
+  - **Turn** (`Motion::Turn` about `A ∥ B` at distance `d`): needs `d > reach`, else `AcrossAxis`; the hole must close, `2 asin(gap / d) ≤ θ`, else `Gap`; and the band must not reach back onto the start, else `Wrap`. A whole turn, `(2π − θ)(d + reach) ≤ zone`, is one `revolve` of `M` about `A`: one piece.
+  - **Slide** (a body with a torus face, `v ⟂ B`): `2 gap ≤ |v|`, else `Gap`. An oblique or axial slide is `TorusSlide { face }`: the tube's envelope is not a face kind scx has.
+  - **Build.** The two halves of `T'` (`revolve_sheet` of `Mh` over `−π..0` and `0..π` about `B`), the front one moved by the end map, and the band (`revolve_sheet` of `M` about `A` over `0..θ`, or `extrude_walls` of `M` along the slide) are stitched into one solid with `scx_stitch::stitch(.., Want::Solid, ..)`. Three pieces.
+- `sweep_solid.rs`: `Route::Revolved`; new names `sweep_solid_across_axis`, `_profile`, `_gap`, `_wrap`, `_torus_slide`; `translate` hands a body with a torus face to the slide.
+- `sweep_turn.rs`: the misfit branch (what was `Turned`) goes to the revolved turn, which keeps `Turned { face }` for a body that is not one of revolution about a parallel axis.
+- `extrude.rs`: `extrude_walls`, a region's walls as one open sheet; `assembly.rs`: `Assembly::one_sheet`.
+
+**Decisions.**
+1. **Stitch walls built to meet, not a Boolean union of `T'`, the band and the end.**
+   - For: the three pieces meet exactly along `M` at both ends (the band starts and ends on the halves' cut). The Boolean of those tangent pieces fails (`SsiPair` Uncertified/Unresolved on sphere-torus, cone-cone and torus-torus pairs), and those intersections are known by construction.
+   - Against: the stitch needs the pieces to agree edge for edge, so every piece is built from the same `M` segments.
+   - Adversarial check: is the stitched shell the swept set when the band overlaps the halves? The band overlaps `T'` only where the motion re-enters it: excluded by `d > reach` and `Wrap` for the turn and by the slide being square to `B`. Every built case is checked as a solid and against its closed form to 1e-7.
+2. **Reduce to the filled body, with the gap rule.**
+   - For: the hole is filled by the motion exactly when it is crossed: the slide's length covers twice the hole's reach, and the turn's chord covers it. Then `S` equals the sweep of `T'`, which is a body of revolution with no hole and the three-piece build applies.
+   - Against: a short turn or slide of a ring is refused `Gap` rather than built (`ring-slid-flat-short-of-its-hole`).
+   - Adversarial check: is `2 asin(gap / d)` enough? A point of the hole at distance `ρ ≤ gap` from `B` subtends at most `2 asin(gap / d)` about `A`, so a turn of at least that covers every hole point by the material on its far side.
+3. **Refuse, do not sample, every other case.** 04 §1 (12-01) allows Certified, Unproven with a bound, or a named refusal: a leaning torus slide needs a pipe face, a ring turned across its own axis needs a trochoid envelope, so both keep a name (`TorusSlide`, `Turned`).
+
+**Sources.**
+- Pappus's centroid theorem for the band volume; Weld and Leu (1990) for the swept set as the union over the motion.
+- Pottmann and Wallner, *Computational Line Geometry*: a turn about a line parallel to a body of revolution's axis keeps the family of circles about `B` it moves through.
+- The pin's `sweep::directed::revolve`, WR-697's swept turn and `stitch_and_orient` (above). Nothing from a non-permissive source.
+
+**Work counts.**
+- Existing routes: `translate` gains one scan of the faces' kinds for a torus (O(faces), no geometry). The turn route reaches the revolved route only where it returned `Turned` before. No other route changes.
+- Revolved route: one section, a planar union of `≤ faces` regions, two planar differences (containment and gap), three sheets (two `revolve_sheet`, one `revolve_sheet` or extrude), one body transform and one stitch. A whole turn is one revolve.
+
+**Counts (bbench swept, 96 cases, 76 with truth).** Before: 13 built / 63 refused / 0 wrong. After: 22 built / 54 refused / 0 wrong.
+- Built: `ball-swung-groove`, `bull-nose-swung-partway-into-ring-sector`, `domed-mill-swung-partway-into-ring-sector`, `drill-swung-partway-into-ring-sector`, `flat-ring-swung-partway-into-ring-sector`, `ring-lying-flat-turned-whole`, `ring-slid-flat-past-its-hole`, `torus-slid-through-rod`, `two-beads-slid-through-rod`.
+- Renamed: `ball-swung-across-its-own-center-line` `AcrossAxis`; `ring-slid-flat-short-of-its-hole` `Gap`; `bull-nose-pushed-in-at-a-lean`, `ring-pushed-in-at-a-lean`, `ring-pushed-in-past-its-fold` `TorusSlide`; `bull-nose-along-line-arc-line` now builds its three pieces and is refused at their union, `Boolean/Unsupported/SsiPair`.
+- The other 12 `Turned` cases turn a body about an axis across its own, which needs a trochoid envelope.
+
+**Tests.**
+- Added in `crates/scx-make/tests/sweep_revolved.rs`: `a_ball_turned_about_an_axis_off_it_fills_a_ball_and_a_band` (θ 1, −2.5 and whole), `a_frustum_turned_about_a_parallel_axis_fills_pappus_band`, `a_ring_turned_about_a_parallel_axis_fills_its_filled_body_and_a_band` (θ 1 and whole), `a_ring_slid_flat_past_its_hole_fills_its_filled_body_and_a_slab` (two directions), `what_the_revolved_route_does_not_build_is_refused_by_name`.
+- Changed: `sweep_turn` `what_is_not_swept_yet_is_refused` (a ball about an axis through it is now `AcrossAxis`); `sweep_solid` `a_torus_is_not_swept_yet` renamed `a_torus_slid_short_of_its_hole_is_not_swept_yet` (`Gap`); bench `the_bull_nose_path_is_refused_by_one_of_its_pieces` renamed `the_bull_nose_path_is_refused_at_joining_its_pieces` (`Boolean/Unsupported/SsiPair`).
+- `relations` `a_sweep_of_a_moved_body_is_the_moved_sweep` now judges the sphere turn built under all four maps; the torus slides there are `TorusSlide` (not judged).
+- None removed.
+
+**Open.** A turn across the body's own axis (12 cases) and a leaning torus slide (3) need envelope face kinds; the bull-nose path's union waits on the Boolean's torus pairs.

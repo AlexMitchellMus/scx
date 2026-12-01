@@ -107,6 +107,10 @@ pub enum Route {
         /// The turn was taken as a whole one.
         whole: bool,
     },
+    /// A body of revolution turned about a parallel axis or slid square to its own: the
+    /// halves of its filled body behind and ahead of the motion's start plane and the band
+    /// its meridian section sweeps (`sweep_revolved`; one revolve for a whole turn).
+    Revolved,
     /// A path of pieces: the union of what each piece swept from its own start
     /// ([`sweep_solid_pieces`](crate::sweep_solid_pieces)).
     Pieces,
@@ -215,6 +219,28 @@ pub enum SweepSolidUnsupported {
     /// (hyperboloids) or of curves no surface kind holds.
     Turned {
         /// The face.
+        face: FaceId,
+    },
+    /// A body of revolution turned about a parallel axis that its section reaches or
+    /// crosses: the band about the axis would fold over itself.
+    AcrossAxis,
+    /// A body of revolution whose meridian section is not one region bounded on the right
+    /// by a chain rising from its lowest to its highest point (an overhang, a body in
+    /// several pieces), so the filled body the route sweeps is not read from it.
+    Profile,
+    /// A body of revolution whose section leaves a gap (a torus's hole) wider than the
+    /// motion carries it (the gap spans `2 asin(g / d)` about a turn's axis at distance `d`
+    /// for a gap reaching `g` from the body's axis, `2 g` along a slide), so the motion
+    /// leaves part of the gap unswept.
+    Gap,
+    /// A body of revolution turned short of a whole turn but far enough that its end comes
+    /// back over its start: the pieces would overlap, which the stitch does not take.
+    Wrap,
+    /// A slide of a body with a torus face that is not a body of revolution about a line
+    /// square to the slide (an oblique or axial slide): its tube envelope is a canal
+    /// surface no face kind holds.
+    TorusSlide {
+        /// The torus face.
         face: FaceId,
     },
     /// Under a screw, the body's faces are polygons each leading or trailing as a whole, but
@@ -328,6 +354,13 @@ impl SweepSolidError {
             Self::Unsupported(SweepSolidUnsupported::Planar) => "sweep_solid_planar_motion",
             Self::Unsupported(SweepSolidUnsupported::Spatial) => "sweep_solid_spatial_motion",
             Self::Unsupported(SweepSolidUnsupported::Turned { .. }) => "sweep_solid_turned",
+            Self::Unsupported(SweepSolidUnsupported::AcrossAxis) => "sweep_solid_across_axis",
+            Self::Unsupported(SweepSolidUnsupported::Profile) => "sweep_solid_profile",
+            Self::Unsupported(SweepSolidUnsupported::Gap) => "sweep_solid_gap",
+            Self::Unsupported(SweepSolidUnsupported::TorusSlide { .. }) => {
+                "sweep_solid_torus_slide"
+            }
+            Self::Unsupported(SweepSolidUnsupported::Wrap) => "sweep_solid_wrap",
             Self::Unsupported(SweepSolidUnsupported::Screw) => "sweep_solid_screw",
             Self::Unsupported(SweepSolidUnsupported::ScrewFace { .. }) => "sweep_solid_screw_face",
             Self::Unsupported(SweepSolidUnsupported::ScrewSplit { .. }) => {
@@ -419,6 +452,26 @@ impl fmt::Display for SweepSolidError {
                 f,
                 "sweep_solid: {face:?} is neither parallel nor normal to the turn's axis, not swept yet"
             ),
+            Self::Unsupported(SweepSolidUnsupported::AcrossAxis) => write!(
+                f,
+                "sweep_solid: a body of revolution turned about an axis its section reaches, not swept"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Profile) => write!(
+                f,
+                "sweep_solid: a body of revolution whose section is not bounded by one rising chain, not swept yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Gap) => write!(
+                f,
+                "sweep_solid: a gap in the body's section is wider than the motion carries it, not swept yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Wrap) => write!(
+                f,
+                "sweep_solid: a body of revolution turned back over its start short of a whole turn, not swept yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::TorusSlide { face }) => write!(
+                f,
+                "sweep_solid: {face:?} is a torus slid other than square to a body of revolution's axis, not swept yet"
+            ),
             Self::Unsupported(SweepSolidUnsupported::Screw) => {
                 write!(
                     f,
@@ -509,6 +562,14 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
             vector: [v.x, v.y, v.z],
             floor,
         }))?;
+    // A torus is no quadric: a body with one goes the revolved route, which builds a body of
+    // revolution slid square to its axis and refuses the rest.
+    if let Some(face) = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Torus(_)))
+    {
+        return crate::sweep_revolved::slide(body, v, dir.as_vec(), face.id(), cx);
+    }
     let rim = sweep_rim(body, dir, cx).map_err(SweepSolidError::Rim)?;
     if rim.faces.len() != body.faces().len() {
         return Err(SweepSolidError::Defect {
@@ -640,7 +701,7 @@ fn circle_edge(face: Face<'_>) -> Option<EdgeId> {
 }
 
 /// `body` mapped by `a`.
-fn moved(body: &Brep, a: &Affine, doc: Document) -> Result<Brep, SweepSolidError> {
+pub(crate) fn moved(body: &Brep, a: &Affine, doc: Document) -> Result<Brep, SweepSolidError> {
     let mut draft = body.edit();
     draft
         .transform(a, &doc)

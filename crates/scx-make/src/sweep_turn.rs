@@ -28,8 +28,10 @@
 //!
 //! The regions are united by scx-planar's region Boolean, extruded over the slab, and the
 //! slabs united by BO12's [`boolean_all`]. A tilted plane or any other surface would sweep
-//! surfaces of revolution of skew lines (hyperboloids) or of curves no surface kind holds,
-//! and is refused as [`SweepSolidUnsupported::Turned`].
+//! surfaces of revolution of skew lines (hyperboloids) or of curves no surface kind holds:
+//! such a body goes to the revolved route (`sweep_revolved`), which builds a body of
+//! revolution about a parallel line and refuses the rest as
+//! [`SweepSolidUnsupported::Turned`](crate::SweepSolidUnsupported::Turned).
 
 use core::f64::consts::TAU;
 
@@ -45,9 +47,7 @@ use scx_planar::{Place, Region, RegionOp, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::extrude::{Span, extrude};
-use crate::sweep_solid::{
-    Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, face_region,
-};
+use crate::sweep_solid::{Route, SweepSolidError, SweepSolidRefusal, Swept, face_region};
 
 /// Two axes closer than this (the sine of the angle between them) are taken as one.
 const PARALLEL: f64 = 1e-9;
@@ -108,9 +108,9 @@ pub(crate) fn sweep_turn(
             _ => false,
         };
         if !fits {
-            return Err(SweepSolidError::Unsupported(
-                SweepSolidUnsupported::Turned { face: id },
-            ));
+            // Not a slab body: a body of revolution about a parallel line goes the revolved
+            // route, anything else is refused there as `Turned` at this face.
+            return crate::sweep_revolved::turn(body, origin, k, angle, id, cx);
         }
     }
     // The heights of the vertices along the axis, one per resolution.
@@ -253,7 +253,7 @@ fn turned(
 
 /// A circular segment read as its centre, radius, start angle and signed sweep
 /// (counter-clockwise positive); `None` for a line.
-fn arc_form(seg: &Segment) -> Result<Option<(Point2, f64, f64, f64)>, SweepSolidError> {
+pub(crate) fn arc_form(seg: &Segment) -> Result<Option<(Point2, f64, f64, f64)>, SweepSolidError> {
     Ok(match *seg {
         Segment::Line { .. } => None,
         Segment::Arc {
@@ -286,14 +286,14 @@ fn arc_form(seg: &Segment) -> Result<Option<(Point2, f64, f64, f64)>, SweepSolid
 }
 
 /// The point at angle `a` on the circle about `c` of radius `rho`.
-fn on_circle(c: Point2, rho: f64, a: f64) -> Point2 {
+pub(crate) fn on_circle(c: Point2, rho: f64, a: f64) -> Point2 {
     let (s, co) = fmath::sin_cos(a);
     Point2::new(c.x + rho * co, c.y + rho * s)
 }
 
 /// Where the angle `b` falls along an arc from `a0` of signed `sweep`, as a fraction, when
 /// it is strictly inside.
-fn fraction(a0: f64, sweep: f64, b: f64) -> Option<f64> {
+pub(crate) fn fraction(a0: f64, sweep: f64, b: f64) -> Option<f64> {
     let along = ((b - a0) * sweep.signum()).rem_euclid(TAU) / sweep.abs();
     (along > 0.0 && along < 1.0).then_some(along)
 }
