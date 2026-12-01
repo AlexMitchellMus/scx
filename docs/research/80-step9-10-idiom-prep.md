@@ -14613,6 +14613,13 @@ Each test runs under 0.2 s.
 **Rows.** None moved. The 15 rows of 18823 keep `blend_unrolled NotLine`, the two
 report-peg-concave rows and 1207-…-partial-chain#3 keep `plan_trace trace_roll_on`.
 
+**Work counts** (instructions:u of the filtered `t_fillets` run, pin side included, debug
+profile, one pinned core, twice each; main 95bfb69b against the branch): 18823 27,201,957,010 /
+27,201,953,345 against 27,197,877,657 / 27,197,866,251; report-peg-concave-round 12,681,472,875 /
+12,669,561,548 against 12,678,792,956 / 12,678,793,282; 1207-…-partial-chain 6,178,150,035 /
+6,178,142,868 against 6,176,402,396 / 6,176,392,001. All within 0.1 %: `plan` and the insert do
+no added work. The new entry points cost about 0.3 s for the twice-rolled test's plan.
+
 **Open.** The insert. A neighbour run's support does not hold its edge, so its rail has no use
 to replace. A chained piece's two seams share one rib key (`SEAM_RIB` at the join), and the
 second seam's edge must be re-ended where the piece crosses it, not at its own wall vertex. Per
