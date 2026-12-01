@@ -14,6 +14,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -1402,7 +1403,56 @@ impl Tracer<'_> {
         let knot = self.blend.rail_knot(&st).map_err(rail)?;
         budget.charge(2)?;
         let span = self.span(cur, &knot).map_err(rail)?;
+        if matches!(self.blend.size(), DefSize::Setbacks(_)) {
+            budget.charge(2)?;
+            self.in_wedge(&span)?;
+        }
         Ok((knot, span))
+    }
+
+    /// Proves that a chamfer of held setbacks stays in the wedge over `span` (research 80
+    /// row BL54): `(n_1 x n_2) . T` keeps one sign over the span, with each `n_k` the
+    /// support's `S_u x S_v` enclosed over the rail's cell (which holds the exact foot's
+    /// parameters) and `T` the spine's derivative enclosed over the span by its control
+    /// hull ([`Curve::enclose_jet_over`]; the interval evaluator's box over a traced spine is
+    /// too wide to settle the sign on an elliptic hole rim). The side signs
+    /// and the normals' lengths only scale it, so a zero-free enclosure is the proof; spans
+    /// meet at knots, so the sign is the seed's along the whole march.
+    ///
+    /// In a section the held chamfer measures each setback back from where the supports'
+    /// tangent lines at the feet meet; that point is the wedge's corner while the lines
+    /// cross the way the edge's own do, and is past the chord once they have turned through
+    /// parallel, which is where this product passes zero.
+    fn in_wedge(&self, span: &RailSpan) -> Result<(), TraceError> {
+        let t = span.t();
+        let (lo, hi) = if t[0] <= t[1] {
+            (t[0], t[1])
+        } else {
+            (t[1], t[0])
+        };
+        let [s0, s1] = self.blend.supports();
+        let [c0, c1] = span.cells();
+        let turned = || TraceError::LeavesWedge {
+            edge: self.edge,
+            t: [lo, hi],
+        };
+        let (Some(n0), Some(n1)) = (s0.surface().normal_over(c0), s1.surface().normal_over(c1))
+        else {
+            return Err(turned());
+        };
+        let tan = if lo < hi {
+            self.blend.spine().enclose_jet_over(lo, hi).d[0]
+        } else {
+            self.blend
+                .spine()
+                .jet_over::<Ivl, 1>(Ivl::new(lo, hi), Approach::Above)
+                .d[0]
+        };
+        if wedge_kept(n0, n1, tan) {
+            Ok(())
+        } else {
+            Err(turned())
+        }
     }
 
     /// Where rail `j` first leaves its face in the span `cur..knot` (along `dir`): the
@@ -1531,11 +1581,52 @@ impl Tracer<'_> {
     }
 }
 
+/// Whether `(n_0 x n_1) . tan` is certified clear of zero over the enclosures given: the
+/// supports' normals at the feet and the spine's tangent keep the section's wedge turned
+/// one way (`Tracer::in_wedge`).
+fn wedge_kept(n0: Vec3<Ivl>, n1: Vec3<Ivl>, tan: Vec3<Ivl>) -> bool {
+    let d = n0.cross(n1).dot(tan);
+    d.lo > 0.0 || d.hi < 0.0
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Two section normals at the feet, the second turned by `turn` (an enclosure) about the
+    /// spine's tangent `z`: the wedge is kept where every turn in the enclosure is on one
+    /// side of parallel, and not where the enclosure reaches parallel (row BL54), whichever
+    /// way the spine runs.
+    #[test]
+    fn a_wedge_is_kept_only_where_the_normals_cannot_turn_parallel() {
+        let iv = |lo: f64, hi: f64| Ivl::new(lo, hi);
+        let pt = Ivl::from;
+        let section = |turn: Ivl| {
+            // sin is increasing over the small turns used here, and their cos above 0.9
+            let (s, c) = (iv(fmath::sin(turn.lo), fmath::sin(turn.hi)), iv(0.9, 1.0));
+            (
+                Vec3::new(pt(0.0), pt(1.0), pt(0.0)),
+                Vec3::new(s, c, pt(0.0)),
+            )
+        };
+        for z in [1.0, -1.0] {
+            let tan = Vec3::new(pt(0.0), pt(0.0), pt(z));
+            let (a, b) = section(iv(0.1, 0.3));
+            assert!(wedge_kept(a, b, tan));
+            let (a, b) = section(iv(-0.3, -0.1));
+            assert!(wedge_kept(a, b, tan));
+            for turn in [iv(-0.1, 0.2), iv(0.0, 0.2), iv(-0.2, 0.0)] {
+                let (a, b) = section(turn);
+                assert!(!wedge_kept(a, b, tan));
+            }
+            // a spine tangent whose enclosure reaches square to the section is no proof either
+            let tilt = Vec3::new(pt(0.0), pt(0.0), iv(-0.5, 1.0));
+            let (a, b) = section(iv(0.1, 0.3));
+            assert!(!wedge_kept(a, b, tilt));
+        }
+    }
 
     /// A cusp between a plane and a wall of radius `R` tangent to it: the ball of radius `r`
     /// touching both sits `sqrt((R + r)^2 - (R - r)^2) = sqrt(4 R r)` back from the edge,

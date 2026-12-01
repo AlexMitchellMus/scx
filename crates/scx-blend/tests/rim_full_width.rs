@@ -1,0 +1,217 @@
+// Written for solidcorex. Apache-2.0.
+//! A blend as wide as the face beside it, where both rails are whole circles (row `BL57`).
+//! A tube's top rim rounded (or chamfered) by its wall's width: the rail on the top annulus
+//! lands on the annulus's other rim, so the annulus has no width left. It is removed, and
+//! the round (or chamfer) meets the other wall along that rim, one edge.
+//!
+//! Truths, a tube of radii 9 and 10, 20 high, size 1 (Pappus, by hand):
+//! - the outer top rim rounded: the corner region `1 - π/4` has its centroid at radius
+//!   `9 + (1/6)/(1 - π/4)`, so `V = 380π - 2π (9 (1 - π/4) + 1/6) = 362π - π/3 + 9π²/2`.
+//!   The faces left: the outer wall (`2π·10·19`), the inner wall (`2π·9·20`), the bottom
+//!   (`19π`) and the quarter torus (its arc of length `π/2` has its centroid at radius
+//!   `9 + 2/π`): `A = 761π + 9π²`, 4 faces;
+//! - the inner top rim rounded, mirrored: `V = 360π + π/3 + 5π²`, `A = 759π + 10π²`;
+//! - the outer top rim chamfered: the triangle `1/2` with its centroid at radius `29/3`,
+//!   `V = 380π - 29π/3`; the cone's band has slant `√2` between radii 9 and 10,
+//!   `A = 759π + 19√2 π`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Blended, Chamfer, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Contacts, Scope};
+use scx_make::cylinder;
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// The cylinder of radius `r` on the z axis from `z0` to `z1`.
+fn cyl(r: f64, z0: f64, z1: f64) -> Brep {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, z0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    cylinder(&frame, mm(r), mm(z1 - z0), &Document::default())
+        .unwrap()
+        .body
+}
+
+/// The tube of radii 9 and 10 from z = 0 to 20.
+fn tube() -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(
+        &cyl(10.0, 0.0, 20.0),
+        &cyl(9.0, -1.0, 21.0),
+        BooleanOp::Subtract,
+        &mut cx,
+    )
+    .unwrap()
+    .body
+}
+
+/// The circle edges of radius `r` at height `z` about the z axis.
+fn rim(body: &Brep, r: f64, z: f64) -> Vec<EdgeId> {
+    body.edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            [interval.min(), interval.mid(), interval.max()]
+                .iter()
+                .all(|t| {
+                    let q = curve.point(*t);
+                    (scx_num::fmath::hypot(q.x, q.y) - r).abs() < 1e-9 && (q.z - z).abs() < 1e-9
+                })
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+fn run(body: &Brep, asks: &[BlendAsk]) -> Blended {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(body, asks, &mut cx).unwrap()
+}
+
+fn rel() -> RelAccuracy {
+    RelAccuracy::new(1e-12).unwrap()
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        rel(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn surface_area(b: &Brep) -> f64 {
+    area(
+        b,
+        rel(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The body passes the check as a solid, and its contract.
+fn sound(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+/// Built, sound, of the volume and area given, with 4 faces, no plane left at the top, the
+/// blend meeting the other wall along one edge at `r`, and bit-equal on a repeat.
+fn check(asks: &[BlendAsk], v: f64, a: f64, r: f64) {
+    let body = tube();
+    let got = run(&body, asks);
+    let b = got.done.body;
+    sound(&b);
+    close(vol(&b), v);
+    close(surface_area(&b), a);
+    assert_eq!(b.faces().len(), 4);
+    assert!(b.faces().all(|f| match f.surface() {
+        Surface::Plane(pl) => pl.frame().origin().z.abs() < 1e-9,
+        _ => true,
+    }));
+    assert_eq!(rim(&b, r, 20.0).len(), 1);
+    let again = run(&body, asks);
+    assert_eq!(
+        scx_record::encode(&b).unwrap(),
+        scx_record::encode(&again.done.body).unwrap()
+    );
+}
+
+#[test]
+fn the_closed_forms_are_the_case_values() {
+    // the pin corpus case's hand-derived volume (`5300-fillet-tube-rim-as-wide-as-its-wall`)
+    assert!((362.0 * PI - PI / 3.0 + 4.5 * PI * PI - 1180.6226).abs() < 1e-4);
+    let body = tube();
+    close(vol(&body), 380.0 * PI);
+    close(
+        surface_area(&body),
+        2.0 * 19.0 * PI + 400.0 * PI + 360.0 * PI,
+    );
+}
+
+#[test]
+fn a_tube_outer_rim_rounded_by_its_wall() {
+    let body = tube();
+    check(
+        &[BlendAsk {
+            edges: rim(&body, 10.0, 20.0),
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        }],
+        362.0 * PI - PI / 3.0 + 4.5 * PI * PI,
+        761.0 * PI + 9.0 * PI * PI,
+        9.0,
+    );
+}
+
+#[test]
+fn a_tube_inner_rim_rounded_by_its_wall() {
+    let body = tube();
+    check(
+        &[BlendAsk {
+            edges: rim(&body, 9.0, 20.0),
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        }],
+        360.0 * PI + PI / 3.0 + 5.0 * PI * PI,
+        759.0 * PI + 10.0 * PI * PI,
+        10.0,
+    );
+}
+
+#[test]
+fn a_tube_outer_rim_chamfered_by_its_wall() {
+    let body = tube();
+    check(
+        &[BlendAsk {
+            edges: rim(&body, 10.0, 20.0),
+            size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        }],
+        380.0 * PI - 29.0 * PI / 3.0,
+        759.0 * PI + 19.0 * 2.0_f64.sqrt() * PI,
+        9.0,
+    );
+}
