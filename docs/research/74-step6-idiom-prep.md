@@ -16153,3 +16153,47 @@ Re-blessed rows: none. Ruled by: coordinator, for review.
 - wasm: not run, because `scx-num`, `scx-algo` and `scx-nurbs` are unchanged.
 
 **Open.** A seam loop with a port lacking slack, or one wrapping the torus, is still refused, as before. The boolean's contact stage is unchanged (`cube-turned-a-hair` far, 85.6).
+
+## MR1z as built (12-01, wip)
+
+Task: the four far tees (`cov-fillet-tee-pipe-r8-into-pipe-r20-r3`, `cov-junction-tee-oblique-round`,
+`cov-junction-tee-oblique-unequal-round`, `cov-junction-tee-unequal-round`, each `#3 far`) pass the
+trace plan since MR1s and refuse `blend_unbounded`. Row ID: the brief named MR1u, which 74 already
+uses (BL31b's far and mirrored cases), so this row is MR1z (unused in every doc).
+
+**Cause, measured** (an uncommitted print in `certify` on `cov-fillet-tee-pipe-r8-into-pipe-r20-r3`
+far). Every span of the blend net ends `Unproven { why: Floor }`: bisected to depth 12 with the bound
+still over the allowance (5e-6), while the sampled distance is 3e-10 to 8e-10. At the floor the
+bound's terms were `dx` 0.128, `dw` 3.7e-8, reach 3.9, least weight 0.77, bound 0.167. A knot's
+exact control points were enclosed about the world origin (`knot` called `exact_controls` with
+`o = 0`), then moved to the span's centre `o` as `x - w o`. The enclosures of `w P` and of `w` share
+the weight's width, and the interval subtraction does not cancel it, so each Hermite end widens by
+about `2 width(w) |o|`: 3.7e-8 x 1.7e6, about 0.13. In place `|o|` is about 20, so the same term is
+about 1.5e-6, under the allowance but not negligible. The pin encloses its terms about a centre for
+the same reason (`nurbs_partials_within_span_centred`: terms of the size of `S - o`, not of `S`).
+
+**Built (wip).** `scx-surface` `blend/net.rs`: a knot's exact control points and their derivatives
+are enclosed about its own station's centre (`Enclosed { origin, q, dq }`); the stored `f64` points
+are the middles moved back by their weights (`x + w origin`); `certify` moves each end's enclosure to
+the span's `o` by the enclosed difference `o - origin` (small), and the stored world points by `o`
+as before. No tolerance changed.
+
+**Result so far.** On the far r8 tee the floor bound fell from 0.167 to about 7.5e-6 to 8.2e-6
+(`dx` about 5.1e-6, `dw` about 3e-7), still over 5e-6, so all four far tees still refuse
+`blend_unbounded` (run one at a time through `wide_fillets_corpus_transformed`: 4 held, 1 known each).
+Their 4 KNOWN entries stay under MR1s. The weight gap `dw` of 3e-7 on spans 1e-5 long is the next
+term to find: it is not the Hermite remainder, so it is an enclosure's width (the feet's series or
+the section's weight) still read from world coordinates.
+
+**Tests.** Added `scx-surface` `blend::net::tests::a_far_nets_certificate_is_its_certificate_in_place`
+(the rim's arc and G2 rounds at 1e6 certify within the same tolerance as in place, and the arc's net
+lies on its torus within its bound; 0.2 s; spans in place / far: arc 114 / 120, G2 32 / 32). Not yet
+checked that it fails on main. No test removed or changed. No KNOWN entry removed.
+
+**Not run (wip).** clippy, `xtask lint`, full nextest of scx-surface and scx-blend, full
+scx-difftest, perf. The stored points now come from the local enclosure, so in-place bits can move
+by an ulp and spans can certify sooner; the full difftest must show which rows move.
+
+**Open.** 1. Find the `dw` term (above). 2. Checks and perf as listed. 3. Whether stored points
+should keep their old world-centred middles to hold in-place bits (one more `exact_controls` per
+knot) or take the local ones (as built).
