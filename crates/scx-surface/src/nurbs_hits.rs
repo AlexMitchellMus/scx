@@ -35,7 +35,10 @@
 //!   and the stretch within `tol` bounded by the slope), or turning (`delta'` holds 0 and
 //!   either `delta` is within `tol` over all of it or its curve length is down to the floor:
 //!   a possible turning point). A foot that leaves the patch is followed to the floor; one
-//!   that leaves the surface's extent marks an edge. A box whose `(U, V, T)` lies in one
+//!   that leaves the surface's extent marks an edge. A curve lying along the patch's edge
+//!   within `tol` stops being cut where `|delta|` plus its feet's reach past the patch is
+//!   within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
+//!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one
 //!   already proved is skipped.
 //! - **Undecided.** A box whose image is down to `tol` and is neither dropped, proved nor
 //!   grazing-proved ends the call with [`SurfaceError::Undecided`] at its `t`: the caller
@@ -91,6 +94,12 @@ use crate::surface::Surface;
 
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
 const FLOOR_TOLS: f64 = 1.0;
+
+/// The most pieces, in one call, kept within `tol` while their feet leave their patch: a
+/// curve lying along a patch's edge, which [`Search::feet`] cuts finely along its whole
+/// length (an edge along a loft's end took 4.3M units, 13 s). Past it the call is
+/// [`SurfaceError::Undecided`], read as unclean.
+const ALONG_PIECES: u32 = 1 << 15;
 
 /// The most bisections that place a crossing or a turning point by sign.
 const BISECTIONS: u32 = 64;
@@ -502,6 +511,8 @@ struct Search<'a> {
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
     pending: Vec<Pending>,
+    /// The pieces kept so far whose feet left their patch ([`ALONG_PIECES`]).
+    along: u32,
 }
 
 impl<'a> Search<'a> {
@@ -584,6 +595,7 @@ impl<'a> Search<'a> {
             roots: Vec::new(),
             stretches: Vec::new(),
             pending: Vec::new(),
+            along: 0,
         })
     }
 
@@ -1097,7 +1109,7 @@ impl<'a> Search<'a> {
             }
             let (_, dc) = self.curve(t, self.origin(tm));
             let at_floor = width(t) * mag(dc) <= floor;
-            if !within(&k, &job.clip) && !at_floor {
+            if !within(&k, &job.clip) && !at_floor && !self.near_inside(job, k, delta, tm) {
                 let [lo, hi] = halves(t).ok_or(Halt::Undecided(tm))?;
                 stack.push((hi, sub));
                 stack.push((lo, sub));
@@ -1111,6 +1123,12 @@ impl<'a> Search<'a> {
             }
             let near_all = delta.lo >= -self.tol && delta.hi <= self.tol;
             if near_all || at_floor {
+                if !within(&k, &job.clip) {
+                    self.along += 1;
+                    if self.along > ALONG_PIECES {
+                        return Err(Halt::Undecided(tm));
+                    }
+                }
                 self.stretches.push(Stretch {
                     lo: t.lo,
                     hi: t.hi,
@@ -1127,6 +1145,25 @@ impl<'a> Search<'a> {
             stack.push((lo, sub));
         }
         Ok(())
+    }
+
+    /// Whether the curve over a piece whose feet lie in `k`, with `delta` enclosed, is within
+    /// `tol` of the patch inside `job.clip` itself: `|delta|` plus how far a foot may lie past
+    /// the clip (in each direction the overshoot times the largest magnitude of the partial
+    /// over `k`) is within `tol`. A curve along the patch's edge whose feet stay tight across
+    /// it then stops being cut there, not at the floor.
+    fn near_inside(&self, job: &Job, k: [Ivl; 2], delta: Ivl, tm: f64) -> bool {
+        let Some(j) = self.surface::<1>(job, k, self.origin(tm)) else {
+            return false;
+        };
+        let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+            return false;
+        };
+        let past = |x: Ivl, c: Ivl| (c.lo - x.lo).max(0.0) + (x.hi - c.hi).max(0.0);
+        let [ku, kv] = k;
+        let [cu, cv] = job.clip;
+        let out = past(ku, cu) * mag(su) + past(kv, cv) * mag(sv);
+        out.is_finite() && delta.mag() + out <= self.tol
     }
 
     /// A piece of `t` over which `delta` is monotone (`slope` excludes 0): its crossing

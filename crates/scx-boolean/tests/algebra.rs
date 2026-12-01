@@ -582,7 +582,8 @@ fn sample_size() -> Option<usize> {
 /// (the boxes with flush and abut, their contact variants, are one kind; so are the quadrics
 /// cylinder, cone and sphere with sphereOnFace; turned and torus, the NURBS-bound solid, stand
 /// alone). The rank is the cost, from a one-off timing of a sample (cone, sphere and torus
-/// operands made the slowest cases): the cheapest case of a family is the lowest total rank.
+/// operands made the slowest cases): the cheapest case of a family is the lowest total rank,
+/// after [`MEASURED`].
 const PIECES: &[(&str, &str, u32)] = &[
     ("boxA", "box", 0),
     ("boxB", "box", 0),
@@ -597,10 +598,40 @@ const PIECES: &[(&str, &str, u32)] = &[
     ("torus", "torus", 3),
 ];
 
+/// Measured cost of the cases whose families the piece ranks order badly (XT12b): `(law,
+/// label, seconds)`, the process CPU seconds of the case run alone (test profile, every case of
+/// the family timed in one run). A case listed here ranks by these seconds before its piece
+/// rank; a case not listed counts 0 s (almost every case costs under 1.1 s), so a family is
+/// listed whole or not at all. Each pick keeps its family's verdict kind: the families' cases
+/// all pass, or all skip for the same cause.
+const MEASURED: &[(&str, &str, u32)] = &[
+    // Three quadrics and the torus: cyl/cone/torus over cyl/sphere/torus (both pass).
+    ("associativity-union", "cyl/sphere/torus", 108),
+    ("associativity-union", "cyl/cone/torus", 59),
+    ("associativity-union", "sphere/cone/torus", 108),
+    // A box against the torus moved (all skip `ssi_pair` on the far side): boxC, not boxA.
+    ("rigid-motion", "union boxA/torus", 36),
+    ("rigid-motion", "union boxC/torus", 9),
+    ("rigid-motion", "intersection boxA/torus", 64),
+    ("rigid-motion", "intersection boxC/torus", 8),
+    ("rigid-motion", "difference boxA/torus", 67),
+    ("rigid-motion", "difference torus/boxA", 93),
+    ("rigid-motion", "difference boxC/torus", 10),
+    ("rigid-motion", "difference torus/boxC", 13),
+];
+
+fn measured(c: &Case) -> u32 {
+    MEASURED
+        .iter()
+        .find(|&&(l, n, _)| l == c.law && n == c.label)
+        .map_or(0, |&(.., s)| s)
+}
+
 /// A case's family and its rank: its law, the leading word of its label when the label is
 /// `<word> a/b/..` (rigid-motion, determinism), and the set of solid kinds of the operands. A
-/// label that is no list of pool names (the collar cases) is its own family.
-fn family(c: &Case) -> ((&'static str, String), u32) {
+/// label that is no list of pool names (the collar cases) is its own family. The rank is the
+/// measured cost ([`MEASURED`]), then the sum of the pieces' ranks.
+fn family(c: &Case) -> ((&'static str, String), (u32, u32)) {
     let (head, names) = c.label.rsplit_once(' ').unwrap_or(("", &c.label));
     let pieces: Option<Vec<&(&str, &str, u32)>> = names
         .split('/')
@@ -610,16 +641,16 @@ fn family(c: &Case) -> ((&'static str, String), u32) {
         Some(ps) => {
             let kinds: std::collections::BTreeSet<&str> = ps.iter().map(|p| p.1).collect();
             let key = format!("{head} {}", kinds.into_iter().collect::<Vec<_>>().join("+"));
-            ((c.law, key), ps.iter().map(|p| p.2).sum())
+            ((c.law, key), (measured(c), ps.iter().map(|p| p.2).sum()))
         }
-        None => ((c.law, c.label.clone()), 0),
+        None => ((c.law, c.label.clone()), (measured(c), 0)),
     }
 }
 
 /// The `per` cheapest cases (by rank, then list order) of each family (see [`family`]), in
 /// list order.
 fn sample_of(cases: Vec<Case>, per: usize) -> Vec<Case> {
-    let mut by = BTreeMap::<(&'static str, String), Vec<(u32, usize)>>::new();
+    let mut by = BTreeMap::<(&'static str, String), Vec<((u32, u32), usize)>>::new();
     for (k, c) in cases.iter().enumerate() {
         let (key, rank) = family(c);
         by.entry(key).or_default().push((rank, k));
@@ -971,11 +1002,19 @@ fn cases_partition_and_inclusion_exclusion_in_volume() -> Vec<Case> {
         let seed = seed_of(&label);
         cases.push(case("volume-relations", label, move || {
             // vol(A - B) + vol(A and B) = vol(A); vol(A or B) = vol(A) + vol(B) - vol(A and B).
-            let ms: Vec<Measure> = match [p(a), p(b), d(p(a), p(b)), i(p(a), p(b)), u(p(a), p(b))]
-                .iter()
-                .map(|e| volume_of(&parts, e, seed))
-                .collect::<Result<_, _>>()
-            {
+            // The five bodies are built and judged side by side (XT12b); the verdict is the first
+            // error in this order, as when they ran in turn.
+            let es = [p(a), p(b), d(p(a), p(b)), i(p(a), p(b)), u(p(a), p(b))];
+            let rs: Vec<Result<Measure, Verdict>> = std::thread::scope(|s| {
+                let hs: Vec<_> = es
+                    .iter()
+                    .map(|e| s.spawn(|| volume_of(&parts, e, seed)))
+                    .collect();
+                hs.into_iter()
+                    .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
+            });
+            let ms: Vec<Measure> = match rs.into_iter().collect::<Result<_, _>>() {
                 Ok(v) => v,
                 Err(v) => return v,
             };
@@ -1036,21 +1075,29 @@ fn cases_de_morgan_in_a_box() -> Vec<Case> {
         let label = format!("{}/{}", names[a], names[b]);
         let seed = seed_of(&label);
         cases.push(case("de-morgan", label, move || {
-            let v = equiv(
-                &parts,
-                &d(p(x), u(p(a), p(b))),
-                &i(d(p(x), p(a)), d(p(x), p(b))),
-                seed,
-            );
+            // The two laws are judged side by side (XT12b); the first's verdict stands unless
+            // it passes, as when they ran in turn.
+            let (v, w) = std::thread::scope(|s| {
+                let w = s.spawn(|| {
+                    equiv(
+                        &parts,
+                        &d(p(x), i(p(a), p(b))),
+                        &u(d(p(x), p(a)), d(p(x), p(b))),
+                        mix(&[seed, 2]),
+                    )
+                });
+                let v = equiv(
+                    &parts,
+                    &d(p(x), u(p(a), p(b))),
+                    &i(d(p(x), p(a)), d(p(x), p(b))),
+                    seed,
+                );
+                (v, w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            });
             if !matches!(v, Verdict::Pass) {
                 return v;
             }
-            equiv(
-                &parts,
-                &d(p(x), i(p(a), p(b))),
-                &u(d(p(x), p(a)), d(p(x), p(b))),
-                mix(&[seed, 2]),
-            )
+            w
         }));
     }
     cases

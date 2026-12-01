@@ -73,6 +73,7 @@ use scx_surface::{
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{ReplaceRefusal, Trace, Work, absent, is_analytic, loops_hold, replace_open};
+use crate::roof::roof_draft;
 
 /// The largest `|n . p|` of a planar face that holds the pull.
 pub const PLANE_ACROSS_PULL: f64 = 1e-6;
@@ -211,12 +212,23 @@ pub enum DraftUnsupported {
         /// The other face.
         other: FaceId,
     },
+    /// The drafted sides of a right prism meet over its floor and consume `top`, but the
+    /// roof they make failed its check: a side whose face is not one ring, a corner off its
+    /// plane, or faces that do not cover the floor once (`roof` module docs).
+    Roof {
+        /// The consumed top face.
+        top: FaceId,
+    },
 }
 
 /// `body` with each of `faces` drafted by `angle` (radians, positive turning the outward
 /// normal toward `pull`) about its trace on `neutral`, and closed around them by
 /// [`replace_faces`] (module docs). Angle 0 gives the body back as it was, after every face
 /// is checked.
+///
+/// When the replacement refuses because the faces' new surfaces do not close a gap, and the
+/// body is a right prism whose drafted sides meet over the floor before its top, the sides run
+/// on to their ridges and the top is dropped: the roof (`roof` module docs).
 ///
 /// The work in the report is [`replace_faces`]' plus the break-through check's surface and
 /// curve-surface intersections.
@@ -226,7 +238,8 @@ pub enum DraftUnsupported {
 /// [`LocalRefusal::OtherDocument`], [`LocalRefusal::NoFaces`], [`LocalRefusal::NoFace`],
 /// [`ReplaceRefusal::Repeated`] and [`LocalRefusal::Draft`] ([`DraftRefusal`]) for input the
 /// draft does not take; [`LocalCause::Draft`] ([`DraftUnsupported`]) and
-/// [`LocalCause::NoUvBox`] for faces not handled yet; every error of [`replace_faces`];
+/// [`LocalCause::NoUvBox`] for faces not handled yet, and [`DraftUnsupported::Roof`] for a
+/// roof that fails its check; every error of [`replace_faces`];
 /// [`LocalError::Stopped`] when the stop flag was set.
 ///
 /// [`replace_faces`]: crate::replace_faces
@@ -299,7 +312,17 @@ pub fn draft_faces(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
-    let (replaced, touched) = replace_open(body, &with, None, cx)?;
+    let (replaced, touched) = match replace_open(body, &with, None, cx) {
+        // The sides may meet and consume a face: the roof route (`roof` module docs).
+        Err(
+            e @ LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+                ..
+            })),
+        ) => {
+            return roof_draft(body, &with, neutral, pull, cx)?.ok_or(e);
+        }
+        r => r?,
+    };
     let checked = break_through(body, &replaced.body, &moves, angle, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.

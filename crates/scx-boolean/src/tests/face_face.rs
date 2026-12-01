@@ -401,3 +401,38 @@ fn a_plane_tangent_to_a_sphere_touches_it_at_one_point() {
     assert!(t.at.distance(pt([0.0, 1.0, 0.0])) < 1e-9);
     assert_eq!(t.point, None);
 }
+
+/// `MR1e`: a circle along a circular boundary edge is a touch by certificate. The rim
+/// `r 2` about `z` at height 5 lies on a cap's quarter arc of the same circle written in
+/// another frame (turned a third of a turn, normal reversed): the quarter of the rim over
+/// the arc is on it, the half that runs past it is not, and a rim `1e-6` wider is not on a
+/// cap within `1e-7` but is within `1e-5`.
+#[test]
+fn circle_on_arc_is_certified_by_its_gap_and_angles() {
+    use scx_curve::Circle;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    use crate::faceface::circle_on_arc;
+
+    let at = |z: f64, x: Vec3| Frame::new(pt([0.0, 0.0, 5.0]), Vec3::new(0.0, 0.0, z), x).unwrap();
+    let circle = |f, r| Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+    let rim = circle(at(1.0, Vec3::new(1.0, 0.0, 0.0)), 2.0);
+    // The cap's frame: `x` at 120 degrees, `z` down, so its angle `u` is the rim's `120 - u`.
+    let (c, s) = (fmath::cos(TAU / 3.0), fmath::sin(TAU / 3.0));
+    let cap = circle(at(-1.0, Vec3::new(c, s, 0.0)), 2.0);
+    // The cap's arc over `u` in [0, pi/2] is the rim's [30, 120] degrees.
+    let arc = Extent1d::new(0.0, PI / 2.0).unwrap();
+    let q = |a: f64, b: f64| Extent1d::new(a.to_radians(), b.to_radians()).unwrap();
+    assert!(circle_on_arc(&rim, q(30.0, 120.0), &cap, arc, 1e-7));
+    assert!(circle_on_arc(&rim, q(40.0, 100.0), &cap, arc, 1e-7));
+    assert!(!circle_on_arc(&rim, q(30.0, 210.0), &cap, arc, 1e-7));
+    assert!(!circle_on_arc(&rim, q(0.0, 90.0), &cap, arc, 1e-7));
+    // A period on, the same piece.
+    assert!(circle_on_arc(&rim, q(390.0, 480.0), &cap, arc, 1e-7));
+    let whole = Extent1d::new(0.0, TAU).unwrap();
+    let wide = circle(at(1.0, Vec3::new(1.0, 0.0, 0.0)), 2.0 + 1e-6);
+    assert!(circle_on_arc(&rim, q(0.0, 360.0), &cap, whole, 1e-7));
+    assert!(!circle_on_arc(&wide, q(0.0, 360.0), &cap, whole, 1e-7));
+    assert!(circle_on_arc(&wide, q(0.0, 360.0), &cap, whole, 1e-5));
+}
