@@ -362,11 +362,8 @@ const SPHERE_EDGE_REFUSED: [&str; 12] = [
     "twice delta 8e-5 cap 2e-5 Subtract: touch_spread",
 ];
 
-#[test]
-fn a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice() {
-    sphere_box_edges_cases(false);
-}
-
+/// Strict only: no defect is left, so the strict run asserts all a lenient twin did (the
+/// lenient twin was dropped, XT12).
 #[test]
 fn a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice_whole() {
     sphere_box_edges_cases(true);
@@ -717,11 +714,8 @@ const WALL_REFUSED: [&str; 2] = [
     "r 1 d 5e-6 cylinder first Union: no_exact_pcurve",
 ];
 
-#[test]
-fn a_box_face_a_hair_inside_a_cylinder_wall_unites() {
-    a_box_face_a_hair_inside_a_cylinder_wall_unites_cases(false);
-}
-
+/// Strict only: no defect is left, so the strict run asserts all a lenient twin did (the
+/// lenient twin was dropped, XT12).
 #[test]
 fn a_box_face_a_hair_inside_a_cylinder_wall_unites_whole() {
     a_box_face_a_hair_inside_a_cylinder_wall_unites_cases(true);

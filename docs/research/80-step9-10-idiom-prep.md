@@ -10949,3 +10949,90 @@ Times on one build host, as the test reports them:
 **Open.**
 - The grouping of pieces for long helices (with BO23f).
 - The 8 calls behind BO23e's wall.
+## XT12 measured (12-01)
+
+Branch `xt12`. The gate's test times (gate 100, main 55c9f46e: 6080 tests, 3739 s summed, the top 40
+2704 s; the gate's test phase is floored by its longest test, 186 s) and a profile of the slowest 20.
+Each test was run alone, built in the dev profile (line tables), under `perf record` at 31 Hz with
+DWARF call graphs; shares below are self time of the whole run.
+
+**Where the time goes, by test** (gate seconds; the profiled run's top self entries).
+
+| Test | Gate s | Hot paths (self share) | Kind |
+|---|---|---|---|
+| `algebra` laws' sampled parts (`de_morgan_in_a_box::part_2` 186, `associativity_of_union::part_{0,1,2}` 103/130/76, `partition_and_inclusion_exclusion_in_volume::part_7` 116, `commutativity_of_intersection::part_2` 112, `rigid_motion::part_{0,1,4}` 87/78/60, `commutativity_of_union::part_3` 75) | ~1000 | `Ser` (scx-mass `tseries`) 31-34%: `Ser::mul` 20%, `Ser::div` 8%; `Ivl` multiply 27-30%; the rest surface jets (torus 3%), Kronrod, curve hulls | One slow case per part: see the algebra sample below |
+| `seam_step` torus tube seam | 119 | interval 34% (`widening_tiny` 8%, `Ivl` multiply 11%, `point_times` 2%); `Torus::jet` 6.5%, `Torus::axes` 3.5%; Kronrod 5%; NURBS `eval_over` 9% | Kernel (mass enclosure on a torus) |
+| `seam_step` turned, kept, offset | 102/74/63 | interval 40-42% (`Ivl` multiply 17-19%, `widening_tiny` 13-14%, `point_times` 3-4%); `hull::blossoms` 9-10%; `Bernstein2::mul` 5% | Kernel; each test moves faces twice (a byte-for-byte determinism check) and measures at 1e-12 |
+| `drum` radial through holes | 104 | `Ser` 19% (`mul` 10%, `add` 4%, `div` 3%); interval 30% (`Ivl` multiply 8%, `widening_tiny` 6%); NURBS `jet_over` 7% | Kernel |
+| `api_cases` sphere-pole cap (BO25's) | 103 | `Ser` 46% (`mul` 26%, `div` 9%, `add` 6.5%, `sub` 3%); `Ivl` multiply 18%; memmove/memset 10% (880-byte `Ser` copies and zeroing) | Kernel; profiled only |
+| `api_cases` box face in a cylinder wall (and its lenient twin) | 75 + 78 | `<[f64]>::rotate_left` 64%, memmove 16%, `Band::push` 12% | Kernel defect (below), twin redundant |
+| `hole_rim` round, chamfer; `ellipse_rim`; `slant_rim` | 90/65/61/56 | interval 50-55% (`widening_tiny` 15-18%, `Ivl` multiply 13-15%, `product` 3-7%); blend-net `Ser::mul` 7-9%; mass `Ser::mul` 4-10% | Kernel |
+| `ec3_matrix` lofted neck; `shell_seam` drum | 69/69 | not profiled (out of disk on the profiling host) | |
+
+**By common hot path.**
+
+1. *The certified volume enclosure* (scx-mass): `Ser` arithmetic and the `Ivl` products under it. It is
+   the top path in every profiled test but the cylinder-wall union, and every test that judges a body pays it twice: the
+   contract (`scx_check::contract`) computes a certified volume and the test then asks `scx_mass::volume`
+   again at a tighter accuracy. `Ser::mul` walked its terms through the `powers` iterator and the
+   bounds-checked `at`; the zero-skipping already in it is what makes it O(n^4) only for full series.
+2. *Interval rounding next to zero* (scx-num): `widening_tiny`, the integer path for an end under 9e-293,
+   is 5-18% of self time wherever intervals straddle 0 (every such end is about 1e-300 from it), and it is
+   `#[cold]`/`#[inline(never)]` though it is on the hot path. The `Ivl` multiply itself is 7-19%.
+3. *The banded least-squares fit* (scx-nurbs `Band::push`): a pushed row, once rotated to all zeros, was
+   still shifted (`rotate_left` over 32 entries) column by column to the last column, so a fit of `m`
+   rows and `n` columns cost `O(m n)` shifts. The cylinder-wall union fits long pcurves (`least_squares_along`);
+   80% of its time was this.
+4. *The algebra sample*. The gate sets `SCX_ALGEBRA_SAMPLE=1` (XT7), which runs the cheapest case of
+   every (law, family). The families that hold a torus have only torus cases, and those take 45-167 s
+   each; every other sampled case takes under 1.1 s. Each slow part above is one such case:
+   `de-morgan turned/torus` 167 s, `associativity-union cyl/sphere/torus` 117 s (and `cyl/sphere/cone`
+   92 s, the one slow case without a torus), `volume-relations turned/torus` 106 s,
+   `commutativity-intersection turned/torus` 101 s, `rigid-motion intersection boxA/torus` 90 s,
+   `rigid-motion difference boxA/torus` 77 s, `associativity-union cyl/turned/torus` 73 s,
+   `commutativity-union turned/torus` 70 s, `rigid-motion union turned/torus` 45 s (timed alone with the
+   sample set, nine at once). Three of these end `Skip("ssi_pair")` after 45-90 s of work: a side is
+   judged (contract, volume, 1000 point classifications) before the next side's build is refused.
+5. *Oversized tests.* The lenient and strict twins of the cylinder-wall union run the same cases; the
+   strict twin is not ignored, so the lenient one asserted nothing more (78 s). `seam_step` builds each
+   move twice to compare bytes and measures volume at 1e-12.
+
+**Built here** (results unchanged, bit for bit).
+
+- `Ser::mul` and `Ser::recip` walk the coefficient arrays by index through a const table of each index's
+  degree and `ds` power. Every coefficient sums the same products in the same order (`self`'s terms,
+  then `b`'s, both in index order; a zero term is skipped as before), so every bit is the same; checked
+  by a throwaway test against the old forms over 20000 random series pairs with zero terms, tiny and
+  wide coefficients (not committed).
+- `Band::push` stops when the rotated row is all zeros. A later step would rotate nothing (its head is
+  zero) and shift zeros, so `R` and the right-hand sides are the same bits.
+- The lenient twins `a_box_face_a_hair_inside_a_cylinder_wall_unites` and
+  `a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice` are removed on purpose: their
+  `_whole` twins run unignored and assert every refusal the lenient ones did, plus no defect.
+
+Before and after, same host, each test alone, interleaved (instructions are user-space counts):
+
+| Test | Change | Instructions before | after | Wall s before | after |
+|---|---|---|---|---|---|
+| `api_cases` sphere-pole cap | `Ser` | 1.700e12 | 1.415e12 (-16.7%) | 121.8 | 115.3 |
+| `drum` radial through holes | `Ser` | 1.318e12 | 1.207e12 (-8.4%) | 74.1 | 78.3 |
+| `algebra` `commutativity_of_union::part_3` (sampled) | `Ser` | 1.139e12 | 1.006e12 (-11.7%) | 53.5 | 70.2 |
+| `api_cases` cylinder wall (`_whole`) | `Ser` + `Band` | 0.693e12 | 0.061e12 (-91%) | 56.6 | 6.0 |
+
+The host carried a load of about 50 on 24 cores throughout, so the wall times of the `Ser` rows are noise
+(the instruction counts are not); the wall test's 56.6 s to 6.0 s is the `Band` fix. With the lenient
+twin gone too, the gate loses about 150 s of test time on that pair alone. No work is added anywhere.
+
+**Proposed rows.**
+
+| Row | Scope | Target tests | Depends on | Model |
+|---|---|---|---|---|
+| XT12a | The algebra laws build every side before judging any, so a case refused `ssi_pair` skips without the 45-90 s of judging; a judged side that fails before a later side is refused still fails (judge the built sides, then report the refusal) | `rigid_motion::part_{0,1}` (-77/-90 s of their wall time), any refused torus case | none | Sonnet |
+| XT12b | The sample's torus families: rank cases by measured cost or give the torus families a case set the sample can afford (a torus against one box), so no sampled part is over ~30 s; the full sweep keeps every case | the nine slow sampled parts (~900 s summed; the gate's floor from 186 s to the next test, ~119 s) | XT12c helps | Opus |
+| XT12c | `widening_tiny` on the hot path: drop `#[cold]`/`#[inline(never)]` (measure), or a shorter exact form for the common end near 1e-300, bit for bit against the current one over its whole range | seam_step (13-14%), hole_rim/ellipse_rim/slant_rim (15-18%), drum, algebra | none | Opus |
+| XT12d | The tests judge one certified volume, not two: `holds`/`judge` take the volume the contract certified when its accuracy is enough, or the contract takes the asked accuracy | algebra, api_cases, drum (est. 20-40% of each, the second enclosure) | none | Sonnet |
+| XT12e | The blend net's own `Ser` (scx-surface `blend::net::ser`) gets the same index walk as scx-mass's | hole_rim, ellipse_rim, slant_rim (7-9% self) | none | Sonnet |
+| XT12f | `Ser` by reference and sized to its degree (no 880-byte copy and zeroing per operation: memmove/memset 10% on the sphere-pole test) | api_cases sphere pole, drum, algebra | none | Opus |
+
+Open: the lofted-neck and drum-shell offset tests were not profiled; `seam_step`'s double build (a
+determinism check) could move to one small case.

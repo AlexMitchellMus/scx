@@ -75,7 +75,13 @@ impl<const N: usize> Band<N> {
         }
         let mut y = rhs;
         let mut lead = first;
+        let width = self.width;
         while lead < self.columns {
+            // A row rotated to all zeros has nothing left to add: every later step would
+            // only shift zeros (and rotate nothing), so it stops here, not at the last column.
+            if w.iter().take(width).all(|&v| v == 0.0) {
+                break;
+            }
             let Some((head, _)) = w.split_first() else {
                 break;
             };
