@@ -10221,3 +10221,93 @@ used; the volumes are derived here.
 - The pin: `offset/shell_seams.rs`, `topology/brep/seam_turn.rs`.
 - Abramowitz and Stegun 17.6 (complete elliptic integrals by the AGM); 25.4.29-30 (Gauss-Legendre); the trapezoid
   rule's spectral convergence for periodic analytic integrands (Trefethen and Weideman, SIAM Review 56, 2014).
+
+## EC2c as built (12-01)
+
+Row EC2c: EC2b's family 5, the rail pcurve on its support where `pcurve_of` has no closed form. From research by
+@N3MI (EC2b's families).
+
+**What was wrong.** `Ctx::on_support` gave every rail without a closed-form pcurve on its support the traced rail as
+its pcurve, and recorded a bound that is not a same-parameter one: `run.bound()` on an exact round (`on_round`,
+`on_pole`), and the net's bound plus `run.bound()` on a net. Both bound how far the rail stands from the support. The
+insert records any bound past the tolerance as a certified `PcurveOnSurface` claim, which is `|S(p(t)) - C(t)|` at
+one parameter. The traced rail and the rail are parametrised apart between the trace's nodes, so the two claims
+differ.
+
+**Wrong bodies today.** The question is whether any built body carries a recorded bound that is wrong. Every fallback
+in t_fillets (307 calls), t_blend_replay (239 cases) and bbench fillet and chamfer (87 cases) was probed with a
+certified `pcurve_edge_gap` (same parameter, `Aim::Width(1e-7)`) and a certified `curve_surface_gap` (geometric).
+- The exact-round fallback (`on_round`, `on_pole`) is never reached. On fillets `report-peg-concave-chamfer-d2#3`,
+  both rails are coaxial circles and `pcurve_of` gives them in closed form (bound 0). The 0.0116 is EC2b's
+  same-parameter gap between the analytic and the traced rail inside `analytic_rail`, not a recorded bound. The body
+  is built truth.
+- The net fallback is reached 19 times in t_fillets and replay, and 17 times in bbench. Geometrically every rail lies
+  on its support within 1e-7. At the same parameter:
+  - t_fillets and replay: all 19 lie within the recorded bound.
+  - bbench `fillet/elliptic-hole-rim` and `chamfer/elliptic-hole-rim` (net supports): four rails record a bound of
+    1.7e-7 to 2.6e-7, against a certified gap of at least 8.6e-7. Each bound is under the tolerance (5e-6), so the
+    insert records none of them and the claim stands at the tolerance. Nothing wrong is recorded. (Both cases timed out
+    under the costly probe and build in the after run.)
+  - bbench `fillet/tee-of-two-cylinders` (built, volume within truth): one cylinder rail records `Certified
+    PcurveOnSurface` at 1.14e-5, against a certified gap of at least 1.21e-5. **That recorded claim is wrong**, by
+    about 7 %. The geometry is right: the rail is within 1e-7 of the cylinder. The other rail of that edge is within
+    its bound (gap at most 1.3e-6).
+- Volume and forward checks: unchanged, because the geometry was never off. The fault is only in the recorded claim,
+  which `scx_check` trusts under `Scope::Import`.
+
+**The pin.** solidcore drops the 3-D rail onto the support face (`surface_drop_curve`, `SmSurface::DropCurve`, in
+`blend/fillet_geom` p1 and p2). It takes the edge tolerance from the drop's largest sampled distance. Its pcurve is
+the rail's projection, not the traced rail, and its bound is sampled.
+
+**Decisions.**
+1. Exact round (`on_round`, `on_pole`, new `Ctx::on_support_exact`): the closed form, else the rail's projection
+   (`pcurve_of_projection`, the pin's drop), with its same-parameter gap certified by `pcurve_edge_gap`. The gap is
+   first asked against the tolerance, then against the reach (`run.bound()` plus the tolerance). It records the
+   tolerance or the certified upper end. Otherwise it is refused by name: `GeomError::RailOff { edge, face, reach,
+   at_least }` (`geom_rail_off`, Unsupported).
+   - For: a proved same-parameter claim; the pin's pcurve choice with the pin's sampling replaced by a certificate.
+   - Against: a projection pcurve is another curve to carry. Never reached today, so it costs nothing in the corpora.
+2. Net (`Ctx::on_support`): the traced rail is kept. Its gap to the row is certified against the recorded bound (or
+   the tolerance, if larger) and recorded as that where it holds. Otherwise it is certified against the bound plus
+   the tolerance and recorded as its certified upper end. Otherwise it falls to the projection, then to `RailOff`.
+   An uncertified net still records no bound (`Unbounded` at the insert, as before).
+   - For: records unchanged where they were true (all 19 in t_fillets and replay, and the elliptic rims). The one
+     wrong claim becomes the certified upper end, 1.643e-5. The search stops once it proves the gap within the
+     reach (1.643e-5 against a reach of 1.643e-5 and a true gap near 1.22e-5), so the bound is loose but proved.
+   - Against: the certificate costs work on every net fallback (below).
+   - Adversarial check: is a tighter certified upper end always better? It would change every recorded tolerance
+     and the count files for no correctness gain. The allowance holds and is proved, so it is what we record.
+3. Not a geometric claim. The task framed the truth as geometric. The recorded `PcurveOnSurface` claim is
+   same-parameter, though, and is what checks and the insert read. A geometric distance alone would leave it
+   unproved, so the geometric fact is used only to choose the pcurve: the projection makes the same-parameter gap
+   the geometric one.
+
+**Work** (budget units, side-channel probe, reverted). Before, the fallback cost 1 unit and proved nothing.
+
+| Group | Fallbacks | After: added units | Branch |
+|---|---|---|---|
+| t_fillets + t_blend_replay | 19 net | 872,712 (max 313,654 per call) | all 19 proved within the first allowance; records unchanged |
+| bbench fillet + chamfer | 18 net | 1,890,483 (max 315,652 per call) | 17 in the first allowance (unchanged); the tee's wrong one in the second |
+
+The exact-round path adds nothing in any corpus, and no rail reaches the projection or `RailOff`. The per-call cost
+is far below EC2b's 1.3e8. Outcomes are unchanged: t_fillets built truth 160, built - 19, refused truth 3; replay
+built 172, refused 17; bbench after: chamfer 27 built, 0 refused, 0 wrong, and fillet 32 built, 6 refused, 0 wrong.
+The before run had chamfer 26/1/0 and fillet 31/7/0, the difference being the elliptic-hole-rim timeouts under the
+probe.
+
+**Tests.**
+- Added `geom::tests::a_rail_off_its_cylinder_within_the_reach_records_its_certified_gap` and
+  `geom::tests::a_rail_past_its_reach_is_refused`: a circle 3e-5 or 1e-6 off a cylinder of radius 5 is recorded within
+  its reach; one 1e-3 off, or moved 2e-4 off the axis, is refused.
+- None changed or removed. Count files unchanged.
+
+**Open.**
+- Family 10 (parametric gap through feet correspondence) and family 4 (procedural offset gap field): not done, time
+  box.
+- The second allowance's bound is loose (the tee's 1.643e-5 against a true gap near 1.22e-5). A `Width` aim would
+  tighten it at more cost; it is not needed for correctness.
+- The same fault could exist wherever another crate records a traced pcurve's distance bound as `PcurveOnSurface`.
+  Not surveyed.
+
+**Sources.** @N3MI's EC2b families. The pin: `blend/fillet_geom` p1.rs and p2.rs (`surface_drop_curve`). scx's own
+`pcurve_of_projection` and `pcurve_edge_gap`.

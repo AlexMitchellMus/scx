@@ -20,7 +20,9 @@
 //! the rail is the spine moved rigidly (a line along a line spine, a coaxial circle along a
 //! circle), built from the traced foot at the run's middle and checked against the traced
 //! rail at nine stations within its bound plus the tolerance; the closed forms of
-//! [`pcurve_of`] then give its pcurve on the round and on the support. On a net the rail is
+//! [`pcurve_of`] then give its pcurve on the round and on the support. Where the support has
+//! no closed form for it, the pcurve is the rail's projection onto the support, its gap
+//! certified within the rail's reach, else [`GeomError::RailOff`] (row `EC2c`). On a net the rail is
 //! the net's boundary row (`v` fixed), its pcurve on the face the line `v = const`; on the
 //! support [`pcurve_of`]'s closed form where it holds (any curve on a plane), else the traced
 //! rail, with the certified gap between the two recorded ([`FaceRail::bound`]).
@@ -90,8 +92,9 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationError, Support};
 use scx_surface::{
-    BlendSurface, Closed, CurveKind, Definition, NetProof, PcurveError, Procedural,
-    ProceduralError, Surface, SurfaceError, SurfaceKind, pcurve_of,
+    Aim, BlendSurface, Closed, CurveKind, Definition, GapError, NetProof, PcurveError, Procedural,
+    ProceduralError, Short, Surface, SurfaceError, SurfaceKind, pcurve_edge_gap, pcurve_of,
+    pcurve_of_projection,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -209,15 +212,16 @@ impl FaceRail {
     }
 
     /// Whether [`FaceRail::on_support`] is [`pcurve_of`]'s closed form of the curve (else it
-    /// is the traced rail).
+    /// is the traced rail on a net, or the projection of an analytic rail).
     #[must_use]
     pub const fn closed_form(&self) -> bool {
         self.closed_form
     }
 
     /// A certified upper bound on the distance from the curve to the lift of the support's
-    /// pcurve: `0` for a closed form, the traced rail's bound plus the net's for a traced
-    /// one on a net, `None` where the net is not certified.
+    /// pcurve at the same parameter: `0` for a closed form, the traced rail's bound plus the
+    /// net's for a traced one on a net, the certified gap of a projection (row `EC2c`),
+    /// `None` where the net is not certified.
     #[must_use]
     pub const fn bound(&self) -> Option<f64> {
         self.bound
@@ -466,6 +470,19 @@ pub enum GeomError {
         /// The cause.
         cause: StationError,
     },
+    /// An analytic rail with no closed-form pcurve on its support is not proved to lie on
+    /// it within `reach`, the traced bound plus the tolerance (row `EC2c`): its projection's
+    /// certified gap does not come within it.
+    RailOff {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The support face.
+        face: FaceId,
+        /// The reach the rail must lie within, mm.
+        reach: f64,
+        /// The certified lower bound on the gap reached, where the search gave one.
+        at_least: Option<f64>,
+    },
     /// A pcurve on the round or on an end face is refused.
     Pcurve {
         /// The traced edge.
@@ -500,6 +517,7 @@ impl GeomError {
             | Self::Surface { .. }
             | Self::Orient { .. }
             | Self::Station { .. }
+            | Self::RailOff { .. }
             | Self::Pcurve { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -527,6 +545,7 @@ impl GeomError {
             Self::Surface { .. } => "geom_surface",
             Self::Orient { .. } => "geom_orient",
             Self::Station { .. } => "geom_station",
+            Self::RailOff { .. } => "geom_rail_off",
             Self::Pcurve { .. } => "geom_pcurve",
             Self::Exhausted(_) => "geom_exhausted",
             Self::Stopped => "geom_stopped",
@@ -594,6 +613,22 @@ impl fmt::Display for GeomError {
                 )
             }
             Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
+            Self::RailOff {
+                edge,
+                face,
+                reach,
+                at_least,
+            } => {
+                write!(
+                    f,
+                    "the rail along edge {edge:?} is not proved to lie on support face {face:?} \
+                     within {reach:e} mm"
+                )?;
+                match at_least {
+                    Some(g) => write!(f, " (its gap is at least {g:e} mm)"),
+                    None => Ok(()),
+                }
+            }
             Self::Pcurve { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend geometry was stopped"),
@@ -628,6 +663,7 @@ impl From<Stopped> for GeomError {
 /// whose shared edge does not cross the round once;
 /// [`GeomError::Empty`], [`GeomError::Net`], [`GeomError::Surface`], [`GeomError::Orient`],
 /// [`GeomError::Station`] and [`GeomError::Pcurve`] where a piece cannot be built;
+/// [`GeomError::RailOff`] for an analytic rail not proved on its support;
 /// [`GeomError::Exhausted`] and [`GeomError::Stopped`].
 pub fn faces(
     body: &Brep,
@@ -945,21 +981,105 @@ impl Ctx<'_> {
         })
     }
 
-    /// A rail's pcurve on its support `s`: the closed form of `curve` where it holds, else
-    /// the traced rail with the gap `traced` bounds.
+    /// A net rail's pcurve on its support `s`: the closed form of `curve` where it holds,
+    /// else the traced rail, its same-parameter gap to the net's row certified (row `EC2c`).
+    /// `traced`, the net's bound plus the trace's, bounds how far the row stands from the
+    /// support, not the gap at one parameter: the row and the traced rail are parametrised
+    /// apart between the trace's nodes (on bbench's `fillet/tee-of-two-cylinders` the
+    /// certified gap is at least `1.21e-5` against a `traced` of `1.14e-5`). The gap is asked
+    /// against `traced` (or the tolerance, if larger) and recorded as that where it holds,
+    /// else against `traced` plus the tolerance and recorded as its certified upper bound,
+    /// else the pcurve is the row's projection ([`projected`]), else [`GeomError::RailOff`].
+    /// An uncertified net (`traced` is `None`) keeps the traced rail unbounded.
     fn on_support(
         &self,
         s: &Support,
+        face: FaceId,
         curve: &Curve,
         over: Extent1d,
         traced: Option<f64>,
         budget: &mut Budget,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
         budget.charge(1)?;
-        Ok(match pcurve_of(curve, s.surface(), over, self.res) {
-            Ok(pc) => (pc, true, Some(0.0)),
-            Err(_) => (s.rail().clone(), false, traced),
-        })
+        if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
+            return Ok((pc, true, Some(0.0)));
+        }
+        let rail = s.rail();
+        let Some(traced) = traced else {
+            return Ok((rail.clone(), false, None));
+        };
+        let reach = traced + self.tol;
+        let first = traced.max(self.tol);
+        let got = match within(
+            s.surface(),
+            rail,
+            curve,
+            over,
+            [first, reach],
+            budget,
+            self.stop,
+        ) {
+            Ok((pc, gap)) => Ok((pc.clone(), gap)),
+            Err(Off::Gap(_)) => {
+                let ask = Projected {
+                    res: self.res,
+                    tol: self.tol,
+                    reach,
+                };
+                projected(curve, s.surface(), over, ask, budget, self.stop)
+            }
+            Err(e) => Err(e),
+        };
+        self.placed(face, reach, got)
+    }
+
+    /// The pcurve and its recorded bound from [`within`] or [`projected`], or the error.
+    fn placed(
+        &self,
+        face: FaceId,
+        reach: f64,
+        got: Result<(Curve2, f64), Off>,
+    ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
+        match got {
+            Ok((pc, gap)) => Ok((pc, false, Some(gap))),
+            Err(Off::Gap(at_least)) => Err(GeomError::RailOff {
+                edge: self.edge(),
+                face,
+                reach,
+                at_least,
+            }),
+            Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
+            Err(Off::Stopped) => Err(GeomError::Stopped),
+        }
+    }
+
+    /// An analytic rail's pcurve on its support `s` (row `EC2c`): the closed form of `curve`
+    /// where it holds, else its projection onto the support with its certified gap
+    /// ([`projected`]). The traced rail is no pcurve of `curve`: the two are parametrised
+    /// apart between the trace's nodes, so the traced bound says nothing of `|S(p(t)) -
+    /// C(t)|`. The claim is geometric (the rail lies on its support within the traced bound
+    /// plus the tolerance), and the projection is the pcurve that makes it a same-parameter
+    /// one.
+    fn on_support_exact(
+        &self,
+        s: &Support,
+        face: FaceId,
+        curve: &Curve,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
+        budget.charge(1)?;
+        if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
+            return Ok((pc, true, Some(0.0)));
+        }
+        let reach = self.run.bound() + self.tol;
+        let ask = Projected {
+            res: self.res,
+            tol: self.tol,
+            reach,
+        };
+        let got = projected(curve, s.surface(), over, ask, budget, self.stop);
+        self.placed(face, reach, got)
     }
 
     fn on_round(
@@ -982,7 +1102,7 @@ impl Ctx<'_> {
             budget.charge(1)?;
             let on_blend = self.pcurve(&curve, &surface, over)?;
             let (on_support, closed_form, bound) =
-                self.on_support(s, &curve, over, Some(self.run.bound()), budget)?;
+                self.on_support_exact(s, face, &curve, over, budget)?;
             rails.push(FaceRail {
                 face,
                 curve,
@@ -1117,7 +1237,7 @@ impl Ctx<'_> {
             let curve = analytic_rail(self.run, s, over, self.tol).ok_or(orient)?;
             let on_blend = self.pcurve(&curve, &surface, over)?;
             let (on_support, closed_form, bound) =
-                self.on_support(s, &curve, over, Some(self.run.bound()), budget)?;
+                self.on_support_exact(s, face, &curve, over, budget)?;
             rails.push(FaceRail {
                 face,
                 curve,
@@ -1731,7 +1851,7 @@ impl Ctx<'_> {
                 Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?,
             );
             let (on_support, closed_form, bound) =
-                self.on_support(s, &curve, over, traced, budget)?;
+                self.on_support(s, face, &curve, over, traced, budget)?;
             rails.push(FaceRail {
                 face,
                 curve,
@@ -1863,6 +1983,94 @@ fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Cur
     let d = (b - a) * (1.0 / over.length());
     let curve = Curve::Line(Line::new(a - d * over.min(), d).ok()?);
     holds(&curve).then_some(curve)
+}
+
+/// What [`projected`] is asked: the resolution, the tolerance under which no bound need be
+/// recorded, and the reach the rail must lie within.
+#[derive(Debug, Clone, Copy)]
+struct Projected {
+    res: Resolution,
+    tol: f64,
+    reach: f64,
+}
+
+/// Why [`projected`] gives no pcurve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Off {
+    /// The gap is not proved within the reach: the certified lower bound reached, where
+    /// the search gave one (`None` where the projection itself refused).
+    Gap(Option<f64>),
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The search was stopped.
+    Stopped,
+}
+
+/// The pcurve of `curve`'s closest-point projection onto `surface` over `over`
+/// ([`pcurve_of_projection`]; the pin drops the rail onto its face the same way,
+/// `SmSurface::DropCurve`) and a certified upper bound on its same-parameter gap
+/// `|S(p(t)) - C(t)|` ([`pcurve_edge_gap`]), proved within `ask.reach`. The gap is first
+/// asked against `ask.tol`, so a rail on its support within the tolerance records no more
+/// than the tolerance; only past it is it asked against the reach.
+fn projected(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    ask: Projected,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Curve2, f64), Off> {
+    let Projected { res, tol, reach } = ask;
+    let pc = pcurve_of_projection(curve, surface, over, res, Length::from_mm(reach))
+        .map_err(|_| Off::Gap(None))?;
+    let gap = within(surface, &pc, curve, over, [tol, reach], budget, stop)?.1;
+    Ok((pc, gap))
+}
+
+/// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface`
+/// ([`pcurve_edge_gap`]), asked against each allowance in turn: the first proved within
+/// one records that allowance (a gap proved within it is within it, whatever the bracket's
+/// upper end), past the first the bracket's upper end.
+fn within<'a>(
+    surface: &Surface,
+    pc: &'a Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    allowances: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(&'a Curve2, f64), Off> {
+    let mut lower = None;
+    for (k, allowance) in allowances.into_iter().enumerate() {
+        match pcurve_edge_gap(
+            surface,
+            pc,
+            curve,
+            &over,
+            Aim::Against(allowance),
+            budget,
+            stop,
+        ) {
+            Ok(b) if b.exceeds(allowance) == Some(false) => {
+                return Ok((pc, if k == 0 { allowance } else { b.upper() }));
+            }
+            Ok(b)
+            | Err(GapError::Undecided {
+                reached: b,
+                why: Short::Precision | Short::Defect(_),
+            }) => lower = Some(b.lower()),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(Off::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(Off::Stopped),
+            Err(_) => return Err(Off::Gap(None)),
+        }
+    }
+    Err(Off::Gap(lower))
 }
 
 /// Whether `blend` is a rolling ball whose radius varies (row `BL56c`).
@@ -2031,4 +2239,66 @@ fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Off, Projected, projected};
+    use scx_curve::{Circle, Curve};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Cylinder, Surface};
+
+    const TOL: f64 = 1e-5;
+    const REACH: f64 = 1e-4;
+
+    fn cylinder() -> Surface {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        Surface::Cylinder(Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap())
+    }
+
+    /// A circle of radius `r` at height 2 about an axis parallel to the cylinder's, moved
+    /// `shift` along x.
+    fn rail(r: f64, shift: f64) -> Curve {
+        let frame = Frame::new(Point3::new(shift, 0.0, 2.0), Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+    }
+
+    fn ask(rail: &Curve) -> Result<f64, Off> {
+        let over = Extent1d::new(0.0, 3.0).unwrap();
+        let ask = Projected {
+            res: Resolution::DEFAULT,
+            tol: TOL,
+            reach: REACH,
+        };
+        let mut budget = Budget::new(10_000_000);
+        projected(rail, &cylinder(), over, ask, &mut budget, &Stop::new()).map(|(_, gap)| gap)
+    }
+
+    #[test]
+    fn a_rail_off_its_cylinder_within_the_reach_records_its_certified_gap() {
+        // a parallel 3e-5 outside the cylinder: no closed form at the approximation
+        // tolerance, and the projection's gap is the 3e-5 exactly
+        let gap = ask(&rail(5.0 + 3e-5, 0.0)).unwrap();
+        assert!((3e-5..=REACH).contains(&gap), "{gap}");
+        // within the tolerance it records no more than the tolerance
+        let gap = ask(&rail(5.0 + 1e-6, 0.0)).unwrap();
+        assert!((1e-6..=TOL).contains(&gap), "{gap}");
+    }
+
+    #[test]
+    fn a_rail_past_its_reach_is_refused() {
+        // radially 1e-3 off: the projection's own samples refuse it
+        assert_eq!(ask(&rail(5.0 + 1e-3, 0.0)), Err(Off::Gap(None)));
+        // moved 2e-4 off the axis the circle stands off the cylinder by up to 2e-4: refused,
+        // by the samples or with a certified gap past the reach
+        let refused = ask(&rail(5.0, 2e-4));
+        assert!(
+            matches!(refused, Err(Off::Gap(g)) if g.is_none_or(|g| g > REACH)),
+            "{refused:?}"
+        );
+    }
 }
