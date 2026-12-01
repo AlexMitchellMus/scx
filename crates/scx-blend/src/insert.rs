@@ -77,7 +77,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::UvDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -224,6 +224,15 @@ pub enum InsertError {
         chain: usize,
         /// Why.
         cause: CreaseError,
+    },
+    /// The NURBS faces at a corner proved planes along NURBS lines (row `BL60`) were refused
+    /// their planes (a replacement the local operation does not support answers the corner's
+    /// [`InsertError::ViaSetback`] instead).
+    Flatten {
+        /// The corner's vertex (the first such corner, in plan order).
+        vertex: VertexId,
+        /// Why.
+        cause: scx_local::LocalError,
     },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
@@ -447,6 +456,7 @@ impl InsertError {
             Self::Geom { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
+            Self::Flatten { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -469,6 +479,7 @@ impl InsertError {
             Self::Overflow(_) => "blend_overflow",
             Self::Unrolled { .. } => "blend_unrolled",
             Self::Crease { .. } => "blend_crease",
+            Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
             Self::RailsCross { .. } => "blend_rails_cross",
             Self::Crowded { .. } => "blend_crowded",
@@ -584,6 +595,10 @@ impl fmt::Display for InsertError {
             Self::Crease { chain, cause } => {
                 write!(f, "chain {chain}'s crease trim: {cause} (row BL36c)")
             }
+            Self::Flatten { vertex, cause } => write!(
+                f,
+                "the NURBS planes at the corner at {vertex:?} are not put on their planes: {cause} (row BL60)"
+            ),
             Self::Unbounded { edge, face } => write!(
                 f,
                 "the rail of edge {edge:?} on face {face:?} has no certified bound"
@@ -707,7 +722,9 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Crowded`], and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
 ///   [`GeomError::RibNeedsGeneral`] or [`GeomError::RibTrace`]. A pass with a round ending
 ///   on two end faces (row `BL14h`) that cannot finish answers that corner's
-///   [`InsertError::ViaSetback`] ([`SetbackWhy::Crowded`]), as before the row.
+///   [`InsertError::ViaSetback`] ([`SetbackWhy::Crowded`]), as before the row. A corner
+///   on NURBS planes put on their planes (row `BL60`) whose flat pass is refused, or whose
+///   flat corner does not close, answers its [`SetbackWhy::NotPlanar`], as before the row.
 /// - [`InsertError::Plan`] and [`InsertError::Geom`] for the plan's and the faces' causes;
 ///   [`InsertError::Fill`] for a setback corner's hole or fill refused other than by name;
 ///   [`InsertError::Unbounded`] for a rail with no certified bound.
@@ -900,6 +917,49 @@ fn blend_once(
     let mut budget = cx.budget();
     let plan = plan(body, asks, tolerance, &mut budget, cx.stop).map_err(InsertError::Plan)?;
     let routes = route(body, &plan, asks, opts);
+    // row BL60: corners refused NotPlanar only because their supports are NURBS planes along
+    // NURBS lines are blended on the body with those faces put on their planes; the faces
+    // stay NURBS planes no more, so the second call finds none
+    let with = crate::flat::corner_flats(body, &plan, &routes, &mut budget, cx)?;
+    let first_flat = plan.corners().iter().zip(&routes).find_map(|(c, (_, r))| {
+        matches!(
+            r,
+            CornerRoute::ViaSetback {
+                why: SetbackWhy::NotPlanar,
+                ..
+            }
+        )
+        .then(|| c.vertex())
+    });
+    // a flattened pass that cannot finish (a refusal, or a corner of the flat body that
+    // does not close) leaves the corners to the path before the row: they answer the
+    // NotPlanar refusal they had; a spent budget or a stop is answered as it is
+    if let Some(vertex) = first_flat
+        && !with.is_empty()
+    {
+        let flat = match crate::flat::flatten(body, &with, tolerance.mm(), cx) {
+            Ok(flat) => flat,
+            Err(cause) if cause.kind() == ErrorKind::Unsupported => None,
+            Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
+        };
+        if let Some((flat, first)) = flat {
+            match blend_once(&flat, asks, opts, cx) {
+                Ok(Blended { done, made, fills }) => {
+                    let changes = first.then(done.changes, &done.body, |o| o);
+                    let report = reported(&done.body, budget.used() + done.report.work);
+                    return Ok(Blended {
+                        done: Done::new(done.body, changes, report),
+                        made,
+                        fills,
+                    });
+                }
+                Err(e)
+                    if e.kind() == ErrorKind::Unsupported
+                        || matches!(e, InsertError::CornerSolve { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
     if !routes
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -1116,6 +1176,17 @@ fn once(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+    // a concave chain along a plane's whole boundary on a cylinder, ending where the
+    // cylinder runs on into rounds at a rim (research 80 `BL15r`): built whole, where the
+    // routed path refuses its ends
+    if routes
+        .iter()
+        .any(|(_, r)| matches!(r, CornerRoute::Unsupported { .. }))
+        && let Some(made) = crate::rollover::concave(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
+    }
     refuse_corners(body, plan, asks, opts, routes)?;
     let two = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
         let end = CornerEvent::End(EndKind::OnEndFace);
@@ -1986,6 +2057,7 @@ impl Insert<'_> {
                 }
                 let over = r.over();
                 let bound = match backward_of(f) {
+                    _ if f.far_sampled() => far_sampled_bound(r.bound()),
                     Some(back) => backward_bound(r.bound(), back),
                     None => use_bound(r.bound(), tol),
                 }
@@ -4505,6 +4577,21 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
             method: Method::Krawczyk,
             reads: Reads::NONE,
         }),
+    })))
+}
+
+/// The recorded accuracy of a use on a far net whose certificate stopped at the bisection
+/// floor (row `MR1z`): `sampled` is what the net's samples and the trace measured, not a bound,
+/// so the record is [`Basis::Sampled`], kept even within the tolerance so the body says
+/// what it owes.
+fn far_sampled_bound(sampled: Option<f64>) -> Result<Option<Arc<Recorded>>, Uncertified> {
+    let s = sampled.ok_or(Uncertified)?;
+    let acc = Accuracy::new(Length::from_mm(s.max(f64::EPSILON))).ok_or(Uncertified)?;
+    Ok(Some(Arc::new(Recorded {
+        acc,
+        basis: Basis::Sampled {
+            owed: Owed::FarNetSpan,
+        },
     })))
 }
 

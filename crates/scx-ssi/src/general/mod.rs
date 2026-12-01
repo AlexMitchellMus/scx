@@ -52,6 +52,7 @@ mod pieces;
 mod shared;
 mod solve;
 mod traced;
+mod tube;
 mod valley;
 mod zeros;
 
@@ -145,6 +146,38 @@ fn intersect_here(
     {
         return Err(SsiError::Procedural { operand });
     }
+    // A ring torus and a cylinder on parallel axes: the closed form, split at its tangent
+    // nodes (80 BL15s as built). Where the curves meet no tangency the general method
+    // answers first, with far fewer vertices, and the closed form only where it refuses
+    // (80 BL15s-perf as built).
+    let bar = within.mm().min(res.approx().mm());
+    let closed = || tube::parallel(a, ae, b, be, res.approx().mm(), bar);
+    match tube::tangent(a, b, res.approx().mm(), bar) {
+        Some(true) => match closed() {
+            Some(t) => Ok(t),
+            None => traced_here(a, ae, b, be, acc, res, within, budget, stop),
+        },
+        Some(false) => match traced_here(a, ae, b, be, acc, res, within, budget, stop) {
+            Err(e) if !matches!(e, SsiError::Stopped) => closed().ok_or(e),
+            other => other,
+        },
+        None => traced_here(a, ae, b, be, acc, res, within, budget, stop),
+    }
+}
+
+/// [`intersect_here`] by the general method: the field path, shared rims, or the survey's
+/// plans traced.
+fn traced_here(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
     // NURBS against NURBS is marched in one order of the operands, so that either order
     // gives the same bits; the field path is symmetric by its own choice of side.
     let swap = field::field_side([a, b], [ae, be]).is_none() && key(b, be) < key(a, ae);

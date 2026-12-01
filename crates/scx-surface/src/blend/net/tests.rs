@@ -596,3 +596,73 @@ fn a_blend_face_answers_as_its_net() {
     assert_eq!(Ok(got), gap(&nurbs));
     assert!(got.upper() <= bound + 1e-7, "{got:?} against {bound:e}");
 }
+
+// ---- placement (row MR1z) --------------------------------------------------------------------
+
+/// [`rim`] moved by `d`: the plane, the bore and the spine's circle carried along, the rails
+/// in the supports' own parameters unchanged.
+fn rim_at(d: Vec3, section: Section) -> Blend {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let axis = Point3::new(15.0, 15.0, 0.0) + d;
+    let bore = Surface::Cylinder(Cylinder::new(frame(axis, z), mm(5.0), Sense::Reversed).unwrap());
+    let top = plane(Point3::new(15.0, 15.0, 10.0) + d, z);
+    let spine = Curve::Circle(
+        Circle::new(
+            frame(Point3::new(15.0, 15.0, 9.7) + d, z),
+            mm(5.3),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(top),
+                Side::Back,
+                Curve2::Circle(Circle2::new(Frame2::WORLD, mm(5.0), Sense::Forward).unwrap()),
+            ),
+            Support::new(
+                Arc::new(bore),
+                Side::Back,
+                Curve2::Line(Line2::new(Point2::new(0.0, -9.7), Vec2::new(5.0, 0.0)).unwrap()),
+            ),
+        ],
+        spine,
+        Size::Constant(mm(0.3)),
+        section,
+    )
+    .unwrap()
+}
+
+/// Truth row (MR1z): a net's certificate does not depend on where the blend stands. The
+/// rim's round, an arc and a G2 section, is certified a million out as it is in place, within
+/// the same tolerance: each knot's exact control points are enclosed about its own station's
+/// centre, so no weight's enclosure is multiplied by the distance from the origin.
+#[test]
+fn a_far_nets_certificate_is_its_certificate_in_place() {
+    let far = Vec3::new(1.0e6, -1.0e6, 1.0e6);
+    let cases = [(Section::Circle, 1e-6), (g(SmoothOrder::G2), 1e-5)];
+    for (section, tol) in cases {
+        let mut spans = Vec::new();
+        for d in [Vec3::new(0.0, 0.0, 0.0), far] {
+            let n = net(&rim_at(d, section), run(0.3, 0.8), tol);
+            assert_eq!(n.undecided(), None, "{section:?} at {d:?}: {:?}", n.spans());
+            assert!(n.bound().is_some_and(|b| b <= tol), "{section:?} at {d:?}");
+            let o = Vec2::new(15.0 + d.x, 15.0 + d.y);
+            // the arc's net lies on the torus; the G2 section is not a circle
+            let on_torus = if matches!(section, Section::Circle) {
+                grid(&n, 4)
+            } else {
+                Vec::new()
+            };
+            for (p, bound) in on_torus {
+                let rho = Vec2::new(p.x - o.x, p.y - o.y).length();
+                let gap = (Vec2::new(rho - 5.3, p.z - d.z - 9.7).length() - 0.3).abs();
+                // the point's own rounding at its distance, and the bound
+                assert!(gap <= bound + 1e-9, "{gap} > {bound} at {p:?}");
+            }
+            spans.push(n.spans().len());
+        }
+        eprintln!("MR1Z spans {section:?}: {spans:?}");
+    }
+}
