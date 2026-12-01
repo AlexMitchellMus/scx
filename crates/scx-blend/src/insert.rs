@@ -94,7 +94,7 @@ use scx_surface::{
     curve_curve_gap, pcurve_of, spline_pcurve,
 };
 
-use crate::corner::{self, At, Cap, CornerFace, SidesFrom};
+use crate::corner::{self, At, Cap, CornerFace, SidesFrom, SpokeKind};
 use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, setback_fill};
 use crate::geom::chain_faces;
@@ -1331,6 +1331,7 @@ fn once_routed(
         handed: Vec::new(),
         stop: cx.stop,
     };
+    ins.whole_spokes()?;
     ins.all(
         &all,
         &blends_of,
@@ -1370,6 +1371,22 @@ fn refuse_corners(
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         match route {
             CornerRoute::Built(_) => {}
+            // two rounds that would end apart but for their size (row BL38c): a support's
+            // edge ends short of a foot, so the size is named with the largest that builds
+            CornerRoute::ViaSetback {
+                why: SetbackWhy::Crowded,
+                ..
+            } if c.kind() == CornerKind::Turn
+                && let Some((edge, k)) = crate::free_cap::two_caps_room(body, plan, *vertex)
+                && let Some(fits) = corner::planned_of(plan, edge)
+                    .and_then(|p| asks.get(p.ask()))
+                    .and_then(|a| corner::scaled_size(a.size, k)) =>
+            {
+                return Err(InsertError::TooLarge {
+                    edge,
+                    fits: fits.scale().mm(),
+                });
+            }
             CornerRoute::ViaSetback { .. }
                 if matches!(
                     c.kind(),
@@ -2471,7 +2488,36 @@ impl Insert<'_> {
         })?;
         let mut pieces = vec![(rib, rib_geom.ends, on_cap, over)];
         for s in &cap.spokes {
-            let two = s.split && twin(s.next);
+            // the whole edge is the spoke (row BL38c): it leaves its support's loop, where
+            // the rail now ends on its far vertex, and bounds the cap beside its other face
+            if s.kind == SpokeKind::Whole {
+                let geom = self
+                    .draft
+                    .edge(s.next)
+                    .ok_or_else(|| bad.clone())?
+                    .geometry()
+                    .clone();
+                let EdgeShape::Curve { curve, interval } = &geom.shape else {
+                    return Err(bad);
+                };
+                let on_cap = pcurve_of(curve, plane, *interval, self.res)
+                    .map_err(|_| InsertError::Loop { face: s.face })?;
+                let next = s.next;
+                let left = self.draft.edit_face(s.face, |rec| {
+                    let before: usize = rec.loops.iter().map(|l| l.uses.len()).sum();
+                    for l in &mut rec.loops {
+                        l.uses.retain(|u| u.edge != next);
+                    }
+                    before - rec.loops.iter().map(|l| l.uses.len()).sum::<usize>()
+                });
+                if left != Some(1) {
+                    return Err(InsertError::Loop { face: s.face });
+                }
+                pieces.push((s.next, geom.ends, on_cap, *interval));
+                faces.push(s.face);
+                continue;
+            }
+            let two = s.kind == SpokeKind::Split && twin(s.next);
             if two && let Some(&(.., id, p)) = shared.iter().find(|m| (m.0, m.1) == (v, s.next)) {
                 let at = self
                     .verts
@@ -2512,7 +2558,7 @@ impl Insert<'_> {
                 edges.push(id);
                 continue;
             }
-            let host = if s.split {
+            let host = if s.kind == SpokeKind::Split {
                 self.reend(s.next, v, v, budget)?;
                 let other = self
                     .draft
@@ -2724,6 +2770,42 @@ impl Insert<'_> {
         ))?;
         self.draft.derive(id, Origin::Vertex(v))?;
         faces.extend([id, f]);
+        Ok(())
+    }
+
+    /// Each cap's whole-edge spoke's far vertex (row `BL38c`) as a vertex made at the cap's
+    /// corner on its support, before any rail is made: the rail on that support ends there
+    /// ([`Insert::vertex_at`]), and so does the cap's rib.
+    fn whole_spokes(&mut self) -> Result<(), InsertError> {
+        for cap in self.caps {
+            for s in cap.spokes.iter().filter(|s| s.kind == SpokeKind::Whole) {
+                let bad = InsertError::Rib { vertex: cap.vertex };
+                let [a, b] = self
+                    .draft
+                    .edge(s.next)
+                    .map(scx_brep::Edge::ends)
+                    .ok_or_else(|| bad.clone())?;
+                let far = if a == cap.vertex { b } else { a };
+                let point = self
+                    .draft
+                    .vertex(far)
+                    .map(scx_brep::Vertex::point)
+                    .ok_or_else(|| bad.clone())?;
+                if far == cap.vertex || !((point - s.foot).length() <= self.reach) {
+                    return Err(bad);
+                }
+                match self.verts.iter_mut().find(|n| n.id == far) {
+                    Some(n) if !n.faces.contains(&s.face) => n.faces.push(s.face),
+                    Some(_) => {}
+                    None => self.verts.push(NewVertex {
+                        at: cap.vertex,
+                        id: far,
+                        point,
+                        faces: vec![s.face],
+                    }),
+                }
+            }
+        }
         Ok(())
     }
 
