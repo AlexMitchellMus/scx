@@ -60,6 +60,7 @@ use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{fail, reference};
 use crate::kronrod::Meter;
 use crate::patch::{self, P3, PatchFail};
+use crate::rechart;
 use crate::sign_memo;
 use crate::tseries::{LEN, SMALL, SMALL_TOP, Ser, len};
 
@@ -500,8 +501,10 @@ fn reduce(x: f64, period: Option<f64>) -> f64 {
 struct Set<'a> {
     faces: Vec<FaceData<'a>>,
     z0: f64,
-    /// The caps' bound.
+    /// The caps' bound, and the weighted values of the faces taken whole ([`rechart`]).
     caps: Ivl,
+    /// Whether any face was taken whole.
+    recharted: bool,
 }
 
 /// The faces of `shell` with their weights: `+1` for a back side, `-1` for a front side, a
@@ -1901,20 +1904,33 @@ fn caps_bound(perimeter: Ivl, reach_all: f64) -> Ivl {
     }
 }
 
-/// The set of weighted faces, walked: nothing is charged.
-fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets) -> Result<Set<'a>, MassError> {
+/// The set of weighted faces, walked: nothing is charged. With `rechart`, the faces
+/// [`rechart`] takes are taken whole.
+fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets, rechart: bool) -> Result<Set<'a>, MassError> {
     balanced(faces)?;
     refuse_procedural(faces, nets)?;
     let z0 = set_z0(set_box(faces)?);
     let mut data = Vec::new();
     let mut perimeter = Ivl::from(0.0);
     let mut reach_all = 0.0_f64;
+    let mut whole = Ivl::from(0.0);
+    let mut recharted = false;
     for &(f, w) in faces {
         let (pieces, strips, per) = walk(f, z0)?;
         perimeter = perimeter + per * Ivl::from(w.abs());
         for s in &strips {
             reach_all = reach_all.max(s.reach);
         }
+        // A face the closed form takes whole: its value, and no cells. Its walk still
+        // runs (its refusals stand) and its corners stay in the caps.
+        let (pieces, strips) = match rechart.then(|| rechart::value(f, z0)).flatten() {
+            Some(v) => {
+                whole = whole + v * Ivl::from(w);
+                recharted = true;
+                (Vec::new(), Vec::new())
+            }
+            None => (pieces, strips),
+        };
         // The base: the lowest sampled v.
         let base = lowest_v(&pieces);
         let base = if base.is_finite() { base } else { 0.0 };
@@ -1931,7 +1947,8 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets) -> Result<Set<'a>, MassErr
     Ok(Set {
         faces: data,
         z0,
-        caps: caps_bound(perimeter, reach_all),
+        caps: caps_bound(perimeter, reach_all) + whole,
+        recharted,
     })
 }
 
@@ -1939,8 +1956,35 @@ fn engine<'a, 'm>(
     faces: &[(Face<'a>, f64)],
     meter: Meter<'m>,
     nets: Nets,
+    rechart: bool,
 ) -> Result<Engine<'a, 'm>, MassError> {
-    build(prepare(faces, nets)?, meter)
+    build(prepare(faces, nets, rechart)?, meter)
+}
+
+/// Refines the weighted faces' enclosure until `done`, the faces [`rechart`] takes taken
+/// whole. When that stops short of `done` (a thin body, whose closed forms' pads are wider
+/// than it), the cells alone run too and the two enclosures, both true, are intersected:
+/// the result is never less certain than the cells' alone.
+fn settle(
+    faces: &[(Face<'_>, f64)],
+    budget: &mut Budget,
+    stop: &Stop,
+    nets: Nets,
+    done: impl Fn(Ivl) -> bool,
+) -> Result<(Ivl, Settle, usize), MassError> {
+    let (v, settle, cells, recharted) = {
+        let mut e = engine(faces, Meter::new(budget, stop), nets, true)?;
+        let (v, settle) = e.run(&done)?;
+        (v, settle, e.cells.len(), e.set.recharted)
+    };
+    if done(v) || !recharted {
+        return Ok((v, settle, cells));
+    }
+    let mut e = engine(faces, Meter::new(budget, stop), nets, false)?;
+    let (w, settle) = e.run(&done)?;
+    let both = Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
+    let settle = if done(both) { Settle::Reached } else { settle };
+    Ok((both, settle, cells + e.cells.len()))
 }
 
 /// The engine over a prepared set, its start's cells laid and charged.
@@ -2302,6 +2346,7 @@ fn change_set<'a>(
         faces: data,
         z0,
         caps: caps_bound(perimeter, reach_all),
+        recharted: false,
     }))
 }
 
@@ -2417,13 +2462,12 @@ fn enclose(
     stop: &Stop,
     nets: Nets,
 ) -> Result<VolumeEnclosure, MassError> {
-    let mut e = engine(faces, Meter::new(budget, stop), nets)?;
-    let (v, settle) = e.run(|x| x.hi - x.lo <= width)?;
+    let (v, settle, cells) = settle(faces, budget, stop, nets, |x| x.hi - x.lo <= width)?;
     Ok(VolumeEnclosure {
         lo: v.lo,
         hi: v.hi,
         settle,
-        cells: e.cells.len(),
+        cells,
     })
 }
 
@@ -2437,8 +2481,7 @@ fn sign_of(
     if faces.is_empty() {
         return Ok(SignedVolume::ZERO);
     }
-    let mut e = engine(faces, Meter::new(budget, stop), nets)?;
-    let (v, _) = e.run(|x| x.lo > 0.0 || x.hi < 0.0)?;
+    let (v, _, _) = settle(faces, budget, stop, nets, |x| x.lo > 0.0 || x.hi < 0.0)?;
     SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(MassUnsupported::SignUndecided {
         shell,
     }))
@@ -2639,8 +2682,7 @@ pub fn net_volume_certified(
         budget,
         stop,
         |budget| {
-            let mut e = engine(&faces, Meter::new(budget, stop), Nets::Read)?;
-            let (v, _) = e.run(|x| firm(x, CERTIFIED))?;
+            let (v, _, _) = settle(&faces, budget, stop, Nets::Read, |x| firm(x, CERTIFIED))?;
             SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(
                 MassUnsupported::SignUndecided { shell },
             ))
@@ -3033,6 +3075,7 @@ mod tests {
                 }],
                 z0,
                 caps: Ivl::from(0.0),
+                recharted: false,
             },
             meter: Meter::new(&mut budget, &stop),
             cells: Vec::new(),

@@ -403,11 +403,8 @@ fn poles_cases(strict: bool) {
     log.expect(&[], strict);
 }
 
-#[test]
-fn a_box_face_beside_a_spheres_poles_cuts_its_cap() {
-    poles_cases(false);
-}
-
+/// Strict only: no defect is left, so the strict run asserts all a lenient twin did (the
+/// lenient twin was dropped, research 87 QK6).
 #[test]
 fn a_box_face_beside_a_spheres_poles_cuts_its_cap_whole() {
     poles_cases(true);
