@@ -5,8 +5,8 @@
 # pin truth 64
 # scx refused 1
 # scx refused-as-truth 14
-# scx truth 69
-# scx unsupported 14
+# scx truth 75
+# scx unsupported 8
 block-shell-in-2-open-top truth=vol scx=truth pin=truth
 block-shell-in-2-closed truth=vol scx=truth pin=truth
 block-shell-out-1-open-top truth=vol scx=truth pin=truth
@@ -71,12 +71,12 @@ hostile-offset-faces-2e6 truth=exact scx=truth pin=refused:Argument
 hostile-thicken-2e6 truth=refuse scx=refused:NotSheet pin=refused:Argument
 hostile-offset-sheet-2e6 truth=exact scx=truth pin=refused:Argument
 hostile-thicken-a-solid truth=refuse scx=refused:NotSheet pin=refused:Argument
-wr657-two-chamfers-shell--1-open-x30 truth=vol scx=unsupported:Unsupported.TopologyChanges pin=differs:2.4e-2
-wr657-two-chamfers-shell--1-open-y0 truth=vol scx=unsupported:Unsupported.TopologyChanges pin=differs:6.7e-3
-wr657-two-chamfers-shell-1-open-y0 truth=vol scx=unsupported:Unsupported.TopologyChanges pin=differs:8.1e-3
-wr657-two-chamfers-shell-1-open-chamfer0 truth=vol scx=unsupported:Unsupported.TopologyChanges pin=input:0 faces for Plane([0.7071067811865475, 0.0, 0.7071067811865475], 26.870057685088803)
-wr657-two-chamfers-shell-1-open-chamfer9 truth=vol scx=unsupported:Unsupported.TopologyChanges pin=input:0 faces for Plane([0.0, -0.7071067811865475, 0.7071067811865475], 5.65685424949238)
-wr657-two-chamfers-shell-1-open-x30 truth=vol scx=unsupported:Unsupported.TopologyChanges pin=differs:2.6e-2
+wr657-two-chamfers-shell--1-open-x30 truth=vol scx=truth pin=differs:2.4e-2
+wr657-two-chamfers-shell--1-open-y0 truth=vol scx=truth pin=differs:6.7e-3
+wr657-two-chamfers-shell-1-open-y0 truth=vol scx=truth pin=differs:8.1e-3
+wr657-two-chamfers-shell-1-open-chamfer0 truth=vol scx=truth pin=input:0 faces for Plane([0.7071067811865475, 0.0, 0.7071067811865475], 26.870057685088803)
+wr657-two-chamfers-shell-1-open-chamfer9 truth=vol scx=truth pin=input:0 faces for Plane([0.0, -0.7071067811865475, 0.7071067811865475], 5.65685424949238)
+wr657-two-chamfers-shell-1-open-x30 truth=vol scx=truth pin=differs:2.6e-2
 wr657-three-chamfers-offset-1 truth=vol scx=truth pin=differs:4.9e-3
 wr657-three-chamfers-offset--1 truth=vol scx=truth pin=differs:2.8e-3
 wr657-three-chamfers-shell--1-open-x30 truth=vol scx=truth pin=differs:3.1e-2

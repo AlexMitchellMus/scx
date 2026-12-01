@@ -250,6 +250,16 @@ pub enum RailError {
         /// The span's parameters.
         t: [f64; 2],
     },
+    /// A tangent end's closing piece ([`Blend::tangent_close`]) does not hold its balls
+    /// within the tolerance of tangent to both supports: the end is not where the supports
+    /// meet tangentially, or the gap to it is too long to close straight.
+    Open {
+        /// The piece's parameters, start and end in increasing order.
+        t: [f64; 2],
+        /// The bound on the offset points' distance over the first cell, cut as often as
+        /// allowed, that stays above the tolerance (infinite where it has none).
+        gap: f64,
+    },
 }
 
 impl RailError {
@@ -271,6 +281,7 @@ impl RailError {
             Self::KnotLine { .. } => "rail_knot_line",
             Self::NoSeries { .. } => "rail_no_series",
             Self::Branch { .. } => "rail_branch",
+            Self::Open { .. } => "rail_tangent_open",
         }
     }
 }
@@ -287,6 +298,11 @@ impl fmt::Display for RailError {
             Self::KnotLine { t } => span(f, t, "a NURBS support's knot line is crossed"),
             Self::NoSeries { t } => span(f, t, "the station's series is not enclosed"),
             Self::Branch { t } => span(f, t, "an end's root is not the span's"),
+            Self::Open { t, gap } => span(
+                f,
+                t,
+                &format!("the closing piece's balls stand {gap} off tangent to both supports"),
+            ),
         }
     }
 }

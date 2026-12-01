@@ -1076,6 +1076,7 @@ gap heal.
 | BL8n | blend | Insertion on NURBS supports: pcurves by the fitter, point-in-face reads | BL8c, BL7n; FT5, FT6 | — | Opus |
 | BL9 | blend | Corner step 1 (76) on analytic supports. The total `classify` (exhaustive `match`, `CornerRoute`, reading `fillet_classification`), the shared machinery, End OnEndFace, Join, Turn Mitre and the closed-form plane rounds. The Setback interface is designed from BL21's cases. Every other event is routed `ViaSetback` or, until BL14d lands, `Unsupported` by name | BL8c, BL4, BL21 | — | Opus |
 | BL9n | blend | Turn Mitre and Join on curved supports, where they need the general marcher (76 Q3) | BL9, BL7n | — | Opus |
+| BL9o | blend | Support hand-off at a join: flange-ledge#20 stops at v8 with `blend_rib`, because edge 8's rail on face 3 leaves it across edge 9 (into face 4) before the join, so the join rib's foot on face 4 is not that rail's end. Hand the rail to face 4 at edge 9 first, then end it at the join (80 BL9n as built) | BL9n, BL33b | — | Opus |
 | BL10 | blend | Corner step 2: End RunsOut and AtSmooth | BL9 | — | Opus |
 | BL11 | blend | Corner step 3: Mixed, absorbing the old 3×2 | BL9 | — | Opus |
 | BL12 | blend | Corner step 4: CliffJoin, with the cliff overflow (no flag) | BL9, BL16 | — | Opus |
@@ -1149,6 +1150,11 @@ gap heal.
 | BL56b | blend | Variable-radius law kind named in the API (cross-section or rolling ball); rolling ball refused by name until the envelope exists, then built: ExactRound::Cone for a plane–plane linear law, then the characteristic circle in the net (80 "BL56 as built") | BL56 | — | Opus |
 | SE1 | brep | From research by @N3MI (near-seam fixes in the pin). Seams clear of the operation, as one shared step before per-symptom seam fixes are ported. On each closed analytic face an operation reaches, turn the seam into the widest free gap of the region it touches (exact: a frame rotation about the axis, with a certified angular hull of the loops). The region is the other operand's footprint for a boolean, the band for a blend, and the moved loops for local and offset operations. Turn the seam back on faces whose input seam is still free afterwards, keeping face ids. Step 1: survey the corpus rows with near-seam refusals or defects (booleans 6, step replay 15, defeature 3, fillets 3, cadir 1), with the pin's per-symptom fix for each, and decide the step's API and where it hooks in. Step 2: build it. Then fold the scattered seam predicates and period helpers into one each. Out of scope: closed B-spline faces, a sphere's seam reaching a pole inside the band, and footprints covering the whole turn | — | — | Opus |
 | TG1 | surface | From research by @N3MI (the pin's trim-gap bounds). Measure, don't build yet: a closed-form first try in `pcurve_edge_gap` and `curve_surface_gap` before bisection. Cut the curve, the trim and the net into Bézier pieces at common breakpoints (blossoming in outward-rounded intervals), then bound the gap by the largest numerator coefficient over the smallest denominator coefficient of the composed difference in Bernstein form. Count, over t_booleans and the blend suites, the evaluations it would save and where its bound is looser, plus extraction cost on long trims; adopt only if it is faster and no looser | — | — | Opus |
+| EC1 | correctness | Wrong-body probe from the pin's later fixes: 51 of the fixes the pin made after its pin date (11-26) mended a wrong or invalid body (booleans 8, shell/offset 11, fillet/chamfer 5, sweep/coil/revolve 10, import 7, queries 3, other 7). For each one in an operation scx has, rebuild the shape from its description as our own difftest case and run it in scx. A wrong body goes to the front of the queue; a named refusal or truth is recorded. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). The list is in the coordinator's private notes, not in this repo | — | — | Sonnet probe, Opus fixes |
+| EC2 | correctness | Sampled decisions: list every place scx decides a side, a crossing, a coincidence or a classification from sample points (e.g. `scx-bodyq` side.rs's 7 fractions, `scx-boolean` faceface.rs and imprint.rs's 16, `scx-brep` check/radial.rs's 3, `scx-offset` revolved.rs's 9, `scx-check` cross.rs's 9). For each, say whether the samples only find a candidate that is then proved, or are the decision itself. Make the second kind certified, or refused when unproved, per the 12-01 rule. Also check, in the same pass, every tolerance compared with a quantity of other units (a speed or a squared distance read as a length, the pin's WR-51 and curve-check family). Estimates (mass quadrature, tessellation) are out of scope. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | — | — | Opus |
+| EC3 | tests | Trigger matrix: the recurring edge cases (a notch or hole within 1e-5 of a seam, a pole or apex on a rim, a body far from the origin, faces flush or overlapping by the tolerance, a tangent contact at one point, a feature past an edge's end) as small shapes run through every scx operation, not only the one that reported them, so one operation's fix is guarded in all. Pairs with SE1, whose seam step covers the first case. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | EC1 | — | Sonnet |
+| SW1 | sweep | A rounded sweep path with a straight piece one tolerance long (1e-5) ends in an unnamed `Defect(Finish)`; 1e-7 is refused `Piece` and 1e-3 is truth. Build it to truth or refuse it by name; the ignored twin is in `ec3_matrix.rs`. Found by EC3 (from research by @N3MI). | EC3 | — | Opus |
+| OF16 | offset | Half cone with its apex on the cut plane: shell and `offset_faces` refuse a valid convex body as `Replace`; the countersink cone moved out 3.5 past the well's foot, and the ringed countersink moved ±2, land `TopologyChanges` where OF10 ruled the offset exists. State closed-form truth, then build or refuse by name. Found by EC3 and the OF10 recheck. | OF13 | — | Opus |
 | BO23s | boolean | Survey before building: the 99 t_booleans calls refused as `BooleanUnsupported::Nurbs` (the largest gap outside blends). For each, say where it is refused (SSI on a NURBS pair, a NURBS edge in `given`, imprint, pcurve fit, classify), what it waits on (SM9's general intersector, the fitter, the NURBS ray), and how the pin builds it. Propose build rows ordered by calls each unlocks, with BO23's own steps as the frame; the blend NURBS rows (BL7n) are counted too | BO23 | — | Opus |
 | BL57 | blend | `5300-fillet-tube-rim-as-wide-as-its-wall#3` fails the contract (`Undecided`, a zero-width rim face): drop the zero-width face; write the loop sense right where a rail is a whole circle (80 BL18 note 1's 5 bodies); never return a body that fails the contract (80 "FG1 as built") | FG1 | — | Opus |
 | BL55 | blend | `TooLarge` refused where the pin builds to truth (`every-fillet-after-fillet-front-r3-then-vertical-r2#3`: asks 2, room check says 1.49998): decide by closed form which side is right, then fix the room check after an earlier fillet (80 "FG1 as built") | FG1 | — | Opus |
@@ -8367,6 +8373,500 @@ Row BL54a: chamfers on curved supports take the pin's fixed offsets.
 - An exact spindle torus (the pin's route): scx-surface `Torus` with `minor > major`, `circle_round`'s spindle class, and closed-form pcurves on it; then this face is exact and the fit above is not reached for it.
 - A net face's join whose shared edge runs *with* its rib takes the rib's own pcurve over the edge's interval; where the edge was made by an exact neighbour (a circle in angle, not the net's `v`) the parameters differ. Not reached by any case here; worth a check when nets meet exact rounds more often.
 
+## BL9n as built (12-01)
+
+**Landed (sub-step: the Turn mitre of two chamfers or chords on curved supports).** A chord
+corner of two chamfers or chords at a turn, where a support is not a plane (so the faces are
+nets, not the closed-form chamfer plane), routes `Built(Turn(Mitre))` where the two rails
+beside the sharp edge leave their supports at one point, within the reach the corner step
+allows any rail end (four approximation tolerances and the runs' bound): new module
+`scx-blend/src/turn.rs`, `closes(body, plan, corner)` at the route and
+`net_mitre(...)` at the solve, called from `corner::mitre` after the plane case.
+The mitre is the curve the two nets meet in, traced by `scx_ssi::general::intersect`; the
+branch through the side point is cut where its pcurve on the first net reaches the shared
+rail's `v` row, the four rails are trimmed to its two ends, and both faces end `Rounded` on
+it as their one rib. A refused trace is `InsertError::Mitre { vertex, cause: SsiError }`
+(`blend_mitre`, kind the intersector's: Unsupported, Exhausted or Cancelled), never the
+Defect `blend_corner_solve`. Turns of curved supports that do not close (the pin's
+`FilletXSideFace`), three or more chamfers on curved supports, and round (ball) mitres on
+curved supports stay row BL22b's by name (`blend_corner Turn`). No other file's owner area
+was touched: corner.rs (route condition, `mitre` gains `budget` and `stop`, four
+`CornerError` variants), insert.rs (the `mitre` call and its error mapping, one variant),
+lib.rs (`mod turn`).
+
+**Join seam (scope addition, flange-ledge#20).** Folded in and then dropped at the merge with
+main: row BL33b (80 BL33b as built) had landed the same split in `Insert::crossings`, an open rail at
+a plain join cut where any support edge at the vertex (a seam among them) crosses inside its
+run, and the loop rejoined after the re-ends, one implementation, so BL9n keeps none of its
+own. Measured locally on BL9n's own split before the merge, with the held rib cut applied (not
+committed): vertex 9's boss seam 13 and vertex 10's tube seam 16 split and re-end; the call
+then stops at vertex 8 (`blend_rib`), a different shape: edge 8's rail on face 3 leaves face 3
+across edge 9 (a real edge, faces 3 and 4) before the join, so the join's rib foot on face 4
+is not that rail's end, a support hand-off at a join (overflow's), left open.
+
+**Outcomes.** t_fillets: `3779-chamfer-all-spline-spans#3` goes from `unsupported BL9:
+blend_corner Turn` to `built` (no truth in the corpus; V=5499.580239, the pin's to the
+printed digits; the check and contract pass). `1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5#3`
+moves from `BL9: blend_corner Turn` to `BL16: blend_unrolled Partway` (all four turns now
+mitre; the run overflows, row BL16's). No other outcome changed (table diffed against the
+base run). `fillets_count.txt` re-blessed for the 3779 row; `blend_replay_count.txt`
+unchanged.
+
+| call | pin | before | after |
+| --- | --- | --- | --- |
+| 3779-chamfer-all-spline-spans#3 | built, V 5499.580239 | BL9 blend_corner Turn | built, V 5499.580239 |
+| 1080-...-rim-loop-0-5#3 | built truth | BL9 blend_corner Turn | BL16 blend_unrolled Partway |
+| 1080-...-rim-loop-2#3 | built truth | BL9 Turn | BL9 Turn (two turns close; two runs untraced, overflow's) |
+| 5835-...-rim-0-5-4-edges#3 | built truth | BL9 Turn | BL9 Turn (two of four turns 0.124 mm apart: FilletXSideFace) |
+| 5835-...-rim-2-two-edges#3 | built truth | BL9 Turn | BL9 Turn (run untraced, overflow's) |
+| 5835-...-4-mm-rim-2-2-edges#3 | built truth | BL9 Turn | BL9 Turn (0.31 mm apart: FilletXSideFace) |
+| 851 (plane and cone) | built | BL9 Turn | BL9 Turn (exact faces, not nets: a round mitre's) |
+
+**Pin.** `fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces of the
+cross-section edges are intersected (`srf_srf_intersection`, a marcher with no certificate) at
+the fillets' approximation and angle tolerances, and the curve's end nearer the processed vertex
+across the `FilletXSideFace` edge is the vertex. Kept: the mitre is the two blend surfaces'
+intersection, between the shared-support crossing and the side point. Left: the uncertified
+marcher (the general intersector certifies each branch, and the branch is accepted only with
+`to_intersection` and both `on_surface` bounds within the resolution's approximation, which is
+the face's own tolerance); the `FilletXSideFace` cut (refused at the route, BL22b).
+
+**Proof (Certified).** A procedural blend face evaluates as its net, so a curve certified on
+both nets is certified on both faces. Each net is continued past its rims and ends by
+`NurbsSurface::extended` (each line as its end piece's polynomial; bit for bit the same surface
+inside its domain), so the two ends of the mitre, each on two rails and at a run's end, are no
+corner of both survey boxes at once; on the nets as given the survey refused exactly there
+(`Unresolved` at the corner of 3779, `Uncertified` on the NURBS block). The two boxes take
+different pads (a quarter and three eighths of `v`, an eighth of that of `u`) so their rims do
+not cross the mitre at one point either. The rib is the branch's arc from the side point to the
+shared row, inside both domains. Certificates: 3779's branch is accepted, so within the 5e-6 approximation;
+the NURBS block `to_intersection` 2e-12 to 5e-12, `on_surface` under 1.1e-12.
+
+**Decision (proposed ruling).** Mitre of two nets by the general intersector over the
+extended nets, cut at the shared row. For: it is the pin's method (surface-surface
+intersection of the two blends) with a certificate the pin lacks; one implementation for every
+net pair; the rails, the nets' `v` rims, need no separate rail-net search. Against: the pads
+are a fixed fraction, not derived (a branch leaving through the padded region is cut, never
+used, but a very short side arc could leave the survey near a pad corner again: refused by
+name, not wrong); the side and shared ends come from foot inversions within reach, as in
+BL7n. Adversarial check: a turn whose side rails leave apart is refused at the route (gap
+test) and again at the solve (`Apart`); a branch whose ends do not sit on both shared rails
+within reach is skipped, so an unrelated branch of the two nets cannot be taken as the rib;
+an uncertified branch is refused, never used.
+
+**Tests.** `scx-blend/tests/turn_nets.rs`
+(`two_chamfers_on_nurbs_supports_mitre_as_on_the_planes`): the 10 mm block with its top and
+two sides as their exact NURBS images, two equal chamfers d in {0.5, 1, 2.5} at the turn:
+sound, volume `1000 - (10 d^2 - d^3/3)` within 1e-6 relative, and the mitre's two ends at
+`(10-d, 10-d, 10)` and `(10, 10, 10-d)`. No test removed or weakened.
+
+**Sources.** The pin (`fillet_geom/p4.rs` Nx2 fillet-by-fillet vertex, `srf_srf_intersection`);
+80 BL7n as built (the plane mitre and its reach); `scx_ssi::general` (research 62, its
+certificate); Várady et al. on vertex blends (consulted for the turn's taxonomy);
+Hoschek-Lasser on surface-surface intersection by marching; Piegl-Tiller (end-piece extension of
+B-spline curves and surfaces).
+
+**Work counts** (throwaway counters, t_fillets and blend replay, removed before commit). The
+curved-turn route's `closes` runs 19 times and `net_mitre` 4, both only on turns that were
+refused before (`curved()` is lazy, so plane turns do no new work). bbench fillet and chamfer:
+chamfer 27 built, fillet 32 built and 6 refused, before and after, the same calls.
+
+**Open.** The non-closing curved turn (`FilletXSideFace`: one face cut by the other's side
+face; 5835 rim-0-5 and 4 mm), three or more chamfers on curved supports, and the ball/round
+mitre on curved supports stay BL22b's. 1080 loop-2 and 5835 rim-2 wait on their runs (overflow). A join where a rail leaves its
+support across a real edge before the join's section (flange-ledge#20 vertex 8) is open.
+## BL36d as built (12-01)
+
+**Outcome: the straight-edge sub-group, built where certified.**
+- t_fillets: 6 calls the pin builds to truth now build to truth: 1080-chamfer-runs-into-openings-cut-by-them#3 (was `Section`), 12342-round-wall-edge-r5-past-the-wall-refused#0 (`NotStrip`), 324-fillet-over-hole-cut-by-overlong-cylinder#3 and 324-fillet-over-hole-overlap#3 (`NotStrip`), 4055-chamfer-bar-edge-over-joined-pin#3 (`Section`), every-chamfer-pocket-rim-5-5-past-the-floor#3 (`Section`).
+- The replay: the 3 `issue_2845_stepped_wall` rows (`the_wall_alone_past_its_width_is_trimmed_at_its_crease#r{4.5,5,6}`, `NotStrip`) build to truth.
+- Every other call stays refused by name, under a more exact name where the crease path reached further. No wrong body. No other row changed outcome or work count.
+
+### What the pin does
+The rows here are `Overflow::Off` plans: the round is wider than a face it rolls on, so the trace starts outside and the chain has no trace. The analytic roll (BL16, `At::roll`) takes only a 4-edge strip with a circular round. The pin sends the rest to the same `TrimAtCreases` as BL36c (`fillet_overflow.rs`): the round's sheet on the supports continued past their faces, cut at the creases. Its tangent rollover (a face that runs on smoothly into the next) is a different method, in the fillet solver (`fillet_solver/p5`), not the crease trim.
+
+### What was built
+1. **Off chains on the crease path** (`crease.rs`). Where the plan has an `Off` for the chain and no trace, `section` builds the round's definition from the edge and its two planes: each rail a line along the edge through its foot, its pcurve on the plane, the span the edge's length padded by twice the setback plus the offset. The `Blend` the made face carries is that definition. Any part that fails is refused as `NotExact`.
+2. **The gate** (`insert.rs`, `once`). A plan whose overflows are all `Leaves` or `Off` is offered to the crease path when the analytic roll refuses it (`rolls`). A roll that builds keeps the routed path; the roll is passed on to `once_routed`, so it is planned once (the double planning had raised 190-disc-rim and every-hole-top-rim by 4 work each in the first draft; both are back to base).
+3. **Caps** (`left`): a rail whose face the round is off has left its face, so the end face's plane is the cap there, by BL36c's rail test.
+4. **New refusals, by name** (`RollWhy`):
+   - `Concave`: a concave chain (was reported as `Partway`, which named the wrong cause). The trim takes a convex round's region away; a concave one's would be added.
+   - `Rollover`: the face the round is off runs on smoothly across another edge into the next face (normals parallel there, the faces continuing each other). Truth rolls the ball over onto the next face, so the crease trim's cliff is the wrong body: the first draft built `full_length_convex_rollover_builds` 2e-4 to 1.7e-2 off in volume and two `a_convex_round_larger…` rows where the pin refuses. All 7 are now refused as `Rollover`.
+   - `Interacts` (existing name, new use): another chain rounds an edge of the face a round is off. The two rounds meet over that face, and two separately cut regions do not build that. bbench `fillet/round-swallowing-a-tiny-face` (two rounds over a 1e-4 flat, truth one quarter cylinder) caught this: the first draft built it `wrong` (dV 2e-3); it is refused again.
+   - A roll refused as `Blocked` stays `Blocked`: both rails are off (4782, the round wider than both faces) or a new end falls off its edge. The crease region would run past both faces; on 5158 the boolean reported a seed defect.
+
+### Certification
+As BL36c: planes, lines and the run's cylinder are exact, the boolean certifies the sections and classification, the caps pass the rail test, and nothing is fitted. The definition built for an `Off` chain is closed form (lines and their pcurves on planes).
+
+### Per-call outcome changes
+- **t_fillets**:
+  - to `built truth`: the 6 above (work 42, 33, 30, 30, 29, 117);
+  - `Section` → `NotLine` (arc edges): 1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim, 1113-chamfer-arc-top-edge-full-wall-height, 2893-chamfer-two-distances-past-the-bottom, 851-chamfer-arc-top-edge-9-5;
+  - `Chain` → `NotLine`: the 14 18823-chain-and-wall-window rows, 18823-chamfer-slot-wall-edge-running-on-into-a-round, chamfer-slot-back-wall-across-a-rounded-groove-0-4#25, round-slot-back-wall-across-a-rounded-groove-r0-9#25;
+  - `Chain` → `Concave`: 20421-round-ending-on-a-side-a-hair-inside…, cov-fillet-exact-cylinders-touching-at-a-point-r1, every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain;
+  - `NotStrip` → `Interacts`: 12342-round-wall-and-ledge-edges-r5-refused (the ledge's round bounds the wall's top; the pin refuses it too).
+- **Replay**:
+  - `NotStrip` → `built truth`: the 3 stepped-wall rows;
+  - `NotPlane` → `Rollover`: `a_convex_round_larger_than_the_round_beyond_is_not_rolled_over#{3_1_2.5,3_2_2.4}`, `full_length_convex_rollover_builds#*` (5);
+  - `NotPlane` → `Concave`: `a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss#*` (5), `full_length_rollover_builds#*` (5);
+  - `Partway` → `Concave`: `blend_hollow…is_refused#with_the_inside_round` (a rename of the cause).
+
+### Tests
+`crates/scx-blend/tests/overflow.rs`:
+- New: `a_round_wider_than_its_wall_is_trimmed_at_the_crease`, an L section rounded at 2 over a 1 mm wall, `V = 110 − 10(2 − 2π/3 + √3/2)`, the made face a cylinder of 2.
+- New: `two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting`, the bbench swallowing case.
+- Renamed: `a_concave_rail_leaving_partway_is_refused_as_partway` → `a_concave_rail_leaving_partway_is_refused_as_concave`, now asserting `RollWhy::Concave`. Same body, same refusal; only the name of the cause changed.
+- No test removed.
+
+### Decisions (proposed rulings)
+1. **Off chains reuse the crease trim.**
+   - For: one implementation, the pin's own method for these rows, certified as BL36c.
+   - Against: a boolean per round (work above).
+2. **A smooth run-on is refused as `Rollover`, not trimmed.**
+   - For: truth there is the rolled-over ball; the trim gave wrong volumes.
+   - Against: 5 `full_length_convex_rollover_builds` rows the pin builds stay refused.
+3. **`Blocked` stays refused.**
+   - For: no defect reaches the caller (5158 was a boolean seed defect).
+   - Against: 4782 and 5158, pin-built, stay refused.
+
+### Sources
+- The pin's `fillet_overflow.rs` (`TrimAtCreases`) and `fillet_executive::session::trim_at_creases`, read for the method; `fillet_solver/p5` for where the tangent rollover lives.
+- "80 BL36c as built" and "BL16 as built".
+
+### Checks
+- fmt, `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean.
+- nextest `scx-blend --test overflow`: 13 of 13.
+- Difftests t_fillets and t_blend_replay: pass, re-blessed.
+- `xtask lint`.
+- bbench `--no-pin fillet chamfer`, base vs branch: chamfer 27/0/0 both, fillet 32/6/0 both, the same 6 not built (none of the bbench cases is one of these rows).
+- t_fillets: every row whose outcome is unchanged keeps its work count (190-disc-rim 20, every-hole-top-rim 24).
+
+### Open
+- **`NotLine`** (4 Section and 17 Chain rows now name it): arc edges, a torus or cone region by revolve; tangent joins mitred with normal `d1`.
+- **`Concave`** (3 t_fillets, 10 replay): the region is added, not taken.
+- **`Rollover`** (7 replay): the ball rolled onto the next face (the pin's solver path).
+- **`Blocked`** (4782, 5158) and **`NotLine`** fillets (1080-fillet-sloped-basin-r4, 851-fillet-arc-top-edge-9-5 and full-wall-height).
+
+## EC1 as built (12-01)
+
+EC1 probe (research by @N3MI). Of the 51 post-pin fixes that mended a wrong or invalid body, 14 were left out because scx has no such operation (STEP, FCStd, DXF and STL import and export, sheet metal, drawings, sketch projection, an internal analytic-copy bound, a speed-only change) or cannot express the shape (a coil profile on a plane that misses the axis: `screw` always puts the profile in a plane holding the axis). 29 were rebuilt as our own small cases and run; 8 are Open. All 29 are in `crates/scx-offset/tests/ec1_probe.rs` (28 tests, each named by shape; the file reaches make, boolean, blend, offset, bodyq and check, so it needs no pin). Each test asserts scx's current outcome; the volumes are closed forms (Pappus, Steinmetz, rounded-box, Green's theorem on a removed corner), never pin output.
+
+**Result: 0 wrong bodies.** 19 cases come out truth (valid solid, contract passing, volume to the closed form, mostly 1e-9 relative), 8 are refused by name, and 2 end in an unnamed `Defect` on a valid input (not a body, but not a named refusal either; each has an `#[ignore]`d twin asserting the right answer).
+
+| Shape | Operation | Outcome |
+|---|---|---|
+| cone frustum, round tool overlapping its seam by 1e-5 | boolean (subtract, intersect, union) | refused `TouchSpread` |
+| rectangle turned 270 degrees, block flush on either flat cap | boolean union | truth (13.5 pi + 12) |
+| block touching a cylinder's rim at one point | boolean | truth (intersect empty; subtract and union exact) |
+| bore crossed by an equal cylinder, axis miss 0, 1e-7 | boolean subtract | truth (Steinmetz) |
+| same, axis miss 1e-5 / 1e-3 | boolean subtract | DEFECT `LooseSection` / `Loops` (twin ignored) |
+| equal cylinders end to end, overlap = tolerance | boolean union | truth |
+| equal cylinders side by side, overlap = tolerance / 2 x tolerance | boolean union | refused `Pcurve` / DEFECT `Classify` (twin ignored) |
+| slot tool with a corner on a cylinder's rim; tools touching along a line or a point | boolean subtract | truth |
+| two separate blocks, box joined flush on one | boolean union | truth |
+| pointed cone at 1e5 and 1e7 from the origin | make | truth, valid |
+| plate with a boss tangent to its edge, closed shell | shell | truth (cavity = plate core + boss core) |
+| plate with a pad of width 2t, narrower, narrower and turned, wider | shell | truth (a pad with no cavity of its own stays solid) |
+| plate with a hemispherical dome, wall = radius / less | shell | refused `WallTooThin` / `TopologyChanges` |
+| stepped block, upper floor moved down; each floor moved past the other | offset_faces | truth |
+| cylinder top rim rounded, seam turned seven ways | blend | truth, equal at every turn |
+| ball cut by a plane, rim rounded | blend | truth (Green's theorem) |
+| sealed box pocket, all 12 edges rounded | blend | truth (rounded-box void) |
+| post foot touching the disk rim at a point, chamfered | blend | refused `Cliff` (together or singly) |
+| profile with a split arc, turned, then rim rounded | revolve, blend | truth (the split arcs stay two faces) |
+| closed rounded path, profile edge clear of the corner centre | sweep | truth |
+| same, edge on a corner centre or within 1e-7 of it | sweep | refused `TightArc` (conservative) |
+| profile with a hole round a closed path | sweep | truth |
+| screw of a rectangle beside the axis; profile across the axis | screw | truth / refused `Axis` |
+| coiled round wire; cut from a shaft end | screw, boolean | wire truth / cut refused `Nurbs` |
+| plate turned a whole turn in its own plane | sweep_solid | truth |
+| loft through three circles, certified box | tight_body_box | truth (within 1e-4 of 5) |
+| rays tangent, shallow and near axial | pick | truth (a ray within the coincidence zone of tangent gives one touch at its closest point) |
+| very short arc extruded; arc 1e-7 short of a turn | extrude, region | truth / refused `Degenerate Short` |
+
+**Defects, with suspected causes.** (1) The bore crossed by an equal-radius cylinder with the axis miss between the tolerance and a few thousandths: the two intersection branches pass within a tolerance zone of crossing at the singular points, and the section stage cannot close them into loops (`LooseSection` at 1e-5, `Loops` at 1e-3); an exact crossing and a miss of 1e-7 build. (2) Equal cylinders overlapping side by side by twice the tolerance: the lens between them is thinner than the classifier's zone and a face classification is undecided (`Classify`); at one tolerance the pcurve of a face is refused by name (`Pcurve`). Both should be a body or a named refusal.
+
+**Refusals worth a second look.** The closed-path sweep refuses a profile edge within 1e-7 of a corner centre (`TightArc`), where the profile does not reach the centre; the refusal is conservative, not wrong. The post foot touching the rim refuses at the touching vertex (`Cliff`) however the edges are asked.
+
+**Work counts.** No existing code path changed: none added.
+
+**Checks.** `cargo test -p scx-offset --test ec1_probe`: "26 passed; 0 failed; 2 ignored" (the ignored are the two defect twins); fmt and clippy on scx-offset, xtask lint, see the hand-back.
+
+### Open
+
+Not probed: thicken of a split closed sheet and of a seamed sheet (no sheet-split operation to build them); stitch of a closed shell whose regions are all void; a draft that must keep exact trims; a dome on a chamfered base, shelled; a shell of a lofted neck on a cylinder; a shell of a cut sphere with a hole 1e-4 from its rim; the arc-area bound of a region. Each is a small shape with a closed form when picked up.
+## BO23s survey (12-01)
+
+Survey only; no code changed. Measured on main 4b2e152f with t_booleans (363 calls; 99 `unsupported nurbs`, all
+built by the pin, 88 of them to truth). Method: a throwaway probe (not committed) tagged every
+`BooleanUnsupported::Nurbs` and `BodyqUnsupported::Nurbs` construction with its source line and printed each
+operand's surface kinds and the refused entity's curve or surface; a second probe lifted the first wall (below) to
+see what stands behind it, and a third printed the `Debug` of every non-`nurbs` refusal and of the loose certificate.
+
+### Where the 99 stop today (first wall)
+
+| site | stage | calls | what is refused |
+|---|---|---|---|
+| `geom::edge_foot` | 2 (contact and vertex tests in `contact.rs`; the same helper serves faceface and imprint) | 94 | the foot of a point on a NURBS edge (a traced intersection or a lofted/swept rim) whose control hull lies within `reach`: `edge_foot` still calls `Curve::invert`, which has no NURBS arm, so it refuses `Nurbs { at: Edge }` |
+| `given::of_edge_face` | 2 (edge against face) | 5 | `intersect_curve` of a NURBS edge against a NURBS face: `SurfaceError::NurbsIntersection`, the pair 77 Q5 deferred |
+| classify (`scx-bodyq`), pcurve fit, imprint, faceface's own NURBS arm | 3-6 | 0 | none of the 99 reaches them first |
+
+By folder: ladder 30 (25 of them 06-threads), sweeps 23, booleans 19, threads 19, plastic 4, crashes 2, shell 1,
+tessellation 1. The refused edge's two faces, over the 99: NURBS and cylinder 35, NURBS and plane 33, NURBS and
+NURBS 11, cone and plane 8, cylinder and plane 6, plane and plane 5, sphere and plane 1.
+
+Not a refusal: the probe found no wrong body. The 99 are refused before any body is written.
+
+### What stands behind the first wall (probe: `edge_foot` by `Curve::invert_within`, RY4's certified inversion)
+
+| outcome of the 99 with the first wall lifted | calls | cause, from the error's `Debug` |
+|---|---|---|
+| built | 33 | all within 7.8e-8 relative of the pin's volume and area (28 to truth, 5 pin-only); e.g. booleans/4505 coil through a cylinder wall, sweeps/443 loft intersect cone, threads/2038, 4191, 5146, ladder/06-threads/015 nut, booleans/1195 text cut, crashes/4542 fluted wall |
+| `ssi_pair` `Uncertified` | 42 | stage 4: the general intersector's branch certificate is just looser than `Resolution::approx` (debug on ladder/06-threads/001: `to_intersection` 4.99e-6 and `on_surface` 6.34e-6 on the cylinder against 5e-6, curve of 3964 control points, one helix). Pairs: Cylinder/NURBS 37 (every modelled thread on a shaft or in a hole, sweeps/2552, 2891, 3088, crashes/4092), Cone/NURBS 4 (threads 006, 017, 027, 028, chamfered ends), NURBS/Plane 1 (sweeps/4683). `faceface::traced` refuses it rather than write an edge with no accuracy (73 §25.2) |
+| `nurbs` at `given` | 13 | NURBS edge against NURBS face, as the 5 above (booleans/1140, 13462#16, 3604; ladder 04/011, 06/007, 11/004 housing; sweeps/1140, 1856#10x, 968 ×2; tessellation/1615; threads/2526, 4149) |
+| `nurbs` at a face (`of_surface` `Undecided`) | 1 | sweeps/1391: an analytic edge against a NURBS face undecided at t≈1e-7, an end of the edge on the face |
+| `ssi_pair` `Unresolved` | 2 | sweeps/5037 (Plane/NURBS), ladder/04/012 (Cylinder/Cylinder beside a NURBS rib) |
+| `failed build` (`Defect(Build)`) | 3 | sweeps/793 coil cut by a box, coil split by a plane (#6, #13) |
+| `failed exhausted` (5,000,000 units) | 3 | sweeps/3936 loft on a cylinder, 561 extrude the end face of a loft, 561 extrude the start face of a coil |
+| `failed imprint_loops` (`Defect(Loops)`) | 1 | booleans/21687#7 |
+| `no_exact_pcurve` | 1 | booleans/3011#11, revolved dome 1e-8 off its mirror |
+
+Flags from the probe: the 7 `failed` calls land worse than today's refusal (the harness rejects that), so lifting the
+wall alone is not mergeable; 4 of them are defects the Boolean catches in itself (`Defect`) and must be
+found before or with the lift. Cost: t_booleans went from 52 s to 1239-1679 s on the same host with the lift. A
+profile sample of the slow stretch was 96% in `scx_mass::face::attempt` (the harness's volume and area of the newly
+built NURBS bodies: the MA-nurbs enclosure cost 75 §13.85e records), and two built calls charge 1.2M and 2.0M units
+(booleans/4505, sweeps/443). Per-call times were not taken; the build row takes them.
+
+### What each waits on, and how the pin builds it
+
+- **The NURBS edge foot (94).** Waits on nothing: RY4 (`Curve::invert_within`, certified per Bézier piece) is
+  built and unused here; `edge_foot` keeps the hull cull in front of it. The pin finds edge-against-face contacts
+  through the topology solver (`intersect/topology_solver/p2.rs` `solve_edge_face` → `solve_curve_face`) and a
+  point's foot on a NURBS curve by Newton from a seed (`nurbs/crv_geom.rs` `closest_pt`), uncertified.
+- **The loose certificate (42).** Waits on the general intersector (SM9, built) closing its branch certificate to
+  the tolerance it was asked for: today the march returns a branch whose bound is a little over `approx` and
+  faceface refuses it. The pin marches the same pairs (`intersect/surface_intersector`, `surface_tracer.rs`) to its
+  tolerance and keeps the curve without a bound, which is not portable (04 §1, 12-01).
+- **NURBS curve against NURBS surface (13).** Waits on an arm 77 Q5 deferred: `intersect_curve` answers a NURBS
+  curve against an analytic surface span by span (RY1) and an analytic curve against a NURBS surface by patch
+  search (`nurbs_hits`), but refuses both NURBS. 77 Q5's "against" foresaw this. The pin uses one routine for every
+  pair, `Surface::global_curve_intersect` (`surface/surface/p8.rs`): cache-tree leaf boxes, a global solve per leaf
+  pair, then combined and culled.
+- **The rest (10).** Two `Unresolved` subdivisions, one undecided end root, one pcurve with no exact form, three
+  build defects, three budget runs. Each has one or two calls; they are named in the rows below, not designed here.
+
+### Blends
+
+None of the blend refusals goes through these sites. t_fillets (bl55's table at 6758e195) has 125 unsupported, none
+from scx-boolean (its crease subtraction never refuses `nurbs` there); the NURBS-dependent ones are blend-internal:
+`geom_rib_needs_general` 13 and `geom_rib_trace` 7 (blend_replay: 4 and 1), BL7n's closed-form rib cut and traced
+end; `trace_undecided` 9 and the NURBS knot-line `trace_rail` 7, the rail tracer's. So the rows below unlock 0 blend
+calls by count. BO23f's work is in the same march BL14h traces ribs with, so it may move some `geom_rib_trace`; not
+counted.
+
+### Proposed build rows (by calls unlocked)
+
+| Row | Scope | Target calls | Depends on | Model |
+|---|---|---|---|---|
+| BO23e | `edge_foot` reads a NURBS edge by `Curve::invert_within` (budget and stop the Boolean's), hull cull kept in front; the 3 `Defect(Build)` (sweeps/793 coils) and the `Defect(Loops)` (booleans/21687#7) it exposes found and fixed, and the 3 budget runs either built or kept refused by name, so no call lands worse; per-call time and work before/after, and the harness's mass cost on the new bodies measured (if `scx_mass` dominates, a separate MA row, not this one) | the 33 built above, first wall lifted for all 94 | RY4 (built) | Opus |
+| BO23f | The general intersector's branch certificate closed to the asked tolerance (refine or re-fit the span whose on-surface or to-intersection bound is over it) instead of returning a looser branch; long helices (thousands of control points) in budget | 42 `Uncertified`: 37 Cylinder/NURBS threads and coils, 4 Cone/NURBS chamfered threads, sweeps/4683; what each meets next re-surveyed in the row | BO23e | Opus |
+| BO23g | `intersect_curve` for a NURBS curve against a NURBS surface: Bézier pieces of the curve against Bézier patches, hull culling and certified roots as `nurbs_hits`, undecided refused by name (lifts 77 Q5) | 13 at `given`: the 5 refused there today (sweeps/1856#108, 968 ×2, tessellation/1615, threads/4149) and the 8 behind the first wall | none for the 5; BO23e for the 8 | Opus |
+| BO23h | Residue after BO23e-g, re-surveyed first: `Unresolved` subdivisions (sweeps/5037, ladder/04/012), the end root on a NURBS face (sweeps/1391), the fitted pcurve (booleans/3011#11) | 4 | BO23e-g | Opus |
+
+Not proposed: a classify (RY3, built) or fitter (BO24, built) row; none of the 99 reaches either first, and the 33
+built through both. Order: BO23e first (it gates 94 of the 99), BO23g's 5 can run beside it, then BO23f.
+
+Open: what stands behind BO23f's 42 (a third wall is not yet seen); whether the mass cost belongs to the Boolean's
+rows or to an MA row; per-call times.
+## OF13 as built (12-01)
+
+Branch `of13`. Two changes in `scx-offset`: a corner of four planes parts into an edge in the
+plane offset (`planar.rs`), and one width certificate for thin features replaces the cylinder
+pin (OF8) and convex boss (OF9) tests (`thin.rs`).
+
+**The 13 `TopologyChanges` calls in `t_offset_replay`, by cause.**
+
+| Calls | Truth | Cause | Here |
+|---|---|---|---|
+| `wr657-two-chamfers-shell-{-1-open-x30, -1-open-y0, 1-open-y0, 1-open-chamfer0, 1-open-chamfer9, 1-open-x30}` | vol | A corner of four planes (two chamfers meeting at a box corner) whose moved planes no longer meet in one point; the raw plane offset leaves a gap and is not closed | Fixed: all six land truth |
+| `frustum-on-ledge-shell-in-{0.5,1,2}-open-end-and-lid` | vol | Planes tangent to a cone and a cylinder (04, OF15 ruling: stays refused) | Still refused, OF15's |
+| `cut-ball-cap-moves-out-25-past-the-sphere`, `countersink-cone-moves-out-3.5-past-the-wells-foot`, `ringed-countersink-cone-moves-{-2,2}-closes-a-face` | refuse | The true answer is a refusal | Still refused by name |
+
+None of the 13 is a thin-feature call: OF13's thin bosses, tilted and open-base pins and the
+rounded disc are not in the replay (80 OF8 as built said so for the disc). The wr657 corner is
+not in OF13's row text; it is taken here because it is the shell cause the replay names and the
+fix is small and local. Flagged as a deviation.
+
+**Corner split (`planar::split`).** The pin's lesson (`wr_657_offset_splits_corner_vertices`,
+"the corner becomes the edge the offset needs", default since solidcore#2981): at a vertex of
+four plane faces, no two parallel, whose moved planes miss one point, two opposite faces become
+neighbours along a new edge. Which two is decided in closed form: near a convex corner the body
+is the intersection of the four half-spaces, so `b` and `d` join when the meet of `a`, `b`, `d`
+lies inside `c`'s moved half-space, else `a` and `c`; a concave corner (union) turns the test
+round. Each joined face gets two corners (through the other's moved plane), as the existing
+parallel-neighbour pair does. Kept as before: three-face corners, parallel planes, corners
+neither convex nor concave, and moved planes that still meet within tolerance.
+
+- For: exact (plane meets only), local to the raw soup, no new surface kinds; the pin's rule.
+- Against: corners of five or more planes, and mixed (saddle) four-plane corners, still leave a
+  gap and stay `TopologyChanges`.
+- Adversarial: a closed shell of a symmetric chamfer meets in a point: kept by the tolerance
+  test, so no zero-length edge is made. The decision is a sign of one plane test; where it is
+  within tolerance the corner is kept (the old behaviour).
+
+**Width certificate (`thin::feature`).** The pin (`thin_features.rs`) floods features across
+convex edges (at most half the faces), takes each off with a planar cap and keeps it if its
+room test finds no witness, which shows a cavity but never proves there is none; all features
+come off together before one offset (solidcore#3353, kept). Here a feature is every face reached
+from a loop of a plane, non-open base face without crossing it, touching the base only round
+that loop, no face open, every edge on the base's outer side. Its faces must be planes,
+cylinders or cones (ruled: a linear function's extremes are on the face's edges) and its edges
+lines, circles, ellipses or a collapsed apex (a circle's or ellipse's full-curve extent, never
+less than the arc's). It is thin when along some direction `u` in the base plane its width is at
+most twice the wall: a line along `u` through any feature point stays parallel to the base and
+leaves through the feature's own faces at both ends, at most that width apart, so the point is
+within the wall of the boundary and no cavity is lost. Directions read: the base frame's axes,
+each feature plane's normal projected into the base plane, and across each cylinder's or cone's
+axis (and square to that). This is Certified (a closed-form bound); anything else is not a
+feature and keeps the refusal. One implementation: `pin()` and `boss()` are removed.
+
+- For: one test covers OF8 pins (width 2r), OF9 convex bosses, and now non-convex prism bosses,
+  frustums and tilted pins; it is a proof where the pin's is a search for a witness.
+- Against: conservative (an L is judged by its overall width, not its arms'); faces of other
+  kinds (a dome, a torus) are not certified.
+- Adversarial: the whole body flooded from a face's outer loop lies on the base's inner side, so
+  the outer-side test refuses it; a pocket (feature below the base) likewise. Caps and the base
+  are plane, so `delete_faces` fills the footprint on the base's plane, as the mitred offset
+  runs the base on across it (OF8's reading).
+
+**Still refused (Open).**
+- Cone to its apex: certified thin, but `scx_local::delete_faces` refuses taking off a face
+  bounded by a collapsed apex edge (`NonManifold`); the wall's refusal stands. Test
+  `a_cone_to_its_apex_keeps_the_walls_refusal` holds that and names the truth for when it is
+  built.
+- Pins on curved bases (the ray along `u` may leave through the base's footprint) and on open
+  faces (the pin would be left standing on nothing): refused, `WallTooThin` by name.
+- Rounded disc at wall 1 and 1.2 in configurations (-5, -5) and (0, 0): `TopologyChanges`
+  (probed; the moved torus no longer reaches the unmoved open plane, so a step surface is
+  needed, no truth yet). (-5, 0) builds; 1.5 builds in all three.
+- Five-or-more-plane and saddle corners in the plane offset.
+
+**Work counts** (throwaway prints, not committed; full offset replay, 567 cases' one test):
+the corner test ran at 114 vertices (each once per raw soup, cached by vertex), joining 6 (one per
+wr657 two-chamfer call); before, 0 (those calls refused). The feature test ran on 50 footprint
+loops, 38 floods over 255 faces in all, only on shells already refused (the `shell_without_pins`
+route); before, the same calls ran `pin()` and `boss()` on every face. No change on the
+direct shell path.
+
+**Replay** (`offset_replay_count.txt` re-blessed): 6 calls from `unsupported` to truth, none
+worse; the other 7 `TopologyChanges` unchanged.
+
+**Tests.** `offset_split_corner.rs` (new): the chamfered block shelled in 1 open at x = 30 and
+out 1 open at y = 0, each against its half-space volume (box less two triangle prisms plus their
+overlap), `Solid`, equal record bytes. `offset_thin.rs`: a frustum, an L-shaped boss and a pin
+tilted 30 degrees on a block, each closed form (frustum volume; prism area times height; a
+slanted cut of a cylinder holds `pi r^2` times the axis length), all three refused before this
+change; a pin on an open face and a cone to its apex keep `WallTooThin`. No test removed or
+weakened; OF8's and OF9's tests pass unchanged.
+
+**Sources.** The pin (`thin_features.rs`, the wr_657 test). The certificate is our own design;
+no outside source was read for this row.
+
+## EC3 as built (12-01)
+
+EC3 trigger matrix (research by @N3MI). `crates/scx-offset/tests/ec3_matrix.rs` runs each recurring trigger as a small shape through the Boolean, blend, shell, `offset_faces` and sweep, every volume a closed form (Pappus, Steinmetz, Green's theorem on a removed corner, Simpson on a one-dimensional section integral, rounded-box and frustum forms). Each test lists its cells; `EXPECT` records what each cell does today, so a change either way fails. 25 tests pass and 3 are ignored: the ignored ones are the right answers to the three unnamed Defects. Cell outcomes: T truth, R refused by name, D unnamed Defect. **No wrong body.**
+
+| Trigger | Boolean | Blend | Shell | offset_faces | Sweep |
+|---|---|---|---|---|---|
+| a flat cut or corner near a cylinder's seam, 1e-7 / 1e-5 / 1e-3 | T / **D Trace** / T | T / T / T (line-arc corner, Green) | T / T / T | T / T / T | T / T / T |
+| pole or apex on a rim | sphere pole: T (to 1e-8 relative); cone apex: R `SsiPair` | no closed form | half cone (apex on the cut plane's rim): R `Replace`; cut ball with a hole 1e-4 from the rim: R `TopologyChanges` | half cone: R `Replace` | none |
+| far from the origin, 1e5 / 1e7 | T / T | T / T | T / T | T / T | T / T |
+| overlap by 0x / 1x / 2x the tolerance | blocks: T / **D Piece** / **D Classify** (stacked and side by side) | none | wall of 1x: R `Thickness`; of 2x: T | face moved 1x, 2x: T | path gap 1x (closed): T; 2x (open): T |
+| tangent contact at one point | ball on a block: intersect, subtract, union T | post foot on the rim: R `Corner` (`Cliff`) | boss tangent to the plate's edge: T | side face moved past the boss's tangent point: R `TopologyChanges` | profile edge on a corner centre: R `TightArc` |
+| a feature a hair past or short of an edge's end, 1e-7 / 1e-5 / 1e-3 | T (tool snapped to the face within the zone) | none | T within the zone at 1e-7 and 1e-5, T at 1e-3 | T within the zone, then T | R `Piece` / **D Finish** / T |
+
+**Decisions the cells record.** (1) A tool ending within the zone of a face is snapped to it: the volume is the exact one to within zone x area, which the cells allow. (2) A shell whose cavity has an inscribed ball no larger than the zone (a plate 2 + e thick, wall 1, e up to two zones) returns the body unchanged: `reach` calls the cavity `Empty` and `shell` returns the body for a `Collapses` within the zone, by the module's stated rule that walls that just meet leave a set of no volume (research 74 section 93). It is on purpose, silent (no warning in the report), and the volume error is cavity area x two zones at most (3.2e-3 at e = 1e-5 for a 18 x 18 cavity). At e = 1e-3 the cavity is built. (3) A path whose closing gap is within the zone is closed (four mitres); a wider gap is an open path (three).
+
+**Defects (not wrong bodies; each has an ignored twin).** (1) A flat cut 1e-5 from the seam line of a cylinder: `Trace`; 1e-7 and 1e-3 build. (2) Two 4 x 4 x 4 blocks overlapping by 1x or 2x the tolerance, stacked or side by side: `Piece`, then `Classify`; flush builds. (3) A sweep round a rounded path with a straight piece one tolerance long: `Finish`; a 1e-7 piece is refused (`Piece`), 1e-3 builds. Suspected causes: (1) the intersection curve of the flat with the cylinder is traced across the seam within the zone of the seam line; (2) the near-coincident faces at the overlap leave a sliver the piece and classify stages cannot decide (the cylinders of 80 "EC1 as built" fail the same way); (3) a path piece within the zone of a corner gives the wall a degenerate end the body does not finish.
+
+**For algorithm work, not fixed here.** The half cone (convex, apex on the cut plane) is refused for shell and `offset_faces` with `Replace`; its Boolean cut by a cylinder through the apex is `SsiPair`; a loft neck's NURBS faces are refused by the Boolean union with a cylinder (`Nurbs`) and by the shell of the neck alone (`Replace`); thicken refuses a closed turned sheet with creases (`Sheet`, `Crease`).
+
+**EC1 Open shapes.** Run as cells: thicken of a seamed cylinder sheet T (the closed turned sheet R `Sheet`); stitch of a closed turned sheet into a solid T; a drafted block T (frustum closed form); a dome on a chamfered block, and its closed shell, T (core by exact integration of the chamfer planes plus the spherical cap); the neck on a cylinder R `Nurbs`; a ball cut by a plane with a hole 1e-4 from the rim builds and its shell is R `TopologyChanges`; the area of arc segments from 0.1 to 2 pi - 1e-3 radians equals its closed form to 1e-12. The thicken of a split closed loft has no scx operation to split a sheet, so it is the seamed cylinder sheet instead.
+
+**Work counts.** No existing code path changed: none added.
+## BL52c as built (12-01)
+
+**Scope landed: the certified closing piece as a public mechanism; the trace, net and insert wiring is Open.** `scx_surface::blend` gains `Blend::tangent_close(&RailKnot, t_end, end: [Point2; 2], tol) -> Result<TangentClose, RailError>` and the cause `RailError::Open { t, gap }` (`rail_tangent_open`), with truth tests. The trace does not call it yet, so no outcome or count moves: the six tangent-end calls keep `trace_tangent_end`.
+
+**What the pin does (kept as the order, left as the proof).** As "80 BL52b as built" records: an uncertified march toward the tangent point, a `TangentPoint` flag where the offset normals are parallel within `100 * EFF_ZERO`, a `1e-3` one-sided difference there, the branch picked from the regular end. Kept: march from the regular end, close at the vertex. Left: every uncertified step.
+
+**Finding: neither A nor C as ruled can be certified from floating-point data (design decision, proposed ruling).**
+- *A, the blow-up.* Dividing the normal row by `s²` is bounded at `s = 0` only if `F(x_e, t_e) = 0` and the normal row's Jacobian vanishes there exactly. Both say the supports are exactly tangent at the vertex: six equations (offset points equal, normals parallel, plane row) in five unknowns. An overdetermined root is not provable by interval methods from float data; on a perturbed model the X of branches becomes an avoided crossing and no `x_e` exists. Carrying `x_e` as an interval does not help: the residual `δ ≠ 0` over `s²` is still unbounded.
+- *C, root exclusion on a shell or box faces.* On the equal tee the normal row along the null direction has no `α²` term (`νᵀHν = 0`): the second branch lies in the end plane, so at `t = t_e` the whole null line is a root to second order and no box face about `x_e` excludes roots. The exclusion cannot hold on any interval reaching `t_e`.
+- *Built instead: backward error.* The closing piece runs straight in each support's parameters from the last certified knot's stored feet to the vertex's feet (the vertex inverted onto each support), the spine parameter straight alongside. Each pair of feet is a pair of points on the supports, so the ball about `v_k = f_k + r_k m_k` is tangent to support `k` at `f_k`. The piece is proved to keep `|v_1 - v_2| <= gap`. The proof uses the station's system in the centred form along the chord, `g(mid) + (J(cell) d) [s - s_m]`, over cells of the chord parameter, each halved while above `tol`, at most 64 cells. The ball about the offset points' middle then stands within `gap / 2` of tangent to both supports everywhere on the piece. That is a round within `gap / 2`, whichever branch the exact system would take through the gap.
+- **For:** certified on exact and perturbed models alike; no third derivatives or nested dual; it serves the peg and edge-tangent calls, which A's increment C could not; it needs no branch identity, because every built ball is checked.
+- **Against:** a backward bound, not a forward one. It does not say where the exact round's rails are in the gap, only that the built ones form a round within `gap / 2`. The edge accuracy recorded for the closing piece must carry that meaning. A box enclosure in place of the centred form bounds only by the cell's width (first tried: 0.03 on a 2-unit wedge chord at 64 cells).
+- **Adversarial check:** could the piece be a wrong body within tolerance? Only through a ball that is far from tangent, and every ball is bounded. Could it join the wrong branch? Both ends are checked stations and every ball between them is bounded, so a jump would show as a gap. Far from the vertex the gap grows (2.4e-6 from `t = 1e-2` on the R5 tee, real chord error), and an end off the tangent point is refused (test). Could it hide a missing round over a long gap? The trace calls it only from its last certified knot, at the tangent end it already detects.
+
+**Measurement (uncommitted local build, guard lifted, `BL52C_MEASURE` read in `trace.rs`; reverted, never committed).** The march's last knot to the vertex, `tol` the part's `5e-6`:
+
+| Call | Gap closed (in `t`) | Proved `gap` | Cells | Time |
+|---|---|---|---|---|
+| equal-tube-tee r2 #12 | 2.4e-7 | 1.1e-12 | 1 | 29 µs |
+| tee-equal #3 | 2.2e-7 | 5.5e-13 | 1 | 30 µs |
+| edge-tangent into cylinder #3 | 3.6e-5 | 1.1e-11 | 1 | 32 µs |
+| peg r2 #3 | 3.6e-5 | 1.1e-11 | 1 | 32 µs |
+| peg r1.5/r3 #3 | 5.1e-5 | 2.8e-11 | 1 | 34 µs |
+| y-120 #3 | 1.5e-7 | 1.4e-13 | 1 | 31 µs |
+
+The edge-tangent call and peg r2 report the same edge and numbers: the same part and edge. Each tangent end closes in one cell at bounds five to seven orders below tolerance. y-120 closes as well, but it stays refused per BL52b until a truth exists.
+
+**Work counts.** No existing path changes: `gap_along` is new and only `tangent_close` calls it. The closing piece costs one cell, i.e. two system enclosures (the middle point and the cell), about 30 µs per tangent end on these calls; at most 127 cells where the bound needs cutting.
+
+**Tests (scx-surface `blend::close::tests`).**
+- `closes_an_equal_tee_at_its_tangent_point`: two equal cylinders (R 5 / r 1 and R 2 / r 0.75), knots at `t = 1e-3, 1e-4, 1e-5`. The station matches the closed-form centre; the end's offset points meet at `(0, 0, R + r)`. At 65 samples the closed-form normals' offset distance lies within the proved `gap`, and `gap <= 1e-6`.
+- `refuses_an_end_off_the_tangent_point`: `rail_tangent_open`; `Order` for `t_end` equal to the knot's or NaN.
+- `a_wedge_closes_on_its_straight_rails`: on straight exact rails `gap <= 1e-12`; feet moved 1e-3 are refused at tolerance 1e-5.
+- No test removed or changed. No difftest entry: the pin has no comparable function (its tangent point is a flag on a march, not a closing check).
+
+**Sources.** The pin's fillet solver (`c3_trace_start`, the tangent-point step), `fillet_geom/tangent_end_rib.rs` and `certificate.rs`. Sommese and Wampler ch. 10 (endgames; why A needs an exact singular root). Neumaier, *Interval Methods* §2.3 (centred forms) and §5 (Krawczyk). Higham, *Accuracy and Stability of Numerical Algorithms* ch. 1 (backward error as the certificate when the forward problem is ill-posed). Hoschek and Lasser §14 (rolling-ball blends).
+
+**Open.**
+1. Trace: at a tangent end, call `tangent_close` from the march's last knot in place of `trace_tangent_end`. This is a new `TraceEnd` vertex kind; trace.rs belongs to BL45c, so it should be a small separate function there.
+2. The rail's stored closing piece (a straight Bézier span) with its accuracy recorded as `gap / 2` (backward), not a `RailSpan` deviation.
+3. The face net over the closing piece, its bound from the same `gap`.
+4. The insert end kind for rails meeting at a vertex.
+5. Truth checks once built: edge-tangent against its volume interval [9395, 9622]; tee-equal, equal-tube-tee and the pegs against a fine mesh. y-120 stays refused.
+
+## BL56c as built (12-01)
+
+Step 2 of row BL56b, first half: a rolling ball whose radius grows linearly between two planes is built as its exact envelope, a right circular cone. The characteristic circle in the net, for every other law, is not built; those laws keep the refusal.
+
+**Surface.**
+- `exact::law_cone` builds `ExactRound::Cone` for a circle-section, radius-measured, `RollingBall` law whose values are linear, on a line spine parallel to the two planes' line, with both supports planes. The pin's envelope, rewritten: the ball centre at two spine parameters (a closed-form solve of the two offset planes), the axis along the centres' line, the half-angle `asin(r'/|c'|)`, and the radius `r cos` at the characteristic circle `c - (r r'/|c'|^2) c'`. The frame takes `z` times the round's sense, so a `Reversed` cone still opens along the centres' line. Its seam sits opposite the feet, so a rail is never on it.
+- `Blend::new` refuses a varying rolling-ball law only when `law_cone` finds no cone.
+
+**Net.** `geom::face` builds a varying rolling-ball law only through the exact round, on an open run with both ends cut. Anything else is refused as `GeomError::RollingBallLaw` (`geom_rolling_ball_law`, Unsupported) rather than marching a cross-section net. `analytic_rail` gains a second form for a varying law about a line spine: the line through the end feet, checked by the same `holds` as the rigid rail.
+
+**Counts.**
+- `t_fillets`: `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` goes from unsupported to built truth, with V = 11956.222427, the pin's and the corpus truth's. A closed form for the swept section gives 12000 - a(0.2)·124/0.6 = 11956.22242673587.
+- The wide sweep holds on every relation copy, the mirrored one included, so the MR1t known entry "far" is stale and is removed.
+- `t_blend_replay` is unchanged.
+- bbench: fillet 32/6/0 and chamfer 27/0/0, unchanged.
+
+**Work.**
+- Before, the cone row was refused at `Blend::new` and did no work.
+- After, it builds in 193 units. That is two plane reads and two centre solves in `Blend::new` and in `exact()`, plus the closed-form face.
+- Every other face pays one `matches!` in the `geom` guard. The chord rail runs only when the rigid rail fails and the law varies.
+
+**Tests.** In scx-blend `tests/law.rs`, `a_varying_rolling_ball_law_is_refused_by_name_and_a_constant_one_builds` is replaced on purpose by `a_linear_rolling_ball_law_is_its_cone_and_a_curved_one_is_refused_by_name`. The new test checks:
+- the cone and its half-angle, both ways;
+- the removed volume against a Simpson integral of the section;
+- the cubic law refused as `RollingBallLaw`;
+- the constant law's cylinder, unchanged.
+
+**Open (BL56c step 2).** The characteristic circle in a marched net, for laws that are not linear or supports that are not planes, is deferred. It needs feet series to order 5 (`c'` to order 4) and a certificate for the envelope's circle. Until then those laws keep `blend_rolling_ball_law` / `geom_rolling_ball_law`.
 ## BL47 as built (12-01)
 
 **Cause.** All 7 calls (and `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain`) failed at the proof step of `leave::patch` (`trace_undecided`). A rail on a plane reaches a G1 seam onto an earlier round given as NURBS (our importer gives 11991's R5 round as NURBS). There the round's tangent plane along the seam is the support's own plane. The rail's tangent lies in it, the columns of the Krawczyk system are coplanar at the root (a double root), and the test can never pass.
