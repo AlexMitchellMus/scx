@@ -75,6 +75,7 @@ pub(crate) fn exact_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve
 
 /// How a conic's arcs are cut and weighted: the longest arc of its parameter, and the
 /// middle weight of an arc from its half sweep.
+#[derive(Clone, Copy)]
 struct Arcs {
     longest: f64,
     weight: fn(f64) -> f64,
@@ -176,7 +177,8 @@ mod tests {
                     p.dot(frame.z().as_vec()).abs() <= 1e-12,
                     "off the plane at {u}"
                 );
-                let g = (x / a).powi(2) - (y / b).powi(2) - 1.0;
+                let (xa, yb) = (x / a, y / b);
+                let g = xa * xa - yb * yb - 1.0;
                 assert!(x > 0.0 && g.abs() <= 1e-12, "{g} at {u} over [{t0}, {t1}]");
             }
         }

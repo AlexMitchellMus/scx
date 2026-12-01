@@ -42,6 +42,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -667,19 +668,22 @@ fn trim(
     };
     // each surface over the box of the ends' feet, padded by its span
     let around = |s: &Surface| -> Result<Extent2d, MixedError> {
-        let mut uv = [Point2::new(0.0, 0.0); 2];
-        for (k, &p) in ends.iter().enumerate() {
+        let mut uv = Vec::with_capacity(2);
+        for &p in &ends {
             let foot = s
                 .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
                 .map_err(|_| refuse)?;
             if foot.foot().distance > tol {
                 return Err(refuse);
             }
-            uv[k] = foot.foot().at;
+            uv.push(foot.foot().at);
         }
+        let [u0, u1] = uv[..] else {
+            return Err(refuse);
+        };
         let (lo, hi) = (
-            Point2::new(uv[0].x.min(uv[1].x), uv[0].y.min(uv[1].y)),
-            Point2::new(uv[0].x.max(uv[1].x), uv[0].y.max(uv[1].y)),
+            Point2::new(u0.x.min(u1.x), u0.y.min(u1.y)),
+            Point2::new(u0.x.max(u1.x), u0.y.max(u1.y)),
         );
         let pad = Vec2::new(0.5 * (hi.x - lo.x) + tol, 0.5 * (hi.y - lo.y) + tol);
         Extent2d::from_corners(lo - pad, hi + pad).ok_or(refuse)
@@ -708,18 +712,18 @@ fn piece(
     tol: f64,
 ) -> Result<PatchSide, MixedError> {
     let refuse = MixedError::NotClosedForm { edge };
-    let mut at = [0.0; 2];
-    for (k, &p) in ends.iter().enumerate() {
-        let foot = match curve.invert(p, Some(run)).map_err(|_| refuse)? {
-            Inversion::Inside(f) => f,
-            Inversion::Outside(f) => f,
-        };
+    let mut at = Vec::with_capacity(2);
+    for &p in &ends {
+        let foot = *curve.invert(p, Some(run)).map_err(|_| refuse)?.foot();
         if foot.distance > tol {
             return Err(refuse);
         }
-        at[k] = foot.at;
+        at.push(foot.at);
     }
-    let over = Extent1d::new(at[0].min(at[1]), at[0].max(at[1])).ok_or(refuse)?;
+    let [t0, t1] = at[..] else {
+        return Err(refuse);
+    };
+    let over = Extent1d::new(t0.min(t1), t0.max(t1)).ok_or(refuse)?;
     if over.length() <= 0.0 {
         return Err(refuse);
     }
@@ -782,7 +786,7 @@ fn inflection(
     let flat = |d: Vec3| (d - n * d.dot(n)).normalized().map(UnitVec3::as_vec);
     let mut dir_x = Vec3::new(0.0, 0.0, 0.0);
     for t in trims {
-        dir_x = dir_x + flat(leaving(t, m.x).ok_or(miss)?).ok_or(miss)?;
+        dir_x += flat(leaving(t, m.x).ok_or(miss)?).ok_or(miss)?;
     }
     let dir_x = dir_x.normalized().ok_or(miss)?.as_vec();
     let dir_v = flat(chain).ok_or(miss)?;
@@ -797,7 +801,7 @@ fn inflection(
         return Err(miss);
     }
     let si = m.x + dir_x * s;
-    let w = (0.5 * a12.clamp(-1.0, 1.0).acos()).cos();
+    let w = fmath::cos(0.5 * fmath::acos(a12.clamp(-1.0, 1.0)));
     let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).map_err(|_| miss)?;
     let pts = [m.x, si, m.v].map(|p| [p.x, p.y, p.z]).to_vec();
     let conic = NurbsCurve::new(knots, pts, Some(vec![1.0, w, 1.0])).map_err(|_| miss)?;

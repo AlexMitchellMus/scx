@@ -127,29 +127,21 @@ fn the_peg_s_mixed_corner_has_its_six_vertices_in_closed_form() {
             near(m.v, v, &what);
             near(
                 m.x,
-                v + scx_num::vector3d::Vec3::new(-(32.0 * d).sqrt(), d, 0.0),
+                v + Vec3::new(-(32.0 * d).sqrt(), d, 0.0),
                 &format!("{what} X"),
             );
             near(
                 m.a,
-                v + scx_num::vector3d::Vec3::new(-(d * d + 16.0 * d).sqrt(), 0.0, -d),
+                v + Vec3::new(-(d * d + 16.0 * d).sqrt(), 0.0, -d),
                 &format!("{what} A"),
             );
             near(
                 m.b,
-                v + scx_num::vector3d::Vec3::new(-(16.0 * d - d * d).sqrt(), d, d),
+                v + Vec3::new(-(16.0 * d - d * d).sqrt(), d, d),
                 &format!("{what} B"),
             );
-            near(
-                m.p,
-                v + scx_num::vector3d::Vec3::new(0.0, 0.0, -d),
-                &format!("{what} P"),
-            );
-            near(
-                m.q,
-                v + scx_num::vector3d::Vec3::new(0.0, 0.0, d),
-                &format!("{what} Q"),
-            );
+            near(m.p, v + Vec3::new(0.0, 0.0, -d), &format!("{what} P"));
+            near(m.q, v + Vec3::new(0.0, 0.0, d), &format!("{what} Q"));
         }
     }
 }
@@ -207,7 +199,7 @@ fn the_peg_s_chamfered_mixed_corner_has_its_seven_edges_on_their_surfaces() {
     let m = mixed_edges(&body, &p, corner.vertex(), mm(TOL)).unwrap();
     let c = m.corner;
     // the axis of the arc's circle, and the distance from it
-    let r = |p: Point3| ((p.x - 40.0).powi(2) + (p.y - 8.0).powi(2)).sqrt();
+    let r = |p: Point3| Vec3::new(p.x - 40.0, p.y - 8.0, 0.0).length();
     // X-A: B1 (the front chamfer, y - z = d - 10) cut by the cylinder R = 8 + d
     joins(&m.trims[0], c.x, c.a, "X-A");
     holds(&m.trims[0], |p| p.y - p.z - (d - 10.0), "X-A on B1");

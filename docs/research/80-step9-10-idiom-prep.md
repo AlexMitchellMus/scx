@@ -13293,3 +13293,38 @@ built" and "80 SE1a as built".
 No test was changed or removed.
 
 **Work.** No existing path calls the new code, so no work is added to any call. t_fillets by instructions:u, one pinned core, back to back: main 6.4341e12, branch 6.4365e12 and 6.4324e12 (±0.03%, noise). `mixed_vertices` costs two analytic rails per blend (each checked at the geom's `CHECKS` stations), four plane crossings (at most one square root each) and up to six curve inversions in closed form.
+
+### BL35m step 2: the chamfered corner's edges and faces (12-01)
+
+**Task.** The coordinator's next sub-step: wire `mixed_vertices` into Insert so the 7 `blend_rails_cross` calls build, taking the smallest certified subset that moves a row; then (rule change of 12-01) port the pin's construction for the trims, the conic and the patches wherever a certificate is the blocker, ready to mark `Sampled`.
+
+**What landed.** `scx_blend::mixed_edges` builds the pin's `calc_mixed_edge_geom` for a chamfered corner, on the corner from `mixed_vertices`:
+
+- The trims (Open 1 above, for chamfers): each blend's analytic surface cut by the other blend's rail on `T` swept along `T`'s normal (a line's prism is a plane, a circle's a cylinder), in closed form by `scx_ssi::analytic::intersect` over the boxes of the trim's ends' feet. The one piece through both ends is kept, else `MixedError::Trim`. On the peg `X–A` is the front chamfer's plane cut by the cylinder `R = 8 + d` (an ellipse) and `X–B` the arc's cone cut by the plane `y = d` (a hyperbola). The pin fits these as surface-surface intersections; here they are exact.
+- The walls' rail pieces `A–P` and `B–Q` (the rails over the vertices' feet), and the seam's lines `P–V` and `V–Q`.
+- The inflection `X–V` in `T`, the pin's chamfer rule: the rational quadratic `[X, S, V]` leaving `X` along the bisector of the trimlines' directions seen in `T`, arriving along the convex edge's direction seen in `T` (the pin's `chain`, read from the plan's `Bend`), `S` where those tangents meet (else `InflectionTangentsMiss`, the pin's name), middle weight `cos` of half the turn.
+- `MixedEdges::lower` and `upper` give `L (X, A, P, V)` and `U (X, V, Q, B)` as four sides round each loop, which scx-make's `coons` takes. A round is refused as `mixed_not_chamfer`: its conic leaves `X` along the corner's asymptotic direction, which needs the trimlines' curvature and is not built.
+
+**scx-make: a hyperbola's exact form.** `coons` refused the hyperbola side (`patch_curve_form`). `nurbs_form::exact_form` now takes a hyperbola as rational quadratic arcs: the branch is the affine image of `(cosh t, sinh t)`, whose arc over `[−h, h]` has middle point `(1 / cosh h, 0)` and middle weight `cosh h`, so each arc's middle point is `c + (H(m) − c) / w` at the middle parameter, as the ellipse's is with `cos`. Arcs are at most 2 of the parameter (weights at most `cosh 1`). The circle and ellipse arcs share the one helper and are unchanged. `ruled` and the patches take a hyperbola side now where they refused it.
+
+**Decision (proposed coordinator ruling): the pin's chamfer patches as scx-make's bilinear Coons, not `coons_chamfer`.**
+
+- For: the chamfer's continuity is G0, and `coons` certifies each side's distance from the patch (the `SpanBound`s, inside the zone on the peg). One constructor serves every four-sided fill.
+- Against: the pin's `coons_chamfer` blends the two trims' chords by the height of `d0` above `c1`'s plane, so the interior differs from the bilinear patch, and the mass differs by the volume between the two. On the peg at d2 that volume is a small part of a corner a few mm across, against a 1e-3 relative mass tolerance on a body of about 9400 mm³; it is unmeasured until the corner builds.
+- Adversarial: if the difference shows past the tolerance once the corner builds, `coons_chamfer` is a blend of two ruled surfaces and the tensor-linear of the cross sides, all exact NURBS operations, so it can be added as a second constructor on the same sides.
+
+**Not built (Open, updated).**
+
+1. Insert (Open 4 above) is the blocker, not a certificate: the blend faces must end at the trims (a new end kind beside the planar sections `corner::setback` cuts), `T` must lose the corner between the rails and `X–V`, `F1` must end at `A–P`, the seam must split at `P` with `P–V` bounding `L`, and `F2` must take the new edge `V–Q`. None of the 7 rows moves until that lands.
+2. Certificate part 1 (each patch's hull inside the walls' half-spaces and the box) is not built; with the rule change it is the step owed when the corner is marked `Sampled`, on the same path (`mixed_edges` then `coons`).
+3. Rounds: the asymptotic direction at `X` for the conic, the trims as fitted quadric intersections, and the far vertex (BL7n), so the six round rows stay `blend_rails_cross`.
+4. No case of the 7 has a mass in its truth (`expected.volume_mm3`); `built truth` is out of reach for all of them, and the best outcome is `built -` with the contract and the bounding box holding.
+
+**Tests.** Added to `crates/scx-blend/tests/mixed_vertices.rs`:
+
+- `the_peg_s_chamfered_mixed_corner_has_its_seven_edges_on_their_surfaces`: chamfer d2; each edge joins its two vertices; at 33 stations `X–A` is on the front chamfer's plane and on the cylinder `R = 8 + d`, `X–B` on the arc's cone and on `y = d`, `A–P` on `F1`'s rail, `B–Q` on `F2`'s, `X–V` in `T`; `X–V` leaves `X` along the trimlines' bisector and reaches `V` along `+x`.
+- `the_chamfered_corner_s_faces_are_coons_patches_on_their_sides`: `coons` builds `L` and `U` and every side's proved bound is inside the zone.
+- `a_rounded_mixed_corner_s_edges_are_refused_by_name`: r2 is `mixed_not_chamfer`.
+
+Added to `crates/scx-make/src/nurbs_form.rs`: `a_hyperbola_s_form_lies_on_its_branch` (a tilted hyperbola over a short and a long span: the form's ends are the branch's, and 65 stations are on the branch and in its plane to 1e-12). No test was changed or removed.
+
