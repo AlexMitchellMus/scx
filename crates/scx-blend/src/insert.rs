@@ -105,9 +105,6 @@ use crate::{
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
-/// The samples of each use in a loop's signed area.
-const SAMPLES: u32 = 8;
-
 /// The blend operation has no items to skip: it finishes whole or fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoItems {}
@@ -328,6 +325,14 @@ pub enum InsertError {
         /// The face.
         face: FaceId,
     },
+    /// A new face's loop whose turn in uv the certified signed area does not show (a
+    /// sliver within its enclosures' width), so whether to run it the other way is not
+    /// decided; a sampled polygon's area would guess (research 80, EC2). The face named is
+    /// the one the new face is made beside.
+    LoopSense {
+        /// The face.
+        face: FaceId,
+    },
     /// The new face's side is not decided: a normal is missing where it meets support 0.
     Side {
         /// The edge.
@@ -389,6 +394,7 @@ impl InsertError {
             | Self::TooSmall { .. } => ErrorKind::Refused,
             Self::Overflow(_)
             | Self::Unrolled { .. }
+            | Self::LoopSense { .. }
             | Self::Corner { .. }
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
@@ -435,6 +441,7 @@ impl InsertError {
             Self::Ring { .. } => "blend_ring",
             Self::Rib { .. } => "blend_rib",
             Self::Loop { .. } => "blend_loop",
+            Self::LoopSense { .. } => "blend_loop_sense",
             Self::Side { .. } => "blend_side",
             Self::Finish(_) => "blend_finish",
             Self::Full => "blend_full",
@@ -478,6 +485,10 @@ impl fmt::Display for InsertError {
         match self {
             Self::OtherDocument => write!(f, "the body is under another document's resolution"),
             Self::Plan(cause) => write!(f, "{cause}"),
+            Self::LoopSense { face } => write!(
+                f,
+                "a loop on {face:?} turns no way its certified area shows (research 80, EC2)"
+            ),
             Self::Overflow(o) => write!(f, "a rail leaves its face early, {o:?} (row BL16)"),
             Self::Unrolled { overflow, why } => {
                 write!(
@@ -2000,12 +2011,7 @@ impl Insert<'_> {
         if !fit_loop(&mut uses, 0, &surface.domain()) {
             return Err(face_bad(like_id));
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, surface, like_id)?;
         // the sides: the blend face's, where the normals agree at its rib's middle
         let Some(FaceEnd::Rounded { slot, rib, .. }) = like.ends().get(lk) else {
             return Err(bad);
@@ -2148,12 +2154,7 @@ impl Insert<'_> {
         if at != Some(rib_geom.ends[0]) {
             return Err(bad);
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, plane, cap.spokes[0].face)?;
         let id = self.draft.add_face(FaceRecord::new(
             plane.clone(),
             cap.sides,
@@ -3015,12 +3016,7 @@ impl Insert<'_> {
         if !fitted {
             return Err(InsertError::Loop { face: rail0.face() });
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, surface, rail0.face())?;
         // the sides: support 0's (or 1's where rail 0 is a pole), where the normals agree at
         // the rail's middle
         let rail0 = if rail0.is_pole() { rail1 } else { rail0 };
@@ -3930,30 +3926,24 @@ fn fit_loop_on(
     true
 }
 
-/// The signed area of a loop's polygon in uv, sampled along each use in its sense.
-fn signed_area(uses: &[EdgeUse]) -> f64 {
-    let mut pts = Vec::new();
-    for u in uses {
-        let UseGeom::Pcurve { curve, interval } = &u.geom else {
-            continue;
-        };
-        for k in 0..SAMPLES {
-            let s = f64::from(k) / f64::from(SAMPLES);
-            let s = match u.sense {
-                Sense::Forward => s,
-                Sense::Reversed => 1.0 - s,
-            };
-            pts.push(curve.point(interval.min() + interval.length() * s));
+/// Runs `uses`, a new face's one loop on `surface`, counter-clockwise in uv (the region
+/// inside it), turning it where its certified signed area is proved negative; refused as
+/// [`InsertError::LoopSense`] (naming `face`) where the sign does not show.
+fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Result<(), InsertError> {
+    let lp = LoopRecord::new(core::mem::take(uses));
+    let outer = lp.is_outer(surface);
+    *uses = lp.uses;
+    match outer {
+        Some(true) => Ok(()),
+        Some(false) => {
+            uses.reverse();
+            for u in uses.iter_mut() {
+                u.sense = u.sense.reversed();
+            }
+            Ok(())
         }
+        None => Err(InsertError::LoopSense { face }),
     }
-    let n = pts.len();
-    let mut area = 0.0;
-    for k in 0..n {
-        if let (Some(a), Some(b)) = (pts.get(k), pts.get((k + 1) % n)) {
-            area += a.x * b.y - b.x * a.y;
-        }
-    }
-    0.5 * area
 }
 
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot

@@ -16,7 +16,7 @@ use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Draft, FaceId, LoopRecord, VertexId};
+use scx_brep::{Brep, Draft, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -28,11 +28,12 @@ use scx_planar::{Atom, Bbox, CrossError, Place, Region, Segment, Which, crossing
 use scx_surface::{OnSurface, Surface, curve_on_surface};
 
 use crate::boolean::{Interference, NoItems};
+use crate::classify::inner_uv_of;
 use crate::contact::On;
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, Section};
 use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
-use crate::imprint::{imprint as stage5, ring};
+use crate::imprint::imprint as stage5;
 use crate::imprint_op::finish_target;
 use crate::planar::{dist, face_region, local};
 use crate::points::Point;
@@ -294,7 +295,7 @@ pub fn imprint_curves(
             .body
             .face(id)
             .ok_or(BooleanError::Defect(crate::error::BooleanDefect::Draft))?;
-        let uv = inside(&f.record().loops).ok_or(BooleanError::Defect(
+        let uv = inner_uv_of(f.record()).ok_or(BooleanError::Defect(
             crate::error::BooleanDefect::Trace {
                 operand: Side::A.operand(),
                 face: id,
@@ -707,42 +708,4 @@ fn merged(
         });
     }
     Ok(out)
-}
-
-/// A point inside the region the loops bound (the first the outer loop, the rest holes):
-/// the middle of the widest stretch inside it on a horizontal line through its box.
-fn inside(loops: &[LoopRecord]) -> Option<Point2> {
-    let rings: Vec<Vec<Point2>> = loops.iter().map(ring).collect();
-    let outer = rings.first()?;
-    let (lo, hi) = outer
-        .iter()
-        .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
-    for f in [0.5, 0.37, 0.63, 0.25, 0.75, 0.13, 0.87] {
-        let y = lo + f * (hi - lo);
-        let mut xs: Vec<f64> = Vec::new();
-        for r in &rings {
-            let n = r.len();
-            for k in 0..n {
-                let (Some(a), Some(b)) = (r.get(k), r.get((k + 1) % n)) else {
-                    continue;
-                };
-                if (a.y > y) != (b.y > y) {
-                    xs.push(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
-                }
-            }
-        }
-        xs.sort_by(f64::total_cmp);
-        let best = xs
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .filter_map(|c| Some((*c.first()?, *c.get(1)?)))
-            .max_by(|p, q| (p.1 - p.0).total_cmp(&(q.1 - q.0)));
-        if let Some((a, b)) = best
-            && b > a
-        {
-            return Some(Point2::new(0.5 * (a + b), y));
-        }
-    }
-    None
 }

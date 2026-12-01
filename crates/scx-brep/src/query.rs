@@ -10,12 +10,29 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
+use scx_surface::Surface;
 
 use crate::boundary::{Boundary, UvSide};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
-use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom, VertexRecord};
+use crate::id::ShellId;
+use crate::record::{EdgeGeom, EdgeShape, FaceRecord, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage};
+
+impl LoopRecord {
+    /// Whether this loop alone bounds a region from outside on `surface`, proved:
+    /// [`FaceRecord::is_bounded_region`] of a face of this one loop. `Some(true)` when the
+    /// loop runs counter-clockwise in uv (an outer loop), `Some(false)` when it runs
+    /// clockwise (a hole), and `None` when the sign does not show (a sliver whose area is
+    /// within the enclosures' width, a loop that does not close in uv). The decision a loop
+    /// sampled into a polygon would take from the polygon's area, which a chord's sag can
+    /// turn (research 80, EC2). Each call encloses the loop afresh.
+    #[must_use]
+    pub fn is_outer(&self, surface: &Surface) -> Option<bool> {
+        let sides = [ShellId::from_raw(0); 2]; // unread by the area
+        FaceRecord::new(surface.clone(), sides, vec![self.clone()]).is_bounded_region()
+    }
+}
 
 impl FaceRecord {
     /// Whether the loops bound the region from outside, proved: `Some(true)` when their
