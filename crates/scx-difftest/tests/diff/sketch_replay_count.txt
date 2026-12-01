@@ -26,7 +26,7 @@ coincident_tangent_tests.rs::a_midpoint_contact_is_tangent_and_counted_the_same_
 coincident_tangent_tests.rs::a_midpoint_contact_is_tangent_and_counted_the_same_from_every_start#amp=0.05 match-truth dof 5
 coincident_tangent_tests.rs::a_midpoint_contact_is_tangent_and_counted_the_same_from_every_start#amp=0.5 match-truth dof 5
 coincident_tangent_tests.rs::a_tangent_is_never_failing_while_the_sketch_is_solved unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
-coincident_tangent_tests.rs::a_tangent_to_a_collapsed_round_curve_fails differs step 0: scx refused: rank analysis refused: constraint 0: degenerate operands: the point lies on the circle's axis
+coincident_tangent_tests.rs::a_tangent_to_a_collapsed_round_curve_fails refused-by-name named [0, 1, 3]
 coincident_tangent_tests.rs::an_infeasible_tangent_joint_names_the_tangent_too unsupported constraint kind missing: Radius, PointLineDistance ; curve kind: Arc
 coincident_tangent_tests.rs::coincident_tangent_dof_does_not_depend_on_the_start#exact match-truth dof 6
 coincident_tangent_tests.rs::coincident_tangent_dof_does_not_depend_on_the_start#rough match-truth dof 6
@@ -63,7 +63,7 @@ construct_tests.rs::a_drag_builds_no_graph_for_a_floating_part_it_does_not_reach
 construct_tests.rs::a_failed_pinned_solve_is_retried_once refused-by-name named [49, 50]
 construct_tests.rs::a_floated_pose_anchors_nothing skipped-D pin internals (seed_of) or seed statistics
 construct_tests.rs::a_tie_that_misses_floats_its_cluster unsupported constraint kind missing: PointLineDistance
-construct_tests.rs::an_arc_follows_its_constructed_centre differs step 0: point 2 at (0.8565, 5.9958), wanted (0.0000, 6.0000) within 1e-9; step 0: point 3 at (1.1878, -5.9391), wanted (0.0000, -6.0000) within 1e-9
+construct_tests.rs::an_arc_follows_its_constructed_centre match-pin dof 3
 construct_tests.rs::an_unseeded_failing_component_is_not_solved_twice refused-by-name named [4, 5]
 construct_tests.rs::conflicting_readings_of_one_pair_do_not_depend_on_order skipped-D pin internals (bracket_chain) or seed statistics
 construct_tests.rs::constructed_grid_leaves_nothing_to_lm skipped-D pin internals (crate::) or seed statistics
@@ -100,8 +100,8 @@ construct_tests.rs::triconnected_linkage_still_solves_exactly match-truth dof 0
 continuation_tests.rs::a_large_edit_moves_hexagons_on_a_lines_ends_instead_of_squeezing_their_sides unsupported constraint kind missing: Equal, Radius ; curve kind: Circle
 continuation_tests.rs::a_small_edit_on_a_large_sketch_still_solves skipped-D pin internals (switch::) or seed statistics
 continuation_tests.rs::a_value_edit_on_a_large_sketch_spends_a_bounded_amount_of_solver_work skipped-D pin internals (switch::) or seed statistics
-continuation_tests.rs::an_aligned_point_distance_edited_through_zero_keeps_its_side#vertical=false differs step 2: scx found a conflict, named [2], where the pin solves
-continuation_tests.rs::an_aligned_point_distance_edited_through_zero_keeps_its_side#vertical=true differs step 2: scx found a conflict, named [2], where the pin solves
+continuation_tests.rs::an_aligned_point_distance_edited_through_zero_keeps_its_side#vertical=false match-pin dof 0
+continuation_tests.rs::an_aligned_point_distance_edited_through_zero_keeps_its_side#vertical=true match-pin dof 0
 continuation_tests.rs::an_axis_distance_edited_through_zero_keeps_its_side match-pin dof 0
 continuation_tests.rs::an_edit_continuation_cannot_reach_is_solved_in_steps skipped-D pin internals (switch::) or seed statistics
 continuation_tests.rs::an_edit_solved_in_steps_is_the_same_with_repeated_runs_taken_again skipped-D pin internals (switch::) or seed statistics
@@ -146,7 +146,7 @@ degenerate_line_tests.rs::the_saved_pose_solves unsupported feature missing: sav
 least_motion_tests.rs::a_point_held_on_a_line_slides_instead_of_swinging_the_line match-pin dof 8
 least_motion_tests.rs::an_existing_short_angular_reference_still_solves unsupported constraint kind missing: Angle
 least_motion_tests.rs::dragging_an_angular_constrained_line_keeps_its_construction_reference unsupported constraint kind missing: Angle
-least_motion_tests.rs::the_far_corner_stays_when_the_side_a_point_is_held_on_turns differs step 9: point 4 at (0.3139, 31.9306), wanted (0.0000, 30.0000) within 1e-1
+least_motion_tests.rs::the_far_corner_stays_when_the_side_a_point_is_held_on_turns match-pin dof 8
 line_circle_tests.rs::a_circle_below_the_line_stays_below_it unsupported constraint kind missing: LineCircleDistance
 line_circle_tests.rs::a_line_that_cuts_the_circle_measures_how_far_its_edge_reaches_past_it unsupported constraint kind missing: LineCircleDistance
 line_circle_tests.rs::a_line_to_circle_distance_places_the_circle_its_gap_from_the_line unsupported constraint kind missing: Tangent, LineCircleDistance
@@ -379,4 +379,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported 3-D wire sketch (scx-sketch is 2-D)
-# totals 381, differs 6, match-pin 18, match-truth 62, refused-by-name 6, skipped-D 55, unsupported 234
+# totals 381, differs 1, match-pin 22, match-truth 62, refused-by-name 7, skipped-D 55, unsupported 234
