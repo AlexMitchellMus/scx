@@ -13256,3 +13256,116 @@ built" and "80 SE1a as built".
   No case in the corpus yet needs it: 12060's chamfer is cut at its seam, and the round fails before
   its seam matters. Build it with the first case that needs it.
 - 12060's circular-shoulder pair (two tangent walls) and 12034 still name `BL12`.
+
+## BL54d as built (12-01)
+
+**Built (a sub-step).** A turn of a cylinder round and a torus round of one radius, whose spines lie
+in one plane off a shared plane support, now mitres on the exact curve the two rounds meet in. Before,
+it went to the setback as `NotPlanar`. One fillets row moves:
+- `485-fillet-d-prism-top-outline-arc-and-flat#3`: `setback NotPlanar` to `built truth`.
+
+The other ten `pin=built NotPlanar` rows stay `setback NotPlanar`. Each is blocked somewhere other
+than the corner's geometry:
+
+| rows | face kinds at the corner | where it stops past the corner (measured with the NotPlanar refusal skipped, uncommitted) |
+|---|---|---|
+| 1080 basin ×5 | rounds on sloped and NURBS walls | the edge trace, `BL16: blend_unrolled NotLine` and run-out (BL16n's ground) |
+| 851 `top-front-and-arc` | cylinder and torus on the top plane (this row's shape) | the torus run's far end at the knife edge, `BL7n: geom_rib_trace` |
+| 851 `arc-and-upright` | a torus and a cylinder sharing the cylinder wall, not a plane | the same `BL7n` end |
+| 851 `top-front-and-upright` | two cylinders whose side rails reach the circular sharp edge 0.174 mm apart | the pin's `FilletXSideFace` shape (row `BL22b`'s) |
+| 851 `three-edges-at-knife-edge-arc-corner` | three rounds, a ball corner | not a turn |
+| 3779 `all-spline-spans` | rounds on NURBS supports, two nets | the general intersector, `Unresolved` at the rounds' tangential node on the shared support |
+
+**What the pin does.** A turn mitre is the intersection of the two rounds
+(`fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, a march of the two surfaces). Only two equal
+cylinders with meeting axes get a closed form (`blend_corner.rs` `exact_mitre_curve`, the ellipse
+scx already builds). A cylinder against a torus is marched.
+
+**Why not the general intersector.** Two rounds that share a support are tangent to each other
+where their rails cross on it, so the mitre starts at a tangential node. Measured with the `NotPlanar`
+refusal skipped and the exact faces handed to `scx_ssi::general::intersect` (uncommitted), 485 ends
+`Unresolved` there: order-2 contact, which the tracer refuses by design. The march works for the pin
+because it does not certify.
+
+**The closed form.** On a plane support both spines lie in the plane `Π` at the radius `r` off it,
+and each round's profile planes hold the support's normal. A point at `δ` in `Π` from a spine and `h`
+off `Π` is `√(δ² + h²)` from it, so the points `r` from both spines are those whose foot in `Π` is the
+same `δ` from both spines, lifted `h = √(r² − δ²)` toward the support. With the ball's angle `t` about
+its spine, `δ = r sin t` and `h = r cos t`. The foot is where the cylinder's offset line at `δ` meets
+the torus's offset circle at `R ± δ`: one square root. In `Π` that is a parabola, the bisector of a
+line and a circle. `t` runs from 0, the spines' crossing on the support, to the side point where both
+side rails leave across the sharp edge. Every point is exactly on both rounds, but the curve is not
+rational.
+
+**What changed (scx-blend).**
+- `turn.rs`:
+  - `Spines`: the plane, the frame and the torus's spine circle, read from the rounds' exact forms.
+    It refuses unless the radii agree, the cylinder's axis is parallel to the support, the torus's
+    axis is normal to it, and both spines are `r` off it on one side (to the resolution's
+    approximation tolerance).
+  - `Lift`: the closed form above as a `CurveFn`, so interval and jet arithmetic evaluate it.
+  - `plane_turn`: the route check. Both runs are this pair, the shared support is a plane, and the
+    two side rails leave at one point within four tolerances and the runs' bound, a point on both
+    rounds.
+  - `plane_mitre`: the solve. The rib is `fit_within` of `Lift`, a cubic, certified within half the
+    resolution's approximation tolerance at every parameter. The four rails are trimmed at its
+    ends. A circle's foot is folded into its run's period, because `invert_within` may answer `2π`
+    for `0`. Both faces end `Rounded` on the rib, with `pcurve_of` pcurves.
+- `corner.rs`: `classify` lets a turn past `NotPlanar` where `plane_turn` holds. `mitre` sends a
+  cylinder and torus pair to `plane_mitre`. New `CornerError::Fit { bound }`. `rib_on` is
+  `pub(crate)`.
+- `insert.rs` `once`: a pass with such a turn that cannot finish elsewhere (an `Unsupported` answer)
+  answers the corner's refusal before the row, `ViaSetback NotPlanar`. This is `BL14h`'s rule, with
+  the same reason. 851 `top-front-and-arc` passes the route, but its torus run's other end is `BL7n`,
+  which ranks below the setback. Defects, a spent budget and a stop are answered as they are.
+
+**Decisions (proposed coordinator rulings).**
+1. *Closed form and a certified fit* (chosen), or a Sampled port of the pin's march.
+   - For: the curve's points are exact, and `fit_within`'s bound counts every rounding, so the rib is
+     Certified. No proof is owed and no tolerance is raised. One cubic of a few spans replaces a
+     march.
+   - Against: it covers only a cylinder and a torus on a plane. Two tori (a circle-circle bisector,
+     a conic) and a curved shared support stay refused.
+   - Adversarial check: the fit is bounded against `Lift`, not against the rounds. `Lift` lies on
+     both rounds in exact arithmetic, so the gap is the fit's bound plus `Lift`'s rounding (a few
+     ulps of the part size, far under the aim's other half). The unit test checks the fit against
+     both spines at 257 points.
+2. *An unfinished pass answers `NotPlanar`* (chosen), or refuse at the route any pair whose runs end
+   badly elsewhere.
+   - For: the corner is not the cause, and the route cannot know a far end's fate. It is the
+     precedent `BL14h` already set.
+   - Against: it uses an error for control flow, and a row that will one day build is hidden behind
+     the setback name.
+   - Adversarial check: only `ErrorKind::Unsupported` answers are mapped. A defect in the new solve
+     (`blend_corner_solve`) still shows, so a wrong mitre cannot hide behind the setback.
+
+**Tests.**
+- `turn.rs` unit, 2 new, about 0.01 s:
+  - `the_mitre_is_at_the_radius_from_both_spines_and_its_fit_is_certified`. On a D-shaped top, it
+    checks `Lift` against both spines to 1e-12 at 65 points, its ends at the spines' crossing (on
+    `√14`, closed form) and at the side point, and the fit as `Within`. The fit's points are checked
+    within the aim of both spines at 257 points.
+  - `spines_off_one_plane_are_not_the_rows`.
+- Difftest: `fillets_count.txt` is re-blessed for one row, `485-fillet-d-prism-top-outline-arc-and-flat#3`,
+  which is now built and meets truth (V = 2353.478912).
+
+No tests were changed or removed.
+
+**Work counts.** `instructions:u` of `t_fillets` `fillets_corpus_progress`, filtered runs only (the whole
+corpus was not run), main d4c7390c and the branch, twice each, back to back on one pinned core:
+- `485-fillet-d-prism-top-outline-arc-and-flat`: main 2 767 594 257 and 2 767 594 688, branch
+  2 935 384 262 and 2 935 122 632. That is +167.7 M (+6.1 %), the cost of building the row, which main
+  refused at classify.
+- `851-fillet` (17 rows): main 29 930 770 489 and 29 930 684 019, branch 29 954 652 823 and
+  29 956 273 011. That is +24.7 M (+0.08 %): the route check at every turn, and `top-front-and-arc`'s
+  built mitre before its pass falls back to `NotPlanar`.
+
+**Checks.** fmt, clippy `-D warnings` (scx-blend, all targets), `xtask lint`, and the full nextest of
+scx-blend (306 tests) and scx-difftest (567 tests) pass.
+
+**Open.**
+- Two tori on a plane: the circle-circle bisector.
+- A torus against the cylinder wall it shares (851 `arc-and-upright`): the shared support is not a
+  plane.
+- The 1080 basin rows wait on BL16n. The 851 torus rows wait on a certified `BL7n` cut at the knife
+  edge. 3779 needs a certified start at the tangential node of two nets.
