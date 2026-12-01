@@ -75,6 +75,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -99,6 +100,7 @@ use scx_surface::{
 
 use crate::closed::{Pole, constant2, constant3};
 use crate::plan::Seam;
+use crate::rib_march::Miss;
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
 
 /// The stations an analytic rail is checked at against the traced one.
@@ -244,6 +246,9 @@ pub struct Rib {
     pub(crate) over: Extent1d,
     pub(crate) on_blend: Curve2,
     pub(crate) on_face: Option<Curve2>,
+    /// The record of a rib built by a ported method not yet certified (row `BL7r`): its
+    /// sampled accuracy, Sampled with the proof it owes; `None` for a certified rib.
+    pub(crate) sampled: Option<Arc<Recorded>>,
 }
 
 impl Rib {
@@ -1657,6 +1662,7 @@ impl Ctx<'_> {
             over,
             on_blend,
             on_face: None,
+            sampled: None,
         })
     }
 
@@ -1759,6 +1765,7 @@ impl Ctx<'_> {
                 over,
                 on_blend: self.pcurve(full.curve(), surface, over)?,
                 on_face: Some(self.pcurve(full.curve(), fs, over)?),
+                sampled: None,
             })
         };
         let (lo, hi) = (piece(o.min(), tq)?, piece(tq, o.max())?);
@@ -1894,6 +1901,97 @@ impl Ctx<'_> {
         p: [Point3; 2],
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
+        match self.cut_through(surface, re, f, p, budget) {
+            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })) => {
+                self.marched_rib(surface, re, f, p, budget)?.ok_or(refused)
+            }
+            found => found,
+        }
+    }
+
+    /// The rib of the round `surface` and end face `f` marched from rail end `p[0]` to
+    /// `p[1]` (row `BL7r`), where the certified cut gave none; `None` where the march
+    /// finds no rib between them. The rib is sampled: the march's span enclosures are the
+    /// certificate it is owed.
+    fn marched_rib(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        f: FaceId,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<Rib>, GeomError> {
+        // A net's march builds its rib, but the pieces after it do not yet hold (row
+        // `BL7q`'s held finding: `blend_rib` and `blend_too_large` downstream), so a net's
+        // cut keeps the certified cut's refusal.
+        if matches!(surface, Surface::Nurbs(_)) {
+            return Ok(None);
+        }
+        let Some(face) = self.body.face(f) else {
+            return Ok(None);
+        };
+        let fs = face.surface();
+        let bounded = |s: &Surface, e: Option<&Extent2d>| match s {
+            Surface::Nurbs(n) => e.copied().or_else(|| Some(n.domain())),
+            _ => None,
+        };
+        let dom = [bounded(surface, Some(re)), bounded(fs, None)];
+        let mut ends = [(p[0], [Point2::new(0.0, 0.0); 2]); 2];
+        for (end, q) in ends.iter_mut().zip(p) {
+            end.0 = q;
+            for (k, s) in [surface, fs].into_iter().enumerate() {
+                let foot = match s.invert(
+                    q,
+                    None,
+                    dom.get(k).copied().flatten().as_ref(),
+                    budget,
+                    self.stop,
+                ) {
+                    Ok(i) => i.into_foot(),
+                    Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                    Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
+                    Err(_) => return Ok(None),
+                };
+                if let Some(slot) = end.1.get_mut(k) {
+                    *slot = foot.at;
+                }
+            }
+        }
+        let reach = 4.0 * self.tol + self.run.bound();
+        let tol = self.res.approx().mm();
+        match crate::rib_march::between(surface, fs, dom, ends, tol, reach, budget, self.stop) {
+            Ok(m) => {
+                let [on_blend, on_face] = m.on;
+                let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
+                Ok(Some(Rib {
+                    curve: m.curve,
+                    over: m.over,
+                    on_blend,
+                    on_face: Some(on_face),
+                    sampled: Some(Arc::new(Recorded {
+                        acc,
+                        basis: Basis::Sampled {
+                            owed: Owed::RibTrace,
+                        },
+                    })),
+                }))
+            }
+            Err(Miss::Exhausted(x)) => Err(GeomError::Exhausted(x)),
+            Err(Miss::Stopped) => Err(GeomError::Stopped),
+            Err(Miss::Declined) => Ok(None),
+        }
+    }
+
+    /// [`Self::cut_between`] by the certified cut: the closed forms, then the general
+    /// intersector.
+    fn cut_through(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        f: FaceId,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<Rib, GeomError> {
         let e = self.edge();
         let general = GeomError::RibNeedsGeneral { edge: e, face: f };
         let face = self.body.face(f).ok_or(general)?;
@@ -1951,6 +2049,7 @@ impl Ctx<'_> {
                 over,
                 on_blend,
                 on_face: Some(on_face),
+                sampled: None,
             });
         }
         Err(general)
@@ -2207,6 +2306,7 @@ impl Ctx<'_> {
                     Line2::new(Point2::new(t, 0.0), Vec2::new(0.0, 1.0)).map_err(|_| orient)?,
                 ),
                 on_face: None,
+                sampled: None,
             })
         };
         let mut out = Vec::with_capacity(2);
