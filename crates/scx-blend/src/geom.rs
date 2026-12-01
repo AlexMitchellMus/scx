@@ -59,7 +59,10 @@
 //! ([`scx_ssi::general::intersect`], row `BL14h`), each branch certified to the resolution's
 //! approximation tolerance on both surfaces; where the tracer refuses, or no branch is so
 //! certified, the end is row `BL7n`'s ([`GeomError::RibTrace`]), and a closed form that
-//! answers other than in pieces is [`GeomError::RibNeedsGeneral`].
+//! answers other than in pieces is [`GeomError::RibNeedsGeneral`]. A net round (a procedural
+//! face whose points are exactly its NURBS net) keeps its end section where the end face is
+//! a plane holding it; else the net itself is cut, one face or two, the same way (row
+//! `BL7p`): the cut traced on the net is the cut on the round, its pcurve the same `uv`.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -349,8 +352,9 @@ pub enum GeomError {
         /// The face.
         face: FaceId,
     },
-    /// An end face's cut of the round has no closed form here: the general intersector's,
-    /// row `BL7n`.
+    /// No piece of an end face's cut of the round runs between both rails' ends: a closed
+    /// form that answers other than in pieces, a face without a uv box, or no piece through
+    /// both (row `BL7n`).
     RibNeedsGeneral {
         /// The traced edge.
         edge: EdgeId,
@@ -919,12 +923,27 @@ impl Ctx<'_> {
                 EndAt::Cut(vertex, f) => FaceEnd::Cut {
                     vertex,
                     face: f,
-                    rib: self.round_cut(&surface, &rails, end, f, budget)?,
+                    rib: self.round_cut(
+                        &surface,
+                        round_box(&rails).as_ref(),
+                        &rails,
+                        end,
+                        f,
+                        budget,
+                    )?,
                 },
                 EndAt::Cuts(vertex, faces, edge) => FaceEnd::Cuts {
                     vertex,
                     edge,
-                    cuts: Box::new(self.round_cuts(&surface, &rails, end, faces, edge, budget)?),
+                    cuts: Box::new(self.round_cuts(
+                        &surface,
+                        round_box(&rails).as_ref(),
+                        &rails,
+                        end,
+                        faces,
+                        edge,
+                        budget,
+                    )?),
                 },
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Capped(vertex, t) => FaceEnd::Capped {
@@ -1096,11 +1115,12 @@ impl Ctx<'_> {
         })
     }
 
-    /// The round cut by end face `f` at `end`: the closed-form piece through both rails'
-    /// ends, between them.
+    /// The round `surface` over `re` cut by end face `f` at `end`: the piece through both
+    /// rails' ends, between them.
     fn round_cut(
         &self,
         surface: &Surface,
+        re: Option<&Extent2d>,
         rails: &[FaceRail; 2],
         end: usize,
         f: FaceId,
@@ -1111,11 +1131,11 @@ impl Ctx<'_> {
             edge: self.edge(),
             face: f,
         };
-        let re = round_box(rails).ok_or(general)?;
+        let re = re.ok_or(general)?;
         let [r0, r1] = rails;
         self.cut_between(
             surface,
-            &re,
+            re,
             f,
             [rail_end(r0, end), rail_end(r1, end)],
             budget,
@@ -1128,6 +1148,7 @@ impl Ctx<'_> {
     fn round_cuts(
         &self,
         surface: &Surface,
+        re: Option<&Extent2d>,
         rails: &[FaceRail; 2],
         end: usize,
         faces: [FaceId; 2],
@@ -1138,20 +1159,19 @@ impl Ctx<'_> {
         let e = self.edge();
         let [f0, f1] = faces;
         let general = GeomError::RibNeedsGeneral { edge: e, face: f0 };
-        let re = round_box(rails).ok_or(general)?;
+        let re = re.ok_or(general)?;
         let crossing = GeomError::Crossing { edge: e, other: x };
         let shared = self.body.edge(x).ok_or(crossing)?;
         let scx_brep::EdgeShape::Curve { curve, interval } = shared.shape() else {
             return Err(crossing);
         };
-        let hits = scx_surface::intersect_curve(
-            curve, interval, surface, &re, self.res, budget, self.stop,
-        )
-        .map_err(|cause| match cause {
-            SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
-            SurfaceError::Stopped => GeomError::Stopped,
-            _ => crossing,
-        })?;
+        let hits =
+            scx_surface::intersect_curve(curve, interval, surface, re, self.res, budget, self.stop)
+                .map_err(|cause| match cause {
+                    SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+                    SurfaceError::Stopped => GeomError::Stopped,
+                    _ => crossing,
+                })?;
         // the crossing nearest the corner: both rails' ends lie beside it
         let [r0, r1] = rails;
         let q = [rail_end(r0, end), rail_end(r1, end)];
@@ -1168,8 +1188,8 @@ impl Ctx<'_> {
             }
         }
         let (_, p) = best.ok_or(crossing)?;
-        let a = self.cut_between(surface, &re, f0, [q[0], p], budget)?;
-        let b = self.cut_between(surface, &re, f1, [p, q[1]], budget)?;
+        let a = self.cut_between(surface, re, f0, [q[0], p], budget)?;
+        let b = self.cut_between(surface, re, f1, [p, q[1]], budget)?;
         Ok([(f0, a), (f1, b)])
     }
 
@@ -1473,25 +1493,54 @@ impl Ctx<'_> {
                 EndAt::Cut(vertex, f) => {
                     let general = GeomError::RibNeedsGeneral { edge: e, face: f };
                     let fs = self.body.face(f).ok_or(general)?.surface();
-                    // a net's section is the cut only where the end face is its plane
+                    // the net's end section is the cut where the end face is a plane that
+                    // holds it: on a plane any curve has the closed form, and only a curve
+                    // on it does
                     let t = if end == 0 { along.min() } else { along.max() };
-                    let mut rib = section(t, budget)?;
-                    // on a plane any curve has the closed form, and only a curve on it does
-                    let on_face = match fs {
-                        Surface::Plane(_) => pcurve_of(rib.curve(), fs, rib.over(), self.res).ok(),
+                    let held = match fs {
+                        Surface::Plane(_) => {
+                            let mut rib = section(t, budget)?;
+                            let on_face = pcurve_of(rib.curve(), fs, rib.over(), self.res).ok();
+                            on_face.map(|pc| {
+                                rib.on_face = Some(pc);
+                                rib
+                            })
+                        }
                         _ => None,
                     };
-                    rib.on_face = Some(on_face.ok_or(general)?);
+                    let rib = match held {
+                        Some(rib) => rib,
+                        // else the net cut by the face, through both rails' ends (row BL7p)
+                        None => {
+                            let (net, re) = exact_net(&surface).ok_or(general)?;
+                            self.round_cut(&net, Some(&re), &rails, end, f, budget)?
+                        }
+                    };
                     FaceEnd::Cut {
                         vertex,
                         face: f,
                         rib,
                     }
                 }
-                // a net's section is no cut by two faces: the general intersector does not
-                // read a procedural round
-                EndAt::Cuts(_, [f, _], _) => {
-                    return Err(GeomError::RibNeedsGeneral { edge: e, face: f });
+                EndAt::Cuts(vertex, faces, edge) => {
+                    let general = GeomError::RibNeedsGeneral {
+                        edge: e,
+                        face: faces[0],
+                    };
+                    let (net, re) = exact_net(&surface).ok_or(general)?;
+                    FaceEnd::Cuts {
+                        vertex,
+                        edge,
+                        cuts: Box::new(self.round_cuts(
+                            &net,
+                            Some(&re),
+                            &rails,
+                            end,
+                            faces,
+                            edge,
+                            budget,
+                        )?),
+                    }
                 }
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Capped(vertex, t) => FaceEnd::Capped {
@@ -1649,6 +1698,18 @@ fn in_box(at: Point2, b: &Extent2d, periods: [Option<f64>; 2]) -> bool {
 }
 
 /// Rail `r`'s point at the run's end `end`.
+/// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
+/// surface the intersectors read, over its domain: the same points at the same `uv`, so a
+/// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
+fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
+    let Surface::Procedural(p) = round else {
+        return None;
+    };
+    let net = p.exact_net()?;
+    let d = net.domain();
+    Some((Surface::Nurbs(Arc::new(net.clone())), d))
+}
+
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })
