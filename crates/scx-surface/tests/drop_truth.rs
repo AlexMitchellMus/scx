@@ -361,3 +361,81 @@ fn a_curve_touching_a_closed_seam_stays_on_its_side() {
         Err(e) => panic!("{e:?}"),
     }
 }
+
+/// The unit square `[0, 2] x [0, 2]` at z = 0 written as a bilinear NURBS patch, `uv = (x, y)`.
+fn nurbs_square() -> Surface {
+    let k = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 2.0, 0.0],
+    ];
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(k.clone(), k, Net::new(2, 2, points).unwrap(), None).unwrap(),
+    ))
+}
+
+/// Row `PT69` (the pin's `surface_drop_lib::boundary_moves`, which moves a dropped curve's uv
+/// poles back inside the domain): a line along the patch's side `y = 0` fits within the aim
+/// and its uv stays on that side, inside the domain, at every parameter, with no clamping
+/// step: the samples are certified feet, which lie in the domain.
+#[test]
+fn a_line_along_a_side_of_a_nurbs_patch_keeps_its_uv_in_the_domain() {
+    let face = nurbs_square();
+    let edge = line(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0));
+    let over = span(0.0, 1.0);
+    let aim = PcurveAim::within(1e-6);
+    let fit = fit_pcurve(
+        &edge,
+        &face,
+        over,
+        aim,
+        res(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let PcurveFit::Fitted(fit) = &fit else {
+        panic!("a NURBS face has no exact pcurve: {fit:?}");
+    };
+    let pc = fit.curve();
+    assert!(edge_gap(&face, &pc, &edge, over, 1000) <= 1e-6);
+    for i in 0..=1000 {
+        let t = f64::from(i) / 1000.0;
+        let p = pc.point(t);
+        assert!(
+            (p.x - 2.0 * t).abs() <= 1e-6 && p.y.abs() <= 1e-6,
+            "{t}: {p:?}"
+        );
+        assert!(
+            (-1e-9..=2.0 + 1e-9).contains(&p.x) && p.y >= -1e-9,
+            "{t}: {p:?}"
+        );
+    }
+}
+
+/// Row `PT69` (the pin's `surface_drop_lib::clamped_sliver`, which straightens a drop whose
+/// clamped uv collapses to a sliver): a line that runs off the patch past its side has no
+/// pcurve within the aim, so the fit is refused, typed, rather than clamped onto the side; so
+/// is a line wholly beside the patch, whose feet all collapse onto one corner.
+#[test]
+fn a_line_off_a_nurbs_patch_is_refused_not_clamped() {
+    let face = nurbs_square();
+    let aim = PcurveAim::within(1e-6);
+    let leaves = line(Point3::new(1.0, 1.0, 0.0), Point3::new(3.0, 1.0, 0.0));
+    let beside = line(Point3::new(3.0, -1.0, 0.0), Point3::new(4.0, -2.0, 0.0));
+    for edge in [leaves, beside] {
+        let e = fit_pcurve(
+            &edge,
+            &face,
+            span(0.0, 1.0),
+            aim,
+            res(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, PcurveFitError::OffSurface { .. }), "{e:?}");
+    }
+}
