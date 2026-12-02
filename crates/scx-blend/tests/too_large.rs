@@ -64,20 +64,20 @@ fn edge_at(body: &Brep, q: [f64; 3]) -> EdgeId {
     best.1.unwrap()
 }
 
-fn ask(edges: &[EdgeId], size: Size, section: Section) -> BlendAsk {
+fn ask(edges: &[EdgeId], size: &Size, section: Section) -> BlendAsk {
     BlendAsk {
         edges: edges.to_vec(),
-        size,
+        size: *size,
         section,
     }
 }
 
 fn chamfer(edges: &[EdgeId], d: f64) -> BlendAsk {
-    ask(edges, Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
+    ask(edges, &Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
 }
 
 fn round(edges: &[EdgeId], r: f64) -> BlendAsk {
-    ask(edges, Size::Radius(mm(r)), Section::Circle)
+    ask(edges, &Size::Radius(mm(r)), Section::Circle)
 }
 
 fn run(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Result<Brep, InsertError> {

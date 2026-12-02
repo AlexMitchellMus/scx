@@ -85,11 +85,11 @@ fn edge_at(body: &Brep, at: Point3) -> EdgeId {
     best.1.unwrap()
 }
 
-fn plan_of(body: &Brep, edges: Vec<EdgeId>, size: Size, section: Section) -> Plan {
+fn plan_of(body: &Brep, edges: Vec<EdgeId>, size: &Size, section: Section) -> Plan {
     let mut budget = Budget::new(100_000_000);
     let ask = BlendAsk {
         edges,
-        size,
+        size: *size,
         section,
     };
     plan(body, &[ask], mm(TOL), &mut budget, &Stop::new()).unwrap()
@@ -119,7 +119,7 @@ fn the_peg_s_mixed_corner_has_its_six_vertices_in_closed_form() {
     ] {
         // either order of the asked edges names the same B1 and B2
         for edges in [vec![front, arc], vec![arc, front]] {
-            let p = plan_of(&body, edges, size, section);
+            let p = plan_of(&body, edges, &size, section);
             let corner = p.corners().iter().find(|c| c.blended().len() == 2).unwrap();
             let m = mixed_vertices(&body, &p, corner.vertex(), mm(TOL)).unwrap();
             let what = format!("{section:?} {d}");
@@ -150,7 +150,7 @@ fn the_peg_s_mixed_corner_has_its_six_vertices_in_closed_form() {
 fn a_corner_that_is_not_mixed_is_refused_by_name() {
     let body = peg();
     let front = edge_at(&body, Point3::new(20.0, 0.0, 10.0));
-    let p = plan_of(&body, vec![front], Size::Radius(mm(2.0)), Section::Circle);
+    let p = plan_of(&body, vec![front], &Size::Radius(mm(2.0)), Section::Circle);
     let corner = p.corners().first().unwrap();
     let err = mixed_vertices(&body, &p, corner.vertex(), mm(TOL)).unwrap_err();
     assert!(matches!(err, MixedError::NotMixed { .. }), "{err:?}");
@@ -192,7 +192,7 @@ fn the_peg_s_chamfered_mixed_corner_has_its_seven_edges_on_their_surfaces() {
     let p = plan_of(
         &body,
         vec![front, arc],
-        Size::Chamfer(Chamfer::Equal(mm(d))),
+        &Size::Chamfer(Chamfer::Equal(mm(d))),
         Section::Chord,
     );
     let corner = p.corners().iter().find(|c| c.blended().len() == 2).unwrap();
@@ -264,7 +264,7 @@ fn the_chamfered_corner_s_faces_are_coons_patches_on_their_sides() {
     let p = plan_of(
         &body,
         vec![front, arc],
-        Size::Chamfer(Chamfer::Equal(mm(2.0))),
+        &Size::Chamfer(Chamfer::Equal(mm(2.0))),
         Section::Chord,
     );
     let corner = p.corners().iter().find(|c| c.blended().len() == 2).unwrap();
@@ -290,7 +290,7 @@ fn a_rounded_mixed_corner_s_edges_are_refused_by_name() {
     let p = plan_of(
         &body,
         vec![front, arc],
-        Size::Radius(mm(2.0)),
+        &Size::Radius(mm(2.0)),
         Section::Circle,
     );
     let corner = p.corners().iter().find(|c| c.blended().len() == 2).unwrap();
