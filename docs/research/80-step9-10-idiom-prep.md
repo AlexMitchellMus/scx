@@ -16627,6 +16627,33 @@ PM1-3c-d (Boolean, trims, coil):
 
 **Open.** PM1-3c-b, PM1-3c-c, PM1-3c-d, PM1-3c-e (measure #23028's component split and Morton order, #22972, #23021, #23162); port row #23124.
 
+## PM1-3c-c as built (12-02)
+
+The PM1-3c-c table's fixes were each read in the pin and run in scx as truth tests against closed forms. #23040 is ported. #23070 stays Open behind the blend refusal #23017 already names. #23232 stays deferred.
+
+- #23040: ported (`scx-offset` `tests/draft_rounded_rim.rs`). The pin's draft now lets the blends on a drafted face follow it (`OffsetFacesExecutive::move_onto`: the followed blends marked, taken off, the faces moved onto their new surfaces, the blends made again). scx does this the same way, in `scx-offset` `draft::draft_faces`, which wraps `scx_local::draft_faces`. The blends beside the drafted faces are found as an offset finds them (`blends::found`, under the new `Moves::Turned`: no asked face is carried and every blend is made again). They are taken off and the faces drafted, and each blend is made again on its supports' new edge at its recorded size and section (`blends::follow`, now shared with `with_blends`). The code lives in `scx-offset` because `scx-local` cannot depend on `scx-blend`. With no blend beside a drafted face, the result is `scx_local::draft_faces` alone, to the bit (`a_plain_side_still_drafts_as_before`). The tests are the pin's: a cylinder R 20 x 60 whose top rim is rounded 2, its side drafted 3 degrees in and out, and a cone R 20 to 10 drafted 3 degrees further. Each is held to its closed form (the pin's three constants, matched to 1e-9 by `the_truth_matches_the_pins_constants`), is a solid of four faces, and encodes to the same bytes on a second run. Before the port, `scx_local::draft_faces` left the round rolled on the old surface. That gave a wrong solid in two cases (65358.13 against 64086.64 drafted in, 37034.11 against 36435.61 for the cone) and refused the third (`GapDoesNotClose` drafted out). The pin's new `FaceMoveSurfacesUnmatched` has no counterpart, because scx's draft takes one angle for all its faces. Nor does its rim-attribute copy (`contract_complete_cone`), because scx carries lineage through `Changes`.
+- #23070: Open (`scx-offset` `tests/shell_smooth_vertex.rs`, ignored, against the pin case's 903166.6532 for the part and 39362.0305 and 35 faces for the shell). The part itself does not build. Its top loop's R10 round refuses at `Finish(Geometry(UseEndOffVertex))` at a top corner, as #23017's 2 mm loop does (`PM1-3ac as built`), so the shell is never reached. The pin's fix ends a tangent offset edge at the vertex's image `V + d n(V)` at a smooth vertex where every face moves by one distance, instead of at a grazing crossing found only to the square root of its residual. In scx, the corresponding rule is `scx-local` `replace`'s vertex placement (`Work::vertex`, which takes a tangent touch only where no crossing places the vertex). However, scx's shell makes the rounds again rather than meeting their offsets (`blends.rs`), and the R10 corner rounds stand on the R36 rounds, a chain the offset refuses. Whether the port is needed is to be decided once the part builds.
+- #23232: deferred, as PM1-3c says. scx's reach (`reach.rs`) reads convex bodies of planes only.
+
+**Fix map.** `140a077fd2 offset_executive::p2 move_onto/follow, offset_faces -> scx-offset draft::draft_faces, blends::turned_with_blends/follow (ported)`; `3c0124fe55 offset_geometry_creation::smooth_vertex -> scx-local replace Work::vertex (Open, behind #23017's blend refusal)`; `69b6044ed7 -> scx-offset reach (deferred)`.
+
+No Sampled math was added, and no new record kind.
+
+**Work counts.** Instructions (user mode, one P-core, the least of three runs) for release test binaries on main and on the branch:
+
+| case | main | branch |
+|---|---|---|
+| `offset_blends` g2 round, one support moved | 3,479,112,561 | 3,479,141,106 |
+| `offset_blends` conic round keeps its rho | 1,044,206,115 | 1,044,202,086 |
+| `offset_blends` g2 round, end face moves | 1,819,128,016 | 1,819,139,841 |
+| `offset_blends` circular round, one support | 19,603,946 | 19,597,600 |
+| `offset_blends` circular round, both supports | 62,608,631 | 62,607,246 |
+| `offset_blends` typed refusals | 142,619,834 | 142,620,490 |
+| rounded cylinder drafted in (draft alone) | about 3.5M, a wrong solid | about 76M, the truth |
+| rounded cylinder drafted out (draft alone) | refused | about 77M, the truth |
+| rounded cone drafted (draft alone) | about 3.2M, a wrong solid | about 78M, the truth |
+
+The offset with blends is unchanged (within 0.001%). The draft alone is its run less the 5.1M of building the rounded body. The added work for a draft is the round taken off and made again, and is paid only where a blend borders a drafted face. A draft with no blend beside it runs `scx_local::draft_faces` alone.
 ## PM1-2d as built (12-02)
 
 **What.** Two parts: the `scx-local` delete bug found in PM1-2b, and PM1-3a's deferred -d fixes (STEP, revolve, drawings; 80 `PM1-3a as built`). Each fix was read in the pin and run in scx as a truth test first.
