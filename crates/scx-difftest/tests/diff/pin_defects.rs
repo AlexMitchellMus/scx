@@ -4735,18 +4735,7 @@ pub fn slice7_scx_gaps() -> Vec<ScxGap7> {
 
 /// The pin's contradictions of truth, found by `t_slice7`.
 pub fn slice7() -> Vec<PinDefect7> {
-    vec![
-        PinDefect7 {
-            case: "revolve-circle-horn-torus",
-            what: "volume",
-            reason: "the pin's `revolve` of a circle touching the axis (a horn torus, WR-590) does not finish as a solid: `NotSolidBecause(Invalid)`; truth is 2 pi^2 R r^2",
-        },
-        PinDefect7 {
-            case: "revolve-circle-horn-torus",
-            what: "area",
-            reason: "as the volume: the same refusal, no body to measure",
-        },
-    ]
+    vec![]
 }
 
 /// The pin's contradictions of truth, found by `t_local` (research 78 LO10).
