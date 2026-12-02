@@ -957,12 +957,27 @@ below). No bar or tolerance moved.
    budgets; nothing is widened. The case, refused `Uncertified` on main and failing
    `imprint_loops` once QK3a's spacing certified it, now builds within truth and the pin.
    Added work: one surface point, on joints the old rule refused only.
+8. *A Kronrod piece too narrow to halve is taken whole* (`scx-mass` `kronrod.rs`). On
+   difftest `crashes/2992-join-disk-and-36-twisted-loft-blades#111` a traced trim crosses
+   the twisted loft's C0 knot line `v = 16` one rounding past it, so an integral runs from
+   the knot to `16 + 1 ulp`. Its nodes round onto its ends or past them, across the kink:
+   the two rules disagree by the jump, the piece cannot be halved, and the step control
+   gave up (`StepControl` on face 10). Volume and area then fell back to the 1e-3
+   enclosure's midpoint, 3535840.9, 7e-4 off the pin. The piece is now taken whole, its
+   estimate widened by twice its samples' size (it bounds the integral from either side of
+   the break; a few times the larger side's integral over one ulp). Truth, independent of
+   the pin: the certified estimate now converges, V = 3538232.809699738 within its stated
+   error, against the pin's 3538232.809700852 (3e-13 relative) and inside the enclosure
+   `[3220251.4, 3851430.4]` the fallback had reached; the area agrees to 1.6e-9. The
+   body was right; its volume had been unproven, not wrong. Added work: none on a piece
+   that halves; the case (177 s in a filtered run) builds `built pin` (was refused).
+   Test: `kronrod::a_piece_too_narrow_to_halve_is_taken_whole` (a 1-ulp piece on a jump).
 
 **Checks that now read the stated accuracy (tests).**
 
 | test | asserted before | what it proved | asserts now | what it proves |
 |---|---|---|---|---|
-| `algebra` (every law's `same`) | area to 1e-9 relative plus the Estimates' errors | two builds of one expression bound the same area | the same, plus `trim_area`: the sum over uses with a bound of (use bound + edge accuracy) x the use's length | the same, to the width the trims state; exact bodies unchanged (no bound, no term) |
+| `algebra` (every law's `same`) | volume and area to 1e-9 relative plus the Estimates' errors | two builds of one expression bound the same measures | the same, plus `stated_allowance`, one rule for every stated record (Certified or Sampled): per use, `w` = use bound + edge accuracy, area `w L`, volume `w L D / 3` (`D` the body's box diagonal); `BO40a`'s Sampled `sampled_allowance` (`2 a L`, `2/3 a L D` per edge) is the same rule at two uses of deviation `a` and folds into it | the same, to what the trims state; exact bodies unchanged (no record, no term) |
 | `traced_mass` (`judge`) | enclosure refined to width 1e-6 x volume, settles `Reached` | the enclosure narrows to 1e-6 and holds the estimate | width 1e-6 x volume plus `stated`: the sum of (use bound + edge accuracy) x length x the body's size | the enclosure reaches what the trims state and holds the estimate |
 | `field::a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar` | every truth sample within 1e-3 of a vertex | no piece is missed, through vertex density | every truth sample within 2 x bar of the curve itself (16 chords per knot span) | no piece is missed, by distance to the curve, whatever the spacing |
 | `ops_cases::a_ball_with_its_poles_on_a_plane_or_a_cone_is_cut` | `cone Subtract` refused `ssi_pair` | the refusal was named | no refusal; the cone case builds one valid solid within 1e-8 of the closed form | the case gained support |
@@ -994,16 +1009,21 @@ refused joint).
 | `ec3_matrix` pole on a cut rim | 243.90e9 | 67.05e9 | 3.6x fewer |
 | `hole_rim` round on a traced rim | 1072.98e9 | 491.55e9 | passes on both; 2.2x fewer |
 
-**Difftest.** 565 of 566 pass. `booleans_corpus_progress` lands two cases worse than
-`booleans_count.txt` records, both refused `Uncertified` on main and on QK3a, and certified
-now that the rim clip keeps its chord's bound (4 above): `crashes/2992-join-disk-and-36-twisted-loft-blades#111`
-(cylinder by NURBS) builds, but its area's step control gives up on face 10 and the volume
-differs from the pin by 7e-4 (`differs pin`); `sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6`
-(NURBS by plane) fails `classify_seeds`. A third, `tessellation/1753-bowl-rim-cut-by-cylinder#6`,
-failed `imprint_loops` on QK3a and builds now (7 above).
+**Difftest.** 565 of 566 pass. `crashes/2992-join-disk-and-36-twisted-loft-blades#111`, refused
+`Uncertified` on main and QK3a, builds `built pin` (8 above; `booleans_count.txt` moves it from
+`unsupported ssi_pair`), and `tessellation/1753-bowl-rim-cut-by-cylinder#6` builds (7 above).
+`booleans_corpus_progress` still lands one case worse than recorded:
+`sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6` (NURBS by plane, refused
+`Uncertified` on main) fails `classify_seeds`.
 
-**Open.** The two difftest cases above: why a certified section on a twisted loft leaves
-a face whose area does not converge, and why the tilted loft's cut leaves one component
-seeded both inside and outside (its face 0: the cut does not separate it). Both are downstream of a correct certificate, so
-neither is fixed by refusing it again.
+**Open: 4683.** Every branch it traces now certifies, but the general intersector returns no
+branch for the loft's bottom face (operand A face 4, `z` about -1) against the cutting box's
+side plane `x = 91` (B face 2), where the cut runs from `(91, 90, -0.99997)` to
+`(91, 210, -0.99997)`, both ends on that plane face's rim. The two neighbouring sections
+on A face 4 (against B faces 1 and 3, each ending at that rim) then dangle on A's side, the
+imprint drops them (`imprint.rs`, dangling cuts), A face 4 stays whole, and all of A's
+faces are one component that the sections seed both In and Out. `BO40a`/`BO40b`'s refit
+does not apply: it takes loose branches only, and here none is loose; the missing branch is
+the intersector's. The fix belongs in the general intersector (a branch whose ends are both
+on a rim, where the neighbouring branches end), not in classify.
 

@@ -14,7 +14,8 @@
 //! - A piece is accepted when, per component, its estimate is within `accuracy` of the
 //!   larger of its own value and its width's share of the component's floor, or within a few
 //!   roundings of the integrand's own size. Otherwise it is halved, at most
-//!   [`MAX_DEPTH`] times and [`MAX_PIECES`] pieces in one call.
+//!   [`MAX_DEPTH`] times and [`MAX_PIECES`] pieces in one call. A piece too narrow to halve
+//!   (its nodes round onto its ends) is taken whole, its samples' size added to its error.
 //! - Every piece charges its node count to the budget and checks the stop flag first.
 
 use scx_num::budget::{Budget, Stop};
@@ -333,6 +334,12 @@ where
             return Err(Fail::NotFinite);
         }
         let share = (hi - lo) / width;
+        // A piece too narrow to halve (at most two roundings wide, as where a trim crosses a
+        // knot a rounding past it) has nodes that round onto its ends or past them, across
+        // the break that may bound it: its rules cannot be told apart and halving cannot
+        // help. It is taken whole, its estimate widened by twice its samples' size, which
+        // bounds its integral from either side of the break.
+        let narrow = !(lo < mid && mid < hi);
         let mut accepted = true;
         for (((((k, g), c), s), fl), m) in kron
             .iter_mut()
@@ -345,7 +352,11 @@ where
             let kv = half * (2.0 * c + *k);
             let gv = half * (2.0 * c + *g);
             *k = kv;
-            let estimate = (kv - gv).abs();
+            let estimate = if narrow {
+                (kv - gv).abs() + 2.0 * half * s
+            } else {
+                (kv - gv).abs()
+            };
             *g = estimate;
             let floor = fl * share;
             let held = tol.accuracy * kv.abs().max(floor);
@@ -355,7 +366,9 @@ where
             } else {
                 0.0
             };
-            if estimate.is_nan() || (estimate > held && estimate > rounding && estimate > own) {
+            if estimate.is_nan()
+                || (!narrow && estimate > held && estimate > rounding && estimate > own)
+            {
                 accepted = false;
             }
         }
@@ -385,7 +398,7 @@ where
             }
             continue;
         }
-        if depth >= MAX_DEPTH || !(lo < mid && mid < hi) {
+        if depth >= MAX_DEPTH {
             return Err(Fail::Step);
         }
         stack.push((mid, hi, depth + 1));
@@ -576,6 +589,38 @@ mod tests {
             },
         );
         assert_eq!(r, Err(Fail::NotFinite));
+    }
+
+    /// A piece one rounding wide, ending on a break the integrand jumps across (a trim
+    /// crossing a knot a rounding past it, `crashes/2992`), is taken whole: its nodes round
+    /// onto its ends or past them, so its rules disagree by the jump and halving cannot help.
+    /// The estimate is widened by twice the samples' size: it covers the true integral, and
+    /// is a few times the larger side's integral over the piece.
+    #[test]
+    fn a_piece_too_narrow_to_halve_is_taken_whole() {
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let mut meter = Meter::new(&mut budget, &stop);
+        let (mut v, mut e) = ([0.0], [0.0]);
+        let tol = Tol {
+            accuracy: 1e-12,
+            floor: &[0.0],
+            within_rounding: false,
+        };
+        let (a, b) = (16.0, 16.0_f64.next_up());
+        let r = integrate(&K15, (a, b), tol, &mut v, &mut e, &mut meter, |x, s, _| {
+            s.value.fill(if x < 16.0 { 1e6 } else { 1.0 });
+            Ok(())
+        });
+        assert_eq!(r, Ok(()));
+        let truth = b - a;
+        assert!(
+            (v[0] - truth).abs() <= e[0],
+            "{} against {truth}, {}",
+            v[0],
+            e[0]
+        );
+        assert!(e[0] <= 8.0 * 1e6 * truth, "{}", e[0]);
     }
 
     /// A stop flag set before the call cancels it; a spent budget exhausts it.
