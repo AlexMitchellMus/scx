@@ -66,6 +66,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cad-values"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1000,6 +1007,7 @@ dependencies = [
 name = "solidcore-record"
 version = "0.1.0"
 dependencies = [
+ "cad-values",
  "serde",
  "serde_json",
  "thiserror",
