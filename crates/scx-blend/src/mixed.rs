@@ -1071,6 +1071,7 @@ fn finish(
                 curve: inflection.curve.clone(),
                 over: inflection.interval,
             }],
+            pole: false,
         },
         CornerFace {
             vertex: v,
@@ -1080,6 +1081,7 @@ fn finish(
             sides: SidesFrom::Rib,
             contacts: upper_contacts,
             seams: Vec::new(),
+            pole: false,
         },
     ];
     Ok(Solved {
