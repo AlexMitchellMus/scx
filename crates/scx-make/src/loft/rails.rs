@@ -118,6 +118,47 @@ pub fn loft_rails(
     guided(&plan, &guides, tolerance, *doc, budget, stop)
 }
 
+/// [`loft_rails`] on to the point `apex`: the loft from the one `section` to `apex` (the plain
+/// [`loft_to_point`](super::loft_to_point)'s skin, its last row collapsed onto the apex), held
+/// to one or two `rails` that run from the section to the apex (the pin's
+/// `loft_to_point_with_rails`, #20985). The rails' stations are placed and certified as
+/// [`loft_rails`]'s.
+///
+/// Unlike the plain loft to a point this does not refuse a section of more than one piece: the
+/// pin builds a pyramid on rails, and the walls meeting at the apex are the body check's to
+/// decide (see `Owed::ApexCrossing` in scx-features).
+///
+/// # Errors
+///
+/// As [`loft_rails`], with one to two rails (more is [`LoftRefusal::Rails`]), and the plain
+/// loft to a point's refusals for the apex.
+#[allow(clippy::too_many_arguments)] // the loft's inputs, the rails' and the run's
+pub fn loft_rails_to_point(
+    section: &Section,
+    apex: Point3,
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    tolerance: Accuracy,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<LoftFaces>, MakeError> {
+    if !(1..=2).contains(&rails.len()) {
+        return Err(LoftError::Refused(LoftRefusal::Rails { count: rails.len() }).into());
+    }
+    check_tolerance(tolerance, *doc)?;
+    let plan = Plan::build(
+        core::slice::from_ref(section),
+        [super::build::LoftEnd::Free; 2],
+        Some(apex),
+        *doc,
+        budget,
+        stop,
+    )?;
+    let guides = Railed::new(&plan, rails, fit, doc.resolution().zone().mm())?;
+    guided(&plan, &guides, tolerance, *doc, budget, stop)
+}
+
 /// Where a rail meets a section: its parameter, the guided `u`, the point there and the
 /// nudge onto it from the rail's crossing.
 #[derive(Debug, Clone, Copy)]
@@ -200,11 +241,26 @@ impl<'a> Railed<'a> {
                     nudge: on - hit,
                 });
             }
+            // On to the apex (a loft to a point): the rail ends there, guiding the point it
+            // guided at the section before, and the loft's direction runs on.
+            if let (Some(apex), Some(last)) = (plan.apex, per.last().copied()) {
+                per.push(Anchor {
+                    t: rails.get(rail).map_or(last.t, |c| c.domain().max()),
+                    u: last.u,
+                    on: apex,
+                    nudge: Vec3::ZERO,
+                });
+            }
             anchors.push(per);
+        }
+        if let Some(&last) = normals.last()
+            && plan.apex.is_some()
+        {
+            normals.push(last);
         }
         for (r, a) in anchors.iter().enumerate() {
             for b in anchors.iter().skip(r + 1) {
-                for (section, (p, q)) in a.iter().zip(b).enumerate() {
+                for (section, (p, q)) in a.iter().zip(b).take(plan.placed.len()).enumerate() {
                     if p.on.distance(q.on) <= res {
                         return Err(LoftError::Refused(LoftRefusal::RailsMeet { section }));
                     }

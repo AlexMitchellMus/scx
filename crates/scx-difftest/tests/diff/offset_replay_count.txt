@@ -3,10 +3,9 @@
 # pin refused 6
 # pin refused-as-truth 17
 # pin truth 64
-# scx refused 1
-# scx refused-as-truth 14
-# scx truth 75
-# scx unsupported 8
+# scx refused-as-truth 17
+# scx truth 80
+# scx unsupported 1
 block-shell-in-2-open-top truth=vol scx=truth pin=truth
 block-shell-in-2-closed truth=vol scx=truth pin=truth
 block-shell-out-1-open-top truth=vol scx=truth pin=truth
@@ -22,12 +21,12 @@ pin-on-cut-ball-cap-shell-in-3-closed truth=vol scx=truth pin=truth
 boss-touching-rim-r70-on-r600-shell-in-72-closed truth=refuse scx=refused:WallTooThin pin=refused:OffsetRefused
 cut-ball-cap-moves-out-10 truth=vol scx=truth pin=truth
 cut-ball-cap-moves-out-25-past-the-sphere truth=refuse scx=refused:PastSide pin=refused:OffsetRefused
-cone-side-broken-by-a-hole-shell-in-2-open-bottom truth=vol scx=refused:Local.Unsupported.Replace.Section pin=truth
+cone-side-broken-by-a-hole-shell-in-2-open-bottom truth=vol scx=truth pin=truth built sampled owed=TracedSpan
 slotted-frustum-lens-shell-in-1-closed truth=vol scx=truth pin=truth
 slotted-frustum-lens-shell-in-0.1-closed truth=vol scx=truth pin=truth
-frustum-on-ledge-shell-in-0.5-open-end-and-lid truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
-frustum-on-ledge-shell-in-1-open-end-and-lid truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
-frustum-on-ledge-shell-in-2-open-end-and-lid truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
+frustum-on-ledge-shell-in-0.5-open-end-and-lid truth=vol scx=truth pin=truth built sampled owed=VertexGapCap
+frustum-on-ledge-shell-in-1-open-end-and-lid truth=vol scx=truth pin=truth built sampled owed=VertexGapCap
+frustum-on-ledge-shell-in-2-open-end-and-lid truth=vol scx=truth pin=truth built sampled owed=VertexGapCap
 countersink-cone-moves-in-2 truth=vol scx=truth pin=truth
 countersink-cone-moves-out-1 truth=vol scx=truth pin=truth
 countersink-cone-moves-out-1.4 truth=vol scx=truth pin=truth

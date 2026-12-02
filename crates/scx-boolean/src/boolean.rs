@@ -12,7 +12,7 @@ use scx_num::budget::{Budget, Stop};
 use crate::build::build;
 use crate::cells::{Labels, Rule};
 use crate::classify::{Classes, classify};
-use crate::contact::{Span, Touched, interferences};
+use crate::contact::{Contact, Span, Touched, interferences};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
@@ -20,6 +20,7 @@ use crate::given::{Given, Incidences};
 use crate::imprint::{Imprint, imprint};
 use crate::pairs::face_pairs;
 use crate::points::{Point, merge};
+use crate::witness::refute_empty;
 
 /// Which Boolean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,7 +76,11 @@ pub fn boolean(
     if core::ptr::eq(a, b) {
         return same_body(a, op, cx);
     }
-    combine(a, b, &Rule::of(op), cx)
+    let done = combine(a, b, &Rule::of(op), cx)?;
+    if done.body.faces().next().is_none() {
+        refute_empty(a, b, op, &mut cx.budget(), cx.stop)?;
+    }
+    Ok(done)
 }
 
 /// `body` as a manifold result, for a caller that cannot take an edge contact (`BO31c`): an
@@ -313,7 +318,7 @@ pub(crate) fn interfere_pairs(
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
     let found = interferences(ops, &pairs, given, budget, stop)?;
-    let feet = found.contacts.iter().filter_map(|c| c.sampled).collect();
+    let feet = found.contacts.iter().flat_map(Contact::feet).collect();
     let points = merge(ops, &found.touched, &found.contacts)?;
     let mut spans = found.spans;
     spans.sort_by(|p, q| {

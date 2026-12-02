@@ -22,6 +22,7 @@ pub use diff::*;
 const RECORDERS: &[(&str, fn())] = &[
     ("bodies", t_bodies::record),
     ("cell_grid", t_cell_grid::record),
+    ("line_family", t_line_family::record),
     ("booleans", t_booleans::record),
     ("fillets", t_fillets::record),
     ("gsolve", t_gsolve::record),
@@ -32,6 +33,7 @@ const RECORDERS: &[(&str, fn())] = &[
     ("seam", t_seam::record),
     ("sheet", t_sheet::record),
     ("slice", t_slice::record),
+    ("spline_fit", t_spline_fit::record),
     ("slice7", t_slice7::record),
     ("ssi", t_ssi::record),
     ("taper", t_taper::record),
@@ -56,6 +58,7 @@ const RECORDERS: &[(&str, fn())] = &[
     ("nurbs_surface_edit", t_nurbs_surface_edit::record),
     ("nurbs_surface_eval", t_nurbs_surface_eval::record),
     ("nurbs_surface_match", t_nurbs_surface_match::record),
+    ("nurbs_surface_seam", t_nurbs_surface_seam::record),
     ("curve_query", t_curve_query::record),
     ("pset", t_pset::record),
     ("ode", t_ode::record),

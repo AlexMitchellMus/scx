@@ -20,6 +20,8 @@
 //! - [`NurbsSurface::iso`], [`NurbsSurface::restrict`]: the exact iso-curve and the exact piece
 //!   over a box of parameters;
 //! - [`CompatibleSurfaces`]: surfaces sharing one knot vector and degree along an axis;
+//! - [`fair`]: curves and control nets faired to a lower thin-plate energy, the boundary
+//!   held (PT31);
 //! - [`fit`]: tensor interpolation and least squares at given parameters (CN3);
 //! - [`skin`]: the surface through compatible section curves, open or closed, with a
 //!   certified bound of how far it misses them (CN4);
@@ -27,6 +29,9 @@
 //!   at G0, G1 or G2, or its own mirror in a plane (PT21); [`Boundary`],
 //!   [`NurbsSurface::turned`], [`NurbsSurface::with_points`] and [`Net::row_mut`] are the net
 //!   edits it shares with control-point editing;
+//! - [`net_edit`]: control-point editing (PT22): the points tied in one surface
+//!   ([`NurbsSurface::net_ties`]) and across a seam ([`net_edit::seam_twins`]), points moved
+//!   to places and soft moves with a falloff;
 //! - [`NurbsSurface::bernstein_over`]: the Bernstein form of one polynomial piece, for the
 //!   certificates.
 //!
@@ -42,6 +47,9 @@ mod enclose;
 mod error;
 mod eval;
 mod eval_over;
+pub mod fair;
+#[cfg(test)]
+mod fair_tests;
 pub mod fit;
 #[cfg(test)]
 mod fit_tests;
@@ -50,6 +58,7 @@ mod iso;
 mod jets;
 pub mod matching;
 mod net;
+pub mod net_edit;
 pub mod skin;
 #[cfg(test)]
 mod skin_tests;
@@ -84,6 +93,9 @@ const _: () = {
     ok::<Expansion<'static, 3, 2>>();
     ok::<CompatibleSurfaces<3>>();
     ok::<RestrictCause>();
+    ok::<fair::FairOptions>();
+    ok::<fair::FairReport>();
+    ok::<fair::FairError>();
     ok::<BernsteinForm<3>>();
     ok::<fit::SurfaceFitError>();
     ok::<fit::Edge<3>>();

@@ -16,6 +16,7 @@
 //! - **Nothing is shared between solids.** A face between two solids is written once for each.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::op::Scratch;
 
@@ -25,10 +26,13 @@ use scx_brep::{
 };
 use scx_mass::{Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
+use scx_surface::Surface;
 
 use super::error::{BodyCause, Unwritable};
 use super::geometry;
@@ -93,6 +97,56 @@ struct Item<'a> {
     out: &'a mut Out,
 }
 
+/// A body's items as both exchange formats write them: each solid region's outer shell with
+/// its voids' linings, in region order, and every shell that holds a sheet face, in region then
+/// shell order.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Layout<'b> {
+    /// Each solid region: its outer shell and its voids' linings, in shell id order.
+    pub solids: Vec<(Shell<'b>, Vec<Shell<'b>>)>,
+    /// The shells that hold sheet faces (faces with the same shell on both sides).
+    pub sheets: Vec<Shell<'b>>,
+}
+
+/// The items of `b` ([`Layout`]). `budget` and `stop` serve the volume sign that tells a
+/// solid's outer shell from its voids' (only where a region has several shells).
+///
+/// # Errors
+///
+/// [`BodyCause::WireOrVertex`] for a shell with wires or lone vertices,
+/// [`BodyCause::NoOuterShell`] for a solid region whose outer shell is not certified, and
+/// [`BodyCause::Sign`] where the sign fails.
+pub fn layout<'b>(
+    b: &'b Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> core::result::Result<Layout<'b>, BodyCause> {
+    let mut out = Layout {
+        solids: Vec::new(),
+        sheets: Vec::new(),
+    };
+    for region in b.regions() {
+        for shell in region.shells() {
+            if shell.wires().len() > 0 || shell.lone_vertices().len() > 0 {
+                return Err(BodyCause::WireOrVertex {
+                    at: Entity::Shell(shell.id()),
+                });
+            }
+            if shell.faces().any(|(f, _)| sheet(f)) {
+                out.sheets.push(shell);
+            }
+        }
+        if !region.is_solid() || region.is_outside() {
+            continue;
+        }
+        let shells: Vec<Shell<'_>> = region.shells().collect();
+        out.solids
+            .push(split(b, region.id(), &shells, budget, stop)?);
+    }
+    Ok(out)
+}
+
 /// Writes `b`'s solids and sheets, each item named `name`. `budget` and `stop` serve the
 /// volume sign that tells a solid's outer shell from its voids' (only where a region has
 /// several shells).
@@ -105,24 +159,20 @@ pub(crate) fn body(
 ) -> Result<Out> {
     let mut out = Out::default();
     let item_name = Param::Str(name.to_owned());
-    let mut sheet_shells: Vec<Shell<'_>> = Vec::new();
-    for region in b.regions() {
-        for shell in region.shells() {
-            if shell.wires().len() > 0 || shell.lone_vertices().len() > 0 {
-                return Err(BodyCause::WireOrVertex {
-                    at: Entity::Shell(shell.id()),
-                }
-                .into());
-            }
-            if shell.faces().any(|(f, _)| sheet(f)) {
-                sheet_shells.push(shell);
-            }
+    // A solid's edge of more than two uses has no `MANIFOLD_SOLID_BREP` form: one pass over the
+    // edges, before anything is written.
+    let solid_use = |fin: scx_brep::Fin| b.face(fin.face).is_some_and(|f| !sheet(f));
+    if let Some(e) = b
+        .edges()
+        .find(|e| e.fins().len() > 2 && e.fins().all(solid_use))
+    {
+        return Err(BodyCause::NonManifold {
+            at: Entity::Edge(e.id()),
         }
-        if !region.is_solid() || region.is_outside() {
-            continue;
-        }
-        let shells: Vec<Shell<'_>> = region.shells().collect();
-        let (outer, voids) = split(b, region.id(), &shells, budget, stop)?;
+        .into());
+    }
+    let items = layout(b, budget, stop)?;
+    for (outer, voids) in items.solids {
         let mut item = Item::new(w, b, &mut out);
         let outer = item.shell(outer, true)?;
         let mut oriented = Vec::with_capacity(voids.len());
@@ -144,6 +194,7 @@ pub(crate) fn body(
         let id = item.w.add_distinct(solid)?;
         out.solids.push(id);
     }
+    let sheet_shells = items.sheets;
     if !sheet_shells.is_empty() {
         let mut item = Item::new(w, b, &mut out);
         let mut ids = Vec::with_capacity(sheet_shells.len());
@@ -160,7 +211,7 @@ pub(crate) fn body(
 }
 
 /// A face with the same shell on both sides: a sheet.
-fn sheet(f: Face<'_>) -> bool {
+pub fn sheet(f: Face<'_>) -> bool {
     f.record().sides[0] == f.record().sides[1]
 }
 
@@ -173,7 +224,7 @@ fn split<'b>(
     shells: &[Shell<'b>],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Shell<'b>, Vec<Shell<'b>>)> {
+) -> core::result::Result<(Shell<'b>, Vec<Shell<'b>>), BodyCause> {
     let none = || BodyCause::NoOuterShell {
         at: Entity::Region(region),
     };
@@ -186,7 +237,7 @@ fn split<'b>(
             {
                 Sign::Positive if outer.is_none() => outer = Some(sh),
                 Sign::Negative => voids.push(sh),
-                _ => return Err(none().into()),
+                _ => return Err(none()),
             }
         }
         return Ok((outer.ok_or_else(none)?, voids));
@@ -285,12 +336,33 @@ impl<'a> Item<'a> {
 
     /// The `ADVANCED_FACE` whose normal is the natural one (`natural_out`) or its opposite.
     fn face(&mut self, face: Face<'_>, natural_out: bool) -> Result<u64> {
-        let surface = geometry::surface(face.surface()).map_err(|what| BodyCause::Unwritable {
+        let unwritable = |what| BodyCause::Unwritable {
             at: Entity::Face(face.id()),
             what,
-        })?;
+        };
+        // A procedural surface has no Part 42 form; its NURBS net, at the same `uv`, is
+        // written in its place where the net's gap over the face is within the body's
+        // resolution, the accuracy the file's context states.
+        let net;
+        let kernel_surface = match face.surface() {
+            Surface::Procedural(p) => {
+                let over = face
+                    .uv_box()
+                    .and_then(|uv| within(uv, p.net().domain()))
+                    .and_then(|uv| p.net_over(&uv));
+                match over {
+                    Some((n, gap)) if gap <= self.b.resolution().zone().mm() => {
+                        net = Surface::Nurbs(Arc::new(n.clone()));
+                        &net
+                    }
+                    _ => return Err(unwritable(Unwritable::Surface).into()),
+                }
+            }
+            other => other,
+        };
+        let surface = geometry::surface(kernel_surface).map_err(unwritable)?;
         let surf = p42::surface(self.w, &surface)?;
-        let agrees = geometry::surface_normal_agrees(face.surface());
+        let agrees = geometry::surface_normal_agrees(kernel_surface);
         // The written normal is the natural one or its opposite; STEP's surface normal is the
         // natural one where it `agrees`.
         let same_sense = natural_out == agrees;
@@ -348,4 +420,19 @@ impl<'a> Item<'a> {
         self.out.faces.push((face.id(), id));
         Ok(id)
     }
+}
+
+/// `uv` inside `domain`, a side past it by its parameters' rounding (a billionth of the
+/// domain's span) moved onto it; `None` for a box past it by more.
+fn within(uv: Extent2d, domain: Extent2d) -> Option<Extent2d> {
+    let (lo, hi, dl, dh) = (uv.min(), uv.max(), domain.min(), domain.max());
+    let slack = |a: f64, b: f64| 1e-9 * (b - a).abs().max(1.0);
+    let (su, sv) = (slack(dl.x, dh.x), slack(dl.y, dh.y));
+    if lo.x < dl.x - su || lo.y < dl.y - sv || hi.x > dh.x + su || hi.y > dh.y + sv {
+        return None;
+    }
+    Extent2d::from_corners(
+        Point2::new(lo.x.max(dl.x), lo.y.max(dl.y)),
+        Point2::new(hi.x.min(dh.x), hi.y.min(dh.y)),
+    )
 }

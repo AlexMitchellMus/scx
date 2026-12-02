@@ -51,11 +51,14 @@ mod error;
 mod geom;
 #[cfg(test)]
 mod geom_truth;
+mod heal;
 mod import;
+pub mod presentation;
 mod products;
 mod read;
 mod report;
 mod skeleton;
+pub mod tessellated;
 pub mod units;
 pub mod write;
 

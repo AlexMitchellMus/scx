@@ -27,7 +27,15 @@
 //! - [`find_profiles`]: the closed regions a drawing's lines and arcs bound, built on the
 //!   Boolean's arrangement and [`join`] (research 79 `SK3d`);
 //! - [`walls_apart`] and [`smooth_joint`]: the certificate a taper of general segments
-//!   needs that no two moved segments meet (research 78 `TA3b`).
+//!   needs that no two moved segments meet (research 78 `TA3b`);
+//! - [`line_family`]: families of parallel dashed lines clipped to a polygon or circular
+//!   region with certified contacts, the geometry under a hatch pattern (research 88 PT23);
+//! - [`fill`]: a channel between two walls filled and closed by a flat, convex, blended or
+//!   concave face, as a validated region (research 88 PT34);
+//! - [`wire3d`]: the planar loops 3-D sketch wires close in planes of their own, and the round
+//!   of a corner between two 3-D lines (research 88 PT40);
+//! - [`spline`]: sketch splines through fit points or over control points, open or closed,
+//!   as exact Bézier pieces (research 88 PT26).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -42,10 +50,13 @@ mod contact;
 mod cross;
 mod ellipse_arc;
 pub mod error;
+pub mod fill;
 mod fit;
 mod general;
 mod join;
+pub mod line_family;
 mod offset;
+mod placement;
 pub mod point_identity;
 mod polyline;
 mod profile;
@@ -53,8 +64,10 @@ mod profiles;
 mod recognition;
 mod region;
 mod segment;
+pub mod spline;
 mod transform;
 mod winding;
+pub mod wire3d;
 
 pub use arc_conversion::{
     BulgeError, EllipseSupport, MAX_PATH_ITEMS, PathCause, PathRefusal, PathShape, PathStyle,
@@ -79,6 +92,7 @@ pub use offset::{
     Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PieceCarrier,
     PlanPiece, PlanRing, Section, offset, offset_within,
 };
+pub use placement::{LoopPlacement, MAX_PIECES as MAX_PLACEMENT_PIECES, PlacementError, placement};
 pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,

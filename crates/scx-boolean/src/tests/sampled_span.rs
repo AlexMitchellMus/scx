@@ -11,7 +11,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Plane, Surface};
 
-use crate::faceface::{refit, sampled_deviation};
+use scx_ssi::general::{refit, sampled_deviation};
 
 /// The bar the tests judge by: the boolean's half zone.
 const TOL: f64 = 5e-6;

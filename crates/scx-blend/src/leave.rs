@@ -358,9 +358,10 @@ fn leave(
         }
     }
 
-    // an analytic face across a smooth seam meets the rail in a double root, no sign change
-    // of its form: where nothing else crossed, it is read across the edge's fence (row
-    // BL16u), as a NURBS face's undecided crossing is above
+    // an analytic face across a smooth seam, or a cusp where the faces fold back onto each
+    // other tangentially, meets the rail in a double root, no sign change of its form: where
+    // nothing else crossed, it is read across the edge's fence (rows BL16u, BL63b), as a NURBS
+    // face's undecided crossing is above
     if seams && best.is_none() {
         for (k, c) in candidates.iter().enumerate() {
             if !matches!(c.across, Across::Form(_)) {
@@ -372,8 +373,8 @@ fn leave(
             stop.check()?;
             let scale = lv.station(bracket[0], budget)?.offsets();
             let scale = scale[0].abs().max(scale[1].abs());
-            match crate::sides(body, c.edge, scale, budget, stop) {
-                Err(TraceError::Smooth { .. }) => {}
+            match crate::chain::tangent(body, c.edge, scale, budget, stop) {
+                Ok(true) => {}
                 Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
                 _ => continue,
             }

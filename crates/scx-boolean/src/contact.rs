@@ -84,9 +84,10 @@ pub(crate) struct Contact {
     pub(crate) reach: f64,
     /// Whether an edge touches a surface here without crossing it.
     pub(crate) tangent: bool,
-    /// The curved NURBS edge a member was placed on through its foot, by side, where one
-    /// was: what the contact builds owes [`Owed::NurbsEdgeFoot`] (80 `BO23k` as built).
-    pub(crate) sampled: Option<(Side, EdgeId)>,
+    /// `a`'s, then `b`'s curved NURBS edge a member was placed on through its foot, or
+    /// that touches the other side's face here, where one was: what the contact builds
+    /// owes [`Owed::NurbsEdgeFoot`] (80 `BO23k` and `BO41` as built).
+    pub(crate) sampled: [Option<EdgeId>; 2],
 }
 
 impl Contact {
@@ -100,7 +101,7 @@ impl Contact {
             members,
             reach,
             tangent,
-            sampled: None,
+            sampled: [None, None],
         }
     }
 
@@ -108,9 +109,21 @@ impl Contact {
     /// `owed` (none leaves it as it is).
     const fn owing(mut self, owed: Option<Owed>, side: Side, edge: EdgeId) -> Self {
         if owed.is_some() {
-            self.sampled = Some((side, edge));
+            let [a, b] = &mut self.sampled;
+            *match side {
+                Side::A => a,
+                Side::B => b,
+            } = Some(edge);
         }
         self
+    }
+
+    /// The curved NURBS edges the contact's members owe [`Owed::NurbsEdgeFoot`] on, by side.
+    pub(crate) fn feet(&self) -> impl Iterator<Item = (Side, EdgeId)> + '_ {
+        [Side::A, Side::B]
+            .into_iter()
+            .zip(self.sampled)
+            .filter_map(|(side, e)| Some((side, e?)))
     }
 
     /// The midpoint of the two members' points.
@@ -202,6 +215,23 @@ impl Touched {
             }
             if let Some(f) = ops.b.face(fb) {
                 pb.entry(fb).or_insert_with(|| Parts::of(f));
+            }
+        }
+        t
+    }
+
+    /// The faces `faces` of `side` and their parts, nothing on the other side: the faces a
+    /// wire edge of the other side is tested against (PT60).
+    pub(crate) fn of_side(ops: Operands<'_>, side: Side, faces: &[FaceId]) -> Self {
+        let mut t = Self::default();
+        let [pa, pb] = &mut t.0;
+        let map = match side {
+            Side::A => pa,
+            Side::B => pb,
+        };
+        for &f in faces {
+            if let Some(face) = ops.of(side).face(f) {
+                map.entry(f).or_insert_with(|| Parts::of(face));
             }
         }
         t
@@ -381,6 +411,73 @@ pub(crate) fn interferences(
     Ok(found)
 }
 
+/// The parameters where the wire edge `e` of `side`, which no face of its body uses, meets
+/// the other operand: each place it meets a face, an edge or a vertex of a face of the other
+/// within coincidence, and the ends of each stretch where it lies on a face (PT60; the pin's
+/// `sm_IntersectWireLaminaEdges`, `topology_intersector/p1.rs`). Sorted, each once. The tests
+/// are the stage 2 tests of an edge of a face pair, so a wire is cut where a face edge would be.
+///
+/// # Errors
+///
+/// As [`interferences`].
+pub(crate) fn wire_cuts(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, BooleanError> {
+    let Some(ed) = ops.of(side).edge(e) else {
+        return Ok(Vec::new());
+    };
+    let Some(eb) = ed.bounding_box() else {
+        return Ok(Vec::new());
+    };
+    let reach = ops.coincidence(recorded(ed.accuracy()), None);
+    let other = side.other();
+    let faces: Vec<FaceId> = ops
+        .of(other)
+        .faces_meeting(eb.expanded(reach).unwrap_or(eb))
+        .map(Face::id)
+        .collect();
+    let touched = Touched::of_side(ops, other, &faces);
+    let at = |c: &Contact| {
+        let [ma, mb] = &c.members;
+        match (match side {
+            Side::A => ma,
+            Side::B => mb,
+        })
+        .on
+        {
+            On::Edge { edge, t } if edge == e => Some(t),
+            _ => None,
+        }
+    };
+    let mut ts: Vec<f64> = Vec::new();
+    for &f in &faces {
+        stop.check()?;
+        let (contacts, spans) = ef(ops, &touched, &Given::NONE, side, e, f, budget, stop)?;
+        ts.extend(contacts.iter().filter_map(at));
+        for s in spans {
+            ts.extend([s.t.min(), s.t.max()]);
+        }
+    }
+    let vertices: std::collections::BTreeSet<VertexId> = touched
+        .faces(other)
+        .values()
+        .flat_map(|p| p.vertices.iter().copied())
+        .collect();
+    for v in vertices {
+        stop.check()?;
+        if let Some(c) = ve(ops, other, v, e, budget, stop)? {
+            ts.extend(at(&c));
+        }
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.dedup();
+    Ok(ts)
+}
+
 /// A vertex of `a` against a vertex of `b`: a distance, no work charged.
 fn vv(ops: Operands<'_>, va: VertexId, vb: VertexId) -> Option<Contact> {
     let (p, q) = (ops.a.vertex(va)?, ops.b.vertex(vb)?);
@@ -423,7 +520,8 @@ fn ve(
         return Ok(None);
     }
     // A point on a curved NURBS edge read from a vertex is not ported yet: refused at the
-    // edge, as before (80 `BO23j` as built, the `ve` bucket).
+    // edge, as before (80 `BO23j` as built, the `ve` bucket; `BO41` as built measured the
+    // port: no row builds past it yet, at up to 61 times the work).
     let Some(EdgeFoot {
         t,
         point: foot,
@@ -593,15 +691,11 @@ fn ef(
                     continue;
                 }
                 let tangent = contact == HitContact::Tangent;
-                // A curved NURBS edge touching the face (a lofted or swept rim grazing it) meets it
-                // in a point whose topology imprint does not yet make: refused at the edge,
-                // as before `edge_foot`'s search (80 `BO23h` as built).
-                if tangent && matches!(curve, Curve::Nurbs(n) if n.degree() > 1) {
-                    return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                        operand: side.operand(),
-                        at: Entity::Edge(e),
-                    }));
-                }
+                // A curved NURBS edge touching the face (a lofted or swept rim grazing it) is
+                // built as the pin builds any curve's tangent hit: a touching contact, which
+                // owes the proof that imprint's topology there is right (80 `BO41` as built).
+                let touch = (tangent && matches!(curve, Curve::Nurbs(n) if n.degree() > 1))
+                    .then_some(Owed::NurbsEdgeFoot);
                 let mine = Member {
                     on: On::Edge { edge: e, t },
                     point,
@@ -621,18 +715,22 @@ fn ef(
                                 tangent,
                             )
                             .owing(owed, fside, edge)
+                            .owing(touch, side, e)
                         }));
                     }
-                    Near::Clear if s == UvSide::Inside => contacts.push(Contact::of(
-                        side,
-                        mine,
-                        Member {
-                            on: On::Face { face: f, uv },
-                            point: fc.surface().point(uv),
-                        },
-                        reach,
-                        tangent,
-                    )),
+                    Near::Clear if s == UvSide::Inside => contacts.push(
+                        Contact::of(
+                            side,
+                            mine,
+                            Member {
+                                on: On::Face { face: f, uv },
+                                point: fc.surface().point(uv),
+                            },
+                            reach,
+                            tangent,
+                        )
+                        .owing(touch, side, e),
+                    ),
                     Near::Clear => return Err(near_without(fside, f)),
                 }
             }
