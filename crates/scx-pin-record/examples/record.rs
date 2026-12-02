@@ -22,6 +22,7 @@ pub use diff::*;
 const RECORDERS: &[(&str, fn())] = &[
     ("bodies", t_bodies::record),
     ("cell_grid", t_cell_grid::record),
+    ("line_family", t_line_family::record),
     ("booleans", t_booleans::record),
     ("fillets", t_fillets::record),
     ("gsolve", t_gsolve::record),

@@ -242,3 +242,76 @@ Success paths do no new geometric work. The corner closure costs 3 sections and 
 - *open_rim.* The pin's `fillet_removal` chain (`chain.rs`, `chain_edit.rs`) removes a rim chain plus its top face, and the unselected bore's loop then has to move to the new cap. scx's `band` sees two cycles, one of them the bore's, and gives MixedLoops.
 - *The other N-class pin tests.* 81 lists 35 N-class tests under the pin paths. Only the 6 replay rows were taken up here, and the rest need `.smb` operands or the two methods above.
 - *Certification.* The ridge and the corner are exact, so nothing is owed. IncompleteChain relies on `identify`'s recognition.
+
+## PT23 as built (12-02)
+
+Line families are ported to `scx_planar::line_family` (new module, about 2,000 library lines; the pin's is 2,107). It covers the pin's `prism::profile::line_family`: phase, clip, generate and `dot_region`. The method is the pin's: exact dyadic phase, open/closed interval contacts, event sweep, and certified circle roots. It is interval-certified throughout, so nothing is Sampled and nothing is Owed.
+
+**What was built.**
+- `phase.rs`: the pin's `Dyadic` (i128 × 2^e) and `Param` (lo, hi, nearest), method for method, charging the same work units.
+- `bound.rs`: the pin's `Bound` enclosures with open-end certificates (two_sum, FMA residual, the underflow guard on products).
+- `clip.rs`:
+  - `Prepared` from a `Region`: a polygon with polygon holes, or one circle with at most one concentric circle hole;
+  - the `Frame`;
+  - polygon events (vertex contacts, on-line edges, crossings) sorted and swept into spans;
+  - circle secants from the certified discriminant and square root;
+  - the `dot` / `dash` / `window` queries on a clipped member.
+- `generate.rs`: `clip(families, region, caps, budget, stop) -> Result<Vec<Mark>, HatchError>`, which is the pin's `clip_with_limits`:
+  - candidate members are padded by one each side;
+  - the dash cycles are expanded from the exact floor ratio, with every visit charged up front;
+  - one rounding per output end.
+- `mod.rs`: `LineFamily::new` (the pin's `validate` at construction), `Dash`, `Mark`, `Caps`, `HatchError`, `LineFamilyError`, and `dot_region`.
+
+**Decisions** (For / Against). The pin is departed from only where scx forbids its shape:
+- *Input is a `Region`.* For: `Region::new` already proves closure, simplicity, nesting and apartness, so the pin's own copies of those checks (in its `support.rs` and `clip.rs`) are not ported, and a touching hole never reaches the clip. Against: a fixture smaller than the region's resolution cannot be built. The pin's underflowed-product case is now held at the `Bound` level instead of through a rectangle 1e-146 wide.
+- *The circle is `Segment::Circle`.* For: scx has one exact whole-circle segment, so the pin's check for a "two semicircles or one full-turn arc" signature has nothing to check. Against: none found. A circle hole in a polygon, or an arc or a cubic in a loop, is `HatchError::Boundary`, as the pin refuses them.
+- *Typed errors.* `LineFamilyError` (Refused) and `HatchError` (Refused, Unsupported, Exhausted or Cancelled by `kind`) replace `Invalid(&str)`. For: scx idiom (02). Against: none.
+- *Caps public, work on the caller's `Budget`, a `Stop` per member.* For: scx's cancellation and budget shape. The pin's `Limits` are `Caps::default()`, and its work limit is `PIN_WORK`, charged in the same units. Against: a caller passing `Budget::unlimited()` loses the pin's 2,000,000 limit. The default caps still bound every count.
+- *`fmath::sin_cos`.* For: the same bits on every platform (01 §8.3). Against: it can differ from the pin's `std` by an ulp, so the difftest compares lengths and sums to 1e-9 relative, and the counts exactly.
+- *`dot_region` takes a `Resolution`.* For: `Region::new` needs one. Against: one more argument than the pin.
+
+**Work counts.** This is a new module and no existing path changed, so no work was added anywhere else. Its own work is charged exactly as the pin's (`Dyadic` from_parts/from_f64 cost 2; add, sub, mul_index, floor_ratio and param cost 4; the queries charge before any index access). That is checked by the ported exhaustion tests.
+
+**Tests** (all truth; no pin output copied):
+- `src/line_family/phase_tests.rs`: the pin's 20 phase tests. Expectations are exact binary neighbours of the exact values.
+- `src/line_family/clip_tests.rs`: the pin's clip tests on one member (26). These are:
+  - axis-aligned and 3-4-5 circle geometry;
+  - dyadic dot ownership;
+  - dash touching;
+  - reflex and skinny-hole contacts;
+  - disk and annulus tangencies;
+  - the oblique frame against independent circle equations;
+  - refusal of non-line and eccentric boundaries;
+  - cap and budget refusals.
+- `tests/line_family.rs`: 32 tests on the public API. They are the pin's `generate_tests` and family validation, re-derived by hand:
+  - phase across holes and members;
+  - rotated and negative steps;
+  - repeated zero tokens;
+  - every cap;
+  - the large cancelling phase;
+  - decimal dash cycles rounded once;
+  - dot enclosure refusal;
+  - disk and annulus outputs with exact order and length;
+  - `dot_region`.
+  The pin's remaining N-class generate tests (circle work-charge totals, decimal spacing, near-tangency counts) exercise these same paths. They were not taken up, and the difftest covers decimal steps in circles.
+- Difftest `t_line_family`: 30 cases, which are 6 fields × 5 family sets:
+  - the fields are a plate, a plate with two holes, a concave shelf with a hole, a triangle, a disk and an annulus;
+  - the family sets are continuous, dashed, dashed with dots, dots only, and a two-family crosshatch.
+  The two sides are compared on refusal, on line and dot counts (exact), and on stroke length and endpoint sums (1e-9 relative). All 30 agree: 28 match to the printed digits and 2 are refused by both. The refusals are the 45° dashed set on the shelf and on the triangle, where a member passes within rounding of a vertex and the contact is `Undecided`. That is the certified method's answer, not a defect. scx gives 7,890 marks in all. The record is `line_family_pin.txt`.
+
+**Bugs.** None found in the pin's method. One brief path was wrong (the pin's files live under `solidcore/crates/...`).
+
+**Checks.** On the lane:
+- `cargo fmt` is clean.
+- `cargo clippy -p scx-planar --all-targets -- -D warnings` is clean, before and after the main merge.
+- `cargo nextest run -p scx-planar`: 315 passed.
+- `cargo nextest run -p scx-difftest -E 'test(t_line_family)'`: 1 passed ("30 inputs, 30 agree, 7890 scx marks, 0 mismatches").
+- `cargo run -p xtask -- lint`: "lint: passed".
+- No wasm run: scx-num, scx-algo and scx-nurbs are unchanged.
+
+**Open.**
+- The kernel-api `Hatch` trait facade (`clip_line_family`, `dot_region`): scx has no kernel-api crate. It goes with the app-facing facade when one exists.
+- Arcs and general curved boundaries, and several circular holes: the pin refuses them too.
+- A pin port of the app's PAT reader: none exists at the pin.
+
+**Sources.** The pin at 0cd414fdb7: `solidcore/crates/solidcore/src/prism/profile/line_family.rs`, `line_family/{phase,clip,generate,support,budget}.rs`, `line_family/clip/circle.rs` and their `*_tests.rs`; `solidcore-ops/src/profile.rs`.
