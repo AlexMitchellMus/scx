@@ -146,9 +146,17 @@ fn triangle(body: &Brep, e: EdgeId, cap: &Cap) -> Option<Triangle> {
 ///   from the other round. A round's region is the sweep of its section along its line edge
 ///   up to its cap, so it lies on its own side of its cap's plane; the two caps' triangles
 ///   and the two rounds' regions are then apart, meeting on the shared spoke only.
+///
+/// A face proved inside either round's sweep ([`Sweep::Obstructed`], the pin's corridor)
+/// refuses it too: the caps alone do not see a face the round passes wholly over.
 pub(crate) fn two_caps(body: &Brep, plan: &Plan, v: VertexId) -> Option<[Cap; 2]> {
     let (edges, caps) = turn_caps(body, plan, v)?;
-    apart(body, plan, edges, &caps).then_some(caps)
+    (apart(body, plan, edges, &caps)
+        && edges
+            .iter()
+            .zip(&caps)
+            .all(|(&e, c)| sweep(body, e, c) != Sweep::Obstructed))
+    .then_some(caps)
 }
 
 /// Where the two rounds of a crowded turn at `v` would end apart ([`two_caps`]) but for
@@ -177,6 +185,15 @@ pub(crate) fn two_caps_room(body: &Brep, plan: &Plan, v: VertexId) -> Option<(Ed
         }
     }
     let (k, edge) = least?;
+    // a spoke's edge that only splits a straight support (the line runs on past its far
+    // vertex) is no bound on the room: the pin's `support_stops`
+    for cap in &caps {
+        for s in &cap.spokes {
+            if matches!(s.kind, SpokeKind::Short { .. }) && runs_on(body, cap.vertex, s.next) {
+                return None;
+            }
+        }
+    }
     let scaled = |cap: &Cap| -> Cap {
         let mut c = cap.clone();
         for s in &mut c.spokes {
@@ -192,7 +209,149 @@ pub(crate) fn two_caps_room(body: &Brep, plan: &Plan, v: VertexId) -> Option<(Ed
         c
     };
     let caps = [scaled(&caps[0]), scaled(&caps[1])];
-    apart(body, plan, edges, &caps).then_some((edge, k))
+    (apart(body, plan, edges, &caps)
+        && edges
+            .iter()
+            .zip(&caps)
+            .all(|(&e, c)| sweep(body, e, c) == Sweep::Clear))
+    .then_some((edge, k))
+}
+
+/// Whether the line edge `next` from `v` runs on in a straight line past its far vertex:
+/// another line edge there leads on in its direction.
+fn runs_on(body: &Brep, v: VertexId, next: EdgeId) -> bool {
+    let Some(g) = body.edge(next) else {
+        return true;
+    };
+    let [s, t] = g.ends();
+    let far = if s == v { t } else { s };
+    let (Some(from), Some(at)) = (body.vertex(v), body.vertex(far)) else {
+        return true;
+    };
+    let dir = at.point() - from.point();
+    let tol = body.resolution().approx().mm();
+    at.edges().filter(|o| o.id() != next).any(|o| {
+        let [a, z] = o.ends();
+        let q = if a == far { z } else { a };
+        body.vertex(q).is_some_and(|q| {
+            let on = q.point() - at.point();
+            matches!(
+                o.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(_),
+                    ..
+                }
+            ) && on.dot(dir) > 0.0
+                && on.cross(dir).length() <= tol * dir.length()
+        })
+    })
+}
+
+/// What the box holding a round's sweep meets ([`sweep`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sweep {
+    /// No face but the round's own reaches it.
+    Clear,
+    /// A planar polygon of lines reaches into it.
+    Obstructed,
+    /// A face near it is no planar polygon of lines, or the frame does not span: not proved
+    /// either way.
+    Unproven,
+}
+
+/// What reaches the box that holds the round of `e` swept along its line edge to its far
+/// vertex (row `PT36`, the pin's separate-ends corridor). In the affine frame of the cap's
+/// triangle, `t` along the edge over `[0, 1]` and the triangle's two sides over `[0, 1]`
+/// each, the extent of every other face's vertices must miss the open box, or touch it
+/// only on the support planes (`0` across either side) or the two ends; a face lying in an
+/// end's plane through that end's vertex is the face the round ends on (the pin's far cap
+/// and near caps). A face that is no planar polygon of lines leaves it unproven, as in the
+/// pin, where an unproven corridor still builds but names no fit.
+fn sweep(body: &Brep, e: EdgeId, cap: &Cap) -> Sweep {
+    let Some(g) = body.edge(e) else {
+        return Sweep::Unproven;
+    };
+    let [s, t] = g.ends();
+    let far = if s == cap.vertex { t } else { s };
+    let Some(far) = body.vertex(far).filter(|_| s != t) else {
+        return Sweep::Unproven;
+    };
+    let o = cap.point;
+    let a = far.point() - o;
+    let [u, w] = cap.spokes.map(|s| s.foot - o);
+    let det = a.dot(u.cross(w));
+    if !(det.abs() > 0.0 && det.is_finite()) {
+        return Sweep::Unproven;
+    }
+    // the coordinates of `q` in (a, u, w) by Cramer's rule
+    let coords = |q: Point3| {
+        let d = q - o;
+        [
+            d.dot(u.cross(w)) / det,
+            a.dot(d.cross(w)) / det,
+            a.dot(u.cross(d)) / det,
+        ]
+    };
+    let tol = body.resolution().approx().mm();
+    let [ea, eu, ew] = [a, u, w].map(|x| tol / x.length());
+    let corners = [o, far.point()].into_iter().flat_map(|p| [p, p + u, p + w]);
+    let Some(bx) = Extent3d::hull(corners) else {
+        return Sweep::Unproven;
+    };
+    let supports: Vec<FaceId> = g.fins().map(|f| f.face).collect();
+    // closed, open, and from the origin side (a touch at 0 is the support's own plane)
+    let closed = |l: f64, h: f64, e: f64| l <= 1.0 + e && h >= -e;
+    let open = |l: f64, h: f64, e: f64| l < 1.0 - e && h > e;
+    let from = |l: f64, h: f64, e: f64| l <= 1.0 + e && h > e;
+    let mut seen = Sweep::Clear;
+    for f in body.faces_meeting(bx) {
+        if supports.contains(&f.id()) {
+            continue;
+        }
+        let lines = f.loops().flat_map(scx_brep::Loop::uses).all(|us| {
+            matches!(
+                us.edge().shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(_),
+                    ..
+                }
+            )
+        });
+        if !(lines && matches!(f.surface(), Surface::Plane(_))) {
+            seen = Sweep::Unproven;
+            continue;
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for us in f.loops().flat_map(scx_brep::Loop::uses) {
+            for (c, (l, h)) in coords(us.start().point())
+                .into_iter()
+                .zip(lo.iter_mut().zip(hi.iter_mut()))
+            {
+                *l = l.min(c);
+                *h = h.max(c);
+            }
+        }
+        if !lo.iter().chain(&hi).all(|x| x.is_finite()) {
+            seen = Sweep::Unproven;
+            continue;
+        }
+        let ([la, lu, lw], [ha, hu, hw]) = (lo, hi);
+        let crosses = (open(la, ha, ea) && closed(lu, hu, eu) && closed(lw, hw, ew))
+            || (closed(la, ha, ea) && from(lu, hu, eu) && from(lw, hw, ew));
+        // an end face of the sweep: at the far vertex or the cap's, in that end's plane
+        let at_end = |end: f64, v: VertexId| {
+            (la - end).abs() <= ea
+                && (ha - end).abs() <= ea
+                && f.loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .any(|us| us.start().id() == v)
+        };
+        if crosses && !at_end(1.0, far.id()) && !at_end(0.0, cap.vertex) {
+            return Sweep::Obstructed;
+        }
+    }
+    seen
 }
 
 /// The two rounds of a crowded turn at `v` of plane-line rounds and their caps, each
