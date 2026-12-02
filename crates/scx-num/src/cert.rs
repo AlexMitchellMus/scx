@@ -213,11 +213,18 @@ pub enum Owed {
     /// Hermite bound of the certified net), which on NURBS supports takes about seventy
     /// times the spans the sampled fit needs.
     MitreNet,
+    /// The two faces of a Mixed corner (row `BL65`; a convex and a concave blend whose rails
+    /// cross on their common plane face before the vertex, the pin's
+    /// `blend::blend_corner::mixed`): each a Coons patch over the corner's exact sides, its
+    /// sides' distances proved, the split curve in the common face the pin's construction.
+    /// Owed: a bound keeping each patch's interior inside its walls' half-spaces and the
+    /// unblended box (its Bezier hull), and for rounds the G1 bound across its seams.
+    MixedCorner,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -227,6 +234,7 @@ impl Owed {
         Self::RibTangentEnd,
         Self::NurbsEdgeFoot,
         Self::MitreNet,
+        Self::MixedCorner,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -242,6 +250,7 @@ impl Owed {
             Self::RibTangentEnd => "RibTangentEnd",
             Self::NurbsEdgeFoot => "NurbsEdgeFoot",
             Self::MitreNet => "MitreNet",
+            Self::MixedCorner => "MixedCorner",
         }
     }
 
@@ -263,6 +272,7 @@ impl Owed {
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",
+            Self::MixedCorner => "blend::blend_corner::mixed",
         }
     }
 }

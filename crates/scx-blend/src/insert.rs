@@ -1230,7 +1230,7 @@ fn once(
         .then_some(*v)
     });
     let made =
-        once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| {
+        once_mixed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| {
             match (two, plane) {
                 (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => {
                     InsertError::ViaSetback {
@@ -1251,6 +1251,31 @@ fn once(
         })?;
     crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)
+}
+
+/// [`once_routed`], where a Mixed corner (row `BL65`) that cannot finish answers the
+/// refusal it had before the row, [`InsertError::RailsCross`].
+#[allow(clippy::too_many_arguments)]
+fn once_mixed(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    rolled: Option<OverflowPlan>,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+    let crossed = routes.iter().find_map(|(v, r)| match r {
+        CornerRoute::RailsCross { edges } => Some((*v, *edges)),
+        _ => None,
+    });
+    once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| match crossed {
+        Some((vertex, edges)) if e.kind() == ErrorKind::Unsupported => {
+            InsertError::RailsCross { vertex, edges }
+        }
+        _ => e,
+    })
 }
 
 /// The analytic roll ([`plan_overflow`]) of a plan with an [`Overflow::Off`], where it takes
@@ -1367,6 +1392,7 @@ fn once_routed(
     }
     let reach = 4.0 * tol + bound;
     let mut extra = Vec::new();
+    let mut points = Vec::new();
     for (v, route) in routes {
         let solve = |cause| match cause {
             CornerError::NearStraight { sine, drift } => InsertError::NearStraight {
@@ -1395,6 +1421,16 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::Apex) => {
                 budget.charge(1)?;
                 corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
+            }
+            // a chamfered Mixed corner (row BL65), past refuse_corners
+            CornerRoute::RailsCross { .. } => {
+                budget.charge(1)?;
+                let solved = crate::mixed::corner(
+                    body, plan, &mut all, *v, tolerance, res, *cx.doc, budget, cx.stop,
+                )
+                .map_err(solve)?;
+                extra.extend(solved.faces);
+                points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
             _ => {}
         }
@@ -1460,6 +1496,12 @@ fn once_routed(
         stop: cx.stop,
     };
     ins.whole_spokes()?;
+    // a Mixed corner's vertices off its rails, before any edge finds its ends (row BL65)
+    for (v, p, faces) in points {
+        for f in faces {
+            ins.vertex_at(v, p, Some(f))?;
+        }
+    }
     ins.all(
         &all,
         &blends_of,
@@ -1534,11 +1576,20 @@ fn refuse_corners(
                 event: CornerEvent::Ball,
                 ..
             } => return Err(InsertError::SplitApex { vertex: *vertex }),
+            // a chamfered Mixed corner is built (row BL65; a chamfer's corner that cannot is
+            // refused the same, by `once_mixed`); a round's stays refused
             CornerRoute::RailsCross { edges } => {
-                return Err(InsertError::RailsCross {
-                    vertex: *vertex,
-                    edges: *edges,
-                });
+                let chamfer = |e: EdgeId| {
+                    crate::runout::run_of(plan, e).is_some_and(|(run, _)| {
+                        run.blend().section() == scx_surface::blend::Section::Chord
+                    })
+                };
+                if !edges.iter().all(|&e| chamfer(e)) {
+                    return Err(InsertError::RailsCross {
+                        vertex: *vertex,
+                        edges: *edges,
+                    });
+                }
             }
             CornerRoute::Unsupported { event, .. } => {
                 if matches!(event, CornerEvent::Facet | CornerEvent::Apex)
@@ -1577,18 +1628,26 @@ fn refuse_ends(
                     let unsettled = plan.overflows().iter().find(|o| {
                         matches!(o, Overflow::Unsettled { chain: c, run: r, .. } if *c == chain && *r == run)
                     });
-                    if let Some(&o) = unsettled {
+                    // a Mixed corner's rails run past their crossing, which ends them
+                    // (row BL65): the leave there is the corner's
+                    let mixed = matches!(route(*vertex), Some(CornerRoute::RailsCross { .. }));
+                    if let Some(&o) = unsettled
+                        && !mixed
+                    {
                         return Err(InsertError::Overflow(Box::new(o)));
                     }
                     match route(*vertex) {
-                        Some(CornerRoute::Built(
-                            CornerEvent::Turn(TurnKind::Mitre)
-                            | CornerEvent::Ball
-                            | CornerEvent::Facet
-                            | CornerEvent::Apex
-                            // a vanishing end has no rib to set back (research 80 `BL52d`)
-                            | CornerEvent::End(EndKind::Vanishes),
-                        )) => {}
+                        Some(
+                            CornerRoute::RailsCross { .. }
+                            | CornerRoute::Built(
+                                CornerEvent::Turn(TurnKind::Mitre)
+                                | CornerEvent::Ball
+                                | CornerEvent::Facet
+                                | CornerEvent::Apex
+                                // a vanishing end has no rib to set back (research 80 `BL52d`)
+                                | CornerEvent::End(EndKind::Vanishes),
+                            ),
+                        ) => {}
                         Some(CornerRoute::ViaSetback { .. })
                             if fills.iter().any(|(v, _)| v == vertex) => {}
                         Some(CornerRoute::Built(event @ CornerEvent::End(_))) => {
@@ -2001,12 +2060,31 @@ impl Insert<'_> {
                 }
             }
         }
+        // each support's gap takes every contact on it at once: a Mixed corner's faces meet
+        // one support on a chain of contacts (row BL65)
+        let mut made_contacts = Vec::with_capacity(extra.len());
+        let mut gaps: Vec<(FaceId, Vec<OnFace>)> = Vec::new();
         for cf in extra {
+            let mut out = Vec::with_capacity(cf.contacts.len());
+            for c in &cf.contacts {
+                let id = self.rib(cf.vertex, &c.curve, c.over)?;
+                let piece = (id, c.on_face.clone(), c.over);
+                match gaps.iter_mut().find(|(f, _)| *f == c.face) {
+                    Some((_, p)) => p.push(piece),
+                    None => gaps.push((c.face, vec![piece])),
+                }
+                out.push((id, c.on_corner.clone()));
+            }
+            made_contacts.push(out);
+        }
+        for (face, pieces) in gaps {
+            self.close_gap_with(face, &pieces)?;
+        }
+        for (cf, contacts) in extra.iter().zip(&made_contacts) {
             budget.charge(1)?;
-            let contacts = self.contacts(cf)?;
             touched.extend(cf.contacts.iter().map(|c| c.face));
             contact_edges.extend(contacts.iter().map(|c| c.0));
-            self.add_corner_face(cf, &contacts, all, &ids)?;
+            self.add_corner_face(cf, contacts, all, &ids)?;
         }
         // each setback corner's fill, its sides put in the rounds' and faces' gaps
         let mut fill_edges = Vec::new();
@@ -2489,18 +2567,6 @@ impl Insert<'_> {
         self.draft.derive(id, Origin::Vertex(vertex))?;
         self.ribs.push((key, id));
         Ok(id)
-    }
-
-    /// A corner face's contact edges (a suitcase's top circle, row `BL13`), each put in its
-    /// support face's gap between two rails' ends, with its pcurve on the corner face.
-    fn contacts(&mut self, cf: &CornerFace) -> Result<Vec<(EdgeId, Curve2)>, InsertError> {
-        let mut out = Vec::with_capacity(cf.contacts.len());
-        for c in &cf.contacts {
-            let id = self.rib(cf.vertex, &c.curve, c.over)?;
-            self.close_gap(c.face, id, c.on_face.clone(), c.over)?;
-            out.push((id, c.on_corner.clone()));
-        }
-        Ok(out)
     }
 
     /// Adds a corner's face on its ribs and `contacts`, counter-clockwise in its uv, on the

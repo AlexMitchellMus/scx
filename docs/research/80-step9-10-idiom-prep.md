@@ -15553,3 +15553,47 @@ Every other record changed its header only. No pin answer got worse against trut
 **QK14/QK17 coupling.** After QK14 only the recorder (`scx-pin-record`) and the bench link the pin, so the dependency and `PIN` moves sit in those two manifests, their build scripts and the difftest's `PIN`. The four difftest files that read case inputs at run time (`t_booleans`, `t_fillets`, `t_slice7`, `t_p21`) and the recorder's corpus tests keep main's paths: QK17 copies those inputs into scx behind one shared path constant with a re-sync step, and later batches run that re-sync before re-recording, so inputs and records come from one pin.
 
 **Open.** Port the pin's `trim_at_creases` for `12342-round-wall-and-ledge-edges-r5-refused#0` (Sampled, parity first). Measure the cylinder-along-box join (#22437) and the `union_all` pruning (#22471/#23028) in scx. Batches PM1-2 to PM1-7 (private triage).
+
+## BL65 as built (12-02)
+
+**Task.** The 7 t_fillets calls the pin builds and scx refuses as `blend_rails_cross` (80 BL35j, BL35m as built): parity first, port the pin's Mixed corner Sampled where needed.
+
+**What the pin does.** `blend::blend_corner::mixed` (`calc_mixed_vert_geom`, `calc_mixed_edge_geom`, `create_mixed_patches`): six vertices `X, A, P, V, Q, B`, seven edges (two trimlines, two wall rail pieces, the seam's two lines, the inflection `X–V` in `T`), two four-sided faces `L (X, A, P, V)` and `U (X, V, Q, B)`. For chamfers (`FilletSurfaceGeneratorType::Linear`) each face is `algebra::coons_chamfer` of its sides; for rounds `algebra::coons` with cross-boundary fields, twists and a tangent-plane rate (`k_rate`), on trimlines that are surface-surface intersection fits composed on the round's B-spline surface.
+
+**What landed (chamfers).** The d2 chamfer row builds, `built sampled owed=MixedCorner`, at the pin's mass (scx 9383.365118, pin 9383.373306: 8.7e-7 relative, inside `PIN_REL` 1e-6).
+
+- `scx_blend::mixed::corner` (new, crate-private): from `mixed_edges` (BL35m) it builds the two patches, trims each blend's rails back to `X` on `T` and to `A` or `B` on its wall (`trim_to`: invert, keep the period of the old end, recompute both pcurves), ends each blend at its rib there (`FaceEnd::Rounded`, the rib's record Sampled), adds the seam `X–V` (slot 2) and the contacts `A–P`, `P–V` (on `F1`, `F2`) and `V–Q`, `Q–B` (on `F2`), with pcurves by `fit_pcurve` on the patches. It returns `P`, `V` and `Q`, which `once_routed` makes with `vertex_at` before `Insert::all`.
+- `Insert::all` now makes every extra face's contacts first, one `close_gap_with` per support face, then adds the corner faces (`fn contacts` folded in). On paths without a Mixed corner the order of work is the same: contacts were already per face and only grouped differently.
+- `refuse_corners` refuses `RailsCross` unless both blends are chamfers (`Section::Chord`), so rounds keep `blend_rails_cross` at the same point as on main; `refuse_ends` lets an end at a `RailsCross` corner past the plan's `Unsettled` overflow, since the rails that overflow there run past their crossing and the corner trims them back first. `once_mixed` maps any `Unsupported` refusal from a routed Mixed corner back to `InsertError::RailsCross`, so a corner that cannot build stays named as before.
+- `Owed::MixedCorner` (new, `scx-num` `cert`; `OwedKind::MixedCorner = 9`, `"mixed_corner"`, in `scx-record`): owed the patches' interior bound (each patch's hull inside the walls' half-spaces), the first part of BL35m's certificate. Pin source `blend::blend_corner::mixed`.
+- `scx_make::coons_chamfer` (new): the pin's `coons_chamfer` in scx-make's net form. Where `sides[1]` and `sides[2]` lie in one plane `W` within the wall tolerance and the corner `(0, 0)` is off it, the patch is blended across `v` by `phi(v)`, `sides[3]`'s homogeneous distance from `W` over the corner's (last coefficient 0 exactly), in place of `1 - v`; otherwise it is `coons` exactly. `phi` is linear in `sides[3]`'s homogeneous points, so its coefficients on the shared basis are `phi` of the compatible points. On the peg `L` (walls `A–P`, `P–V` in `y = 0`) takes the blend and `U` (its `B–Q` on the cylinder) does not, as in the pin.
+
+**Decision (proposed coordinator ruling): `coons_chamfer`, the pin's patch, replaces BL35m's choice of the bilinear Coons for chamfered corners.**
+
+- For: it is the pin's method (parity first, owner goal 12-02); with the bilinear patch the d2 row built at 9383.470818, 1.04e-5 off the pin's mass and a `MISSED` verdict; with `coons_chamfer` it is 8.7e-7 off. The blend keeps `L` on `X`'s side of `F1` where its near sides are, which the bilinear patch does not promise.
+- Against: a second patch constructor in scx-make; it is selected by a plane test on control points within a tolerance (the pin's), so a side a hair off `W` falls back to the bilinear patch.
+- Adversarial: the mass match is 8.7e-7 against a 1e-6 gate, close to the edge. The remaining gap is the pin's `U` and its sides' parametrization (BL35m's trims are exact conics where the pin fits them), not the method, so it is a property of the build, stable across runs (bytes equal twice in the test). If a later re-record of the pin moves it past the gate, the row drops to `MISSED`, which the gate names.
+
+**Not built (Open).**
+
+1. Rounds (6 rows: `report-fillet-concave-arc-and-front-top-edge-together{,-r5,-r7}-solver-residues#3`, `report-peg-front-and-concave-rounds-together-r2#3`, `-r5#3`, `report-peg-step-front-and-concave-rounds-together-r2#3`) stay `blend_rails_cross` (`mixed_edges` gives `NotChamfer`). The pin's round path is the rest of `calc_mixed_edge_geom` and `algebra.rs` (about 1,700 lines of rational Bézier algebra): trimlines as surface-surface intersection fits composed on the round's surface with the cross partial along them, made C1 together; the asymptotic direction for `X–V`; Hermite Coons with twists and `k_rate`. It is a port of its own (proposed row BL65b), Sampled under the same `Owed::MixedCorner` or a G1 kind.
+2. Certificate: the patches' hull inside the walls' half-spaces and the box (what `MixedCorner` owes), then G1 for rounds.
+
+**Tests.**
+
+- `crates/scx-blend/tests/rails_cross.rs`: changed on purpose. `the_peg_s_front_edge_and_concave_arc_together_are_refused_as_crossing_rails` is renamed `..._rounded_together_are_refused_as_crossing_rails` and keeps r2 and r5; its chamfer d2 case, which proved the refusal, moves to the new `the_peg_s_front_edge_and_concave_arc_chamfered_together_are_built_as_a_mixed_corner` (d2 and d5): built twice to the same record bytes, `Class::Solid`, the contract with contacts refused, the six corner vertices at their closed forms, every Sampled warning `Owed::MixedCorner`, and the volume within the corner box's volume of the closed form outside it (prism and Pappus).
+- `crates/scx-make/tests/patch.rs`: `a_chamfer_patch_is_blended_by_its_height_over_the_wall` (the patch's height over the wall is the product of its near sides' heights, at 121 stations to 1e-12; it differs from the plain patch; with `X` in the wall it equals `coons`).
+- No test removed or weakened.
+
+**Counts.** fillets_count.txt: one line, `report-peg-front-and-concave-chamfers-together-d2#3` `unsupported - blend_rails_cross` → `built sampled owed=MixedCorner` (hand-edited; nothing else moved).
+
+**Work** (instructions:u on the cpu_core PMU, one pinned core, `SCX_FILLETS_ONLY` filtered runs of `fillets_corpus_progress`, main e9aab29f and the branch back to back, twice each):
+
+| filter | main | branch |
+|---|---|---|
+| `together` (the 7 rows and 2 neighbours) | 47.2819e9, 47.2819e9 | 47.9471e9, 47.9471e9 |
+| `chamfers-together` (the d2 row) | 1.5692e9 | 2.2341e9 |
+| `report-drafted-peg` (a `together` neighbour) | 41.7090e9 | 41.7092e9 |
+| `peg-front-and-concave-rounds-together-r5` | 0.3134e9 | 0.3134e9 |
+
+The whole difference is the d2 row's new build (+0.665e9, the corner, the rest of Insert, the contract and the mass that a refusal skipped). A first draft called `mixed_edges` in `refuse_corners` to tell rounds from chamfers: +1.56e9 on `report-drafted-peg` and +3% on each round row; the section test replaced it and those rows are back to main's counts.
