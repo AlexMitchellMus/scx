@@ -3763,6 +3763,148 @@ is not a gap, the rest are Open with causes measured.
   15437 trying the run-on before its refusal); scx-blend test binaries flat (each within
   ±0.02%).
 
+## PT40 as built (12-02)
+
+PT34 already built PT40's geometry (`scx_planar::wire3d`: `find_planar_3d_profiles`, `round_corner`, `fillet_corner`,
+`arc_from_3_points`; 88 PT34 as built). What it left Open was the constraint rewriting of the pin's
+`fillet_drawn_lines`, which needed PT25's wire model. PT40 ports it as `scx_sketch::wire::fillet_lines` (new
+`wire/fillet.rs`), over PT25's `WireSystem`, and adds the pin's untested `profiles3d` rows as truth tests. Source: the pin
+only (`sketch/src/wire_fillet.rs`, `wire_solve.rs`, `profiles3d_tests.rs`).
+
+### What the pin does and what scx keeps
+
+- **`fillet_drawn_lines` -> `fillet_lines(sys, a, b, r, fixed_alike)`**, whole, in the pin's order: refuse one line
+  twice, a curve that is not a line, a bad radius; find the shared end (within `MEET`, or joined by a Coincident; ends
+  joined more than `ACCEPT` apart are `JoinedApart`); refuse a Tangent or Equal already holding the two lines; round the
+  corner by `fillet_corner`; move the line ends, append the arc's three points and an `Arc` curve; drop the joint
+  Coincident; if constraints held the corner points, add the kept corner point (a one-point curve) and rewrite them onto
+  it; drop repeats; add a PointOnLine per line and the two Tangents; check every added constraint holds and the arc's
+  radius is within `ACCEPT` of r. Refusals are typed (`FilletRefusal`, the geometry's as `Corner(CornerRefusal)`).
+  The result is a new `WireSystem` and a `DrawnFillet` (arc, tangents, kept corner, moved constraints, and an old-to-new
+  constraint index map so the caller can carry its own ids).
+- **Left with the caller.** The pin's coordinate-space check (both lines in one space) and its linked-wire check read the
+  app's record, which `WireSystem` does not hold; the app makes them before calling. The pin's Fix check compares the
+  two Fix expressions; scx's Fix has no expressions, so the caller says whether two Fix constraints are alike through
+  `fixed_alike(i, j)` (`FixedApart` otherwise).
+- **`own_points`** -> a private `own_points(&WireKind)`. **`same_as`**: the kinds the rewriting can repeat (Coincident
+  unordered, Fix, OnPlane, PointOnLine, PointOnCurve, Tangent). **`prune_wire_constraints`**: limited to what the
+  rewriting can make degenerate, an own-point pair collapsed onto the kept point (Coincident, Distance, AxisDistance).
+  The dedupe checks only the moved constraints against the list: O(moved x n) where the pin is O(n^2), same result.
+- No new Owed: the corner is the closed form of PT34 (`r / tan(θ/2)` setback, centre on the bisector).
+
+### Tests
+
+- `wire/fillet_tests.rs`, 6 truths with closed forms: a square corner rounded by a quarter circle (ends, centre, r, sweep
+  π/2, nothing moves on a solve); the same centre `corner + bisector r / sin(θ/2)` for 8 ways of drawing the lines; a
+  corner held by a third line, a Fix and a Distance moves them to the kept point (the second joint deduped); two fixed
+  ends become one fixed point and equal lines stay equal; every refusal by cause; a re-solve with a Radius and a moved far
+  end keeps the tangency and r = 20.
+- `scx-planar/tests/wire3d.rs`: 15 of the pin's 17 `profiles3d` tests not covered by PT34, as truths on plain inputs
+  (areas from closed forms: inscribed 2n-gons, the parabola segment, the 345 quarter-point loop; the zigzag, skew and
+  bent-leg rows by count).
+- scx-sketch and scx-planar: 527 tests pass; xtask lint and clippy (all targets) clean.
+
+### Cost against the pin
+
+`instructions:u`, one core, start-up (a run of no test) subtracted, best of 3:
+
+| Case | pin | scx | change |
+|---|---|---|---|
+| square corner fillet (`a_square_corner_is_rounded_by_a_quarter_circle_that_holds_as_built`) | 265k | 116k | -56% |
+| 2112-segment loop (`planar_loop_of_over_two_thousand_segments_is_a_profile` / `a_loop_of_over_two_thousand_segments_is_a_profile`) | 212.4M | 444.1M | +109% |
+
+The loop is PT34's code, measured here as its first large case: about 46% of scx's count is `boolean::pieces` merging
+vertices through `Vertices::of`, a linear scan of every vertex so far (quadratic in the loop's vertices); 9% each in
+`boolean::cut` and `cert::exact_pair`. A grid keyed at the zone, keeping the first vertex within it, would keep the result.
+
+### Open
+
+- The quadratic vertex merge in `scx_planar::boolean` (`Vertices::of`), shared with every region Boolean; proposed as a
+  slow-down row (PT40b), not changed here.
+- The space and linked-wire checks belong to the app record (no scx type holds them).
+
+## PT12 as built (12-02)
+
+**Gap.** Row PT12 counts 9 `pin=built` refusals in `fillets_count.txt`: setback `NotPlanar` 8 and `Section` 1, pointed at `k/blend/blend_setback/curved`.
+
+**What the pin does at these corners.** Read against 80 BL61 as built: none of the `NotPlanar` rows still refused (1080's three rims, 851 arc-and-upright, 851 three-edges) goes through `blend_setback`. 851 arc-and-upright is the Nx2 two-fillet mitre (`fillet_geom` `calc_nx2_vert_fillet_x_fillet`), a torus round and a cylinder round sharing the cylinder notch wall, which neither `turn::plane_turn` (needs a shared plane), `turn::closes` (needs net runs) nor the side-face turn takes; 851 three-edges is a ball patch (the pin's `classify_setback` keeps three equal rounds as the NxN corner, BL64); the 1080 rims are the overflow (BL16) and the runout (BL35). So the row's pin pointer is mis-attributed for `NotPlanar`, and porting `blend_setback/curved` would lift none of them. Only the `Section` case (`cov-fillet-g2-oblique-three-edge-corner`) is the pin's setback fill, `fill_hole_to` at order 2 over Gⁿ rounds.
+
+**Built (scx-blend).**
+- `fill::corner_fill`: a setback corner with any Gⁿ (`Section::Smooth`) round is filled by BL14c's `setback_fill_g2` (each side the round's own Gⁿ section), every other by `setback_fill`. `insert::once_routed` calls it in place of `setback_fill`.
+- `corner::away` and `setback::away`: a NURBS edge proved a line by `flat::line_of` gives its direction, as a line edge does (the Gⁿ round's edges on a block are NURBS lines).
+- `corner::setback` (dispatch only, the rest in `turn.rs`): takes `budget` and `stop`; for a net face (`exact` None) it trims each rail by `turn::trim_net_to` (the rail's own foot of the section's end within `reach`, the rail's `v`-row pcurve kept over the shorter run) and makes the rib by `turn::rib_on_net` (the section's pcurve fitted on the round's net within the approximation tolerance, certified by `spline_pcurve`), where a closed-form round keeps `trim_rail` and `rib_on`.
+- `insert` (`add_fill`): the fill's edge pcurves on a procedural round with no closed form are fitted on its exact net within the tolerance (`on_net_within`), as `against_rib` already fits a side's use.
+
+No Sampled tier and no Owed tag: the fill is BL14c's (its continuity reported as built), the pcurves are certified fits. Tags 27 and 35 stay free.
+
+**Pin function map.**
+| pin | scx |
+| --- | --- |
+| `blend_setback` `fill_hole_to` (order 2) | `fill::setback_fill_g2` via `fill::corner_fill` |
+| `blend_setback` rail trim at a set-back section | `corner::setback` → `turn::trim_net_to` (net rounds), `trim_rail` (closed forms) |
+| section rib on the round | `turn::rib_on_net` (nets), `corner::rib_on` (closed forms) |
+| `blend_setback/curved` `corner_quadrics`, `curved_least`, `along_edge`, `set_backs`, `spring_curve` | not ported: no corpus case reaches them (the NotPlanar rows are below) |
+| `fillet_geom` `calc_nx2_vert_fillet_x_fillet` (851 arc-and-upright) | Open: BL61's `turn::net_mitre` with a cylinder shared support |
+| NxN ball (851 three-edges) | Open: BL64 ball patch |
+| overflow / runout (1080 rims) | Open: BL16, BL35 |
+
+**Truth test.** `g2_corner_insert::a_g2_corner_is_filled_with_its_rail_ends_at_the_closed_form_setbacks`: three G2 (equal-area) r = 1 rounds at a 10 mm block corner: a sound solid, the check contract, one fill, a vertex within 1e-9 of each of the six closed-form rail ends ((8.5, 9, 10), (8.5, 10, 9), (9, 8.5, 10), (10, 8.5, 9), (9, 10, 8.5), (10, 9, 8.5): the 1.5 r setback along each edge and the round's foot 1 r off it), and a bit-equal repeat.
+
+**Corpus.** fillets: `cov-fillet-g2-oblique-three-edge-corner#3` now passes the G2 fill, the rail trims and the ribs, then stops at the end cut of its drafted edge by the bottom face (the oblique plane cuts the G2 net past its trace end: `cut_pieces` gives no piece and the march declines), so it moves from setback Section to `unsupported BL7n: geom_rib_needs_general`, blessed so on purpose. The 8 NotPlanar rows are unchanged (above). blend_replay unchanged.
+
+**Work counts.** `perf stat -e instructions:u`, `taskset -c 7`, main cd11451a against the branch (before merging main), two runs each, the difftest binary: fillets_corpus_progress 3,301,434,420,961 / 3,301,434,298,915 to 3,303,774,869,243 / 3,303,774,761,313 (+0.071%, +2.34G: the G2 corner now fills and trims before its BL7n refusal, and NURBS edges at setback corners try `line_of`; not split further); blend_replay_progress 128,770,102,523 / 128,770,091,410 to 128,770,001,845 / 128,769,992,826 (flat).
+
+**Checks.** fmt, clippy `-p scx-blend --all-targets -D warnings`, full nextest scx-blend (344 passed before the merge), t_fillets unfiltered (once) and t_blend_replay unfiltered, only the g2-oblique line copied back from the bless (main's own count-file lag, three sloped-basin cases worse and two 22821 rows missing at cd11451a, left to main); after merging main: nextest scx-blend 351 passed, clippy, fmt, g2-oblique filtered.
+
+**For / against.** For: the Gⁿ corner goes through the insert on BL14c's fill with certified pcurves, no new Owed; the row's NotPlanar cases are traced to the methods that build them. Against: `g2-oblique` moves from setback Section to `unsupported BL7n` (the oblique end plane cuts the G2 net past its trace end, a separate gap) and is blessed so on purpose; 8 NotPlanar rows stay refused. Open: the BL7n net end cut; re-scope NotPlanar to the mitre (cylinder shared support), ball and BL16/BL35 rows.
+
+## PT15 as built (12-02)
+
+Nothing built; this section re-scopes the row. The row points at the pin's setback graph
+(`k/blend/blend_setback/graph.rs`, `certify.rs`, `convexity.rs`), but none of the
+fillets_count "setback Crowded" rows that the pin builds reaches that logic or scx's own
+Crowded classification:
+
+- **What the label is.** `corner::classify` routes all of them Built: an End OnEndFace
+  corner with three others, taken by BL14h's two-end-face cut (`two_end_faces`).
+  `insert::once` renames the cut's Unsupported failure to
+  `ViaSetback{End(OnEndFace), Crowded}`, so the count file says Crowded. classify's own
+  Crowded paths (closed corner, End not two/free, the Turn and Meet fallbacks) are not hit.
+- **What the pin's files are.** `graph.rs` is the pin's `sm_SbGraphG1`/`sm_SbFillFrom`:
+  the G1 setback fill built as a graph over the corner axis, with `convexity.rs` giving the
+  sector conditions and `certify.rs` a certificate for the convex fill (dual QP in `qp.rs`).
+  `fill_hole` takes it for every G1 setback fill. It is a fill construction, not a crowding
+  rule; scx fills the same holes with `n_sided_tangent` (BL14c). Porting it would change
+  how fills are built, which is not what these refusals need.
+- **The real causes.** Count rows: 9 pin=built, not 5, measured on main 1002c2d7 with a
+  local debug patch.
+
+| Case | Pin | scx cause under the rename |
+|---|---|---|
+| report-round-inside-corner-ending-on-coves#13, report-chamfer-inside-corner-ending-on-coves#13, 22821-round-concave-edge-ends-on-split-cove#2, 22821-chamfer-concave-edge-ends-on-split-cove#2 | built truth | `Unrolled{Leaves}`: at the ledge end a rail leaves tangentially onto a cove cylinder (t ≈ 0.004). The pin ends the round flush with the ledge end. `free_cap` does not apply: `corner::cap` returns None, because the supports' next edges at the vertex are cove arcs, not lines, so no plane cap closes the end |
+| 4365-fillet-top-outline-chain-ending-at-boss#3, 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 | built - | `Unrolled{Off}`, why Chain: overflow off a chained edge onto the boss (BL16) |
+| 14755-round-between-cone-and-plane-chamfers#0 (truth), report-chamfer-slanted-side-into-upright-corner#17, report-drafted-peg-front-round-r2#3 | built | `Geom Crossing{edge, other}`: rails cross a neighbouring edge (RailsCross family) |
+
+- **Tried and rejected.** Letting the crease trim (PT7/BL36c) run on two-end-face plans
+  made 6 of these cases worse: the cove cases and 4369 became "BL16 blend_unrolled
+  Concave", and 4365 stayed Crowded. It was a local measurement only and is not committed.
+
+**Pin-function map.** Pin `blend_setback/graph.rs` (`sm_SbGraphG1`, `sm_SbFillFrom`),
+`convexity.rs` and `certify.rs` correspond to scx `fill::setback_fill` via
+`n_sided_tangent`, as a different construction: not ported, and not needed by any of the
+rows. The pin's flush cove end corresponds to nothing in scx (Open). Its chained overflow
+corresponds to scx `overflow::plan_overflow` Off (BL16, Open). Its rails-crossing corner
+corresponds to scx `geom` Crossing (Open).
+
+**Open, as three new rows.**
+
+1. A flush cove-end cap: a curved cap along the next face where the supports' next edges
+   are arcs (4 cases, all truth).
+2. Chained Off overflow onto a boss (2).
+3. Rail Crossing at an End corner (3).
+
+The Crowded name for the BL14h fallback is a misnomer; the rename in `insert::once` should
+carry the underlying cause. No counts were taken: there is no code change.
 ## PT7b as built (12-02)
 
 Builder PT7b, branch `pt7b`, on PT7's open Cap case

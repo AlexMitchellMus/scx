@@ -16627,6 +16627,55 @@ PM1-3c-d (Boolean, trims, coil):
 
 **Open.** PM1-3c-b, PM1-3c-c, PM1-3c-d, PM1-3c-e (measure #23028's component split and Morton order, #22972, #23021, #23162); port row #23124.
 
+## PM1-3c-e as built (12-02)
+
+**What.** The four perf fixes PM1-3c deferred (80 `PM1-3c as built`, (e) items), each measured in scx before any port. One part is ported: #23028's overlap components. The rest of #23028 measured slower in scx and is not ported. #23021 and #23162 are already like the pin in scx. #22972 does not apply, except its mesher half, which stays Open.
+
+**#23028 (`union_all`), ported in part.** `scx-boolean` `nary.rs` `Split::of` sweeps the tools' boxes along `x` as before, now linking the tools whose boxes meet (union-find, the pin's `partition_overlap_components`). When some tool is apart, `composed` folds each group of tools that meet on its own, composes the groups' unions with the tools apart, and takes `first` with that body in one step. Before this, all the tools that met another were folded as one group, so the groups were joined by Booleans between bodies whose boxes do not meet. When no tool is apart, the balanced fold is kept, as before.
+
+Counts: `instructions:u` on one pinned core, from the booleans corpus' own case runs, main 8406ea37 against the branch. Work is the Boolean budget units; bits are the volume and area as `f64` bits.
+
+| case | main | branch | change | work | answer |
+|---|---|---|---|---|---|
+| `3378` circular pattern of a join | 783,790,762 | 783,761,992 | -0.004% | 4800, same | same bits |
+| `3379` circular pattern of a spoke | 687,448,411 | 687,448,509 | 0.000% | 1120, same | same bits |
+| `4313` 3x3 grid of rings | 1,211,024,910 | 1,210,997,340 | -0.002% | 3596, same | same bits |
+| `5126` Menger sponge level 3 | 40,400,098,908 | 40,404,685,001 | +0.011% | 129579, same | same bits |
+| `5149` 40 fins on a plate | 1,581,906,333 | 1,527,843,960 | -3.42% | 13308 -> 13092 | volume 2 ulps (`...a9` -> `...a7`), area same |
+| `2357` ring of 90 segments | 9,049,369,231 | 9,049,581,158 | +0.002% | 28873, same | same bits |
+| `2992` disk and 36 blades | 8,406,858,271,715 | 8,406,858,584,656 | 0.000% | 4195392, same | same bits |
+
+Only 5149 changes path: three fins apart and four groups of nine, which were one fold of 36. The other six take main's path, with the same Boolean steps and the same bits. Their counts move both ways between builds of that same path (5126: -0.002% on one build, +0.011% on the next, with only `Split::of`'s internals changed between them). That is code layout. The added sweep links only pairs whose boxes meet and stops before grouping when no tool is apart.
+
+The rest of the pin's `union_all`, measured as variants on the same cases and not ported:
+- Hub-and-spoke batching (`reduce_union_component`: the tools meeting at least half the others split off, the rest grouped without them). It fires on 4313 (five hubs of eight) and on each of 5149's groups. 4313 work 3596 -> 3692 (+1.85% instructions); 5149 13164 against 13092 without it.
+- Morton order of a union's operands (`sort_morton`, from five operands). 4313 work +158, 5126 +2030 (+2.5% instructions), 2357 +224 (+1.6%), 5149 the same. scx's balanced fold over the tools in box order (`corner`) already pairs neighbours.
+- Groups split when no tool is apart. The pin's components include `first`; scx's `composed` takes `first` in one step. Three pairs of pegs on a plate cost 1099 work this way against 884 folded, and two pairs of bores tie at 790. So `Split::of` splits only when a tool is apart (`groups_with_no_tool_apart_keep_the_fold`).
+
+Tests in `scx-boolean` `tests/nary.rs`: `two_groups_of_overlapping_bores_are_united_apart_and_composed` (subtract, against `128 - pi - 2(2 pi - lens)`) and `pairs_of_pegs_on_a_plate_are_united_pair_by_pair_then_joined_once` (union, against `120 + pi + 3(2 pi - lens)`). Each is held to its closed form and does less work than the path before (all overlapping tools in one group): 1122 against 1143, and 825 against 829.
+
+**#22972, not applicable in part, Open in part.**
+- Validation part: the pin's vertex clearance tested each vertex's ball against every face, a scan of every vertex per face; it now goes through a spatial index. scx's check has no test of a vertex against faces it does not bound. The vertex clearance it has, vertex pairs in `scx-check` `clearance.rs`, already bins the vertices in a grid of cubes. Each vertex is tested only against its own cube and the 26 next to it (`O(V log V)` when spread out).
+- Merge part: `retain_not_deleted` uses a hash set when more than eight are deleted. It has no counterpart: scx's Boolean keeps no lists of intersection vertices and edges to prune.
+- Mesher part (per-face evaluation and the CDT's sag edges taken once): `scx-tess` is its own mesher, not the pin's CDT. A same-case count needs the pin's mesher built next to it, which the gate no longer does. Open, measured when the tessellation corpus gets a pin side.
+
+**#23021, already like it.** The pin culls shell nesting by boxes (`ShellRayTarget::may_contain` before the ray) and keeps one ray target per inner shell. `scx-boolean` `pinch.rs` `nest` takes as holders only shells whose boxes hold the shell's box (`Placed::holders`). Only when none holds it does it take the shells whose boxes meet (`holders_loose`). Point tests run only on those holders.
+
+**#23162, already like it; its case does not run in scx.** The pin bounds a trim's distance across a knot line where the net is C0 by count (a triple knot on a cubic) but smooth in fact: `NetSurface::net_jump` takes the jump from the control points, where the bound used to come from the two sides apart. `scx-surface` `gap/nurbs.rs` bounds such a piece piece by piece (BL16p). It takes the largest gap from each polynomial piece continued over the whole box, a bound that shrinks quadratically. The pin's case, the dome loft of #23139 split at `x = 0` and thickened, is refused before any gap in scx: thicken builds a rim wall only on a line or circle edge, and the dome's rims are splines (#23084's Open, 80 `PM1-3ac as built`).
+
+**Fix map.** `pin path::fn -> scx path::fn (status)`:
+- `boolean::api_brep::partition_overlap_components` -> `scx-boolean nary::Split::of` (ported; groups only when a tool is apart)
+- `boolean::api_brep::combine_disjoint_union_items` -> `scx-boolean nary::compose` (already like it, BO28)
+- `boolean::api_brep::reduce_union_component` (hub split) -> not ported (adds work: 4313)
+- `boolean::api_brep::reduce_pairwise_morton` / `sort_morton` / `morton_key` -> not ported (adds work: 4313, 5126, 2357); `scx-boolean nary::fold` in box order
+- `topology::brep::validation::pointers::check_vertex_clearance` -> not applicable (no vertex-to-face clearance in `scx-check`; its vertex pairs, `clearance::run`, are binned already)
+- `boolean::merge::p4::retain_not_deleted` -> not applicable
+- `solidcore-tess` `plan` / `mesher::cdt` -> `scx-tess` (Open, no pin-side count)
+- `topology::shell::ShellRayTarget`, `topology::brep::p6::nest_shells` -> `scx-boolean pinch::nest` with `Placed::holders` (already like it)
+- `query::curve_surface_gap::NetSurface::net_jump` -> `scx-surface gap::nurbs` piece-by-piece bound (already like it; the case refused at thicken's spline rim)
+
+**Open.** #22972's mesher half, to measure once the tessellation corpus has a pin side.
+
 ## PM1-3c-c as built (12-02)
 
 The PM1-3c-c table's fixes were each read in the pin and run in scx as truth tests against closed forms. #23040 is ported. #23070 stays Open behind the blend refusal #23017 already names. #23232 stays deferred.
@@ -16654,3 +16703,31 @@ No Sampled math was added, and no new record kind.
 | rounded cone drafted (draft alone) | about 3.2M, a wrong solid | about 78M, the truth |
 
 The offset with blends is unchanged (within 0.001%). The draft alone is its run less the 5.1M of building the rounded body. The added work for a draft is the round taken off and made again, and is paid only where a blend borders a drafted face. A draft with no blend beside it runs `scx_local::draft_faces` alone.
+## PM1-2d as built (12-02)
+
+**What.** Two parts: the `scx-local` delete bug found in PM1-2b, and PM1-3a's deferred -d fixes (STEP, revolve, drawings; 80 `PM1-3a as built`). Each fix was read in the pin and run in scx as a truth test first.
+
+- Delete's gap chain (#23071): `scx-local` `delete` chained each gap's rails about the face's own normal and ignored which side holds the material. scx faces are two-sided, so on a Boolean result a face can carry its material behind it, and a plain pocket round was refused as `Pinched`. The pin chains coedges about the outward normal. `delete::bounds` now reads each bound's use from the side out of the material (`out_reversed`, `bound_use`, `Bound::sense`) and `apply` reverses the runs of flipped faces. `deleting_a_pocket_round_inside_the_plate_extends_its_walls` now builds and is held to its closed form. `deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side` gets past the chain and is still Open: the grown walls' patch crosses the plate's side round (`PatchIntersectsFace`), which the pin heals by `heal_by_wedge`, not ported. The same fix makes the hub keyway build: `a_hub_keyway_deleted_is_refused_by_name` (main refused it `Unsupported`) is now `a_hub_keyway_deleted_gives_the_hub`, held to 4000 - 160 pi. PM1-3ac's pole skip in `bounds` filters edges only, before the senses are read, so the two agree; the dome and cone tests in `scx-offset` pass.
+- #18538 (a revolved profile whose circle comes in arcs): ported as `scx-planar` `join_circle_arcs`, which joins runs of arcs with one centre and sense whose ends meet exactly, into a whole circle when the loop closes or one arc otherwise. The pin's `join_profile_arcs` is an opt-in step before revolve, and so is this; `scx-make` revolve keeps one wall per segment. `a_circle_in_two_arcs_revolves_into_the_circles_one_wall` checks one face against the whole circle's, and the torus's volume and area to 1e-9.
+- #23109 (a rim's seam just off its fold): already right. `scx-hlr` `spans` merges cuts within the zone; `a_rim_whose_seam_is_just_off_its_fold_has_no_sub_nanometre_span`.
+- #22997 (a ring torus with no bounds read from STEP): Open. `scx-step` `seam_face` gives an unbounded torus no seams, so the body refuses `face_without_loop`. `a_ring_torus_with_no_bounds_is_its_closed_form` and `an_unbounded_inward_ring_torus_is_a_void` are ignored with that reason; the R == r refusal stays (`only_a_ring_torus_with_no_bounds_is_read_whole`).
+- #23038 (a coil wire bounded by two closed edges, no seam): Open. `a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire` (the pin generator's spline built in the test, against the wire's volume) is ignored: the closed spline surface's trims wait for the pcurve fit (`step_waits_pcurve_fit`). `band` already takes two winding loops.
+
+**Fix map.** `pin coedge orientation about the outward normal -> scx-local delete::bounds/apply (ported)`; `join_profile_arcs -> scx-planar join_circle_arcs (ported, opt-in)`; `#23109 -> scx-hlr spans (already right)`; `#22997 -> scx-step seam_face (Open)`; `#23038 -> scx-step pcurve fit (Open)`; `heal_by_wedge -> scx-local delete (Open)`.
+
+No Sampled math was added, and no new record kind.
+
+**Work counts.** Uncommitted side-channel counters over the full nextest of `scx-local` and `scx-offset`, on main and on the branch:
+
+| counter | main | branch |
+|---|---|---|
+| `delete::bounds` calls | 143 | 146 |
+| material-side lookups (`out_reversed`) | 0 | 677 |
+| faces found flipped | 0 | 34 |
+| tests passed | 452 (11 skipped) | 453 (10 skipped) |
+
+The three added `bounds` calls are the cases main refused early (the pocket inside the plate, the pocket corner, the keyway). Each lookup reads two shell sides of one face, constant work per bound; no case got slower.
+
+**Checks.** fmt, clippy `-D warnings` (`--all-targets`), nextest and `xtask lint` over `scx-local`, `scx-offset`, `scx-planar`, `scx-hlr`, `scx-make` and `scx-step`. The full `scx-difftest` was not run on this branch.
+
+**Open.** #23071's pocket corner (`heal_by_wedge`); #22997 (seams for an unbounded torus); #23038 (the closed spline's pcurve fit); callers that revolve arc profiles (the features layer) must call `join_circle_arcs` themselves.

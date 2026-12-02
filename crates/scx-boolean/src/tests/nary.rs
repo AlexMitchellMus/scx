@@ -15,7 +15,7 @@ use scx_num::units::{Length, Resolution};
 use super::cuboid;
 use super::face_face::{X, Z, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, near, op, volume};
-use crate::nary::{Split, folded};
+use crate::nary::{Split, composed, corner, folded};
 use crate::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean_all};
 
 fn all(
@@ -382,7 +382,7 @@ fn composed_cuts_are_the_folds_to_the_bit() {
         let (plate, bores) = grid(n, doc);
         let r = refs(&bores);
         let split = Split::of(&r).unwrap();
-        assert!(split.overlapping.is_empty());
+        assert!(split.groups.is_empty());
         let fold = by_fold(&plate, &split.apart, SUBTRACT, doc);
         let new = all(&plate, &r, SUBTRACT, doc, &Settings::new()).unwrap();
         assert_same_bits(&new.body, &fold.body);
@@ -429,7 +429,7 @@ fn separated_and_overlapping_tools_mix() {
     v.push(cyl([6.5, 6.0, -1.0], Z, X, 1.0, 3.0, doc));
     let r = refs(&v);
     let split = Split::of(&r).unwrap();
-    assert_eq!((split.apart.len(), split.overlapping.len()), (4, 2));
+    assert_eq!((split.apart.len(), sizes(&split)), (4, vec![2]));
     let lens = 2.0 * core::f64::consts::FRAC_PI_3 - 0.5 * 3.0f64.sqrt();
     let want = 128.0 - 4.0 * PI - (2.0 * PI - lens);
     let done = all_checked(&plate, &r, SUBTRACT, doc);
@@ -472,7 +472,7 @@ fn a_tool_touching_anothers_box_but_not_its_solid_takes_the_fold() {
     ];
     let r: Vec<&Brep> = v.iter().collect();
     let split = Split::of(&r).unwrap();
-    assert_eq!((split.apart.len(), split.overlapping.len()), (1, 2));
+    assert_eq!((split.apart.len(), sizes(&split)), (1, vec![2]));
     let done = all_checked(&plate, &r, SUBTRACT, doc);
     near(volume(&done.body), 96.0 - 3.0 * PI, 1e-9);
     assert_eq!(done.body.faces().count(), 9);
@@ -489,4 +489,99 @@ fn tools_whose_boxes_all_meet_take_the_fold_unchanged() {
     let fold = by_fold(&plate, &r, SUBTRACT, doc);
     assert_same_bits(&new.body, &fold.body);
     assert_eq!(new.report.work, fold.report.work);
+}
+
+/// The sizes of `split`'s groups, in order.
+fn sizes(split: &Split<'_>) -> Vec<usize> {
+    split.groups.iter().map(Vec::len).collect()
+}
+
+// PM1-3c-e: groups of tools united on their own and composed.
+
+/// `first` op `rest` through [`composed`] with every group of `rest`'s split made one, in
+/// box order (the path before PM1-3c-e: one fold of all the tools that meet another).
+fn one_group(first: &Brep, rest: &[&Brep], which: BooleanOp, doc: Document) -> Done<NoItems> {
+    let split = Split::of(rest).unwrap();
+    let mut all: Vec<_> = split.groups.concat();
+    all.sort_by(|(a, _), (b, _)| corner(a, b));
+    let merged = Split {
+        apart: split.apart,
+        groups: vec![all],
+    };
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    composed(first, &merged, which, settings.budget, &mut cx).unwrap()
+}
+
+#[test]
+fn two_groups_of_overlapping_bores_are_united_apart_and_composed() {
+    // Two pairs of bores, each pair overlapping by half a radius, the pairs far apart, and
+    // one bore apart from both: the pairs are two groups, each united on its own.
+    let doc = Document::default();
+    let plate = cuboid([0.0; 3], [16.0, 8.0, 1.0], doc);
+    let v = [
+        cyl([2.5, 4.0, -1.0], Z, X, 1.0, 3.0, doc),
+        cyl([3.5, 4.0, -1.0], Z, X, 1.0, 3.0, doc),
+        cyl([8.0, 4.0, -1.0], Z, X, 1.0, 3.0, doc),
+        cyl([12.5, 4.0, -1.0], Z, X, 1.0, 3.0, doc),
+        cyl([13.5, 4.0, -1.0], Z, X, 1.0, 3.0, doc),
+    ];
+    let r: Vec<&Brep> = v.iter().collect();
+    let split = Split::of(&r).unwrap();
+    assert_eq!((split.apart.len(), sizes(&split)), (1, vec![2, 2]));
+    let lens = 2.0 * core::f64::consts::FRAC_PI_3 - 0.5 * 3.0f64.sqrt();
+    let want = 128.0 - PI - 2.0 * (2.0 * PI - lens);
+    let done = all_checked(&plate, &r, SUBTRACT, doc);
+    near(volume(&done.body), want, 1e-9);
+    let one = one_group(&plate, &r, SUBTRACT, doc);
+    near(volume(&one.body), want, 1e-9);
+    assert!(
+        done.report.work < one.report.work,
+        "{} {}",
+        done.report.work,
+        one.report.work
+    );
+}
+
+#[test]
+fn pairs_of_pegs_on_a_plate_are_united_pair_by_pair_then_joined_once() {
+    // Three pairs of pegs standing in a plate, each pair overlapping, the pairs far apart,
+    // and a peg apart from them: three groups, each pair united, the pairs and the lone peg
+    // composed and joined to the plate in one step.
+    let doc = Document::default();
+    let plate = cuboid([0.0; 3], [30.0, 4.0, 1.0], doc);
+    let pegs: Vec<Brep> = [2.0, 2.8, 10.0, 10.8, 18.0, 18.8, 26.0]
+        .into_iter()
+        .map(|x| cyl([x, 2.0, 0.5], Z, X, 1.0, 1.5, doc))
+        .collect();
+    let r: Vec<&Brep> = pegs.iter().collect();
+    let split = Split::of(&r).unwrap();
+    assert_eq!((split.apart.len(), sizes(&split)), (1, vec![2, 2, 2]));
+    // two unit discs 0.8 apart, 1 high above the plate
+    let lens = 2.0 * scx_num::fmath::acos(0.4) - 0.4 * 3.36f64.sqrt();
+    let want = 120.0 + PI + 3.0 * (2.0 * PI - lens);
+    let done = all_checked(&plate, &r, UNION, doc);
+    near(volume(&done.body), want, 1e-9);
+    let one = one_group(&plate, &r, UNION, doc);
+    near(volume(&one.body), want, 1e-9);
+    assert!(
+        done.report.work < one.report.work,
+        "{} {}",
+        done.report.work,
+        one.report.work
+    );
+}
+
+#[test]
+fn groups_with_no_tool_apart_keep_the_fold() {
+    // Pairs of pegs and no peg apart: no split, the fold (which this shape costs less).
+    let doc = Document::default();
+    let pegs: Vec<Brep> = [2.0, 2.8, 10.0, 10.8]
+        .into_iter()
+        .map(|x| cyl([x, 2.0, 0.5], Z, X, 1.0, 1.5, doc))
+        .collect();
+    let r: Vec<&Brep> = pegs.iter().collect();
+    assert!(Split::of(&r).is_none());
 }
