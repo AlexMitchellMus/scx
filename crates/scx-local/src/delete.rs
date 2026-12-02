@@ -320,6 +320,22 @@ pub fn delete_faces_within(
     };
     let plan = match plan(&mut work, &gone, reach).map_err(lift) {
         Ok(plan) => plan,
+        // The grown walls would run through the part: one face between two walls closes
+        // by its wedge instead (#23071, [`crate::wedge`]).
+        Err(
+            e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::PatchIntersectsFace {
+                ..
+            })),
+        ) => {
+            let mut one = gone.iter().copied();
+            if let (Some(face), None, true) = (one.next(), one.next(), reach.is_empty())
+                && let Some(done) =
+                    crate::wedge::heal_by_wedge(body, face, |f| out_reversed(body, f), tol, cx)?
+            {
+                return Ok(done);
+            }
+            return Err(e);
+        }
         Err(e @ LocalError::Unsupported(_)) => {
             return Err(incomplete_chain(body, &gone, cx)?.map_or(e, Into::into));
         }
@@ -1047,7 +1063,7 @@ fn close(
         && b0.face != b1.face
     {
         ring_reach(work, faces, [*b0, *b1], reach)?;
-        return ring(work, faces, [*b0, *b1], plan).map(Reach::whole);
+        return ring(work, faces, [*b0, *b1], [&[], &[]], plan).map(Reach::whole);
     }
     if let [c0, c1] = cycles
         && let Some(chain) = chain_of(body, &faces.iter().copied().collect(), [c0, c1])?
@@ -1059,6 +1075,18 @@ fn close(
             reach,
         )?;
         return ring_chain(work, faces, &chain, plan).map(Reach::whole);
+    }
+    // A ring whose rails are cut by vertices nothing else meets (#22985: a slanted rim's
+    // round, its seam apart from the cylinder's): each rail closes as one edge.
+    if let [c0, c1] = cycles
+        && let (Some((b0, r0)), Some((b1, r1))) = (
+            rail_of(body, &faces.iter().copied().collect(), c0)?,
+            rail_of(body, &faces.iter().copied().collect(), c1)?,
+        )
+        && b0.face != b1.face
+    {
+        ring_reach(work, faces, [b0, b1], reach)?;
+        return ring(work, faces, [b0, b1], [&r0, &r1], plan).map(Reach::whole);
     }
     // No other closure measures how far its neighbours grow.
     if let Some(b) = cycles
@@ -1077,6 +1105,9 @@ fn close(
     if let Some(patch) = round_ends(work, faces, c, plan)? {
         return Ok(Reach::whole(patch));
     }
+    if let Some(patch) = cap_rim(work, faces, c, plan)? {
+        return Ok(Reach::whole(patch));
+    }
     match collapse(work, faces, c, plan) {
         Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
             faces: f,
@@ -1087,6 +1118,102 @@ fn close(
         }
         r => r.map(Reach::whole),
     }
+}
+
+/// A cap whose rim is a closed run of one loop of one face, not the whole loop (the pin's
+/// #23121, `remove_cap_rims`: a boss on a face whose footprint touches the face's rim at a
+/// vertex): the run is taken out of the loop, which closes through that vertex, and the face
+/// runs on across the footprint as it does over a dropped inner loop. The face is a plane and
+/// the run, read as a loop of its own, bounds a hole of it, as a dropped loop must. `None`
+/// when the cycle is not such a run (the other closures then try it).
+fn cap_rim(
+    work: &Work<'_, '_>,
+    faces: &[FaceId],
+    c: &[Bound],
+    plan: &mut Plan,
+) -> Result<Option<Extent3d>, LocalError> {
+    let body = work.body;
+    let Some(b) = c.first() else { return Ok(None) };
+    if c.iter().any(|x| x.face != b.face || x.lp != b.lp) {
+        return Ok(None);
+    }
+    let rec = body
+        .face(b.face)
+        .ok_or_else(|| absent(b.face.into()))?
+        .record();
+    if !matches!(rec.surface, Surface::Plane(_)) {
+        return Ok(None);
+    }
+    let lp = rec.loops.get(b.lp).ok_or(LocalDefect::Boundary)?;
+    let n = lp.uses.len();
+    let out: BTreeSet<usize> = c.iter().map(|x| x.pos).collect();
+    if out.len() != c.len() || out.len() >= n {
+        return Ok(None);
+    }
+    // One run round the loop: exactly one kept use is followed by a taken one.
+    let starts = (0..n)
+        .filter(|&i| !out.contains(&i) && out.contains(&((i + 1) % n)))
+        .count();
+    if starts != 1 {
+        return Ok(None);
+    }
+    let run: Vec<EdgeUse> = (0..n)
+        .filter(|i| out.contains(i))
+        .filter_map(|i| lp.uses.get(i).cloned())
+        .collect();
+    let alone = FaceRecord::new(
+        rec.surface.clone(),
+        rec.sides,
+        vec![scx_brep::LoopRecord::new(run)],
+    );
+    if alone.is_bounded_region() != Some(false) {
+        return Ok(None);
+    }
+    let cover = loop_cover(
+        &rec.surface,
+        alone.loops.first().ok_or(LocalDefect::Boundary)?,
+    )?;
+    let edit = plan.edits.entry((b.face, b.lp)).or_default();
+    if !edit.out.is_disjoint(&out) || !edit.new.is_empty() {
+        return Err(DeleteUnsupported::Interacting {
+            face: *nth(faces, 0)?,
+        }
+        .into());
+    }
+    edit.out.extend(out);
+    plan.touched.insert(b.face);
+    // The faces through the vertex the run closes at touch the footprint there alone: the
+    // footprint is the cap's base, under its material, so no face of the body crosses it.
+    let ran: BTreeSet<VertexId> = c.iter().flat_map(|x| [x.from, x.to]).collect();
+    let mut junction: BTreeSet<VertexId> = BTreeSet::new();
+    for (i, u) in lp.uses.iter().enumerate() {
+        if edit_out_has(plan, b.face, b.lp, i) {
+            continue;
+        }
+        let e = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+        for v in [e.start().id(), e.end().id()] {
+            if ran.contains(&v) {
+                junction.insert(v);
+            }
+        }
+    }
+    for f in body.faces() {
+        let at = |u: scx_brep::Use<'_>| {
+            let e = u.edge();
+            junction.contains(&e.start().id()) || junction.contains(&e.end().id())
+        };
+        if f.id() != b.face && !faces.contains(&f.id()) && f.uses().any(at) {
+            plan.ridges.insert(f.id());
+        }
+    }
+    Ok(Some(cover))
+}
+
+/// Whether the plan takes use `pos` out of loop `lp` of `face`.
+fn edit_out_has(plan: &Plan, face: FaceId, lp: usize, pos: usize) -> bool {
+    plan.edits
+        .get(&(face, lp))
+        .is_some_and(|e| e.out.contains(&pos))
 }
 
 /// A ring's supports, each with its rim's vertex, against the reach given (`PT39`).
@@ -1139,6 +1266,7 @@ fn ring(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     b: [Bound; 2],
+    rest: [&[Bound]; 2],
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
     let body = work.body;
@@ -1189,7 +1317,7 @@ fn ring(
     let gap = nth(&rails, 0)?.edge;
     let pieces = match work.section(gap, b[0].face, b[1].face, &corners)? {
         NewCurve::Pieces(pieces, _) => pieces,
-        NewCurve::Coincident => {
+        NewCurve::Coincident if rest.iter().all(|r| r.is_empty()) => {
             return ring_fuse(work, b, &rails, &spokes, plan)?.ok_or_else(refuse);
         }
         _ => return Err(refuse()),
@@ -1250,11 +1378,21 @@ fn ring(
     let mut senses = Vec::with_capacity(2);
     for (k, u) in rails.iter().enumerate() {
         let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
-        let EdgeShape::Curve { curve: rc, .. } = &edge.geometry().shape else {
+        let EdgeShape::Curve {
+            curve: rc,
+            interval,
+        } = &edge.geometry().shape
+        else {
             return Err(LocalDefect::Boundary.into());
         };
         let pk = nth(&[p0, p1], k).copied()?;
-        let t = rc.invert(pk, None)?.foot().at;
+        // The rail's vertex is where its use starts: no inversion (a rail on a round may be
+        // a spline, #22985).
+        let t = if u.sense == Sense::Forward {
+            interval.min()
+        } else {
+            interval.max()
+        };
         let d = rc.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
         let d = if u.sense == Sense::Forward { d } else { -d };
         // The new curve's direction where the rail's vertex stands over it, not at `p`: the
@@ -1311,7 +1449,7 @@ fn ring(
         }
         plan.spokes.insert(e, (c, i));
     }
-    for x in b {
+    for x in b.iter().chain(rest.iter().copied().flatten()) {
         if x.from != keep {
             plan.merges.insert(x.from, keep);
         }
@@ -1319,16 +1457,51 @@ fn ring(
     plan.points.insert(keep, p);
     let idx = plan.edges.len();
     plan.edges.push((curve, ivl, [keep, keep]));
-    for (x, sense) in b.iter().zip([s0, s1]) {
+    for ((x, r), sense) in b.iter().zip(rest).zip([s0, s1]) {
         plan.touched.insert(x.face);
         let ed = plan.edits.entry((x.face, x.lp)).or_default();
         ed.out.insert(x.pos);
+        ed.out.extend(r.iter().map(|y| y.pos));
         ed.new
             .entry(x.pos)
             .or_default()
             .push((Ins::New(idx), sense));
     }
     Ok(patch)
+}
+
+/// A ring's rail cut into several edges (#22985): the cycle `c` on one neighbour's loop,
+/// every vertex but at most one met by nothing off the gap. The bound from that one vertex
+/// (else the first) and the rest, which go with it as the rail closes to one edge; `None`
+/// for any other cycle.
+fn rail_of(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    c: &[Bound],
+) -> Result<Option<(Bound, Vec<Bound>)>, LocalError> {
+    let Some(&first) = c.first() else {
+        return Ok(None);
+    };
+    if c.iter().any(|x| x.face != first.face || x.lp != first.lp) {
+        return Ok(None);
+    }
+    let mut met = None;
+    for (i, x) in c.iter().enumerate() {
+        let vx = body.vertex(x.from).ok_or_else(|| absent(x.from.into()))?;
+        if vx
+            .edges()
+            .any(|e| !e.fins().any(|f| gone.contains(&f.face)))
+        {
+            if met.is_some() {
+                return Ok(None);
+            }
+            met = Some(i);
+        }
+    }
+    let at = met.unwrap_or(0);
+    let mut rest = c.to_vec();
+    let chosen = rest.remove(at);
+    Ok(Some((chosen, rest)))
 }
 
 /// A ring round split by seams into several faces (`CO34b`): its two rails, each cut into the

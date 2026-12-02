@@ -62,7 +62,7 @@ const FOLD_MARGIN: f64 = 1000.0;
 pub(crate) fn unfold(
     body: &Brep,
     chain: &Chain,
-    asked: Size,
+    asked: &Size,
     section: Section,
     mut measured: Vec<Measured>,
     budget: &mut Budget,

@@ -3,13 +3,16 @@
 //! moved here from the Boolean for `PT16b` so the local replace takes the same test): a
 //! branch whose certificate is looser than the caller's bar is re-traced by Hermite cubic
 //! spans and judged by the pin's `test_span_accuracy`. A sampled test, not a bound: a
-//! caller that takes the result records it Sampled (`Owed::TracedSpan`).
+//! caller that takes the result records it Sampled, owing what [`Taken::owed`] names
+//! (`Owed::TracedSpan`, or `Owed::TangentContact` where the surfaces touch on the branch,
+//! row `PT13f`).
 
 use std::sync::Arc;
 
 use scx_algo::krawczyk::solve4;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -33,7 +36,7 @@ pub fn refit(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], f64)>, SsiError> {
+) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
     // The refit spends at most a share of what the call has left, charged to it after: a
     // branch too costly to refit stays refused, and the call keeps the rest to build with.
     // A refit that runs out records the batch it was charging past its share; the call is
@@ -53,12 +56,12 @@ fn refit_within(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], f64)>, SsiError> {
+) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
     let [Curve2::Nurbs(na), Curve2::Nurbs(nb)] = pcurves else {
         return Ok(None);
     };
     let uv: [&NurbsCurve<2>; 2] = [na, nb];
-    let Some(spans) = hermite_spans(curve, uv, surfaces, tol, budget, stop)? else {
+    let Some((spans, tangent)) = hermite_spans(curve, uv, surfaces, tol, budget, stop)? else {
         return Ok(None);
     };
     let (Some(c3), Some(pa), Some(pb)) = (
@@ -69,8 +72,40 @@ fn refit_within(
         return Ok(None);
     };
     let pcurves = [pa, pb].map(|p| Curve2::Nurbs(Arc::new(p)));
-    Ok(sampled_deviation(&c3, &pcurves, surfaces, tol).map(|dev| (c3, pcurves, dev)))
+    Ok(sampled_deviation(&c3, &pcurves, surfaces, tol).map(|t| {
+        // An end placed where the surfaces touch owes the tangent proof too.
+        let taken = if tangent {
+            Taken {
+                owed: Owed::TangentContact,
+                ..t
+            }
+        } else {
+            t
+        };
+        (c3, pcurves, taken)
+    }))
 }
+
+/// What the pin's sampled span test took: the branch's sampled deviation, in mm, and the
+/// proof its record owes. [`Owed::TracedSpan`] where every sample was solved onto the
+/// intersection to first order; [`Owed::TangentContact`] where the surfaces touch on the
+/// branch (a tangent node or contact line, row `PT13f`): a sample or a span end whose
+/// normals are parallel ([`SAMPLED_PARALLEL`]) is judged by the pin's measure alone (the
+/// surface points within `tol` of each other and of the curve, and the span's tangent
+/// turn within the pin's [`PIN_SPAN_TURN`]), as the pin's `test_span_accuracy` judges
+/// every span, with no normal-angle test.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Taken {
+    /// The largest deviation of a sample, in mm.
+    pub dev: f64,
+    /// The proof a record of the branch owes.
+    pub owed: Owed,
+}
+
+/// The pin's bound on the turn of a traced span's 3D tangent (`test_span_accuracy`'s
+/// `this_ang_tol_rad`, 20 degrees by default), in radians: tested on a span judged by the
+/// pin's measure where the surfaces touch ([`Taken`]).
+const PIN_SPAN_TURN: f64 = 20.0 * (std::f64::consts::PI / 180.0);
 
 /// The share of the call's remaining budget a refit may spend, as its divisor ([`refit`]).
 const REFIT_BUDGET_SHARE: u64 = 4;
@@ -93,7 +128,17 @@ struct Ends3 {
     t: f64,
     space: Jet<3>,
     uv: (Jet<2>, Jet<2>),
+    /// Placed where the surfaces touch ([`onto`]): the derivative is the branch's own.
+    tangent: bool,
+    /// Placed where the normals are within [`NEAR_PARALLEL`] of parallel: beside a tangent
+    /// node, where the guide's derivative is no guide ([`hermite_spans`]).
+    near: bool,
 }
+
+/// Normals closer to parallel than this (the squared sine of their angle) are beside a
+/// tangent node: an end of the branch there is oriented by its span's chord, not by the
+/// guide's derivative, which turns at the node the guide was joined through (row `PT13f`).
+const NEAR_PARALLEL: f64 = 1e-8;
 
 /// A Hermite span's Bezier points on the curve and its two pcurves, over `[from, to]`.
 #[derive(Clone, Copy)]
@@ -122,6 +167,8 @@ fn ends_at(
         t,
         space: jet(curve, t, side)?,
         uv: (jet(a, t, side)?, jet(b, t, side)?),
+        tangent: false,
+        near: false,
     })
 }
 
@@ -134,8 +181,13 @@ fn ends_at(
 /// `n_A x n_B`, on the branch's side and of its speed, and each pcurve's is the uv velocity
 /// on its surface that gives it. `None` where Newton does not settle within a sixteenth of
 /// `tol` (beside a pole, where a surface's chart is singular and the uv steps do not
-/// contract): there the pin's step fails too, and the branch stays refused.
-fn onto(e: Ends3, surfaces: [&Surface; 2], tol: f64) -> Option<Ends3> {
+/// contract): there the pin's step fails too, and the branch stays refused. Where the
+/// surfaces touch at the point (their normals parallel, [`SAMPLED_PARALLEL`]: a tangent
+/// node, where two branches cross) `n_A x n_B` has no direction, and beside one it is
+/// rounding that turns off the branch by more than the pin's span turn
+/// ([`PIN_SPAN_TURN`]): the derivative is then the branch's own, moved into the first
+/// surface's tangent plane, and the end is marked `tangent` (row `PT13f`, [`Taken`]).
+fn onto(e: Ends3, surfaces: [&Surface; 2], tol: f64, chord: Option<Vec3>) -> Option<Ends3> {
     let v3 = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let x0 = Point3::new(e.space.at[0], e.space.at[1], e.space.at[2]);
     let n = Vec3::from(v3(e.space.d1).normalized()?);
@@ -191,9 +243,32 @@ fn onto(e: Ends3, surfaces: [&Surface; 2], tol: f64) -> Option<Ends3> {
         settled = None;
     }
     let (m, [(au, av), (bu, bv)]) = settled?;
-    let along = Vec3::from(au.cross(av).cross(bu.cross(bv)).normalized()?);
+    let (na, nb) = (au.cross(av).normalized()?, bu.cross(bv).normalized()?);
+    let (na, nb) = (Vec3::from(na), Vec3::from(nb));
+    let cross = na.cross(nb);
+    // The direction the normals' line must keep to: the chord's where one is given.
+    let toward = chord.and_then(Vec3::normalized).map_or(n, Vec3::from);
+    let near = cross.dot(cross) < NEAR_PARALLEL;
+    // The normals' line, where it has a direction and keeps to the branch within the pin's
+    // span turn; beside a tangent node it is rounding and turns off the branch.
+    let normals = (cross.dot(cross) > SAMPLED_PARALLEL)
+        .then(|| au.cross(av).cross(bu.cross(bv)).normalized())
+        .flatten()
+        .map(Vec3::from)
+        .filter(|c| c.dot(toward).abs() >= scx_num::fmath::cos(PIN_SPAN_TURN));
+    let tangent = normals.is_none();
+    let along = if let Some(c) = normals {
+        c
+    } else {
+        let d = chord.unwrap_or_else(|| v3(e.space.d1));
+        Vec3::from((d - na * d.dot(na)).normalized()?)
+    };
     let speed = v3(e.space.d1).length();
-    let t = if along.dot(n) < 0.0 { -along } else { along } * speed;
+    let t = if along.dot(toward) < 0.0 {
+        -along
+    } else {
+        along
+    } * speed;
     let velocity = |su: Vec3, sv: Vec3| {
         let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
         let det = a * c - b * b;
@@ -216,6 +291,8 @@ fn onto(e: Ends3, surfaces: [&Surface; 2], tol: f64) -> Option<Ends3> {
                 d1: velocity(bu, bv)?,
             },
         ),
+        tangent,
+        near,
     })
 }
 
@@ -258,7 +335,9 @@ fn bezier3<const D: usize>(p: &[[f64; D]; 4], s: f64) -> [f64; D] {
 /// tested at [`SPAN_SAMPLES`] points (the pcurves' surface points within `tol` of each
 /// other and of the curve's point, the pin's test, and the sample's first-order deviation
 /// within `tol`, the test the whole is judged by), and halved at its middle parameter
-/// where the test fails. The spans in order; `None` where more than [`MAX_HERMITE_SPANS`]
+/// where the test fails. The spans in order, and whether an end or a sample of one was
+/// placed where the surfaces touch ([`Taken`]; such a span also keeps the pin's tangent
+/// turn, [`PIN_SPAN_TURN`]); `None` where more than [`MAX_HERMITE_SPANS`]
 /// are needed, a failing span's middle is not inside it, an end does not solve, or the
 /// refit's budget share runs out. The pin passes a span shorter than `1/1500` of the
 /// interval untested; here every span is tested, and the span count and budget bound the
@@ -270,11 +349,24 @@ fn hermite_spans(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Vec<Span3>>, SsiError> {
+) -> Result<Option<(Vec<Span3>, bool)>, SsiError> {
     let d = curve.domain();
     let (lo, hi) = (d.min(), d.max());
-    let solved =
-        |t: f64, side: Approach| ends_at(curve, uv, t, side).and_then(|e| onto(e, surfaces, tol));
+    let solved = |t: f64, side: Approach| {
+        ends_at(curve, uv, t, side).and_then(|e| onto(e, surfaces, tol, None))
+    };
+    // An end of the branch at a tangent node (an end placed where the surfaces touch or
+    // nearly do, or one whose span is within the tolerance, a piece inside the node's
+    // group) takes its
+    // direction from the span's chord instead of the guide's: the guide turns at the node
+    // it was joined through, the normals' line there is rounding, and the chord tends to
+    // the branch's own direction as the span halves. The imprint orders the edges leaving
+    // the node by it.
+    let at_chord = |e: &Ends3, side: Approach, from: &Ends3, to: &Ends3| {
+        let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+        let c = v(to.space.at) - v(from.space.at);
+        ends_at(curve, uv, e.t, side).and_then(|f| onto(f, surfaces, tol, Some(c)))
+    };
     let Some(mut last) = solved(lo, Approach::Above) else {
         return Ok(None);
     };
@@ -284,12 +376,32 @@ fn hermite_spans(
     // The span ends still ahead, the nearest last (the pin's stack).
     let mut ahead = vec![end];
     let mut out = Vec::new();
+    let mut touched = false;
     while let Some(&next) = ahead.last() {
         stop.check().map_err(|_| SsiError::Stopped)?;
         // Out of the refit's share: not refitted (the call keeps the rest).
         if budget.charge(1).is_err() {
             return Ok(None);
         }
+        let short = |a: &Ends3, b: &Ends3| {
+            let v = |x: [f64; 3]| Vec3::new(x[0], x[1], x[2]);
+            (v(a.space.at) - v(b.space.at)).length() <= tol
+        };
+        if last.t == lo && (last.near || last.tangent || short(&last, &next)) {
+            let Some(e) = at_chord(&last, Approach::Above, &last, &next) else {
+                return Ok(None);
+            };
+            last = e;
+        }
+        if next.t == hi && (next.near || next.tangent || short(&next, &last)) {
+            let Some(e) = at_chord(&next, Approach::Below, &last, &next) else {
+                return Ok(None);
+            };
+            if let Some(top) = ahead.last_mut() {
+                *top = e;
+            }
+        }
+        let Some(&next) = ahead.last() else { break };
         let h = next.t - last.t;
         let span = Span3 {
             from: last.t,
@@ -304,6 +416,7 @@ fn hermite_spans(
         // point) and the first-order solve [`sampled_deviation`] judges the whole by: a span
         // the pin's test alone passes could fail the whole (row `PT16b`), so it is halved, as
         // is one with a sample the solve cannot place.
+        let mut tangent = last.tangent || next.tangent;
         let within = (1..=SPAN_SAMPLES).all(|i| {
             let s = f64::from(i) / f64::from(SPAN_SAMPLES + 1);
             let [x, y, z] = bezier3(&span.space, s);
@@ -312,9 +425,25 @@ fn hermite_spans(
             let uv = [Point2::new(ua, va), Point2::new(ub, vb)];
             let apart = surfaces[0].point(uv[0]).distance(surfaces[1].point(uv[1]));
             apart <= tol
-                && sample_deviation(Point3::new(x, y, z), uv, surfaces).is_some_and(|d| d <= tol)
+                && sample_deviation(Point3::new(x, y, z), uv, surfaces).is_some_and(|d| {
+                    tangent |= d.tangent;
+                    d.dev <= tol
+                })
         });
-        if within {
+        // Where the surfaces touch, the pin's tangent turn too (its first test of a span),
+        // on a span longer than the tolerance: the branch's own derivative at a tangent end
+        // turns at the node it was joined through, and a shorter span within the measure
+        // is within the tolerance whatever its ends' turn.
+        let turned = || {
+            let [a, b] = [last.space.d1, next.space.d1].map(|d| Vec3::new(d[0], d[1], d[2]));
+            let [p, q] = [last.space.at, next.space.at].map(|d| Vec3::new(d[0], d[1], d[2]));
+            (q - p).length() > tol
+                && a.normalized().zip(b.normalized()).is_none_or(|(a, b)| {
+                    Vec3::from(a).dot(Vec3::from(b)) < scx_num::fmath::cos(PIN_SPAN_TURN)
+                })
+        };
+        if within && !(tangent && turned()) {
+            touched |= tangent;
             out.push(span);
             last = next;
             ahead.pop();
@@ -329,7 +458,7 @@ fn hermite_spans(
         };
         ahead.push(m);
     }
-    Ok(Some(out))
+    Ok(Some((out, touched)))
 }
 
 /// The C1 cubic through the spans' Bezier points that `pick` takes, each span between its
@@ -355,7 +484,8 @@ fn chain<const D: usize>(
 const SPAN_SAMPLES: u32 = 5;
 
 /// Normals closer to parallel than this (the squared sine of their angle) leave the
-/// sampled span test no plane pair to solve: the branch stays refused.
+/// sampled span test no plane pair to solve: the surfaces touch there, and the sample is
+/// judged by the pin's measure alone ([`Taken`], `Owed::TangentContact`).
 const SAMPLED_PARALLEL: f64 = 1e-12;
 
 /// The pin's sampled span test (`intersect::surface_intersector::test_span_accuracy`,
@@ -366,14 +496,15 @@ const SAMPLED_PARALLEL: f64 = 1e-12;
 /// the pin's local point solve does by Newton); the deviation at the sample is the largest
 /// of `p`'s distance from that point and from both surface points. The branch's deviation,
 /// where every sample is within `tol`; `None` where one is not, where a pcurve is not on
-/// the curve's parameter, or where the normals are parallel (a tangent contact the solve
-/// cannot place). A sampled test, not a bound: the result is Sampled (`Owed::TracedSpan`).
+/// the curve's parameter. Where the normals are parallel (a tangent contact the solve
+/// cannot place) the sample is the pin's measure alone, and the result owes
+/// `Owed::TangentContact` ([`Taken`]). A sampled test, not a bound: the result is Sampled.
 pub fn sampled_deviation(
     curve: &NurbsCurve<3>,
     pcurves: &[Curve2; 2],
     surfaces: [&Surface; 2],
     tol: f64,
-) -> Option<f64> {
+) -> Option<Taken> {
     let d = curve.domain();
     if pcurves
         .iter()
@@ -389,6 +520,7 @@ pub fn sampled_deviation(
         .collect();
     breaks.dedup();
     let mut worst = 0.0_f64;
+    let mut tangent = false;
     for w in breaks.windows(2) {
         let &[k0, k1] = w else { continue };
         for i in 1..=SPAN_SAMPLES {
@@ -399,21 +531,41 @@ pub fn sampled_deviation(
                 [pcurves[0].point(t), pcurves[1].point(t)],
                 surfaces,
             )?;
-            if dev > tol {
+            if dev.dev > tol {
                 return None;
             }
-            worst = worst.max(dev);
+            worst = worst.max(dev.dev);
+            tangent |= dev.tangent;
         }
     }
-    Some(worst)
+    Some(if tangent {
+        Taken {
+            dev: worst,
+            owed: Owed::TangentContact,
+        }
+    } else {
+        Taken {
+            dev: worst,
+            owed: Owed::TracedSpan,
+        }
+    })
+}
+
+/// One sample's deviation, and whether the surfaces touch there (the pin's measure alone).
+#[derive(Clone, Copy)]
+struct Sample {
+    dev: f64,
+    tangent: bool,
 }
 
 /// One sample of [`sampled_deviation`]: the curve's point `p` and each pcurve's point `uv`
 /// on its surface. The intersection near `p` solved to first order (the two tangent planes
 /// and the plane through `p` across `n_a x n_b`); the largest of `p`'s distance from that
-/// point and from both surface points. `None` where a normal is undefined, the normals are
-/// parallel ([`SAMPLED_PARALLEL`]) or the deviation is not a number.
-fn sample_deviation(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<f64> {
+/// point and from both surface points. Where the normals are parallel ([`SAMPLED_PARALLEL`])
+/// the surfaces touch and there is no plane pair to solve: the pin's measure alone (the
+/// largest of the surface points' distances from each other and from `p`), marked
+/// `tangent`. `None` where a normal is undefined or the deviation is not a number.
+fn sample_deviation(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<Sample> {
     let mut on = [(Point3::ORIGIN, Vec3::ZERO); 2];
     for (o, (uv, s)) in on.iter_mut().zip(uv.into_iter().zip(surfaces)) {
         let n = s.normal(uv, [Approach::Above; 2])?;
@@ -422,10 +574,15 @@ fn sample_deviation(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Opti
     let [(sa, na), (sb, nb)] = on;
     let along = na.cross(nb);
     let den = along.dot(along);
+    let on = sa.distance(p).max(sb.distance(p));
     if den <= SAMPLED_PARALLEL {
-        return None;
+        let dev = on.max(sa.distance(sb));
+        return (!dev.is_nan()).then_some(Sample { dev, tangent: true });
     }
     let delta = (nb.cross(along) * na.dot(sa - p) + along.cross(na) * nb.dot(sb - p)) / den;
-    let dev = delta.length().max(sa.distance(p)).max(sb.distance(p));
-    (!dev.is_nan()).then_some(dev)
+    let dev = delta.length().max(on);
+    (!dev.is_nan()).then_some(Sample {
+        dev,
+        tangent: false,
+    })
 }

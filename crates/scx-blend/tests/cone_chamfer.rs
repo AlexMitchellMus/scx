@@ -113,12 +113,12 @@ fn vol(b: &Brep) -> f64 {
 }
 
 /// The run is closed form: no spans, a bound at rounding, its round the asked kind.
-fn closed_run(body: &Brep, e: EdgeId, size: Size) -> ExactRound {
+fn closed_run(body: &Brep, e: EdgeId, size: &Size) -> ExactRound {
     let chain = Chain::new(body, &[e]).unwrap();
     let t = trace(
         body,
         &chain,
-        size,
+        *size,
         Section::Chord,
         mm(TOL),
         &mut Budget::new(1_000_000),
@@ -132,10 +132,10 @@ fn closed_run(body: &Brep, e: EdgeId, size: Size) -> ExactRound {
 }
 
 /// Blended: a solid that passes the contract.
-fn built(body: &Brep, e: EdgeId, size: Size) -> Brep {
+fn built(body: &Brep, e: EdgeId, size: &Size) -> Brep {
     let asks = [BlendAsk {
         edges: vec![e],
-        size,
+        size: *size,
         section: Section::Chord,
     }];
     let doc = Document::default();
@@ -200,9 +200,9 @@ fn an_equal_chamfer_on_a_drum_rim_is_a_closed_form_cone() {
     let body = turned(&DRUM);
     let e = ring(&body, 10.0, 6.0);
     let size = Size::Chamfer(Chamfer::Equal(mm(1.5)));
-    assert!(matches!(closed_run(&body, e, size), ExactRound::Cone(_)));
+    assert!(matches!(closed_run(&body, e, &size), ExactRound::Cone(_)));
     let want = 2.0 * PI * moment(&DRUM) - swept([10.0, 6.0], [-1.0, 0.0], [0.0, -1.0], 1.5, 1.5);
-    close(vol(&built(&body, e, size)), want);
+    close(vol(&built(&body, e, &size)), want);
 }
 
 #[test]
@@ -215,9 +215,9 @@ fn unequal_setbacks_on_a_drum_rim_hold_both_offsets() {
         second: mm(1.0),
         along: top,
     });
-    assert!(matches!(closed_run(&body, e, size), ExactRound::Cone(_)));
+    assert!(matches!(closed_run(&body, e, &size), ExactRound::Cone(_)));
     let want = 2.0 * PI * moment(&DRUM) - swept([10.0, 6.0], [-1.0, 0.0], [0.0, -1.0], 2.0, 1.0);
-    close(vol(&built(&body, e, size)), want);
+    close(vol(&built(&body, e, &size)), want);
 }
 
 #[test]
@@ -225,9 +225,9 @@ fn a_chamfer_at_a_hub_foot_fills_the_pappus_volume() {
     let body = turned(&HUB);
     let e = ring(&body, 4.0, 2.0);
     let size = Size::Chamfer(Chamfer::Equal(mm(1.0)));
-    assert!(matches!(closed_run(&body, e, size), ExactRound::Cone(_)));
+    assert!(matches!(closed_run(&body, e, &size), ExactRound::Cone(_)));
     let want = 2.0 * PI * moment(&HUB) + swept([4.0, 2.0], [1.0, 0.0], [0.0, 1.0], 1.0, 1.0);
-    close(vol(&built(&body, e, size)), want);
+    close(vol(&built(&body, e, &size)), want);
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn a_chamfer_between_a_disc_and_a_cone_is_closed_form() {
     let body = turned(&TAPER);
     let e = ring(&body, 6.0, 2.0);
     let size = Size::Chamfer(Chamfer::Equal(mm(1.0)));
-    assert!(matches!(closed_run(&body, e, size), ExactRound::Cone(_)));
+    assert!(matches!(closed_run(&body, e, &size), ExactRound::Cone(_)));
     let want = 2.0 * PI * moment(&TAPER) + swept([6.0, 2.0], [1.0, 0.0], [-2.0, 4.0], 1.0, 1.0);
-    close(vol(&built(&body, e, size)), want);
+    close(vol(&built(&body, e, &size)), want);
 }

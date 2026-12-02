@@ -493,3 +493,46 @@ fn angles_at_or_past_ninety_degrees_are_refused() {
     );
     assert!(ok.is_ok());
 }
+
+/// The pin's #23074 (exact pcurves kept on drafted walls): the half disc drafted 10 degrees
+/// in over a height of 10. Every edge of the cone wall lies on the cone `rho = 20 - z tan 10`
+/// to rounding, and each of the wall's pcurves lifts onto its edge to rounding.
+#[test]
+fn a_drafted_half_discs_cone_wall_keeps_exact_edges_and_pcurves() {
+    use scx_brep::UseGeom;
+    use scx_surface::Surface;
+    let t = fmath::tan(10.0_f64.to_radians());
+    let (b, _) = built(&half_disc(), &plain(), [0.0, 10.0], 10.0, Corner::Extend);
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .expect("a cone wall");
+    let (mut worst_on, mut worst_lift, mut uses) = (0.0_f64, 0.0_f64, 0);
+    for u in wall.uses() {
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let UseGeom::Pcurve {
+            curve: pc,
+            interval: pi,
+        } = u.geom()
+        else {
+            panic!("{:?}", u.geom());
+        };
+        assert_eq!(pi, interval);
+        uses += 1;
+        for i in 0..=32 {
+            let s = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 32.0;
+            let q = curve.point(s);
+            worst_on = worst_on.max((fmath::hypot(q.x, q.y) - (20.0 - q.z * t)).abs());
+            worst_lift = worst_lift.max(wall.surface().point(pc.point(s)).distance(q));
+        }
+    }
+    assert_eq!(uses, 4);
+    assert!(worst_on < 1e-13 * 20.0, "off the cone by {worst_on}");
+    assert!(
+        worst_lift < 1e-12 * 20.0,
+        "pcurve off its edge by {worst_lift}"
+    );
+}

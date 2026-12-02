@@ -3,7 +3,7 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceSide, RegionId, UvSide};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceSide, RegionId, ShellId, UvSide};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -74,8 +74,9 @@ const GRAZE: f64 = 1e-6;
 /// What one ray tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cast {
-    /// The ray's nearest hit is clean, or it meets nothing: the point is in this region.
-    Clean(RegionId),
+    /// The ray's nearest hit is clean: the point is in this region. `None` when the ray
+    /// meets nothing: the point is on the side that reaches infinity.
+    Clean(Option<RegionId>),
     /// The ray decides nothing.
     Unclean,
 }
@@ -98,6 +99,21 @@ pub(crate) fn cast(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cast, BodyqError> {
+    cast_in(body, None, p, d, len, budget, stop)
+}
+
+/// [`cast`] against the faces of the shell `only` alone (every face when `None`), `len`
+/// reaching past that shell's box: the region on the start's side of the shell's nearest
+/// face, by the same rules for a clean hit (PT304).
+pub(crate) fn cast_in(
+    body: &Brep,
+    only: Option<ShellId>,
+    p: Point3,
+    d: Vec3,
+    len: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Cast, BodyqError> {
     let far = p + d * len;
     let Some(span) = Extent3d::spanning(p, far) else {
         return Ok(Cast::Unclean);
@@ -105,6 +121,11 @@ pub(crate) fn cast(
     // The faces whose box the ray enters, by where it enters.
     let mut faces: Vec<(f64, Face<'_>)> = body
         .faces_meeting(span)
+        .filter(|f| {
+            only.is_none_or(|s| {
+                f.shell(FaceSide::Back).id() == s || f.shell(FaceSide::Front).id() == s
+            })
+        })
         .filter_map(|f| match f.bounding_box() {
             Some(b) => slab(&b, p, d, len).map(|(t0, _)| (t0, f)),
             None => Some((0.0, f)),
@@ -173,7 +194,7 @@ pub(crate) fn cast(
     }
     hits.sort_by(|a, b| a.t.total_cmp(&b.t));
     let answer = match hits.first() {
-        None => body.outside().id(),
+        None => None,
         Some(first) => {
             let Some(r) = first.clean else {
                 return Ok(Cast::Unclean);
@@ -184,7 +205,7 @@ pub(crate) fn cast(
             {
                 return Ok(Cast::Unclean);
             }
-            r
+            Some(r)
         }
     };
     // No edge or vertex may come within coincidence of the ray before the horizon: there

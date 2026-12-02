@@ -30,13 +30,16 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendOptions, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
-use scx_make::Turn;
+use scx_curve::Curve;
+use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace, Turn};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -44,6 +47,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_step::write::{Body, Child, Part, WriteOptions, write, write_bodies};
 use scx_step::{ReadOptions, SolidOrSheet, import};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 const BLESS: &str = "SCX_BLESS_STEP_REPLAY";
@@ -204,7 +208,7 @@ fn round_trip(bodies: &[(&str, &Brep)], want: &Want) -> Out {
         // A horn torus's pole is a pinch, where two lobes meet: the one finding the made
         // body has too (`scx-check` tests/horn.rs), so it is not a difference.
         let pinch = src.faces().any(|f| match f.surface() {
-            scx_surface::Surface::Torus(t) => t.pole().is_some(),
+            Surface::Torus(t) => t.pole().is_some(),
             _ => false,
         });
         let pinch_only = |f: &scx_check::Finding| {
@@ -430,6 +434,13 @@ fn reversed_bounds(body: &Brep, want_volume: f64, n: usize) -> Out {
     Out::MatchTruth(format!("bounds{n}"))
 }
 
+/// Adds `line` to the DATA section, before its `ENDSEC;`.
+fn add_data(lines: &mut Vec<String>, line: String) {
+    if let Some(at) = lines.iter().rposition(|l| l.trim() == "ENDSEC;") {
+        lines.insert(at, line);
+    }
+}
+
 /// The first EDGE_CURVE line of `text`: (line index, edge id, start vertex id, rest after the start).
 fn first_edge(lines: &[String]) -> Option<(usize, String, String, String)> {
     for (i, l) in lines.iter().enumerate() {
@@ -458,7 +469,10 @@ enum Edited {
     Refused,
 }
 
-/// A box written, then its exchange text edited by `edit` (given the lines, which it may
+/// A box written, then its exchange text edited by `edit` and read with the option that joins what
+/// the file writes twice (`closing_gaps`: scx's importer makes no change to the file's topology
+/// by default, 74 R3, where the pin joins a vertex written twice and an edge written twice
+/// always) (given the lines, which it may
 /// extend), parsed and read, and judged against `want`.
 fn edited_box(edit: impl Fn(&mut Vec<String>) -> Option<()>, want: &Edited) -> Out {
     let body = match bx([0.0; 3], [2.0, 3.0, 4.0]) {
@@ -487,7 +501,7 @@ fn edited_box(edit: impl Fn(&mut Vec<String>) -> Option<()>, want: &Edited) -> O
         Ok(p) => p.exchange,
         Err(_) => return Out::Differs("reparse".to_owned()),
     };
-    let imp = match with_cx(|cx| import(&ex, &ReadOptions::default(), cx)) {
+    let imp = match with_cx(|cx| import(&ex, &ReadOptions::default().closing_gaps(), cx)) {
         Ok(i) => i,
         Err(e) => return Out::Differs(format!("read_{}", after(&format!("{e:?}"), ""))),
     };
@@ -542,10 +556,10 @@ fn second_start_vertex(dx: f64) -> impl Fn(&mut Vec<String>) -> Option<()> {
                 .iter()
                 .find(|l| l.starts_with(&format!("{cp}=CARTESIAN_POINT")))?;
             let _ = l;
-            lines.push(format!("#9000=CARTESIAN_POINT('',({dx:?},0.,0.));"));
+            add_data(lines, format!("#9000=CARTESIAN_POINT('',({dx:?},0.,0.));"));
             "#9000".to_owned()
         };
-        lines.push(format!("#9001=VERTEX_POINT('',{at});"));
+        add_data(lines, format!("#9001=VERTEX_POINT('',{at});"));
         lines[i] = format!("{id}=EDGE_CURVE('',#9001{rest}");
         Some(())
     }
@@ -560,7 +574,7 @@ fn edge_written_twice(lines: &mut Vec<String>) -> Option<()> {
         .iter()
         .position(|l| l.contains("ORIENTED_EDGE(") && l.contains(&key))?;
     lines[j] = lines[j].replacen(&key, ",*,*,#9002,", 1);
-    lines.push(copy);
+    add_data(lines, copy);
     Some(())
 }
 
@@ -1449,6 +1463,178 @@ fn assembly(placements: usize, distinct: bool) -> Out {
     Out::MatchTruth(format!("bodies{}_placed{placed}", imp.built.len()))
 }
 
+// ---------------------------------------------------------------------------------------
+// Spline bodies (88 `PT700`): the faces and edges the test's file lists, laid out with
+// `scx_make::spline_body`. Where the file leaves a seam for the reader to add (a wall bounded by
+// its rims alone), the seam is given here, a ruling at the surface's u = 0, and the rim it ends
+// on is split there.
+
+fn spline(body: &SplineBody) -> R<Brep> {
+    made(with_cx(|cx| scx_make::spline_body(body, cx)), "spline_body")
+}
+
+fn knots(d: usize, k: &[f64]) -> R<scx_nurbs::KnotVector> {
+    scx_nurbs::KnotVector::new(d, k.to_vec()).map_err(|e| unsup("knots", e))
+}
+
+/// The knots of `values` repeated by `mults`.
+fn expand(values: &[f64], mults: &[usize]) -> Vec<f64> {
+    values
+        .iter()
+        .zip(mults)
+        .flat_map(|(k, m)| std::iter::repeat_n(*k, *m))
+        .collect()
+}
+
+fn nurbs_curve(d: usize, k: &[f64], p: Vec<[f64; 3]>, w: Option<Vec<f64>>) -> R<Curve> {
+    scx_nurbs::NurbsCurve::new(knots(d, k)?, p, w)
+        .map(|c| Curve::Nurbs(Arc::new(c)))
+        .map_err(|e| unsup("nurbs_curve", e))
+}
+
+fn plane(o: [f64; 3], n: [f64; 3], x: [f64; 3]) -> Surface {
+    Surface::Plane(scx_surface::Plane::new(frame(o, n, x)))
+}
+
+fn segment(a: [f64; 3], b: [f64; 3]) -> R<Curve> {
+    nurbs_curve(1, &[0.0, 0.0, 1.0, 1.0], vec![a, b], None)
+}
+
+fn whole(a: f64, b: f64) -> R<Extent1d> {
+    Extent1d::new(a, b).ok_or_else(|| Out::Unsupported("input_interval".to_owned()))
+}
+
+fn sp(p: [f64; 3]) -> Point3 {
+    Point3::new(p[0], p[1], p[2])
+}
+
+fn edge(curve: Curve, interval: Extent1d, ends: [usize; 2]) -> SplineEdge {
+    SplineEdge {
+        curve,
+        interval,
+        ends,
+    }
+}
+
+fn face(surface: Surface, front: Sense, loops: Vec<Vec<(usize, Sense)>>) -> SplineFace {
+    SplineFace {
+        surface,
+        front,
+        loops,
+    }
+}
+
+const FW: Sense = Sense::Forward;
+const RV: Sense = Sense::Reversed;
+
+/// `cylinder_spline_rims.step`: a cylinder of radius 10 and height 5 whose rims are closed
+/// rational cubic splines of two half circles, the top one starting at angle 2. The seam is the
+/// ruling at angle 0, and the top rim is split where it crosses it.
+fn cylinder_with_spline_rims() -> R<Brep> {
+    let (r, h) = (10.0, 5.0);
+    let k = expand(&[0.0, 1.0, 2.0], &[4, 3, 4]);
+    let third = 1.0 / 3.0;
+    let w = vec![1.0, third, third, 1.0, third, third, 1.0];
+    let bottom = nurbs_curve(
+        3,
+        &k,
+        vec![
+            [10.0, 0.0, 0.0],
+            [10.0, 20.0, 0.0],
+            [-10.0, 20.0, 0.0],
+            [-10.0, 0.0, 0.0],
+            [-10.0, -20.0, 0.0],
+            [10.0, -20.0, 0.0],
+            [10.0, 0.0, 0.0],
+        ],
+        Some(w.clone()),
+    )?;
+    let (a, b) = (4.161_468_365_471_424, 9.092_974_268_256_818);
+    let (c, d) = (22.347_416_901_985_06, 0.770_037_537_313_969);
+    let (e, f) = (14.024_480_171_042_21, 17.415_910_999_199_667);
+    let top = nurbs_curve(
+        3,
+        &k,
+        vec![
+            [-a, b, h],
+            [-c, d, h],
+            [-e, -f, h],
+            [a, -b, h],
+            [c, -d, h],
+            [e, f, h],
+            [-a, b, h],
+        ],
+        Some(w),
+    )?;
+    // The top rim's second half runs from angle 2 + pi to 2 + 2 pi, past angle 0 (y = 0, x > 0)
+    // once: y rises through 0 there.
+    let (mut lo, mut hi) = (1.0, 2.0);
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        if top.point(mid).y < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let cut = 0.5 * (lo + hi);
+    let at = top.point(cut);
+    let wall = Surface::Cylinder(
+        scx_surface::Cylinder::new(world([0.0; 3]), mm(r), FW).map_err(|e| unsup("cylinder", e))?,
+    );
+    let body = SplineBody {
+        points: vec![sp([r, 0.0, 0.0]), at, sp([-a, b, h])],
+        edges: vec![
+            edge(bottom, whole(0.0, 2.0)?, [0, 0]),
+            edge(top.clone(), whole(cut, 2.0)?, [1, 2]),
+            edge(top, whole(0.0, cut)?, [2, 1]),
+            edge(
+                segment([r, 0.0, 0.0], [at.x, at.y, at.z])?,
+                whole(0.0, 1.0)?,
+                [0, 1],
+            ),
+        ],
+        faces: vec![
+            face(
+                wall,
+                FW,
+                vec![vec![(0, FW), (3, FW), (2, RV), (1, RV), (3, RV)]],
+            ),
+            face(
+                plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                RV,
+                vec![vec![(0, FW)]],
+            ),
+            face(
+                plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                FW,
+                vec![vec![(1, FW), (2, FW)]],
+            ),
+        ],
+        kind: BodyKind::Solid,
+    };
+    spline(&body)
+}
+
+fn spline_body_cases(cs: &mut Vec<Case>) {
+    let t = "a_cylinder_whose_rims_are_splines_of_two_half_circles_keeps_its_wall";
+    one(
+        cs,
+        id(S, t, ""),
+        vol(500.0 * PI).faces(3),
+        cylinder_with_spline_rims,
+    );
+    // The wall is a closed B-spline whose cut the seam (start 0) or the rims (start 0.3)
+    // cross. A B-spline surface has no period in scx, so no pcurve may cross its cut and the
+    // face has no uv loop (the fitter's `Jumps`): 88 `PT700c`.
+    skips(
+        cs,
+        S,
+        &["a_closed_spline_wall_with_a_curved_seam_keeps_all_faces"],
+        "closed_bspline_surface_has_no_period_face_crosses_its_cut",
+    );
+}
+
 fn step_in_cases(cs: &mut Vec<Case>) {
     one(
         cs,
@@ -1644,6 +1830,11 @@ fn step_in_cases(cs: &mut Vec<Case>) {
             "repair_without_heal_first_is_the_repair_before_the_heal",
             "a_part_smlibs_check_fails_is_reported_at_import_by_name",
             "a_sliver_planar_face_passes_smlibs_check",
+            // The wire's surface lies 0.2 % off its edges: no valid body to write.
+            "a_coil_spring_wire_with_a_surface_off_its_edges_measures_the_wire_below_its_end_plane",
+            // The short edge runs 1.5e-3 mm off its face, past the file's 1e-5 mm: the pin's
+            // import keeps it; a made body's edge lies on its faces (88 `PT700`).
+            "a_short_edge_on_a_spline_face_imports_closed_on_any_knot_range",
         ],
         "import_time_heal_and_repair_options_scx_step_import_only_checks",
     );
@@ -1657,20 +1848,7 @@ fn step_in_cases(cs: &mut Vec<Case>) {
         ],
         "tessellated_style_and_feature_layers_not_in_scx_step",
     );
-    skips(
-        cs,
-        S,
-        &[
-            "periodic_knot_tube_faces_import_and_mesh",
-            "knot_multiplicities_are_checked_before_they_are_expanded",
-            "a_cylinder_whose_rims_are_splines_of_two_half_circles_keeps_its_wall",
-            "a_closed_spline_wall_with_a_curved_seam_keeps_all_faces",
-            "explicit_outer_bound_crossing_a_closed_nurbs_seam_stays_trimmed",
-            "a_short_edge_on_a_spline_face_imports_closed_on_any_knot_range",
-            "a_coil_spring_wire_with_a_surface_off_its_edges_measures_the_wire_below_its_end_plane",
-        ],
-        "spline_surface_and_spline_edge_body_input_no_scx_make_entry",
-    );
+    spline_body_cases(cs);
     skips(
         cs,
         S,
@@ -1681,6 +1859,7 @@ fn step_in_cases(cs: &mut Vec<Case>) {
             "a_circle_edge_between_two_vertices_closer_than_the_tolerance_is_the_arc_between_them",
             "a_solid_with_edges_shorter_than_the_stated_tolerance_is_read_at_its_own",
             "nearly_round_spindle_torus_pin_end_in_halves_imports_whole",
+            "knot_multiplicities_are_checked_before_they_are_expanded",
         ],
         "hand_written_part21_fragment_scx_step_writes_only_valid_bodies",
     );
@@ -1696,6 +1875,10 @@ fn step_in_cases(cs: &mut Vec<Case>) {
             "assembly_cycles_are_bounded",
             "distinct_parts_convert_together_across_instances",
             "a_product_with_an_unmapped_shape_stays_in_the_import",
+            // One-face and two-face sheets: the writer writes sheets, the round trip judges
+            // solids only (88 PT700 as built).
+            "periodic_knot_tube_faces_import_and_mesh",
+            "explicit_outer_bound_crossing_a_closed_nurbs_seam_stays_trimmed",
         ],
         "sheet_models_and_hand_written_assembly_files_scx_step_writes_solids_only",
     );

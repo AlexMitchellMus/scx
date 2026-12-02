@@ -110,16 +110,16 @@ fn corner_edges(body: &Brep) -> [EdgeId; 3] {
     [p(5.0, 10.0, 10.0), p(10.0, 5.0, 10.0), p(10.0, 10.0, 5.0)].map(|q| edge_at(body, q))
 }
 
-fn chord(edges: Vec<EdgeId>, size: Size) -> BlendAsk {
+fn chord(edges: Vec<EdgeId>, size: &Size) -> BlendAsk {
     BlendAsk {
         edges,
-        size,
+        size: *size,
         section: Section::Chord,
     }
 }
 
 fn equal(edges: Vec<EdgeId>, d: f64) -> BlendAsk {
-    chord(edges, Size::Chamfer(Chamfer::Equal(mm(d))))
+    chord(edges, &Size::Chamfer(Chamfer::Equal(mm(d))))
 }
 
 fn facet() -> BlendOptions {
@@ -241,7 +241,7 @@ fn a_chord_of_a_radius_mitres_as_the_chamfer_of_its_feet() {
     // a radius-r chord between square faces has its feet r back on each
     let body = block();
     let [x, y, _] = corner_edges(&body);
-    let asks = [chord(vec![x, y], Size::Radius(mm(1.5)))];
+    let asks = [chord(vec![x, y], &Size::Radius(mm(1.5)))];
     let out = run(&body, &asks, &BlendOptions::default())
         .unwrap()
         .done
@@ -260,7 +260,7 @@ fn unequal_distances_mitre_where_the_side_rails_meet_on_the_sharp_edge() {
     let two_one = |e| {
         chord(
             vec![e],
-            Size::Chamfer(Chamfer::Distances {
+            &Size::Chamfer(Chamfer::Distances {
                 first: mm(2.0),
                 second: mm(1.0),
                 along: top,

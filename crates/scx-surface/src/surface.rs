@@ -482,7 +482,7 @@ impl Surface {
     ///
     /// On a NURBS surface each point after the first is tried by Newton from the last one's
     /// foot, and only a point that does not settle within `within` runs the global search,
-    /// over the surface's Bezier patches cut once (as a fit's on-surface check does). Order
+    /// which reaches only the patches near the point. Order
     /// `ps` so that neighbours are near each other.
     ///
     /// # Errors
@@ -504,7 +504,6 @@ impl Surface {
                 })
                 .collect();
         };
-        let mut cut: Option<Vec<nurbs_invert::Patch>> = None;
         let mut last: Option<Point2> = None;
         let mut out = Vec::with_capacity(ps.len());
         for &p in ps {
@@ -516,8 +515,7 @@ impl Surface {
                 out.push(d);
                 continue;
             }
-            let patches = cut.get_or_insert_with(|| nurbs_invert::patches(n));
-            let inv = nurbs_invert::invert_in(n, patches, p, None, None, budget, stop)?;
+            let inv = nurbs_invert::invert(n, p, None, None, budget, stop)?;
             let at = inv.foot().at;
             last = Some(at);
             out.push((self.point(at) - p).length());

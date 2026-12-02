@@ -1,4 +1,4 @@
-# pin 02ff0aab6e59ece93beddbda9580a38450271800 driver 8628c795aec46e51
+# pin d0ca331962a023a1b8fcbbfac833fae34bcb647e driver 8628c795aec46e51
 ball-r10-offsets-in-10-to-its-centre e71260d27bacb2b8 refused Empty
 ball-r10-offsets-out-2-as-a-sheet 7315eb385ca7fdf0 truth 1
 block-shell-in-15-open-top-no-room bceeec908548fff8 refused NoRoom
@@ -8,7 +8,7 @@ block-shell-out-1-open-top 29aa93bbe0ecb312 truth 1
 block-top-moves-in-10-no-room 5710ba72bfaf4320 refused NoRoom
 block-top-moves-out-2 22d9d1223ac0a307 truth 1
 boss-on-block-shell-in-1.2-closed 2760717366d01960 truth 1
-boss-touching-rim-r70-on-r600-shell-in-72-closed 192d09f56cc015c0 differs 3ff0000000000000
+boss-touching-rim-r70-on-r600-shell-in-72-closed abd5bc4348bbf2bb truth 1
 cone-side-broken-by-a-hole-shell-in-2-open-bottom 7642d29b1aa64ce4 truth 1
 countersink-cone-moves-in-2 c6109797b0e36aa3 truth 1
 countersink-cone-moves-out-1 00ba6f71ce1f07e5 truth 1
@@ -88,12 +88,12 @@ wr657-all-chamfered-shell-1-open-chamfer8 d5f4178bda1d09ee truth 1
 wr657-all-chamfered-shell-1-open-x30 8da5e732c34d2863 truth 1
 wr657-three-chamfers-offset--1 5d01fb8ec791465a differs 3f670207e54c557b
 wr657-three-chamfers-offset-1 88448e1fed6b041f differs 3f7432d307f12894
-wr657-three-chamfers-shell--1-open-x30 5e20d9913ff12b0c differs 3f9fd1971fb11d34
+wr657-three-chamfers-shell--1-open-x30 5e20d9913ff12b0c differs 3f9fd1971fb11ca3
 wr657-three-chamfers-shell-1-open-chamfer8 9c16806f53c57d3c input 0%20faces%20for%20Plane%28%5b0.7071067811865475%2c%20-0.7071067811865475%2c%200.0%5d%2c%2019.79898987322333%29
-wr657-three-chamfers-shell-1-open-x30 f3980f205ecab6d0 differs 3fa24d650be1583f
-wr657-two-chamfers-shell--1-open-x30 9af36c74e8cb81cc differs 3f990c1f1bf31b9d
-wr657-two-chamfers-shell--1-open-y0 b468a975ba843a43 differs 3f7b839a9a6a4489
+wr657-three-chamfers-shell-1-open-x30 f3980f205ecab6d0 differs 3fa24d650be1587b
+wr657-two-chamfers-shell--1-open-x30 9af36c74e8cb81cc differs 3f990c1f1bf31be6
+wr657-two-chamfers-shell--1-open-y0 b468a975ba843a43 differs 3f7b839a9a6a435d
 wr657-two-chamfers-shell-1-open-chamfer0 b416831b8c351d01 input 0%20faces%20for%20Plane%28%5b0.7071067811865475%2c%200.0%2c%200.7071067811865475%5d%2c%2026.870057685088803%29
 wr657-two-chamfers-shell-1-open-chamfer9 f4d8289481193e60 input 0%20faces%20for%20Plane%28%5b0.0%2c%20-0.7071067811865475%2c%200.7071067811865475%5d%2c%205.65685424949238%29
 wr657-two-chamfers-shell-1-open-x30 3851e65b4685ebae differs 3f9a96e86768dc04
-wr657-two-chamfers-shell-1-open-y0 7c5b1ff946f168e9 differs 3f80a66819e271f9
+wr657-two-chamfers-shell-1-open-y0 7c5b1ff946f168e9 differs 3f80a66819e26f3b

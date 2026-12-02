@@ -19,7 +19,10 @@
 //!   An ellipse arc revolves to the exact procedural revolution of the ellipse itself: a
 //!   spheroid when the ellipse is about an axis of its own (its centre on the axis and a
 //!   semi-axis along it), otherwise a general surface of revolution; every edge is a line
-//!   in its `(u, v)` and its pcurves are written out, not fitted. An ellipse that touches
+//!   in its `(u, v)` and its pcurves are written out, not fitted. A cubic Bezier segment (row
+//!   `PT1004`, the pin's revolve of a B-spline profile) revolves the same way, the exact
+//!   procedural revolution of the curve, its generator parameter `[0, 1]`; one whose control
+//!   polygon reaches the axis (a pole or a tangent touch) is [`Unsupported::Segment`]. An ellipse that touches
 //!   the axis inside itself, or leaves it tangent at an end, is
 //!   [`Unsupported::EllipseTouch`].
 //! - **Poles.** A profile vertex on the axis is one vertex of the body: each face round it
@@ -127,8 +130,8 @@ pub struct RevolveSheetFaces {
 ///   more than the resolution apart (either way round).
 /// - [`Refusal::CrossesAxis`] when the region reaches more than the resolution across the
 ///   axis, at the first segment that does.
-/// - [`Unsupported::Segment`] for a segment kind other than a line, an arc, a circle or an
-///   ellipse arc, [`Unsupported::EllipseTouch`] for an ellipse, or an arc whose circle
+/// - [`Unsupported::Segment`] for a segment kind other than a line, an arc, a circle, an
+///   ellipse arc or a cubic whose control points are all off the axis, [`Unsupported::EllipseTouch`] for an ellipse, or an arc whose circle
 ///   crosses the axis outside it, that touches the axis, and [`Unsupported::SpindleTorus`]
 ///   for a whole circle that crosses it.
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
@@ -226,6 +229,12 @@ impl Plan {
                     let (er, eh) = (fmath::hypot(a.0, b.0), fmath::hypot(a.1, b.1));
                     take(c.r + er, c.h - eh, c.h + eh);
                 }
+                // The control polygon's hull holds the curve.
+                Shape::Cubic { pts } => {
+                    for q in pts {
+                        take(q.r, q.h, q.h);
+                    }
+                }
             }
         }
         r
@@ -270,6 +279,24 @@ enum Shape {
         b: (f64, f64),
         phi: [f64; 2],
     },
+    /// The polynomial cubic Bezier through these four control points in `(rho, h)`, from the
+    /// first to the last: a generator whose parameter runs `[0, 1]` along the piece, none of
+    /// its control points on the axis.
+    Cubic {
+        pts: [Rh; 4],
+    },
+}
+
+impl Shape {
+    /// The generator's parameter span for the shapes that revolve as a procedural surface:
+    /// an ellipse's angle, a cubic's `[0, 1]`, both from the piece's start to its end.
+    const fn phi(&self) -> Option<[f64; 2]> {
+        match *self {
+            Self::Ellipse { phi, .. } => Some(phi),
+            Self::Cubic { .. } => Some([0.0, 1.0]),
+            _ => None,
+        }
+    }
 }
 
 /// The surface a piece revolves to.
@@ -561,7 +588,8 @@ impl Plan {
                     Torus::new(frame, Length::from_mm(c.r), Length::from_mm(radius), s)?
                 })
             }
-            (Kind::Ellipse, Shape::Ellipse { phi, .. }) => {
+            (Kind::Ellipse, shape) if shape.phi().is_some() => {
+                let phi = shape.phi().unwrap_or([0.0, 1.0]);
                 let reversed = (phi[1] - phi[0]).signum() * o < 0.0;
                 self.ellipse_surface(p, reversed)?
             }
@@ -579,6 +607,15 @@ impl Plan {
         k: usize,
         reversed: bool,
     ) -> Result<NurbsCurve<3>, MakeError> {
+        if let Shape::Cubic { pts } = p.shape {
+            let mut at: Vec<[f64; 3]> = pts.iter().map(|q| self.at(*q, k).to_array()).collect();
+            if reversed {
+                at.reverse();
+            }
+            let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
+                .map_err(scx_curve::CurveError::Nurbs)?;
+            return Ok(NurbsCurve::new(knots, at, None).map_err(scx_curve::CurveError::Nurbs)?);
+        }
         let Shape::Ellipse { c, a, b, phi } = p.shape else {
             return Err(MakeError::Defect(Defect::Interval));
         };
@@ -706,6 +743,13 @@ fn reach_x(s: &Segment) -> Option<(f64, f64)> {
                 lo_x = lo_x.min(centre.x - radius);
             }
             Some((lo_x, hi_x))
+        }
+        Segment::Cubic { start, c1, c2, end } => {
+            let xs = [start.x, c1.x, c2.x, end.x];
+            Some((
+                xs.iter().copied().fold(f64::MAX, f64::min),
+                xs.iter().copied().fold(f64::MIN, f64::max),
+            ))
         }
         _ => None,
     }
@@ -917,6 +961,22 @@ fn pieces_of(
                 kind: Kind::Ellipse,
             });
         }
+        Segment::Cubic { start, c1, c2, end } => {
+            let pts = [rh(start), rh(c1), rh(c2), rh(end)];
+            // A control point on the axis leaves a pole or a tangent touch this does not
+            // build; the hull off the axis keeps the whole curve off it.
+            if pts.iter().any(|q| q.r == 0.0) {
+                return Err(MakeError::Unsupported(Unsupported::Segment(at)));
+            }
+            out.push(Piece {
+                at,
+                part: Part::Whole,
+                a: pts[0],
+                b: pts[3],
+                shape: Shape::Cubic { pts },
+                kind: Kind::Ellipse,
+            });
+        }
         _ => return Err(MakeError::Unsupported(Unsupported::Segment(at))),
     }
     Ok(())
@@ -1073,7 +1133,8 @@ impl<'p, 'd> Build<'p, 'd> {
                     Extent1d::new(0.0, sweep).ok_or(MakeError::Defect(Defect::Interval))?;
                 (self.asm.edge(Curve::Circle(circle), interval, ends)?, sense)
             }
-            Shape::Ellipse { phi, .. } => {
+            Shape::Ellipse { .. } | Shape::Cubic { .. } => {
+                let phi = p.shape.phi().unwrap_or([0.0, 1.0]);
                 // The edge runs up the parameter; a use runs the piece's way.
                 let (ends, sense) = if phi[1] > phi[0] {
                     ([va, vb], Sense::Forward)
@@ -1151,7 +1212,7 @@ impl<'p, 'd> Build<'p, 'd> {
     /// The wall of piece `j` of loop `l`.
     fn wall(&mut self, l: usize, j: usize, p: &Piece) -> Result<FaceId, MakeError> {
         let surface = self.plan.surface(p)?;
-        if let Shape::Ellipse { phi, .. } = p.shape {
+        if let Some(phi) = p.shape.phi() {
             return self.ellipse_wall(l, j, p, surface, phi);
         }
         let next = (j + 1) % self.count(l);

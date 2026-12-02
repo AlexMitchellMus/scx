@@ -476,19 +476,22 @@ fn an_unknown_variant_is_refused_at_its_name() {
 }
 
 #[test]
-fn versions_other_than_the_two_read_are_unsupported() {
+fn versions_other_than_those_read_are_unsupported() {
     let tree = w::saved(&saved());
-    let e = map(&set(&tree, &["solid", "version"], Value::Unsigned(3))).unwrap_err();
-    assert_eq!(e.path_text(), "solid.version");
-    assert_eq!(
-        e.cause,
-        RecordCause::Version {
-            what: "solid",
-            found: 3,
-            expected: 4
-        }
-    );
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    for found in [3, 6] {
+        let e = map(&set(&tree, &["solid", "version"], Value::Unsigned(found))).unwrap_err();
+        assert_eq!(e.path_text(), "solid.version");
+        assert_eq!(
+            e.cause,
+            RecordCause::Version {
+                what: "solid",
+                found,
+                oldest: 4,
+                newest: 5
+            }
+        );
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
     let e = map(&set(&tree, &["metadata", "version"], Value::Unsigned(2))).unwrap_err();
     assert_eq!(e.path_text(), "metadata.version");
     assert_eq!(e.name(), "version");
@@ -782,4 +785,33 @@ fn open_reports_bytes_or_path() {
     assert_eq!(e.name(), "wrong_type");
     assert_eq!(r.to_string(), "body record refused at <root>");
     let _ = Step::Item(0);
+}
+
+/// Schema 5 adds only the offset definitions (pin record `VERSION` 5): a schema-5 body without
+/// them reads as the same body at schema 4, and one with them is unsupported by name, at its
+/// field, not refused as a variant the schema does not name.
+#[test]
+fn schema_5_reads_as_4_and_names_its_offset_definitions_unsupported() {
+    let tree = w::saved(&saved());
+    let four = map(&set(&tree, &["solid", "version"], Value::Unsigned(4))).unwrap();
+    let five = map(&set(&tree, &["solid", "version"], Value::Unsigned(5))).unwrap();
+    assert_eq!(four, five);
+    let five = set(&tree, &["solid", "version"], Value::Unsigned(5));
+    for what in ["offset", "blend_offset"] {
+        let def = Value::Object(
+            scx_import_sc::Object::new(vec![(what.to_owned(), Value::Null)]).unwrap(),
+        );
+        let e = map(&set(
+            &five,
+            &["solid", "faces", "11", "surface", "definition"],
+            def,
+        ))
+        .unwrap_err();
+        assert_eq!(
+            e.path_text(),
+            format!("solid.faces[11].surface.definition.{what}")
+        );
+        assert_eq!(e.cause, RecordCause::Unread { what });
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
 }

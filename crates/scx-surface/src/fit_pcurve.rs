@@ -61,7 +61,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::common::Axes;
 use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
-use crate::nurbs_invert::{Patch, invert_in, local_foot, patches};
+use crate::nurbs_invert::{invert, local_foot};
 use crate::pcurve::{DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, step};
 use crate::{Surface, SurfaceError};
 
@@ -456,8 +456,7 @@ const SEEN_OFF: u32 = 64;
 ///
 /// On a NURBS face each point after the first is first tried by Newton from the last one's
 /// foot ([`local_foot`]): a point of the face within `within` answers "not off" for the
-/// nearest one too, so only a point it does not settle runs the global search (the face's
-/// patches cut once).
+/// nearest one too, so only a point it does not settle runs the global search.
 fn seen_off(
     curve: &Curve,
     surface: &Surface,
@@ -466,7 +465,6 @@ fn seen_off(
     budget: &mut Budget,
     stop: &Stop,
 ) -> bool {
-    let mut cut: Option<Vec<Patch>> = None;
     let mut last: Option<Point2> = None;
     for i in 0..=SEEN_OFF {
         let s = f64::from(i) / f64::from(SEEN_OFF);
@@ -478,25 +476,9 @@ fn seen_off(
                     last = Some(uv);
                     continue;
                 }
-                Ok(_) => invert_in(
-                    n,
-                    cut.get_or_insert_with(|| patches(n)),
-                    p,
-                    None,
-                    None,
-                    budget,
-                    stop,
-                ),
+                Ok(_) => invert(n, p, None, None, budget, stop),
             },
-            (Surface::Nurbs(n), None) => invert_in(
-                n,
-                cut.get_or_insert_with(|| patches(n)),
-                p,
-                None,
-                None,
-                budget,
-                stop,
-            ),
+            (Surface::Nurbs(n), None) => invert(n, p, None, None, budget, stop),
             _ => surface.invert(p, None, None, budget, stop),
         };
         let Ok(foot) = foot else {
@@ -725,8 +707,7 @@ const DEGENERATE: f64 = 1e-9;
 /// (`certificate::span`), Newton from that warm start ([`local_foot`]) is taken where it
 /// lands within `tol` of the curve's point (a point of the face on the curve, to the
 /// resolution); only elsewhere, and at the walk's first sample (no warm start), is the
-/// global search over the face's Bezier patches run ([`invert_in`]), its patches cut once
-/// per source. The uv only seeds the fit: the fit's pcurve is certified against the edge
+/// global search over the face's Bezier patches run ([`invert`]). The uv only seeds the fit: the fit's pcurve is certified against the edge
 /// span by span ([`EdgeGap`]), whatever uv seeded it.
 ///
 /// The inverse is a search that can run out or be stopped, while a fit's sample cannot
@@ -745,8 +726,6 @@ struct InverseSource<'a> {
     walk: Vec<(f64, Point2)>,
     /// The distance within which a warm-started Newton foot is taken.
     tol: f64,
-    /// The face's Bezier patches, cut on the first global search.
-    patches: std::sync::OnceLock<Vec<Patch>>,
     budget: Mutex<Budget>,
     stop: &'a Stop,
     fault: Mutex<Option<PcurveFitError>>,
@@ -784,7 +763,6 @@ impl<'a> InverseSource<'a> {
             breaks,
             walk: Vec::new(),
             tol,
-            patches: std::sync::OnceLock::new(),
             budget: Mutex::new(Budget::new(budget.remaining())),
             stop,
             fault: Mutex::new(None),
@@ -815,12 +793,7 @@ impl<'a> InverseSource<'a> {
         };
         let uv = match local {
             Some((uv, d)) if d <= self.tol => uv,
-            _ => {
-                let patches = self.patches.get_or_init(|| patches(n));
-                invert_in(n, patches, q, near, None, budget, self.stop)?
-                    .into_foot()
-                    .at
-            }
+            _ => invert(n, q, near, None, budget, self.stop)?.into_foot().at,
         };
         if !(uv.x.is_finite() && uv.y.is_finite()) {
             return Err(PcurveFitError::NotFinite { at: t });

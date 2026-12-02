@@ -102,6 +102,7 @@ mod continuity;
 mod convex_along;
 mod curvature;
 mod cylinder_wall;
+mod edge_contacts;
 mod error;
 mod face_chain;
 mod face_pair;
@@ -123,6 +124,7 @@ mod reads;
 mod recognize;
 mod round_face;
 mod sheet_seam;
+mod shell_side;
 mod side;
 mod spacing;
 mod still;
@@ -145,6 +147,9 @@ pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, c
 pub use convex_along::{ConvexAlong, convex_along};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_wall::{WallFrame, Wrap, wall_frame};
+pub use edge_contacts::{
+    EdgeOnFace, FacePlane, FlushEdges, SideEdge, edges_on_faces, flush_edges, side_edges,
+};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_pair::{
@@ -155,7 +160,8 @@ pub use face_pair::{
 pub use face_surface::{Closest, FaceSurface, face_surface};
 pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
 pub use joint::{
-    Convexity, Leaving, Missing, Turn, convex_at, convex_mid, joint_turn, leaving, turn_at,
+    Convexity, FrameMoved, Leaving, Missing, Turn, convex_at, convex_mid, frame_moved, joint_turn,
+    leaving, pose_moved, turn_at,
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
@@ -169,8 +175,9 @@ pub use rays::RAYS;
 pub use reach::Near;
 pub use reads::{
     EdgeClosest, EdgePoint, FaceUv, LineHit, Nearest, ParallelTurnError, closest_to_point, edge_at,
-    edge_closest_point, edge_distance, face_contains, face_line_hits, face_line_nearest, face_uv,
-    faces_against, faces_at, outward_normal, rim_edges, turn_to_parallel,
+    edge_closest_point, edge_distance, face_contains, face_line_hits, face_line_nearest,
+    face_normal_angle, face_uv, faces_against, faces_at, outward_normal, rim_edges,
+    turn_to_parallel,
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,
@@ -183,6 +190,7 @@ pub use round_face::{
     stands_over, whole_band,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
+pub use shell_side::{ShellSide, shell_box, shell_side};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
 pub use still::{Standing, Step, Stored, still_names};
