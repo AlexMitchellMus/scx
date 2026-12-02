@@ -373,6 +373,39 @@ pub(super) struct PcurveOnNurbs<'a> {
     /// For a procedural surface that is not exactly its net: the net's bound from
     /// the definition, which holds inside the net's knots' box only.
     pub(super) net: Option<NetPad>,
+    /// Per direction, the domain a pcurve's values are proved to stay in ([`kept_in`]),
+    /// where `n` repeats along it: a box of the pcurve is cut back to it, so rounding
+    /// that widens the box past the cut never takes in the other side.
+    pub(super) kept: [Option<Ivl>; 2],
+}
+
+/// Per direction `n` repeats in, its domain where the pcurve's values provably stay in
+/// it: a NURBS pcurve whose control points lie in the domain along that direction, its
+/// weights positive (each value is a convex combination of the points). Decided once per
+/// pcurve from its exact data, so a seam's pcurve on the cut keeps to its side.
+pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2) -> [Option<Ivl>; 2] {
+    let Curve2::Nurbs(c) = pcurve else {
+        return [None, None];
+    };
+    if c.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
+        return [None, None];
+    }
+    [(ParamAxis::U, 0), (ParamAxis::V, 1)].map(|(axis, k)| {
+        n.period(axis)?;
+        let (a, b) = n.knot_vector(axis).ends();
+        c.points()
+            .iter()
+            .all(|q| q.get(k).is_some_and(|&x| a <= x && x <= b))
+            .then(|| Ivl::new(a, b))
+    })
+}
+
+/// `t` cut back to `kept` where there is one (`t` itself where they do not meet).
+fn kept_to(t: Ivl, kept: Option<Ivl>) -> Ivl {
+    match kept {
+        Some(k) if t.lo <= k.hi && k.lo <= t.hi => Ivl::new(t.lo.max(k.lo), t.hi.min(k.hi)),
+        _ => t,
+    }
 }
 
 /// A procedural surface read through its net (the pin's `eval_offset_on_net` and
@@ -412,6 +445,7 @@ impl Field for PcurveOnNurbs<'_> {
         budget.charge(1).map_err(Short::Exhausted)?;
         let ti = Ivl::from(t);
         let p = self.pcurve.point_over(ti);
+        let p = Point2::new(kept_to(p.x, self.kept[0]), kept_to(p.y, self.kept[1]));
         let g = point_over(self.n, [p.x, p.y]).map_or(Ivl::whole(), |s| {
             norm(sub3(s, ivl3(self.curve.point_over(ti))))
         });
@@ -450,11 +484,12 @@ impl PcurveOnNurbs<'_> {
     fn on_net(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
         let i = Ivl::new(a, b);
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
-        let Some((s, c1)) = partials::<2>(self.n, [p.point.x, p.point.y]) else {
+        let (x, y) = (kept_to(p.point.x, self.kept[0]), kept_to(p.point.y, self.kept[1]));
+        let Some((s, c1)) = partials::<2>(self.n, [x, y]) else {
             return f64::INFINITY;
         };
-        let u = Jet2::new(p.point.x, p.d[0].x, p.d[1].x);
-        let v = Jet2::new(p.point.y, p.d[0].y, p.d[1].y);
+        let u = Jet2::new(x, p.d[0].x, p.d[1].x);
+        let v = Jet2::new(y, p.d[0].y, p.d[1].y);
         let Some(sj) = chain(&s, u, v) else {
             return f64::INFINITY;
         };
@@ -487,7 +522,9 @@ impl PcurveOnNurbs<'_> {
         };
         let ends = [a, b].map(|t| {
             let ti = Ivl::from(t);
-            (self.pcurve.point_over(ti), ivl3(self.curve.point_over(ti)))
+            let p = self.pcurve.point_over(ti);
+            let p = Point2::new(kept_to(p.x, self.kept[0]), kept_to(p.y, self.kept[1]));
+            (p, ivl3(self.curve.point_over(ti)))
         });
         let mut out = 0.0_f64;
         // Each piece continued over the whole box taken off by its part's periods: at each
