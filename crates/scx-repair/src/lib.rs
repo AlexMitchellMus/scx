@@ -39,7 +39,7 @@ pub use error::{
     SewCause,
 };
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
-pub use patch::{Fill, Hole, Join, Patched, patch_holes};
+pub use patch::{Continuity, Fill, Hole, Join, Patched, patch_holes, patch_loop};
 pub use rebuild::{FaceRebuild, Outcome, Rebuild, rebuild_analytic, rebuild_items};
 pub use repair::{Step, StepCause, repair};
 pub use sew::sew;

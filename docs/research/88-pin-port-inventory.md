@@ -1396,15 +1396,123 @@ free points and band b, then O(n·b) per back-substitution and energy evaluation
 
 **Open.**
 
-- PT32 (hole fill at body level) is not built. The plan:
-  - Add a selected-loop public entry in scx-repair beside `patch_holes`. It would share
-    `loops`/`chain`/`join_in`, and take each side's neighbour as a
-    `scx_make::patch::Neighbour` (Plane or Cylinder read from the face across the edge).
-    G1 would go through `n_sided_tangent` and G2 through `n_sided_curvature` (a
-    `CurvatureJump` bound, or Sampled where it is `Unbounded`).
-  - Add `scx_features::fill::patch_edges` over it, with the pin's pick validation
-    (`picked_loop` reach `size·0.05 + 1e-6`, `nearest_edge`, caps).
-  - Truth test: the G1 angle across a cylinder cap's rim.
-  - Changing that existing shared path needs before/after counts.
-  - The pin's pass-through points, crown and G3/G4 `fill_iso` orders follow.
+- PT32 (hole fill at body level): built, below (PT32 as built).
 - `fair_faces` on trimmed faces (decision 2).
+
+## PT32 as built (12-02)
+
+**Landed.** Hole fill at body level.
+
+- `scx_repair::patch_loop` (new): the one hole whose open edges are picked, patched with a
+  `Continuity` (G0, G1 or G2). It shares one private driver, `patch`, with `patch_holes`:
+  `patch_holes` finds every loop and calls it with G0; `patch_loop` checks the picks
+  (sorted and deduplicated; none, an edge that is not open, or edges that are not one
+  loop are refused by name) and calls it with the one loop. There is one placing, joining
+  and closing path, not a copy.
+  - G0 places as before: a plane, then a Coons patch, then an n-sided patch.
+  - G1 and G2 skip the plane and Coons shortcuts. Each side's neighbour is read from the
+    face across its edge (`Neighbour::Plane` or `Neighbour::Cylinder`; any other face is
+    `PatchCause::Neighbour`). G1 goes through `n_sided_tangent`, G2 through
+    `n_sided_curvature`, whose `CurvatureJump`s are carried on the `Hole` (`jumps`).
+    The fill is `Fill::Tangent`; its joins are recorded as `patch_holes` records them.
+- `scx_features::fill::patch_edges` (new, `Feature::Fill`, code 11): the pin's pick
+  validation (pick count, finite picks, crown range, edge-pick and point caps), each pick
+  resolved to the nearest edge within the pin's reach (`size·0.05 + 1e-6`), each
+  continuity pick checked to lie on the loop, then `patch_loop`. The body is proved at
+  `exit_since`. Typed `FillCause` (`kind`, `name`, Display, `source`).
+
+**Pin fn → scx fn map** (logic level):
+
+| pin | scx | how |
+|---|---|---|
+| `patch_edges` (surfaces), `patch_edges_with`, `patch_edges_report` | `scx_features::fill::patch_edges` | whole for G0–G2 without crown or points; the rest refused by name (below) |
+| `picked_loop` | `fill::patch_edges` (reach, picks) + `scx_repair::patch_loop` (open, one loop) + `loops` | whole; branch and closed-chain checks are `loops`' `NotALoop`/`NotOneLoop` |
+| `nearest_edge` | private `fill::nearest_edge` | replaced: each edge curve's closest point over its interval (certified search on NURBS; an analytic foot outside the interval gives way to the nearer end) instead of 33 samples |
+| `patch_loop` (planar branch) | `place` with G0 (plane) | whole, shared with `patch_holes` |
+| `general_fill`, `fill_iso` G0, G1, G2 | `n_sided`, `n_sided_tangent`, `n_sided_curvature` through `place` | whole for plane and cylinder neighbours |
+| `fill_iso` G3, G4; points to pass through; mixed orders | `FillCause::Order`, `ThroughPoints`, `MixedOrders` | refused, Open |
+| `patch_edges_crowned`, the height field | `FillCause::Crowned` | refused, Open |
+| `matched_patch` | none | Open |
+
+**Decisions.**
+
+1. *One driver shared by `patch_holes` and `patch_loop`.*
+   - For: the coordinator's ask; one placing and closing path, so `patch_holes` and a G0
+     `patch_loop` of the same hole give the same hole (tested).
+   - Against: `place` takes a continuity it ignores on the old path (one comparison per hole).
+2. *G1/G2 skip the plane and Coons shortcuts.*
+   - For: a plane or Coons patch is not made tangent to anything; asking G1 and getting a
+     plane would be a silent wrong answer.
+   - Against: a planar hole between planes asked G1 gets an n-sided patch where the pin
+     might keep the plane.
+3. *The nearest edge by the curve's closest point, not 33 samples.*
+   - For: exact for lines and arcs, certified on NURBS; samples only approximate the
+     distance, so near a tie between two edges they can pick either.
+   - Against: on a conic other than an arc, an analytic foot outside the interval falls
+     back to the nearer end, which misses a second foot inside (rare; noted in the module).
+4. *The chain does not start at the last pick; the reach uses the body's box diagonal.*
+   - For: `loops` orders the chain itself, and the result does not depend on pick order
+     (tested: reversed and repeated picks give the same hole). The box diagonal is the
+     body's size as scx measures it.
+   - Against: the pin measures its vertex extent; the two differ only for a pick near
+     the reach's rim.
+5. *Only open edges are accepted, and the exit proves a closed body.*
+   - For: a fill closes a hole; `exit_since` proves the result.
+   - Against: the pin will also patch a hole that leaves the body open (a sheet); that
+     path needs an exit for sheets.
+
+**Tests (truth).**
+
+- scx-features, through `patch_loop` (scx-repair's tests may not use scx-blend, a
+  layer above it):
+  - a ball corner (a 30×20×10 block rounded at r=3 on every edge, less one corner's
+    sphere face), picked by its three edges:
+    - G0 gives an n-sided patch; its worst join angle is sampled at 0.615 rad
+    - G1 gives a tangent fill, 3 faces, 6 joins; the worst join is more than ten times
+      smaller than G0's (about 0.0178 rad, recorded Unproven); the 3 inner joins are
+      Within the G1 angle; the volume is within 27 mm³ (the corner cube) of the
+      rounded block's
+    - reversed and repeated picks give the same hole
+    - G2 gives 3 curvature jumps, each Within with a finite bound and its sample under the
+      bound (about 2.89 bound, 2.61 sampled, 1/mm), and the same joins as G1
+- scx-repair (1 new, 10 in all): refusals by name (no edges, an edge that is not open,
+  two edges of four that are not a loop, two loops at a vertex, another document); G0
+  equals `patch_holes`
+- scx-features (6 tests): a box less its top, picked off its edges with one duplicate,
+  is closed by a plane to volume 6000; the ball corner by spec and by per-edge picks give
+  equal holes; every range refusal (picks, crown, edge picks, points, no edge at a pick,
+  a pick off the loop); every unsupported order by name; the Make stage's refusals.
+
+**Costs.** `patch_holes` now runs through the shared driver. `perf stat -e instructions:u`
+per existing test of `scx-repair/tests/patch.rs`, one run each, debug build, main
+(before) and this branch (after):
+
+| test | before | after | added |
+|---|---:|---:|---:|
+| `a_box_less_its_top_is_patched_back_to_its_volume` | 10,464,028 | 10,528,062 | +64,034 (0.61%) |
+| `a_cylinder_less_its_cap_is_patched_planar` | 50,003,993 | 50,063,449 | +59,456 (0.12%) |
+| `a_curved_hole_is_patched_and_its_joins_recorded` | 203,458,991 | 203,535,334 | +76,343 (0.04%) |
+| `holes_meeting_at_a_vertex_are_not_a_loop_by_mode` | 10,839,943 | 10,899,277 | +59,334 (0.55%) |
+| `a_closed_body_is_returned_as_it_is` | 1,081,546 | 1,140,011 | +58,465 (5.41%) |
+| `a_body_of_another_document_is_refused` | 4,131,651 | 4,190,328 | +58,677 (1.42%) |
+| `a_short_budget_is_exhausted_and_a_stop_cancels` | 11,644,184 | 11,704,172 | +59,988 (0.52%) |
+| `patching_is_deterministic` | 54,743,701 | 54,785,043 | +41,342 (0.08%) |
+| `a_patch_step_is_the_entry_run_by_hand` | 13,764,908 | 13,824,560 | +59,652 (0.43%) |
+
+The test that patches nothing (`a_closed_body_is_returned_as_it_is`) adds 58k too: that is
+the test binary's own start and its filter over two more tests (the build measured held both), not the patching. Beyond
+it the most added is 18k on the curved hole (0.01%); the shared driver adds no measurable
+work on the existing path.
+
+`scx-features` gains `scx-repair` as a dependency and `scx-blend` as a dev-dependency. One new `Feature` tag; `feature_tags_agree_both_ways` counts 12.
+
+**Open.**
+
+- The G1 outer joins on a three-sided hole are Unproven at about 1°: `n_sided_tangent`
+  makes the patch tangent at each side's ends and middle, not along the whole side.
+- A hole whose sides are split (a setback corner's) gives one side per edge, 12 for a
+  six-sided setback; consecutive runs on one curve should merge into one side first.
+- The pin's crown, points to pass through, G3/G4 and mixed orders; `matched_patch`.
+- Neighbours other than planes and cylinders (`PatchCause::Neighbour`).
+- A fill that leaves the body open (a sheet exit).
+- `fair_faces` on trimmed faces (PT31 decision 2): not done in this box.
