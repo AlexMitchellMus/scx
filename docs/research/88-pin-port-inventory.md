@@ -5464,7 +5464,7 @@ Where the 19.1k `partial` LOC sits: `brep/p9.rs` 2,163 and `brep/p5.rs`/`p9.rs` 
 
 **Ported (127 fns, 6,081 LOC) and the ported targets.** Stage-level targets, as in PI3: `scx_brep::pcurve::Draft::write_pcurves` and its fitting and projecting writers (`CreateUVTrimCurve`, the plain-record pcurve routine), `scx_brep::draft::transform::Draft::transform` (mirror), `scx_local::dome::dome`, `scx_boolean::faceface::face_face` (`SmFace::Intersect`), `scx_check::gaps::edge_gaps` (edge and loop-end gaps), `scx_brep::check::radial::order`, `scx_brep::draft::reverse::Draft::reverse_sheet`, `scx_bodyq::project::project_curve_onto_body`.
 
-**Rate.** About 1.7 h from the first read to the last commit for 66.4k LOC: about 39k LOC per hour, 3.4 times PI3's boolean rate, because the area is mostly plumbing that one file-level rule decides. Reading cost went to 40 pin file headers, the docs of the 650 functions of 20 LOC or more (a script printing them), and the scx pcurve, transform, seam, orient, extend, remove, project, build, check and stitch module docs.
+**Rate.** About 1.5 h from the first read to the last commit for 66.4k LOC (about 44k LOC per hour, 3.8 times PI3's boolean rate), because the area is mostly plumbing that one file-level rule decides. Reading cost went to the headers of the 44 pin files, the docs of the larger functions (a script printing them) and the scx pcurve, transform, seam, orient, extend, remove, project, build, check and stitch module docs.
 
 **Precision (sample, MEASURED by reading the pin doc line and the target's module doc).** Two samples of 24 random PI-brep rows each, seeds 7 (all sizes) and 11 (8 LOC and above):
 
@@ -5494,6 +5494,6 @@ Reading the ranking: PT302 is mostly a test-fixture reader (the 16 measured rows
 
 **Open.**
 
-- The `partial` rows (395 fns, 19.1k LOC) are leads: 1,050 of those LOC are rows where scx is built but not run on the pin's cases (`local_operation`, seam moves, curve classification). A truth test per pin branch is the next level, as for boolean.
-- A decision for the owner: `replaced` rows for UV trim cover and raise (the `#18166` family, about 1.5k LOC in `edgeuse/p3.rs`) rest on scx carrying an accuracy per use from the pcurve certificate; no test compares the two.
+- The `partial` rows (395 fns, 19.1k LOC) are leads: scx has the stage but no test or case was run on the pin's branches (`local_operation`, seam moves, curve classification). A truth test per pin branch is the next level, as for boolean.
+- A decision for the owner: `replaced` rows for UV trim cover and raise (the `#18166` family, about 1k LOC in `edgeuse/p3.rs`) rest on scx carrying an accuracy per use from the pcurve certificate; no test compares the two.
 - Not touched: ops-layer callers of these functions (`Witnesses` and the rest stay with the ops mapper).
