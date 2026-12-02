@@ -69,6 +69,47 @@ pub enum Flaw {
     /// degrees, and refining the knots does not show the net monotone. The pin's proxy for a
     /// surface that crosses itself.
     Folds,
+    /// Base test 1: at the corner (`u_max`: at the high end of U, else the low; `v_max`
+    /// likewise) `Su` and `Sv` are both non-zero and parallel within half a degree, so the
+    /// surface has no normal there.
+    FlatCorner {
+        /// At the high end of U.
+        u_max: bool,
+        /// At the high end of V.
+        v_max: bool,
+    },
+    /// Base test 4: across the knot `knot` of `axis` (repeated at least the degree) the
+    /// surface is not G1: the iso line kinks there and the normals on the two sides differ
+    /// by more than one degree.
+    Crease {
+        /// The direction whose knot it is.
+        axis: ParamAxis,
+        /// The knot.
+        knot: f64,
+    },
+    /// Base test 5: the side where `axis` is constant (at its high end if `at_max`) is
+    /// nearly singular, within the approximation tolerance of a point, but not a pole.
+    NearlySingular {
+        /// The direction constant along the side.
+        axis: ParamAxis,
+        /// At the high end of `axis`.
+        at_max: bool,
+    },
+    /// Base test 6: `axis` is not closed, yet its two opposite sides partly coincide (a
+    /// closure that is not a seam).
+    SidesOverlap {
+        /// The direction whose ends' sides overlap.
+        axis: ParamAxis,
+    },
+    /// Revolution test 15: the generator is point sized, so the surface of revolution is a
+    /// circle at most.
+    DegenerateGenerator,
+    /// Extrusion tests 21 and 23: at `u` the generator's tangent runs along the extrusion,
+    /// so the sweep folds onto itself there.
+    TangentAlong {
+        /// The generator's parameter.
+        u: f64,
+    },
 }
 
 /// [`nurbs_health`]'s verdict.
@@ -109,6 +150,12 @@ pub fn nurbs_health(s: &NurbsSurface<3>) -> Health {
         flaws.push(Flaw::Curve);
         return health(flaws);
     }
+    // The base tests 1, 4, 5 and 6, then the B-spline tests below
+    flaws.extend(base::flat_corner(s));
+    flaws.extend(base::crease(s));
+    flaws.extend(base::nearly_singular(s));
+    flaws.extend(base::sides_overlap(s));
+    let base_flaws = flaws.len();
     // The B-spline tests skip a net within the tighter point tolerance; the base test above
     // already reported every such net.
     if let Some(pole) = internal_pole(s, &net, NET_TOL) {
@@ -116,7 +163,7 @@ pub fn nurbs_health(s: &NurbsSurface<3>) -> Health {
     } else if let Some(row) = degenerate_row(&net, NET_TOL) {
         flaws.push(row);
     }
-    if flaws.is_empty() {
+    if flaws.len() == base_flaws {
         let closed_u = is_closed(s, ParamAxis::U, NET_TOL);
         let closed_v = is_closed(s, ParamAxis::V, NET_TOL);
         let folds = grid_folds(&net, closed_v, closed_u)
@@ -489,6 +536,12 @@ fn certify_monotone(s: &NurbsSurface<3>, net: &[Vec<Point3>]) -> bool {
     false
 }
 
+#[path = "health/base.rs"]
+mod base;
+#[path = "health/procedural.rs"]
+mod procedural;
 #[cfg(test)]
 #[path = "health/tests.rs"]
 mod tests;
+
+pub use procedural::procedural_health;
