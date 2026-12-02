@@ -37,7 +37,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::{Bend, BlendAsk, InsertError, MadeFace, MadeFill, Plan, Size};
+use crate::{Bend, BlendAsk, InsertError, MadeFace, MadeFill, Plan};
 
 /// What [`concave`] answers: the body, its changes, the made faces and fills (none).
 type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
@@ -137,7 +137,7 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, 
         return None;
     }
     let ask = asks.get(first.ask())?;
-    let (Size::Radius(r), Section::Circle) = (ask.size, ask.section) else {
+    let (Some(r), Section::Circle) = (ask.size.radius(), ask.section) else {
         return None;
     };
     let radius = r.mm();

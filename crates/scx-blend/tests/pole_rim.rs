@@ -125,7 +125,7 @@ fn built(body: &Brep, z: f64, size: &Size, section: Section) -> Brep {
         .collect();
     let asks = [BlendAsk {
         edges: rim,
-        size: *size,
+        size: size.clone(),
         section,
     }];
     let run = || {

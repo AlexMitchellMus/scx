@@ -991,6 +991,17 @@ pub(crate) const FIRST_WORK: u64 = 200_000;
 /// A net face far out ([`LOCAL_REACH`]) is first moved to its own origin ([`Local`]),
 /// exactly, and the test is made on the moved coordinates: it then integrates as it does in
 /// place (74 `MR1t` as built). Every other face is evaluated where it is, as before.
+///
+/// Where the outer rule still gives up, the face is integrated once more with the inner
+/// integrals' stated error read as the outer samples' noise ([`InnerError::Noise`]). Each
+/// `G(u, v)` is its own adaptive integral, and where its cuts change with `u` it steps by up
+/// to its error: the outer rule sees a jump whose difference of rules shrinks with the piece
+/// as its share of the floor does, so halving never passes it (a thin wall round a corner,
+/// radius 1e-3 a few units out, at 1e-12: 88 `PF38`). The jump is within what the inner
+/// errors already state, and the piece's error gains it. The pin passes the same pieces by
+/// holding each to the whole face's scale, at least 1e-12 absolute; scx keeps the per-piece
+/// share and states the inner noise instead. A face that converges never reaches this
+/// attempt: its result is the same bits as without it.
 pub(crate) fn integrate(
     face: Face<'_>,
     set: Set,
@@ -998,7 +1009,15 @@ pub(crate) fn integrate(
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
     let Some(b) = face.bounding_box() else {
-        return attempt(face, set, accuracy / 10.0, 0.0, None, meter);
+        return attempt(
+            face,
+            set,
+            accuracy / 10.0,
+            0.0,
+            None,
+            InnerError::Carried,
+            meter,
+        );
     };
     let (min, max, size) = (b.min(), b.max(), b.max_length());
     let far = pcurve_far(face);
@@ -1009,28 +1028,51 @@ pub(crate) fn integrate(
         Some(l) => l.reachable(far, min, max, size),
         None => reachable_on(face.surface(), far, min, max, size),
     };
-    if noise <= accuracy / 10.0 {
-        return attempt(face, set, accuracy / 10.0, 0.0, local.as_ref(), meter);
-    }
-    meter.allow(Some(FIRST_WORK));
-    let first = attempt(face, set, accuracy / 10.0, 0.0, local.as_ref(), meter);
-    meter.allow(None);
+    let local = local.as_ref();
+    let held = accuracy / 10.0;
+    let (first, held, reported) = if noise <= held {
+        let first = attempt(face, set, held, 0.0, local, InnerError::Carried, meter);
+        (first, held, 0.0)
+    } else {
+        meter.allow(Some(FIRST_WORK));
+        let first = attempt(face, set, held, 0.0, local, InnerError::Carried, meter);
+        meter.allow(None);
+        let first = match first {
+            Err(MassError::Defect(MassDefect::StepControl { .. })) => {
+                attempt(face, set, noise, noise, local, InnerError::Carried, meter)
+            }
+            done => done,
+        };
+        (first, noise, noise)
+    };
     match first {
         Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-            attempt(face, set, noise, noise, local.as_ref(), meter)
+            attempt(face, set, held, reported, local, InnerError::Noise, meter)
         }
         done => done,
     }
 }
 
+/// How the outer rule reads the inner integrals' stated error.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InnerError {
+    /// Beside the value only: the outer rule resolves `G` as if exact.
+    Carried,
+    /// Also as the outer samples' noise: a piece whose rules differ by no more than the
+    /// inner errors can make them passes, and its error gains that ([`integrate`]).
+    Noise,
+}
+
 /// One attempt of [`integrate`]: each piece held to `held`, `reported` times the scale added
-/// to the error, the surface evaluated about `local`'s origin where there is one.
+/// to the error, the surface evaluated about `local`'s origin where there is one, the inner
+/// integrals' error read by the outer rule as `inner_error` says.
 fn attempt(
     face: Face<'_>,
     set: Set,
     held: f64,
     reported: f64,
     local: Option<&Local>,
+    inner_error: InnerError,
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
     let id: FaceId = face.id();
@@ -1194,8 +1236,9 @@ fn attempt(
                     }
                     // Where the inner rule passes on its samples' rounding (a moved net),
                     // `G` is off by up to its stated error however the outer rule cuts:
-                    // that too is a rounding, as the step control reads it (74 `MR2a`).
-                    if inner.counted {
+                    // that too is a rounding, as the step control reads it (74 `MR2a`). So
+                    // it is where `G`'s own cuts made the outer rule give up (88 `PF38`).
+                    if inner.counted || inner_error == InnerError::Noise {
                         for (r, gerr) in out.rounding.iter_mut().zip(&ge) {
                             *r += gerr * dx;
                         }

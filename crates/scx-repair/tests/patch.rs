@@ -14,7 +14,7 @@
 //!   they are not a loop, by mode beside a third box's hole that is.
 //! - One hole picked (research 88 PT32): picks that are not one open loop are refused by
 //!   name, and the box's top picked is patched as `patch_holes` patches it. The G1 and G2
-//!   truths are scx-features' (`tests/fill.rs`), on a block rounded by scx-blend.
+//!   truths are scx-surfacing's (`tests/fill.rs`), on a block rounded by scx-blend.
 
 #![allow(
     missing_docs,

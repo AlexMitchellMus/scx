@@ -198,8 +198,7 @@ fn measure(b: &Brep) -> Mass {
     measure_to(b, 1e-12).unwrap()
 }
 
-/// The mass to `accuracy` (a wall of radius under ~1e-3 round a corner stops the 1e-12
-/// integration's step control, so near-axis offsets measure to 1e-9).
+/// The mass to `accuracy`.
 fn measure_to(b: &Brep, accuracy: f64) -> Result<Mass, scx_mass::MassError> {
     let spec = MassSpec::new(RelAccuracy::new(accuracy).unwrap()).with_about(Point3::ORIGIN);
     mass(
@@ -1175,6 +1174,36 @@ fn an_open_bar_near_its_corner_centre_keeps_its_offset() {
             &m.body,
             2.0 * w * (36.0 + PI + 16.0),
             &format!("delta {delta}"),
+        );
+    }
+}
+
+/// The inner edge 1e-3 and 1e-4 inside the corner centres: walls of radius `delta` round
+/// each corner, measured to 1e-12 (they stopped the integration's step control before
+/// 88 PF38). Pappus's volume `2 w L`.
+#[test]
+fn a_bar_near_its_corner_centres_measures_to_the_finest_accuracy() {
+    let pieces = rounded_rectangle(40.0, 20.0, 2.0);
+    let length = rounded_rectangle_length(40.0, 20.0, 2.0);
+    for delta in [1e-3, 1e-4] {
+        let w = 2.0 - delta;
+        let m = sweep(
+            &region(&[across(w, 1.0)]),
+            &plain(),
+            &path(&pieces),
+            &PLAIN,
+            &doc(),
+        )
+        .unwrap_or_else(|e| panic!("delta {delta}: {e}"));
+        assert_closed(&m.body, 0, 2);
+        let got = measure(&m.body);
+        let want = 2.0 * w * length;
+        let miss = (got.volume - want).abs();
+        assert!(
+            miss <= got.error.volume && got.error.volume <= 1e-12 * want,
+            "delta {delta}: {} error {:e}, miss {miss:e}",
+            got.volume,
+            got.error.volume
         );
     }
 }

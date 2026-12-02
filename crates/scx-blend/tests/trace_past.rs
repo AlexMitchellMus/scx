@@ -50,7 +50,7 @@ fn traced(body: &Brep, e: EdgeId, size: &Size, section: Section, past: &[FaceId]
     let t = trace_past(
         body,
         &chain,
-        *size,
+        size,
         section,
         mm(TOL),
         past,
@@ -69,7 +69,7 @@ fn off_face(body: &Brep, e: EdgeId, size: &Size, section: Section) -> FaceId {
     match trace(
         body,
         &chain,
-        *size,
+        size,
         section,
         mm(TOL),
         &mut budget,
@@ -239,7 +239,7 @@ fn trace_past_with_no_face_is_trace() {
     let a = trace(
         &body,
         &chain,
-        size,
+        &size,
         Section::Circle,
         mm(TOL),
         &mut b0,
@@ -249,7 +249,7 @@ fn trace_past_with_no_face_is_trace() {
     let b = trace_past(
         &body,
         &chain,
-        size,
+        &size,
         Section::Circle,
         mm(TOL),
         &[],

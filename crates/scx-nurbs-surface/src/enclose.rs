@@ -25,7 +25,8 @@
 //! Both sums are tensor products, and they are summed one direction at a time (research 73
 //! §30, SM12b): about a quarter of the pin's products for a bicubic surface, and a direction
 //! one point wide drops its Taylor terms past order 0, which are exactly zero. The quotient
-//! is the pin's, in its order. So the enclosures are not the pin's bits: each holds the true
+//! is the pin's, in its order, less its terms in a weight partial past a degree (or past
+//! the orders a point-wide direction holds), which are exactly zero (SD3). So the enclosures are not the pin's bits: each holds the true
 //! partials (the proof is at `piece_in`) and lies inside the pin's but for rounding, which the
 //! differential test checks. A polynomial surface skips the weight function and the
 //! quotient, whose weights there are intervals holding 1 and 0 (the pin's numerator, inside
@@ -525,7 +526,11 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
 
-        let mut out = if rational { quotient(&av, &wv)? } else { av };
+        let mut out = if rational {
+            quotient(&av, &wv, [ou, ov])?
+        } else {
+            av
+        };
         if let (true, Some(o), Some(pt)) = (add_back, o, out.get_mut(0, 0)) {
             // S = (S - o) + o, rounded outward.
             for (x, &oe) in pt.iter_mut().zip(&o) {
@@ -837,10 +842,19 @@ fn hull<const D: usize, const N: usize>(
 }
 
 /// The quotient rule (A4.4) in intervals, in the pin's order: `S^(a,b) = (A^(a,b) -
-/// Σ_{(i,j) ≠ (0,0)} C(a,i) C(b,j) w^(i,j) S^(a-i,b-j)) / w^(0,0)`.
+/// Σ_{(i,j) ≠ (0,0)} C(a,i) C(b,j) w^(i,j) S^(a-i,b-j)) / w^(0,0)`, with `i <= ou` and
+/// `j <= ov`, the orders `wv` holds (SD3).
+///
+/// Past them `w^(i,j)` is exactly 0 (a polynomial piece's partial past its degree, or a
+/// point-wide direction's Taylor terms), and the pin's interval product with `[0, 0]` only
+/// widened its sum by rounding. So the entries whose terms all lie inside (`a <= ou`, `b <=
+/// ov`) are the pin-order bits, and the others hold the same truth in a narrower interval;
+/// for `N = 4` on a degree (2, 1) rational piece it leaves out 20 of the 55 terms (a fifth
+/// of an enclosure's instructions).
 fn quotient<const D: usize, const N: usize>(
     av: &SurfaceJet<[Ivl; D], N>,
     wv: &SurfaceJet<Ivl, N>,
+    [ou, ov]: [usize; 2],
 ) -> Result<SurfaceJet<[Ivl; D], N>> {
     let w00 = wv.point();
     // NaN is not proved positive either.
@@ -849,6 +863,9 @@ fn quotient<const D: usize, const N: usize>(
             EnclosureCause::WeightsNotPositive { weight: w00 },
         ));
     }
+    // `x / w00` is `x * [1 / w00.hi, 1 / w00.lo]` rounded outward (`Ivl`'s division), the
+    // same bits with the reciprocal taken once.
+    let recip = Ivl::checked(1.0 / w00.hi, 1.0 / w00.lo);
     let mut out: SurfaceJet<[Ivl; D], N> = SurfaceJet::from_fn(|_, _| [IZ; D]);
     for a in 0..=N {
         for b in 0..=N - a {
@@ -864,7 +881,7 @@ fn quotient<const D: usize, const N: usize>(
                     if j > 0 {
                         cbj = cbj * (b - j + 1) as f64 / j as f64;
                     }
-                    if i == 0 && j == 0 {
+                    if (i == 0 && j == 0) || i > ou || j > ov {
                         continue;
                     }
                     let c = Ivl::from(cka * cbj) * wv.get(i, j).unwrap_or(IZ);
@@ -875,7 +892,7 @@ fn quotient<const D: usize, const N: usize>(
                 }
             }
             if let Some(e) = out.get_mut(a, b) {
-                *e = v.map(|x| x / w00);
+                *e = v.map(|x| x * recip);
             }
         }
     }

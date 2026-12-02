@@ -1,0 +1,31 @@
+// Written for solidcorex. Apache-2.0.
+//! Path features: space paths, sweeps along points or a helix, lofts to a point and
+//! projection onto a face (research 88 PT41; research 89).
+//!
+//! A feature composes core operations and computes no new geometry kind of its own (R18):
+//! [`SpaceBezier`] and [`catmull_rom`] give a path's pieces; [`PointPath`] lays sections
+//! along a path and [`sweep_point_path`] sweeps them; [`sweep_helix`] and [`loft_to_point`]
+//! sweep along a helix or loft to an apex; [`project_onto_face`] projects curves onto a face.
+//! Each cause implements [`Caused`]: its error kind and stable name.
+//!
+//! The crate depends on core crates only, never on another feature crate (research 89).
+
+mod error;
+mod helix;
+mod path_sweep;
+mod point_path;
+mod project;
+mod space_path;
+
+pub use error::Caused;
+pub use helix::{
+    ApexLoft, Helix, HelixCause, MAX_PITCH, MAX_TURNS, MESH_CORNERS, MESH_STATIONS, loft_to_point,
+    loft_to_point_with_rails, sweep_helix, sweep_helix_mesh,
+};
+pub use path_sweep::{MAX_PATH_SEGMENTS, PathSweepCause, PathSwept, SUBSTEPS, sweep_point_path};
+pub use point_path::{
+    PathCause, PathPiece, PointPath, SectionCause, along_path, along_segs, curve_path, curve_segs,
+    edge_path, edge_segs, face_section_along,
+};
+pub use project::{ProjectCause, Projection, project_onto_face};
+pub use space_path::{MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, PathSeg, SpaceBezier, catmull_rom};

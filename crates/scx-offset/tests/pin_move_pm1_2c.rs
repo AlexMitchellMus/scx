@@ -126,7 +126,7 @@ fn blended(b: &Brep, edges: Vec<EdgeId>, size: &Size) -> Brep {
         } else {
             Section::Circle
         },
-        size: *size,
+        size: size.clone(),
     };
     with_cx(|cx| blend(b, &[ask], cx)).unwrap().done.body
 }

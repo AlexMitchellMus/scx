@@ -232,7 +232,7 @@ fn groove_trace(
     let t = trace_across_seams(
         &body,
         &chain,
-        Size::Chamfer(Chamfer::Equal(mm(d))),
+        &Size::Chamfer(Chamfer::Equal(mm(d))),
         Section::Chord,
         mm(1e-4),
         &mut budget,
