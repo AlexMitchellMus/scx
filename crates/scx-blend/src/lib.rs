@@ -77,6 +77,7 @@
 
 mod angle;
 mod chain;
+mod cliff;
 mod closed;
 mod corner;
 mod crease;

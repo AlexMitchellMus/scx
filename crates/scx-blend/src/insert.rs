@@ -1009,20 +1009,16 @@ fn blend_once(
     let plan = across_seams(body, asks, plan, tolerance, choice, &mut budget, cx.stop)?;
     choice.note(&plan);
     let routes = route(body, &plan, asks, opts);
-    // row BL60: corners refused NotPlanar only because their supports are NURBS planes along
-    // NURBS lines are blended on the body with those faces put on their planes; the faces
+    // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
+    // supports are NURBS planes along NURBS lines are blended on the body with those faces put
+    // on their planes; the faces
     // stay NURBS planes no more, so the second call finds none
     let with = crate::flat::corner_flats(body, &plan, &routes, &mut budget, cx)?;
-    let first_flat = plan.corners().iter().zip(&routes).find_map(|(c, (_, r))| {
-        matches!(
-            r,
-            CornerRoute::ViaSetback {
-                why: SetbackWhy::NotPlanar,
-                ..
-            }
-        )
-        .then(|| c.vertex())
-    });
+    let first_flat = plan
+        .corners()
+        .iter()
+        .zip(&routes)
+        .find_map(|(c, (_, r))| crate::flat::flattens(r).then(|| c.vertex()));
     // a flattened pass that cannot finish (a refusal, or a corner of the flat body that
     // does not close) leaves the corners to the path before the row: they answer the
     // NotPlanar refusal they had; a spent budget or a stop is answered as it is
@@ -1686,6 +1682,21 @@ fn refuse_corners(
                     });
                 }
             }
+            // two chords that would end apart but for their size (rows BL38c, PT8)
+            CornerRoute::Unsupported {
+                event: CornerEvent::Turn(_),
+                ..
+            } if c.others().len() >= 2
+                && let Some((edge, k)) = crate::free_cap::two_caps_room(body, plan, *vertex)
+                && let Some(fits) = corner::planned_of(plan, edge)
+                    .and_then(|p| asks.get(p.ask()))
+                    .and_then(|a| corner::scaled_size(a.size, k)) =>
+            {
+                return Err(InsertError::TooLarge {
+                    edge,
+                    fits: fits.scale().mm(),
+                });
+            }
             CornerRoute::Unsupported { event, .. } => {
                 if matches!(event, CornerEvent::Facet | CornerEvent::Apex)
                     && let Some((edge, fits)) = corner::too_large(body, plan, asks, c, opts)
@@ -1764,12 +1775,11 @@ fn refuse_ends(
                     }
                 }
                 FaceEnd::Cut { vertex, .. } => {
-                    // an end face's three edges, or a plane cliff's (row BL12) five
-                    let want = match plan.corner(*vertex).map(crate::Corner::kind) {
-                        Some(CornerKind::Join(JoinKind::Cliff)) => 3,
-                        _ => 2,
-                    };
-                    if plan.corner(*vertex).map_or(0, |c| c.others().len()) != want {
+                    // an end face's three edges; a cliff's edges are its classifier's (row
+                    // BL12, crate::cliff), any number
+                    let cliff = plan.corner(*vertex).map(crate::Corner::kind)
+                        == Some(CornerKind::Join(JoinKind::Cliff));
+                    if !cliff && plan.corner(*vertex).map_or(0, |c| c.others().len()) != 2 {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
