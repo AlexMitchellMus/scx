@@ -85,7 +85,7 @@ pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};
 pub use revolve::{RevolveFaces, RevolveSheetFaces, Turn, Wall, revolve, revolve_sheet};
 pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which, ruled};
-pub use screw::{LawPoint, Screw, ScrewFaces, ScrewFault, Walls, screw};
+pub use screw::{LawPoint, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw};
 pub use sheet::{SheetFaces, sheet};
 pub use sheet_blend::{
     BlendSide, Contact, EdgeBlend, Fillet, FilletCrossing, FilletSheets, Round, Seam, SeamGap,

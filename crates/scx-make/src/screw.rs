@@ -28,6 +28,28 @@
 //! - **Caps** are the region placed at each end of the turn, in the meridian planes there.
 //! - **The fronts face away from the solid.** A hole sweeps an inner wall of the same
 //!   shell, which the caps join to the outer walls.
+//!
+//! **Any axis** ([`ScrewAxis`], research 88 `PT41b`; the pin's `helix::sweep_helix`, whose
+//! screw sweep takes a profile in any plane). An axis in the region's plane is the case
+//! above: the region is moved rigidly into the meridian frame (origin on the axis, y along
+//! it). An axis out of the plane sweeps the profile across the helix, built the same way (the
+//! walls are the same procedural sweeps of the profile's segments placed in space, the caps
+//! the profile's plane at each end), after these checks:
+//!
+//! - **The motion crosses the plane one way.** A point `p` moves with the velocity (per
+//!   radian) `t(p) = k x (p - o) + lambda k`; across the plane with normal `n` that is
+//!   `t . n`, affine in `p`, so its range over the region is read exactly from the
+//!   segments' reach (as `sweep_screw`'s lean). It must keep one sign, more than the
+//!   resolution from zero ([`ScrewFault::Along`]); the sign decides which way the generators
+//!   run, as the side of the axis does in a meridian plane.
+//! - **Sampled, owed `HelixTilt`.** The rest is read at points along each segment (the pin's
+//!   own check reads eight a segment): the clearance from the axis ([`ScrewFault::Axis`]),
+//!   how far round the axis the profile reaches (under half a turn, [`ScrewFault::Around`]),
+//!   and the profile's extent along the axis once the motion carries each point back to the
+//!   half-plane of the first, `h - lambda theta` (the pin's `along`), against the pitch
+//!   ([`ScrewFault::Coils`]). The faces report [`Basis::Sampled`] with [`Owed::HelixTilt`].
+//! - **No radial law.** A law moves the profile within its half-plane, which a profile
+//!   across the helix has not (the pin refuses it so): [`ScrewFault::LawAcross`].
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use core::fmt;
@@ -36,6 +58,7 @@ use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
+use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -127,6 +150,21 @@ pub enum ScrewFault {
         /// The spans the turn needed when it stopped.
         spans: usize,
     },
+    /// The axis has no direction, or its point or direction is not finite.
+    AxisLine,
+    /// The axis is out of the region's plane and the motion runs along the plane somewhere
+    /// on the region: its velocity across the plane changes sign there, or comes within the
+    /// resolution of zero.
+    Along,
+    /// The axis is out of the region's plane and the region reaches half a turn or more
+    /// round it.
+    Around {
+        /// The angle the region spans about the axis (radians), as sampled.
+        span: f64,
+    },
+    /// The axis is out of the region's plane and the motion has a radial law, which moves
+    /// a profile only within its half-plane of the axis.
+    LawAcross,
 }
 
 impl ScrewFault {
@@ -140,6 +178,10 @@ impl ScrewFault {
             Self::Axis { .. } => "axis",
             Self::Coils { .. } => "coils",
             Self::TooFine { .. } => "too_fine",
+            Self::AxisLine => "axis_line",
+            Self::Along => "along",
+            Self::Around { .. } => "around",
+            Self::LawAcross => "law_across",
         }
     }
 }
@@ -171,12 +213,23 @@ impl fmt::Display for ScrewFault {
                 f,
                 "the turn needs more than {spans} spans to hold the walls within the resolution"
             ),
+            Self::AxisLine => f.write_str("the axis has no direction or is not finite"),
+            Self::Along => {
+                f.write_str("the motion runs along the profile's plane somewhere on the profile")
+            }
+            Self::Around { span } => write!(
+                f,
+                "the profile reaches {span} radians round the axis, half a turn or more"
+            ),
+            Self::LawAcross => f.write_str(
+                "a radial law moves a profile within its half-plane; the axis is out of its plane",
+            ),
         }
     }
 }
 
 /// The faces of a [`screw`], by role.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScrewFaces {
     /// The cap at the turn's start, its front facing back along the turn.
     pub start: FaceId,
@@ -187,14 +240,40 @@ pub struct ScrewFaces {
     /// to [`Region::new`], whichever way the region turned the loop, and its pieces run in
     /// the order of the turn.
     pub walls: Vec<Vec<Vec<FaceId>>>,
+    /// `Some(Basis::Sampled { owed: Owed::HelixTilt })` for an axis out of the region's
+    /// plane, whose checks are read at sample points (the module docs); `None` otherwise.
+    pub basis: Option<Basis>,
 }
 
-/// Turns `region`, placed in `frame`'s `x, y` plane, about `frame`'s y axis by `motion`: a
-/// solid whose walls are the segments' screw sweeps and whose caps are the region at each
-/// end.
+/// The line a [`screw`] turns about: a point on it and its direction (of any length).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrewAxis {
+    /// A point on the axis.
+    pub origin: Point3,
+    /// The direction: the motion is right-handed about it and rises along it.
+    pub direction: Vec3,
+}
+
+impl ScrewAxis {
+    /// The y axis of `frame` through its origin: the meridian placement, the region's `x` its
+    /// signed radius and `y` its height.
+    #[must_use]
+    pub fn of(frame: &Frame) -> Self {
+        Self {
+            origin: frame.origin(),
+            direction: *frame.y(),
+        }
+    }
+}
+
+/// Turns `region`, placed in `plane`'s `x, y` plane, about `axis` by `motion`: a solid
+/// whose walls are the segments' screw sweeps and whose caps are the region at each end.
 ///
-/// The region lies on one side of the axis, and stays more than the resolution from it as
-/// the law moves it.
+/// With the axis in the plane ([`ScrewAxis::of`] the plane is the meridian placement) the
+/// region lies on one side of the axis, and stays more than the resolution from it as the
+/// law moves it. With the axis out of the plane, the motion crosses the plane one way over
+/// the region, the region reaches less than half a turn round the axis, and there is no law
+/// (the module docs).
 ///
 /// # Errors
 ///
@@ -204,14 +283,162 @@ pub struct ScrewFaces {
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub fn screw(
     region: &Region,
-    frame: &Frame,
+    plane: &Frame,
+    axis: ScrewAxis,
     motion: &Screw,
     doc: &Document,
 ) -> Result<Made<ScrewFaces>, MakeError> {
-    let plan = Plan::new(region, frame, motion, *doc)?;
+    let zone = doc.resolution().zone().mm();
+    let k = axis
+        .direction
+        .normalized()
+        .filter(|_| axis.origin.is_finite() && axis.direction.is_finite())
+        .ok_or_else(|| refused(ScrewFault::AxisLine))?
+        .as_vec();
+    let n = *plane.z();
+    if axis.origin == plane.origin() && axis.direction == *plane.y() {
+        return build(region, plane, None, motion, *doc);
+    }
+    if k.dot(n).abs() <= 1e-9 && (axis.origin - plane.origin()).dot(n).abs() <= zone {
+        // In the plane: the region moved into the meridian frame, its walls given back in the
+        // caller's segment order.
+        let frame =
+            Frame::new(axis.origin, n, k.cross(n)).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let moved = moved_region(region, plane, &frame)?;
+        let mut made =
+            build(&moved, &frame, None, motion, *doc).map_err(|e| given_error(e, region))?;
+        given_walls(&mut made.faces.walls, region);
+        return Ok(made);
+    }
+    build(
+        region,
+        plane,
+        Some(Tilted {
+            origin: axis.origin,
+            axis: k,
+        }),
+        motion,
+        *doc,
+    )
+}
+
+/// An axis out of the region's plane: a point on it and its unit direction.
+#[derive(Debug, Clone, Copy)]
+struct Tilted {
+    origin: Point3,
+    axis: Vec3,
+}
+
+/// Each loop's turn as the region took it: the outer loop then the holes.
+fn turned_loops(region: &Region) -> Vec<bool> {
+    core::iter::once(region.outer_reversed())
+        .chain(region.holes_reversed().iter().copied())
+        .collect()
+}
+
+/// The walls of a region rebuilt from `region`'s own loops (each given as `region` holds it)
+/// back in the order `region` was given.
+fn given_walls(walls: &mut [Vec<Vec<FaceId>>], region: &Region) {
+    for (w, turned) in walls.iter_mut().zip(turned_loops(region)) {
+        if turned {
+            w.reverse();
+        }
+    }
+}
+
+/// A refusal naming a segment of the moved region, named in `region`'s given order.
+fn given_error(e: MakeError, region: &Region) -> MakeError {
+    let turned = turned_loops(region);
+    let fix = |at: SegmentRef| {
+        let l = match at.in_loop {
+            LoopId::Outer => 0,
+            LoopId::Hole(h) => h + 1,
+        };
+        let n = core::iter::once(region.outer())
+            .chain(region.holes())
+            .nth(l)
+            .map_or(0, |lp| lp.segments().len());
+        if turned.get(l).copied().unwrap_or(false) {
+            SegmentRef {
+                in_loop: at.in_loop,
+                segment: n - 1 - at.segment,
+            }
+        } else {
+            at
+        }
+    };
+    match e {
+        MakeError::Refused(Refusal::Screw(ScrewFault::Axis { at })) => {
+            refused(ScrewFault::Axis { at: fix(at) })
+        }
+        MakeError::Unsupported(Unsupported::Segment(at)) => {
+            MakeError::Unsupported(Unsupported::Segment(fix(at)))
+        }
+        e => e,
+    }
+}
+
+/// `region` of `plane` as a region of `to`, which shares its plane: each point moved rigidly.
+fn moved_region(region: &Region, plane: &Frame, to: &Frame) -> Result<Region, MakeError> {
+    let map = |p: Point2| {
+        let w = plane.origin() + *plane.x() * p.x + *plane.y() * p.y - to.origin();
+        Point2::new(w.dot(*to.x()), w.dot(*to.y()))
+    };
+    let carried = |l: usize, segs: &[Segment]| -> Result<Vec<Segment>, MakeError> {
+        segs.iter()
+            .enumerate()
+            .map(|(i, s)| {
+                Ok(match *s {
+                    Segment::Line { start, end } => Segment::line(map(start), map(end)),
+                    Segment::Arc {
+                        centre,
+                        start,
+                        end,
+                        sense,
+                    } => Segment::arc(map(centre), map(start), map(end), sense),
+                    Segment::Circle {
+                        centre,
+                        radius,
+                        sense,
+                    } => Segment::circle(map(centre), radius, sense),
+                    _ => {
+                        let in_loop = if l == 0 {
+                            LoopId::Outer
+                        } else {
+                            LoopId::Hole(l - 1)
+                        };
+                        return Err(MakeError::Unsupported(Unsupported::Segment(SegmentRef {
+                            in_loop,
+                            segment: i,
+                        })));
+                    }
+                })
+            })
+            .collect()
+    };
+    let outer = carried(0, region.outer().segments()).map_err(|e| given_error(e, region))?;
+    let holes = region
+        .holes()
+        .iter()
+        .enumerate()
+        .map(|(h, lp)| carried(h + 1, lp.segments()).map_err(|e| given_error(e, region)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Region::new(outer, holes, region.resolution())
+        .map_err(|_| MakeError::Defect(Defect::PlaneFrame))
+}
+
+/// The screw of a region placed in `frame`: about `frame`'s y axis, or across the helix.
+fn build(
+    region: &Region,
+    frame: &Frame,
+    tilt: Option<Tilted>,
+    motion: &Screw,
+    doc: Document,
+) -> Result<Made<ScrewFaces>, MakeError> {
+    let plan = Plan::new(region, frame, tilt, motion, doc)?;
     let mut build = Build {
         plan: &plan,
-        asm: Assembly::new(doc)?,
+        asm: Assembly::new(&doc)?,
         vertices: BTreeMap::new(),
         profiles: BTreeMap::new(),
         paths: BTreeMap::new(),
@@ -219,9 +446,17 @@ pub fn screw(
     let walls = build.walls()?;
     let start = build.cap(false)?;
     let end = build.cap(true)?;
+    let basis = plan.cap.map(|_| Basis::Sampled {
+        owed: Owed::HelixTilt,
+    });
     Ok(Made {
         body: build.asm.finish()?,
-        faces: ScrewFaces { start, end, walls },
+        faces: ScrewFaces {
+            start,
+            end,
+            walls,
+            basis,
+        },
     })
 }
 
@@ -280,6 +515,161 @@ struct Plan {
     /// turns breaks at.
     law_breaks: Vec<usize>,
     all_breaks: Vec<usize>,
+    /// For an axis out of the region's plane, the cap's plane at angle zero.
+    cap: Option<TiltCap>,
+}
+
+/// The start cap of a screw across the helix: the region's plane, its normal facing back
+/// along the turn.
+#[derive(Debug, Clone, Copy)]
+struct TiltCap {
+    origin: Point3,
+    x: Vec3,
+    normal: Vec3,
+}
+
+/// How many points of each segment the sampled checks of a tilted screw read.
+const TILT_SAMPLES: usize = 32;
+
+/// A tilted screw's checks: the radial direction at angle zero, whether the generators run
+/// with the loops, and the start cap.
+struct Across {
+    radial: Vec3,
+    along: bool,
+    cap: TiltCap,
+}
+
+/// The checks of a screw of `loops` (in `frame`'s plane) about the tilted axis (module docs).
+#[allow(clippy::too_many_arguments)]
+fn across(
+    loops: &[&scx_planar::Loop],
+    refs: &impl Fn(usize, usize) -> SegmentRef,
+    frame: &Frame,
+    tilt: Tilted,
+    pitch: f64,
+    turns: f64,
+    zone: f64,
+) -> Result<Across, MakeError> {
+    let total = TAU * turns;
+    let (o, k) = (tilt.origin, tilt.axis);
+    let n = *frame.z();
+    let lambda = pitch / TAU;
+    // The velocity across the plane, `t(p) . n = (p - o) . (n x k) + lambda k . n`: affine in
+    // the plane's coordinates, its range over a segment its reach along the gradient.
+    let g = n.cross(k);
+    let grad = Vec2::new(frame.x().dot(g), frame.y().dot(g));
+    let f0 = (frame.origin() - o).dot(g) + lambda * k.dot(n);
+    let (mut flo, mut fhi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (l, lp) in loops.iter().enumerate() {
+        for (i, s) in lp.segments().iter().enumerate() {
+            let (lo, hi) = reach_along(s, grad)
+                .ok_or_else(|| MakeError::Unsupported(Unsupported::Segment(refs(l, i))))?;
+            flo = flo.min(f0 + lo);
+            fhi = fhi.max(f0 + hi);
+        }
+    }
+    if !(fhi < -zone || flo > zone) {
+        return Err(refused(ScrewFault::Along));
+    }
+    let along = fhi < -zone;
+    // The samples: each point's offset from the axis and height along it.
+    let lift = |p: Point2| frame.origin() + *frame.x() * p.x + *frame.y() * p.y;
+    let split = |p: Point2| {
+        let w = lift(p) - o;
+        let h = w.dot(k);
+        (w - k * h, h)
+    };
+    let first = loops
+        .first()
+        .and_then(|lp| lp.segments().first())
+        .map(|s| split(s.point_at(0.0)).0)
+        .and_then(Vec3::normalized)
+        .ok_or_else(|| refused(ScrewFault::Axis { at: refs(0, 0) }))?
+        .as_vec();
+    let side = k.cross(first);
+    let (mut th_lo, mut th_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut a_lo, mut a_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut rho_max = 0.0_f64;
+    for (l, lp) in loops.iter().enumerate() {
+        for (i, s) in lp.segments().iter().enumerate() {
+            for j in 0..TILT_SAMPLES {
+                let (perp, h) = split(s.point_at(j as f64 / TILT_SAMPLES as f64));
+                if perp.length() <= zone {
+                    return Err(refused(ScrewFault::Axis { at: refs(l, i) }));
+                }
+                rho_max = rho_max.max(perp.length());
+                let theta = fmath::atan2(perp.dot(side), perp.dot(first));
+                th_lo = th_lo.min(theta);
+                th_hi = th_hi.max(theta);
+                let a = h - lambda * theta;
+                a_lo = a_lo.min(a);
+                a_hi = a_hi.max(a);
+            }
+        }
+    }
+    let span = th_hi - th_lo;
+    if span >= PI {
+        return Err(refused(ScrewFault::Around { span }));
+    }
+    if total * rho_max <= zone {
+        return Err(refused(ScrewFault::Turns { turns }));
+    }
+    // Two coils meet where a point's angle differs from another's by the turn and a whole turn:
+    // possible once the turn and the profile's span reach a whole turn.
+    let height = a_hi - a_lo;
+    if total + span >= TAU && height >= pitch.abs() - zone {
+        return Err(refused(ScrewFault::Coils { height, pitch }));
+    }
+    Ok(Across {
+        radial: first,
+        along,
+        cap: TiltCap {
+            origin: frame.origin(),
+            x: *frame.x(),
+            normal: if along { n } else { -n },
+        },
+    })
+}
+
+/// The least and greatest of `u . p` a segment reaches; `None` for a kind not swept here.
+fn reach_along(s: &Segment, u: Vec2) -> Option<(f64, f64)> {
+    let coord = |p: Point2| u.x * p.x + u.y * p.y;
+    let size = fmath::hypot(u.x, u.y);
+    match *s {
+        Segment::Line { start, end } => {
+            let (a, b) = (coord(start), coord(end));
+            Some((a.min(b), a.max(b)))
+        }
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let (first, last) = match sense {
+                Sense::Forward => (start, end),
+                Sense::Reversed => (end, start),
+            };
+            let r = 0.5 * (dist(first, centre) + dist(last, centre));
+            let a0 = fmath::atan2(first.y - centre.y, first.x - centre.x);
+            let sweep = ccw_sweep(first - centre, last - centre);
+            let hi_at = fmath::atan2(u.y, u.x);
+            let c = coord(centre);
+            let (mut lo, mut hi) = (coord(first).min(coord(last)), coord(first).max(coord(last)));
+            if within(hi_at, a0, sweep) {
+                hi = hi.max(c + r * size);
+            }
+            if within(hi_at + PI, a0, sweep) {
+                lo = lo.min(c - r * size);
+            }
+            Some((lo, hi))
+        }
+        Segment::Circle { centre, radius, .. } => {
+            let c = coord(centre);
+            Some((c - radius * size, c + radius * size))
+        }
+        _ => None,
+    }
 }
 
 /// The least and greatest of `x` (`dir` 0) or `y` (`dir` 1) a segment reaches; `None` for a
@@ -349,6 +739,7 @@ impl Plan {
     fn new(
         region: &Region,
         frame: &Frame,
+        tilt: Option<Tilted>,
         motion: &Screw,
         doc: Document,
     ) -> Result<Self, MakeError> {
@@ -412,43 +803,73 @@ impl Plan {
                 },
             }
         };
-        // Which side of the axis the region is on, how near and far it reaches, and its
-        // height along the axis.
-        let mut reaches = Vec::new();
-        let (mut h_lo, mut h_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for (l, lp) in loops.iter().enumerate() {
-            for (i, s) in lp.segments().iter().enumerate() {
-                let at = refs(l, i);
-                let unsupported = MakeError::Unsupported(Unsupported::Segment(at));
-                let x = reach(s, 0).ok_or_else(|| unsupported.clone())?;
-                let y = reach(s, 1).ok_or(unsupported)?;
-                h_lo = h_lo.min(y.0);
-                h_hi = h_hi.max(y.1);
-                reaches.push((at, x));
-            }
-        }
-        let far = reaches.iter().fold(f64::MIN, |m, (_, (_, hi))| m.max(*hi));
-        let side = if far > zone { 1.0 } else { -1.0 };
-        let mut rho_max = 0.0_f64;
-        for &(at, (lo, hi)) in &reaches {
-            let (near, out) = if side > 0.0 { (lo, hi) } else { (-hi, -lo) };
-            if near + least <= zone {
-                return Err(refused(ScrewFault::Axis { at }));
-            }
-            rho_max = rho_max.max(out);
-        }
         let total = TAU * turns;
-        if total * (rho_max + most) <= zone {
-            return Err(refused(ScrewFault::Turns { turns }));
-        }
-        let height = h_hi - h_lo;
-        if total >= TAU && height >= pitch.abs() - zone {
-            return Err(refused(ScrewFault::Coils { height, pitch }));
-        }
-
-        let origin = frame.origin();
-        let axis = *frame.y();
-        let radial = *frame.x() * side;
+        let lift = |p: Point2| frame.origin() + *frame.x() * p.x + *frame.y() * p.y;
+        let (origin, axis, radial, along, cap) = if let Some(t) = tilt {
+            if !law.is_empty() {
+                return Err(refused(ScrewFault::LawAcross));
+            }
+            let a = across(&loops, &refs, frame, t, pitch, turns, zone)?;
+            (t.origin, t.axis, a.radial, a.along, Some(a.cap))
+        } else {
+            // Which side of the axis the region is on, how near and far it reaches, and its
+            // height along the axis.
+            let mut reaches = Vec::new();
+            let (mut h_lo, mut h_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for (l, lp) in loops.iter().enumerate() {
+                for (i, s) in lp.segments().iter().enumerate() {
+                    let at = refs(l, i);
+                    let unsupported = MakeError::Unsupported(Unsupported::Segment(at));
+                    let x = reach(s, 0).ok_or_else(|| unsupported.clone())?;
+                    let y = reach(s, 1).ok_or(unsupported)?;
+                    h_lo = h_lo.min(y.0);
+                    h_hi = h_hi.max(y.1);
+                    reaches.push((at, x));
+                }
+            }
+            let far = reaches.iter().fold(f64::MIN, |m, (_, (_, hi))| m.max(*hi));
+            let side = if far > zone { 1.0 } else { -1.0 };
+            let mut rho_max = 0.0_f64;
+            for &(at, (lo, hi)) in &reaches {
+                let (near, out) = if side > 0.0 { (lo, hi) } else { (-hi, -lo) };
+                if near + least <= zone {
+                    return Err(refused(ScrewFault::Axis { at }));
+                }
+                rho_max = rho_max.max(out);
+            }
+            if total * (rho_max + most) <= zone {
+                return Err(refused(ScrewFault::Turns { turns }));
+            }
+            let height = h_hi - h_lo;
+            if total >= TAU && height >= pitch.abs() - zone {
+                return Err(refused(ScrewFault::Coils { height, pitch }));
+            }
+            (
+                frame.origin(),
+                *frame.y(),
+                *frame.x() * side,
+                side > 0.0,
+                None,
+            )
+        };
+        // A line's wall is a cylinder where the line runs along the axis: in a meridian plane,
+        // its ends at one radius; across the helix, its direction along the axis.
+        let side = if along { 1.0 } else { -1.0 };
+        let axial = |p: Point2, q: Point2| -> Option<(f64, Sense)> {
+            let sense = |up: bool| if up { Sense::Forward } else { Sense::Reversed };
+            if tilt.is_none() {
+                let (rp, rq) = (side * p.x, side * q.x);
+                return ((rp - rq).abs() <= zone).then(|| (0.5 * (rp + rq), sense(q.y > p.y)));
+            }
+            let (a, b) = (lift(p), lift(q));
+            let d = b - a;
+            let dk = d.dot(axis);
+            let rho = |x: Point3| {
+                let w = x - origin;
+                (w - axis * w.dot(axis)).length()
+            };
+            ((d - axis * dk).length() <= zone).then(|| (0.5 * (rho(a) + rho(b)), sense(dk > 0.0)))
+        };
         let law = if law.is_empty() {
             None
         } else {
@@ -469,7 +890,6 @@ impl Plan {
         // The walls, in the order the generators run: the loop's own on the `+x` side, the
         // other way round (each segment reversed) on the `-x` side, so the front of the
         // sweep faces away from the solid either way.
-        let lift = |p: Point2| origin + *frame.x() * p.x + axis * p.y;
         let mut plans = Vec::with_capacity(loops.len());
         let mut given = Vec::with_capacity(loops.len());
         for (l, lp) in loops.iter().enumerate() {
@@ -483,7 +903,7 @@ impl Plan {
                     .segments()
                     .get(i)
                     .ok_or(MakeError::Defect(Defect::Interval))?;
-                out.push(wall(s, at, side, zone, frame, &lift)?);
+                out.push(wall(s, at, along, frame, &lift, &axial)?);
                 idx.push(at.segment);
             }
             plans.push(out);
@@ -536,6 +956,7 @@ impl Plan {
             walls,
             law_breaks: law_set.into_iter().collect(),
             all_breaks: all_set.into_iter().collect(),
+            cap,
         })
     }
 
@@ -561,6 +982,13 @@ impl Plan {
             turned += (e * c + k.cross(e) * s) * l.offset(t);
         }
         self.origin + k * (z + self.lambda * t) + turned
+    }
+
+    /// `v` turned by the angle `t` about the axis.
+    fn turn(&self, v: Vec3, t: f64) -> Vec3 {
+        let k = self.axis;
+        let (s, c) = fmath::sin_cos(t);
+        v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
     }
 
     /// The radial direction at the angle `t`.
@@ -626,31 +1054,22 @@ impl Plan {
     }
 }
 
-/// Segment `s`'s wall, its generator run along the loop on the `+x` side (`side > 0`) and
-/// against it on the `-x` side.
+/// Segment `s`'s wall, its generator run along the loop (`along`, the `+x` side of a meridian
+/// plane) or against it; `axial` gives a line's cylinder from its ends as the generator runs.
 fn wall(
     s: &Segment,
     at: SegmentRef,
-    side: f64,
-    zone: f64,
+    along: bool,
     frame: &Frame,
     lift: &impl Fn(Point2) -> Point3,
+    axial: &impl Fn(Point2, Point2) -> Option<(f64, Sense)>,
 ) -> Result<WallPlan, MakeError> {
-    let along = side > 0.0;
     let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
     match *s {
         Segment::Line { start, end } => {
             let (p, q) = if along { (start, end) } else { (end, start) };
             let (a, b) = (lift(p), lift(q));
-            let (rp, rq) = (side * p.x, side * q.x);
-            let axial = ((rp - rq).abs() <= zone).then(|| {
-                let sense = if q.y > p.y {
-                    Sense::Forward
-                } else {
-                    Sense::Reversed
-                };
-                (0.5 * (rp + rq), sense)
-            });
+            let axial = axial(p, q);
             Ok(WallPlan {
                 generator: Curve::Line(Line::new(a, b - a)?),
                 range: unit,
@@ -977,14 +1396,22 @@ impl Build<'_, '_> {
         } else {
             0
         };
-        let radial = plan.radial_at(plan.station(i)?);
-        let normal = if end {
-            plan.axis.cross(radial)
+        let t = plan.station(i)?;
+        let frame = if let Some(cap) = plan.cap {
+            // Across the helix: the region's plane carried by the motion (the law moves it
+            // without turning it).
+            let normal = plan.turn(cap.normal, t) * if end { -1.0 } else { 1.0 };
+            Frame::new(plan.place(cap.origin, t), normal, plan.turn(cap.x, t))
         } else {
-            radial.cross(plan.axis)
-        };
-        let frame =
-            Frame::new(plan.origin, normal, radial).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+            let radial = plan.radial_at(t);
+            let normal = if end {
+                plan.axis.cross(radial)
+            } else {
+                radial.cross(plan.axis)
+            };
+            Frame::new(plan.origin, normal, radial)
+        }
+        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
         // Seen from the start cap's front the half-plane's `(rho, h)` turn
         // counter-clockwise, so its loops run with the generators; the end cap's against.
         let mut loops = Vec::with_capacity(plan.loops.len());

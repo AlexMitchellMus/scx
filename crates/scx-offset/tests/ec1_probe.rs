@@ -776,17 +776,29 @@ fn screw_of_a_profile_beside_and_across_the_axis() {
         polygon(&[[2.0, 0.0], [3.0, 0.0], [3.0, 1.0], [2.0, 1.0]]),
         vec![],
     );
-    let m = scx_make::screw(&beside, &Frame::WORLD, &motion, &doc())
-        .map(|m| m.body)
-        .map_err(|e| format!("{e:?}"));
+    let m = scx_make::screw(
+        &beside,
+        &Frame::WORLD,
+        scx_make::ScrewAxis::of(&Frame::WORLD),
+        &motion,
+        &doc(),
+    )
+    .map(|m| m.body)
+    .map_err(|e| format!("{e:?}"));
     truth(&m, 15.0 * PI, 1e-9);
     let across = region(
         polygon(&[[-1.0, 0.0], [1.0, 0.0], [1.0, 1.0], [-1.0, 1.0]]),
         vec![],
     );
-    let m = scx_make::screw(&across, &Frame::WORLD, &motion, &doc())
-        .map(|m| m.body)
-        .map_err(|e| format!("{e:?}"));
+    let m = scx_make::screw(
+        &across,
+        &Frame::WORLD,
+        scx_make::ScrewAxis::of(&Frame::WORLD),
+        &motion,
+        &doc(),
+    )
+    .map(|m| m.body)
+    .map_err(|e| format!("{e:?}"));
     refused(&m, "Axis");
 }
 
@@ -821,7 +833,9 @@ fn coiled_wire_cut_from_a_shaft_end() {
             law: vec![],
             walls: Walls::Pieces,
         };
-        let tube = scx_make::screw(&reg, &f, &motion, &doc()).unwrap().body;
+        let tube = scx_make::screw(&reg, &f, scx_make::ScrewAxis::of(&f), &motion, &doc())
+            .unwrap()
+            .body;
         truth(&Ok(tube.clone()), want, 1e-9);
         let cut = run(&shaft, &tube, BooleanOp::Subtract);
         if yc0 == -9.5 {

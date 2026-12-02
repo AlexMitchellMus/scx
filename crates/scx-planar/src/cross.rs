@@ -1713,7 +1713,9 @@ impl Job<'_> {
             self.linear_root(p, *c0, *c1, first, events);
             return Ok(());
         }
-        let mut cur = self.narrow(p, first, budget, stop)?.unwrap_or_else(|| p.clone());
+        let mut cur = self
+            .narrow(p, first, budget, stop)?
+            .unwrap_or_else(|| p.clone());
         let mut extra = 0;
         loop {
             // The implicit curve's range certainly excludes the whole piece, so the root too:

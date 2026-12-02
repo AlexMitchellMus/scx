@@ -12,13 +12,13 @@ construct_rounds_tests.rs::a_dimensioned_radius_is_seeded_with_nothing_given|ski
 construct_rounds_tests.rs::a_dimensioned_radius_is_seeded|skipped-D|pin internals (the seed's radius table); scx's Diameter is a Radius of half the value, eliminated as known
 construct_rounds_tests.rs::an_axis_aligned_line_angle_turned_half_a_turn_is_built_along_it|skipped-D|pin internals (seed_of) or seed statistics
 construct_rounds_tests.rs::every_point_of_every_family_is_constructed|skipped-D|pin internals (seed_of) or seed statistics
-construct_rounds_tests.rs::hostile_lines_and_rounds_neither_panic_nor_change_the_report|unsupported|constraint kind missing: Parallel, Perpendicular, Tangent, Equal, Concentric, Radius, Diameter, Angle, LineAngle, PointLineDistance, SlotOverallLength
+construct_rounds_tests.rs::hostile_lines_and_rounds_neither_panic_nor_change_the_report|skipped-D|pin internals (seed on hostile inputs); scx-sketch has every kind it uses since PT26c (LineAngle, SlotOverallLength as SlotLength)
 construct_rounds_tests.rs::rounds_and_tangents_keep_their_sides_on_dimension_edits|unsupported|feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 construct_rounds_tests.rs::rounds_and_tangents_without_the_seed|unsupported|feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 construct_rounds_tests.rs::seed_differential_on_every_family|unsupported|feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 construct_rounds_tests.rs::seed_on_lines_and_rounds_is_independent_of_constraint_order|skipped-D|pin internals (seed_of) or seed statistics
 construct_rounds_tests.rs::solved_members_stay_put|unsupported|feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
-construct_rounds_tests.rs::the_touch_point_comes_from_the_point_on_curve_index|unsupported|constraint kind missing: Tangent, Radius, LineAngle ; curve kind: Circle
+construct_rounds_tests.rs::the_touch_point_comes_from_the_point_on_curve_index|skipped-D|pin internals (seed and its point-on-curve index); scx-sketch has LineAngle since PT26c
 construct_tests.rs::a_drag_builds_no_graph_for_a_floating_part_it_does_not_reach|skipped-D|pin internals (crate::) or seed statistics
 construct_tests.rs::a_floated_pose_anchors_nothing|skipped-D|pin internals (seed_of) or seed statistics
 construct_tests.rs::conflicting_readings_of_one_pair_do_not_depend_on_order|skipped-D|pin internals (bracket_chain) or seed statistics
@@ -168,7 +168,7 @@ tests.rs::hostile_values_rejected|unsupported|constraint kind missing: Radius ; 
 tests.rs::links_update_in_place_rebuild_and_break|skipped-D|pin internals (crate::) or seed statistics
 tests.rs::merging_adjacent_regions|unsupported|feature missing: merge_regions and enclosed_gaps (sketch semantics over Profile, not ported, 79 SK3d as built 40.2 item 5)
 tests.rs::near_overlaps_that_are_not_one_path_keep_their_regions|unsupported|curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve)
-tests.rs::pattern_checks_do_not_search_ids_per_reference|unsupported|constraint kind missing: PatternRadius ; curve kind: Circle
+tests.rs::pattern_checks_do_not_search_ids_per_reference|skipped-D|the application's sketch pattern record and its id checks, outside scx-sketch; PatternRadius is EqualRadius
 tests.rs::pattern_upkeep_does_not_search_ids_per_copy|skipped-D|pin internals (ID_SEARCHES counter) or seed statistics
 tests.rs::profile_with_arcs_and_construction_ignored|unsupported|profile detection: not yet replayed through find_profiles (SK11)
 tests.rs::profiles_ignore_near_zero_arcs_left_by_a_split_at_a_touching_line|unsupported|profile detection: not yet replayed through find_profiles (SK11)
