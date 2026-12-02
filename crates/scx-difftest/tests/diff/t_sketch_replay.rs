@@ -39,7 +39,10 @@
 use std::fmt::Write as _;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
 use scx_num::units::Resolution;
+use scx_num::vector3d::Point3;
+use scx_sketch::pierce::pierce_point;
 use scx_sketch::rank::analyze;
 use scx_sketch::{
     CircleVar, Constraint, ConstraintId, Contact, Objective, PointVar, Prepare, Side, SolveError,
@@ -101,6 +104,10 @@ enum C {
     Perp(usize, usize),
     /// The turn from one line to another, the pin's `flip` adding a half turn.
     Ang(usize, usize, f64, bool),
+    /// A point of this sketch held where the other sketch's curve (the scene's world
+    /// polyline of that index) crosses this sketch's plane, the XY plane (the pin's
+    /// `Pierce`): placed there before the solve and locked, adding no rows of its own.
+    Pierce(usize, usize),
 }
 
 /// How two circles lie for an edge distance (the pin's `TwoCircles`).
@@ -139,6 +146,8 @@ struct Scene {
     lines: Vec<(usize, usize)>,
     circles: Vec<(usize, f64)>,
     cons: Vec<C>,
+    /// World polylines (of another sketch) that `C::Pierce` pierces.
+    worlds: Vec<World>,
 }
 
 impl Scene {
@@ -148,7 +157,12 @@ impl Scene {
             lines: Vec::new(),
             circles: Vec::new(),
             cons: Vec::new(),
+            worlds: Vec::new(),
         }
+    }
+    fn world(&mut self, w: &[(f64, f64, f64)]) -> usize {
+        self.worlds.push(w.to_vec());
+        self.worlds.len() - 1
     }
     fn circle(&mut self, centre: usize, r: f64) -> usize {
         self.circles.push((centre, r));
@@ -228,9 +242,14 @@ fn want_ok(dof: usize) -> Want {
     }
 }
 
+/// A polyline of another sketch's curve in world coordinates (a Pierce's curve).
+type World = Vec<(f64, f64, f64)>;
+
 #[derive(Default, Clone)]
 struct Step {
     edit: Vec<(usize, f64)>,
+    /// World polylines replaced before the step (the other sketch's curve moved).
+    reworld: Vec<(usize, World)>,
     add: Vec<C>,
     hold: Vec<(usize, f64, f64)>,
     cancel: bool,
@@ -341,7 +360,7 @@ fn residuals(s: &Scene, c: C, v: &[f64]) -> Vec<f64> {
                 ((p(b).0 - p(a).0) * dx + (p(b).1 - p(a).1) * dy) / len,
             ]
         }
-        C::Fix(_) => vec![],
+        C::Fix(_) | C::Pierce(..) => vec![],
         C::Dist(a, b, d) => {
             let n = (p(b).0 - p(a).0).hypot(p(b).1 - p(a).1);
             vec![n - d]
@@ -455,7 +474,7 @@ fn build(
     let mut fixed = vec![false; s.pts.len()];
     fixed[0] = true;
     for c in &s.cons {
-        if let C::Fix(p) = c {
+        if let C::Fix(p) | C::Pierce(p, _) = c {
             fixed[*p] = true;
         }
     }
@@ -531,7 +550,7 @@ fn build(
                     b,
                 }]
             }
-            C::Fix(_) => vec![],
+            C::Fix(_) | C::Pierce(..) => vec![],
             C::Dist(a, b, d) => {
                 // A distance between two points held level (plumb) is a distance along that
                 // axis, and the pin keeps its side through zero (`keep_sides_at_zero`): where
@@ -914,8 +933,39 @@ fn run_case(c: &Case) -> Row {
             scene.cons[ci] = scene.cons[ci].with_value(v);
         }
         scene.cons.extend(st.add.iter().copied());
+        for (w, pts) in &st.reworld {
+            scene.worlds[*w].clone_from(pts);
+        }
         let before = vals.clone();
         let mut held = Vec::new();
+        // The pierced points, placed at the crossings before the solve (the pin's
+        // `place_pierced_points`); a curve that never crosses is refused naming the
+        // constraint (the pin's `add_constraint` check).
+        let mut unpierced = Vec::new();
+        for (ci, cn) in scene.cons.iter().enumerate() {
+            if let C::Pierce(p, w) = *cn {
+                let world: Vec<Point3> = scene.worlds[w]
+                    .iter()
+                    .map(|&(x, y, z)| Point3::new(x, y, z))
+                    .collect();
+                match pierce_point(&Frame::WORLD, &world) {
+                    Ok(at) => {
+                        vals[2 * p] = at.x;
+                        vals[2 * p + 1] = at.y;
+                    }
+                    Err(e) => unpierced.push((ci, e)),
+                }
+            }
+        }
+        if let Some(&(ci, e)) = unpierced.first() {
+            if st.want.fails {
+                refused_named = Some(unpierced.iter().map(|u| u.0).collect());
+            } else {
+                diffs.push(format!("step {si}: pierce {ci} refused: {e}"));
+            }
+            vals = before;
+            continue;
+        }
         for &(p, x, y) in &st.hold {
             vals[2 * p] = x;
             vals[2 * p + 1] = y;
@@ -2202,6 +2252,7 @@ fn cases() -> Vec<Case> {
     edge_cases(&mut out);
     angle_cases(&mut out);
     tangent_cases(&mut out);
+    pierce_cases(&mut out);
     out
 }
 
@@ -3097,6 +3148,15 @@ fn rows() -> Vec<Row> {
     let mut rows: Vec<Row> = cases().iter().map(run_case).collect();
     rows.push(cluster_pinned_row());
     rows.extend(profile_rows());
+    rows.extend(
+        crate::t_sketch_wire::rows()
+            .into_iter()
+            .map(|(key, outcome, detail)| Row {
+                key,
+                outcome,
+                detail,
+            }),
+    );
     for l in LISTED.lines() {
         let l = l.trim();
         if l.is_empty() || l.starts_with('#') {
@@ -3177,6 +3237,70 @@ fn sketch_replay() {
 #[test]
 fn sketch_replay_is_deterministic() {
     assert_eq!(render(&rows()), render(&rows()));
+}
+
+/// Pierce scenes (PT26b): a point held where another sketch's curve crosses this plane.
+fn pierce_cases(out: &mut Vec<Case>) {
+    use Basis::Truth;
+    // tests.rs ---------------------------------------------------------------------------------
+    {
+        // A line on the XZ plane crossing the XY plane at (5, 0, 0).
+        let mut s = Scene::new();
+        let p = s.pt(20.0, 20.0);
+        let w = s.world(&[(5.0, 0.0, -5.0), (5.0, 0.0, 5.0)]);
+        s.add(C::Pierce(p, w));
+        out.push(case(
+            "tests.rs::a_pierce_constraint_holds_its_point_where_the_other_sketches_curve_crosses_this_plane",
+            Truth,
+            s,
+            vec![step(Want {
+                at: vec![at_tol(p, 5.0, 0.0, 1e-9)],
+                ..want_ok(0)
+            })],
+        ));
+    }
+    {
+        // A line on the XZ plane staying above the XY plane: refused, naming the pierce.
+        let mut s = Scene::new();
+        let p = s.pt(20.0, 20.0);
+        let w = s.world(&[(5.0, 0.0, 1.0), (5.0, 0.0, 5.0)]);
+        s.add(C::Pierce(p, w));
+        out.push(case(
+            "tests.rs::a_pierce_constraint_whose_curve_never_crosses_the_plane_is_refused",
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        // The other sketch's line moves from x = 5 to x = 7: the point follows.
+        let mut s = Scene::new();
+        let p = s.pt(20.0, 20.0);
+        let w = s.world(&[(5.0, 0.0, -5.0), (5.0, 0.0, 5.0)]);
+        s.add(C::Pierce(p, w));
+        out.push(case(
+            "tests.rs::a_pierced_point_follows_the_curve_of_the_other_sketch",
+            Truth,
+            s,
+            vec![
+                step(Want {
+                    at: vec![at_tol(p, 5.0, 0.0, 1e-9)],
+                    ..want_ok(0)
+                }),
+                Step {
+                    reworld: vec![(w, vec![(7.0, 0.0, -5.0), (7.0, 0.0, 5.0)])],
+                    want: Want {
+                        at: vec![at_tol(p, 7.0, 0.0, 1e-9)],
+                        ..want_ok(0)
+                    },
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
 }
 
 /// Parallel, perpendicular and angle scenes (SK10c).
@@ -3362,6 +3486,12 @@ enum Piece {
     Arc(usize, usize, usize),
     /// The whole circle of that index, counter-clockwise.
     Circle(usize),
+    /// The cubic Bézier over those four points (the pin's degree-3 control spline of four
+    /// points, one span).
+    Cubic([usize; 4]),
+    /// The closed (periodic) cubic B-spline over `count` points from the first, as
+    /// [`scx_planar::spline::control_beziers`] puts it in spans.
+    ClosedControl(usize, usize),
 }
 
 /// What a profile test asserts of the regions found.
@@ -3372,6 +3502,8 @@ struct ProfileWant {
     outer_pieces: Option<usize>,
     /// The number of holes of the first profile.
     holes: Option<usize>,
+    /// The sum of the areas, with a tolerance.
+    total: Option<(f64, f64)>,
 }
 
 struct ProfileCase {
@@ -3388,20 +3520,67 @@ fn profile_segments(c: &ProfileCase, v: &[f64]) -> Vec<Segment> {
         let (x, y) = pos(v, i);
         Point2::new(x, y)
     };
-    c.pieces
-        .iter()
-        .map(|p| match *p {
-            Piece::Line(l) => Segment::line(pt(c.scene.lines[l].0), pt(c.scene.lines[l].1)),
-            Piece::Arc(k, a, b) => {
-                Segment::arc(pt(c.scene.circles[k].0), pt(a), pt(b), Sense::Forward)
+    let mut out = Vec::new();
+    for p in &c.pieces {
+        match *p {
+            Piece::Line(l) => {
+                out.push(Segment::line(
+                    pt(c.scene.lines[l].0),
+                    pt(c.scene.lines[l].1),
+                ));
             }
-            Piece::Circle(k) => Segment::circle(
+            Piece::Arc(k, a, b) => {
+                out.push(Segment::arc(
+                    pt(c.scene.circles[k].0),
+                    pt(a),
+                    pt(b),
+                    Sense::Forward,
+                ));
+            }
+            Piece::Circle(k) => out.push(Segment::circle(
                 pt(c.scene.circles[k].0),
                 v[2 * c.scene.pts.len() + k],
                 Sense::Forward,
-            ),
+            )),
+            Piece::Cubic([a, b, cc, d]) => out.push(Segment::cubic(pt(a), pt(b), pt(cc), pt(d))),
+            Piece::ClosedControl(first, n) => {
+                let controls: Vec<Point2> = (first..first + n).map(pt).collect();
+                out.extend(
+                    closed_cubics(&controls)
+                        .into_iter()
+                        .map(|[a, b, cc, d]| Segment::cubic(a, b, cc, d)),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// The spans of the closed cubic B-spline over `controls`, as Bézier controls.
+fn closed_cubics(controls: &[Point2]) -> Vec<[Point2; 4]> {
+    scx_planar::spline::control_beziers(controls, 3, scx_planar::spline::Closure::Closed)
+        .map(|spans| {
+            spans
+                .iter()
+                .filter_map(|b| <[Point2; 4]>::try_from(b.controls()).ok())
+                .collect()
         })
-        .collect()
+        .unwrap_or_default()
+}
+
+/// The signed area term `(x dy - y dx) / 2` of the cubic Bézier `p`, integrated in closed
+/// form: `(6 p0×p1 + 3 p0×p2 + p0×p3 + 3 p1×p2 + 3 p1×p3 + 6 p2×p3) / 20`. A loop's area is
+/// the sum over its pieces (a line `p×q / 2`).
+fn bezier_term(p: [(f64, f64); 4]) -> f64 {
+    let x = |a: (f64, f64), b: (f64, f64)| a.0 * b.1 - a.1 * b.0;
+    let [p0, p1, p2, p3] = p;
+    (6.0 * x(p0, p1)
+        + 3.0 * x(p0, p2)
+        + x(p0, p3)
+        + 3.0 * x(p1, p2)
+        + 3.0 * x(p1, p3)
+        + 6.0 * x(p2, p3))
+        / 20.0
 }
 
 /// Solves the scene with `scx-sketch`, finds the profiles of the solved curves, and compares.
@@ -3461,6 +3640,12 @@ fn run_profile_case(c: &ProfileCase) -> Row {
             }
         }
     }
+    if let Some((t, tol)) = c.want.total {
+        let sum: f64 = got.iter().sum();
+        if (sum - t).abs() > tol {
+            diffs.push(format!("areas sum to {sum}, wanted {t} within {tol:e}"));
+        }
+    }
     if let (Some(n), Some(p)) = (c.want.outer_pieces, found.first())
         && p.outer_pieces.len() != n
     {
@@ -3486,6 +3671,7 @@ fn run_profile_case(c: &ProfileCase) -> Row {
 
 fn plain(areas: &[(f64, f64)]) -> ProfileWant {
     ProfileWant {
+        total: None,
         areas: areas.to_vec(),
         outer_pieces: None,
         holes: None,
@@ -3712,6 +3898,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             pieces,
             resolution: 1e-4,
             want: ProfileWant {
+                total: None,
                 areas: vec![(end_plate_area(), 1e-6)],
                 outer_pieces: Some(10),
                 holes: Some(0),
@@ -3744,6 +3931,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             pieces,
             resolution: 3e-4,
             want: ProfileWant {
+                total: None,
                 areas: vec![(end_plate_area(), 1e-3)],
                 outer_pieces: Some(10),
                 holes: Some(0),
@@ -3773,6 +3961,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             pieces,
             resolution: 1e-7,
             want: ProfileWant {
+                total: None,
                 areas: vec![(area, 1e-6)],
                 outer_pieces: Some(n),
                 holes: Some(0),
@@ -3820,6 +4009,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             ],
             resolution: 1e-4,
             want: ProfileWant {
+                total: None,
                 areas,
                 outer_pieces: None,
                 holes: None,
@@ -3862,13 +4052,207 @@ fn profile_cases() -> Vec<ProfileCase> {
             pieces,
             resolution: 1e-4,
             want: ProfileWant {
+                total: None,
                 areas,
                 outer_pieces: None,
                 holes: None,
             },
         });
     }
+    general_profile_cases(&mut out);
     out
+}
+
+/// The bump `(0,0) (0,h) (w,h) (w,0)` above a level `k` over its base: `x' = 6w u`,
+/// `y = 3h u` with `u = t(1-t)`, the area integrated in closed form between the roots of
+/// `3h u = k`.
+fn bump_cap(w: f64, h: f64, k: f64) -> f64 {
+    let disc = (1.0 - 4.0 * k / (3.0 * h)).sqrt();
+    let (t1, t2) = (0.5 * (1.0 - disc), 0.5 * (1.0 + disc));
+    let iu = |t: f64| t * t / 2.0 - t * t * t / 3.0;
+    let iu2 = |t: f64| t * t * t / 3.0 - t * t * t * t / 2.0 + t * t * t * t * t / 5.0;
+    18.0 * h * w * (iu2(t2) - iu2(t1)) - 6.0 * w * k * (iu(t2) - iu(t1))
+}
+
+/// Adds the cubic over `controls` to the scene; its piece.
+fn cubic_piece(s: &mut Scene, controls: [(f64, f64); 4]) -> Piece {
+    Piece::Cubic(controls.map(|(x, y)| s.pt(x, y)))
+}
+
+/// The pin's profile tests over cubics (PT26b): `find_profiles` cuts them as chords and puts
+/// the exact curve back; the areas are closed forms (Green's theorem over the Béziers).
+fn general_profile_cases(out: &mut Vec<ProfileCase>) {
+    use std::f64::consts::PI;
+    // Three cubics with the same ends: an arch of height 3, one of height 2 under it, and a
+    // dip of depth 3 back.
+    {
+        let mut s = Scene::new();
+        let a = [(0.0, 0.0), (0.0, 3.0), (3.0, 3.0), (3.0, 0.0)];
+        let b = [(3.0, 0.0), (3.0, -3.0), (0.0, -3.0), (0.0, 0.0)];
+        let c = [(0.0, 0.0), (0.0, 2.0), (3.0, 2.0), (3.0, 0.0)];
+        let pieces = vec![
+            cubic_piece(&mut s, a),
+            cubic_piece(&mut s, b),
+            cubic_piece(&mut s, c),
+        ];
+        let mut areas = [
+            (bezier_term(a) - bezier_term(c)).abs(),
+            (bezier_term(c) + bezier_term(b)).abs(),
+        ];
+        areas.sort_by(f64::total_cmp);
+        out.push(ProfileCase {
+            key: "profiles.rs::cubic_boundaries_with_the_same_ends_keep_their_distinct_regions",
+            scene: s,
+            pieces,
+            resolution: 1e-7,
+            want: plain(&areas.map(|a| (a, 1e-9))),
+        });
+    }
+    // The pin's `cubic_lens` (an SVG outline in pixels, y down), drawn twice: the copy the
+    // same way or reversed, and moved 10 right or not.
+    let lens = |reversed: bool| {
+        let scale = 25.4 / 96.0;
+        let mut spans = [
+            [(0.0, 0.0), (0.0, 5.0), (12.0, 4.0), (11.0, -1.0)],
+            [(11.0, -1.0), (10.0, -6.0), (-1.0, -5.0), (0.0, 0.0)],
+        ]
+        .map(|c| c.map(|(x, y): (f64, f64)| (x * scale, -y * scale)));
+        if reversed {
+            for c in &mut spans {
+                c.reverse();
+            }
+        }
+        spans
+    };
+    let lens_area = (bezier_term(lens(false)[0]) + bezier_term(lens(false)[1])).abs();
+    for (key, reversed, shift) in [
+        (
+            "profiles.rs::duplicate_cubic_outlines_keep_the_profile_and_source_curves#reversed",
+            true,
+            0.0,
+        ),
+        (
+            "profiles.rs::duplicate_cubic_outlines_keep_the_profile_and_source_curves#same_way",
+            false,
+            0.0,
+        ),
+        (
+            "profiles.rs::moving_a_duplicate_cubic_outline_updates_cached_profiles",
+            true,
+            10.0,
+        ),
+    ] {
+        let mut s = Scene::new();
+        let mut pieces: Vec<Piece> = lens(false)
+            .into_iter()
+            .map(|c| cubic_piece(&mut s, c))
+            .collect();
+        for c in lens(reversed) {
+            pieces.push(cubic_piece(&mut s, c.map(|(x, y)| (x + shift, y))));
+        }
+        let areas: Vec<(f64, f64)> = vec![(lens_area, 1e-12); if shift == 0.0 { 1 } else { 2 }];
+        out.push(ProfileCase {
+            key,
+            scene: s,
+            pieces,
+            resolution: 1e-7,
+            want: plain(&areas),
+        });
+    }
+    // An arch of height 6 over a line, cut or not by a line at 0.1 inside its end chords.
+    for cut in [false, true] {
+        let mut s = Scene::new();
+        let arch = cubic_piece(&mut s, [(0.0, 0.0), (0.0, 6.0), (10.0, 6.0), (10.0, 0.0)]);
+        let (a, b) = (s.pt(10.0, 0.0), s.pt(0.0, 0.0));
+        let mut pieces = vec![arch, Piece::Line(s.line(a, b))];
+        let whole = 0.6 * 10.0 * 6.0;
+        let mut areas = vec![(whole, 1e-9)];
+        if cut {
+            let (c, d) = (s.pt(-1.0, 0.1), s.pt(11.0, 0.1));
+            pieces.push(Piece::Line(s.line(c, d)));
+            let top = bump_cap(10.0, 6.0, 0.1);
+            areas = vec![(whole - top, 1e-9), (top, 1e-9)];
+            areas.sort_by(|x, y| x.0.total_cmp(&y.0));
+        }
+        out.push(ProfileCase {
+            key: if cut {
+                "profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them#cut"
+            } else {
+                "profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them#whole"
+            },
+            scene: s,
+            pieces,
+            resolution: 1e-7,
+            want: plain(&areas),
+        });
+    }
+    // A cubic across a circle of radius 5: the two parts are the disc.
+    {
+        let mut s = Scene::new();
+        let o = s.pt(0.0, 0.0);
+        let k = s.circle(o, 5.0);
+        let spline = cubic_piece(&mut s, [(0.5, -8.0), (6.0, -3.0), (6.5, 3.5), (1.0, 8.0)]);
+        out.push(ProfileCase {
+            key: "profiles.rs::a_spline_crossing_a_circle_keeps_its_exact_curve_to_the_crossings",
+            scene: s,
+            pieces: vec![Piece::Circle(k), spline],
+            resolution: 1e-7,
+            want: ProfileWant {
+                areas: vec![(0.0, f64::INFINITY); 2],
+                outer_pieces: Some(2),
+                holes: None,
+                total: Some((25.0 * PI, 1e-6)),
+            },
+        });
+    }
+    // A closed cubic B-spline over twelve points of the ellipse 30 by 10, cut by a line
+    // 0.004 under the top of its 24-per-span polyline: the cap and the rest are the hull.
+    {
+        let mut s = Scene::new();
+        let ring: Vec<Point2> = (0..12)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 12.0;
+                Point2::new(30.0 * a.cos(), 10.0 * a.sin())
+            })
+            .collect();
+        let first = s.pts.len();
+        for q in &ring {
+            s.pt(q.x, q.y);
+        }
+        let spans = closed_cubics(&ring);
+        let hull: f64 = spans
+            .iter()
+            .map(|c| bezier_term(c.map(|q| (q.x, q.y))))
+            .sum::<f64>()
+            .abs();
+        let top = spans
+            .iter()
+            .flat_map(|&[a, b, c, d]| {
+                (0..=24).map(move |i| {
+                    let t = f64::from(i) / 24.0;
+                    let u = 1.0 - t;
+                    u * u * u * a.y
+                        + 3.0 * u * u * t * b.y
+                        + 3.0 * u * t * t * c.y
+                        + t * t * t * d.y
+                })
+            })
+            .fold(f64::MIN, f64::max);
+        let (a, b) = (s.pt(-40.0, top - 0.004), s.pt(40.0, top - 0.004));
+        let cut = s.line(a, b);
+        out.push(ProfileCase {
+            key: "profiles.rs::a_line_crossing_a_spline_at_a_shallow_angle_keeps_the_exact_curve",
+            scene: s,
+            pieces: vec![Piece::ClosedControl(first, 12), Piece::Line(cut)],
+            resolution: 1e-7,
+            want: ProfileWant {
+                areas: vec![(0.0, f64::INFINITY); 2],
+                outer_pieces: None,
+                holes: None,
+                total: Some((hull, 1e-6)),
+            },
+        });
+    }
 }
 
 fn profile_rows() -> Vec<Row> {

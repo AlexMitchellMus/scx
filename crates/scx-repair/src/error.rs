@@ -75,6 +75,8 @@ pub enum RepairCause {
     NothingToRepair,
     /// A patch item: a hole not patched.
     Patch(PatchCause),
+    /// A centre item: a wide vertex not moved (PT30).
+    Centre(CentreCause),
 }
 
 /// Why a hole is not patched. Edges are the input body's, in the hole's loop order.
@@ -107,6 +109,27 @@ pub enum PatchCause {
         /// The writer's cause.
         cause: PcurveWriteError,
     },
+    /// No edge was selected for [`crate::patch_loop`].
+    NoEdges,
+    /// A selected edge is not the body's, or is not open (it has two fins): only a hole's
+    /// edges are patched.
+    NotOpen {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The selected edges are more than one loop.
+    NotOneLoop {
+        /// The selected edges, in id order.
+        edges: Vec<EdgeId>,
+    },
+    /// A tangent patch (G1 or G2) needs each side's neighbour as a plane or a cylinder,
+    /// whose tangent planes the patch is made to; `face` across `edge` is neither.
+    Neighbour {
+        /// The hole's edges.
+        edges: Vec<EdgeId>,
+        /// The face across the side.
+        face: FaceId,
+    },
 }
 
 impl PatchCause {
@@ -116,7 +139,10 @@ impl PatchCause {
         match self {
             Self::Patch { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
-            Self::NotALoop { .. } => ErrorKind::Unsupported,
+            Self::NotALoop { .. } | Self::NotOneLoop { .. } | Self::Neighbour { .. } => {
+                ErrorKind::Unsupported
+            }
+            Self::NoEdges | Self::NotOpen { .. } => ErrorKind::Refused,
         }
     }
 
@@ -127,6 +153,10 @@ impl PatchCause {
             Self::NotALoop { .. } => "not_a_loop",
             Self::Patch { .. } => "patch",
             Self::Pcurve { .. } => "pcurve",
+            Self::NoEdges => "no_edges",
+            Self::NotOpen { .. } => "not_open",
+            Self::NotOneLoop { .. } => "not_one_loop",
+            Self::Neighbour { .. } => "neighbour",
         }
     }
 
@@ -136,7 +166,11 @@ impl PatchCause {
         match self {
             Self::NotALoop { edges, .. }
             | Self::Patch { edges, .. }
-            | Self::Pcurve { edges, .. } => edges,
+            | Self::Pcurve { edges, .. }
+            | Self::NotOneLoop { edges }
+            | Self::Neighbour { edges, .. } => edges,
+            Self::NotOpen { edge } => core::slice::from_ref(edge),
+            Self::NoEdges => &[],
         }
     }
 }
@@ -218,6 +252,99 @@ impl SewCause {
                 Entity::Edge(w) => (*edge).min(*w),
                 _ => *edge,
             },
+        }
+    }
+}
+
+/// Why a wide vertex is not centred on its edges' ends ([`centre_wide_vertices`]). The
+/// vertex is left as it was.
+///
+/// [`centre_wide_vertices`]: crate::centre_wide_vertices
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum CentreCause {
+    /// The accuracy the move needs (twice the largest gap left, or the ends' spread, or an
+    /// edge's accuracy at the vertex) is at or past the ratio limit: the move would leave the
+    /// vertex as wide as it was.
+    Limit {
+        /// The vertex.
+        vertex: VertexId,
+        /// The accuracy the move needs.
+        need: Length,
+        /// The ratio limit.
+        limit: Length,
+    },
+    /// An end of an edge at the vertex, or its lift on a face, is not certified within the
+    /// moved vertex's reach and the edge's.
+    EndOff {
+        /// The vertex.
+        vertex: VertexId,
+        /// The edge.
+        edge: EdgeId,
+        /// The gap at the end.
+        gap: Bracket,
+        /// The two reaches, added.
+        allowed: Length,
+    },
+    /// An end, its lift or the gap cannot be enclosed (a value overflows).
+    NotFinite {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The body with the vertex moved does not pass its check.
+    Finish {
+        /// The vertex.
+        vertex: VertexId,
+        /// The check's cause.
+        cause: Box<FinishCause>,
+    },
+}
+
+impl CentreCause {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Limit { .. } => "centre_limit",
+            Self::EndOff { .. } => "centre_end_off",
+            Self::NotFinite { .. } => "centre_not_finite",
+            Self::Finish { .. } => "centre_finish",
+        }
+    }
+}
+
+impl fmt::Display for CentreCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit {
+                vertex,
+                need,
+                limit,
+            } => write!(
+                f,
+                "{vertex}: centring needs {:e} mm, at or past the ratio limit {:e} mm",
+                need.mm(),
+                limit.mm()
+            ),
+            Self::EndOff {
+                vertex,
+                edge,
+                gap,
+                allowed,
+            } => {
+                write!(f, "{vertex}: {edge}'s end is off the centred vertex: ")?;
+                bracket(f, gap, *allowed)
+            }
+            Self::NotFinite { vertex } => write!(f, "{vertex}: an end cannot be enclosed"),
+            Self::Finish { vertex, cause } => {
+                write!(f, "{vertex}: the centred body does not check: {cause}")
+            }
         }
     }
 }
@@ -508,6 +635,7 @@ impl RepairCause {
             Self::Sew(c) => c.kind(),
             Self::Stitch(e) => e.kind(),
             Self::Patch(c) => c.kind(),
+            Self::Centre(c) => c.kind(),
         }
     }
 
@@ -522,6 +650,7 @@ impl RepairCause {
             Self::Sew(c) => c.name(),
             Self::Stitch(e) => e.name(),
             Self::Patch(c) => c.name(),
+            Self::Centre(c) => c.name(),
             Self::NothingToRepair => "nothing_to_repair",
         }
     }
@@ -671,6 +800,7 @@ impl fmt::Display for RepairCause {
             }
             Self::Heal(c) => c.fmt(f),
             Self::Rebuild(c) => c.fmt(f),
+            Self::Centre(c) => c.fmt(f),
             Self::Gap { gap, limit } => write!(
                 f,
                 "a sew's gap of {:e} mm is not above zero and below {:e} mm",
@@ -697,6 +827,13 @@ impl fmt::Display for PatchCause {
             Self::Pcurve { cause, .. } => {
                 write!(f, "a hole of {n} edges: a face's pcurves of them: {cause}")
             }
+            Self::NoEdges => f.write_str("pick the edges of a hole to patch"),
+            Self::NotOpen { edge } => write!(f, "{edge}: not an open edge of the body"),
+            Self::NotOneLoop { .. } => write!(f, "the {n} edges picked are not one loop"),
+            Self::Neighbour { face, .. } => write!(
+                f,
+                "a hole of {n} edges: {face} is not a plane or a cylinder to be tangent to"
+            ),
         }
     }
 }
