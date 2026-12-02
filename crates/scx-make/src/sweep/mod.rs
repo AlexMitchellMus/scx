@@ -66,7 +66,7 @@ use scx_planar::Region;
 
 use crate::Made;
 use crate::error::{MakeError, Refusal, Unsupported};
-use crate::frames::{MAX_TURNS, Path, Rotation, Stop, frames};
+use crate::frames::{Corner, MAX_TURNS, Path, Rotation, Station, Stop, frames};
 
 /// The fewest stations [`fractions`] gives (SolidCraft's).
 pub const MIN_SKIN_STATIONS: usize = 16;
@@ -404,6 +404,39 @@ fn shaped(
         (Stop::At(u), None) => u,
         _ => 0.0,
     };
+    law(st, corner, normal, shape, (s0, t0), (stop, u))
+}
+
+/// The placement of a profile whose plane's normal is `normal` at `station`, a fraction `u`
+/// of the path's arc length from its start `start` (its point and unit tangent), by `shape`
+/// (module docs): for a path whose stations are not [`frames`]' closed forms (a free-form
+/// path, its rotation-minimising frame integrated by the caller). No corner.
+///
+/// # Errors
+///
+/// [`Refusal::Law`] for a twist, end scale or least angle or sine out of range, a parallel
+/// profile the path does not cross by the least angle, or a path along the orientation's
+/// direction (named at [`Stop::At`] `u`).
+pub fn placement_at(
+    station: &Station,
+    normal: UnitVec3,
+    shape: &Shape,
+    start: (Point3, UnitVec3),
+    u: f64,
+) -> Result<Placement, MakeError> {
+    check(&PathFrame::Shaped(*shape), 0.0)?;
+    law(station, None, normal, shape, start, (Stop::At(u), u))
+}
+
+/// The shape laws at a station (module docs), `corner` the path's corner there if any.
+fn law(
+    st: &Station,
+    corner: Option<Corner>,
+    normal: UnitVec3,
+    shape: &Shape,
+    (s0, t0): (Point3, UnitVec3),
+    (stop, u): (Stop, f64),
+) -> Result<Placement, MakeError> {
     let axis = if normal.dot(*t0) < 0.0 {
         -normal
     } else {

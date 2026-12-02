@@ -462,11 +462,6 @@ fn pow2(e: i32) -> f64 {
 /// The deepest halving of a parameter range.
 const MAX_DEPTH: u32 = 100;
 
-/// The levels [`Job::refine`] leaves to its halving after narrowing by point values: a
-/// piece's diameter roughly halves with each level, so this many short of the estimate the
-/// piece is still wider than the resolution.
-const MARGIN: u32 = 2;
-
 /// Extra halvings past the resolution to place a crossing inside or outside the second
 /// curve's range.
 const EXTRA: u32 = 12;
@@ -1018,15 +1013,36 @@ fn sign_at(c: &[Coef], t: f64) -> Option<i8> {
         return None;
     }
     let e = steps_error(c.len().saturating_sub(1), m);
-    let lo: Fixed<f64, CAP> = c.iter().map(|x| x.iv.lo).collect();
-    if blossoms(&lo, t, t).first().is_some_and(|v| *v > e) {
+    if value_at(c.iter().map(|x| x.iv.lo), t) > e {
         return Some(1);
     }
-    let hi: Fixed<f64, CAP> = c.iter().map(|x| x.iv.hi).collect();
-    if blossoms(&hi, t, t).first().is_some_and(|v| *v < -e) {
+    if value_at(c.iter().map(|x| x.iv.hi), t) < -e {
         return Some(-1);
     }
     None
+}
+
+/// The value at `t` of the Bernstein coefficients `c` (at most [`CAP`]) by de Casteljau's
+/// steps in plain floating point, within [`steps_error`].
+fn value_at(c: impl Iterator<Item = f64>, t: f64) -> f64 {
+    let mut row = [0.0_f64; CAP];
+    let mut n = 0;
+    for (slot, x) in row.iter_mut().zip(c) {
+        *slot = x;
+        n += 1;
+    }
+    let u = 1.0 - t;
+    while n > 1 {
+        for i in 1..n {
+            if let Some(&y) = row.get(i)
+                && let Some(x) = row.get_mut(i - 1)
+            {
+                *x = u * *x + t * y;
+            }
+        }
+        n -= 1;
+    }
+    row.first().copied().unwrap_or(0.0)
 }
 
 /// [`restrict`] for a polynomial whose exact signs nothing reads (the parameter curve's
@@ -1652,11 +1668,12 @@ impl Job<'_> {
 
     /// The first stretch of [`Self::refine`]'s halving, taken by `F`'s sign at each
     /// bracket's middle, evaluated from the piece's own coefficients: no polynomial is
-    /// halved, and the piece on the bracket reached is made once. It stops [`MARGIN`] levels
-    /// short of where the piece's diameter, halving with each level, would reach the
-    /// resolution, so the halving after it still takes the last levels and settles the root's
-    /// place as before; and at any middle whose sign is not certified nonzero (a root there,
-    /// or rounding about it), which the halving decides. `None` when no level was taken.
+    /// halved, and the piece on the bracket reached is made once. It stops where the piece's
+    /// diameter, halved with each level, would reach the resolution (the halving after it takes
+    /// any level the estimate missed and settles the root's place as before), and at any middle
+    /// whose sign is not certified nonzero (a root there, or rounding about it), which the
+    /// halving decides. Both decide a middle by its certified sign, so they pick the same
+    /// side. `None` when no level was taken.
     fn narrow(
         &self,
         p: &Piece,
@@ -1666,8 +1683,7 @@ impl Job<'_> {
     ) -> Result<Option<Piece>, CrossError> {
         let mut levels = 0_u32;
         let mut d = p.diameter();
-        let floor = self.res * f64::from(1_u32 << MARGIN);
-        while d > floor && levels < MAX_DEPTH.saturating_sub(p.depth) {
+        while d > self.res && levels < MAX_DEPTH.saturating_sub(p.depth) {
             d *= 0.5;
             levels += 1;
         }

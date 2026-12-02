@@ -1,4 +1,4 @@
-# pin aa961568e283cfa949e1d3fef616ce85d1356a10 driver 3a6b6baa61b2dbdc
+# pin 4b559ca4285d8baad076f1414902ec86b4c7851f driver 3a6b6baa61b2dbdc
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a275 ok
@@ -96,6 +96,8 @@
 22186-inside-edge-at-rounded-pocket-opening%230 a5d71c61191015c8 built ok 410169a546882559 ok
 22186-inside-round-in-a-hexagonal-socket%230 2830032240ad116e built ok 40ea3ddef8a9c56b ok
 22186-seven-inside-edges-at-a-pocket-opening%230 68c74c64d5f5bac6 built ok 4101b1d9966ee390 ok
+22821-chamfer-concave-edge-ends-on-split-cove%232 e0310f83825243f2 built ok 40dfe1ebf30e1e83 ok
+22821-round-concave-edge-ends-on-split-cove%232 1fc09bcee9f33979 built ok 40dfda0c85bba3d2 ok
 2341-pattern-of-chamfered-bosses%233 ad7285331b718cab built ok 40e34ef1d0d85c0c ok
 237-fillet-concave-edge-between-two-cylinders%233 dfedb634efaeff36 built ok 40c544e2fb2a4036 ok
 2498-fillet-tiny-end-edges-rounded-rectangle%233 6bdd4c83f1b6c24a built ok 409aec4c090823b7 ok
@@ -186,8 +188,8 @@ cov-chamfer-concave-edge-through-up-down-joined-squares%233 01930df8fb6b08c0 bui
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip%233 5d83888bca0b9a6a built ok 40d5f24000000004 ok
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar%233 bd47adb49f24cb06 built ok 40acb7fc9dd02acd ok
 cov-fillet-exact-coaxial-cones-r2%233 8043ce13bcb7ad3c built ok 409a47e1330e83d4 ok
-cov-fillet-exact-cone-cylinder-sharing-a-ball-r1%233 c223d8cee4e9dc15 built ok 40d5416d45cd9769 ok
-cov-fillet-exact-cylinders-touching-at-a-point-r1%233 0b532e9104707d4d built ok 40ca415a002edcf8 ok
+cov-fillet-exact-cone-cylinder-sharing-a-ball-r1%233 c223d8cee4e9dc15 built ok 40d5416d45cd9767 ok
+cov-fillet-exact-cylinders-touching-at-a-point-r1%233 0b532e9104707d4d built ok 40ca415a002edcf6 ok
 cov-fillet-exact-oblique-plane-cone-rim-r1-5%233 493b012e09378acd built ok 40abbbd5b6b0c35f ok
 cov-fillet-exact-oblique-plane-cylinder-rim-r2%233 ee81f9367577f4d1 built ok 40b84669071419d0 ok
 cov-fillet-exact-sphere-coaxial-cone-r3%233 a8cafc7ee9a9f824 built ok 40b1ff8ab51dbacb ok

@@ -17920,7 +17920,7 @@ solidcore::nurbs::srf_adv::p6::frame_matrix	solidcore	nurbs/srf_adv/p6.rs	224	3	
 solidcore::nurbs::srf_adv::p6::weight_section	solidcore	nurbs/srf_adv/p6.rs	231	7	nurbs-surface	unmapped		JUDGED	R0	
 solidcore::nurbs::srf_adv::p6::create_sweep_scale	solidcore	nurbs/srf_adv/p6.rs	260	8	nurbs-surface	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::nurbs::srf_adv::p6::profile_end_is_fixed	solidcore	nurbs/srf_adv/p6.rs	291	10	nurbs-surface	unmapped		JUDGED	R0	
-solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced	solidcore	nurbs/srf_adv/p6.rs	309	11	nurbs-surface	unmapped		JUDGED	R0	
+solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced	solidcore	nurbs/srf_adv/p6.rs	309	11	nurbs-surface	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	the free-form curve sweep: frame carried by double reflection between stations, profile placed by the shape laws, sections skinned by scx loft (Sampled PathSkin). Left: certified frame and skin bounds
 solidcore::nurbs::srf_adv::p6::create_sweep_scale_with_placements	solidcore	nurbs/srf_adv/p6.rs	334	10	nurbs-surface	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::nurbs::srf_adv::p6::sweep_scale	solidcore	nurbs/srf_adv/p6.rs	346	511	nurbs-surface	unmapped		JUDGED	R0	
 solidcore::nurbs::srf_adv::p6::prev	solidcore	nurbs/srf_adv/p6.rs	873	7	nurbs-surface	unmapped		JUDGED	R0	
@@ -19619,9 +19619,9 @@ solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::crea
 solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::create_skin_from_faces	solidcore	primitive/primitive_creation/p3/construct.rs	496	22	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::create_skin_from_faces_traced	solidcore	primitive/primitive_creation/p3/construct.rs	536	241	make	unmapped		JUDGED	R0	
 solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::create_blend_primitive	solidcore	primitive/primitive_creation/p3/construct.rs	779	42	make	unmapped		JUDGED	R0	
-solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::create_curve_sweep	solidcore	primitive/primitive_creation/p3/construct.rs	826	31	make	unmapped		JUDGED	R0	
-solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::create_curve_sweep_with_placements	solidcore	primitive/primitive_creation/p3/construct.rs	869	33	make	unmapped		JUDGED	R0	
-solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::curve_sweep	solidcore	primitive/primitive_creation/p3/construct.rs	904	163	make	unmapped		JUDGED	R0	
+solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::create_curve_sweep	solidcore	primitive/primitive_creation/p3/construct.rs	826	31	make	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	a planar region along a free-form path, Sampled PathSkin. Left: closed path stitch, rails
+solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::create_curve_sweep_with_placements	solidcore	primitive/primitive_creation/p3/construct.rs	869	33	make	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	placement by the sweep shape laws (scx_make::placement_at). Left: closed path stitch
+solidcore::primitive::primitive_creation::p3::construct::PrimitiveCreation::curve_sweep	solidcore	primitive/primitive_creation/p3/construct.rs	904	163	make	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	stations, sections, loft per loop, holes subtracted. Left: closed path stitch, corners between free-form runs
 solidcore::primitive::primitive_creation::p3::construct::profile_motions	solidcore	primitive/primitive_creation/p3/construct.rs	1074	32	make	unmapped		JUDGED	R0	
 solidcore::primitive::primitive_creation::p3::construct::sweep_end_curves	solidcore	primitive/primitive_creation/p3/construct.rs	1114	58	make	unmapped		JUDGED	R0	
 solidcore::primitive::primitive_creation::p3::construct::path_leaves_its_start	solidcore	primitive/primitive_creation/p3/construct.rs	1190	27	make	unmapped		JUDGED	R0	
@@ -19636,7 +19636,7 @@ solidcore::primitive::primitive_creation::p3::geometry::<GeometryHandle as Solut
 solidcore::primitive::primitive_creation::p3::geometry::<GeometryHandle as SolutionObject>::natural_interval	solidcore	primitive/primitive_creation/p3/geometry.rs	112	3	make	unmapped		JUDGED	R0	
 solidcore::primitive::primitive_creation::p3::geometry::split_profiles	solidcore	primitive/primitive_creation/p3/geometry.rs	141	16	make	unmapped		JUDGED	R0	
 solidcore::primitive::primitive_creation::p3::geometry::scaling	solidcore	primitive/primitive_creation/p3/geometry.rs	158	71	make	unmapped		JUDGED	R0	
-solidcore::primitive::primitive_creation::p3::geometry::prepare_curve_sweep	solidcore	primitive/primitive_creation/p3/geometry.rs	235	156	make	unmapped		JUDGED	R0	
+solidcore::primitive::primitive_creation::p3::geometry::prepare_curve_sweep	solidcore	primitive/primitive_creation/p3/geometry.rs	235	156	make	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	start frame from the profile plane; placement checked against the path start. Left: moving an off-start profile onto the path
 solidcore::primitive::primitive_creation::p3::ruled::out_of_range	solidcore	primitive/primitive_creation/p3/ruled.rs	42	6	make	replaced	direct call of `primitive` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::primitive::primitive_creation::p3::ruled::ruled_surface_from_offset	solidcore	primitive/primitive_creation/p3/ruled.rs	69	135	make	unmapped		JUDGED	R0	
 solidcore::primitive::primitive_creation::p3::ruled::pivot_nearest_corner	solidcore	primitive/primitive_creation/p3/ruled.rs	209	40	make	unmapped		JUDGED	R0	
@@ -24795,8 +24795,8 @@ solidcore::sweep::api_brep::create_draft_sweep	solidcore	sweep/api_brep.rs	275	3
 solidcore::sweep::api_brep::create_pipe_sweep	solidcore	sweep/api_brep.rs	321	42	make	unmapped		JUDGED	R0	
 solidcore::sweep::api_brep::bend_found_within	solidcore	sweep/api_brep.rs	387	29	make	unmapped		JUDGED	R0	
 solidcore::sweep::api_brep::create_sweep_along_planar_path	solidcore	sweep/api_brep.rs	428	44	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::sweep::api_brep::create_curve_sweep	solidcore	sweep/api_brep.rs	482	41	make	unmapped		JUDGED	R0	
-solidcore::sweep::api_brep::create_curve_sweep_with_placements	solidcore	sweep/api_brep.rs	536	41	make	unmapped		JUDGED	R0	
+solidcore::sweep::api_brep::create_curve_sweep	solidcore	sweep/api_brep.rs	482	41	make	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	free-form path sweep entry, Sampled PathSkin
+solidcore::sweep::api_brep::create_curve_sweep_with_placements	solidcore	sweep/api_brep.rs	536	41	make	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	free-form path sweep with the shape laws, Sampled PathSkin
 solidcore::sweep::api_brep::create_curve_sweep_from_faces	solidcore	sweep/api_brep.rs	592	37	make	duplicate	pin:solidcore::sweep::api_brep::create_curve_sweep_from_edges	JUDGED	R3	near clone (shape Jaccard >= 0.85)
 solidcore::sweep::api_brep::create_curve_sweep_from_edges	solidcore	sweep/api_brep.rs	638	37	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::sweep::api_brep::create_taper_extrude	solidcore	sweep/api_brep.rs	692	20	make	unmapped		JUDGED	R0	
@@ -24812,7 +24812,7 @@ solidcore::sweep::api_brep::non_manifold_sweep_with	solidcore	sweep/api_brep.rs	
 solidcore::sweep::api_brep::non_manifold_sweep	solidcore	sweep/api_brep.rs	1008	41	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::sweep::api_brep::non_manifold_rotational_sweep	solidcore	sweep/api_brep.rs	1061	22	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::sweep::api_brep::build	solidcore	sweep/api_brep.rs	1085	14	make	unmapped		JUDGED	R0	
-solidcore::sweep::api_brep::curve_sweep	solidcore	sweep/api_brep.rs	1104	6	make	unmapped		JUDGED	R0	
+solidcore::sweep::api_brep::curve_sweep	solidcore	sweep/api_brep.rs	1104	6	make	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	free-form path sweep, Sampled PathSkin
 solidcore::sweep::api_brep::curve_sweep_with	solidcore	sweep/api_brep.rs	1112	24	make	unmapped		JUDGED	R0	
 solidcore::sweep::api_brep::bspline_of	solidcore	sweep/api_brep.rs	1139	13	make	duplicate	pin:solidcore::curve::composite_curve::p1::bspline_part	JUDGED	R3	near clone (shape Jaccard >= 0.85)
 solidcore::sweep::api_brep::sweep_curves	solidcore	sweep/api_brep.rs	1155	12	make	unmapped		JUDGED	R0	
@@ -26961,9 +26961,9 @@ solidcore_ops::sweep::extrude	solidcore-ops	sweep.rs	815	44	ops	unmapped		JUDGED
 solidcore_ops::sweep::refused	solidcore-ops	sweep.rs	862	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
 solidcore_ops::sweep::revolve	solidcore-ops	sweep.rs	876	20	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
 solidcore_ops::sweep::bspline	solidcore-ops	sweep.rs	898	8	ops	duplicate	pin:solidcore::offset::offset_geometry_creation::b_spline_part	JUDGED	R3	near clone (shape Jaccard >= 0.85)
-solidcore_ops::sweep::joined	solidcore-ops	sweep.rs	908	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
+solidcore_ops::sweep::joined	solidcore-ops	sweep.rs	908	13	ops	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	the path is walked span by span by arc length, not joined into one B-spline; joins proved G1 or refused Corner
 solidcore_ops::sweep::unplaced	solidcore-ops	sweep.rs	923	3	ops	replaced	direct call of `of` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::sweep::sweep_placed	solidcore-ops	sweep.rs	952	146	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
+solidcore_ops::sweep::sweep_placed	solidcore-ops	sweep.rs	952	146	ops	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	lines and arcs to the exact scx_make::sweep, free-form spans to the loft skin. Left: mitred free-form runs at corners, closed free-form paths
 solidcore_ops::sweep::loft_section_closed	solidcore-ops	sweep.rs	1102	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
 solidcore_ops::sweep::match_loft_sections	solidcore-ops	sweep.rs	1146	28	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
 solidcore_ops::sweep::loft_one_curve_runs	solidcore-ops	sweep.rs	1185	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there

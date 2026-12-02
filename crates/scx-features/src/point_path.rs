@@ -11,7 +11,7 @@
 //! | pin | here |
 //! |---|---|
 //! | `PathPiece::{Polyline, Segs}`, `PointPath::{segs, points}` | [`PathPiece::{Polyline, Exact}`](PathPiece), [`PointPath::path`] (the lines of a polyline between points more than 1e-9 apart, chained from the piece before) |
-//! | `PathPiece::Spline`, `catmull_rom`, `SpaceBezier` and its length/along | [`PathCause::Spline`]: scx's path frames are closed forms of lines, arcs and helices (`scx_surface::frames`: a free-form path needs a certified enclosure of its frame) |
+//! | `PathPiece::Spline`, `catmull_rom`, `SpaceBezier` and its length/along | [`PointPath::path`] refuses [`PathCause::Spline`] (scx's exact path frames are closed forms of lines, arcs and helices); a sweep along it is [`crate::sweep_point_path`], Sampled `Owed::PathSkin` (88 `PT41c`) |
 //! | `along_path` | [`along_path`]: `scx_surface::frames::frames` at the fraction (a bad fraction is its `FrameError::Fraction`) |
 //! | `edge_path`, `curve_path` | [`edge_path`], [`curve_path`] for a line and a circle (the pin's other curves: [`PathCause::Curve`]) |
 //! | `face_section_along` | [`face_section_along`] over `scx_boolean::face_section` |
