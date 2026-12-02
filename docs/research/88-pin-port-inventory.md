@@ -4282,6 +4282,29 @@ rows `face_sided_patch`, `seam_limit`, `read_within`, `certified_within` are mis
 **Checks.** clippy `--workspace --all-targets -D warnings` clean; nextest `-p scx-surface` 665 passed, 3 skipped;
 `xtask pin-ledger --check` passed. No difftest (no blend or make change); no wasm run (no scx-num or scx-algo change).
 
+## PT67g'a as built (12-02)
+
+Builder PT67g'a, branch `pt67ga`: the six `box_diff_cyl` rows now reach the corner the pin builds there, and are
+refused by its name (`unsupported blend_concave_nxn`, was `blend_wrap_seam`). No case built, none worse, no tolerance
+raised, no Owed.
+
+**What the pin does.** One pass for every round: the fillet executive classifies each vertex
+(`SmFilletCorner::Create`, `fillet_corner/p3.rs`) with all its rounds at once, and has no concave-first order. A vertex
+whose every edge is rounded, three or more, with concave edge uses and not all chamfers, is `ConcaveNByN`; Ball and
+Setback then decline the mixed one beside a curved face (PT67f, corrected), so it keeps `concave_nxn` topology and the
+default corner patch. PT67g (stopped) showed the 3x2 corner is not it: that needs exactly two of three edges rounded.
+
+**The route.** `corner::concave_nxn` is the pin's test on scx's plan (`Mixed` or `Meet { bend: None }`, no unblended
+edge, three or more rounds, not all chords), and `CornerRoute::ConcaveNxN` its route. Where `off_section` proves BL32's
+wrap cannot take a link (PT67f), the blend no longer refuses there: when every Mixed corner of the plan is the pin's
+concave N x N corner, it blends all the rounds in one pass on the original body with those corners so routed (the pin's
+flow); `refuse_corners` refuses them as `InsertError::ConcaveNxN` (Unsupported, `blend_concave_nxn`) until PT67g'b
+builds the corner face. A Mixed corner of another kind keeps `blend_wrap_seam`. The wraps that build (BL32) are
+untouched: the route is taken only past `off_section`.
+
+**Not in scope.** The concave pass still runs before `off_section` reads its seams. Moving the choice into `classify`
+would need the concave round's seam before the round is built; the check stays exact as it is.
+
 ## PT67f as built (12-02)
 
 Builder PT67f, branch `pt67f`: the six `box_diff_cyl` blend replay rows (PT67e) failed as a defect
@@ -4304,12 +4327,15 @@ asked nor the arc) at its two ends and middle; a point farther than the resoluti
 leaves it, and the blend answers `InsertError::WrapSeam { vertex }` (Unsupported, `blend_wrap_seam`). A seam that leaves
 only between the points read is left to the pass as before, so no wrap that built can be refused.
 
-**What the pin does there.** Not a wrap. The vertex is its `FilletCornerKind::ThreeByTwoMixed`,
-`create_corner_patch_3x2_with` (`fillet_corner/p3.rs`): it joins the OnExtendEdge and OnEdge curves, deletes the
-OnEdge edge and its vertex, drops the joined curve onto the face, then fills with `create_corner_patch_default_with`,
-the Coons corner (`create_corner_blend_on_faces`, `corner_blend_4`, WR-547 tangent Coons, WR-613 face-sided patch;
-the goldens' certificates record 4 face sides for the `curve-sih` rows, 2 for `source-file`, all enclosed). Porting it
-is PT67c and PT67d plus the 3x2 corner topology; proposed as PT67g below.
+**What the pin does there.** Not a wrap. *Corrected by PT67g (12-02): this paragraph first named the 3x2 corner,
+which is wrong.* Every edge at the vertex is rounded, so the pin's `SmFilletCorner::Create` (`fillet_corner/p3.rs`)
+takes its all-blended arm and, the vertex having concave edge uses, makes it `FilletCornerKind::ConcaveNByN`
+(`ThreeByTwoMixed` needs exactly two blended edges of three). The session's later checks leave it there:
+`classify_ball` refuses mixed convexity, and `classify_setback` refuses a mixed corner beside a curved face (the
+cylinder). So the pin builds `concave_nxn` topology (`fillet_corner/topology/concave_nxn.rs`) and fills it with
+`create_corner_patch_default_with`: the Coons corner (`create_corner_blend_on_faces`, `corner_blend_4`, WR-547 tangent
+Coons, WR-613 face-sided patch; the goldens' certificates record 4 face sides for the `curve-sih` rows, 2 for
+`source-file`, all enclosed), in the one pass that rounds every edge.
 
 **Rows.**
 
@@ -4337,10 +4363,8 @@ about 1% of main's failed ones, since main drew both passes, then ran the refit 
 The BL32 wraps that build (`mixed_wrap`, 4 tests) add one tangent and three points per link: 2.35-2.52 G on main,
 2.31-2.33 G here over two runs of ten, within the run-to-run spread.
 
-**Proposed.** PT67g: the pin's 3x2 mixed corner at a Mixed vertex whose wrap is refused (`blend_wrap_seam`): the
-joined edge curve and its face drop (`create_corner_patch_3x2_with`), then the four-sided corner patch tangent to its
-sides (PT67c) and the face-sided candidate pass (PT67d) as its fill, a new corner face in the insert. Logic-level,
-Sampled under Owed tag 45, judged against the pin's volume (1e-4). About 1,700 pin LOC; moves the six rows.
+**Proposed.** PT67g: the pin's 3x2 mixed corner there. *Superseded*: the corner is the pin's concave N x N one (above),
+split as PT67g'a (the one-pass route to its classifier) and PT67g'b (its topology and patch).
 
 **Checks.** blend replay (bless moved only the six lines, gated pass), fillets difftest unchanged, scx-blend nextest
 (BL32 `mixed_wrap` passes), clippy `-p scx-blend --all-targets -D warnings`, fmt.
