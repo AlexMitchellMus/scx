@@ -5708,3 +5708,48 @@ Task PI-bodyq: the 1,495 `unmapped` rows of area `bodyq` (46k LOC) now have stat
 4. PT401 (263 LOC, 6 fns): rounded-offset tube fold refusal.
 
 **Open.** `heal/face_props.rs` (1,528 LOC) is `replaced` by typed repair items; whether healing no-area loops and mislabelled loops matters is unchecked. The pin-ledger check passes except one older row outside this area (`blend::fillet_corner::p1::face_by_two_edgeuses` names `scx_blend::geom::shared_edge`, which lives in `corner.rs`). Area `curve` was not reached.
+
+## PI-ledger as built (12-02)
+
+Task PI-ledger: reconcile the function ledger with the comparison pin `4b559ca428` (Merge #23247). **The ledger's pin is now `4b559ca428`**: its key set is exactly that pin's function set (29,681 functions), plus 29 rows for functions that pin no longer has. `cargo xtask pin-ledger --check <pin>` ends clean against it.
+
+- **Added: 598 rows** for pin functions with none (the 174 of `fillet_section` the PI-blend check named and 424 more, from `dogbone`, `finger_joint`, `curve_surface_gap`, `support_ball`, `crossing_ends`, offset reach and others). Area comes from the file's or directory's existing rows. Rule `PI-ledger`, basis JUDGED. A `blend` row inherits the majority state of its file's other rows (57 rows); the 29 other new blend rows and every other new row stay `unmapped`, for the area's own pass (offset and ssi, below). The new `support_ball.rs` (884 LOC) and `crossing_ends.rs` (352 LOC) are `not-ported`: PT205 and PT206, the pin's new corner events that 80's PM table lists.
+- **Retargeted: 1.** `fillet_corner::p1::face_by_two_edgeuses` named `scx_blend::geom::shared_edge`; now `scx_blend::corner::shared_edge`. No other `ported`, `partial` or `duplicate` target was missing against this scx.
+- **Left alone:** the `line` and `loc` cells of the older rows are from the earlier pin and are stale for functions that moved; the key is the contract. Refreshing them would conflict with every parallel area pass.
+
+**How the next pin move (PM1-4, to `02ff0aab6e`) refreshes the ledger.** Not done here.
+
+1. Run `cargo xtask pin-ledger --check <pin at 02ff0aab6e>` and `--list`. The check lists the first 20 functions without a row; take the full list by comparing `--list` keys with the ledger's.
+2. Add one row per new function, `unmapped`, area by the file's rows (or its directory's, or the crate's), rule `PI-ledger`. Where a PM row ports the function, set `ported` and the scx target in the same commit as the port (the hand-back line `pin path::fn -> scx path::fn`).
+3. Functions the pin dropped stay as stale rows (counted, not failing); delete them only when the PM row removes the scx twin. A key that changed (`#n` suffix, renamed owner) needs its old row's state and target carried to the new key.
+4. A function whose body changed in the move keeps its state, but a `ported` or `replaced` row of a function the move changed in behaviour goes back to `partial` with a note naming the PM row, since the port is of the old behaviour.
+5. Retarget any row whose scx target the move removed, then finish with a clean check. Update the "ledger's pin" line above.
+
+## PI-offset and PI-ssi as built (12-02)
+
+Task PI-offset and PI-ssi: map the `unmapped` rows of areas `offset` (756 fns, 26,494 LOC: the 672 of the brief plus 84 new in `4b559ca428`) and `ssi` (621 fns, 20,229 LOC), by the PI3 method. Notes carry rules `PI-offset` and `PI-ssi`. Docs and ledger only.
+
+**Pairing.** Offset: 80 §6c to §6g, the PT16, PT16b, PT16c and PT80 as-built sections, the scx-offset module docs and `OffsetError` and `OffsetUnsupported`. The pin's executive builds caps, mates and trims edges one by one in its own arenas; scx offsets each face's surface (`scx_offset::surface`), re-meets the edges of the kept topology by certified section inside `scx_local::replace_faces`, and resolves a changing topology only for plane bodies (`planar`, `regions`, `terms`). Ssi: 73 and the scx-ssi module docs and `SsiError`. The pin's SMLib marching intersector and its tangent tracer are replaced by the survey of pieces and the certified march; its own `ssi` crate (subdivision plus marching, the field path) is the design scx's `general` takes (SM5 to SM8).
+
+**Totals (fns / LOC).**
+
+| state | offset | ssi |
+|---|---:|---:|
+| ported | 143 / 5,903 | 136 / 4,855 |
+| replaced | 462 / 13,091 | 412 / 11,632 |
+| partial | 77 / 4,225 | 58 / 3,341 |
+| not ported (PT) | 74 / 3,275 | 15 / 401 |
+| not needed | 0 | 0 |
+| unmapped | 0 | 0 |
+
+Whole areas after this pass: offset ported 167 / 6,630, replaced 674 / 16,217, partial 81 / 4,836, not ported 74 / 3,275, not needed 18, duplicate 17; ssi ported 153 / 5,140, replaced 495 / 11,916, partial 60 / 3,713, not ported 15 / 401, not needed 11, duplicate 21. Rows of 70 LOC or more are MEASURED (pin doc line read, scx module doc read); the rest are JUDGED by cluster.
+
+**Precision.** One sample of 24 random rows of 12 LOC and up (12 offset, 12 ssi), pin doc line against target: 21 sound, 3 weak. One real error: the executive's edge squeeze `squeeze_collapsed_end_edge_in` and five like it were mapped to `faces::offset_surfaces` by a name pattern; all six are now `replaced`. Two unverified: a NURBS-net affine-reparameterization check (`ported` to `offset_surface`) and the sampled `quadric::clip` (`ported` to `analytic::intersect`).
+
+**Not ported: new PT rows.** IDs PT500 to PT501 (offset) and PT600 (ssi) were grepped across `docs/` and are unused. Corpus cases are 0 for all three: the only `unsupported` line left in `offset_replay_count` has pin=refused. Ranked by size (cases being zero):
+
+1. PT500 (tier 3): crossing loops of curved offset faces, 33 fns, 1,824 LOC. scx resolves plane loops and refuses the rest `TopologyChanges`.
+2. PT501 (tier 3): step corners of an extended offset beyond PT16c's straight cap, 41 fns, 1,451 LOC (an upper bound: it takes all of `step_gaps` not already in PT16c).
+3. PT600 (tier 3): implicit forms fitted to NURBS patches, 15 fns, 401 LOC. scx marches NURBS against NURBS instead.
+
+Leads (`partial`): the planar cleanups of the executive (`clip`, `consumed`, `empty`, `spurs`, `extinct_branches`: 2.1k LOC) are covered where the body is plane-bounded, and the tangent-contact tracer (2.1k LOC) is covered for contact of order 2 (SM6b) with order 3 and 4 refused (SM12, `HighOrderTangency`). A pin case per family decides whether either needs a row.
