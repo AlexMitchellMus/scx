@@ -96,7 +96,7 @@ pub use sheet_blend::{
 pub use sphere::{SphereFaces, sphere};
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
-    Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placements, sweep,
+    Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placement_at, placements, sweep,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_solid::{
