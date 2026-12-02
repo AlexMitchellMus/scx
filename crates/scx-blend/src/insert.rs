@@ -2314,6 +2314,9 @@ struct Extension {
     over: Extent1d,
     support: (FaceId, Curve2),
     across: (FaceId, Curve2),
+    /// The rail's vertex lies on both faces of the side edge (row `PT11h`): whichever face
+    /// takes a rib there closes its gap with the edge, the other alone.
+    both: bool,
 }
 
 /// A vertex made at an old vertex's corner, and the supports of the rails that end at it.
@@ -2634,6 +2637,7 @@ impl Insert<'_> {
         // two cuts of one closed round by one cliff (row SE1g) meet at the running rail's
         // vertex and fill one gap together
         let mut paired: Vec<(FaceId, Vec<OnFace>)> = Vec::new();
+        let mut taken: Vec<(EdgeId, FaceId)> = Vec::new();
         for (face, id, on_face, over) in cuts {
             // a cut beside a continued side edge closes its face's gap with it (row TB16)
             let rib_ends = self.draft.edge(id).map(scx_brep::Edge::ends);
@@ -2643,10 +2647,18 @@ impl Insert<'_> {
             };
             let with: Vec<OnFace> = extended
                 .iter()
-                .filter(|x| x.across.0 == face)
                 .filter(meets)
-                .map(|x| (x.edge, x.across.1.clone(), x.over))
+                .filter_map(|x| {
+                    if x.across.0 == face {
+                        Some((x.edge, x.across.1.clone(), x.over))
+                    } else if x.both && x.support.0 == face {
+                        Some((x.edge, x.support.1.clone(), x.over))
+                    } else {
+                        None
+                    }
+                })
                 .collect();
+            taken.extend(with.iter().map(|w| (w.0, face)));
             if !with.is_empty() {
                 let mut pieces = vec![(id, on_face, over)];
                 pieces.extend(with);
@@ -2668,7 +2680,12 @@ impl Insert<'_> {
         }
         // and on the rail's support, between the side edge's end and the rail's
         for x in &extended {
-            self.close_gap_with(x.support.0, &[(x.edge, x.support.1.clone(), x.over)])?;
+            let (face, on) = if x.both && taken.contains(&(x.edge, x.support.0)) {
+                &x.across
+            } else {
+                &x.support
+            };
+            self.close_gap_with(*face, &[(x.edge, on.clone(), x.over)])?;
         }
         // each cap on its rib and spokes, the spokes put in their faces' gaps
         let mut cap_edges = Vec::new();
@@ -4145,12 +4162,7 @@ impl Insert<'_> {
             return Err(trim);
         };
         if !(d <= self.reach) {
-            // a straight bounded edge runs on as its line (row `PT15f`)
-            return if self.extend_straight(x, k, &geom, &on, key, budget)? {
-                Ok(())
-            } else {
-                Err(trim)
-            };
+            return Err(trim);
         }
         // the edge's other end at the same point: the edge collapses, and the face it
         // crossed between a rail and the edge across is consumed (row BL33)
@@ -4202,136 +4214,6 @@ impl Insert<'_> {
         Ok(())
     }
 
-    /// The straight bounded edge `x` (a NURBS curve proved to lie on a line,
-    /// [`crate::flat::line_of`]) re-ended at its end `k` at a new vertex at `key` that lies
-    /// on the line past the curve's domain (row `PT15f`): the pin extends the edge, so its
-    /// curve becomes the line and its pcurve on each face the uv line through the kept end
-    /// and the new one, checked on the face's surface at three inner points to the
-    /// approximation tolerance. `false` (nothing changed) where `x` is not such an edge, no
-    /// new vertex lies on its line past that end, it has more than one use on a face, or a
-    /// pcurve does not hold.
-    fn extend_straight(
-        &mut self,
-        x: EdgeId,
-        k: usize,
-        geom: &EdgeGeom,
-        on: &[FaceId],
-        key: VertexId,
-        budget: &mut Budget,
-    ) -> Result<bool, InsertError> {
-        let EdgeShape::Curve { curve, interval } = &geom.shape else {
-            return Ok(false);
-        };
-        if !matches!(curve, Curve::Nurbs(_)) {
-            return Ok(false);
-        }
-        let tol = self.res.approx().mm();
-        let Some((a, dir)) = crate::flat::line_of(curve, *interval, tol) else {
-            return Ok(false);
-        };
-        let len = (curve.point(interval.max()) - a).dot(dir);
-        // the new vertex on the line past end `k`, nearest the line
-        let mut found: Option<(f64, f64, VertexId, Point3)> = None;
-        for n in self.verts.iter().filter(|n| n.at == key) {
-            if !n.faces.iter().any(|f| on.contains(f)) {
-                continue;
-            }
-            let w = n.point - a;
-            let t = w.dot(dir);
-            let off = (w - dir * t).length();
-            let past = if k == 0 { t < 0.0 } else { t > len };
-            if past && off <= self.reach && found.is_none_or(|b| off < b.0) {
-                found = Some((off, t, n.id, n.point));
-            }
-        }
-        let Some((_, t, id, to)) = found else {
-            return Ok(false);
-        };
-        let (Ok(line), Some(new)) = (
-            Line::new(a, dir),
-            if k == 0 {
-                Extent1d::new(t, len)
-            } else {
-                Extent1d::new(0.0, t)
-            },
-        ) else {
-            return Ok(false);
-        };
-        // the kept end: its parameter on the old curve and on the line
-        let (kept_old, kept) = if k == 0 {
-            (interval.max(), len)
-        } else {
-            (interval.min(), 0.0)
-        };
-        let mut pcurves = Vec::with_capacity(on.len());
-        for &f in on {
-            let Some(face) = self.draft.face(f) else {
-                return Ok(false);
-            };
-            let rec = face.record();
-            let mut uses = rec
-                .loops
-                .iter()
-                .flat_map(|l| &l.uses)
-                .filter(|u| u.edge == x)
-                .map(|u| &u.geom);
-            let (Some(UseGeom::Pcurve { curve: pc, .. }), None) = (uses.next(), uses.next()) else {
-                return Ok(false);
-            };
-            let surface = rec.surface.clone();
-            let from = pc.point(kept_old);
-            let mut far = match surface.invert(to, Some(from), None, budget, self.stop) {
-                Ok(i) => i.into_foot().at,
-                Err(scx_surface::SurfaceError::Exhausted(e)) => {
-                    return Err(InsertError::Exhausted(e));
-                }
-                Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
-                Err(_) => return Ok(false),
-            };
-            let dom = surface.domain();
-            if let Some(p) = dom.u.period() {
-                far.x += p * ((from.x - far.x) / p).round();
-            }
-            if let Some(p) = dom.v.period() {
-                far.y += p * ((from.y - far.y) / p).round();
-            }
-            let rate = (far - from) * (1.0 / (t - kept));
-            let Ok(uv) = Line2::new(from - rate * kept, rate) else {
-                return Ok(false);
-            };
-            for share in [0.25, 0.5, 0.75] {
-                let at = new.min() + share * new.length();
-                if !((surface.point(uv.point(at)) - line.point(at)).length() <= tol) {
-                    return Ok(false);
-                }
-            }
-            pcurves.push((f, Curve2::Line(uv)));
-        }
-        let Some(g) = self.draft.edge_mut(x) else {
-            return Ok(false);
-        };
-        if let Some(end) = g.ends.get_mut(k) {
-            *end = id;
-        }
-        g.shape = EdgeShape::Curve {
-            curve: Curve::Line(line),
-            interval: new,
-        };
-        for (f, pc) in pcurves {
-            self.draft.edit_face(f, |rec| {
-                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                    if u.edge == x
-                        && let UseGeom::Pcurve { curve, interval } = &mut u.geom
-                    {
-                        *curve = pc.clone();
-                        *interval = new;
-                    }
-                }
-            });
-        }
-        Ok(true)
-    }
-
     /// The side edge `x` at corner `v` continued past `v` to the rail's end beyond it (row
     /// `TB16`; the pin's `OnExtendEdge`, `fillet_corner/topology/nx1_end.rs`, its curve the
     /// intersection of the side face and the extended end face,
@@ -4372,13 +4254,14 @@ impl Insert<'_> {
         let Some(at) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
             return Ok(None);
         };
-        // the rail's vertex: on one face of `x` only (its support), its foot on `x` the
-        // vertex end, off the curve past the reach
-        let mut found = None;
+        // the rail vertices past `x`'s end at `v`: on a face of `x`, its foot on `x` the
+        // vertex end, off the curve past the reach; one on both faces is a rail's end where
+        // `x` runs on to the round (row `PT11h`)
+        let mut found = Vec::new();
         for n in self.verts.iter().filter(|n| n.at == v) {
-            let support = match (n.faces.contains(&fa), n.faces.contains(&fb)) {
-                (true, false) => fa,
-                (false, true) => fb,
+            let (support, both) = match (n.faces.contains(&fa), n.faces.contains(&fb)) {
+                (true, both) => (fa, both),
+                (false, true) => (fb, false),
                 _ => continue,
             };
             let foot = match curve.invert_within(n.point, Some(interval), budget, self.stop) {
@@ -4390,13 +4273,35 @@ impl Insert<'_> {
             if foot.at != end || foot.distance <= self.reach {
                 continue;
             }
-            if found.is_some() {
-                return Ok(None);
-            }
             let across = if support == fa { fb } else { fa };
-            found = Some((n.id, n.point, support, across));
+            found.push((n.id, n.point, support, across, both));
         }
-        let Some((id, to, support, across)) = found else {
+        let surface = |b: &Draft, f: FaceId| b.face(f).map(|x| x.record().surface.clone());
+        // `x` itself continued, to the vertex it runs on to
+        for &(id, to, support, across, both) in &found {
+            let (Some(ss), Some(fs)) = (
+                surface(&*self.draft, support),
+                surface(&*self.draft, across),
+            ) else {
+                continue;
+            };
+            if let Some((edge, [on_support, on_across], over)) =
+                self.continued(x, v, id, curve, interval, end, to, [&ss, &fs], budget)?
+            {
+                return Ok(Some(Extension {
+                    edge,
+                    vertex: v,
+                    over,
+                    support: (support, on_support),
+                    across: (across, on_across),
+                    both,
+                }));
+            }
+        }
+        // else where the support and the end face's surface meet, marched, to the one
+        // vertex on the support only
+        let mut single = found.iter().filter(|c| !c.4);
+        let (Some(&(id, to, support, across, _)), None) = (single.next(), single.next()) else {
             return Ok(None);
         };
         self.continuation(
@@ -4523,7 +4428,88 @@ impl Insert<'_> {
             over: m.over,
             support: (support, on_support),
             across: (across, on_across),
+            both: false,
         }))
+    }
+
+    /// `x`'s own curve continued as itself from its end `end` at `v` to the rail's vertex
+    /// `id` at `to`, where the continuation lies on both its faces' `surfaces` (row
+    /// `PT11h`): the pin's cap edge on a tangent seam (`fillet_geom/p5.rs`
+    /// `calc_edge_on_tangent_seam`, the seam's curve continued `SM_CT_CINFINITY` by twice
+    /// the vertex's distance from its end). A NURBS curve continues as its end piece; both
+    /// pcurves are closed forms ([`scx_surface::pcurve_of`]), which also check that the
+    /// continuation lies on each surface. The new edge, its pcurves and its interval;
+    /// `None` where `to` is off the continuation or a pcurve has no closed form.
+    #[allow(clippy::too_many_arguments)]
+    fn continued(
+        &mut self,
+        x: EdgeId,
+        v: VertexId,
+        id: VertexId,
+        curve: &Curve,
+        interval: &Extent1d,
+        end: f64,
+        to: Point3,
+        surfaces: [&Surface; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<(EdgeId, [Curve2; 2], Extent1d)>, InsertError> {
+        let Curve::Nurbs(n) = curve else {
+            return Ok(None);
+        };
+        let at = curve.point(end);
+        let chord = (curve.point(interval.min()) - curve.point(interval.max())).length();
+        if !(chord > 0.0) {
+            return Ok(None);
+        }
+        let span = interval.length() * 2.0 * (to - at).length() / chord;
+        let wide = if end == interval.max() {
+            Extent1d::new(interval.min(), end + span)
+        } else {
+            Extent1d::new(end - span, interval.max())
+        };
+        let Some(wide) = wide else {
+            return Ok(None);
+        };
+        let Ok(longer) = n.extended(wide) else {
+            return Ok(None);
+        };
+        let longer = Curve::Nurbs(Arc::new(longer));
+        let foot = match longer.invert_within(to, Some(&wide), budget, self.stop) {
+            Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f,
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        if !(foot.distance <= self.reach) {
+            return Ok(None);
+        }
+        let (over, ends) = if foot.at > end {
+            (Extent1d::new(end, foot.at), [v, id])
+        } else {
+            (Extent1d::new(foot.at, end), [id, v])
+        };
+        let Some(over) = over.filter(|o| o.length() > 0.0) else {
+            return Ok(None);
+        };
+        let mut on = Vec::with_capacity(2);
+        for s in surfaces {
+            match pcurve_of(&longer, s, over, self.res) {
+                Ok(pc) => on.push(pc),
+                Err(_) => return Ok(None),
+            }
+        }
+        let Ok(on) = <[Curve2; 2]>::try_from(on) else {
+            return Ok(None);
+        };
+        let ext = self.draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: longer,
+                interval: over,
+            },
+            ends,
+        ))?;
+        self.draft.derive(ext, Origin::Edge(x))?;
+        Ok(Some((ext, on, over)))
     }
 
     /// Orders `face`'s loops once the seams are re-ended, where `pieces` (the rails split
