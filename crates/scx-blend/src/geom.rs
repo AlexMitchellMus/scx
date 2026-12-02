@@ -1797,13 +1797,16 @@ impl Ctx<'_> {
         let p = [rail_end(r0, end), rail_end(r1, end)];
         // a rail that ends past the end face, on its surface (a run-out's crossing past the
         // vertex, row TB16): the face is extended to cover the round, as the pin's Nx1 end
-        // extends its end face (`fillet_corner/topology/nx1_end.rs`)
-        let on = if self.crossed.get(end).copied().unwrap_or(false) {
-            OnFace::Extended
-        } else {
-            OnFace::Within
-        };
-        self.cut_between(surface, re, f, p, on, vertex, budget)
+        // extends its end face (`fillet_corner/topology/nx1_end.rs`), and the rib is the
+        // round's march with that surface first; the cut over the face's own box, which
+        // stops at its edge, only where the march finds none
+        if self.crossed.get(end).copied().unwrap_or(false) {
+            if let Some(rib) = self.marched_rib(surface, re, f, p, OnFace::Extended, budget)? {
+                return Ok(rib);
+            }
+            return self.cut_between(surface, re, f, p, OnFace::Extended, vertex, budget);
+        }
+        self.cut_between(surface, re, f, p, OnFace::Within, vertex, budget)
     }
 
     /// A spoke end (row `BL35s`): the round cut by end face `f` from rail end to rail end

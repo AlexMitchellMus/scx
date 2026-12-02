@@ -16939,8 +16939,8 @@ No filter rises; every one drops by under 1e-4.
 | tube-joint-across-a-chamfer-crease-r1 (#4, #16) | 13846219330 / 13846222399 | 23810082137 / 23810079752 (+9.96e9, #16 now builds) |
 | all | 3383470297229 / 3383470348147 | 3393684982600 / 3393684999158 (+3.0e-3) |
 
-Of the +10.21e9 on all, building #16 accounts for +9.96e9. The remaining +0.25e9 (7e-5) adds no budget work units on any row. No refused case costs more than on main. Since `BL7n-a` (the net's trace run on past an end) landed, #16's build takes 68681 work units, against 10840 before it. Where the extra work goes is not traced; the likely place is `on_net_past`'s wider net. It is the open cost.
+Of the +10.21e9 on all, building #16 accounts for +9.96e9. The remaining +0.25e9 (7e-5) adds no budget work units on any row. No refused case costs more than on main. After the rebase onto that main, #16's build took 68681 work units. 65745 of them were the first net, not `on_net_past`, and 61k of those went on two `cut_through` calls over face 3's grown box: the general cut stops `Unresolved` at the crease (z=50) before the marched rib builds it. A crossed end therefore marches the rib on the extended face first (`round_cut`) and falls back to the cut only where the march finds none. #16 now takes 7312 work units, and against main 83404b458 no other row's outcome or work changes. The table above was measured before this fix.
 
 **Tests.** None changed or removed.
 
-**Open.** (1) #16's work since `BL7n-a` (above). (2) Certify the continuation when `RibTrace` is certified. It is the same march, so it leaves the ledger with the rib.
+**Open.** Certify the continuation when `RibTrace` is certified. It is the same march, so it leaves the ledger with the rib.
