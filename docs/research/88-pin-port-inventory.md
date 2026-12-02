@@ -6811,3 +6811,14 @@ Cases: `t_blend_replay` `fillets/17346-pocket-floor-round-r4-over-r2-corners`, `
 **Ledger.** `calc_rail_int_rail_with_solvers` stays `replaced`, with a note on #24585. `tight_corner.rs` has no rows in `pin_fn_ledger.tsv`. They are left for PF67b to add as it ports them.
 
 **Cost.** No kernel code changed, so the existing cases are unchanged. The four new cases add their own run to `t_blend_replay`: the 17346 refusals stop at the bridge's first march station, and seed 73 builds as on main.
+## PF98 as built (12-02)
+
+**The failure.** `scx-ssi` `march::every_branch_is_on_the_truth_and_covers_it` failed on `cylinders_perpendicular` (Steinmetz pair `cylinders(1.5, 1.5, 0.0)`) with a claim of 1.18e-6 on a branch ending at a crossing node (bound 1e-6). It is not a debug/release drift: the debug run takes a shorter case list (`cfg!(debug_assertions)`) that leaves this case out, and the march's answer has the same bits under both profiles. No FMA contraction or reassociation is involved.
+
+**The cause.** In `certify.rs` `span`, a span split six times keeps the bound by the nearest node once it is "stuck" (no nearer the node than its length, so no split halves that bound). On one of the four symmetric branches a span 5.9e-7 long beside the node at (0, 1.5, 0), with neither end at the node, failed the Krawczyk test at depth 16 and was stuck, so it kept the node's bound plus its reach, 1.18e-6. On the other three branches the matching span was not stuck by a hair, split once more, and the test closed on both halves (1.0e-7 to 1.5e-7).
+
+**The fix.** A stuck span the test ran on (neither end a node, Krawczyk did not close) is split once more before it keeps the node's bound; its halves then keep it at once if stuck again (`Span::stuck`, `Verdict::Split::stuck`). A span ending at a node, where the test cannot run, is unchanged. No tolerance or bound moved; the truth is unchanged (the release answer was the looser claim, not the more correct one). Splitting stuck spans with no limit also passes but costs 2.4x on `crossing_branches_meet_at_their_nodes` and +65% on the truth test (the halves split down to the resolution where the test never closes), so the retry is one level.
+
+**Not done.** The Steinmetz case stays out of the debug list: it takes the debug truth test from 7.6 s to 31 s.
+
+**Cost.** `instructions:u`, release march test binary, one pinned core, per test, main `4da909b0` vs branch: crossing_branches_meet_at_their_nodes 1,367,755,432 to 1,382,094,805 (+1.0%); every_branch_is_on_the_truth_and_covers_it 379,292,189,107 (stops at the failing case) to 381,005,233,164 (+0.5%, now runs to the end); the other four tests +0.000%.
