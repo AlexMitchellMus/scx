@@ -44,7 +44,12 @@ fn vane_on_crown() -> Brep {
     let section = region(vec![
         Segment::line(pt(0.0, 0.0), pt(100.0, 0.0)),
         Segment::line(pt(100.0, 0.0), pt(100.0, 3.0)),
-        Segment::arc(pt(0.0, zc), pt(100.0, 3.0), pt(0.0, zc + 800.0), Sense::Forward),
+        Segment::arc(
+            pt(0.0, zc),
+            pt(100.0, 3.0),
+            pt(0.0, zc + 800.0),
+            Sense::Forward,
+        ),
         Segment::line(pt(0.0, zc + 800.0), pt(0.0, 0.0)),
     ]);
     let xz = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
@@ -61,7 +66,9 @@ fn vane_on_crown() -> Brep {
         .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(&disc, &vane, BooleanOp::Union, &mut cx).unwrap().body
+    boolean(&disc, &vane, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body
 }
 
 /// The edges of the vane's foot: 2 from its segment, between the crown and its top.
@@ -72,7 +79,7 @@ fn foot(body: &Brep) -> Vec<EdgeId> {
                 let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 4.0;
                 let p = curve.point(t);
                 let x = p.x.clamp(22.0, 88.0);
-                ((p.x - x).hypot(p.y) - 2.0).abs() < 1e-6 && p.z > 3.0 && p.z < 30.0
+                (scx_num::fmath::hypot(p.x - x, p.y) - 2.0).abs() < 1e-6 && p.z > 3.0 && p.z < 30.0
             }),
             EdgeShape::Collapsed => false,
         })
@@ -84,7 +91,11 @@ fn foot(body: &Brep) -> Vec<EdgeId> {
 fn a_vane_foot_on_a_far_centred_crown_ends_within_the_budget() {
     let body = vane_on_crown();
     let edges = foot(&body);
-    assert_eq!(edges.len(), 6, "the foot: two flat sides, four quarter ends");
+    assert_eq!(
+        edges.len(),
+        6,
+        "the foot: two flat sides, four quarter ends"
+    );
     let asks = [BlendAsk {
         edges,
         size: Size::Radius(mm(2.0)),
