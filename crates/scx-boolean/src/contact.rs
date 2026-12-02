@@ -394,22 +394,33 @@ pub(crate) fn interferences(
 ) -> Result<Found, BooleanError> {
     let touched = Touched::of(ops, pairs);
     let mut found = Found::default();
-    for c in candidates(ops, &touched) {
-        stop.check()?;
-        match c {
-            Candidate::Vv(va, vb) => found.contacts.extend(vv(ops, va, vb)),
-            Candidate::Ve(s, v, e) => found.contacts.extend(ve(ops, s, v, e, budget, stop)?),
-            Candidate::Vf(s, v, f) => {
-                found
-                    .contacts
-                    .extend(vf(ops, &touched, s, v, f, budget, stop)?);
-            }
-            Candidate::Ef(s, e, f) => {
-                let (contacts, spans) = ef(ops, &touched, given, s, e, f, budget, stop)?;
-                found.contacts.extend(contacts);
-                found.spans.extend(spans);
+    let mut run = |found: &mut Found| -> Result<(), BooleanError> {
+        for c in candidates(ops, &touched) {
+            stop.check()?;
+            match c {
+                Candidate::Vv(va, vb) => found.contacts.extend(vv(ops, va, vb)),
+                Candidate::Ve(s, v, e) => found.contacts.extend(ve(ops, s, v, e, budget, stop)?),
+                Candidate::Vf(s, v, f) => {
+                    found
+                        .contacts
+                        .extend(vf(ops, &touched, s, v, f, budget, stop)?);
+                }
+                Candidate::Ef(s, e, f) => {
+                    let (contacts, spans) = ef(ops, &touched, given, s, e, f, budget, stop)?;
+                    found.contacts.extend(contacts);
+                    found.spans.extend(spans);
+                }
             }
         }
+        Ok(())
+    };
+    if let Err(e) = run(&mut found) {
+        // the work past a sampled range is not bounded by what the stages read of it: the
+        // call is refused at that edge, as it was before the range answered (80 `BO23m`)
+        return Err(match (e, found.spans.iter().find(|s| s.ranged)) {
+            (BooleanError::Exhausted { .. }, Some(s)) => crate::geom::nurbs_at(s.edge, s.side),
+            (e, _) => e,
+        });
     }
     found.touched = touched;
     Ok(found)

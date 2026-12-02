@@ -1615,7 +1615,7 @@ impl<'a> Search<'a> {
                 return Ok(Vec::new());
             }
         };
-        let count = 8 * (degree + 5);
+        let count = 3 * (degree + 5);
         let at = |i: usize| ce.min() + (ce.max() - ce.min()) * (i as f64 / count as f64);
         let mid_i = count / 2;
         // the stations, from the middle outward on each side, then in order of `t`
@@ -1637,7 +1637,7 @@ impl<'a> Search<'a> {
         let leave = |inside: (f64, Point2), off: f64, budget: &mut Budget| {
             let (mut inside_t, mut g) = inside;
             let mut off_t = off;
-            for _ in 0..40 {
+            for _ in 0..30 {
                 let m = 0.5 * (off_t + inside_t);
                 let (is, uv) = station(m, g, budget)?;
                 if is {
