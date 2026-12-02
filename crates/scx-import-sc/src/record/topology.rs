@@ -8,8 +8,13 @@ use super::geom::{Curve, Curve2, Surface};
 use super::read::{Fields, R, boolean, fixed, float, floats, list, tagged, u32_of, unknown_kind};
 use crate::Value;
 
-/// The record schema this reader reads: solidcore's schema 4.
-pub const VERSION: u64 = 4;
+/// The newest record schema this reader reads: solidcore's schema 5, which adds the offset
+/// definitions (`offset`, `blend_offset`) to schema 4 and changes nothing else. A schema-5 body
+/// without them reads as schema 4 does; one with them is unsupported by name
+/// ([`RecordCause::Unread`]), as this reader does not build an offset by its definition.
+pub const VERSION: u64 = 5;
+/// The oldest record schema this reader reads.
+pub const OLDEST_VERSION: u64 = 4;
 
 /// A body: every list in canonical order.
 #[derive(Debug, Clone, PartialEq)]
@@ -170,11 +175,12 @@ impl Brep {
             ],
         )?;
         let version = f.req("version", super::read::unsigned)?;
-        if version != VERSION {
+        if !(OLDEST_VERSION..=VERSION).contains(&version) {
             return Err(RecordError::new(RecordCause::Version {
                 what: "solid",
                 found: version,
-                expected: VERSION,
+                oldest: OLDEST_VERSION,
+                newest: VERSION,
             })
             .within(Step::Field("version")));
         }

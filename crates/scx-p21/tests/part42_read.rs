@@ -1828,3 +1828,34 @@ fn degree_over_the_cap_is_exhausted_and_a_non_degree_is_refused() {
         assert_eq!(e.kind(), ErrorKind::Refused, "{bad}");
     }
 }
+
+/// #23901 (pin d0ca331962): a coordinate or size in range in the file's units that overflows in
+/// millimetres (a huge conversion-based unit) is refused as out of range, never infinite.
+#[test]
+fn an_overflow_in_unit_conversion_is_refused() {
+    let huge = Units {
+        len: 1e300,
+        ang: 1.0,
+    };
+    let out = |id, index| {
+        Err(P21Error::entity(
+            id,
+            EntityCause::BadParam {
+                index,
+                expected: "a finite number smaller than 1e9 in size",
+            },
+        ))
+    };
+    assert_eq!(
+        curve_err("#10=CIRCLE('',#4,1.E10);", 10, huge).map(drop),
+        out(10, 2)
+    );
+    assert_eq!(
+        curve_err("#10=CIRCLE('',#4,1.E9);", 10, huge).map(drop),
+        out(10, 2)
+    );
+    let ex = file(&format!("{BASE}#10=CARTESIAN_POINT('',(1.E9,0.,0.));"));
+    assert_eq!(Reader::new(&ex, huge).point(10).map(drop), out(10, 1));
+    let ex = file(&format!("{BASE}#10=CARTESIAN_POINT('',(2.,3.,0.));"));
+    assert_eq!(Reader::new(&ex, huge).point(10), Ok([2e300, 3e300, 0.0]));
+}

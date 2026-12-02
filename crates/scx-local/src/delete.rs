@@ -1105,6 +1105,9 @@ fn close(
     if let Some(patch) = round_ends(work, faces, c, plan)? {
         return Ok(Reach::whole(patch));
     }
+    if let Some(patch) = cap_rim(work, faces, c, plan)? {
+        return Ok(Reach::whole(patch));
+    }
     match collapse(work, faces, c, plan) {
         Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
             faces: f,
@@ -1115,6 +1118,102 @@ fn close(
         }
         r => r.map(Reach::whole),
     }
+}
+
+/// A cap whose rim is a closed run of one loop of one face, not the whole loop (the pin's
+/// #23121, `remove_cap_rims`: a boss on a face whose footprint touches the face's rim at a
+/// vertex): the run is taken out of the loop, which closes through that vertex, and the face
+/// runs on across the footprint as it does over a dropped inner loop. The face is a plane and
+/// the run, read as a loop of its own, bounds a hole of it, as a dropped loop must. `None`
+/// when the cycle is not such a run (the other closures then try it).
+fn cap_rim(
+    work: &Work<'_, '_>,
+    faces: &[FaceId],
+    c: &[Bound],
+    plan: &mut Plan,
+) -> Result<Option<Extent3d>, LocalError> {
+    let body = work.body;
+    let Some(b) = c.first() else { return Ok(None) };
+    if c.iter().any(|x| x.face != b.face || x.lp != b.lp) {
+        return Ok(None);
+    }
+    let rec = body
+        .face(b.face)
+        .ok_or_else(|| absent(b.face.into()))?
+        .record();
+    if !matches!(rec.surface, Surface::Plane(_)) {
+        return Ok(None);
+    }
+    let lp = rec.loops.get(b.lp).ok_or(LocalDefect::Boundary)?;
+    let n = lp.uses.len();
+    let out: BTreeSet<usize> = c.iter().map(|x| x.pos).collect();
+    if out.len() != c.len() || out.len() >= n {
+        return Ok(None);
+    }
+    // One run round the loop: exactly one kept use is followed by a taken one.
+    let starts = (0..n)
+        .filter(|&i| !out.contains(&i) && out.contains(&((i + 1) % n)))
+        .count();
+    if starts != 1 {
+        return Ok(None);
+    }
+    let run: Vec<EdgeUse> = (0..n)
+        .filter(|i| out.contains(i))
+        .filter_map(|i| lp.uses.get(i).cloned())
+        .collect();
+    let alone = FaceRecord::new(
+        rec.surface.clone(),
+        rec.sides,
+        vec![scx_brep::LoopRecord::new(run)],
+    );
+    if alone.is_bounded_region() != Some(false) {
+        return Ok(None);
+    }
+    let cover = loop_cover(
+        &rec.surface,
+        alone.loops.first().ok_or(LocalDefect::Boundary)?,
+    )?;
+    let edit = plan.edits.entry((b.face, b.lp)).or_default();
+    if !edit.out.is_disjoint(&out) || !edit.new.is_empty() {
+        return Err(DeleteUnsupported::Interacting {
+            face: *nth(faces, 0)?,
+        }
+        .into());
+    }
+    edit.out.extend(out);
+    plan.touched.insert(b.face);
+    // The faces through the vertex the run closes at touch the footprint there alone: the
+    // footprint is the cap's base, under its material, so no face of the body crosses it.
+    let ran: BTreeSet<VertexId> = c.iter().flat_map(|x| [x.from, x.to]).collect();
+    let mut junction: BTreeSet<VertexId> = BTreeSet::new();
+    for (i, u) in lp.uses.iter().enumerate() {
+        if edit_out_has(plan, b.face, b.lp, i) {
+            continue;
+        }
+        let e = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+        for v in [e.start().id(), e.end().id()] {
+            if ran.contains(&v) {
+                junction.insert(v);
+            }
+        }
+    }
+    for f in body.faces() {
+        let at = |u: scx_brep::Use<'_>| {
+            let e = u.edge();
+            junction.contains(&e.start().id()) || junction.contains(&e.end().id())
+        };
+        if f.id() != b.face && !faces.contains(&f.id()) && f.uses().any(at) {
+            plan.ridges.insert(f.id());
+        }
+    }
+    Ok(Some(cover))
+}
+
+/// Whether the plan takes use `pos` out of loop `lp` of `face`.
+fn edit_out_has(plan: &Plan, face: FaceId, lp: usize, pos: usize) -> bool {
+    plan.edits
+        .get(&(face, lp))
+        .is_some_and(|e| e.out.contains(&pos))
 }
 
 /// A ring's supports, each with its rim's vertex, against the reach given (`PT39`).

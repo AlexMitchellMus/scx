@@ -1,4 +1,4 @@
-# pin 42fdff6544751567ad88abb62560f9e0b8aba5d4 driver 3a6b6baa61b2dbdc
+# pin d0ca331962a023a1b8fcbbfac833fae34bcb647e driver 3a6b6baa61b2dbdc
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -23,13 +23,13 @@
 11991-round-cylinder-edge-ending-on-a-round-tangent-line%230 dfab05767af1f046 built ok 40c74d5084d9f339 ok
 12034-round-loft-square-to-circle-circular-rim%230 b2771f596fe6e528 built ok 40d114081cdf1dce ok
 12060-chamfer-circular-shoulder-between-tangent-walls%230 9f55d8a8d470a898 built ok 409a243a8973ba10 ok
-12060-chamfer-closed-shoulder-at-tangent-seam%230 df0b18e993b32461 built ok 409bd6ed99ee8fee ok
+12060-chamfer-closed-shoulder-at-tangent-seam%230 df0b18e993b32461 built ok 409bd6ed99ee8fed ok
 12060-round-circular-shoulder-between-tangent-walls%230 787eda4abd7cb6b4 built ok 409a466fdb1428e9 ok
 12060-round-closed-shoulder-at-tangent-seam%230 c75a4a465f9eaed5 built ok 409c01b9da1251c5 ok
 1207-fillet-bar-top-edge-after-boss-arc-round%233 a03130e1b00e00b9 built ok 40e8460db3723c55 ok
 1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain%233 c6d3d7ec4d4cf93a refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20Fillet%20Solver%20Error:%20Unable%20to%20Process%20Rollover
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5%233 208c54e0cfd5b5a5 built ok 40e84e9107ca19f6 ok
-1207-fillet-bar-top-edge-and-boss-arc-together%233 60ee170bd29aa400 built ok 40e845decffe1b56 ok
+1207-fillet-bar-top-edge-and-boss-arc-together%233 60ee170bd29aa400 built ok 40e845decffe1b62 ok
 1207-fillet-box-end-edge-into-unblended-round%233 2d11393a907b3cda built ok 40bf1123a3a9567c ok
 1207-fillet-box-end-edge-into-unblended-round-partial-chain%233 bbaeb82d9ef83fda built ok 40bf158154e69888 ok
 1207-fillet-concave-arc-at-boss%233 a655057c2bd184d4 built ok 40e84f23267e1494 ok
@@ -94,6 +94,9 @@
 20531-round-cone-end-meets-start-plane-of-10-degree-ring%233 83adf95fbc0c41d4 built ok 40a755f2aebcc036 ok
 20531-round-cone-end-meets-start-plane-of-30-degree-ring%233 06c44b415adde16c built ok 40c18536cb88aaa1 ok
 219-pattern-of-filleted-pockets%233 f42740076edf8686 built ok 411d24bd994b5aac ok
+21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076%232 790853423a9d23d3 refused too%20large:%20the%20largest%20Distance%20that%20fits%20is%200.19401066341672707
+21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4%232 3d0fb29de300f588 refused too%20large:%20the%20largest%20Distance%20that%20fits%20is%200.20762097711776734
+21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2%232 dc836bb0d30ef3dd refused too%20large:%20the%20largest%20Distance%20that%20fits%20is%200.9597791082270226
 22151-fillet-wing-cusps-tangent-chain-r2%235 6db7453074fc39af built ok 40fdc7cd2a142fc2 ok
 22186-free-caps-on-a-through-opening%230 92d8ac6bd75dcf8b built ok 40ee2f31cc15b487 ok
 22186-inside-edge-at-rounded-pocket-opening%230 a5d71c61191015c8 built ok 410169a546882559 ok
@@ -103,10 +106,17 @@
 22821-round-concave-edge-ends-on-split-cove%232 1fc09bcee9f33979 built ok 40dfda0c85bba3d2 ok
 2341-pattern-of-chamfered-bosses%233 ad7285331b718cab built ok 40e34ef1d0d85c0d ok
 237-fillet-concave-edge-between-two-cylinders%233 dfedb634efaeff36 built ok 40c544e2fb2a4036 ok
+23831-chamfer-chain-folds-onto-a-step-over-a-cove%236 806782f182c21ab4 built ok 40e039fce9daefdd ok
+23831-chamfer-chain-folds-onto-a-step-over-a-cove%239 d6aa3fdd8a0389da built ok 40e03858bf32aec0 ok
+23831-round-boss-meets-1-deg-drafted-pocket-wall%237 e50e1a069de5c3e9 built ok 40d00fcd1edcf74d ok
+23831-round-boss-meets-vertical-pocket-wall%237 41e5560c2d1ff903 built ok 40d00d7cbb406c23 ok
+23831-round-fold-and-cove-chain-meet-where-the-cove-is-split%235 806782f182c21ab4 built ok 40e039fce9daefdd ok
+23831-round-fold-and-cove-chain-meet-where-the-cove-is-split%238 b63a64952b22266b built ok 40e03935ca54c016 ok
 23835-boss-round-touches-floor-round-at-its-rail-middle%237 40cd443b12077e93 built ok 40ed815a7cd1489f ok
 23835-cylinder-boss-round-touches-floor-round%237 f2647cb80b49cf05 built ok 40ed815a7cd1489f ok
 23835-two-boss-rounds-touch-at-a-seam%239 1bd7a2cc4a05b010 built ok 40edafef7fec3bd2 ok
 24060-chamfer-slot-rim-running-into-post-foot%235 3bf1ad24cbb37824 built ok 40cfb353b3cbcc2c ok
+24294-round-corners-of-closed-over-pocket%235 a4ef3b6312b83a3a built ok 40def89585d6aac8 ok
 2498-fillet-tiny-end-edges-rounded-rectangle%233 6bdd4c83f1b6c24a built ok 409aec4c090823b7 ok
 2672-chamfer-one-pick-large-plate%233 3ddb2182839de76f built ok 410a3e25e630c156 ok
 2708-fillet-curvature-continuous-angled-ends%233 88df03c68452f5e4 built ok 40c707aa42a8c860 ok
@@ -175,7 +185,7 @@
 851-chamfer-knife-edge-tip-2-box-less-cylinder%233 1aa10c9cdcc2b7bc built ok 40c26c142dd4ee4f ok
 851-chamfer-knife-edge-tip-2-sketched%233 3fe6c069e68961f0 built ok 40c26c142dd4ee4d ok
 851-chamfer-knife-edge-tip-5%233 e126dbd7fbe6b44a built ok 40c1a1d79a2bfe8e ok
-851-fillet-arc-and-upright%233 951de6267bfb5df1 built ok 40c2ab8c757ae9be ok
+851-fillet-arc-and-upright%233 951de6267bfb5df1 built ok 40c2ab8c757ae9bd ok
 851-fillet-arc-then-top-front%233 5765eb9f3c78b8d8 built ok 40c29a2c01d32966 ok
 851-fillet-arc-top-edge-9-5%233 8efb5a66e06e9935 built ok 40c1b4e7a0c608c5 ok
 851-fillet-arc-top-edge-full-wall-height%233 8df3c10bbec8f906 built ok 40c1998f696f190f ok
@@ -185,7 +195,7 @@
 851-fillet-top-front-and-front-left-upright%233 269030c6156312e1 built ok 40c2a61dbac2dbeb ok
 851-fillet-top-front-and-upright%233 3c9776a0eb366552 built ok 40c2a6a3511af1f0 ok
 851-fillet-top-front-then-front-left-upright%233 9fc91edefb8abd68 built ok 40c29d6394d347e4 ok
-851-fillet-top-front-then-upright%233 177a4bda4b89e22c built ok 40c29a2c01d3296a ok
+851-fillet-top-front-then-upright%233 177a4bda4b89e22c built ok 40c29a2c01d3296b ok
 854-fillet-revolved-disc-both-rims-full-round%233 8b8e31b2402be444 built ok 40a9b5c38f2257d0 ok
 862-fillet-curvature-continuous-box-edge%233 c627adcbcbe6e9b5 built ok 40bea57c96e7fded ok
 926-chamfer-top-edge-ending-on-boss-wall-above-it%233 512a6fa9430a30d1 built ok 40e64023cd8ae9a9 ok

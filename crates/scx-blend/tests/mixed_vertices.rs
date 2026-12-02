@@ -89,7 +89,7 @@ fn plan_of(body: &Brep, edges: Vec<EdgeId>, size: &Size, section: Section) -> Pl
     let mut budget = Budget::new(100_000_000);
     let ask = BlendAsk {
         edges,
-        size: *size,
+        size: size.clone(),
         section,
     };
     plan(body, &[ask], mm(TOL), &mut budget, &Stop::new()).unwrap()

@@ -607,7 +607,7 @@ fn three(plan: &scx_blend::Plan) -> &scx_blend::Corner {
 fn linear(e: EdgeId, from: scx_brep::VertexId, a: f64, b: f64) -> BlendAsk {
     BlendAsk {
         edges: vec![e],
-        size: Size::Law(
+        size: Size::law(
             EdgeLaw::new(
                 Measure::Radius,
                 LawRound::CrossSection,
@@ -718,7 +718,7 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
     let bent = [
         BlendAsk {
             edges: vec![x],
-            size: Size::Law(
+            size: Size::law(
                 EdgeLaw::new(
                     Measure::Radius,
                     LawRound::CrossSection,
@@ -738,7 +738,7 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
     let even = [
         BlendAsk {
             edges: vec![x],
-            size: Size::Law(
+            size: Size::law(
                 EdgeLaw::new(
                     Measure::Radius,
                     LawRound::CrossSection,
