@@ -42,6 +42,11 @@ pub enum TessRefusal {
         /// The value asked for, in radians.
         value: f64,
     },
+    /// A smallest angle to shape to outside (0, [`crate::MAX_MESH_MIN_ANGLE`]].
+    MinAngle {
+        /// The value asked for, in radians.
+        value: f64,
+    },
     /// An angle floor that is not finite or is negative.
     AngleFloor {
         /// The value asked for, in mm.
@@ -195,6 +200,7 @@ impl TessError {
             Self::Refused(TessRefusal::Angle { .. }) => "angle",
             Self::Refused(TessRefusal::EdgeLength { .. }) => "edge_length",
             Self::Refused(TessRefusal::AngleFloor { .. }) => "angle_floor",
+            Self::Refused(TessRefusal::MinAngle { .. }) => "min_angle",
             Self::Refused(TessRefusal::Motion) => "motion",
             Self::Refused(TessRefusal::Preview { .. }) => "preview",
             Self::Refused(TessRefusal::NotFinite) => "not_finite",
@@ -231,6 +237,13 @@ impl fmt::Display for TessError {
                 write!(
                     f,
                     "edge length {value} mm is not finite and above the resolution"
+                )
+            }
+            Self::Refused(TessRefusal::MinAngle { value }) => {
+                write!(
+                    f,
+                    "smallest angle {value} rad is not above zero and at most {} rad",
+                    crate::MAX_MESH_MIN_ANGLE
                 )
             }
             Self::Refused(TessRefusal::AngleFloor { value }) => {

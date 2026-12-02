@@ -161,6 +161,23 @@ impl KnotVector {
         self.knots.partition_point(|&k| k <= u) - self.knots.partition_point(|&k| k < u)
     }
 
+    /// The middle of each span of the domain (each pair of neighbouring knots with room between
+    /// them), in order: the knots that, inserted once each ([`KnotVector::inserted`]), halve
+    /// every span of a B-spline on this vector (the same curve, twice the spans). The pin's
+    /// `span_midpoints` (#22629), which took an interval; the domain here is the vector's own.
+    /// A middle is `a / 2 + z / 2`, so knots near the largest finite number do not overflow.
+    #[must_use]
+    pub fn span_midpoints(&self) -> Vec<f64> {
+        let (t0, t1) = self.ends();
+        self.knots()
+            .windows(2)
+            .filter_map(|w| match *w {
+                [a, z] if z > a && a >= t0 && z <= t1 => Some(0.5 * a + 0.5 * z),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The number of non-empty spans in the domain (the Bezier pieces of a curve).
     #[must_use]
     pub fn span_count(&self) -> usize {

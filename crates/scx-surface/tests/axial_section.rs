@@ -20,8 +20,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{
-    AxialError, AxialPiece, Cone, Cylinder, Holds, Plane, Sphere, Surface, Torus, axial_section,
-    holds_axis,
+    AxialError, AxialPiece, CommonAxis, Cone, Cylinder, Holds, Plane, Sphere, Surface, Torus,
+    axial_section, common_axis, holds_axis,
 };
 
 const O: Point3 = Point3::new(1.5, -2.0, 0.7);
@@ -130,18 +130,111 @@ fn a_plane_square_to_the_axis_over_a_tiny_box_cuts_circles_not_meridians() {
     ));
 }
 
+/// A plane is revolved about any axis along its normal (the pin's #23751): a cutting plane
+/// through such an axis meets it in one line, here the plane `x = 3` of the world cut by the
+/// plane `y = 0` (which holds the axis along `x`): the line `(3, 0, t)`, and a face of it, the
+/// square `|y| <= 1`, `|z| <= 1`, keeps the stretch between its cuts.
 #[test]
-fn a_plane_or_a_nurbs_surface_has_no_axis() {
-    let f = tilted();
-    let p: Surface = Plane::new(f).into();
+fn a_plane_cut_by_a_plane_through_its_axis_is_one_line() {
+    let wall: Surface =
+        Plane::new(Frame::new(Point3::new(3.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap()).into();
+    // y = 0, spanned by z (its x) and x (its y): the plane holds the axis along x.
+    let cutting = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::Z).unwrap());
+    let over =
+        Extent3d::from_corners(Point3::new(3.0, -1.0, -1.0), Point3::new(3.0, 1.0, 1.0)).unwrap();
+    assert_eq!(
+        holds_axis(&wall, &cutting, &over, res()).unwrap(),
+        Holds::Yes
+    );
+    let cuts = [Point3::new(3.0, 0.0, -1.0), Point3::new(3.0, 0.0, 1.0)];
+    let pieces = axial_section(&wall, &cutting, &over, res(), &cuts, all).unwrap();
+    let [AxialPiece::Line { start, end }] = pieces[..] else {
+        panic!("{pieces:?}")
+    };
+    // Both ends lie on x = 3, y = 0 at z = -1 and 1 (either way round).
+    let (a, b) = if start.z < end.z {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    near(a, Point3::new(3.0, 0.0, -1.0), 1e-12);
+    near(b, Point3::new(3.0, 0.0, 1.0), 1e-12);
+    // A cutting plane that leans across the wall's normal by 0.1 over a reach of about 3.5 stands
+    // off by the lean times the reach, and a plane square to the wall's normal has no line.
+    let lean = 0.1_f64;
+    let tilted = Plane::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(lean.sin(), lean.cos(), 0.0),
+            Vec3::Z,
+        )
+        .unwrap(),
+    );
+    let Holds::Off { by } = holds_axis(&wall, &tilted, &over, res()).unwrap() else {
+        panic!("held")
+    };
+    assert!(by.mm() > 0.1 * 2.9 && by.mm() < 0.1 * 3.5, "{}", by.mm());
+    let across = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap());
+    let tiny =
+        Extent3d::from_corners(Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 0.0)).unwrap();
+    assert_eq!(
+        holds_axis(&wall, &across, &tiny, res()).unwrap(),
+        Holds::Across
+    );
+}
+
+/// The axis a set of faces share (#23751): a cylinder, a plane square to its axis and a sphere
+/// centred on it share the cylinder's axis; a cylinder beside it breaks it, naming the surface;
+/// only planes and spheres give none.
+#[test]
+fn a_set_of_surfaces_shares_the_axis_they_are_revolved_about() {
+    let axis = Frame::new(Point3::new(1.0, 2.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let cyl: Surface = Cylinder::new(axis, mm(3.0), Sense::Forward).unwrap().into();
+    let cap: Surface =
+        Plane::new(Frame::new(Point3::new(1.0, 2.0, 5.0), Vec3::Z, Vec3::X).unwrap()).into();
+    let ball: Surface = Sphere::new(
+        Frame::new(Point3::new(1.0, 2.0, 1.0), Vec3::Z, Vec3::X).unwrap(),
+        mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap()
+    .into();
+    let boxed = |lo: [f64; 3], hi: [f64; 3]| {
+        Extent3d::from_corners(
+            Point3::new(lo[0], lo[1], lo[2]),
+            Point3::new(hi[0], hi[1], hi[2]),
+        )
+        .unwrap()
+    };
+    let near_axis = boxed([-2.0, -1.0, 0.0], [4.0, 5.0, 5.0]);
+    let set = [(&cap, near_axis), (&ball, near_axis), (&cyl, near_axis)];
+    match common_axis(&set, res()).unwrap() {
+        CommonAxis::About {
+            origin,
+            axis: a,
+            by,
+        } => {
+            assert_eq!(by, 2);
+            assert!(a.cross(*Frame::z(&axis)).length() < 1e-12, "{a:?}");
+            // The origin lies on the axis: x = 1, y = 2.
+            assert!((origin.x - 1.0).abs() < 1e-12 && (origin.y - 2.0).abs() < 1e-12);
+        }
+        other => panic!("{other:?}"),
+    }
+    // A cylinder about a parallel axis 1 mm away is not about the first axis tried, and no
+    // other axis holds every surface.
+    let beside = Frame::new(Point3::new(2.0, 2.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let other: Surface = Cylinder::new(beside, mm(3.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let set = [(&cyl, near_axis), (&other, near_axis)];
     assert!(matches!(
-        holds_axis(&p, &through_axis(&f, 0.0), &big_box(), res()),
-        Err(AxialError::NotRevolved)
+        common_axis(&set, res()).unwrap(),
+        CommonAxis::NotAbout { surface: 1 }
     ));
-    assert!(matches!(
-        axial_section(&p, &through_axis(&f, 0.0), &big_box(), res(), &[], all),
-        Err(AxialError::NotRevolved)
-    ));
+    // Only a plane and a sphere: nothing gives an axis.
+    let set = [(&cap, near_axis), (&ball, near_axis)];
+    assert_eq!(common_axis(&set, res()).unwrap(), CommonAxis::Undetermined);
 }
 
 #[test]

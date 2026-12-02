@@ -6053,6 +6053,44 @@ Builder PF14, branch `pf14` (on main cc11fdff). Scope: upstream #22066, "the dir
 
 **Cost.** No existing path changes (new module, two new refusal variants, one new `Frame` constructor), so main's paths cost the same. The new queries have no main baseline; whole-test `instructions:u` on one core, body construction included: block sides 1.48M, cylinder 1.32M, sphere (refused/unproved) 1.38M, tilted plates 3.61M, `edge_inward` 1.47M. A face whose surface is not covered reads no tight box, so the unproved sphere costs no more than a plane.
 
+## PT5c as built (12-02)
+
+Builder PT5, branch `pt5c`, after PT5b. Scope: the pin's `MeshSpec`, `MESH_MIN_ANGLE` (25°, at most 30°) and its Ruppert-style shaping of triangles below that angle.
+
+**One path.** `TessSpec::with_min_angle(radians)` turns shaping on. An angle not above zero, or above `MAX_MESH_MIN_ANGLE`, is refused as `TessRefusal::MinAngle`. There is no second spec type. Shaping runs inside `curved::refine` (module `shape`) after every triangle holds the chord. Each triangle sharper than the angle in space gets a point at its circumcentre in space. The point is carried to the scaled `uv` by the triangle's own affine map. When that lands outside the triangle's circle in `uv`, the circle's centre is used instead, so the point always removes the triangle from the Delaunay triangulation. Without the affine map, the NURBS test face diverged: its `uv` is not isometric near steep rims. With the map alone, points repeated and were refused as duplicates. Exempt triangles: one with a pole corner, one whose sides are all within the zone, and one whose sharpest corner lies between two boundary segments (a boundary corner keeps its angle, as in the pin). A point that crowds a boundary segment (inside its diametral circle) or crosses it asks for that edge to be cut at the segment's middle parameter. The face keeps shaping and gathers every cut it asks for. `face::rounds` then cuts the gathered edges in the wireframe and meshes every face again from a clone. Planar faces are meshed through `refine` with inner points only when shaping is on.
+
+**Ending.** At most 24 shaping rounds per face and 16 rounds of edge cuts per body. A segment no longer than 4 zones is not cut. Faces left sharper are named in `PlanStats::unshaped` with their angle, and their triangles still hold the chord. The chord bound survives a cut because every curve's bound grows with its step.
+
+**Shaping off.** One run on the wire, with no clone. The shaping round and the final check are out of line (`#[cold]`), outside `refine`'s chord loop, so the unshaped loop compiles as before.
+
+**Tests (truth, `tests/shape.rs`).**
+- A 20×1×1.5 box at 25° and 30°, a cylinder (r 5, h 20) and the NURBS bump block, each at two chords: every triangle not exempt holds the angle in space, `unshaped` is empty, and the mesh is closed and outward (T13 oracle) with crack-free polylines. Each bound is within the chord. Sample points are within the bound in closed form (plane, cylinder), or the volume gap is within chord × area (NURBS). `plan` gives the same mesh as `tessellate`.
+- A prism over a 2° wedge: shaping ends, the mesh is closed and within the chord, the faces left short are named with their true sharpest angle, and a second run gives the same mesh. The fold check is off only for the body's own 178° edge.
+- Out-of-range angles are refused, and unshaped specs mesh as before.
+
+**Costs** (instructions:u, core 7, measured locally because both servers were loaded; ee599f83 → pt5c, shaping off).
+
+| binary | before | after | change |
+|---|---|---|---|
+| plan | 2,042,562,357 | 2,041,716,679 | −0.04% |
+| truth | 14,236,751,568 | 14,235,290,868 | −0.01% |
+| curved | 46,112,052,261 | 46,094,789,273 | −0.04% |
+| nurbs | 73,963,705,045 | 73,965,191,250 | +0.002% |
+
+face and wire are within run-to-run noise (about ±0.5% from hash seeds). Difftest `t_mesh` was +0.0003% on the first build. A first build was +0.54% (plan) and +0.66% (truth): `corners` had stopped inlining and the shaping branch sat inside the chord loop. Both are fixed.
+
+**Not built.** The pin's `size_at` field, and an edge length on planes. Shaping on does several meshings per body by design; its cost is not gated.
+## PT1004 to PT1006 as built (12-02)
+
+Task: the three STEP gaps PT1001 step 1 named (a revolved Bezier profile, two vertices at one point, an edge written twice). Branch `pt1004`.
+
+**PT1004: built.** `scx_make::revolve` takes a cubic Bezier segment (`Segment::Cubic`, so a quadratic is its degree elevation): a new `Shape::Cubic` revolves to the exact procedural revolution of the curve (`Revolution` of a degree 3 NURBS generator, parameter `[0, 1]`), through the same wall, meridian and pcurve code as an ellipse arc. A cubic with a control point on the axis (a pole or a tangent touch) stays `Unsupported::Segment`, and one whose control polygon crosses the axis stays `Refusal::CrossesAxis`, so every case that was refused is refused as before at no added work. Truth (`scx-make/tests/revolve_cubic.rs`): the pin's profile `(2, 0) (4, 2) (2, 4)` with the lines back at rho 1 has volume 24.8 pi by hand (the integral of rho^2 is 7.2) and a wall area by Gauss quadrature of `2 pi rho |C'|`, on both sides of the axis, in a plain and a tilted frame, for a full and two partial turns; each body passes the BR8 oracle and the wall is a procedural face. `step_replay`: `a_revolved_spline_is_written_right_side_out` refused to match-truth (faces 4, shells 1). The pin's `sweep_turn` rows of PM1-4-d (#23447, #23517) are closed-path sweeps and do not overlap this revolve, so nothing was ported from 02ff0aab6e.
+
+**PT1005 and PT1006: not kernel gaps.** The PT1001 step 1 measurement was wrong: its text edits added the new entities after `ENDSEC;`, outside the DATA section, so the refusals named `Malformed` were the harness's. With the lines inserted in the DATA section, scx's default read refuses both (`LoopNotConnected`, `SidesDisagree`) and `ReadOptions::closing_gaps()` builds both at truth: the box's volume 24, six faces, no findings. That option is the importer's existing, ruled path (74 R3: the importer makes no change to the file's topology; a vertex written twice and an edge written twice are joined by `closing_gaps`, with a stitch). I first ported the pin's `meet` (points within twice the allowance, never the two ends of one `EDGE_CURVE`) and `merge_twin_edges` into the default read, which passed, then took it out: it reverses the R3 ruling and two existing tests (`two_vertices_at_one_point_are_not_joined`, `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps`) assert it. The replay now reads those three cases with `closing_gaps`, and `a_loop_whose_ends_are_apart_is_still_refused` refuses a vertex 1 mm off (match-pin).
+
+**step_replay, before and after (154 lines).** main: match-truth 64, match-pin 1, differs 2, unsupported 87. Here: match-truth 67, match-pin 1, differs 0, unsupported 86 (the two `differs` were the harness bug).
+
+**Proposed 04 row.** `PT1004 to PT1006: PT1004 built (cubic Bezier revolve, exact procedural revolution, Pappus and quadrature truth). PT1005 and PT1006 were a harness fault (edits after ENDSEC); the pin's joining of a vertex or an edge written twice stays the opt-in closing_gaps (74 R3), now replayed with it. Accepted for review. For: no change to a ruled default, no added work on any case. Against: the pin joins by default, so a file the pin imports as written is refused by default here. Open: whether the default should join within the allowance (an R3 amendment).`
 ## PF19-a as built (12-02)
 
 Builder PF19-a, branch `pf19a` (on main 221763da). Scope: the surface, sweep and loft fixes of 80 PM1-4-d (pin `02ff0aab6e`), read as the pin has them; the Boolean fixes are PF19-b. No fix needed a port: each either holds in scx by design (now shown by a pin or closed-form test) or is larger than a few functions and is named as a sub-row. No library code changes.

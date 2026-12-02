@@ -279,9 +279,9 @@ fn slanted_rim_cylinder(r: f64, bottom: f64, drop: f64, round: f64) -> Brep {
 
 /// #22985: the round between a plane and a cylinder at a slant shells by its offset; the
 /// body is convex, so the cavity is the construction moved in by 1. Its new radius is read
-/// in closed form; the round's removal (`delete_faces`, `MixedLoops`) is still Open.
+/// in closed form. The round's removal closes its rails, the cylinder's cut by its seam, as
+/// one ring (research 80 PF8).
 #[test]
-#[ignore = "Open: delete_faces refuses the slanted round (MixedLoops), research 80 PM1-2c"]
 fn a_round_on_a_slanted_rim_shells() {
     let body = slanted_rim_cylinder(10.0, 0.0, 0.0, 2.0);
     let cavity = slanted_rim_cylinder(9.0, 1.0, 1.0, 1.0);
@@ -289,7 +289,6 @@ fn a_round_on_a_slanted_rim_shells() {
     let got = with_cx(|cx| shell(&body, &[], mm(-1.0), Join::Extend, cx))
         .unwrap()
         .body;
-    assert_eq!(class(&got), Class::Solid);
     assert_eq!(class(&got), Class::Solid);
     close("shell", vol(&got), outer - inner, 1e-8);
 }
