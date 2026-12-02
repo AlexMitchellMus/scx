@@ -49,11 +49,14 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 
-use solidcore_ops as ops;
-
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache;
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::Pins;
+#[cfg(not(scx_pin_recorder))]
 use crate::pin_defects;
-
-type Got = Vec<(&'static str, Result<f64, String>)>;
+use crate::pin_got::{Got, PinCall, dec_got, pin_call};
 
 /// A closed-form truth for one quantity: `|got - value| <= abs + rel |value|`; `pin` says
 /// whether the pin is asked it too.
@@ -133,7 +136,7 @@ struct Case {
     wants: Vec<Want>,
     kind: Kind,
     scx: fn() -> Run,
-    pin: Result<fn() -> Got, &'static str>,
+    pin: Result<PinCall, &'static str>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -341,88 +344,128 @@ fn scx_delete_boss() -> Run {
 }
 
 // ---------------------------------------------------------------------------------------
-// The pin's side
+// The pin's side: built by the recorder only (`cfg(scx_pin_recorder)`, 80 QK10, QK13)
 
-fn fixes() {
-    ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
-        .expect("fixes");
-}
+// pin driver: begin
+#[cfg(scx_pin_recorder)]
+mod pin_side {
+    use super::{AREA, BLOCK, Got, M, VA};
+    use solidcore_ops as ops;
 
-fn pin_err(e: impl core::fmt::Debug) -> String {
-    format!("{e:?}")
-}
-
-fn pin_read(b: &ops::Body, m: M) -> Got {
-    let mut out: Got = Vec::new();
-    if m.volume {
-        out.push(("volume", b.volume(1e-8).map_err(pin_err)));
+    pub fn fixes() {
+        ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+            .expect("fixes");
     }
-    if m.area {
-        out.push(("area", b.area(1e-8).map_err(pin_err)));
+
+    fn pin_err(e: impl core::fmt::Debug) -> String {
+        format!("{e:?}")
     }
-    out.push(("faces", b.counts().map(|c| c[0] as f64).map_err(pin_err)));
-    out
-}
 
-fn pin_block() -> ops::Body {
-    fixes();
-    ops::make_box(BLOCK.0, BLOCK.1).expect("a box")
-}
+    fn pin_read(b: &ops::Body, m: M) -> Got {
+        let mut out: Got = Vec::new();
+        if m.volume {
+            out.push(("volume", b.volume(1e-8).map_err(pin_err)));
+        }
+        if m.area {
+            out.push(("area", b.area(1e-8).map_err(pin_err)));
+        }
+        out.push(("faces", b.counts().map(|c| c[0] as f64).map_err(pin_err)));
+        out
+    }
 
-/// The record index of the face `p` lies on.
-fn pin_face(b: &ops::Body, o: &ops::order::Order, p: [f64; 3]) -> usize {
-    b.face_at(o, p, 1e-6)
-        .expect("classified")
-        .expect("a point on a face")
-}
+    fn pin_block() -> ops::Body {
+        fixes();
+        ops::make_box(BLOCK.0, BLOCK.1).expect("a box")
+    }
 
-fn pin_move(at: [f64; 3], d: f64) -> Got {
-    let b = pin_block();
-    let o = b.to_record().expect("a record").1;
-    let f = pin_face(&b, &o, at);
-    match ops::offset::offset_faces(&b, &o, &[f], d) {
-        Ok(()) => pin_read(&b, VA),
-        Err(e) => vec![("error", Err(pin_err(e)))],
+    /// The record index of the face `p` lies on.
+    fn pin_face(b: &ops::Body, o: &ops::order::Order, p: [f64; 3]) -> usize {
+        b.face_at(o, p, 1e-6)
+            .expect("classified")
+            .expect("a point on a face")
+    }
+
+    pub fn pin_move(at: [f64; 3], d: f64) -> Got {
+        let b = pin_block();
+        let o = b.to_record().expect("a record").1;
+        let f = pin_face(&b, &o, at);
+        match ops::offset::offset_faces(&b, &o, &[f], d) {
+            Ok(()) => pin_read(&b, VA),
+            Err(e) => vec![("error", Err(pin_err(e)))],
+        }
+    }
+
+    pub fn pin_remove_top() -> Got {
+        let b = pin_block();
+        let o = b.to_record().expect("a record").1;
+        let f = pin_face(&b, &o, [15.0, 10.0, 10.0]);
+        match ops::trim::remove_faces(&b, &o, &[f]) {
+            Ok(s) => pin_read(&s, AREA),
+            Err(e) => vec![("error", Err(pin_err(e)))],
+        }
+    }
+
+    fn pin_holed_block() -> ops::Body {
+        fixes();
+        let b = ops::make_box([0.0; 3], [20.0, 20.0, 10.0]).expect("a box");
+        let c = ops::make_cylinder([10.0, 10.0, -1.0], 4.0, 12.0).expect("a cylinder");
+        ops::boolean::boolean(b, c, ops::BooleanOp::Subtract)
+            .expect("a subtraction")
+            .expect("a body")
+    }
+
+    pub fn pin_untrim_top() -> Got {
+        let b = pin_holed_block();
+        let o = b.to_record().expect("a record").1;
+        let f = pin_face(&b, &o, [2.0, 2.0, 10.0]);
+        match ops::untrim::untrim_face(&b, &o, f, ops::untrim::Holes::All, false, false) {
+            Ok(s) => pin_read(&s, AREA),
+            Err(e) => vec![("error", Err(pin_err(e)))],
+        }
+    }
+
+    pub fn pin_dome_top() -> Got {
+        let b = pin_block();
+        let o = b.to_record().expect("a record").1;
+        let f = pin_face(&b, &o, [15.0, 10.0, 10.0]);
+        match ops::dome::dome(&b, &o, f, 4.0, ops::dome::DomeShape::Elliptical, false) {
+            Ok(d) => pin_read(&d, VA),
+            Err(e) => vec![("error", Err(pin_err(e)))],
+        }
     }
 }
+#[cfg(scx_pin_recorder)]
+use pin_side::*;
 
-fn pin_remove_top() -> Got {
-    let b = pin_block();
-    let o = b.to_record().expect("a record").1;
-    let f = pin_face(&b, &o, [15.0, 10.0, 10.0]);
-    match ops::trim::remove_faces(&b, &o, &[f]) {
-        Ok(s) => pin_read(&s, AREA),
-        Err(e) => vec![("error", Err(pin_err(e)))],
-    }
+/// The record file, beside the count files, and the sources of its driver.
+const PIN_RECORD: &str = "local_pin.txt";
+const PIN_DRIVERS: [&str; 2] = ["t_local.rs", "pin_got.rs"];
+
+/// Records the pin's answer to every case that has one (the recorder's `local`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let pins = Pins::open("local", PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &cases(),
+        || {},
+        |c| {
+            if let Ok(call) = &c.pin {
+                pins.record(c.name, call.inputs(c.name), call.run, |g| {
+                    let mut e = Enc::default();
+                    crate::pin_got::enc_got(&mut e, g);
+                    e.0
+                });
+            }
+        },
+    );
+    pins.finish();
 }
+// pin driver: end
 
-fn pin_holed_block() -> ops::Body {
-    fixes();
-    let b = ops::make_box([0.0; 3], [20.0, 20.0, 10.0]).expect("a box");
-    let c = ops::make_cylinder([10.0, 10.0, -1.0], 4.0, 12.0).expect("a cylinder");
-    ops::boolean::boolean(b, c, ops::BooleanOp::Subtract)
-        .expect("a subtraction")
-        .expect("a body")
-}
-
-fn pin_untrim_top() -> Got {
-    let b = pin_holed_block();
-    let o = b.to_record().expect("a record").1;
-    let f = pin_face(&b, &o, [2.0, 2.0, 10.0]);
-    match ops::untrim::untrim_face(&b, &o, f, ops::untrim::Holes::All, false, false) {
-        Ok(s) => pin_read(&s, AREA),
-        Err(e) => vec![("error", Err(pin_err(e)))],
-    }
-}
-
-fn pin_dome_top() -> Got {
-    let b = pin_block();
-    let o = b.to_record().expect("a record").1;
-    let f = pin_face(&b, &o, [15.0, 10.0, 10.0]);
-    match ops::dome::dome(&b, &o, f, 4.0, ops::dome::DomeShape::Elliptical, false) {
-        Ok(d) => pin_read(&d, VA),
-        Err(e) => vec![("error", Err(pin_err(e)))],
-    }
+/// The record, opened once per process.
+fn pins() -> &'static Pins {
+    static PINS: std::sync::OnceLock<Pins> = std::sync::OnceLock::new();
+    PINS.get_or_init(|| Pins::open("local", PIN_RECORD, &PIN_DRIVERS))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -443,7 +486,7 @@ fn cases() -> Vec<Case> {
             ],
             kind: Kind::Solid,
             scx: || scx_move(|f| f.top, 3.0),
-            pin: Ok(|| pin_move([15.0, 10.0, 10.0], 3.0)),
+            pin: Ok(pin_call!(pin_move([15.0, 10.0, 10.0], 3.0))),
         },
         Case {
             name: "move-top-in",
@@ -455,7 +498,7 @@ fn cases() -> Vec<Case> {
             ],
             kind: Kind::Solid,
             scx: || scx_move(|f| f.top, -4.0),
-            pin: Ok(|| pin_move([15.0, 10.0, 10.0], -4.0)),
+            pin: Ok(pin_call!(pin_move([15.0, 10.0, 10.0], -4.0))),
         },
         Case {
             name: "move-wall-out",
@@ -467,7 +510,7 @@ fn cases() -> Vec<Case> {
             ],
             kind: Kind::Solid,
             scx: || scx_move(|f| f.sides[1], 5.0),
-            pin: Ok(|| pin_move([30.0, 10.0, 5.0], 5.0)),
+            pin: Ok(pin_call!(pin_move([30.0, 10.0, 5.0], 5.0))),
         },
         Case {
             name: "remove-top",
@@ -480,7 +523,7 @@ fn cases() -> Vec<Case> {
             ],
             kind: Kind::Sheet,
             scx: scx_remove_top,
-            pin: Ok(pin_remove_top),
+            pin: Ok(pin_call!(pin_remove_top())),
         },
         Case {
             name: "untrim-top-hole",
@@ -492,7 +535,7 @@ fn cases() -> Vec<Case> {
             ],
             kind: Kind::Sheet,
             scx: scx_untrim_top,
-            pin: Ok(pin_untrim_top),
+            pin: Ok(pin_call!(pin_untrim_top())),
         },
         Case {
             name: "dome-box-top",
@@ -501,7 +544,7 @@ fn cases() -> Vec<Case> {
             wants: vec![both("volume", a * b * c + 2.0 / 3.0 * a * b * 4.0)],
             kind: Kind::Solid,
             scx: scx_dome_top,
-            pin: Ok(pin_dome_top),
+            pin: Ok(pin_call!(pin_dome_top())),
         },
         Case {
             name: "delete-boss",
@@ -635,8 +678,8 @@ fn run_case(c: &Case) -> Out {
     let b = (c.scx)();
     let scx = judge_scx(c, &a, &b);
     let mut findings = Vec::new();
-    let pin = c.pin.ok().map(|run| {
-        let got = run();
+    let pin = c.pin.as_ref().ok().map(|call| {
+        let got = pins().answer(c.name, call.inputs(c.name), dec_got);
         for w in c.wants.iter().filter(|w| w.pin) {
             let text = match got.iter().find(|(k, _)| *k == w.what) {
                 Some((_, Ok(v))) if w.holds(*v) => continue,
@@ -672,6 +715,7 @@ fn run_case(c: &Case) -> Out {
     }
 }
 
+#[cfg(not(scx_pin_recorder))]
 fn covers(d: &pin_defects::PinDefect7, f: &Finding) -> bool {
     d.case == f.case && d.what == f.what
 }
@@ -693,6 +737,7 @@ fn bless(outs: &[(&Case, Out)]) {
     std::fs::write(WORK_FILE, text).expect("write the work baseline");
 }
 
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn t_local() {
     let cs = cases();
@@ -771,6 +816,7 @@ fn t_local() {
 
 /// The harness catches what it exists to catch: a wrong answer, a differing second run, and a
 /// pin entry that covers nothing.
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn t_local_controls() {
     let w = both("volume", 8.0);

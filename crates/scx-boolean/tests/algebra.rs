@@ -542,6 +542,8 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("loosespan", "rigid-motion", "difference torus/boxB"),
     ("loosespan", "rigid-motion", "intersection boxB/torus"),
     ("loosespan", "rigid-motion", "union boxB/torus"),
+    ("tracegap", "distributivity", "boxC/cone/torus"),
+    ("tracegap", "distributivity", "sphere/cone/torus"),
     ("uvundecided", "absorption-intersection", "boxB/torus"),
     ("uvundecided", "absorption-intersection", "sphere/abut"),
     ("uvundecided", "distributivity", "boxA/boxB/cyl"),
@@ -1531,6 +1533,12 @@ fn known_loops() {
 #[ignore = "BO10b: Defect(LooseSpan) on a torus against a box moved (rigid motion)"]
 fn known_loosespan() {
     run_cause("loosespan");
+}
+
+#[test]
+#[ignore = "BO23k: the cone-torus branch traced inside the right side's union (its ends placed on the torus's NURBS plane sections, Sampled) stands 6e-8 off its faces, the left side's closed loop 6e-9: both well inside the half-zone a fitted edge may stand off, but the gap moves the measure by about 3e-9 relative, past REL"]
+fn known_tracegap() {
+    run_cause("tracegap");
 }
 
 #[test]

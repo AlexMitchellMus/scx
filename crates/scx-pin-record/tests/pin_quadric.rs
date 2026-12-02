@@ -20,6 +20,16 @@
 //! step <s>; <f> failures` (distances relative to the surface's size), then each failure:
 //! the input, the pin's answer, the truth and the error.
 
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::needless_range_loop,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::expect_used
+)]
+
 use scx_num::hash::Rng;
 use scx_testkit::analytic::Frame;
 use scx_testkit::dd::{self, Dd};

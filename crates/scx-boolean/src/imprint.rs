@@ -50,7 +50,7 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::atan2;
 use scx_num::frame::Sense;
@@ -93,6 +93,38 @@ pub(crate) struct Imprint {
     /// Each stage-4 lying piece's draft edge, in the pieces' order, where it is a cut
     /// (inside the face, `along` none).
     pub(crate) lying: Vec<Option<EdgeId>>,
+    /// The draft edges that are pieces of a curved NURBS operand edge a sample or contact
+    /// was placed on through its foot ([`FaceFace::feet`]), ascending: the result records
+    /// them [`Basis::Sampled`] ([`Imprint::record_sampled`]).
+    pub(crate) sampled: Vec<EdgeId>,
+}
+
+impl Imprint {
+    /// Records each of [`Imprint::sampled`] the draft still holds as
+    /// [`Basis::Sampled`] owing [`Owed::NurbsEdgeFoot`], its accuracy kept (none is zero,
+    /// the same reach): the result was built from a point placed on it unproven, as the pin
+    /// builds it (80 `BO23k` as built). Run last, just before the draft is finished, so no
+    /// test of the operation reads the records.
+    pub(crate) fn record_sampled(&mut self) {
+        for &id in &self.sampled {
+            let Some(e) = self.draft.edge_mut(id) else {
+                continue;
+            };
+            let sampled = Basis::Sampled {
+                owed: Owed::NurbsEdgeFoot,
+            };
+            e.accuracy = Some(Arc::new(match e.accuracy.as_deref() {
+                Some(r) => Recorded {
+                    acc: r.acc,
+                    basis: sampled.join(r.basis),
+                },
+                None => Recorded {
+                    acc: Accuracy::ZERO,
+                    basis: sampled,
+                },
+            }));
+        }
+    }
 }
 
 /// `b`'s pieces that run along `a`'s, by `b`'s edge and piece index: `a`'s draft edge,
@@ -158,7 +190,17 @@ pub(crate) fn imprint(
     let mut cuts = b.cuts;
     cuts.sort_unstable();
     cuts.dedup();
+    let mut sampled: Vec<EdgeId> = ff
+        .feet
+        .iter()
+        .filter_map(|k| b.edges.get(k))
+        .flatten()
+        .map(|p| p.edge)
+        .collect();
+    sampled.sort_unstable();
+    sampled.dedup();
     Ok(Imprint {
+        sampled,
         draft: b.draft,
         pieces: b.pieces,
         cuts,
