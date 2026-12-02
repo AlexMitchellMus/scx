@@ -285,22 +285,39 @@ fn unequal_distances_mitre_where_the_side_rails_meet_on_the_sharp_edge() {
 }
 
 #[test]
-fn a_turn_whose_side_rails_miss_each_other_is_the_generalised_chamfer_s() {
-    // 1 and 2: the side rails reach the z edge at z = 9 and z = 8, so no mitre closes
+fn a_turn_whose_side_rails_miss_each_other_cuts_the_deeper_chamfer_on_the_side_face() {
+    // 1 and 2: the side rails reach the z edge at z = 9 and z = 8, so no one-point mitre
+    // closes. The pin's side-face turn (row PT8): the chamfers mitre on the top from (8, 9,
+    // 10) to (9, 10, 9), and the deeper one runs on to the shallower one's side face y = 10.
+    // The body is the block less the union of the wedges y + z > 19 and x + z > 18: they
+    // share the 5/6 of z in [9, 10] where both hold, so 1000 - (5 + 20 - 5/6).
     let body = block();
     let [x, y, _] = corner_edges(&body);
-    let asks = [equal(vec![x], 1.0), equal(vec![y], 2.0)];
-    assert_eq!(
-        route(&body, &asks, &BlendOptions::default()),
-        CornerRoute::Unsupported {
-            event: CornerEvent::Turn(TurnKind::Mitre),
-            row: "BL22b"
+    for (asks, (shallow, deep)) in [
+        (
+            [equal(vec![x], 1.0), equal(vec![y], 2.0)],
+            (p(9.0, 10.0, 9.0), p(10.0, 10.0, 8.0)),
+        ),
+        (
+            [equal(vec![y], 1.0), equal(vec![x], 2.0)],
+            (p(10.0, 9.0, 9.0), p(10.0, 10.0, 8.0)),
+        ),
+    ] {
+        assert_eq!(
+            route(&body, &asks, &BlendOptions::default()),
+            CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
+        );
+        let got = run(&body, &asks, &BlendOptions::default()).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out), 1000.0 - (25.0 - 5.0 / 6.0));
+        for q in [shallow, deep] {
+            assert!(
+                out.vertices().any(|v| (v.point() - q).length() < 1e-9),
+                "{q:?}"
+            );
         }
-    );
-    assert!(matches!(
-        run(&body, &asks, &BlendOptions::default()).unwrap_err(),
-        InsertError::Corner { .. }
-    ));
+    }
 }
 
 #[test]
