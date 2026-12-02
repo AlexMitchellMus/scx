@@ -21,11 +21,15 @@ scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
+# The hole a fill patches is scx-repair's selected loop (PT32).
+scx-repair = { path = "../scx-repair" }
 scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 scx-teeth = { path = "../scx-teeth" }
 
 [dev-dependencies]
+# The fill's G1 truth is a block rounded by scx-blend less one ball corner (PT32).
+scx-blend = { path = "../scx-blend" }
 scx-mass = { path = "../scx-mass" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
