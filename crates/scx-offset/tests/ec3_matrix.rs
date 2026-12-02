@@ -295,7 +295,7 @@ const EXPECT: &[(&str, &str)] = &[
     ("tangent blend chamfer", "REFUSED Corner"),
     ("tangent shell", "TRUTH"),
     ("tangent offset", "REFUSED TopologyChanges"),
-    ("tangent sweep", "REFUSED TightArc"),
+    ("tangent sweep", "TRUTH"),
     ("thicken closed sheet (normals out)", "REFUSED Sheet"),
     ("thicken closed sheet (normals in)", "REFUSED Sheet"),
     ("tolerance 1x shell wall", "REFUSED Thickness"),
@@ -972,8 +972,9 @@ fn tangent_contact_at_one_point() {
         vol(&plate) + 48.0,
         1e-9,
     );
-    // sweep: a profile edge on a corner centre of a rounded path
-    let (pieces, _) = rounded_path(10.0, 6.0, 1.0, [0.0; 3]);
+    // sweep: a profile edge on a corner centre of a rounded path; that edge turns in place
+    // at each corner (PF19-a1). Pappus: A (L - 2 pi c).
+    let (pieces, len) = rounded_path(10.0, 6.0, 1.0, [0.0; 3]);
     c.cell(
         "tangent sweep",
         &swept_on(
@@ -981,7 +982,7 @@ fn tangent_contact_at_one_point() {
             &start_plane([0.0; 3]),
             &pieces,
         ),
-        f64::NAN,
+        0.7 * (len - 1.3 * PI),
         1e-9,
     );
     c.done();

@@ -741,20 +741,17 @@ fn rect_region(u0: f64, u1: f64, v0: f64, v1: f64) -> Region {
 }
 
 /// A rectangle swept round a closed rounded-rectangle path (corner radius 1) whose inner edge is
-/// clear of the corner centres, on one, and within 1e-7 of one. Pappus: A (L - 2 pi c).
+/// clear of the corner centres, or on one to within 1e-7 either side (it turns in place there,
+/// PF19-a1; 1e-7 is under the resolution). Pappus: A (L - 2 pi c).
 #[test]
 fn closed_rounded_path_with_profile_edge_at_a_corner_centre() {
     let (pieces, len) = rounded_path(10.0, 6.0, 1.0);
     let want = |u1: f64| (u1 - 0.3) * (len - 2.0 * PI * 0.5 * (0.3 + u1));
-    truth(
-        &swept(&rect_region(0.3, 0.8, -0.5, 0.5), &pieces),
-        want(0.8),
-        1e-9,
-    );
-    for u1 in [1.0, 1.0 - 1e-7, 1.0 + 1e-7] {
-        refused(
+    for u1 in [0.8, 1.0 - 1e-7, 1.0, 1.0 + 1e-7] {
+        truth(
             &swept(&rect_region(0.3, u1, -0.5, 0.5), &pieces),
-            "TightArc",
+            want(u1),
+            1e-9,
         );
     }
 }
