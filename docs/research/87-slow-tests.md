@@ -581,3 +581,46 @@ exists, and otherwise by the pin's recorded answer (`diff!(.., recorded, ..)`, o
 
 The pin defects `poly_cubic`, `poly_quartic` and `poly_from_roots` were removed on purpose,
 since the laws cover every input they excused. t_algo's CPU went from 148 s to 26 s.
+
+## QK15 as built (12-02)
+
+QK15 takes the pin out of t_surface, t_curve_surface and t_pcurve. Each test now holds scx to a
+truth on every input, by `holds!` or `run_law`. None needed a record (0 record bytes), and no
+tolerance moved.
+
+- **t_surface** (`truth`): the five tests (`surface_point`, `surface_normal`, `surface_jet`,
+  `surface_to_step`, `surface_from_step`) are judged against testkit's double-double analytic
+  partials. These pass by the chain rule through scx's parameter map (research 63 D13): equal
+  rational quadratic quarter arcs, with the cylinder's turn `2 pi r` long, the others' turn 1, and
+  the sphere's latitude two arcs from `-pi/2`. Second derivatives at a break are taken from the
+  spec's side, wrapping at a seam. The normal is the unit `S_u x S_v`, or the radial at a sphere's
+  pole. `to_step` is the arc angle, and `from_step` its closed-form inverse at the radians scx is
+  fed. The old pool and seeds are kept.
+- **t_curve_surface** (`truth`): testkit T2's exact roots, judged on all 716 inputs. Before, the
+  check (`pin_defects::curve_surface`) ran only where scx and the pin disagreed. Run on every
+  input, it failed 33 of them, all in the truth and not in scx. It decided "inside the extents" by
+  the pin's uv, which mapped a cylinder root at `u = 4 pi` onto `[0, 2 pi r]` and turned over a
+  narrowing cone's frame. The truth now decides by the root's point (heights along the axis, the
+  plane's square, a cone's near nappe), with the same margins: `1e-7` and `1e-9` for a crossing,
+  and the tolerance for a tangent.
+- **t_pcurve** (`truth`): the section's exact uv at each station (testkit's arc inverse), now on
+  all 240 inputs. It was `pin_defects::oblique_pcurve`'s check.
+
+Removed on purpose (each proved agreement with the pin, which the truths above now replace):
+- t_surface's pin comparisons of point, normal, jet, to_step and from_step;
+- the `surface_jet` pin-defect excuse, which covered 17 seam inputs (the truth now takes the
+  side);
+- t_curve_surface's and t_pcurve's pin modules `s`, with their `AGREE` tolerances.
+
+t_surface's `s` module (`build`, `side`, `mirror`, `rows`, `jet`) stays, because t_offset and
+`pin_defects::surface_jet` still use it. It is the only part of the three files that does not
+compile with scx-difftest's solidcore deps removed. Gate it behind the recorder once those users
+move off it.
+
+CPU time (user, one thread, the test binary):
+
+| Module | Before | After |
+|---|---|---|
+| t_surface | 0.04 s | 0.01 s |
+| t_curve_surface | 1.79 s | 0.52 s |
+| t_pcurve | 3.10 s | 0.01 s |
