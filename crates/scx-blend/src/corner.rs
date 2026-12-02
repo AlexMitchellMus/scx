@@ -404,6 +404,11 @@ pub fn classify(
                 [e] if crate::runout::end_face(body, plan, v, *e).is_some() => {
                     CornerRoute::Built(event)
                 }
+                // no end face cuts it, but a plane cap through the vertex closes it (pin
+                // `blend_corner::end`, row PT6): the smooth vertex's cap (row BL10)
+                [e] if ball_round(plan, asks, *e) && runout_cap(body, plan, v, *e).is_some() => {
+                    CornerRoute::Built(event)
+                }
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
@@ -1290,6 +1295,43 @@ pub(crate) struct Cap {
 /// short of it.
 pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
     cap_by(body, plan, v, e, Next::One)
+}
+
+/// The largest sine between a cap's normal and a flush face's ([`runout_cap`]): a
+/// comparison to rounding of directions read from exact data, not a tolerance.
+const FLUSH: f64 = 1e-9;
+
+/// The cap of a run-out end at `v` that no end face cuts ([`crate::runout::end_face`]):
+/// [`cap`]'s plane through the vertex, square to `e`, where a planar face at `v` other than
+/// the round's supports lies in that plane, so the round ends flush with it (row PT6, pin
+/// `blend_corner::end`'s End at a vertex its round runs out at, built at the vertex: a round
+/// past the vertex would leave the material through that face). `None` where an end face
+/// cuts it, no cap closes it, or no face is flush with the cap: the round runs on past the
+/// vertex there until it leaves the material, which no cap builds.
+pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
+    if crate::runout::end_face(body, plan, v, e).is_some() {
+        return None;
+    }
+    let c = cap(body, plan, v, e)?;
+    let Surface::Plane(p) = &c.plane else {
+        return None;
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let supports: Vec<FaceId> = c.spokes.iter().map(|s| s.face).collect();
+    let flush = body.vertex(v)?.edges().any(|x| {
+        x.fins().any(|f| {
+            !supports.contains(&f.face)
+                && body.face(f.face).is_some_and(|face| match face.surface() {
+                    Surface::Plane(q) => {
+                        n.cross(Vec3::from(q.normal(Point2::new(0.0, 0.0))))
+                            .length()
+                            <= FLUSH
+                    }
+                    _ => false,
+                })
+        })
+    });
+    flush.then_some(c)
 }
 
 /// How a cap's spoke finds its support's next edge at the vertex.

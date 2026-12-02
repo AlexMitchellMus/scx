@@ -39,7 +39,7 @@
 12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
 1262-fillet-boss-bottom-arc#3 built truth pin=built -
 1390-chamfer-hole-rim-touching-bottom#3 unsupported - pin=refused BL9: blend_corner Meet { bend: Some(Convex) }
-14283-chamfer-tangent-bore-edges#3 unsupported - pin=built plan_trace trace_stalled (along edge EdgeId(17) the march stalls at t = 82.84070430325525: its step has shrunk to 0.00006177789833310589 and the leg takes too many spans)
+14283-chamfer-tangent-bore-edges#3 unsupported - pin=built geom_run_out
 14755-round-between-cone-and-plane-chamfers#0 setback - pin=built Crowded
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 unsupported - pin=built BL16: blend_unrolled Cap
@@ -130,7 +130,7 @@
 4101-chamfer-tapered-plug-corners#3 unsupported - pin=built BL9: blend_corner Turn
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 built - pin=built -
 4143-fillet-notch-rim-on-bspline-ramp#3 unsupported - pin=built BL7n: geom_rib_trace
-4174-fillet-cylinder-base-arc-ending-at-block-edge#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
+4174-fillet-cylinder-base-arc-ending-at-block-edge#3 built truth pin=built -
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 built truth pin=built -
 4332-two-distance-chamfer-of-spline-rim#3 built - pin=built -
 4365-fillet-top-outline-chain-ending-at-boss#3 setback - pin=built Crowded
@@ -242,7 +242,7 @@ every-block-cylinder-crease-cylinder-top-rim-r2#3 built truth pin=built -
 every-block-cylinder-crease-top-edge-after-arc-round-r1#3 unsupported - pin=built geom_tangent_end
 every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=RibTangentEnd
 every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 unsupported - pin=built BL16: blend_unrolled Concave
-every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(11) })
+every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 unsupported - pin=built BL16: blend_unrolled Concave
 every-boss-root-round-r10-as-tall-as-boss#3 built truth pin=built -
 every-boss-root-round-r2#3 built truth pin=built -
 every-boss-top-rim-r2#3 built truth pin=built -

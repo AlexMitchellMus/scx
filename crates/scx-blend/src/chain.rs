@@ -585,6 +585,104 @@ pub(crate) fn measure_chain(
         .collect()
 }
 
+/// The most pieces of one curve [`across_seam_vertices`] walks from each end of an asked
+/// edge (the pin's `SIDE_EDGE_CHAIN_STEPS`).
+const SEAM_STEPS: usize = 64;
+
+/// The edge that continues edge `e` across its end `v` where only a seam splits its curve
+/// (pin #2864, `side_edgeuse_across_seam_vertex`): `v` holds exactly three edges, `e`, an
+/// open edge `n` between `e`'s own two faces that [`runs_on`] from `e` at `v`, and a seam of
+/// one of those faces (both its sides on that one face). `None` otherwise, and for a closed
+/// `e`.
+pub(crate) fn across_seam_vertex(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<Option<EdgeId>, TraceError> {
+    let ea = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    if ea.start().id() == ea.end().id() || (ea.start().id() != v && ea.end().id() != v) {
+        return Ok(None);
+    }
+    let faces =
+        |x: EdgeId| -> Option<Vec<FaceId>> { Some(body.edge(x)?.fins().map(|f| f.face).collect()) };
+    let Some([f, g]) = faces(e).and_then(|fs| <[FaceId; 2]>::try_from(fs).ok()) else {
+        return Ok(None);
+    };
+    if f == g {
+        return Ok(None);
+    }
+    let Some(vx) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let others: Vec<EdgeId> = vx
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&x| x != e)
+        .collect();
+    if others.len() != 2 {
+        return Ok(None);
+    }
+    let (mut next, mut seam) = (None, None);
+    for x in others {
+        let one = matches!(faces(x).as_deref(), Some(&[a, b]) if a == b && (a == f || a == g));
+        if one {
+            seam = Some(x);
+        } else {
+            next = Some(x);
+        }
+    }
+    let (Some(n), Some(_)) = (next, seam) else {
+        return Ok(None);
+    };
+    let en = body.edge(n).ok_or(TraceError::NoEdge { edge: n })?;
+    let same = faces(n).is_some_and(|fs| fs.len() == 2 && fs.contains(&f) && fs.contains(&g));
+    if en.start().id() == en.end().id() || !same {
+        return Ok(None);
+    }
+    Ok(runs_on(body, e, n, v)?.then_some(n))
+}
+
+/// The asked `edges` with, after each, every edge that continues it across a seam's vertex
+/// ([`across_seam_vertex`]) from either end, piece by piece up to [`SEAM_STEPS`], each named
+/// once and none already in `taken`; `None` where none does. Pin #2864
+/// (`fillet_executive::session::runs_on_across_seams`): a seam is the surface's
+/// parameterisation, not a feature, so a round never ends at one.
+pub(crate) fn across_seam_vertices(
+    body: &Brep,
+    edges: &[EdgeId],
+    taken: &mut std::collections::BTreeSet<EdgeId>,
+) -> Result<Option<Vec<EdgeId>>, TraceError> {
+    let mut added = Vec::new();
+    for &e in edges {
+        let ea = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+        for start in [ea.start().id(), ea.end().id()] {
+            let (mut cur, mut at) = (e, start);
+            for _ in 0..SEAM_STEPS {
+                let Some(n) = across_seam_vertex(body, cur, at)? else {
+                    break;
+                };
+                if !taken.insert(n) {
+                    break;
+                }
+                added.push(n);
+                let en = body.edge(n).ok_or(TraceError::NoEdge { edge: n })?;
+                let far = if en.start().id() == at {
+                    en.end().id()
+                } else {
+                    en.start().id()
+                };
+                (cur, at) = (n, far);
+            }
+        }
+    }
+    if added.is_empty() {
+        return Ok(None);
+    }
+    let mut out = edges.to_vec();
+    out.extend(added);
+    Ok(Some(out))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
