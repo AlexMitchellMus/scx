@@ -6475,3 +6475,60 @@ Branch `pf38`. Scope: scx-mass stopped on its step control (`StepControl`) at 1e
 **Cost** (instructions:u, one pinned core, release test binaries, main a1bc8c5a6 against pf38). Unchanged binaries within 0.05%: `far` 74,065,270,614 to 74,066,314,822; `enclosure` 49,595,512,108 to 49,595,520,620; `truth` 13,366,198,510 to 13,366,835,100; `scx_mass` (unit) 7,287,565,561 to 7,287,565,859; `faces`, `memo`, `knot_spans`, `behaviour`, `spans`, `closure`, `tp_kernel_d` all within 0.06%. Difftest `t_mass` 2,027,998,638 to 2,028,230,129 (+0.01%). Grown by the new work only: `rounding` 3,839,584,152 to 4,016,713,200 (the (1e3, 1e-6) shell at two more accuracies), `sweep` 15,480,658,183 to 16,299,250,823 (the new test: 1,725,065,269 failing on main, 2,540,812,500 passing), `thin` 15,674,656,384 (new). A stuck face pays its failed attempt(s) and one more; thick bodies never reach it. Not timed against the pin.
 
 **Proposed 04 row.** `PF38: built (a face whose outer rule stops on the inner integrals' cuts is integrated once more reading their stated error as sample noise; thin rounds and shells hold at 1e-12). Accepted. For: no tolerance raised, converging faces bit-identical, closed-form truth on volume, moments, area. Against: a stuck face costs its failed attempt again; scx keeps per-piece holds where the pin holds face-wide. Open: offset 1e-5 sweep's order-delta² body (PF19-a1), not mass.`
+
+## PF25 as built (12-02)
+
+Branch `pf25`. Scope: #22680, Split Face with 3D curves. This row ports the geometry of the tool sheet that a chain of 3D curves sweeps along a direction, in its newest form at the pin (`geom::curve_sweep` and its ops shims).
+
+**Placement.** A new module, `scx-boolean` `curve_sweep.rs`, next to `imprint.rs` rather than inside it. `imprint.rs` is the stage-5 imprint of an intersection graph. This module builds the tool's surfaces, which a caller writes as a sheet and splits with (`split_faces`). Nothing is in scx-local yet (see Open).
+
+**What moved.** All of it is exact, with no Owed tag, so tag 50 stays free.
+- `sweep_direction` takes the given direction, or else the mean normal at each sample's nearest foot. It refuses a direction within `ALONG_FACE = sin 1°` of every foot's face. Refusals are typed `SweepRefusal`: `NoFace`, `NoDirection`, `AlongFace`.
+- `sweep` returns one `Swept` per piece: the surface plus the `u` and `v` it covers. Each front faces the curve's left (`dir x G'`).
+  - A line is a plane strip: `u` runs along the sweep and `v` along the line's run across it, over `[0, length]`.
+  - An arc whose axis is exactly parallel to the sweep is a cylinder over the arc's angles, turned so its normal is the left.
+  - Any other circle, ellipse or NURBS piece is an exact `Extrusion` of the curve along `-dir`, over heights that pass the box. A conic's extrusion runs over whole quarter arcs, at most a turn each, trimmed in `u` to the span.
+  - An open chain's ends run on past the box across the sweep: an end line is lengthened, and an end arc gets a lead or tail line.
+  - Refusals are typed: `NoPieces`, `NotFinite(i)`, `AlongSweep(i)`, `EndAlongSweep(end)`. A parabola or hyperbola piece is `Unsupported::Generator(i)`.
+- `reach_past`, `run_on_across` (with the pin's `run_on` folded in), `closes`, `turn_about` and `loop_turn`. `loop_turn` checks for crossings over at most `MAX_LOOP_POINTS = 8192` points.
+
+**Truth over pin.**
+1. The pin cuts a non-parallel arc into quarter rational Béziers and extrudes their control rows over the box heights. scx extrudes the curve itself (an `Extrusion` of the circle or ellipse). That is the same point set, exact, and the same holds for an ellipse and a NURBS curve.
+2. `loop_turn` decides whether an edge's two ends lie apart across another edge using a band. In scx the band is `tol * min(edge length, size)`; the pin uses `1e-9 * size²`. scx still sees every crossing the pin sees. It also sees a short edge crossed nearly along it, which the pin's absolute band misses.
+   - Test `a_short_edge_crossed_nearly_along_it_is_seen` uses the loop A (0, 0), B (1e-3, 0), C (0.3, 0.9), D (-0.1995, -7e-7), E (0.2005, 7e-7), F (0.25, -0.8).
+   - The loop crosses itself (AB and DE). The pin calls it counter-clockwise; scx gives `None`.
+
+**Tests.** There are 13, in `crates/scx-boolean/src/curve_sweep_tests.rs`, each checked against a closed form:
+- the pin's tests in scx form:
+  - the mean normal on a cylinder of radius 29;
+  - the nearest foot deciding the direction;
+  - the refusals;
+  - the 1° cutoff: 0.99° refused, 1.01° built, `1/ALONG_FACE = 57.2987`;
+  - run-on, closes, and the turn of a square;
+  - `loop_turn` on a square, a circle, a chord, a bow tie, uneven lobes, a crossing at a vertex and a doubled point;
+- the square's four plane strips, with their ends, heights and normals;
+- a slanting line lengthened by exactly the run-on distance;
+- the quarter arc as a cylinder, for both senses and both sweep directions: its `u` ends lie on the arc's ends and its normal is the left;
+- an axis 1e-12 off the sweep, extruded, matching `S(t, h) = G(t) - h z` to 1e-12;
+- a tilted half circle, with its lead and tail lines and the extrusion's heights in closed form;
+- a whole ellipse, extruded exactly;
+- an arc from 0.3 to 0.3 + 2π, covered by two trimmed quarter-arc extrusions.
+
+No test was removed. The pin has no difftest records for this change. The case files that match `curve_sweep` belong to the unrelated curve-sweep primitive, so no difftest cases were added or affected.
+
+**Ledger.** 24 rows were added; the ledger predates these fns.
+- Ported (MEASURED): `geom::curve_sweep::{sweep_direction, line_strip, arc_strip, reach_past, run_on, run_on_across, closes, turn_about, loop_turn}` and their ops shims.
+- Replaced by `extruded`: `arc_beziers` and `extruded_rows`.
+- Replaced: the ops `vec`/`arr` forwarders.
+
+`pin-ledger --check` against the comparison pin reports 24 fewer missing rows and no new errors.
+
+**Cost.** Counted as instructions:u on one pinned core, one thread, with the scx-boolean lib test binary, main 0ffc50deb against pf25:
+- the 161 existing tests: 33,167,601,660 before, 33,167,618,945 after (+0.00005%);
+- the 13 new tests: 1,391,252 in all.
+
+No existing path is touched: the change only adds a module. It was not timed against the pin's op, because nothing calls it yet.
+
+**Open.**
+- The app-level orchestration is not ported: sampling the chain, writing the swept surfaces as one sheet (faces joined along the sweep lines), splitting with that sheet, and the pin's `split_piece_sides` arm.
+- No entry exists in scx-local for that yet. `split_faces` with a sheet tool is still `Unsupported` for procedural faces, so that must be added before the extrusion pieces can be used.
