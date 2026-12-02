@@ -12,9 +12,9 @@ publish = false
 [dependencies]
 scx-num = { path = "../scx-num" }
 scx-algo = { path = "../scx-algo" }
-# The pinned solidcore (commit 4b559ca4285d8baad076f1414902ec86b4c7851f), as scx-difftest
-# links it: a read-only worktree beside this repository, `<parent>/sc-wt/scx-pin-4b559ca428`.
-solidcore = { path = "../../../sc-wt/scx-pin-4b559ca428/solidcore/crates/solidcore" }
+# The pinned solidcore (commit 02ff0aab6e59ece93beddbda9580a38450271800), as scx-difftest
+# links it: a read-only worktree beside this repository, `<parent>/sc-wt/scx-pin-02ff0aab6e`.
+solidcore = { path = "../../../sc-wt/scx-pin-02ff0aab6e/solidcore/crates/solidcore" }
 
 [dev-dependencies]
 # The timing harness (layers.txt [bench-external]): here only, as a dev-dependency. No
@@ -40,15 +40,15 @@ scx-check = { path = "../scx-check" }
 scx-tess = { path = "../scx-tess" }
 # The pin's application layer and record types, for the step-7 work tables
 # (`examples/step7_work.rs`): its unions (`union_copies`), `union_all` and loft pairing.
-solidcore-ops = { path = "../../../sc-wt/scx-pin-4b559ca428/solidcore/crates/solidcore-ops" }
-solidcore-record = { path = "../../../sc-wt/scx-pin-4b559ca428/solidcore/crates/solidcore-record" }
+solidcore-ops = { path = "../../../sc-wt/scx-pin-02ff0aab6e/solidcore/crates/solidcore-ops" }
+solidcore-record = { path = "../../../sc-wt/scx-pin-02ff0aab6e/solidcore/crates/solidcore-record" }
 # The STEP corpus runner (`examples/corpus`, research 74 CO1): the importer and writer, the
 # checks and the mass integrals it scores with, the pin's reader for the smoke column, and
 # the SHA-256 of each cached file (a [bench-external] crate).
 scx-step = { path = "../scx-step" }
 scx-p21 = { path = "../scx-p21" }
-solidcore-step = { path = "../../../sc-wt/scx-pin-4b559ca428/solidcore/crates/solidcore-step" }
-solidcore-convert = { path = "../../../sc-wt/scx-pin-4b559ca428/solidcore/crates/solidcore-convert" }
+solidcore-step = { path = "../../../sc-wt/scx-pin-02ff0aab6e/solidcore/crates/solidcore-step" }
+solidcore-convert = { path = "../../../sc-wt/scx-pin-02ff0aab6e/solidcore/crates/solidcore-convert" }
 sha2 = { version = "0.10.9", default-features = false }
 # The stitch and drawing of the CO3 perf rows (`slice/stitch`, `slice/draw`).
 scx-stitch = { path = "../scx-stitch" }
