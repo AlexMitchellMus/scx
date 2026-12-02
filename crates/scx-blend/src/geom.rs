@@ -2340,8 +2340,17 @@ impl Ctx<'_> {
         let (net_bound, sampled) = match (net.sampled(), net_bound) {
             (Some(s), _) => (
                 Some(s),
-                Some(Basis::Sampled {
-                    owed: self.run.sampled().unwrap_or(Owed::MitreNet),
+                // each kind spelled out, so the sampled ledger finds its site
+                Some(match self.run.sampled() {
+                    Some(Owed::TraceContraction) => Basis::Sampled {
+                        owed: Owed::TraceContraction,
+                    },
+                    Some(_) => Basis::Sampled {
+                        owed: Owed::TraceAtSeam,
+                    },
+                    None => Basis::Sampled {
+                        owed: Owed::MitreNet,
+                    },
                 }),
             ),
             (None, Some(b)) => (Some(b), None),
