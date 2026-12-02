@@ -135,8 +135,8 @@ empty or the owner accepts the named kinds.
 | `BoundaryContinuity` | `scx-make/src/patch/across.rs:193`, `scx-make/src/patch/gordon.rs:222` | none |
 | `ChannelFill` | `scx-planar/src/fill.rs:577`, `scx-planar/src/fill.rs:590` | none |
 | `FarNetSpan` | `scx-blend/src/geom.rs:2361` | none |
-| `HelixTilt` | `scx-make/src/screw.rs:450` | none |
 | `GeodesicOffset` | `scx-surface/src/geodesic_offset.rs:202` | none |
+| `HelixTilt` | `scx-make/src/screw.rs:450` | none |
 | `MatchSeam` | `scx-nurbs-surface/src/matching.rs:387` | none |
 | `MitreNet` | `scx-blend/src/geom.rs:2352` | none |
 | `MixedCorner` | `scx-blend/src/mixed.rs:1035` | 1: fillets_count: report-peg-front-and-concave-chamfers-together-d2#3 |
@@ -147,11 +147,11 @@ empty or the owner accepts the named kinds.
 | `ProjectTrim` | `scx-bodyq/src/project.rs:173` | none |
 | `RibTangentEnd` | `scx-blend/src/geom.rs:2068`, `scx-blend/src/turn.rs:565` | 8: fillets_count: 12060-round-closed-shoulder-at-tangent-seam#0, fillets_count: 3779-fillet-all-spline-spans#3, fillets_count: 851-fillet-top-front-and-arc#3, fillets_count: every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3, fillets_count: report-fillet-bar-top-edge-running-tangent-into-cylinder#3, fillets_count: report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3, fillets_count: report-fillet-concave-arc-bar-top-into-cylinder#3, fillets_count: report-peg-step-front-round-r2#3 |
 | `RibTrace` | `scx-blend/src/geom.rs:2072`, `scx-blend/src/turn.rs:569` | 10: fillets_count: 1207-fillet-concave-arc-at-boss#3, fillets_count: 1207-fillet-straight-edge-ending-on-boss#3, fillets_count: 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3, fillets_count: 15505-chamfer-end-cap-on-one-cylinder-face#3, fillets_count: 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12, fillets_count: 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12, fillets_count: 2708-fillet-curvature-continuous-angled-ends#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-curvature#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3, fillets_count: every-block-cylinder-crease-concave-arc-r2#3 |
-| `SideFaceTurn` | `scx-blend/src/corner.rs:2677` | 1: fillets_count: 851-fillet-top-front-and-upright#3 |
+| `SideFaceTurn` | `scx-blend/src/corner.rs:2685` | 1: fillets_count: 851-fillet-top-front-and-upright#3 |
 | `SurfaceCover` | `scx-surface/src/cover/tests.rs:60`, `scx-surface/src/cover.rs:158` | none |
 | `SurfaceHealth` | `scx-surface/src/health/procedural.rs:40`, `scx-surface/src/health/tests.rs:63`, `scx-surface/src/health.rs:147` | none |
-| `TraceAtSeam` | `scx-blend/src/geom.rs:2349` | 6: fillets_count: 15858-chamfer-spline-loft-larger-end-rim#4, fillets_count: 15858-round-circle-loft-larger-end-rim#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4, fillets_count: 15858-round-spline-loft-equal-sections-rim#4, fillets_count: 15858-round-spline-loft-larger-end-rim#4 |
+| `TraceAtSeam` | `scx-blend/src/geom.rs:2349` | 7: fillets_count: 1213-round-end-circle-of-bent-tube#3, fillets_count: 15858-chamfer-spline-loft-larger-end-rim#4, fillets_count: 15858-round-circle-loft-larger-end-rim#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4, fillets_count: 15858-round-spline-loft-equal-sections-rim#4, fillets_count: 15858-round-spline-loft-larger-end-rim#4 |
 | `TraceContraction` | `scx-blend/src/geom.rs:2346` | none |
-| `TracedSpan` | `scx-boolean/src/faceface.rs:118`, `scx-local/src/replace.rs:638` | 1: offset_replay_count: cone-side-broken-by-a-hole-shell-in-2-open-bottom |
+| `TracedSpan` | `scx-boolean/src/faceface.rs:118`, `scx-local/src/replace.rs:639` | 1: offset_replay_count: cone-side-broken-by-a-hole-shell-in-2-open-bottom |
 | `VertexGapCap` | `scx-local/src/replace/cap.rs:361` | 3: offset_replay_count: frustum-on-ledge-shell-in-0.5-open-end-and-lid, offset_replay_count: frustum-on-ledge-shell-in-1-open-end-and-lid, offset_replay_count: frustum-on-ledge-shell-in-2-open-end-and-lid |
 <!-- sampled-ledger:end -->
