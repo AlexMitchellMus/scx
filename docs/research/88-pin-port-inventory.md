@@ -2665,3 +2665,85 @@ Builder ST1, branch `st1`. Scope: the stitch's refusal `EdgePending::Fit` where 
 **Checks (wip).** Full nextest of scx-surface, scx-stitch, scx-local, scx-repair, scx-make, scx-boolean, scx-blend, scx-offset, scx-difftest before (5): 3062 of 3066, the failures the 3 scx-surface hits tests that fail on the base too (`line_nurbs_truth` a_line_along_a_generator..., `nurbs_curve_hits` and `nurbs_hits` ...ruling_of_a_bilinear_patch...) and booleans 4431, which (5) returns to `built sampled` (run alone). Not yet run after (5): the full suites, clippy, lint, sampled-ledger, the seam truth test, the full difftest.
 
 **Open.** (0) The checks after (5) listed above. (1) The stitch's edge-match gap on two rational edges of one shape at different parameters takes about 50 s at the dev profile (the new pcurve and fit work there take microseconds and 30 ms): a cost in the existing gap search, not this row's. (2) A NURBS curve that is an iso of the surface but on a different domain (an affine reparameterisation) still goes to the fit, where the pin's `DropIsoCurve` maps the speed.
+## PT64b as built (12-02)
+
+**Landed.** One pole test for every surface, and the first general-surface cover in
+`merge_faces` (row PT65, as `PT65b`).
+
+1. **One pole implementation.** `Surface::collapse(uv, reach)` (`scx-surface/src/pole.rs`):
+   a plane never collapses; the cylinder, cone, sphere and torus collapse along `u` at their
+   own poles exactly or where the circle about the axis has diameter at most `reach`, along
+   `v` where the sphere's meridian or the torus's tube does; a NURBS surface is
+   `NurbsSurface::collapse` (certified on the control points); a procedural surface is its
+   net's, at `reach` plus twice the net's bound. Refusals are typed
+   (`SurfaceError::Collapse`). The sampled helpers are gone:
+   - `scx-make` `face_nurbs.rs` `is_pole` (every control point of the whole iso-line within
+     `zone` of the first) is now `NurbsSurface::collapsed` over the boundary segment's own
+     range at `zone`;
+   - `scx-bodyq` `curvature.rs` `pole` (partials shorter than a sampled floor) is deleted;
+     `curvature` and `comb` ask `Surface::collapse` at the body's zone.
+   - **Counts** over the callers' tests (nextest -p scx-make -p scx-bodyq, the two helpers
+     instrumented on a scratch copy): before 839 run, 839 passed; make's test 214 calls,
+     2 poles (the top sides of two NURBS faces, `v = 1` over `[0, 1]` and over
+     `[0.25, 0.75]`); bodyq's 37 calls, 1 pole. After: the same 214 calls with the same 2
+     poles at the same segments, the same 37 calls with the same 1 pole, every test
+     passing. **No result changed.**
+   - *Equally or more correct.* The new answers are certified, and they decide on the
+     segment's own range where the old one read the whole iso-line (a side that is a pole
+     over part of the domain only is now seen); the old test's every-point-within-`zone`-
+     of-the-first is about a diameter of `2 zone`, the new one is a diameter of `zone`
+     (tighter, never looser). A refusal now propagates where the old one answered `false`.
+
+2. **Cover of general surfaces (PT65b).** `Surface::covers(other, region, tol)`
+   (`scx-surface/src/cover.rs`) ports the pin's `cover_coincident_surface_inner` at logic
+   level: the region's middle dropped first (normals agreeing in sense there), then its
+   corners, then the 6 x 6 grid in serpentine order, each foot the certified nearest point
+   (`Surface::invert`) inside the surface's domain and within `tol`. A `Cover::Within` is
+   Sampled, owed the new `Owed::SurfaceCover` (record tag 26). `scx_stitch::merge_faces`
+   uses it for every candidate pair that is not two planes: the drop grid each way,
+   a group with no plane snapped onto its first analytic surface (else its first face's),
+   each member proved against it, moved onto it, its pcurves projected
+   (`Draft::write_pcurves_projecting`, each gap certified), and reported in
+   `MergeReport::covered`. A pair whose middle already misses (a crease) is not reported.
+
+**Pin fn → scx fn map** (`pin_fn_ledger.tsv`, rule PT65):
+
+| pin | scx | how |
+|---|---|---|
+| p3 `cover_coincident_surface_inner` (middle, corners, 6 x 6 serpentine grid) | `scx_surface::cover::Surface::covers` | ported, Sampled (`SurfaceCover`) |
+| its bilinear shortcut (done after the corners) | none | not taken: the grid runs for every kind |
+| its `check_seam_drop` | none | not needed: the drop is the global certified nearest point, not a local solve |
+| its `max_analytic_domain` growth, boundary walk, `adjust_step_uv_domain`, fold rule | none | Open: a face whose drops land outside the other's domain is left (`NotOneSurface::Outside`) |
+| p3 `cover_coincident_surface_deferring_trims(_with_context)` | `Surface::covers` | wrappers; the trims are the caller's |
+| p5 `cover_coincident_surface`, `cover_other_coincident_surface_in`, `_deferring_trims_with_context` | `scx_stitch::merge::merge_faces` | partial: proved each way, moved, pcurves projected |
+| p8 `whole_surface_coincidence`, `coincident_drop` | `Surface::covers` | partial: the corner-match orientation map only seeded the drops; the certified global drop replaces it |
+| p6 `simple_coincidence_checker*`, p8 `base_coincidence_check` (partial regions by boundary curves), `curve_coincidence_found`, `coincident_range`, `join_across_coincidence` | none | Open: coincident pieces of two general surfaces in the SSI |
+
+**Decisions.**
+
+1. *One `Surface::collapse`, with analytic kinds in closed form.* For: one answer per
+   kind; the analytic poles are the kinds' own (`Sphere::poles`, `Cone::pole`,
+   `Torus::pole`), so nothing is sampled. Against: the analytic "within reach" test reads
+   the circle's radius at one point (closed form), not a certificate of rounding.
+2. *The cover is Sampled, owed `SurfaceCover`.* For: it is the pin's test; every drop is
+   the certified nearest point, so each sample is proved. Against: the surface between
+   the samples is not bounded; a merge may move a face by more than `approx` between grid
+   points. Open: a distance bound between the surfaces over the region.
+3. *No domain growth.* For: scx surfaces are not grown in place; analytic domains already
+   cover. Against: a NURBS face that runs past the other's knots is left, where the pin
+   grows that surface and merges.
+
+**Perf.** New work only on candidate pairs that are not two planes (the plane path is
+unchanged). Counted on a scratch copy with `merge_faces`' cover calls instrumented, over
+nextest -p scx-surface -p scx-stitch -p scx-record -p scx-num -p scx-make -p scx-bodyq (2046
+run, 2046 passed): before, 0 cover calls; after, 29 (26 apart, of which a crease at the
+middle is the old `Kind` answer, 3 within), every drop in closed form (0 budget work).
+Each call is at most 1 + 4 + 32 drops; a plane pair never makes one.
+
+**Open.** Domain growth and the fold rule in the cover; the SSI's coincident pieces of two
+general surfaces (p6/p8 partial regions); a certified distance bound for the cover; the
+exact-pieces lift onto NURBS; `scx-bodyq` `one_surface` still proves planes and equal
+surfaces only (it could call `Surface::covers`).
+
+**Sources.** In the pin: `surface/surface/p3.rs` (`cover_coincident_surface_inner`),
+`p5.rs`, `p8.rs` (`whole_surface_coincidence`, `coincident_drop`).
