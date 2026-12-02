@@ -250,11 +250,25 @@ pub enum Owed {
     /// straight side lies on its face's surface over its whole length (a ruling, or a
     /// plane's own line), and that the polygon's corners lie on the cap plane.
     VertexGapCap,
+    /// A projected curve's pieces on a face (row `IN4`, the pin's
+    /// `topology::face::create_curves_by_trimming` under `project_curve_onto_brep`): the
+    /// image on the face's surface is exact, and where it enters and leaves the face is found
+    /// by classifying points of it against the face's loops at sample steps and bisecting each
+    /// change of side to the coincidence. Owed: a bound that no run of the image shorter than
+    /// a step enters or leaves the face between two samples on the same side.
+    ProjectTrim,
+    /// A channel fill whose concave face is sized by the pin's closed-form arc clearance
+    /// (row `PT34`, `prism::fill::arc_clearance`): each side of the section is grown towards
+    /// the arcs by twice the near-miss tolerance and the first touch of the pencil of arcs
+    /// is solved in closed form, but the verdict is decided at that tolerance, not at a
+    /// proved bound. Owed: the clearance as an interval-certified distance between the arc
+    /// and each side, so the depth margin is a proved gap.
+    ChannelFill,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -269,6 +283,8 @@ impl Owed {
         Self::MatchSeam,
         Self::MixedCorner,
         Self::VertexGapCap,
+        Self::ProjectTrim,
+        Self::ChannelFill,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -289,6 +305,8 @@ impl Owed {
             Self::MatchSeam => "MatchSeam",
             Self::MixedCorner => "MixedCorner",
             Self::VertexGapCap => "VertexGapCap",
+            Self::ProjectTrim => "ProjectTrim",
+            Self::ChannelFill => "ChannelFill",
         }
     }
 
@@ -315,6 +333,8 @@ impl Owed {
             Self::MatchSeam => "nurbs::srf_match::match_boundary",
             Self::MixedCorner => "blend::blend_corner::mixed",
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
+            Self::ProjectTrim => "topology::face::create_curves_by_trimming",
+            Self::ChannelFill => "prism::fill::arc_clearance",
         }
     }
 }
@@ -399,9 +419,17 @@ mod tests {
             assert_eq!(Owed::from_name(o.name()), Some(o));
             assert_eq!(o.to_string(), o.name());
             assert!(
-                ["blend::", "curve::", "intersect::", "nurbs::", "offset::"]
-                    .iter()
-                    .any(|m| o.pin_method().starts_with(m))
+                [
+                    "blend::",
+                    "curve::",
+                    "intersect::",
+                    "nurbs::",
+                    "offset::",
+                    "topology::",
+                    "prism::"
+                ]
+                .iter()
+                .any(|m| o.pin_method().starts_with(m))
             );
         }
         assert_eq!(Owed::from_name("ribtrace"), None);

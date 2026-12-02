@@ -37,7 +37,6 @@ use scx_brep::{Brep, Edge, EdgeShape, Entity, FaceId, Fin, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, Recorded};
-use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -98,19 +97,24 @@ pub(crate) fn run(
     Ok(out)
 }
 
-/// The ratio limit (09 §6), free: a recorded accuracy at or past 1000 zones.
+/// The ratio limit (09 §6), free: an edge's recorded accuracy at or past 1000 zones, a
+/// vertex's past twice that (the pin's Test #82 with `GROWTH_PAST_RATIO`; from once to twice
+/// it the vertex is held by its clearance, [`crate::tube`]).
 fn wide(body: &Brep, res: Resolution, out: &mut Found) {
-    let limit = res.zone().mm() * MAX_ACCURACY_RATIO;
+    let limit = crate::tube::limit(res);
     let over = |r: Option<&Recorded>| {
         r.map(|r| r.acc.length())
             .filter(|acc| acc.mm().partial_cmp(&limit) != Some(Ordering::Less))
     };
+    let past = crate::tube::PAST_RATIO * limit;
     for v in body.vertices() {
-        if let Some(accuracy) = over(v.accuracy()) {
+        if let Some(accuracy) = v.accuracy().map(|r| r.acc.length())
+            && accuracy.mm() > past
+        {
             out.list.push(Finding::WideVertex {
                 vertex: v.id(),
                 accuracy,
-                limit: Length::from_mm(limit),
+                limit: Length::from_mm(past),
             });
         }
     }
@@ -650,6 +654,9 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
         Finding::VerticesWithinCoincidence { a, b, .. } => {
             (10, Entity::Vertex(*a), Some(Entity::Vertex(*b)), 0, 0)
         }
+        Finding::TubeNotClear {
+            entity, reaches, ..
+        } => (15, *entity, Some(*reaches), 0, 0),
         Finding::FacesCross { a, b, .. } => (11, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0),
         Finding::RadialOrder { edge, at, .. } => {
             (14, Entity::Edge(*edge), None, 0, at.lo.to_bits())
@@ -689,6 +696,9 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
         Undecided::VerticesWithinCoincidence { a, b, .. } => {
             (10, Entity::Vertex(*a), Some(Entity::Vertex(*b)), 0, 0)
         }
+        Undecided::TubeNotClear {
+            entity, reaches, ..
+        } => (15, *entity, Some(*reaches), 0, 0),
         Undecided::FacesCross { a, b, .. } => (11, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0),
         Undecided::SsiRefused { a, b, .. } => (12, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0),
         Undecided::FacesTangent { a, b, .. } => {

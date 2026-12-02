@@ -111,6 +111,7 @@ mod on;
 mod one_surface;
 mod pick;
 mod pick_at;
+mod project;
 mod rays;
 mod reach;
 mod reads;
@@ -129,7 +130,7 @@ pub use cap::{
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
 pub use classify::{PointClass, classify_point};
-pub use comb::{Running, Tooth, edge_comb, iso_comb};
+pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
 pub use contact::{
     BoundaryGap, Contact, ContactError, Foot, Interiors, Witness, contact, faces_contact,
 };
@@ -154,6 +155,7 @@ pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area,
 pub use one_surface::{NotCrossed, NotOneSurface, OneSurface, Stopped, faces_on_one_surface};
 pub use pick::{RayPicked, pick};
 pub use pick_at::{Picked, pick_at};
+pub use project::{OnFace, STEPS, project_curve_onto_body};
 pub use rays::RAYS;
 pub use reach::Near;
 pub use reads::{

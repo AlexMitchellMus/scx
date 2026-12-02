@@ -173,6 +173,8 @@ tags! {
         MatchSeam = 11, "match_seam";
         MixedCorner = 12, "mixed_corner";
         VertexGapCap = 13, "vertex_gap_cap";
+        ProjectTrim = 14, "project_trim";
+        ChannelFill = 15, "channel_fill";
     }
 }
 
@@ -344,6 +346,8 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::MatchSeam => OwedKind::MatchSeam,
                 Owed::MixedCorner => OwedKind::MixedCorner,
                 Owed::VertexGapCap => OwedKind::VertexGapCap,
+                Owed::ProjectTrim => OwedKind::ProjectTrim,
+                Owed::ChannelFill => OwedKind::ChannelFill,
             });
         }
     }
@@ -572,6 +576,8 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::MatchSeam => Owed::MatchSeam,
                 OwedKind::MixedCorner => Owed::MixedCorner,
                 OwedKind::VertexGapCap => Owed::VertexGapCap,
+                OwedKind::ProjectTrim => Owed::ProjectTrim,
+                OwedKind::ChannelFill => Owed::ChannelFill,
             },
         },
     };

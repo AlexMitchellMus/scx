@@ -176,6 +176,9 @@ pub fn project_curve(
     let zone = res.zone().mm();
     match (s, c) {
         (Surface::Plane(p), _) => onto_plane(c, ce, p, *along).map(|p| vec![p]),
+        // Along the axis every projection line lies on the wall or misses it, whatever the
+        // curve: the same refusal as for a line, before the kinds with no closed form.
+        (Surface::Cylinder(cy), _) if across_axis(cy, *along) == 0.0 => Err(ProjectError::Along),
         (Surface::Cylinder(cy), Curve::Line(l)) => project_cylinder(l, ce, cy, *along, zone)
             .and_then(|r| r.ok_or_else(|| needs_fitter(c, s))),
         (Surface::Cone(co), Curve::Line(l)) => {
@@ -368,6 +371,13 @@ fn line_piece(
 
 /// A line parallel to the cylinder's axis, projected along `d`: the rulings where the
 /// projection lines through the line meet it. `None` for any other line.
+/// The length of `d`'s part across `cy`'s axis.
+fn across_axis(cy: &Cylinder, d: Vec3) -> f64 {
+    let a = cy.axes();
+    let (ux, uy) = (d.dot(a.x), d.dot(a.y));
+    (ux * ux + uy * uy).sqrt()
+}
+
 fn project_cylinder(
     l: &Line,
     ce: Extent1d,
