@@ -5376,3 +5376,29 @@ Builder PT15f, branch `pt15f`. Scope: fillets case report-drafted-peg-front-roun
 Corpus (t_fillets, blend_replay; against main d433be895, merged with 0594d48c): the peg case moves unsupported to built. The two pin-refused cases that 1 and 2 let past the crossing, 22151-fillet-wing-cusps-tangent-chain-r2#5 and report-drafted-peg-front-and-concave-rounds-together-r2#5, now refuse at 3 with the pin's own reason (`blend_mixed_rounds`), before either BL11 pass traces. Every other case keeps its scx and pin outcome.
 
 **Cost** (`instructions:u`, one pinned core, t_fillets filtered to each case, main d433be895 against `pt15f`, both built the same way): the peg file 0.751e9 to 4.97e9 (it refused at the crossing, now builds; the pin's whole recorder run of the same call is 0.788e9, 0.709e9 above its run with the answer recorded, so whole run to whole run scx is about 6x the pin. Neither side is op-only (scx's run includes its truth checks, the volume integrals among them); how much of the 6x is the op is Open); the 22151 file 184.4e9 to 153.6e9 (-17%); the peg-together file 49.4e9 to 33.1e9 (-33%); whole corpus 5117.0e9 to 5074.1e9 (-0.84%). Without 3, 22151 rose to 230.3e9 (+25%) and peg-together to 50.5e9 (+2.3%): after 1 and 2 the concave pass of BL11 built, and the convex pass's own `plan_kept` (its trace) ran before its corner refused `End(RunsOut)`. There was one `blend_once`, not a retry ladder. Refusing where the pin refuses, before the passes, removes that trace and the concave pass too, so both files now cost less than on main.
+
+## PT11h as built (12-02)
+
+Builder PT11h, branch `pt11h2` (on main 364a84be, after PT15f). Scope: `report-drafted-peg-front-round-r2#3`, built through the pin's own mechanism, with PT15f's straight-edge path replaced (one implementation, per the coordinator's ruling).
+
+**What the pin does.**
+- The end patch takes the end faces' extended surfaces and curves (`fillet_corner/p3.rs`, `extended_surfaces_map`).
+- A tangent seam's edge is extended along its own curve by twice the reach (`fillet_geom/p5.rs` `calc_edge_on_tangent_seam`, `SM_CT_CINFINITY`). The extended faces' intersection (`calc_edge_on_extended_edge_with_surfaces`) is used only where the seam is not tangent.
+
+**Built.**
+- `geom.rs` `round_cuts`: a NURBS x whose search interval passes its knots is continued as its end pieces (`NurbsCurve::extended`), the same natural continuation `Ctx::end_box` gives the end faces. The peg's crossing lies at t 1.18 on x's [0, 1]. PT11g's grown search no longer requires a round kind with a chart, because `scx_surface::extend` continues a NURBS round as itself.
+- `insert.rs` `extend_past` and the new `continued`: a rail end that lies on both faces of a NURBS tangent seam (the peg's cone/cone edge 4, from z 10 to the rail's end at z 8.17) is reached by extending the seam along its own curve, on that end's side only. The rail's end is inverted on the extended curve within `reach`. The pcurves on both faces are exact, from `pcurve_of`, which also checks that the curve lies on each face. Otherwise TB16's march runs as before.
+- `Extension.both`: whichever face takes a rib at such a seam closes its gap with it; the other face closes its gap alone.
+- Everything is exact, so no Owed tag is taken. The row is Sampled only through its existing `RibTangentEnd` rib.
+
+**Removed: PT15f's straight-edge path.** These are removed: the `flat::line_of` read of a bounded straight NURBS x in `round_cuts`, and `Insert::extend_straight`, which `reend` called. The peg builds through the paths above only. PT15f's `corner::mixed_rounds` (the pin's `classify_mixed` refusal) stays. It refuses 22151 r2#5 and the peg-together r2#5 before any crossing search, so x is continued on every round kind. An earlier PT11h draft without `mixed_rounds` kept the continuation to NURBS rounds, because on the torus rounds of those two cases it reached a later refusal at up to +25%.
+
+No `fillets_count` or blend replay row moves against main.
+
+**Cost** (`instructions:u`, filtered `t_fillets` on one core, `RAYON_NUM_THREADS=1`, raw, each including the 0.235G empty-filter run; main 364a84be -> branch):
+- peg front-round r2#3 (built either way): 4.9823G -> 4.9753G.
+- 22151 r2#5, peg-together r2#5, 4365: within 1.4k of main.
+- 4369: +0.39M (+0.01%).
+- ALL t_fillets: 5283.207G -> 5282.962G (-0.005%).
+
+**Open.** The pin's extension factor (`surface_extension_factor` × domain size, upstream 1.5; 0.2 across a periodic direction) in place of PT11g's one-width growth. In the pin it applies to the solver's base surfaces, not to this search.
