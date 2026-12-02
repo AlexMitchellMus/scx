@@ -107,7 +107,7 @@ Path prefixes: `k/` = the pin's kernel crate `src/`; `ops/` = `solidcore-ops/src
 | PT5 | tess | Mesh quality options and display plan: min angle, size function, tolerance, stats, TessPlan (pin `plan`, `spec`, `tolerance`, `stats`) | `tess/plan.rs`, `tess/spec.rs`, `tess/tolerance.rs`, `tess/stats.rs`, `tess/preview.rs (+1 more)` | pin 961 / est 800 | scx-tess | PT3 (for the options to act) | Y: MeshSpec, MeshTolerance, DISPLAY_ANGLE and MESH_MIN_ANGLE are public in the app kernel API | none measured; 81 11-29: "mesh-quality shaping not in TessSpec" | scx TessSpec has a chord bound only. 81 (11-29) tests under the pin paths: N 13, G 0. |
 | PT6 | blend | Corner End cases: a round ending at a smooth vertex or running out (BL10 beyond the built plane-along-line case) | `k/blend/blend_corner/end.rs` | area 3,197 / est 1,500 | scx-blend | none | Y: fillet and chamfer are core app ops | 19 pin=built refused (measured): fillets_count 7 (BL10 End), blend_replay_count 12 (BL10 End) | Plan row BL38 lists related causes; BL10 is a built sub-step (05). |
 | PT7 | blend | Unrolled overflow leftovers (BL16): Concave, Blocked, Interacts, Cap | `k/blend/fillet_overflow`, `k/blend/fillet_overflow.rs`, `k/blend/fillet_tangent_rollover.rs`, `k/blend/blend_corner/rollover` | area 5,254 / est 1,200 | scx-blend | BL63 (NotLine, running) to avoid file clashes | Y | 18 pin=built refused (measured): fillets_count 7 (Concave 3, Blocked 2, Interacts 1, Cap 1), blend_replay_count 11 (Cap 9, Blocked 2); 2 more Folds rows in blend_replay_count are refused by name and left out | BL63 takes the 12 NotLine cases; BL45g is the perf tail of the same unroll. |
-| PT8 | blend | Turn corners and swept turns (BL9 Turn, BL15 turn swept, turn option) | `k/blend/blend_corner/swept.rs`, `k/blend/blend_corner/join_gap.rs`, `k/blend/blend_corner/chamfer.rs` | area 3,197 / est 900 | scx-blend | none | Y | 12 pin=built refused (measured): fillets_count 7 (BL9 Turn 6, BL15 swept 1), blend_replay_count 5 (BL9 Turn 4, BL15 1) | BL9n is built in part (05, 12-01). |
+| PT8 | blend | Turn corners and swept turns (BL9 Turn, BL15 turn swept, turn option) | `k/blend/blend_corner/swept.rs`, `k/blend/blend_corner/join_gap.rs`, `k/blend/blend_corner/chamfer.rs` | area 3,197 / est 900 | scx-blend | none | Y | 12 pin=built refused (measured): fillets_count 7 (BL9 Turn 6, BL15 swept 1), blend_replay_count 5 (BL9 Turn 4, BL15 1) | BL9n is built in part (05, 12-01). PT8 built 12-02 (PT8 as built); BL15 swept turn built 12-02 as PT8b (PT8b as built). |
 | PT9 | blend | Trace refusals and small ones: trace_station 2, trace_roll_on 2, trace_stalled 1, trace_procedural 1, blend_crease 2, rail_at_seam 1, finish Unfinished 1 | `k/blend/blend_corner/rollover/crease.rs`, `k/blend/fillet_standard_solver` | area 8,538 / est 1,000 | scx-blend | none | Y | 11 pin=built refused (measured): fillets_count 10, blend_replay_count 1 (trace_folds) | Seven distinct causes; spike each first, build the ones under an hour (Sampled), list the rest. blend_rails_cross (7) is BL65 (running) and BL64a covers FilletXSideFace. |
 | PT10 | blend | Run-out and tangent end: geom_run_out and geom_tangent_end refusals | `k/blend/fillet_geom/p3.rs`, `k/blend/fillet_geom/p6.rs` | area 5,375 / est 800 | scx-blend | none; shares files with key PT11, so not in parallel with it | Y | 10 pin=built refused (measured): fillets_count geom_run_out 6, geom_tangent_end 4 | Pin paths are the nearest geometry files; the builder confirms the owning function in the first 30 minutes. |
 | PT11 | blend | Rib tracing beyond analytic supports (BL7n: geom_rib_needs_general, geom_rib_trace) | `k/blend/fillet_geom/tangent_end_rib.rs`, `k/blend/fillet_geom/p4.rs` | area 4,499 / est 1,200 | scx-blend | none | Y | 10 pin=built refused (measured): fillets_count 5 (needs_general 3, rib_trace 2), blend_replay_count 5 (needs_general 4, rib_trace 1) | Ledger kinds RibTrace (11 cases) and RibTangentEnd (6) already land Sampled; this row is the refusals that remain. |
@@ -3490,7 +3490,7 @@ None worse. The unfiltered bless also moves 14283-chamfer-tangent-bore-edges#3 f
 - `fillet_corner::p2::find_concave_edgeuses (FilletXSideFace edge) -> scx_blend::corner::chord_side_turn (partial: plane chords and chamfers; cylinders are BL64a side_turn)`
 - `fillet_corner::p1::make_face (side-face rib) -> scx_blend::corner::chord_side_turn (partial: FaceEnd::SideCut ribs)`
 - `blend_corner::chamfer::classify_chamfer -> scx_blend::corner::chord_corner (partial: turns reaching apart, chords on free caps)`
-- `blend_corner::swept::{classify_swept, swept_corner_edge_geom, create_swept_patch} -> none (Open)`
+- `blend_corner::swept::{classify_swept, swept_corner_edge_geom, create_swept_patch} -> scx_blend::corner::swept (built 12-02 as PT8b, PT8b as built)`
 - `blend_corner::join_gap::* -> none (not needed by these cases)`
 
 **Truth test.** `chamfer_corner::a_turn_whose_side_rails_miss_each_other_cuts_the_deeper_chamfer_on_the_side_face` (was `..._is_the_generalised_chamfer_s`, which asserted
@@ -3505,6 +3505,59 @@ blend_replay_progress 128,729,768,413 / 128,729,761,613 to 128,777,597,710 / 128
 
 **For / against.** For: the pin's side-face turn for planes, exact, one solve shared by plane faces and flattened NURBS planes; the chord caps reuse BL38b/BL38c whole.
 Against: the flattening is now tried at every refused turn with NURBS line edges (cost on refusals only); 4 of 9 BL9 Turn cases and both BL15 cases stay refused.
+
+## PT8b as built (12-02)
+
+**Built.** The pin's BL15 swept turn (`blend_corner::swept`, the turn option), exact (no Sampled, no new Owed; record tags 27 and 35 not taken):
+
+1. **The option.** `BlendOptions::turn: TurnChoice` (`Mitre` default, `Swept`, `Auto`), the pin's `TurnChoice`. Classify's Turn arm asks `corner::swept::classify` unless Mitre:
+   built, it routes `Built(Turn(TurnKind::Swept))`; refused under Swept, `CornerRoute::TurnRefused(SweptRefusal)`, answered as `InsertError::TurnRefused { vertex, why }`
+   (kind Refused for `NoRoom`, else Unsupported with row PT8b); under Auto the mitre route as before.
+2. **The refusals** (`SweptRefusal`, the pin's `classify_swept` in its order and texts): one closed round, not three edges, no shared face, mixed convexity, not equal
+   constant ball rounds (`res.approx`), the side edge of the rounds' own convexity (`NoRoom`, naming the first round's edge and the radius to round the side edge at),
+   a tangent side edge, a side edge not a line square (within tol / r) to both rounded edges on a plane shared face.
+3. **The torus** (`corner::swept::swept_turn`, the pin's `swept_corner_edge_geom`): each round trimmed at its section through the vertex (the plane square to its axis,
+   holding the side edge); the walls' rails end at the pole O (the side edge's point r off the shared face), the horn torus `Torus::horn(Frame(O, d, -(C_a + C_b - 2O)), r)`
+   about the side edge; ribs are the end sections (meridians, exact pcurves), the contact the arc of radius r about the side edge on the shared face.
+4. **The face** (`Insert::add_corner_face` + `Insert::add_pole`, the pin's `make_swept_topology` / `create_swept_patch`): the contact and two ribs chained, and a collapsed
+   edge at the pole between the two ribs, its pcurve the pole's segment in uv (the `pole_segment` convention). The support gaps are now closed per (face, corner):
+   the boss's base face takes four contacts, one per corner.
+5. **Auto fallback.** `blend_with` under Auto: a defect of the swept blend is answered by the mitred blend (refusals by name stand). The pin's Auto gives the mitred
+   body on s3267-round-notched-top-loop-auto-turn#2 (the notch's inner turns pass classify, the short side round's rail is trimmed past the swept section); the pin
+   mechanism that turns that into a mitre was not located, so this is the outcome, not a line port. Open: find it and port it at the corner.
+
+**Cases.** fillets_count: cov-fillet-turn-swept-boss-base-r1#12 builds to truth (V 12508.88525901954, was unsupported BL15); cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#12
+refuses `blend_turn_refused` (NoRoom, "radius of at least 1") as the pin, truth (was unsupported BL15). blend_replay_count: boss_swept builds to truth (was the hard-coded
+Unsupported). The 10 auto cases are unchanged (s3267 by the fallback). None worse.
+
+**Still refused / Open.**
+- Swept turns where a round is not a cylinder (a curved wall, a torus round): refused NotSquare here, the pin builds them where its square test passes. Open.
+- The pin's tangency test reads the walls' angle against its tangency tolerance; here the knife-edge rule (`chain::ROUNDING`) on wall 1's normal against round 2's edge.
+- Auto's fallback is whole-blend (above).
+
+**Pin fn map** (ledger rows, rule `PT8b`).
+- `blend_corner::swept::classify_swept -> scx_blend::corner::swept::classify (partial: cylinder rounds, knife-edge tangency)`
+- `blend_corner::swept::swept_corner_edge_geom -> scx_blend::corner::swept::swept_turn (partial: horn torus on cylinder rounds)`
+- `blend_corner::swept::create_swept_patch`, `fillet_corner::topology::swept_turn::make_swept_topology -> scx_blend::insert::Insert::{add_corner_face, add_pole}`
+- `fmt_g`, `tangent_at_vertex`, `offset_radius`, `not_two_blended`, `SweptTurn::new`, `SweptSessionSolvers::*`, `solidcore_ops::blend::turn_refusal` -> replaced (Display,
+  `runout::leaving`, `corner::axis`, `SweptRefusal`, `CornerFace`, the plan's asks, `InsertError::TurnRefused`); `min`, `max`, `meridian_angle_deg`, `edge_of`, `keep_definition`
+  -> not needed (scx keeps no corner definitions; the torus is exact).
+
+**Truth test.** `crates/scx-blend/tests/swept_turn.rs`: the boss base swept and Auto: sound, 19 faces, four horn tori (1, 1), V = 12500 + 40 A + 2 pi M to 1e-9 (the pin's
+closed form; mitre 15 faces, 8 M); the pocket floor swept refused NoRoom concave naming radius 1, kind Refused, and Auto mitred (11000 + 60 A - 8 M, no tori); unequal rounds
+1 / 1.5 refused NotEqualConstant, row PT8b. The replay test `blend.rs::auto_turns_are_swept_where_built_and_mitred_where_not#boss_swept` was a hard-coded Unsupported; it is
+replaced on purpose by the real blend with `Want::Volume(12500 + 40 A + 2 pi M, 1e-9)`.
+
+**Work counts** (`perf stat -e instructions:u`, one pinned core, base 17b6d5de vs branch, two runs each). fillets_corpus_progress 3,446,716.9M -> 3,446,922.1M
+(+205M, +0.006%, both pairs within 0.1M of each other); blend_replay_progress 139,832M -> 140,147M (+315M, +0.22%): boss_swept now builds a blend where it
+was a hard-coded Unsupported, and the Mitre default adds one `opts.turn` test per turn. No case's work rises otherwise.
+
+**Checks.** `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo nextest run -p scx-blend` 354 passed; difftest `t_fillets::fillets_corpus_progress`
+and `t_blend_replay::blend_replay_progress` pass on the blessed counts; `cargo xtask pin-ledger --check` passes.
+
+**For / against.** For: the pin's option, refusals and texts whole; the torus exact with exact pcurves, no Sampled; the default (Mitre) path untouched but for one
+`opts.turn` test per turn. Against: the cylinder-only gate and the knife-edge tangency differ from the pin; Auto's fallback reruns the whole blend after a defect (failures
+under Auto only).
 
 ## PT19 spike (12-02)
 
@@ -4361,3 +4414,120 @@ debug patch:
 - scx keeps F exact, so it cuts by U then F, not by the cylinder alone.
 - This is about three steps (plan, geom, insert) of new topology. It did not fit this
   window.
+## PT36b as built (12-02)
+
+Row PT36b closes the PT36 Open item: the corridor over curved faces, trimmed spans and rail
+ends (the pin's `corridor/placed.rs`, `corridor/placed/levels.rs`, `corridor/trim.rs` and the
+spline, uv and rail-end helpers in `corridor.rs`).
+
+**Built** (`scx-blend` `free_cap.rs`):
+- `free_cap::Frame`, the sweep's affine frame: coordinates by Cramer's rule, the pin's span
+  rules (`crosses`), and `holds`, which is true for a point strictly inside the sweep.
+- `Frame::face`, which decides any face over uv cells. It starts from the face's uv box and
+  works through a stack of cells (budget 1024):
+  - a cell that `Face::side_of_cell` puts outside the face is dropped;
+  - so is a cell whose certified `Surface::box_over`, grown by tolerance plus the face's
+    accuracy, misses the sweep;
+  - a cell whose middle is inside the face (`contains_uv`) and whose point lies strictly
+    inside the sweep is a witness, so the face is Obstructed;
+  - any other cell is halved along its longer side.
+  - Running out of budget, a cell that cannot be split, or a surface with no box answers
+    Unproven.
+- `sweep` keeps the PT36 path for plane faces with line edges (vertex extents and the end
+  face exemption), and sends every other face in the box to `Frame::face`. Planar vertex
+  extents are now only a prefilter. A face whose extents cross is decided by its cells and
+  is Obstructed only with a witness; PT36 called it Obstructed from the extents alone.
+- `two_caps` builds a corner only when every sweep is Clear. An Unproven sweep refuses, as
+  the pin's Unproven corridor becomes NotApplicable (not separated ends). scx has no ordinary
+  end construction to fall back on. Before this change an Unproven sweep built.
+- `runs_on`, as the pin's `rotated_support_stops`:
+  - any continuation that is not a line runs on;
+  - a line continuation runs on unless its far end departs sideways by more than twice the
+    tolerance;
+  - the PT36 test that it points forward (`dot > 0`) is gone.
+
+**The verdict is exact.** Clear needs certified boxes or a certified `side_of_cell` for every
+cell. Obstructed needs a witness point strictly inside the sweep. No Owed tag is claimed.
+
+**Truth over pin.** The pin never answers Obstructed for a curved face: a curved face whose
+box reaches an arm is Unproven, and the corner falls back to an ordinary end. scx proves it
+either way. A curved obstruction refuses as a planar one does, and a curved face whose box
+reaches the sweep but whose surface does not builds. The pin would leave both unproven.
+
+**Truths** (`crates/scx-blend/tests/separate_ends.rs`):
+- **Rim that runs on.** A line x = 13 imprinted on the opening's wall splits the rim at
+  (13, 10, 4), and the next edge runs on collinear to x = 15. At an ask of 6, round and
+  chamfer never name `TooLarge 3`. With `runs_on` forced to "stops", it names 3 and the test
+  fails.
+- **Cylinder boss across the sweep.** An upright cylinder of radius 0.5 at (11, 5) on the
+  floor, z from 4 to 6. At asks 4.75 and 6, round and chamfer refuse and never name
+  `TooLarge`. At 0.25 the sweep is clear and the corner builds to 12,900 + π/2 + 20·area(0.25).
+- **Curved face beside the sweep.** A cylinder of radius 1 along y over 2..8 with its axis at
+  x = 12.8, z = 6.8, held on a block x in [12.5, 13.1], z in [4, 6.8]. Its box reaches the
+  size-2 sweep past the sweep's corner (12, 6), but the circle passes that corner at
+  0.8·√2 > 1. Round and chamfer at 2 build to 12,900 + 6π + 0.6·6·2.8 − 6(a√(1−a²) + asin a)
+  + 20·area(2), with a = 0.3. If `Frame::face` gives up at once, it refuses and the test
+  fails.
+- No test removed.
+
+**Work counts.** `perf stat -e instructions:u` (core counter), `taskset` one core,
+`RAYON_NUM_THREADS=1`, `--test-threads 1`, release difftest binary, base 3543461b against the
+branch.
+- fillets_corpus_progress: 3,255.453e9 against 3,255.450e9.
+- blend_replay_progress: 123.263e9 against 123.263e9.
+- Both pass on both binaries, no case is worse, and the count files are unchanged. The cells
+  run only for Apart corners whose sweep box a non-planar face reaches, and no corpus case
+  has one.
+
+**Open.**
+- A curved face that only touches the sweep's boundary (tangent, or within tolerance)
+  cannot be split down to a decided cell, so it answers Unproven and refuses.
+- `resolved_vertex` stays not-ported (scx is tolerance based).
+## PT18b as built (12-02)
+
+Task: the two Boolean calls PT18 left refused (88 PT18 as built, Open). Branch `pt18b`. One of the two now builds; the other is traced to the pin's coincidence test and stays refused.
+
+| call | was | now |
+|---|---|---|
+| `fillets/20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#8` (booleans corpus) | unsupported non_manifold | built pin |
+| `booleans/21687-insert-intersect-chamfered-block-corner#7` | unsupported no_exact_pcurve | same (open) |
+
+**20421#8, built: the cap circle's piece in the box bottom reaches the corner the merge holds.** The cylinder (r 12.5) stands on the box's bottom plane, and the box's side `y = -12.4999999` cuts the cap circle a hair inside its tangent. The circle runs within reach of that side's bottom edge from the box corner `(0, -12.5)` to where it re-enters the side at `x = 1.58e-3` (`t = 4.09942`). Stage 2's window of the circle in the box bottom opens there, but the corner the merge holds is at `t = 4.09929`, 1.58e-3 along the circle, past the 1e-5 reach. Two things went wrong in `lying`:
+- the corner was not kept as a cut;
+- a period-shifted cut at `t = 0.9577` was kept as the span's far end, because its point is the far end's point. This cut the open piece `[lo, 2pi]` short into a closed piece `[0.9577, 2pi]`, which was judged and dropped, leaving the arc with 3 fins.
+
+PT18 read this as the slit check running before the coplanar merge. The pin's order is that: `remove_slit_loops_where_solids_touch` runs after `MergeCoincidentSurfaces` has imprinted every edge of one coincident face on the other. In scx the same edges come from the face-face stage, so the port is there:
+- `lying`: a cut past an end of the span counts as that end only if the curve stays within reach of it between them (eight samples). A closed curve's point a period away is at the same place but is not the same end, and its copy inside the span stands for it. The first sample is the old test, so this costs nothing where the old test refused the cut.
+- `bridged`: the open end is carried to the held point along a straight boundary edge for a line, circle or ellipse, not lines only. A circle or ellipse is held in closed form: the gap arc lies within its sagitta `r (1 - cos(sweep / 2))` of its chord (an ellipse, an affine image of a circle, within its larger semi-axis times that; sweep at most a half turn), and the chord's distance to the edge's segment is convex along it, so the ends' farther distance plus the sagitta within that edge's coincidence holds the whole gap. Any other curve (NURBS, parabola, hyperbola) is not bridged, as before. The held point counts as on the edge when the merge holds it there, inside it (`ix.edges`) or at an end vertex (`ix.vertices`), because the curve's point at the corner stands 3.5e-15 past the edge's end and `place` gives no Boundary there.
+
+Certified: the line case as before (convexity), the circle and ellipse case by the sagitta bound; no sampled decision in `bridged`, so no Owed kind or record tag is taken (a first version sampled 7 inner points; replaced 12-02 on review). The pin does not sample here either: its slit removal works on the merged topology, where the imprinted edge already holds the gap. `lying`'s past-end filter (`at_end`, eight samples) is a sampled filter on which cut counts as an end, the same shape as main's existing `dedup_by` sample test beside it.
+
+**21687#7, diagnosed: the pin reads the faces as parting.**
+- Operand A, the insert prism (z 0..0.8), has a face A0: a plane through `(0.00015, -1.125e-5)` with normal `(5.6e-6, -1, 0)`, reaching `y = 0` at `x = 2`. Operand B, the chamfered block, has its wall `y = 0` (B face 11) and the chamfer faces as degree-1 NURBS.
+- B's chamfer edges carry a recorded accuracy of 4e-5, so B11's face accuracy (`scx-brep` `query.rs`, the largest bound of its uses, edges and vertices) and its coincidence reach are 4e-5.
+- A's edge 0 (`x = 0.00015, y = -1.125e-5`, vertical) therefore lies in B11 over `t` in [0.375, 1]. Its exact pcurve misses by 1.125e-5, more than the resolution, so imprint refuses it `OffSurface`. PT18's wider fit got past that and then failed `classify_seeds`.
+- The pin decides it in `query/face/p1.rs::planes_part`, through `faces_on_other_surfaces` and `query/edge.rs::on_other_surfaces` in the radial sector classify. Two planar faces part where an edge's gap to the other plane passes a band of the faces' own zone tolerances plus `tau_e * sin(phi)` per edge (`plane_gap`, `PlaneLevel`). The band is not the 4e-5 derived from the chamfer edges. Here the gap grows to 1.125e-5 over a 2 mm face at 5.6e-6 rad, so the faces part, the coincidence is held, and the side is read where they part.
+- Porting it needs three things, each larger than this task's time box:
+  1. B's degree-1 NURBS wall recognised as a plane;
+  2. a coincidence band from the face's own tolerance, not its edges' worst accuracy;
+  3. the sector-side read where planar faces part, feeding the seeds.
+
+  Open. This matches 88 "PT19 spike", which bypassed the same three layers in turn and was waiting on this row. With PT18b in, PT19's next step (the pin's plane near-coincidence test by angle and gap, in faceface and classify, together with the pcurve rule) is unblocked on the scx-boolean side; it still waits on PT13.
+
+**Pin fn -> scx fn map.**
+- `topology/brep/p3.rs::remove_slit_loops_where_solids_touch` (after `MergeCoincidentSurfaces` imprint) -> `scx-boolean/src/faceface.rs::lying` (the cut filter) + `faceface.rs::bridged` (circle/ellipse by the sagitta bound, held corner) (partial: the grazing curve beside a straight edge; the general slit removal stays BO31b's and PT18's)
+- `query/face/p1.rs::planes_part`, `plane_gap`, `PlaneLevel` -> not ported (Open, 21687)
+- `query/edge.rs::on_other_surfaces` / `faces_on_other_surfaces` (sector classify) -> not ported (Open, 21687)
+
+**Evidence.**
+- t_booleans (blessed unfiltered): 367 calls; built pin 50 then 51, unsupported non_manifold 1 then 0; every other class unchanged (built truth+pin 248, built sampled 24, built unchecked 18, unsupported ssi_pair 10, nurbs 9, operand 1, no_exact_pcurve 1, built truth 3, failed imprint_trace 1, failed classify_seeds 1). One line moves: `fillets/20421-...#8 unsupported non_manifold pin=built` to `built pin pin=built`. The pin has no closed-form truth for this call; the test below checks the closed form.
+- t_fillets (blessed unfiltered, after the last merge of main at `4fad1226`): `fillets/20421#12` is unchanged (unsupported, pin built truth), and no row moves because of this branch. The bless adds only main's two new cases, which main had not blessed: `22821-{chamfer,round}-concave-edge-ends-on-split-cove#2` setback `Crowded`. An earlier merge (main at `cd11451a`, before main reverted PT80c's code) showed 1080 x2 and 5835 refused. A bless with main's `faceface.rs` on that tree wrote a byte-identical file, so that drift was main's and is gone with the revert.
+- `instructions:u` (perf stat, two runs each, difftest binary built from main's `faceface.rs` against this branch): booleans 20421 516.62M / 516.62M before, 531.33M / 531.33M after (+2.8%: the call now builds where it refused); booleans 21687 541.63M / 541.64M before, 541.64M / 541.63M after (unchanged); fillets 20421 1358.45M / 1358.44M before, 1358.44M / 1358.44M after (unchanged). New work runs only where the old code refused. `bridged` is reached only by a piece with an open end, which was a `LooseSpan` defect before. `at_end`'s first sample is the old test, so its other 7 samples run only on cuts the old filter already kept.
+- Test: `scx-boolean/tests/grazing_cap.rs`, the case's placement (the cylinder's seam at the case's 0.6131 rad), union to the closed form `Va + Vb - Vint` at 1e-6 relative. It refuses `NonManifold` (face 0) without the change.
+
+**Tests moved.** The change clears three refusals the suites listed, each now meeting its own check:
+- `ops_cases::a_cut_whose_bottom_is_a_hair_above_a_stadium_holes_flat_side_removes_the_rest`: its known-defect list drops `flush Subtract: LooseSpan`. The flush case now builds and meets the closed form.
+- `api_cases::arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_whole` is no longer ignored. The grazing arc (bow 2.6e-7) joins whole.
+- `algebra::known_loosespan` is removed on purpose, and its four `loosespan` rigid-motion cases (boxB with the torus, under difference both ways, intersection and union) leave `KNOWN`. The ignored test proved that those cases still failed; they now pass the rigid-motion law, so the main sweep runs them and the test would select nothing.
+
+**Check tails** (after the last merge of main): fmt clean; clippy -p scx-boolean --all-targets -D warnings clean; xtask lint passed; nextest -p scx-boolean -p scx-offset 756 run, 756 passed, 20 skipped; full difftest (nextest -p scx-difftest) 579 run, 579 passed, 2 skipped, with the counts as blessed after the last merge. No Owed kind, so no sampled-ledger run. The algebra `known_tracegap` (ignored) also passes on this tree; it is left as it is, since its 3e-9 measure gap is not this change's.
