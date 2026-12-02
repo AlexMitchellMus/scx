@@ -305,6 +305,8 @@ fn march_piece(
             closes: [None, None],
             past: [false; 2],
             sampled: tracer.sampled,
+            // a roll-on piece runs from its seam to the join: nothing past either
+            lims: lo_hi(limit),
         },
         whole: exit.is_none(),
     }))

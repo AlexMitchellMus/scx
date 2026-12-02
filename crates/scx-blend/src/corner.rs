@@ -2420,6 +2420,7 @@ pub(crate) fn rib_on(
     res: Resolution,
 ) -> Result<Rib, CornerError> {
     Ok(Rib {
+        grown: None,
         curve: curve.clone(),
         over,
         on_blend: pcurve_of(curve, &f.surface, over, res).map_err(CornerError::Pcurve)?,
@@ -2725,6 +2726,7 @@ fn side_turn(
     let f = face_at(all, deep)?;
     let shared = rib_on(f, &mitre, mitre_over, res)?;
     let cut = Rib {
+        grown: None,
         curve: cut_curve,
         over: cut_over,
         on_blend,
@@ -3012,6 +3014,7 @@ fn chord_side_turn(
     let f = face_at(all, deep)?;
     let shared = rib_on(f, &mitre, mitre_over, res)?;
     let cut = Rib {
+        grown: None,
         curve: cut_curve,
         over: cut_over,
         on_blend,

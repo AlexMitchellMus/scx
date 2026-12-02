@@ -356,6 +356,14 @@ pub enum InsertError {
         /// The corner's vertex.
         vertex: VertexId,
     },
+    /// An edge of an end face whose rib was cut past the face, on the face's continued
+    /// surface (row `PT10c`), that does not reach the rib: running the edge on is not built.
+    PastFace {
+        /// The edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+    },
     /// A support the blend consumes (its rails meet the edge across, row `BL33`) whose
     /// strip between two coincident edges has more loops in it: the rounds would swallow
     /// what the others bound.
@@ -470,7 +478,8 @@ impl InsertError {
             | Self::Ring { .. }
             | Self::OneCurve { .. }
             | Self::Unbounded { .. }
-            | Self::AtSeam { .. } => ErrorKind::Unsupported,
+            | Self::AtSeam { .. }
+            | Self::PastFace { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -516,6 +525,7 @@ impl InsertError {
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
             Self::Trim { .. } => "blend_trim",
+            Self::PastFace { .. } => "blend_past_face",
             Self::Consumed { .. } => "blend_consumed",
             Self::Ring { .. } => "blend_ring",
             Self::OneCurve { .. } => "blend_one_curve",
@@ -645,6 +655,10 @@ impl fmt::Display for InsertError {
             Self::Trim { edge, vertex } => write!(
                 f,
                 "edge {edge:?} at {vertex:?} cannot be trimmed back to a rail's end"
+            ),
+            Self::PastFace { edge, face } => write!(
+                f,
+                "edge {edge:?} does not reach the rib cut past end face {face:?}"
             ),
             Self::Consumed { face, loops } => write!(
                 f,
@@ -1722,6 +1736,7 @@ fn once_routed(
         collapsed: Vec::new(),
         rings: Vec::new(),
         handed: Vec::new(),
+        past: Vec::new(),
         stop: cx.stop,
     };
     ins.whole_spokes()?;
@@ -2047,6 +2062,9 @@ struct Insert<'a> {
     /// Each rail piece past a same-surface edge at a plain join, with the face across it
     /// (row `BL9o`).
     handed: Vec<(FaceId, (EdgeId, Curve2, Extent1d))>,
+    /// Each end face whose rib was cut past the face, on its continued surface (row
+    /// `PT10c`).
+    past: Vec<FaceId>,
     stop: &'a Stop,
 }
 
@@ -2150,6 +2168,7 @@ impl Insert<'_> {
                                 self.on_cliff(id, *face);
                             }
                             let on_face = rib.on_face().ok_or(InsertError::Loop { face: *face })?;
+                            self.grow(*face, rib)?;
                             cuts.push((*face, id, on_face.clone(), rib.over()));
                             id
                         }
@@ -2182,6 +2201,7 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, faces)?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *f })?;
+                                self.grow(*f, rib)?;
                                 // a spoke's piece beyond its edge bounds the new face (BL35s)
                                 match spoke {
                                     Some(s) if spoke_piece(s) == i => {
@@ -2209,6 +2229,7 @@ impl Insert<'_> {
                             let id = self.rib(*vertex, cut.curve(), cut.over())?;
                             self.sampled(id, cut);
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
+                            self.grow(*face, cut)?;
                             cuts.push((*face, id, on_face.clone(), cut.over()));
                             let chain = if *cut_first {
                                 vec![id, shared]
@@ -3536,6 +3557,28 @@ impl Insert<'_> {
         }
     }
 
+    /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its
+    /// domain (row `PT10c`, [`Rib::grown`]): the same surface on its old domain, so the
+    /// face's pcurves hold, as the pin's end face takes its extended surface.
+    fn grow(&mut self, face: FaceId, rib: &Rib) -> Result<(), InsertError> {
+        let Some(b) = rib.grown else {
+            return Ok(());
+        };
+        if !self.past.contains(&face) {
+            self.past.push(face);
+        }
+        let bad = InsertError::Loop { face };
+        let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
+        if !matches!(rec.surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
+            // an analytic surface is its own continuation
+            return Ok(());
+        }
+        let wide = scx_surface::extend(&rec.surface, b)
+            .map_err(|_| bad.clone())?
+            .surface;
+        self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
+    }
+
     /// One of two end faces' ribs at `at` (row `BL14h`): its end at a rail's end is that
     /// rail's vertex, its other end the vertex where the end `faces` meet the round, made by
     /// the first rib and found by the second.
@@ -3703,12 +3746,20 @@ impl Insert<'_> {
         key: VertexId,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        let trim = InsertError::Trim { edge: x, vertex: v };
-        let edge = self.draft.edge(x).ok_or_else(|| trim.clone())?;
+        let edge = self
+            .draft
+            .edge(x)
+            .ok_or(InsertError::Trim { edge: x, vertex: v })?;
         let geom = edge.geometry().clone();
         let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         on.sort_unstable();
         on.dedup();
+        // an edge of a face whose rib lies past it would run on along the face's continued
+        // surface, which is not built: refused by name, before any smaller size is tried
+        let trim = match on.iter().find(|f| self.past.contains(f)) {
+            Some(&face) => InsertError::PastFace { edge: x, face },
+            None => InsertError::Trim { edge: x, vertex: v },
+        };
         let EdgeShape::Curve { curve, interval } = &geom.shape else {
             return Err(trim);
         };
