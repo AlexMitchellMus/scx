@@ -3,7 +3,8 @@
 //! [`replace_faces`] for analytic and NURBS faces among analytic and NURBS neighbours,
 //! tangent meets included (`LO3n`).
 //!
-//! The faces, edges, vertices and loops stay; only geometry moves. With `G` the replaced
+//! The faces, edges, vertices and loops stay (but for a vertex cap, below); only geometry
+//! moves. With `G` the replaced
 //! faces and `S'(f)` each face's surface after the replacement (the new one on `G`, the old
 //! one elsewhere):
 //!
@@ -42,6 +43,12 @@
 //!    traced edge. The edges touched are healed across ([`Draft::heal`], every other edge
 //!    protected), and the draft finishes.
 //!
+//! **Vertex cap (row `PT16c`).** Where step 3 finds no point on every face of a vertex
+//! (a cone on a ledge beside a plane tangent to a cylinder, offset), a work that takes
+//! Sampled results caps the gap as the pin does: the vertex becomes the corners of a plane
+//! face whose sides close each face's loop between its edges' new ends ([`cap`]). It is the
+//! one change here that adds faces, edges and vertices; its sides are recorded Sampled.
+//!
 //! Analytic extension is the identity. A bounded NURBS surface on a replaced face or around
 //! a touched edge is extended by its width on each side ([`scx_surface::extend`], the same
 //! surface on its own domain) so that sections and hits may leave the old patch; a face
@@ -75,6 +82,8 @@ use scx_ssi::general::{self, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, extend, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+
+mod cap;
 use crate::feet::Feet;
 use crate::loops::{BoxVerdict, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
 
@@ -342,7 +351,11 @@ fn replace_core(
     };
     let calls = work.calls;
     let new = std::mem::take(&mut work.new);
-    let sampled = work.sampled.take().map_or_else(BTreeMap::new, |s| s.edges);
+    let Sampled {
+        edges: sampled,
+        caps,
+        ..
+    } = work.sampled.take().unwrap_or_default();
     let mut dropped_from: Vec<FaceId> = Vec::new();
     for &e in &plan.dropped {
         dropped_from.extend(
@@ -382,11 +395,16 @@ fn replace_core(
         };
         geom.accuracy = sampled.get(e).map(|&dev| Sampled::record(dev));
     }
+    let mut faces = plan.faces;
+    let mut capping = Vec::new();
+    for c in &caps {
+        capping.push(cap::build(&mut draft, c)?);
+    }
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
-    for f in &plan.faces {
-        if needs_fit(body, *f, &plan, &wide) {
+    for f in &faces {
+        if needs_fit(body, *f, &plan.edges, &wide) {
             let fitted = draft
                 .write_pcurves_fitting(*f, cx.doc, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
@@ -400,6 +418,12 @@ fn replace_core(
                 .map_err(LocalDefect::Pcurves)?;
         }
     }
+    for &f in &capping {
+        draft
+            .write_pcurves(f, cx.doc)
+            .map_err(LocalDefect::Pcurves)?;
+    }
+    faces.extend(capping);
     // A face whose uses stay on its own surface's domain keeps that surface: the wide one is
     // the same there, bit for bit, so the pcurves hold on it.
     for f in wide.keys() {
@@ -433,7 +457,7 @@ fn replace_core(
             changes,
             Report::new(Vec::new(), Vec::new(), raised, calls),
         ),
-        plan.faces,
+        faces,
     ))
 }
 
@@ -508,7 +532,12 @@ pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), Lo
 
 /// Whether face `f`'s pcurves need the fitting writer: its surface is not analytic, or one
 /// of its edges' curves (new or kept) is a traced NURBS curve.
-fn needs_fit(body: &Brep, f: FaceId, plan: &Plan, wide: &BTreeMap<FaceId, Surface>) -> bool {
+fn needs_fit(
+    body: &Brep,
+    f: FaceId,
+    edges: &BTreeMap<EdgeId, (Curve, Extent1d)>,
+    wide: &BTreeMap<FaceId, Surface>,
+) -> bool {
     let Some(face) = body.face(f) else {
         return false;
     };
@@ -517,7 +546,7 @@ fn needs_fit(body: &Brep, f: FaceId, plan: &Plan, wide: &BTreeMap<FaceId, Surfac
     }
     face.uses().any(|u| {
         let e = u.record().edge;
-        match plan.edges.get(&e) {
+        match edges.get(&e) {
             Some((c, _)) => matches!(c, Curve::Nurbs(_)),
             None => body.edge(e).is_some_and(|edge| {
                 matches!(
@@ -594,6 +623,10 @@ pub(crate) struct Sampled {
     curves: Vec<(Arc<NurbsCurve<3>>, f64)>,
     /// The edges whose new curve is one of `curves`, with its deviation.
     edges: BTreeMap<EdgeId, f64>,
+    /// The vertices capped ([`cap`], row `PT16c`).
+    caps: Vec<cap::Cap>,
+    /// Where each edge at a capped vertex now ends there.
+    ends: BTreeMap<(EdgeId, VertexId), Point3>,
 }
 
 impl Sampled {
@@ -897,11 +930,21 @@ impl Work<'_, '_> {
                 }
                 Placing::Lone(g) => self.lone_point(v, *g)?,
                 Placing::Leaves(g) => self.leaving_point(v, *g, &curves)?,
-                Placing::Hit => {
-                    let (p, apex) = self.vertex(v, &changed, &curves, &boxed(&corners)?)?;
-                    at_apex.extend(apex);
-                    p
-                }
+                Placing::Hit => match self.vertex(v, &changed, &curves, &boxed(&corners)?) {
+                    Ok((p, apex)) => {
+                        at_apex.extend(apex);
+                        p
+                    }
+                    // Faces whose new surfaces leave a gap at the vertex: capped where the
+                    // pin caps it (row `PT16c`).
+                    Err(LocalError::Refused(LocalRefusal::Replace(
+                        ReplaceRefusal::GapDoesNotClose { faces },
+                    ))) => match self.cap(v, &curves)? {
+                        Some(p) => p,
+                        None => return Err(gap(faces).into()),
+                    },
+                    Err(e) => return Err(e),
+                },
             };
             vertices.insert(v, p);
         }
@@ -1709,7 +1752,11 @@ impl Work<'_, '_> {
             return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
         };
         let [v0, v1] = geom.ends;
+        let capped = self.sampled.as_ref().map(|s| &s.ends);
         let place = |v: VertexId| -> Result<Point3, LocalError> {
+            if let Some(&p) = capped.and_then(|c| c.get(&(e, v))) {
+                return Ok(p);
+            }
             match vertices.get(&v) {
                 Some(p) => Ok(*p),
                 None => Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point()),

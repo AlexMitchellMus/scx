@@ -29,7 +29,9 @@
 //! - [`walls_apart`] and [`smooth_joint`]: the certificate a taper of general segments
 //!   needs that no two moved segments meet (research 78 `TA3b`);
 //! - [`line_family`]: families of parallel dashed lines clipped to a polygon or circular
-//!   region with certified contacts, the geometry under a hatch pattern (research 88 PT23).
+//!   region with certified contacts, the geometry under a hatch pattern (research 88 PT23);
+//! - [`spline`]: sketch splines through fit points or over control points, open or closed,
+//!   as exact Bézier pieces (research 88 PT26).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -56,6 +58,7 @@ mod profiles;
 mod recognition;
 mod region;
 mod segment;
+pub mod spline;
 mod transform;
 mod winding;
 
