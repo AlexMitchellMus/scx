@@ -4350,3 +4350,117 @@ Free still takes the Boolean (its trim is a circular segment, not a polygon).
 **Sources.** The pin's `free.rs`/`exact.rs` (read only) for what the Boolean path does; Sutherland and
 Hodgman 1974; Ericson, *Real-Time Collision Detection* (2005), ch. 5 (segment-polygon distance).
 
+
+## IN4 as built (12-02)
+
+**Built.** Rows IN4 and IN5, read again under the logic-level rule (12-02): every body-query read the
+pin has is mapped to the scx read that covers it, and the two it had no scx home for are ported.
+IN10 (curve onto a body), deferred 11-30 for want of a caller, is built here.
+
+- `scx_bodyq::project_curve_onto_body(body, faces, curve, extent, along, budget, stop) ->
+  Result<Vec<OnFace>, BodyqError>`: each face's surface takes the curve's image by
+  `scx_surface::project_curve` (exact for the kinds it answers), and the image is cut to the face.
+  `OnFace { face, curve, extent, from: Option<Extent1d>, basis }`. The cut is the pin's
+  `create_curves_by_trimming`: the image read at `STEPS = 20` even steps (the pin's 20), each point
+  placed against the face (its foot within coincidence and `Inside` or `Near` its loops, the pin's
+  `Face` or `Edge`), each change of side bisected until the two points are within coincidence, the
+  runs whose middle is on the face kept and the degenerate ones (ends and middle within coincidence)
+  skipped. Every run is `Basis::Sampled { owed: Owed::ProjectTrim }` (new kind, record tag 14): a run
+  shorter than a step that enters and leaves between two samples is not seen. A face whose surface
+  the direction runs along, whose image is a point or a segment, or whose axis the curve lies on takes
+  no image (`Along`, `Flattened`, `OnAxis`); a pair with no closed form is
+  `BodyqUnsupported::NeedsFitter { face, curve, surface }` (new variant). Nothing landing is an empty
+  answer (the pin's `NoProjectedCurves`).
+- `scx_surface::project_curve` onto a cylinder now refuses a direction along the axis as `Along` for
+  every curve kind, before `NeedsFitter` (it gave `NeedsFitter` for a non-line, and for a line not
+  parallel to the axis): a projection line along the axis lies on the wall or misses it, whatever
+  the curve. Only `scx-bodyq` calls it; two assertions added to `a_ruling_projects_across_a_cylinder_to_its_two_hits` (below).
+- `scx_ssi::views::curves_from_views(a, a_dir, b, b_dir, res, budget, stop) ->
+  Result<Vec<Branch>, ViewsError>`: the pin's `intersect::views`. Each NURBS curve extruded both ways
+  by `REACH_MARGIN · D / sin θ` (the pin's bound) as the exact tensor product of the curve and a
+  degree-1 run, the two intersected by `general::intersect` with `within` the resolution's
+  `approx` (the pin's `approx_tol3d`). The branches come back with their certificates (the pin copied
+  each as a B-spline; the branches are B-splines already). `ViewsError::{Direction, Parallel, NoSize,
+  DoNotMeet, Extrusion, Ssi}`.
+
+**Map** (pin fn -> scx fn):
+
+- `topology/api_projection.rs`:
+  - `project_curve_onto_brep` -> `scx_bodyq::project_curve_onto_body` (whole; `NoBrepGiven`,
+    `NoCurveGiven` cannot be written, `NoProjectedCurves` is the empty answer).
+  - `topology/brep/p1.rs::create_parallel_projection_curves` (its face loop and `subset_faces`) ->
+    `project_curve_onto_body`'s face loop and `faces` (whole).
+  - `surface/surface/p7.rs::create_parallel_projection_curves` (per surface) ->
+    `scx_surface::project_curve` (partial: closed forms for plane, cylinder line, cone generator; the
+    rest `NeedsFitter`, step 5).
+  - `topology/face/p2.rs::create_curves_by_trimming` -> `scx_bodyq::project` `trim` (whole, Sampled
+    `ProjectTrim`).
+  - `project_brep_onto_plane`, `visible_curves`, `source_ref`, `owner_reaches_edge` ->
+    `scx_hlr::project` (replaced by scx design, 81).
+  - `create_silhouette_curves` -> `scx_hlr` silhouettes (replaced by scx design).
+  - `project_curve_onto_surface` -> `scx_surface::drop_curve` (partial: closed forms; others
+    `NeedsFitter`).
+  - `plane_projection`, `crv_on_surf_plane_projection` -> `scx_surface::project_curve` onto a plane
+    (whole: every kind exact).
+  - `unit_normal`, `box_and_length`, `curve_zone_tol_3d` -> `UnitVec3` and the resolution's zone
+    (replaced by scx design: no per-call tolerance).
+- `intersect/views.rs`: `curves_from_views` -> `scx_ssi::views::curves_from_views` (whole);
+  `views_do_not_meet` -> `ViewsError::DoNotMeet` (whole); `union` -> `Extent3d::hull` (duplicate of
+  it); `both_ways` -> `views::both_ways` (whole, exact net in place of `create_extrude`); `spline`
+  -> none (replaced: branches are B-splines).
+- `intersect/topology_solver/{p1,p2,projected_bound,projected_metric,projected_residual}.rs`
+  (`GlobalSolver` and its projected residual, bound and metric) -> `scx_ssi` (surface pairs),
+  `scx_boolean` (the topology intersector) and `scx_bodyq::rays` (shell rays) (replaced by scx design,
+  86 IN2-IN7); `silhouette_accuracy_tests.rs` -> `scx-hlr` silhouette truths.
+- `topology/shell.rs::ShellRayWorld` (`shell_ray_sector`, `class_entity`) and
+  `query/brep.rs`'s impl for `BrepQuery` -> `scx_bodyq::classify_point` step 2 (`rays`) and
+  `sides_along`/`side_at_touch` (replaced by scx design: no trait between the ray and the body).
+- `SmFace::FindVertexSector` (`boolean/topology_intersector/p1.rs`, `topology/brep/p9.rs`) ->
+  `scx_bodyq::{side_at_touch, sides_along}` (replaced by scx design).
+- `topology/vertex/corner.rs`: `null`, `vertexuse_face`, `face_surface`, `vertex_scaled_zero`,
+  `brep_xsect_tol_3d`, `xsect_tol_3d_of_brep` -> none (helpers of the test below; the coincidence is
+  `scx_num::units::coincident`); `is_within_xsect_tol_3d_of_faces`, `gap_point_normal`,
+  `has_parallel_faces`, `calc_corner_from_faces`, `is_on_face_corner`, `assert_test_vertex1` ->
+  `scx_check::gaps` (vertex against edge ends, edges on faces) and `Draft::finish` (replaced by scx
+  design: the vertex is a ball, 09 §3; no three-surface corner solve).
+- `query/point_identity.rs::ordered_nearby_points` -> `scx_planar::point_identity::ordered_nearby_points`
+  (whole, IN9).
+- IN5, `heal/face_props.rs` (`FaceProps`, `LoopProps`, `Looptree`, `SeamProblem`, `ClassifyLoopsOut`,
+  the `set_props*` stages, `is_point3d_on_pole`, `has_problems`): the SMLib healer's per-face cache,
+  not ported with the healer (75 R3) -> its reads are `scx_brep` boundary trees (`contains_uv`, loop
+  winding) and `scx_bodyq::{face_uv, face_contains, faces_at}` (replaced by scx design).
+
+**Decisions** (each with its adversarial check).
+1. *The trim samples, as the pin does, rather than intersecting the image with the face's edges.*
+   For: the pin's logic, one path for every surface kind the projection answers, and `face_foot`
+   already places a point against the loops. Against: an exact cut (the image against each edge
+   curve in uv) is certifiable on planes with lines and arcs (`scx_planar::crossings`, as
+   `scx-boolean`'s imprint does). Check: that region builder is `pub(crate)` in `scx-boolean`, which
+   `scx-bodyq` may not use; a second copy would be a second path for the same cut. Recorded as Owed,
+   certification later from the ledger (12-01 parity first).
+2. *`Along` on a cylinder before `NeedsFitter`.* For: whatever the curve, a projection line along
+   the axis meets the wall nowhere or everywhere, so the honest answer is the refusal the line already
+   had; a body's walls are skipped, as the pin's degenerate images are. Against: it changes an
+   existing path. Check: its only caller is the new function; a test pins it.
+3. *Views return the branches, not B-spline copies.* For: the branches carry what was proved and are
+   B-splines already. Against: a caller that wants only curves maps `branch.curve`. Check: no caller
+   yet; the pin's four tests read the curves.
+
+**Tests.** `scx-bodyq/tests/project_onto_body.rs` (6, new): a line over a holed plate lands in two
+runs on each cap and on no wall; a circle wider than the plate lands in four arcs between the closed-form
+angles `acos(5/6)` and `asin(5/6)`; a circle inside lands whole and `faces` keeps the other cap out; a
+line beside the plate lands nowhere; a line along a cylinder lands in two rulings at `±sqrt(r² - y²)`
+cut to its height; a circle onto a wall is `NeedsFitter` naming the wall. The pin's
+`null_and_zero_inputs` and `each_missing_argument_names_its_cause` test arguments the types cannot
+omit; `an_owned_conic_without_nurb_projects_the_nurb_of_its_owner` tests a NURBS copy scx does not
+keep: none ported, on purpose. `scx-ssi/tests/views.rs` (4, new): the pin's four tests, each meeting
+point checked against Bernstein's form of both views to `2 tol (1 + slope)`. `scx-surface/tests/project.rs`:
+`a_ruling_projects_across_a_cylinder_to_its_two_hits` extended on purpose (a circle and a slanted line along a cylinder's axis are `Along`). No test removed.
+
+**Work counts.** No existing caller's work changes: the new functions have no caller yet, and the
+`project_curve` change only moves a refusal earlier (one dot product per call, no case answered
+before is answered differently but the two now `Along`).
+
+**Open.** The trim's `ProjectTrim` proof (an exact cut on planes by `scx_planar::crossings` when a
+shared region builder exists outside `scx-boolean`); `project_curve`'s NURBS and slanted cases (step
+5's fitter); a caller (ops `sweep::project_curves`).

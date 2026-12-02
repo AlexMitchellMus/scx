@@ -11,6 +11,7 @@
 //!   forms answer `General` for. [`general::intersect`] answers [`general::Traced`]
 //!   (branches, nodes, touches) or a typed [`SsiError`].
 //! - [`intersect`]: both in order, closed forms first.
+//! - [`views`]: the curves seen in two views, where their extrusions meet (row `IN4`).
 //!
 //! A solved answer is final, an empty one included: there is no grid search behind it
 //! (04, research 68).
@@ -26,6 +27,7 @@
 pub mod analytic;
 mod error;
 pub mod general;
+pub mod views;
 
 pub use error::{SingularKind, SsiError};
 
