@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BinaryHeap};
 use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::op::{Raise, Warning, WarningKind};
 use scx_brep::{
-    Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, PcurveWriteError,
-    RegionId, ShellId, UseGeom, VertexId,
+    Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FitCause, Operand, Origin,
+    PcurveWriteError, RegionId, ShellId, UseGeom, VertexId,
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -984,26 +984,58 @@ impl Build<'_> {
             .merge_edge(a, s)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
         let mut worst: Option<f64> = None;
-        for f in faces {
-            let projected = self
-                .draft
-                .write_pcurves_projecting(f, &doc, Length::from_mm(near), budget, stop)
-                .map_err(|cause| match cause {
-                    PcurveWriteError::NeedsFit { .. } | PcurveWriteError::OffSurface { .. } => {
-                        ek.pending(EdgePending::Fit)
-                    }
-                    PcurveWriteError::Gap {
-                        cause:
-                            GapError::Undecided {
-                                why: Short::Stopped,
-                                ..
-                            },
+        let cancelled = |c: &PcurveWriteError| {
+            matches!(
+                c,
+                PcurveWriteError::Gap {
+                    cause: GapError::Undecided {
+                        why: Short::Stopped,
                         ..
-                    } => StitchError::Cancelled,
-                    cause => StitchError::Defect(StitchDefect::Pcurve { face: f, cause }),
-                })?;
-            for p in projected.iter().filter(|p| p.edge == s) {
-                let g = p.gap.upper();
+                    },
+                    ..
+                }
+            )
+        };
+        for f in faces {
+            let gaps: Vec<f64> = match self.draft.write_pcurves_projecting(
+                f,
+                &doc,
+                Length::from_mm(near),
+                budget,
+                stop,
+            ) {
+                Ok(projected) => projected
+                    .iter()
+                    .filter(|p| p.edge == s)
+                    .map(|p| p.gap.upper())
+                    .collect(),
+                // The pin's `create_uv_trim_curve`: where the kept curve has no exact
+                // trim curve on the face, it is fitted (`surface_drop_curve`), here as
+                // the fitting writer fits one (BR9), its certified gap the bound.
+                Err(PcurveWriteError::NeedsFit { .. } | PcurveWriteError::OffSurface { .. }) => {
+                    self.draft
+                        .write_pcurves_fitting(f, &doc, budget, stop)
+                        .map_err(|cause| match cause {
+                            PcurveWriteError::Fit {
+                                cause: FitCause::Stopped,
+                                ..
+                            } => StitchError::Cancelled,
+                            PcurveWriteError::NeedsFit { .. }
+                            | PcurveWriteError::OffSurface { .. }
+                            | PcurveWriteError::Fit { .. } => ek.pending(EdgePending::Fit),
+                            cause => StitchError::Defect(StitchDefect::Pcurve { face: f, cause }),
+                        })?
+                        .iter()
+                        .filter(|u| u.edge == s)
+                        .map(|u| u.bound)
+                        .collect()
+                }
+                Err(cause) if cancelled(&cause) => return Err(StitchError::Cancelled),
+                Err(cause) => {
+                    return Err(StitchError::Defect(StitchDefect::Pcurve { face: f, cause }));
+                }
+            };
+            for g in gaps {
                 worst = Some(worst.map_or(g, |w| w.max(g)));
             }
         }

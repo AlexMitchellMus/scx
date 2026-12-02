@@ -4,11 +4,10 @@
 //! name.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeGeom, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{
     LocalCause, LocalError, NetUnsupported, face_net, move_face_cvs, move_face_net, tied_points,
@@ -20,6 +19,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::net_edit::{Falloff, FalloffShape, Picks, SeamMismatch};
 use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_stitch::{Want, stitch};
 use scx_surface::{Plane, Surface};
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -104,56 +104,11 @@ fn plane_sheet(x0: f64) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
-/// The sheets as one sheet: each later sheet's face joins the first's shell, and an edge of
-/// it whose ends meet an earlier edge's is that edge. The sheets here are made so that such
-/// edges are one curve with one parameter (both the same side row of equal knots), so the
-/// later face's pcurves hold on the kept curve exactly, as they do on its own.
+/// The sheets stitched into one sheet.
 fn joined(sheets: &[&Brep]) -> Brep {
-    let (first, rest) = sheets.split_first().unwrap();
-    let mut draft = first.edit();
-    let shell = first.shells().next().unwrap().id();
-    for b in rest {
-        let mut vertices = BTreeMap::new();
-        for v in b.vertices() {
-            let p = v.point();
-            let at = draft
-                .vertices()
-                .find(|w| w.point().distance(p) <= 1e-12)
-                .map(scx_brep::Vertex::id);
-            let id = match at {
-                Some(w) => w,
-                None => draft.add_vertex(v.record().clone()).unwrap(),
-            };
-            vertices.insert(v.id(), id);
-        }
-        let mut edges = BTreeMap::new();
-        for e in b.edges() {
-            let ends = e.ends().map(|v| vertices[&v]);
-            let kept = draft
-                .edges()
-                .find(|k| k.ends() == ends)
-                .map(scx_brep::Edge::id);
-            assert!(
-                draft.edges().all(|k| k.ends() != [ends[1], ends[0]]),
-                "a shared edge running the other way"
-            );
-            let id = kept.unwrap_or_else(|| {
-                let mut g = EdgeGeom::new(e.shape().clone(), ends);
-                g.accuracy = e.accuracy().copied().map(Arc::new);
-                draft.add_edge(g).unwrap()
-            });
-            edges.insert(e.id(), id);
-        }
-        for f in b.faces() {
-            let mut rec = f.record().clone();
-            rec.sides = [shell, shell];
-            for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
-                u.edge = edges[&u.edge];
-            }
-            draft.add_face(rec).unwrap();
-        }
-    }
-    draft.finish(&Document::default()).unwrap().0
+    with_cx(|cx| stitch(sheets, Want::Sheets, cx).unwrap())
+        .done
+        .body
 }
 
 fn nurbs_of(b: &Brep, face: FaceId) -> NurbsSurface<3> {

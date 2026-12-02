@@ -20,7 +20,8 @@
 //! | such a curve through a pole or a cone's apex inside the interval | [`PcurveError::CrossesPole`]: split it there |
 //! | such a curve whose certified axis or band check (interval subdivision) can neither pass nor fail | [`PcurveError::Undecided`] |
 //! | such a curve meeting the axis at an end, or whose angle spans a band half a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
-//! | any curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
+//! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
+//! | any other curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
 //!
 //! A circle is tried as a parallel or a meridian when its axis and centre are within
 //! `1e-6` (relative) of that configuration, an ellipse on a cylinder as a section when its
@@ -55,6 +56,7 @@ use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, Chart, Circle, Circle2, Curve, Curve2, Ellipse, Ellipse2,
     Hyperbola2, Line2, OnChart, Parabola2,
 };
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -64,6 +66,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::chart_check::{Verdict, certify};
 use crate::common::Axes;
@@ -366,6 +369,16 @@ pub fn pcurve_of(
     };
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
+    if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
+        let pc = nurbs_iso(c, s, surface, points[0], over, tol).ok_or(no_form)?;
+        for (&t, &p) in ts.iter().zip(&points) {
+            let miss = (surface.point(pc.point(t)) - p).length();
+            if miss.is_nan() || miss > tol {
+                return Err(PcurveError::Inexact { at: t, miss });
+            }
+        }
+        return Ok(pc);
+    }
     for (i, (&t, &p)) in ts.iter().zip(&points).enumerate() {
         let miss = distance(surface, p).ok_or(no_form)?;
         // NaN refuses (07 §6 rule 5).
@@ -590,6 +603,93 @@ fn samples(over: Extent1d) -> [f64; SAMPLES] {
         i => lo + (hi - lo) * (i as f64 / last),
     })
 }
+
+/// The iso line of the NURBS `surface` (`whole` as a [`Surface`]) that `curve`, starting
+/// at `start`, is over `over`: `t -> (f, t)` where `curve` is the surface's iso curve at
+/// `u = f` ([`NurbsSurface::iso`] along [`ParamAxis::U`]), `t -> (t, f)` at `v = f`;
+/// `None` for a curve that is not one.
+///
+/// The pin's `SmSurface::DropIsoCurve` with its exact ends (#18325, `exact_iso_ends`): a
+/// curve that is the surface's iso curve at a side of the domain drops to the exact line on
+/// that side. The iso curve keeps the surface's parameter along it, so its point at `t` is
+/// the surface point at `(f, t)`. The pin takes the curve for the iso curve when they are
+/// equal knot for knot; here, when the certified bound of their distance at every common
+/// parameter ([`scx_nurbs::deviation::distance`], which reads curves of other knots or
+/// degrees exactly) is within `tol`, on the same domain: so a side row of other knots (a
+/// straight row of a linear neighbour) is the line too. A side is tried first; then the
+/// `f` of the surface point nearest the curve's start (an iso inside the domain, a
+/// trimmed sheet's edge), where the pin's drop takes the start's point inversion too.
+fn nurbs_iso(
+    curve: &NurbsCurve<3>,
+    surface: &NurbsSurface<3>,
+    whole: &Surface,
+    start: Point3,
+    over: Extent1d,
+    tol: f64,
+) -> Option<Curve2> {
+    let line = |axis: ParamAxis, f: f64| {
+        let (origin, dir) = match axis {
+            ParamAxis::U => (Point2::new(f, 0.0), Vec2::new(0.0, 1.0)),
+            ParamAxis::V => (Point2::new(0.0, f), Vec2::new(1.0, 0.0)),
+        };
+        Line2::new(origin, dir).ok().map(Curve2::Line)
+    };
+    // The axes along which the curve runs on an iso curve's domain (the other direction's),
+    // its interval inside it.
+    let axes: Vec<ParamAxis> = [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .filter(|&axis| {
+            let d = surface.knot_vector(other(axis)).domain();
+            curve.domain() == d && d.min() <= over.min() && over.max() <= d.max()
+        })
+        .collect();
+    let on = |axis: ParamAxis, f: f64| {
+        let iso = surface.iso(axis, f).ok()?;
+        let d = scx_nurbs::deviation::distance(&iso, curve).ok()?;
+        (d <= tol).then(|| line(axis, f)).flatten()
+    };
+    for &axis in &axes {
+        let sides = surface.knot_vector(axis).domain();
+        match (on(axis, sides.min()), on(axis, sides.max())) {
+            // On both sides: a seam of a closed surface, whose use's side the face's loop
+            // decides, not the curve; left to the fit, as before.
+            (Some(_), Some(_)) => return None,
+            (Some(pc), None) | (None, Some(pc)) => return Some(pc),
+            (None, None) => {}
+        }
+    }
+    if axes.is_empty() {
+        return None;
+    }
+    let foot = whole
+        .invert(
+            start,
+            None,
+            None,
+            &mut Budget::new(ISO_BUDGET),
+            &Stop::new(),
+        )
+        .ok()?
+        .into_foot();
+    axes.into_iter().find_map(|axis| {
+        let f = match axis {
+            ParamAxis::U => foot.at.x,
+            ParamAxis::V => foot.at.y,
+        };
+        on(axis, f)
+    })
+}
+
+/// The other parameter direction.
+const fn other(axis: ParamAxis) -> ParamAxis {
+    match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    }
+}
+
+/// The work [`nurbs_iso`] may spend on finding an inner iso's parameter.
+const ISO_BUDGET: u64 = 1_000_000;
 
 /// The distance from `p` to the surface, in closed form; `None` for a NURBS surface.
 fn distance(surface: &Surface, p: Point3) -> Option<f64> {

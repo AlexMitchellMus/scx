@@ -41,7 +41,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve2, Line2};
+use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
@@ -725,44 +725,55 @@ impl Draft {
         let kind = match shape {
             EdgeShape::Curve { curve, interval } => {
                 let interval = *interval;
-                let exact = pcurve_of(curve, surface, interval, res);
-                let (pc, projected, bound) = match (exact, mode) {
-                    // An exact form of a curve recorded off the true intersection: its gap
-                    // is the chart's of the curve's distance from the surface (QK3c).
-                    (Ok(pc), _) => {
-                        let bound = view.accuracy().and_then(|r| on_chart_of(surface, r));
-                        (pc, false, bound)
-                    }
-                    (
-                        Err(
-                            PcurveError::NoClosedForm { .. }
-                            | PcurveError::Inexact { .. }
-                            | PcurveError::NotOnSurface { .. }
-                            | PcurveError::CrossesPole { .. },
-                        ),
-                        Mode::Project(within),
-                    ) => {
-                        let within = Length::from_mm(*within);
-                        let pc = pcurve_of_projection(curve, surface, interval, res, within)
-                            .map_err(|cause| refusal(edge, cause, re))?;
-                        (pc, true, None)
-                    }
-                    (Err(cause), Mode::Fit(fitter)) => {
-                        // Only what the exact writer would call `NeedsFit` is fitted.
-                        let PcurveWriteError::NeedsFit { .. } = refusal(edge, cause, re) else {
-                            return Err(refusal(edge, cause, re));
-                        };
-                        if let Some(g) = given {
-                            (g.pcurve, false, g.bound)
-                        } else {
-                            let rec = view.accuracy().map(|r| r.acc.length().mm());
-                            let target = Target { zone, re, rec };
-                            let (pc, bound) =
-                                fitter.fit(edge, curve, surface, interval, res, target)?;
+                // The pin's glue keeps a NURBS curve's recorded trim curve on a NURBS face
+                // (`glue_edges_general`); it drops the curve onto the surface (`pcurve_of`'s
+                // iso line) only where it builds one anew.
+                let kept = match (&given, curve, surface) {
+                    (Some(g), Curve::Nurbs(_), Surface::Nurbs(_)) => Some(g),
+                    _ => None,
+                };
+                let (pc, projected, bound) = if let Some(g) = kept {
+                    (g.pcurve.clone(), false, g.bound.clone())
+                } else {
+                    let exact = pcurve_of(curve, surface, interval, res);
+                    match (exact, mode) {
+                        // An exact form of a curve recorded off the true intersection: its gap
+                        // is the chart's of the curve's distance from the surface (QK3c).
+                        (Ok(pc), _) => {
+                            let bound = view.accuracy().and_then(|r| on_chart_of(surface, r));
                             (pc, false, bound)
                         }
+                        (
+                            Err(
+                                PcurveError::NoClosedForm { .. }
+                                | PcurveError::Inexact { .. }
+                                | PcurveError::NotOnSurface { .. }
+                                | PcurveError::CrossesPole { .. },
+                            ),
+                            Mode::Project(within),
+                        ) => {
+                            let within = Length::from_mm(*within);
+                            let pc = pcurve_of_projection(curve, surface, interval, res, within)
+                                .map_err(|cause| refusal(edge, cause, re))?;
+                            (pc, true, None)
+                        }
+                        (Err(cause), Mode::Fit(fitter)) => {
+                            // Only what the exact writer would call `NeedsFit` is fitted.
+                            let PcurveWriteError::NeedsFit { .. } = refusal(edge, cause, re) else {
+                                return Err(refusal(edge, cause, re));
+                            };
+                            if let Some(g) = given {
+                                (g.pcurve, false, g.bound)
+                            } else {
+                                let rec = view.accuracy().map(|r| r.acc.length().mm());
+                                let target = Target { zone, re, rec };
+                                let (pc, bound) =
+                                    fitter.fit(edge, curve, surface, interval, res, target)?;
+                                (pc, false, bound)
+                            }
+                        }
+                        (Err(cause), _) => return Err(refusal(edge, cause, re)),
                     }
-                    (Err(cause), _) => return Err(refusal(edge, cause, re)),
                 };
                 Kind::Curve {
                     pc,

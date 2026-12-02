@@ -472,6 +472,7 @@ dependencies = [
  "scx-planar",
  "scx-record",
  "scx-ssi",
+ "scx-stitch",
  "scx-surface",
 ]
 

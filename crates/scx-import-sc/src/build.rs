@@ -826,7 +826,20 @@ fn write_loops(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), Written> {
-    let mut fitting = false;
+    // On a spline face the record's own pcurve of a spline edge is kept (the pin's glue keeps
+    // a recorded trim curve), so such a face is written by the fitter, which hands it on.
+    let mut fitting = matches!(surface, Surface::Nurbs(_))
+        && loops.iter().flatten().any(|&(e, _)| {
+            draft.edge(e).and_then(|v| v.shape()).is_some_and(|s| {
+                matches!(
+                    s,
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(_),
+                        ..
+                    }
+                )
+            })
+        });
     let joints: usize = loops.iter().map(Vec::len).sum();
     let mut inserted = 0usize;
     loop {
