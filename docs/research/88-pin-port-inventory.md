@@ -2419,7 +2419,7 @@ in `scx-make` (`face_nurbs.rs` `is_pole`) and `scx-bodyq` (`curvature.rs` `pole`
   - `tests.rs::pattern_checks_do_not_search_ids_per_reference` to skipped-D: it tests the application's pattern record and its id checks.
 - The remaining "constraint kind missing" rows name Tangent, Radius or Equal on arcs and circles. That is the harness's fillet and arc-end handling, not a missing solver kind.
 
-**Check tails.** CHECKTAILS
+**Check tails.** fmt clean; clippy -p scx-sketch -p scx-difftest --all-targets -D warnings clean, before and after the merge of main; xtask lint passed; nextest -p scx-sketch 126 run, 126 passed, before and after the merge; sketch_replay re-blessed unfiltered after the merge (totals 420, differs 1, match-pin 73, match-truth 125, refused-by-name 12, skipped-D 72, unsupported 137: unchanged by the merge, which moved the pin to ee4540a4a1); full difftest after the merge 579 run, 579 passed, 1 skipped. No wasm run: scx-num, scx-algo and scx-nurbs are untouched.
 
 **Open** (each needs a new Constraint shape or a Scalar capability; stopped there, as the brief asks):
 - *PatternPoint with directions.* Each direction line adds 4 locals (2 + 2 + 2 + 4 + 4 = 14 > 8), and the pin normalizes the direction (`normalized().unwrap_or(ZERO)`, a branch on the unknowns).
