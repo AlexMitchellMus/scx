@@ -400,6 +400,7 @@ dependencies = [
  "scx-curve",
  "scx-make",
  "scx-mass",
+ "scx-mesh",
  "scx-num",
  "scx-nurbs",
  "scx-planar",

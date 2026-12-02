@@ -257,11 +257,18 @@ pub enum Owed {
     /// proved bound. Owed: the clearance as an interval-certified distance between the arc
     /// and each side, so the depth margin is a proved gap.
     ChannelFill,
+    /// A loft to a point (a hull of a loop and an apex) whose walls meet at the apex or along a
+    /// shared generator, where the crossing check cannot decide the face pairs (row `PT41`, the pin's
+    /// `Brep::loft_to_point`, a rounded square's pyramid): the walls are exact planes and cones
+    /// built from the loop, and the mass is the closed form, but `faces_cross` leaves the pairs
+    /// undecided. Owed: a decision of the walls' contact at the apex and along the tangent
+    /// generators (that they meet there and nowhere else).
+    ApexCrossing,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -277,6 +284,7 @@ impl Owed {
         Self::MixedCorner,
         Self::VertexGapCap,
         Self::ChannelFill,
+        Self::ApexCrossing,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -298,6 +306,7 @@ impl Owed {
             Self::MixedCorner => "MixedCorner",
             Self::VertexGapCap => "VertexGapCap",
             Self::ChannelFill => "ChannelFill",
+            Self::ApexCrossing => "ApexCrossing",
         }
     }
 
@@ -325,6 +334,7 @@ impl Owed {
             Self::MixedCorner => "blend::blend_corner::mixed",
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
             Self::ChannelFill => "prism::fill::arc_clearance",
+            Self::ApexCrossing => "loft::to_point (Brep::loft_to_point)",
         }
     }
 }

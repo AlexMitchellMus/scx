@@ -24,9 +24,11 @@
 //! | `helix::sweep_helix_mesh`, `loft_to_point_with_rails` | not built: see 88 PT41 as built |
 
 use scx_brep::Document;
+use scx_brep::op::Cx;
 use scx_make::loft::{LoftEnd, LoftError, LoftRefusal, Section, loft_hull_to_point};
 use scx_make::{LawPoint, Made, MakeError, Screw, ScrewFaces, Walls};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Budget;
+use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -74,6 +76,11 @@ pub enum HelixCause {
     /// The apex is not finite, the loop is empty or has over 10 000 segments, or the apex
     /// lies in the loop's plane.
     Apex,
+    /// A mesh sweep's polygon, stations or turns out of range (3 to 64 corners, 8 to 720
+    /// stations a turn, turns in `(0, 200]`).
+    MeshRange,
+    /// The welded mesh was refused.
+    Mesh(scx_mesh::MeshError),
     /// The constructor's own refusal.
     Make(MakeError),
 }
@@ -88,6 +95,8 @@ impl Caused for HelixCause {
             | Self::AxisOutOfPlane
             | Self::Apex => ErrorKind::Refused,
             Self::Segment => ErrorKind::Unsupported,
+            Self::MeshRange => ErrorKind::Refused,
+            Self::Mesh(_) => ErrorKind::Defect,
             Self::Make(e) => e.kind(),
         }
     }
@@ -101,6 +110,8 @@ impl Caused for HelixCause {
             Self::AxisOutOfPlane => "axis_out_of_plane",
             Self::Segment => "segment",
             Self::Apex => "apex",
+            Self::MeshRange => "mesh_range",
+            Self::Mesh(_) => "mesh",
             Self::Make(e) => e.name(),
         }
     }
@@ -232,13 +243,16 @@ pub fn sweep_helix(
 }
 
 /// The faces of a [`loft_to_point`], by role.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ApexLoft {
     /// The cap on the loop.
     pub base: Option<scx_brep::FaceId>,
     /// The walls round the loop, one per piece for a convex loop and a loft's walls for the
     /// other.
     pub walls: Vec<scx_brep::FaceId>,
+    /// `Some(Basis::Sampled { owed: Owed::ApexCrossing })` where the walls meet at the apex in
+    /// a way the crossing check cannot decide (the body is exact; its proof is owed).
+    pub basis: Option<Basis>,
 }
 
 /// A solid from the planar loop `segments` of `plane` (lines and arcs, in its coordinates) to
@@ -261,10 +275,10 @@ pub fn loft_to_point(
     segments: &[Segment],
     plane: &Frame,
     apex: Point3,
-    doc: &Document,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
-    stop: &Stop,
 ) -> Result<Made<ApexLoft>, HelixCause> {
+    let (doc, stop) = (cx.doc, cx.stop);
     if !apex.is_finite() || segments.is_empty() || segments.len() > 10_000 {
         return Err(HelixCause::Apex);
     }
@@ -282,13 +296,23 @@ pub fn loft_to_point(
     }
     let section = Section::new(*plane, segments.to_vec());
     match loft_hull_to_point(&section, apex, doc) {
-        Ok(Made { body, faces }) => Ok(Made {
-            body,
-            faces: ApexLoft {
-                base: Some(faces.base),
-                walls: faces.walls,
-            },
-        }),
+        Ok(Made { body, faces }) => {
+            // The walls meet at the apex: where the crossing check cannot decide the pairs the body
+            // is exact but its proof is owed (the pin builds it).
+            let decided = scx_check::faces_cross(&body, cx)
+                .is_ok_and(|f| f.list.is_empty() && f.undecided.is_empty());
+            let basis = (!decided).then_some(Basis::Sampled {
+                owed: Owed::ApexCrossing,
+            });
+            Ok(Made {
+                body,
+                faces: ApexLoft {
+                    base: Some(faces.base),
+                    walls: faces.walls,
+                    basis,
+                },
+            })
+        }
         Err(MakeError::Loft(LoftError::Refused(LoftRefusal::NotConvex { .. }))) => {
             let Made { body, faces } =
                 scx_make::loft::loft_to_point(&[section], apex, LoftEnd::Free, doc, budget, stop)?;
@@ -297,9 +321,100 @@ pub fn loft_to_point(
                 faces: ApexLoft {
                     base: faces.start,
                     walls: faces.walls,
+                    basis: None,
                 },
             })
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// The most corners of a mesh sweep's polygon, and the range of its stations a turn (the pin's).
+pub const MESH_CORNERS: core::ops::RangeInclusive<usize> = 3..=64;
+/// The stations a turn of a mesh sweep may have.
+pub const MESH_STATIONS: core::ops::RangeInclusive<usize> = 8..=720;
+
+/// A screw sweep of the convex `polygon` (in `plane`'s coordinates) about `axis` through
+/// `axis_origin` as a closed triangle mesh, wound outward: `stations` sections a turn, flat end
+/// caps. Watertight by construction (corners at one position are welded exactly), for faceted
+/// Booleans (modelled threads). Any axis, in the plane or not: it is a rigid motion of points.
+///
+/// # Errors
+///
+/// [`HelixCause::Axis`], [`HelixCause::Motion`] (turns not in `(0, 200]`, a pitch not finite),
+/// [`HelixCause::MeshRange`], and [`HelixCause::Mesh`] if the welded mesh is not a manifold
+/// (a polygon that crosses itself).
+pub fn sweep_helix_mesh(
+    plane: &Frame,
+    polygon: &[Point2],
+    axis_origin: Point3,
+    axis: Vec3,
+    pitch: f64,
+    turns: f64,
+    stations: usize,
+    doc: &Document,
+) -> Result<scx_mesh::TriMesh, HelixCause> {
+    let k = axis.normalized().ok_or(HelixCause::Axis)?.as_vec();
+    let m = polygon.len();
+    if !(pitch.is_finite() && turns.is_finite() && turns > 0.0 && turns <= MAX_TURNS) {
+        return Err(HelixCause::Motion);
+    }
+    if !(MESH_CORNERS.contains(&m) && MESH_STATIONS.contains(&stations)) {
+        return Err(HelixCause::MeshRange);
+    }
+    let n = (turns * stations as f64).ceil() as usize;
+    let total = core::f64::consts::TAU * turns;
+    let rot = |v: Vec3, ang: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(ang);
+        v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
+    };
+    let at =
+        |p: Point2| plane.origin().to_vec() + plane.x().as_vec() * p.x + plane.y().as_vec() * p.y;
+    let ring = |i: usize| -> Vec<Point3> {
+        let a = total * i as f64 / n as f64;
+        polygon
+            .iter()
+            .map(|q| {
+                let w = at(*q);
+                (axis_origin.to_vec()
+                    + rot(w - axis_origin.to_vec(), a)
+                    + k * (pitch * a / core::f64::consts::TAU))
+                    .to_point()
+            })
+            .collect()
+    };
+    let rings: Vec<Vec<Point3>> = (0..=n).map(ring).collect();
+    let p = |i: usize, j: usize| rings.get(i).and_then(|r| r.get(j % m)).copied();
+    let mut soup: Vec<[Point3; 3]> = Vec::new();
+    for i in 0..n {
+        for j in 0..m {
+            let (Some(a), Some(b), Some(c), Some(d)) =
+                (p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1))
+            else {
+                return Err(HelixCause::MeshRange);
+            };
+            soup.push([a, b, c]);
+            soup.push([a, c, d]);
+        }
+    }
+    for j in 1..m - 1 {
+        let (Some(a0), Some(a1), Some(a2), Some(z0), Some(z1), Some(z2)) =
+            (p(0, 0), p(0, j), p(0, j + 1), p(n, 0), p(n, j + 1), p(n, j))
+        else {
+            return Err(HelixCause::MeshRange);
+        };
+        soup.push([a0, a1, a2]);
+        soup.push([z0, z1, z2]);
+    }
+    // Wound outward: a negative volume turns every triangle over.
+    let volume: f64 = soup
+        .iter()
+        .map(|[a, b, c]| a.to_vec().dot(b.to_vec().cross(c.to_vec())))
+        .sum();
+    if volume < 0.0 {
+        for t in &mut soup {
+            t.swap(1, 2);
+        }
+    }
+    scx_mesh::weld(&soup, scx_mesh::Weld::Exact, doc).map_err(HelixCause::Mesh)
 }

@@ -206,16 +206,22 @@ fn square(h: f64) -> Vec<Segment> {
 }
 
 fn lofted(segs: &[Segment], apex: (f64, f64, f64)) -> Result<Brep, HelixCause> {
-    let (mut b, s) = (Budget::unlimited(), Stop::new());
-    loft_to_point(
-        segs,
-        &xy(),
-        Point3::new(apex.0, apex.1, apex.2),
-        &doc(),
-        &mut b,
-        &s,
-    )
-    .map(|m| m.body)
+    lofted_with(segs, apex).map(|m| m.body)
+}
+
+fn lofted_with(
+    segs: &[Segment],
+    apex: (f64, f64, f64),
+) -> Result<scx_make::Made<scx_features::ApexLoft>, HelixCause> {
+    run(|cx| {
+        loft_to_point(
+            segs,
+            &xy(),
+            Point3::new(apex.0, apex.1, apex.2),
+            cx,
+            &mut Budget::unlimited(),
+        )
+    })
 }
 
 #[test]
@@ -236,9 +242,9 @@ fn a_pyramid_and_a_cone_have_their_volumes_from_either_side() {
 }
 
 #[test]
-fn a_rounded_square_is_refused_where_a_cone_stands_beside_a_flat_wall() {
-    // Half side 10, corners of radius 5: the pin builds this pyramid (the area times a third of
-    // the height); the hull here refuses a ruled wall beside others, by name.
+fn a_rounded_square_lofts_to_a_point() {
+    // Half side 10, corners of radius 5: four triangles and four oblique cones over the base;
+    // the volume is the area times a third of the height, from either side.
     let (a, c) = (10.0, 5.0);
     let p = |x: f64, y: f64| Point2::new(x, y);
     let segs = vec![
@@ -251,16 +257,12 @@ fn a_rounded_square_is_refused_where_a_cone_stands_beside_a_flat_wall() {
         Segment::line(p(-a, c), p(-a, -c)),
         Segment::arc(p(-c, -c), p(-a, -c), p(-c, -a), Sense::Forward),
     ];
-    let e = lofted(&segs, (0.0, 0.0, 30.0)).unwrap_err();
-    assert!(
-        matches!(
-            &e,
-            HelixCause::Make(scx_make::MakeError::Loft(
-                scx_make::loft::LoftError::Refused(scx_make::loft::LoftRefusal::ApexUndecided)
-            ))
-        ),
-        "{e:?}"
-    );
+    let area = 400.0 - (4.0 - PI) * c * c;
+    for apex in [30.0, -30.0] {
+        let b = lofted(&segs, (0.0, 0.0, apex)).unwrap();
+        near(volume(&b).abs(), area * 30.0 / 3.0, 1e-9, "rounded pyramid");
+        assert_eq!(b.faces().len(), 9, "base, four triangles, four cones");
+    }
 }
 
 #[test]
@@ -470,5 +472,39 @@ fn a_face_is_cut_by_the_plane_through_a_point_and_a_direction() {
     assert_eq!(
         c(p3(5.0, 3.0, 6.0), Vec3::new(0.0, 0.0, 0.0)),
         SectionCause::Input
+    );
+}
+
+#[test]
+fn a_flat_wall_that_cuts_a_cone_at_the_apex_is_built_and_owes_its_crossing() {
+    // A half disc: the diameter's triangle and the arc's cone meet at the apex where the crossing
+    // check cannot decide them. The volume is still the area times a third of the height.
+    let half = vec![
+        Segment::arc(
+            Point2::new(0.0, 0.0),
+            Point2::new(10.0, 0.0),
+            Point2::new(-10.0, 0.0),
+            Sense::Forward,
+        ),
+        Segment::line(Point2::new(-10.0, 0.0), Point2::new(10.0, 0.0)),
+    ];
+    let m = lofted_with(&half, (2.0, 3.0, 12.0)).unwrap();
+    near(
+        volume(&m.body).abs(),
+        PI * 100.0 / 2.0 * 12.0 / 3.0,
+        1e-9,
+        "half cone",
+    );
+    assert_eq!(
+        m.faces.basis.and_then(|b| b.owed()),
+        Some(scx_num::cert::Owed::ApexCrossing)
+    );
+    // A pyramid's walls are decided: nothing owed.
+    assert_eq!(
+        lofted_with(&square(20.0), (0.0, 0.0, 30.0))
+            .unwrap()
+            .faces
+            .basis,
+        None
     );
 }
