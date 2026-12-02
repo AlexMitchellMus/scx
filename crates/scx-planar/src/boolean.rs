@@ -748,27 +748,111 @@ pub(crate) struct Vtx {
 
 /// The vertices so far: a point within `tol` of one is that vertex (the earliest), else a
 /// new one. An operand's own ends come first, so they name the vertices they sit at.
+///
+/// Past `SCAN_LIMIT` vertices they are also filed in a grid of square cells `2 tol` wide, so
+/// a point looks only at the nine cells round its own instead of every vertex so far (a loop
+/// of n pieces was n^2 distance tests). The answer is the vertex the scan in order would
+/// give: a vertex within `tol` (as `dist` rounds it) is less than half a cell away on each
+/// axis, so it lies in one of the nine cells, and of those found there the lowest number is
+/// taken. A coordinate past `GRID_REACH` cells or not finite, or a zone that is not a
+/// positive finite width, leaves the grid: such vertices are listed apart and always tested,
+/// and such a point tests every vertex, as the scan does.
 struct Vertices {
     reps: Vec<Point2>,
     tol: f64,
+    /// The vertices of each cell, filed once there are more than `SCAN_LIMIT` vertices.
+    grid: BTreeMap<(i64, i64), Vec<usize>>,
+    apart: Vec<usize>,
 }
 
+/// Up to this many vertices the scan in order is cheaper than the grid.
+const SCAN_LIMIT: usize = 64;
+
+/// The largest cell number on either axis the grid files. Below it the quotient `x / 2 tol`
+/// is rounded by under `2^-3`, which keeps a vertex within `tol` in a neighbouring cell.
+const GRID_REACH: f64 = 1_125_899_906_842_624.0; // 2^50
+
 impl Vertices {
-    fn of(&mut self, p: Point2) -> Vtx {
+    fn new(tol: f64) -> Self {
+        Self {
+            reps: Vec::new(),
+            tol,
+            grid: BTreeMap::new(),
+            apart: Vec::new(),
+        }
+    }
+
+    /// The cell holding `p`, or `None` when `p` or the zone is outside the grid.
+    fn cell(&self, p: Point2) -> Option<(i64, i64)> {
+        let width = 2.0 * self.tol;
+        if !(width.is_finite() && width > 0.0) {
+            return None;
+        }
+        let (u, v) = ((p.x / width).floor(), (p.y / width).floor());
+        // `as` is exact here: both are whole and within 2^50.
+        (u.abs() <= GRID_REACH && v.abs() <= GRID_REACH).then_some((u as i64, v as i64))
+    }
+
+    /// Files vertex `id` at `p` in the grid, or apart.
+    fn file(&mut self, id: usize, p: Point2) {
+        match self.cell(p) {
+            Some(key) => self.grid.entry(key).or_default().push(id),
+            None => self.apart.push(id),
+        }
+    }
+
+    /// The earliest vertex within `tol` of `p` once the grid is filed.
+    fn near_filed(&self, p: Point2) -> Option<usize> {
         let tol = self.tol;
-        if let Some((id, at)) = self
-            .reps
-            .iter()
-            .enumerate()
-            .find(|(_, r)| dist(**r, p) <= tol)
+        let within = |id: &usize| self.reps.get(*id).is_some_and(|r| dist(*r, p) <= tol);
+        let Some((u, v)) = self.cell(p) else {
+            return (0..self.reps.len()).find(|id| within(id));
+        };
+        let mut best = self.apart.iter().copied().find(|id| within(id));
+        for cu in u - 1..=u + 1 {
+            for cv in v - 1..=v + 1 {
+                let found = self
+                    .grid
+                    .get(&(cu, cv))
+                    .and_then(|ids| ids.iter().copied().find(|id| within(id)));
+                best = match (best, found) {
+                    (Some(b), Some(f)) => Some(b.min(f)),
+                    (b, f) => b.or(f),
+                };
+            }
+        }
+        best
+    }
+
+    fn of(&mut self, p: Point2) -> Vtx {
+        if self.reps.len() <= SCAN_LIMIT {
+            let tol = self.tol;
+            if let Some((id, at)) = self
+                .reps
+                .iter()
+                .enumerate()
+                .find(|(_, r)| dist(**r, p) <= tol)
+            {
+                return Vtx { id, at: *at };
+            }
+        } else if let Some((id, at)) = self
+            .near_filed(p)
+            .and_then(|id| self.reps.get(id).map(|at| (id, *at)))
         {
-            return Vtx { id, at: *at };
+            return Vtx { id, at };
         }
+        let id = self.reps.len();
         self.reps.push(p);
-        Vtx {
-            id: self.reps.len() - 1,
-            at: p,
+        if id == SCAN_LIMIT {
+            for k in 0..=id {
+                if let Some(&q) = self.reps.get(k) {
+                    self.file(k, q);
+                }
+            }
+        } else if id > SCAN_LIMIT {
+            self.file(id, p);
         }
+        Vtx { id, at: p }
     }
 }
 
@@ -830,10 +914,7 @@ fn mid(geo: Geo, p: Point2, q: Point2) -> Point2 {
 /// The pieces of the atoms between cuts, grouped where several lie on one curve between the
 /// same two vertices: each group is the pieces that coincide.
 pub(crate) fn pieces(atoms: &[Atom], cuts: &Cuts, zone: f64) -> Vec<Vec<Sub>> {
-    let mut verts = Vertices {
-        reps: Vec::new(),
-        tol: zone,
-    };
+    let mut verts = Vertices::new(zone);
     let ends: Vec<(Vtx, Vtx)> = atoms
         .iter()
         .map(|a| (verts.of(a.a), verts.of(a.b)))

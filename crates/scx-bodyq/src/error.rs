@@ -113,6 +113,25 @@ pub enum BodyqRefusal {
         /// The face.
         face: FaceId,
     },
+    /// Fewer than two or more than 64 items to space (#23124).
+    Items {
+        /// How many were given.
+        given: usize,
+    },
+    /// A coordinate past ±1e9 (#23124).
+    OutOfRange,
+    /// An item whose axis is not parallel to the first item's (#23124).
+    NotParallel {
+        /// The item, an index into those given.
+        item: usize,
+    },
+    /// Two items whose centres project to one point across the axis (#23124).
+    SharedCentre {
+        /// The one given first, an index into those given.
+        first: usize,
+        /// The other.
+        second: usize,
+    },
 }
 
 /// What this method does not answer yet.
@@ -269,6 +288,10 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::NotPickable { .. }) => "not_pickable",
             Self::Refused(BodyqRefusal::Count) => "count",
             Self::Refused(BodyqRefusal::Singular { .. }) => "singular",
+            Self::Refused(BodyqRefusal::Items { .. }) => "items",
+            Self::Refused(BodyqRefusal::OutOfRange) => "out_of_range",
+            Self::Refused(BodyqRefusal::NotParallel { .. }) => "not_parallel",
+            Self::Refused(BodyqRefusal::SharedCentre { .. }) => "shared_centre",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BodyqUnsupported::NonManifold { .. }) => "non_manifold",
@@ -377,6 +400,21 @@ impl fmt::Display for BodyqError {
             }
             Self::Refused(BodyqRefusal::Count) => {
                 f.write_str("fewer than two teeth or stations: the ends are two")
+            }
+            Self::Refused(BodyqRefusal::Items { given }) => {
+                write!(f, "{given} items: spacing takes 2 to 64")
+            }
+            Self::Refused(BodyqRefusal::OutOfRange) => {
+                f.write_str("a coordinate is past the limit of 1e9")
+            }
+            Self::Refused(BodyqRefusal::NotParallel { item }) => {
+                write!(f, "item {item}: its axis is not parallel to the first")
+            }
+            Self::Refused(BodyqRefusal::SharedCentre { first, second }) => {
+                write!(
+                    f,
+                    "items {first} and {second} share one centre across the axis"
+                )
             }
             Self::Refused(BodyqRefusal::Singular { face }) => {
                 write!(

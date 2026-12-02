@@ -16732,6 +16732,23 @@ The three added `bounds` calls are the cases main refused early (the pocket insi
 
 **Open.** #23071's pocket corner (`heal_by_wedge`); #22997 (seams for an unbounded torus); #23038 (the closed spline's pcurve fit); callers that revolve arc profiles (the features layer) must call `join_circle_arcs` themselves.
 
+## #23124 as built (12-02)
+
+**What.** The pin's hole spacing (#23124, issue #10170): given round items picked by the app (each a centre and an axis), the pattern their centres make across the shared axis, their order, the gaps, the span, the pitch and the odd gaps, and for a bolt circle its diameter, centre and angles. The kernel-side logic is `geom::hole_spacing`; the pin's `solidcore-ops` `hole_spacing` only adapts it, and the app picks the items (engine `cmd/measure_sel.rs`). scx's home is `scx-bodyq`, beside the other measures: `scx_bodyq::spacing(&[(Point3, Vec3)]) -> Result<Spacing, BodyqError>`, with `Spacing`, `PitchCircle`, `Pattern` and `MAX_ITEMS`.
+
+- Same logic as the pin: up to 64 items, coordinates within ±1e9, axes parallel either way round (cross of the units at most 1e-6), centres projected onto the plane through the first, the zone for the farthest pair's size (`scx_num::tol::zone_for_size`, the pin's `size_estimate_to_zone_tol_3d`), the line test, the circumcircle through the farthest pair and the point farthest off their line, order along the line or round the circle from the first item, and the pitch as the mean of even gaps or the gap with most others like it (smallest on a tie, at least two alike).
+- scx idiom: `Point3`/`Vec3` in and out; angles in radians (`angles`, `angle_pitch`), not degrees; refusals are named `BodyqRefusal` variants instead of pin sentences: new `Items { given }`, `OutOfRange`, `NotParallel { item }`, `SharedCentre { first, second }`, and the existing `NotFinite` and `NoDirection`. The pin's single "invalid" refusal for a non-finite or out-of-range value is split into `NotFinite` and `OutOfRange`.
+- Truth tests: the pin's ten tests in `scx-bodyq` `tests/spacing.rs`, their expectations the rows' and circles' own measures (88.75 pitch rows, a 3-4-5 slanted row, a six-hole 80 bolt circle, a half circle whose closing gap is the diameter, corners at the limit with radius √2·1e9). The refusal test now names each refusal and its items, and adds the out-of-range case.
+
+**Fix map.** `geom::hole_spacing::{spacing, farthest, pitch_of, gaps_of, valid} -> scx_bodyq::spacing (ported)`; `refused -> BodyqRefusal variants (replaced)`; `solidcore_ops::hole_spacing::spacing -> scx_bodyq::spacing (replaced, no adapter)`. Seven ledger rows added (rule `PM23124`); the ledger had no rows for these functions.
+
+No Sampled math: every step is closed form (projection, circumcircle, sorting, comparisons against the zone). No new record kind.
+
+**Work counts.** A new function with no caller in scx; no existing path changed, so there is no before/after to count. Its own work is O(n²) distance checks for n ≤ 64 items (the farthest pair and the shared-centre test), as in the pin.
+
+**Checks.** fmt, clippy `-D warnings` (`--all-targets`), nextest and `xtask lint` over `scx-bodyq`.
+
+**Open.** The app's picking of items (faces or edges to centres and axes) stays in the app; an scx caller that reads a cylinder face's or circular edge's centre and axis can feed `spacing` directly.
 ## BL7n-a as built (12-02, wip: findings, no code)
 
 **What.** BL7n was split four ways (coordinator, 12-02). Slice a is the net end cut that PT12 left Open on g2-oblique. This sitting found the cause and the pin's method and ran the method in scx as an experiment. No code lands: the experiment lifts nothing and moves five closed-form cases to Sampled, so the branch carries this section only. The temporary instrumentation is not committed.
