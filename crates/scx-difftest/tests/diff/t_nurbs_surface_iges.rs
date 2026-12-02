@@ -265,6 +265,7 @@ pub mod x {
 }
 
 /// The pin's side: `iges_128_surface`.
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::{Ent, Read};
     use solidcore::math::Vec3;
@@ -311,6 +312,7 @@ pub mod s {
 
 diff!(
     iges_128,
+    recorded,
     pin_defect = pin_defects::iges_128_surface,
     |r: Ent| x::from(&r),
     s::from(&r)
@@ -365,3 +367,5 @@ fn iges_128_never_defects() {
         }
     }
 }
+
+crate::diff_recorder!(iges_128,);

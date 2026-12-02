@@ -22,6 +22,7 @@ pub mod odes;
 pub mod pin_arc;
 pub mod pin_cache;
 pub mod pin_defects;
+pub mod pin_err;
 #[cfg(scx_pin)]
 pub mod pin_extent;
 pub mod pin_got;
@@ -98,11 +99,7 @@ pub mod controls {
     #[test]
     #[should_panic(expected = "inputs differ")]
     fn a_different_function_is_caught() {
-        run::<(f64, f64), _, _>(
-            "control",
-            |(a, b)| a.max(b),
-            |(a, b)| solidcore::math::min2(a, b),
-        );
+        run::<(f64, f64), _, _>("control", |(a, b)| a.max(b), |(a, b)| a.min(b));
     }
 
     #[test]

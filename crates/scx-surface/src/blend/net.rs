@@ -132,6 +132,9 @@ pub enum Undecided {
     Floor,
     /// The work budget ran out before the span was certified.
     Budget,
+    /// No certificate was tried: the net was built by the pin's sampled fit
+    /// ([`Blend::to_nurbs_sampled`]), each span checked at its sample points only.
+    Sampled,
 }
 
 impl Undecided {
@@ -143,6 +146,7 @@ impl Undecided {
             Self::Break => "break",
             Self::Floor => "floor",
             Self::Budget => "budget",
+            Self::Sampled => "sampled",
         }
     }
 }
@@ -754,6 +758,14 @@ fn feet_series(blend: &Blend, homes: [Point2; 2], spine: &SpineSer, ov: &Over) -
 
 // ------------------------------------------------------------------- the stations
 
+/// How a net's spans are decided: by their certificates, or by the pin's sampled fit
+/// ([`Blend::to_nurbs_sampled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    Certified,
+    Sampled,
+}
+
 /// A span end: its station's feet parameters and the section's control points, with their
 /// derivatives along `t`, as stored (`f64`) and, where the series was reached, enclosed.
 #[derive(Debug, Clone, PartialEq)]
@@ -772,9 +784,18 @@ fn station_x(s: &Station) -> [f64; 4] {
 
 /// The span end at `t`: from the station's series at the point where it is reached, else
 /// the section's control points with central differences.
-fn knot(blend: &Blend, layout: Layout, t: f64, memo: &mut SectionMemo) -> Result<Knot, NetError> {
+fn knot(
+    blend: &Blend,
+    layout: Layout,
+    t: f64,
+    memo: &mut SectionMemo,
+    how: How,
+) -> Result<Knot, NetError> {
     let s = station::solve(blend, t).map_err(NetError::Station)?;
     let x = station_x(&s);
+    if how == How::Sampled {
+        return sampled_knot(blend, layout, t, &s, x, memo);
+    }
     let ts = Ivl::from(t);
     // enclosed about the station's centre (row `MR1z`): an enclosure about the world's origin
     // carries each weight's width times the distance, so far out it is wider than any
@@ -798,7 +819,20 @@ fn knot(blend: &Blend, layout: Layout, t: f64, memo: &mut SectionMemo) -> Result
         let dq = e.dq.iter().map(world).collect();
         return Ok(Knot { t, x, q, dq, exact });
     }
-    let q = section_controls(blend, layout, &s, memo)?;
+    sampled_knot(blend, layout, t, &s, x, memo)
+}
+
+/// The span end at `t` from the station `s` there in `f64`: the section's control points,
+/// with central differences along `t` (the pin's sampled fit reads no enclosure).
+fn sampled_knot(
+    blend: &Blend,
+    layout: Layout,
+    t: f64,
+    s: &Station,
+    x: [f64; 4],
+    memo: &mut SectionMemo,
+) -> Result<Knot, NetError> {
+    let q = section_controls(blend, layout, s, memo)?;
     let step = 1.0e-5 * t.abs().max(1.0);
     let mut side = |dt: f64| -> Option<Vec<Hom<f64>>> {
         let s = station::solve(blend, t + dt).ok()?;
@@ -1188,6 +1222,8 @@ pub struct BlendNet {
     recertified: usize,
     /// The rail joints the net crosses, in order ([`Blend::to_nurbs_across`]).
     joints: Vec<NetJoint>,
+    /// Whether its spans were certified or sampled ([`Blend::to_nurbs_sampled`]).
+    how: How,
     net: NurbsSurface<3>,
 }
 
@@ -1220,6 +1256,40 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
+        self.nurbs(along, tolerance, fit, budget, stop, How::Certified)
+    }
+
+    /// [`Blend::to_nurbs_across`] by the pin's sampled fit (`blend::fillet_solver`, its
+    /// fitted face): each span's ends solved in `f64`, its sample points' distance from
+    /// the exact sections checked against the allowance and the span halved while over,
+    /// no certificate tried. Every span is [`SpanProof::Unproven`] with
+    /// [`Undecided::Sampled`] and its sampled distance; the caller records the face as
+    /// sampled (`Owed::TraceAtSeam`, research 80 `SE1j`).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Blend::to_nurbs_across`].
+    pub fn to_nurbs_sampled(
+        &self,
+        along: Extent1d,
+        joints: &[NetJoint],
+        tolerance: f64,
+        fit: NetFit,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BlendNet, NetError> {
+        self.nurbs_across(along, joints, tolerance, fit, budget, stop, How::Sampled)
+    }
+
+    fn nurbs(
+        &self,
+        along: Extent1d,
+        tolerance: f64,
+        fit: NetFit,
+        budget: &mut Budget,
+        stop: &Stop,
+        how: How,
+    ) -> Result<BlendNet, NetError> {
         check(along, tolerance, fit)?;
         if let Section::Smooth { order, .. } = self.section()
             && fit != NetFit::Exact
@@ -1234,7 +1304,7 @@ impl Blend {
         }
         let knots = cuts
             .iter()
-            .map(|&t| knot(self, layout, t, &mut memo))
+            .map(|&t| knot(self, layout, t, &mut memo, how))
             .collect::<Result<Vec<_>, _>>()?;
         let pieces = knots
             .windows(2)
@@ -1249,7 +1319,7 @@ impl Blend {
             })
             .collect();
         finish(
-            self, along, tolerance, fit, layout, pieces, budget, stop, &mut memo,
+            self, along, tolerance, fit, layout, pieces, budget, stop, &mut memo, how,
         )
     }
 }
@@ -1295,10 +1365,38 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
+        self.nurbs_across(along, joints, tolerance, fit, budget, stop, How::Certified)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn nurbs_across(
+        &self,
+        along: Extent1d,
+        joints: &[NetJoint],
+        tolerance: f64,
+        fit: NetFit,
+        budget: &mut Budget,
+        stop: &Stop,
+        how: How,
+    ) -> Result<BlendNet, NetError> {
         let (t0, t1) = (along.min(), along.max());
         let mut inside: Vec<NetJoint> = Vec::new();
+        // a joint at the run's start or end (a closed rail starting on its support's
+        // seam, unrolled: research 80, `BL45f`): the run lies on one side of its line
+        let mut at_ends: [Option<NetJoint>; 2] = [None, None];
         for j in joints {
             if j.ts.hi < t0 || j.ts.lo > t1 {
+                continue;
+            }
+            let (starts, ends) = (j.ts.lo <= t0, j.ts.hi >= t1);
+            if starts != ends {
+                let Some(slot) = at_ends.get_mut(usize::from(ends)) else {
+                    return Err(NetError::Joint { t: j.t });
+                };
+                if slot.is_some() {
+                    return Err(NetError::Joint { t: j.t });
+                }
+                *slot = Some(*j);
                 continue;
             }
             if !(j.ts.lo > t0 && j.ts.hi < t1) || inside.last().is_some_and(|p| p.ts.hi >= j.ts.lo)
@@ -1307,9 +1405,27 @@ impl Blend {
             }
             inside.push(*j);
         }
-        if inside.is_empty() {
-            return self.to_nurbs(along, tolerance, fit, budget, stop);
+        let clash = |e: &NetJoint| {
+            inside
+                .iter()
+                .any(|j| j.ts.lo <= e.ts.hi && e.ts.lo <= j.ts.hi)
+        };
+        if at_ends.iter().flatten().any(clash) {
+            let t = at_ends.iter().flatten().map(|j| j.t).next().unwrap_or(t0);
+            return Err(NetError::Joint { t });
         }
+        if inside.is_empty() && at_ends.iter().all(Option::is_none) {
+            return self.nurbs(along, tolerance, fit, budget, stop, how);
+        }
+        // the start's joint has the run above it, the end's below
+        let base = at_ends
+            .iter()
+            .zip([true, false])
+            .filter_map(|(j, after)| j.map(|j| (j, after)))
+            .try_fold(self.clone(), |b, (j, after)| {
+                let low = if after { !j.low_below } else { j.low_below };
+                side(&b, &j, low).ok_or(NetError::Joint { t: j.t })
+            })?;
         check(along, tolerance, fit)?;
         if let Section::Smooth { order, .. } = self.section()
             && fit != NetFit::Exact
@@ -1322,7 +1438,7 @@ impl Blend {
                 inside
                     .iter()
                     .enumerate()
-                    .try_fold(self.clone(), |b, (i, j)| {
+                    .try_fold(base.clone(), |b, (i, j)| {
                         let low = if i < k { !j.low_below } else { j.low_below };
                         side(&b, j, low).ok_or(NetError::Joint { t: j.t })
                     })
@@ -1349,16 +1465,43 @@ impl Blend {
         {
             layout = Layout::TwoArcs;
         }
+        // a sampled net proves nothing across a joint: its spans owe no spread
+        let owe = |j: &NetJoint| match how {
+            How::Certified => crossing_owed(self, layout, j),
+            How::Sampled => Some(0.0),
+        };
         let owed = inside
             .iter()
-            .map(|j| crossing_owed(self, layout, j).ok_or(NetError::Joint { t: j.t }))
+            .map(|j| owe(j).ok_or(NetError::Joint { t: j.t }))
+            .collect::<Result<Vec<_>, _>>()?;
+        let end_owed = at_ends
+            .iter()
+            .map(|j| {
+                j.map(|j| owe(&j).map(|o| (j, o)).ok_or(NetError::Joint { t: j.t }))
+                    .transpose()
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut done: Vec<(Knot, Knot, SpanProof)> = Vec::new();
         let mut recertified = 0;
         for (k, (b, run)) in regions.iter().zip(&runs).enumerate() {
-            let mut knots = cuts(b.spine(), *run)
+            // a spine knot within a run end's joint (its crossing found within the joint's
+            // parameter range of the end) bounds no span of its own: the span from the end
+            // to it would be narrower than the crossing is known (research 80, `SE1h`)
+            let (first, last) = (k == 0, k == inside.len());
+            let within_end = |t: f64| {
+                (first && at_ends[0].is_some_and(|j| t <= j.ts.hi))
+                    || (last && at_ends[1].is_some_and(|j| t >= j.ts.lo))
+            };
+            let mut ts = cuts(b.spine(), *run);
+            let n_ts = ts.len();
+            let mut i = 0;
+            ts.retain(|&t| {
+                i += 1;
+                i == 1 || i == n_ts || !within_end(t)
+            });
+            let mut knots = ts
                 .iter()
-                .map(|&t| knot(b, layout, t, &mut memo))
+                .map(|&t| knot(b, layout, t, &mut memo, how))
                 .collect::<Result<Vec<_>, _>>()?;
             // C0 at the joint: the row before it is this run's first
             if let (Some(first), Some((_, last, _))) = (knots.first_mut(), done.last()) {
@@ -1377,7 +1520,7 @@ impl Blend {
                 })
                 .collect();
             let (mut spans, n) = decide(
-                b, *run, tolerance, fit, layout, pieces, budget, stop, &mut memo,
+                b, *run, tolerance, fit, layout, pieces, budget, stop, &mut memo, how,
             )?;
             recertified += n;
             // the spans touching a joint's P.t owe its sections' spread
@@ -1385,6 +1528,16 @@ impl Blend {
                 k.checked_sub(1)
                     .and_then(|i| inside.get(i).zip(owed.get(i))),
                 inside.get(k).zip(owed.get(k)),
+                end_owed
+                    .first()
+                    .and_then(Option::as_ref)
+                    .filter(|_| k == 0)
+                    .map(|(j, o)| (j, o)),
+                end_owed
+                    .get(1)
+                    .and_then(Option::as_ref)
+                    .filter(|_| k == inside.len())
+                    .map(|(j, o)| (j, o)),
             ];
             for (lo, hi, proof) in &mut spans {
                 for (j, o) in joint_ends.iter().flatten() {
@@ -1405,6 +1558,7 @@ impl Blend {
             &done,
             recertified,
             inside,
+            how,
         )
     }
 }
@@ -1514,9 +1668,10 @@ fn finish(
     budget: &mut Budget,
     stop: &Stop,
     memo: &mut SectionMemo,
+    how: How,
 ) -> Result<BlendNet, NetError> {
     let (done, recertified) = decide(
-        blend, along, tolerance, fit, layout, pieces, budget, stop, memo,
+        blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how,
     )?;
     build(
         blend,
@@ -1527,6 +1682,7 @@ fn finish(
         &done,
         recertified,
         Vec::new(),
+        how,
     )
 }
 
@@ -1545,6 +1701,7 @@ fn decide(
     budget: &mut Budget,
     stop: &Stop,
     memo: &mut SectionMemo,
+    how: How,
 ) -> Result<Decided, NetError> {
     let mut stack: Vec<Piece> = pieces.into_iter().rev().collect();
     let mut done: Vec<(Knot, Knot, SpanProof)> = Vec::new();
@@ -1560,6 +1717,37 @@ fn decide(
         let allow = fit.allowance(tolerance, along, p.lo.t, p.hi.t);
         if !out_of_budget && budget.charge(1).is_err() {
             out_of_budget = true;
+        }
+        if how == How::Sampled {
+            // the pin's sampled fit: a span is kept where its sample points are within
+            // the allowance, else halved
+            let s = sampled(blend, layout, &p.lo, &p.hi, memo);
+            let over = !(s <= allow) && p.depth < MAX_DEPTH;
+            if over
+                && bisect(
+                    blend,
+                    layout,
+                    p.lo.clone(),
+                    p.hi.clone(),
+                    p.depth,
+                    &mut stack,
+                    memo,
+                    how,
+                )
+                .is_ok()
+            {
+                recertified -= 1;
+                continue;
+            }
+            done.push((
+                p.lo,
+                p.hi,
+                SpanProof::Unproven {
+                    sampled: s,
+                    why: Undecided::Sampled,
+                },
+            ));
+            continue;
         }
         let cert = if out_of_budget {
             Cert::Failed(Undecided::Budget)
@@ -1590,6 +1778,7 @@ fn decide(
                         p.depth,
                         &mut stack,
                         memo,
+                        how,
                     )
                     .err()
                 },
@@ -1609,6 +1798,7 @@ fn decide(
                         p.depth,
                         &mut stack,
                         memo,
+                        how,
                     ) {
                         Ok(()) => SpanProof::Certified { bound: f64::NAN },
                         Err(_) => SpanProof::Unproven { sampled: s, why },
@@ -1638,6 +1828,7 @@ fn bisect(
     depth: usize,
     stack: &mut Vec<Piece>,
     memo: &mut SectionMemo,
+    how: How,
 ) -> Result<(), Option<SpanProof>> {
     let mid = 0.5 * (lo.t + hi.t);
     if !(mid > lo.t && mid < hi.t) {
@@ -1647,7 +1838,7 @@ fn bisect(
             why: Undecided::Floor,
         }));
     }
-    let Ok(m) = knot(blend, layout, mid, memo) else {
+    let Ok(m) = knot(blend, layout, mid, memo, how) else {
         let s = sampled(blend, layout, &lo, &hi, memo);
         return Err(Some(SpanProof::Unproven {
             sampled: s,
@@ -1680,6 +1871,7 @@ fn build(
     done: &[(Knot, Knot, SpanProof)],
     recertified: usize,
     joints: Vec<NetJoint>,
+    how: How,
 ) -> Result<BlendNet, NetError> {
     let cols = layout.controls();
     let mut ku = Vec::new();
@@ -1752,6 +1944,7 @@ fn build(
         spans,
         recertified,
         joints,
+        how,
         net,
     })
 }
@@ -1859,6 +2052,27 @@ impl BlendNet {
             }
         }
         (floor && self.is_far()).then_some(most)
+    }
+
+    /// Where the net was built by the pin's sampled fit ([`Blend::to_nurbs_sampled`]): the
+    /// largest of its spans' sampled distances. Not a bound; the caller records it as
+    /// sampled (`Owed::TraceAtSeam`). `None` for a certified net.
+    #[must_use]
+    pub fn sampled(&self) -> Option<f64> {
+        (self.how == How::Sampled).then(|| {
+            self.spans
+                .iter()
+                .map(|s| match s.proof {
+                    SpanProof::Unproven { sampled, .. } | SpanProof::Closing { sampled, .. } => {
+                        sampled
+                    }
+                    SpanProof::Certified { bound } => bound,
+                })
+                .fold(
+                    0.0_f64,
+                    |m, x| if x.is_nan() { f64::INFINITY } else { m.max(x) },
+                )
+        })
     }
 
     /// Whether the net's control points stand more than [`FAR_REACH`] times their extent
@@ -1973,6 +2187,7 @@ impl BlendNet {
             &done,
             self.recertified,
             Vec::new(),
+            self.how,
         )
     }
 
@@ -1991,13 +2206,14 @@ impl BlendNet {
     ) -> Result<Self, NetError> {
         if !self.joints.is_empty() {
             // a joined net's runs are each a cut blend: built afresh over the new run
-            return self.blend.to_nurbs_across(
+            return self.blend.nurbs_across(
                 along,
                 &self.joints,
                 self.tolerance,
                 self.fit,
                 budget,
                 stop,
+                self.how,
             );
         }
         check(along, self.tolerance, self.fit)?;
@@ -2012,7 +2228,7 @@ impl BlendNet {
             let ext = Extent1d::new(lo, hi).ok_or(NetError::Refused)?;
             let ks = cuts(blend.spine(), ext)
                 .into_iter()
-                .map(|t| knot(blend, self.layout, t, memo))
+                .map(|t| knot(blend, self.layout, t, memo, self.how))
                 .collect::<Result<Vec<_>, _>>()?;
             for w in ks.windows(2) {
                 if let [a, b] = w {
@@ -2035,12 +2251,12 @@ impl BlendNet {
                 continue;
             }
             let lo = if a.t < t0 {
-                knot(blend, self.layout, t0, &mut memo)?
+                knot(blend, self.layout, t0, &mut memo, self.how)?
             } else {
                 a.clone()
             };
             let hi = if b.t > t1 {
-                knot(blend, self.layout, t1, &mut memo)?
+                knot(blend, self.layout, t1, &mut memo, self.how)?
             } else {
                 b.clone()
             };
@@ -2073,6 +2289,7 @@ impl BlendNet {
             budget,
             stop,
             &mut memo,
+            self.how,
         )
     }
 }

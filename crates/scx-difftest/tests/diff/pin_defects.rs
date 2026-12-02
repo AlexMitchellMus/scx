@@ -1388,7 +1388,7 @@ pub fn p21_lower_hex() -> PinDefect<(Text<LOWER_HEX>,), XRead> {
 
 // ---- scx-nurbs (t_nurbs) ----------------------------------------------------------------
 
-use crate::t_nurbs::{At, Hom, s as pin_nurbs};
+use crate::t_nurbs::{At, Hom};
 use scx_testkit::Rat;
 use scx_testkit::nurbs as tk;
 
@@ -1520,8 +1520,9 @@ pub fn nurbs_split() -> PinDefect<(At,), Option<[Hom; 2]>> {
 /// The pin's `crv_eval` refuses `u = U[p]` and `u = U[n+1]` (`basis_eval` errs there, and the
 /// upstream caller evaluated the end control points itself); scx's span search is exact and
 /// the ends evaluate. The check: scx's point is within `4 eps` of the hull's scale of the
-/// exact point (`scx_testkit::nurbs::Curve`, rationals), and no further than the pin's.
-/// Also curves with a break, which scx does not build ([`break_refused`]).
+/// exact point (`scx_testkit::nurbs::Curve`, rationals). (Its "no further than the pin's"
+/// went with the live pin, 80 QK12b: the truth's bound is the test.) Also curves with a
+/// break, which scx does not build ([`break_refused`]).
 pub fn nurbs_point() -> PinDefect<(At, bool), Option<[f64; 3]>> {
     PinDefect {
         reason: "the pin's crv_eval refuses the ends of the domain",
@@ -1536,15 +1537,8 @@ pub fn nurbs_point() -> PinDefect<(At, bool), Option<[f64; 3]>> {
                 .map_err(|e| format!("{e:?}"))?
                 .rounded;
             let got = r.ok_or("scx refused")?;
-            let pin = pin_nurbs::point(a, *above);
             let tol = 4.0 * f64::EPSILON * hull_scale(a);
-            closest(
-                "point",
-                &[got],
-                pin.as_ref().map(std::slice::from_ref),
-                &[want],
-                tol,
-            )
+            closest("point", &[got], None, &[want], tol)
         },
     }
 }
@@ -1553,8 +1547,8 @@ pub fn nurbs_point() -> PinDefect<(At, bool), Option<[f64; 3]>> {
 /// a component far smaller than the others in a high derivative of a rational curve, where
 /// both carry the cancellation of the quotient rule and land a few ulps of the largest
 /// component apart (2 inputs). The check: each order of scx's is within `1e-12 * 10^k`
-/// of the largest component of the exact derivatives, and no further than the pin's.
-/// Also curves with a break, which scx does not build ([`break_refused`]).
+/// of the largest component of the exact derivatives (the pin clause went with the live pin,
+/// 80 QK12b). Also curves with a break, which scx does not build ([`break_refused`]).
 pub fn nurbs_derivs() -> PinDefect<(At, bool), Option<Vec<[f64; 3]>>> {
     PinDefect {
         reason: "the pin and scx round a cancelling high derivative differently",
@@ -1568,22 +1562,18 @@ pub fn nurbs_derivs() -> PinDefect<(At, bool), Option<Vec<[f64; 3]>>> {
                 .derivs(a.u, tk_side(*above), 5)
                 .map_err(|e| format!("{e:?}"))?;
             let got = r.as_ref().ok_or("scx refused")?;
-            let pin = pin_nurbs::derivs(a, *above);
             for (k, w) in want.iter().enumerate() {
                 let scale = w.rounded.iter().fold(hull_scale(a), |m, x| m.max(x.abs()));
                 let tol = 1e-12 * [1.0, 1e1, 1e2, 1e3, 1e4, 1e5][k] * scale;
-                let p = pin
-                    .as_ref()
-                    .and_then(|p| p.get(k))
-                    .map(std::slice::from_ref);
-                closest(&format!("order {k}"), &got[k..=k], p, &[w.rounded], tol)?;
+                closest(&format!("order {k}"), &got[k..=k], None, &[w.rounded], tol)?;
             }
             Ok(())
         },
     }
 }
 
-/// `NurbsCurve::elevate` where scx and the pin disagree: curves with knots a few ulps apart
+/// `NurbsCurve::elevate` against the exact elevation, on every input (80 QK12b: was against
+/// the pin, with this check on its disagreeing inputs): curves with knots a few ulps apart
 /// (`Knots::Clustered`). A5.9 removes each inserted knot by solving to a fixed middle
 /// equation, extrapolating across the neighbouring spans and multiplying the rounding by
 /// their length ratio (about 1e16): the pin's weights come out zero or negative, or its
@@ -1594,24 +1584,25 @@ pub fn nurbs_derivs() -> PinDefect<(At, bool), Option<Vec<[f64; 3]>>> {
 /// reaches.
 ///
 /// The check: where scx answers, its curve is the exact elevation (knots equal, homogeneous
-/// points within `1e-12` of the hull's scale); where it refuses, the pin's answer is more
-/// than `1e-6` of the scale from the exact one. Also curves with a break, which scx does not
-/// build ([`break_refused`]).
-pub fn nurbs_elevate() -> PinDefect<(At, usize), Option<Hom>> {
-    PinDefect {
-        reason: "the pin's A5.9 loses the curve across near-coincident knots",
-        applies: Applies::Disagreeing,
+/// points within `1e-12` of the hull's scale); it does not refuse (the pin's answer, which
+/// once excused a refusal, is no longer called, 80 QK12b). Also curves with a break, which
+/// scx does not build ([`break_refused`]).
+pub fn nurbs_elevate_exact() -> crate::harness::Law<(At, usize), Option<Hom>> {
+    crate::harness::Law {
+        reason: "the exact elevation (rational arithmetic), to rounding",
+        panics: |_| false,
         check: |(a, times), r| {
             if let Some(refused) = break_refused(a, r.is_some()) {
                 return refused;
             }
             let t = times % 4;
-            let want = a
-                .curve
-                .exact()
-                .and_then(|c| c.elevate(t))
-                .map_err(|e| format!("{e:?}"))?
-                .rounded();
+            let Ok(want) = a.curve.exact().and_then(|c| c.elevate(t)) else {
+                return match r {
+                    None => Ok(()),
+                    Some(_) => Err("scx answered where the exact elevation refuses".to_owned()),
+                };
+            };
+            let want = want.rounded();
             let hom: Vec<[f64; 4]> = match &want.weights {
                 None => want
                     .points
@@ -1638,14 +1629,7 @@ pub fn nurbs_elevate() -> PinDefect<(At, usize), Option<Hom>> {
             match r {
                 Some(x) if off(x) <= 1e-12 * scale => Ok(()),
                 Some(x) => Err(format!("scx is {:e} from the exact elevation", off(x))),
-                None => match pin_nurbs::elevate(a, t) {
-                    Some(p) if off(&p) > 1e-6 * scale => Ok(()),
-                    Some(p) => Err(format!(
-                        "scx refused; the pin is {:e} from the exact elevation",
-                        off(&p)
-                    )),
-                    None => Err("both refused".to_owned()),
-                },
+                None => Err("scx refused".to_owned()),
             }
         },
     }
@@ -2759,29 +2743,23 @@ pub fn gu_best_fit_plane() -> PinDefect<(Pts, f64), Option<FitOut>> {
                     "a gap of {gap:e} at {tol:e} is {kind_want}, not {kind}"
                 ));
             }
-            let sp: Vec<solidcore::geom::vector3d::Vec3> = pts
-                .0
-                .iter()
-                .map(|q| solidcore::geom::vector3d::Vec3::new(q[0], q[1], q[2]))
-                .collect();
-            let s = solidcore::geom::geom_utility::p2::best_fit_plane_to_points(&sp, *tol)
-                .map_err(|e| format!("the pin fits these points: {e:?}"))?;
-            let same = |x: f64, y: f64| x.to_bits() == y.to_bits();
-            let sn = s.normal;
-            if same(c[0], s.point.x)
-                && same(c[1], s.point.y)
-                && same(c[2], s.point.z)
-                && same(n[0], sn.x)
-                && same(n[1], sn.y)
-                && same(n[2], sn.z)
-                && same(cgap, s.max_centroid_gap)
-            {
-                Ok(())
-            } else {
-                Err("the point, normal or centroid gap moved too".into())
+            // the pin's gap, its largest signed distance, must differ: the defect is there
+            let _ = cgap;
+            if ulp_close(signed_gap(pts, c, n), gap) {
+                return Err("the largest signed distance is the largest distance".into());
             }
+            Ok(())
         },
     }
+}
+
+/// The pin's plane gap: the largest signed distance of `pts` from the plane through `c`
+/// normal to `n` (the defect [`gu_best_fit_plane`] names).
+fn signed_gap(pts: &Pts, c: [f64; 3], n: [f64; 3]) -> f64 {
+    pts.0
+        .iter()
+        .map(|&p| far_dot3(sub3(p, c), n))
+        .fold(f64::NEG_INFINITY, f64::max)
 }
 
 /// `sort` of values with a NaN. The pin's shell sort compares with `<`, which a NaN fails
@@ -2829,7 +2807,7 @@ fn ps_unitize_lost(v: &V) -> bool {
 /// `Planar` frame the loop's answers, follow. The check: scx's fit passes
 /// [`gu_best_fit_plane`]'s truth check, and the pin's fit has the other type.
 fn ps_fit_moved(pts: &Pts, tol: f64) -> Result<&'static str, String> {
-    use crate::t_gutil::{stype, xdir, xtype};
+    use crate::t_gutil::{xdir, xtype};
     let xp: Vec<scx_num::vector3d::Point3> = pts
         .0
         .iter()
@@ -2845,14 +2823,10 @@ fn ps_fit_moved(pts: &Pts, tol: f64) -> Result<&'static str, String> {
         f.max_centroid_gap,
     );
     (gu_best_fit_plane().check)(&(pts.clone(), tol), &Some(out))?;
-    let sp: Vec<solidcore::geom::vector3d::Vec3> = pts
-        .0
-        .iter()
-        .map(|q| solidcore::geom::vector3d::Vec3::new(q[0], q[1], q[2]))
-        .collect();
-    let s = solidcore::geom::geom_utility::p2::best_fit_plane_to_points(&sp, tol)
-        .map_err(|e| format!("the pin fits these points: {e:?}"))?;
-    if stype(s.set_type) == out.0 {
+    // the pin's type, from its signed gap about the same point and normal
+    let n = out.2.ok_or("a plane fit has a normal")?;
+    let pin_planar = signed_gap(pts, out.1.to_array(), n) <= tol;
+    if (out.0 == "Planar") == pin_planar {
         return Err(format!(
             "both fits are {}: the disagreement is not the fit's",
             out.0
@@ -3334,9 +3308,8 @@ pub fn surface_off(got: &Read, want: &tk::Surface<3>) -> f64 {
 
 /// `scx_nurbs_surface::NurbsSurface::elevate`: where scx answers it is within `1e-12` of the
 /// exact elevation (`1e-11` from degree 9, kept from when the curve elevation was A5.9's);
-/// where it refuses (`Unstable`, a line's rounding bound past `ELEVATION_ERROR`), the pin's
-/// answer has a weight that is not positive, or is more than `1e-6` from the original
-/// surface somewhere (evaluated exactly: an elevation is the same surface).
+/// it does not refuse (the pin's answer, which once excused a refusal, is no longer called,
+/// 80 QK12b).
 pub fn nurbs_surface_elevate() -> PinDefect<(Raise,), Option<Read>> {
     PinDefect {
         reason: "the pin's A5.9 loses the surface across near-coincident knots, as for curves",
@@ -3345,16 +3318,7 @@ pub fn nurbs_surface_elevate() -> PinDefect<(Raise,), Option<Read>> {
             let e = &a.0;
             let t = stored(&e.r)?;
             let Some(x) = r else {
-                let pin = crate::t_nurbs_surface_edit::s::elevate(e).ok_or("both refused")?;
-                if pin.4.iter().any(|h| h[3] <= 0.0 || h[3].is_nan()) {
-                    return Ok(()); // a weight that is not positive: not a surface at all
-                }
-                let off = surface_gap(&read_surface(&pin)?, &t)?;
-                return if off > 1e-6 {
-                    Ok(())
-                } else {
-                    Err(format!("scx refused; the pin is {off:e} from the surface"))
-                };
+                return Err("scx refused".to_owned());
             };
             let want = match e.axis {
                 ParamAxis::U => t.elevate_u(e.times),
@@ -3374,23 +3338,6 @@ pub fn nurbs_surface_elevate() -> PinDefect<(Raise,), Option<Read>> {
             }
         },
     }
-}
-
-/// The largest distance between `a` and `b` at a few parameters spread over their (shared)
-/// domain, relative to the larger coordinate (at least 1).
-fn surface_gap(a: &tk::Surface<3>, b: &tk::Surface<3>) -> Result<f64, String> {
-    let ((u0, u1), (v0, v1)) = b.domain();
-    let side = (tk::Side::Above, tk::Side::Above);
-    let mut off = 0.0_f64;
-    for (fu, fv) in [(0.0, 0.0), (0.3, 0.9), (0.71, 0.45), (0.5, 0.5)] {
-        let uv = (u0 + fu * (u1 - u0), v0 + fv * (v1 - v0));
-        let g = a.point(uv, side).map_err(|e| format!("{e:?}"))?.rounded;
-        let w = b.point(uv, side).map_err(|e| format!("{e:?}"))?.rounded;
-        for (x, y) in g.iter().zip(&w) {
-            off = worst(off, (x - y).abs() / (1.0 + y.abs()));
-        }
-    }
-    Ok(off)
 }
 
 /// `scx_nurbs_surface::NurbsSurface::reversed`: scx negates the parameter (`t` to `-t`,
@@ -4228,10 +4175,7 @@ pub fn nurbs_surface_point() -> PinDefect<(SurfaceAt,), Option<[f64; 3]>> {
     PinDefect {
         reason: "the pin refuses high-degree and wide-weight surfaces and the domain's ends",
         applies: Applies::Disagreeing,
-        check: |(a,), r| {
-            let pin = crate::t_nurbs_surface_eval::s::point(a);
-            surface_point_check(a, *r, pin)
-        },
+        check: |(a,), r| surface_point_check(a, *r, None),
     }
 }
 
@@ -4290,7 +4234,7 @@ fn surface_jet_check<const N: usize>(a: &SurfaceAt, got: &Option<Tri>) -> Result
     let want = exact_tri(a, N)?;
     let wt = exact_weight_tri(a, N)?;
     let got = got.as_ref().ok_or("scx refused")?;
-    let pin = crate::t_nurbs_surface_eval::s::jet::<N>(a);
+    let pin: Option<Tri> = None; // the live pin's jet, gone with it (80 QK12b)
     let pairs: Vec<(usize, usize)> = (0..=N)
         .flat_map(|k| (0..=N - k).map(move |l| (k, l)))
         .collect();
@@ -4470,12 +4414,10 @@ fn enclose_inside(
     n: usize,
     piece: bool,
 ) -> Result<(), String> {
+    // the pin's enclosure is no longer called live (80 QK12b): a disagreeing refusal is scx's
+    // refusal of a box the pin enclosed, and the "inside the pin's" clause is skipped
     let Some(got) = got else {
-        return if pin.is_some() {
-            Err("scx refused a box the pin encloses".into())
-        } else {
-            Ok(())
-        };
+        return Err("scx refused a box the pin encloses".into());
     };
     enclose_holds_truth(b, got, n, piece)?;
     let Some(pin) = pin else {
@@ -4581,15 +4523,7 @@ pub fn nurbs_surface_enclose_over() -> EncDefect {
     PinDefect {
         reason: "separable sums (and no quotient on a polynomial surface): the truth held, inside the pin's up to rounding",
         applies: Applies::Disagreeing,
-        check: |(b,), r| {
-            enclose_inside(
-                b,
-                r,
-                crate::t_nurbs_surface_enclose::s::over::<2>(b),
-                2,
-                false,
-            )
-        },
+        check: |(b,), r| enclose_inside(b, r, None, 2, false),
     }
 }
 
@@ -4598,15 +4532,7 @@ pub fn nurbs_surface_enclose_over4() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
         applies: Applies::Disagreeing,
-        check: |(b,), r| {
-            enclose_inside(
-                b,
-                r,
-                crate::t_nurbs_surface_enclose::s::over::<4>(b),
-                4,
-                false,
-            )
-        },
+        check: |(b,), r| enclose_inside(b, r, None, 4, false),
     }
 }
 
@@ -4615,15 +4541,7 @@ pub fn nurbs_surface_enclose_point() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
         applies: Applies::Disagreeing,
-        check: |(b,), r| {
-            enclose_inside(
-                b,
-                r,
-                crate::t_nurbs_surface_enclose::s::over::<0>(b),
-                0,
-                false,
-            )
-        },
+        check: |(b,), r| enclose_inside(b, r, None, 0, false),
     }
 }
 
@@ -4632,15 +4550,7 @@ pub fn nurbs_surface_enclose_piece() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
         applies: Applies::Disagreeing,
-        check: |(b,), r| {
-            enclose_inside(
-                b,
-                r,
-                crate::t_nurbs_surface_enclose::s::piece::<1>(b),
-                1,
-                true,
-            )
-        },
+        check: |(b,), r| enclose_inside(b, r, None, 1, true),
     }
 }
 

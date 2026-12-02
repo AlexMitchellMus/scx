@@ -8,9 +8,9 @@
 //! The results are compared as `Option`s (`None` for any error): the error types differ by
 //! design (`NurbsError` against `SolidError`). The pin defects are in `pin_defects.rs`.
 
-use crate::diff;
-use crate::harness::{Gen, SplitMix64};
+use crate::harness::{Gen, Law, SplitMix64};
 use crate::pin_defects;
+use crate::{diff, holds};
 
 use scx_num::hash::Rng;
 use scx_testkit::data::CurveData;
@@ -152,6 +152,7 @@ pub mod x {
     }
 }
 
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::{At, Hom};
     use solidcore::math::Vec3;
@@ -233,10 +234,6 @@ pub mod s {
         Some([data(&l), data(&r)])
     }
 
-    pub fn elevate(a: &At, times: usize) -> Option<Hom> {
-        Some(data(&curve(a)?.elevate_degree(times).ok()?))
-    }
-
     pub fn bezier_split(a: &At) -> Option<[Vec<[f64; 3]>; 2]> {
         let pw: Vec<CPoint> = a
             .curve
@@ -252,48 +249,54 @@ pub mod s {
 
 diff!(
     nurbs_point,
+    recorded,
     pin_defect = pin_defects::nurbs_point,
     |a: At, above: bool| x::point(&a, above),
     s::point(&a, above)
 );
 diff!(
     nurbs_derivs,
+    recorded,
     pin_defect = pin_defects::nurbs_derivs,
     |a: At, above: bool| x::derivs(&a, above),
     s::derivs(&a, above)
 );
 diff!(
     nurbs_basis,
+    recorded,
     |a: At, above: bool| x::basis(&a, above),
     s::basis(&a, above)
 );
 diff!(
     nurbs_basis_derivs,
+    recorded,
     |a: At, above: bool| x::basis_derivs(&a, above),
     s::basis_derivs(&a, above)
 );
 diff!(
     nurbs_insert_knot,
+    recorded,
     pin_defect = pin_defects::nurbs_insert_knot,
     |a: At, times: usize| x::insert(&a, times % 4),
     s::insert(&a, times % 4)
 );
 diff!(
     nurbs_split,
+    recorded,
     pin_defect = pin_defects::nurbs_split,
     |a: At| x::split(&a),
     s::split(&a)
 );
-/// `nurbs_elevate` takes 110 s on one core, so it is eight tests, each on every eighth input
-/// of the one pool (seeded as the whole test was), judging together what it did.
+/// `nurbs_elevate`, against the exact elevation on every input (80 QK12b: was against the
+/// pin, its record 1.6 MB of rounding differences), is eight tests, each on every eighth
+/// input of the one pool (seeded as the whole test was), judging together what it did.
 macro_rules! nurbs_elevate_shard {
     ($name:ident, $i:expr) => {
-        diff!(
+        holds!(
             $name,
-            pin_defect = pin_defects::nurbs_elevate,
+            pin_defects::nurbs_elevate_exact,
             shard = ($i, 8, "nurbs_elevate"),
-            |a: At, times: usize| x::elevate(&a, times % 4),
-            s::elevate(&a, times % 4)
+            |a: At, times: usize| x::elevate(&a, times % 4)
         );
     };
 }
@@ -307,19 +310,43 @@ nurbs_elevate_shard!(nurbs_elevate_6, 6);
 nurbs_elevate_shard!(nurbs_elevate_7, 7);
 diff!(
     nurbs_bezier_split,
+    recorded,
     pin_defect = pin_defects::nurbs_bezier_split,
     |a: At| x::bezier_split(&a),
     s::bezier_split(&a)
 );
-diff!(
-    nurbs_binomial,
-    pin_defect = pin_defects::nurbs_binomial,
-    |n: usize, k: usize| scx_nurbs::bezier::binomial(n % 40, k % 40),
-    solidcore::nurbs::bezier::binomial(n % 40, k % 40).ok()
-);
-diff!(
+// Exact in integers and rationals on every input (80 QK12b: was against the pin, with these
+// checks on the pin's defects alone).
+holds!(nurbs_binomial, binomial_exact, |n: usize, k: usize| {
+    scx_nurbs::bezier::binomial(n % 40, k % 40)
+});
+holds!(
     nurbs_bernstein,
-    pin_defect = pin_defects::nurbs_bernstein,
-    |n: usize, i: usize, u: f64| scx_nurbs::bezier::bernstein(n % 17, i % 17, u).ok(),
-    solidcore::nurbs::bezier::eval_one_basis(n % 17, i % 17, u).ok()
+    bernstein_exact,
+    |n: usize, i: usize, u: f64| scx_nurbs::bezier::bernstein(n % 17, i % 17, u).ok()
+);
+
+/// `C(n, k)` is the exact integer (`0` for `k > n`): [`pin_defects::nurbs_binomial`]'s check.
+fn binomial_exact() -> Law<(usize, usize), Option<f64>> {
+    Law::new("C(n, k), exactly", |a, r| {
+        (pin_defects::nurbs_binomial().check)(a, r)
+    })
+}
+
+/// `B[i, n](u)` against the exact rational to A1.2's forward error bound, `0` for `i > n`
+/// and refused for a non-finite `u`: [`pin_defects::nurbs_bernstein`]'s check.
+fn bernstein_exact() -> Law<(usize, usize, f64), Option<f64>> {
+    Law::new("B[i, n](u), exactly to A1.2's bound", |a, r| {
+        (pin_defects::nurbs_bernstein().check)(a, r)
+    })
+}
+
+crate::diff_recorder!(
+    nurbs_point,
+    nurbs_derivs,
+    nurbs_basis,
+    nurbs_basis_derivs,
+    nurbs_insert_knot,
+    nurbs_split,
+    nurbs_bezier_split,
 );
