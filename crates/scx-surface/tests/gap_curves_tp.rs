@@ -373,3 +373,35 @@ fn malformed_weights_knots_and_a_break_are_refused_at_construction() {
         .is_err()
     );
 }
+
+/// The quarter arc (1, 0) to (0, 1) about the origin, a rational quadratic with weights
+/// `(1, c w, c^2)`, `w = sqrt(2) / 2`: every `c > 0` is the same arc, at the parameter
+/// `t -> t / (t + c (1 - t))` of `c = 1`'s.
+fn arc(c: f64) -> Curve {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    nurbs(
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[(1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        Some(vec![1.0, c * w, c * c]),
+    )
+}
+
+#[test]
+fn one_arc_at_two_parameters_is_no_gap_apart_within_a_few_thousand_points() {
+    // The gap is zero (one point set); its bracket to 1e-9 is the stitch's tightened join
+    // (ST1b). A correspondence linear in the parameters misses the reparameterisation at
+    // second order, so it cut the range ~1e5 times; the cubic one (with the nearest's
+    // slopes) and the seeded inner search keep it to a few thousand points.
+    let o = over(0.0, 1.0);
+    for c in [1.6, 0.4] {
+        let (a, b) = (arc(1.0), arc(c));
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let mut budget = Budget::new(5_000_000);
+            let r = curve_curve_gap(x, &o, y, &o, Aim::Width(1e-9), &mut budget, &Stop::new())
+                .unwrap();
+            assert!(r.upper() <= 1e-9, "{r:?}");
+            assert!(budget.used() < 100_000, "{} points", budget.used());
+        }
+    }
+}

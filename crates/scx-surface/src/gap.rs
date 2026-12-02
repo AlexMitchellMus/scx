@@ -181,6 +181,17 @@ impl Aim {
         }
     }
 
+    /// A bound on a distance's piece at or under which a search never cuts that piece:
+    /// every lower end is at least zero, so the bracket then meets the aim's width or
+    /// decides its allowance.
+    fn fine(self) -> f64 {
+        match self {
+            Self::Width(w) => w,
+            Self::Against(a) => a,
+            Self::Decide { allowance, width } => allowance.max(width),
+        }
+    }
+
     /// The width an inner search (a point's distance to a curve) aims for.
     fn inner(self, scale: f64) -> f64 {
         let floor = 1e-12 * (1.0 + scale);
@@ -334,6 +345,18 @@ trait Field {
     type Mark: Copy;
     fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, Self::Mark), Short>;
     fn over(&self, a: (f64, Self::Mark), b: (f64, Self::Mark)) -> f64;
+    /// As [`Field::at`] at `t` strictly between the evaluated points `a` and `b`, whose
+    /// marks a field with a search of its own at a point may start that search from.
+    fn between(
+        &self,
+        t: f64,
+        _a: (f64, Self::Mark),
+        _b: (f64, Self::Mark),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Bracket, Self::Mark), Short> {
+        self.at(t, budget, stop)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -429,7 +452,9 @@ fn search<F: Field>(
             continue;
         }
         stop.check().map_err(|_| undecided(Short::Stopped))?;
-        let (bm, mark) = field.at(m, budget, stop).map_err(undecided)?;
+        let (bm, mark) = field
+            .between(m, p.a, p.b, budget, stop)
+            .map_err(undecided)?;
         if bm.lower > lower.0 {
             lower = (bm.lower, m);
         }
@@ -1595,11 +1620,19 @@ fn nearest(
     curve: &Curve,
     (lo, hi): (f64, f64),
     width: f64,
+    seed: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), Short> {
     let field = Nearest { p, curve };
-    let cuts = cuts_of(lo, hi, &knots3(curve));
+    let mut cuts = cuts_of(lo, hi, &knots3(curve));
+    // A guess at the nearest parameter is one more cut: a point near the nearest at once
+    // gives the bracket its lower end, which is what the search otherwise halves towards.
+    if let Some(s) = seed.filter(|&s| s > lo && s < hi) {
+        if let Err(k) = cuts.binary_search_by(|c| c.total_cmp(&s)) {
+            cuts.insert(k, s);
+        }
+    }
     let flip = |b: Bracket| Bracket {
         lower: (-b.upper).max(0.0),
         upper: -b.lower,
@@ -1639,7 +1672,7 @@ pub fn point_curve_gap(
         }
     };
     let undecided = |reached, why| GapError::Undecided { reached, why };
-    let (b, _) = nearest(p, curve, r, width, budget, stop).map_err(|why| {
+    let (b, _) = nearest(p, curve, r, width, None, budget, stop).map_err(|why| {
         undecided(
             Bracket {
                 lower: 0.0,
@@ -1664,6 +1697,8 @@ struct CurveCurve<'a> {
     b_range: (f64, f64),
     b_knots: Vec<f64>,
     width: f64,
+    /// A piece bound at or under this is never cut: the aim is met below it.
+    fine: f64,
 }
 
 impl CurveCurve<'_> {
@@ -1680,7 +1715,24 @@ impl Field for CurveCurve<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
-        nearest(p, self.b, self.b_range, self.width, budget, stop)
+        nearest(p, self.b, self.b_range, self.width, None, budget, stop)
+    }
+
+    /// The inner search seeded with the nearest parameter of `a(t)` guessed from the
+    /// neighbours' marks: their linear interpolation, polished by Newton steps on
+    /// `(b(s) - a(t)) . b'(s) = 0` in floating point. The seed is only one more point of
+    /// the inner search, so a poor guess costs one evaluation and changes no bound.
+    fn between(
+        &self,
+        t: f64,
+        (ta, sa): (f64, f64),
+        (tb, sb): (f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Bracket, f64), Short> {
+        let p = ivl3(self.a.point_over(Ivl::from(t)));
+        let seed = self.foot(t, sa + (sb - sa) * ((t - ta) / (tb - ta)));
+        nearest(p, self.b, self.b_range, self.width, seed, budget, stop)
     }
 
     /// The smallest of three correspondences' bounds: `s` linear between the ends'
@@ -1690,25 +1742,96 @@ impl Field for CurveCurve<'_> {
         let aj = self.a.jet_over::<Ivl, 2>(Ivl::new(ta, tb), Approach::Above);
         let a = jets3(aj.point, aj.d[0], aj.d[1]);
         let minus = |b: [Jet2; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        let held = |s: f64| {
+        let ends = (self.gap(ta, sa), self.gap(tb, sb));
+        let held = |s: f64, end: (Ivl, Ivl)| {
             let p = ivl3(self.b.point_over(Ivl::from(s)));
             let b = p.map(Jet2::lift_ivl);
-            vector_bound(minus(b), (self.gap(ta, s), self.gap(tb, s)), h)
+            vector_bound(minus(b), end, h)
         };
-        let mut best = held(sa).min(held(sb));
+        let mut best =
+            held(sa, (ends.0, self.gap(tb, sa))).min(held(sb, (self.gap(ta, sb), ends.1)));
         let (s0, s1) = (sa.min(sb), sa.max(sb));
         if !self.b_knots.iter().any(|&k| k > s0 && k < s1) {
             let bj = self.b.jet_over::<Ivl, 2>(Ivl::new(s0, s1), Approach::Above);
             let k = (Ivl::from(sb) - Ivl::from(sa)) / (Ivl::from(tb) - Ivl::from(ta));
             let k2 = sq(k);
             let b = jets3(bj.point, bj.d[0], bj.d[1]).map(|j| Jet2::new(j.f, j.d1 * k, j.d2 * k2));
-            best = best.min(vector_bound(
-                minus(b),
-                (self.gap(ta, sa), self.gap(tb, sb)),
-                h,
-            ));
+            best = best.min(vector_bound(minus(b), ends, h));
+        }
+        // Where the piece may still be cut (its bound above `fine`) and the chord term,
+        // not the ends, holds the bound up (the curves agree but their parameters do not
+        // run in proportion): a cubic correspondence that also matches the nearest's
+        // slope at each end, whose miss is third order in `h` where the linear one's is
+        // second.
+        if best > self.fine && best > 2.0 * ends.0.hi.max(ends.1.hi) {
+            if let Some(b) = self.hermite((ta, sa), (tb, sb)) {
+                best = best.min(vector_bound(minus(b), ends, h));
+            }
         }
         best
+    }
+}
+
+impl CurveCurve<'_> {
+    /// `ds/dt` of the nearest point `s` of `b` to `a(t)`, from `(a(t) - b(s)) . b'(s) = 0`:
+    /// `a' . b' / (|b'|^2 + (b - a) . b'')`. Only a guide for [`CurveCurve::hermite`], so
+    /// plain floating point; `None` where it is not finite.
+    fn slope(&self, t: f64, s: f64) -> Option<f64> {
+        let a = self.a.jet::<1>(t, Approach::Above);
+        let b = self.b.jet::<2>(s, Approach::Above);
+        let den = b.d[0].dot(b.d[0]) + (b.point - a.point).dot(b.d[1]);
+        let m = a.d[0].dot(b.d[0]) / den;
+        m.is_finite().then_some(m)
+    }
+
+    /// The nearest parameter of `b` to `a(t)` from the guess `s`: two Newton steps on
+    /// `(b(s) - a(t)) . b'(s) = 0` in floating point, kept in `b`'s range. A guide only
+    /// (a seed of the certified inner search); `None` where a step is not finite.
+    fn foot(&self, t: f64, mut s: f64) -> Option<f64> {
+        let p = self.a.point(t);
+        for _ in 0..2 {
+            let b = self.b.jet::<2>(s, Approach::Above);
+            let e = b.point - p;
+            let step = e.dot(b.d[0]) / (b.d[0].dot(b.d[0]) + e.dot(b.d[1]));
+            s = (s - step).clamp(self.b_range.0, self.b_range.1);
+            if !s.is_finite() {
+                return None;
+            }
+        }
+        Some(s)
+    }
+
+    /// `b(s(t))` over `[ta, tb]` as jets in `t`, for the cubic Hermite correspondence `s`
+    /// with `s(ta) = sa`, `s(tb) = sb` and the nearest's slopes at both ends. The cubic's
+    /// value and derivatives are enclosed by the hulls of its Bernstein coefficients and
+    /// their differences, in interval arithmetic, so `s` passes through `sa` and `sb`
+    /// exactly. `None` where a slope is not finite, or the enclosure of `s` leaves `b`'s
+    /// range or holds a knot of `b`.
+    fn hermite(&self, (ta, sa): (f64, f64), (tb, sb): (f64, f64)) -> Option<[Jet2; 3]> {
+        let h = Ivl::from(tb) - Ivl::from(ta);
+        let (ma, mb) = (self.slope(ta, sa)?, self.slope(tb, sb)?);
+        let (two, three, six) = (Ivl::from(2.0), Ivl::from(3.0), Ivl::from(6.0));
+        let c0 = Ivl::from(sa);
+        let c3 = Ivl::from(sb);
+        let c1 = c0 + Ivl::from(ma) * h / three;
+        let c2 = c3 - Ivl::from(mb) * h / three;
+        let f = c0.hull(c1).hull(c2).hull(c3);
+        let d1 = ((c1 - c0) * three)
+            .hull((c2 - c1) * three)
+            .hull((c3 - c2) * three)
+            / h;
+        let d2 = ((c2 - c1 * two + c0) * six).hull((c3 - c2 * two + c1) * six) / (h * h);
+        if !(f.is_finite() && d1.is_finite() && d2.is_finite())
+            || f.lo < self.b_range.0
+            || f.hi > self.b_range.1
+            || self.b_knots.iter().any(|&k| k > f.lo && k < f.hi)
+        {
+            return None;
+        }
+        let bj = self.b.jet_over::<Ivl, 2>(f, Approach::Above);
+        let (p, b1, b2) = (ivl3(bj.point), ivl3v(bj.d[0]), ivl3v(bj.d[1]));
+        let d1s = sq(d1);
+        Some([0, 1, 2].map(|i| Jet2::new(p[i], b1[i] * d1, b2[i] * d1s + b1[i] * d2)))
     }
 }
 
@@ -1750,6 +1873,7 @@ pub fn curve_curve_gap(
         b_range,
         b_knots: knots3(b),
         width: aim.inner(scale),
+        fine: aim.fine(),
     };
     distance(search(
         &field,
