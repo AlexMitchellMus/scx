@@ -1,14 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! Blends of both convexities whose rails cross before their corner (research 80
-//! "`BL35j` as built"), refused by that cause.
+//! "`BL35j` as built"): rounds refused by that cause, chamfers built as the pin's Mixed
+//! corner (research 80 "`BL65` as built").
 //!
 //! The tangent peg: a bar 40 × 16 × 10 joined with a cylinder `R = 8` about `(40, 8)`,
 //! 20 high, so the bar's front face `y = 0` runs tangent into the cylinder along `x = 40`.
 //! The front top edge (convex) and the concave arc where the bar's top meets the cylinder
 //! both leave `V = (40, 0, 10)` along `-x`: the top closes to a cusp at `V`, and blends of
 //! size `d` on the two edges have rails on the top, `y = d` and the circle of radius `8 + d`,
-//! that cross at `X = (40 - sqrt(32 d), d, 10)`, before `V`. That corner is refused as
-//! [`InsertError::RailsCross`] naming both edges, for chamfers and rounds alike.
+//! that cross at `X = (40 - sqrt(32 d), d, 10)`, before `V`. For rounds that corner is
+//! refused as [`InsertError::RailsCross`] naming both edges. For chamfers it is built
+//! (row `BL65`): two Coons faces on the corner's closed-form vertices, Sampled
+//! (`Owed::MixedCorner`).
 
 #![allow(
     clippy::unwrap_used,
@@ -17,11 +20,14 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_num::budget::Stop;
+use scx_check::{Class, Contacts, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -89,8 +95,18 @@ fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Blended, InsertError> {
     blend(body, asks, &mut cx)
 }
 
+fn asks_of(body: &Brep, size: Size, section: Section) -> [BlendAsk; 1] {
+    let front = edge_at(body, Point3::new(20.0, 0.0, 10.0));
+    let arc = edge_at(body, Point3::new(32.0, 8.0, 10.0));
+    [BlendAsk {
+        edges: vec![front, arc],
+        size,
+        section,
+    }]
+}
+
 #[test]
-fn the_peg_s_front_edge_and_concave_arc_together_are_refused_as_crossing_rails() {
+fn the_peg_s_front_edge_and_concave_arc_rounded_together_are_refused_as_crossing_rails() {
     let body = peg();
     let front = edge_at(&body, Point3::new(20.0, 0.0, 10.0));
     let arc = edge_at(&body, Point3::new(32.0, 8.0, 10.0));
@@ -104,10 +120,6 @@ fn the_peg_s_front_edge_and_concave_arc_together_are_refused_as_crossing_rails()
     for (size, section) in [
         (Size::Radius(mm(2.0)), Section::Circle),
         (Size::Radius(mm(5.0)), Section::Circle),
-        (
-            Size::Chamfer(scx_blend::Chamfer::Equal(mm(2.0))),
-            Section::Chord,
-        ),
     ] {
         let err = run(&body, &asks(size, section)).unwrap_err();
         let InsertError::RailsCross { edges, .. } = err.clone() else {
@@ -117,5 +129,81 @@ fn the_peg_s_front_edge_and_concave_arc_together_are_refused_as_crossing_rails()
         assert_eq!(err.name(), "blend_rails_cross");
         assert_eq!(err.kind(), ErrorKind::Unsupported);
         assert_eq!(err.row(), None);
+    }
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn has_vertex(b: &Brep, q: Point3) -> bool {
+    b.vertices().any(|x| (x.point() - q).length() < 1e-9)
+}
+
+/// The chamfered corner (row `BL65`; until it, refused as crossing rails like the rounds):
+/// built twice to the same bytes, a solid that passes the contract, with the corner's six
+/// vertices at their closed forms (research 80 "`BL35j` as built") and its new edges
+/// Sampled, owed the Mixed corner's proof.
+///
+/// The volume is bounded independently: away from the box `[X_x - d, 40] x [-d, d] x
+/// [10 - d, 10 + d]` the body is the peg less the front chamfer's prism (`d²/2` a unit of
+/// length) and with the concave chamfer's half turn (Pappus: area `d²/2` about a centroid
+/// `8 + d/3` from the axis), each in closed form (outside the box the two sweeps are
+/// disjoint and untrimmed, and the corner's faces lie inside it), so the volume is that
+/// within the box's volume.
+#[test]
+fn the_peg_s_front_edge_and_concave_arc_chamfered_together_are_built_as_a_mixed_corner() {
+    let body = peg();
+    for d in [2.0_f64, 5.0] {
+        let asks = asks_of(&body, Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+        let a = run(&body, &asks).unwrap().done.body;
+        let b = run(&body, &asks).unwrap().done.body;
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let report = scx_check::check(&a, &mut cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "d = {d}: {report:?}");
+        scx_check::contract(&a, &mut cx, Contacts::Refused).unwrap();
+        assert_eq!(
+            scx_record::encode(&a).unwrap(),
+            scx_record::encode(&b).unwrap()
+        );
+        let x = 40.0 - (32.0 * d).sqrt();
+        for p in [
+            Point3::new(x, d, 10.0),
+            Point3::new(40.0 - (16.0 * d + d * d).sqrt(), 0.0, 10.0 - d),
+            Point3::new(40.0, 0.0, 10.0 - d),
+            Point3::new(40.0, 0.0, 10.0),
+            Point3::new(40.0, 0.0, 10.0 + d),
+            Point3::new(40.0 - (16.0 * d - d * d).sqrt(), d, 10.0 + d),
+        ] {
+            assert!(has_vertex(&a, p), "d = {d}: no vertex at {p:?}");
+        }
+        let owed: Vec<_> = sampled_warnings(&a).into_iter().map(|w| w.kind).collect();
+        assert!(!owed.is_empty());
+        assert!(
+            owed.iter().all(|k| *k
+                == WarningKind::Sampled {
+                    owed: Owed::MixedCorner
+                }),
+            "{owed:?}"
+        );
+        let pi = core::f64::consts::PI;
+        let peg = 40.0 * 16.0 * 10.0 + 960.0 * pi;
+        let swept = peg - 40.0 * d * d / 2.0 + pi * (8.0 + d / 3.0) * d * d / 2.0;
+        let boxed = (40.0 - (x - d)) * (2.0 * d) * (2.0 * d);
+        let got = vol(&a);
+        assert!(
+            (got - swept).abs() <= boxed,
+            "d = {d}: volume {got}, {swept} within {boxed}"
+        );
     }
 }
