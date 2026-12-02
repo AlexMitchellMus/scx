@@ -9,7 +9,7 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{Screw, Turn, Walls, cylinder, revolve, screw, sphere};
+use scx_make::{Screw, ScrewAxis, Turn, Walls, cylinder, revolve, screw, sphere};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -192,7 +192,9 @@ fn coil_cut(arc: bool, twin: bool) -> (f64, (usize, usize, usize)) {
         law: vec![],
         walls: Walls::Joined,
     };
-    let coil = screw(&section, &f, &motion, &doc).unwrap().body;
+    let coil = screw(&section, &f, ScrewAxis::of(&f), &motion, &doc)
+        .unwrap()
+        .body;
     let r = run(&stock, &coil, BooleanOp::Subtract);
     valid(&format!("twin {twin}"), &r);
     assert_eq!(solids(&r), 1, "twin {twin}");

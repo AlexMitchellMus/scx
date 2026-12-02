@@ -391,9 +391,23 @@ pub enum PatchRefusal {
         /// The curve.
         curve: usize,
     },
-    /// The tangent across a held curve would turn back over its face (the pin's `scale`).
+    /// The tangent across a held curve would turn back over its face (the pin's `scale`), or
+    /// a cross curve of a network turns back over the face of the held curve it meets (the
+    /// pin's "turns back over the face"; the cross curve).
     TurnsBack {
         /// The curve.
+        curve: usize,
+    },
+    /// A cross curve of a network does not leave the face of the held curve it meets tangent
+    /// to it, within 0.0175 rad (the pin's "must leave the face tangent to it").
+    CrossNotTangent {
+        /// The cross curve.
+        curve: usize,
+    },
+    /// A cross curve of a network meets a G2 held curve with a normal curvature not within 2%
+    /// of the face's (or of `1 / size`) (the pin's "must follow the face's curvature").
+    CrossCurvature {
+        /// The cross curve.
         curve: usize,
     },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
@@ -498,6 +512,8 @@ impl PatchError {
             Self::Refused(PatchRefusal::NotOpen { .. }) => "patch_held_not_open",
             Self::Refused(PatchRefusal::OffFace { .. }) => "patch_held_off_face",
             Self::Refused(PatchRefusal::TurnsBack { .. }) => "patch_held_turns_back",
+            Self::Refused(PatchRefusal::CrossNotTangent { .. }) => "patch_cross_not_tangent",
+            Self::Refused(PatchRefusal::CrossCurvature { .. }) => "patch_cross_curvature",
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
@@ -559,7 +575,8 @@ const fn defect(why: &'static str) -> PatchError {
 pub use across::{AcrossFace, HeldLoftFaces, loft_curves_across};
 pub use coons::{coons, coons_chamfer};
 pub use gordon::{
-    GordonFaces, GordonFit, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon, loft_curves,
+    GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
+    gordon_across, loft_curves,
 };
 pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
 
