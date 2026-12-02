@@ -35,9 +35,19 @@
 //! solidcore#3353): every thin feature is taken off together, before one offset of what is
 //! left, never one shell per feature. The pin finds features across convex edges and
 //! takes one off where its room test shows no cavity (a test that proves a cavity, not its
-//! absence); here the width proves there is none. Not built (research 80 `OF13 as built`):
-//! features on curved bases or on an open face, faces of other kinds (a dome), outward
-//! shells (an outward wall never fills a convex feature).
+//! absence); here the width proves there is none.
+//!
+//! **Dome** (research 80 `PM1-3ac`, the pin's #23036, solidcore `thin_features.rs`
+//! `Reached`): a feature of one sphere face holding its material inside, its centre on the
+//! base's inner side, is thin when its radius `R` is at most the wall. Every point `p` of
+//! it lies in the ball; the ray from the centre through `p` rises away from the base (the
+//! centre is on or below it), so it leaves the ball through the face itself, at most `R`
+//! from `p`. The pin takes such a single face whose rim is all creases where its inset
+//! collapses; the radius is that collapse, certified.
+//!
+//! Not built (research 80 `OF13 as built`): features on curved bases or on an open face,
+//! faces of other kinds (a dome of several faces, a torus), outward shells (an outward wall
+//! never fills a convex feature).
 
 use std::collections::BTreeSet;
 
@@ -138,15 +148,30 @@ fn feature(
         }
     };
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
+    // A dome's radius: the feature one sphere face holding its material inside, its centre
+    // on the base's inner side.
+    let mut dome: Option<f64> = None;
     for &f in &found {
         let face = body.face(f)?;
         match face.surface() {
             Surface::Plane(pl) => across(pl.frame().z().as_vec()),
             Surface::Cylinder(c) => across(n.cross(c.frame().z().as_vec())),
             Surface::Cone(c) => across(n.cross(c.frame().z().as_vec())),
+            Surface::Sphere(s) if found.len() == 1 => {
+                let c = s.frame().origin();
+                if n.dot(c - o) > tol || !holds_inside(face, s) {
+                    return None;
+                }
+                dome = Some(s.radius().mm());
+            }
             _ => return None,
         }
         edges.extend(face.uses().map(|u| u.edge().id()));
+    }
+    // A dome is thin by its radius alone (module docs); its edges' extents are not read (its
+    // seam's circle reaches below the base).
+    if let Some(r) = dome {
+        return (r <= -t.mm() + tol).then(|| found.into_iter().collect());
     }
     // Every edge's extent along each direction, and on the base's outer side.
     let mut lo = vec![f64::INFINITY; dirs.len()];
@@ -238,6 +263,20 @@ pub(crate) fn shell_without_pins(
     match by_boolean(body, &other, opened, thickness.mm(), work, cx) {
         Ok(done) => Ok(Some(done)),
         Err(e) => kept(e),
+    }
+}
+
+/// Whether the sphere face `face` (on `s`) holds its material inside the sphere: its solid
+/// side is the one the sphere's normal points away from, where that normal points out of
+/// the centre, or the other way round.
+fn holds_inside(face: Face<'_>, s: &scx_surface::Sphere) -> bool {
+    let uv = scx_num::vector2d::Point2::new(0.0, 0.5);
+    let out = s.normal(uv).as_vec().dot(s.point(uv) - s.frame().origin()) > 0.0;
+    let solid = |side| face.shell(side).region().is_solid();
+    match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => out,
+        (true, false) => !out,
+        _ => false,
     }
 }
 
