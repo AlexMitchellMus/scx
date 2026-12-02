@@ -47,7 +47,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment, join_circle_arcs};
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_testkit::analytic::Frame as TruthFrame;
 use scx_testkit::bodies::check::{Tolerance, violations};
@@ -1049,12 +1049,12 @@ fn a_turn_just_short_of_whole_stays_open() {
     );
 }
 
-/// Pin #18538 (#18537): a profile circle drawn as two half arcs, joined by
-/// [`join_circle_arcs`] as the pin's `join_profile_arcs` joins a profile before its
-/// revolve, revolves into the same one wall as the circle drawn whole, so later rounds see
-/// one face; unjoined, each half keeps its own wall (`revolve` gives one wall per segment).
-/// Truth: the torus of radii 20 and 5 by Pappus, `2 pi^2 R r^2` and `4 pi^2 R r`, either
-/// way.
+/// Pin #18538 (#18537): a profile circle drawn as two half arcs revolves into the same one
+/// wall as the circle drawn whole, so later rounds see one face (the pin's Revolve joins a
+/// profile's arcs with `join_profile_arcs` by default; `revolve` always does), and both
+/// halves name that wall. A half turn joins them too. Truth: the torus of radii 20 and 5
+/// by Pappus, `2 pi^2 R r^2` and `4 pi^2 R r`, and half of each for the half turn plus its
+/// two caps.
 #[test]
 fn a_circle_in_two_arcs_revolves_into_the_circles_one_wall() {
     let (c, r, big) = ([20.0, 0.0], 5.0, 20.0);
@@ -1064,12 +1064,17 @@ fn a_circle_in_two_arcs_revolves_into_the_circles_one_wall() {
     ];
     let whole = revolved(&[vec![circle(c, r)]], &plain(), Turn::Full);
     let halves: Vec<Segment> = halves.iter().map(segment).collect();
-    let joined = Region::new(join_circle_arcs(&halves, true), vec![], doc().resolution()).unwrap();
-    let joined = revolve(&joined, &plain(), Turn::Full, &doc()).unwrap();
-    let apart = Region::new(halves, vec![], doc().resolution()).unwrap();
-    let apart = revolve(&apart, &plain(), Turn::Full, &doc()).unwrap();
+    let region = Region::new(halves, vec![], doc().resolution()).unwrap();
+    let joined = revolve(&region, &plain(), Turn::Full, &doc()).unwrap();
+    let half = Turn::Partial { from: 0.0, to: PI };
+    let half = revolve(&region, &plain(), half, &doc()).unwrap();
     let (v, a) = (2.0 * PI * PI * big * r * r, 4.0 * PI * PI * big * r);
-    for (m, name) in [(&whole, "whole"), (&joined, "joined"), (&apart, "apart")] {
+    let cap = PI * r * r;
+    for (m, name, v, a) in [
+        (&whole, "whole", v, a),
+        (&joined, "joined", v, a),
+        (&half, "half", 0.5 * v, 0.5 * a + 2.0 * cap),
+    ] {
         let got = measure(&m.body, Point3::ORIGIN);
         assert!(
             (got.volume - v).abs() < 1e-9 * v,
@@ -1084,5 +1089,11 @@ fn a_circle_in_two_arcs_revolves_into_the_circles_one_wall() {
     }
     assert_eq!(whole.body.faces().len(), 1);
     assert_eq!(joined.body.faces().len(), 1);
-    assert_eq!(apart.body.faces().len(), 2);
+    assert_eq!(half.body.faces().len(), 3);
+    let [w] = joined.faces.walls.as_slice() else {
+        panic!("one loop: {:?}", joined.faces.walls)
+    };
+    assert_eq!(w.len(), 2);
+    assert_eq!(w[0], w[1]);
+    assert!(matches!(w[0], scx_make::Wall::Face(_)), "{w:?}");
 }
