@@ -17005,7 +17005,7 @@ line moves.
   (now declined at the gate). They need the mixed crease (a second chain's room) on top of
   this.
 - The four pin-refused 18823 "bands overlap" rows stay refused.
-- round-slot#25's `trace_past` stall, the 851 mitre (arc-and-upright) and ball
+- round-slot#25's `trace_past` stall (now declined before the trace, row `BL63c-cost`), the 851 mitre (arc-and-upright) and ball
   (three-edges) corners, 12342 r5: as BL63b left them.
 - Certifying the sheet's bound (the Owed).
 - The pin's wall time on the chamfer-slot row: not measured (below).
@@ -17017,7 +17017,8 @@ the measured error, so the sheet's knots are not a fixed function of the chain. 
 gate on `Off` + `NotLine` + one convex chain, after every other path. For: no row that
 builds or refuses otherwise pays anything, and the two-chain window rows decline before
 the past plan (their cost back to main's). Against: a one-chain row that refuses later
-still pays the past plan and the sampling. (3) A loft per round, the off read cheaply,
+still pays the past plan and the sampling (round-slot#25 paid 266e9 instructions in a
+stalled trace; `BL63c-cost` declines it before the plan). (3) A loft per round, the off read cheaply,
 not one loft from predicted stations. Tried: predicting each middle from the cubic
 through the four stations about it and halving where the prediction misses, lofting
 once at the end (sheet 0.45 s against 3.6 s, 113 to 132 stations at a prediction bound
@@ -17048,6 +17049,43 @@ nextest on those crates (1473 tests), scx-difftest nextest (579 passed), `xtask 
 `own`), `scx-surface/src/surface.rs` (`distances_within`), `scx-num/src/cert.rs`
 (`Owed::CreaseTrim`), `scx-record/src/body.rs` (tag 33). Pin:
 `fillet_executive/session/trim_at_creases.rs` (`trim_sheet_into`).
+
+## BL63c-cost as built (12-02)
+
+**What.** BL63c made `round-slot-back-wall-across-a-rounded-groove-r0-9` cost 266e9
+`instructions:u` against 0.110e9 before (822a0ec8), with no change of outcome (#13 built,
+#25 unsupported). Cause: #25 passes BL63c's gate (one convex chain, `Off`, `NotLine`), so
+`plan_past` runs `trace_past` on its chain [E27, E23, E14] past face 7 (the groove's
+round). The march stalls on edge 23 at t = -0.3556 after the whole span budget
+(`MAX_SPANS`, 65,536 spans, last step 7.3e-12): a ball of 0.9 nearly fills the groove's
+round of 1, and its centre runs on an ellipse 0.2 across. The hot work is the rail
+series' certification during the march; `crease_trim` itself never runs (the plan fails).
+
+**Fix.** A typed decline before the past plan (`insert::along_every_link`):
+`off_not_line` now also needs the `Off` overflow's face to be a face of every link of
+the chain. In 18823-chamfer-slot#3 the face run off (16) is a face of all three links
+[E35, E25, E29]; in round-slot#25 face 7 is the middle link's only (E27 on faces 8/13,
+E23 on 7/13, E14 on 4/13). Where the face is one link's only, the other links' rails stay
+on their own faces and at each join a section on the continued support meets one on
+another surface. This is the trim's scope, decided on the topology, not a proof that such
+a plan fails; a row that needs the trim on such a chain would widen it with a cheap
+bound on the trace instead.
+
+**Counts.** `instructions:u` on the performance cores, filtered rows, eb19a0dd (BL63c)
+then branch: round-slot r0-9 266e9 / 0.1119e9 (822a0ec8: 0.110e9); 18823 chamfer-slot
+26.18e9 / 25.24e9 (built, BL63c's own cost); 3655-chamfer-edge-order-box 0.844e9 /
+0.844e9; 15858-round-spline-loft-equal-sections-rim 3.254e9 / 3.256e9;
+851-fillet-arc-and-upright 1.045e9 / 3.30e9, and 3.31e9 on main without this change (a
+change on main after BL63c; the row never reaches the trim). All of `t_fillets` and
+`t_blend_replay`, thread CPU time per row at 822a0ec8, eb19a0dd and branch: only
+round-slot#25 (0.002 s / 50.1 s / 0.002 s) and 18823#3 (0.003 s / 3.6 s / 4.1 s, built)
+move beyond load noise; no `blend_replay` row reaches the trim.
+
+**Checks.** `cargo fmt`, clippy `-D warnings --all-targets` (scx-blend, scx-surface),
+nextest on those crates (1035 passed), fillets and blend_replay difftests blessed with no
+change to either count file (18823#3 stays `built sampled owed=CreaseTrim`,
+V = 4961.569335).
+
 ## BL22b as built (12-02)
 
 **Built: three chamfers of both convexities mitred at a vertex** (solidcore #23152, the pin's #23136 mitre, traced in "PM1-3cbd as built"). One pass, in the BL22 apex builder; no face is added, and no new Owed tag (the corner is planes in closed form, Certified as BL22's).
