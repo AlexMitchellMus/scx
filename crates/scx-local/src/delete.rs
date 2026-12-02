@@ -833,6 +833,12 @@ fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, Lo
         for u in face.uses() {
             let e = u.record().edge;
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            // A pole (a collapsed edge only the gone faces use) goes with them.
+            if matches!(edge.shape(), EdgeShape::Collapsed)
+                && edge.fins().all(|f| gone.contains(&f.face))
+            {
+                continue;
+            }
             if edge.fins().count() != 2 {
                 return Err(DeleteUnsupported::NonManifold { edge: e }.into());
             }

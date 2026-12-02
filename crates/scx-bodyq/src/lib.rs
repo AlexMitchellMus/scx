@@ -63,8 +63,9 @@
 //! aperture of a ray, sorted by (depth, id), as [`pick_at`] does for points.
 //!
 //! **One surface** (research 74 §46). [`faces_on_one_surface`] grows a set of faces across the
-//! edges where the faces are proved to lie on one surface (equal, or planes within the
-//! resolution by `scx_surface::plane_bound`, ST5's proof), with the reason each other edge
+//! edges where the faces are proved to lie on one surface (equal; planes within the
+//! resolution by `scx_surface::plane_bound`, ST5's proof; other pairs by the drop grid,
+//! [`face_covers`], Sampled), with the reason each other edge
 //! stopped it; every face grown is also proved on its seed's surface (research 74 §49), so a
 //! chain of planes that drifts is not grown through.
 //!
@@ -152,7 +153,9 @@ pub use joint::{
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
-pub use one_surface::{NotCrossed, NotOneSurface, OneSurface, Stopped, faces_on_one_surface};
+pub use one_surface::{
+    NotCrossed, NotOneSurface, OneSurface, Stopped, face_covers, faces_on_one_surface,
+};
 pub use pick::{RayPicked, pick};
 pub use pick_at::{Picked, pick_at};
 pub use project::{OnFace, STEPS, project_curve_onto_body};

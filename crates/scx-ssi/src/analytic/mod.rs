@@ -41,6 +41,7 @@
 //! | cone | an ellipse, a circle, a parabola (the plane parallel to a generator), the branch of a hyperbola on the nappe (steeper), two generators or one tangent generator, the apex, or empty | a conic too long for its precision and not within the tolerance of a parabola |
 //! | sphere | a circle or a touch point, or empty | never |
 //! | torus | one or two circles across the axis, a touch point on the tube's outside, two meridian circles along it, two Villarceau circles (the plane through the centre tangent to the tube twice, the two branch points), or empty | every other plane (a spiric section), and a Villarceau plane on part of the tube |
+//! | procedural extrusion | coincident when certified in the plane over its whole extent (the pin's `plane_patch` certificate, `extruded.rs`, row `PT64c`), or empty | every extrusion not certified in the plane, and one only partly in it |
 //!
 //! A section within the tolerance of a simpler one is that one: a cylinder or cone cut
 //! nearly square to its axis is a circle when every point of the true ellipse lies within
@@ -106,6 +107,7 @@
 
 mod clip;
 mod coaxial;
+mod extruded;
 mod nodal;
 mod overlap;
 mod quadric;
