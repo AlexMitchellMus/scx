@@ -16181,7 +16181,7 @@ scx-difftest after the final merge of main: 574 passed, 1 skipped. scx-blend onl
 (`trim_sheet_into`, for the Open).
 ## PM1-2 as built (12-02)
 
-**What.** The comparison pin moves from solidcore 0cd414fdb7 to 3f041184c1 (`solidcore/` tree 003d517269, public mirror commit 2d12a03a74), the same edits as PM1-1: the recorder's and the bench's path dependencies and build scripts, the difftest's `PIN`, and the CI pin script now name the read-only worktree `<parent>/sc-wt/scx-pin-3f041184c1`. Case inputs stay where main reads them until QK17's re-sync. Every record was re-recorded with `--all`; none was edited by hand.
+**What.** The comparison pin moves from solidcore 0cd414fdb7 to 3f041184c1 (`solidcore/` tree 003d517269, public mirror commit 2d12a03a74), the same edits as PM1-1: the recorder's and the bench's path dependencies and build scripts, the difftest's `PIN`, and the CI pin script now name the read-only worktree `<parent>/sc-wt/scx-pin-3f041184c1`. After main's QK17 merge, `cargo xtask sync-pin-cases` at the new pin copies no changed input (the replayed boolean and fillet cases did not change in this range), so only the copied inputs' `NOTICE` names the new commit. Every record was re-recorded with `--all` after the last merge of main; none was edited by hand. The recorder's encoder for `t_offset_replay` gets one match arm for `Land::Sampled`, which main added without it: only scx's side lands Sampled, so the pin's arm is unreachable.
 
 **What the pin's answers did (records, 0cd414fdb7 -> 3f041184c1).** Twenty answers moved, each in one volume or area, all within the comparison tolerance; no outcome or category moved, so the count files are unchanged.
 Each cause was found by recording the moved modules at intermediate pin commits:
@@ -16199,8 +16199,10 @@ Every other record changed its header only. No pin answer got worse against trut
 - (e) items: #22623 (batch face deletion) is n/a: scx removes a face from its arena with its fins in time proportional to its edges, with no list kept per shell to compact. #22832 (a keep-feature crease skipped) and #22969 (the Gn section certificate's incremental truncation) have no counterpart in scx-blend (no keep-feature pass, no series certificate). #23051 (parallel level-by-level union) is n/a: scx has no many-body union.
 - (b) features, port rows to staff: #22066 (the direction faces run along, and into a face from its edge), #18650 (sheet-metal corner: butt, partial or full overlap). #15947 (dogbone), #12261 (finger joint) and #21723 (cell grid) are application features over existing kernel calls.
 
-**Corpus waiting for the re-sync (QK17).** #22957 adds `shell/22784-shell-closed-square-pad-turned-45-off-centre` and `shell/22784-shell-closed-square-pad-turned-a-quarter-turn` (a `.json` and a `.bodies.json.gz` each).
+**Corpus.** Nothing waits: #22957 adds `shell/22784-shell-closed-square-pad-turned-45-off-centre` and `shell/22784-shell-closed-square-pad-turned-a-quarter-turn`, but no difftest replays shell cases, so the copy does not take them; they are the regression cases for PM1-2c's #22957 port.
 
 **Checks.** fmt clean; clippy `-D warnings` on scx-make and scx-sheetmetal (tests) clean; nextest of the two new tests and scx-make `screw` (13 passed); the recorder's nextest 15 passed; `xtask lint` passed; the full scx-difftest after the merge of main: 572 passed, 1 skipped (the ignored `wide_fillets_corpus_transformed`).
+
+**Fix map (12-02 port rule).** `pin fix -> scx place (status)`: #22653 `Seg::area_term` -> `scx-sheetmetal` `Seg::area_term` (already right: the arc is read about its centre, so it never had the far-origin bound); #22619 screw turn bound -> `scx-make` `screw` (already right: no turn bound); #22634 -> not applicable (application). The other 28 fixes map when PM1-2b and PM1-2c port them, each as-is in scx's module for that logic, Sampled where the math is uncertified.
 
 **Open.** PM1-2b and PM1-2c above; the port rows for #22066 and #18650.
