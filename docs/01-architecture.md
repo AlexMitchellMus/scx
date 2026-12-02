@@ -129,7 +129,7 @@ edge, because the face draft lives in `scx-local`.
 
 ### 1.2 Helper crates
 
-These are not core.
+These are not core. The feature families among them (07 §10, research 89) depend on core crates only, never on each other; research 89 lists the planned ports FC1 to FC12.
 
 | Crate | Purpose | Depends on |
 |---|---|---|
@@ -140,9 +140,12 @@ These are not core.
 | `scx-surfacing` | surfacing features: fair, fill and bridge | make, local, repair, stitch, nurbs-surface, check |
 | `scx-paths` | path features: space and point paths, path sweeps, helix, projection onto a face | make, boolean, mesh, bodyq, check |
 | `scx-drawing` | drawing features: hatch line families clipped to a region, paper strokes cut around crossings | planar |
+| `scx-cellgrid` | **planned** (FC5): cell grids, Voronoi, snapped and lattice cells; today's rectangular grids are in `scx-planar` | planar |
+| `scx-cams` | **planned** (FC2): radial lift cams and the exact roller-follower profile | num, planar |
+| `scx-threads` | **planned** (FC9): modelled and cosmetic threads | make, boolean, check |
 | `scx-frames` | structural frame members, gussets, end trims, tube copes, section corners | make |
 | `scx-weld` | weld symbols, and bead bodies laid along joints | blend |
-| `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (later tab and slot, other joints) | boolean, make, bodyq, mass, check |
+| `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (planned FC1: tab and slot, plate contact, machinability) | boolean, make, bodyq, mass, check |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |

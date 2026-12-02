@@ -6386,3 +6386,15 @@ Branch `pt1200`. Placement ruled 12-02 (Brett: family crates, plan R1â€“R3 and Â
 | Finger joint, parallel and apart | 7.6M |
 
 No existing path changes: no other crate is touched. The costs were re-measured after the move to `scx-fabrication`'s own frame; see the table.
+
+## FS1 as built (12-02)
+
+Branch `fs1`. The owner's feature-crate plan (R1 to R4, research 89): `scx-features` is split into family crates by `git mv`, and `scx-weld-features` is `scx-weld` again.
+
+- `scx-prismatic`: cut, hole, pocket, extrude-cut, extrude to next, side, pattern. Header `SCXF` and its codes kept, so its bytes are unchanged; codes 1, 2 and 7 to 11 retired.
+- `scx-gears`: toothed, shaft spline, spline record, under the new header `SCXG`. The shaft spline subtracts through `scx-boolean` itself (causes `Make`, `Boolean`, `Misses`; kinds and names unchanged).
+- `scx-plastic`: emboss, wrap, lip (PT27, PT38). `scx-surfacing`: fair, fill, bridge (PT31, PT32, PT37). `scx-paths`: space and point paths, path sweep, helix, project (PT41).
+- `scx-drawing`: `line_family` and `paper_gaps` from `scx-planar`. `cell_grid` stays in `scx-planar` (it uses planar's crate-private `Region::proved` and certified contact; open on FC5).
+- `layers.txt [family]` lists the nine families. `cargo xtask layers` refuses an edge between two families and a record header owned twice.
+
+No result changes and no test removed. One expectation changed: `scx-prismatic` `tests/frame.rs` counts 5 owned tags, not 12. The pin ledger's targets and the PT homes above follow the moves. Cost: build-only (no algorithm changed). Nothing outside the crates' own tests stored `scx-features` records.
