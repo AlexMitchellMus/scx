@@ -330,11 +330,18 @@ pub enum Owed {
     /// between the surface's and the face's normals (and on their normal curvatures across)
     /// along the whole edge.
     BoundaryContinuity,
+    /// A surface's closure, periodicity and continuity across its own knot lines (row `PT70`,
+    /// the pin's `surface::surface` `base_is_closed`, `is_periodic` and
+    /// `calculate_continuities`, `scx_nurbs_surface::closure`): read at six iso lines across
+    /// the seam and up to five across each knot line, so a gap or crease between them is not
+    /// seen. Owed: a certified bound on the gap and the normal angle across the whole seam or
+    /// knot line.
+    SurfaceClosure,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -359,6 +366,7 @@ impl Owed {
         Self::SurfaceCover,
         Self::HelixTilt,
         Self::BoundaryContinuity,
+        Self::SurfaceClosure,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -389,6 +397,7 @@ impl Owed {
             Self::SurfaceCover => "SurfaceCover",
             Self::HelixTilt => "HelixTilt",
             Self::BoundaryContinuity => "BoundaryContinuity",
+            Self::SurfaceClosure => "SurfaceClosure",
         }
     }
 
@@ -426,6 +435,7 @@ impl Owed {
             Self::SurfaceCover => "surface::surface::p3::Surface::cover_coincident_surface_inner",
             Self::HelixTilt => "sweep::screw::screw_sweep_with (kernel helix::helix_profile)",
             Self::BoundaryContinuity => "network::network_surface",
+            Self::SurfaceClosure => "surface::surface::base_is_closed",
         }
     }
 }

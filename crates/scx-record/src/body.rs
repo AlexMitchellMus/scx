@@ -183,6 +183,7 @@ tags! {
         SurfaceCover = 26, "surface_cover";
         HelixTilt = 30, "helix_tilt";
         BoundaryContinuity = 32, "boundary_continuity";
+        SurfaceClosure = 40, "surface_closure";
     }
 }
 
@@ -365,6 +366,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::TraceContraction => OwedKind::TraceContraction,
                 Owed::ProjectFit => OwedKind::ProjectFit,
                 Owed::BoundaryContinuity => OwedKind::BoundaryContinuity,
+                Owed::SurfaceClosure => OwedKind::SurfaceClosure,
             });
         }
     }
@@ -604,6 +606,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::TraceContraction => Owed::TraceContraction,
                 OwedKind::ProjectFit => Owed::ProjectFit,
                 OwedKind::BoundaryContinuity => Owed::BoundaryContinuity,
+                OwedKind::SurfaceClosure => Owed::SurfaceClosure,
             },
         },
     };
