@@ -51,11 +51,13 @@
 //! is not run (research 78 R11). The input is read only, so a refusal leaves it as it was.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -64,7 +66,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_planar::{PlanarError, Region};
 use scx_ssi::SsiError;
@@ -305,6 +307,7 @@ fn replace_core(
         wide: BTreeMap::new(),
         no_wide: false,
         feet: Feet::default(),
+        sampled: Some(Sampled::default()),
     };
     for (face, surface) in with {
         let old = body.face(*face).ok_or(LocalRefusal::NoFace(*face))?;
@@ -332,12 +335,14 @@ fn replace_core(
         }))) if !work.wide.is_empty() => {
             work.wide.clear();
             work.no_wide = true;
+            work.sampled = Some(Sampled::default());
             work.plan()?
         }
         other => other?,
     };
     let calls = work.calls;
     let new = std::mem::take(&mut work.new);
+    let sampled = work.sampled.take().map_or_else(BTreeMap::new, |s| s.edges);
     let mut dropped_from: Vec<FaceId> = Vec::new();
     for &e in &plan.dropped {
         dropped_from.extend(
@@ -375,7 +380,7 @@ fn replace_core(
             curve: curve.clone(),
             interval: *interval,
         };
-        geom.accuracy = None;
+        geom.accuracy = sampled.get(e).map(|&dev| Sampled::record(dev));
     }
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
     // they are fitted (FT6). Every other face's are exact, as before.
@@ -574,6 +579,33 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) no_wide: bool,
     /// The feet found on NURBS curves so far ([`Feet`]).
     pub(crate) feet: Feet,
+    /// Where a loose traced branch may be taken by the pin's sampled span test (the face
+    /// replacement's own sections, `PT16b`), what was so taken; `None` refuses it
+    /// `Uncertified` as before.
+    pub(crate) sampled: Option<Sampled>,
+}
+
+/// The traced branches a replacement took by the pin's sampled span test
+/// ([`general::refit`], `Owed::TracedSpan`), and the edges built on them: each such edge is
+/// recorded Sampled with the branch's sampled deviation.
+#[derive(Default)]
+pub(crate) struct Sampled {
+    /// Each refit branch and its sampled deviation, in mm.
+    curves: Vec<(Arc<NurbsCurve<3>>, f64)>,
+    /// The edges whose new curve is one of `curves`, with its deviation.
+    edges: BTreeMap<EdgeId, f64>,
+}
+
+impl Sampled {
+    /// The record of an edge on a branch taken with deviation `dev`.
+    fn record(dev: f64) -> Arc<Recorded> {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(dev)).unwrap_or(Accuracy::ZERO),
+            basis: Basis::Sampled {
+                owed: Owed::TracedSpan,
+            },
+        })
+    }
 }
 
 /// The geometry the draft is given.
@@ -604,7 +636,8 @@ enum Placing {
 pub(crate) enum Trace {
     /// The surfaces are one where they meet, and no branch leaves the overlap.
     Coincident,
-    /// The branches, each certified, and the isolated points where the surfaces touch.
+    /// The branches, each certified or recorded Sampled ([`Work::sampled`]), and the isolated
+    /// points where the surfaces touch.
     Pieces {
         pieces: Vec<IntersectionCurve>,
         touches: Vec<Point3>,
@@ -1281,7 +1314,9 @@ impl Work<'_, '_> {
 
     /// The general method's section of `sa` and `sb` over their extents, asked for
     /// [`TRACE_ASK`] of the approximation tolerance, every branch held to the whole of it (the
-    /// boolean's bar): a looser branch is [`SsiError::Uncertified`].
+    /// boolean's bar): a looser branch is [`SsiError::Uncertified`], unless this work takes
+    /// [`Sampled`] branches and no surface is continued: then it is refit and taken where the
+    /// pin's sampled span test passes ([`general::refit`]), and recorded in [`Work::sampled`].
     pub(crate) fn trace(
         &mut self,
         (sa, ea): (&Surface, &Extent2d),
@@ -1311,6 +1346,27 @@ impl Work<'_, '_> {
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > within));
             let span = b.curve.domain();
             if loose {
+                // The replacement's own section, with no surface continued: the pin takes
+                // the branch by its sampled span test, as the Boolean does (`BO40`).
+                if let Some(sampled) = self.sampled.as_mut().filter(|_| self.wide.is_empty())
+                    && let Some((fit, _, dev)) = general::refit(
+                        &b.curve,
+                        &b.pcurves,
+                        [sa, sb],
+                        within.mm(),
+                        self.budget,
+                        self.stop,
+                    )?
+                {
+                    let fit = Arc::new(fit);
+                    sampled.curves.push((Arc::clone(&fit), dev));
+                    pieces.push(IntersectionCurve {
+                        span: fit.domain(),
+                        curve: Curve::Nurbs(fit),
+                        contact: b.contact,
+                    });
+                    continue;
+                }
                 let at = b
                     .curve
                     .point(span.min(), Approach::Above)
@@ -1694,6 +1750,11 @@ impl Work<'_, '_> {
                     }
                     return Err(gap(faces).into());
                 };
+                if let (Some(sampled), Curve::Nurbs(n)) = (self.sampled.as_mut(), &pc.curve)
+                    && let Some(&(_, dev)) = sampled.curves.iter().find(|(c, _)| Arc::ptr_eq(c, n))
+                {
+                    sampled.edges.insert(e, dev);
+                }
                 // A tangent meet's piece is its edge's curve as a crossing's is: its vertices
                 // were placed by a crossing where one was found (`vertex`).
                 (pc.curve.clone(), true)
