@@ -874,6 +874,61 @@ These rows from the step plans (78, 80, 86) were open when PI1 made 88 the port 
   - BL38: retired by PI1;
   - ME9: 3MF, deferred by ruling G.
 
+## PI4 as built (12-02)
+
+Task PI4: map the `surface` area of the pin ledger the same way as PI3 (88 PI3 as built). All 3,538 unmapped surface rows (126,328 LOC) now have fn-level states (note rule `PI4`). Docs and ledger only; nothing was run.
+
+**Method.** As in PI3: pair modules, read pin docs for the large functions, map by cluster. What differed:
+
+- The surface area is not one pipeline. It is 123 pin files in nine groups, so the pairing was file by file: the SMLib `SmSurface` base class (`surface/surface/p1-p11`, 33k LOC) and the analytic kinds (`cone`, `plane`, `sphere`, `torus`, `surf_of_*`, 23k), the fillet-section certificates (`blend/fillet_section`, 11k), the surface-drop tracer (`intersect/surface_drop_*`, 12k), the NURBS surface object (`nurbs/b_spline_surface*`, 7k), gap queries (`query/*`, 6k), extension and offset (`extend*`, `offset_surface`, `implicit`, 8k), volumes (`*_volume`, `srf_in_volume`, 5k), procedural blends and sweeps (4k) and evaluation (`eval/*`, 3k).
+- Most pin files here are the SMLib base class, whose job scx splits across a `Surface` enum, certified searches (`nurbs_hits`, `nurbs_invert`, scx_ssi general), `project`/`fit_pcurve` and `gap`. The pin's Newton and Bezier-subdivision solver objects (LSI, CS, SS, SP, `Evaluate` problem structs) have no scx twin and are `replaced` by those certified searches.
+- Name rules ran before file rules: db I/O, notification variants, NURBS-to-analytic recognition (`is_nurb_surface_*`, `rebuild_step_from_nurb_parameters`) and solver functions map by name wherever they sit.
+
+**Rate and precision.** About 2 h 15 min for 3,538 functions and 126k LOC (about 56k LOC per hour), four times PI3's rate: the file-level pairing was the work and the rules were broad. The price is precision.
+
+- Depth: every row is JUDGED (rule or cluster); none is MEASURED. The pin side was read as the doc line of every function over 100 LOC plus file headers; the scx side as module docs and key lists.
+- Precision: a random sample of 26 rows of 30 LOC or more, read against the pin doc line: 18 sound, 5 doubtful (the target is the right module but a broader or narrower function), 3 wrong (all fixed by a name rule before landing: Coons patches and arc recognition). Plan on about 70% for `ported` and `replaced`, lower than boolean's 90%; the surface rules are broader.
+- Cheapest finder of real gaps: grepping scx for the pin's behaviour words (collapse, singular, silhouette, coincid, periodic, window, cross_section) and reading the pin file headers. A zero-hit grep gave every `partial` bucket below.
+
+**Surface totals (after).** Whole area: 4,656 fns, 137,126 LOC, including the rows PI2 had already mapped.
+
+| state | fns | LOC | share |
+|---|---:|---:|---:|
+| ported | 1,624 | 61,773 | 45.0% |
+| replaced | 2,357 | 52,046 | 38.0% |
+| duplicate | 145 | 3,167 | 2.3% |
+| not needed | 132 | 3,540 | 2.6% |
+| partial | 275 | 12,808 | 9.3% |
+| not ported (PT) | 123 | 3,792 | 2.8% |
+
+Duplicates inside the pin collapse into existing scx functions: the corner-blend, Coons and `create_coons_srf` family into `scx_make::patch::coons::coons` (the one Coons implementation), the per-kind `intersect_with_*` family into scx_ssi analytic sections, and the per-kind `create_offset_surface` and iso-curve copies into `Surface::offset` and `NurbsSurface::iso`.
+
+**How much of surface is truly unported (what this pass mapped: 126k LOC).** In pin LOC:
+
+- Definitely unported: 2,823 LOC in the mapped rows (PT35 NURBS surface validity 1,809; PT44 curve through a volume map 737; PT37 blend between boundary curves 135; PT68 cross-sections 142). 2.2% of what was mapped.
+- Unverified (`partial`): 12,808 LOC, 10.1% of what was mapped: PT64 3,245; PT65 3,964; PT66 2,612; PT67 961; PT69 828; PT70 825; the rest skinning with cross-section maps (373).
+- So the true unported logic of the mapped surface rows lies between 2.8k and 15.6k pin LOC (2.2% to 12.4%). With the 0.7 precision the upper end is the safer plan.
+
+**New PT rows (PT64 to PT70; the task range was PT64-PT79).** All proposed as verify-first; each was confirmed by a zero-hit grep, none by a failing test.
+
+- PT64: collapsed directions and singularities of a general surface (3,245 LOC).
+- PT65: coincidence of two general surfaces, and an extrusion lying in a plane (3,964).
+- PT66: fold certificate of a continuation, exact pieces of two exact surfaces (2,612).
+- PT67: seam normal-angle bound (961).
+- PT68: cross-section curves (142).
+- PT69: drop of a curve with domain clamping, slivers and knot lines (828).
+- PT70: surface-level closed, periodic and continuity queries (825).
+
+Existing rows used: PT35 (surface validity), PT37, PT44, PT47.
+
+**Open.**
+
+- Files not run to ground: the `_into`-style output variants and caches (about 3k LOC) inherit their file's cluster and were not read.
+- `blend/fillet_section` (11k LOC) is `ported` to scx_surface::blend by the PI2 and BL notes; the Hermite certificate order (G^n, n up to 3) was not compared.
+- The `replaced` rows for the pin's solver objects assume `nurbs_hits`, `nurbs_invert` and scx_ssi general cover every case the pin's solvers did. That is the unit-test question, not answered here.
+
+**Proposed 04 row.** `| 12-02 | Ruled 12-02 (coordinator), for review | PI4: the surface area of the pin ledger is mapped function by function (3,538 fns, 126k LOC): truly unported surface logic is 2.8k to 15.6k pin LOC (2.2% to 12.4%); new rows PT64-PT70, all verify-first. Accepted. | For: file pairing plus behaviour-word greps locate the gaps at about 56k LOC an hour. Against: precision about 70% and every row JUDGED; replaced solver rows assume the certified searches cover the pin's cases. Open: run PT64-PT70's pin cases through scx before staffing. | 88 PI4 as built |`
+
 ## BB1 as built (12-02)
 
 Task: the wrong answers and the timeout scx gives on brep-bench (the bench's scx runner, branch `scx-runner`), in the priority order given. Two land; two are Open with their causes measured.
