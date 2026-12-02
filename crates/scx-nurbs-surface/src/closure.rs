@@ -249,84 +249,111 @@ fn end_along(s: &NurbsSurface<3>, axis: ParamAxis, uv: [f64; 2], along: Approach
     })
 }
 
-/// Whether `s` closes across the two ends of `axis`, and the seam's join (the pin's
-/// `base_is_closed`).
+/// Whether `s` closes across the two ends of `axis` (the pin's `base_is_closed`, without
+/// the seam's join): [`closure`]'s `closed`, read from points alone.
 ///
 /// At six iso lines along `axis`, through the points `f = 1/7 .. 6/7` of the domain's
 /// diagonal, the line's two ends must be within `tol`. A line whose middle is within `2 tol`
 /// of both its ends is a short curve passing as closed unless it is a small circle: its
-/// curvature radius at the middle must be within `tol`, else the surface is open. The seam's
-/// join is the lesser of each line's two ends' [`join`] at [`JOIN_ANGLE_DEG`], the ends
-/// approached from inside the domain.
+/// curvature radius at the middle must be within `tol`, else the surface is open. The
+/// short-line filter runs at every line, where the pin ran it only while its continuity was
+/// above `Discontinuous` (so the pin's answer could change with `want_continuity`). Where an
+/// end cannot be read the surface is not shown closed.
 ///
-/// The short-line filter runs at every line, where the pin ran it only while its continuity
-/// was above `Discontinuous` (so the pin's answer could change with `want_continuity`).
-/// Where an end's jet cannot be read but its point can, the point decides closure and the seam
-/// is `None` (a pole), as the pin's; where neither can, the surface is not shown closed.
+/// Three points per line, and a second-order jet only at a short line: the cost of the
+/// two-point check it replaced plus one point a line.
 #[must_use]
-pub fn closure(s: &NurbsSurface<3>, axis: ParamAxis, tol: Tol) -> Closure {
-    let open = Closure {
-        closed: false,
-        seam: None,
-        basis: BASIS,
-    };
+pub fn closes(s: &NurbsSurface<3>, axis: ParamAxis, tol: Tol) -> bool {
     let (a0, a1) = s.knot_vector(axis).ends();
     let (b0, b1) = s.knot_vector(other(axis)).ends();
     let mid = 0.5 * (a0 + a1);
-    let mut seam = Some(Join::TOP);
-    for j in 0..SEAM_SAMPLES {
+    let point = |uv, along| s.point(uv, sides(axis, along)).ok().map(Vec3::from_array);
+    (0..SEAM_SAMPLES).all(|j| {
         #[allow(clippy::cast_precision_loss)]
         let f = (j as f64 + 1.0) / (SEAM_SAMPLES as f64 + 1.0);
         let across = b0 + f * (b1 - b0);
-        let (lo, hi) = (at(axis, a0, across), at(axis, a1, across));
-        let ends =
-            end_along(s, axis, lo, Approach::Above).zip(end_along(s, axis, hi, Approach::Below));
-        let (p_lo, p_hi) = if let Some((e_lo, e_hi)) = ends {
-            seam = lesser(seam, join(&e_lo, &e_hi, JOIN_ANGLE_DEG));
-            (e_lo.point, e_hi.point)
-        } else {
-            let p = |uv, along| s.point(uv, sides(axis, along)).ok().map(Vec3::from_array);
-            let (Some(p_lo), Some(p_hi)) = (p(lo, Approach::Above), p(hi, Approach::Below)) else {
-                return open;
-            };
-            seam = None;
-            (p_lo, p_hi)
+        let (Some(p_lo), Some(p_hi)) = (
+            point(at(axis, a0, across), Approach::Above),
+            point(at(axis, a1, across), Approach::Below),
+        ) else {
+            return false;
         };
         let t = match tol {
             Tol::Scaled => 1000.0 * EFF_ZERO * (1.0 + max_abs(p_hi)),
             Tol::Within(t) => t,
         };
         if (p_lo - p_hi).length_squared() > t * t {
-            return open;
+            return false;
         }
         // A short line passing as closed: closed only if a small circle.
-        let Some(m) = end_along(s, axis, at(axis, mid, across), Approach::Above) else {
-            seam = None;
-            continue;
+        let m_at = at(axis, mid, across);
+        let Some(m) = point(m_at, Approach::Above) else {
+            return true;
         };
-        let gap = (m.point - p_lo)
-            .length_squared()
-            .max((m.point - p_hi).length_squared());
-        if gap < 4.0 * t * t {
-            let Some(k) = curvature_vector(m.d1, m.d2) else {
-                return open;
-            };
-            let k = k.length();
-            let radius = if k * k > EFF_ZERO * EFF_ZERO {
-                1.0 / k
-            } else {
-                f64::INFINITY
-            };
-            if radius > t {
-                return open;
-            }
+        let gap = (m - p_lo).length_squared().max((m - p_hi).length_squared());
+        if gap >= 4.0 * t * t {
+            return true;
         }
+        let Some(k) =
+            end_along(s, axis, m_at, Approach::Above).and_then(|m| curvature_vector(m.d1, m.d2))
+        else {
+            return false;
+        };
+        let k = k.length();
+        k * k > EFF_ZERO * EFF_ZERO && 1.0 / k <= t
+    })
+}
+
+/// Whether `s` closes across the two ends of `axis`, and the seam's join (the pin's
+/// `base_is_closed`).
+///
+/// Closed as [`closes`]. The seam's join is the lesser of each of the six lines' two ends'
+/// [`join`] at [`JOIN_ANGLE_DEG`], the ends approached from inside the domain; `None` where
+/// some end's jet cannot be read (a pole), as the pin's.
+#[must_use]
+pub fn closure(s: &NurbsSurface<3>, axis: ParamAxis, tol: Tol) -> Closure {
+    if !closes(s, axis, tol) {
+        return Closure {
+            closed: false,
+            seam: None,
+            basis: BASIS,
+        };
     }
+    let (a0, a1) = s.knot_vector(axis).ends();
+    let (b0, b1) = s.knot_vector(other(axis)).ends();
+    let seam = (0..SEAM_SAMPLES).try_fold(Join::TOP, |seam, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let f = (j as f64 + 1.0) / (SEAM_SAMPLES as f64 + 1.0);
+        let across = b0 + f * (b1 - b0);
+        let lo = end_along(s, axis, at(axis, a0, across), Approach::Above)?;
+        let hi = end_along(s, axis, at(axis, a1, across), Approach::Below)?;
+        Some(seam.min(join(&lo, &hi, JOIN_ANGLE_DEG)?))
+    });
     Closure {
         closed: true,
         seam,
         basis: BASIS,
     }
+}
+
+/// Whether the iso curves at the two ends of `axis` are one curve to within `tol`, proved:
+/// both exist (the knots of `axis` are clamped), they have the same weights, and each pair of
+/// their control points is within `tol` (`0.0`: the same, exactly). With equal weights the
+/// two curves' difference is an affine combination of the control points' differences, so
+/// the curves are within `tol` at every parameter; this is a certificate, not a sample, and
+/// a pair whose weights differ is not shown one curve even where it is (weights scaled by a
+/// constant).
+#[must_use]
+pub fn ends_within(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
+    let (a0, a1) = s.knot_vector(axis).ends();
+    let (Ok(x), Ok(y)) = (s.iso(axis, a0), s.iso(axis, a1)) else {
+        return false;
+    };
+    x.weights() == y.weights()
+        && x.points().len() == y.points().len()
+        && x.points().iter().zip(y.points()).all(|(p, q)| {
+            (Vec3::from_array(*p) - Vec3::from_array(*q)).length_squared() <= tol * tol
+        })
 }
 
 /// Whether `s` is periodic across the ends of `axis` (the pin's `is_periodic`).

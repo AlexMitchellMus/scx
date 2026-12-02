@@ -20,7 +20,7 @@
 
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, closure};
 use scx_surface::Surface;
 
 /// `x + y` when the sum is exact in floating point (Knuth's two-sum error is zero).
@@ -46,33 +46,15 @@ pub(crate) fn closed_axis(n: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
     found
 }
 
-/// The domain's length along `axis` where `n` closes exactly across it.
+/// The domain's length along `axis` where `n` closes exactly across it: the end iso curves
+/// are one curve ([`closure::ends_within`] at `0.0`) and the length is exact.
 fn closes(n: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
-    let kv = n.knot_vector(axis);
-    if !kv.is_clamped() {
-        return None;
-    }
-    let d = kv.domain();
+    let d = n.knot_vector(axis).domain();
     let l = exact_sum(d.max(), -d.min())?;
     if l.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
         return None;
     }
-    let count = line_count(n, axis);
-    let same = |a: Option<Vec<[f64; 3]>>, b: Option<Vec<[f64; 3]>>| match (a, b) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    };
-    let last = count.checked_sub(1)?;
-    if !same(line(n.points(), axis, 0), line(n.points(), axis, last)) {
-        return None;
-    }
-    if let Some(w) = n.weights() {
-        let (a, b) = (line(w, axis, 0), line(w, axis, last));
-        if a.is_none() || a != b {
-            return None;
-        }
-    }
-    Some(l)
+    closure::ends_within(n, axis, 0.0).then_some(l)
 }
 
 /// Whole lengths moved per axis, with the lengths ([`scx_brep::pcurve::shifted`]'s `m` and
