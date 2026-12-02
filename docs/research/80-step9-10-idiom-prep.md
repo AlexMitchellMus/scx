@@ -16179,3 +16179,7 @@ scx-difftest after the final merge of main: 574 passed, 1 skipped. scx-blend onl
 `chain.rs` (`decide_sides`, `tangent`), `plan.rs` (`plan_across_seams`), `insert.rs`
 (`blend_once`, `across_seams`). Pin: `fillet_executive/session/trim_at_creases.rs`
 (`trim_sheet_into`, for the Open).
+
+## XT13 (12-02): mass face integration on spheres (slow-down)
+
+On `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, profiling main after XT12f puts 33% of the time in sphere jets (`SurfaceJet::from_fn` and `Sphere::jet`) and 23% in `kronrod::integrate` with `Inner::at`, both in scx-mass face integration. Row: start from the pin's point counts and closed-form jets for this integral. Results stay identical or within each mass test's existing tolerance, with truth met and no tolerance raised. Give before/after instruction counts.

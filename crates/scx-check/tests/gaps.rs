@@ -421,7 +421,9 @@ fn a_wide_vertex_is_found_under_full_only() {
     let b = kind(Kind::Block, 0, 1);
     let zone = b.resolution().zone().mm();
     let v = b.vertices().next().unwrap().id();
-    for (ratio, wide) in [(999.0, false), (1000.0, true), (2050.0, true)] {
+    // PT30: from the limit to twice it a vertex is held by its clearance (tests/tube.rs);
+    // only past twice it is it wide, against twice the limit.
+    for (ratio, wide) in [(999.0, false), (1000.0, false), (2050.0, true)] {
         let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
         d.vertex_mut(v).unwrap().accuracy = recorded(ratio * zone);
         let b = finish(d);
@@ -439,10 +441,11 @@ fn a_wide_vertex_is_found_under_full_only() {
             };
             assert_eq!(vertex, v);
             assert_eq!(accuracy.mm(), ratio * zone);
-            assert_eq!(limit.mm(), 1000.0 * zone);
+            assert_eq!(limit.mm(), 2000.0 * zone);
         } else {
             assert!(f.list.is_empty(), "{ratio}: {:?}", f.list);
         }
+        // Outside Full no ratio limit is made; the ball here clears the block.
         for scope in [Scope::Import, Scope::Stitched] {
             assert!(found(&b, scope).list.is_empty(), "{ratio} {scope:?}");
         }
