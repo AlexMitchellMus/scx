@@ -344,7 +344,7 @@ impl Owed {
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
             Self::ProjectTrim => "topology::face::create_curves_by_trimming",
             Self::ChannelFill => "prism::fill::arc_clearance",
-            Self::ApexCrossing => "loft::to_point (Brep::loft_to_point)",
+            Self::ApexCrossing => "topology::loft_to_point (Brep::loft_to_point)",
         }
     }
 }

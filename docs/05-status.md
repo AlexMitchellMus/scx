@@ -131,7 +131,7 @@ empty or the owner accepts the named kinds.
 
 | Owed | Sites | Cases |
 |---|---|---|
-| `ApexCrossing` | `scx-features/src/helix.rs:309`, `scx-features/src/helix.rs:431` | none |
+| `ApexCrossing` | `scx-features/src/helix.rs:310`, `scx-features/src/helix.rs:432` | none |
 | `ChannelFill` | `scx-planar/src/fill.rs:577`, `scx-planar/src/fill.rs:590` | none |
 | `FarNetSpan` | `scx-blend/src/geom.rs:2356` | none |
 | `MatchSeam` | `scx-nurbs-surface/src/matching.rs:387` | none |

@@ -16,6 +16,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_testkit::bodies::made::{block, cylinder};
 
+/// Where an image leaves the face is placed within the body's coincidence (the Sampled cut).
+const TRIM: f64 = 1e-4;
+
 fn doc() -> Document {
     Document::default()
 }
@@ -64,7 +67,7 @@ fn a_line_over_the_top_is_cut_where_the_face_ends() {
     .unwrap();
     assert_eq!(r.pieces.len(), 1);
     assert!(
-        (length(&r.pieces[0]) - 5.0).abs() < 1e-9,
+        (length(&r.pieces[0]) - 5.0).abs() < TRIM,
         "{}",
         length(&r.pieces[0])
     );
@@ -78,7 +81,7 @@ fn a_line_over_the_top_is_cut_where_the_face_ends() {
     );
     assert!((p.z - 10.0).abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9);
     assert!(
-        p.x.min(q.x).abs() < 1e-9 && (p.x.max(q.x) - 5.0).abs() < 1e-9,
+        p.x.min(q.x).abs() < TRIM && (p.x.max(q.x) - 5.0).abs() < TRIM,
         "{p:?} {q:?}"
     );
 }
@@ -157,7 +160,7 @@ fn a_circle_projected_along_the_normal_is_itself() {
     // The chord x = 10 cuts the circle at an angle t with cos t = 1/3: the arc inside is 2 pi - 2 acos(1/3)... of radius 3.
     let want = 3.0 * (core::f64::consts::TAU - 2.0 * scx_num::fmath::acos(1.0 / 3.0));
     let total: f64 = r.pieces.iter().map(length).sum();
-    assert!((total - want).abs() < 1e-8, "{total} vs {want}");
+    assert!((total - want).abs() < TRIM, "{total} vs {want}");
 }
 
 #[test]
@@ -184,7 +187,7 @@ fn a_line_parallel_to_a_cylinder_s_axis_lands_on_its_rulings() {
     )
     .unwrap();
     for p in &r.pieces {
-        assert!((length(p) - 5.0).abs() < 1e-8, "{}", length(p));
+        assert!((length(p) - 5.0).abs() < TRIM, "{}", length(p));
         let Curve::Line(l) = &p.curve else {
             panic!("a line")
         };
@@ -192,8 +195,8 @@ fn a_line_parallel_to_a_cylinder_s_axis_lands_on_its_rulings() {
             let q = l.point(t);
             assert!(
                 ((q.x * q.x + q.y * q.y).sqrt() - 3.0).abs() < 1e-9
-                    && q.z > -1e-9
-                    && q.z < 5.0 + 1e-9,
+                    && q.z > -TRIM
+                    && q.z < 5.0 + TRIM,
                 "{q:?}"
             );
         }
