@@ -169,6 +169,8 @@ tags! {
         NurbsEdgeFoot = 7, "nurbs_edge_foot";
         MitreNet = 8, "mitre_net";
         TracedSpan = 9, "traced_span";
+        SideFaceTurn = 10, "side_face_turn";
+        MatchSeam = 11, "match_seam";
     }
 }
 
@@ -336,6 +338,8 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::NurbsEdgeFoot => OwedKind::NurbsEdgeFoot,
                 Owed::MitreNet => OwedKind::MitreNet,
                 Owed::TracedSpan => OwedKind::TracedSpan,
+                Owed::SideFaceTurn => OwedKind::SideFaceTurn,
+                Owed::MatchSeam => OwedKind::MatchSeam,
             });
         }
     }
@@ -560,6 +564,8 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::NurbsEdgeFoot => Owed::NurbsEdgeFoot,
                 OwedKind::MitreNet => Owed::MitreNet,
                 OwedKind::TracedSpan => Owed::TracedSpan,
+                OwedKind::SideFaceTurn => Owed::SideFaceTurn,
+                OwedKind::MatchSeam => Owed::MatchSeam,
             },
         },
     };

@@ -60,6 +60,7 @@ pub mod t_nurbs_surface_edit;
 pub mod t_nurbs_surface_enclose;
 pub mod t_nurbs_surface_eval;
 pub mod t_nurbs_surface_iges;
+pub mod t_nurbs_surface_match;
 pub mod t_ode;
 pub mod t_offset;
 pub mod t_offset_replay;
