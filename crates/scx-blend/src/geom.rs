@@ -1976,13 +1976,6 @@ impl Ctx<'_> {
         if let ParamDomain::Bounded(d) = curve.domain() {
             wide = wide.intersect(d).unwrap_or(*interval);
         }
-        let hits =
-            scx_surface::intersect_curve(curve, &wide, surface, &re, self.res, budget, self.stop)
-                .map_err(|cause| match cause {
-                SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
-                SurfaceError::Stopped => GeomError::Stopped,
-                _ => crossing,
-            })?;
         // the crossing nearest the corner: both rails' ends lie beside it; where `x` is not
         // at the corner (a rail run past its end face onto the face beyond, row `BL7n-b`)
         // the crossing is on `x` itself, which bounds both faces there
@@ -1993,19 +1986,42 @@ impl Ctx<'_> {
         let [r0, r1] = rails;
         let q = [rail_end(r0, end), rail_end(r1, end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
-        let mut best: Option<(f64, Point3)> = None;
-        for h in hits {
-            // a run along the round is no crossing: the end is not two cuts
-            let scx_surface::CurveSurfaceHit::Point { point, t, .. } = h else {
-                return Err(crossing);
-            };
-            if away && !interval.contains_value(t, 0.0) {
-                continue;
+        let nearest = |on: &Extent2d, budget: &mut Budget| {
+            let hits = scx_surface::intersect_curve(
+                curve, &wide, surface, on, self.res, budget, self.stop,
+            )
+            .map_err(|cause| match cause {
+                SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+                SurfaceError::Stopped => GeomError::Stopped,
+                _ => crossing,
+            })?;
+            let mut best: Option<(f64, Point3)> = None;
+            for h in hits {
+                // a run along the round is no crossing: the end is not two cuts
+                let scx_surface::CurveSurfaceHit::Point { point, t, .. } = h else {
+                    return Err(crossing);
+                };
+                if away && !interval.contains_value(t, 0.0) {
+                    continue;
+                }
+                let d = (point - mid).length();
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, point));
+                }
             }
-            let d = (point - mid).length();
-            if best.is_none_or(|b| d < b.0) {
-                best = Some((d, point));
-            }
+            Ok(best)
+        };
+        // with no crossing on the round, the cuts meet on its continuation past a rail
+        // (row `PT11g`): the pin's end patch takes the round over its extended domain, so
+        // the search and the cuts run across it by its own width again each side. Only a
+        // kind with a chart continues as itself; a NURBS round ends at its knots
+        let mut re = re;
+        let mut best = nearest(&re, budget)?;
+        if best.is_none() && surface.chart().is_some() {
+            re = re
+                .expanded_vec(Vec2::new(0.0, re.size().y))
+                .ok_or(crossing)?;
+            best = nearest(&re, budget)?;
         }
         let (_, p) = best.ok_or(crossing)?;
         // `x` crosses at a rail's end: that rail's face is left whole, the other's cut runs
