@@ -202,6 +202,55 @@ fn a_line_tangent_to_the_cylinder_touches_it_once() {
     }
 }
 
+/// A big circle grazing a cylinder on an oblique axis, a hair inside its extent's edge
+/// (PT45d): the feet move along the ruling, which an axis-aligned box of the curve spreads
+/// over both foot rows, so the foot proof failed and the search came back `Undecided`.
+/// Within `tol` of the surface it touches once, a certified tangent; past `tol`, not at all.
+#[test]
+fn a_circle_grazing_an_oblique_cylinder_within_tol_touches_it_once() {
+    for axis in [Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.3, -1.0, 0.8)] {
+        let z = axis * (1.0 / axis.length());
+        let x0 = Vec3::new(1.0, 0.0, 0.0);
+        let xd = x0 - z * x0.dot(z);
+        let xd = xd * (1.0 / xd.length());
+        let yd = z.cross(xd);
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), z, xd).unwrap();
+        for rad in [1.0, 4.17] {
+            let cyl: Surface = Cylinder::new(f, Length::from_mm(rad), Sense::Forward)
+                .unwrap()
+                .into();
+            let se = Extent2d::from_bounds(0.0, 0.0, TAU, 1.0).unwrap();
+            let s = Surface::from(cyl.to_nurbs(&se).unwrap());
+            for (a, big) in [(0.7, 22.5), (0.26, 22.5), (0.7, 5.0)] {
+                for (gap, want) in [(0.0, 1), (0.5e-6, 1), (0.9e-6, 1), (1.1e-6, 0), (2e-6, 0)] {
+                    // The circle's plane holds the axis; it touches (or misses by `gap`)
+                    // at height 1e-6, just inside v = 0.
+                    let (c, sn) = (fmath::cos(a), fmath::sin(a));
+                    let out = xd * c + yd * sn;
+                    let centre = Point3::new(0.0, 0.0, 0.0) + z * 1e-6 + out * (rad + gap + big);
+                    let frame = Frame::new(centre, xd * (-sn) + yd * c, out * -1.0).unwrap();
+                    let circle: Curve = Circle::new(frame, Length::from_mm(big), Sense::Forward)
+                        .unwrap()
+                        .into();
+                    let ce = Extent1d::new(-0.3, 0.2).unwrap();
+                    let got = points(&hits(&circle, &ce, &s, &se).unwrap());
+                    let at = format!("{axis:?} {rad} {a} {big} {gap}");
+                    assert_eq!(got.len(), want, "{at}: {got:?}");
+                    if let Some(&(_, p, contact)) = got.first() {
+                        assert_eq!(contact, Contact::Tangent, "{at}");
+                        let touch = Point3::new(0.0, 0.0, 0.0) + z * 1e-6 + out * rad;
+                        // A tangent's place along the curve is good to sqrt(tol r).
+                        assert!(
+                            (p - touch).length() <= 4.0 * (TOL * big).sqrt(),
+                            "{at}: {p:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A big circle tangent to the exact rational cylinder on the edge of its extent, moving
 /// across that edge (fillets case 14755, PT45c): the curve grazes the surface where the
 /// feet move faster over a box's `t` than the box is wide, and the hit is a tangent at the

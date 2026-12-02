@@ -1281,8 +1281,10 @@ fn uv_line(
     };
     let (a, b) = (foot(t0)?, foot(t1)?);
     let domain = surface.domain();
+    // A period's sides are its base copy's ends, as a bounded direction's are its own.
     let bounded = |d: ParamDomain| match d {
         ParamDomain::Bounded(x) => Some(x),
+        ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
         _ => None,
     };
     let (du, dv) = (bounded(domain.u), bounded(domain.v));

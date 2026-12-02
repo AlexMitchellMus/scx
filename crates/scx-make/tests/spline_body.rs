@@ -240,10 +240,16 @@ fn an_open_set_of_patches_is_a_sheet_of_their_area() {
 /// points, weights `1/sqrt 2` at the square's corners) moved along z, its rims that circle as
 /// closed B-spline edges, a B-spline line for the seam and planar caps.
 fn spline_cylinder(r: f64, h: f64) -> SplineBody {
-    let ring = |z: f64| -> (Vec<[f64; 3]>, Vec<f64>) {
+    spline_cylinder_from(r, h, 0.0, spline_line([r, 0.0, 0.0], [r, 0.0, h]))
+}
+
+/// [`spline_cylinder`] with its wall's net from angle `start` (its rims still from angle 0)
+/// and `seam` from `(r, 0, 0)` to `(r, 0, h)` on `[0, 1]`.
+fn spline_cylinder_from(r: f64, h: f64, start: f64, seam: Curve) -> SplineBody {
+    let ring_from = |a0: f64, z: f64| -> (Vec<[f64; 3]>, Vec<f64>) {
         (0..9)
             .map(|k| {
-                let a = k as f64 * PI / 4.0;
+                let a = a0 + k as f64 * PI / 4.0;
                 let (d, w) = if k % 2 == 1 {
                     (r * 2f64.sqrt(), FRAC_1_SQRT_2)
                 } else {
@@ -264,11 +270,11 @@ fn spline_cylinder(r: f64, h: f64) -> SplineBody {
         .unwrap()
     };
     let rim = |z: f64| {
-        let (p, w) = ring(z);
+        let (p, w) = ring_from(0.0, z);
         Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), p, Some(w)).unwrap()))
     };
-    let (lo, w) = ring(0.0);
-    let (hi, _) = ring(h);
+    let (lo, w) = ring_from(start, 0.0);
+    let (hi, _) = ring_from(start, h);
     let pts: Vec<[f64; 3]> = lo.iter().zip(&hi).flat_map(|(a, b)| [*a, *b]).collect();
     let ws: Vec<f64> = w.iter().flat_map(|&w| [w, w]).collect();
     let wall = NurbsSurface::new(
@@ -304,7 +310,7 @@ fn spline_cylinder(r: f64, h: f64) -> SplineBody {
                 ends: [1, 1],
             },
             SplineEdge {
-                curve: spline_line([r, 0.0, 0.0], [r, 0.0, h]),
+                curve: seam,
                 interval: unit(),
                 ends: [0, 1],
             },
@@ -338,6 +344,32 @@ fn a_rational_spline_cylinder_with_spline_rims_is_its_volume() {
     assert_eq!(b.faces().len(), 3);
     close(volume(&b), PI * r * r * h);
     close(area(&b), 2.0 * PI * r * (r + h));
+}
+
+/// The cubic from `(r, 0, 0)` to `(r, 0, h)` bowed `bend` either way across angle 0.
+fn bowed_seam(r: f64, h: f64, bend: f64) -> Curve {
+    let pts = vec![
+        [r, 0.0, 0.0],
+        [r, bend, h / 3.0],
+        [r, -bend, 2.0 * h / 3.0],
+        [r, 0.0, h],
+    ];
+    Curve::Nurbs(Arc::new(NurbsCurve::new(bezier(3), pts, None).unwrap()))
+}
+
+/// The wall is closed with no period of its own; its seam bows across the net's cut (start
+/// 0), or its rims cross it (start 0.3): the proved period carries the pcurves across (88
+/// `PT700c`). The bowed seam cuts the wall but not the solid: `pi r^2 h` and `2 pi r (r + h)`.
+#[test]
+fn a_closed_spline_wall_with_a_curved_seam_is_its_volume_and_area() {
+    let (r, h) = (5.0, 4.0);
+    for start in [0.0, 0.3] {
+        let b = make(&spline_cylinder_from(r, h, start, bowed_seam(r, h, 0.02))).unwrap();
+        assert_eq!(class(&b), Class::Solid, "start {start}");
+        assert_eq!(b.faces().len(), 3, "start {start}");
+        close(volume(&b), PI * r * r * h);
+        close(area(&b), 2.0 * PI * r * (r + h));
+    }
 }
 
 fn fault(r: Result<Brep, MakeError>) -> SplineBodyFault {

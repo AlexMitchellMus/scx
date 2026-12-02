@@ -650,6 +650,7 @@ fn landed(e: &InsertError) -> Land {
         InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
             format!(" {} ({cause})", cause.name())
         }
+        InsertError::Plan(PlanError::IntoThePart { fits, .. }) => format!(" fits {fits:.7}"),
         InsertError::Corner { kind, .. } => format!(" {kind:?}"),
         InsertError::Unrolled { why, .. } => {
             format!(

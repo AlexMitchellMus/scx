@@ -202,6 +202,42 @@ impl ParamDomain {
         }
     }
 
+    /// The range `[lo, hi]` of a periodic direction moved by whole periods into the one
+    /// from its `base`: the whole period when the range spans one, else the range shifted,
+    /// split in two where it runs over the period's end, each end rounded outward and kept
+    /// within the period. `None` for a direction that is not periodic, a range already in
+    /// the period, or one not finite.
+    ///
+    /// The parts hold every parameter of the range taken into the period, so an enclosure
+    /// of a periodic kind over them holds its values over the range.
+    #[must_use]
+    pub fn wrapped(&self, lo: f64, hi: f64) -> Option<Vec<(f64, f64)>> {
+        let Self::Periodic { period, base } = *self else {
+            return None;
+        };
+        let end = base + period;
+        if !(lo.is_finite() && hi.is_finite()) || (base <= lo && hi <= end) {
+            return None;
+        }
+        if hi - lo >= period {
+            return Some(vec![(base, end)]);
+        }
+        let k = ((lo - base) / period).floor();
+        let (a, b) = (
+            shift(lo, k, period, f64::next_down),
+            shift(hi, k, period, f64::next_up),
+        );
+        let a = a.clamp(base, end);
+        Some(if b <= end {
+            vec![(a, b.max(a))]
+        } else {
+            vec![
+                (a, end),
+                (base, shift(b, 1.0, period, f64::next_up).clamp(base, end)),
+            ]
+        })
+    }
+
     /// A finite range to work on, for half-width `h = rule.half_width()`:
     /// - a bounded direction: its range;
     /// - a periodic direction: the period from `base`;
@@ -232,6 +268,14 @@ impl ParamDomain {
     }
 }
 
+/// `x - k·period`, exact when the product and difference are (a range ending on a knot then
+/// stays on it, so its box takes no neighbouring span), else rounded outward by `out`.
+fn shift(x: f64, k: f64, period: f64, out: fn(f64) -> f64) -> f64 {
+    let (kp, e1) = crate::eft::two_prod(k, period);
+    let (s, e2) = crate::eft::two_sum(x, -kp);
+    if e1 == 0.0 && e2 == 0.0 { s } else { out(s) }
+}
+
 /// The parameter domain of a surface: one [`ParamDomain`] per direction.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UvDomain {
@@ -260,6 +304,27 @@ impl UvDomain {
 mod tests {
     use super::*;
     use crate::hash::Rng;
+
+    #[test]
+    fn wrapped_takes_a_range_into_the_period() {
+        let d = ParamDomain::periodic(1.0, 0.0).unwrap();
+        // In the period, not periodic, or not finite: nothing to do.
+        assert_eq!(d.wrapped(0.25, 0.75), None);
+        assert_eq!(ParamDomain::Unbounded.wrapped(2.0, 3.0), None);
+        assert_eq!(d.wrapped(f64::NAN, 0.5), None);
+        // A period or more: the whole period.
+        assert_eq!(d.wrapped(-0.5, 0.75), Some(vec![(0.0, 1.0)]));
+        // Shifted whole: the ends rounded outward, the base copy held.
+        let one = d.wrapped(1.25, 1.5).unwrap();
+        assert_eq!(one.len(), 1);
+        let (a, b) = one[0];
+        assert!(a <= 0.25 && 0.5 <= b && b - a < 0.25 + 1e-12);
+        // Across the end: split in two, each in the period.
+        let two = d.wrapped(0.875, 1.125).unwrap();
+        assert_eq!(two.len(), 2);
+        assert!(two[0].0 <= 0.875 && two[0].1 == 1.0);
+        assert!(two[1].0 == 0.0 && 0.125 <= two[1].1);
+    }
 
     #[test]
     fn reach_is_finite_and_positive() {

@@ -6,7 +6,9 @@
 //! [`Approach`] per direction for the piece at a knot. The jet is
 //! [`scx_num::jet::SurfaceJet`], the triangle `i + j <= N` of partials shared with the
 //! analytic surfaces, so `N` is the highest total order (the curve's `K` counts rows,
-//! `0..K`). Outside the domain the end pieces continue.
+//! `0..K`). Outside the domain the end pieces continue, except along a direction the surface
+//! repeats in ([`NurbsSurface::with_period`]), where the parameter is taken into the domain
+//! by whole periods.
 //!
 //! Every value is the tensor product of the homogeneous net with the two bases: per local row
 //! `i`, `t = Σ_j N_j(v) H[i][j]`, then `S += N_i(u) t`. A rational surface then divides by the
@@ -170,6 +172,7 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// The basis of `axis` at `t`.
     fn basis_at(&self, axis: ParamAxis, t: f64, side: Approach) -> Result<Basis> {
+        let (t, side) = self.home(axis, t, side);
         self.knot_vector(axis)
             .basis(t, side)
             .map_err(|cause| NurbsSurfaceError::Basis { axis, cause })
@@ -182,6 +185,7 @@ impl<const D: usize> NurbsSurface<D> {
         t: f64,
         side: Approach,
     ) -> Result<BasisJet<N>> {
+        let (t, side) = self.home(axis, t, side);
         self.knot_vector(axis)
             .basis_jet::<N>(t, side)
             .map_err(|cause| NurbsSurfaceError::Basis { axis, cause })
@@ -196,6 +200,7 @@ impl<const D: usize> NurbsSurface<D> {
         side: Approach,
         near: usize,
     ) -> Result<BasisJet<N>> {
+        let (t, side) = self.home(axis, t, side);
         self.knot_vector(axis)
             .basis_jet_near::<N>(t, side, near)
             .map_err(|cause| NurbsSurfaceError::Basis { axis, cause })
