@@ -115,7 +115,12 @@ fn march_past(
     let (spans, joints): (Vec<RailSpan>, Vec<_>) = if end == 0 {
         (
             leg.spans.iter().rev().chain(&run.spans).copied().collect(),
-            leg.joints.iter().rev().chain(&run.joints).copied().collect(),
+            leg.joints
+                .iter()
+                .rev()
+                .chain(&run.joints)
+                .copied()
+                .collect(),
         )
     } else {
         (

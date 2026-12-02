@@ -1276,8 +1276,7 @@ fn ready(
     }
     let past = [0, 1].map(|end| {
         let kind = kinds.get(end).copied().flatten();
-        matches!(kind, Some(CornerKind::End(_)))
-            && matches!(ends.get(end), Some(EndAt::Cut(..)))
+        matches!(kind, Some(CornerKind::End(_))) && matches!(ends.get(end), Some(EndAt::Cut(..)))
     });
     Ok(Ready {
         ends,
@@ -1379,13 +1378,12 @@ fn on_net_past(
     let mut wide = along;
     let mut grown = false;
     for end in (0..2).filter(|&end| at(end)) {
-        let Some(on) =
-            crate::trace::past_end(ctx.body, &run, end, ctx.tol, budget, stop).map_err(
-                |cause| match cause {
-                    crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-                    _ => GeomError::Stopped,
-                },
-            )?
+        let Some(on) = crate::trace::past_end(ctx.body, &run, end, ctx.tol, budget, stop).map_err(
+            |cause| match cause {
+                crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+                _ => GeomError::Stopped,
+            },
+        )?
         else {
             continue;
         };
