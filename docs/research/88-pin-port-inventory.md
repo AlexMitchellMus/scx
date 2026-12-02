@@ -5418,3 +5418,25 @@ Builder PT-tess2, branch `pt-tess2`, after PT-tess. Scope as built: the two angl
 **Cost (instructions:u, one core, test profile, before → after).** scx-tess `nurbs` 114.9G → 72.8G: the angle test 114.5G → 17.9G, the crease test 17.9G (was a 2M refusal), the sphere test 36.6G (one angle; the poles' proof is the same at any). `curved` 46.71G → 46.89G (+0.4%) and `truth` 14.21G → 14.34G (+0.9%): pole corners now take the limit normal. `face`, `wire`, `scx_tess`, `tp_src_e` within 0.02%. Difftest `t_mesh` 110.690G → 110.691G, passing.
 
 **Gap table update.** Angle at poles: done. C0 creases under an angle: done (refused only when the boundary crosses between samples). Procedural `delta > 0`: unchanged. PT5 options and plan: missing, next. Open defects the probe found (not tess rows): Crossing, Crack, Duplicate and Refinement on a handful of blend/fillet bodies, and Hyperbola/Parabola edges with no sampler.
+
+## BL16-cove as built (12-02)
+
+Builder BL16-cove, branch `bl16-cove` (on main e6c4fc15). Scope: the four cove-end rows refused as `BL16: blend_unrolled Partway`, all pin=built: `report-{round,chamfer}-inside-corner-ending-on-coves#13` and `22821-{round,chamfer}-concave-edge-ends-on-split-cove#2`.
+
+**What the pin does.** `fillet_corner/topology/nx1_end.rs` `finish_nx1_end`: an Nx1 end whose end face holds neither side edge alone. The round's end is cut across the end faces' surfaces, extended, wherever the rails leave. That includes a face beyond an end face that a rail runs past onto (the report's rail 1 leaves the upright onto the face above it; the cove cylinder is split in two along the ledge's level).
+
+**Built.**
+- `corner::end_chain`: the end faces a round's cut crosses in turn, at a vertex whose two end faces meet along an edge (`two_end_faces`). It runs from rail 0's face to rail 1's, with a face beyond either end face, so 3 or 4 faces. It is topology only, and `shared_edge` moved beside it.
+- `geom.rs`: `EndAt::Cuts` carries a `Chain` (up to 4 faces, 3 edges), and BL14h's two faces are the 2-face chain. `FaceEnd::Cuts` holds `edges`/`faces` slices. `round_cuts` crosses each chain edge in turn: past BL7n-b's run-past, an away edge's crossing may lie beyond its end by up to the round's width, and in-interval hits are preferred. It drops a piece whose crossing falls at a rail's end (BL14j). A lone piece is cut extended over the rails' ends.
+- `geom.rs` caps: an OnEndFace end whose leaves form a chain takes the chain's cut, not BL14i's free cap at the vertex station. The free cap left the report's volume 0.0075 (round) / 0.024 (chamfer) off. The pin cuts across the faces.
+- `plan.rs` `past_end_faces`: a leave onto the face beyond is not an overflow when the end forms a chain.
+- `insert.rs`: each chain edge not among the corner's others runs past as in BL7n-b (`run_past`, several per vertex). `cut_rib` adds every chain face to the rib's end vertices. `refuse_ends` fits the supports' two edges plus each chain edge at the vertex.
+- Rounds stay Sampled under the existing `RibTrace` tag, so no new Owed tag is taken (35 and 46 stay free). Chamfers are exact (truth).
+
+**Corpus.** The four rows move from unsupported to built. Round volumes are 20129.536729 against the pin's 20129.536727 (report) and 32616.195659 against 32616.195662 (22821). The chamfers are at truth. No other `fillets_count` row moves. `3369-fillet-edge-ends-on-tangent-seam#3` (built either way) now takes the 3-face chain.
+
+**Cost** (`instructions:u`, filtered `t_fillets` on one core, `RAYON_NUM_THREADS=1`, raw, main e6c4fc15 -> branch):
+- Built rows: report round 0.275G -> 22.29G (refused at once before; the build and its sampled checks); report chamfer 0.363G -> 0.385G; 22821 round 0.266G -> 1.234G; 22821 chamfer 0.358G -> 0.384G. 3369 0.2890G -> 0.2962G.
+- round-slot r0-9: 271.490G -> 271.484G.
+- Refused cases the new code reaches (probe: `end_chain`, `round_cuts`, `past_end_faces` hits per case): 14755 -74k, every-block-cylinder -4k, 1207, the wider-than-a-round pair and 1080 loop-4/r4-4 +0.6k to +9k, and 18823 windows (15), 1080 loop-2, 1080 r4-2 and the two 5835 refusals +23k to +30k (at most 0.0016%). Run-to-run noise is about 1k. Refused cases the new code never reaches move -18k to +2k between the two binaries. Disabling `past_end_faces` on 5835 4-mm recovers only 4k of its +27k, so the rest is not added work on that path. Its source is Open.
+- ALL t_fillets: 5285.575G -> 5308.394G (+0.43%). The four rows that now build add 23.04G. Everything else is -0.22G.

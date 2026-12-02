@@ -2059,6 +2059,59 @@ pub(crate) fn two_end_faces(
     (px == [f, g] || px == [g, f]).then_some((x, [f, g]))
 }
 
+/// The end faces a round's cut crosses in turn at an end vertex whose two end faces `F`
+/// and `G` meet along `x` ([`two_end_faces`]), where a rail leaves past its end face onto
+/// the face beyond it (row `BL16-cove`; the pin's Nx1 end on an end face that holds neither
+/// side edge alone, `finish_nx1_end`): `onto` is the faces the rails leave onto, in the
+/// supports' order. The chain runs from rail 0's face to rail 1's: `F` and `G` with `x`
+/// between, rail 0's face beyond `F` first where it runs past `F`, and rail 1's beyond `G`
+/// last where it runs past `G`, each with the edge it shares with its end face. `None` for
+/// any other end, or none run past.
+pub(crate) fn end_chain(
+    body: &Brep,
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+    onto: [FaceId; 2],
+) -> Option<(Vec<FaceId>, Vec<EdgeId>)> {
+    let (x, [f, g]) = two_end_faces(body, others, supports)?;
+    let beyond = |h: FaceId| ![f, g].contains(&h) && !supports.contains(&h);
+    let [a, b] = onto;
+    let (mut faces, mut edges) = (Vec::with_capacity(4), Vec::with_capacity(3));
+    if beyond(a) {
+        faces.push(a);
+        edges.push(shared_edge(body, a, f)?);
+    } else if a != f {
+        return None;
+    }
+    faces.extend([f, g]);
+    edges.push(x);
+    if beyond(b) {
+        faces.push(b);
+        edges.push(shared_edge(body, g, b)?);
+    } else if b != g {
+        return None;
+    }
+    (faces.len() > 2).then_some((faces, edges))
+}
+
+/// The one edge faces `f` and `g` share, `None` for none or more.
+pub(crate) fn shared_edge(body: &Brep, f: FaceId, g: FaceId) -> Option<EdgeId> {
+    let mut found = None;
+    for lp in body.face(f)?.loops() {
+        for u in lp.uses() {
+            let edge = u.edge();
+            if found == Some(edge.id()) || !edge.fins().any(|fin| fin.face == g) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(edge.id());
+        }
+    }
+    found
+}
+
 /// Whether `e` is a line between two plane faces (its round a cylinder).
 pub(crate) fn plane_round(body: &Brep, e: EdgeId) -> bool {
     let Some(edge) = body.edge(e) else {
