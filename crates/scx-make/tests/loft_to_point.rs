@@ -294,6 +294,26 @@ fn a_cone_beside_flat_walls_is_built() {
 }
 
 #[test]
+fn a_flat_wall_that_cuts_the_cone_at_its_apex_is_built() {
+    // A half disc: the diameter's triangle and the arc's cone share the apex and the crossing
+    // check leaves them undecided (`Owed::ApexCrossing` in scx-features); the body is built and
+    // is the area times a third of the height.
+    let m = loft_hull_to_point(
+        &Section::new(level(0.0), half_disk(10.0)),
+        Point3::new(2.0, 3.0, 12.0),
+        &Document::default(),
+    )
+    .unwrap();
+    assert_eq!(m.faces.walls.len(), 2);
+    assert_near(
+        measure(&m.body).volume,
+        PI * 100.0 / 2.0 * 12.0 / 3.0,
+        1e-9,
+        "volume",
+    );
+}
+
+#[test]
 fn a_hull_to_a_point_is_refused_by_name() {
     let l = polygon(&[
         [0.0, 0.0],
