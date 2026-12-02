@@ -5311,3 +5311,31 @@ Builder PT15g, branch `pt15g`. Scope: the cliff overflow for fillets `4365-fille
 - `blend/fillet_cliff_overflow.rs` continued end-face surface (`close_removal_region`) -> `runout::end_shape` crowded shape, `runout::crossing` on the whole surface, `insert::extend_crowded` (partial: the end face's surface is continued only along the one new edge, Sampled under `RibTrace`. No removal region is subtracted.)
 
 **Open.** 4365's trace start (PT15e). The continuation edge's proof (`RibTrace`, as TB16).
+
+## PT-tess as built (12-02)
+
+Builder PT-tess, branch `pt-tess`, after c742cbbae (NURBS face grid, chord only) and f1ae7056c (crack check). Scope as built: the first gap in the brief's order, NURBS and procedural faces refused under the app's normal display options. The pin's display tolerance (`MeshTolerance::display`) always asks for an angle (`DISPLAY_ANGLE`, 20°), and scx refused every NURBS face under any angle bound, so every NURBS display was a refusal.
+
+**What was built.** `scx-tess/src/grid.rs`: each box's enclosure now also bounds the normal's turning rate in the scaled `uv`, `τ = M·tr^{3/2}/det` (`tr = |s_u|² + |s_v|²`, `det = |s_u × s_v|²` as interval lower bounds, `M` the second-partial bound the chord already uses). A triangle passes when `τ` times its longest scaled side is at most the angle; the lattice side is cut to `SIDE·a/τ`. The angle stays a proved bound along every triangle side (the pin's is sampled, with a floor and relaxation for crowded faces; scx does not relax). Refused by name (`FaceKind`) under an angle bound: a C0 knot line inside the face (the normal jumps), and a box whose `det` cannot be proved positive (a pole). Chord-only meshing is unchanged: the turn enclosure runs only when an angle is asked.
+
+**Tests (truth, no pin numbers).** `tests/nurbs.rs`: `an_angle_bound_holds_on_a_nurbs_face` (a C1 bumped block top at angles 0.3 and 0.1, chord 0.01: oracle closed, chord bound held, every top-face side turns at most the angle between its corner normals and at seven interior surface samples, and the mesh is finer than chord-only at small angles); `an_angle_bound_on_a_creased_nurbs_face_is_refused` (the C0 double-knot top, refused by face id).
+
+**Cost (instructions:u, one core, before / after).** Difftest `t_mesh` 110,688,298,863 / 110,689,125,160 (+0.001%, noise). scx-tess test binaries unchanged within noise (curved 46.695G / 46.696G, face, truth, wire, unit, tp_src_e) except `nurbs`, 0.38G / 22.9G, all of it the new angle test. Chord-only faces do no new work.
+
+**Gap table (pin feature, scx status, est size).**
+
+| Pin feature | scx status | Est |
+|---|---|---|
+| NURBS/procedural face mesh under chord (PT1/PT3 core) | done (grid.rs, CDT plus refinement instead of the pin's structured grid) | - |
+| Same under an angle bound | done, this row | - |
+| Angle at poles (`pole.rs` normals) | missing: refused by name | 300 |
+| C0 knot lines under an angle: crease lines as CDT constraints | missing: refused by name | 250 |
+| Procedural faces with `delta > 0` under an angle | partial: the turn is the net's, not the exact surface's (blends are exact) | 200 |
+| Trimmed-face layouts (cutgrid, pieces, seam, tangle, motorcycle, collar; PT2) | replaced by CDT over sampled loops; no corpus refusal known | verify first |
+| Coons / shape (PT4) | replaced (no structured patch path); a speed row only if profiles show it | 900 |
+| Options and plan: `MeshTolerance::display/export`, `TessPlan`, `PlanStats`, preview (PT5) | missing | 800 |
+| Min-angle shaping (`MeshSpec`, `MESH_MIN_ANGLE` 25°) | missing | 500 |
+| Isoparm lines with trim clipping (PT28) | missing | 600 |
+| Display simplification (PT42) | likely covered by `scx-mesh::reduce` (quadric collapse); check API overlap | 0-300 |
+
+**Open (next rows).** Poles and creases under an angle; the procedural `delta > 0` caveat; PT5 options/plan/stats and min-angle shaping; PT28; PT42 overlap check.

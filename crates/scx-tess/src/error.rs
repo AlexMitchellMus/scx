@@ -87,7 +87,7 @@ pub enum TessUnsupported {
         kind: CurveKind,
     },
     /// A face with no curvature bound: a NURBS or procedural face whose net or second
-    /// partials give none, or under an angle bound, which those faces do not hold.
+    /// partials give none, or under an angle bound one with a C0 knot line or a pole.
     FaceKind {
         /// The face.
         face: FaceId,
