@@ -4818,6 +4818,74 @@ Builder PT6, branch `pt6`. Scope: the 19 pin=built Corner End refusals (`BL10 En
 - 1080 fillet r0.5: the unresolved size-0 region of the cut on the continued surface, and that trace's cost.
 - The bar-top-into-cylinder concave arcs (×2) stay Sampled (owed `RibTangentEnd`, a tangent end, not this cut).
 
+## PT10e as built (12-02)
+
+Builder PT10e, branch `pt10e`. Scope: the certified ribs of the concave arcs that PT10c moved to certified
+(1207-fillet-concave-arc-at-boss, every-block-cylinder-crease-concave-arc-r2) cost about 5x main in the op and the
+volume, because the general intersector (`scx-ssi` general) cut them into 4,154 to 7,107 certified spans. Goal: op plus
+volume within about 1.5x the pin, no tolerance loosened, nothing moved to Sampled.
+
+**The pin.** Its rib edges on every-block are cubic splines of about 50 to 56 knots, held to the same bound. Its step
+is not a port target here: the step control that matters is how far one certified piece may run, which in scx is set
+by the arc's bend bound (`zeros::arc`).
+
+**What changed (`scx-ssi` general, exact, no Owed).**
+- `zeros::arc` splits an arc into pieces by bisection (`SPLIT_DEPTH` 10, pieces of at least `SPLIT_LEAST` 16 steps),
+  each piece spaced by its own bend bound (`piece_bend`) instead of the whole arc's worst one. The whole-arc refusal
+  is kept (a square whose whole count passes `MAX_VERTICES` is still refused before splitting): without it larger
+  squares were taken whose roots carry looser bounds, and the far-pair certificate grew from 3.04e-6 to 4.26e-6.
+- Each arc and chain carries `net`, a bound on how far its uv chords stray from the net surface: an arc's sag (its k
+  bounds the net's chord bend too), `chord_net` (0.125 L1^2 d2) on node connectors, on joins of unequal vertices and
+  on a loop's closing chord, the rim's sag and its joining chord, and infinity for valley chains. `field::branch`
+  takes `on_n` as the lesser of the hn^2 bound and the chain's `net`, so the net-side check no longer re-bends every
+  chord.
+- `bend_over` runs only where it is still needed (`need > 0`): the curved pass called it about 7,400 times for
+  nothing.
+
+**Gate fix: the pieces' target (`PIECE_TARGET`).** As first built, each piece was spaced to the whole chord
+target (half the bar). The bends are sound (measured sag reaches 0.99 of the claim), but at those coarse vertices
+`field::branch`'s cubic certificate (the chords' bound plus the cubic's distance from its chords) fails, about 2e-5
+against the bar's 5e-6, so the branch falls back to its chords. Their real sag (about 2.4e-6) is far looser than the
+cubic main certified (main's square bend spaced its vertices densely enough that actual sag was about 0.19 of the
+claim), and six unit tests that read that accuracy failed: scx-blend `far_crown`, `leave`, `hole_rim` (two),
+scx-local `seam_step`, scx-boolean `tilt_area`, and booleans 2992#111 landed worse than its row. The pieces are now
+spaced to `PIECE_TARGET` (0.1) of the target, and no piece takes more vertices than the square's bend spaces at the
+whole target, so the cubic certifies again where it did on main (`leave`: 4,219 vertices, main 7,797, first build
+1,455). Trials: 0.4 still fails `tilt_area`, 0.2 fails `far_crown`. Bounds unchanged, no test loosened.
+
+**Counts after the gate fix (instructions:u, debug difftest, against main 5d335598).**
+
+One process on one core each (`taskset`, so the difftest's worker pools are serial and the counts repeat); filtered
+runs are net of the empty filter (0.229G).
+
+| run | main | branch |
+|---|---|---|
+| 1207 filtered (op, volume, checks, debug BL28) | 7.628G | 6.194G (-19%) |
+| every-block filtered | 6.441G | 3.745G (-42%) |
+| fillets ALL (`fillets_corpus_progress`) | 3,621G | 3,578G (-1.2%) |
+| blend replay (`blend_replay_progress`) | 147.2G | 146.1G (-0.7%) |
+
+The first build's counts (below) were against an older main and are superseded by this table.
+
+| run | main | first build |
+|---|---|---|
+| 1207 op / op+vol | 0.627G / 1.877G | 0.826G / 1.062G |
+| every-block op / op+vol | 0.660G / 1.580G | 1.102G / 1.286G |
+| fillets ALL (`fillets_corpus_progress`) | 6,039G | 4,274G (-29%) |
+| blend replay (`blend_replay_progress`) | 869G | 602G (-31%) |
+
+**Rows.** No count file changes. The first build re-blessed the replay tee (`wr697
+a_tee_s_closed_saddle_is_a_closed_join`, `BL10 End(AtSmooth edge 10)` -> `BL10 End(RunsOut)`, same rank); with the
+denser pieces it is back to main's `AtSmooth edge 10`, so that re-bless is dropped.
+
+**Open.** (1) The chain joint test on marched edges reads chord tangents, so coarser certified polylines can fail it
+at a split where the true curve is smooth (the tee did at the first build's spacing). Reading the tangent from the
+two surfaces' normals at the vertex would not depend on spacing. (2) A cubic certificate that holds at coarse
+spacing (a tighter bound on the cubic's distance from its chords) would let `PIECE_TARGET` rise toward 1 and recover
+the first build's savings. (3) BL28's debug-only pair intersection dominates every-block's debug count.
+
+**Checks.** clippy `-p scx-ssi --all-targets -D warnings` clean; fmt clean; `cargo nextest run --workspace`
+(without scx-difftest) 6,935 passed; difftest booleans, fillets and blend replay ok.
 
 ## PT11e as built (12-02)
 
