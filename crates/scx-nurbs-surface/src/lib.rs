@@ -44,6 +44,7 @@
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
 
 mod bernstein;
+pub mod closure;
 mod collapse;
 mod compatible;
 #[cfg(test)]
