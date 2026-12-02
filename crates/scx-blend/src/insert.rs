@@ -828,6 +828,36 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a law of several pieces is blended on its edge cut at its breaks (row PT200)
+    let Some(cut) = crate::law_split::cut(body, asks, cx)? else {
+        return blend_uncut(body, asks, opts, cx);
+    };
+    let Blended {
+        done,
+        mut made,
+        fills,
+    } = blend_uncut(&cut.body, &cut.asks, opts, cx)?;
+    for m in &mut made {
+        if let Some(&e) = cut.back.get(&m.edge) {
+            m.edge = e;
+        }
+    }
+    let changes = cut.changes.then(done.changes, &done.body, |o| o);
+    let report = reported(&done.body, done.report.work);
+    Ok(Blended {
+        done: Done::new(done.body, changes, report),
+        made,
+        fills,
+    })
+}
+
+/// [`blend_with`] on a body whose asked laws are each one piece on its edge.
+fn blend_uncut(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let first = blend_asks(body, asks, opts, cx);
     // a round refused at an End at a smooth vertex or a run-out, where an asked edge runs on
     // across a seam's vertex (pin #2864): blended again with each asked edge run on across
@@ -979,7 +1009,7 @@ fn refit_search(
             .map(|a| {
                 Some(BlendAsk {
                     edges: a.edges.clone(),
-                    size: corner::scaled_size(a.size, k)?,
+                    size: corner::scaled_size(&a.size, k)?,
                     section: a.section,
                 })
             })
@@ -2152,7 +2182,7 @@ fn apart_fit(
     let (edge, k) = crate::free_cap::two_caps_room(body, plan, vertex)?;
     let fits = corner::planned_of(plan, edge)
         .and_then(|p| asks.get(p.ask()))
-        .and_then(|a| corner::scaled_size(a.size, k))?;
+        .and_then(|a| corner::scaled_size(&a.size, k))?;
     // a fit within the resolution builds nothing the body can hold (the pin's
     // `check_resolution`): no size is named
     let fits = fits.scale().mm();

@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Refuses to build the benchmarks against anything but the pin: the solidcore
-//! checkout this crate links (`../../../sc-wt/scx-pin-02ff0aab6e`, its path dependency) must be at commit
-//! 02ff0aab6e59ece93beddbda9580a38450271800 (or have the same `solidcore/` tree) with no change to a tracked or untracked file.
+//! checkout this crate links (`../../../sc-wt/scx-pin-42fdff6544`, its path dependency) must be at commit
+//! 42fdff6544751567ad88abb62560f9e0b8aba5d4 (or have the same `solidcore/` tree) with no change to a tracked or untracked file.
 //! Reruns when the checkout's HEAD or index changes or a file under solidcore's crate
 //! directory does (cargo scans a directory named by `rerun-if-changed` recursively).
 //! Also writes the pin's `geom/krawczyk.rs` items, made public, for the Krawczyk benchmarks
@@ -12,10 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PIN: &str = "02ff0aab6e59ece93beddbda9580a38450271800";
+const PIN: &str = "42fdff6544751567ad88abb62560f9e0b8aba5d4";
 /// The tree of `solidcore/` at [`PIN`]. A checkout rebuilt from the public mirror (CI) has a
 /// different commit hash and this same tree, which is the same content.
-const PIN_TREE: &str = "06dbb4b7ef1d7949c33fe8a00603f6385a9b4738";
+const PIN_TREE: &str = "d899b77cabd5165e2edfaa2da62a70ecf1b62218";
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
@@ -37,7 +37,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 fn check() -> Result<(), String> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
-    let pin = manifest.join("../../../sc-wt/scx-pin-02ff0aab6e");
+    let pin = manifest.join("../../../sc-wt/scx-pin-42fdff6544");
     // Rerun when the checkout moves or its index changes.
     for what in ["HEAD", "index"] {
         let path = git(&pin, &["rev-parse", "--git-path", what])?;
@@ -81,7 +81,7 @@ fn check() -> Result<(), String> {
 fn pin_krawczyk() -> Result<(), String> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
     let src = manifest
-        .join("../../../sc-wt/scx-pin-02ff0aab6e/solidcore/crates/solidcore/src/geom/krawczyk.rs");
+        .join("../../../sc-wt/scx-pin-42fdff6544/solidcore/crates/solidcore/src/geom/krawczyk.rs");
     let text = std::fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
     let body = text.split("#[cfg(test)]").next().unwrap_or("");
     let out: Vec<String> = body
@@ -100,7 +100,7 @@ fn pin_krawczyk() -> Result<(), String> {
 fn pin_bernstein_roots() -> Result<(), String> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
     let src = manifest.join(
-        "../../../sc-wt/scx-pin-02ff0aab6e/solidcore/crates/solidcore/src/query/tangent_edge.rs",
+        "../../../sc-wt/scx-pin-42fdff6544/solidcore/crates/solidcore/src/query/tangent_edge.rs",
     );
     let text = std::fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
     let (start, end) = (
@@ -140,7 +140,7 @@ fn pin_bernstein_roots() -> Result<(), String> {
 fn pin_spatial() -> Result<(), String> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
     let src = manifest.join(
-        "../../../sc-wt/scx-pin-02ff0aab6e/solidcore/crates/solidcore/src/topology/brep/validation/spatial.rs",
+        "../../../sc-wt/scx-pin-42fdff6544/solidcore/crates/solidcore/src/topology/brep/validation/spatial.rs",
     );
     let text = std::fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
     let body = text.split("#[cfg(test)]").next().unwrap_or("");

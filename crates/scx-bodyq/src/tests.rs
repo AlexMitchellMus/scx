@@ -53,7 +53,11 @@ fn ray(body: &Brep, p: [f64; 3], d: [f64; 3]) -> Cast {
     let d = Vec3::new(d[0], d[1], d[2]).normalized().unwrap().as_vec();
     let b = body.bounding_box().unwrap();
     let len = b.max_distance_to_point(p) * 1.0625 + 1.0;
-    cast(body, p, d, len, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    match cast(body, p, d, len, &mut Budget::unlimited(), &Stop::new()).unwrap() {
+        // A ray that meets nothing is in the outside.
+        Cast::Clean(None) => Cast::Clean(Some(body.outside().id())),
+        c => c,
+    }
 }
 
 fn solid(body: &Brep) -> RegionId {
@@ -120,7 +124,7 @@ fn a_ray_entering_near_an_edge_is_clean() {
         .unwrap()
         .body;
     let c = ray(&cube, [-30.0, 30.001, 50.0], [1.0, -1.0, 0.0]);
-    assert_eq!(c, Cast::Clean(RegionId::OUTSIDE));
+    assert_eq!(c, Cast::Clean(Some(RegionId::OUTSIDE)));
 }
 
 /// The pin's `the_first_face_a_ray_meets_is_the_nearer_of_its_hits` and
@@ -134,22 +138,25 @@ fn the_nearest_hit_decides() {
     let x = [1.0, 0.0, 0.0];
     assert_eq!(
         ray(&tube, [-20.0, 3.0, 10.0], x),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
-    assert_eq!(ray(&tube, [0.0, 3.0, 10.0], x), Cast::Clean(solid(&tube)));
+    assert_eq!(
+        ray(&tube, [0.0, 3.0, 10.0], x),
+        Cast::Clean(Some(solid(&tube)))
+    );
     assert_eq!(
         ray(&tube, [20.0, 3.0, 10.0], x),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
     // The bar and post: from inside the bar up through its top and into the post.
     let bar = common::bar_into_post();
     assert_eq!(
         ray(&bar, [5.0, 4.0, 3.15], [0.0, 0.0, 1.0]),
-        Cast::Clean(solid(&bar))
+        Cast::Clean(Some(solid(&bar)))
     );
     assert_eq!(
         ray(&bar, [20.0, 8.0, 11.0], [1.0, 0.0, 0.0]),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
 }
 
@@ -165,7 +172,7 @@ fn a_ray_through_a_seam_pole_edge_or_corner_is_not_clean() {
     // The seam is at x = 5 (the frame's x axis).
     assert_eq!(
         ray(&tube, [-20.0, 0.0, 10.0], [1.0, 0.0, 0.0]),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
     assert_eq!(
         ray(&tube, [20.0, 0.0, 10.0], [-1.0, 0.0, 0.0]),
@@ -174,7 +181,7 @@ fn a_ray_through_a_seam_pole_edge_or_corner_is_not_clean() {
     assert_eq!(ray(&tube, [0.0, 0.0, 10.0], [1.0, 0.0, 0.0]), Cast::Unclean);
     assert_eq!(
         ray(&tube, [0.0, 0.0, 10.0], [-1.0, 0.0, 0.0]),
-        Cast::Clean(solid(&tube))
+        Cast::Clean(Some(solid(&tube)))
     );
     let ball = sphere(&world_at([0.0, 0.0, 20.0]), mm(2.0), &doc())
         .unwrap()
@@ -185,7 +192,7 @@ fn a_ray_through_a_seam_pole_edge_or_corner_is_not_clean() {
     assert_eq!(ray(&ball, [0.0, 0.0, 20.0], [1.0, 0.0, 0.0]), Cast::Unclean);
     assert_eq!(
         ray(&ball, [0.0, 0.0, 20.0], [-1.0, 0.0, 0.0]),
-        Cast::Clean(solid(&ball))
+        Cast::Clean(Some(solid(&ball)))
     );
     let cube = block(&world_at([-5.0; 3]), [mm(10.0); 3], &doc())
         .unwrap()
@@ -194,7 +201,7 @@ fn a_ray_through_a_seam_pole_edge_or_corner_is_not_clean() {
     assert_eq!(ray(&cube, [1.0, 1.0, 0.0], [1.0, 1.0, 0.0]), Cast::Unclean);
     assert_eq!(
         ray(&cube, [-20.0, 5.0005, 0.0], [1.0, 0.0, 0.0]),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
     // Past the face by less than coincidence: the edges x = -5, 5 at y = 5 are within it.
     assert_eq!(
@@ -219,54 +226,54 @@ fn grazing_and_close_crossings() {
         .body;
     assert_eq!(
         ray(&tube, [-20.0, 4.9999, 10.0], x),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
     assert_eq!(
         ray(&tube, [0.0, 4.9999, 10.0], x),
-        Cast::Clean(solid(&tube))
+        Cast::Clean(Some(solid(&tube)))
     );
     assert_eq!(ray(&tube, [-20.0, 4.999_999, 10.0], x), Cast::Unclean);
     // Shallowly through the bottom and up the wall, from below and from inside.
     assert_eq!(
         ray(&tube, [0.0, 4.97, -20.0], [0.0, 0.001, 1.0]),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
     assert_eq!(
         ray(&tube, [0.0, 4.97, 5.0], [0.0, 0.001, 1.0]),
-        Cast::Clean(solid(&tube))
+        Cast::Clean(Some(solid(&tube)))
     );
     let ball = sphere(&world_at([0.0, 0.0, 20.0]), mm(2.0), &doc())
         .unwrap()
         .body;
     assert_eq!(
         ray(&ball, [-20.0, 1.999, 20.0], x),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
     let thin = cylinder(&world_at([1.0, 0.0, 0.0]), mm(4e-4), mm(1.0), &doc())
         .unwrap()
         .body;
     assert_eq!(
         ray(&thin, [-19.0, 0.0, 0.5], x),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
     assert_eq!(
         ray(&thin, [1.0, 0.0, 0.5], [-1.0, 0.0, 0.0]),
-        Cast::Clean(solid(&thin))
+        Cast::Clean(Some(solid(&thin)))
     );
     let ring = torus(&world_at([0.0; 3]), mm(10.0), mm(2.0), &doc())
         .unwrap()
         .body;
     assert_eq!(
         ray(&ring, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
     assert_eq!(
         ray(&ring, [-20.0, 7.0, 0.5], x),
-        Cast::Clean(RegionId::OUTSIDE)
+        Cast::Clean(Some(RegionId::OUTSIDE))
     );
     assert_eq!(
         ray(&ring, [0.0, 10.0, 0.5], [0.0, 1.0, 0.0]),
-        Cast::Clean(solid(&ring))
+        Cast::Clean(Some(solid(&ring)))
     );
     let cube = block(&world_at([-5.0; 3]), [mm(10.0); 3], &doc())
         .unwrap()
@@ -279,7 +286,7 @@ fn grazing_and_close_crossings() {
 #[test]
 fn the_table_beats_a_rhombic_dodecahedron() {
     let rd = common::rhombic_dodecahedron();
-    let inside = Cast::Clean(solid(&rd));
+    let inside = Cast::Clean(Some(solid(&rd)));
     for d in [
         [1.0, 0.0, 0.0],
         [0.0, -1.0, 0.0],

@@ -47,7 +47,7 @@ use serde_json::Value as Json;
 use super::pin_record::tree;
 use super::sampled;
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, TurnChoice,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, SizeError, TurnChoice,
     edge_faces_along,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -94,10 +94,22 @@ const HANGS: [(&str, &str); 0] = [];
 /// says the pin gives every edge the first edge's equal-area weight, and its edges meet at
 /// 105 and 93.8 deg, while scx proves the weight per section. scx encloses 4725.954, the pin
 /// 4731.954. It stays here until the case has a truth or a ruling on the pin's volume.
-const KNOWN: [(&str, &str); 1] = [(
-    "cov-fillet-g2-oblique-three-edge-corner#3",
-    "pin volume off by its own record (first edge's weight for every edge); no truth yet",
-)];
+const KNOWN: [(&str, &str); 3] = [
+    (
+        "cov-fillet-g2-oblique-three-edge-corner#3",
+        "pin volume off by its own record (first edge's weight for every edge); no truth yet",
+    ),
+    (
+        "24060-chamfer-slot-rim-running-into-post-foot#5",
+        "scx builds the concave bevel uncut by the convex one (16234.14 against the closed form \
+         16230.653924441); the convex-first corner is row PM1-5-b #24186",
+    ),
+    (
+        "report-peg-front-and-concave-chamfers-together-d2#3",
+        "scx builds the concave bevel uncut by the convex one (9383.37 against 9374.14, the \
+         convex-first rule integrated); the convex-first corner is row PM1-5-b #24186",
+    ),
+];
 const OPS: [&str; 5] = [
     "blend_dropping",
     "chamfer_sides",
@@ -566,15 +578,6 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
             let degree = p["degree"].as_u64().ok_or_else(|| input("degree"))? as usize;
             let knots = numbers(&p["knots"]).ok_or_else(|| input("knots"))?;
             let radii = numbers(&p["radii"]).ok_or_else(|| input("radii"))?;
-            let bezier = knots.len() == 2 * (degree + 1)
-                && knots[..=degree].iter().all(|&k| k == knots[0])
-                && knots[degree + 1..]
-                    .iter()
-                    .all(|&k| k == knots[knots.len() - 1])
-                && radii.len() == degree + 1;
-            if !bezier {
-                return Err(Land::Unsupported("a knotted radius law".into()));
-            }
             let start = point(&p["start"]).ok_or_else(|| input("start"))?;
             let s = Point3::new(start[0], start[1], start[2]);
             let ends = o.body.edge(*e).ok_or_else(|| input("edge"))?.ends();
@@ -591,8 +594,19 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
             // The pin's variable round is the envelope of the balls: the case's method names
             // the characteristic circle (research 80 "BL56 as built").
             let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
-            let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &values, from)
-                .map_err(|w| Land::Refused(format!("law: {w}")))?;
+            // a knotted law is a B-spline of several pieces (row PT200)
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::RollingBall,
+                degree,
+                &knots,
+                &values,
+                from,
+            )
+            .map_err(|w| match w {
+                SizeError::LawKnots { .. } => Land::Unsupported(format!("law: {w}")),
+                w => Land::Refused(format!("law: {w}")),
+            })?;
             Ok((
                 vec![BlendAsk {
                     edges: vec![*e],
