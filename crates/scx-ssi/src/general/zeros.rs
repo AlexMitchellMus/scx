@@ -2189,7 +2189,9 @@ pub(super) fn link(
         size,
         bbox: None,
     };
-    let keys: Vec<PortKey> = ports.keys().copied().collect();
+    // The ports in key order, read by position: the pairings below compare every pair.
+    let entries: Vec<(PortKey, (Point2, f64))> = ports.iter().map(|(k, v)| (*k, *v)).collect();
+    let keys: Vec<PortKey> = entries.iter().map(|(k, _)| *k).collect();
     let index: BTreeMap<PortKey, usize> = keys.iter().enumerate().map(|(i, k)| (*k, i)).collect();
     let mut degree = vec![0_usize; keys.len()];
     for a in arcs {
@@ -2199,7 +2201,7 @@ pub(super) fn link(
             }
         }
     }
-    let info = |i: usize| keys.get(i).and_then(|k| ports.get(k).map(|v| (*k, *v)));
+    let info = |i: usize| entries.get(i).copied();
     // On the rim, or within its rounding: an extent a few ulps past a net knot leaves a
     // sliver piece beyond the knot, and a port on the knot is then where the curve leaves
     // the extent (BO32b); the sliver's own arc is of no length.
@@ -2211,12 +2213,13 @@ pub(super) fn link(
     let is_node = |i: usize| keys.get(i).is_some_and(|k| k.line == NODE_LINE);
     let mut parent: Vec<usize> = (0..keys.len()).collect();
     // One node seen from two cells (it lies on their common edge) is one node.
-    for i in 0..keys.len() {
-        let Some((ki, (pi, si))) = info(i).filter(|_| is_node(i)) else {
+    let nodes: Vec<usize> = (0..keys.len()).filter(|&i| is_node(i)).collect();
+    for (at_i, &i) in nodes.iter().enumerate() {
+        let Some((ki, (pi, si))) = info(i) else {
             continue;
         };
-        for j in i + 1..keys.len() {
-            let Some((kj, (pj, sj))) = info(j).filter(|_| is_node(j)) else {
+        for &j in nodes.iter().skip(at_i + 1) {
+            let Some((kj, (pj, sj))) = info(j) else {
                 continue;
             };
             let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
@@ -2229,19 +2232,23 @@ pub(super) fn link(
         }
     }
     let mut bridged = vec![false; keys.len()];
-    for i in 0..keys.len() {
+    // The ports one arc ends at on a cell's outer edge: the only ones a bridge joins.
+    let ends: Vec<usize> = (0..keys.len())
+        .filter(|&i| degree.get(i) == Some(&1) && info(i).is_some_and(|(k, _)| outer(&k)))
+        .collect();
+    for &i in &ends {
         let Some((ki, (pi, si))) = info(i) else {
             continue;
         };
-        if degree.get(i) != Some(&1) || !outer(&ki) || on_rim(pi) || bridged.get(i) == Some(&true) {
+        if on_rim(pi) || bridged.get(i) == Some(&true) {
             continue;
         }
         let mut found = Vec::new();
-        for j in 0..keys.len() {
+        for &j in &ends {
             let Some((kj, (pj, sj))) = info(j) else {
                 continue;
             };
-            if kj.cell == ki.cell || degree.get(j) != Some(&1) || !outer(&kj) {
+            if kj.cell == ki.cell {
                 continue;
             }
             let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();

@@ -1132,3 +1132,131 @@ fn parallel_cylinders_apart_or_abutting_along_their_axes() {
         );
     }
 }
+
+// ---------------------------------------------------------------- parallel walls (#23277)
+
+/// How far `q` stands off the wall of radius `r + k h` about the vertical axis through
+/// `(cx, cy)`, `h` the height above `z0`: along its normal, in closed form.
+fn off_wall(q: Point3, [cx, cy, z0]: [f64; 3], r: f64, k: f64) -> f64 {
+    let rho = fmath::hypot(q.x - cx, q.y - cy);
+    ((rho - (r + k * (q.z - z0))) / fmath::hypot(1.0, k)).abs()
+}
+
+/// A frame at `o` whose z times `s` is up: either sense, the same wall over the same heights.
+fn up(o: Point3, s: Sense) -> scx_num::frame::Frame {
+    let z = if s == Sense::Forward { 1.0 } else { -1.0 };
+    frame(o, v(0.0, 0.0, z), v(1.0, 0.0, 0.0))
+}
+
+/// Both orders and both senses of each side: the same answer (shape only).
+fn each_order(
+    a: &dyn Fn(Sense) -> Side,
+    b: &dyn Fn(Sense) -> Side,
+    tol: f64,
+) -> Vec<Closed<Intersection>> {
+    let mut out = Vec::new();
+    for sa in [Sense::Forward, Sense::Reversed] {
+        for sb in [Sense::Forward, Sense::Reversed] {
+            let (x, y) = (a(sa), b(sb));
+            out.push(solve_at(&x, &y, tol));
+            out.push(solve_at(&y, &x, tol));
+        }
+    }
+    out
+}
+
+/// Ported from the pin (#23277, case `19685-hole-pattern-in-a-hollow-cone-top`): a cone
+/// `r 3` at `z 0` to `r 0.5` at `z 1000` (`k = 0.0025`), shelled 0.05 inward, its inner wall
+/// `r_i(z) = 3 - k z - 0.05 sqrt(1 + k^2)` from the floor at `z 0.05` to the open top; a hole
+/// `r 0.05` centred at `x -0.4`, 0.4 deep down from the top, reaches `r 0.45` at the rim
+/// where `r_i(1000) = 0.44999984`. Its wall overlaps the cavity's by `1.56e-7` at the rim and
+/// less below (none at `z 999.9999375`), under the tolerance `1e-5`: the walls touch at the
+/// rim, at `x = -(0.45 + r_i(1000)) / 2`, and cross nowhere. The pin traced the thin lens
+/// between the rim circles' crossings, a face the merge then found in no region; here the
+/// closed form answered `General` and the general method found nothing.
+#[test]
+fn a_hole_grazing_a_hollow_cones_inner_wall_at_its_rim_touches_there() {
+    let tol = 1e-5;
+    let k = 0.0025f64;
+    let ri = 3.0 - 0.05 * fmath::hypot(1.0, k);
+    let rim = ri - k * 1000.0;
+    let wall = |s: Sense| {
+        cone(
+            up(p(0.0, 0.0, 0.0), s),
+            ri,
+            -fmath::atan(k),
+            s,
+            TURN,
+            [0.05, 1000.0],
+        )
+    };
+    let hole_at = |x: f64, top: f64| {
+        move |s: Sense| cylinder(up(p(x, 0.0, 999.6), s), 0.05, s, TURN, [0.0, top])
+    };
+    let want = p(-0.5 * (0.45 + rim), 0.0, 1000.0);
+    // The hole to the rim, and through it past the open top: one touch at the rim.
+    for top in [0.4, 0.8] {
+        for got in each_order(&wall, &hole_at(-0.4, top), tol) {
+            let (curves, points) = pieces("rim", got);
+            assert!(curves.is_empty(), "{curves:?}");
+            let [x] = points.as_slice() else {
+                panic!("{points:?}");
+            };
+            assert_eq!(x.contact, Contact::Tangent);
+            assert!(x.point.distance(want) <= 1e-9, "{x:?} against {want:?}");
+            assert!(off_wall(x.point, [0.0, 0.0, 0.0], ri, -k) <= tol);
+            assert!(off_wall(x.point, [-0.4, 0.0, 0.0], 0.05, 0.0) <= tol);
+        }
+    }
+    // Moved 2e-5 deeper into the wall: the rim's lens is past the tolerance, a crossing.
+    for got in each_order(&wall, &hole_at(-0.40002, 0.4), tol) {
+        assert!(got.as_solved().is_none(), "{got:?}");
+    }
+    // Moved 1e-3 back from the wall: apart all along.
+    for got in each_order(&wall, &hole_at(-0.399, 0.4), tol) {
+        assert!(
+            matches!(got.as_solved(), Some(Intersection::Empty)),
+            "{got:?}"
+        );
+    }
+}
+
+/// A cylinder `r 1` inside a cone `r 1.5 + 1e-7 h` over heights 0 to 10, their axes
+/// `0.5 + 5e-7` apart: the inner gap `d - (r1 - r2)` is `5e-7` at the bottom and `-5e-7` at
+/// the top, both within the tolerance: one tangent line, the generator from the bottom's
+/// touch point to the top's.
+#[test]
+fn parallel_walls_touching_at_both_ends_touch_along_the_generator() {
+    let tol = 1e-5;
+    let k = 1e-7_f64;
+    let d = 0.5 + 5e-7;
+    let a = |s: Sense| {
+        cone(
+            up(p(0.0, 0.0, 0.0), s),
+            1.5,
+            fmath::atan(k),
+            s,
+            TURN,
+            [0.0, 10.0],
+        )
+    };
+    let b = |s: Sense| cylinder(up(p(d, 0.0, 0.0), s), 1.0, s, TURN, [-1.0, 11.0]);
+    for got in each_order(&a, &b, tol) {
+        let (curves, points) = pieces("generator", got);
+        assert!(points.is_empty(), "{points:?}");
+        let [c] = curves.as_slice() else {
+            panic!("{curves:?}");
+        };
+        assert_eq!(c.contact, Contact::Tangent);
+        let (p0, p1) = (c.curve.point(c.span.min()), c.curve.point(c.span.max()));
+        let (lo, hi) = (p0.z.min(p1.z), p0.z.max(p1.z));
+        assert!(
+            lo.abs() <= 1e-9 && (hi - 10.0).abs() <= 1e-9,
+            "{p0:?} {p1:?}"
+        );
+        for q in samples(c, 16) {
+            assert!(off_wall(q, [0.0, 0.0, 0.0], 1.5, k) <= tol, "{q:?}");
+            assert!(off_wall(q, [d, 0.0, 0.0], 1.0, 0.0) <= tol, "{q:?}");
+        }
+    }
+}

@@ -131,7 +131,7 @@ fn probe(bytes: &[u8], st: &mut Stats, ctx: &dyn Fn() -> String) -> Option<ReadE
             st.decoded += 1;
             let again = guarded(ctx, || encode(&back).unwrap());
             assert!(
-                again == bytes,
+                again == common::current(bytes),
                 "{}: decodes but re-encodes differently",
                 ctx()
             );
@@ -154,7 +154,7 @@ fn probe_text(text: &str, st: &mut Stats, ctx: &dyn Fn() -> String) -> Option<Re
             st.decoded += 1;
             let again = guarded(ctx, || write_text(&back).unwrap());
             assert!(
-                again == text,
+                again == common::current_text(text),
                 "{}: decodes but re-encodes differently",
                 ctx()
             );
@@ -627,10 +627,10 @@ fn the_header_and_the_frame() {
     }
     assert_eq!(refuses("").cause, ReadCause::Truncated);
     assert_eq!(refuses("SCXB").cause, ReadCause::Truncated);
-    // Versions: 0 is no writer's; 2 and above are a newer writer's.
+    // Versions: 0 is no writer's; 3 and above are a newer writer's.
     for (v, kind) in [
         (0u16, ErrorKind::Refused),
-        (2, ErrorKind::Unsupported),
+        (3, ErrorKind::Unsupported),
         (255, ErrorKind::Unsupported),
         (256, ErrorKind::Unsupported),
         (u16::MAX, ErrorKind::Unsupported),
@@ -642,7 +642,7 @@ fn the_header_and_the_frame() {
             (e.at, &e.cause, e.kind()),
             (4, &ReadCause::BadVersion { found: v }, kind)
         );
-        let e = refuses(&text.replacen("SCXB 1", &format!("SCXB {v}"), 1));
+        let e = refuses(&text.replacen("SCXB 2", &format!("SCXB {v}"), 1));
         assert_eq!(
             (e.at, &e.cause, e.kind()),
             (5, &ReadCause::BadVersion { found: v }, kind)

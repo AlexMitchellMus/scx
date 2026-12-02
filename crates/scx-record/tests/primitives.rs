@@ -107,8 +107,15 @@ fn put(s: &Sample, w: &mut impl Sink) -> Result<(), scx_record::WriteError> {
 }
 
 fn take(r: &mut impl Source) -> Result<Sample, ReadError> {
+    // The sample was first written at the current version: an earlier one is not its
+    // spelling.
     let version = r.header(MAGIC)?;
-    assert_eq!(version, FORMAT_VERSION);
+    if version != FORMAT_VERSION {
+        return Err(ReadError::new(
+            r.at(),
+            ReadCause::NonCanonical { record: "sample" },
+        ));
+    }
     r.line();
     let a = r.u8()?;
     let b = r.u16()?;
@@ -306,11 +313,11 @@ fn the_text_reads_as_written() {
     };
     assert_eq!(
         txt(&s),
-        "TEST 1\n7 300 0 18446744073709551615 true circle\n3 -0 0.5 1000000000000000000000\n\
+        "TEST 2\n7 300 0 18446744073709551615 true circle\n3 -0 0.5 1000000000000000000000\n\
          2 0 2 1 2\n4\ngap 2\nlive line 2\ngap 1\n"
     );
     let b = bin(&s);
-    assert_eq!(&b[..6], &[b'T', b'E', b'S', b'T', 1, 0]);
+    assert_eq!(&b[..6], &[b'T', b'E', b'S', b'T', 2, 0]);
 }
 
 #[test]
@@ -371,7 +378,7 @@ fn magic_and_version() {
         assert_eq!(e.kind(), kind);
         assert_eq!(e.name(), "bad_version");
 
-        let t = txt(&s).replacen(" 1\n", &format!(" {version}\n"), 1);
+        let t = txt(&s).replacen(" 2\n", &format!(" {version}\n"), 1);
         let e = from_txt(&t).unwrap_err();
         assert_eq!(
             (e.at, e.cause.clone(), e.kind()),

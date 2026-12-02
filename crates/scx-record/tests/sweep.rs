@@ -1,0 +1,315 @@
+// Written for solidcorex. Apache-2.0.
+//! The screw sweep's record (pin #23522, #23561): a thread's or coil's wall reads back as the
+//! same procedural surface, to the bit, in binary and in text, for each generator kind, with
+//! and without a radial law, and after the edits that build new sweeps (a reversal in either
+//! direction, a similarity). A record whose definition does not build is refused with the
+//! constructor's cause, and a record written before the sweep kind existed (format version 1)
+//! still loads.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
+mod common;
+
+use std::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
+
+use common::{body, dec, dec_text};
+use scx_curve::{Circle, Curve, Line};
+use scx_num::Length;
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
+use scx_record::{
+    ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer, encode,
+    write_text,
+};
+use scx_surface::{Definition, Motion, Procedural, RadialLaw, Screw, Surface, Sweep};
+use scx_testkit::bodies::Kind;
+
+fn bin<T: Record>(v: &T) -> Vec<u8> {
+    let mut w = Writer::new();
+    v.put(&mut w).unwrap();
+    w.finish()
+}
+
+fn txt<T: Record>(v: &T) -> String {
+    let mut w = TextWriter::new();
+    v.put(&mut w).unwrap();
+    w.finish()
+}
+
+fn from_bin<T: Record>(bytes: &[u8]) -> Result<T, ReadError> {
+    let mut r = Reader::new(bytes);
+    let v = T::take(&mut r)?;
+    r.finish()?;
+    Ok(v)
+}
+
+fn from_txt<T: Record>(text: &str) -> Result<T, ReadError> {
+    let mut r = TextReader::new(text);
+    let v = T::take(&mut r)?;
+    r.finish()?;
+    Ok(v)
+}
+
+fn turn(t: f64) -> Extent1d {
+    Extent1d::new(0.0, t).unwrap()
+}
+
+fn res() -> Resolution {
+    Resolution::DEFAULT
+}
+
+fn law() -> RadialLaw {
+    RadialLaw::new(Vec3::X, vec![0.0, 2.0, 5.0], vec![0.0, 0.4, -0.1]).unwrap()
+}
+
+/// A screw about `axis` through `origin`.
+fn screw(origin: Point3, axis: Vec3, pitch: f64, turns: f64, law: Option<RadialLaw>) -> Screw {
+    Screw::new(origin, axis, pitch, turn(turns * TAU), law, res()).unwrap()
+}
+
+fn surface(generator: &Curve, range: Extent1d, motion: Screw) -> Surface {
+    let s = Sweep::new(generator, range, motion).unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(s).unwrap()))
+}
+
+/// A line along the axis at radius 5: a square thread's flank's edge.
+fn line() -> (Curve, Extent1d) {
+    let l = Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.5)).unwrap();
+    (Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap())
+}
+
+/// A half circle in a meridian plane: a round thread's crest.
+fn circle() -> (Curve, Extent1d) {
+    let f = Frame::new(Point3::new(5.5, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let c = Circle::new(f, Length::from_mm(0.5), Sense::Forward).unwrap();
+    (
+        Curve::Circle(c),
+        Extent1d::new(0.0, 2.0 * FRAC_PI_2).unwrap(),
+    )
+}
+
+/// A rational quadratic in a meridian plane.
+fn nurbs() -> (Curve, Extent1d) {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [4.0, 0.0, 0.0],
+        [4.6, 0.0, 0.3],
+        [5.1, 0.0, 0.2],
+        [5.4, 0.0, 0.9],
+    ];
+    let n = NurbsCurve::new(knots, pts, Some(vec![1.0, 0.8, 1.3, 1.0])).unwrap();
+    let range = n.domain();
+    (Curve::Nurbs(Arc::new(n)), range)
+}
+
+/// Every generator kind under assorted screws: right and left handed, with and without a
+/// law, about a tilted axis far from the origin.
+fn sweeps() -> Vec<(String, Surface)> {
+    let mut out = Vec::new();
+    let tilted = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap().as_vec();
+    let tilted_law =
+        RadialLaw::new(Vec3::new(3.0, 0.0, -1.0), vec![-1.0, 4.0], vec![0.25, 0.0]).unwrap();
+    for (name, (g, range)) in [("line", line()), ("circle", circle()), ("nurbs", nurbs())] {
+        let screws = [
+            ("plain", screw(Point3::ORIGIN, Vec3::Z, 2.0, 2.0, None)),
+            ("left", screw(Point3::ORIGIN, Vec3::Z, -1.5, 1.25, None)),
+            ("law", screw(Point3::ORIGIN, Vec3::Z, 2.0, 1.0, Some(law()))),
+            (
+                "tilted",
+                screw(
+                    Point3::new(1250.0, -2125.0, 600.0),
+                    tilted,
+                    3.0,
+                    0.75,
+                    Some(tilted_law.clone()),
+                ),
+            ),
+        ];
+        for (sname, s) in screws {
+            out.push((format!("{name} {sname}"), surface(&g, range, s)));
+        }
+    }
+    out
+}
+
+/// Both encodings give the surface back to the bit, and each record is its own fixed point.
+fn round_trip(s: &Surface, what: &str) {
+    let bytes = bin(s);
+    let back: Surface = from_bin(&bytes).unwrap_or_else(|e| panic!("{what}: {e} {:?}", e.cause));
+    assert_eq!(&back, s, "{what}: binary");
+    assert_eq!(bin(&back), bytes, "{what}: binary fixed point");
+    let text = txt(s);
+    let back: Surface = from_txt(&text).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(&back, s, "{what}: text");
+    assert_eq!(txt(&back), text, "{what}: text fixed point");
+}
+
+#[test]
+fn every_screw_sweep_round_trips_to_the_bit() {
+    for (what, s) in sweeps() {
+        round_trip(&s, &what);
+    }
+}
+
+#[test]
+fn the_record_holds_the_definition_not_the_net() {
+    for (what, s) in sweeps() {
+        let text = txt(&s);
+        assert!(text.starts_with("sweep"), "{what}: {text:.40}");
+        let Surface::Procedural(p) = from_txt::<Surface>(&text).unwrap() else {
+            panic!("{what}: not procedural");
+        };
+        let Definition::Sweep(sw) = p.definition() else {
+            panic!("{what}: not a sweep");
+        };
+        assert!(matches!(sw.motion(), Motion::Screw(_)), "{what}");
+    }
+}
+
+#[test]
+fn edited_sweeps_round_trip_to_the_bit() {
+    let a = Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, -1.0, 2.0), 0.7).unwrap();
+    let scaled = Affine::uniform_scaling(Point3::new(-4.0, 0.5, 2.0), 2.5).unwrap() * a;
+    let mirror = Affine::from_axes(
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::Y,
+        Vec3::Z,
+        Point3::new(3.0, 0.0, 0.0),
+    );
+    for (what, s) in sweeps() {
+        let Surface::Procedural(p) = &s else {
+            unreachable!()
+        };
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let (r, _) = p.reversed(axis);
+            round_trip(
+                &Surface::Procedural(Arc::new(r)),
+                &format!("{what} reversed {axis:?}"),
+            );
+        }
+        for (name, m) in [("rotated", &a), ("scaled", &scaled), ("mirrored", &mirror)] {
+            let (t, _) = p.transformed(m).unwrap();
+            round_trip(&Surface::Procedural(Arc::new(t)), &format!("{what} {name}"));
+        }
+    }
+}
+
+/// The surface read is the screw's: a profile point carried by the closed form, a turn
+/// about the axis and a rise of `pitch` per turn, is within the net's bound of the surface
+/// at the same parameters.
+#[test]
+fn the_read_surface_is_the_closed_form_screw() {
+    let (g, range) = line();
+    let s = surface(&g, range, screw(Point3::ORIGIN, Vec3::Z, 2.0, 2.0, None));
+    let Surface::Procedural(p) = from_bin::<Surface>(&bin(&s)).unwrap() else {
+        unreachable!()
+    };
+    let Definition::Sweep(sw) = p.definition() else {
+        unreachable!()
+    };
+    let Motion::Screw(sc) = sw.motion() else {
+        unreachable!()
+    };
+    for i in 0..=16 {
+        for j in 0..=4 {
+            // The net's parameter `u`, and the definition's angle there.
+            let u = 2.0 * TAU * f64::from(i) / 16.0;
+            let t = sc.turn_at(u);
+            let v = f64::from(j) / 4.0;
+            let q = g.point(v);
+            let (sn, cs) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
+            let want = Point3::new(
+                q.x * cs - q.y * sn,
+                q.x * sn + q.y * cs,
+                q.z + 2.0 * t / TAU,
+            );
+            let got = p.point(Point2::new(u, v));
+            let d = (got - want).length();
+            assert!(d <= p.bound() + 1e-12 * 16.0, "({t}, {v}): {d}");
+        }
+    }
+}
+
+/// The text record of the plain line sweep, its stations' line swapped for `stations`.
+fn with_stations(stations: &str) -> String {
+    let (g, range) = line();
+    let s = surface(&g, range, screw(Point3::ORIGIN, Vec3::Z, 2.0, 1.0, None));
+    let text = txt(&s);
+    let (head, _) = text.trim_end().rsplit_once('\n').unwrap();
+    format!("{head}\n{stations}\n")
+}
+
+#[test]
+fn a_definition_that_does_not_build_is_refused() {
+    // The record as written reads.
+    let (g, range) = line();
+    let s = surface(&g, range, screw(Point3::ORIGIN, Vec3::Z, 2.0, 1.0, None));
+    let text = txt(&s);
+    let stations = text.trim_end().rsplit_once('\n').unwrap().1.to_owned();
+    assert!(from_txt::<Surface>(&with_stations(&stations)).is_ok());
+    for (what, bad) in [
+        ("one station", "1 0"),
+        ("descending", "3 0 1 0.5"),
+        ("a span past a quarter turn", "2 0 2"),
+        ("a repeated station", "3 0 0.5 0.5"),
+    ] {
+        let e = from_txt::<Surface>(&with_stations(bad)).unwrap_err();
+        assert!(
+            matches!(e.cause, ReadCause::Surface(_)),
+            "{what}: {:?}",
+            e.cause
+        );
+        assert_eq!(e.kind(), ErrorKind::Refused, "{what}");
+    }
+}
+
+#[test]
+fn an_axis_the_reader_would_normalize_is_not_canonical() {
+    let (g, range) = line();
+    let s = surface(&g, range, screw(Point3::ORIGIN, Vec3::Z, 2.0, 1.0, None));
+    let text = txt(&s);
+    // The screw's line: `screw` then origin, axis, pitch and the law's flag.
+    let line = text.lines().find(|l| l.starts_with("screw")).unwrap();
+    let doubled = line.replacen(" 0 0 1 ", " 0 0 2 ", 1);
+    assert_ne!(doubled, line, "{line}");
+    let e = from_txt::<Surface>(&text.replacen(line, &doubled, 1)).unwrap_err();
+    assert!(
+        matches!(e.cause, ReadCause::NonCanonical { .. }),
+        "{:?}",
+        e.cause
+    );
+}
+
+/// A body record written before the sweep kind (format version 1) loads unchanged: version 2
+/// adds a tag and nothing else.
+#[test]
+fn a_version_1_record_still_loads() {
+    for kind in Kind::ALL {
+        let b = body(kind, 1, 1);
+        let bytes = encode(&b).unwrap();
+        assert_eq!(&bytes[4..6], &2u16.to_le_bytes());
+        let mut old = bytes.clone();
+        old[4..6].copy_from_slice(&1u16.to_le_bytes());
+        let back = dec(&old).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
+        assert_eq!(encode(&back).unwrap(), bytes, "{}: binary", kind.name());
+        let text = write_text(&b).unwrap();
+        let old_text = text.replacen("SCXB 2", "SCXB 1", 1);
+        assert_ne!(old_text, text);
+        let back = dec_text(&old_text).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
+        assert_eq!(write_text(&back).unwrap(), text, "{}: text", kind.name());
+    }
+}

@@ -13,6 +13,8 @@
 //! data: a quarter arc in the pin's parameter has middle weight `cos(pi/4)` relative to its
 //! ends, which no double holds (63 §4.8).
 
+use std::borrow::Cow;
+
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::Point3;
@@ -131,7 +133,7 @@ pub(crate) fn restrict(
     over: &Extent2d,
 ) -> Result<NurbsSurface<3>, SurfaceError> {
     let have = n.domain();
-    let mut s = n.clone();
+    let mut s = Cow::Borrowed(n);
     for (axis, want, have) in [
         (ParamAxis::U, over.x_interval(), have.x_interval()),
         (ParamAxis::V, over.y_interval(), have.y_interval()),
@@ -147,12 +149,19 @@ pub(crate) fn restrict(
                 max: hi,
             });
         }
+        // The spans `over` meets first, so the splits edit only their lines (bit for bit
+        // the lines a split of the whole surface gives them).
+        if (lo > have.min() || hi < have.max())
+            && let Some(piece) = s.spans(axis, lo, hi).map_err(SurfaceError::Nurbs)?
+        {
+            s = Cow::Owned(piece);
+        }
         if lo > have.min() {
-            s = s.split(axis, lo).map_err(SurfaceError::Nurbs)?.1;
+            s = Cow::Owned(s.split(axis, lo).map_err(SurfaceError::Nurbs)?.1);
         }
         if hi < have.max() {
-            s = s.split(axis, hi).map_err(SurfaceError::Nurbs)?.0;
+            s = Cow::Owned(s.split(axis, hi).map_err(SurfaceError::Nurbs)?.0);
         }
     }
-    Ok(s)
+    Ok(s.into_owned())
 }

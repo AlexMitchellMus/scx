@@ -250,7 +250,7 @@ fn the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_o
         assert!(together.made.iter().all(|m| m.ask() == 0));
         let one = |edge: EdgeId| BlendAsk {
             edges: vec![edge],
-            size,
+            size: size.clone(),
             section: Section::Chord,
         };
         let first = run(&body, &[one(both.edges[0])]).unwrap().done.body;
