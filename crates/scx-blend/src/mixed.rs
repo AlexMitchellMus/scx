@@ -37,6 +37,9 @@
 //! so the ribs are Sampled ([`Owed::MixedCorner`]), parity first. Rounds stay refused as
 //! `blend_rails_cross` ([`MixedError`]): their patches need G1 to the blends.
 
+mod algebra;
+mod round;
+
 use core::fmt;
 use std::sync::Arc;
 
@@ -64,6 +67,8 @@ use scx_surface::{
 use crate::corner::{Contact, CornerError, CornerFace, Seam, SidesFrom, ends_at, face_at};
 use crate::plan::Bend;
 use crate::{BlendFace, CornerKind, FaceEnd, FaceRail, Plan, Rib};
+
+pub use algebra::MixedStep;
 
 /// One of the Mixed corner's vertices, as the module docs name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +169,11 @@ pub enum MixedError {
         /// The round's edge.
         edge: EdgeId,
     },
+    /// A rounded corner's step of the pin's round path refuses ([`MixedStep`]).
+    Round {
+        /// The step and its cause.
+        step: MixedStep,
+    },
 }
 
 impl MixedError {
@@ -182,6 +192,7 @@ impl MixedError {
             Self::Trim { .. } => "mixed_trim",
             Self::InflectionTangentsMiss => "mixed_inflection_tangents_miss",
             Self::NotChamfer { .. } => "mixed_not_chamfer",
+            Self::Round { step } => step.name(),
         }
     }
 
@@ -866,8 +877,23 @@ pub(crate) fn corner(
     stop: &Stop,
 ) -> Result<Solved, CornerError> {
     let tol = tolerance.mm();
+    let found = mixed_vertices(body, plan, v, tolerance).map_err(CornerError::Mixed)?;
+    if round::rounds(plan, found.blends).map_err(CornerError::Mixed)? == Some(true) {
+        let made = round::rounded(body, plan, v, tolerance).map_err(CornerError::Mixed)?;
+        return finish(
+            body,
+            all,
+            v,
+            &made.edges,
+            [made.lower, made.upper],
+            made.gap,
+            res,
+            tol,
+            budget,
+            stop,
+        );
+    }
     let e = mixed_edges(body, plan, v, tolerance).map_err(CornerError::Mixed)?;
-    let m = e.corner;
     // the two patches, the pin's chamfer patches (`coons_chamfer`: L kept on X's side of
     // the wall F1), each side within the zone of its curve
     let mut patch = |sides: &[PatchSide; 4]| -> Result<(Surface, f64), CornerError> {
@@ -889,7 +915,36 @@ pub(crate) fn corner(
     };
     let (lower, b_lower) = patch(&e.lower())?;
     let (upper, b_upper) = patch(&e.upper())?;
-    let mut fitted = b_lower.max(b_upper);
+    finish(
+        body,
+        all,
+        v,
+        &e,
+        [lower, upper],
+        b_lower.max(b_upper),
+        res,
+        tol,
+        budget,
+        stop,
+    )
+}
+
+/// The Mixed corner's tail on its edges `e` and faces `[L, U]` ([`corner`]), `fitted` the
+/// largest gap of a face's side or a traced edge so far.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn finish(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    e: &MixedEdges,
+    [lower, upper]: [Surface; 2],
+    mut fitted: f64,
+    res: Resolution,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Solved, CornerError> {
+    let m = e.corner;
     // the blends' face ends at the corner: B1's, then B2's
     let at = ends_at(all, v);
     let mut ends = [None, None];

@@ -1034,6 +1034,81 @@ The owner: "prioritize all the port work we already know about, and then we can 
 
 PI4 (surface) stops at a clean sub-step.
 
+
+## PT43 as built (12-02)
+
+**Scope landed.** PT43 and PT45 in one sitting: curve proximity and `plane_of` in scx-curve, the 3-D arc definition in scx-curve, and proportional curve extension with certified arc length enclosures in scx-nurbs. All of it is new API; no existing path changed (scx-curve and scx-nurbs `lib.rs` gain module lines only).
+
+**Built.**
+- `scx_curve::proximity` (new): `Curve::{proved_near, proved_together, proved_overlap, proved_disjoint, tangent_cone, hull_breaks, piece_ball, crossing_reach, stray_from_line}` and the `Overlap`, `Run` and `TangentCone` types. The pin's tube bound, halving search (`DEPTH` 32, `MAX_PIECES` 4096), seam, run and loop logic are ported as written.
+- `scx_curve::plane_of` (new): `plane_of(pieces, tol) -> Result<Option<PlaneOf>, PlaneError>`, the pin's algorithm (first hull point, farthest point, farthest from that line) and its rounding bound.
+- `scx_curve::arc_def` (new): `ArcDefinition` (`sweep`, `frame`, `point_at`, `point_at_bounded`, `from_points`, `angle_of`, `circle`), `arcs_on_one_circle`, `at_angle`, `join_arcs` with `Join`, and typed `ArcError`/`JoinRefusal`.
+- `scx_nurbs::proportion` (new): `NurbsCurve<3>::extend_keeping_proportion(dist, CurveEnd)` and `NurbsCurve<3>::length_enclosure(width)`, with typed `ProportionError`.
+
+**Mapping** (pin `solidcore/src/…` -> scx).
+- `curve/proximity.rs::form` -> `scx_curve::proximity::piece_boxes` (replaced: exact conic hulls, no B-spline twin)
+- `::native_piece_box` -> duplicate of `Curve::enclose_over`
+- `::soft` -> `proximity::foot_on` (partial: Exhausted/Stopped propagate, other drop errors prove nothing)
+- `::foot_on` -> `proximity::foot_on` (whole, via `Curve::invert_within`)
+- `::segment_distance`, `::angle` -> `proximity::{segment_distance, angle}` (whole)
+- `::spline_breaks`, `::breaks` -> `proximity::hull_breaks` (whole; conics cut every quarter turn)
+- `::spline_piece_connected` -> replaced by `KnotVector::check_continuous` at construction
+- `::tube` -> `proximity::tube` (whole)
+- `Curve::proved_near`, `::proved_together`, `::proved_overlap`, `::loop_along` -> `scx_curve::Curve::{same}` (whole)
+- `Curve::proved_disjoint`, `::tangent_cone`, `::hull_breaks`, `::piece_ball`, `::crossing_reach`, `::stray_from_line` -> `scx_curve::Curve::{same}` (whole)
+- `Curve::can_be_proved` -> dropped (every kind has a hull)
+- `curve/plane_of.rs::plane_of` -> `scx_curve::plane_of::plane_of` (whole); `::hull`, `::corners` -> replaced by `proximity::hull_points`
+- `curve/arc.rs::frame_error`, `ArcDefinition::{sweep, point_at, point_at_bounded, from_points, angle_of}` -> `scx_curve::arc_def::{same}` (whole)
+- `ArcDefinition::placement` -> `ArcDefinition::frame` (whole, onto `Frame::new`)
+- `Curve::arc` -> `ArcDefinition::circle` (replaced: a `Circle` in the arc's own frame over `[start, end]`, no kernel)
+- `arcs_on_one_circle`, `at_angle`, `running`, `join_arcs` -> `scx_curve::arc_def::{same}` (whole)
+- `curves_meet` -> duplicate of a point distance with both bounds, inline in `join_arcs`
+- `nurbs/crv_proportion.rs::{invalid, not_met}` -> `ProportionError` causes
+- `Polygon::{of, length, at, stretched}`, `extend_keeping_proportion`, `largest`, `largest_xyz`, `moved_length`, `recentred`, `Piece::{new, halves}`, `bounds`, `binomial`, `speed_bounds`, `length_enclosure` -> `scx_nurbs::proportion::{same}` (whole)
+- pin `decompose_bez` (used by `length_enclosure`) -> replaced by `insert_knot` to multiplicity p (`proportion::bezier_pieces`)
+
+**Decisions** (proposed rulings).
+- *Conic hulls from the exact rational quadratic.* For: scx keeps no B-spline twin of a conic; the hull is the same convex hull argument, and tighter. Against: a different hull from the pin's, so the number of halvings can differ.
+- *No `can_be_proved`.* For: every scx curve kind has a hull, so no curve is refused. Against: none found.
+- *Point drops through `invert_within` with the caller's `Budget` and `Stop`.* For: scx's one bounded drop; work is charged, and cancellation is typed. Against: the signatures take `budget`/`stop` (seven arguments).
+- *Pieces with intervals for `plane_of`, sharing `hull_points`.* For: one hull for proximity and planarity, and a circle's quarter-turn hulls are tighter than the pin's four corners. Against: callers pass an interval.
+- *The arc's circle in its own frame over `[start, end]`.* For: no rotated frame and no degrees, as in `Ellipse::arc`. Against: the circle's parameter is the arc's angle, not the pin's from 0.
+- *Typed errors per module* (`PlaneError`, `ArcError`/`JoinRefusal`, `ProportionError`); no change to `CurveError`. For: each refusal names its cause. Against: three more error enums.
+- *`proved_overlap` skips infinite interval ends* rather than refusing. For: a line over all of `t` has no end to test, so only finite ends bound a run. Against: the pin refuses it.
+- *Bezier pieces by knot insertion.* scx-nurbs has no Bezier decomposition. Each insertion round adds at most `gamma(8)` of the largest homogeneous coordinate, so the bound is `gamma(8N + 8)` for `N` rounds, where the pin had `gamma(16 (p + 1))`. For: no second decomposition. Against: the bound grows with the number of insertions (still tiny for real knot counts).
+- *Unclamped curves refused* (`ProportionError::Unclamped`). For: an unclamped end piece's control points are not its Bezier points, so the length bounds would not hold. Against: the pin did not check this.
+- *Not Sampled.* Every bound is rigorous (`Ivl` hulls, `gamma` rounding, chord/polygon/speed length bounds), so no Owed kind is added.
+
+**Work counts.** All code is new, and no existing path changed, so there are no before/after counts for existing callers. The costs equal the pin's. `proved_near` makes one tube per piece and one drop per piece end, over at most `MAX_PIECES` pieces. `length_enclosure` costs O(pieces x degree^2) per round, over at most 64 rounds and `2^15` pieces. `extend_keeping_proportion` takes at most 64 doublings plus 60 regula falsi steps, each one enclosure.
+
+**Tests.**
+- `scx-curve/tests/pt43_truth.rs` has 10 tests:
+  - parallel segments `d` apart are near past `d` and not short of it, and a ball covers an end;
+  - concentric circles `r` and `r + d` are near past `d`;
+  - an arc is within its sagitta `1 - cos h` of its chord;
+  - a rational quarter circle is near the circle;
+  - collinear segments overlap on `[5, 10]` with the closed-form fractions, both senses;
+  - separated curves are proved disjoint and crossing ones are not;
+  - tangent cones of a line and a quarter circle;
+  - a circle and a line in `z = 3` give the z normal; a line leaving the plane, collinear segments and bad input do not;
+  - an arc from its centre and ends gives the radius, sweep and points; the reverse axis gives three quarters; equal ends give a full turn;
+  - two quarters join into a half, four close into a circle, and gaps, other radii and a half closing are refused.
+- `scx-nurbs/tests/proportion_truth.rs` has 6 tests:
+  - a polyline's, a rational quarter circle's (also split) and a straight cubic's lengths are enclosed;
+  - a segment grows along itself at either end by `dist`;
+  - a quarter circle grows by `dist` within `ACCEPT_TOL`, keeping its knots, weights and start;
+  - refusals.
+
+**Bugs.** None found in the pin.
+
+**Check tails.** fmt clean; clippy -p scx-curve -p scx-nurbs --all-targets -D warnings clean; nextest -p scx-curve -p scx-nurbs (full) 310 passed; xtask lint passes; wasm32-wasip1 scx-num/scx-algo/scx-nurbs --lib 162 + 246 + 96 passed (exit 0). No Owed added, so no sampled-ledger change.
+
+**Open.**
+- *Rational length enclosures close as `h^2`.* The chord/polygon bounds of a rational piece narrow as the square of its width. A unit-scale quarter circle stops near a width of `1e-7` before the piece caps, so `extend_keeping_proportion` on a rational curve refuses (`LengthNotMet`) when `0.25 ACCEPT_TOL dist` falls below that. The pin's bounds are the same. A third-order rational bound would lift this.
+- *Proximity piece cap.* A NURBS quarter circle against its circle proves at `1e-6`, but not at `1e-7` within `MAX_PIECES`: each piece lies about `h^2/8` from its chord. Same shape as the pin.
+- *`frame_error`* is the pin's `32 u` applied to scx `Frame::new`. scx documents its frame at 2.5 ulps measured, inside that bound, but not certified.
+- *Callers.* No scx caller uses these yet. The pin callers (edge merge and sewing seams, sketch arcs, `extend_keeping_proportion` in curve edits) come with their own rows.
+
 ## PT60 as built (12-02)
 
 Task: port the boolean rows PI3 found (PT63, PT60, PT62, PT61 in that order). PT63 and PT60 landed; PT62 stays the typed `Chain` refusal (ruled by the coordinator) and PT61 needs a case list (below). Branch `pt60`. Revised after review: the witness skips boundary vertices, and the wire handling runs through `combine`, `merge`, `boolean_all` and `boolean`.
@@ -1440,6 +1515,130 @@ classification against a volume; pseudo-box bound; `fixup_knots`; geometric cont
 path; tight-box and plane domain tests; iso-parametric curves; base tests 0, 1, 4, 5, 6;
 analytic, revolution and extrusion checks; wrapped (offset, surface in volume) checks; a
 `BSplineVolume` validity check.
+
+## PT44b as built (12-02)
+
+The follow-up to PT44: the cost of the Import health check, then the surface tests PT44 left
+Open. The pin's `SmSurface::AssertValid` base tests 1, 4, 5 and 6, revolution test 15 and
+extrusion tests 21 and 23 are now in `scx_surface::health`; the analytic and placement tests
+are mapped to the scx checks that replace them.
+
+**Built.**
+- `nurbs_health` runs base tests 1, 4, 5 and 6 (`health/base.rs`) after the point and curve
+  tests, with four new flaws: `Flaw::FlatCorner { u_max, v_max }`, `Flaw::Crease { axis, knot }`,
+  `Flaw::NearlySingular { axis, at_max }` and `Flaw::SidesOverlap { axis }`. The pole, row and
+  fold tests keep their gating, unchanged by the new flaws.
+- `scx_surface::procedural_health` (`health/procedural.rs`): `Flaw::DegenerateGenerator`
+  (revolution test 15: the generator is point sized within the section tolerance) and
+  `Flaw::TangentAlong { u }` (extrusion tests 21 and 23: a NURBS generator's tangent runs
+  along the extrusion, so the sweep is not one to one there). Sampled, owed `SurfaceHealth`.
+- scx-check's health pass now takes procedural faces too, charging the net's point count, the
+  same as for NURBS faces.
+
+**Pin functions** (`k` = `solidcore::surface`).
+- `k::surface::assert_valid::assert_test_surface1`, `k::surface::p1::is_flat_corner`, `k::surface::p7::flat_corners` -> `health::base::flat_corner` (whole: one-sided partials at each corner, both longer than `2 ZONE_DEFAULT`, parallel within 0.5 degrees)
+- `k::surface::assert_valid::assert_test_surface4`, `k::surface::p6::calculate_continuities_reached` (the G1 test of a surface) -> `health::base::{crease, crease_samples}` (whole: knots of multiplicity at least the degree, sampled at the pin's other-direction values; tangents past 0.5 degrees and normals past 1 degree)
+- `k::surface::assert_valid::{assert_test_surface5, surface_approx_tol}`, `k::surface::p3::find_singularities` (its side test) -> `health::base::{nearly_singular, mean_partials}` (whole: 5 samples a side, the approximate tolerance half the zone, the derivative tolerance from the mean partials)
+- `k::surface::assert_valid::assert_test_surface6` -> `health::base::{sides_overlap, boundary, polyline_distance, iso_distance}` (partial: the pin's distance between the two sides is a curve-curve minimum; here a box screen, a polyline screen with its sag, then a 129-point polyline polished by golden section; see decisions)
+- `k::surface::assert_valid::surface_assert_valid` (base test 0, the owner's type) -> replaced by: a surface has no owner pointer here, so there is nothing to test
+- `k::surface::assert_valid::surf_of_revolution_assert_valid` (test 15, `Bad GenCurve length`) -> `health::procedural::revolution` (whole: the control hull, a line's length over its range, a conic's semi-diameters)
+- `k::surface::assert_valid::surf_of_revolution_assert_valid` (tests 0 to 14: sweep interval, polar converter, generator and NURB compatibility, inside-out bits, domain) -> replaced by: one definition (`Revolution::new` refuses `NotFinite`, `ZeroDirection`, `OnAxis`), a net built once from it, no second representation to agree with
+- `k::surface::assert_valid::{surf_of_extrusion_assert_valid, no_tangent_along, parallel_angle, angle_or_zero}` (tests 21 and 23) -> `health::procedural::extrusion` (whole for NURBS generators: `|T x a| / |T|` sampled 8 a span, each local minimum polished; flagged within `EFF_ZERO_RAD`)
+- `k::surface::assert_valid::surf_of_extrusion_assert_valid` (tests 0 to 20: vector, domain, generator owner and parameterization, cached point and vector, line and planar generators) -> replaced by: `Extrusion::new` refuses `Range`, `NotFinite`, `ZeroDirection`, and `Flat` for a line or conic generator (the sweep of those is a plane); no cache to check
+- `k::surface::assert_valid::{has_same_parameterization, has_same_parameterization_curve, generator_has_same_parameterization, curve_b_spline, curve_step_interval, generator_scale_tolerance, curve_inside_out, surface_inside_out, extrusion_of, rev_of}` -> replaced by: one representation per surface (the procedural net is built from its definition with a certified bound), nothing to compare
+- `k::surface::assert_valid::{plane_assert_valid, cylinder_assert_valid, cone_assert_valid, sphere_assert_valid, torus_assert_valid, plane_of, cone_of, sphere_of, torus_of}` -> replaced by: the B-rep geometry check (`scx_brep` `check/geometry.rs`, `face_check` and `use_check`): `GeometryCause::OutsideDomain` for the sphere's poles (tests 2 to 5), the cylinder's and cone's v range (tests 1, 2, cone 6 at the apex) and the plane's domain (tests 0, 1); `GeometryCause::FaceWraps` for a span past one period; `Torus::new` refuses `SelfIntersecting` (minor at least major, torus tests 3 to 5)
+- `k::surface::assert_valid::{axis2_placement_assert_valid, placement_assert_valid}` -> replaced by: `scx_num::frame::Frame` is a right-handed orthonormal basis by construction; radii and scales are refused non-positive by each surface's `new`
+- `k::volume::assert_valid` (`SmBSplineVolume` tests 0 and 1) -> replaced by `BSplineVolume::new`: the pin's tests are stubs that always pass (it builds without `USE_VOLUMES`); the constructor's refusals (`Knots`, `LatticeSize`, `NotFinite`, `BadWeight`) are the validity here
+- `k::b_spline_volume::fixup_knots` -> Open (no `fixup_knot_vector` in scx yet; it belongs with the curve's, PT rows for knot editing)
+
+**Decisions.**
+1. *The check's Import cost stands, no cheaper form.* For: measured below, the check adds
+   at most 0.1% of `instructions:u` over the corpus import. Against: a body of many large NURBS
+   faces pays per face. Adversarial: the corpus has almost no NURBS faces after build (one
+   face across 85 built files; the NIST bodies with B-spline faces stay unbuilt), so the
+   corpus cannot show the per-face cost. The per-face cost is bounded by the budget, which is
+   charged the net size before each face, so a huge body stops under the budget rather than
+   running long.
+2. *Base tests run on every NURBS face, ungated.* For: the pin runs 1, 4, 5 and 6 after 2 and
+   3 for every surface; the pole, row and fold tests keep their gating on each other only.
+   Against: a creased surface also reports its folds, where the pin would report both too.
+   Adversarial: could a base flaw hide a pole? No: the pole test still runs.
+3. *Sides overlap by polylines, then polish.* For: the pin's curve-curve minimum distance
+   is a solver this crate does not carry; two samples of each side within `2 ZONE_DEFAULT`
+   is what test 6 asks. The coarse screen keeps the cost to the box and a 17-point polyline
+   with its sag bound on healthy surfaces. Against: a touch narrower than a 129th of a side
+   could be missed. Adversarial: the golden-section polish runs from the nearest polyline
+   pair, so a single touch is found to rounding when the polylines come within the sag.
+4. *Extrusion tangent by sampling, not `GlobalPropertyAnalysis`.* For: the pin's analysis
+   is a sampled search too (8 a span, minima polished); the threshold is the pin's
+   `SM_EFF_ZERO_RAD`. Against: two minima within one sample step could merge. Adversarial:
+   the polish keeps the smaller one, which is what decides the flaw.
+5. *Generator size by control hull.* For: a curve lies in its control hull, so a point-sized
+   hull is a point-sized curve, exactly, with no sampling. Against: a hull can be larger than
+   its curve, so a few curves the pin calls degenerate pass. Adversarial: such a curve has
+   control points apart by more than `2 ZONE_DEFAULT` but folds back to a point: no
+   constructor builds one.
+
+**Truth tests** (no pin numbers): a flat corner from a net whose corner rows are parallel;
+a crease across a knot of full multiplicity, and a herringbone net (equal normals, turned
+tangents) that is not one; a side of 1e-6 flagged nearly singular, a true pole (0) not; a
+square tube raised by half its side overlapping its open ends, a shut tube not; the arch
+(0,0,0) (1,0,1) (0,0,2) extruded along z flagged at u = 1/2 to 1e-6 and along y healthy;
+a generator of 1e-5 flagged point sized, a fair one not.
+
+**Counts.** `instructions:u` of one process that parses, imports (the Import-scope check
+included) and then runs `k` more Import checks, measured on main 9d411e26 (before PT44),
+c05a28a3 (PT44) and this branch, two runs each, side-channel probe only:
+
+| set | k | 9d411e26 | c05a28a3 | PT44b | PT44 adds | PT44b adds |
+|---|---|---|---|---|---|---|
+| the 7 largest NIST B-spline files | 0 | 1,251,979 M | 1,252,868 M | | +0.07% | |
+| the 7 largest NIST B-spline files | 3 | 1,251,763 M | 1,253,033 M | | +0.10% | |
+| the 85 corpus files that build | 0 | 1,903,756 M | 1,904,071 M | 1,904,612 M | +0.017% | +0.045% |
+| the 85 corpus files that build | 3 | 1,959,340 M | 1,959,353 M | 1,960,083 M | +0.001% | +0.038% |
+
+(means of the two runs, which agree within 0.003%). Both well under the 2% bar, so no
+cheaper form was built. The NIST files' B-spline bodies do not build (they are unbuilt
+by import), and across the 85 built files one face is NURBS, so these sets bound the cost
+on today's corpus, not on a body of many large NURBS faces.
+
+New code: 375 + 184 library lines in `health/base.rs` and `health/procedural.rs`, 143 test
+lines, 23 changed lines in scx-check.
+
+**Open.** `fixup_knots` for volumes and surfaces; the per-face cost on a body of many large
+NURBS faces (the corpus has none built); geometric continuity of volumes; wrapped (offset,
+surface in volume) checks.
+
+## PT44c as built (12-02)
+
+**The health check on a NURBS-heavy body.** A loft of a 64-gon through 4 and through 12
+turned, wobbling sections (64 B-spline walls and 2 planar caps; nets of 8 and 24 points a
+face), written by the STEP writer and imported. `instructions:u` on one process, two runs
+each (they agree within 0.01%), side-channel probe only: an import's cost is the difference
+of 3 imports and 1, and the check's is the difference of 10 health passes over the imported
+faces and none.
+
+| sections | import (with the check) | health pass, 64 faces | per face | share of import |
+|---|---|---|---|---|
+| 4 | 10,127 M | 127.2 M | 2.0 M | 1.26% |
+| 12 | 102,154 M | 129.3 M | 2.0 M | 0.13% |
+
+Under the 2% bar, so no cheaper form was built. The pass costs about 2 M instructions a
+face whatever the net size here: the sampled base tests (corners, side samples, the
+boundary polylines) dominate, not the net. Import grows with the sections much faster
+than the check does, so the share is highest on light nets; a body of many faces with
+nets of a handful of points is where the share would approach the bar.
+
+**Ledger.** `pin-ledger --check` against the pin ends clean (28,785 pin functions, 29,105
+rows, 320 stale rows kept as the checker allows). The 10 pin functions without a row are
+mapped (rule `PT44c`): `squeeze_edge` (a forwarder under `tracked_edit`),
+`proved_bounding_box::probe` (typed errors) and `offset_continues_as_itself` (a forwarder;
+the fix flags have no scx counterpart) are replaced; `constant_group`, `try_separate_ends`,
+`closed_rail_touches_rim`, `rim_is_smooth_at`, `edgeuse_binormal_along`, `ends_within` and
+`moved_pair_room` are Open (unmapped, each with its caller named; no scx counterpart was
+found). The duplicate row `MovedTrimPair::bound_before` named a pin function that no
+longer exists and is removed; `projected_residual::cross`, whose clone target is gone, is
+re-stated Open.
 
 ## PT27 as built (12-02)
 
@@ -2148,3 +2347,185 @@ scx does not have (its curves are `scx_curve::Curve`). Its scx counterparts are 
 - *Rows still unsupported:* the near-copies row (the harness would need to pick a region by a point inside it) and the fit-spline bulge row (the periodic fit spline is not in the harness).
 
 **Sources.** In the pin: `crates/sketch/src/{profiles.rs (restore_exact, exact_part, refine_crossing, project_junction, local_param, exact_between, chord_crossing_from_sampling), curves.rs (SPAN_SAMPLES, ellipse_polyline), solver.rs (place_pierced_points, locked_points, residual), model.rs (Pierce check)}`.
+
+## PT64 as built (12-02)
+
+**Landed.** Rows PT64 and PT66 (NURBS part) in `scx-nurbs-surface`; PT65 and the rest of
+PT66 verified and mapped, not ported. No existing path changed (new functions only), so
+there are no before/after counts.
+
+- `NurbsSurface::collapsed`, `collapse`, `boundary_collapsed`, `pole_normal`
+  (`collapse.rs`, PT64): whether the iso-line along a direction through a point is one
+  point (decided on the control points with Higham's γ bounds; no sample, no absolute
+  threshold), both directions as a `Collapse`, the four sides of the domain, and the exact
+  limit normal along a direction out of a pole (interval sums of `N_k` over
+  `partials_over_piece`). Typed `CollapseCause` under `NurbsSurfaceError::Collapse`.
+- `NurbsSurface::certify_no_fold` (`fold.rs`, PT66): a continued surface does not fold past
+  its natural domain over a merge domain. It checks the pin's four conditions: no zero
+  normal outside, no reversal across a natural side, none across a `C0` knot line, and a
+  pole allowed on a touching piece. Bernstein pieces carry running error bounds
+  (`scx_algo::bernstein::Bounded`); typed `FoldCertificate` and `NotProvedReason`.
+
+**Pin fn → scx fn map** (`pin_fn_ledger.tsv`, rules PT64, PT65, PT66):
+
+| pin | scx | how |
+|---|---|---|
+| `eval/collapse.rs` `Collapse`, `collapsed(_on)`, `collapse`, `iso_line`, `decide`, de Boor rows | `NurbsSurface::collapsed`, `collapse`, `Collapse` | ported |
+| `eval/pole.rs` `limit_along`, `directional`, `zero_collapsed` | `NurbsSurface::pole_normal` | ported (interval sums) |
+| `certified_partials`, `derive`, `quotient` | `partials_over_piece` (NS4) | replaced |
+| p3 `find_singularities` (sampled sides, two tolerances) | `boundary_collapsed` | replaced, certified |
+| p5 `is_singularity(_with_poles)`, `evaluate_normal_at_singularity` (mean of 17 samples) | `collapse`, `pole_normal` | replaced, exact |
+| p1 `is_degenerate_*` | `scx_surface::health::nurbs_health` | replaced (Sampled, owed `SurfaceHealth`) |
+| `circle`, `radius`, `norms` (analytic poles) | the analytic surfaces' own poles | not needed |
+| `iso_within`, `collapse_near`, `onto_range`, `partial_bound`, `bezier_piece`, `rational_partial_bound`, `strip_shift_bound`, `pcurve_onto_knots` | none | Open: a pcurve end past the knot range |
+| p7 `find_degen_param_for_direction`, `degen_param_search`, `singular_param_solve` | none | Open: the iso-line at a NURBS pole that leaves along a given direction |
+| `fold_certificate` `certify_no_fold`, `certify_pieces`, `net_certificate`, `polynomial`, `normal_on`, `verdict`, `cuts`, `Rect::*` | `NurbsSurface::certify_no_fold` and its private prover | ported |
+| its `Net` arithmetic, twins, `restrict_1d/2d`, `span_of` | `Poly3`, `Bernstein2`, `Bounded`, `bernstein_over` | replaced |
+| `dispatch`, `analytic::certify`, `cos_extremes` | none | not needed: scx extend refuses past a pole, an apex or a period, so an analytic continuation has nothing to fold |
+| `swept`, `extruded_net` | none | Open: the fold certificate of a procedural extrusion or revolution (would need the net's own error carried into the prover) |
+| `exact_pieces` clipping (`common_trim_interval`, `Pair`, `Drops`, interval helpers) | `scx_ssi::analytic` clip | replaced (verified) |
+| `exact_pieces` lifting (`LiftCurve`, `LiftSurface`, `eval_*_part`, `certified_lift`) | `scx_surface::pcurve_of` | partial: planes and analytic kinds; Open: the certified lift onto a NURBS, offset or procedural surface |
+| `surf_of_extrusion/plane_patch.rs` (46 fns) | none | Open (verified missing): the analytic overlap takes planes only, and a procedural extrusion meets a plane through the general path |
+| p3/p5/p6/p8 cover and coincidence of two general surfaces | none | Open (verified missing): `scx_stitch::merge_faces` merges planes and equal surfaces only |
+
+**LOC.** PT64 (eval/collapse, pole, p1/p3/p5/p7 rows): ported 620, replaced 1,061, not needed
+48, Open 1,516. PT66 fold certificate: ported 595, replaced 177, not needed 133, Open 125.
+Written: `collapse.rs` 559 and `fold.rs` 494 lines, tests 543 and 143. PT65 (plane patch,
+general cover and coincidence) and the exact-pieces lift are verified and mapped, not ported.
+
+**Decisions.**
+
+1. *Decide a collapse on the control points, not on samples or derivative lengths.*
+   - For: a B-spline is constant on a span exactly when its control points there coincide;
+     the answer is scale-free and certified.
+   - Against: a near-pole whose control points differ by more than the reach is not a pole
+     here, where the pin's sampled p3/p5 paths might call it one.
+2. *The fold certificate works on the already continued surface.*
+   - For: scx continues with `NurbsSurface::extended` first, so every piece lies in the
+     domain and the pin's blossoming past the knot range is not needed.
+   - Against: the caller must extend before asking; a merge domain past the continuation
+     is refused (`restrict_box_outside_domain`).
+3. *No analytic fold certificate.*
+   - For: scx extend never continues an analytic surface past a pole, an apex or a period.
+   - Against: if extend ever does, this needs a closed-form branch.
+
+**Open.** PT65 entire (general cover and coincidence, extrusion in a plane); the exact-pieces
+lift onto NURBS, offset and procedural surfaces; the swept fold certificate; the pole
+iso-line search (p7); a pcurve end past the knot range. Follow-ups: the sampled pole helpers
+in `scx-make` (`face_nurbs.rs` `is_pole`) and `scx-bodyq` (`curvature.rs` `pole`) could call
+`collapse`.
+
+## BB1b as built (12-02)
+
+Task: the vane timeout (`fillet/vane-on-a-spherical-crown`, BB1 item 4), a slow-down: cut the 49 s per attempt spent certifying, and the futile refits, by the pin's method; no tolerance raised, no case worse.
+
+**Cause, measured.** The certified march's step is the least of the rails' own step (Hermite fourth coefficient, turn) and the box test's contraction step `CONTRACTION / rate`. On the vane's foot the box test's interval evaluation on the crown (a sphere of radius 800 whose centre lies about 790 below) overestimates by the far centre, so at the first knot the contraction step is 505 to 829 times shorter than the rails' own (flat sides 6.9e-6 in t, ends 2.9e-4 to 4.2e-4): about 66,000 knots per attempt (16,000 on each flat side), then the certified net over them. The pin traces the same edges with its sampled solver (`blend::fillet_solver`) in 7 to 17 knots a leg.
+
+**What landed.** Where the first knot's box-test step is over `CONTRACTED = 480` times shorter than the rails' own step (capped at the edge's length, so a rail on a plane never counts), the run is traced by the pin's sampled solver, the port scx already has for runs across a seam (`SE1j`), and its net is the sampled one; the run records the new `Owed::TraceContraction` (record tag 22, `trace_contraction`), so the ledger owes its certification. The decision is per run, made once at the first knot; a roll-on across a crossing and a neighbour retrace carry the run's choice. The fillets corpus's first knots read at most 544 (one trace, on an edge 87 long), every other under 460, so no corpus trace changes method.
+
+- Vane: first attempt 49.3 s certified → about 7 s sampled, refused by name as on main (`InsertError::Finish`, now a use end 1.3 mm off its vertex where main's was the same family). Pin: builds in 1.6 s (14 faces).
+- Test: `scx-blend/tests/far_crown.rs` builds the crowned disc and vane by revolve, extrude and union, rounds the 6 foot edges r = 2 under a budget of 50,000 units, below the certified first attempt alone, and asserts it ends built or refused by name, never out of budget.
+
+**Pin functions touched.**
+
+- `pin blend::fillet_solver -> scx scx-blend trace::Tracer::contracted (choice) + scx-surface blend::rail::Blend::rail_knot_sampled / rail_span_sampled (already ported, SE1j)`
+- `pin blend::fillet_solver net -> scx scx-surface blend::net::Blend::to_nurbs_sampled (already ported; now also for TraceContraction runs, scx-blend geom::closing_net)`
+
+**Refits carry the first attempt's choice.** `refit` (scx's own `BL42`; the pin has none) tries scales 0.5, 0.25 and 0.125 after a refusal. At those sizes the flat sides' first-knot ratio falls to 505, 470 and 454, under the threshold for the last two, and the corpus has a trace at 454, so no threshold separates them. So the choice is one per blend: the first attempt chooses at each run's first knot and notes the runs it traced sampled (`insert::Choice`); the trials are given that set through `plan_kept`, `plan_across_seams_kept`, `plan_run_out`, `trace_kept` and `trace_tried` (`trace::Kept`), and trace exactly those runs sampled and the rest certified. A flattened body (row `BL60`) chooses afresh, its edges being its own.
+
+- Vane, whole run on the gate host: main about 160 to 195 s (timed out under brep-bench's limit); branch before the carry 44.3 s (trials 3.9, 17.3 and 15.6 s); with the carry 15.9 s, the same refusal.
+
+**Open.**
+
+- The vane is still refused (the draft's use end 1.3 mm off its vertex) where the pin builds it: a blend-finish cause, not a slow-down; for a later row.
+## PT37b as built (12-02)
+
+Builder PT37b, branch `pt37b`: the Open list of "88 PT37 as built", in `scx_features::bridge` and the `scx-make` pieces under it. Built:
+items 1 (chains and point sides), 2, 3 and 5. **Item 4 (G1/G2 against an edge's face) is not built: it needs a new algorithm** (below).
+No new Owed kind (every new surface is exact or certified), so no record tag.
+
+**1. Boundary sides.**
+- *An edge chain of several edges* is one curve: `scx_make::chain_side(&[PatchSide], doc)` takes each side's exact NURBS form,
+  turns each to run on from the one before (the first into the second), and joins them with `NurbsCurve::joined` (lower degree
+  raised, a knot of multiplicity p at the joint, C0 there, rational weights matched). `CurveSource::Chain` of any number of edges is that
+  curve; every network that took a curve takes a chain.
+- *A point side* is the apex of a three-sided patch: `CurveSource::Point` is a degree-1 curve of two equal points, and `scx_make::coons`
+  accepts a side that is one point (`form_of(.., point_ok)`; Gordon still refuses it as `Closed`). The surface has a collapsed
+  edge at the apex (`face_nurbs` already takes a pole side). The sector of a quarter disc (arc, the centre, the two radii) has area 25 pi / 4.
+  A point side in a Gordon network (three or more curves a way) is not built (Open 2).
+
+**2. A loft through curves in one direction**: `scx_make::loft_curves(&[PatchSide], doc, budget, stop)`, the pin's `network_surface`
+with curves one way (`S = P_u`). Each curve takes its exact form on [0, 1], turned to run with the one before (ends nearer the other way
+round: the pin's `network` has no such step; its curves are given running one way); the parameters across are the running mean distance between
+neighbours over 17 unit samples (chord length across, NURBS Book 9.2.1), the skin is `interpolate_rows` in homogeneous coordinates (degree
+min(3, count - 1)), so every curve is on the surface exactly; each curve's proved bound is the certificate `bound` Gordon uses. `boundary_surface`
+with no v curves calls it. Closed curves are refused as in the pin ("Closed curves are not supported yet").
+
+**3. A support face for each chain edge.** `scx_make::section_frames` (and so `blend_between`) takes, for a chain no one face bounds
+(a tube's rim along the halves of its wall, or the top-front edge, an upright and the bottom edge of a block), the face of each edge's own that keeps most of
+`leave` at that edge's middle (the pin's `support_faces`: the score is the length of `leave` projected into the tangent plane, at least `min_in_plane`),
+each station reading its edge's face. Where one face bounds every edge the old rule stands (one case, one implementation).
+`section_frames_outward` still wants one face bounding every edge (the outward direction across the chain is one face's).
+
+**5. A sheet on a closed blend**: `nurbs_sheet` (and `face` on a NURBS surface) now makes the whole domain of a surface closed in exactly one parameter
+(a tube: the iso-curves at the ends of that parameter are one curve): the seam is one edge used twice, the two ends of the other parameter each one closed edge,
+as a cylinder's face is. Sound: it passes `scx_check::check` as a sheet and has the closed-form area (a NURBS cylinder 2 pi r h; the blend of two square rims
+20 along and 5 down, 20 * 5 + 20 * sqrt(425) within 4%, the cubic through the stations overshooting at the corners). A surface closed in both parameters (a torus), or with a pole
+side, is still `Unsupported::NurbsFace`. `Bridged::made` is now `Ok` for a blend between two closed chains.
+
+**4. G1/G2 against an edge's face: not built, a new algorithm.** The pin's `network` (1,881 lines) fits the cross-boundary derivative
+*functions* of a face along a curve: the first derivative lies in the face's tangent plane, square to the curve, pointing away, with a magnitude
+and a correction from the crossing curves; the second has the normal component II(T, T) of the face's second fundamental form; each is fitted in one common
+cubic spline space with every crossing a break, and enters the across operator of all three of Gordon's operators (`P_u`, `P_v`, `P_uv`) as Hermite end conditions, with
+the check that the crossing curves already leave the face tangent. scx's `scx_nurbs_surface::fit::Edge::Held` takes per-control-point derivative conditions and `scx_make::section_blend`
+does the one-edge two-section case from `SectionFrame`s, but a network with conditions on its outer curves needs the derivative functions fitted and the
+Gordon sum rebuilt with them (`exact` and `refit` assume Point ends and a surface with the curves as iso-curves). That is the algorithm to design (Open 1). `BoundaryCurve::order` other than G0 stays `EdgeContinuity`.
+
+**Pin function map.**
+- `boundary_network::boundary_surface` -> `bridge::boundary_surface` (partial: G0 sides; a G1/G2 side is `EdgeContinuity`; a point side in a Gordon network)
+- `network::network_surface` with curves one way (`S = P_u`) -> `scx_make::loft_curves` (whole for open curves; the pin's chord parameters kept)
+- `boundary_network::{EdgeChain, as_spline}` for several edges -> `scx_make::chain_side` (replaced: the exact joined NURBS, not a fitted spline)
+- `network::PointCurve`, `boundary_network::CurveSource::Point` -> `CurveSource::Point` + `coons` point side (partial: Coons only)
+- `network::{CrossFace, FaceFrame, Continuity, end_frame, derivatives_framed, scale}` -> not ported (Open 1)
+- `bridge::support_faces` -> `section_frames`'s per-edge face (whole)
+- `bridge::blend_between` closed chains' body -> `Bridged::made` (the seamed sheet)
+
+**Decisions (proposed rulings).**
+1. *A seamed NURBS face is the same construction as a cylinder's.* For: one edge used twice is what the record needs and what `nurbs_solid` does for its seam; the area and class are checked. Against: a surface that closes by coincidence of control points within the zone is taken as closed (the iso-curves' control points each within the zone), which a surface that merely passes through its start again does not satisfy.
+2. *The loft turns curves.* For: a loft of curves drawn opposite ways is a twisted sheet nobody wants; the pin's loft-blend sections have `turn`. Against: the pin's `network` takes curves as given.
+3. *A point side only in Coons.* For: the three-sided patch is what the pin's tests build; one construction. Against: a Gordon network with an apex (the pin allows it) needs the crossing search to cross a point.
+
+**Tests.** `tests/face_nurbs.rs` (the whole-turn cylinder now builds: 3 edges, the seam used twice, sheet class, area 2 pi r h); `sheet_blend::tests::a_chain_along_several_faces_...`;
+`tests/bridge.rs`: the closed rims have a sheet (area), a blend between chains along three faces (boundaries at the chains' ends, area `10*16 + 6*sqrt(656) + 8*20`), curves in one direction are skinned (a plane's area, the chord parameter, a curve run backwards,
+a quarter cylinder from two arcs), a side of two edges is one curve (an L of two edges lofted to its copy: area 200, the joint at the middle), a point side makes a quarter disc.
+
+**Cost.** New code and two guarded additions to existing paths: `section_frames` picks the face as before when one bounds every edge; `Walk::new` no longer refuses an empty intersection (it refuses an edge with no face); `nurbs_face` calls `seamed` once, which returns `None` unless the bound is the whole box and one parameter closes (two `iso` calls and a control-point compare).
+
+**Open.**
+1. G1/G2 of a boundary surface against an edge's face (item 4): the cross-boundary derivative fit into Gordon.
+2. A point side in a Gordon network (three or more curves a way); a closed curve in a loft (a tube skin).
+3. A sheet on a surface closed in both parameters (a torus) or closed in one with a pole.
+4. `section_frames_outward` along several faces.
+
+### PT37b: removed and changed tests, and counts
+
+**Tests changed or removed, on purpose.** Each stood for a refusal that is now a build; the new tests prove the build instead.
+1. `scx-make/tests/face_nurbs.rs::what_is_not_an_iso_line_box_is_refused_by_name`, the assertion that a NURBS cylinder's whole turn is
+   `Unsupported::NurbsFace`. It proved the seam refusal (a boundary meeting itself). The case is now built: the same test asserts 3 edges, the seam
+   used twice, the sheet class by `scx_check::check`, and the area `2 pi r h` (and `nurbs_sheet` the same). A turn less a sliver stays asserted. The torus
+   and pole sides are still refused (no test of them existed; none was removed).
+2. `scx-features/tests/bridge.rs::a_boundary_surface_refuses_what_it_does_not_build_by_name`: three assertions removed, each of a `BridgeUnsupported` variant that no longer exists because the case builds:
+   `LoftThroughCurves` (two curves in one direction: now `curves_in_one_direction_are_skinned`, a plane's area, the chord parameter, a reversed curve, a quarter cylinder),
+   `EdgeChain { curve: 0 }` (a chain of two edges: now `a_side_of_several_edges_is_one_curve`, area 200 and the joint at the middle), and `PointSide { curve: 1 }`
+   (now `a_point_side_makes_a_three_sided_patch`, area 25 pi / 4). The test keeps `Curves`, `EdgeContinuity` (G1 side) and `Points`.
+3. `scx-features/tests/bridge.rs::two_closed_rims_pair_corner_to_corner_whichever_way_they_run`: not removed, extended (the sheet's area and one face).
+   Before, `Bridged::made` for two closed rims was `Err(NurbsFace)` and no test asserted it.
+
+**Instruction counts** (`perf stat -e instructions:u`, one pinned core, main `8aaeed37` against the branch, two runs each; debug test binaries):
+the callers of `nurbs_face` that exist are `face` and `nurbs_sheet`; the suites that build NURBS faces:
+- `scx-make` `face_nurbs`, each test alone: the eight unchanged tests move by +0.00% to +0.17% (`a_bilinear_patch_box_has_exact_edges` 1,437,777 to 1,440,222; `a_bspline_sheet...` 74,591,812 to 74,598,875;
+  `a_nurbs_cylinder_quarter...` 333,966,585 to 333,964,531; `the_cylinder_s_edges...` 194,316,829 to 194,315,293): the cost is four corner evaluations a whole-domain face, below the run-to-run difference of the larger tests.
+  The changed test goes 1.1M to 256M because it now builds two tubes (two seamed faces, the iso-curves read).
+- `scx-boolean` `nurbs` (138,638,733,304 and 138,638,731,970 on main; 138,638,732,178 and 138,638,733,717 on the branch): no change.
+- `scx-blend` `cone_chamfer` (1,082,687,532 and 1,082,687,558; 1,082,686,691 and 1,082,686,559): no change.
+The first draft read the iso-curves of every whole-domain face; the corner check before them is what makes the unchanged tests cost four evaluations.
