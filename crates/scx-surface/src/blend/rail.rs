@@ -56,6 +56,18 @@ const MARGIN: f64 = 1.0 / 1_048_576.0;
 /// [`RailKnot::rate`].
 const PROBE: f64 = 1.0 / 1024.0;
 
+/// The relative step of the central differences a sampled rail knot takes its derivative
+/// by ([`Blend::rail_knot_sampled`]).
+const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
+
+/// Where across a span a sampled rail span solves the station it measures its deviation
+/// against ([`Blend::rail_span_sampled`]).
+const SAMPLED_AT: [f64; 3] = [0.25, 0.5, 0.75];
+
+/// The side a sampled span reads the supports' partials from.
+const SAMPLED_SIDE: [scx_nurbs::Approach; 2] =
+    [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above];
+
 /// A span's box radius for a component whose feet reach `reach` from the box's middle `m`:
 /// twice the reach, and a rounding more. The centred first sum spans about the reach, so
 /// the test passes while the contraction over the box stays well below a half; a component
@@ -659,6 +671,119 @@ impl Blend {
             dxe,
             fourth,
         })
+    }
+
+    /// The rail's end at the station `s` as the pin's sampled trace stores it
+    /// (`blend::fillet_solver`): the feet's parameters as solved and their derivative along
+    /// `t` by central differences of two more solved stations, in `f64`, with no enclosure
+    /// (each component's enclosure is the point). The fourth coefficient and the contraction
+    /// rate are zero, so the march's step is set by the sampled spans' deviation alone.
+    /// Research 80 `SE1j`; such a trace is recorded as `Owed::TraceAtSeam`.
+    ///
+    /// # Errors
+    ///
+    /// [`RailError::NoBox`] where a neighbouring station is not solved.
+    pub fn rail_knot_sampled(&self, s: &Station) -> Result<RailKnot, RailError> {
+        let t = s.t();
+        let x = station_x(s);
+        let d = SAMPLED_STEP * (1.0 + t.abs());
+        let near = |u: f64| {
+            station::solve_from(self, u, x)
+                .map(|st| station_x(&st))
+                .map_err(|_| RailError::NoBox { t: [t, t] })
+        };
+        let (lo, hi) = (near(t - d)?, near(t + d)?);
+        let dx: [f64; 4] = core::array::from_fn(|i| (at4(hi, i) - at4(lo, i)) / (2.0 * d));
+        if !dx.iter().all(|v| v.is_finite()) {
+            return Err(RailError::NoBox { t: [t, t] });
+        }
+        Ok(RailKnot {
+            station: *s,
+            dx,
+            rate: 0.0,
+            probe_met_knot_line: false,
+            xe: x.map(Ivl::from),
+            dxe: dx.map(Ivl::from),
+            fourth: [0.0; 4],
+        })
+    }
+
+    /// The span of both rails between the knots `a` and `b` as the pin's sampled trace
+    /// fits it: the cubic Hermite rails through the knots, their deviation the largest
+    /// distance in uv from the stations solved at [`SAMPLED_AT`] across the span (doubled),
+    /// each rail's cell its Bézier control hull widened by that deviation, and the bound
+    /// in space the deviation through the support's partials at the span's middle. Nothing
+    /// is enclosed; research 80 `SE1j`.
+    ///
+    /// # Errors
+    ///
+    /// [`RailError::Order`] unless `a.t() < b.t()`; [`RailError::NoBox`] where a station
+    /// across the span is not solved or the cell is empty.
+    pub fn rail_span_sampled(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
+        let t = [a.t(), b.t()];
+        if !(a.t() < b.t() && b.t().is_finite() && a.t().is_finite()) {
+            return Err(RailError::Order { t });
+        }
+        let h = b.t() - a.t();
+        let (xa, xb) = (a.x(), b.x());
+        let stored: [[f64; 4]; 4] = [
+            xa,
+            core::array::from_fn(|i| at4(xa, i) + h / 3.0 * at4(a.dx, i)),
+            core::array::from_fn(|i| at4(xb, i) - h / 3.0 * at4(b.dx, i)),
+            xb,
+        ];
+        let mut deviation = [0.0_f64; 4];
+        for f in SAMPLED_AT {
+            let u = a.t() + f * h;
+            let fit = hermite(a, b, u);
+            let st = station::solve_from(self, u, fit).map_err(|_| RailError::NoBox { t })?;
+            let x = station_x(&st);
+            for (i, dv) in deviation.iter_mut().enumerate() {
+                *dv = dv.max(2.0 * (at4(x, i) - at4(fit, i)).abs());
+            }
+        }
+        if !deviation.iter().all(|d| d.is_finite()) {
+            return Err(RailError::NoBox { t });
+        }
+        let mid = hermite(a, b, 0.5 * (a.t() + b.t()));
+        let mut cells = [None, None];
+        let mut bound = [f64::INFINITY; 2];
+        for (j, (support, (cell, bd))) in self
+            .supports()
+            .iter()
+            .zip(cells.iter_mut().zip(bound.iter_mut()))
+            .enumerate()
+        {
+            let (iu, iv) = (2 * j, 2 * j + 1);
+            let span_of = |i: usize| {
+                let (lo, hi) = stored
+                    .iter()
+                    .map(|c| at4(*c, i))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
+                        (l.min(v), h.max(v))
+                    });
+                (lo - at4(deviation, i), hi + at4(deviation, i))
+            };
+            let ((u0, u1), (v0, v1)) = (span_of(iu), span_of(iv));
+            *cell = Extent2d::from_bounds(u0, v0, u1, v1);
+            let uv = Point2::new(at4(mid, iu), at4(mid, iv));
+            let jet = support.surface().jet::<1>(uv, SAMPLED_SIDE);
+            let len = |p: Option<Vec3>| p.map_or(f64::INFINITY, Vec3::length);
+            *bd = len(jet.get(1, 0)) * at4(deviation, iu) + len(jet.get(0, 1)) * at4(deviation, iv);
+        }
+        let ctrl = |j: usize| -> [Point2; 4] {
+            stored.map(|s| Point2::new(at4(s, 2 * j), at4(s, 2 * j + 1)))
+        };
+        match cells {
+            [Some(c0), Some(c1)] if bound.iter().all(|b| b.is_finite()) => Ok(RailSpan {
+                t,
+                controls: [ctrl(0), ctrl(1)],
+                cells: [c0, c1],
+                deviation,
+                bound,
+            }),
+            _ => Err(RailError::NoBox { t }),
+        }
     }
 
     /// The certified span of both rails between the knots `a` and `b` (module docs).

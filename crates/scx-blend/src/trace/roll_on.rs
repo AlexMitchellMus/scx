@@ -180,6 +180,7 @@ fn march_piece(
         tol,
         scale,
         vanish: [None, None],
+        unrolled: [None, None],
         entry: None,
         past: [false, false],
     };
@@ -300,6 +301,7 @@ fn march_piece(
             closed: None,
             closes: [None, None],
             past: [false; 2],
+            at_seam: false,
         },
         whole: exit.is_none(),
     }))

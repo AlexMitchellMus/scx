@@ -581,3 +581,106 @@ exists, and otherwise by the pin's recorded answer (`diff!(.., recorded, ..)`, o
 
 The pin defects `poly_cubic`, `poly_quartic` and `poly_from_roots` were removed on purpose,
 since the laws cover every input they excused. t_algo's CPU went from 148 s to 26 s.
+
+## QK12a as built (12-02)
+
+Five difftest modules no longer call the pin in their regular build: `t_extent` (81 tests),
+`t_vector` (69), `t_interval` (28), `t_tol` (26), `t_pbox` (15), 219 in all. Every pin call
+is inside the `diff!` pin body (built only under `cfg(scx_pin_recorder)`) or in an item gated
+by it; the pin's sentinels (`SM_UNDEF_DOUBLE`, `SM_USE_DEFAULT`, `SM_UNINIT_TOL`,
+`SM_INFINITE_PARAMETER`) are literals in the test files. The facade (`plain_ends`) and
+`pin_extent`, `pin_defects`, `pin_truths` still name the pin in other items; those are not
+in the five files.
+
+**Split.** 104 tests became `holds!` (truth, no pin); 115 are recorded `diff!`.
+
+| Module | holds! | recorded |
+|---|---|---|
+| t_extent | 50 | 31 |
+| t_vector | 37 | 32 |
+| t_interval | 4 | 24 |
+| t_tol | 12 | 14 |
+| t_pbox | 1 | 14 |
+
+**Truths used.**
+- Total oracles of `pin_truths` (the 12 `truth_defect` tests: hulls, expansions and scaling
+  of extents, `pe_set_min_max`, `scaled_zero_of_each`, `scaled_zero_n`): the oracle now
+  judges every input, not only where scx and the pin disagreed.
+- Correct rounding by `scx_testkit::mp`: `cbrt`, `acos`, `asin`, the cosine and sine of
+  `Vec2::rotate`, and `zone_for_size`'s logarithm and power.
+- The documented closed form, to the bit, for the 2- and 3-vector operations, products,
+  lengths, distances, tolerances predicates, interval widening and bounds, and extent and
+  box queries, set operations, containment and tolerance tests (corner enumeration for
+  `max_distance_to_point`; the extent's axes for `PseudoBox::from_extent3d`).
+- Bodies that used `m::e1`, `m::e2`, `m::e3` (which hide the pin's `INFINITE_PARAMETER`
+  ends) now build from scx's own constructors, so the marker values are tested as ordinary
+  numbers. The two `pin_unset` filters (`v3_predicates`, `v3_approx_eq`) are gone, so those
+  tests now run on the sentinel vectors too.
+- Laws found two documented behaviours the first draft missed: `Vec2 / d` leaves the vector
+  when `|d|` is under a component's `EFF_ZERO` share, and `Vec3 /= d` likewise.
+
+**Kept recorded, no truth stated.** Projections and angles of vectors (`angle_between`,
+`signed_unit_angle`, `rotate_*`, `project_*`, `perspective_*`, `unitized_derivative*`,
+`is_inside_sector`, `square_turn`); Taylor models, series, `interval_vector`, the interval
+operators, ulp forms (their truth is a containment proof over exact intervals, not written
+here); the tolerance-set tests through `TolR` (the pin's tolerance recipe); periodic
+extents, `clip_line`, `intersect_line`, line hits; pseudo-box measures, evaluate, pair,
+bounding, expand/union, projections (need an exact-geometry reference). Open: stated error
+bounds for those from scx-side proofs.
+
+**Tests changed on purpose.** `pin_defects::e3_pair` and `pb_point_queries` are now
+`RecBetter` (they read the pin's recorded `Out`, not a typed pin result); `t_pset` keeps its
+own `sparts` (it was imported from `t_pbox`). No test removed; none given a looser tolerance.
+`v3_predicates` and `v3_approx_eq` lost the pin-sentinel filter (more inputs).
+
+**Cost.** Test CPU for the five modules, one thread, debug build, user seconds, before
+(live pin) -> after: t_extent 0.46 -> 0.59, t_vector 0.31 -> 0.79, t_interval 2.48 -> 2.86,
+t_tol 0.04 -> 0.16, t_pbox 7.53 -> 7.19; total 10.82 -> 11.59. The laws cost a little more
+than the pin side did (correct-rounding references, `Debug` comparison); the saving is the
+build, not the run. Record bytes added: t_extent 24,456; t_vector 478,623; t_interval
+17,913; t_tol 7,440; t_pbox 640,377; 1,168,809 in all.
+
+Proposed 04 row: `| 12-02 | Ruled 12-02 (coordinator), for review | QK12a: t_extent, t_vector, t_interval, t_tol and t_pbox call no pin outside the recorder; 104 tests are truth (`holds!`), 115 recorded. Changed: pin_defects::e3_pair and pb_point_queries now read the recorded Out; t_pset's sparts moved local. Removed: none (the `pin_unset` filters only). Accepted. | For: solidcore leaves these modules' regular build. Against: records add 1.17 MB; the laws restate documented formulas, so are as strong as the docs. Open: truths for projections, angles, interval operators, pseudo-box measures. | 87 QK12a as built |`
+
+## QK15 as built (12-02)
+
+QK15 takes the pin out of t_surface, t_curve_surface and t_pcurve. Each test now holds scx to a
+truth on every input, by `holds!` or `run_law`. None needed a record (0 record bytes), and no
+tolerance moved.
+
+- **t_surface** (`truth`): the five tests (`surface_point`, `surface_normal`, `surface_jet`,
+  `surface_to_step`, `surface_from_step`) are judged against testkit's double-double analytic
+  partials. These pass by the chain rule through scx's parameter map (research 63 D13): equal
+  rational quadratic quarter arcs, with the cylinder's turn `2 pi r` long, the others' turn 1, and
+  the sphere's latitude two arcs from `-pi/2`. Second derivatives at a break are taken from the
+  spec's side, wrapping at a seam. The normal is the unit `S_u x S_v`, or the radial at a sphere's
+  pole. `to_step` is the arc angle, and `from_step` its closed-form inverse at the radians scx is
+  fed. The old pool and seeds are kept.
+- **t_curve_surface** (`truth`): testkit T2's exact roots, judged on all 716 inputs. Before, the
+  check (`pin_defects::curve_surface`) ran only where scx and the pin disagreed. Run on every
+  input, it failed 33 of them, all in the truth and not in scx. It decided "inside the extents" by
+  the pin's uv, which mapped a cylinder root at `u = 4 pi` onto `[0, 2 pi r]` and turned over a
+  narrowing cone's frame. The truth now decides by the root's point (heights along the axis, the
+  plane's square, a cone's near nappe), with the same margins: `1e-7` and `1e-9` for a crossing,
+  and the tolerance for a tangent.
+- **t_pcurve** (`truth`): the section's exact uv at each station (testkit's arc inverse), now on
+  all 240 inputs. It was `pin_defects::oblique_pcurve`'s check.
+
+Removed on purpose (each proved agreement with the pin, which the truths above now replace):
+- t_surface's pin comparisons of point, normal, jet, to_step and from_step;
+- the `surface_jet` pin-defect excuse, which covered 17 seam inputs (the truth now takes the
+  side);
+- t_curve_surface's and t_pcurve's pin modules `s`, with their `AGREE` tolerances.
+
+t_surface's `s` module (`build`, `side`, `mirror`, `rows`, `jet`) stays, because t_offset and
+`pin_defects::surface_jet` still use it. It is the only part of the three files that does not
+compile with scx-difftest's solidcore deps removed. Gate it behind the recorder once those users
+move off it.
+
+CPU time (user, one thread, the test binary):
+
+| Module | Before | After |
+|---|---|---|
+| t_surface | 0.04 s | 0.01 s |
+| t_curve_surface | 1.79 s | 0.52 s |
+| t_pcurve | 3.10 s | 0.01 s |
