@@ -356,6 +356,9 @@ pub fn classify(
     // blended edge is a line, which BL60 puts on its planes first (`flat::corner_flats`)
     // a turn of two cylinder rounds whose side rails leave apart (row BL64a): the pin's
     // side-face turn ([`side_turn`])
+    // a turn of two analytic rounds on one curved support (row NP1): the pin's two-fillet
+    // mitre, marched, its side rails leaving at one point or a cylinder cut by the other's
+    // plane side face ([`crate::turn::exact_turn`])
     let lines = || all_lines(body, blended);
     let planar = |event: CornerEvent, sharp: usize| {
         blended.iter().all(|&e| plane_round(body, e))
@@ -363,7 +366,8 @@ pub fn classify(
                 && sharp == 1
                 && (crate::turn::plane_turn(body, plan, corner)
                     || (!lines() && crate::turn::closes(body, plan, corner))
-                    || crate::turn::side_face_turn(body, plan, corner)))
+                    || crate::turn::side_face_turn(body, plan, corner)
+                    || crate::turn::exact_turn(body, plan, corner)))
     };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
@@ -2598,7 +2602,7 @@ fn trim_rail(
 /// Moves rail end `k` of line rail `rail` to spine parameter `t`, and rebuilds its
 /// pcurves there.
 #[allow(clippy::too_many_arguments)]
-fn trim_rail_at(
+pub(crate) fn trim_rail_at(
     body: &Brep,
     surface: &Surface,
     rail: &mut FaceRail,
@@ -2643,7 +2647,7 @@ pub(crate) fn rib_on(
 }
 
 /// The arc `[s, s + d]` of a closed curve from parameter `a` to `b` the short way, `d < π`.
-fn short_arc(a: f64, b: f64) -> Option<Extent1d> {
+pub(crate) fn short_arc(a: f64, b: f64) -> Option<Extent1d> {
     let tau = core::f64::consts::TAU;
     let d = (b - a).rem_euclid(tau);
     let (s, d) = if d <= core::f64::consts::PI {
@@ -2652,6 +2656,21 @@ fn short_arc(a: f64, b: f64) -> Option<Extent1d> {
         (b, tau - d)
     };
     Extent1d::new(s, s + d).filter(|x| x.length() > 0.0)
+}
+
+/// Whether faces `[a, b]` share a support that is not a plane (row `NP1`).
+fn curved_shared(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    [a, b]: [At; 2],
+) -> Result<bool, CornerError> {
+    let on_b: Vec<FaceId> = face_at(all, b)?.rails.iter().map(|r| r.face).collect();
+    Ok(face_at(all, a)?
+        .rails
+        .iter()
+        .find(|r| on_b.contains(&r.face))
+        .and_then(|r| body.face(r.face))
+        .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_))))
 }
 
 /// Solves a mitre at `v`: trims both rounds' rails at their bisector plane and ends both on
@@ -2677,6 +2696,13 @@ pub(crate) fn mitre(
     // two nets (chamfers or chords on curved supports, row `BL9n`)
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+    }
+    // two analytic rounds on one curved support (row `NP1`)
+    if face_at(all, a)?.exact.is_some()
+        && face_at(all, b)?.exact.is_some()
+        && curved_shared(body, all, [a, b])?
+    {
+        return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     // a cylinder and a torus on one plane support (row `BL54d`)
     if matches!(
@@ -2962,7 +2988,7 @@ fn side_turn(
 
 /// The spine parameter where line rail `rail` meets `side` (a plane or a cylinder), nearest
 /// its end `k`.
-fn rail_meets(rail: &FaceRail, k: usize, side: &Surface) -> Option<f64> {
+pub(crate) fn rail_meets(rail: &FaceRail, k: usize, side: &Surface) -> Option<f64> {
     let Curve::Line(l) = &rail.curve else {
         return None;
     };
@@ -3030,6 +3056,28 @@ fn side_march(
         Err(Miss::Stopped) => Err(CornerError::Stopped),
         Err(Miss::Declined) => Ok(None),
     }
+}
+
+/// The cut of cylinder `cyl` by plane `plane` (row `NP1`): a circle where the plane is
+/// square to the axis (within `1e-12` in the cosine), else [`plane_cut`]'s ellipse; `None`
+/// where the plane runs along the axis.
+pub(crate) fn cylinder_cut(cyl: &scx_surface::Cylinder, plane: &Plane) -> Option<Curve> {
+    let (q, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let (o, u) = (cyl.frame().origin(), cyl.frame().z().as_vec());
+    let along = u.dot(n);
+    if !(along.abs() > 1e-12) {
+        return None;
+    }
+    let centre = o + u * (n.dot(q - o) / along);
+    let r = cyl.radius().mm();
+    if (along.abs() - 1.0).abs() <= 1e-12 {
+        let frame = Frame::new(centre, n, cyl.frame().x().as_vec())?;
+        let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward).ok()?;
+        return Some(Curve::Circle(circle));
+    }
+    plane_cut(centre, n, u, r)
+        .ok()
+        .map(|c| Curve::Ellipse(c.curve))
 }
 
 /// The plane of a chord's or a chamfer's face, as a point on it and its unit normal.
