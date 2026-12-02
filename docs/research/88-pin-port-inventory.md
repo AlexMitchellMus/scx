@@ -1408,3 +1408,102 @@ free points and band b, then O(n·b) per back-substitution and energy evaluation
   - Changing that existing shared path needs before/after counts.
   - The pin's pass-through points, crown and G3/G4 `fill_iso` orders follow.
 - `fair_faces` on trimmed faces (decision 2).
+
+
+## PT37 as built (12-02)
+
+PT37 (bridge, boundary patch, boundary surface and join, loft blend) as `scx_features::bridge`, one new module (one
+`pub mod` line in lib.rs). No new Owed kind, so no record tag (main's highest is 15, `ChannelFill`). Sources: the pin
+(`crates/kernel/src/{bridge,boundary,boundary_network,loft_blend}.rs`) and scx's own `scx-make` (MK11, MK12, MK12b),
+which already holds most of what these entries stand on.
+
+### What exists and what this adds
+
+The pin's entries are the face level over three things scx-make already ports: the Hermite-row blend
+(`section_blend`, MK12, the pin's `bridge::section` and `loft_blend` moved into the kernel), the frame builders for an edge
+chain (`section_frames`, `section_frames_outward`, MK12b, the pin's `Support::station`, `shape` and `ChainLine`), and the
+patches through curves (`coons`, `gordon`, MK11). `blend_edges` (MK12b) already covers one open edge to one open edge.
+Added here, over those and `scx_stitch::stitch`:
+
+- `boundary_patch` and `Boundary`: the two-sided patch and the pin's `bridge` (frames in, sheet out), with every refusal of
+  `check_input` typed (`BridgeError`: counts, samples, crown, per-boundary station count, non-finite, no leave, no length,
+  loop gap). Three or four boundaries are `Unsupported(GregoryCorner)`, as the pin refuses them (issue 763).
+- `loft_blend`: sections of frames to a sheet.
+- `blend_between` and `ChainSide`: the blend between two edge chains of two bodies, which `blend_edges` does not do. Chains
+  of several edges; the leave direction towards the other chain's middle or an `align` point, the support face holding at
+  least 0.2 of it; open chains paired by the pin's rule (the end `seam` is nearer, else the way that puts the ends nearer);
+  closed chains paired by area vectors, nearer pairing when the loops stand almost square, from the station nearest
+  `seam` or the start that puts each station nearest its partner. `stitch_blend` sews the blend to the bodies.
+- `boundary_surface`: curves from `PatchSide`s, points (a cubic through them, chord-length parameters) or a single edge;
+  two each way is a Coons patch, more a Gordon surface.
+- `boundary_join`: `stitch` of target and surface, refused when they share no edge.
+
+### Decisions (proposed coordinator rulings)
+
+1. **Frames and surface: one implementation.** The pin's `bridge`/`section`/`third_derivative` and `loft_blend` are
+   replaced by `scx_make::section_blend`: the Hermite rows at the first and last section are the same conditions (position,
+   tangent, curvature, change of curvature, the crown scaling the leave speed), but scx skins the stations (CN4,
+   `Edge::Held`) where the pin interpolated each cross-section's control rows with a cubic and joined Bezier spans for
+   interior sections of a loft blend. For: the pin's own note ("not a surface with a truth of its own"), one construction,
+   certified `through`. Against: the numbers differ from the pin's between the stations. The G2 truth test holds the prescribed
+   tangent and curvature at both ends, which the pin's also does; the middle of a Hermite G2 cross-section is not the circle
+   that gave the conditions (1% radial at 0.6 rad), in either.
+2. **Frames reading is not ported again.** `bridge::frames`, `frames_across`, `frames_on`, `Support`, `Walk`, `shape` and
+   `loft_blend::section_frames` map to MK12b's `section_frames` and `section_frames_outward`, which read the uv from the
+   use's pcurve where the pin projected the point. The pin picked edges by points on them (`bridge::chain`): picking is the
+   caller's, so chains are `EdgeId` lists.
+3. **A sheet, not a `Featured`.** The features' exit proves a closed outward body; these are sheets, so they return
+   `scx_make::Made` (and a `Bridged` with the surface and its certified `through`) and skip `exit`.
+4. **The sheet may be absent.** A blend between two closed chains is a tube whose `u` seam is a closed NURBS face, which
+   `nurbs_sheet` refuses (`Unsupported::NurbsFace`, MK15b's seam). `Bridged::made` is then that `Err` and `surface` is still
+   the certified surface; the pin built a body there.
+5. **Gap.** The pin's `boundary_gap` samples 257 points of each blend boundary against the chain curve. Here
+   `Bridged::through` is a certified bound of the miss of the stations (CN4's), and between-station excursions are not
+   measured, as the pin's sampling also missed them. For: certified and no sampling; Against: not the same number.
+
+### Pin function map
+
+- `bridge::bridge`, `bridge::section`, `bridge::third_derivative` -> `bridge::boundary_patch` over `scx_make::section_blend` (replaced by scx design)
+- `bridge::Frame` -> `scx_make::SectionFrame` (duplicate)
+- `bridge::{frames, frames_across, frames_on, Support, Walk, shape}` -> `scx_make::{section_frames, section_frames_outward}` (duplicate)
+- `bridge::{chain, chain_closes, closes, ChainLine}` -> the caller's `EdgeId` chain; `bridge::chain_points` (partial: picking edges by points is app level; the stations are `section_frames`')
+- `bridge::pair_with` -> private `bridge::pair` (partial: the start is chosen among the stations, the pin refines it between them; a closed pairing at a seam picks the nearest station)
+- `bridge::support_faces` -> `section_frames`'s one support face bounding every chain edge (partial: a chain along the halves of several faces, a tube's rim, is Open)
+- `bridge::blend_between` -> `bridge::blend_between`, `bridge::stitch_blend` (whole, with the points above)
+- `bridge::{the_face, sample_grid, boundary_gap}` -> `Bridged::{surface, through}` (replaced by scx design)
+- `boundary::{boundary_patch, check_input, boundary_length, Boundary}` -> `bridge::{boundary_patch, Boundary}` (whole)
+- `loft_blend::loft_blend` -> `bridge::loft_blend` over `section_blend` (replaced by scx design); `loft_blend::{section_frames, Blend, Shape, elevate, span_degree, third_derivative, frame, point, put}` -> `section_blend`'s skin (duplicate / replaced)
+- `boundary_network::boundary_surface` -> `bridge::boundary_surface` (partial: Coons and Gordon at G0; a loft through curves of one direction, edge chains of several edges, point sides and G1/G2 against an edge's face are `Unsupported`, below)
+- `boundary_network::boundary_join` -> `bridge::boundary_join` (whole; the pin sews within 0.01 mm, here at the stitch's coincidence)
+- `boundary_network::{CurveSource, BoundaryCurve}` -> `bridge::{CurveSource, BoundaryCurve}` (partial: sketch segments are the caller's `PatchSide`)
+- `boundary_network::{SketchChain, Polyline, resample, EdgeChain, EdgeSide, EdgeFaces, as_spline, input_curves, input_gap, proved_or_refused, unproved, face_of, cuts_on, index}` -> not ported: the network solve (`crate::network`), the cross-face conditions and the SMLib gap bound have no scx counterpart in scx-make's patches except as named below
+
+### Tests
+
+`tests/bridge.rs`, 12 tests against closed forms: a G1 bridge between parallel lines is their plane (z = 0, x = 10 v, area 100,
+the mid-line at y = 5); a G2 bridge holds the tangent and the curvature `1/r` of a circle at both ends (the section curve's
+second-order reading, extrapolated, within 2e-3; the ends exact); every refusal of the patch's `check_input` typed, and
+three boundaries refused as Gregory corners; a loft blend passes through three sections at y = 0, 3, 10; a ruled blend
+between two block edges is the strip (area `10 sqrt(125)`, the middle (15, 5, 7.5)); a G1 blend between them meets halfway
+at the symmetric point and runs flat at each top; two closed rims, run either way, pair corner to corner (every station's
+partner is 20 along x and 5 down, so no twist); the blend's refusals (station count, a NaN seam, closed to open); four
+straight curves make a Coons rectangle of area 60 and a 3 by 3 grid a Gordon plane of area 100; every unsupported entry
+refused by name; a join sews two flat sheets sharing an edge (area 120) and refuses sheets apart.
+
+### Cost
+
+New code only; no existing path changes. A blend between chains reads each chain's points once for closure and middle
+(`samples` per edge), the frames once per chain, and a closed pairing costs `stations^2` distances (the starts times the
+stations, both ways when the loops stand square); the surface is one `section_blend`.
+
+### Open
+
+- A loft through curves of one direction (the pin's `network_surface` with no v curves): a skin of the curves, which needs the
+  curves' exact NURBS forms (`scx_make`'s patch has `exact_form` private).
+- Chains of several edges as a side of a boundary surface (concatenating the edges into one curve) and point sides (the
+  three-sided apex).
+- G1 and G2 of a boundary surface against the face beside an edge (the pin's `CrossFace`, `EdgeFaces`): scx-make's
+  `Neighbour` joins give G1 across a patch's outer sides and would be the home.
+- `section_frames` with one support face per chain edge (the pin's `support_faces`), for a chain along several faces.
+- A sheet on a closed blend (a tube whose seam is a closed NURBS face): MK15b's seam.
+- The pin's three- and four-boundary patch needs a Gregory-type corner (pin issue 763); neither side builds it.
