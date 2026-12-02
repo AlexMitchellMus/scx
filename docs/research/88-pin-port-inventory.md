@@ -2018,3 +2018,93 @@ scx does not have (its curves are `scx_curve::Curve`). Its scx counterparts are 
 3. Sweeping along a free-form path (`PathPiece::Spline`, a NURBS edge): `scx_surface::frames` for a spline path with a certified frame.
 4. Certify `ApexCrossing` (contact of the walls at the apex and along generators); `ProjectTrim` is main's.
 5. Three or more rails to a point (the pin takes two).
+
+## PT26b as built (12-02)
+
+**Scope landed.** Items 2 and 3 of the PT26b brief: Pierce is wired into the sketch_replay solve, and `find_profiles` takes ellipse arcs and cubics. Item 1 (spline residuals in the solver) and item 4 (the remaining constraint kinds) are Open, for the reasons below.
+
+**Built.**
+- `scx_planar::find_profiles` takes general curves, by the pin's "sample, cut, restore exact":
+  - After the join, each ellipse arc or cubic goes into the arrangement as chords: 24 to a cubic, as the pin samples a span (`curves.rs` `SPAN_SAMPLES`), and an ellipse arc's share of 96 to a turn (the pin's `ellipse_polyline`), at least 2. Each flat piece records its `Origin`: an input line, arc or circle, or a chord of an input curve with its parameter range.
+  - The pipeline (cut, bridges, trace, regions) is unchanged and runs on the flat pieces.
+  - On each found loop, a traced line whose midpoint lies on a chord of the loop's pieces (within the resolution) is tagged with that curve and its parameters at its ends. Consecutive tags that carry on along one piece form a run.
+  - Each junction of a run is moved to where the exact curves meet, by Newton:
+    - against a line or an arc: one parameter, on the signed distance to the neighbour's carrier, and the neighbour's end moves to the crossing;
+    - against another run: two parameters (the pin's `refine_crossing`);
+    - at the curve's own end (parameter 0 or 1), nothing moves, since the join already made it exact.
+  - If Newton does not settle, the junction falls back to the nearest point of the curve (the pin's `local_param` and `project_junction`).
+  - Each run becomes the exact sub-curve: de Casteljau for a cubic, or the ellipse arc between the two points. A cubic whose tangent turns a half turn or more is halved, at most 4 times, until each part turns less, as a `Region` requires.
+  - The loops are checked again by `Region::new`, and its refusal maps to `Pinched` or `Undecided`.
+  - `outer_pieces` and `hole_pieces` map back to the input pieces.
+  - The `GeneralCurve` refusal at the head of `find_profiles` is removed.
+- sketch_replay adapters:
+  - `C::Pierce(point, world polyline)`: before the solve, the point is placed at `scx_sketch::pierce::pierce_point(&Frame::WORLD, ..)` and held fixed, with no rows (the pin's `place_pierced_points`, its point lock, and `Pierce { .. } => {}` in the residual). A `PierceError` refuses the step by name, as the pin's model check "the pierced curve does not cross this sketch's plane" does.
+  - Steps can move a world polyline (`reworld`).
+  - Profile pieces `Piece::Cubic` and `Piece::ClosedControl` (the latter via `scx_planar::spline::control_beziers`, Closed, degree 3).
+  - `ProfileWant::total` checks the sum of the areas.
+
+**Decisions** (proposed rulings).
+- *Runs recovered by geometry, not by tags carried through the arrangement.* For: the Boolean's `Kept`, `Ring` and `Built` stay as they are, with no per-edge face list. The chords of a loop are already known from its faces, so the match is O(loop segments x chords on the loop). Against: a traced line lying along a chord of a different curve within the resolution could be tagged as that curve. The midpoint test, plus both ends on chords of the same piece, makes this need two curves coinciding within the resolution, and the pipeline has already merged such pieces into one edge.
+- *One-parameter Newton against a line or arc carrier,* where the pin uses the 2-D `refine_crossing` against the neighbour's own segment. For: a line's or arc's end can move along its own carrier, so the crossing found is on both curves exactly. Against: none found. The pin's `project_junction` (move a line end only) remains as the fallback.
+- *Halving cubics that turn a half turn or more.* The pin's Seg2 cubic has no such limit, but a scx `Region` refuses such a cubic (`Degenerate`). For: a fitted span that leaves square to its chord at both ends (the bump in the tests) is common and now makes a region. Against: the loop has more segments than the pin's.
+- *Not Sampled.* The chords only decide the topology. The result is exact curves checked by `Region::new`, and every area in the tests is a closed form. No Owed kind is added.
+- *Behaviour change, on purpose.* `refusals_are_typed` in `scx-planar/tests/find_profiles.rs` asserted that a lone cubic is refused with `GeneralCurve`. That assertion is replaced by `an_open_cubic_bounds_nothing` (Ok, no profiles), since the refusal no longer exists. The test's NaN-join refusal is kept.
+
+**Pin fn map.**
+- `sketch/src/solver.rs::place_pierced_points` -> sketch_replay `run_case` Pierce placement over `scx_sketch::pierce::pierce_point` (whole)
+- `sketch/src/solver.rs::{locked_points, point_locked}` (Pierce arm) -> sketch_replay `build` fixed points (whole)
+- `sketch/src/solver.rs` residual `Pierce { .. } => {}` -> sketch_replay `residuals` (whole)
+- `sketch/src/model.rs` add_constraint Pierce check -> `PierceError::NoCrossing`, refused by name (whole)
+- `sketch/src/profiles.rs::find_profiles` (sampling of free-form curves) -> `scx_planar::profiles::find_profiles` + `chords` (partial: cubics and ellipse arcs; conics have no scx Segment kind)
+- `sketch/src/profiles.rs::restore_exact` -> `scx_planar::profiles::{exact_region, exact_loop, on_chords}` (partial: runs found by geometry, as decided above)
+- `sketch/src/profiles.rs::exact_part` -> `scx_planar::profiles::{part, cubic_part, halves}` (partial: no conic)
+- `sketch/src/profiles.rs::refine_crossing` -> `scx_planar::profiles::crossing` (whole), and `on_carrier` for a line or arc neighbour (replaced by the 1-D carrier Newton)
+- `sketch/src/profiles.rs::project_junction` -> the `nearest` fallback in `scx_planar::profiles::meet` (partial: an arc's end is left for `Region::new`'s closure check)
+- `sketch/src/profiles.rs::local_param` -> `scx_planar::profiles::nearest` (whole, clamped to the curve)
+- `sketch/src/profiles.rs::exact_between` -> `scx_planar::profiles::part` (replaced by: the run's parameters are known, so there is no closest-parameter search)
+- `sketch/src/profiles.rs::chord_crossing_from_sampling` -> not ported (Open below)
+- `sketch/src/curves.rs::{SPAN_SAMPLES, ellipse_polyline}` -> `CUBIC_CHORDS`, `ELLIPSE_TURN_CHORDS` (whole)
+
+**Work counts.**
+- Lines, arcs and circles only: the same arrangement as before. The added work is one `Origin` per piece and one scan of the origins per call.
+- With general curves (refused before): each cubic adds 24 chord atoms to the cut, as the pin's sampling does. The restore costs O(loop segments x chords on the loop) for tagging, plus at most 50 Newton steps per junction.
+
+**Tests.**
+- `scx-planar/tests/find_profiles.rs`, 23 pass. New truths:
+  - a cubic closed by its chord is 3/5 of its box, and the cubic is restored exact;
+  - an open cubic bounds nothing;
+  - a line across a cubic gives the closed-form cap and the rest, with the cap's corners exactly on the line;
+  - two crossing cubics bound their lens (closed form);
+  - an ellipse in two arcs cut by a line gives its segments (`ab(acos r - r sqrt(1-r^2))`).
+- sketch_replay: 3 Pierce cases, and 8 profile cases whose areas are closed forms (Green's theorem over the Béziers) or a known sum (the disc, the hull).
+
+**Rows moved** (`sketch_replay_count.txt`, re-blessed unfiltered).
+- Totals were 418, differs 1, match-pin 64, match-truth 83, refused-by-name 11, skipped-D 67, unsupported 192. They are now 420, differs 1, match-pin 64, match-truth 93, refused-by-name 12, skipped-D 69, unsupported 181. No row got worse.
+- To match-truth:
+  - `tests.rs::a_pierce_constraint_holds_its_point_where_the_other_sketches_curve_crosses_this_plane`
+  - `tests.rs::a_pierced_point_follows_the_curve_of_the_other_sketch`
+  - `profiles.rs::a_line_crossing_a_spline_at_a_shallow_angle_keeps_the_exact_curve`
+  - `profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them`, now two rows, `#whole` and `#cut`
+  - `profiles.rs::a_spline_crossing_a_circle_keeps_its_exact_curve_to_the_crossings`
+  - `profiles.rs::cubic_boundaries_with_the_same_ends_keep_their_distinct_regions`
+  - `profiles.rs::duplicate_cubic_outlines_keep_the_profile_and_source_curves`, now two rows, `#reversed` and `#same_way`
+  - `profiles.rs::moving_a_duplicate_cubic_outline_updates_cached_profiles`
+- To refused-by-name: `tests.rs::a_pierce_constraint_whose_curve_never_crosses_the_plane_is_refused`.
+- To skipped-D:
+  - `tests.rs::a_pierce_constraint_remaps_its_point` (the pin's document renumbering);
+  - `profiles.rs::exact_between_ends_a_conic_part_at_its_given_point` (a private helper on the pin's conic kind).
+- Still unsupported, with new reasons:
+  - `profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop`
+  - `profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region`
+  - `profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve`
+  - `profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers`
+
+**Check tails.** fmt clean; clippy -p scx-planar -p scx-difftest --all-targets -D warnings clean, before and after the merge of main; xtask lint passed; nextest -p scx-planar -p scx-difftest 911 run, 911 passed, 1 skipped; sketch_replay re-blessed unfiltered after the merge (totals 420, differs 1, match-pin 73, match-truth 125, refused-by-name 12, skipped-D 69, unsupported 140: main's plus exactly the moves below); full difftest after the merge 578 of 579 passed, the one failure `t_offset_replay::offset_replay` from main (its `offset_pin.txt` driver hash is stale against main's `t_offset_replay.rs`, which this branch does not touch).
+
+**Open.**
+- *Spline residuals in the solver* (item 1). The pin's `freeform_dist`, the freeform `Tangent`/`touch_gap`, the freeform `TangentAt` and `end_curvature` read every fit point of a spline. scx-sketch's `Constraint` is `Copy`, with at most 8 local variables and 2 rows, and has one generic `residual<T: Scalar>` body evaluated in f64, Ivl and Grad. A point on a cubic span alone needs 2 + 8 + 1 = 11 locals. This needs a curve-operand design (a residual over a variable-length operand list, or a per-span parameter variable), which is a design row of its own, not a port. The spline rows that need a solve (the periodic.rs four, and the closed control polygon) stay unsupported.
+- *The remaining constraint kinds* (item 4) were not reached within the time box. The kinds the unsupported rows name are Tangent on arcs (fillets, which depend on the pin's arc end swap), Equal, Concentric, LineAngle, ArcSweep, SlotOverallLength, ArcLength, LinearDiameter, Smooth, PointAlong, PatternPoint, PatternRadius and OffsetDistance.
+- *Touches within the chords' sagitta.* The pin's `chord_crossing_from_sampling` is not ported. A curve tangent to another piece (an ellipse hugged by its curvature circle, the tangent-touch rows) is judged by its chords.
+- *Rows still unsupported:* the near-copies row (the harness would need to pick a region by a point inside it) and the fit-spline bulge row (the periodic fit spline is not in the harness).
+
+**Sources.** In the pin: `crates/sketch/src/{profiles.rs (restore_exact, exact_part, refine_crossing, project_junction, local_param, exact_between, chord_crossing_from_sampling), curves.rs (SPAN_SAMPLES, ellipse_polyline), solver.rs (place_pierced_points, locked_points, residual), model.rs (Pierce check)}`.
