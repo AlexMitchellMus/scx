@@ -341,6 +341,7 @@ pub(crate) fn corner(
                     on_blend: m.on_blend,
                     on_face: None,
                     sampled: m.sampled,
+                    grown: None,
                 },
             };
         }
