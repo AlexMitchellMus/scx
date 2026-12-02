@@ -107,6 +107,7 @@ mod fit_pcurve;
 pub mod frames;
 mod gap;
 mod geodesic_offset;
+mod health;
 mod hull;
 mod intersect;
 mod invert;
@@ -155,6 +156,7 @@ pub use gap::{
 pub use geodesic_offset::{
     GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,
 };
+pub use health::{Flaw, Health, nurbs_health, procedural_health};
 pub use hull::{Hull, Hulls};
 pub use intersect::{Contact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve};
 pub use invert::{Closest, Foot, Inversion};
@@ -182,9 +184,10 @@ pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use volume_map::{
-    Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError, NotExact, Polar,
-    Twist, Uv, VolumeMap,
+    BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,
+    NotExact, Polar, Twist, Uv, VolumeMap,
 };
+pub use volume_map::{CurveInVolume, InVolumeError, KnotJoin, VolumeAxis, VolumeError};
 
 use scx_num::vector3d::Point3;
 

@@ -109,6 +109,27 @@ pub enum PatchCause {
         /// The writer's cause.
         cause: PcurveWriteError,
     },
+    /// No edge was selected for [`crate::patch_loop`].
+    NoEdges,
+    /// A selected edge is not the body's, or is not open (it has two fins): only a hole's
+    /// edges are patched.
+    NotOpen {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The selected edges are more than one loop.
+    NotOneLoop {
+        /// The selected edges, in id order.
+        edges: Vec<EdgeId>,
+    },
+    /// A tangent patch (G1 or G2) needs each side's neighbour as a plane or a cylinder,
+    /// whose tangent planes the patch is made to; `face` across `edge` is neither.
+    Neighbour {
+        /// The hole's edges.
+        edges: Vec<EdgeId>,
+        /// The face across the side.
+        face: FaceId,
+    },
 }
 
 impl PatchCause {
@@ -118,7 +139,10 @@ impl PatchCause {
         match self {
             Self::Patch { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
-            Self::NotALoop { .. } => ErrorKind::Unsupported,
+            Self::NotALoop { .. } | Self::NotOneLoop { .. } | Self::Neighbour { .. } => {
+                ErrorKind::Unsupported
+            }
+            Self::NoEdges | Self::NotOpen { .. } => ErrorKind::Refused,
         }
     }
 
@@ -129,6 +153,10 @@ impl PatchCause {
             Self::NotALoop { .. } => "not_a_loop",
             Self::Patch { .. } => "patch",
             Self::Pcurve { .. } => "pcurve",
+            Self::NoEdges => "no_edges",
+            Self::NotOpen { .. } => "not_open",
+            Self::NotOneLoop { .. } => "not_one_loop",
+            Self::Neighbour { .. } => "neighbour",
         }
     }
 
@@ -138,7 +166,11 @@ impl PatchCause {
         match self {
             Self::NotALoop { edges, .. }
             | Self::Patch { edges, .. }
-            | Self::Pcurve { edges, .. } => edges,
+            | Self::Pcurve { edges, .. }
+            | Self::NotOneLoop { edges }
+            | Self::Neighbour { edges, .. } => edges,
+            Self::NotOpen { edge } => core::slice::from_ref(edge),
+            Self::NoEdges => &[],
         }
     }
 }
@@ -795,6 +827,13 @@ impl fmt::Display for PatchCause {
             Self::Pcurve { cause, .. } => {
                 write!(f, "a hole of {n} edges: a face's pcurves of them: {cause}")
             }
+            Self::NoEdges => f.write_str("pick the edges of a hole to patch"),
+            Self::NotOpen { edge } => write!(f, "{edge}: not an open edge of the body"),
+            Self::NotOneLoop { .. } => write!(f, "the {n} edges picked are not one loop"),
+            Self::Neighbour { face, .. } => write!(
+                f,
+                "a hole of {n} edges: {face} is not a plane or a cylinder to be tangent to"
+            ),
         }
     }
 }

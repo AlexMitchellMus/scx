@@ -34,6 +34,9 @@
 //!   concave face, as a validated region (research 88 PT34);
 //! - [`wire3d`]: the planar loops 3-D sketch wires close in planes of their own, and the round
 //!   of a corner between two 3-D lines (research 88 PT40);
+//! - [`paper_gaps`]: a paper stroke cut around crossings and boxes, extended past its ends and
+//!   crossed through a circle's centre, the geometry under a drawing's breaks and centre marks
+//!   (research 86 IN1);
 //! - [`spline`]: sketch splines through fit points or over control points, open or closed,
 //!   as exact Bézier pieces (research 88 PT26);
 //! - [`plane_relation`], [`project_points`], [`project_ellipse`], [`coalesce_linear`] and
@@ -59,6 +62,7 @@ mod general;
 mod join;
 pub mod line_family;
 mod offset;
+pub mod paper_gaps;
 mod placement;
 pub mod point_identity;
 mod polyline;

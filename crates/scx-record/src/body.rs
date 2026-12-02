@@ -173,8 +173,12 @@ tags! {
         MatchSeam = 11, "match_seam";
         MixedCorner = 12, "mixed_corner";
         VertexGapCap = 13, "vertex_gap_cap";
+        ProjectTrim = 14, "project_trim";
         ChannelFill = 15, "channel_fill";
-        GeodesicOffset = 16, "geodesic_offset";
+        ApexCrossing = 16, "apex_crossing";
+        SurfaceHealth = 17, "surface_health";
+        PaperGaps = 23, "paper_gaps";
+        GeodesicOffset = 24, "geodesic_offset";
     }
 }
 
@@ -346,7 +350,11 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::MatchSeam => OwedKind::MatchSeam,
                 Owed::MixedCorner => OwedKind::MixedCorner,
                 Owed::VertexGapCap => OwedKind::VertexGapCap,
+                Owed::ProjectTrim => OwedKind::ProjectTrim,
+                Owed::SurfaceHealth => OwedKind::SurfaceHealth,
+                Owed::PaperGaps => OwedKind::PaperGaps,
                 Owed::ChannelFill => OwedKind::ChannelFill,
+                Owed::ApexCrossing => OwedKind::ApexCrossing,
                 Owed::GeodesicOffset => OwedKind::GeodesicOffset,
             });
         }
@@ -576,7 +584,11 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::MatchSeam => Owed::MatchSeam,
                 OwedKind::MixedCorner => Owed::MixedCorner,
                 OwedKind::VertexGapCap => Owed::VertexGapCap,
+                OwedKind::ProjectTrim => Owed::ProjectTrim,
+                OwedKind::SurfaceHealth => Owed::SurfaceHealth,
+                OwedKind::PaperGaps => Owed::PaperGaps,
                 OwedKind::ChannelFill => Owed::ChannelFill,
+                OwedKind::ApexCrossing => Owed::ApexCrossing,
                 OwedKind::GeodesicOffset => Owed::GeodesicOffset,
             },
         },

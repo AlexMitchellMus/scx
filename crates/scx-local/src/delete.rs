@@ -64,12 +64,14 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_ssi::analytic::Contact;
 use scx_surface::Surface;
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::reach::SupportReach;
 use crate::replace::{NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, is_analytic};
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
@@ -91,7 +93,7 @@ pub enum NoClosure {
 }
 
 /// Why a deletion is refused: the input asks for a gap that cannot be closed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DeleteRefusal {
     /// A retained face crosses, or touches at a point, a surface the heal extends, inside the
@@ -128,6 +130,20 @@ pub enum DeleteRefusal {
     /// such round left.
     IncompleteChain {
         /// A round of the chain that is not among the faces.
+        face: FaceId,
+    },
+    /// The reach given a ring's supports does not close its gap (`PT39`, the pin's
+    /// `InsufficientAnnularReach`): each support with the reach given and a reach that,
+    /// with the other's, is enough ([`crate::delete_faces_within`]).
+    InsufficientReach {
+        /// The deleted faces of the piece, ascending.
+        faces: Vec<FaceId>,
+        /// The two supports, ascending by face.
+        supports: [SupportReach; 2],
+    },
+    /// A reach that is not a length of zero or more.
+    BadReach {
+        /// The face it was given.
         face: FaceId,
     },
 }
@@ -200,6 +216,12 @@ pub enum DeleteUnsupported {
         /// The edge.
         edge: EdgeId,
     },
+    /// A reach is given a face whose growth this closure does not measure: other than a
+    /// ring of coaxial cylinders and cones meeting inside the gap (`PT39`).
+    Reach {
+        /// The face.
+        face: FaceId,
+    },
 }
 
 /// `body` less `faces`, the gap closed by the neighbours (module docs).
@@ -222,6 +244,34 @@ pub fn delete_faces(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
+    delete_faces_within(body, faces, &BTreeMap::new(), cx)
+}
+
+/// [`delete_faces`] with each face of `reach` grown at most that far (`PT39`, the pin's
+/// support extension distance): a ring's supports along their meridians from their rims
+/// ([`crate::reach`]'s module docs). A face not in `reach` grows without bound, and one the
+/// closure does not grow meets any reach.
+///
+/// # Errors
+///
+/// Those of [`delete_faces`]; [`DeleteRefusal::InsufficientReach`] with a reach that is
+/// enough, [`DeleteRefusal::BadReach`] for a negative or not finite reach,
+/// [`LocalRefusal::NoFace`] for a reach on a face not in `body`, and
+/// [`DeleteUnsupported::Reach`] where the closure does not measure its growth.
+pub fn delete_faces_within(
+    body: &Brep,
+    faces: &[FaceId],
+    reach: &BTreeMap<FaceId, Length>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    for (&f, l) in reach {
+        if body.face(f).is_none() {
+            return Err(LocalRefusal::NoFace(f).into());
+        }
+        if !(l.mm() >= 0.0 && l.mm().is_finite()) {
+            return Err(DeleteRefusal::BadReach { face: f }.into());
+        }
+    }
     let res = cx.doc.resolution();
     if body.resolution() != res {
         return Err(LocalRefusal::OtherDocument.into());
@@ -267,7 +317,7 @@ pub fn delete_faces(
         feet: crate::feet::Feet::default(),
         sampled: None,
     };
-    let plan = match plan(&mut work, &gone).map_err(lift) {
+    let plan = match plan(&mut work, &gone, reach).map_err(lift) {
         Ok(plan) => plan,
         Err(e @ LocalError::Unsupported(_)) => {
             return Err(incomplete_chain(body, &gone, cx)?.map_or(e, Into::into));
@@ -453,7 +503,11 @@ struct Plan {
 }
 
 /// The gap cycles of each piece, then the closure of each.
-fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalError> {
+fn plan(
+    work: &mut Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    reach: &BTreeMap<FaceId, Length>,
+) -> Result<Plan, LocalError> {
     let body = work.body;
     let bounds = bounds(work, gone)?;
     if bounds.is_empty() {
@@ -476,9 +530,9 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
             .filter(|(_, q)| *q == p)
             .map(|(f, _)| *f)
             .collect();
-        let reach = close(work, &faces, cycles, &mut plan)?;
-        let mut hull = *nth(&reach.parts, 0)?;
-        for p in &reach.parts {
+        let added = close(work, &faces, cycles, reach, &mut plan)?;
+        let mut hull = *nth(&added.parts, 0)?;
+        for p in &added.parts {
             hull = hull.union(*p);
         }
         let mut gap: Option<Extent3d> = None;
@@ -495,12 +549,12 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
         // strip round a rim, not the box over the whole rim: two pieces that meet one corner
         // round's box from either side reach no farther than each does with it); else the
         // one hull.
-        let (zones, gaps) = if reach.split {
+        let (zones, gaps) = if added.split {
             let mut zones: Vec<Extent3d> = Vec::new();
             for b in &boxes {
                 zones.push(*b);
                 zones.extend(
-                    reach
+                    added
                         .parts
                         .iter()
                         .filter(|p| !p.are_disjoint(b, 0.0))
@@ -508,7 +562,7 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
                 );
             }
             zones.extend(
-                reach
+                added
                     .parts
                     .iter()
                     .filter(|p| boxes.iter().all(|b| p.are_disjoint(b, 0.0))),
@@ -517,7 +571,7 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
         } else {
             (vec![hull], vec![gap])
         };
-        let split = reach.split;
+        let split = added.split;
         let meets_zone =
             |b: &Extent3d, by: f64| !split || zones.iter().any(|z| !b.are_disjoint(z, by));
         // Face boxes are grown by the zone, so two that only touch (an outer wall ending on
@@ -908,6 +962,7 @@ fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
+    reach: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
@@ -956,12 +1011,27 @@ fn close(
         && let ([b0], [b1]) = (&c0[..], &c1[..])
         && b0.face != b1.face
     {
+        ring_reach(work, faces, [*b0, *b1], reach)?;
         return ring(work, faces, [*b0, *b1], plan).map(Reach::whole);
     }
     if let [c0, c1] = cycles
         && let Some(chain) = chain_of(body, &faces.iter().copied().collect(), [c0, c1])?
     {
+        ring_reach(
+            work,
+            faces,
+            [*nth(&chain.rails[0], 0)?, *nth(&chain.rails[1], 0)?],
+            reach,
+        )?;
         return ring_chain(work, faces, &chain, plan).map(Reach::whole);
+    }
+    // No other closure measures how far its neighbours grow.
+    if let Some(b) = cycles
+        .iter()
+        .flatten()
+        .find(|b| reach.contains_key(&b.face))
+    {
+        return Err(DeleteUnsupported::Reach { face: b.face }.into());
     }
     let [c] = cycles else {
         let mixed = DeleteUnsupported::MixedLoops {
@@ -982,6 +1052,32 @@ fn close(
         }
         r => r.map(Reach::whole),
     }
+}
+
+/// A ring's supports, each with its rim's vertex, against the reach given (`PT39`).
+fn ring_reach(
+    work: &Work<'_, '_>,
+    faces: &[FaceId],
+    b: [Bound; 2],
+    reach: &BTreeMap<FaceId, Length>,
+) -> Result<(), LocalError> {
+    if !b.iter().any(|x| reach.contains_key(&x.face)) {
+        return Ok(());
+    }
+    let shared = one_surface(work, b[0].face, b[1].face)?;
+    let point = |v: VertexId| -> Result<Point3, LocalError> {
+        Ok(work.body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+    };
+    crate::reach::ring(
+        [
+            (b[0].face, work.surface_of(b[0].face)?, point(b[0].from)?),
+            (b[1].face, work.surface_of(b[1].face)?, point(b[1].from)?),
+        ],
+        shared,
+        faces,
+        reach,
+        work.tol,
+    )
 }
 
 /// A band's closure (LO14) where `band` finds one, else `old`: the cause the gap had before.
@@ -1750,7 +1846,7 @@ fn dot_from(f: &Frame, p: Point3) -> Expansion {
 
 /// Whether `g`'s z axis lies on `f`'s z axis line, exactly: `Some(opposite)` when the
 /// directions are equal or opposite and `g`'s origin is on `f`'s line.
-fn on_axis(f: &Frame, g: &Frame) -> Option<bool> {
+pub(crate) fn on_axis(f: &Frame, g: &Frame) -> Option<bool> {
     let (d, e) = (*f.z(), *g.z());
     let opposite = if d.x == e.x && d.y == e.y && d.z == e.z {
         false

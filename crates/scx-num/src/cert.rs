@@ -250,6 +250,13 @@ pub enum Owed {
     /// straight side lies on its face's surface over its whole length (a ruling, or a
     /// plane's own line), and that the polygon's corners lie on the cap plane.
     VertexGapCap,
+    /// A projected curve's pieces on a face (row `IN4`, the pin's
+    /// `topology::face::create_curves_by_trimming` under `project_curve_onto_brep`): the
+    /// image on the face's surface is exact, and where it enters and leaves the face is found
+    /// by classifying points of it against the face's loops at sample steps and bisecting each
+    /// change of side to the coincidence. Owed: a bound that no run of the image shorter than
+    /// a step enters or leaves the face between two samples on the same side.
+    ProjectTrim,
     /// A channel fill whose concave face is sized by the pin's closed-form arc clearance
     /// (row `PT34`, `prism::fill::arc_clearance`): each side of the section is grown towards
     /// the arcs by twice the near-miss tolerance and the first touch of the pencil of arcs
@@ -257,6 +264,26 @@ pub enum Owed {
     /// proved bound. Owed: the clearance as an interval-certified distance between the arc
     /// and each side, so the depth margin is a proved gap.
     ChannelFill,
+    /// A loft to a point (a hull of a loop and an apex) whose walls meet at the apex or along a
+    /// shared generator, where the crossing check cannot decide the face pairs (row `PT41`, the pin's
+    /// `Brep::loft_to_point`, a rounded square's pyramid): the walls are exact planes and cones
+    /// built from the loop, and the mass is the closed form, but `faces_cross` leaves the pairs
+    /// undecided. Owed: a decision of the walls' contact at the apex and along the tangent
+    /// generators (that they meet there and nowhere else).
+    ApexCrossing,
+    /// The health verdict of a NURBS surface (row `PT35`, the pin's
+    /// `surface::surface::assert_valid`, `scx_surface::nurbs_health`): a point, a curve, an
+    /// internal pole, a degenerate control row and a control net that doubles back, each
+    /// decided by the pin's tolerance and turn-angle tests on the net and on samples. Owed: a
+    /// proof that a flagged surface is degenerate or crosses itself, and that a passing one
+    /// does not (an embedding certificate of the patch).
+    SurfaceHealth,
+    /// A paper stroke cut around crossings and boxes (row `IN1`, the pin's
+    /// `geom::paper_gaps::cut`): the parameter bounds are intersected and the excluded
+    /// intervals complemented in `f64` with the pin's absolute and angular tolerances
+    /// (`1e-9` mm, `16 EPSILON`), so a crossing or a parallel stroke within them is decided
+    /// by the tolerance, not a proof. Owed: the cuts' parameters as certified intervals.
+    PaperGaps,
     /// A curve offset along a surface by the pin's geodesics (row `IN3`, the pin's
     /// `curve::geodesic_offset`): each station's geodesic integrated by Runge-Kutta until two
     /// step counts settle, the ends interpolated by a cubic, and the cubic measured against
@@ -267,7 +294,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 20] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -282,7 +309,11 @@ impl Owed {
         Self::MatchSeam,
         Self::MixedCorner,
         Self::VertexGapCap,
+        Self::ProjectTrim,
         Self::ChannelFill,
+        Self::ApexCrossing,
+        Self::SurfaceHealth,
+        Self::PaperGaps,
         Self::GeodesicOffset,
     ];
 
@@ -304,7 +335,11 @@ impl Owed {
             Self::MatchSeam => "MatchSeam",
             Self::MixedCorner => "MixedCorner",
             Self::VertexGapCap => "VertexGapCap",
+            Self::ProjectTrim => "ProjectTrim",
             Self::ChannelFill => "ChannelFill",
+            Self::ApexCrossing => "ApexCrossing",
+            Self::SurfaceHealth => "SurfaceHealth",
+            Self::PaperGaps => "PaperGaps",
             Self::GeodesicOffset => "GeodesicOffset",
         }
     }
@@ -332,7 +367,11 @@ impl Owed {
             Self::MatchSeam => "nurbs::srf_match::match_boundary",
             Self::MixedCorner => "blend::blend_corner::mixed",
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
+            Self::ProjectTrim => "topology::face::create_curves_by_trimming",
             Self::ChannelFill => "prism::fill::arc_clearance",
+            Self::ApexCrossing => "topology::loft_to_point (Brep::loft_to_point)",
+            Self::SurfaceHealth => "surface::surface::assert_valid",
+            Self::PaperGaps => "geom::paper_gaps::cut",
             Self::GeodesicOffset => "curve::geodesic_offset",
         }
     }
@@ -424,7 +463,10 @@ mod tests {
                     "intersect::",
                     "nurbs::",
                     "offset::",
-                    "prism::"
+                    "topology::",
+                    "surface::",
+                    "prism::",
+                    "geom::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

@@ -661,6 +661,7 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
         Finding::RadialOrder { edge, at, .. } => {
             (14, Entity::Edge(*edge), None, 0, at.lo.to_bits())
         }
+        Finding::SurfaceFlaw { face, .. } => (16, Entity::Face(*face), None, 0, 0),
     }
 }
 

@@ -146,9 +146,9 @@ pub fn loft_hull(sections: &[Section; 2], doc: &Document) -> Result<Made<HullFac
 /// [`MakeError::Loft`] with a [`LoftError`]: refused for a section open, degenerate or not
 /// finite, an apex not finite ([`LoftRefusal::NotFinite`] naming section 1),
 /// [`LoftRefusal::NotConvex`], [`LoftRefusal::StepInPlane`] when the apex is within the
-/// resolution of the section's plane, or [`LoftRefusal::ApexUndecided`] for a ruled wall
-/// beside any other (a flat wall's plane holds the cone's apex, where the face-crossing check
-/// cannot yet decide the pair); the constructor's defects.
+/// resolution of the section's plane; the constructor's defects. A cone beside a flat wall
+/// (a rounded square's pyramid) is built: the body check decides the walls where they meet at
+/// the apex (the pin builds it).
 pub fn loft_hull_to_point(
     section: &Section,
     apex: Point3,
@@ -182,9 +182,6 @@ pub fn loft_hull_to_point(
     let lo = Support::new(0, &ccw(lower), eps)?;
     let hi = Support::apex(tip, lo.base, eps);
     let walls = walls(&lo, &hi, eps);
-    if walls.len() > 1 && walls.iter().any(|w| !w.flat()) {
-        return Err(LoftError::Refused(LoftRefusal::ApexUndecided).into());
-    }
     let place = Place {
         o,
         a,
