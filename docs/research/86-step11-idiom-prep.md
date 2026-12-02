@@ -4367,7 +4367,7 @@ projection is Open.
 - `scx_surface::geodesic_offset` (the pin's `curve::geodesic_offset`): the pin's marching and
   fitting method. The result is `Basis::Sampled { owed: Owed::GeodesicOffset }`, because the pin's
   stations are sampled and the bound is uncertified.
-  - New `Owed` kind and record tag `geodesic_offset` = 14 (above every tag on main at the merge).
+  - New `Owed` kind and record tag `geodesic_offset` = 16 (above every tag on main at the merge, `channel_fill` = 15).
   - Typed `GeodesicOffsetError`.
 - `scx_surface::IsoCurve` (the pin's `iso_curve`): a surface's constant-parameter curve, with exact
   jets.
@@ -4412,8 +4412,8 @@ projection is Open.
 - All are closed forms: lines, circles and their ellipses, latitudes, the cosine blend, eye rays,
   finite differences for exact derivatives, and refusals.
 
-**Shared paths.** One shared path changed: `Owed` gained `GeodesicOffset` (`ALL` is now 15) and
-`scx-record` gained tag 14. This was checked across the workspace (counts in the hand-back) and by
+**Shared paths.** One shared path changed: `Owed` gained `GeodesicOffset` (`ALL` is now 16) and
+`scx-record` gained tag 16. This was checked across the workspace (counts in the hand-back) and by
 `cargo xtask sampled-ledger`. Everything else is new modules.
 
 **Against.**
