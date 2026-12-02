@@ -1043,6 +1043,7 @@ fn finish(
                 vertex: v,
                 slot,
                 rib: Rib {
+                    grown: None,
                     curve: side.curve.clone(),
                     over: side.interval,
                     on_blend,
