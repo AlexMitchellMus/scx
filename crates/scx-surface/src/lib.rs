@@ -176,8 +176,8 @@ pub use surface::{NormalBend, Surface, SurfaceJets};
 pub use torus::Torus;
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use volume_map::{
-    BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError, NotExact, Polar,
-    Twist, Uv, VolumeMap,
+    BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,
+    NotExact, Polar, Twist, Uv, VolumeMap,
 };
 pub use volume_map::{KnotJoin, VolumeAxis, VolumeError};
 

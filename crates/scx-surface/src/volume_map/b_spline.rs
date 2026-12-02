@@ -95,7 +95,10 @@ impl fmt::Display for VolumeError {
         match self {
             Self::Knots { axis, .. } => write!(f, "the {axis:?} knots cannot carry a volume"),
             Self::LatticeSize { expected, got } => {
-                write!(f, "the lattice holds {got} points where its knots need {expected}")
+                write!(
+                    f,
+                    "the lattice holds {got} points where its knots need {expected}"
+                )
             }
             Self::NotFinite { index } => write!(f, "control point {index} is not finite"),
             Self::BadWeight { index } => write!(f, "weight {index} is not positive and finite"),
@@ -160,7 +163,10 @@ impl BSplineVolume {
             .map(KnotVector::point_count)
             .try_fold(1usize, usize::checked_mul)
             .unwrap_or(usize::MAX);
-        for got in [Some(points.len()), weights.as_ref().map(Vec::len)].into_iter().flatten() {
+        for got in [Some(points.len()), weights.as_ref().map(Vec::len)]
+            .into_iter()
+            .flatten()
+        {
             if got != expected {
                 return Err(VolumeError::LatticeSize { expected, got });
             }
@@ -175,7 +181,11 @@ impl BSplineVolume {
         {
             return Err(VolumeError::BadWeight { index });
         }
-        Ok(Self { knots, points, weights })
+        Ok(Self {
+            knots,
+            points,
+            weights,
+        })
     }
 
     /// The knots of `axis`.
@@ -193,7 +203,11 @@ impl BSplineVolume {
     /// The highest degree of the three (`GetDegree` of no one direction).
     #[must_use]
     pub fn max_degree(&self) -> usize {
-        VolumeAxis::ALL.map(|a| self.degree(a)).into_iter().max().unwrap_or(0)
+        VolumeAxis::ALL
+            .map(|a| self.degree(a))
+            .into_iter()
+            .max()
+            .unwrap_or(0)
     }
 
     /// The control points, `(i n_v + j) n_w + k`.
@@ -303,7 +317,11 @@ impl BSplineVolume {
         } else {
             Point3::new(sum[0], sum[1], sum[2])
         };
-        if q.is_finite() { Ok(q) } else { Err(VolumeError::Overflow { uvw }) }
+        if q.is_finite() {
+            Ok(q)
+        } else {
+            Err(VolumeError::Overflow { uvw })
+        }
     }
 
     /// A box holding the volume's image of the parameter box `within`
@@ -334,7 +352,10 @@ impl BSplineVolume {
             .points
             .iter()
             .enumerate()
-            .min_by(|a, b| q.distance_squared(*a.1).total_cmp(&q.distance_squared(*b.1)))
+            .min_by(|a, b| {
+                q.distance_squared(*a.1)
+                    .total_cmp(&q.distance_squared(*b.1))
+            })
             .map_or(0, |(i, _)| i);
         let [nv, nw] = [VolumeAxis::V, VolumeAxis::W].map(|a| self.knot_vector(a).point_count());
         let index = [nearest / (nv * nw), (nearest / nw) % nv, nearest % nw];

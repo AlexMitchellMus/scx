@@ -43,7 +43,10 @@ fn samples(dyadic: bool) -> Vec<[f64; 3]> {
     let ts: Vec<f64> = if dyadic {
         (0..=8).map(|k| f64::from(k) / 8.0).collect()
     } else {
-        (0..=6).map(|k| f64::from(k) / 6.0 + 0.0137 * f64::from(k % 2)).map(|t| t.min(1.0)).collect()
+        (0..=6)
+            .map(|k| f64::from(k) / 6.0 + 0.0137 * f64::from(k % 2))
+            .map(|t| t.min(1.0))
+            .collect()
     };
     let mut out = Vec::new();
     for &u in &ts {
@@ -71,14 +74,24 @@ fn higher_degree_identity_to_rounding() {
     // degrees 2, 3, 2 over interior knots, control points at the Greville points: linear
     // precision gives the identity, to the rounding of the sums
     let vol = lattice(
-        [knots(2, &[0.3, 0.6]), knots(3, &[0.5]), knots(2, &[0.25, 0.25])],
+        [
+            knots(2, &[0.3, 0.6]),
+            knots(3, &[0.5]),
+            knots(2, &[0.25, 0.25]),
+        ],
         |p| p,
     );
     for uvw in samples(false) {
         let q = vol.map(uvw).unwrap();
-        assert!(q.distance(Point3::from_array(uvw)) <= 64.0 * f64::EPSILON, "{uvw:?} {q:?}");
+        assert!(
+            q.distance(Point3::from_array(uvw)) <= 64.0 * f64::EPSILON,
+            "{uvw:?} {q:?}"
+        );
     }
-    assert_eq!(vol.map([0.0, 0.0, 0.0]).unwrap(), Point3::new(0.0, 0.0, 0.0));
+    assert_eq!(
+        vol.map([0.0, 0.0, 0.0]).unwrap(),
+        Point3::new(0.0, 0.0, 0.0)
+    );
 }
 
 #[test]
@@ -90,11 +103,16 @@ fn affine_lattice_is_the_affine_map() {
         Vec3::new(0.0, -1.0, 3.0),
         Point3::new(10.0, -4.0, 1.5),
     );
-    let vol = lattice([knots(2, &[0.4]), knots(1, &[0.5]), knots(3, &[])], |p| a.apply(p));
+    let vol = lattice([knots(2, &[0.4]), knots(1, &[0.5]), knots(3, &[])], |p| {
+        a.apply(p)
+    });
     for uvw in samples(false) {
         let q = vol.map(uvw).unwrap();
         let want = a.apply(Point3::from_array(uvw));
-        assert!(q.distance(want) <= 1e3 * f64::EPSILON, "{uvw:?} {q:?} {want:?}");
+        assert!(
+            q.distance(want) <= 1e3 * f64::EPSILON,
+            "{uvw:?} {q:?} {want:?}"
+        );
     }
     // the transform of the identity volume is the same map
     let moved = lattice([knots(2, &[0.4]), knots(1, &[0.5]), knots(3, &[])], |p| p)
@@ -120,7 +138,10 @@ fn rational_weights_cancel_on_a_flat_lattice() {
     let mut w = vec![1.0; 8];
     w[7] = 4.0;
     let skew = BSplineVolume::new(kvs(), pts, Some(w)).unwrap();
-    assert_eq!(skew.map([1.0, 1.0, 1.0]).unwrap(), Point3::new(1.0, 1.0, 1.0));
+    assert_eq!(
+        skew.map([1.0, 1.0, 1.0]).unwrap(),
+        Point3::new(1.0, 1.0, 1.0)
+    );
     // at the centre every basis product is 1/8: x = (sum N w x) / (sum N w), the four
     // corners at x = 1 weighing 1 + 1 + 1 + 4 of 7 + 4, so x = 7 / 11
     let c = skew.map([0.5, 0.5, 0.5]).unwrap();
@@ -129,22 +150,35 @@ fn rational_weights_cancel_on_a_flat_lattice() {
 
 #[test]
 fn bound_guess_joins() {
-    let vol = lattice([knots(2, &[0.5, 0.5]), knots(1, &[]), knots(3, &[0.5])], |p| p);
+    let vol = lattice(
+        [knots(2, &[0.5, 0.5]), knots(1, &[]), knots(3, &[0.5])],
+        |p| p,
+    );
     let b = vol.bound([(0.0, 1.0); 3]).unwrap();
-    assert_eq!((b.min(), b.max()), (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0)));
+    assert_eq!(
+        (b.min(), b.max()),
+        (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0))
+    );
     assert!(vol.bound([(0.0, 1.5), (0.0, 1.0), (0.0, 1.0)]).is_none());
     // the nearest control point's Greville point
     assert_eq!(vol.guess(Point3::new(0.49, 0.9, -1.0)), [0.5, 1.0, 0.0]);
     // U: the doubled knot of a quadratic is C0, a break below tangency; W: C2 at 1/2
     assert_eq!(
         vol.joins(VolumeAxis::U),
-        vec![(0.0, KnotJoin::Broken), (0.5, KnotJoin::C(0)), (1.0, KnotJoin::Broken)]
+        vec![
+            (0.0, KnotJoin::Broken),
+            (0.5, KnotJoin::C(0)),
+            (1.0, KnotJoin::Broken)
+        ]
     );
     assert_eq!(vol.joins(VolumeAxis::W)[1], (0.5, KnotJoin::C(2)));
     assert!(vol.has_breaks());
     assert!(!lattice([knots(3, &[0.5]), knots(1, &[]), knots(2, &[0.5])], |p| p).has_breaks());
     assert_eq!(vol.domain_holds([(0.1, 0.9); 3]), Some(true));
-    assert_eq!(vol.domain_holds([(2.0, 3.0), (0.1, 0.9), (0.1, 0.9)]), Some(false));
+    assert_eq!(
+        vol.domain_holds([(2.0, 3.0), (0.1, 0.9), (0.1, 0.9)]),
+        Some(false)
+    );
     assert_eq!(vol.domain_holds([(0.5, 1.5), (0.1, 0.9), (0.1, 0.9)]), None);
 }
 
@@ -154,7 +188,10 @@ fn refusals_are_named() {
     let pts = vec![Point3::new(0.0, 0.0, 0.0); 8];
     assert_eq!(
         BSplineVolume::new(kvs(), pts[..7].to_vec(), None),
-        Err(VolumeError::LatticeSize { expected: 8, got: 7 })
+        Err(VolumeError::LatticeSize {
+            expected: 8,
+            got: 7
+        })
     );
     let mut w = vec![1.0; 8];
     w[2] = 0.0;
@@ -165,6 +202,8 @@ fn refusals_are_named() {
     let vol = BSplineVolume::new(kvs(), pts, None).unwrap();
     assert_eq!(
         vol.map([0.5, 1.5, 0.5]),
-        Err(VolumeError::OutsideDomain { uvw: [0.5, 1.5, 0.5] })
+        Err(VolumeError::OutsideDomain {
+            uvw: [0.5, 1.5, 0.5]
+        })
     );
 }

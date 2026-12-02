@@ -2,9 +2,9 @@
 //! Truth tests of [`nurbs_health`]: each flagged net is built so the flaw is a fact of the
 //! surface, checked here from the surface itself, and each healthy one is shown free of it.
 
+use scx_num::cert::{Basis, Owed};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_num::cert::{Basis, Owed};
 
 use super::{Flaw, nurbs_health};
 
@@ -48,12 +48,21 @@ fn clean_patch_is_healthy() {
     let s = surface(clamped(3, &[]), clamped(3, &[]), |i, j| {
         #[allow(clippy::cast_precision_loss)]
         let (x, y) = (i as f64, j as f64);
-        let z = if (1..=2).contains(&i) && (1..=2).contains(&j) { 0.5 } else { 0.0 };
+        let z = if (1..=2).contains(&i) && (1..=2).contains(&j) {
+            0.5
+        } else {
+            0.0
+        };
         [x, y, z]
     });
     let h = nurbs_health(&s);
     assert!(h.is_healthy(), "{h:?}");
-    assert_eq!(h.basis, Basis::Sampled { owed: Owed::SurfaceHealth });
+    assert_eq!(
+        h.basis,
+        Basis::Sampled {
+            owed: Owed::SurfaceHealth
+        }
+    );
 }
 
 #[test]
@@ -95,7 +104,10 @@ fn coincident_points_at_a_knot_are_a_pole() {
     assert_eq!(a, b);
     assert_eq!(
         nurbs_health(&s).flaws,
-        vec![Flaw::InternalPole { axis: ParamAxis::U, knot: 0.5 }]
+        vec![Flaw::InternalPole {
+            axis: ParamAxis::U,
+            knot: 0.5
+        }]
     );
 }
 
@@ -110,7 +122,10 @@ fn collapsed_interior_row_is_flagged() {
     });
     assert_eq!(
         nurbs_health(&s).flaws,
-        vec![Flaw::DegenerateRow { axis: ParamAxis::U, index: 1 }]
+        vec![Flaw::DegenerateRow {
+            axis: ParamAxis::U,
+            index: 1
+        }]
     );
 }
 

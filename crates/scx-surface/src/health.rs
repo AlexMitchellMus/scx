@@ -20,14 +20,14 @@
 //! samples, with no proof that a flagged surface does cross itself or that a passing one
 //! does not. [`Health::basis`] is [`Basis::Sampled`], owed [`Owed::SurfaceHealth`].
 
-use scx_nurbs::Approach;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, gamma};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_DEG};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 /// The pin's tolerance for the net tests, `SM_ZONE_TOL_3D / 10` (upstream: "need a real
 /// tolerance here - this one is just made up").
@@ -229,7 +229,9 @@ fn is_closed(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
         let pa = s.point(a, [Approach::Above; 2]);
         let pb = s.point(b, [Approach::Below; 2]);
         match (pa, pb) {
-            (Ok(pa), Ok(pb)) => Point3::from_array(pa).distance_squared(Point3::from_array(pb)) <= tol * tol,
+            (Ok(pa), Ok(pb)) => {
+                Point3::from_array(pa).distance_squared(Point3::from_array(pb)) <= tol * tol
+            }
             _ => false,
         }
     })
@@ -253,22 +255,38 @@ fn internal_pole(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<F
         let p = s.degree(axis);
         let q = s.degree(other);
         let knots = s.knot_vector(axis).knots();
-        let across: Vec<(f64, usize)> = s.knot_vector(other).knots().chunk_by(|a, b| a == b).map(|c| (c[0], c.len())).collect();
-        let along: Vec<(f64, usize)> = knots.chunk_by(|a, b| a == b).map(|c| (c[0], c.len())).collect();
+        let across: Vec<(f64, usize)> = s
+            .knot_vector(other)
+            .knots()
+            .chunk_by(|a, b| a == b)
+            .map(|c| (c[0], c.len()))
+            .collect();
+        let along: Vec<(f64, usize)> = knots
+            .chunk_by(|a, b| a == b)
+            .map(|c| (c[0], c.len()))
+            .collect();
         let mut count = along.first().map_or(0, |k| k.1);
         for &(knot, mult) in along.iter().take(along.len().saturating_sub(1)).skip(1) {
             count += mult;
             let Some(rows) = (p + 1).checked_sub(mult) else {
                 continue;
             };
-            let Some(row) = (count - 1).checked_sub(p) else { continue };
+            let Some(row) = (count - 1).checked_sub(p) else {
+                continue;
+            };
             let mut count_across = 0;
             for &(_, m) in across.iter().take(across.len().saturating_sub(1)) {
                 count_across += m;
-                let Some(col) = (count_across - 1).checked_sub(q) else { continue };
-                let Some(first) = at(row, col, axis) else { continue };
+                let Some(col) = (count_across - 1).checked_sub(q) else {
+                    continue;
+                };
+                let Some(first) = at(row, col, axis) else {
+                    continue;
+                };
                 let collapsed = (0..rows).all(|k| {
-                    (0..=q).all(|l| at(row + k, col + l, axis).is_some_and(|x| first.closer_than(tol, x)))
+                    (0..=q).all(|l| {
+                        at(row + k, col + l, axis).is_some_and(|x| first.closer_than(tol, x))
+                    })
                 });
                 if collapsed {
                     return Some(Flaw::InternalPole { axis, knot });
@@ -293,12 +311,18 @@ fn degenerate_row(net: &[Vec<Point3>], tol: f64) -> Option<Flaw> {
     };
     for i in 1..rows.saturating_sub(1) {
         if point_sized(&mut net[i].iter().copied()) {
-            return Some(Flaw::DegenerateRow { axis: ParamAxis::U, index: i });
+            return Some(Flaw::DegenerateRow {
+                axis: ParamAxis::U,
+                index: i,
+            });
         }
     }
     for j in 1..cols.saturating_sub(1) {
         if point_sized(&mut net.iter().filter_map(|r| r.get(j).copied())) {
-            return Some(Flaw::DegenerateRow { axis: ParamAxis::V, index: j });
+            return Some(Flaw::DegenerateRow {
+                axis: ParamAxis::V,
+                index: j,
+            });
         }
     }
     None
@@ -378,7 +402,11 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
         line.windows(2).all(|w| {
             let (p, q) = (w[0], w[1]);
             let step = q - p;
-            if interior && previous.replace(step).is_some_and(|last| turns_back(step, last)) {
+            if interior
+                && previous
+                    .replace(step)
+                    .is_some_and(|last| turns_back(step, last))
+            {
                 return false;
             }
             step.dot(chord)
