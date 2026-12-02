@@ -1019,3 +1019,78 @@ The owner: "prioritize all the port work we already know about, and then we can 
 3. **Coverage,** in rounds.
 
 PI4 (surface) stops at a clean sub-step.
+
+
+## PT43 as built (12-02)
+
+**Scope landed.** PT43 and PT45 in one sitting: curve proximity and `plane_of` in scx-curve, the 3-D arc definition in scx-curve, and proportional curve extension with certified arc length enclosures in scx-nurbs. All of it is new API; no existing path changed (scx-curve and scx-nurbs `lib.rs` gain module lines only).
+
+**Built.**
+- `scx_curve::proximity` (new): `Curve::{proved_near, proved_together, proved_overlap, proved_disjoint, tangent_cone, hull_breaks, piece_ball, crossing_reach, stray_from_line}` and the `Overlap`, `Run` and `TangentCone` types. The pin's tube bound, halving search (`DEPTH` 32, `MAX_PIECES` 4096), seam, run and loop logic are ported as written.
+- `scx_curve::plane_of` (new): `plane_of(pieces, tol) -> Result<Option<PlaneOf>, PlaneError>`, the pin's algorithm (first hull point, farthest point, farthest from that line) and its rounding bound.
+- `scx_curve::arc_def` (new): `ArcDefinition` (`sweep`, `frame`, `point_at`, `point_at_bounded`, `from_points`, `angle_of`, `circle`), `arcs_on_one_circle`, `at_angle`, `join_arcs` with `Join`, and typed `ArcError`/`JoinRefusal`.
+- `scx_nurbs::proportion` (new): `NurbsCurve<3>::extend_keeping_proportion(dist, CurveEnd)` and `NurbsCurve<3>::length_enclosure(width)`, with typed `ProportionError`.
+
+**Mapping** (pin `solidcore/src/…` -> scx).
+- `curve/proximity.rs::form` -> `scx_curve::proximity::piece_boxes` (replaced: exact conic hulls, no B-spline twin)
+- `::native_piece_box` -> duplicate of `Curve::enclose_over`
+- `::soft` -> `proximity::foot_on` (partial: Exhausted/Stopped propagate, other drop errors prove nothing)
+- `::foot_on` -> `proximity::foot_on` (whole, via `Curve::invert_within`)
+- `::segment_distance`, `::angle` -> `proximity::{segment_distance, angle}` (whole)
+- `::spline_breaks`, `::breaks` -> `proximity::hull_breaks` (whole; conics cut every quarter turn)
+- `::spline_piece_connected` -> replaced by `KnotVector::check_continuous` at construction
+- `::tube` -> `proximity::tube` (whole)
+- `Curve::proved_near`, `::proved_together`, `::proved_overlap`, `::loop_along` -> `scx_curve::Curve::{same}` (whole)
+- `Curve::proved_disjoint`, `::tangent_cone`, `::hull_breaks`, `::piece_ball`, `::crossing_reach`, `::stray_from_line` -> `scx_curve::Curve::{same}` (whole)
+- `Curve::can_be_proved` -> dropped (every kind has a hull)
+- `curve/plane_of.rs::plane_of` -> `scx_curve::plane_of::plane_of` (whole); `::hull`, `::corners` -> replaced by `proximity::hull_points`
+- `curve/arc.rs::frame_error`, `ArcDefinition::{sweep, point_at, point_at_bounded, from_points, angle_of}` -> `scx_curve::arc_def::{same}` (whole)
+- `ArcDefinition::placement` -> `ArcDefinition::frame` (whole, onto `Frame::new`)
+- `Curve::arc` -> `ArcDefinition::circle` (replaced: a `Circle` in the arc's own frame over `[start, end]`, no kernel)
+- `arcs_on_one_circle`, `at_angle`, `running`, `join_arcs` -> `scx_curve::arc_def::{same}` (whole)
+- `curves_meet` -> duplicate of a point distance with both bounds, inline in `join_arcs`
+- `nurbs/crv_proportion.rs::{invalid, not_met}` -> `ProportionError` causes
+- `Polygon::{of, length, at, stretched}`, `extend_keeping_proportion`, `largest`, `largest_xyz`, `moved_length`, `recentred`, `Piece::{new, halves}`, `bounds`, `binomial`, `speed_bounds`, `length_enclosure` -> `scx_nurbs::proportion::{same}` (whole)
+- pin `decompose_bez` (used by `length_enclosure`) -> replaced by `insert_knot` to multiplicity p (`proportion::bezier_pieces`)
+
+**Decisions** (proposed rulings).
+- *Conic hulls from the exact rational quadratic.* For: scx keeps no B-spline twin of a conic; the hull is the same convex hull argument, and tighter. Against: a different hull from the pin's, so the number of halvings can differ.
+- *No `can_be_proved`.* For: every scx curve kind has a hull, so no curve is refused. Against: none found.
+- *Point drops through `invert_within` with the caller's `Budget` and `Stop`.* For: scx's one bounded drop; work is charged, and cancellation is typed. Against: the signatures take `budget`/`stop` (seven arguments).
+- *Pieces with intervals for `plane_of`, sharing `hull_points`.* For: one hull for proximity and planarity, and a circle's quarter-turn hulls are tighter than the pin's four corners. Against: callers pass an interval.
+- *The arc's circle in its own frame over `[start, end]`.* For: no rotated frame and no degrees, as in `Ellipse::arc`. Against: the circle's parameter is the arc's angle, not the pin's from 0.
+- *Typed errors per module* (`PlaneError`, `ArcError`/`JoinRefusal`, `ProportionError`); no change to `CurveError`. For: each refusal names its cause. Against: three more error enums.
+- *`proved_overlap` skips infinite interval ends* rather than refusing. For: a line over all of `t` has no end to test, so only finite ends bound a run. Against: the pin refuses it.
+- *Bezier pieces by knot insertion.* scx-nurbs has no Bezier decomposition. Each insertion round adds at most `gamma(8)` of the largest homogeneous coordinate, so the bound is `gamma(8N + 8)` for `N` rounds, where the pin had `gamma(16 (p + 1))`. For: no second decomposition. Against: the bound grows with the number of insertions (still tiny for real knot counts).
+- *Unclamped curves refused* (`ProportionError::Unclamped`). For: an unclamped end piece's control points are not its Bezier points, so the length bounds would not hold. Against: the pin did not check this.
+- *Not Sampled.* Every bound is rigorous (`Ivl` hulls, `gamma` rounding, chord/polygon/speed length bounds), so no Owed kind is added.
+
+**Work counts.** All code is new, and no existing path changed, so there are no before/after counts for existing callers. The costs equal the pin's. `proved_near` makes one tube per piece and one drop per piece end, over at most `MAX_PIECES` pieces. `length_enclosure` costs O(pieces x degree^2) per round, over at most 64 rounds and `2^15` pieces. `extend_keeping_proportion` takes at most 64 doublings plus 60 regula falsi steps, each one enclosure.
+
+**Tests.**
+- `scx-curve/tests/pt43_truth.rs` has 10 tests:
+  - parallel segments `d` apart are near past `d` and not short of it, and a ball covers an end;
+  - concentric circles `r` and `r + d` are near past `d`;
+  - an arc is within its sagitta `1 - cos h` of its chord;
+  - a rational quarter circle is near the circle;
+  - collinear segments overlap on `[5, 10]` with the closed-form fractions, both senses;
+  - separated curves are proved disjoint and crossing ones are not;
+  - tangent cones of a line and a quarter circle;
+  - a circle and a line in `z = 3` give the z normal; a line leaving the plane, collinear segments and bad input do not;
+  - an arc from its centre and ends gives the radius, sweep and points; the reverse axis gives three quarters; equal ends give a full turn;
+  - two quarters join into a half, four close into a circle, and gaps, other radii and a half closing are refused.
+- `scx-nurbs/tests/proportion_truth.rs` has 6 tests:
+  - a polyline's, a rational quarter circle's (also split) and a straight cubic's lengths are enclosed;
+  - a segment grows along itself at either end by `dist`;
+  - a quarter circle grows by `dist` within `ACCEPT_TOL`, keeping its knots, weights and start;
+  - refusals.
+
+**Bugs.** None found in the pin.
+
+**Check tails.** fmt clean; clippy -p scx-curve -p scx-nurbs --all-targets -D warnings clean; nextest -p scx-curve -p scx-nurbs (full) 310 passed; xtask lint passes; wasm32-wasip1 scx-num/scx-algo/scx-nurbs --lib 162 + 246 + 96 passed (exit 0). No Owed added, so no sampled-ledger change.
+
+**Open.**
+- *Rational length enclosures close as `h^2`.* The chord/polygon bounds of a rational piece narrow as the square of its width. A unit-scale quarter circle stops near a width of `1e-7` before the piece caps, so `extend_keeping_proportion` on a rational curve refuses (`LengthNotMet`) when `0.25 ACCEPT_TOL dist` falls below that. The pin's bounds are the same. A third-order rational bound would lift this.
+- *Proximity piece cap.* A NURBS quarter circle against its circle proves at `1e-6`, but not at `1e-7` within `MAX_PIECES`: each piece lies about `h^2/8` from its chord. Same shape as the pin.
+- *`frame_error`* is the pin's `32 u` applied to scx `Frame::new`. scx documents its frame at 2.5 ulps measured, inside that bound, but not certified.
+- *Callers.* No scx caller uses these yet. The pin callers (edge merge and sewing seams, sketch arcs, `extend_keeping_proportion` in curve edits) come with their own rows.
