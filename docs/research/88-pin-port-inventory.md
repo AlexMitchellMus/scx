@@ -695,3 +695,104 @@ Rows for functions the pin no longer has are counted but do not fail the check. 
 - Turn the `unmapped` rows (21,116 functions, 659,245 LOC) into fn-level states. Start from builders' hand-back lines, and read the largest files file by file: blend `fillet_executive`/`fillet_geom`/`blend_corner`, `surface/surface`, `topology/brep`, `curve/curve`, `intersect/curve_class` and `offset_executive`.
 - Record fn-level targets for the built rows PT14, PT16 and PT20-PT23.
 - Confirm PT49 against `scx_surface::project` before staffing it.
+
+## PI3 as built (12-02)
+
+Task PI3: a method spike for mapping `unmapped` pin functions to their logic-level state, then the `boolean` area in full. The 990 unmapped boolean rows (31,319 LOC) now have fn-level states in `88-data/pin_fn_ledger.tsv` (note rule `PI3`).
+
+**Method (what worked).**
+
+1. **Pair modules before reading functions (about 1 h for boolean).** Three sources gave the pairing in order of value:
+   - the scx module docs of the pipeline (`scx-boolean` stage docs: pairs, contact, points, faceface, imprint, classify, build, pinch), which say what each stage does and what it refuses;
+   - research 75 §2 (what the pin does, its lessons, "not ported" rulings) and the pin's own file headers, which carry an upstream table and a "Not upstream (WR-nnn, #nnnn)" marker on every case fix;
+   - the typed refusals in `error.rs`, which name exactly what scx does not build yet.
+   Doc-comment citations of pin paths in scx were nearly useless: about ten comments in scx-boolean name a pin function, all on public entries, and all of them are ops-layer functions (`trim_sheet`, `split_faces`) outside the unmapped boolean rows.
+2. **Read pin docs, not bodies.** Pin functions carry a doc line naming the upstream function and the behaviour. A small script printed the doc of every function of 40 LOC or more (207 functions, 21,027 LOC, 67% of the area) so each could be placed by what it does.
+3. **Map by cluster, then override.** One rule per (file, name pattern) gives state, target and a note (a scratch script, not committed). Functions under 40 LOC (783, 10,292 LOC) inherit their file's cluster: adapter trait impls, accessors and plumbing.
+4. **Targets are stage functions.** `ported` and `partial` rows point at the stage entry (`scx_boolean::contact::interferences`, `faceface::face_face`, `imprint::imprint`, `classify::classify`, `build::build`), because scx has no function-for-function twin. The checker accepts them.
+
+What the area turned out to be: the pin's boolean is a faithful port of SMLib's intersector (stage-for-stage `SmTopologyIntersector`, `SmProtoTopologyManager`, `SmMerge`), wrapped in arena adapters. scx replaced the proto-topology manager (vertex and edge definitions, proto vertices and edges, resolve, combine, split, overlap groups, end fitting) by stage 3 merged points plus stage 5 imprint, and replaced mates by the Draft's `coincident` records. So most of the pin's logic is present under a different shape, and most of what scx lacks is refused with a typed cause.
+
+**Rate and precision (MEASURED where stated, else JUDGED).**
+
+- Time: about 2 h 40 min in all: 1 h pairing and reading scx stage docs, 25 min reading the 207 pin docs, 30 min writing and tuning the rules, the rest checking, PT rows and this write-up. The first area carries the one-off cost of learning the method.
+- Throughput: 990 functions and 31.3k LOC mapped, so about 370 functions and 11.6k LOC per hour overall; about 3,000 LOC per hour of function-level reading alone.
+- Depth: 53 rows (5,084 LOC, 16%) are MEASURED: both sides read individually, the pin doc or body and the scx target's module doc and signature. The other 937 rows are JUDGED by cluster. Nothing was run: no scx test or truth case was executed for any row.
+- Precision: a random sample of 24 rows, checked by reading the pin doc line and the target's module doc: 22 sound, 2 unverified (`proto::onto_seam`, `proto::exact_lines_coincide`, mapped to "found exactly in stages 2 and 4" without reading scx's seam code). Plan on 90% for `replaced` and `ported` rows, and treat `partial` rows (97) as leads: 70 of them (2,214 LOC) are a verify-first bucket, below.
+- Cheapest reliable shortcut found: the typed refusals. Reading `BooleanRefusal`, `BooleanUnsupported` and the stage docs gives the full list of what scx does not do. Every `not-ported` or `partial` row came from there or from a pin file header, never from name matching.
+
+**Boolean totals (after).** Cells are fns / LOC for the whole area (1,238 fns, 32,854 LOC).
+
+| state | fns | LOC | share of area LOC |
+|---|---:|---:|---:|
+| ported | 136 | 9,663 | 29.4% |
+| replaced | 898 | 17,681 | 53.8% |
+| not needed | 78 | 1,139 | 3.5% |
+| duplicate | 13 | 125 | 0.4% |
+| partial | 97 | 3,509 | 10.7% |
+| not ported (PT) | 16 | 737 | 2.2% |
+| unmapped | 0 | 0 | 0% |
+
+Per pin file, the PI3 rows (LOC): the adapters `arena_pair.rs` (1,964), `kernel_adapter.rs` (1,231) and `notification_keys.rs` are `replaced` (no behaviour of their own); `proto_topology/p2.rs` (2,847), `p3.rs` (2,455 less 107) and `imprint_ends.rs` (1,000) are `replaced` by merged points and imprint; `topology_intersector/p1-p3` are `ported` to stages 2, 4 and 5 (5,625 LOC) or `replaced` (2,304); `merge/p4.rs` is `ported` to classify and build (1,474) with 297 `partial`; `merge/p5.rs` and the wire and shell-vertex functions of `p1.rs` are `not-ported` (737).
+
+**How much of boolean is truly unported.** In pin LOC:
+
+- Definitely unported: 737 LOC (PT60), 2.2% of the area. PT63 adds 25 LOC from the ops layer.
+- Unverified, possibly unported: 3,509 LOC `partial` (10.7%):
+  - 2,214 near-tangent case fixes (PT61: `coincident_strip`, `curved_strip`, `duplicate_edge_run`, `witness`);
+  - 647 plane sections of NURBS faces (`planar_section.rs`, held by the existing BO23 NURBS work);
+  - 351 chain-of-contacts merging (PT62);
+  - 297 tangent-patch gap tests (cone against plane; no new row, a truth test under BO22).
+- So the true unported logic of boolean lies between 0.76k and 4.3k pin LOC (2% to 13% of the area). The remaining 87% is present in scx or replaced by design. As scx LOC the missing part is about 450 (PT60) plus 80 (PT63) plus 200 (PT62) plus whatever PT61 finds, at most a few hundred more.
+- Replaced by design but different in result, with no test either way: vertex placement. The pin moves a merged vertex to the minimax centre of its face corners (Welzl ball); scx keeps an operand vertex or the members' mean and records the gap as accuracy. Both are within tolerance; results may differ in the last digits.
+
+**Not ported: new PT rows (PT60 to PT63).** IDs PT50 to PT59 are left free for parallel PI builders; PT60 to PT63 were grepped across docs and coord and are unused.
+
+- PT60 (tier 2): Boolean operands with wire edges, lamina edges and isolated shell vertices. 16 fns, 737 LOC. Confirmed absent: contacts come from face pairs only, `build::unused` keeps wires untouched and no test has a wire operand. Ask first whether the app needs it.
+- PT61 (tier 2): near-tangent faces within tolerance build in a Boolean (verify-then-port). 70 `partial` fns, 2,214 LOC. Run the pin cases first.
+- PT62 (tier 3): chains of contacts become one merged point (scx refuses `Chain`). 10 fns, 351 LOC.
+- PT63 (tier 3): an empty Boolean result is refuted by a witness (75 §2.6 ruled it, guard.rs does not). 2 fns, 25 LOC in the ops area, set `not-ported` here.
+
+**Open (what a reader should check).**
+
+- The ported rows are stage-level. A truth test per pin branch (every case the pin handles) is the next level; this pass only locates the logic.
+- `apart` operands: scx prunes face pairs but still classifies and builds; the pin shortcut skips the whole intersection. Count scx's work on apart operands before a union of many parts goes through it.
+- `Witnesses` (ops) rows beyond PT63 stay with the ops mapper.
+
+**Projected cost to map the remaining areas.** 627,901 LOC remain `unmapped`. At the measured 11.6k LOC per hour (boolean, the most adapter-heavy area, a faithful SMLib port) and a difficulty factor per area (JUDGED: 1.0 mostly adapters or plumbing, 1.5 mixed, 2.0 much unique logic that scx restructured):
+
+| area | unmapped LOC | factor | builder hours |
+|---|---:|---:|---:|
+| surface | 126,328 | 2.0 | 22 |
+| blend | 118,376 | 2.0 | 20 |
+| brep | 66,829 | 1.5 | 9 |
+| bodyq | 45,623 | 1.5 | 6 |
+| curve | 45,546 | 1.5 | 6 |
+| offset | 27,149 | 1.5 | 4 |
+| make | 22,653 | 1.5 | 3 |
+| io | 21,515 | 1.0 | 2 |
+| ssi | 20,601 | 2.0 | 4 |
+| ops | 18,386 | 1.0 | 2 |
+| nurbs | 17,524 | 2.0 | 3 |
+| core | 13,588 | 1.0 | 1 |
+| nurbs-surface | 11,311 | 1.5 | 1.5 |
+| stitch, hlr, local, check | 31,378 | 1.5 | 4 |
+| the 12 smaller areas | 33,094 | 1.0-1.5 | 3 |
+| **total** | 627,901 | | **about 92** |
+
+The range is 60 to 190 hours: low if later areas are as adapter-heavy as boolean, high if a builder has to read bodies, not docs, in the unique-logic areas. Add 25% for the verification that follows the mapping (running the PT-style cases).
+
+**Recommended staffing.** Eight builders at a 3 h time box, two to three rounds each, about 1.5 to 2 days elapsed:
+
+1. surface, files up to the middle of the size order;
+2. surface, the rest;
+3. blend, `fillet_executive`, `fillet_geom`, `blend_corner`;
+4. blend, the rest, plus offset;
+5. brep and bodyq;
+6. curve, nurbs, nurbs-surface;
+7. ssi, make, local, hlr;
+8. io, ops, core, stitch, check, and the small areas.
+
+Each builder starts with the typed refusals and stage docs of the scx crate that matches its area, then reads pin docs of the largest functions. The first hour of the first round should be spent on the pairing alone; the whole of boolean's pairing cost was about a third of the time.
+
+**Proposed 04 row.** `| 12-02 | Ruled 12-02 (coordinator), for review | PI3: the boolean area of the pin ledger is mapped function by function (990 fns, 31.3k LOC): 136 ported, 898 replaced, 78 not needed, 97 partial, 16 not ported. Truly unported boolean logic is 0.8k to 4.3k pin LOC; new rows PT60 to PT63. Accepted. | For: typed refusals and stage docs find the gaps cheaply. Against: 937 of 990 rows are JUDGED by cluster, none run. Open: PT61 verify-first; PT60 caller check. | 88 PI3 as built |`
