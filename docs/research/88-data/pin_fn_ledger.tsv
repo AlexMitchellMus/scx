@@ -25856,119 +25856,119 @@ solidcore_ops::axial_section::axial_section	solidcore-ops	axial_section.rs	169	2
 solidcore_ops::bead::beads	solidcore-ops	bead.rs	59	54	ops	unmapped		JUDGED	R0	
 solidcore_ops::bead::on_body	solidcore-ops	bead.rs	115	43	ops	unmapped		JUDGED	R0	
 solidcore_ops::bead::refused	solidcore-ops	bead.rs	163	26	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::Input::point	solidcore-ops	blend/exact_round.rs	114	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::Input::plane	solidcore-ops	blend/exact_round.rs	120	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::Input::faces_of	solidcore-ops	blend/exact_round.rs	128	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::round	solidcore-ops	blend/exact_round.rs	139	56	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::read	solidcore-ops	blend/exact_round.rs	197	91	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::endings	solidcore-ops	blend/exact_round.rs	290	31	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::open_end	solidcore-ops	blend/exact_round.rs	324	33	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::corner	solidcore-ops	blend/exact_round.rs	360	34	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::clear	solidcore-ops	blend/exact_round.rs	397	68	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::rc	solidcore-ops	blend/exact_round.rs	467	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::placeholder	solidcore-ops	blend/exact_round.rs	473	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::round_ends	solidcore-ops	blend/exact_round.rs	482	34	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::build	solidcore-ops	blend/exact_round.rs	519	465	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::end_of	solidcore-ops	blend/exact_round.rs	986	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::start_of	solidcore-ops	blend/exact_round.rs	992	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::replane	solidcore-ops	blend/exact_round.rs	1000	70	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::exact_round::round_on	solidcore-ops	blend/exact_round.rs	1078	116	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::room::room	solidcore-ops	blend/room.rs	45	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::room::end_room	solidcore-ops	blend/room.rs	52	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::room::refusal	solidcore-ops	blend/room.rs	62	29	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::room::runs_back	solidcore-ops	blend/room.rs	94	11	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::exact_round::Input::point	solidcore-ops	blend/exact_round.rs	114	3	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::Input::plane	solidcore-ops	blend/exact_round.rs	120	7	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::Input::faces_of	solidcore-ops	blend/exact_round.rs	128	6	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::round	solidcore-ops	blend/exact_round.rs	139	56	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::read	solidcore-ops	blend/exact_round.rs	197	91	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::endings	solidcore-ops	blend/exact_round.rs	290	31	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::open_end	solidcore-ops	blend/exact_round.rs	324	33	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::corner	solidcore-ops	blend/exact_round.rs	360	34	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::clear	solidcore-ops	blend/exact_round.rs	397	68	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::rc	solidcore-ops	blend/exact_round.rs	467	3	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::placeholder	solidcore-ops	blend/exact_round.rs	473	6	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::round_ends	solidcore-ops	blend/exact_round.rs	482	34	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::build	solidcore-ops	blend/exact_round.rs	519	465	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::end_of	solidcore-ops	blend/exact_round.rs	986	4	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::start_of	solidcore-ops	blend/exact_round.rs	992	4	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::replane	solidcore-ops	blend/exact_round.rs	1000	70	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::exact_round::round_on	solidcore-ops	blend/exact_round.rs	1078	116	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
+solidcore_ops::blend::room::room	solidcore-ops	blend/room.rs	45	6	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	room a round band has along a straight edge between planes (band_room): scx-blend sizing
+solidcore_ops::blend::room::end_room	solidcore-ops	blend/room.rs	52	7	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	room a round band has along a straight edge between planes (band_room): scx-blend sizing
+solidcore_ops::blend::room::refusal	solidcore-ops	blend/room.rs	62	29	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	room a round band has along a straight edge between planes (band_room): scx-blend sizing
+solidcore_ops::blend::room::runs_back	solidcore-ops	blend/room.rs	94	11	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	room a round band has along a straight edge between planes (band_room): scx-blend sizing
 solidcore_ops::blend::room::band_room	solidcore-ops	blend/room.rs	117	36	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::blend::delete_fillet_chain	solidcore-ops	blend.rs	108	64	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::delete_fillet_chain	solidcore-ops	blend.rs	108	64	ops	ported	scx_local::blend::remove	JUDGED	PI-ops	remove a selected round chain as one edit: scx-local blend::remove (LO6)
 solidcore_ops::blend::size_ok	solidcore-ops	blend.rs	313	3	ops	replaced	direct call of `is_finite` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::blend::each_once	solidcore-ops	blend.rs	319	11	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::each_once	solidcore-ops	blend.rs	319	11	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
 solidcore_ops::blend::<Refused as From>::from	solidcore-ops	blend.rs	339	3	ops	replaced	scx types' own derives and impls (std trait `From`)	JUDGED	R2	
-solidcore_ops::blend::Section::chamfer	solidcore-ops	blend.rs	361	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::room_reason	solidcore-ops	blend.rs	387	28	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::Section::chamfer	solidcore-ops	blend.rs	361	3	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::room_reason	solidcore-ops	blend.rs	387	28	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	mapping of fillet session failures to ops errors: scx-blend typed refusals
 solidcore_ops::blend::<Error as From>::from	solidcore-ops	blend.rs	474	30	ops	replaced	scx types' own derives and impls (std trait `From`)	JUDGED	R2	
-solidcore_ops::blend::SessionRefusal::on	solidcore-ops	blend.rs	521	21	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::session_refusal	solidcore-ops	blend.rs	571	69	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::blend_failure	solidcore-ops	blend.rs	646	21	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::SessionRefusal::on	solidcore-ops	blend.rs	521	21	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::session_refusal	solidcore-ops	blend.rs	571	69	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	mapping of fillet session failures to ops errors: scx-blend typed refusals
+solidcore_ops::blend::blend_failure	solidcore-ops	blend.rs	646	21	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
 solidcore_ops::blend::turn_refusal	solidcore-ops	blend.rs	675	48	ops	replaced	scx_blend::InsertError::TurnRefused	JUDGED	PT8b	typed refusal
-solidcore_ops::blend::refused	solidcore-ops	blend.rs	727	50	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::blend_failure_unsized	solidcore-ops	blend.rs	780	27	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::chamfer_sized	solidcore-ops	blend.rs	812	33	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::sized_on	solidcore-ops	blend.rs	848	27	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::edge_point	solidcore-ops	blend.rs	878	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::middle	solidcore-ops	blend.rs	896	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::half_way	solidcore-ops	blend.rs	907	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::face_set	solidcore-ops	blend.rs	912	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::prepare	solidcore-ops	blend.rs	918	36	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::corners	solidcore-ops	blend.rs	959	36	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::pass	solidcore-ops	blend.rs	1042	164	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::pass_or_refuse	solidcore-ops	blend.rs	1208	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::together	solidcore-ops	blend.rs	1217	21	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::picked_on	solidcore-ops	blend.rs	1255	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::untagged	solidcore-ops	blend.rs	1264	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::separated_end_passes	solidcore-ops	blend.rs	1274	63	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::overflow_first	solidcore-ops	blend.rs	1350	135	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::chain_alone	solidcore-ops	blend.rs	1504	38	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::roll_over	solidcore-ops	blend.rs	1552	91	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::failure	solidcore-ops	blend.rs	1650	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::session_failure	solidcore-ops	blend.rs	1667	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::noted_failure	solidcore-ops	blend.rs	1672	17	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::noted	solidcore-ops	blend.rs	1693	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::blend	solidcore-ops	blend.rs	1736	19	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::refused	solidcore-ops	blend.rs	727	50	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	mapping of fillet session failures to ops errors: scx-blend typed refusals
+solidcore_ops::blend::blend_failure_unsized	solidcore-ops	blend.rs	780	27	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	mapping of fillet session failures to ops errors: scx-blend typed refusals
+solidcore_ops::blend::chamfer_sized	solidcore-ops	blend.rs	812	33	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::sized_on	solidcore-ops	blend.rs	848	27	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::edge_point	solidcore-ops	blend.rs	878	12	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::middle	solidcore-ops	blend.rs	896	3	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::half_way	solidcore-ops	blend.rs	907	3	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::face_set	solidcore-ops	blend.rs	912	3	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::prepare	solidcore-ops	blend.rs	918	36	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::corners	solidcore-ops	blend.rs	959	36	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::pass	solidcore-ops	blend.rs	1042	164	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::pass_or_refuse	solidcore-ops	blend.rs	1208	7	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::together	solidcore-ops	blend.rs	1217	21	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::picked_on	solidcore-ops	blend.rs	1255	7	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::untagged	solidcore-ops	blend.rs	1264	8	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::separated_end_passes	solidcore-ops	blend.rs	1274	63	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::overflow_first	solidcore-ops	blend.rs	1350	135	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::chain_alone	solidcore-ops	blend.rs	1504	38	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::roll_over	solidcore-ops	blend.rs	1552	91	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::failure	solidcore-ops	blend.rs	1650	11	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::session_failure	solidcore-ops	blend.rs	1667	3	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::noted_failure	solidcore-ops	blend.rs	1672	17	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::noted	solidcore-ops	blend.rs	1693	10	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::blend	solidcore-ops	blend.rs	1736	19	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
 solidcore_ops::blend::blend_ordered	solidcore-ops	blend.rs	1775	21	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::blend::blend_with	solidcore-ops	blend.rs	1805	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::blend_impl	solidcore-ops	blend.rs	1819	78	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::blend_session	solidcore-ops	blend.rs	1900	36	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::blend_on_body	solidcore-ops	blend.rs	1940	366	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::blend_with	solidcore-ops	blend.rs	1805	11	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::blend_impl	solidcore-ops	blend.rs	1819	78	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::blend_session	solidcore-ops	blend.rs	1900	36	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::blend_on_body	solidcore-ops	blend.rs	1940	366	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
 solidcore_ops::blend::edges_share_wedge	solidcore-ops	blend.rs	2323	23	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::blend::wedges_differ	solidcore-ops	blend.rs	2352	3	ops	replaced	direct call of `abs` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::blend::without_splits_at_picks	solidcore-ops	blend.rs	2377	72	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::splits_out_at	solidcore-ops	blend.rs	2457	53	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::done	solidcore-ops	blend.rs	2512	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::proved_as_given	solidcore-ops	blend.rs	2531	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::open_corners	solidcore-ops	blend.rs	2558	117	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::without_splits_at_picks	solidcore-ops	blend.rs	2377	72	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::splits_out_at	solidcore-ops	blend.rs	2457	53	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::done	solidcore-ops	blend.rs	2512	15	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::proved_as_given	solidcore-ops	blend.rs	2531	12	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::open_corners	solidcore-ops	blend.rs	2558	117	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
 solidcore_ops::blend::edge_faces_along	solidcore-ops	blend.rs	2684	3	ops	replaced	direct call of `edge_faces_along_impl` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::blend::edge_faces_along_ordered	solidcore-ops	blend.rs	2692	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::edge_faces_along_impl	solidcore-ops	blend.rs	2701	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::faces_along_indices	solidcore-ops	blend.rs	2721	24	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::CarriedFace::past_edge	solidcore-ops	blend.rs	2787	10	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::edge_faces_along_ordered	solidcore-ops	blend.rs	2692	8	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::edge_faces_along_impl	solidcore-ops	blend.rs	2701	19	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::faces_along_indices	solidcore-ops	blend.rs	2721	24	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::CarriedFace::past_edge	solidcore-ops	blend.rs	2787	10	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
 solidcore_ops::blend::carried_faces	solidcore-ops	blend.rs	2812	3	ops	replaced	direct call of `carried_faces_impl` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::blend::carried_faces_ordered	solidcore-ops	blend.rs	2820	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::carried_faces_impl	solidcore-ops	blend.rs	2829	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::carried_face_indices	solidcore-ops	blend.rs	2849	37	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::blend_running_out	solidcore-ops	blend.rs	2905	58	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::Prism::of	solidcore-ops	blend.rs	2974	53	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::Prism::body	solidcore-ops	blend.rs	3032	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::blend_pieces	solidcore-ops	blend.rs	3049	13	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::cut_running_out	solidcore-ops	blend.rs	3069	22	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::fill_running_out	solidcore-ops	blend.rs	3102	35	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::offset_face_at	solidcore-ops	blend.rs	3144	18	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::tangent_chain	solidcore-ops	blend.rs	3182	22	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::chamfer_sides	solidcore-ops	blend.rs	3217	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::chamfer_sides_with	solidcore-ops	blend.rs	3232	18	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::carried_faces_ordered	solidcore-ops	blend.rs	2820	8	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::carried_faces_impl	solidcore-ops	blend.rs	2829	19	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::carried_face_indices	solidcore-ops	blend.rs	2849	37	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::blend_running_out	solidcore-ops	blend.rs	2905	58	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::Prism::of	solidcore-ops	blend.rs	2974	53	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::Prism::body	solidcore-ops	blend.rs	3032	11	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::blend_pieces	solidcore-ops	blend.rs	3049	13	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::cut_running_out	solidcore-ops	blend.rs	3069	22	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::fill_running_out	solidcore-ops	blend.rs	3102	35	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::offset_face_at	solidcore-ops	blend.rs	3144	18	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::tangent_chain	solidcore-ops	blend.rs	3182	22	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::chamfer_sides	solidcore-ops	blend.rs	3217	9	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::chamfer_sides_with	solidcore-ops	blend.rs	3232	18	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
 solidcore_ops::blend::chamfer_sides_ordered	solidcore-ops	blend.rs	3255	18	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::blend::chamfer_sides_ordered_with	solidcore-ops	blend.rs	3279	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::chamfer_sides_facing	solidcore-ops	blend.rs	3308	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::chamfer_sides_facing_with	solidcore-ops	blend.rs	3323	21	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::chamfer_sides_impl	solidcore-ops	blend.rs	3354	96	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::law_ok	solidcore-ops	blend.rs	3453	21	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::law_pinches	solidcore-ops	blend.rs	3477	28	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::fillet_variable	solidcore-ops	blend.rs	3519	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::fillet_variable_with	solidcore-ops	blend.rs	3535	21	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::chamfer_sides_ordered_with	solidcore-ops	blend.rs	3279	19	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::chamfer_sides_facing	solidcore-ops	blend.rs	3308	9	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::chamfer_sides_facing_with	solidcore-ops	blend.rs	3323	21	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::chamfer_sides_impl	solidcore-ops	blend.rs	3354	96	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::law_ok	solidcore-ops	blend.rs	3453	21	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::law_pinches	solidcore-ops	blend.rs	3477	28	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::fillet_variable	solidcore-ops	blend.rs	3519	10	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::fillet_variable_with	solidcore-ops	blend.rs	3535	21	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
 solidcore_ops::blend::fillet_variable_ordered	solidcore-ops	blend.rs	3568	20	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::blend::fillet_variable_ordered_with	solidcore-ops	blend.rs	3595	22	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::fillet_variable_from	solidcore-ops	blend.rs	3629	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::fillet_variable_from_with	solidcore-ops	blend.rs	3645	21	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::fillet_variable_impl	solidcore-ops	blend.rs	3681	94	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend_definition::definitions	solidcore-ops	blend_definition.rs	20	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend_definition::adopt	solidcore-ops	blend_definition.rs	41	16	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend_surface::blend_edges	solidcore-ops	blend_surface.rs	99	84	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::fillet; this fn not found there
+solidcore_ops::blend::fillet_variable_ordered_with	solidcore-ops	blend.rs	3595	22	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::fillet_variable_from	solidcore-ops	blend.rs	3629	10	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::fillet_variable_from_with	solidcore-ops	blend.rs	3645	21	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend::fillet_variable_impl	solidcore-ops	blend.rs	3681	94	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	fillet and chamfer orchestration over the kernel session (passes, overflow rounds first, roll over, end passes by record index): scx-blend blend inserts chains; refusals are the PT6/PT9/PT10 rows
+solidcore_ops::blend_definition::definitions	solidcore-ops	blend_definition.rs	20	12	ops	replaced	scx_local::blend::stored	JUDGED	PI-ops	stored blend definitions between record and kernel: scx blend faces carry their definition (local blend::stored)
+solidcore_ops::blend_definition::adopt	solidcore-ops	blend_definition.rs	41	16	ops	replaced	scx_local::blend::stored	JUDGED	PI-ops	stored blend definitions between record and kernel: scx blend faces carry their definition (local blend::stored)
+solidcore_ops::blend_surface::blend_edges	solidcore-ops	blend_surface.rs	99	84	ops	ported	scx_make::sheet_blend::edges::blend_edges	MEASURED	PI-ops	blend sheet between two sheet edges at G0 to G3: scx sheet_blend blend_edges
 solidcore_ops::blend_surface::end_order	solidcore-ops	blend_surface.rs	185	8	ops	duplicate	pin:solidcore::nurbs::math::RealMatrix::transposed_type	JUDGED	R3	renamed clone
-solidcore_ops::blend_surface::crossed	solidcore-ops	blend_surface.rs	201	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::fillet; this fn not found there
-solidcore_ops::blend_surface::seams	solidcore-ops	blend_surface.rs	216	36	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::fillet; this fn not found there
-solidcore_ops::blend_surface::nearest_edge	solidcore-ops	blend_surface.rs	258	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::fillet; this fn not found there
+solidcore_ops::blend_surface::crossed	solidcore-ops	blend_surface.rs	201	12	ops	ported	scx_make::sheet_blend::edges::blend_edges	MEASURED	PI-ops	blend sheet between two sheet edges at G0 to G3: scx sheet_blend blend_edges
+solidcore_ops::blend_surface::seams	solidcore-ops	blend_surface.rs	216	36	ops	ported	scx_make::sheet_blend::edges::blend_edges	MEASURED	PI-ops	blend sheet between two sheet edges at G0 to G3: scx sheet_blend blend_edges
+solidcore_ops::blend_surface::nearest_edge	solidcore-ops	blend_surface.rs	258	11	ops	ported	scx_make::sheet_blend::edges::blend_edges	MEASURED	PI-ops	blend sheet between two sheet edges at G0 to G3: scx sheet_blend blend_edges
 solidcore_ops::blend_surface::fillet_sheets	solidcore-ops	blend_surface.rs	337	112	ops	ported	scx_make::sheet_blend::fillet::fillet_sheets	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::blend_surface::inside_points	solidcore-ops	blend_surface.rs	455	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::fillet; this fn not found there
+solidcore_ops::blend_surface::inside_points	solidcore-ops	blend_surface.rs	455	13	ops	ported	scx_make::sheet_blend::edges::blend_edges	MEASURED	PI-ops	blend sheet between two sheet edges at G0 to G3: scx sheet_blend blend_edges
 solidcore_ops::blend_surface::fillet_crossing	solidcore-ops	blend_surface.rs	507	22	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::blend_surface::half	solidcore-ops	blend_surface.rs	535	42	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::fillet; this fn not found there
+solidcore_ops::blend_surface::half	solidcore-ops	blend_surface.rs	535	42	ops	ported	scx_make::sheet_blend::edges::blend_edges	MEASURED	PI-ops	blend sheet between two sheet edges at G0 to G3: scx sheet_blend blend_edges
 solidcore_ops::board_drill::direction_angle	solidcore-ops	board_drill.rs	7	3	ops	replaced	direct call of `direction_angle` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::board_drill::hole_reaches_loops	solidcore-ops	board_drill.rs	15	8	ops	unmapped		JUDGED	R0	
 solidcore_ops::body::Settings::of	solidcore-ops	body.rs	88	11	ops	unmapped		JUDGED	R0	
@@ -26239,7 +26239,7 @@ solidcore_ops::develop::bead_footprint	solidcore-ops	develop.rs	553	3	ops	ported
 solidcore_ops::develop::bead_against	solidcore-ops	develop.rs	563	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
 solidcore_ops::develop::segment_in_region	solidcore-ops	develop.rs	573	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
 solidcore_ops::develop::bead_flank_angle	solidcore-ops	develop.rs	582	3	ops	replaced	direct call of `bead_flank_angle` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::dome::dome	solidcore-ops	dome.rs	26	24	ops	unmapped		JUDGED	R0	
+solidcore_ops::dome::dome	solidcore-ops	dome.rs	26	24	ops	ported	scx_local::dome::dome	MEASURED	PI-ops	dome on a planar face: scx-local dome
 solidcore_ops::dxf::export::bounds::record	solidcore-ops	dxf/export/bounds.rs	16	6	ops	replaced	direct call of `record_vec2` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::dxf::export::bounds::union_bounds	solidcore-ops	dxf/export/bounds.rs	23	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::bounds; this fn not found there
 solidcore_ops::dxf::export::bounds::supporting_circle	solidcore-ops	dxf/export/bounds.rs	36	3	ops	ported	scx_planar::bounds::supporting_circle	JUDGED	R8	distinct name elsewhere in scx
@@ -26277,23 +26277,23 @@ solidcore_ops::error::FitKind::word	solidcore-ops	error.rs	1019	10	ops	unmapped	
 solidcore_ops::error::<Error as Display>::fmt	solidcore-ops	error.rs	1032	238	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
 solidcore_ops::error::status	solidcore-ops	error.rs	1286	4	ops	unmapped		JUDGED	R0	
 solidcore_ops::error::typed	solidcore-ops	error.rs	1292	53	ops	unmapped		JUDGED	R0	
-solidcore_ops::extend::along	solidcore-ops	extend.rs	68	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
+solidcore_ops::extend::along	solidcore-ops	extend.rs	68	3	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
 solidcore_ops::extend::edge_distance	solidcore-ops	extend.rs	73	6	ops	ported	scx_bodyq::pick_at::edge_distance	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::extend::collapsed	solidcore-ops	extend.rs	82	18	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::on_edges	solidcore-ops	extend.rs	102	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::side_edge	solidcore-ops	extend.rs	121	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::refused	solidcore-ops	extend.rs	145	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::near	solidcore-ops	extend.rs	164	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::grown_side	solidcore-ops	extend.rs	170	29	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::carry_sides	solidcore-ops	extend.rs	212	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::extension	solidcore-ops	extend.rs	238	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
+solidcore_ops::extend::collapsed	solidcore-ops	extend.rs	82	18	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::on_edges	solidcore-ops	extend.rs	102	17	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::side_edge	solidcore-ops	extend.rs	121	19	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::refused	solidcore-ops	extend.rs	145	13	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::near	solidcore-ops	extend.rs	164	3	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::grown_side	solidcore-ops	extend.rs	170	29	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::carry_sides	solidcore-ops	extend.rs	212	23	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::extension	solidcore-ops	extend.rs	238	15	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
 solidcore_ops::extend::extend_sheet	solidcore-ops	extend.rs	296	39	ops	ported	scx_local::extend::extend_sheet	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::extend::one_face	solidcore-ops	extend.rs	337	31	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::trim_grown	solidcore-ops	extend.rs	371	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::surface_grown	solidcore-ops	extend.rs	400	57	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::pieces_extended	solidcore-ops	extend.rs	459	74	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::merged_extended	solidcore-ops	extend.rs	537	22	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
-solidcore_ops::extend::side_extended	solidcore-ops	extend.rs	562	41	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::extend; this fn not found there
+solidcore_ops::extend::one_face	solidcore-ops	extend.rs	337	31	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::trim_grown	solidcore-ops	extend.rs	371	23	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::surface_grown	solidcore-ops	extend.rs	400	57	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::pieces_extended	solidcore-ops	extend.rs	459	74	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::merged_extended	solidcore-ops	extend.rs	537	22	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
+solidcore_ops::extend::side_extended	solidcore-ops	extend.rs	562	41	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
 solidcore_ops::face_pair::plane	solidcore-ops	face_pair.rs	39	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_pair; this fn not found there
 solidcore_ops::face_pair::facing_planes	solidcore-ops	face_pair.rs	53	11	ops	ported	scx_bodyq::face_pair::facing_planes	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::face_pair::cylinder	solidcore-ops	face_pair.rs	92	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_pair; this fn not found there
@@ -26368,10 +26368,10 @@ solidcore_ops::fuel::within	solidcore-ops	fuel.rs	81	8	ops	unmapped		JUDGED	R0
 solidcore_ops::fuel::within::<Restore as Drop>::drop	solidcore-ops	fuel.rs	85	4	ops	replaced	scx types' own derives and impls (std trait `Drop`)	JUDGED	R2	
 solidcore_ops::fuel::current	solidcore-ops	fuel.rs	96	3	ops	replaced	direct call of `with` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::fuel::limit	solidcore-ops	fuel.rs	101	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::heal::classes	solidcore-ops	heal.rs	79	13	ops	unmapped		JUDGED	R0	
-solidcore_ops::heal::refusal_text	solidcore-ops	heal.rs	93	52	ops	unmapped		JUDGED	R0	
-solidcore_ops::heal::summarise	solidcore-ops	heal.rs	146	24	ops	unmapped		JUDGED	R0	
-solidcore_ops::heal::heal_tolerance_defects	solidcore-ops	heal.rs	183	147	ops	unmapped		JUDGED	R0	
+solidcore_ops::heal::classes	solidcore-ops	heal.rs	79	13	ops	ported	scx_repair::heal::heal	JUDGED	PI-ops	heal tolerance-scale defects (short edges squeezed, gaps): scx-repair heal
+solidcore_ops::heal::refusal_text	solidcore-ops	heal.rs	93	52	ops	ported	scx_repair::heal::heal	JUDGED	PI-ops	heal tolerance-scale defects (short edges squeezed, gaps): scx-repair heal
+solidcore_ops::heal::summarise	solidcore-ops	heal.rs	146	24	ops	ported	scx_repair::heal::heal	JUDGED	PI-ops	heal tolerance-scale defects (short edges squeezed, gaps): scx-repair heal
+solidcore_ops::heal::heal_tolerance_defects	solidcore-ops	heal.rs	183	147	ops	ported	scx_repair::heal::heal	JUDGED	PI-ops	heal tolerance-scale defects (short edges squeezed, gaps): scx-repair heal
 solidcore_ops::history::Operand::joined	solidcore-ops	history.rs	32	7	ops	unmapped		JUDGED	R0	
 solidcore_ops::history::<Operand as Provenance>::split	solidcore-ops	history.rs	45	3	ops	unmapped		JUDGED	R0	
 solidcore_ops::history::<Operand as Provenance>::merge	solidcore-ops	history.rs	48	3	ops	unmapped		JUDGED	R0	
@@ -26529,39 +26529,39 @@ solidcore_ops::mid_sheet::in_frame	solidcore-ops	mid_sheet.rs	132	5	ops	unmapped
 solidcore_ops::mid_sheet::from_frame	solidcore-ops	mid_sheet.rs	142	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_algo::geom::polygon; this fn not found there
 solidcore_ops::network::refused	solidcore-ops	network.rs	15	9	ops	unmapped		JUDGED	R0	
 solidcore_ops::network::gordon	solidcore-ops	network.rs	47	27	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::offset::status	solidcore-ops	offset.rs	54	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
+solidcore_ops::offset::status	solidcore-ops	offset.rs	54	6	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
 solidcore_ops::offset::refusal	solidcore-ops	offset.rs	65	3	ops	replaced	direct call of `typed` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::offset::refuse_draft_closing_wall	solidcore-ops	offset.rs	81	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
+solidcore_ops::offset::refuse_draft_closing_wall	solidcore-ops	offset.rs	81	13	ops	ported	scx_local::draft::draft_faces	JUDGED	PI-ops	draft of faces: scx-local draft_faces
 solidcore_ops::offset::Body::outline_touch	solidcore-ops	offset.rs	103	3	ops	ported	scx_offset::outline::outline_touch	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::offset::certified_offset_net	solidcore-ops	offset.rs	118	12	ops	ported	scx_offset::net::certified_offset_net	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::offset::outline_touch	solidcore-ops	offset.rs	136	63	ops	ported	scx_offset::outline::outline_touch	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::offset::diagnostic	solidcore-ops	offset.rs	214	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::typed	solidcore-ops	offset.rs	230	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::by_kind	solidcore-ops	offset.rs	241	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::offset_refused	solidcore-ops	offset.rs	263	65	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::unnamed	solidcore-ops	offset.rs	331	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::unsound	solidcore-ops	offset.rs	341	25	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::in_order	solidcore-ops	offset.rs	369	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::in_list	solidcore-ops	offset.rs	380	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::position	solidcore-ops	offset.rs	388	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::distance_ok	solidcore-ops	offset.rs	393	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::faces_of	solidcore-ops	offset.rs	400	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::offset_options	solidcore-ops	offset.rs	414	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::shell_brep_full	solidcore-ops	offset.rs	424	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::room	solidcore-ops	offset.rs	442	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::replace	solidcore-ops	offset.rs	453	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::shell	solidcore-ops	offset.rs	471	31	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
+solidcore_ops::offset::diagnostic	solidcore-ops	offset.rs	214	12	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::typed	solidcore-ops	offset.rs	230	6	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::by_kind	solidcore-ops	offset.rs	241	11	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::offset_refused	solidcore-ops	offset.rs	263	65	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
+solidcore_ops::offset::unnamed	solidcore-ops	offset.rs	331	7	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::unsound	solidcore-ops	offset.rs	341	25	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::in_order	solidcore-ops	offset.rs	369	8	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::in_list	solidcore-ops	offset.rs	380	6	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::position	solidcore-ops	offset.rs	388	3	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::distance_ok	solidcore-ops	offset.rs	393	3	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::faces_of	solidcore-ops	offset.rs	400	11	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::offset_options	solidcore-ops	offset.rs	414	7	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
+solidcore_ops::offset::shell_brep_full	solidcore-ops	offset.rs	424	14	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
+solidcore_ops::offset::room	solidcore-ops	offset.rs	442	9	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
+solidcore_ops::offset::replace	solidcore-ops	offset.rs	453	8	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
+solidcore_ops::offset::shell	solidcore-ops	offset.rs	471	31	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
 solidcore_ops::offset::offset_faces	solidcore-ops	offset.rs	516	60	ops	ported	scx_offset::join::offset_faces	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::offset::thicken	solidcore-ops	offset.rs	583	27	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
+solidcore_ops::offset::thicken	solidcore-ops	offset.rs	583	27	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
 solidcore_ops::offset::offset_sheet	solidcore-ops	offset.rs	618	12	ops	ported	scx_offset::shell::offset_sheet	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::offset::mark_moved	solidcore-ops	offset.rs	642	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::moved_faces	solidcore-ops	offset.rs	654	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::draft_refused	solidcore-ops	offset.rs	675	26	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
-solidcore_ops::offset::draft	solidcore-ops	offset.rs	723	68	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::outline; this fn not found there
+solidcore_ops::offset::mark_moved	solidcore-ops	offset.rs	642	9	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
+solidcore_ops::offset::moved_faces	solidcore-ops	offset.rs	654	17	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
+solidcore_ops::offset::draft_refused	solidcore-ops	offset.rs	675	26	ops	ported	scx_local::draft::draft_faces	JUDGED	PI-ops	draft of faces: scx-local draft_faces
+solidcore_ops::offset::draft	solidcore-ops	offset.rs	723	68	ops	ported	scx_local::draft::draft_faces	JUDGED	PI-ops	draft of faces: scx-local draft_faces
 solidcore_ops::offset::surface::offset_surface	solidcore-ops	offset/surface.rs	39	31	ops	ported	scx_offset::surface::offset_surface	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::offset::surface::face_sheet	solidcore-ops	offset/surface.rs	72	29	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::surface; this fn not found there
-solidcore_ops::offset::surface::joined	solidcore-ops	offset/surface.rs	103	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::surface; this fn not found there
-solidcore_ops::offset::surface::copied_into	solidcore-ops	offset/surface.rs	120	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::surface; this fn not found there
+solidcore_ops::offset::surface::face_sheet	solidcore-ops	offset/surface.rs	72	29	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::surface::joined	solidcore-ops	offset/surface.rs	103	14	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
+solidcore_ops::offset::surface::copied_into	solidcore-ops	offset/surface.rs	120	23	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
 solidcore_ops::order::face	solidcore-ops	order.rs	11	3	ops	unmapped		JUDGED	R0	
 solidcore_ops::order::edge	solidcore-ops	order.rs	16	3	ops	unmapped		JUDGED	R0	
 solidcore_ops::order::vertex	solidcore-ops	order.rs	21	3	ops	unmapped		JUDGED	R0	
@@ -26683,21 +26683,21 @@ solidcore_ops::record_check::curve	solidcore-ops	record_check.rs	65	3	ops	unmapp
 solidcore_ops::record_check::surface	solidcore-ops	record_check.rs	74	3	ops	unmapped		JUDGED	R0	
 solidcore_ops::record_check::faces_facing_apart	solidcore-ops	record_check.rs	88	35	ops	unmapped		JUDGED	R0	
 solidcore_ops::record_check::agreement	solidcore-ops	record_check.rs	132	90	ops	unmapped		JUDGED	R0	
-solidcore_ops::round_face::moved_bounds	solidcore-ops	round_face.rs	36	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::piece	solidcore-ops	round_face.rs	44	21	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::met	solidcore-ops	round_face.rs	67	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::seated	solidcore-ops	round_face.rs	79	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::extent_in	solidcore-ops	round_face.rs	97	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::past_end	solidcore-ops	round_face.rs	106	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::stands_over	solidcore-ops	round_face.rs	130	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
+solidcore_ops::round_face::moved_bounds	solidcore-ops	round_face.rs	36	5	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::piece	solidcore-ops	round_face.rs	44	21	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::met	solidcore-ops	round_face.rs	67	7	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::seated	solidcore-ops	round_face.rs	79	7	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::extent_in	solidcore-ops	round_face.rs	97	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::past_end	solidcore-ops	round_face.rs	106	13	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::stands_over	solidcore-ops	round_face.rs	130	13	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::round_face::beside_clear	solidcore-ops	round_face.rs	151	11	ops	ported	scx_bodyq::round_face::beside_clear	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::round_face::whole_band	solidcore-ops	round_face.rs	176	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::grow_block	solidcore-ops	round_face.rs	209	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::far_end	solidcore-ops	round_face.rs	226	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::shut_end	solidcore-ops	round_face.rs	234	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::end_run_out	solidcore-ops	round_face.rs	241	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::end_run_past	solidcore-ops	round_face.rs	249	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
-solidcore_ops::round_face::end_carried	solidcore-ops	round_face.rs	258	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::round_face; this fn not found there
+solidcore_ops::round_face::whole_band	solidcore-ops	round_face.rs	176	23	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::grow_block	solidcore-ops	round_face.rs	209	13	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::far_end	solidcore-ops	round_face.rs	226	4	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::shut_end	solidcore-ops	round_face.rs	234	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::end_run_out	solidcore-ops	round_face.rs	241	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::end_run_past	solidcore-ops	round_face.rs	249	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::round_face::end_carried	solidcore-ops	round_face.rs	258	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::section_corners::inside_corner_arcs	solidcore-ops	section_corners.rs	17	3	ops	unmapped		JUDGED	R0	
 solidcore_ops::section_corners::is_open	solidcore-ops	section_corners.rs	25	4	ops	unmapped		JUDGED	R0	
 solidcore_ops::section_corners::exit_through_box	solidcore-ops	section_corners.rs	35	5	ops	unmapped		JUDGED	R0	
@@ -26796,17 +26796,17 @@ solidcore_ops::spline_projection::projected_part	solidcore-ops	spline_projection
 solidcore_ops::spline_projection::has_parallel_projection	solidcore-ops	spline_projection.rs	195	30	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
 solidcore_ops::spline_projection::circle_edge	solidcore-ops	spline_projection.rs	230	36	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
 solidcore_ops::spline_projection::projected_edge	solidcore-ops	spline_projection.rs	272	60	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
-solidcore_ops::split::made	solidcore-ops	split.rs	78	14	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::made_all	solidcore-ops	split.rs	94	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::copies_of	solidcore-ops	split.rs	108	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::curve_ref	solidcore-ops	split.rs	120	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::cut_face	solidcore-ops	split.rs	140	130	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::split_faces	solidcore-ops	split.rs	282	83	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::slice	solidcore-ops	split.rs	368	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::both_sides	solidcore-ops	split.rs	383	28	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::split_body	solidcore-ops	split.rs	423	29	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::by_closed_tool	solidcore-ops	split.rs	462	33	ops	unmapped		JUDGED	R0	
-solidcore_ops::split::split_body_by_sheet	solidcore-ops	split.rs	506	45	ops	unmapped		JUDGED	R0	
+solidcore_ops::split::made	solidcore-ops	split.rs	78	14	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
+solidcore_ops::split::made_all	solidcore-ops	split.rs	94	11	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
+solidcore_ops::split::copies_of	solidcore-ops	split.rs	108	10	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
+solidcore_ops::split::curve_ref	solidcore-ops	split.rs	120	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
+solidcore_ops::split::cut_face	solidcore-ops	split.rs	140	130	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::split::split_faces	solidcore-ops	split.rs	282	83	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::split::slice	solidcore-ops	split.rs	368	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
+solidcore_ops::split::both_sides	solidcore-ops	split.rs	383	28	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::split::split_body	solidcore-ops	split.rs	423	29	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::split::by_closed_tool	solidcore-ops	split.rs	462	33	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::split::split_body_by_sheet	solidcore-ops	split.rs	506	45	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
 solidcore_ops::step_assembly::placed_bodies	solidcore-ops	step_assembly.rs	52	23	ops	unmapped		JUDGED	R0	
 solidcore_ops::step_assembly::representation_closure	solidcore-ops	step_assembly.rs	76	25	ops	unmapped		JUDGED	R0	
 solidcore_ops::step_assembly::Walk::definition	solidcore-ops	step_assembly.rs	103	39	ops	unmapped		JUDGED	R0	
@@ -26814,40 +26814,40 @@ solidcore_ops::step_assembly::Walk::representation	solidcore-ops	step_assembly.r
 solidcore_ops::step_assembly::occurrence_matrix	solidcore-ops	step_assembly.rs	201	13	ops	unmapped		JUDGED	R0	
 solidcore_ops::step_assembly::link_matrix	solidcore-ops	step_assembly.rs	215	25	ops	unmapped		JUDGED	R0	
 solidcore_ops::step_assembly::frame	solidcore-ops	step_assembly.rs	241	20	ops	unmapped		JUDGED	R0	
-solidcore_ops::stitch::stitch	solidcore-ops	stitch.rs	68	33	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::gather	solidcore-ops	stitch.rs	107	31	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::sew	solidcore-ops	stitch.rs	155	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::open_edges	solidcore-ops	stitch.rs	176	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::positive	solidcore-ops	stitch.rs	189	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::material	solidcore-ops	stitch.rs	195	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::faces_between_material	solidcore-ops	stitch.rs	200	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::material_sides	solidcore-ops	stitch.rs	214	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::material_change	solidcore-ops	stitch.rs	232	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::spine_edges	solidcore-ops	stitch.rs	249	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
+solidcore_ops::stitch::stitch	solidcore-ops	stitch.rs	68	33	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::gather	solidcore-ops	stitch.rs	107	31	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::sew	solidcore-ops	stitch.rs	155	12	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::open_edges	solidcore-ops	stitch.rs	176	11	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::positive	solidcore-ops	stitch.rs	189	3	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::material	solidcore-ops	stitch.rs	195	3	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::faces_between_material	solidcore-ops	stitch.rs	200	11	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::material_sides	solidcore-ops	stitch.rs	214	13	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::material_change	solidcore-ops	stitch.rs	232	15	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::spine_edges	solidcore-ops	stitch.rs	249	9	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
 solidcore_ops::stitch::remove_faces	solidcore-ops	stitch.rs	262	24	ops	ported	scx_local::remove::remove_faces	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::stitch::close_onto_shared_edges	solidcore-ops	stitch.rs	304	41	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stitch::merge_faces	solidcore-ops	stitch.rs	355	26	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::stop::Piece::joined	solidcore-ops	stop.rs	68	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::Piece::join	solidcore-ops	stop.rs	76	3	ops	unmapped		JUDGED	R0	
+solidcore_ops::stitch::close_onto_shared_edges	solidcore-ops	stitch.rs	304	41	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stitch::merge_faces	solidcore-ops	stitch.rs	355	26	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
+solidcore_ops::stop::Piece::joined	solidcore-ops	stop.rs	68	7	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::Piece::join	solidcore-ops	stop.rs	76	3	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
 solidcore_ops::stop::<Piece as Provenance>::split	solidcore-ops	stop.rs	85	3	ops	replaced	direct call of `join` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::stop::<Piece as Provenance>::merge	solidcore-ops	stop.rs	88	3	ops	replaced	direct call of `join` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::stop::<Piece as Provenance>::coincident	solidcore-ops	stop.rs	91	3	ops	replaced	direct call of `join` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::stop::stop_at_bodies	solidcore-ops	stop.rs	128	38	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::stop_extension	solidcore-ops	stop.rs	191	42	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::largest_tolerance	solidcore-ops	stop.rs	235	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::listed	solidcore-ops	stop.rs	244	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::far_edges	solidcore-ops	stop.rs	256	33	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::tag	solidcore-ops	stop.rs	292	18	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::imprinted	solidcore-ops	stop.rs	312	20	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::Edges::of	solidcore-ops	stop.rs	342	14	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::taken	solidcore-ops	stop.rs	360	24	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::root	solidcore-ops	stop.rs	386	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::kept_regions	solidcore-ops	stop.rs	396	40	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::joined	solidcore-ops	stop.rs	439	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::regions_at	solidcore-ops	stop.rs	462	32	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::cut_feet	solidcore-ops	stop.rs	502	35	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::runs_away	solidcore-ops	stop.rs	545	33	ops	unmapped		JUDGED	R0	
-solidcore_ops::stop::runs_on_past	solidcore-ops	stop.rs	584	38	ops	unmapped		JUDGED	R0	
+solidcore_ops::stop::stop_at_bodies	solidcore-ops	stop.rs	128	38	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::stop_extension	solidcore-ops	stop.rs	191	42	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::largest_tolerance	solidcore-ops	stop.rs	235	7	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::listed	solidcore-ops	stop.rs	244	8	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::far_edges	solidcore-ops	stop.rs	256	33	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::tag	solidcore-ops	stop.rs	292	18	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::imprinted	solidcore-ops	stop.rs	312	20	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::Edges::of	solidcore-ops	stop.rs	342	14	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::taken	solidcore-ops	stop.rs	360	24	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::root	solidcore-ops	stop.rs	386	6	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::kept_regions	solidcore-ops	stop.rs	396	40	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::joined	solidcore-ops	stop.rs	439	19	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::regions_at	solidcore-ops	stop.rs	462	32	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::cut_feet	solidcore-ops	stop.rs	502	35	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::runs_away	solidcore-ops	stop.rs	545	33	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
+solidcore_ops::stop::runs_on_past	solidcore-ops	stop.rs	584	38	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
 solidcore_ops::stroke_runs::runs	solidcore-ops	stroke_runs.rs	11	3	ops	replaced	direct call of `runs` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::surface::point	solidcore-ops	surface.rs	47	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::surface::argument_or_status	solidcore-ops	surface.rs	52	6	ops	unmapped		JUDGED	R0	
@@ -26997,25 +26997,25 @@ solidcore_ops::tangent::index_of	solidcore-ops	tangent.rs	99	3	ops	unmapped		JUD
 solidcore_ops::tangent::edge_walk	solidcore-ops	tangent.rs	104	83	ops	unmapped		JUDGED	R0	
 solidcore_ops::tangent::curve_chain_ordered	solidcore-ops	tangent.rs	199	60	ops	unmapped		JUDGED	R0	
 solidcore_ops::tangent::tangent_face_chain_ordered	solidcore-ops	tangent.rs	267	65	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::trim::face_copies	solidcore-ops	trim.rs	91	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::hangs	solidcore-ops	trim.rs	101	18	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::merge_on	solidcore-ops	trim.rs	128	47	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::cut	solidcore-ops	trim.rs	182	40	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
+solidcore_ops::trim::face_copies	solidcore-ops	trim.rs	91	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
+solidcore_ops::trim::hangs	solidcore-ops	trim.rs	101	18	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
+solidcore_ops::trim::merge_on	solidcore-ops	trim.rs	128	47	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::trim::cut	solidcore-ops	trim.rs	182	40	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
 solidcore_ops::trim::split_face_by_curves	solidcore-ops	trim.rs	237	27	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::trim::trim_sheet	solidcore-ops	trim.rs	276	121	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::trim_sheet::root	solidcore-ops	trim.rs	277	10	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
+solidcore_ops::trim::trim_sheet	solidcore-ops	trim.rs	276	121	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::trim::trim_sheet::root	solidcore-ops	trim.rs	277	10	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
 solidcore_ops::trim::trim_by_dropped_curves	solidcore-ops	trim.rs	438	26	ops	ported	scx_boolean::trim_dropped::trim_by_dropped_curves	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::trim::cut_dropped	solidcore-ops	trim.rs	469	97	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::region_of	solidcore-ops	trim.rs	569	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::keep_picked	solidcore-ops	trim.rs	583	66	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::remove_feature_with_crossing_patches	solidcore-ops	trim.rs	656	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::remove_round_junction	solidcore-ops	trim.rs	670	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::remove_extended_feature	solidcore-ops	trim.rs	678	79	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
+solidcore_ops::trim::cut_dropped	solidcore-ops	trim.rs	469	97	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::trim::region_of	solidcore-ops	trim.rs	569	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
+solidcore_ops::trim::keep_picked	solidcore-ops	trim.rs	583	66	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::trim::remove_feature_with_crossing_patches	solidcore-ops	trim.rs	656	7	ops	partial	scx_local::delete::delete_faces	JUDGED	PI-ops	remove a groove or feature and close the gap: scx-local delete_faces; groove recognition is not ported (PT14 family)
+solidcore_ops::trim::remove_round_junction	solidcore-ops	trim.rs	670	7	ops	partial	scx_local::delete::delete_faces	JUDGED	PI-ops	remove a groove or feature and close the gap: scx-local delete_faces; groove recognition is not ported (PT14 family)
+solidcore_ops::trim::remove_extended_feature	solidcore-ops	trim.rs	678	79	ops	partial	scx_local::delete::delete_faces	JUDGED	PI-ops	remove a groove or feature and close the gap: scx-local delete_faces; groove recognition is not ported (PT14 family)
 solidcore_ops::trim::remove_faces	solidcore-ops	trim.rs	767	31	ops	ported	scx_local::remove::remove_faces	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::trim::validate_face_indices	solidcore-ops	trim.rs	799	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::remove_ring_groove	solidcore-ops	trim.rs	821	26	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::remove_selected_ring	solidcore-ops	trim.rs	849	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
-solidcore_ops::trim::recognize_ring_groove	solidcore-ops	trim.rs	867	26	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::remove; this fn not found there
+solidcore_ops::trim::validate_face_indices	solidcore-ops	trim.rs	799	13	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
+solidcore_ops::trim::remove_ring_groove	solidcore-ops	trim.rs	821	26	ops	partial	scx_local::delete::delete_faces	JUDGED	PI-ops	remove a groove or feature and close the gap: scx-local delete_faces; groove recognition is not ported (PT14 family)
+solidcore_ops::trim::remove_selected_ring	solidcore-ops	trim.rs	849	17	ops	partial	scx_local::delete::delete_faces	JUDGED	PI-ops	remove a groove or feature and close the gap: scx-local delete_faces; groove recognition is not ported (PT14 family)
+solidcore_ops::trim::recognize_ring_groove	solidcore-ops	trim.rs	867	26	ops	partial	scx_local::delete::delete_faces	JUDGED	PI-ops	remove a groove or feature and close the gap: scx-local delete_faces; groove recognition is not ported (PT14 family)
 solidcore_ops::tube_cope::kernel_terminal	solidcore-ops	tube_cope.rs	17	9	ops	unmapped		JUDGED	R0	
 solidcore_ops::tube_cope::record_terminal	solidcore-ops	tube_cope.rs	27	9	ops	unmapped		JUDGED	R0	
 solidcore_ops::tube_cope::kernel_mate	solidcore-ops	tube_cope.rs	37	10	ops	unmapped		JUDGED	R0	
@@ -27029,11 +27029,11 @@ solidcore_ops::tube_cope::arc_box	solidcore-ops	tube_cope.rs	99	3	ops	unmapped		
 solidcore_ops::tube_cope::fit	solidcore-ops	tube_cope.rs	108	13	ops	unmapped		JUDGED	R0	
 solidcore_ops::tube_cope::template	solidcore-ops	tube_cope.rs	127	27	ops	unmapped		JUDGED	R0	
 solidcore_ops::tube_cope::ends_cross	solidcore-ops	tube_cope.rs	158	3	ops	replaced	direct call of `ends_cross` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::untrim::hole_refused	solidcore-ops	untrim.rs	52	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::untrim::pieces_of	solidcore-ops	untrim.rs	68	32	ops	unmapped		JUDGED	R0	
-solidcore_ops::untrim::is_disc	solidcore-ops	untrim.rs	102	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::untrim::rebuild_hole	solidcore-ops	untrim.rs	114	102	ops	unmapped		JUDGED	R0	
-solidcore_ops::untrim::untrim_face	solidcore-ops	untrim.rs	232	221	ops	unmapped		JUDGED	R0	
+solidcore_ops::untrim::hole_refused	solidcore-ops	untrim.rs	52	3	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
+solidcore_ops::untrim::pieces_of	solidcore-ops	untrim.rs	68	32	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
+solidcore_ops::untrim::is_disc	solidcore-ops	untrim.rs	102	8	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
+solidcore_ops::untrim::rebuild_hole	solidcore-ops	untrim.rs	114	102	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
+solidcore_ops::untrim::untrim_face	solidcore-ops	untrim.rs	232	221	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
 solidcore_ops::vertex_meet::points_meet	solidcore-ops	vertex_meet.rs	11	8	ops	unmapped		JUDGED	R0	
 solidcore_ops::reduce_mesh	solidcore-ops	lib.rs	223	15	ops	unmapped		JUDGED	R0	
 solidcore_ssi::curves::Node::of	solidcore-ssi	curves.rs	99	6	ssi	unmapped		JUDGED	R0	
