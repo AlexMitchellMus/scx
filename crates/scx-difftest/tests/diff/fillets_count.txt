@@ -21,9 +21,9 @@
 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 built truth pin=built -
 11991-round-cylinder-edge-ending-on-a-round-tangent-line#0 built truth pin=built -
 12034-round-loft-square-to-circle-circular-rim#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
-12060-chamfer-circular-shoulder-between-tangent-walls#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
+12060-chamfer-circular-shoulder-between-tangent-walls#0 built truth pin=built -
 12060-chamfer-closed-shoulder-at-tangent-seam#0 built truth pin=built -
-12060-round-circular-shoulder-between-tangent-walls#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
+12060-round-circular-shoulder-between-tangent-walls#0 unsupported - pin=built BL16: blend_unrolled Concave
 12060-round-closed-shoulder-at-tangent-seam#0 built sampled pin=built owed=RibTangentEnd
 1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused - pin=refused plan_trace trace_continues_tangentially (the rail along edge EdgeId(7) rolls on across smooth seam EdgeId(11) where the edge continues tangentially into edge EdgeId(8), which is not asked)
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 unsupported - pin=built geom_tangent_end
@@ -42,7 +42,7 @@
 14283-chamfer-tangent-bore-edges#3 unsupported - pin=built geom_run_out
 14755-round-between-cone-and-plane-chamfers#0 setback - pin=built Crowded
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
-15437-fillet-round-ends-at-crease-beside-drafted-side#13 unsupported - pin=built BL16: blend_unrolled Cap
+15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -
 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=RibTrace
 15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=RibTrace
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
@@ -95,6 +95,8 @@
 22186-inside-edge-at-rounded-pocket-opening#0 built truth pin=built -
 22186-inside-round-in-a-hexagonal-socket#0 built truth pin=built -
 22186-seven-inside-edges-at-a-pocket-opening#0 built truth pin=built -
+22821-chamfer-concave-edge-ends-on-split-cove#2 setback - pin=built Crowded
+22821-round-concave-edge-ends-on-split-cove#2 setback - pin=built Crowded
 2341-pattern-of-chamfered-bosses#3 built truth pin=built -
 237-fillet-concave-edge-between-two-cylinders#3 built truth pin=built -
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
@@ -181,7 +183,7 @@ chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 unsupported - pin=built BL7n: geom_rib_needs_general
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 unsupported - pin=built plan_trace trace_station (along edge EdgeId(23): the station at t = -0.25268025514208003 is not proved (residual 0.06944981616452363))
-cov-chamfer-concave-edge-through-up-down-joined-squares#3 unsupported - pin=built BL12: blend_corner Join(Cliff)
+cov-chamfer-concave-edge-through-up-down-joined-squares#3 built truth pin=built -
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth pin=built -
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 built - pin=built -
 cov-fillet-exact-coaxial-cones-r2#3 built truth pin=built -
@@ -193,7 +195,7 @@ cov-fillet-exact-sphere-coaxial-cone-r3#3 built truth pin=built -
 cov-fillet-exact-sphere-plane-rim-r2#3 built truth pin=built -
 cov-fillet-g2-corner-beside-a-cylinder#3 setback - pin=unsupported Section
 cov-fillet-g2-mixed-corner#0 unsupported - pin=built plan_trace trace_procedural (face FaceId(8) or its boundary is procedural: no enclosure certifies a crossing with it)
-cov-fillet-g2-oblique-three-edge-corner#3 setback - pin=built Section
+cov-fillet-g2-oblique-three-edge-corner#3 unsupported - pin=built BL7n: geom_rib_needs_general
 cov-fillet-pocket-floor-round-corners-r3-chain-r1#3 built truth pin=built -
 cov-fillet-section-chamfer-box-edge-3#3 built truth pin=built -
 cov-fillet-section-chamfer-pipe-on-plate-2#3 built truth pin=built -

@@ -663,8 +663,9 @@ fn turned_profile_with_a_split_arc_then_rim_round() {
     let removed_x = 20.0 - 4.0 * PI - 8.0 / 3.0;
     let v = 2.0 * PI * (108.0 - removed_x);
     truth(&Ok(m.clone()), v, 1e-9);
-    // the split arcs stay two faces of the turned body (bottom, two torus pieces, wall, top)
-    assert_eq!(m.faces().len(), 5);
+    // the split arcs turn to one torus face, as the pin's Revolve joins them (#18538):
+    // bottom, torus, wall, top
+    assert_eq!(m.faces().len(), 4);
     let e = edges_where(&m, |p| (p[1] - 6.0).abs() < 1e-9);
     assert_eq!(e.len(), 1);
     let (r, rad) = (0.5, 6.0);

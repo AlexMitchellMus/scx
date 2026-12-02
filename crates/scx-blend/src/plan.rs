@@ -1008,6 +1008,17 @@ fn end_at(
     Ok(CornerKind::End(EndKind::OnEndFace))
 }
 
+/// Whether edge `e` is a convex sharp edge ([`character`]); a smooth one is not.
+pub(crate) fn convex(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    Ok(character(body, e, size, budget, stop)? == Character::Sharp(Bend::Convex))
+}
+
 /// The edge's convexity, or smooth.
 fn character(
     body: &Brep,
