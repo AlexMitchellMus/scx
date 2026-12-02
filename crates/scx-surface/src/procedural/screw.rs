@@ -226,8 +226,26 @@ impl RadialLaw {
         angles: Vec<f64>,
         offsets: Vec<f64>,
     ) -> Result<Self, ProceduralError> {
+        let direction = direction
+            .normalized()
+            .filter(|_| direction.is_finite())
+            .ok_or(ProceduralError::Law)?;
+        Self::along(direction, angles, offsets)
+    }
+
+    /// [`RadialLaw::new`] along a unit `direction`, kept to the bit: a stored law read back
+    /// as it was written.
+    ///
+    /// # Errors
+    ///
+    /// As [`RadialLaw::new`].
+    pub fn along(
+        direction: UnitVec3,
+        angles: Vec<f64>,
+        offsets: Vec<f64>,
+    ) -> Result<Self, ProceduralError> {
         let bad = ProceduralError::Law;
-        if !direction.is_finite() || angles.is_empty() || angles.len() != offsets.len() {
+        if angles.is_empty() || angles.len() != offsets.len() {
             return Err(bad);
         }
         if !angles.iter().chain(&offsets).all(|x| x.is_finite()) {
@@ -236,7 +254,6 @@ impl RadialLaw {
         if angles.windows(2).any(|w| !matches!(w, [a, b] if a < b)) {
             return Err(bad);
         }
-        let direction = direction.normalized().ok_or(bad)?;
         Ok(Self {
             direction,
             angles,
@@ -411,6 +428,19 @@ impl Unstationed {
             return Err(ProceduralError::NotFinite);
         }
         let axis = axis.normalized().ok_or(ProceduralError::ZeroDirection)?;
+        Self::unit(origin, axis, pitch, law)
+    }
+
+    /// [`Unstationed::new`] about a unit `axis`, kept as it is.
+    fn unit(
+        origin: Point3,
+        axis: UnitVec3,
+        pitch: f64,
+        law: Option<RadialLaw>,
+    ) -> Result<Self, ProceduralError> {
+        if !(origin.is_finite() && pitch.is_finite()) {
+            return Err(ProceduralError::NotFinite);
+        }
         if pitch == 0.0 && law.is_none() {
             return Err(ProceduralError::ZeroPitch);
         }
@@ -619,6 +649,23 @@ impl Screw {
         stations: Vec<f64>,
     ) -> Result<Self, ProceduralError> {
         Unstationed::new(origin, axis, pitch, law)?.stationed(stations)
+    }
+
+    /// The screw about the unit `axis` (kept to the bit) with `stations` as given: a stored
+    /// screw read back as it was written.
+    ///
+    /// # Errors
+    ///
+    /// As [`Screw::new`]; [`ProceduralError::Range`] for fewer than two stations, a station
+    /// not finite, or stations not ascending in spans of at most `pi / 4`.
+    pub fn stationed(
+        origin: Point3,
+        axis: UnitVec3,
+        pitch: f64,
+        law: Option<RadialLaw>,
+        stations: Vec<f64>,
+    ) -> Result<Self, ProceduralError> {
+        Unstationed::unit(origin, axis, pitch, law)?.stationed(stations)
     }
 
     /// A point of the axis.

@@ -501,6 +501,16 @@ impl UnitVec3 {
         Self(v)
     }
 
+    /// `v` kept as it is, to the bit, when it is finite and unit within
+    /// [`AXIS_TOLERANCE`](crate::frame::AXIS_TOLERANCE) (`|v · v - 1|`, the frame's rule): a
+    /// stored unit vector read back without a second rounding ([`Vec3::normalized`] would
+    /// divide again and may move it an ulp). `None` otherwise.
+    #[must_use]
+    pub fn checked(v: Vec3) -> Option<Self> {
+        let ok = v.is_finite() && (v.length_squared() - 1.0).abs() <= crate::frame::AXIS_TOLERANCE;
+        ok.then_some(Self(v))
+    }
+
     /// `self × other` for two square unit vectors, which is unit within rounding.
     pub(crate) fn cross_square(self, other: Self) -> Self {
         Self(self.0.cross(other.0))

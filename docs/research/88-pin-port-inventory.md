@@ -6590,3 +6590,90 @@ Builder PR1k, branch `pr1k`. Scope: the two Boolean rows that failed (not refuse
 **Cost after the merge** (same method): 20390 311.16M, pocket 224.16M, whole booleans run 7392.72G. Op only (an uncommitted probe skipping the op, then only the volume and area, on each side; the pin by the recorder, `record --all booleans`, the same filter; each side's op = its no-mass run less its no-op run): 20390 scx 32.1M vs pin 648.4M (0.05x); pocket scx 26.0M vs pin 263.0M (0.10x). The rise over main is the case now building: the difftest's own volume and area check is 45.7M of 20390's run and 11.8M of the pocket's (paid only on a built result), and the op runs past the point where it failed before. The empty-filter floor is 150M on both sides.
 
 **PM1-4-c:** none in this row's code.
+## SD1 as built (12-02)
+
+SD1 looked into why the blend round slot is so much slower than the pin. Case 1 (`every-block-cylinder-crease-top-edge-after-arc-round-r1#3`) was 220x the pin in op-only instructions. SD1 found two algorithmic causes and fixed both. Every difftest output is unchanged.
+
+- **The whole net was edited for each small box (81% of case 1).** `scx-surface`'s `restrict` cuts a box out of a surface's NURBS form by splitting at the box's ends. The general surface/surface intersection does this for many small boxes. Each split inserts knots in every line of the net. The new `NurbsSurface::spans(axis, lo, hi)` keeps only the knot spans the box meets: their knots, and the lines of the net those spans read. `restrict` calls it before the splits, and starts from a borrowed surface instead of a clone. Boehm insertion reads only the knots and points around the span it inserts in, so each kept line splits bit for bit as it does in the whole surface. The test `spans_split_as_the_whole_surface` compares the two, piece against piece, over every knot pair and some inner values, on both axes.
+- **A map lookup inside O(n²) loops (about 15% after the first fix).** `scx-ssi` `zeros::link` looked up each port in a `BTreeMap` inside its pairing loops. It now reads the ports by position from a vector in key order, and loops only over the nodes (for node merging) and the outer arc ends (for bridging). The pairs are visited in the same order, so the result is identical.
+
+**Cost** (`instructions:u`, one pinned core, whole difftest run including the mass checks; base is main at 4b428a149):
+
+| Run | Before | After |
+|---|---|---|
+| every-block-cylinder-crease-top-edge-after-arc-round-r1 | 1119.8G | 373.8G (−67%) |
+| cov-fillet-exact-cone-cylinder-sharing-a-ball-r1 | 272.67G | 272.63G |
+| 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5 | 75.39G | 64.60G (−14%) |
+| cov-fillet-exact-oblique-plane-cone-rim-r1-5 | 240.37G | 240.59G (+0.09%; codegen, no added work in the profile) |
+| `t_fillets::` | 3887.0G | 3101.0G (−20%) |
+| `t_blend_replay::` | 188.50G | 188.50G |
+
+Case 1's op-only cost drops from about 1052G to about 306G, now about 64x the pin.
+
+**Why case 1 does not reach 1.5x the pin.** About half of what is left is the blend net's certificate (`blend/net.rs` `certify`), run on 16,862 spans. The pin samples its fit (scx's `How::Sampled`). scx certifies each span with interval Taylor series, and the certified bound is far looser than the true error:
+
+| Depth | Sampled error | Certified bound |
+|---|---|---|
+| 4 | about 1e-11 | 1e12 or infinite |
+| 6 | about 1e-14 | about 0.7 |
+| 8 | about 1e-14 | about 3e-6 (passes the 5e-6 tolerance) |
+
+So the net goes about 4 levels deeper (256x more spans) than its true error needs. The final net has about 10k spans over a spine of length 3.3. Tightening the bound would make the certified net coarser. That changes the output surface, so it is a design question for the certificate, not this row. It is left open here. The remaining cost is spread out: tracer march, the conversions left in `to_nurbs`, and the mass check. Case 2 (66x) has no single hotspot: pcurve gap 37%, tracer march 31%, net 11%.
+## PF29 as built (12-02)
+
+Builder PF29, branch `pf29` (on main 7e8bae15). Scope: pin #23522 and #23561, which store the screw sweep's surface kind in the record, so a thread's or coil's wall is saved with its exact definition and not as a bare net.
+
+**Record.** `SurfaceKind::Sweep` (7, "sweep") in `scx-record`, module `sweep.rs`, with typed tags `GeneratorTag` (line, conic, nurbs) and `MotionTag` (screw). The record holds the definition only: two reversal flags, the generator and its range, then the screw's origin, unit axis, pitch, optional radial law (unit direction, angles, offsets) and stations. Nothing derived is stored. The net, its bound and the screw's gap are built again on read through `Screw::stationed`, `Sweep::from_generator` and `Procedural::new`, each with its own checks, so a record cannot disagree with its definition. The pin stores half angles, the map and the bound as well, because it keeps the net as the face's geometry and the definition as a label checked by sampling; here the definition is the surface. A path sweep stays `NoRecord`, as in the pin.
+
+**Canonical reads.** The axis and law direction are kept to the bit (`UnitVec3::checked`, unit within `AXIS_TOLERANCE`); one the reader would have to normalize is `NonCanonical`. A reversed sweep's net is the net reversed, which can differ in the last bit from the reversed definition's own net, so the writer stores the first of none, `u`, `v`, both that takes the face back to the surface its definition builds, and the reader applies them; a record stating a later choice when an earlier one also works is `NonCanonical`. So `encode(decode(x)) == x`.
+
+**Version.** `FORMAT_VERSION` is 2 (01 §7.4: a new record kind is a new version). Versions 1 and 2 share the layout; 2 only adds the tag, so a version 1 body or history loads as before. The history record (`SCXH`) shares the number.
+
+**New API.** `scx-surface`: `Sweep::from_generator`, `Sweep::generator`, `Screw::stationed`, `RadialLaw::along`. `scx-num`: `UnitVec3::checked`. `scx-cadir` needs no change: it already writes a sweep face as its net with the bound.
+
+**Tests.** `scx-record/tests/sweep.rs` (7): line, circle and NURBS generators under plain, left-handed, law and tilted off-origin screws round-trip to the bit in binary and text; the record holds the definition, not the net; reversed in `u` and `v` and moved by rotation, scale and mirror round-trip to the bit; the read surface is the closed-form screw within its bound; bad stations are refused with the constructor's cause; a non-unit axis is not canonical; version 1 records (every testkit body, binary and text) load to the same body. `scx-make/tests/screw.rs`: square threads (pieces, joined, tilted with a law) read back to the bit with their walls still screw sweeps, and the read body holds Pappus' volume. `scx-fates`: a version 1 history loads as the same history.
+
+**Costs** (instructions:u, core 7, scx-record test binaries, two runs each; 7e8bae15 → pf29).
+
+| binary | before | after | change |
+|---|---|---|---|
+| roundtrip | 4,616,431,463 | 4,618,308,065 | +0.04% |
+| geometry | 68,879,278,698 | 68,898,363,534 | +0.03% |
+| body | 5,307,395,046 | 5,306,967,009 | −0.01% |
+| blend | 46,989,748,917 | 46,989,701,621 | 0.00% |
+
+Run-to-run spread is about ±0.1%, so the paths that hold no sweep cost the same: the new arm is one more match case. A sweep face had no record before (`NoRecord`), so it has no baseline; writing one rebuilds its net once per reversal tried (one to four), and reading one builds the net once and checks each earlier reversal choice. The new `sweep` test binary is 16.40G in all.
+
+**Not built.** Path sweeps (as in the pin). The pin's `agrees` sampling check is not needed: the read face is built from the definition.
+## PF31 as built (12-02)
+
+Builder PF31, branch `pf31`. Two pin fixes in surface–surface intersection: #23277 (two touching holes in a hollowed cone top) and #23439 (a steep or apex coaxial cone pair).
+
+**#23277: ported.** On main, scx sent a cone against a cone or cylinder with parallel axes to the general intersector: Miller–Goldman answers `General` when the axes are parallel. For the pin's case 19685 (the hollow cone's inner wall, half-angle atan 0.0025, against a hole of r 0.05 grazing it at the rim), the general path then returned no branch and no touch. That is empty, where the truth is a touch at the rim. `scx_ssi::analytic::quadric::parallel_walls` ports the pin's `parallel_walls_in_contact` as a closed form, tried in `pair` right after `parallel`.
+
+How it decides:
+- Across the shared heights, the overlap `min(r1+r2-d, d-|r1-r2|)` is concave and piecewise linear. Its maximum is at an end or at one of three breakpoints.
+- If the larger end overlap is within the tolerance and no breakpoint inside the heights is greater, the walls touch only at the ends' touch points (`section::circles` per end). Two distinct end touches give the tangent generator between them. One gives a touch point. None gives empty.
+- Anything else answers `General`, as in the pin: overlap past the tolerance, a negative radius, shared heights no longer than the tolerance, a cut not tangent, or an axis tilt past the tolerance.
+
+The slack for the end circles is `(tol + tilt) · max sec`. Two cylinders stay with `parallel`. No Sampled code, no Owed, no tolerance raised. scx-boolean is untouched.
+
+**#23439: scx already right.** Coaxial cones are solved in closed form (`coaxial`). The steep 89.99° cone against a coaxial cylinder far from the origin gives the exact circle. Two cones meeting on a circle 5e-13 across give a tangent touch at the apex. The pin's fix fell back to the general path for these; here the closed form answers them, so only tests were added.
+
+**Truth tests.**
+- `scx-ssi/tests/quadrics.rs`:
+  - `a_hole_grazing_a_hollow_cones_inner_wall_at_its_rim_touches_there`, from case 19685. It expects one tangent point at the closed-form rim touch, on both walls, in both senses and both orders. Moved 2e-5 one way (a crossing past the tolerance) it answers `General`; moved 1e-3 the other way it answers empty.
+  - `parallel_walls_touching_at_both_ends_touch_along_the_generator`. It expects one tangent line along the generator.
+- `scx-ssi/tests/coaxial.rs`:
+  - `a_steep_cone_and_a_coaxial_cylinder_far_out_meet_on_the_exact_circle`. The circle is checked at its closed-form height and radius.
+  - `two_cones_meeting_on_a_circle_far_below_the_tolerance_touch_at_the_apex`.
+
+**Ledger.** There is a new row, `parallel_walls_in_contact`, marked ported (JUDGED, PI4).
+
+**Cost.** `instructions:u`, test profile, one pinned core, `RAYON_NUM_THREADS=1`, base `839cdf401` vs branch, existing tests only: scx-ssi lib 362,284,848,466 to 362,283,361,468 (-0.000%); quadrics 71,673,008,899 to 71,673,010,265 (+0.000%); coaxial 144,651,418,355 to 144,651,417,148 (-0.000%); difftest t_ssi + t_ssi_coaxial 152,849,353,706 to 152,849,348,861 (-0.000%); booleans corpus 9,815,165,685,752 to 9,815,166,912,501 (+0.00001%), wedge case 1,850,966 to 1,850,266. The two new quadric tests take about 0.5M instructions together (ten pairs each and their checks). The closed form is a few comparisons and two circle cuts, where the pin falls back to marching when the walls cross.
+
+**Checks.** fmt; clippy `-p scx-ssi --all-targets -D warnings`; nextest scx-ssi (169 passed); difftest `t_ssi`, `t_ssi_coaxial`, `t_booleans` (3 passed); xtask lint.
+
+**Open.**
+1. At tol 1e-7 the 19685 pair crosses in a lens 1.56e-7 deep. The closed form answers `General` there, as in the pin, and the general intersector returns empty for it. That is a general-path miss, left for the general intersector's owner.
+2. The 19685 bodies use the pin's tagged booleans and shells, so they are not in scx's difftest pin cases.

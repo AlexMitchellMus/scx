@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A control net: a rectangle of values in one row-major buffer.
 
-use crate::{NetCause, NurbsSurfaceError, Result};
+use crate::{NetCause, NurbsSurfaceError, ParamAxis, Result};
 
 /// A non-empty `rows × cols` rectangle of values in one row-major buffer: row `i` holds the
 /// values of u index `i`, along v (the pin's `net[i][j]`, a `Vec<Vec<CPoint>>`).
@@ -137,6 +137,36 @@ impl<P> Net<P> {
             cols: self.rows,
             points,
         }
+    }
+
+    /// The lines `range` of the net along `axis`'s index: rows `range` for u, columns `range`
+    /// for v, the other index whole. `None` where `range` is empty or runs past the net.
+    pub(crate) fn slab(&self, axis: ParamAxis, range: core::ops::Range<usize>) -> Option<Self>
+    where
+        P: Clone,
+    {
+        let (rows, cols) = match axis {
+            ParamAxis::U => (range, 0..self.cols),
+            ParamAxis::V => (0..self.rows, range),
+        };
+        if rows.is_empty() || cols.is_empty() || rows.end > self.rows || cols.end > self.cols {
+            return None;
+        }
+        let (nrows, ncols) = (rows.len(), cols.len());
+        let mut points = Vec::with_capacity(nrows * ncols);
+        for row in self
+            .points
+            .chunks_exact(self.cols)
+            .take(rows.end)
+            .skip(rows.start)
+        {
+            points.extend_from_slice(row.get(cols.clone())?);
+        }
+        Some(Self {
+            rows: nrows,
+            cols: ncols,
+            points,
+        })
     }
 
     /// The net with its rows in reverse order (the u direction reversed).

@@ -19,6 +19,7 @@ mod common;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use common::*;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::hash::Rng;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -70,7 +71,7 @@ fn near_circle(c: &ssi::Curve, q: Point3) -> f64 {
     let n = *a.cross(b).normalized().unwrap();
     let d = q - o;
     let up = d.dot(n);
-    scx_num::fmath::hypot(up, (d - n * up).length() - a.length())
+    fmath::hypot(up, (d - n * up).length() - a.length())
 }
 
 /// What a case's answer is, beyond the truth's checks.
@@ -471,7 +472,7 @@ fn cylinder_pairs() {
 #[test]
 fn cone_pairs() {
     let k = cone(world(), 1.0, 0.5, Sense::Forward, TURN, [-1.5, 3.0]);
-    let (_, cn) = scx_num::fmath::sin_cos(0.5);
+    let (_, cn) = fmath::sin_cos(0.5);
     // Two cones from one apex (exact: radius zero there), one up and one down: only the
     // apex, a point on the axis.
     let tip = |z: f64, up: f64, hv: [f64; 2]| {
@@ -1006,8 +1007,8 @@ fn random_pairs() {
 fn a_sphere_crossing_just_past_a_cones_apex() {
     let tol = 1e-3;
     let (s, c) = (
-        scx_num::fmath::sin(70f64.to_radians()),
-        scx_num::fmath::cos(70f64.to_radians()),
+        fmath::sin(70f64.to_radians()),
+        fmath::cos(70f64.to_radians()),
     );
     let centre = p(0.0, 0.0, 2.0);
     let radius = p(-2.0 * tol * s, 0.0, -2.0 * tol * c).distance(centre);
@@ -1036,7 +1037,7 @@ fn a_sphere_crossing_just_past_a_cones_apex() {
         };
         let off = |q: Point3| {
             let on_sphere = (q.distance(centre) - radius).abs();
-            let on_cone = (scx_num::fmath::hypot(q.x, q.y) * c - q.z * s).abs();
+            let on_cone = (fmath::hypot(q.x, q.y) * c - q.z * s).abs();
             assert!(on_sphere <= 2.0 * tol && on_cone <= 2.0 * tol, "{q:?}");
         };
         let mut circle = false;
@@ -1052,5 +1053,103 @@ fn a_sphere_crossing_just_past_a_cones_apex() {
             off(x.point);
         }
         assert!(circle, "no circle at {want}: {curves:?}");
+    }
+}
+
+fn solve_at(a: &Side, b: &Side, tol: f64) -> Closed<Intersection> {
+    let acc = Accuracy::new(Length::from_mm(tol)).unwrap();
+    let res = Resolution::new(Length::from_mm(tol)).unwrap();
+    analytic::intersect(
+        &a.surface,
+        &a.extent,
+        &b.surface,
+        &b.extent,
+        [acc, acc],
+        res,
+    )
+}
+
+/// Ported from the pin (#23439): a cone of half-angle 89.99° (`r 1` at height 0, heights 0
+/// to 0.01) and a coaxial cylinder of radius `1 + 0.005 k`, both about the x axis through
+/// `(1e5, 1e5, 1e5)`. The pin sends the pair to its general intersector, since its circle's
+/// radial error grows with the slope; here it is the exact circle at height 0.005, radius
+/// `1 + 0.005 k`, within the tolerance `1e-7` of both surfaces in closed form, either order.
+#[test]
+fn a_steep_cone_and_a_coaxial_cylinder_far_out_meet_on_the_exact_circle() {
+    let tol = 1e-7;
+    let slope = fmath::tan(89.99f64.to_radians());
+    let o = p(1e5, 1e5, 1e5);
+    let f = frame(o, v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0));
+    let r = 1.0 + 0.005 * slope;
+    let k = cone(
+        f,
+        1.0,
+        89.99f64.to_radians(),
+        Sense::Forward,
+        TURN,
+        [0.0, 0.01],
+    );
+    let c = cylinder(f, r, Sense::Forward, TURN, [0.0, 0.01]);
+    for (a, b) in [(&k, &c), (&c, &k)] {
+        let got = solve_at(a, b, tol);
+        let Some(Intersection::Pieces { curves, points }) = got.as_solved() else {
+            panic!("{got:?}");
+        };
+        assert!(points.is_empty(), "{points:?}");
+        let [cv] = curves.as_slice() else {
+            panic!("{curves:?}");
+        };
+        assert_eq!(class(&cv.curve), Class::Circle);
+        for i in 0..=32 {
+            let t = cv.span.min() + (cv.span.max() - cv.span.min()) * f64::from(i) / 32.0;
+            let q = cv.curve.point(t);
+            let (h, rho) = (q.x - o.x, fmath::hypot(q.y - o.y, q.z - o.z));
+            let on_cylinder = (rho - r).abs();
+            let on_cone = ((rho - (1.0 + slope * h)) / fmath::hypot(1.0, slope)).abs();
+            assert!(
+                on_cylinder <= tol && on_cone <= tol,
+                "{q:?}: {on_cylinder:e}, {on_cone:e}"
+            );
+            assert!((h - 0.005).abs() <= tol, "{q:?}");
+        }
+    }
+}
+
+/// Ported from the pin (#23439): an apex cone at 45° (heights 0 to 10, apex at the origin,
+/// about the x axis) and a cone of slope 2 whose axis lies `5e-13` off it, `r 5e-13` at
+/// height 0: they meet on a circle of radius about `5e-13`, above rounding and far below the
+/// tolerance `1e-7`. The pin sends the pair to its general intersector, or a touch; here it
+/// is one touch point at the apex, either order, and no crossing.
+#[test]
+fn two_cones_meeting_on_a_circle_far_below_the_tolerance_touch_at_the_apex() {
+    let tol = 1e-7;
+    let radius = 5e-13;
+    let a = cone(
+        frame(p(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+        0.0,
+        FRAC_PI_2 * 0.5,
+        Sense::Forward,
+        TURN,
+        [0.0, 10.0],
+    );
+    let b = cone(
+        frame(p(0.0, 0.0, radius), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+        radius,
+        fmath::atan(2.0),
+        Sense::Forward,
+        TURN,
+        [0.0, 10.0],
+    );
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let got = solve_at(x, y, tol);
+        let Some(Intersection::Pieces { curves, points }) = got.as_solved() else {
+            panic!("{got:?}");
+        };
+        assert!(curves.is_empty(), "{curves:?}");
+        let [pt] = points.as_slice() else {
+            panic!("{points:?}");
+        };
+        assert_eq!(pt.contact, Contact::Tangent);
+        assert!(pt.point.to_vec().length() <= 1e-9, "{pt:?}");
     }
 }

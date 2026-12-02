@@ -17,7 +17,11 @@ use crate::tag::{SlotKind, Tag};
 /// kind or a field is a new version (01 §7.4). Decoding that depends on the version is a
 /// `match` on [`Source::header`]'s answer at the record boundary, never threaded through
 /// field reads.
-pub const FORMAT_VERSION: u16 = 1;
+///
+/// - 1: the first format.
+/// - 2: adds the screw sweep's surface kind (pin #23522, #23561). A version 1 record is
+///   read unchanged: version 2 only adds a tag, so the layout is the same.
+pub const FORMAT_VERSION: u16 = 2;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.
