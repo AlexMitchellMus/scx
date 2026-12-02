@@ -330,10 +330,11 @@ fn a_shaft_flat_deleted_gives_the_shaft() {
     healed(&b, &g, PI * 25.0 * 20.0);
 }
 
-/// The bore on both sides of the keyway is one face, but the boolean leaves the gap's uses
-/// pinched at a vertex: a named non-build, not a wrong body.
+/// The bore on both sides of the keyway is one face, and the boolean leaves the gap's uses
+/// meeting at a vertex; read the way out of the material they chain, and the gap closes on
+/// the bore: the block less the bore, `20 * 20 * 10 - pi 4^2 10`.
 #[test]
-fn a_hub_keyway_deleted_is_refused_by_name() {
+fn a_hub_keyway_deleted_gives_the_hub() {
     let hub = minus(
         &block_at([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]),
         &cylinder_at([0.0, 0.0, -1.0], 4.0, 12.0),
@@ -341,5 +342,5 @@ fn a_hub_keyway_deleted_is_refused_by_name() {
     let b = minus(&hub, &block_at([-1.0, 0.0, -1.0], [2.0, 5.5, 12.0]));
     let g = faces_in(&b, [-1.0, 3.0, 0.0], [1.0, 5.5, 10.0]);
     assert_eq!(g.len(), 3);
-    assert!(matches!(delete(&b, &g), Err(LocalError::Unsupported(_))));
+    healed(&b, &g, 4000.0 - PI * 160.0);
 }

@@ -20,7 +20,13 @@
 //! Test 1 of the pin (a knot repeated more than the degree) is the constructor's refusal
 //! here: [`NurbsSurface::new`] takes no such knots, so the test cannot fail. Base test 0
 //! (the owner's type) has nothing to test: a surface here has no owner pointer.
-//! [`procedural_health`] runs the generator tests of revolutions and extrusions (row `PT44b`).
+//! [`procedural_health`] runs the generator tests of revolutions and extrusions (row `PT44b`)
+//! and the wrapped surfaces' tests (the pin's `SmOffsetSurface::AssertValid` and
+//! `SmSrfInVolume::AssertValid`): an offset takes the base tests on its net and test 2,
+//! whether it crosses itself ([`Flaw::SelfIntersecting`], by a quadtree of one-to-one and
+//! distance proofs whose first pass is the whole domain); a surface in a volume takes its
+//! base surface's tests; a blend takes the B-spline tests on its net. The volume's own
+//! checks are the constructors' refusals (`BSplineVolume::new`, the volume maps').
 //!
 //! The verdict is the pin's: tolerance and turn-angle tests on the control net and on
 //! samples, with no proof that a flagged surface does cross itself or that a passing one
@@ -116,6 +122,12 @@ pub enum Flaw {
         /// The generator's parameter.
         u: f64,
     },
+    /// Offset test 2: the surface crosses itself, `S(at[0]) = S(at[1])` at two parameters
+    /// apart (the pin's self-intersection of the offset).
+    SelfIntersecting {
+        /// The two parameters that meet.
+        at: [[f64; 2]; 2],
+    },
 }
 
 /// [`nurbs_health`]'s verdict.
@@ -141,26 +153,9 @@ impl Health {
 pub fn nurbs_health(s: &NurbsSurface<3>) -> Health {
     let mut flaws = Vec::new();
     let net = net_points(s);
-    let health = |flaws| Health {
-        flaws,
-        basis: Basis::Sampled {
-            owed: Owed::SurfaceHealth,
-        },
-    };
-
-    if is_point(&net, EFF_ZERO_DEG) {
-        flaws.push(Flaw::Point);
-        return health(flaws);
+    if !base_health(s, &net, &mut flaws) {
+        return sampled(flaws);
     }
-    if is_curve(s, NET_TOL) {
-        flaws.push(Flaw::Curve);
-        return health(flaws);
-    }
-    // The base tests 1, 4, 5 and 6, then the B-spline tests below
-    flaws.extend(base::flat_corner(s));
-    flaws.extend(base::crease(s));
-    flaws.extend(base::nearly_singular(s));
-    flaws.extend(base::sides_overlap(s));
     let base_flaws = flaws.len();
     // The B-spline tests skip a net within the tighter point tolerance; the base test above
     // already reported every such net.
@@ -178,7 +173,36 @@ pub fn nurbs_health(s: &NurbsSurface<3>) -> Health {
             flaws.push(Flaw::Folds);
         }
     }
-    health(flaws)
+    sampled(flaws)
+}
+
+/// The verdict on `flaws`: [`Basis::Sampled`], owed [`Owed::SurfaceHealth`].
+const fn sampled(flaws: Vec<Flaw>) -> Health {
+    Health {
+        flaws,
+        basis: Basis::Sampled {
+            owed: Owed::SurfaceHealth,
+        },
+    }
+}
+
+/// The pin's base surface tests (`SmSurface::AssertValid`) on the surface `s` with control
+/// points `net`: a point or a curve stops them (`false`, the flaw pushed); else tests 1, 4,
+/// 5 and 6 push what they find and the caller's own tests follow (`true`).
+fn base_health(s: &NurbsSurface<3>, net: &[Vec<Point3>], flaws: &mut Vec<Flaw>) -> bool {
+    if is_point(net, EFF_ZERO_DEG) {
+        flaws.push(Flaw::Point);
+        return false;
+    }
+    if is_curve(s, NET_TOL) {
+        flaws.push(Flaw::Curve);
+        return false;
+    }
+    flaws.extend(base::flat_corner(s));
+    flaws.extend(base::crease(s));
+    flaws.extend(base::nearly_singular(s));
+    flaws.extend(base::sides_overlap(s));
+    true
 }
 
 /// The Euclidean control points of `s`, row by row (`rows[i][j]`, U index `i`).
@@ -544,6 +568,8 @@ fn certify_monotone(s: &NurbsSurface<3>, net: &[Vec<Point3>]) -> bool {
 
 #[path = "health/base.rs"]
 mod base;
+#[path = "health/crossing.rs"]
+mod crossing;
 #[path = "health/procedural.rs"]
 mod procedural;
 #[cfg(test)]

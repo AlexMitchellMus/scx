@@ -97,7 +97,7 @@ use scx_surface::{
 
 use crate::corner::{self, At, Cap, CornerFace, SidesFrom, SpokeKind};
 use crate::crease::CreaseError;
-use crate::fill::{FillError, SetbackFill, setback_fill};
+use crate::fill::{FillError, SetbackFill, corner_fill};
 use crate::geom::chain_faces;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::trace::Kept;
@@ -281,7 +281,7 @@ pub enum InsertError {
         /// Why no closed form takes it.
         why: SetbackWhy,
     },
-    /// A setback corner's hole or fill is refused ([`setback_fill`]) other than as a
+    /// A setback corner's hole or fill is refused ([`crate::setback_fill`]) other than as a
     /// [`InsertError::ViaSetback`]: a setback asked under the least, a spring with no room,
     /// or a patch not made.
     Fill {
@@ -1417,24 +1417,23 @@ fn once_routed(
     let mut fills = Vec::new();
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         if let CornerRoute::ViaSetback { event, why, .. } = route {
-            let fill =
-                setback_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(|cause| {
-                    match cause {
-                        FillError::Hole(h)
-                            if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
-                        {
-                            InsertError::ViaSetback {
-                                vertex: *vertex,
-                                event: *event,
-                                why: *why,
-                            }
-                        }
-                        cause => InsertError::Fill {
+            let fill = corner_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(
+                |cause| match cause {
+                    FillError::Hole(h)
+                        if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
+                    {
+                        InsertError::ViaSetback {
                             vertex: *vertex,
-                            cause,
-                        },
+                            event: *event,
+                            why: *why,
+                        }
                     }
-                })?;
+                    cause => InsertError::Fill {
+                        vertex: *vertex,
+                        cause,
+                    },
+                },
+            )?;
             fills.push((*vertex, fill));
         }
     }
@@ -1527,7 +1526,7 @@ fn once_routed(
     let mut setbacks = Vec::with_capacity(fills.len());
     for (v, fill) in fills {
         budget.charge(1)?;
-        let ends = corner::setback(body, &mut all, v, &fill.hole, reach, res)
+        let ends = corner::setback(body, &mut all, v, &fill.hole, reach, res, budget, cx.stop)
             .map_err(|cause| InsertError::CornerSolve { vertex: v, cause })?;
         setbacks.push(SetbackCorner {
             vertex: v,
@@ -1618,7 +1617,7 @@ struct SetbackCorner {
 
 /// Refuses each corner not routed to a builder here ([`classify`]); the overflows are
 /// [`plan_overflow`]'s. A corner routed to the vertex blend is left to the fill
-/// ([`setback_fill`]) where it is a meeting or a turn of rounds or a join of unequal ones
+/// ([`crate::setback_fill`]) where it is a meeting or a turn of rounds or a join of unequal ones
 /// (row `BL14e`); an end of unequal rounds leaves no hole of its own and is refused.
 fn refuse_corners(
     body: &Brep,
@@ -1775,12 +1774,11 @@ fn refuse_ends(
                     }
                 }
                 FaceEnd::Cut { vertex, .. } => {
-                    // an end face's three edges, or a plane cliff's (row BL12) five
-                    let want = match plan.corner(*vertex).map(crate::Corner::kind) {
-                        Some(CornerKind::Join(JoinKind::Cliff)) => 3,
-                        _ => 2,
-                    };
-                    if plan.corner(*vertex).map_or(0, |c| c.others().len()) != want {
+                    // an end face's three edges; a cliff's edges are its classifier's (row
+                    // BL12, crate::cliff), any number
+                    let cliff = plan.corner(*vertex).map(crate::Corner::kind)
+                        == Some(CornerKind::Join(JoinKind::Cliff));
+                    if !cliff && plan.corner(*vertex).map_or(0, |c| c.others().len()) != 2 {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
@@ -3599,6 +3597,32 @@ impl Insert<'_> {
         self.close_gap_with(face, &[(id, on_face, over)])
     }
 
+    /// The pcurve of `curve` over `over` on procedural round `surface` (a Gⁿ round, row
+    /// `PT12`), fitted on its net, whose points the round's are exactly, within the
+    /// approximation tolerance; `None` where the surface has no net or the fit is refused.
+    fn on_net_within(
+        &self,
+        curve: &Curve,
+        surface: &Surface,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Option<Curve2>, InsertError> {
+        let Surface::Procedural(p) = surface else {
+            return Ok(None);
+        };
+        let Some(net) = p.exact_net() else {
+            return Ok(None);
+        };
+        let net = Surface::Nurbs(Arc::new(net.clone()));
+        let aim = PcurveAim::within(self.res.approx().mm());
+        match spline_pcurve(curve, &net, over, aim, self.res, budget, self.stop) {
+            Ok(fit) => Ok(Some(PcurveFit::Fitted(fit).curve())),
+            Err(PcurveFitError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(PcurveFitError::Stopped) => Err(InsertError::Stopped),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// Puts `pieces` (edges with their pcurves on `face`) into `face`'s loop where one use
     /// ends at a vertex and the next starts at another that the pieces chain between, in
     /// either direction.
@@ -3789,8 +3813,14 @@ impl Insert<'_> {
                     .record()
                     .surface
                     .clone();
-                let pc =
-                    pcurve_of(&curve, &surface, interval, self.res).map_err(|_| bad.clone())?;
+                let pc = match pcurve_of(&curve, &surface, interval, self.res) {
+                    Ok(pc) => pc,
+                    // a Gⁿ round's (row PT12): fitted on its net within the tolerance
+                    Err(PcurveError::NoClosedForm { .. }) => self
+                        .on_net_within(&curve, &surface, interval, budget)?
+                        .ok_or_else(|| bad.clone())?,
+                    Err(_) => return Err(bad),
+                };
                 across.push((h, face, pc.clone()));
                 match by_face.iter_mut().find(|b| b.0 == face) {
                     Some(b) => b.1.push((h, pc, interval)),

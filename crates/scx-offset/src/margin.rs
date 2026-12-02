@@ -1,7 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! How far past its face a NURBS face's offset net must reach (row `PT80`, the pin's
-//! `offset_executive::reach::extension_reach`; its `extended_by_margin` is
-//! [`scx_surface::extend_by_margin`], shared with the face replacement's, row `PT80c`).
+//! `offset_executive::reach::{extension_reach, extended_by_margin}`).
 //!
 //! A face offset by `d` along its outward normal `n` and a neighbour offset by `e` along
 //! `m` meet on the line where `x . n = d` and `x . m = e`. Its foot on the face's tangent
@@ -29,18 +28,22 @@
 use std::collections::BTreeMap;
 
 use scx_brep::{EdgeShape, Face, FaceId, FaceSide, UseGeom};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::math::EFF_ZERO;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
+use scx_surface::{Surface, extend};
 
 /// The intervals each edge is sampled at (the pin's `EDGE_SAMPLES`).
-pub(crate) const EDGE_SAMPLES: u32 = scx_surface::MARGIN_STATIONS;
+pub(crate) const EDGE_SAMPLES: u32 = 8;
 
-/// The angle within which two faces, or two edges at a corner, are tangent
-/// ([`scx_surface::MARGIN_ANGLE`]).
-pub(crate) const TANGENT_ANGLE: f64 = scx_surface::MARGIN_ANGLE;
+/// The angle within which two faces, or two edges at a corner, are tangent: the pin's
+/// executive default, two degrees.
+pub(crate) const TANGENT_ANGLE: f64 = 2.0 * core::f64::consts::PI / 180.0;
 
 /// One end of an edge use: its signed reach and outward binormal.
 #[derive(Clone, Copy, Debug)]
@@ -189,6 +192,99 @@ pub(crate) fn extension_margin(face: Face<'_>, distances: &BTreeMap<FaceId, f64>
         }
     }
     met.then_some(reach + own.abs())
+}
+
+/// The least distance from the side of `fb` to the same side of `to` on `s`, over stations
+/// along each side that `to` moved (the pin's `shortest_across`, read at stations of the
+/// box rather than bounded from the control rows); `None` where no side moved or the least
+/// is not positive.
+fn shortest_across(s: &Surface, fb: Extent2d, to: Extent2d) -> Option<f64> {
+    let (u, v, tu, tv) = (
+        fb.x_interval(),
+        fb.y_interval(),
+        to.x_interval(),
+        to.y_interval(),
+    );
+    let stations = |e: Extent1d| {
+        (0..=EDGE_SAMPLES)
+            .map(move |i| e.min() + e.length() * f64::from(i) / f64::from(EDGE_SAMPLES))
+    };
+    let mut least = f64::INFINITY;
+    let mut side = |near: f64, far: f64, along: Extent1d, swap: bool| {
+        if near == far {
+            return;
+        }
+        for t in stations(along) {
+            let at = |a: f64| {
+                if swap {
+                    s.point(Point2::new(t, a))
+                } else {
+                    s.point(Point2::new(a, t))
+                }
+            };
+            least = least.min(at(near).distance(at(far)));
+        }
+    };
+    side(u.min(), tu.min(), v, false);
+    side(u.max(), tu.max(), v, false);
+    side(v.min(), tv.min(), u, true);
+    side(v.max(), tv.max(), u, true);
+    (least.is_finite() && least > 0.0).then_some(least)
+}
+
+/// The face's box `fb` grown on every side by `margin` (in model length) at the face's
+/// least chord speed across the box in each direction, the same `scale` in both.
+fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
+    let (u, v) = (fb.x_interval(), fb.y_interval());
+    let mid = |e: Extent1d| 0.5 * (e.min() + e.max());
+    // The least chord speed across the box in one direction, at the other's ends and middle.
+    let speed = |across: Extent1d, along: Extent1d, swap: bool| {
+        let at = |a: f64, b: f64| {
+            if swap {
+                s.point(Point2::new(b, a))
+            } else {
+                s.point(Point2::new(a, b))
+            }
+        };
+        let w = across.length();
+        [along.min(), mid(along), along.max()]
+            .iter()
+            .map(|&b| at(across.max(), b).distance(at(across.min(), b)) / w)
+            .fold(f64::INFINITY, f64::min)
+    };
+    // A direction with no speed (a box collapsed to a pole) is not grown.
+    let by = |sp: f64| {
+        if sp.is_finite() && sp > 0.0 {
+            margin / sp
+        } else {
+            0.0
+        }
+    };
+    let (mu, mv) = (by(speed(u, v, false)), by(speed(v, u, true)));
+    Extent2d::from_bounds(u.min() - mu, v.min() - mv, u.max() + mu, v.max() + mv).unwrap_or(fb)
+}
+
+/// `s` continued past the face's box `fb` by `margin` on every side, and the box it is
+/// continued over (the pin's `extended_by_margin`): where the continuation reaches less than
+/// `margin` at some station of a side, it is asked again by `margin^2 / shortest`, and a
+/// continuation refused that far keeps the first. A margin of 0, or a continuation refused,
+/// is `s` over `fb`.
+pub(crate) fn extended_by_margin(s: &Surface, fb: Extent2d, margin: f64) -> (Surface, Extent2d) {
+    if !(margin.is_finite() && margin > 0.0) {
+        return (s.clone(), fb);
+    }
+    let to = grown_by(s, fb, margin);
+    let Ok(made) = extend(s, to) else {
+        return (s.clone(), fb);
+    };
+    let first = (made.surface, to);
+    match shortest_across(&first.0, fb, to) {
+        Some(shortest) if shortest < margin * (1.0 - 1.0e-9) => {
+            let wider = grown_by(s, fb, margin * margin / shortest);
+            extend(s, wider).map_or(first, |x| (x.surface, wider))
+        }
+        _ => first,
+    }
 }
 
 #[cfg(test)]
