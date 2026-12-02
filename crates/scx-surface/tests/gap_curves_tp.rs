@@ -398,8 +398,8 @@ fn one_arc_at_two_parameters_is_no_gap_apart_within_a_few_thousand_points() {
         let (a, b) = (arc(1.0), arc(c));
         for (x, y) in [(&a, &b), (&b, &a)] {
             let mut budget = Budget::new(5_000_000);
-            let r = curve_curve_gap(x, &o, y, &o, Aim::Width(1e-9), &mut budget, &Stop::new())
-                .unwrap();
+            let r =
+                curve_curve_gap(x, &o, y, &o, Aim::Width(1e-9), &mut budget, &Stop::new()).unwrap();
             assert!(r.upper() <= 1e-9, "{r:?}");
             assert!(budget.used() < 100_000, "{} points", budget.used());
         }

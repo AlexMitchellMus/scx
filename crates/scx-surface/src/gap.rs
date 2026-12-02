@@ -396,8 +396,26 @@ fn search<F: Field>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), GapError> {
+    search_from(field, cuts, None, aim, budget, stop)
+}
+
+/// As [`search`], with `given`, a point already evaluated (its parameter and bracket),
+/// counted among the points but not cut at: its lower end can end the search early, and
+/// the pieces are the cuts' alone.
+fn search_from<F: Field>(
+    field: &F,
+    cuts: &[f64],
+    given: Option<(f64, Bracket)>,
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Bracket, f64), GapError> {
     let mut lower = (f64::NEG_INFINITY, cuts.first().copied().unwrap_or(0.0));
     let mut upper_pts = f64::NEG_INFINITY;
+    if let Some((t, b)) = given {
+        lower = (b.lower, t);
+        upper_pts = b.upper;
+    }
     let mut stuck = f64::NEG_INFINITY;
     let mut heap = BinaryHeap::new();
     let mut marks = Vec::with_capacity(cuts.len());
@@ -1625,19 +1643,19 @@ fn nearest(
     stop: &Stop,
 ) -> Result<(Bracket, f64), Short> {
     let field = Nearest { p, curve };
-    let mut cuts = cuts_of(lo, hi, &knots3(curve));
-    // A guess at the nearest parameter is one more cut: a point near the nearest at once
-    // gives the bracket its lower end, which is what the search otherwise halves towards.
-    if let Some(s) = seed.filter(|&s| s > lo && s < hi) {
-        if let Err(k) = cuts.binary_search_by(|c| c.total_cmp(&s)) {
-            cuts.insert(k, s);
-        }
-    }
+    let cuts = cuts_of(lo, hi, &knots3(curve));
+    // A guess at the nearest parameter is one more point, not a cut: a point near the
+    // nearest at once gives the bracket its lower end, which is what the search otherwise
+    // halves towards (where the curves meet, that ends it), and the pieces stay the same.
+    let given = match seed.filter(|&s| s > lo && s < hi) {
+        Some(s) => Some((s, field.at(s, budget, stop)?.0)),
+        None => None,
+    };
     let flip = |b: Bracket| Bracket {
         lower: (-b.upper).max(0.0),
         upper: -b.lower,
     };
-    match search(&field, &cuts, Aim::Width(width), budget, stop) {
+    match search_from(&field, &cuts, given, Aim::Width(width), budget, stop) {
         Ok((b, t)) => Ok((flip(b), t)),
         Err(GapError::Undecided {
             reached,
@@ -1763,10 +1781,11 @@ impl Field for CurveCurve<'_> {
         // run in proportion): a cubic correspondence that also matches the nearest's
         // slope at each end, whose miss is third order in `h` where the linear one's is
         // second.
-        if best > self.fine && best > 2.0 * ends.0.hi.max(ends.1.hi) {
-            if let Some(b) = self.hermite((ta, sa), (tb, sb)) {
-                best = best.min(vector_bound(minus(b), ends, h));
-            }
+        if best > self.fine
+            && best > 2.0 * ends.0.hi.max(ends.1.hi)
+            && let Some(b) = self.hermite((ta, sa), (tb, sb))
+        {
+            best = best.min(vector_bound(minus(b), ends, h));
         }
         best
     }
@@ -1831,7 +1850,9 @@ impl CurveCurve<'_> {
         let bj = self.b.jet_over::<Ivl, 2>(f, Approach::Above);
         let (p, b1, b2) = (ivl3(bj.point), ivl3v(bj.d[0]), ivl3v(bj.d[1]));
         let d1s = sq(d1);
-        Some([0, 1, 2].map(|i| Jet2::new(p[i], b1[i] * d1, b2[i] * d1s + b1[i] * d2)))
+        let jet = |p, b1, b2| Jet2::new(p, b1 * d1, b2 * d1s + b1 * d2);
+        let ([p0, p1, p2], [u0, u1, u2], [v0, v1, v2]) = (p, b1, b2);
+        Some([jet(p0, u0, v0), jet(p1, u1, v1), jet(p2, u2, v2)])
     }
 }
 
