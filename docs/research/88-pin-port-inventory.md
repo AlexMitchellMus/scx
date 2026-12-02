@@ -4231,3 +4231,73 @@ come from the pin's post_foot tests and closed forms):
   named. A curved obstruction across a sweep is therefore not refused (ledger rows
   `not-ported`, PT36).
 - Curved support edges count as "runs on".
+
+## PT15b as built (12-02)
+
+This is a partial build. It types the BL14h relabel and measures the four cove ends. The
+cove-end cut itself is Open.
+
+**Built: the relabel carries its cause.** `insert::once` used to rename any Unsupported
+answer of a pass with a two-end-face corner (row BL14h) to
+`ViaSetback{End(OnEndFace), Crowded}`. It now answers `InsertError::EndFaces{vertex,
+cause}`, keeping the pass's own refusal as `cause`. Its kind is the cause's, and its name
+is `blend_end_faces`, row BL14h. The fillets and replay landings (`landed`) read through
+to the cause, so the count file names the real refusal. Renamed lines (11, `setback ... Crowded` before, the cut's own cause now, so they move from `setback` to `unsupported` in the rank): the four cove ends (report round/chamfer inside-corner-ending-on-coves#13, 22821 round/chamfer #2) as `BL16: blend_unrolled Partway`; 4365#3 and 4369#3 as `BL16: blend_unrolled Chain`; 14755#0, 22151-r2#5, report-chamfer-slanted-side-into-upright-corner#17, report-drafted-peg-front-round-r2#3 and report-drafted-peg-front-and-concave-rounds-together-r2#5 as `geom_crossing`. No other line changed; blend_replay_count is unchanged. Instructions (main fd5a3f3f / branch, two runs each): fillets 3,313,317,162,549 and 3,313,317,213,010 / 3,313,337,656,536 and 3,313,337,655,380 (+20.5M, +0.0006%, the boxed cause and its formatting); replay 128,894,030,069 and 128,894,030,616 / 128,894,164,442 and 128,894,150,899 (+0.0001%).
+
+**Measured: what the cove ends are.** The traced leaves on main fd5a3f3f, with a local
+debug patch:
+
+- **report-round/chamfer-inside-corner-ending-on-coves#13.** At both ends:
+  - rail 0 (ledge) leaves onto the base cove B exactly at the vertex, and B holds the
+    vertex;
+  - rail 1 (upright, z = 30) leaves onto the upright's front plane F, which does not hold
+    the vertex. At the −y end it leaves at t = 0.0036, before the vertex; at the +y end at
+    t = 1.0036, running on past it.
+  - F is G1 to the upright cove U along z = 29.96.
+  - B and U are one cylinder (axis x, r 5) split along z = 29: the vertex has 3 others.
+    `two_end_faces` gives [B, U].
+- **22821 round/chamfer #2.** The same, with the rails swapped (upright rail onto F at
+  z = 30.24; chamfer rail onto B at z = 28.12). The cut crosses B, U and F.
+- **No plane cap fits.** `corner::cap` returns None. At the −y end the upright's cove arc
+  leans back over the round (cos −0.19). A cap there would cut it.
+- **Why the volume is exact.** The two coves are one cylinder shifted by exactly 25.8 in y,
+  so every (x, z) section of the end region is 25.8 long. That is why the truth (V =
+  20129.536727384346, the pin's 20129.536727384377) holds: the round runs to the coves.
+  It is not capped square.
+
+**The pin's path.** The pin's NByOne end (`fillet_corner/topology/nx1_end.rs`,
+`finish_nx1_end`, SmFilletCorner.cpp 6177–6443):
+
+- No face holds both side edges (`face_by_two_edgeuses` is None: B ≠ U), so the end face
+  is multi-neighbour.
+- One end face's surface is extended, CInfinity at a tangent side (WR-600). Its cap edges
+  are `OnExtendEdge`.
+- The rib (`FilletXSideFace`) is the round cut by that one extended surface: the cove
+  cylinder, which B and U share.
+- `Nx1GapCheck` runs the gap checks of a multi-neighbour end face.
+- The pin's result has 15 faces from 16 input faces plus the round. That fits B and U
+  merged at each end.
+- The pin's cut by the extended cylinder alone differs from F by at most 1.6e-4 mm where
+  rail 1 lies on F. The volume cannot tell the two apart, so the pin is lenient there.
+
+**Pin-function map.**
+
+| Pin | scx |
+|---|---|
+| `make_nx1_corner_topology`/`finish_nx1_end`, multi-neighbour end face | not ported (Open); nearest is `geom::round_cuts`/`FaceEnd::Cuts` (BL14h/j, x at the vertex) |
+| `find_surface_extension_dist_at_corner` | none needed: scx's cuts extend the face to the rib (`OnFace::Extended`, BL62) |
+| `Nx1GapCheck` (vertex, side-edge, extended-surface coincidence) | not ported |
+
+**Open: the scx shape for the port.**
+
+- An End OnEndFace whose end faces are a G1 chain from the vertex is one path, extending
+  BL14h's Cuts. Here the chain is B and U (same surface) and then F (tangent to U).
+- The plan takes a leave onto a face of that chain as an end leave, not
+  `Overflow::Leaves`.
+- `round_cuts` cuts the round by each face's surface between the chain's edges, extended
+  past the vertex. Here x = U|F does not end at the vertex.
+- The insert extends each face over its piece, removes the side edge that the round
+  covers (the upright|U arc), and runs U|F on to its crossing.
+- scx keeps F exact, so it cuts by U then F, not by the cylinder alone.
+- This is about three steps (plan, geom, insert) of new topology. It did not fit this
+  window.
