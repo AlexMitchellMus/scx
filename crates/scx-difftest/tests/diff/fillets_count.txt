@@ -10,7 +10,7 @@
 1080-fillet-equal-slope-basin-1-mm-rim-loop-4#3 setback - pin=built NotPlanar
 1080-fillet-notched-block-top-outline-r7#3 built truth pin=built -
 1080-fillet-notched-block-top-outline-r8#3 built truth pin=built -
-1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3 setback - pin=built NotPlanar
+1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r0-5#3 unsupported - pin=built geom_run_out
 1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 setback - pin=built NotPlanar
 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 setback - pin=built NotPlanar
@@ -169,7 +169,7 @@
 851-fillet-three-edges-at-knife-edge-arc-corner#3 setback - pin=built NotPlanar
 851-fillet-top-front-and-arc#3 setback - pin=built NotPlanar
 851-fillet-top-front-and-front-left-upright#3 built - pin=built -
-851-fillet-top-front-and-upright#3 setback - pin=built NotPlanar
+851-fillet-top-front-and-upright#3 built sampled pin=built owed=SideFaceTurn
 851-fillet-top-front-then-front-left-upright#3 built truth pin=built -
 851-fillet-top-front-then-upright#3 unsupported - pin=built plan_trace trace_station (along edge EdgeId(10): the station at t = 1.5702286371663545 is not proved (no Newton root))
 854-fillet-revolved-disc-both-rims-full-round#3 built truth pin=built -
