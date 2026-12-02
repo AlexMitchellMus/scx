@@ -858,3 +858,212 @@ fn a_conic_that_is_not_an_ellipse_or_not_resolved_is_declined() {
         }
     }
 }
+
+// ---- turned sketch ellipses (the pin's #18410, issue #18399) -------------------------------
+
+/// The four quarters a sketch ellipse with centre `c`, major end `m` and minor radius `r`
+/// exports, in the sketch's own arithmetic: `v = perp(u) / hypot(u) * r` and each apex
+/// `a + b - c`, every sum rounded to one f64.
+fn sketch_ellipse_quarters(c: Point2, m: Point2, r: f64) -> Loop2 {
+    let u = m - c;
+    let vv = v(-u.y, u.x) / fmath::hypot(u.x, u.y) * r;
+    let corners = [c + u, c + vv, c - u, c - vv];
+    Loop2 {
+        segs: (0..4)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                conic(a, p(a.x + b.x - c.x, a.y + b.y - c.y), b, FRAC_1_SQRT_2)
+            })
+            .collect(),
+    }
+}
+
+fn assert_turned_sketch_quarters_are_one_ellipse(centre: Point2, end: Point2, minor: f64) {
+    let u = end - centre;
+    let ellipse = sketch_ellipse_quarters(centre, end, minor);
+    let len = |x: Vec2| fmath::hypot(x.x, x.y);
+    for mut path in [ellipse.clone(), ellipse.reversed()] {
+        for _ in 0..4 {
+            let (c, major, ratio) =
+                as_ellipse(&path).unwrap_or_else(|| panic!("major end {end:?}: {path:?}"));
+            assert!(c.distance(centre) < 1e-12, "{c:?}");
+            assert!((len(major) - len(u)).abs() < 1e-12, "{major:?}");
+            assert!(
+                (major.x * u.y - major.y * u.x).abs() < 1e-9,
+                "{major:?} {u:?}"
+            );
+            assert!((ratio - minor / len(u)).abs() < 1e-12, "{ratio}");
+            for seg in &path.segs {
+                for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let d = conic_at(seg, t) - v(c.x, c.y);
+                    let m2 = major.x * major.x + major.y * major.y;
+                    let x = (d.x * major.x + d.y * major.y) / m2;
+                    let y = (d.x * -major.y + d.y * major.x) / (m2 * ratio);
+                    assert!((x * x + y * y - 1.0).abs() < 1e-12);
+                }
+            }
+            path.segs.rotate_left(1);
+        }
+    }
+    // A control or a corner moved by 16 EPSILON of the largest coordinate (8 to 16 ULPs, several
+    // times its cell) is not one ellipse; neither is a gap.
+    let size = ellipse.segs.iter().fold(0.0_f64, |size, seg| match *seg {
+        Seg2::Conic { a, apex, .. } => {
+            size.max(a.x.abs().max(a.y.abs()).max(apex.x.abs()).max(apex.y.abs()))
+        }
+        _ => size,
+    });
+    let step = 16.0 * f64::EPSILON * size;
+    for (index, delta) in [(1, v(step, 0.0)), (2, v(0.0, -step))] {
+        let mut moved_apex = ellipse.clone();
+        if let Seg2::Conic { apex, .. } = &mut moved_apex.segs[index] {
+            *apex += delta;
+        }
+        assert_eq!(as_ellipse(&moved_apex), None, "{end:?}");
+        // The corner moves in both quarters that share it, so the join stays closed.
+        let mut moved_corner = ellipse.clone();
+        if let Seg2::Conic { a, .. } = &mut moved_corner.segs[index] {
+            *a += delta;
+        }
+        if let Seg2::Conic { b, .. } = &mut moved_corner.segs[index - 1] {
+            *b += delta;
+        }
+        assert!(is_closed(&moved_corner));
+        assert_eq!(as_ellipse(&moved_corner), None, "{end:?}");
+        let mut gap = ellipse.clone();
+        if let Seg2::Conic { a, .. } = &mut gap.segs[index] {
+            *a += delta;
+        }
+        assert_eq!(as_ellipse(&gap), None, "{end:?}");
+    }
+}
+
+/// A turned ellipse's quarters carry rounded cos/sin products, so exact parallelogram
+/// equalities fail; the loop is still one ellipse (truth: the closed form of the ellipse the
+/// quarters were made from, within rounding).
+#[test]
+fn turned_sketch_quarters_are_one_ellipse() {
+    // The issue's ellipse at (40, 20), and the same shapes at (1000, 1000), where each
+    // corner's world rounding is 64 times the local cell.
+    for centre in [p(40.0, 20.0), p(1000.0, 1000.0)] {
+        let mut ends = vec![
+            p(centre.x - 25.0, centre.y - 20.0),
+            p(centre.x + 10.0, centre.y + 10.0),
+        ];
+        ends.extend((0..48).map(|i| {
+            let angle = f64::from(i) * TAU / 48.0 + 0.1;
+            p(
+                centre.x + fmath::cos(angle) * 32.0,
+                centre.y + fmath::sin(angle) * 32.0,
+            )
+        }));
+        for end in ends {
+            assert_turned_sketch_quarters_are_one_ellipse(centre, end, 8.0);
+        }
+        // An axis-aligned sketch ellipse keeps its exact answer.
+        let aligned = sketch_ellipse_quarters(centre, p(centre.x + 15.0, centre.y), 8.0);
+        assert_eq!(
+            as_ellipse(&aligned),
+            Some((centre, v(15.0, 0.0), 8.0 / 15.0))
+        );
+    }
+    assert_turned_sketch_quarters_are_one_ellipse(p(-4.0, -17.0), p(0.0, -14.0), 1.4);
+    // The control a + b - c also rounds the sum a + b. Here the corners are exact and the
+    // first control is 3 * 2^-43 off, more than the corners' and its own rounding.
+    let e = |k: i32| fmath::powi(2.0, k);
+    let c = p(1020.0 + 3.0 * e(-43), 0.0);
+    let u = v(12.0 + 3.0 * e(-43), 0.0);
+    let vv = v(12.0 + e(-43), 8.0);
+    let corners = [c + u, c + vv, c - u, c - vv];
+    let rounded = Loop2 {
+        segs: (0..4)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                conic(a, p(a.x + b.x - c.x, a.y + b.y - c.y), b, FRAC_1_SQRT_2)
+            })
+            .collect(),
+    };
+    let (centre, _, _) = as_ellipse(&rounded).expect("controls rounded as a + b - c");
+    assert_eq!(centre, c);
+}
+
+/// Inside their cells, the stored quarter points must also lie within sqrt(EPSILON) of each
+/// semi-axis from the construction, so a loop whose shape the world spacing decides stays four
+/// arcs, and an exact one is never refused for its size.
+#[test]
+fn ellipse_quarters_need_points_the_ellipse_resolves() {
+    let e = |k: i32| fmath::powi(2.0, k);
+    // At (2^40, 2^40) the corners are rounded to 2^-12, far above sqrt(EPSILON) * 8.
+    let far = p(e(40), e(40));
+    let turned = sketch_ellipse_quarters(far, p(far.x - 25.0, far.y - 20.0), 8.0);
+    assert_eq!(as_ellipse(&turned), None);
+    // An exact turned ellipse thinner than sqrt(EPSILON) keeps its answer.
+    let u = v(e(26), e(26));
+    let thin = quarters(p(0.0, 0.0), u, v(-1.0, 1.0));
+    assert_eq!(
+        as_ellipse(&thin),
+        Some((p(0.0, 0.0), u, e(-26))),
+        "{thin:?}"
+    );
+    // An exact turned circle at 2^52 keeps its answer: its points need no widening.
+    let c = p(e(52) + 2.0, 0.0);
+    let circle = quarters(c, v(1.0, 1.0), v(-1.0, 1.0));
+    assert_eq!(
+        as_ellipse(&circle),
+        Some((c, v(1.0, 1.0), 1.0)),
+        "{circle:?}"
+    );
+    let around = |c: Point2, corners: [Vec2; 4], controls: [Vec2; 4]| Loop2 {
+        segs: (0..4)
+            .map(|i| {
+                conic(
+                    c + corners[i],
+                    c + controls[i],
+                    c + corners[(i + 1) % 4],
+                    FRAC_1_SQRT_2,
+                )
+            })
+            .collect(),
+    };
+    // A sliver one ULP wide at 2^28, every control at its parallelogram corner.
+    let c = p(e(28) + 64.0, e(28) + 64.0);
+    let q = e(-24);
+    let corners = [
+        v(32.0, 32.0),
+        v(16.0, 16.0),
+        v(-32.0, -32.0),
+        v(-16.0, -16.0 - q),
+    ];
+    let controls = [0, 1, 2, 3].map(|i| corners[i] + corners[(i + 1) % 4]);
+    // A spike: the first quarter starts and ends at the same corner.
+    let c2 = p(e(27) + 10.0, e(27) + 10.0);
+    let spike = [
+        v(4.0, 4.0),
+        v(4.0, 4.0),
+        v(-4.0, -4.0),
+        v(-4.0, -4.0 + e(-25)),
+    ];
+    let spike_controls = [v(8.0, 8.0), v(0.0, 0.0), v(-8.0, -8.0), v(0.0, 0.0)];
+    // A first quarter that goes out and back near the origin, thinner than even the local cell
+    // resolves.
+    let q = 3.0 * e(-55);
+    let fold = [v(1.0, 1.0), v(1.0, 1.0), v(0.0, 0.0), v(0.0, q)];
+    let fold_controls = [
+        v(1.5, 1.5),
+        v(0.5, 0.5),
+        v(-0.5, -0.5 + e(-54)),
+        v(0.5, 0.5),
+    ];
+    for ellipse in [
+        around(c, corners, controls),
+        around(c2, spike, spike_controls),
+        around(p(0.0, 0.0), fold, fold_controls),
+    ] {
+        for mut path in [ellipse.clone(), ellipse.reversed()] {
+            for _ in 0..4 {
+                assert_eq!(as_ellipse(&path), None, "{path:?}");
+                path.segs.rotate_left(1);
+            }
+        }
+    }
+}
