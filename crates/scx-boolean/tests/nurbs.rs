@@ -145,7 +145,7 @@ fn cases(doc: Document) -> Vec<Case> {
     for (tag, a, b, now) in [
         ("nurbs/analytic", all(&s0), s1.clone(), None),
         ("analytic/nurbs", s0.clone(), all(&s1), None),
-        ("nurbs/nurbs", all(&s0), all(&s1), Some("ssi_pair")),
+        ("nurbs/nurbs", all(&s0), all(&s1), None),
     ] {
         for (which, want) in [
             (BooleanOp::Intersect, lens),

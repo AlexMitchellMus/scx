@@ -540,3 +540,98 @@ fn a_face_listed_twice_is_refused() {
         DeleteRefusal::RepeatedFace { face: gone[0] }
     );
 }
+
+/// `region` extruded `h` along the normal of a frame at `origin` with normal `n` and x
+/// direction `x`.
+fn extrude_on(outer: Vec<Segment>, origin: [f64; 3], n: [f64; 3], x: [f64; 3], h: f64) -> Brep {
+    let f = Frame::new(
+        Point3::new(origin[0], origin[1], origin[2]),
+        Vec3::new(n[0], n[1], n[2]),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap();
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    scx_make::extrude(&region, &f, Span::new(mm(0.0), mm(h)), &doc())
+        .unwrap()
+        .body
+}
+
+#[test]
+fn a_round_ending_on_a_ridge_slides_its_corner_along_the_ridge() {
+    // PT14 (the pin's ridge rule): a wedge (x <= 0, under the slope from (0, 0, 26) to
+    // (-37, 0, 0), y -40..10) with a rib x 0..20, y -22.5..-17.5, z 0..26, the concave edge
+    // between the wedge's x = 0 wall and the rib rounded at 2. The round's top corner sits
+    // on the ridge (x = 0, z = 26), where the wall, the slope and the rib's top meet: deleted,
+    // the corner slides along the ridge to the rib, and the wedge and rib come back sharp.
+    let p = Point2::new;
+    let wedge = extrude_on(
+        polygon(&[[0.0, 0.0], [-37.0, 0.0], [0.0, -26.0]]),
+        [0.0, -40.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        50.0,
+    );
+    let rib = extrude_on(
+        vec![
+            Segment::arc(p(2.0, -24.5), p(0.0, -24.5), p(2.0, -22.5), Sense::Reversed),
+            Segment::line(p(2.0, -22.5), p(20.0, -22.5)),
+            Segment::line(p(20.0, -22.5), p(20.0, -17.5)),
+            Segment::line(p(20.0, -17.5), p(0.0, -17.5)),
+            Segment::line(p(0.0, -17.5), p(0.0, -24.5)),
+        ],
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        26.0,
+    );
+    let body = combine(&wedge, &rib, BooleanOp::Union);
+    let round = faces_in(&body, ext([-0.1, -24.6, -0.1], [2.1, -22.4, 26.1]));
+    assert_eq!(round.len(), 1);
+    healed(&body, &round, 37.0 * 26.0 / 2.0 * 50.0 + 20.0 * 5.0 * 26.0);
+}
+
+#[test]
+fn a_cavity_in_the_material_a_removal_takes_off_is_refused_as_enclosed() {
+    // PT14: a plate (radius 8, z -2..0) and a ball (radius 3 about z = 1) joined by a bevel
+    // cone from (4, 0) to (3, 1). Deleting the bevel takes material off (the ball comes down
+    // to the plate); a cavity ball of radius 0.1 about (3.4, 0, 0.25) lies wholly in that
+    // material and would be left floating, so the delete is refused naming it.
+    let p = Point2::new;
+    let region = Region::new(
+        vec![
+            Segment::line(p(0.0, -2.0), p(8.0, -2.0)),
+            Segment::line(p(8.0, -2.0), p(8.0, 0.0)),
+            Segment::line(p(8.0, 0.0), p(4.0, 0.0)),
+            Segment::line(p(4.0, 0.0), p(3.0, 1.0)),
+            Segment::arc(p(0.0, 1.0), p(3.0, 1.0), p(0.0, 4.0), Sense::Forward),
+            Segment::line(p(0.0, 4.0), p(0.0, -2.0)),
+        ],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc()).unwrap();
+    let scx_make::Wall::Face(cone) = m.faces.walls[0][3] else {
+        panic!("{:?}", m.faces.walls[0][3]);
+    };
+    let at = Frame::new(
+        Point3::new(3.4, 0.0, 0.25),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let cavity = scx_make::sphere(&at, mm(0.1), &doc()).unwrap().body;
+    let b = combine(&m.body, &cavity, BooleanOp::Subtract);
+    let ball = faces_in(&b, ext([3.29, -0.11, 0.14], [3.51, 0.11, 0.36]));
+    assert_eq!(ball.len(), 1);
+    assert_eq!(
+        refusal(&b, &[cone]),
+        DeleteRefusal::PatchEnclosesFace { face: ball[0] }
+    );
+}
