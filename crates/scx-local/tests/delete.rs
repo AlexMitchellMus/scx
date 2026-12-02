@@ -635,3 +635,111 @@ fn a_cavity_in_the_material_a_removal_takes_off_is_refused_as_enclosed() {
         DeleteRefusal::PatchEnclosesFace { face: ball[0] }
     );
 }
+
+/// Pin #23071 (T-2531): a plate 40 x 20 x 4 with its corner at (0, 20) rounded r5 (centre
+/// (5, 15)), less a pocket x 1..30, y 1..19, 1 deep from the top, its corners rounded r2.
+fn plate_with_a_pocket() -> Brep {
+    let p = Point2::new;
+    let ccw = Sense::Forward;
+    let plate = vec![
+        Segment::line(p(0.0, 0.0), p(40.0, 0.0)),
+        Segment::line(p(40.0, 0.0), p(40.0, 20.0)),
+        Segment::line(p(40.0, 20.0), p(5.0, 20.0)),
+        Segment::arc(p(5.0, 15.0), p(5.0, 20.0), p(0.0, 15.0), ccw),
+        Segment::line(p(0.0, 15.0), p(0.0, 0.0)),
+    ];
+    let plate = extrude(plate, vec![], 4.0).body;
+    let (x0, y0, x1, y1, r) = (1.0, 1.0, 30.0, 19.0, 2.0);
+    let pocket = vec![
+        Segment::line(p(x0 + r, y0), p(x1 - r, y0)),
+        Segment::arc(p(x1 - r, y0 + r), p(x1 - r, y0), p(x1, y0 + r), ccw),
+        Segment::line(p(x1, y0 + r), p(x1, y1 - r)),
+        Segment::arc(p(x1 - r, y1 - r), p(x1, y1 - r), p(x1 - r, y1), ccw),
+        Segment::line(p(x1 - r, y1), p(x0 + r, y1)),
+        Segment::arc(p(x0 + r, y1 - r), p(x0 + r, y1), p(x0, y1 - r), ccw),
+        Segment::line(p(x0, y1 - r), p(x0, y0 + r)),
+        Segment::arc(p(x0 + r, y0 + r), p(x0, y0 + r), p(x0 + r, y0), ccw),
+    ];
+    let region = Region::new(pocket, vec![], doc().resolution()).unwrap();
+    let pocket = scx_make::extrude(&region, &plain(), Span::new(mm(3.0), mm(5.0)), &doc())
+        .unwrap()
+        .body;
+    combine(&plate, &pocket, BooleanOp::Subtract)
+}
+
+/// The plate of [`plate_with_a_pocket`] in closed form: the block, less the round's corner
+/// (5^2 - pi 5^2 / 4 over 4 high) and the pocket 29 x 18 x 1, its four rounds giving back
+/// 2^2 - pi 2^2 / 4 each over 1 high.
+fn pocket_plate_volume() -> f64 {
+    use std::f64::consts::PI;
+    3200.0 - (25.0 - 25.0 * PI / 4.0) * 4.0 - 29.0 * 18.0 + 4.0 * (4.0 - PI)
+}
+
+/// The pocket's r2 round about the vertical axis at (`cx`, `cy`).
+fn pocket_round(b: &Brep, cx: f64, cy: f64) -> FaceId {
+    let round = faces_in(b, ext([cx - 2.0, cy - 2.0, 3.0], [cx + 2.0, cy + 2.0, 4.0]));
+    let round: Vec<FaceId> = round
+        .into_iter()
+        .filter(|f| !matches!(b.face(*f).unwrap().surface(), Surface::Plane(_)))
+        .collect();
+    assert_eq!(round.len(), 1, "{round:?}");
+    round[0]
+}
+
+/// Pin #23071 (`heal_by_wedge`): the pocket's corner at (1, 19) made sharp lies outside the
+/// plate, past its r5 round, so growing the walls to it would run them through the round.
+/// The heal takes the corner's wedge away where the plate has material and keeps the rest of
+/// the plate's side. Closed form: at each x in 1..3 the wedge runs in y from the round,
+/// 17 + sqrt(4 - (x-3)^2), up to the lower of the wall y = 19 and the plate's round,
+/// 15 + sqrt(25 - (x-5)^2), 1 deep: Simpson's rule over a million steps.
+#[test]
+fn deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side() {
+    let pocketed = plate_with_a_pocket();
+    close(vol(&pocketed), pocket_plate_volume());
+    let round = pocket_round(&pocketed, 3.0, 17.0);
+    let width = |x: f64| {
+        let top = (15.0 + (25.0 - (x - 5.0).powi(2)).max(0.0).sqrt()).min(19.0);
+        (top - 17.0 - (4.0 - (x - 3.0).powi(2)).max(0.0).sqrt()).max(0.0)
+    };
+    let n = 1_000_000;
+    let h = 2.0 / f64::from(n);
+    let lost: f64 = (0..=n)
+        .map(|i| {
+            let w = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * width(1.0 + f64::from(i) * h)
+        })
+        .sum::<f64>()
+        * h
+        / 3.0;
+    let done = delete(&pocketed, &[round]).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    let want = pocket_plate_volume() - lost;
+    assert!((vol(&done.body) - want).abs() < 1e-6, "{} against {want}", vol(&done.body));
+}
+
+/// Pin #23071: the pocket's corner at (1, 1) made sharp stays inside the plate: the walls
+/// extend to it, and the plate loses the wedge, 2^2 - pi 2^2 / 4 over 1 deep.
+#[test]
+fn deleting_a_pocket_round_inside_the_plate_extends_its_walls() {
+    let pocketed = plate_with_a_pocket();
+    let round = pocket_round(&pocketed, 3.0, 3.0);
+    let done = healed(&pocketed, &[round], pocket_plate_volume() - (4.0 - std::f64::consts::PI));
+    assert_eq!(done.body.faces().len() + 1, pocketed.faces().len());
+}
+
+/// Pin #23071: both rounds at the pocket's end x = 1 at once: the result is never a body
+/// whose faces cross: a valid solid or a refusal.
+#[test]
+fn deleting_two_pocket_rounds_when_one_breaks_through_is_never_a_crossed_body() {
+    let pocketed = plate_with_a_pocket();
+    let rounds = [pocket_round(&pocketed, 3.0, 17.0), pocket_round(&pocketed, 3.0, 3.0)];
+    if let Ok(done) = delete(&pocketed, &rounds) {
+        assert_eq!(class(&done.body), Class::Solid);
+    }
+}
