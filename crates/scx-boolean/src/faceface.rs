@@ -43,6 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
+use scx_algo::krawczyk::solve4;
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -1586,14 +1587,14 @@ fn worse(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     }
 }
 
-/// A loose branch as the pin's intersector would emit it: re-approximated by Hermite cubic
-/// spans (the pin marches Hermite cubics, so its curves have few spans where the certified
-/// march's chords, at a sag within half the bar, have thousands), each span of the curve and
-/// its two pcurves within a quarter of the bar of the branch's own at the sampled points, on
-/// the same parameter and through the same ends, and then judged as a whole by the pin's
-/// span test ([`sampled_deviation`]). `None` where the spans do not come within their aim
-/// ([`MAX_HERMITE_SPANS`] reached, or a span that cannot be halved) or the test fails: the
-/// branch is then refused as before.
+/// A loose branch as the pin's intersector would emit it: re-traced by Hermite cubic spans
+/// whose ends are points of the intersection (the pin marches Hermite cubics, so its curves
+/// have few spans where the certified march's chords, at a sag within half the bar, have
+/// thousands). The branch only guides: each span end is its point solved onto both surfaces
+/// ([`onto`]), and each span is kept where the pin's span test passes on it, else halved
+/// ([`hermite_spans`]); the whole is then judged by [`sampled_deviation`]. `None` where the
+/// spans do not pass ([`MAX_HERMITE_SPANS`] reached, a span that cannot be halved or an end
+/// that does not solve) or the test fails: the branch is then refused as before.
 pub(crate) fn refit(
     curve: &NurbsCurve<3>,
     pcurves: &[Curve2; 2],
@@ -1622,17 +1623,11 @@ fn refit_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], f64)>, SsiError> {
-    let aim = tol * REFIT_SHARE;
     let [Curve2::Nurbs(na), Curve2::Nurbs(nb)] = pcurves else {
         return Ok(None);
     };
     let uv: [&NurbsCurve<2>; 2] = [na, nb];
-    // The uv aims: the 3D aim over the most the curve moves in space per unit of uv along
-    // the branch (sampled; the test after judges the result in space).
-    let (Some(ra), Some(rb)) = (space_per_uv(curve, na), space_per_uv(curve, nb)) else {
-        return Ok(None);
-    };
-    let Some(spans) = hermite_spans(curve, uv, [aim, aim / ra, aim / rb], budget, stop)? else {
+    let Some(spans) = hermite_spans(curve, uv, surfaces, tol, budget, stop)? else {
         return Ok(None);
     };
     let (Some(c3), Some(pa), Some(pb)) = (
@@ -1646,15 +1641,8 @@ fn refit_within(
     Ok(sampled_deviation(&c3, &pcurves, surfaces, tol).map(|dev| (c3, pcurves, dev)))
 }
 
-/// The share of the bar each re-approximated curve may stray from the branch's own
-/// ([`refit`]).
-const REFIT_SHARE: f64 = 0.25;
-
 /// The share of the call's remaining budget a refit may spend, as its divisor ([`refit`]).
 const REFIT_BUDGET_SHARE: u64 = 4;
-
-/// How many points of the branch [`space_per_uv`] samples.
-const RATE_SAMPLES: u32 = 64;
 
 /// The most Hermite spans a refit makes: [`scx_nurbs::fit::MAX_CONTROL_POINTS`] control
 /// points of the chain.
@@ -1706,6 +1694,103 @@ fn ends_at(
     })
 }
 
+/// The branch's ends at `t` solved onto the intersection of `surfaces`, as the pin's
+/// `SurfaceLocalSurfaceIntersect` solves each traced point: Newton on the four unknowns of
+/// both pcurves' points, `S_A(u, v) = S_B(s, t)` and the middle of the two on the plane
+/// through the branch's point across its tangent, from the pcurves' points (at most
+/// [`ONTO_STEPS`] steps, while each step is at most half the last after the first two). The
+/// point is the middle of the two surface points; the curve's derivative is along
+/// `n_A x n_B`, on the branch's side and of its speed, and each pcurve's is the uv velocity
+/// on its surface that gives it. `None` where Newton does not settle within a sixteenth of
+/// `tol` (beside a pole, where a surface's chart is singular and the uv steps do not
+/// contract): there the pin's step fails too, and the branch stays refused.
+fn onto(e: Ends3, surfaces: [&Surface; 2], tol: f64) -> Option<Ends3> {
+    let v3 = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let x0 = Point3::new(e.space.at[0], e.space.at[1], e.space.at[2]);
+    let n = Vec3::from(v3(e.space.d1).normalized()?);
+    let mut uv = [e.uv.0.at, e.uv.1.at].map(|[u, v]| Point2::new(u, v));
+    let partials = |s: &Surface, q: Point2| {
+        let j = s.jet::<1>(q, [Approach::Above; 2]);
+        Some((s.point(q), j.get(1, 0)?, j.get(0, 1)?))
+    };
+    let mut last = f64::INFINITY;
+    let mut settled = None;
+    for step in 0..ONTO_STEPS {
+        let (pa, au, av) = partials(surfaces[0], uv[0])?;
+        let (pb, bu, bv) = partials(surfaces[1], uv[1])?;
+        let d = pa - pb;
+        let m = pa + (pb - pa) * 0.5;
+        let plane = (m - x0).dot(n);
+        if d.length() <= tol / 16.0 && plane.abs() <= tol / 16.0 {
+            settled = Some((m, [(au, av), (bu, bv)]));
+        }
+        let a = [
+            [au.x, av.x, -bu.x, -bv.x],
+            [au.y, av.y, -bu.y, -bv.y],
+            [au.z, av.z, -bu.z, -bv.z],
+            [
+                0.5 * au.dot(n),
+                0.5 * av.dot(n),
+                0.5 * bu.dot(n),
+                0.5 * bv.dot(n),
+            ],
+        ];
+        let Ok([du, dv, ds, dt]) = solve4(&a, &[-d.x, -d.y, -d.z, -plane]) else {
+            break;
+        };
+        let size = du.abs().max(dv.abs()).max(ds.abs()).max(dt.abs());
+        if !size.is_finite() || (step >= 2 && size > 0.5 * last) {
+            break;
+        }
+        let scale = uv[0]
+            .x
+            .abs()
+            .max(uv[0].y.abs())
+            .max(uv[1].x.abs())
+            .max(uv[1].y.abs())
+            + 1.0;
+        if size <= 4.0 * f64::EPSILON * scale {
+            break;
+        }
+        last = size;
+        uv = [
+            Point2::new(uv[0].x + du, uv[0].y + dv),
+            Point2::new(uv[1].x + ds, uv[1].y + dt),
+        ];
+        settled = None;
+    }
+    let (m, [(au, av), (bu, bv)]) = settled?;
+    let along = Vec3::from(au.cross(av).cross(bu.cross(bv)).normalized()?);
+    let speed = v3(e.space.d1).length();
+    let t = if along.dot(n) < 0.0 { -along } else { along } * speed;
+    let velocity = |su: Vec3, sv: Vec3| {
+        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = a * c - b * b;
+        let (ru, rv) = (su.dot(t), sv.dot(t));
+        (det > 0.0 && det.is_finite()).then(|| [(c * ru - b * rv) / det, (a * rv - b * ru) / det])
+    };
+    Some(Ends3 {
+        t: e.t,
+        space: Jet {
+            at: [m.x, m.y, m.z],
+            d1: [t.x, t.y, t.z],
+        },
+        uv: (
+            Jet {
+                at: uv[0].to_array(),
+                d1: velocity(au, av)?,
+            },
+            Jet {
+                at: uv[1].to_array(),
+                d1: velocity(bu, bv)?,
+            },
+        ),
+    })
+}
+
+/// The most Newton steps [`onto`] takes.
+const ONTO_STEPS: usize = 16;
+
 /// The cubic Hermite span from `a` to `b` over a parameter step `h`, as Bezier points.
 fn hermite<const D: usize>(a: &Jet<D>, b: &Jet<D>, h: f64) -> [[f64; D]; 4] {
     let off = |p: [f64; D], d: [f64; D], k: f64| {
@@ -1736,39 +1821,32 @@ fn bezier3<const D: usize>(p: &[[f64; D]; 4], s: f64) -> [f64; D] {
     out
 }
 
-/// The distance of two points of `D` coordinates.
-fn gap<const D: usize>(a: &[f64; D], b: &[f64; D]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y) * (x - y))
-        .sum::<f64>()
-        .sqrt()
-}
-
-/// The pin's `ApproximateCurve` with its parameterisation matched, on the curve and its two
-/// pcurves together: each span from one parameter to the next a Hermite cubic through the
-/// three curves' points and first derivatives at its ends, halved at its middle parameter
-/// until each of the three is within its aim (`aims`: space, then each uv) of its source at
-/// [`SPAN_SAMPLES`] points of the span (`sm_TestSpanAccuracy`). The spans in order; `None`
-/// where more than [`MAX_HERMITE_SPANS`] are needed or a failing span's middle is not inside
-/// it, or the refit's budget share runs out. The pin passes a span shorter than `1/1500` of
-/// the interval untested; here every span is tested, and the span count and budget bound
-/// the work instead (sweeps 4683's branch needs far shorter spans where a pcurve turns).
+/// The pin's march of Hermite spans (`sm_TraceCurve` with `TestSpanAccuracy`) over the
+/// branch's parameter, with the branch as its predictor: each span a Hermite cubic of the
+/// curve and its two pcurves through their ends solved onto the intersection ([`onto`]),
+/// tested at [`SPAN_SAMPLES`] points (the pcurves' surface points within `tol` of each
+/// other and of the curve's point, the pin's test), and halved at its middle parameter
+/// where the test fails. The spans in order; `None` where more than [`MAX_HERMITE_SPANS`]
+/// are needed, a failing span's middle is not inside it, an end does not solve, or the
+/// refit's budget share runs out. The pin passes a span shorter than `1/1500` of the
+/// interval untested; here every span is tested, and the span count and budget bound the
+/// work instead.
 fn hermite_spans(
     curve: &NurbsCurve<3>,
     uv: [&NurbsCurve<2>; 2],
-    aims: [f64; 3],
+    surfaces: [&Surface; 2],
+    tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Span3>>, SsiError> {
-    let [aim3, aim_a, aim_b] = aims;
-    let [ua, ub] = uv;
     let d = curve.domain();
     let (lo, hi) = (d.min(), d.max());
-    let Some(mut last) = ends_at(curve, uv, lo, Approach::Above) else {
+    let solved =
+        |t: f64, side: Approach| ends_at(curve, uv, t, side).and_then(|e| onto(e, surfaces, tol));
+    let Some(mut last) = solved(lo, Approach::Above) else {
         return Ok(None);
     };
-    let Some(end) = ends_at(curve, uv, hi, Approach::Below) else {
+    let Some(end) = solved(hi, Approach::Below) else {
         return Ok(None);
     };
     // The span ends still ahead, the nearest last (the pin's stack).
@@ -1790,25 +1868,16 @@ fn hermite_spans(
                 hermite(&last.uv.1, &next.uv.1, h),
             ),
         };
-        let mut within = true;
-        for i in 1..=SPAN_SAMPLES {
+        let within = (1..=SPAN_SAMPLES).all(|i| {
             let s = f64::from(i) / f64::from(SPAN_SAMPLES + 1);
-            let t = last.t + h * s;
-            let (Ok(p), Ok(qa), Ok(qb)) = (
-                curve.point(t, Approach::Above),
-                ua.point(t, Approach::Above),
-                ub.point(t, Approach::Above),
-            ) else {
-                return Ok(None);
-            };
-            if !(gap(&bezier3(&span.space, s), &p) <= aim3
-                && gap(&bezier3(&span.uv.0, s), &qa) <= aim_a
-                && gap(&bezier3(&span.uv.1, s), &qb) <= aim_b)
-            {
-                within = false;
-                break;
-            }
-        }
+            let [x, y, z] = bezier3(&span.space, s);
+            let c = Point3::new(x, y, z);
+            let [ua, va] = bezier3(&span.uv.0, s);
+            let [ub, vb] = bezier3(&span.uv.1, s);
+            let pa = surfaces[0].point(Point2::new(ua, va));
+            let pb = surfaces[1].point(Point2::new(ub, vb));
+            pa.distance(pb).max(pa.distance(c)).max(pb.distance(c)) <= tol
+        });
         if within {
             out.push(span);
             last = next;
@@ -1819,7 +1888,7 @@ fn hermite_spans(
         if out.len() + ahead.len() >= MAX_HERMITE_SPANS || mid <= last.t || mid >= next.t {
             return Ok(None);
         }
-        let Some(m) = ends_at(curve, uv, mid, Approach::Above) else {
+        let Some(m) = solved(mid, Approach::Above) else {
             return Ok(None);
         };
         ahead.push(m);
@@ -1844,29 +1913,6 @@ fn chain<const D: usize>(
     knots.extend([last.to; 4]);
     let kv = KnotVector::new(3, knots).ok()?;
     NurbsCurve::new(kv, points, None).ok()
-}
-
-/// The most `curve` moves in space per unit `pcurve` moves in uv, over [`RATE_SAMPLES`] steps
-/// of their common parameter; `None` where it is not finite and positive.
-fn space_per_uv(curve: &NurbsCurve<3>, pcurve: &NurbsCurve<2>) -> Option<f64> {
-    let d = curve.domain();
-    let at = |i: u32| d.min() + (d.max() - d.min()) * f64::from(i) / f64::from(RATE_SAMPLES);
-    let mut rate = 0.0_f64;
-    let mut last: Option<(Point3, Point2)> = None;
-    for i in 0..=RATE_SAMPLES {
-        let t = at(i);
-        let [x, y, z] = curve.point(t, Approach::Above).ok()?;
-        let [u, v] = pcurve.point(t, Approach::Above).ok()?;
-        let (p, q) = (Point3::new(x, y, z), Point2::new(u, v));
-        if let Some((p0, q0)) = last {
-            let du = q.distance(q0);
-            if du > 0.0 {
-                rate = rate.max(p.distance(p0) / du);
-            }
-        }
-        last = Some((p, q));
-    }
-    (rate.is_finite() && rate > 0.0).then_some(rate)
 }
 
 /// How many points of each span the sampled span test checks: the pin's `NUM_TEST_POINTS`.

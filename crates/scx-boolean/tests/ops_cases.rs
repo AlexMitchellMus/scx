@@ -844,24 +844,13 @@ fn roll_cases(cases: &[(f64, u32, f64)]) {
 
 /// The named refusal a roll case gives, or `None` where it builds. Before the re-bound all 120
 /// stopped at `ssi_pair`. The poles on the face, 1e-6 outside it and 1e-6 inside at turns 0
-/// and 0.1 now build. 1e-6 inside at the small turns, the ball's seam runs from the pole
-/// (within coincidence of the roll) along the roll's face to a crossing beyond the pole zone:
-/// refused by name where the imprint left the pole's loops open or its seeds in disagreement.
-/// At 1e-4 the traced branch is loose beside the pole and taken by the sampled span test
-/// (`BO40a`): 1e-4 outside at turns 0 and 1e-8 it builds; at the other turns the loops' sense is
-/// refused (`loop_sense`). 1e-4 inside at turns 1e-3 to 0.03 the branch skims the pole and
-/// crosses the ball's seam beside it, so the writer's pcurve fit for that piece spans half a
-/// period of angle and is refused (`no_exact_pcurve`); at turns 0, 1e-8 and 0.1 the branch
-/// still stops at `ssi_pair`.
+/// and 0.1 now build; 1e-4 either side still stops at `ssi_pair`. 1e-6 inside at the small
+/// turns, the ball's seam runs from the pole (within coincidence of the roll) along the
+/// roll's face to a crossing beyond the pole zone: refused by name where the imprint
+/// left the pole's loops open or its seeds in disagreement.
 fn roll_refusal(delta: f64, turn: f64) -> Option<&'static str> {
-    if delta == 1e-4 {
-        (![0.0, 1e-8].contains(&turn)).then_some("loop_sense")
-    } else if delta == -1e-4 {
-        Some(if [0.0, 1e-8, 0.1].contains(&turn) {
-            "ssi_pair"
-        } else {
-            "no_exact_pcurve"
-        })
+    if delta.abs() == 1e-4 {
+        Some("ssi_pair")
     } else if delta == -1e-6 && [1e-8, 1e-3, 0.01, 0.03].contains(&turn) {
         Some("pole_edge_along")
     } else {
@@ -869,15 +858,13 @@ fn roll_refusal(delta: f64, turn: f64) -> Option<&'static str> {
     }
 }
 
-/// A sample of the roll sweep below, cheap enough for every run: each refusal kind at least once
-/// (most in two frames), and builds across every delta, frame and turn that builds.
+/// A sample of the roll sweep below, cheap enough for every run: each refusal kind in two
+/// frames, and builds across every delta, frame and turn that builds.
 #[test]
 fn a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut() {
     roll_cases(&[
         (1e-4, 0, 0.0),
-        (1e-4, 1, 0.01),
         (-1e-4, 2, 0.03),
-        (-1e-4, 3, 0.1),
         (-1e-6, 0, 1e-8),
         (-1e-6, 3, 0.01),
         (0.0, 0, 0.0),

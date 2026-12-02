@@ -101,16 +101,24 @@ fn a_branch_of_many_chords_is_refitted_to_few_spans_on_the_same_ends() {
 #[test]
 fn a_refit_out_of_budget_leaves_the_branch_refused() {
     let [a, b] = planes();
-    // A spike 1e-5 off both planes at the middle knot: one cubic over the ends misses it, so
-    // the refit must halve the branch, more often than its one unit of budget allows.
+    // Three units leave the refit a share of none (a quarter of the call's remainder): it
+    // cannot test its first span, and the branch stays refused.
     let (spike, pcurves) = branch(4096, 1e-5);
-    let mut budget = Budget::new(4);
+    let mut budget = Budget::new(3);
     let got = refit(&spike, &pcurves, [&a, &b], TOL, &mut budget, &Stop::new()).unwrap();
     assert!(got.is_none());
-    assert!(budget.used() <= 4);
-    // With budget to spare the refit follows the spike, and the span test then refuses it:
-    // the spike is twice the bar off each plane.
-    let got = refit(
+    assert!(budget.used() <= 3);
+}
+
+#[test]
+fn a_refit_solves_its_spans_onto_the_intersection() {
+    let [a, b] = planes();
+    // A spike 1e-5 off both planes at the middle knot, twice the bar: the branch only guides
+    // the refit, whose span ends are solved onto the x axis, so the spike is gone and the
+    // refit is on the intersection.
+    let (spike, pcurves) = branch(4096, 1e-5);
+    assert_eq!(sampled_deviation(&spike, &pcurves, [&a, &b], TOL), None);
+    let (curve, _, dev) = refit(
         &spike,
         &pcurves,
         [&a, &b],
@@ -118,6 +126,8 @@ fn a_refit_out_of_budget_leaves_the_branch_refused() {
         &mut Budget::unlimited(),
         &Stop::new(),
     )
+    .unwrap()
     .unwrap();
-    assert!(got.is_none());
+    assert!(dev < 1e-12, "{dev}");
+    assert_eq!(curve.domain(), spike.domain());
 }
