@@ -178,7 +178,7 @@ PR1k (two failed Booleans), ME9 (3MF, deferred by ruling G), MA8 (closed 12-01).
 | local: remove, replace, move, delete, defeature, untrim, extend, dome, draft | scx-local, scx-taper | LO1 to LO14, TA3, TA5 built |
 | STEP read and write (analytic, B-spline, revolution, extrusion, product tree, close gaps, horn torus) | scx-step, scx-p21 | SP1 to SP9 built (PT29 for the extras) |
 | DXF, the 2-D sketch solver, find_profiles, cell grid, planar offset, arcs | scx-dxf, scx-sketch, scx-planar | DX, SK, IN9 rows built (PT23, PT25, PT26) |
-| teeth, shaft splines, sheet metal development, hlr, mesh (weld, STL, reconstruct, reduce), weld beads, frames and tube cope, fates, cadir, import of saved designs | scx-teeth, scx-sheetmetal, scx-hlr, scx-mesh, scx-weld-features, scx-frames, scx-fates, scx-cadir, scx-import-sc | TE, SH, HL, ME, WE, FR, FA, CD, IS rows built |
+| teeth, shaft splines, sheet metal development, hlr, mesh (weld, STL, reconstruct, reduce), weld beads, frames and tube cope, fates, cadir, import of saved designs | scx-teeth, scx-sheetmetal, scx-hlr, scx-mesh, scx-weld, scx-frames, scx-fates, scx-cadir, scx-import-sc | TE, SH, HL, ME, WE, FR, FA, CD, IS rows built |
 | features: to-next, holes, pockets, patterns, shaft spline, extrude cut | scx-features | FE1 to FE6c built (PT31, PT32, PT37, PT38 are the app-layer ones not yet there) |
 
 ### 5.1 Left out on purpose

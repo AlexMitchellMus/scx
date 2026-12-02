@@ -9014,16 +9014,16 @@ solidcore::blend::run_out::fits	solidcore	blend/run_out.rs	261	40	blend	ported	s
 solidcore::blend::run_out::leaving_tangent	solidcore	blend/run_out.rs	311	22	blend	ported	scx_blend::plan::plan_run_out	JUDGED	PI-blend	blend carried on past its edges' ends: `plan_run_out`
 solidcore::blend::run_out::line_distance	solidcore	blend/run_out.rs	336	11	blend	ported	scx_blend::plan::plan_run_out	JUDGED	PI-blend	blend carried on past its edges' ends: `plan_run_out`
 solidcore::blend::straight_wedge::straight_wedge	solidcore	blend/straight_wedge.rs	61	95	blend	ported	scx_blend::wedge::unfolded_wedge	MEASURED	PI-blend	wedge an equal chamfer or constant round takes off at a straight edge: `wedge` (BL54b)
-solidcore::blend::weld_bead::not_built	solidcore	blend/weld_bead.rs	69	5	weld	ported	scx_weld_features::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
-solidcore::blend::weld_bead::toes_on_faces	solidcore	blend/weld_bead.rs	95	62	weld	ported	scx_weld_features::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
-solidcore::blend::weld_bead::toe_on_face	solidcore	blend/weld_bead.rs	167	34	weld	ported	scx_weld_features::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
-solidcore::blend::weld_bead::dropped	solidcore	blend/weld_bead.rs	208	18	weld	ported	scx_weld_features::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
-solidcore::blend::weld_bead::face_holds	solidcore	blend/weld_bead.rs	238	27	weld	ported	scx_weld_features::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
-solidcore::blend::weld_bead::boundary_holds	solidcore	blend/weld_bead.rs	281	96	weld	ported	scx_weld_features::bead::bead	MEASURED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
-solidcore::blend::weld_bead::frame	solidcore	blend/weld_bead.rs	411	160	weld	ported	scx_weld_features::bead::bead	MEASURED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
-solidcore::blend::weld_bead::Frame::sweep	solidcore	blend/weld_bead.rs	575	33	weld	ported	scx_weld_features::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
-solidcore::blend::weld_bead::Frame::define_bead_face	solidcore	blend/weld_bead.rs	617	44	weld	ported	scx_weld_features::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
-solidcore::blend::weld_bead::beads_apart	solidcore	blend/weld_bead.rs	691	60	weld	ported	scx_weld_features::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
+solidcore::blend::weld_bead::not_built	solidcore	blend/weld_bead.rs	69	5	weld	ported	scx_weld::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
+solidcore::blend::weld_bead::toes_on_faces	solidcore	blend/weld_bead.rs	95	62	weld	ported	scx_weld::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
+solidcore::blend::weld_bead::toe_on_face	solidcore	blend/weld_bead.rs	167	34	weld	ported	scx_weld::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
+solidcore::blend::weld_bead::dropped	solidcore	blend/weld_bead.rs	208	18	weld	ported	scx_weld::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
+solidcore::blend::weld_bead::face_holds	solidcore	blend/weld_bead.rs	238	27	weld	ported	scx_weld::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
+solidcore::blend::weld_bead::boundary_holds	solidcore	blend/weld_bead.rs	281	96	weld	ported	scx_weld::bead::bead	MEASURED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
+solidcore::blend::weld_bead::frame	solidcore	blend/weld_bead.rs	411	160	weld	ported	scx_weld::bead::bead	MEASURED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
+solidcore::blend::weld_bead::Frame::sweep	solidcore	blend/weld_bead.rs	575	33	weld	ported	scx_weld::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
+solidcore::blend::weld_bead::Frame::define_bead_face	solidcore	blend/weld_bead.rs	617	44	weld	ported	scx_weld::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
+solidcore::blend::weld_bead::beads_apart	solidcore	blend/weld_bead.rs	691	60	weld	ported	scx_weld::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
 solidcore::blend::weld_bead::span_lengths	solidcore	blend/weld_bead.rs	761	15	weld	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::boolean::apart::union_if_apart	solidcore	boolean/apart.rs	79	11	boolean	replaced	scx pairs::face_pairs prunes by box: operands apart make no face pairs, so no stage 2-5 work; the union is the operands side by side through the one build path	MEASURED	PI3	apart union is a speed shortcut; scx has no separate path. Open: cost of the classify and build tail on apart operands vs the pin shortcut
 solidcore::boolean::apart::proved_apart	solidcore	boolean/apart.rs	96	28	boolean	replaced	scx pairs::face_pairs prunes by box: operands apart make no face pairs, so no stage 2-5 work; the union is the operands side by side through the one build path	MEASURED	PI3	apart union is a speed shortcut; scx has no separate path. Open: cost of the classify and build tail on apart operands vs the pin shortcut
@@ -25810,8 +25810,8 @@ solidcore::teeth::straight::serration_play	solidcore	teeth/straight.rs	1223	4	te
 solidcore::teeth::straight::serration_play_typed	solidcore	teeth/straight.rs	1229	4	teeth	ported	scx_teeth::straight::Profile::outline	JUDGED	PI-teeth	straight-sided splines and serrations: scx straight Profile
 solidcore::teeth::in_range	solidcore	teeth.rs	131	17	teeth	replaced	scx_teeth::pair::Pair::through	JUDGED	PI-teeth	teeth module entry
 solidcore::teeth::zero_up_to	solidcore	teeth.rs	151	12	teeth	replaced	scx_teeth::pair::Pair::through	JUDGED	PI-teeth	teeth module entry
-solidcore::weld_symbol::weld_contour_mark	solidcore	weld_symbol.rs	42	64	weld	ported	scx_weld_features::symbol::contour_mark	JUDGED	PI-misc	weld symbol contour mark and V groove: `scx_weld_features::symbol` (WE3)
-solidcore::weld_symbol::v_groove_height	solidcore	weld_symbol.rs	111	9	weld	ported	scx_weld_features::symbol::v_groove_height	JUDGED	R8	distinct name in home crate
+solidcore::weld_symbol::weld_contour_mark	solidcore	weld_symbol.rs	42	64	weld	ported	scx_weld::symbol::contour_mark	JUDGED	PI-misc	weld symbol contour mark and V groove: `scx_weld::symbol` (WE3)
+solidcore::weld_symbol::v_groove_height	solidcore	weld_symbol.rs	111	9	weld	ported	scx_weld::symbol::v_groove_height	JUDGED	R8	distinct name in home crate
 solidcore_ops::affine::finite	solidcore-ops	affine.rs	28	3	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::vec3	solidcore-ops	affine.rs	33	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::affine::taken	solidcore-ops	affine.rs	38	3	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
@@ -25853,9 +25853,9 @@ solidcore_ops::axial_section::surface	solidcore-ops	axial_section.rs	81	37	ops	r
 solidcore_ops::axial_section::piece	solidcore-ops	axial_section.rs	119	17	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::axial_section::holds_axis	solidcore-ops	axial_section.rs	142	16	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::axial_section::axial_section	solidcore-ops	axial_section.rs	169	22	ops	ported	scx_surface::axial::axial_section	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::bead::beads	solidcore-ops	bead.rs	59	54	ops	ported	scx_weld_features::beads::beads	JUDGED	PI-ops	beads laid along joints: scx-weld-features beads
-solidcore_ops::bead::on_body	solidcore-ops	bead.rs	115	43	ops	ported	scx_weld_features::beads::beads	JUDGED	PI-ops	beads laid along joints: scx-weld-features beads
-solidcore_ops::bead::refused	solidcore-ops	bead.rs	163	26	ops	ported	scx_weld_features::beads::beads	JUDGED	PI-ops	beads laid along joints: scx-weld-features beads
+solidcore_ops::bead::beads	solidcore-ops	bead.rs	59	54	ops	ported	scx_weld::beads::beads	JUDGED	PI-ops	beads laid along joints: scx-weld beads
+solidcore_ops::bead::on_body	solidcore-ops	bead.rs	115	43	ops	ported	scx_weld::beads::beads	JUDGED	PI-ops	beads laid along joints: scx-weld beads
+solidcore_ops::bead::refused	solidcore-ops	bead.rs	163	26	ops	ported	scx_weld::beads::beads	JUDGED	PI-ops	beads laid along joints: scx-weld beads
 solidcore_ops::blend::exact_round::Input::point	solidcore-ops	blend/exact_round.rs	114	3	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
 solidcore_ops::blend::exact_round::Input::plane	solidcore-ops	blend/exact_round.rs	120	7	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
 solidcore_ops::blend::exact_round::Input::faces_of	solidcore-ops	blend/exact_round.rs	128	6	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
@@ -27405,11 +27405,11 @@ ssi::trace2d::Emit::orient	ssi	trace2d.rs	2218	27	ssi	ported	scx_ssi::general::z
 ssi::Error::code	ssi	lib.rs	81	9	ssi	replaced		JUDGED	PI-ssi	crate root
 ssi::<Error as Display>::fmt	ssi	lib.rs	93	15	ssi	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
 solidcore_tess::curve::curve_points	solidcore-tess	curve.rs	24	31	tess	ported	scx_tess::edge::sample_edge_for	JUDGED	PI-misc	points of a curve over an interval at a mesh tolerance by the edge sampling rules: `sample_edge`
-solidcore_tess::hash::<BitsHasher as Hasher>::finish	solidcore-tess	hash.rs	22	8	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
-solidcore_tess::hash::<BitsHasher as Hasher>::write	solidcore-tess	hash.rs	30	9	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
-solidcore_tess::hash::<BitsHasher as Hasher>::write_u64	solidcore-tess	hash.rs	39	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
-solidcore_tess::hash::<BitsHasher as Hasher>::write_u32	solidcore-tess	hash.rs	42	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
-solidcore_tess::hash::<BitsHasher as Hasher>::write_usize	solidcore-tess	hash.rs	45	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
+solidcore_tess::hash::<BitsHasher as Hasher>::finish	solidcore-tess	hash.rs	22	8	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
+solidcore_tess::hash::<BitsHasher as Hasher>::write	solidcore-tess	hash.rs	30	9	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
+solidcore_tess::hash::<BitsHasher as Hasher>::write_u64	solidcore-tess	hash.rs	39	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
+solidcore_tess::hash::<BitsHasher as Hasher>::write_u32	solidcore-tess	hash.rs	42	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
+solidcore_tess::hash::<BitsHasher as Hasher>::write_usize	solidcore-tess	hash.rs	45	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::iso::isoparms	solidcore-tess	iso.rs	45	85	tess	not-ported	PT28	JUDGED	R10	
 solidcore_tess::iso::copies	solidcore-tess	iso.rs	133	18	tess	not-ported	PT28	JUDGED	R10	
 solidcore_tess::iso::Crossing::nodes	solidcore-tess	iso.rs	163	6	tess	not-ported	PT28	JUDGED	R10	
@@ -27613,10 +27613,10 @@ solidcore_tess::mesher::plan_pieces	solidcore-tess	mesher/mod.rs	2570	123	tess	n
 solidcore_tess::mesher::graded	solidcore-tess	mesher/mod.rs	2698	53	tess	not-ported	PT3	JUDGED	R10	
 solidcore_tess::mesher::closed_boundary	solidcore-tess	mesher/mod.rs	2761	59	tess	not-ported	PT3	JUDGED	R10	
 solidcore_tess::par::guarded	solidcore-tess	par.rs	20	3	tess	replaced	direct call of `with` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_tess::par::guard	solidcore-tess	par.rs	25	20	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
+solidcore_tess::par::guard	solidcore-tess	par.rs	25	20	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::par::guard::<Depth as Drop>::drop	solidcore-tess	par.rs	28	3	tess	replaced	scx types' own derives and impls (std trait `Drop`)	JUDGED	R2	
-solidcore_tess::par::pool	solidcore-tess	par.rs	52	11	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
-solidcore_tess::par::map	solidcore-tess	par.rs	68	26	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
+solidcore_tess::par::pool	solidcore-tess	par.rs	52	11	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
+solidcore_tess::par::map	solidcore-tess	par.rs	68	26	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::plan::FacePlan::pole	solidcore-tess	plan.rs	36	6	tess	not-ported	PT5	JUDGED	R10	
 solidcore_tess::plan::FacePlan::has_nodes	solidcore-tess	plan.rs	44	3	tess	not-ported	PT5	JUDGED	R10	
 solidcore_tess::plan::TessPlan::nodes	solidcore-tess	plan.rs	79	47	tess	not-ported	PT5	JUDGED	R10	
@@ -27635,9 +27635,9 @@ solidcore_tess::preview::tolerance	solidcore-tess	preview.rs	14	5	tess	not-porte
 solidcore_tess::preview::admit	solidcore-tess	preview.rs	25	7	tess	not-ported	PT5	JUDGED	R10	
 solidcore_tess::preview::charge	solidcore-tess	preview.rs	38	7	tess	not-ported	PT5	JUDGED	R10	
 solidcore_tess::ring::Ring::new	solidcore-tess	ring.rs	12	3	tess	replaced		JUDGED	PI-misc	accessor, setter or constructor: scx fields and constructors (04 §1)
-solidcore_tess::ring::Ring::edges	solidcore-tess	ring.rs	18	6	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
-solidcore_tess::ring::Ring::corners	solidcore-tess	ring.rs	29	8	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
-solidcore_tess::ring::Ring::signed_area	solidcore-tess	ring.rs	41	6	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
+solidcore_tess::ring::Ring::edges	solidcore-tess	ring.rs	18	6	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
+solidcore_tess::ring::Ring::corners	solidcore-tess	ring.rs	29	8	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
+solidcore_tess::ring::Ring::signed_area	solidcore-tess	ring.rs	41	6	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::ring::<Ring as Deref>::deref	solidcore-tess	ring.rs	51	3	tess	replaced	scx types' own derives and impls (std trait `Deref`)	JUDGED	R2	
 solidcore_tess::ring::<Ring as FromIterator>::from_iter	solidcore-tess	ring.rs	57	3	tess	replaced	scx types' own derives and impls (std trait `FromIterator`)	JUDGED	R2	
 solidcore_tess::simplify::nearest::Aabb3::is_empty	solidcore-tess	simplify/nearest.rs	25	3	tess	not-ported	PT42	JUDGED	R10	
@@ -27688,9 +27688,9 @@ solidcore_tess::tolerance::MeshTolerance::display_of	solidcore-tess	tolerance.rs
 solidcore_tess::tolerance::MeshTolerance::export_of	solidcore-tess	tolerance.rs	58	3	tess	not-ported	PT5	JUDGED	R10	
 solidcore_tess::tolerance::MeshTolerance::rules	solidcore-tess	tolerance.rs	63	16	tess	not-ported	PT5	JUDGED	R10	
 solidcore_tess::tolerance::MeshTolerance::key	solidcore-tess	tolerance.rs	82	6	tess	not-ported	PT5	JUDGED	R10	
-solidcore_tess::weld_symbol::invalid	solidcore-tess	weld_symbol.rs	14	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
-solidcore_tess::weld_symbol::weld_contour_mark	solidcore-tess	weld_symbol.rs	24	17	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld_features`
-solidcore_tess::weld_symbol::v_groove_height	solidcore-tess	weld_symbol.rs	45	3	tess	ported	scx_weld_features::symbol::v_groove_height	JUDGED	R8	distinct name elsewhere in scx
+solidcore_tess::weld_symbol::invalid	solidcore-tess	weld_symbol.rs	14	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
+solidcore_tess::weld_symbol::weld_contour_mark	solidcore-tess	weld_symbol.rs	24	17	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
+solidcore_tess::weld_symbol::v_groove_height	solidcore-tess	weld_symbol.rs	45	3	tess	ported	scx_weld::symbol::v_groove_height	JUDGED	R8	distinct name elsewhere in scx
 solidcore_tess::triangulate_planar	solidcore-tess	lib.rs	126	46	tess	ported	scx_tess::spec::TessSpec::new	JUDGED	PI-misc	the mesh path (mesh bodies, export meshes) and crate entry: `TessSpec`, `tessellate`
 solidcore_tess::triangulate_union	solidcore-tess	lib.rs	180	50	tess	ported	scx_tess::spec::TessSpec::new	JUDGED	PI-misc	the mesh path (mesh bodies, export meshes) and crate entry: `TessSpec`, `tessellate`
 solidcore_tess::eval_message	solidcore-tess	lib.rs	232	10	tess	ported	scx_tess::spec::TessSpec::new	JUDGED	PI-misc	the mesh path (mesh bodies, export meshes) and crate entry: `TessSpec`, `tessellate`
@@ -29286,7 +29286,7 @@ solidcore::blend::law_corners::LawCornerPieces::corner_knots	solidcore	blend/law
 solidcore::blend::law_corners::net_joints	solidcore	blend/law_corners.rs	303	13	blend	not-ported	PT200	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
 solidcore::blend::run_out::RunOut::backing_slabs	solidcore	blend/run_out.rs	146	44	blend	ported	scx_blend::plan::plan_run_out	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
 solidcore::blend::run_out::slab_is_prism	solidcore	blend/run_out.rs	200	30	blend	ported	scx_blend::plan::plan_run_out	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
-solidcore::blend::weld_bead::straight	solidcore	blend/weld_bead.rs	604	15	weld	ported	scx_weld_features::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld_features` (WE1)
+solidcore::blend::weld_bead::straight	solidcore	blend/weld_bead.rs	604	15	weld	ported	scx_weld::bead::bead	JUDGED	PI-misc	weld beads as bodies of their own: `scx_weld` (WE1)
 solidcore::boolean::apart::certified_union_box	solidcore	boolean/apart.rs	340	22	boolean	partial	scx_boolean::boolean::boolean	JUDGED	PI-misc	union of solids proved apart, side by side, without intersecting: scx prunes face pairs but still classifies and builds (PI3); the whole-operand shortcut is not twinned
 solidcore::boolean::apart::finish_side_by_side_tail	solidcore	boolean/apart.rs	375	26	boolean	partial	scx_boolean::boolean::boolean	JUDGED	PI-misc	union of solids proved apart, side by side, without intersecting: scx prunes face pairs but still classifies and builds (PI3); the whole-operand shortcut is not twinned
 solidcore::boolean::api_brep::combine_disjoint_breps	solidcore	boolean/api_brep.rs	718	72	boolean	ported	scx_boolean::boolean::boolean	MEASURED	PI-misc	high-level boolean entry points (union, difference, intersection, merge options): `boolean` with `BooleanOp`

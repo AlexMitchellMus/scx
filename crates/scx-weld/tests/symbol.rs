@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `scx_weld_features` weld symbol marks (research 86 WE3). Every expectation is a closed form: the
+//! `scx_weld` weld symbol marks (research 86 WE3). Every expectation is a closed form: the
 //! mark's ends, the arc's radius and sagitta, the groove's equilateral triangle.
 //!
 //! The pin's 8 `weld_symbol/tests.rs` rows as outcomes here:
@@ -26,9 +26,7 @@ use scx_num::fmath::{cos, powi, sin};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_planar::Seg2;
-use scx_weld_features::{
-    Facing, Input, Side, SymbolError, WeldContour, contour_mark, v_groove_height,
-};
+use scx_weld::{Facing, Input, Side, SymbolError, WeldContour, contour_mark, v_groove_height};
 
 const G: f64 = 4.0;
 const CONTOURS: [WeldContour; 3] = [

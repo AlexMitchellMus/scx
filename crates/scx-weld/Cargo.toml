@@ -1,6 +1,6 @@
 # Written for solidcorex.
 [package]
-name = "scx-weld-features"
+name = "scx-weld"
 description = "Weld beads"
 edition.workspace = true
 license.workspace = true
