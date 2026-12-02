@@ -3905,6 +3905,37 @@ corresponds to scx `geom` Crossing (Open).
 
 The Crowded name for the BL14h fallback is a misnomer; the rename in `insert::once` should
 carry the underlying cause. No counts were taken: there is no code change.
+
+## PT40b as built (12-02)
+
+A slow-down found by PT40's cost check: in the 2112-segment profile loop about 46% of scx's instructions were
+`scx_planar::boolean::pieces` merging vertices through `Vertices::of`, which scanned every vertex so far (n^2 distance
+tests). Shared by every region Boolean and `find_profiles`.
+
+- **Change.** Past 64 vertices (`SCAN_LIMIT`) the vertices are also filed in a grid of square cells `2 tol` wide, and a
+  point tests the vertices of the nine cells round its own, taking the lowest number found. The answer is the vertex
+  the scan in order gives: a vertex within `tol` (as `dist` rounds it) is under half a cell away on each axis, and the
+  cell quotient is rounded by under 2^-3 below `GRID_REACH` (2^50 cells). Coordinates past it or not finite, and a zone
+  that is not a positive finite width, stay with the scan (vertices listed apart, always tested). Up to 64 vertices the
+  scan is the old code unchanged.
+- **Same results.** With a temporary assertion that the grid's answer equals the scan's on every call: nextest of
+  scx-planar, scx-sketch, scx-blend and scx-offset (1117 passed) and the fillets and blend_replay progress difftests
+  (count files unchanged) all passed. Without it: scx-planar and scx-sketch 527 passed, clippy --workspace clean.
+- **Cost** (`instructions:u`, one core, start-up subtracted, best of 3, base and branch twice each back to back):
+
+| Case | before | after | change | pin |
+|---|---|---|---|---|
+| 2112-segment loop | 444.1M | 276.9M | -37.7% | 212.4M (was 2.09x, now 1.30x) |
+| wire3d tests, whole binary | 488.3M | 322.4M | -34.0% | |
+| region_boolean tests, whole binary | 2065.5M | 1947.2M | -5.7% | |
+| profiles tests, whole binary (start-up included) | 31.58M | 31.58M | flat | |
+| flat square of line wires (small) | 323.3k | 323.9k | +0.2% | |
+| bent edge crossing its neighbour (region Boolean) | 142.37M | 142.84-142.98M | +0.4% | |
+
+  The last row stayed at +0.6M when a draft of the change had the grid never used (limit set to 10^6), so it is code
+  layout, not the grid.
+- **Open.** The loop's remaining excess over the pin: `boolean::cut` and `cert::exact_pair` (9% each before).
+
 ## PT7b as built (12-02)
 
 Builder PT7b, branch `pt7b`, on PT7's open Cap case
@@ -4128,6 +4159,78 @@ run on and is a follow-up. The three upright-round replay rows #r0.55, #r0.6 and
 the rib (`BL7n: geom_rib_trace`) instead of the corner (`BL10`), still unsupported. The full fillets corpus and
 blend replay land no case worse than main (main's own `blend_crease` pair and 5835 `BL9` Turn are main's); the two
 lifted rows are re-blessed.
+## PT36 as built (12-02)
+
+Row PT36 (plan row BL24): the pin's separated ends (`separate_ends.rs`,
+`separate_ends/corridor.rs`, `separate_ends/selection.rs`, entered by `separated_end_passes`).
+Earlier rows had already built most of it in scx form. BL38b built the classify case
+(`TurnKind::Apart`, `free_cap::two_caps`: six-edge fan, caps proved apart by plane sides, one
+pass with a free cap per round). BL38c built the size limit (`free_cap::two_caps_room`: a
+closed-form k that becomes `TooLarge`). What the pin still did that scx did not:
+
+**Built** (`scx-blend` `free_cap.rs`, `insert.rs`):
+- The least fit across pairs (the pin's `Limited` over all pairs). `insert::refuse_corners`
+  names `TooLarge` with the least fit over every Apart corner of the call, not the first
+  corner's (`insert::apart_fit`, which also takes over the two inline `two_caps_room` arms).
+- The resolution floor (`check_resolution`): a fit at or below the body's resolution is not
+  named.
+- Support stops (`support_stops`, `rotated_support_stops`): `free_cap::runs_on`. A short
+  spoke whose support line runs on collinear past its far vertex is not a bound, so no fit is
+  named. Missing data counts as "runs on" (conservative).
+- The corridor (`check_corridor`): `free_cap::sweep`, tri-state `Clear` / `Obstructed` /
+  `Unproven`.
+  - Each round's sweep is a prism in the affine frame of the cap vertex, the far vertex and
+    the two feet. The faces in its box are tested by their vertex extents in that frame,
+    with the pin's span rules (open along the edge with closed across, or closed along with
+    half-open across).
+  - End faces lying in the end planes at the far vertex or the cap vertex are exempt.
+  - A face that is not a plane, or has a curved edge, makes the sweep Unproven.
+  - `two_caps_room` names a fit only when every sweep is Clear.
+  - `two_caps` refuses the corner when a sweep is Obstructed. This also covers asks that
+    fit, which the pin refuses as well.
+
+**Found on main and now refused.** A chamfer of 4.75 at a post foot whose sweep crosses a
+small boss built a wrong body: volume 13,129.625 against the union's 13,125.625, so the
+boss's overlap was counted twice. `scx_check::contract` and `faces_cross` passed it. It now
+refuses, as the pin does.
+
+**Not ported, by decision.**
+- Envelope disjointness between pairs (`swept_envelope`): scx proves each corner on its own,
+  and the overflow path handles two rounds that meet.
+- The two-pass build with trailing attributes: one pass, as BL38b decided.
+- `has_room`'s exact expansion and `support_limit`'s bisection on f64 bits: the closed-form k
+  is exact for plane-line rounds, and equality builds.
+- `resolved_vertex`: scx is tolerance based and the test harness does not edit records.
+
+**Truths** (`crates/scx-blend/tests/separate_ends.rs`; no corpus case reaches this, so they
+come from the pin's post_foot tests and closed forms):
+- **Through-cut corner.** Round 2 and chamfer 5 at a post foot beside a through cut, in both
+  orders, stop at the cut corner (vertex at height 4+s, distinct upright edges).
+- **Past the rim.** An ask of 6 past a rim of 5 is `TooLarge { fits: 5 }`, and 5 builds to
+  12,900 + 20·area(5).
+- **Boss in the sweep.** A boss across the sweep at asks 4.75 and over refuses, and is never
+  named `TooLarge`. A boss off the sweep gives `TooLarge 5` at 6. Every other ask builds to
+  12,904 + 20·area.
+- **Two corners.** Two corners with rims 5 and 3 name `TooLarge 3` at the second, and 3
+  builds to 15,840 + 40·area(3). A second test stops at both corners in one call.
+- **No opening.** Without an opening the mitre stays: 13,000 + 20·area(1) + the mitre (1/3
+  for the chamfer, 5/3 − π/2 for the round).
+- Here area(s) is (1 − π/4)s² for a round and s²/2 for a chamfer.
+- No test removed. `runs_on` has no test (an untested branch, as in the pin).
+
+**Work counts.** `perf stat -e instructions:u` (core counter), `taskset` one core, `RAYON_NUM_THREADS=1`,
+`--test-threads 1`, release difftest binary, base 8157cf68 against the branch.
+- fillets_corpus_progress: 3,228.291e9 against 3,228.286e9.
+- blend_replay_progress: 122.472e9 against 122.477e9 (+0.004%, noise).
+- Both pass on both binaries, no case is worse, and the count files are unchanged. The new
+  sweep runs only for Apart corners, and no corpus case has one.
+
+**Open.**
+- The corridor over curved faces, trimmed spans and rail ends (the pin's `placed`, `trim`
+  and spline/uv helpers). scx answers such a face Unproven: the round builds and no fit is
+  named. A curved obstruction across a sweep is therefore not refused (ledger rows
+  `not-ported`, PT36).
+- Curved support edges count as "runs on".
 
 ## PT15b as built (12-02)
 

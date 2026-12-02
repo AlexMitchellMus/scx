@@ -1637,25 +1637,23 @@ fn refuse_corners(
     opts: &BlendOptions,
     routes: &[(VertexId, CornerRoute)],
 ) -> Result<(), InsertError> {
+    // two rounds, chords or chamfers that would end apart but for their size (rows BL38c,
+    // PT8): the first such corner refuses naming the least fit over all of them, the pin's
+    // `Limited` across its pairs (row PT36), so the named size clears every corner
+    let apart_fits = || {
+        plan.corners()
+            .iter()
+            .zip(routes)
+            .filter_map(|(c, (v, r))| apart_fit(body, plan, asks, c, *v, r))
+    };
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
+        if apart_fit(body, plan, asks, c, *vertex, route).is_some()
+            && let Some((edge, fits)) = apart_fits().min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            return Err(InsertError::TooLarge { edge, fits });
+        }
         match route {
             CornerRoute::Built(_) => {}
-            // two rounds that would end apart but for their size (row BL38c): a support's
-            // edge ends short of a foot, so the size is named with the largest that builds
-            CornerRoute::ViaSetback {
-                why: SetbackWhy::Crowded,
-                ..
-            } if c.kind() == CornerKind::Turn
-                && let Some((edge, k)) = crate::free_cap::two_caps_room(body, plan, *vertex)
-                && let Some(fits) = corner::planned_of(plan, edge)
-                    .and_then(|p| asks.get(p.ask()))
-                    .and_then(|a| corner::scaled_size(a.size, k)) =>
-            {
-                return Err(InsertError::TooLarge {
-                    edge,
-                    fits: fits.scale().mm(),
-                });
-            }
             CornerRoute::ViaSetback { .. }
                 if matches!(
                     c.kind(),
@@ -1692,21 +1690,6 @@ fn refuse_corners(
                     });
                 }
             }
-            // two chords that would end apart but for their size (rows BL38c, PT8)
-            CornerRoute::Unsupported {
-                event: CornerEvent::Turn(_),
-                ..
-            } if c.others().len() >= 2
-                && let Some((edge, k)) = crate::free_cap::two_caps_room(body, plan, *vertex)
-                && let Some(fits) = corner::planned_of(plan, edge)
-                    .and_then(|p| asks.get(p.ask()))
-                    .and_then(|a| corner::scaled_size(a.size, k)) =>
-            {
-                return Err(InsertError::TooLarge {
-                    edge,
-                    fits: fits.scale().mm(),
-                });
-            }
             CornerRoute::Unsupported { event, .. } => {
                 if matches!(event, CornerEvent::Facet | CornerEvent::Apex)
                     && let Some((edge, fits)) = corner::too_large(body, plan, asks, c, opts)
@@ -1724,6 +1707,41 @@ fn refuse_corners(
         }
     }
     Ok(())
+}
+
+/// The edge and size that fit where the two blends of a crowded turn at `vertex` would end
+/// apart but for their size (rows `BL38c`, `PT8`; [`crate::free_cap::two_caps_room`]): a
+/// Crowded round turn or an unsupported chord turn with two or more other edges.
+fn apart_fit(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    c: &crate::Corner,
+    vertex: VertexId,
+    route: &CornerRoute,
+) -> Option<(EdgeId, f64)> {
+    let crowded = match route {
+        CornerRoute::ViaSetback {
+            why: SetbackWhy::Crowded,
+            ..
+        } => c.kind() == CornerKind::Turn,
+        CornerRoute::Unsupported {
+            event: CornerEvent::Turn(_),
+            ..
+        } => c.others().len() >= 2,
+        _ => false,
+    };
+    if !crowded {
+        return None;
+    }
+    let (edge, k) = crate::free_cap::two_caps_room(body, plan, vertex)?;
+    let fits = corner::planned_of(plan, edge)
+        .and_then(|p| asks.get(p.ask()))
+        .and_then(|a| corner::scaled_size(a.size, k))?;
+    // a fit within the resolution builds nothing the body can hold (the pin's
+    // `check_resolution`): no size is named
+    let fits = fits.scale().mm();
+    (fits > body.resolution().approx().mm()).then_some((edge, fits))
 }
 
 /// Refuses a face end left to the corner step where no corner solve takes it (an unsettled
