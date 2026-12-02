@@ -30,6 +30,8 @@
 //!   cylinder's and tangent to it (Viviani's curve), and two cylinders of unequal radii at
 //!   right angles, internally tangent (the tangent tee): the nodal pairs, two exact rational
 //!   quartic lobes through the node by projection from it (research 74 §82);
+//! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
+//!   the radius (`screw.rs`, row `PF19-a4`);
 //! - every other pair: [`Closed::General`] for now (63 SS2).
 //!
 //! # The plane sections
@@ -111,6 +113,7 @@ mod extruded;
 mod nodal;
 mod overlap;
 mod quadric;
+mod screw;
 mod section;
 mod touch;
 
@@ -237,6 +240,18 @@ pub fn intersect(
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
             section::section(b, be, p, ae, tol, Order::PlaneFirst).map(Intersection::swapped)
+        }
+        (Surface::Procedural(w), Surface::Cylinder(c)) => {
+            match screw::screw_cylinder(w, ae, (b, c), be, tol.mm(), true) {
+                Some(x) => Closed::Solved(x),
+                None => coaxial::coaxial(a, ae, b, be, tol),
+            }
+        }
+        (Surface::Cylinder(c), Surface::Procedural(w)) => {
+            match screw::screw_cylinder(w, be, (a, c), ae, tol.mm(), false) {
+                Some(x) => Closed::Solved(x),
+                None => coaxial::coaxial(a, ae, b, be, tol),
+            }
         }
         _ => coaxial::coaxial(a, ae, b, be, tol),
     }

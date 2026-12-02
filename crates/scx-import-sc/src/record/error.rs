@@ -190,8 +190,16 @@ pub enum RecordCause {
         what: &'static str,
         /// The version found.
         found: u64,
-        /// The version read.
-        expected: u64,
+        /// The oldest version read.
+        oldest: u64,
+        /// The newest version read.
+        newest: u64,
+    },
+    /// A variant the schema names that this reader does not build (a schema-5 offset
+    /// definition). [`ErrorKind::Unsupported`].
+    Unread {
+        /// The variant's name.
+        what: &'static str,
     },
     /// The metadata or runtime disagrees with the body, or a number is outside the range its
     /// meaning gives it (a colour channel past 1, a negative size). [`ErrorKind::Refused`].
@@ -212,7 +220,7 @@ impl RecordCause {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::TooDeep { .. } => ErrorKind::Exhausted,
-            Self::Version { .. } => ErrorKind::Unsupported,
+            Self::Version { .. } | Self::Unread { .. } => ErrorKind::Unsupported,
             Self::WrongType { .. }
             | Self::Missing { .. }
             | Self::Unknown { .. }
@@ -239,6 +247,7 @@ impl RecordCause {
             Self::NonFinite => "non_finite",
             Self::Inconsistent { .. } => "inconsistent",
             Self::Version { .. } => "version",
+            Self::Unread { .. } => "unread",
             Self::TooDeep { .. } => "too_deep",
         }
     }
@@ -264,8 +273,23 @@ impl fmt::Display for RecordCause {
             Self::Version {
                 what,
                 found,
-                expected,
-            } => write!(f, "{what} version {found}, this reader reads {expected}"),
+                oldest,
+                newest,
+            } if oldest == newest => {
+                write!(f, "{what} version {found}, this reader reads {newest}")
+            }
+            Self::Version {
+                what,
+                found,
+                oldest,
+                newest,
+            } => write!(
+                f,
+                "{what} version {found}, this reader reads {oldest} to {newest}"
+            ),
+            Self::Unread { what } => {
+                write!(f, "a {what} definition, which this reader does not build")
+            }
             Self::Inconsistent { what } => f.write_str(what),
             Self::TooDeep { limit } => write!(f, "geometry nests past {limit} levels"),
         }

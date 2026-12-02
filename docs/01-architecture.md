@@ -137,6 +137,7 @@ These are not core.
 | `scx-features` | feature compositions (hole, pocket, pattern, extrude-cut, extrude to next, gear and spline bodies) built from operation calls. It computes no geometry itself | ops crates, fates, teeth |
 | `scx-frames` | structural frame members, gussets, end trims, tube copes, section corners | make |
 | `scx-weld-features` | weld symbols, and bead bodies laid along joints | blend |
+| `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (later tab and slot, other joints) | boolean, make, bodyq, mass, check |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |
@@ -1367,7 +1368,7 @@ early.
 | 8 | Layers 9 and 4: `scx-local`, `scx-mesh`, `scx-taper`; `scx-sheetmetal` (research 78) | each family by outcome, kept-face counts; mesh round trips |
 | 9 | Layer 10: `scx-blend`, the new fillet system only (1.1; research 61 §7). **Gate:** before the app switches, side-channel counts (not committed) of which corner path each of the pin's 326 fillet cases reaches decide the order of the corner work | as above; every corner the old classes took is built (or `Unsupported` by name), none refused; results that move from the pin are checked against the truth |
 | 10 | Layer 11: `scx-offset`; reblend carries the recorded section | as above; a G2 round offset and reblended stays G2 |
-| 11 | Helpers: `scx-fates`, `scx-features`, `scx-frames`, `scx-weld-features`, `scx-cadir`, `scx-import-sc` | every row of 1.3 has a home that passes its tests; the app's design corpus runs on solidcorex |
+| 11 | Helpers: `scx-fates`, `scx-features`, `scx-frames`, `scx-weld-features`, `scx-fabrication`, `scx-cadir`, `scx-import-sc` | every row of 1.3 has a home that passes its tests; the app's design corpus runs on solidcorex |
 | 12 | Cross-platform | `fmath` hashes equal on x86_64, aarch64 and wasm32 |
 | 13 | App switch | in one go, checked against the 1.3 inventory and the 9.4 target |
 

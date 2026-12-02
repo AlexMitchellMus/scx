@@ -39,6 +39,13 @@
 //! fit proved within the aim, [`DeformUnsupported`] names it: the in-volume procedural kind
 //! (PK4) is its answer, not built here.
 
+pub mod morph;
+
+pub use morph::{
+    Carry, Faces, MorphDefect, MorphError, MorphRefusal, Projection, Reference, SurfaceMorph,
+    UvMatch, morph,
+};
+
 use core::fmt;
 use std::sync::Arc;
 

@@ -754,3 +754,29 @@ fn deleting_two_pocket_rounds_when_one_breaks_through_is_never_a_crossed_body() 
         assert_eq!(class(&done.body), Class::Solid);
     }
 }
+
+/// PM1-3b-b (the pin's #23121, `remove_cap_rims`): a round boss whose footprint touches the
+/// block top's rim at one point. Its rim is a closed run of the top's outer loop, not a loop
+/// of its own; taken out, the loop closes through the touching vertex and the top runs on
+/// across the footprint. The block comes back, the side through that vertex left alone.
+#[test]
+fn a_boss_touching_the_rim_deleted_gives_the_block_back() {
+    let block = block_at([0.0; 3], [10.0; 3]);
+    for (r, at) in [(2.0, [8.0, 5.0]), (1.5, [5.0, 1.5])] {
+        let f = Frame::new(
+            Point3::new(at[0], at[1], 10.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let boss = scx_make::cylinder(&f, mm(r), mm(3.0), &doc()).unwrap().body;
+        let body = combine(&block, &boss, BooleanOp::Union);
+        close(vol(&body), 1000.0 + std::f64::consts::PI * r * r * 3.0);
+        let gone = faces_in(
+            &body,
+            ext([at[0] - r, at[1] - r, 10.0], [at[0] + r, at[1] + r, 13.0]),
+        );
+        assert_eq!(gone.len(), 2, "{gone:?}");
+        healed(&body, &gone, 1000.0);
+    }
+}
