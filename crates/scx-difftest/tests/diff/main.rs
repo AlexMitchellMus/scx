@@ -75,6 +75,7 @@ pub mod t_rng;
 pub mod t_seam;
 pub mod t_sheet;
 pub mod t_sketch_replay;
+pub mod t_sketch_wire;
 pub mod t_slice;
 pub mod t_slice7;
 pub mod t_solve;
