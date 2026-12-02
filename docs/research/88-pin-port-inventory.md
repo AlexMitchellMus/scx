@@ -198,3 +198,30 @@ PR1k (two failed Booleans), ME9 (3MF, deferred by ruling G), MA8 (closed 12-01).
 4. **Overlap with plan rows.** BL38 names causes that PT6, PT8, PT11, PT12, PT15 and PT17 split by corpus cause; the coordinator should retire one list.
 5. **Sizes are estimates.** Refusal rows are one method each from the closest built sub-step; PT3 (2,300) and PT38 (2,300) may take two sittings.
 6. **Inventory staleness.** The N and G counts in the notes are the 11-29 inventory's, kept only as a pointer; no row's size or order rests on them.
+
+## PT16 as built (12-02)
+
+Row PT16 (offset, shell and thicken when the topology changes). Spike order, by cases unlocked: the three naming cases (one change, three cases), the rounded-box shell (one case, a closed-form carry), the cone shell broken by a hole (one case, scx-local's replace trace), the frustum-on-ledge shells (three cases, the pin's general offset executive). Built in `scx-offset`, two commits.
+
+**Built.**
+
+- **Named refusals** (`closes.rs`; the pin's `FaceCloses`, #19904, and `PastSide`, #18564, from `k/offset/offset_executive`). Where `offset_faces` refuses with `Unsupported(TopologyChanges)` or a cone past its apex, the pin's two checks are read on the moved closed-form surfaces: a face between two faces whose meridian lines meet inside its band closes (`FaceCloses { face, beside, largest }`), and a moved plane beside an unmoved sphere, a cylinder across it or a torus about its normal that leaves the side's extent is past it (`PastSide { face, side, largest }`). `largest` is how far the move could go, a closed form. The shell and thin routes call the inner `offset_faces_by`, so their own fallbacks are unchanged. New error variants `OffsetError::FaceCloses`, `OffsetError::PastSide` (kind Refused). Cases: cut-ball cap out 25 is `refused:PastSide`; ringed countersink cone -2 and +2 are `refused:FaceCloses`.
+- **Smooth carry** (`smooth.rs`). A body whose faces are all planes, cylinders, cones, spheres or tori, every face asked at one distance and every edge between faces with one tangent plane, is offset whole where the face-by-face join refuses it: each face on its closed-form offset (`offset_over`), its pcurves under the offset's `UvMap` (a line by the matrix; a cylinder's angle line on the rescaled turn), each line edge moved by its constant `d n` and each circle edge regrown about its moved centre, every edge checked at 9 points on both new surfaces to the zone, then the executive's gate. It is the extension of `CO22` (`revolved.rs`) to faces not about one axis. Case: `issue460-rounded-box-r3-shell-in-2-closed` now builds to truth (Steiner volume).
+
+**Decisions (proposed ruling).**
+
+- Naming: port the pin's two checks as given, on the error path only. For: zero added work on built cases, the pin's names and its `largest`. Against: the band check reads only cylinder and cone axes, as the pin's does. Adversarial: countersink-cone-moves-out-3.5 (truth = volume) is not named (still `unsupported:TopologyChanges`), so no truth case is refused by name.
+- Smooth carry instead of the pin's general executive for the rounded box. For: the pin builds the case through its general shell executive (about 31k LOC in area), which is a multi-sitting port; the body here is one smooth closed surface, whose offset keeps the topology by construction, and every piece is a closed form; same precedent and checks as CO22. Against: it departs from the pin's method (stated reason: size, and the closed form is exact); it is not marked Sampled, following CO22, which uses the same sampled edge check. Adversarial: a body with a sharp edge, two distances, an unasked face or a radius that collapses is turned down and keeps the join's refusal (test: rounded box at -3.5 is refused).
+
+**Work counts** (side-channel, uncommitted timing and call counts on the full offset_replay run). Both additions run only when the join has already refused, so every case that built on main does no added work. Smooth carry: 29 calls over offset_replay, all on refusal paths; 28 turned down in 70 ns to 8.7 us, the one carry (issue460) 1.2 ms, budget work 0 (closed forms). Naming: runs once per refused `offset_faces` with TopologyChanges or a cone past its apex.
+
+**Tests.** `tests/offset_closes.rs` (5): ringed countersink -2 names the ring with `largest = 0.01 cos θ`; +2 names the cone with `largest = 2 sin θ`; -0.005 builds; cut ball cap 25 is PastSide with `largest = 20`, 10 builds; the shell keeps its own routes. `tests/offset_smooth.rs` (3): rounded box offset whole at -2 and +2, both joins, keeps face and edge counts and has the Steiner volume of the core grown by 1 and 5; the closed shell by -2 has the wall's volume; -3.5 is refused. Count file `offset_replay_count.txt`: four lines hand-edited (three named refusals, issue460 to truth); `git diff --stat` shows only those.
+
+**Checks.** fmt; clippy -D warnings on scx-offset and scx-difftest; scx-offset nextest 221 passed, 5 skipped; offset_replay count test passes; `xtask sampled-ledger` 9 sites, 47 cases (unchanged, nothing Sampled added).
+
+**Open.**
+
+- `frustum-on-ledge-shell-in-{0.5,1,2}-open-end-and-lid`: TopologyChanges at a vertex where four faces meet; the pin builds them with its general shell executive. Needs the executive's topology-change handling ported (multi-sitting).
+- `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: `Local(Unsupported(Replace(Section{cause: Uncertified})))` from scx-local's replace trace; the general intersection certificate is looser than the approximation. Not investigated.
+- `ringed-countersink-cone-moves-4`: stays `refused:Local.Refused.Replace.ConePastApex`, because the cone offset past its apex fails before the checks; the pin re-anchors the cone (`moved_cone_past_its_apex`) and then names it.
+- The smooth carry handles line and circle edges only; an ellipse or NURBS edge between tangent faces is turned down.
