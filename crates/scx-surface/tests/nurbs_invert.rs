@@ -6,7 +6,8 @@
 //! - on an unclamped B-spline, the same;
 //! - on exact rational NURBS of a sphere, a torus and a cylinder, the distance is the
 //!   analytic one, also for a query at the sphere's centre, where every point is nearest;
-//! - every patch of the face is charged, so a big face is never searched for free;
+//! - the charge counts the patches a query reaches, far fewer than a big face has, and on
+//!   a face of 16384 patches the distance is the closed form's;
 //! - the budget and the stop flag end the search with errors, and a search that finishes
 //!   returns the same bits under any budget that lets it and any warm start's place;
 //! - many points through [`Surface::distances_within`]: each entry past `within` exactly
@@ -375,23 +376,59 @@ fn many_spans(m: usize) -> NurbsSurface<3> {
 }
 
 #[test]
-fn the_charge_counts_every_patch_of_the_face() {
-    // Each query builds a piece for every Bezier patch of the face before it searches, so
-    // even a query warm-started at its own foot is charged at least the patch count; a big
-    // face cannot be searched for free.
+fn the_charge_counts_the_patches_a_query_reaches() {
+    // The search walks the surface's patch tree and builds only the patches near the query
+    // (research 88 PF33): a query near a face of 900 patches is charged less than one
+    // unit a patch, and one unit less than its work does not finish.
     let m = 30;
     let n = many_spans(m);
-    let p = Point3::new(0.4, 0.6, 0.3);
+    let p = Point3::new(0.4, 0.6, 0.08);
     let (foot, _) = solve(&n, p, None);
     let (again, used) = solve(&n, p, Some(foot.at));
     assert_eq!(again.at, foot.at);
-    assert!(used >= (m * m) as u64, "{used}");
+    assert!(0 < used && used < (m * m / 2) as u64, "{used}");
     let s = Surface::from(n);
     let mut b = Budget::new(used - 1);
     assert!(matches!(
         s.invert(p, Some(foot.at), None, &mut b, &Stop::new()),
         Err(SurfaceError::Exhausted(_))
     ));
+}
+
+#[test]
+fn on_a_flat_face_of_16384_patches_the_distance_is_the_height() {
+    // A bicubic of 128 x 128 spans whose net lies in z = 0: the plane, over a curved
+    // parametrisation of the unit square. Over the square the nearest distance is the
+    // query's height; past its corner, the distance to the corner.
+    let m = 128;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..m).map(|i| i as f64));
+    knots.extend([m as f64; 4]);
+    let k = m + 3;
+    let mut points = Vec::with_capacity(k * k);
+    for i in 0..k {
+        for j in 0..k {
+            points.push([i as f64 / (k - 1) as f64, j as f64 / (k - 1) as f64, 0.0]);
+        }
+    }
+    let n = build((3, 3), knots.clone(), knots, points, None);
+    for (x, y, z) in [
+        (0.31, 0.77, 0.25),
+        (0.5, 0.5, -1e-3),
+        (0.999, 0.001, 2.0),
+        (0.123, 0.876, 0.0),
+    ] {
+        let (f, used) = solve(&n, Point3::new(x, y, z), None);
+        assert!((f.distance - z.abs()).abs() <= 1e-12, "{x} {y} {z}: {f:?}");
+        assert!(
+            (f.point.x - x).abs() < 1e-9 && (f.point.y - y).abs() < 1e-9,
+            "{f:?}"
+        );
+        assert!(used < 2000, "{used}");
+    }
+    let (f, _) = solve(&n, Point3::new(1.3, 1.4, 1.2), None);
+    let want = (0.3_f64 * 0.3 + 0.4 * 0.4 + 1.2 * 1.2).sqrt();
+    assert!((f.distance - want).abs() <= 1e-12, "{f:?}");
 }
 
 #[test]

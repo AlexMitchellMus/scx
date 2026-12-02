@@ -30,19 +30,22 @@ pub struct SpanBox<const D: usize> {
 }
 
 impl<const D: usize> SpanBox<D> {
-    const EMPTY: Self = Self {
+    /// The empty box: least above greatest on every axis.
+    pub const EMPTY: Self = Self {
         lo: [f64::INFINITY; D],
         hi: [f64::NEG_INFINITY; D],
     };
 
-    fn add_point(&mut self, p: &[f64; D]) {
+    /// Grows the box to hold `p`.
+    pub fn add_point(&mut self, p: &[f64; D]) {
         for ((l, h), &x) in self.lo.iter_mut().zip(&mut self.hi).zip(p) {
             *l = l.min(x);
             *h = h.max(x);
         }
     }
 
-    fn join(&mut self, other: &Self) {
+    /// Grows the box to hold `other`.
+    pub fn join(&mut self, other: &Self) {
         for ((l, h), (&ol, &oh)) in self
             .lo
             .iter_mut()

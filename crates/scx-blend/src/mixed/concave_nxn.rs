@@ -46,17 +46,31 @@
 //! is tangent by construction, so no record is Sampled. Its interior is not the pin's: the
 //! volumes are judged against the pin's at its mass record's accuracy.
 //!
+//! **Past the corner (`PT67h`).** Where a round's rail leaves its face past `V` (an
+//! [`Overflow::Leaves`](crate::Overflow) whose window starts at `V`, accepted by
+//! `overflow::past_nxn`: the corner's face cuts the rail off before it), the face is the
+//! pin's `corner_blend_4` fill instead: `K`'s side the line between its ends in `K`'s
+//! parameters (the pin's plane cut), each side's cross tangent the pin's tangent field
+//! (`SmTangentField`, the neighbours' end derivatives blended by `0.5 + 0.5 cos(pi t)` and
+//! projected into the side's support's tangent plane, fitted as a cubic Hermite spline) and
+//! the twists the mean of the two fields' (`sm_CreateCoonsSrf`, [`algebra::coons_mean`]).
+//! WR-547 and WR-613 do not run. That face is tangent to the rounds only to the fields' fit,
+//! so its ribs are Sampled ([`Owed::MixedCorner`]). The exact face misses the pin's volume
+//! there (`box_diff_cyl` r1.0, `6.6e-4`); this one is within `2.4e-5`.
+//!
 //! A shape outside this (other than three rounds, a non-plane `T`, `A` or `B` not a
 //! cylinder, a rail that is not a line or a circle) is refused by name.
 
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::{Surface, pcurve_of};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Surface, TangentField, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep, Side, Srf, TwistTerm};
 use super::round::{round_patch, to_curve, u_of};
@@ -288,8 +302,17 @@ pub(crate) fn corner(
     let (srf_a, ua, _) = patch_of(ea, fa, ta)?;
     let (srf_b, ub, _) = patch_of(eb, fb, tb)?;
     // K's side leaves each end in the direction whose twist agrees with the neighbour's
-    let s0 = slope(&srf_k, [uk0, 0.0], &srf_b, [ub, 0.0]).map_err(patch)?;
-    let s1 = slope(&srf_k, [uk1, 1.0], &srf_a, [ua, 0.0]).map_err(patch)?;
+    // where a round's rail leaves past `V` (row `PT67h`) the corner is the pin's fill, whose K
+    // side is the line between its ends in K's parameters
+    let pin = crate::overflow::leaves_past(body, plan, v);
+    let (s0, s1) = if pin {
+        (uk1 - uk0, uk1 - uk0)
+    } else {
+        (
+            slope(&srf_k, [uk0, 0.0], &srf_b, [ub, 0.0]).map_err(patch)?,
+            slope(&srf_k, [uk1, 1.0], &srf_a, [ua, 0.0]).map_err(patch)?,
+        )
+    };
     let side_k = image(&srf_k, [uk0, 0.0], [uk1, 1.0], [s0, s1]).map_err(patch)?;
     let side_a = image(&srf_a, [ua, 0.0], [ua, 1.0], [0.0, 0.0]).map_err(patch)?;
     let side_b = image(&srf_b, [ub, 0.0], [ub, 1.0], [0.0, 0.0]).map_err(patch)?;
@@ -315,48 +338,40 @@ pub(crate) fn corner(
             .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
             .fold(0.0, f64::max)
         + fa.distance(tb).max(fb.distance(ta));
-    let mut sides: [Side; 4] = Default::default();
-    for (s, (c, dir)) in sides.iter_mut().zip([
-        side_k.clone(),
-        (conic.clone(), across),
-        side_b.clone(),
-        side_a.clone(),
-    ]) {
-        s.c = c;
-        s.dir = dir;
-        algebra::side_ends(s).map_err(patch)?;
-    }
-    // first order: each ribbon's end = the adjacent side's tangent there
-    for (s, e, from, at) in [
-        (0, 0, 2, 0.0),
-        (0, 1, 3, 0.0),
-        (1, 0, 2, 1.0),
-        (1, 1, 3, 1.0),
-        (2, 0, 0, 0.0),
-        (2, 1, 1, 0.0),
-        (3, 0, 0, 1.0),
-        (3, 1, 1, 1.0),
-    ] {
-        let table = patch(MixedStep::Table);
-        let target =
-            algebra::crv_deriv_at(&sides.get(from).ok_or(table)?.c, at, 1).map_err(patch)?;
-        algebra::first_order(sides.get_mut(s).ok_or(table)?, e, target, size).map_err(patch)?;
-    }
-    let term = |side: usize, e: usize, sign: f64| TwistTerm { side, e, sign };
-    algebra::twists(
-        &mut sides,
-        &[
-            [term(0, 0, 1.0), term(2, 0, -1.0)],
-            [term(0, 1, 1.0), term(3, 0, -1.0)],
-            [term(1, 0, 1.0), term(2, 1, -1.0)],
-            [term(1, 1, 1.0), term(3, 1, -1.0)],
-        ],
-        size,
-        false,
-    )
-    .map_err(patch)?;
-    let [s0, s1, s2, s3] = &sides;
-    let srf = algebra::coons(s0, s1, s2, s3).map_err(patch)?;
+    let srf = if pin {
+        // each side's support and its uv there: the rounds' straight lines, the conic in T's
+        // chart
+        let round = |srf: &Srf| -> Result<Arc<Surface>, MixedStep> {
+            Ok(Arc::new(Surface::Nurbs(Arc::new(algebra::srf_to_bspline(
+                srf,
+            )?))))
+        };
+        let chart = |p: Point3| {
+            let d = p - top_plane.frame().origin();
+            [d.dot(*top_plane.frame().x()), d.dot(*top_plane.frame().y())]
+        };
+        let on = [
+            (
+                round(&srf_k).map_err(patch)?,
+                uv_curve(&[[uk0, 0.0], [uk1, 1.0]]),
+            ),
+            (
+                Arc::new(Surface::Plane(*top_plane)),
+                uv_curve(&[chart(tb), chart(x), chart(ta)]),
+            ),
+            (
+                round(&srf_b).map_err(patch)?,
+                uv_curve(&[[ub, 0.0], [ub, 1.0]]),
+            ),
+            (
+                round(&srf_a).map_err(patch)?,
+                uv_curve(&[[ua, 0.0], [ua, 1.0]]),
+            ),
+        ];
+        pin_fill([&side_k.0, &conic, &side_b.0, &side_a.0], on).map_err(patch)?
+    } else {
+        exact_fill(&side_k, &side_a, &side_b, &conic, &across, size)?
+    };
     let face = Surface::Nurbs(Arc::new(algebra::srf_to_bspline(&srf).map_err(patch)?));
 
     // the rails trimmed to the corner's points
@@ -369,6 +384,19 @@ pub(crate) fn corner(
         } else {
             [(fb_face, fb), (top, tb)]
         }
+    };
+    // the pin's fill is tangent to the rounds only to its fields' fit: its ribs are Sampled
+    // ([`Owed::MixedCorner`]), at the corner's tolerance
+    let sampled = if pin {
+        let acc = Accuracy::new(tolerance).ok_or(CornerError::Patch)?;
+        Some(Arc::new(Recorded {
+            acc,
+            basis: Basis::Sampled {
+                owed: Owed::MixedCorner,
+            },
+        }))
+    } else {
+        None
     };
     let mut ribs = Vec::with_capacity(3);
     for (slot, (i, side)) in [(k, &side_k), (a, &side_a), (b, &side_b)]
@@ -398,7 +426,7 @@ pub(crate) fn corner(
                     over: unit,
                     on_blend,
                     on_face: None,
-                    sampled: None,
+                    sampled: sampled.clone(),
                     grown: None,
                 },
             };
@@ -437,6 +465,168 @@ pub(crate) fn corner(
 
 fn x_of(xs: &[At; 3], i: usize) -> Result<At, CornerError> {
     xs.get(i).copied().ok_or(CornerError::Faces)
+}
+
+/// The exact G1 fill (`PT67g'b2`, module docs): the Coons patch of the four sides and their
+/// ribbons, each ribbon meeting the adjacent sides at the corners and the twists agreeing.
+fn exact_fill(
+    side_k: &(Crv, Crv),
+    side_a: &(Crv, Crv),
+    side_b: &(Crv, Crv),
+    conic: &Crv,
+    across: &Crv,
+    size: f64,
+) -> Result<Srf, CornerError> {
+    let mut sides: [Side; 4] = Default::default();
+    for (s, (c, dir)) in sides.iter_mut().zip([
+        side_k.clone(),
+        (conic.clone(), across.clone()),
+        side_b.clone(),
+        side_a.clone(),
+    ]) {
+        s.c = c;
+        s.dir = dir;
+        algebra::side_ends(s).map_err(patch)?;
+    }
+    // first order: each ribbon's end = the adjacent side's tangent there
+    for (s, e, from, at) in [
+        (0, 0, 2, 0.0),
+        (0, 1, 3, 0.0),
+        (1, 0, 2, 1.0),
+        (1, 1, 3, 1.0),
+        (2, 0, 0, 0.0),
+        (2, 1, 1, 0.0),
+        (3, 0, 0, 1.0),
+        (3, 1, 1, 1.0),
+    ] {
+        let table = patch(MixedStep::Table);
+        let target =
+            algebra::crv_deriv_at(&sides.get(from).ok_or(table)?.c, at, 1).map_err(patch)?;
+        algebra::first_order(sides.get_mut(s).ok_or(table)?, e, target, size).map_err(patch)?;
+    }
+    let term = |side: usize, e: usize, sign: f64| TwistTerm { side, e, sign };
+    algebra::twists(
+        &mut sides,
+        &[
+            [term(0, 0, 1.0), term(2, 0, -1.0)],
+            [term(0, 1, 1.0), term(3, 0, -1.0)],
+            [term(1, 0, 1.0), term(2, 1, -1.0)],
+            [term(1, 1, 1.0), term(3, 1, -1.0)],
+        ],
+        size,
+        false,
+    )
+    .map_err(patch)?;
+    let [s0, s1, s2, s3] = &sides;
+    algebra::coons(s0, s1, s2, s3).map_err(patch)
+}
+
+/// Pieces of the cubic Hermite fit of a pin tangent field (`approximate_tangent_field`, which
+/// is adaptive). On `box_diff_cyl` r1.0 the volume moves `1e-6` relative from 4 to 16 pieces
+/// while the cost is five times, so four.
+const FIELD_PIECES: usize = 4;
+
+/// The pin's corner fill (`corner_blend_4` before WR-547 and WR-613): the bicubically blended
+/// Coons patch of the four sides (`v = 0`, `v = 1`, `u = 0`, `u = 1`), each one's cross
+/// tangent the pin's tangent field ([`TangentField`], `SmTangentField`: the two adjacent
+/// sides' end derivatives blended and projected into the side's support's tangent plane),
+/// fitted by its value and exact derivative as [`FIELD_PIECES`] cubic Hermite pieces (the
+/// derivative at a stored end read just inside it, [`TangentField::fit_jet`]), the
+/// corners' twists the mean of the two fields' (`sm_CreateCoonsSrf`). `on` holds each side's
+/// support and the side's uv on it over `[0, 1]`.
+fn pin_fill(sides: [&Crv; 4], on: [(Arc<Surface>, Option<Curve2>); 4]) -> Result<Srf, MixedStep> {
+    let [c0, c1, d0, d1] = sides;
+    // each side's ends' neighbours: the v sides' fields run from d0's to d1's derivative,
+    // the u sides' from c0's to c1's, at the side's own end parameter
+    let ends = [(d0, d1, 0.0), (d0, d1, 1.0), (c0, c1, 0.0), (c0, c1, 1.0)];
+    let unit_over = Extent1d::new(0.0, 1.0).ok_or(MixedStep::Table)?;
+    let mut ribbons = Vec::with_capacity(4);
+    for ((side, (support, uv)), (from, to, at)) in sides.into_iter().zip(on).zip(ends) {
+        let uv = uv.ok_or(MixedStep::Table)?;
+        let field = TangentField::new(uv, unit_over, support, tangent(from, at)?, tangent(to, at)?)
+            .map_err(|_| MixedStep::Table)?;
+        let jet = |t: f64, toward: f64| {
+            field
+                .fit_jet(t, toward)
+                .map_err(|_| MixedStep::SideLeavesTangentPlane)
+        };
+        let mut f = Crv::default();
+        for i in 0..=FIELD_PIECES {
+            f.brk.push(i as f64 / FIELD_PIECES as f64);
+        }
+        for w in f.brk.clone().windows(2) {
+            let &[a, b] = w else { continue };
+            let ((pa, da), (pb, db)) = (jet(a, b)?, jet(b, a)?);
+            let (ma, mb) = (da * (b - a), db * (b - a));
+            f.seg.push(vec![
+                algebra::dir(pa),
+                algebra::dir(pa + ma * (1.0 / 3.0)),
+                algebra::dir(pb - mb * (1.0 / 3.0)),
+                algebra::dir(pb),
+            ]);
+        }
+        // the homogeneous ribbon w F + lambda c, lambda running between the neighbours' end
+        // weight derivatives, its ends the neighbours' homogeneous derivatives, so the patch
+        // takes the sides and stays positive
+        let (h0, h1) = (
+            algebra::crv_deriv_at(from, at, 1)?,
+            algebra::crv_deriv_at(to, at, 1)?,
+        );
+        let w = algebra::map(side, |q| [q[3], 0.0, 0.0, 0.0]);
+        let lambda = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![[h0[3], 0.0, 0.0, 0.0], [h1[3], 0.0, 0.0, 0.0]]],
+        };
+        let mut r = algebra::sum(
+            &algebra::times(&w, &f)?,
+            &algebra::times(&lambda, side)?,
+            1.0,
+            1.0,
+        )?;
+        if let Some(q) = r.seg.first_mut().and_then(|b| b.first_mut()) {
+            *q = h0;
+        }
+        if let Some(q) = r.seg.last_mut().and_then(|b| b.last_mut()) {
+            *q = h1;
+        }
+        ribbons.push(r);
+    }
+    let [r0, r1, r2, r3] = ribbons.as_slice() else {
+        return Err(MixedStep::Table);
+    };
+    algebra::coons_mean([c0, c1, d0, d1], [r0, r1, r2, r3])
+}
+
+/// The Euclidean derivative of a rational curve or surface at the homogeneous point `h`
+/// given its homogeneous derivative `dh`.
+fn euclid(h: algebra::V4, dh: algebra::V4) -> Vec3 {
+    let p = algebra::project(h);
+    Vec3::new(
+        (dh[0] - p.x * dh[3]) / h[3],
+        (dh[1] - p.y * dh[3]) / h[3],
+        (dh[2] - p.z * dh[3]) / h[3],
+    )
+}
+
+/// The Euclidean tangent of `c` at `t`.
+fn tangent(c: &Crv, t: f64) -> Result<Vec3, MixedStep> {
+    Ok(euclid(
+        algebra::eval(c, t)?,
+        algebra::crv_deriv_at(c, t, 1)?,
+    ))
+}
+
+/// The polynomial uv curve over `[0, 1]` with Bezier control points `pts` (`None` for fewer
+/// than two).
+fn uv_curve(pts: &[[f64; 2]]) -> Option<Curve2> {
+    let p = pts.len().checked_sub(1).filter(|&p| p > 0)?;
+    let knots: Vec<f64> = std::iter::repeat_n(0.0, p + 1)
+        .chain(std::iter::repeat_n(1.0, p + 1))
+        .collect();
+    let knots = KnotVector::new(p, knots).ok()?;
+    NurbsCurve::new(knots, pts.to_vec(), None)
+        .ok()
+        .map(|c| Curve2::Nurbs(Arc::new(c)))
 }
 
 /// The crossing of two rails on their shared face nearest `vp`, inside both runs, where one

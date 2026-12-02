@@ -53,7 +53,8 @@ pub use changes::{
 };
 pub use document::Document;
 pub use draft::{
-    Draft, EdgeJoin, FaceMerge, Healed, Left, Refusal, ReverseError, TransformError, Why,
+    Draft, EdgeJoin, FaceMerge, Healed, Left, Refusal, ReverseError, SplitError, TransformError,
+    Why,
 };
 pub use error::{Absent, TableFull};
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
