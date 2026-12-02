@@ -167,7 +167,7 @@
 851-fillet-arc-top-edge-full-wall-height#3 unsupported - pin=built blend_crease
 851-fillet-knife-edge-tip-r2#3 built truth pin=built -
 851-fillet-three-edges-at-knife-edge-arc-corner#3 setback - pin=built NotPlanar
-851-fillet-top-front-and-arc#3 setback - pin=built NotPlanar
+851-fillet-top-front-and-arc#3 built sampled pin=built owed=RibTangentEnd
 851-fillet-top-front-and-front-left-upright#3 built - pin=built -
 851-fillet-top-front-and-upright#3 built sampled pin=built owed=SideFaceTurn
 851-fillet-top-front-then-front-left-upright#3 built truth pin=built -

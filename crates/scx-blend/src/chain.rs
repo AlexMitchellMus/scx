@@ -469,6 +469,30 @@ pub fn sides(
     decide_sides(body, edge, &r, size).map(|(s, _)| s)
 }
 
+/// Whether `edge`'s two faces meet tangentially at its middle, running on into each other
+/// (a smooth seam) or folding back onto each other (a cusp): either way a rail crossing the
+/// edge meets the face across in a double root ([`crate::leave`]'s fence). `size` is as
+/// [`sides`]'.
+///
+/// # Errors
+///
+/// As [`sides`], but [`TraceError::Smooth`] and [`TraceError::Osculating`], which answer.
+pub(crate) fn tangent(
+    body: &Brep,
+    edge: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (_, [a, b]) = curve_of(body, edge)?;
+    let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
+    match decide_sides(body, edge, &r, size) {
+        Ok((_, gap)) => Ok(gap.is_some()),
+        Err(TraceError::Smooth { .. } | TraceError::Osculating { .. }) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 /// Each link's middle reading and, where it reads, the wedge a chamfer along the chain is
 /// measured at (research 80 `BL54a`, the pin's chain wedge). The sizes are turned into
 /// fixed offsets once, at that wedge; on curved faces they then hold only where it was
