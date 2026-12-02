@@ -160,8 +160,25 @@ impl Flats {
     }
 }
 
+/// Whether a corner so routed is one the flattened body may build: sent to the setback as
+/// `NotPlanar` (row `BL60`), or a turn no builder takes on its nets (row `PT8`: chamfers on
+/// NURBS planes whose side rails reach the sharp edge apart, which the plane side-face turn
+/// takes once the faces are on their planes).
+pub(crate) fn flattens(route: &CornerRoute) -> bool {
+    matches!(
+        route,
+        CornerRoute::ViaSetback {
+            why: SetbackWhy::NotPlanar,
+            ..
+        } | CornerRoute::Unsupported {
+            event: crate::CornerEvent::Turn(_),
+            ..
+        }
+    )
+}
+
 /// The NURBS faces, each with its plane, at the corners of `plan` that `routes` send to the
-/// setback as `NotPlanar` where every round at the corner is a line edge between planes once
+/// setback as `NotPlanar` or refuse as a turn ([`flattens`]) where every round at the corner is a line edge between planes once
 /// its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
@@ -181,13 +198,7 @@ pub(crate) fn corner_flats<R>(
     let mut flats = Flats::default();
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
-        if !matches!(
-            route,
-            CornerRoute::ViaSetback {
-                why: SetbackWhy::NotPlanar,
-                ..
-            }
-        ) {
+        if !flattens(route) {
             continue;
         }
         let mut found: Vec<(FaceId, Plane)> = Vec::new();
