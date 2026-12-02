@@ -105,6 +105,8 @@ pub(crate) struct Rules {
     /// The resolution's zone: points closer are one.
     pub(crate) zone: f64,
     angle: Option<f64>,
+    /// The sag below which `angle` does not bind ([`TessSpec::angle_floor`]); `0.0` for none.
+    floor: f64,
     edge: Option<f64>,
 }
 
@@ -172,6 +174,7 @@ impl Rules {
             chord: spec.chord().mm(),
             zone: spec.resolution().zone().mm(),
             angle: spec.angle(),
+            floor: spec.angle_floor().map_or(0.0, Length::mm),
             edge: spec.edge_length().map(Length::mm),
         })
     }
@@ -186,7 +189,12 @@ impl Rules {
             FRAC_PI_2
         };
         let step = step.min(FRAC_PI_2);
-        self.angle.map_or(step, |a| step.min(a))
+        self.angle_at(rho).map_or(step, |a| step.min(a))
+    }
+
+    /// The turning bound at radius `rho`: none where a turn sags no more than the floor.
+    fn angle_at(&self, rho: f64) -> Option<f64> {
+        crate::spec::turn_at(self.angle, self.floor, rho)
     }
 
     /// A round surface's lattice side: [`SIDE`] of the equilateral side whose enclosing
@@ -196,7 +204,7 @@ impl Rules {
         let enclosing = sqrt(c * (2.0 * rho - c));
         let mut s = SIDE * 3f64.sqrt() * enclosing;
         s = s.min(rho * FRAC_PI_4);
-        if let Some(a) = self.angle {
+        if let Some(a) = self.angle_at(rho) {
             s = s.min(SIDE * a * rho);
         }
         if let Some(e) = self.edge {
@@ -254,7 +262,13 @@ impl Rules {
                 if span.is_nan() || span >= PI {
                     return None;
                 }
-                if let Some(a) = self.angle
+                // The widest corner's radius sags the most over the span (no floor: unread).
+                let widest = if self.floor > 0.0 {
+                    at.iter().map(|&(_, rho)| rho).fold(0.0, f64::max)
+                } else {
+                    0.0
+                };
+                if let Some(a) = self.angle_at(widest)
                     && span > a * (1.0 + SLACK)
                 {
                     return None;
@@ -279,7 +293,7 @@ impl Rules {
                 v,
                 pinch,
             } => {
-                if let Some(a) = self.angle
+                if let Some(a) = self.angle_at(rho)
                     && longest > (a * rho) * (a * rho) * (1.0 + SLACK)
                 {
                     return None;

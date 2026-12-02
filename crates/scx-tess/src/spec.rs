@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! [`TessSpec`]: what a tessellation is asked to hold.
 
+use scx_num::fmath::cos;
 use scx_num::units::{Length, Resolution};
 
 use crate::error::{TessError, TessRefusal};
@@ -15,6 +16,11 @@ use crate::error::{TessError, TessRefusal};
 ///   not a target (research 72 §6.2, §12.4 row 6).
 /// - **Angle** (radians). No segment turns its curve's tangent by more, and none is longer
 ///   than the length over which an adjacent face's normal could turn by more.
+/// - **Angle floor** (a sag). The angle binds only where a curve or surface of radius `r`
+///   sags more than the floor over a turn of the angle, `r (1 - cos(angle / 2)) > floor`;
+///   below, the chord alone does: a tiny radius on a large body is not divided into
+///   facets finer than the chord asks for (the pin's display rule, [`crate::MeshTolerance`]).
+///   A NURBS face or edge, with no one radius, keeps the angle everywhere.
 /// - **Edge length.** No segment is longer.
 ///
 /// There is no default: an invalid chord is refused, never replaced (the pin's 0.05 mm).
@@ -23,6 +29,7 @@ pub struct TessSpec {
     chord: Length,
     resolution: Resolution,
     angle: Option<f64>,
+    angle_floor: Option<Length>,
     edge_length: Option<Length>,
 }
 
@@ -39,6 +46,7 @@ impl TessSpec {
                 chord,
                 resolution,
                 angle: None,
+                angle_floor: None,
                 edge_length: None,
             })
         } else {
@@ -59,6 +67,24 @@ impl TessSpec {
             })
         } else {
             Err(TessError::Refused(TessRefusal::Angle { value: radians }))
+        }
+    }
+
+    /// The same, the turning bound binding only where it sags more than `sag`.
+    ///
+    /// # Errors
+    ///
+    /// [`TessRefusal::AngleFloor`] for a sag that is not finite or is negative.
+    pub fn with_angle_floor(self, sag: Length) -> Result<Self, TessError> {
+        if sag.mm().is_finite() && sag.mm() >= 0.0 {
+            Ok(Self {
+                angle_floor: Some(sag),
+                ..self
+            })
+        } else {
+            Err(TessError::Refused(TessRefusal::AngleFloor {
+                value: sag.mm(),
+            }))
         }
     }
 
@@ -99,6 +125,18 @@ impl TessSpec {
         self.angle
     }
 
+    /// The sag below which the turning bound does not bind.
+    #[must_use]
+    pub const fn angle_floor(&self) -> Option<Length> {
+        self.angle_floor
+    }
+
+    /// The turning bound at radius of curvature `rho` (mm): none where a turn of it sags no
+    /// more than the floor.
+    pub(crate) fn angle_at(&self, rho: f64) -> Option<f64> {
+        turn_at(self.angle, self.angle_floor.map_or(0.0, Length::mm), rho)
+    }
+
     /// The longest segment.
     #[must_use]
     pub const fn edge_length(&self) -> Option<Length> {
@@ -116,6 +154,12 @@ impl TessSpec {
             }))
         }
     }
+}
+
+/// `angle` where radius `rho` sags more than `floor` over a turn of it; with no floor
+/// (`0.0`) always `angle`.
+pub(crate) fn turn_at(angle: Option<f64>, floor: f64, rho: f64) -> Option<f64> {
+    angle.filter(|a| floor <= 0.0 || rho * (1.0 - cos(0.5 * a)) > floor)
 }
 
 fn above(l: Length, res: Resolution) -> bool {
