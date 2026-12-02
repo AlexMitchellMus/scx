@@ -2136,12 +2136,21 @@ The block case is 2.3% slower. Its margin `d (1 + sqrt 2)` is smaller than the o
 
 **Truth tests.** `a_kept_nurbs_side_is_continued_by_its_reach_and_the_move`: a block's NURBS side beside a top raised by h = 3 is continued exactly 2h past its box (reach h, shift h), from -6 to 16 (before: -10 to 20). Unit tests: three square planes meet at their corner; planes within the tangent angle do not meet. `a_nurbs_side_is_extended_to_meet_a_raised_top` keeps its volume, and the lowered top still keeps the side's surface.
 
-COUNTS
+**Counts** (instructions:u, release test binaries, before `ca636c0e`, after this branch; 53 tests of `scx-local` `replace` and `move_faces` and `scx-offset` `offset_nurbs`): total +0.01%; every test within 0.1% except:
+
+| test | before | after | change |
+|---|---|---|---|
+| a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain | 4.120 G | 4.239 G | +2.9% |
+| a_nurbs_side_is_extended_to_meet_a_raised_top | 1.458 G | 1.459 G | +0.1% |
+| a_kept_nurbs_side_is_continued_by_its_reach_and_the_move (new) | - | 0.575 G | - |
+
+The first cut was +21% on the top case: every Newton step re-inverted each surface with the certified inversion. The foot now starts from one inversion per edge or vertex, carried across stations, and steps locally on the first jet; the +2.9% left is the reach's sampling itself (the margin's size does not move the count: 2.5 times the margin measured the same).
 
 **Open.**
 - The pin's `PastSide` and `ReachUncertified` refusals for local operations (scx refuses such a move as a gap, not by name).
 - Past the patch the foot stays on its edge and the tangent plane there continues it (first order); the `no_wide` retry (sections cut over the surfaces' own domains when a continued trace is uncertified) stays.
 - A certified bound of the margin, if a caller ever trusts the extension.
+- The top case's +2.9% (the reach's sampling).
 
 ## PT32 as built (12-02)
 
