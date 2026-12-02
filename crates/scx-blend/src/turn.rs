@@ -338,6 +338,7 @@ pub(crate) fn rib_on_net(
         }
     };
     Ok(Rib {
+        grown: None,
         curve: curve.clone(),
         over,
         on_blend,
@@ -431,6 +432,7 @@ pub(crate) fn net_mitre(
                 vertex: v,
                 slot: 0,
                 rib: Rib {
+                    grown: None,
                     curve: curve.clone(),
                     over,
                     on_blend,

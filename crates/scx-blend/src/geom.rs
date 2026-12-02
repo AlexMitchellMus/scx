@@ -264,6 +264,10 @@ pub struct Rib {
     /// The record of a rib built by a ported method not yet certified (row `BL7r`): its
     /// sampled accuracy, Sampled with the proof it owes; `None` for a certified rib.
     pub(crate) sampled: Option<Arc<Recorded>>,
+    /// The box the end face's surface is continued over where the cut ran past the face
+    /// (row `PT10c`): the face takes on the continued surface with this rib (an analytic one
+    /// is its own continuation); `None` for a cut within the face.
+    pub(crate) grown: Option<Extent2d>,
 }
 
 impl Rib {
@@ -435,6 +439,18 @@ pub enum GeomError {
         /// The end face.
         face: FaceId,
     },
+    /// An end face whose cut runs past it (row `PT10c`) has an edge `other` at the round's
+    /// end vertex that a rail end lies past the far end of: re-ended there, the edge would
+    /// run on along the face's continued surface, which is not built. Decided before the
+    /// cut, as insert's re-end would refuse it after.
+    PastFace {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+        /// The end face's edge the rail end lies past.
+        other: EdgeId,
+    },
     /// Where two end faces meet the round (row `BL14h`), their shared edge `other` does not
     /// cross it at one point.
     Crossing {
@@ -593,6 +609,7 @@ impl GeomError {
             Self::NeedsFitter { .. }
             | Self::RibNeedsGeneral { .. }
             | Self::RibTrace { .. }
+            | Self::PastFace { .. }
             | Self::TangentEnd { .. }
             | Self::Crossing { .. }
             | Self::CapShort { .. }
@@ -622,6 +639,7 @@ impl GeomError {
             Self::NeedsFitter { .. } => "geom_needs_fitter",
             Self::RibNeedsGeneral { .. } => "geom_rib_needs_general",
             Self::RibTrace { .. } => "geom_rib_trace",
+            Self::PastFace { .. } => "geom_past_face",
             Self::TangentEnd { .. } => "geom_tangent_end",
             Self::Crossing { .. } => "geom_crossing",
             Self::CapShort { .. } => "geom_cap_short",
@@ -662,6 +680,11 @@ impl fmt::Display for GeomError {
             Self::RibTrace { edge, face, cause } => write!(
                 f,
                 "the round along edge {edge:?} has no traced cut by end face {face:?}: {cause}"
+            ),
+            Self::PastFace { edge, face, other } => write!(
+                f,
+                "a rail end of the round along edge {edge:?} lies past the far end of end \
+                 face {face:?}'s edge {other:?}: the cut past the face is not built"
             ),
             Self::TangentEnd {
                 edge,
@@ -912,6 +935,7 @@ fn seam_ends(ends: [EndAt; 2], seams: [Option<(VertexId, f64)>; 2]) -> [EndAt; 2
 }
 
 /// What one end of a run is, before its rib is built.
+#[derive(Clone, Copy)]
 enum EndAt {
     Join(VertexId, f64),
     Cut(VertexId, FaceId),
@@ -935,6 +959,10 @@ struct Ready {
     along: Extent1d,
     overs: [Extent1d; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
+    /// Which ends the trace may run on past for the net's cut there (row `BL7n-a`): an end
+    /// face's cut at a corner that is no blend of several rounds (the pin's
+    /// `extend_before`/`extend_after`).
+    past: [bool; 2],
 }
 
 /// A run's face (the module docs), made ready, read for a tangent end and built.
@@ -1246,12 +1274,18 @@ fn ready(
     {
         return Err(GeomError::RollingBallLaw { edge: e });
     }
+    let past = [0, 1].map(|end| {
+        let kind = kinds.get(end).copied().flatten();
+        matches!(kind, Some(CornerKind::End(_)))
+            && matches!(ends.get(end), Some(EndAt::Cut(..)))
+    });
     Ok(Ready {
         ends,
         runs,
         along,
         overs: [o0, o1],
         exact,
+        past,
     })
 }
 
@@ -1284,6 +1318,7 @@ fn build(
         along,
         overs,
         exact,
+        past,
         ..
     } = r;
     let ctx = Ctx {
@@ -1302,7 +1337,86 @@ fn build(
     if let Some((round, curves)) = exact {
         return ctx.on_round(round, curves, overs, ends, budget);
     }
-    ctx.on_net(along, overs, ends, budget, stop)
+    let refused = match ctx.on_net(along, overs, ends, budget, stop) {
+        Err(refused @ GeomError::RibNeedsGeneral { .. }) => refused,
+        built => return built,
+    };
+    on_net_past(&ctx, along, overs, ends, past, refused, budget, stop)
+}
+
+/// The net whose cut at an end face the rails' net does not hold (`refused`, its face's
+/// rib needing more of the round than the rails reach), built again over the trace run on
+/// past that end (row `BL7n-a`, [`crate::trace::past_end`]) where `past` allows it there:
+/// the pin traces every such end past its faces and cuts the rib on the wider surface. The
+/// rails keep their runs; only the net's span and the cut's piece of it grow. `refused`
+/// stands where no such end is refused, the trace does not run on, or the wider net does
+/// not land the cut either.
+///
+/// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried. A
+/// [`GeomError::RibTrace`] is the cut's trace left unresolved inside the net, which a
+/// wider net does not answer by itself: on the corpus that retry built no case and cost
+/// one refused case (`4143-fillet-notch-rim-on-bspline-ramp#3`) a second, larger net,
+/// several times the pin's whole run.
+#[allow(clippy::too_many_arguments)]
+fn on_net_past(
+    ctx: &Ctx<'_>,
+    along: Extent1d,
+    overs: [Extent1d; 2],
+    ends: [EndAt; 2],
+    past: [bool; 2],
+    refused: GeomError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BlendFace, GeomError> {
+    let GeomError::RibNeedsGeneral { face, .. } = refused else {
+        return Err(refused);
+    };
+    let at = |end: usize| {
+        past.get(end).copied().unwrap_or(false)
+            && matches!(ends.get(end), Some(EndAt::Cut(_, f)) if *f == face)
+    };
+    let mut run = ctx.run.clone();
+    let mut wide = along;
+    let mut grown = false;
+    for end in (0..2).filter(|&end| at(end)) {
+        let Some(on) =
+            crate::trace::past_end(ctx.body, &run, end, ctx.tol, budget, stop).map_err(
+                |cause| match cause {
+                    crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+                    _ => GeomError::Stopped,
+                },
+            )?
+        else {
+            continue;
+        };
+        let spans = on.spans();
+        let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
+            continue;
+        };
+        let reached = if end == 0 { first.t()[0] } else { last.t()[1] };
+        wide = if end == 0 {
+            Extent1d::new(reached.min(wide.min()), wide.max())
+        } else {
+            Extent1d::new(wide.min(), reached.max(wide.max()))
+        }
+        .unwrap_or(wide);
+        run = on;
+        grown = true;
+    }
+    if !grown {
+        return Err(refused);
+    }
+    let on = Ctx {
+        run: &run,
+        blend: run.blend(),
+        ..*ctx
+    };
+    match on.on_net(wide, overs, ends, budget, stop) {
+        Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => Err(e),
+        // The wider net does not land the cut either: the rails' net's refusal says why.
+        Err(_) => Err(refused),
+        built => built,
+    }
 }
 
 /// Refuses an end where its end face touches a support at the rail's end (row `BL47d`):
@@ -1549,6 +1663,7 @@ impl Ctx<'_> {
                         round_box(&rails).as_ref(),
                         &rails,
                         end,
+                        Some(vertex),
                         f,
                         budget,
                     )?,
@@ -1745,6 +1860,7 @@ impl Ctx<'_> {
         let over = over.ok_or(GeomError::Empty { edge: e })?;
         let on_blend = self.pcurve(&curve, surface, over)?;
         Ok(Rib {
+            grown: None,
             curve,
             over,
             on_blend,
@@ -1754,13 +1870,16 @@ impl Ctx<'_> {
     }
 
     /// The round `surface` over `re` cut by end face `f` at `end`: the piece through both
-    /// rails' ends, between them.
+    /// rails' ends, between them. `vertex`, the round's end vertex, where `f`'s edges there
+    /// are re-ended at the rails' ends ([`Self::reaches_past`]); a spoke end crosses one.
+    #[allow(clippy::too_many_arguments)]
     fn round_cut(
         &self,
         surface: &Surface,
         re: Option<&Extent2d>,
         rails: &[FaceRail; 2],
         end: usize,
+        vertex: Option<VertexId>,
         f: FaceId,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
@@ -1777,6 +1896,7 @@ impl Ctx<'_> {
             f,
             [rail_end(r0, end), rail_end(r1, end)],
             OnFace::Within,
+            vertex,
             budget,
         )
     }
@@ -1803,7 +1923,15 @@ impl Ctx<'_> {
         let e = self.edge();
         let refused = GeomError::RunOut { edge: e, face: f };
         let reach = 4.0 * self.tol + self.run.bound();
-        let full = self.round_cut(surface, round_box(rails).as_ref(), rails, end, f, budget)?;
+        let full = self.round_cut(
+            surface,
+            round_box(rails).as_ref(),
+            rails,
+            end,
+            None,
+            f,
+            budget,
+        )?;
         let re = round_box(rails).ok_or(refused)?;
         let n = self.body.edge(at.across).ok_or(refused)?;
         let scx_brep::EdgeShape::Curve { curve, interval } = n.shape() else {
@@ -1849,6 +1977,7 @@ impl Ctx<'_> {
                 .filter(|x| x.length() > 0.0)
                 .ok_or(refused)?;
             Ok(Rib {
+                grown: None,
                 curve: full.curve().clone(),
                 over,
                 on_blend: self.pcurve(full.curve(), surface, over)?,
@@ -1981,15 +2110,17 @@ impl Ctx<'_> {
             // extends the end face to cover the round (row `BL62`)
             [true, false] => Ok(vec![(
                 f1,
-                self.cut_between(surface, &re, f1, q, OnFace::Extended, budget)?,
+                self.cut_between(surface, &re, f1, q, OnFace::Extended, None, budget)?,
             )]),
             [false, true] => Ok(vec![(
                 f0,
-                self.cut_between(surface, &re, f0, q, OnFace::Extended, budget)?,
+                self.cut_between(surface, &re, f0, q, OnFace::Extended, None, budget)?,
             )]),
             [false, false] => {
-                let a = self.cut_between(surface, &re, f0, [q[0], p], OnFace::Within, budget)?;
-                let b = self.cut_between(surface, &re, f1, [p, q[1]], OnFace::Within, budget)?;
+                let a =
+                    self.cut_between(surface, &re, f0, [q[0], p], OnFace::Within, None, budget)?;
+                let b =
+                    self.cut_between(surface, &re, f1, [p, q[1]], OnFace::Within, None, budget)?;
                 Ok(vec![(f0, a), (f1, b)])
             }
         }
@@ -1998,6 +2129,7 @@ impl Ctx<'_> {
     /// The piece of the round `surface` (over `re`) cut by end face `f` that passes through
     /// both points `p`, over the run between them, with its pcurves on the round and on the
     /// face.
+    #[allow(clippy::too_many_arguments)]
     fn cut_between(
         &self,
         surface: &Surface,
@@ -2005,14 +2137,111 @@ impl Ctx<'_> {
         f: FaceId,
         p: [Point3; 2],
         on: OnFace,
+        at: Option<VertexId>,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
-        match self.cut_through(surface, re, f, p, budget) {
-            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })) => self
-                .marched_rib(surface, re, f, p, on, budget)?
-                .ok_or(refused),
+        let general = GeomError::RibNeedsGeneral {
+            edge: self.edge(),
+            face: f,
+        };
+        let face = self.body.face(f).ok_or(general)?;
+        let raw = face.uv_box().ok_or(general)?;
+        let end = self.end_box(face.surface(), raw, p, self.rib_reach(), budget)?;
+        // a face the cut runs past takes on its continued surface: an edge of it at the
+        // round's end vertex that a rail end lies past the far end of cannot be re-ended
+        // there, which is known before the cut
+        if let Some(v) = at
+            && end.as_ref().is_some_and(|b| b.grown.is_some())
+        {
+            self.reaches_past(f, v, p, budget)?;
+        }
+        // a rail end off a bounded end surface's domain is refused at the cut on its
+        // continuation: the march, on the face's own surface, does not reach it (row `PT10c`)
+        let off = end.as_ref().is_some_and(|b| b.off);
+        match self.cut_through(surface, re, f, p, end, budget) {
+            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
+                if !off =>
+            {
+                self.marched_rib(surface, re, f, p, on, budget)?
+                    .ok_or(refused)
+            }
             found => found,
         }
+    }
+
+    /// How far a rib's end may lie from a rail's end.
+    fn rib_reach(&self) -> f64 {
+        4.0 * self.tol + self.run.bound()
+    }
+
+    /// Refuses as [`GeomError::PastFace`] where end face `f`'s cut runs past it and a rail
+    /// end `p` lies past the far end of an edge of `f` at the round's end vertex `v` (row
+    /// `PT10c`): the edge's re-end at the nearer rail end (insert's, a foot on the edge
+    /// before one past it) would leave it no length, as the pin runs it on along the
+    /// face's continued surface, which is not built.
+    fn reaches_past(
+        &self,
+        f: FaceId,
+        v: VertexId,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<(), GeomError> {
+        let reach = self.rib_reach();
+        let Some(vx) = self.body.vertex(v) else {
+            return Ok(());
+        };
+        for x in vx.edges() {
+            if x.id() == self.edge() || !x.fins().any(|fin| fin.face == f) {
+                continue;
+            }
+            let scx_brep::EdgeShape::Curve { curve, interval } = x.shape() else {
+                continue;
+            };
+            let k = match x.ends() {
+                [a, b] if a == v && b == v => continue,
+                [a, _] if a == v => 0,
+                [_, b] if b == v => 1,
+                _ => continue,
+            };
+            let mut best: Option<(bool, f64, f64)> = None;
+            for &q in &p {
+                let foot = match curve.invert_within(q, None, budget, self.stop) {
+                    Ok(inv) => *inv.foot(),
+                    Err(CurveError::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
+                    Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+                    Err(_) => continue,
+                };
+                let past = !(foot.distance <= reach && interval.contains_value(foot.at, 0.0));
+                if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
+                    best = Some((past, foot.distance, foot.at));
+                }
+            }
+            let Some((_, d, mut s)) = best else { continue };
+            if !(d <= reach) {
+                continue;
+            }
+            let old = if k == 0 {
+                interval.min()
+            } else {
+                interval.max()
+            };
+            if let Some(per) = curve.domain().period() {
+                s += per * ((old - s) / per).round();
+            }
+            let left = if k == 0 {
+                interval.max() - s
+            } else {
+                s - interval.min()
+            };
+            if !(left > 0.0) {
+                return Err(GeomError::PastFace {
+                    edge: self.edge(),
+                    face: f,
+                    other: x.id(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The rib of the round `surface` and end face `f` marched from rail end `p[0]` to
@@ -2083,6 +2312,7 @@ impl Ctx<'_> {
                 let [on_blend, on_face] = m.on;
                 let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
                 Ok(Some(Rib {
+                    grown: None,
                     curve: m.curve,
                     over: m.over,
                     on_blend,
@@ -2108,13 +2338,14 @@ impl Ctx<'_> {
     }
 
     /// [`Self::cut_between`] by the certified cut: the closed forms, then the general
-    /// intersector.
+    /// intersector, over the face's box or `end`, the box past it ([`Self::end_box`]).
     fn cut_through(
         &self,
         surface: &Surface,
         re: &Extent2d,
         f: FaceId,
         p: [Point3; 2],
+        end: Option<EndBox>,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
         let e = self.edge();
@@ -2122,8 +2353,23 @@ impl Ctx<'_> {
         let face = self.body.face(f).ok_or(general)?;
         let fs = face.surface();
         let raw = face.uv_box().ok_or(general)?;
+        let reach = self.rib_reach();
+        // a rail end past the face's box: the cut runs on over the surface's continuation
+        // (row `PT10c`)
+        let ext;
+        let (fs, raw, grown) = match end {
+            Some(EndBox {
+                surface,
+                over,
+                grown,
+                ..
+            }) => {
+                ext = surface;
+                (ext.as_ref().unwrap_or(fs), over, grown)
+            }
+            None => (fs, raw, None),
+        };
         let fe = padded(&raw).ok_or(general)?;
-        let reach = 4.0 * self.tol + self.run.bound();
         let pieces = self.cut_pieces(surface, re, f, fs, [&fe, &raw], budget)?;
         for piece in pieces {
             let mut feet = [None; 2];
@@ -2175,9 +2421,114 @@ impl Ctx<'_> {
                 on_blend,
                 on_face: Some(on_face),
                 sampled: None,
+                grown,
             });
         }
         Err(general)
+    }
+
+    /// The box end face `f`'s cut is traced over where a rail end `p` lies past the face's
+    /// uv box `raw` (row `PT10c`): the box grown over both rail ends' feet and padded, with
+    /// a NURBS or procedural surface continued over it ([`scx_surface::extend`], the same
+    /// surface bit for bit on its domain), as the pin cuts a round by its end face's
+    /// extended surface (`fillet_corner/topology/nx1_end.rs`). `None` where both feet lie in
+    /// `raw` (the cut is the face's), or where a rail end is off the surface even so.
+    fn end_box(
+        &self,
+        fs: &Surface,
+        raw: Extent2d,
+        p: [Point3; 2],
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<EndBox>, GeomError> {
+        let off = |cause: SurfaceError| match cause {
+            SurfaceError::Exhausted(x) => Err(GeomError::Exhausted(x)),
+            SurfaceError::Stopped => Err(GeomError::Stopped),
+            _ => Ok(None),
+        };
+        let bounded = matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_));
+        let mut feet = [Point2::new(0.0, 0.0); 2];
+        let mut to = raw;
+        let mut far = false;
+        for (slot, &q) in feet.iter_mut().zip(&p) {
+            let foot = match fs.invert(q, None, None, budget, self.stop) {
+                Ok(i) => i.into_foot(),
+                Err(cause) => return off(cause),
+            };
+            *slot = foot.at;
+            if foot.distance > reach {
+                // off a bounded surface's domain: past it by the distance over its
+                // slower partial there, twice over
+                if !bounded {
+                    return Ok(None);
+                }
+                let jet = fs.jet::<1>(foot.at, [Approach::Above; 2]);
+                let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
+                let slow = len(jet.get(1, 0)).min(len(jet.get(0, 1)));
+                if !(slow > 0.0) {
+                    return Ok(None);
+                }
+                let by = 2.0 * foot.distance / slow;
+                let Some(b) = Extent2d::from_bounds(
+                    foot.at.x - by,
+                    foot.at.y - by,
+                    foot.at.x + by,
+                    foot.at.y + by,
+                ) else {
+                    return Ok(None);
+                };
+                to = to.union(b);
+                far = true;
+            }
+        }
+        let inside = |a: Point2| {
+            let (x, y) = (raw.x_interval(), raw.y_interval());
+            x.min() <= a.x && a.x <= x.max() && y.min() <= a.y && a.y <= y.max()
+        };
+        if !far && feet.iter().all(|&a| inside(a)) {
+            return Ok(None);
+        }
+        // the feet on the continued surface, where a rail end was off the domain
+        let mut on = None;
+        if far {
+            let wide = match scx_surface::extend(fs, to) {
+                Ok(x) => x.surface,
+                Err(cause) => return off(cause),
+            };
+            for (slot, &q) in feet.iter_mut().zip(&p) {
+                let foot = match wide.invert(q, None, Some(&to), budget, self.stop) {
+                    Ok(i) => i.into_foot(),
+                    Err(cause) => return off(cause),
+                };
+                if !(foot.distance <= reach) {
+                    return Ok(None);
+                }
+                *slot = foot.at;
+            }
+            on = Some(wide);
+        }
+        let Some(over) = bounds(&[feet[0], feet[1]])
+            .map(|b| b.union(raw))
+            .and_then(|b| padded(&b))
+        else {
+            return Ok(None);
+        };
+        // the continued surface over the cut's whole box, its closed forms' padding too
+        let Some(grown) = padded(&over) else {
+            return Ok(None);
+        };
+        if bounded {
+            match scx_surface::extend(fs, grown) {
+                Ok(x) => on = Some(x.surface),
+                Err(cause) => return off(cause),
+            }
+        }
+        Ok(Some(EndBox {
+            surface: on,
+            over,
+            grown: Some(grown),
+            off: far,
+        }))
     }
 
     /// The arc of a cut piece between its feet `over` that runs over the round (row `BL41`).
@@ -2468,6 +2819,7 @@ impl Ctx<'_> {
             let row = grid.iso(ParamAxis::U, t).map_err(|_| orient)?;
             let over = Extent1d::new(vmin, vmax).ok_or(orient)?;
             Ok(Rib {
+                grown: None,
                 curve: Curve::Nurbs(Arc::new(row)),
                 over,
                 on_blend: Curve2::Line(
@@ -2511,7 +2863,7 @@ impl Ctx<'_> {
                     } else {
                         // else the net cut by the face, through both rails' ends (row BL7p)
                         let (net, re) = exact_net(&surface).ok_or(general)?;
-                        self.round_cut(&net, Some(&re), &rails, end, f, budget)?
+                        self.round_cut(&net, Some(&re), &rails, end, Some(vertex), f, budget)?
                     };
                     FaceEnd::Cut {
                         vertex,
@@ -2979,6 +3331,19 @@ fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })
+}
+
+/// The box an end face's cut is traced over past the face (row `PT10c`, [`Ctx::end_box`]).
+struct EndBox {
+    /// The face's surface continued over `grown`; `None` for a surface unbounded there.
+    surface: Option<Surface>,
+    /// The box the cut is traced over: the face's, grown over both rail ends' feet, padded.
+    over: Extent2d,
+    /// The box the face's surface was continued over (an analytic one is its own
+    /// continuation), which the face takes on with its rib.
+    grown: Option<Extent2d>,
+    /// A rail end lies off the face's bounded surface's domain.
+    off: bool,
 }
 
 /// Where a net round's marched end rib may run on its end face (row `BL62`).

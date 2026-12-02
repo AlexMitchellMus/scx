@@ -226,6 +226,15 @@ pub enum CornerRoute {
         /// The two blended edges, as the plan lists them.
         edges: [EdgeId; 2],
     },
+    /// Two rounds of opposite convexity and one unblended edge at the vertex: the pin's 3x2
+    /// mixed corner (`fillet_corner::topology::mixed_3x2`, row `PT11e`). One round crosses
+    /// the other's rail on their common face, the other runs on past it to the unblended
+    /// edge's extension, and one plane face through the unblended edge closes the corner
+    /// ([`crate::mixed::three_two`]).
+    ThreeTwo {
+        /// The two blended edges, as the plan lists them.
+        edges: [EdgeId; 2],
+    },
     /// A swept turn asked ([`TurnChoice::Swept`]) where it is not built, by why (row
     /// `PT8b`): refused as [`InsertError::TurnRefused`](crate::InsertError::TurnRefused).
     TurnRefused(SweptRefusal),
@@ -521,6 +530,17 @@ pub fn classify(
             if let Some(edges) = crate::runout::rails_cross(body, plan, v, blended) =>
         {
             CornerRoute::RailsCross { edges }
+        }
+        // two rounds of opposite convexity and one unblended edge (row PT11e): the pin's 3x2
+        // mixed corner, one plane face through the unblended edge
+        // ([`crate::mixed::three_two`])
+        CornerKind::Mixed
+            if corner.others().len() == 1
+                && let [a, b] = *blended
+                && ball_round(plan, asks, a)
+                && ball_round(plan, asks, b) =>
+        {
+            CornerRoute::ThreeTwo { edges: [a, b] }
         }
         // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
@@ -2400,6 +2420,7 @@ pub(crate) fn rib_on(
     res: Resolution,
 ) -> Result<Rib, CornerError> {
     Ok(Rib {
+        grown: None,
         curve: curve.clone(),
         over,
         on_blend: pcurve_of(curve, &f.surface, over, res).map_err(CornerError::Pcurve)?,
@@ -2705,6 +2726,7 @@ fn side_turn(
     let f = face_at(all, deep)?;
     let shared = rib_on(f, &mitre, mitre_over, res)?;
     let cut = Rib {
+        grown: None,
         curve: cut_curve,
         over: cut_over,
         on_blend,
@@ -2992,6 +3014,7 @@ fn chord_side_turn(
     let f = face_at(all, deep)?;
     let shared = rib_on(f, &mitre, mitre_over, res)?;
     let cut = Rib {
+        grown: None,
         curve: cut_curve,
         over: cut_over,
         on_blend,

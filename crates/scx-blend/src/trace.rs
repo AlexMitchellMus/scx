@@ -37,7 +37,9 @@ use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
 
 mod neighbour;
+mod past_end;
 mod roll_on;
+pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
     Crossing, chained as roll_on_chained, next_of as roll_on_next, piece as roll_on_piece,
 };
@@ -141,6 +143,9 @@ pub struct Run {
     closes: [Option<TangentClose>; 2],
     past: [bool; 2],
     sampled: Option<Owed>,
+    /// How far the march may run past each end: the WR-609 reach, an arc's closing
+    /// extension or a law's held span ([`past_end`]).
+    lims: [f64; 2],
 }
 
 impl Run {
@@ -934,6 +939,7 @@ fn run(
                 closes: [None, None],
                 past: [false; 2],
                 sampled: None,
+                lims,
             });
         }
     }
@@ -1241,6 +1247,7 @@ fn march_run(
         closes: [bwd.close, fwd.close],
         past: tracer.past,
         sampled: tracer.sampled,
+        lims,
     })
 }
 
