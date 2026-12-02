@@ -498,3 +498,33 @@ fn a_procedural_operand_is_refused_before_any_work() {
         assert_eq!(budget.used(), 0);
     }
 }
+
+/// A straight cut far longer than the plane face it crosses (`QK3c`, difftest
+/// `sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6`): the flat NURBS side's
+/// branch can be one span with both ends far outside the face, and that span passes
+/// through it. The cut across the face is kept, within the face's `y` range.
+#[test]
+fn a_span_through_the_far_face_with_both_ends_outside_is_kept() {
+    let flat = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let fe = Extent2d::from_bounds(-300.0, -300.0, 300.0, 300.0).unwrap();
+    let n = Surface::Plane(flat).to_nurbs(&fe).unwrap();
+    let wall = Plane::new(frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+    let pair = [
+        (Surface::Nurbs(Arc::new(n)), fe),
+        (
+            Surface::Plane(wall),
+            Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap(),
+        ),
+    ];
+    let t = run(&pair, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(t.branches.len(), 1);
+    let ps = points(&t);
+    assert!(
+        ps.iter()
+            .all(|p| p.x.abs() < 1e-6 && p.z.abs() < 1e-6 && p.y.abs() <= 10.0 + 1e-6)
+    );
+    let (lo, hi) = ps
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
+    assert!(lo < -10.0 + 1e-6 && hi > 10.0 - 1e-6, "{lo} {hi}");
+}

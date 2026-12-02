@@ -896,6 +896,65 @@ fn clamp_to(q: Point2, e: &Extent2d) -> Point2 {
     )
 }
 
+/// The sides of `fe` that `q` lies on, as bits: `u` low, `u` high, `v` low, `v` high.
+fn rim_sides(q: Point2, fe: &Extent2d) -> u8 {
+    u8::from(q.x <= fe.x_min())
+        | (u8::from(q.x >= fe.x_max()) << 1)
+        | (u8::from(q.y <= fe.y_min()) << 2)
+        | (u8::from(q.y >= fe.y_max()) << 3)
+}
+
+/// How many points of a span through the field side's extent are tried for one inside it.
+const CROSS_TRIES: usize = 63;
+
+/// `placed` with an inside vertex added on each span that crosses the field side's extent
+/// between two outside vertices (`QK3c`). Each span was read as changing sides at most
+/// once, so a span whose ends both lie outside was dropped whole, though it may pass
+/// through the extent: on difftest `sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6`
+/// a straight branch of two vertices, far past a plane face on both sides, lost the cut
+/// across it. A span crosses where its ends' feet, clamped to the extent, lie on its rim
+/// with no side in common: the clamped feet's segment then runs through the extent. Its
+/// points are tried at dyadic places, coarsest first, until one is inside; that vertex lies
+/// on the chord, so it keeps the chord's ends' bound plus the sag, as [`Out::clip`]'s
+/// bisection points do, and the runs then clip either side of it as usual. A span with no
+/// inside point found stays dropped, as before. Added work: none on a span with an end
+/// inside or with its ends' feet on one side.
+fn crossed(
+    out: &Out<'_>,
+    placed: Vec<Placed>,
+    sag: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Placed>, SsiError> {
+    let mut result: Vec<Placed> = Vec::with_capacity(placed.len());
+    for v in placed {
+        if let Some(a) = result.last().copied()
+            && !a.inside
+            && !v.inside
+        {
+            let (sa, sv) = (rim_sides(a.q, out.fe), rim_sides(v.q, out.fe));
+            if sa != 0 && sv != 0 && sa & sv == 0 {
+                let err = up(a.err.max(v.err) + sag);
+                for k in 1..=CROSS_TRIES {
+                    // 1/2, 1/4, 3/4, 1/8, ...: the k-th dyadic place, coarsest first.
+                    let level = k.bit_width();
+                    let den = 1_usize << level;
+                    let num = 2 * (k - (den >> 1)) + 1;
+                    #[expect(clippy::cast_precision_loss, reason = "small dyadic places")]
+                    let t = num as f64 / den as f64;
+                    let p = out.place(a.uv + (v.uv - a.uv) * t, err, budget, stop)?;
+                    if p.inside {
+                        result.push(p);
+                        break;
+                    }
+                }
+            }
+        }
+        result.push(v);
+    }
+    Ok(result)
+}
+
 /// A run of placed vertices, how it starts and ends, and whether it closes on itself.
 type Run = (Vec<Placed>, [Cut; 2], bool);
 
@@ -915,6 +974,7 @@ fn runs(
         stop.check()?;
         placed.push(out.place(uv, err, budget, stop)?);
     }
+    let mut placed = crossed(out, placed, chain.sag, budget, stop)?;
     let closed = chain.ends.is_none();
     // A loop with a vertex outside is read from that vertex, as an open chain.
     if closed && let Some(k) = placed.iter().position(|v| !v.inside) {

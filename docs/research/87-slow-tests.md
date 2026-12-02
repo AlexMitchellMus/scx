@@ -972,6 +972,23 @@ below). No bar or tolerance moved.
    body was right; its volume had been unproven, not wrong. Added work: none on a piece
    that halves; the case (177 s in a filtered run) builds `built pin` (was refused).
    Test: `kronrod::a_piece_too_narrow_to_halve_is_taken_whole` (a 1-ulp piece on a jump).
+9. *A span through the far face with both ends outside it is kept* (`scx-ssi`
+   `field.rs`, `crossed`). The output read each span of a traced chain as changing sides
+   of the far face's extent at most once, so a span with both ends outside was dropped
+   whole. On difftest `sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6` the
+   loft's bottom face (operand A face 4) meets the box's side plane `x = 91` (B face 2) in
+   a straight line, one span from `y = -248` to past `y = 210`, both ends outside the
+   plane face's `y` range `[90, 210]`: no branch came back, the neighbouring sections
+   (A4 against B1 and B3) dangled on A's side, the imprint dropped them, A face 4 stayed
+   whole, and classify seeded one component both In and Out (`classify_seeds`). A span
+   whose ends' clamped feet lie on the extent's rim with no side in common now has its
+   points tried at dyadic places (at most 63, coarsest first) for one inside; that vertex
+   keeps the chord's ends' bound plus the sag, as `Out::clip`'s points do, and the run is
+   clipped either side of it. The case, refused `Uncertified` on main, builds `built pin`
+   (volume to 7e-16 of the pin). `BO40a`/`BO40b`'s refit does not touch it (no branch
+   was loose; one was missing). Added work: one inversion per try, on such spans only.
+   Test: `general::tests::a_span_through_the_far_face_with_both_ends_outside_is_kept`
+   (fails without the change: no branch).
 
 **Checks that now read the stated accuracy (tests).**
 
@@ -1009,21 +1026,8 @@ refused joint).
 | `ec3_matrix` pole on a cut rim | 243.90e9 | 67.05e9 | 3.6x fewer |
 | `hole_rim` round on a traced rim | 1072.98e9 | 491.55e9 | passes on both; 2.2x fewer |
 
-**Difftest.** 565 of 566 pass. `crashes/2992-join-disk-and-36-twisted-loft-blades#111`, refused
-`Uncertified` on main and QK3a, builds `built pin` (8 above; `booleans_count.txt` moves it from
+**Difftest.** 566 of 566 pass. `crashes/2992-join-disk-and-36-twisted-loft-blades#111` and
+`sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6`, both refused `Uncertified` on main
+and QK3a, build `built pin` (8 and 9 above; `booleans_count.txt` moves both from
 `unsupported ssi_pair`), and `tessellation/1753-bowl-rim-cut-by-cylinder#6` builds (7 above).
-`booleans_corpus_progress` still lands one case worse than recorded:
-`sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6` (NURBS by plane, refused
-`Uncertified` on main) fails `classify_seeds`.
-
-**Open: 4683.** Every branch it traces now certifies, but the general intersector returns no
-branch for the loft's bottom face (operand A face 4, `z` about -1) against the cutting box's
-side plane `x = 91` (B face 2), where the cut runs from `(91, 90, -0.99997)` to
-`(91, 210, -0.99997)`, both ends on that plane face's rim. The two neighbouring sections
-on A face 4 (against B faces 1 and 3, each ending at that rim) then dangle on A's side, the
-imprint drops them (`imprint.rs`, dangling cuts), A face 4 stays whole, and all of A's
-faces are one component that the sections seed both In and Out. `BO40a`/`BO40b`'s refit
-does not apply: it takes loose branches only, and here none is loose; the missing branch is
-the intersector's. The fix belongs in the general intersector (a branch whose ends are both
-on a rim, where the neighbouring branches end), not in classify.
 
