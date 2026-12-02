@@ -139,7 +139,7 @@
 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 built sampled pin=built owed=RibTrace
 4702-chamfer-slot-wall-edge-on-outer-cylinder#3 built truth pin=built -
 477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3 built truth pin=built -
-4782-fillet-bar-edge-wider-than-both-faces#3 unsupported - pin=built BL16: blend_unrolled Blocked
+4782-fillet-bar-edge-wider-than-both-faces#3 built truth pin=built -
 4782-fillet-end-top-edge-half-the-wall#3 built truth pin=built -
 4782-fillet-full-round-two-end-verticals#3 built truth pin=built -
 4782-fillet-two-end-verticals-past-a-full-round-reduce-fit#3 built truth pin=built -
@@ -150,7 +150,7 @@
 5129-fillet-concave-edge-where-cylinder-meets-block#3 built truth pin=built -
 5157-chamfer-bottom-loop-of-box-with-rounded-corners#3 built truth pin=built -
 5158-fillet-adjacent-plate-edges-as-thick-as-plate#3 built truth pin=built -
-5158-fillet-round-just-past-a-10mm-face#3 unsupported - pin=built BL16: blend_unrolled Blocked
+5158-fillet-round-just-past-a-10mm-face#3 built truth pin=built -
 5181-two-distance-chamfer-runs-past-tapered-sides#3 built truth pin=built -
 5236-fillet-cylinder-end-with-its-own-radius#3 built truth pin=built -
 5300-fillet-tube-rim-as-wide-as-its-wall#3 built truth pin=built -
@@ -286,7 +286,7 @@ report-chamfer-slanted-side-front-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-front-upright-corner#17 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#17 built - pin=built -
-report-chamfer-wider-than-a-round-the-edge-ends-on#5 unsupported - pin=built BL16: blend_unrolled NotPlane
+report-chamfer-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
 report-drafted-peg-front-and-concave-rounds-together-r2#5 unsupported - pin=refused blend_mixed_rounds
 report-drafted-peg-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-bar-top-edge-running-tangent-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
@@ -313,7 +313,7 @@ report-peg-step-front-and-concave-rounds-together-r2#5 unsupported - pin=refused
 report-peg-step-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
 report-round-inside-corner-ending-on-coves#13 built sampled pin=built owed=RibTrace
-report-round-wider-than-a-round-the-edge-ends-on#5 unsupported - pin=built BL16: blend_unrolled NotPlane
+report-round-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 built - pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#25 unsupported - pin=built BL16: blend_unrolled NotLine
 s3267-round-notched-top-loop-auto-turn#2 built truth pin=built -

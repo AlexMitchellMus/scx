@@ -1754,13 +1754,9 @@ fn rolls(
     match plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop) {
         Ok(rolls) => Ok(Some(rolls)),
         // a roll blocked on its face (both rails off, or a new end off the edge it trims)
-        // stays refused: the crease trim's region would run past both faces there, which
-        // it does not certify (5158, 4782)
-        Err(InsertError::Unrolled { why, .. })
-            if !matches!(why, RollWhy::Blocked { .. }) && !why.refuses() =>
-        {
-            Ok(None)
-        }
+        // is the crease trim's too: its region runs off the faces across their cliffs, the
+        // pin's cliff overflow, and the faces it changes are checked (row BL16-rest)
+        Err(InsertError::Unrolled { why, .. }) if !why.refuses() => Ok(None),
         Err(e) => Err(e),
     }
 }
