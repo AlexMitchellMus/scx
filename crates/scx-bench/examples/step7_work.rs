@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! BB1 (75 §8.3, Q4, Q5): the step-7 work tables against the pin, from the outside.
 //!
-//! `cargo run --release -p scx-bench --example step7_work`. Nothing here is a counter in a
+//! `cargo run --release --manifest-path crates/scx-bench/Cargo.toml --example step7_work`. Nothing here is a counter in a
 //! library: scx's own `Report::work` and `Budget::used` are public values, the pin is timed
 //! (its work has no counter and the pin is read-only), and the pin's retries are read from
 //! outside: `union_copies` retried exactly when one plain `boolean` of the same operands

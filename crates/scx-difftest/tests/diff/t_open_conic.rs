@@ -13,7 +13,9 @@
 
 use crate::diff;
 use crate::harness::{Gen, SplitMix64};
-use crate::t_curve::{GoodConic, axes2, axes3, frame2, frame3, sense};
+use crate::t_curve::{GoodConic, frame2, frame3, sense};
+#[cfg(scx_pin_recorder)]
+use crate::t_curve::{axes2, axes3};
 
 use scx_curve::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 use scx_num::units::Length;
@@ -89,6 +91,7 @@ pub mod x {
 }
 
 /// The pin's side.
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::*;
     use solidcore::curve::hyperbola::Hyperbola as PinHyperbola;
@@ -153,31 +156,46 @@ pub mod s {
 
 diff!(
     curve_parabola_point,
+    recorded,
     |c: GoodConic, t: OpenT| x::point(&c, Kind::Parabola, t.0),
     s::point(&c, Kind::Parabola, t.0)
 );
 diff!(
     curve_parabola_jet,
+    recorded,
     |c: GoodConic, t: OpenT| x::jet(&c, Kind::Parabola, t.0),
     s::jet(&c, Kind::Parabola, t.0)
 );
 diff!(
     curve_parabola2_jet,
+    recorded,
     |c: GoodConic, t: OpenT| x::jet2(&c, Kind::Parabola, t.0),
     s::jet2(&c, Kind::Parabola, t.0)
 );
 diff!(
     curve_hyperbola_point,
+    recorded,
     |c: GoodConic, t: OpenT| x::point(&c, Kind::Hyperbola, t.0),
     s::point(&c, Kind::Hyperbola, t.0)
 );
 diff!(
     curve_hyperbola_jet,
+    recorded,
     |c: GoodConic, t: OpenT| x::jet(&c, Kind::Hyperbola, t.0),
     s::jet(&c, Kind::Hyperbola, t.0)
 );
 diff!(
     curve_hyperbola2_jet,
+    recorded,
     |c: GoodConic, t: OpenT| x::jet2(&c, Kind::Hyperbola, t.0),
     s::jet2(&c, Kind::Hyperbola, t.0)
+);
+
+crate::diff_recorder!(
+    curve_parabola_point,
+    curve_parabola_jet,
+    curve_parabola2_jet,
+    curve_hyperbola_point,
+    curve_hyperbola_jet,
+    curve_hyperbola2_jet,
 );

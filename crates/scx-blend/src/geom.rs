@@ -160,9 +160,10 @@ impl BlendFace {
 
     /// What the rails' bounds owe where they are sampled rather than certified: a net far
     /// out whose certificate stopped at the bisection floor (row `MR1z`,
-    /// `Owed::FarNetSpan`), or a run across its face's seam built by the pin's sampled fit
-    /// (research 80 `SE1j`, `Owed::TraceAtSeam`), as the [`Basis::Sampled`] the rails'
-    /// uses record. `None` where certified.
+    /// `Owed::FarNetSpan`), a run across its face's seam built by the pin's sampled fit
+    /// (research 80 `SE1j`, `Owed::TraceAtSeam`), or a run beside a mitre of two net rounds
+    /// built so (row `BL61b`, `Owed::MitreNet`), as the [`Basis::Sampled`] the rails' uses
+    /// record. `None` where certified.
     #[must_use]
     pub const fn sampled(&self) -> Option<Basis> {
         self.sampled
@@ -761,18 +762,21 @@ pub fn faces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<BlendFace>, GeomError> {
-    chain_faces(body, plan, chain, tolerance, fit, budget, stop).map(|(faces, _)| faces)
+    chain_faces(body, plan, chain, tolerance, fit, &[], budget, stop).map(|(faces, _)| faces)
 }
 
 /// [`faces`] with each face's blend: a run's, or a roll-on piece's (row `BL47b`). The pieces
 /// are traced last, once every run's face is built, so a chain refused at one of its own
-/// faces costs no march past its seams.
+/// faces costs no march past its seams. A run of an edge in `mitred` ends at a mitre of two
+/// net rounds (`turn::round_mitre`, row `BL61b`): its net is the pin's sampled fit.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn chain_faces(
     body: &Brep,
     plan: &Plan,
     chain: usize,
     tolerance: Length,
     fit: NetFit,
+    mitred: &[EdgeId],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<BlendFace>, Vec<Blend>), GeomError> {
@@ -801,7 +805,12 @@ pub(crate) fn chain_faces(
         tangent_end(body, run, r, tol, budget, stop)?;
     }
     for (run, r) in runs.iter().zip(ready_all) {
-        out.push(build(body, run, r, tol, fit, res, budget, stop)?);
+        let net = if mitred.contains(&run.edge()) {
+            NetBy::MitreSampled
+        } else {
+            NetBy::Fit
+        };
+        out.push(build(body, run, r, tol, fit, net, res, budget, stop)?);
         blends.push(run.blend().clone());
     }
     for s in planned.seams() {
@@ -925,7 +934,7 @@ fn face(
 ) -> Result<BlendFace, GeomError> {
     let r = ready(body, plan, run, leaves, seams, tol, budget, stop)?;
     tangent_end(body, run, &r, tol, budget, stop)?;
-    build(body, run, r, tol, fit, res, budget, stop)
+    build(body, run, r, tol, fit, NetBy::Fit, res, budget, stop)
 }
 
 /// Whether the run's face is a net (neither a pole's nor an exact round's) and an end of it
@@ -1210,6 +1219,17 @@ fn ready(
     })
 }
 
+/// How a run's net is fitted, where its face is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NetBy {
+    /// Certified to the fit's allowance, or across its face's own seam the pin's sampled
+    /// fit (research 80 `SE1j`).
+    Fit,
+    /// The pin's sampled fit: the run ends at a mitre of two net rounds, whose rib is
+    /// sampled already (`turn::round_mitre`, row `BL61b`, `Owed::MitreNet`).
+    MitreSampled,
+}
+
 /// A ready run's face built: a pole's, an exact round's, else a net.
 #[allow(clippy::too_many_arguments)]
 fn build(
@@ -1218,6 +1238,7 @@ fn build(
     r: Ready,
     tol: f64,
     fit: NetFit,
+    net: NetBy,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -1235,6 +1256,7 @@ fn build(
         blend: run.blend(),
         tol,
         fit,
+        net,
         res,
         stop,
     };
@@ -1299,6 +1321,7 @@ struct Ctx<'a> {
     blend: &'a Blend,
     tol: f64,
     fit: NetFit,
+    net: NetBy,
     res: Resolution,
     stop: &'a Stop,
 }
@@ -2251,8 +2274,9 @@ impl Ctx<'_> {
             }
         });
         let open = open.ok_or(NetError::Refused)?;
-        // across a face's own seam the net is the pin's sampled fit (research 80 `SE1j`)
-        let build = if self.run.at_seam() {
+        // across a face's own seam (research 80 `SE1j`), or beside a mitre of two net
+        // rounds (row `BL61b`), the net is the pin's sampled fit
+        let build = if self.run.at_seam() || self.net == NetBy::MitreSampled {
             Blend::to_nurbs_sampled
         } else {
             Blend::to_nurbs_across
@@ -2296,8 +2320,14 @@ impl Ctx<'_> {
         let (net_bound, sampled) = match (net.sampled(), net_bound) {
             (Some(s), _) => (
                 Some(s),
-                Some(Basis::Sampled {
-                    owed: Owed::TraceAtSeam,
+                Some(if self.run.at_seam() {
+                    Basis::Sampled {
+                        owed: Owed::TraceAtSeam,
+                    }
+                } else {
+                    Basis::Sampled {
+                        owed: Owed::MitreNet,
+                    }
                 }),
             ),
             (None, Some(b)) => (Some(b), None),

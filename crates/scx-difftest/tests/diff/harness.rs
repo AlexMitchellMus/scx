@@ -137,11 +137,15 @@ pub fn thresholds() -> Vec<f64> {
 pub const PIN_UNDEF_DOUBLE: f64 = 1.23456e-61;
 pub const PIN_INFINITE_PARAMETER: f64 = 1234567.0;
 pub const PIN_USE_DEFAULT: f64 = 9876543.21;
+/// The pin's `SM_INFINITE_PARAMETER_SQRT` end marker (`solidcore::math::INFINITE_PARAMETER_SQRT`).
+pub const PIN_INFINITE_PARAMETER_SQRT: f64 = 1111.111;
 #[cfg(scx_pin_recorder)]
 const _: () = assert!(
     PIN_UNDEF_DOUBLE.to_bits() == solidcore::math::UNDEF_DOUBLE.to_bits()
         && PIN_INFINITE_PARAMETER.to_bits() == solidcore::math::INFINITE_PARAMETER.to_bits()
         && PIN_USE_DEFAULT.to_bits() == solidcore::geom::tol::USE_DEFAULT.to_bits()
+        && PIN_INFINITE_PARAMETER_SQRT.to_bits()
+            == solidcore::math::INFINITE_PARAMETER_SQRT.to_bits()
 );
 
 /// Each threshold, and one ulp below and above it (the zone and `EFF_ZERO` with both signs).
@@ -636,9 +640,18 @@ pub trait Bits {
     fn bits(&self, o: &mut Out);
 }
 
+/// A float by its bits, except that every NaN is one NaN (`f64::NAN`): Rust leaves the sign
+/// and payload of a NaN that arithmetic makes unspecified, and they move with codegen (an
+/// incremental build splits codegen units differently and flips the sign of some NaNs:
+/// 87 QK16), so they are no part of any answer.
 impl Bits for f64 {
     fn bits(&self, o: &mut Out) {
-        o.bits.push(Item::F(self.to_bits()));
+        let b = if self.is_nan() {
+            f64::NAN.to_bits()
+        } else {
+            self.to_bits()
+        };
+        o.bits.push(Item::F(b));
     }
 }
 macro_rules! int_bits {
@@ -835,69 +848,6 @@ pub fn run_defect_tol<A: Args, RX: Bits, RS: Bits>(
         name,
         tol,
         Some((defect.reason, &defect.applies, &check)),
-        xf,
-        sf,
-    );
-}
-
-/// [`run_defect`] on shard `index` of `of` of the pool that `seed` names (see
-/// [`run_with_shard`]); [`PinDefect`]'s `check` and `applies` are the whole test's.
-pub fn run_defect_shard<A: Args, RX: Bits, RS: Bits>(
-    name: &str,
-    seed: &str,
-    shard: (usize, usize),
-    defect: &PinDefect<A, RX>,
-    xf: impl Fn(A) -> RX,
-    sf: impl Fn(A) -> RS,
-) {
-    let check = |c: &A, r: &RX, _: &RS, _: &Out| (defect.check)(c, r).map(|()| Verdict::Defect);
-    run_with_shard(
-        name,
-        seed,
-        shard,
-        Tol::DEFAULT,
-        Some((defect.reason, &defect.applies, &check)),
-        xf,
-        sf,
-    );
-}
-
-/// [`run`], with a known defect of the pin judged by an oracle.
-pub fn run_truth<A: Args, RX: Bits, RS: Bits>(
-    name: &str,
-    defect: &TruthDefect<A>,
-    xf: impl Fn(A) -> RX,
-    sf: impl Fn(A) -> RS,
-) {
-    let check = |c: &A, _: &RX, _: &RS, ox: &Out| {
-        let w = (defect.truth)(c);
-        if Tol::DEFAULT.agree(ox, &w) {
-            Ok(Verdict::Defect)
-        } else {
-            Err(format!("the truth is {w:?}"))
-        }
-    };
-    run_with(
-        name,
-        Tol::DEFAULT,
-        Some((defect.reason, &defect.applies, &check)),
-        xf,
-        sf,
-    );
-}
-
-/// [`run`], with a rule of scx that proves where the pin stops.
-pub fn run_better<A: Args, RX: Bits, RS: Bits>(
-    name: &str,
-    better: &Better<A, RX, RS>,
-    xf: impl Fn(A) -> RX,
-    sf: impl Fn(A) -> RS,
-) {
-    let check = |c: &A, rx: &RX, rs: &RS, _: &Out| (better.check)(c, rx, rs);
-    run_with(
-        name,
-        Tol::DEFAULT,
-        Some((better.reason, &Applies::Disagreeing, &check)),
         xf,
         sf,
     );
@@ -1723,15 +1673,16 @@ macro_rules! diff_recorder {
     };
 }
 
-/// `diff!(name, |a: T, ...| body)` runs `body` with `m` naming scx-num's modules and again
-/// with `m` naming solidcore's, on the same inputs; `diff!(name, |...| xbody, sbody)`
-/// takes the two bodies separately (for the signatures that changed);
-/// `diff!(name, pin_defect = f, shard = (i, n, "seed"), |...| body)` judges every `n`-th
-/// input from `i` of the pool the test named `seed` (in this module) draws, so `n` such tests
-/// together judge what one whole test would;
-/// `diff!(name, pin_defect = f, |...| body)` (or `xbody, sbody`) excuses the inputs of the
-/// [`PinDefect`] `f()`; `truth_defect = f` likewise for a [`TruthDefect`], and `better = f`
-/// labels every disagreeing input by the [`Better`] `f()`.
+/// `diff!(name, recorded, |a: T, ...| body)` runs `body` with `m` naming scx's modules and
+/// judges each answer against the pin's recorded one for the same input (the recorder runs
+/// `body` again with `m` naming solidcore's); `|...| xbody, sbody` takes the two bodies
+/// separately (for the signatures that changed);
+/// `shard = (i, n, "seed")` judges every `n`-th input from `i` of the pool the test named
+/// `seed` (in this module) draws, so `n` such tests together judge what one whole test would;
+/// `pin_defect = f` excuses the inputs of the [`PinDefect`] `f()`; `truth_defect = f`
+/// likewise for a [`TruthDefect`], and `better = f` labels every disagreeing input by the
+/// [`Better`] `f()`. The live forms, which built the pin into the test binary, were removed
+/// in 80 QK14.
 #[macro_export]
 macro_rules! diff {
     // Recorded (80 QK11): `diff!(name, recorded[, pin_defect = f | truth_defect = f |
@@ -1833,146 +1784,4 @@ macro_rules! diff {
     (@judge (Defect $d:path)) => { $crate::harness::RecJudge::Defect(&$d()) };
     (@judge (Truth $d:path)) => { $crate::harness::RecJudge::Truth(&$d()) };
     (@judge (Better $d:path)) => { $crate::harness::RecJudge::Better(&$d()) };
-    ($name:ident, better = $d:path, |$($a:ident : $t:ty),*| $body:expr) => {
-        $crate::diff!($name, better = $d, |$($a: $t),*| $body, $body);
-    };
-    ($name:ident, better = $d:path, |$($a:ident : $t:ty),*| $xb:expr, $sb:expr) => {
-        #[test]
-        #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
-        fn $name() {
-            $crate::harness::run_better::<($($t,)*), _, _>(
-                concat!(module_path!(), "::", stringify!($name)),
-                &$d(),
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::x as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $xb
-                },
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::s as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $sb
-                },
-            );
-        }
-    };
-    ($name:ident, truth_defect = $d:path, |$($a:ident : $t:ty),*| $body:expr) => {
-        $crate::diff!($name, truth_defect = $d, |$($a: $t),*| $body, $body);
-    };
-    ($name:ident, truth_defect = $d:path, |$($a:ident : $t:ty),*| $xb:expr, $sb:expr) => {
-        #[test]
-        #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
-        fn $name() {
-            $crate::harness::run_truth::<($($t,)*), _, _>(
-                concat!(module_path!(), "::", stringify!($name)),
-                &$d(),
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::x as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $xb
-                },
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::s as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $sb
-                },
-            );
-        }
-    };
-    ($name:ident, || $body:expr) => {
-        $crate::diff!($name, | | $body, $body);
-    };
-    ($name:ident, || $xb:expr, $sb:expr) => {
-        $crate::diff!($name, | | $xb, $sb);
-    };
-    ($name:ident, |$($a:ident : $t:ty),*| $body:expr) => {
-        $crate::diff!($name, |$($a: $t),*| $body, $body);
-    };
-    ($name:ident, pin_defect = $d:path, |$($a:ident : $t:ty),*| $body:expr) => {
-        $crate::diff!($name, pin_defect = $d, |$($a: $t),*| $body, $body);
-    };
-    ($name:ident, pin_defect = $d:path, |$($a:ident : $t:ty),*| $xb:expr, $sb:expr) => {
-        #[test]
-        #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
-        fn $name() {
-            $crate::harness::run_defect::<($($t,)*), _, _>(
-                concat!(module_path!(), "::", stringify!($name)),
-                &$d(),
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::x as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $xb
-                },
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::s as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $sb
-                },
-            );
-        }
-    };
-    ($name:ident, pin_defect = $d:path, shard = ($i:expr, $n:expr, $seed:literal), |$($a:ident : $t:ty),*| $body:expr) => {
-        $crate::diff!($name, pin_defect = $d, shard = ($i, $n, $seed), |$($a: $t),*| $body, $body);
-    };
-    ($name:ident, pin_defect = $d:path, shard = ($i:expr, $n:expr, $seed:literal), |$($a:ident : $t:ty),*| $xb:expr, $sb:expr) => {
-        #[test]
-        #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
-        fn $name() {
-            $crate::harness::run_defect_shard::<($($t,)*), _, _>(
-                concat!(module_path!(), "::", stringify!($name)),
-                concat!(module_path!(), "::", $seed),
-                ($i, $n),
-                &$d(),
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::x as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $xb
-                },
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::s as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $sb
-                },
-            );
-        }
-    };
-    ($name:ident, |$($a:ident : $t:ty),*| $xb:expr, $sb:expr) => {
-        #[test]
-        #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
-        fn $name() {
-            $crate::harness::run::<($($t,)*), _, _>(
-                concat!(module_path!(), "::", stringify!($name)),
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::x as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $xb
-                },
-                |($($a,)*): ($($t,)*)| {
-                    #[allow(unused_imports)]
-                    use $crate::facade::s as m;
-                    #[allow(unused_imports)]
-                    use m::ext::*;
-                    $sb
-                },
-            );
-        }
-    };
 }

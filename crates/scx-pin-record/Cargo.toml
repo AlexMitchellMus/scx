@@ -2,10 +2,10 @@
 [package]
 name = "scx-pin-record"
 description = "The recorder of the pin's answers for scx-difftest: the one place that runs the pinned solidcore for the differential tests, writing the record files they read (80 QK10)"
-edition.workspace = true
-license.workspace = true
-version.workspace = true
-rust-version.workspace = true
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+rust-version = "1.100"
 publish = false
 
 [dev-dependencies]
@@ -82,5 +82,69 @@ solidcore-step = { path = "../../../sc-wt/scx-pin-0cd414fdb7/solidcore/crates/so
 serde_json = { version = "1", features = ["float_roundtrip"] }
 flate2 = "1.1"
 
-[lints]
-workspace = true
+# Its own workspace (80 QK14): it links the pinned solidcore, which the repository's
+# workspace never compiles. Build it by its manifest; `cargo xtask lint` checks that its
+# lints are the repository's.
+[workspace]
+
+# The repository workspace's lints, copied (`[workspace.lints]` in the root `Cargo.toml`).
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "allow"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+or_fun_call = "warn"
+# Research 62 D14: an error stays off the success path's size. Clippy's default threshold
+# (128 bytes); a cause field holding a lower error boxes it.
+result_large_err = "warn"
+float_cmp = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+unreadable_literal = "allow"
+excessive_precision = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+manual_midpoint = "allow"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+assert_is_empty = "allow"
+
+# The repository workspace's dev profile, with this crate unoptimised and the pin optimised.
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.scx-pin-record]
+opt-level = 0
+
+[profile.dev.package.scx-testkit]
+opt-level = 3
+
+[profile.dev.package.scx-mass]
+opt-level = 3
+
+# The pin, built optimised in dev and test builds too: the difftest's time is in its
+# intersectors. Rust never reassociates floats, so optimising changes no result.
+[profile.dev.package.solidcore]
+opt-level = 2
+
+[profile.dev.package.solidcore-record]
+opt-level = 2

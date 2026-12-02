@@ -684,3 +684,386 @@ CPU time (user, one thread, the test binary):
 | t_surface | 0.04 s | 0.01 s |
 | t_curve_surface | 1.79 s | 0.52 s |
 | t_pcurve | 3.10 s | 0.01 s |
+
+## QK16 as built (12-02)
+
+QK16 fixes a red gate. Three recorded checks failed on the gate and passed for the recorder and
+every builder: t_extent `pe_queries` (inputs 128-191), and t_vector `v3_normal_in_plane` (inputs
+2432-2495) and `v3_derivative_of_cross_product`.
+
+**Cause.** Rust leaves unspecified the sign and payload of a NaN that arithmetic makes, and
+they move with codegen. The gate's build is incremental, which splits codegen units differently
+from the recorder's non-incremental build. LLVM then propagates the other NaN operand in some
+operations, so some NaN results flip sign. The harness's fingerprint (`Bits for f64`) hashed raw
+bits, so each 64-input chunk holding such a NaN hashed differently. Three things ruled out other
+causes:
+- the host, libm and the input generator: every host passes with the recorder's build;
+- an incremental build on a builder host reproduces the gate's mismatch counts exactly (64, 1280
+  and 64 inputs, in the same chunks);
+- the scx functions involved (`normal_in_plane`, `derivative_of_cross_product`, the periodic
+  extent's `mid`) are plain arithmetic, with no libm and no data-dependent order.
+
+**Fix (test harness only, no scx path changed).**
+- Every NaN now fingerprints as one NaN (`f64::NAN`'s bits). A NaN's sign and payload are no part
+  of any answer. `Tol::floats_agree` already treated any two NaNs as agreeing.
+- Every other float stays bit-exact, `-0.0` included.
+- The fingerprint lives in the pin-driver region, so the six harness-driven records are
+  re-recorded: controls, t_extent, t_vector, t_interval, t_tol and t_pbox. The records hold no
+  negative or payload NaN any more.
+- No tolerance moved. No input was dropped. No check was loosened beyond NaN sign and payload.
+
+Changed on purpose: the control `the_fingerprint_is_bit_exact` asserted that `NaN` and `-NaN`
+fingerprint differently. It now asserts that they, and a payload NaN, fingerprint alike, as the
+bits of `f64::NAN`, and it still asserts that `0.0` and `-0.0` differ. It guards the fix.
+
+Checks:
+- re-recorded on both builder hosts, and in an incremental build: the records are
+  byte-identical every time;
+- full scx-difftest, both builds, on both builder hosts: see the table;
+- fmt, clippy (-p scx-difftest, all targets, -D warnings) and xtask lint are clean;
+- scx-num is unchanged, so no wasm32 check or dependents' nextest was needed.
+
+A cross-host, cross-build check outside the repo runs the full scx-difftest in both builds on
+any host.
+
+| Run | Build | Result |
+|---|---|---|
+| Builder host A | non-incremental (recorder) | records re-recorded; 566 run, 566 passed, 1 skipped |
+| Builder host A | incremental | records byte-identical; 566 passed |
+| Builder host B | non-incremental | records byte-identical; 566 passed |
+| Builder host B | incremental | records byte-identical; 566 passed |
+| Gate host | incremental (as the gate builds) | 566 passed (before the fix: 3 failed) |
+
+For: one rule, in one place, makes every record independent of codegen. A NaN's bits were
+never an answer. Against: a change in scx that only flips a NaN's sign goes unseen. Adversarial
+check: no scx API documents a NaN's sign, Rust gives no guarantee to honour one, and a
+NaN-versus-number change still fails.
+
+Open:
+- scx returns NaN from these APIs in degenerate cases (a zero normal, an empty extent's `mid`).
+  Typed errors there would be more idiomatic (04 §1). That is a separate scx change with its own
+  work counts.
+- The gate's target builds incrementally and builders' targets don't. Building the gate
+  non-incremental would match the recorder, but the fix above makes the records hold in both.
+
+## QK12b as built (12-02)
+
+**What changed.** These 19 difftest modules no longer call the pin in their regular build:
+t_math, t_rest, t_curve, t_gutil, t_bern, t_nurbs, t_kraw, t_solve, t_open_conic,
+t_nurbs_surface_edit, t_nurbs_surface_eval, t_curve_query, t_pset, t_ode,
+t_nurbs_surface_enclose, t_nurbs_surface, t_hash, t_nurbs_surface_iges and t_rng. main.rs's
+control `a_different_function_is_caught` also no longer calls the pin: its other function
+is `f64::min` now, not the pin's `min2`. Every pin call is now in one of
+two places:
+- a `diff!` pin body;
+- an item gated by `cfg(scx_pin_recorder)`.
+
+Of the 265 tests (258 before; the surface elevate test is now 8 shards), 201 are recorded `diff!`. The other 64 are `holds!` laws, or plain tests
+that need no pin.
+
+**Truths used.**
+- The rng (`rng_sequence`, `rng_default_seed`, `mix_one_word`): SplitMix64's published
+  constants.
+- Binomials and Bernstein values (`bern_binomial*`, `nurbs_binomial`, `nurbs_bernstein`):
+  exact rationals, to A1.2's bound.
+- `max2..min4` and `rad_to_deg`: the documented forms, to the bit.
+- `unit_and_gamma` and `gamma_large`: Higham's gamma.
+- `curve_circle_invert`: the distance from a circle in closed form.
+- `nurbs_elevate_0..7`: the exact elevation of `scx_testkit::nurbs`, on every input. This
+  was a pin defect (`nurbs_elevate`) that judged only the inputs where scx and the pin
+  disagreed; the law (`pin_defects::nurbs_elevate_exact`) keeps its tolerance.
+- `nurbs_surface_elevate_0..7` (one test before, now 8 shards of the same pool; the exact
+  elevation costs about 49 s on one thread): the exact surface elevation, within the old defect's tolerance
+  (`1e-12`, or `1e-11` from degree 9). scx's documented refusals are allowed: unclamped
+  knots along the axis, and a degree past `MAX_DEGREE`.
+- `nurbs_surface_transformed`: the exact affine image of the net, in rationals, rounded
+  once, within `Tol::DEFAULT`.
+- `ode1/2_clean`, `ode1/2_fail`, the quadrature runs and `ode_step`: `odes::pinf`, within
+  `Tol::DEFAULT`. `odes::pinf` is the pin's own integrator source, read by the build
+  script, with `fmath::powf` in its two step factors. It was the truth before only where
+  the platform's `powf` moved the pin's steps; it is now the truth on every input, so
+  `pin_truths::ode_powf` was removed. pinf's errors are a local enum (`pin_err.rs`, below).
+
+**Tried and kept recorded: `nurbs_derivs`.** On every input, the exact-derivative law fails
+on 8 of 4,464 inputs. On those 8, scx agrees with the pin within `Tol::DEFAULT`, but sits
+past `1e-12·10^k` of the exact derivatives. One example: a degree-1 rational curve with
+three knots within 2 ulps, weights near `1e-9`, and `u` among those knots. There, order 1
+is 0.23 from the truth. So `nurbs_derivs` stays a recorded `diff!` with its pin defect.
+Open: whether both kernels pick the wrong span there, or the truth's side convention
+differs.
+
+**The pin's error, locally.** `pin_err.rs` holds a pin-free `PinError`. It carries the
+class, operation and text that the pin's `SolidError` would have; `Display`, `Debug` and the
+facade's `Bits` form match the pin's strings. The pin's error and the mapping onto it are
+gated by `cfg(scx_pin_recorder)`:
+- `From<PinError> for SolidError`;
+- `PinError::to_pin`;
+- `odes::s`, `solvers::s`, and the `Fp::Pin` / `SErr::Pin` arms.
+
+The rest of the change:
+- The injected errors in t_ode, t_solve and t_kraw use `PinError`. t_kraw's two sides name
+  their error type through a `Side` trait.
+- Empty `odes::s` and `solvers::s` stubs, used outside the recorder, keep `facade.rs` (part
+  of the driver hash) unedited.
+- The re-recorded ode and solve records came out byte-identical; kraw's moved only in its
+  rows' spec hashes.
+
+**Tests changed on purpose.**
+- `pin_defects::nurbs_point` and `nurbs_derivs` lose "and no further than the pin's". With
+  no live pin there is nothing to compare; the bound against the truth is the test.
+- `pin_defects::nurbs_surface_elevate`: a refusal on a disagreeing input is now an `Err`.
+  The pin's answer, which once excused it, is no longer called.
+- `t_nurbs_surface_enclose`: the pool is now every generated surface that scx builds.
+  Before, it was those that both kernels built. Where the pin's `is_valid` refuses, the
+  record holds `None` and the truth judges alone. This costs CPU: the module is about 15 s, up from 9.7 s.
+- `ht_voxels` is recorded hash-only (coordinator ruling): there is no independent truth for
+  the voxel order.
+- The bodies that were mapped to the pin's shape (`pin_arc`, `TolR`, the kraw and solver
+  logs) are unchanged; only their pin halves moved behind the cfg.
+
+**Removed on purpose:**
+- `pin_truths::ode_powf`, the TruthDefect wrapper: its truth now judges every input.
+- `pin_defects::nurbs_elevate`: it became the law `nurbs_elevate_exact`.
+
+No test was removed and no tolerance raised.
+
+**Hash-only rows.** A row a Defect or Truth judge accepts stores only a 64-bit hash of the
+pin's answer, and that costs twice:
+- On such a row, an answer within tolerance of the pin's and an answer that differs cannot
+  be told apart: any change of scx's answer reads as differing, and then the judge decides.
+- A hash-only row must be re-recorded whenever scx's answer changes. That is a cost beyond
+  the pin-move rule, which re-records only when the pin moves.
+
+**Cost.** Test CPU in user seconds, test profile, load about 3 on 32 cores, live pin before. The summed wall time went from 119.9 s to 80.2 s. Slower than before: t_nurbs_surface_edit (57.5 s, its exact elevation law, though its wall time fell from 41.6 s to 24.5 s) and t_nurbs_surface_enclose (the widened pool).
+
+| Module | Before | After |
+|---|---|---|
+| t_math | 1.03 | 1.26 |
+| t_rest | 0.52 | 0.87 |
+| t_curve | 0.06 | 0.09 |
+| t_gutil | 0.31 | 0.63 |
+| t_bern | 8.19 | 2.93 |
+| t_nurbs | 276.44 | 211.09 |
+| t_kraw | 0.76 | 0.49 |
+| t_solve | 3.30 | 1.54 |
+| t_open_conic | 0.01 | 0.02 |
+| t_nurbs_surface_edit | 42.28 | 57.47 |
+| t_nurbs_surface_eval | 2.40 | 1.41 |
+| t_curve_query | 0.12 | 0.14 |
+| t_pset | 0.66 | 0.35 |
+| t_ode | 25.80 | 7.35 |
+| t_nurbs_surface_enclose | 9.69 | 15.17 |
+| t_rng | 0.00 | 0.00 |
+| t_nurbs_surface | 0.18 | 0.16 |
+| t_hash | 7.57 | 6.20 |
+| t_nurbs_surface_iges | 0.06 | 0.07 |
+| controls | 0.03 | 0.04 |
+| **total** | **379.41** | **307.28** |
+
+**Records.** Record bytes, 18 files, 6,497,336 in all, re-recorded once after QK16's
+one-NaN fingerprint (driver `27e72b65a5993034`). That re-record shrank t_rest from
+197,547 bytes, t_gutil from 538,985 and t_math from 1,466,620: rows that differed from
+the pin only in a NaN's sign no longer store the full answer.
+
+| Module | Bytes | Module | Bytes |
+|---|---|---|---|
+| t_math | 1,459,854 | t_pset | 277,198 |
+| t_nurbs | 1,077,763 | t_open_conic | 109,814 |
+| t_curve_query | 735,178 | t_rest | 58,523 |
+| t_kraw | 676,235 | t_nurbs_surface | 27,510 |
+| t_nurbs_surface_eval | 616,419 | t_nurbs_surface_edit | 25,369 |
+| t_nurbs_surface_enclose | 480,955 | t_hash | 24,432 |
+| t_gutil | 467,316 | t_bern | 15,735 |
+| t_curve | 427,400 | t_nurbs_surface_iges | 15,288 |
+| | | t_solve | 2,157 |
+| | | t_ode | 190 |
+
+The first draft was 10.5 MB. The laws above took 3.8 MB out:
+- `nurbs_elevate`: 1.6 MB;
+- `nurbs_surface_transformed`: 0.96 MB;
+- `nurbs_surface_elevate`: 0.69 MB;
+- `ode_step`: 0.61 MB.
+
+The total is still over the 5 MB budget, and two files are over 1 MB:
+- t_math 1.46 MB: `offset_quad` 0.43 MB, `frame_new` 0.21 MB, `tr_into_plane_frame`
+  0.16 MB;
+- t_nurbs 1.08 MB: `nurbs_derivs` 1.05 MB, whose truth fails as above.
+
+Open, in order:
+1. A truth for `curve_nurbs_jet`, 0.56 MB: the exact derivatives, which first needs the
+   `nurbs_derivs` question answered.
+2. Truths for `kz_krawczyk1..3`, 0.67 MB together.
+3. A truth for `offset_quad`.
+4. Failing those, store only the fields the comparison reads, which is a harness change
+   (QK14).
+
+**Flags.**
+- `odes::pinf` is the pin's integrator source, which the build script reads from the pin
+  checkout. The regular build still needs the pin's source tree for it, though not the
+  pin crate.
+- `berns::s` is pin source copied for the Bernstein root tests.
+
+## QK14 as built (12-02)
+
+QK14 is the last step of the slow-test work: scx-difftest builds and runs with no solidcore
+crate in its dependencies, so the gate never compiles the pin, and no build of the workspace
+needs the pin checkout at all. Only `scx-pin-record` and `scx-bench` link the pin, and both are
+now their own workspaces. The recorder builds the difftest's sources with
+`cfg(scx_pin_recorder)` and writes the records they read.
+
+The branch merges QK12b, which was not on main when QK14 was built: QK12b moved the last
+modules that called the pin, and QK14 removes what they left.
+
+**The split.**
+- `facade.rs`: scx's error fingerprint (`num_kind`, `num_text` and `Bits` for `NumError`) no
+  longer goes through the pin's error type. Each time the recorder runs,
+  `facade::check_err_encoding` checks the pin-free encoding against the pin's on every cause,
+  so a record cannot drift from it silently. The pin side (`facade::s`, the pin types' `Bits`
+  impls) builds only in the recorder.
+- `harness.rs`: the pin's end-marker constants are plain numbers, checked against the pin's
+  at compile time in the recorder (`PIN_INFINITE_PARAMETER_SQRT` was added). The live `diff!`
+  forms (every arm without `recorded`) had no callers left after QK12b and were deleted, with
+  the three runners only they called (`run_better`, `run_truth`, `run_defect_shard`).
+- `berns.rs`: the pin's `bernstein_roots` (plain `f64` code) is now `berns::pinr`, built
+  without the pin's crates from a derived copy, `tests/diff/pin_bernstein_roots.rs`. The root defects' checks
+  (`pin_defects::bern_roots`, `bern_roots_known`, `bern_roots_shapes`) and t_bern's band test
+  run it on the inputs where scx and the pin disagree; QK12b's `odes::pinf` does the same for
+  the integrator, now from `tests/diff/pin_integrator.rs` (a one-line include change in
+  odes.rs). The rest of `berns::s` is recorder-only.
+- The two oracles' sources are derived copies (decision 1). Each names its pin file and
+  commit, quotes the file's upstream record (which `cargo xtask headers` compares with the
+  pin's) and lists its changes, which are the build script's old transformations exactly:
+  the integrator without its docs, `use` lines, submodule and tests, with
+  `scx_num::fmath::powf` in its two step factors and its two error constructors renamed; the
+  Bernstein roots with their two helpers made public.
+- `build.rs`: only names the pin (`SCX_PIN_COMMIT`) and declares the recorder's cfg. It runs
+  no git and reads no pin file. The checkout's check (commit and clean tree) and the
+  krawczyk source the recorder's facade includes move to `scx-pin-record/build.rs`. It no
+  longer sets `cfg(scx_pin)` (the transitional name) or writes `pin_spatial` (no difftest
+  source read it; the bench keeps its own copy).
+- `scx-bench` and `scx-pin-record` leave the workspace (decision 4): the root manifest's
+  `exclude`, each with its own `[workspace]`, lockfile (seeded from the root's, so every
+  shared crate resolves to the same version), copies of the workspace's lints and dev
+  profile. They build by `--manifest-path crates/scx-bench/Cargo.toml` (and the recorder's);
+  the run lines in the docs, the bench and recorder comments and `pin_cache`'s re-record
+  hint say so. `cargo xtask lint` keeps them in view without building them: `rustfmt --check`
+  over their files, `layers` reads their manifests too (and now refuses a workspace member
+  that depends on a pinned crate), a new check that their lints are the workspace's entry for
+  entry (`own_workspace_lints`, with a unit test), and `headers` as before. CI's
+  `bench-compile` job, which checks the pin out, runs clippy `-D warnings` on every target of
+  both crates and the bench crate's lib tests (moved from `xtask fast`, which no longer
+  builds the pin for them). The `tests` and `xplat` jobs no longer check the pin out; `lint`
+  (the header records) and `difftest` (the tests read the pin's case files at run time:
+  t_booleans, t_fillets, t_p21, t_slice7) still do. Without a checkout `headers` counts the
+  derived files and skips the record comparison, saying so.
+- The difftest's manifest loses solidcore, solidcore-ops, solidcore-convert, solidcore-step
+  and solidcore-record. xtask's layer check now refuses a pinned crate in `scx-difftest`
+  (`PIN_FREE`), with a unit test.
+
+**Modules moved** (each test keeps its name and its inputs unless listed below):
+
+| Module | Was | Now |
+|---|---|---|
+| t_ssi_coaxial | live pin comparison | recorded (`t_ssi_coaxial_pin.txt`, 25.6 KB) |
+| t_cell_grid | live pin grid, counts and spec | recorded (`cell_grid_pin.txt`, 240 rows, 24.5 KB: the name, a hash of the field and the counts); keeps the `Polygon(5)` excuse and the determinism check |
+| t_ssi | `s` built in the test binary | `s` is recorder-only; it already read `ssi_pin.txt` |
+| t_offset | scx's point against the pin's | the offset's definition, `p + d n`, as a law (`holds!`) |
+| t_pcurve_write | the pin's `exact_pcurves`, with a lift fallback | the lift check, within the zone, on every use; plus determinism and more than 1,000 inputs |
+| t_transform | the pin's primitives under its `transform_matrix` and mirror | the moved block's corners against their images under the matrix |
+| t_line_touch, t_mesh | scx's numbers next to the pin's | scx's numbers, against their own truths |
+| t_extent `pe_values`, `pe_pair` | the pin's extent at period 0 as the NaN-period truth | scx's own period-0 extent; the period-0 answers are still compared with the pin's on their own rows |
+| t_open_corpus | in the difftest | `scx-pin-record/tests/open_corpus.rs` (it writes the corpus record) |
+| heal_count, open_count examples | in the difftest | `scx-pin-record/examples` |
+
+**Removed on purpose.** Each of these compared scx with the pin and never judged scx beyond
+the truth check that stays:
+- t_offset's pin point comparison;
+- t_line_touch's and t_mesh's pin columns (they were printed and never failed);
+- t_pcurve_write's comparison with `exact_pcurves`;
+- t_transform's pin primitives;
+- t_surface's `s` module (QK15's residue);
+- the dead `pin_defects` copies `curve_surface`, `oblique_pcurve` and `surface_jet`, with
+  their truth helpers.
+
+Not removed: the bench crate's three lib tests run in CI's `bench-compile` job instead of
+`xtask fast`.
+
+No tolerance was raised.
+
+**Measurements.** Cold target directory, no compiler cache, one machine; "before" is main at
+`fd582bdf` with the pin checkout, "after" is this branch with no pin directory beside the
+worktree (the build ran and passed without it).
+
+| Build | Before | After |
+|---|---|---|
+| `cargo clippy --workspace --all-targets -- -D warnings` | 61 s, 139 units, 5 solidcore | 16 s, 69 units, 0 solidcore |
+| `cargo xtask fast` | 1,293 s, 15 solidcore | 985 s, 0 solidcore (it runs the tests too, so most of its time is theirs) |
+| difftest test build (`cargo test -p scx-difftest --no-run`) | 285.5 s wall, 487.7 unit-s (pin 276.6) | 50.7 s wall, 220.4 unit-s (pin 0) |
+
+"solidcore" counts the `Compiling`/`Checking solidcore*` lines in the build output. The
+difftest build before was taken on main after QK12b, so the drop is QK14's alone. Without
+the checkout `cargo xtask lint` also passes (headers skip the record comparison and say so).
+
+**Decisions.**
+1. **The two pin sources the tests run as oracles are derived copies in the repository.**
+   - For: the integrator and the Bernstein roots are plain code whose answers the checks need
+     typed, on inputs found at test time (where scx disagrees); a record holds only the
+     fingerprint. As copies, the difftest builds with no pin checkout and no git, and the
+     gate's build reads nothing outside the repository. Each copy is a derived file like any
+     other port: its header names the pin file and commit, and `headers` checks the quoted
+     record against the pin's.
+   - Against: 974 lines of pin source now live in the repository, and a copy can drift from
+     its file only if the pin moves, which it does not (the pin is fixed).
+   - Adversarial check: gating the two oracles behind the recorder cfg would keep the source
+     out, but the checks run them on inputs found at test time (where scx and the pin
+     disagree), so records would hold verdicts that go stale whenever scx moves. Reading the
+     checkout at build time, as before, fails the build without it.
+2. **One cfg, `scx_pin_recorder`.** The transitional `scx_pin` (the pin linked into the test
+   binary) is gone. Every pin-side item is behind the recorder's cfg.
+   - For: there is one build with the pin and one without, so one name.
+   - Against: an item that only the live harness needed, and which no recorder reads, is now
+     dead in both builds. Such items were deleted, not gated.
+3. **The error fingerprint is built without the pin, and checked against it at record time.**
+   - For: scx's side of every comparison needs it, so the split needs it.
+   - Against: two copies of the cause table could drift. `check_err_encoding` compares them on
+     every cause each time the recorder runs, and fails the run on any difference.
+4. **The bench and the recorder are their own workspaces.** Three ways were weighed to keep
+   them out of `cargo clippy --workspace --all-targets` and `cargo xtask fast`.
+   - Chosen, out of the workspace (`exclude`, each its own `[workspace]` and lockfile). For:
+     no cargo command on the workspace can reach the pin, `--all-features` included, and no
+     build needs the checkout. Against: about 80 lines of copied lints and profile in each
+     manifest (the lints checked equal by `cargo xtask lint`; the profile is not checked); two
+     more lockfiles, which can resolve a shared external crate to another version than the
+     root's (seeded equal; `cargo update` in the root does not move them); their own
+     `target/` directories; fmt runs as plain `rustfmt`, since `cargo fmt` loads the
+     dependency graph; and the pin-side code is now type-checked only by CI's
+     `bench-compile` job and on request, so a library change that breaks a bench or the
+     recorder surfaces after the push, not in the gate (before QK14 the gate's lint covered
+     the recorder).
+   - An optional `pin` feature on both crates. Built first, and it kept the pin out of the
+     compile (`clippy --workspace` 1 m 00 s to 20.5 s cold, zero solidcore crates). Against,
+     and why it was replaced: cargo loads every member's path-dependency manifests, optional
+     ones included, so every workspace build still fails without the checkout (shown on a
+     two-crate workspace: `failed to read .../Cargo.toml`); `--all-features` would compile
+     the pin; every pinned target needs `required-features`.
+   - An xtask exclude (`--workspace --exclude ...`). Against: a plain `cargo clippy
+     --workspace`, which CI's lint job runs, still compiles the pin, and the checkout is still
+     needed. Rejected.
+   - Adversarial check: a nested workspace for both (`crates/Cargo.toml`) would share one
+     lockfile, but every other crate under `crates/` would find it as its root. A runtime
+     check of the record against the pin is in the recorder already
+     (`check_err_encoding`), so the gate loses no check of the pin's answers, only of the
+     recorder's and the bench's code.
+
+**Checks.** fmt; clippy `-D warnings` on the workspace and on both own-workspace crates (by
+manifest, with the pin); `cargo xtask lint` with and without the checkout; the recorder
+(`--all`) rerun on the merged tree, which changed only each record's driver hash and wrote
+`t_ssi_coaxial_pin.txt`; scx-pin-record nextest 15/15; scx-difftest nextest 572 passed, 1 skipped (152 s), with the re-recorded records.
+
+**Flags.**
+- `odes.rs` (QK12b's) has a one-line change: its `include!` now names the derived copy.
+- QK12b's t_ode and t_bern docs still say the build script reads the pin's source; they are
+  QK12b's files and were left as they are.
+- The difftest still reads the pin's case files at run time, so CI's difftest job keeps the
+  pin checkout. Only the build is free of it.
+- The recorder's and the bench's code is not type-checked by the gate any more (decision 4).

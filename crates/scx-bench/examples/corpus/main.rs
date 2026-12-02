@@ -3,7 +3,7 @@
 //! manifest names, in the categories of §7.3, and writes one TSV row per file.
 //!
 //! ```text
-//! cargo run --release -p scx-bench --example corpus -- [options] [prefix ...]
+//! cargo run --release --manifest-path crates/scx-bench/Cargo.toml --example corpus -- [options] [prefix ...]
 //!
 //!   --cache DIR          the directory the files are under (default: $SCX_CORPUS_CACHE)
 //!   --fetch              run `cargo xtask corpus fetch` for the selected rows first

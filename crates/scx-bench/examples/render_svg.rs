@@ -5,7 +5,7 @@
 //! repository with
 //!
 //! ```text
-//! cargo run --release -p scx-bench --example render_svg -- [OUT_DIR]
+//! cargo run --release --manifest-path crates/scx-bench/Cargo.toml --example render_svg -- [OUT_DIR]
 //! ```
 //!
 //! `OUT_DIR` defaults to `docs/assets`. Each scene prints its face, triangle and edge counts.

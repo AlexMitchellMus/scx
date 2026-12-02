@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! `scx-nurbs-surface` enclosures against the pin's `geom::nurbs_enclosure`
 //! (`nurbs_partials_over_piece`, `_piece_about`, `nurbs_partials_over_box` and `_box_about`)
-//! on the generated surfaces of `t_nurbs_surface` that both sides build, over boxes of each
+//! on the generated surfaces of `t_nurbs_surface` that scx builds (the pin's answer is `None`
+//! on those its `is_valid` refuses, judged by the truth alone), over boxes of each
 //! domain: points at random and on an interior knot, a narrow box, one across a knot, one
 //! that ends on a knot, and the whole domain.
 //!
@@ -61,7 +62,7 @@ impl Gen for BoxAt {
     fn pool(rng: &mut SplitMix64) -> Vec<Self> {
         let mut v = Vec::new();
         for raw in surfaces(rng) {
-            if x::surface(&raw).is_none() || s::nurbs(&raw).is_none() {
+            if x::surface(&raw).is_none() {
                 continue;
             }
             let us = ranges(&raw.knots_u, raw.degrees.0, rng);
@@ -143,6 +144,7 @@ pub mod x {
 
 /// The pin's side: its `Nurbs` from the same data (`pw` the homogeneous points u-major,
 /// as `t_nurbs_surface`'s `Surface::new` reads them).
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::{BoxAt, Enc, Raw};
     use solidcore::blend::fillet_section::interval::Ivl;
@@ -205,25 +207,36 @@ pub mod s {
 
 diff!(
     nurbs_surface_enclose_over,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_enclose_over,
     |b: BoxAt| x::over::<2>(&b),
     s::over::<2>(&b)
 );
 diff!(
     nurbs_surface_enclose_over4,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_enclose_over4,
     |b: BoxAt| x::over::<4>(&b),
     s::over::<4>(&b)
 );
 diff!(
     nurbs_surface_enclose_point,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_enclose_point,
     |b: BoxAt| x::over::<0>(&b),
     s::over::<0>(&b)
 );
 diff!(
     nurbs_surface_enclose_piece,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_enclose_piece,
     |b: BoxAt| x::piece::<1>(&b),
     s::piece::<1>(&b)
+);
+
+crate::diff_recorder!(
+    nurbs_surface_enclose_over,
+    nurbs_surface_enclose_over4,
+    nurbs_surface_enclose_point,
+    nurbs_surface_enclose_piece,
 );

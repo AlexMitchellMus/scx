@@ -8,7 +8,7 @@
 //! contract keeps its shell signs, and its verdicts and work are the cold ones.
 //!
 //! Ignored by default (it searches budgets for the work, a few seconds in release):
-//! `cargo test --release -p scx-bench --test rebuild -- --ignored`.
+//! `cargo test --release --manifest-path crates/scx-bench/Cargo.toml --test rebuild -- --ignored`.
 
 #![allow(
     clippy::unwrap_used,
