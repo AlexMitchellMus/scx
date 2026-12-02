@@ -5279,3 +5279,35 @@ edge), in `scx_blend::turn` (`exact_turn`, `exact_mitre`, `exact_side_turn`).
   now built; the branch figure includes the harness's certified volume, about half of it).
   fillets ALL 5,128.0G and 5,128.2G / 5,130.1G and 5,130.3G (+2.1G, +0.04%), the case. No
   replay line moved; replay cost was not measured.
+
+## PT15g as built (12-02)
+
+Builder PT15g, branch `pt15g`. Scope: the cliff overflow for fillets `4365-fillet-top-outline-chain-ending-at-boss#3` and `4369-fillet-boss-base-arc-running-out-at-outer-wall#3`, whose run-out ends sit at a vertex of four edges where `runout::end_face` took exactly two others. Built on TB16's `Insert::extend_past`. The change is in the end-face path only (`runout.rs`, `insert.rs`, one line of `corner.rs`), not in `trace.rs`, so it merges with PT15e.
+
+**The crowded end (`runout::end_shape`).** At the vertex, besides the round's edge, there are three edges: `a` between support `S_l` and the end face `F`, `b` between the other support `S_o` and a face `G` that is no support, and `c` between `F` and `G`. `G` is the boss's overhang underside. `S_l`'s rail leaves onto `F`. `S_o`'s rail runs out on its own face past the vertex, where `F`'s surface, continued below its edge `c`, cuts it. This is the pin's cliff overflow (`fillet_cliff_overflow.rs`, `close_removal_region`): the end face's surface continued past its edge. `end_face` keeps its two-edge shape and also returns `F` here. `end_shape` adds `S_o` and `G`.
+
+**Its rail's end (`runout::crossing`).** `S_o` meets `F` at no edge at the vertex. So the run-out rail ends at its crossing with `F`'s whole surface (`on_surface`), taken over the same span as TB16's. The crossing must lie within the reach plus the rails' chord at the vertex.
+
+**Its edges (`Insert::extend_crowded`).** The edges on `G` keep ending at the vertex. `a` is re-ended as before. A new edge from the vertex to the run-out rail's vertex carries `S_o` against `F`'s continued surface. It is marched by TB16's `continuation`, factored out of `extend_past`. It is Sampled under the existing `Owed::RibTrace` with `Origin::Vertex`. No new Owed tag. `refuse_ends` lets the end-face cut through at a crowded vertex.
+
+**Flush cap first.** Where a face at the vertex is flush with the vertex's plane cap (PT6 lift 2, `corner::runout_cap`), the cap still ends the round, as on main. Without that guard, `4174-fillet-cylinder-base-arc-ending-at-block-edge#3` went from built truth to built Sampled through the crowded path. `runout_cap` now reads `runout::plain_end_face`, the two-edge shape only.
+
+**What it builds.**
+
+| case | main | branch | volume scx / pin |
+|---|---|---|---|
+| 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 | BL10 End(RunsOut) | built sampled `RibTrace`, w=7814 | 26323.544132 / 26323.544135 |
+| 4365-fillet-top-outline-chain-ending-at-boss#3 | BL16 Chain | same | |
+
+- Both of 4369's ends take the crowded path. Every other fillets outcome line, including work units, matches main's (319 calls). `blend_replay_progress` passes with its count file unchanged.
+- 4365 still refuses before its ends: its link traces only from a station an eighth in from the joined end (PT15e). With such a station added locally (not committed), 4365 builds through this path: built sampled `RibTrace`, w=21182, V=26142.508379 against the pin's 26142.508376. PT15e's record has the eighth-in start costing 333G on round-slot r0-9, so 4365 needs a trace start that reaches there at a bounded cost. That is PT15e's area (`trace.rs`), not this row's.
+
+**Cost** (`instructions:u`, `perf stat -r 3`, one filtered `t_fillets` run each, `RAYON_NUM_THREADS=1`, pinned to one core, cpu_atom + cpu_core, raw, each including the 0.229G empty-filter run; main -> branch):
+- 4369: 1.685G refused -> 3.721G built. The total includes the difftest's own volume check. The pin's op-only cost was not measured: no op-only knob exists in the difftest (as in PT15e).
+- 4365: 0.2640G -> 0.2640G. 4174: 0.3006G -> 0.3007G (the flush-cap check). round-slot r0-9 (its #13 and #25 together): 278.70G -> 278.70G.
+- Unchanged by this row, but seen on the way: on main that filter takes 278.7G. PT15e's record gives 0.313G for round-slot r0-9, and the main before PT15e took 0.31G. So PT15e's merge or a later main moved it. It is not checked further here.
+
+**Pin map.**
+- `blend/fillet_cliff_overflow.rs` continued end-face surface (`close_removal_region`) -> `runout::end_shape` crowded shape, `runout::crossing` on the whole surface, `insert::extend_crowded` (partial: the end face's surface is continued only along the one new edge, Sampled under `RibTrace`. No removal region is subtracted.)
+
+**Open.** 4365's trace start (PT15e). The continuation edge's proof (`RibTrace`, as TB16).

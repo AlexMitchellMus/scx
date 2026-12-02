@@ -1588,7 +1588,8 @@ pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Ca
 /// comparison to rounding of directions read from exact data, not a tolerance.
 const FLUSH: f64 = 1e-9;
 
-/// The cap of a run-out end at `v` that no end face cuts ([`crate::runout::end_face`]):
+/// The cap of a run-out end at `v` that no end face of two other edges cuts
+/// ([`crate::runout::plain_end_face`]):
 /// [`cap`]'s plane through the vertex, square to `e`, where a planar face at `v` other than
 /// the round's supports lies in that plane, so the round ends flush with it (row PT6, pin
 /// `blend_corner::end`'s End at a vertex its round runs out at, built at the vertex: a round
@@ -1596,7 +1597,7 @@ const FLUSH: f64 = 1e-9;
 /// cuts it, no cap closes it, or no face is flush with the cap: the round runs on past the
 /// vertex there until it leaves the material, which no cap builds.
 pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
-    if crate::runout::end_face(body, plan, v, e).is_some() {
+    if crate::runout::plain_end_face(body, plan, v, e).is_some() {
         return None;
     }
     let c = cap(body, plan, v, e)?;
