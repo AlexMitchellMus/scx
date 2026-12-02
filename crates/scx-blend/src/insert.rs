@@ -773,6 +773,32 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let first = blend_asks(body, asks, opts, cx);
+    // a round refused at an End at a smooth vertex or a run-out, where an asked edge runs on
+    // across a seam's vertex (pin #2864): blended again with each asked edge run on across
+    // such vertices, so no round ends at a seam. Asked only after that refusal: where the plan
+    // already passes the seam (a roll-on across it, row `BL47b`) the first blend stands, and
+    // no blend that builds pays for the walk.
+    let Err(InsertError::Corner {
+        kind: CornerKind::End(EndKind::AtSmooth { .. } | EndKind::RunsOut),
+        ..
+    }) = first
+    else {
+        return first;
+    };
+    match runs_on_across_seams(body, asks)? {
+        Some(more) => blend_asks(body, &more, opts, cx),
+        None => first,
+    }
+}
+
+/// [`blend_with`] of `asks` as asked.
+fn blend_asks(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     match blend_turned(body, asks, opts, cx) {
         // Auto (row PT8b): a turn the swept construction does not finish is mitred, as the
         // pin's Auto gives the mitred body there (its notched-loop case, a swept turn whose
@@ -813,6 +839,49 @@ fn blend_turned(
         }
         done => done,
     }
+}
+
+/// `asks` with each ask's edges run on across seams' vertices into the rest of their own
+/// curves ([`crate::chain::across_seam_vertices`], pin #2864,
+/// `fillet_executive::p2` `parameters_runs_on_across_seams`), each continuation taking its
+/// ask's size and section; `None` where no edge runs on. A chamfer's distances name their
+/// face, which the continuation shares, so none is swapped. A law's ask is not run on: its
+/// law gives no size past its own edge, and its End there stays refused as an End at a smooth
+/// vertex (the pin refuses it too, `blend_corner::end::RUNS_ON_ACROSS_SEAM`). Nor is a run
+/// whose curves hold more than [`crate::chain::RUN_ON_SPANS`] knot spans: its blend would
+/// cost far past the pin's. Topology, knot reads and one tangent test per end of each asked
+/// edge.
+fn runs_on_across_seams(
+    body: &Brep,
+    asks: &[BlendAsk],
+) -> Result<Option<Vec<BlendAsk>>, InsertError> {
+    let mut taken: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut out: Option<Vec<BlendAsk>> = None;
+    for (i, a) in asks.iter().enumerate() {
+        if matches!(a.size, crate::Size::Law(_)) {
+            continue;
+        }
+        let more = crate::chain::across_seam_vertices(body, &a.edges, &mut taken)
+            .map_err(|cause| InsertError::Plan(PlanError::Trace { ask: i, cause }))?;
+        // a run too fine to blend at about the pin's cost is not run on (`RUN_ON_SPANS`)
+        let more = match more {
+            Some(edges)
+                if crate::chain::run_on_spans(body, &edges)
+                    .map_err(|cause| InsertError::Plan(PlanError::Trace { ask: i, cause }))?
+                    > crate::chain::RUN_ON_SPANS =>
+            {
+                None
+            }
+            more => more,
+        };
+        if let Some(edges) = more {
+            let all = out.get_or_insert_with(|| asks.to_vec());
+            if let Some(slot) = all.get_mut(i) {
+                slot.edges = edges;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The failure `first` of the blend of `asks`, named by size where the size is the cause
@@ -1604,6 +1673,13 @@ fn once_routed(
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), _) => {
                 return Err(refused);
             }
+            // a run-out end no end face cuts, capped at the vertex (row PT6)
+            (CornerRoute::Built(CornerEvent::End(EndKind::RunsOut)), [e]) => {
+                if let Some(cap) = corner::runout_cap(body, plan, *v, *e) {
+                    budget.charge(1)?;
+                    caps.push(cap);
+                }
+            }
             // a crowded end's free cap (row BL14i)
             (CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace)), [e]) => {
                 if let Some(cap) = crate::free_cap::free_cap(body, plan, *v, *e) {
@@ -1724,9 +1800,10 @@ fn refuse_corners(
                 ..
             } => return Err(InsertError::SplitApex { vertex: *vertex }),
             // a chamfered Mixed corner is built (row BL65; a chamfer's corner that cannot is
-            // refused the same, by `once_mixed`); a round's stays refused: its path is ported
-            // (row BL65b, `mixed::round`) but its volume misses the pin's past the Sampled
-            // rule, by the trimline's parametrization (research 80, BL65b as built)
+            // refused the same, by `once_mixed`); a round's stays refused as the pin refuses it
+            // (its convex and concave rounds meeting at the corner, recorded at aa961568e2):
+            // its path is ported (rows BL65b, BL65c, `mixed::round`) for when the pin builds it
+            // (research 80, BL65c as built)
             CornerRoute::RailsCross { edges } => {
                 let chamfer = |e: EdgeId| {
                     crate::runout::run_of(plan, e).is_some_and(|(run, _)| {
