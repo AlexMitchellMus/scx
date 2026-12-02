@@ -426,6 +426,119 @@ Row PT16b (the pin's offset executive on the path of the four pin=built rows PT1
 - `frustum-on-ledge-shell-in-{0.5,1,2}-open-end-and-lid` (three cases). The pin builds them in `step_gaps`: at the vertex (±r, 0, 0) where the cone, cylinder, side plane and ledge meet, the four offsets do not meet in one point (the cylinder and side plane are tangent along the edge below it), `close_loop_gaps` closes each face's loop there with a straight segment, `cap_vertex_gaps` chains the segments into a polygon, and `cap_gap_polygon` with `p1::make_cap_face` fills it with a new plane face (the trace runs `cap_gap_polygon`, not `widen_face_over_polygon`). Route in scx: a vertex cap in `scx-local` after the replace's `GapDoesNotClose` at a vertex whose faces' new surfaces have no common point: split the vertex into the polygon of the pairwise meets, add the plane face, Sampled under a new kind (`Owed::VertexGapCap`, pin `cap_vertex_gaps`). That is a topology edit the replace does not make today (it moves vertices and edges, never adds a face); not started in this box.
 - The pin's executive unit tests in research 81 (N class: `p1`, `p2`, `edgeuse`, `step_gaps`) test its internal structures (edgeuse order, extension cache, segment chaining); none maps onto scx's replace. The step_gaps polygon tests (`a_curved_side_bounds_area_its_corners_do_not`, `a_curved_segment_is_bordered_only_by_an_edge_along_it`) come in with the vertex cap.
 
+## PT22 as built (12-02)
+
+Builder PT22, branch `pt22`. Scope as built: the net edits of the pin's `nurbs::srf_seam` and `BSplineSurface::net_ties` / `Surface::displace_cpts` in `scx_nurbs_surface::net_edit`, and the face level of ops `surface_cvs` (`face_net`, `tied_points`, `move_face_cvs`, `move_face_net`, with its `follow` and `splice`) in `scx-local` (`cvs.rs`), not scx-brep as the row proposed: the face rebuild is a local operation on a body (`Cx`, `Done`, `LocalError`) like the other face edits there. The pin's kernel `face_editable_sheet` (an analytic or planar face as an exact NURBS form or a Coons spline) is **Open**.
+
+**What the pin does, kept.** `seam_twins` pairs two surfaces' rows along a side each way round (clamped ends, degree, knot count, knots and weights mapped affinely, points within `tol`), or names the first mismatch (`SeamMismatch::{Unclamped, Degree, KnotCount, Knots, Weights, Points}`). `net_ties` groups the points of a net that closes or meets at a pole. `displace` moves points by shares of a delta, all or nothing; `net_weights` gives rows, columns or points with a linear or smooth falloff by index distance (falloff does not cross seams, as in the pin). On a body: a face has a net when it is the whole box of its NURBS surface, untrimmed (as `nurbs_sheet` makes it). A move follows ties and seams with a worklist until nothing is left (`follow`); `splice` sets each edge on a moved side to the moved surface's iso curve there, moves the vertex at each moved net corner (decided from the net, not from coordinates), runs a line between planar faces on to a moved vertex, and gives a planar neighbour the moved edge while its control points stay in the plane within the zone. Refusals by name, as the pin's: `NetUnsupported::{NotNurbs, Holes, Trimmed, SeamMismatch, EdgeLeftBehind, LeavesPlane, Neighbour}`, and the kernel's refusals as `NetRefusal::Edit`.
+
+**Departures (scx shapes only).** (1) Exact throughout: the edited faces keep their pcurves (axis lines of the box, exact for the moved surface too), and a moved edge is the iso curve itself (or its reverse), so nothing is fitted and nothing is owed (no Sampled, no Owed, ledger unchanged). (2) Typed errors in `LocalError` (`LocalRefusal::Net`, `LocalCause::Net`, `LocalDefect::NetEdit`) instead of strings; `SeamMismatch::Unclamped { first }` for the pin's `{ a }`. (3) The operation checks the document and the stop as every scx-local edit does.
+
+**Truth tests.** `scx-nurbs-surface/src/net_edit/tests.rs` (10): falloff closed forms; index-distance weights; ties of closed, doubly closed and pole nets; a tied point's move keeps a closed seam shut; a soft move keeps poles and seams; displace by shares, all or nothing; twins move together and keep a two-surface seam shut along its length; twins pair the way the rows run (reversed, affine knots); each mismatch named; closed rows pair the way they run. `scx-local/tests/net_edit.rs` (9), each result passing the import check as one sheet: an inner point moves the surface (closed form of the biquadratic at its middle) and no edge; a corner moves its vertex and both its edges; a seam point moves both faces' rows and the seam stays one curve (the neighbour's inner point unmoved); a soft move up to a seam keeps it shut; a seam of two degrees refuses a move on it by name; a planar neighbour takes a moved edge in its plane and refuses one out of it (`LeavesPlane`); a corner a plane's line ends is `EdgeLeftBehind`; a face with no net says why; two half moves equal one move.
+
+**Difftest.** `t_nurbs_surface_seam` (recorded, `t_nurbs_surface_seam_pin.txt`): `nurbs_surface_seam_twins` (three surfaces, every side pair, twins with no change, a point moved, the degree, the knot count, a knot), `nurbs_surface_net_ties` (open, closed one or both ways, poles), `nurbs_surface_displace` (one to six shares, an index past the net). Results: seam_twins 240 inputs, net_ties 16, displace 12, all exact; no refusal differs.
+
+**Work counts.** No existing path changed: the kernel methods and the local operation are new; `LocalError` gains three variants. The new operation's own work is reported (`Report` steps: follow steps, moved curve points and moved net points), linear in the points moved and the seams crossed, as the pin's.
+
+**Checks.** fmt; clippy `-D warnings --all-targets` on scx-nurbs-surface, scx-local and scx-difftest; full nextest of scx-nurbs-surface and scx-local 332 passed; difftest `t_nurbs_surface_seam` 3 passed; `xtask lint` passed; wasm not needed (scx-num, scx-algo, scx-nurbs unchanged); the full difftest after the merge of main is in the hand-back.
+
+**Open.** (1) `face_editable_sheet`: an analytic or planar face given a net (exact NURBS forms, Coons spline). (2) A neighbour on a curved surface other than a net face, and a net face with a trimmed or non-identity pcurve (refused by name, as the pin refuses the first). (3) The pin's `rebuild` of a net to a new point count.
+
+## PT20 as built (12-02)
+
+Covers PT20 (IGES export) and PT24 (IGES import), both in the new crate `scx-iges` (layer 8, after
+scx-step).
+
+**What the pin does.** `iges_export_bodies` (iges_out.rs) writes each body as a 186 manifold solid
+over a 514 shell, 510 faces, 508 loops, one 504 edge list and one 502 vertex list, with each face's
+surface and each edge's curve as IGES geometry. `iges_to_step` (iges_in.rs, iges_in/) parses the
+file and restates it as a STEP exchange that the STEP reader builds. A 186 keeps its topology. The
+144, 143 and bare 128 surfaces are sewn: piece ends within tolerance become one vertex, near misses
+up to 0.1 mm close onto the vertex most pieces agree on, and faces that share edges form shells,
+one body per connected piece. Assemblies (402, 308, 408) become a product tree, and colours become
+styled items. Unread entities become warnings, and the file is refused only when nothing reads.
+
+**Built.**
+- `write_bodies(&[Body], &WriteOptions, cx) -> Result<String, IgesError>`. The export is the pin's
+  entity layout. Faces and edges are mapped by scx-step's ISO 10303-42 mapping (`write::geometry`
+  is now public), and solids and sheets are split by `scx_step::write::layout`, which is pulled out
+  of the STEP writer's `body`, so both writers decide a shell's role in one place. Loops are
+  reversed and the face flag is set as the STEP writer does it. Output is deterministic and has
+  80-column lines with the section letter in column 73.
+- `read(text, max_bytes) -> Result<File, IgesError>`. This is the fixed-form parser. It handles
+  Hollerith strings, delimiters named in the global section, units and resolution. A directory
+  entry that shares its way past the parameter data is refused (pin
+  `directory_entries_cannot_share_their_way_past_the_file_size`).
+- `to_step(&File) -> Result<Translated, IgesError>` and `import(text, &ReadOptions, cx)`. These are
+  the pin's translation, ported method for method: brep, brep_shell, brep_face, brep_edge, the
+  grid sewer, orient, write_shell, curves (110, 100, 102, 104 form 1, 126), surfaces (128, 108,
+  190, 192, 194, 196, 198, 120 including the arc cases, 122), the 124 chains, and trimmed surfaces
+  (144 with 142, 143 with 141, bare 128 natural boundaries, head_to_tail, near-miss sewing,
+  connected pieces). The guards are kept: depth 32, curve work, list sizes, and composites that
+  contain themselves. It is written on scx_p21's Writer and part42 geometry types.
+- Typed errors. `IgesError` has the variants Line{line}, Entity{de, typ, what: Malformed},
+  Unsupported{de, typ}, Limit, TooLarge, NoGeometry, Step and Exchange. Each has a stable name
+  (`iges_spline`, `iges_cycle`, `iges_conic` and so on), and there are no panics. Skipped entities
+  are listed in `Translated::skipped`, which is the pin's warnings.
+
+**Departures.**
+- (a) A sewn shell counts as closed only when every loop also runs vertex to vertex. The pin only
+  counts edge uses, so a box with a 0.5 mm trim gap became a CLOSED_SHELL whose loop was broken.
+  That shape is a wrong body, so it is fixed here.
+- (b) `read` honours `max_bytes` as given (the pin's `set_max_bytes`).
+- (c) There is one product, "Import". The pin's product tree is not built (see Open).
+
+**Home decision (proposed ruling).** A new crate, scx-iges, that uses scx-step's mapping.
+- For: one geometry mapping and one import path (the STEP reader), as the pin has it. No copied
+  code, and the STEP builder's checks apply to IGES.
+- Against: scx-step gains public API (`write::geometry::{curve, surface, surface_normal_agrees}`,
+  `write::{layout, Layout, sheet}`), and IGES depends on STEP's forms.
+- Adversarial check: a stand-alone IGES builder would need its own B-rep builder, which is
+  thousands of lines that the STEP reader already validates. Rejected.
+
+**Costs.**
+- The STEP writer's `body` does the same single pass as before: `layout` is the same shell
+  classification, moved. No work was added on the STEP path.
+- New code: the 14 IGES tests (9 integration, 5 unit: round trips of six solids, three sewn boxes, a trimmed plane, the
+  refusals and about 150 damaged files) run in about 0.2 s in total.
+
+**Tests** (`crates/scx-iges/tests/iges.rs`; all files are written by the tests, with no third-party
+data).
+- Box export structure: one 186, one 514, six 510, six 508, a 504 list of 12 edges, a 502 list of
+  8 vertices, 80-column lines, and deterministic output.
+- Round trips of a block, cylinder, frustum, cone, ball and torus, each matching its closed-form
+  volume within 1e-7.
+- Six bilinear 128 patches with disagreeing normals sew into a cube of volume 1000.
+- A trimmed 144 plane with a composite outer loop and an arc hole turned by a 124 has area
+  256 - 9π.
+- Ported from the pin's N-class tests (iges_in/tests.rs):
+  - `trimmed_surfaces_sew_into_a_solid`: 6000 mm³ and 2200 mm²;
+  - `separate_lumps_...`: two solids;
+  - `trim_pieces_that_miss_their_corner_are_closed_onto_it`: exact at 0.01 mm, and open at
+    0.5 mm.
+- Refusals by name: iges_no_geometry, iges_section, iges_compressed, iges_too_large, iges_spline
+  (a zero weight), iges_cycle (a composite that contains itself), iges_conic, iges_pointer and
+  iges_wrong_type.
+- Hostile input: truncations and one-character damage never panic.
+
+**Open.**
+- Assemblies: 402 groups, 308 and 408 subfigures, the product tree and placements. Pin tests:
+  groups_and_subfigure_instances..., invalid_assembly_references...,
+  surfaces_in_separate_groups_remain_separate_parts.
+- Colours (314 and the colour field) as styled items. scx's Brep carries no paint, so this waits
+  on presentation support.
+- The remaining pin tests:
+  - `features_round_trip_through_iges` and `a_drill_point_round_trips_through_iges`, which need
+    app features;
+  - `an_arc_revolved_about_its_centre_is_a_cap_not_a_ball`, `composite_curve_fan_out_is_bounded`,
+    `a_curve_over_a_tiny_knot_span_...` and the reversed-piece trim tests. Their code is ported;
+    the tests are not yet written.
+- Export of B-spline faces round trip: not yet tested (no NURBS maker used here).
+- Entities 118, 130, 140 and 104 forms other than 1 are refused as Unsupported or Conic, as in
+  the pin.
+- No difftest entry: the pin's IGES functions are app-layer, and no comparable difftest function
+  exists.
+
 
 ## PT16c as built (12-02)
 
