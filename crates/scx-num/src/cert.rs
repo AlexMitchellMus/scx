@@ -242,11 +242,19 @@ pub enum Owed {
     /// Owed: a bound keeping each patch's interior inside its walls' half-spaces and the
     /// unblended box (its Bezier hull), and for rounds the G1 bound across its seams.
     MixedCorner,
+    /// A plane face that caps the gap left at a vertex whose faces' new surfaces do not meet
+    /// in one point (row `PT16c`, the pin's `offset_executive::step_gaps::cap_vertex_gaps`
+    /// and `cap_gap_polygon`): each face's loop is closed at the vertex by a straight segment
+    /// between its edges' new ends, measured on the face's new surface at sample points only,
+    /// and the segments' polygon is filled by its Newell plane. Owed: a bound that each
+    /// straight side lies on its face's surface over its whole length (a ruling, or a
+    /// plane's own line), and that the polygon's corners lie on the cap plane.
+    VertexGapCap,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -260,6 +268,7 @@ impl Owed {
         Self::SideFaceTurn,
         Self::MatchSeam,
         Self::MixedCorner,
+        Self::VertexGapCap,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -279,6 +288,7 @@ impl Owed {
             Self::SideFaceTurn => "SideFaceTurn",
             Self::MatchSeam => "MatchSeam",
             Self::MixedCorner => "MixedCorner",
+            Self::VertexGapCap => "VertexGapCap",
         }
     }
 
@@ -304,6 +314,7 @@ impl Owed {
             Self::SideFaceTurn => "blend::fillet_geom::calc_fillet_int_side_face",
             Self::MatchSeam => "nurbs::srf_match::match_boundary",
             Self::MixedCorner => "blend::blend_corner::mixed",
+            Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
         }
     }
 }
@@ -388,7 +399,7 @@ mod tests {
             assert_eq!(Owed::from_name(o.name()), Some(o));
             assert_eq!(o.to_string(), o.name());
             assert!(
-                ["blend::", "curve::", "intersect::", "nurbs::"]
+                ["blend::", "curve::", "intersect::", "nurbs::", "offset::"]
                     .iter()
                     .any(|m| o.pin_method().starts_with(m))
             );

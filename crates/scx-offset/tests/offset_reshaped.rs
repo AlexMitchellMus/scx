@@ -15,7 +15,6 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_sheet, shell};
-use scx_offset::{OffsetError, OffsetUnsupported};
 use scx_surface::Surface;
 
 fn mm(v: f64) -> Length {
@@ -177,15 +176,6 @@ fn a_second_hole_offset_whole_stays_a_hole() {
     held(run, notched() - std::f64::consts::PI * 2.5 * 2.5 * 3.0);
 }
 
-fn changes_topology(r: &Result<scx_brep::op::Done<scx_offset::Shelled>, OffsetError>) -> bool {
-    matches!(
-        r,
-        Err(OffsetError::Unsupported(
-            OffsetUnsupported::TopologyChanges { .. }
-        ))
-    )
-}
-
 /// `f` integrated over `[a, b]` by 64-point composite Gauss-Legendre (5 points per panel).
 fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
     let x = [0.0, 0.538_469_310_105_683_1, 0.906_179_845_938_664];
@@ -287,12 +277,15 @@ fn a_slotted_frustum_whose_step_face_vanishes_shells() {
 }
 
 #[test]
-fn a_ledge_frustum_tangent_to_its_walls_stays_refused() {
+fn a_ledge_frustum_tangent_to_its_walls_shells_with_a_vertex_cap() {
     // The box's side planes are tangent to the cylinder along a ruling and to the cone's foot
-    // at a point: the cavity needs a side no face lies on (the plane through the rulings), so
-    // the union of terms of the faces' sides fails its certificate. Not built yet (research
-    // 80 `OF15`, Open): a refusal by name.
-    let (tan, r0, h, len) = (0.017_455_064_928_217_585_f64, 27.5, 30.0, 69.94);
+    // at a point: at the foot's vertex the four faces' offsets have no common point, and the
+    // replace caps it with a small plane face as the pin's `step_gaps::cap_vertex_gaps` does
+    // (row `PT16c`, Sampled `VertexGapCap`; research 80 `OF15` refused it before). Closed
+    // form: the body less its cavity, the cone's part by its slices' radius cubed.
+    use std::f64::consts::PI;
+    let (tan, cos) = (0.017_455_064_928_217_585_f64, 0.999_847_695_156_391_3_f64);
+    let (r0, h, len) = (27.5, 30.0, 69.94);
     let ledge = op(
         &op(
             &cone([0.0; 3], r0, r0 + h * tan, h),
@@ -306,13 +299,36 @@ fn a_ledge_frustum_tangent_to_its_walls_stays_refused() {
         plane(&ledge, [0.0, 1.0, 0.0], len),
         plane(&ledge, [0.0, 0.0, 1.0], h),
     ];
+    let top = r0 + h * tan;
+    let whole =
+        PI / 3.0 * h * (r0 * r0 + r0 * top + top * top) + (PI * r0 * r0 / 2.0 + 2.0 * r0 * len) * h;
     for t in [0.5, 1.0, 2.0] {
-        assert!(changes_topology(&with_cx(|cx| shell(
-            &ledge,
-            &open,
-            mm(-t),
-            Join::Extend,
-            cx
-        ))));
+        let wall = r0 - t;
+        let cube = |z: f64| {
+            let r = r0 + z * tan - t / cos;
+            r * r * r
+        };
+        let squared = |z0: f64, z1: f64| (cube(z1) - cube(z0)) / (3.0 * tan);
+        let z1 = t * (1.0 / cos - 1.0) / tan;
+        let cavity = (PI * wall * wall / 2.0 + 2.0 * wall * len) * (h - 2.0 * t)
+            + PI * wall * wall / 2.0 * (z1 + t)
+            + PI / 2.0 * squared(-t, z1)
+            + PI * squared(z1, h);
+        let got = with_cx(|cx| shell(&ledge, &open, mm(-t), Join::Extend, cx))
+            .unwrap()
+            .body;
+        let (v, want) = (vol(&got), whole - cavity);
+        assert!((v - want).abs() <= 1e-6 * want, "{t}: {v} != {want}");
+        let owed = scx_brep::op::sampled_warnings(&got)
+            .into_iter()
+            .filter_map(|w| match w.kind {
+                scx_brep::op::WarningKind::Sampled { owed } => Some(owed),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            owed.contains(&scx_num::cert::Owed::VertexGapCap),
+            "{t}: {owed:?}"
+        );
     }
 }
