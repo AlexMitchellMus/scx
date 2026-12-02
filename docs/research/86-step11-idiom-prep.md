@@ -8,7 +8,7 @@
 > blend edge, and opening cost is watched.
 
 Status: designed 11-30, proposed for review. Plans roadmap step 11 (01 §10.2): the helper crates
-`scx-fates`, `scx-features`, `scx-frames`, `scx-weld-features`, `scx-cadir` and `scx-import-sc` (01 §1.2).
+`scx-fates`, `scx-features`, `scx-frames`, `scx-weld`, `scx-cadir` and `scx-import-sc` (01 §1.2).
 Modelled on 78 and 80: counts, shapes common to the step, rulings, a capability ledger, one
 section per crate, the task table, truths, open questions, proposed 04 rows.
 
@@ -59,8 +59,8 @@ the inventory homes 18 of its tests in `scx-features`.
 | `solidcore-cadir` | scx-cadir | 61 |
 | application emboss | scx-features | 18 |
 | ops `shaft_spline` (13), `stop` (4) | scx-features | 17 |
-| ops `bead` | scx-weld-features | 15 |
-| kernel `weld_symbol/tests.rs` | scx-weld-features | 8 |
+| ops `bead` | scx-weld | 15 |
+| kernel `weld_symbol/tests.rs` | scx-weld | 8 |
 | kernel `query/tube_cope.rs` | scx-frames | 7 |
 | ops `frame_trim` (4), `frame_member` (1), `frame_gusset` (1) | scx-frames | 6 |
 | record `native.rs` (10), `kernel_cases_corpus.rs` (10) | scx-import-sc | 20 |
@@ -115,11 +115,11 @@ and writes go through a `Draft`, sampled acceptance becomes a proof, operations 
 result contract). Step 11 adds:
 
 - **R18. Helpers compute no new geometry.** `scx-features` computes none (01 §11.2). `scx-frames`
-  and `scx-weld-features` compute only closed-form placement (planes, frames, toe lines, a section's
+  and `scx-weld` compute only closed-form placement (planes, frames, toe lines, a section's
   corners) and call core crates for every curve, surface and body. A construction a helper needs
   that core lacks is a core row, named in the helper's Needs (emboss, §3.6, is the case).
 - **R19. Where the contract runs.** `scx-features` runs `scx_check::contract` on what it returns
-  and returns the proved body (04, 11-27). `scx-frames` and `scx-weld-features` return `Done` like
+  and returns the proved body (04, 11-27). `scx-frames` and `scx-weld` return `Done` like
   operations, and the caller runs the contract (R17). `scx-cadir` and `scx-import-sc` validate
   what they load as part of deciding what to heal (R22); that is their job, not the result
   contract.
@@ -159,9 +159,9 @@ result contract). Step 11 adds:
 | `tube_cope` (`terminal_at`, `fit`, `template`, `ends_cross`) | `O/tube_cope.rs`, `K/query/tube_cope.rs` | `scx_frames::cope` | FR3 |
 | `frame_gusset` (`support`, `prepare`, `support_plane`) | `O/frame_gusset.rs`, `K/prism/gusset.rs` | `scx_frames::gusset` | FR4 |
 | `section_corners` | `O/section_corners.rs`, `K/query/section_corners.rs` | `scx_frames::corners` | FR5 |
-| `weld_bead` | `K/blend/weld_bead.rs` | `scx_weld_features::bead` | WE1 |
-| ops `beads` | `O/bead.rs:59` | `scx_weld_features::beads` | WE2 |
-| `weld_symbol` | `K/weld_symbol*` | `scx_weld_features::symbol` | WE3 |
+| `weld_bead` | `K/blend/weld_bead.rs` | `scx_weld::bead` | WE1 |
+| ops `beads` | `O/bead.rs:59` | `scx_weld::beads` | WE2 |
+| `weld_symbol` | `K/weld_symbol*` | `scx_weld::symbol` | WE3 |
 | `read_bodies`, `Bodies`, `Failure`, `tolerance` | `D/lib.rs` | `scx_cadir::read` | CD1, CD2 |
 | `write_body` | `D/write.rs:156` | `scx_cadir::write` (§9 Q5) | CD3 |
 | native body file (`SCBREP05`), `decode`, `check` | `R/native.rs`, `R/native/binary.rs` | `scx_import_sc::native` | IS1a |
@@ -375,7 +375,7 @@ it). Constants become rules on the request (`MIN_LENGTH` is a typed `TooShort`) 
 the inputs. The template is the closed-form cut unwrapped, exact as a `CurveFn<2>`; a polyline
 for printing is a separate call with a stated bound.
 
-## 5. Weld (`scx-weld-features`)
+## 5. Weld (`scx-weld`)
 
 ### 5.1 What the pin does (READ)
 
@@ -519,7 +519,7 @@ application (R23); history goes to scx-fates (FA3).
 decoder's totality, a heal's map); Sonnet where the work is porting tests, mapping or plumbing.
 **Size:** S under a day, M one to three days, L more (84's scale). **Edges** names each new Cargo
 dependency; each crate's first row creates the crate and appends its `layers.txt` line (04,
-11-27), in the order `scx-fates`, `scx-frames`, `scx-weld-features`, `scx-cadir`, `scx-import-sc`,
+11-27), in the order `scx-fates`, `scx-frames`, `scx-weld`, `scx-cadir`, `scx-import-sc`,
 `scx-features` after `scx-step`.
 
 | Id | Crate | Work | Size | Needs | Edges | Model |
@@ -615,7 +615,7 @@ record, check, make, boolean, planar).
 - **Q9. Maker roles.** A `Role` in scx-fates (recommended) or a new `Origin::Profile` in scx-brep?
 - **Q10. Weld definition in records.** Store the crown as a weld definition on the face, or only
   the analytic cylinder (recommended)? "No record writes a sagitta" then needs no record change.
-- **Q11. Weld symbols' home.** 01 places symbols in `scx-weld-features`; they are 2-D only. Kept there
+- **Q11. Weld symbols' home.** 01 places symbols in `scx-weld`; they are 2-D only. Kept there
   (recommended) or moved to the application with the tess wrapper?
 - **Q12. JSON.** If any saved design stores records as JSON text rather than `SCBREP05`, a
   standard-library JSON reader is needed in scx-import-sc. To be established by IS1.
@@ -1934,7 +1934,7 @@ itself; same edits, same bytes.
   header; `put`/`take` are private until that caller exists.
 ## WE1 as built (11-30)
 
-`scx-weld` (now scx-weld-features) (layer 9, after `scx-step`; edge weld → make, plus brep, curve, num, planar,
+`scx-weld` (layer 9, after `scx-step`; edge weld → make, plus brep, curve, num, planar,
 surface). One bead per call; the list is WE2.
 
 - API. `bead(&Brep, Joint { edge, legs, along }, Crown, &Cx) -> Result<Bead, BeadError>`.
@@ -1999,7 +1999,7 @@ Open: lift `ObtuseToe`; throat; WE2 bead lists and `BeadsMeetAtVertex`.
 ## WE2 as built (11-30)
 
 `scx_weld::beads(&Brep, &[Joint], Crown, &Cx) -> Result<Vec<Bead>, BeadsError>`, in
-`crates/scx-weld/src/beads.rs` (now scx-weld-features). The 15 inventory rows (81-data, `step 11 helper scx-weld`, ops
+`crates/scx-weld/src/beads.rs`. The 15 inventory rows (81-data, `step 11 helper scx-weld`, ops
 `bead.rs` unit test and 14 of `tests/bead.rs`) are covered as outcomes in `tests/beads.rs`
 (its header maps each pin test to ours); 17 tests in all.
 
@@ -2326,7 +2326,7 @@ and its 18 tests pass.
 ## WE3 as built (11-30)
 
 `scx_weld::{contour_mark, v_groove_height}` with `Facing`, `Side`, `WeldContour`, `SymbolError`,
-in `crates/scx-weld/src/symbol.rs` (now scx-weld-features). Two plane constructions on `scx_planar::Seg2` and
+in `crates/scx-weld/src/symbol.rs`. Two plane constructions on `scx_planar::Seg2` and
 `scx_num::vector2d` types, no dependency added. The 8 inventory rows (kernel
 `weld_symbol/tests.rs`) are covered as outcomes in `tests/symbol.rs` (its header maps each pin
 test to ours); 9 tests. The tess wrapper (2 rows) is application, as 86 §1.2 says.
@@ -2492,7 +2492,7 @@ two-support, two-contact-strip shape. Nothing was copied.
 - A support from a body's face: a `Support::from_face(&Brep, FaceId)` that reads the face's plane and
   planar loops belongs with the face queries (needs a core loop-to-`Region` reader).
 - Support faces curved or conic-bounded beyond arcs (ellipses) are not representable in `Region`.
-- The plate's faces carry no lineage to the supports; a weld (scx-weld, now scx-weld-features) would take the strips.
+- The plate's faces carry no lineage to the supports; a weld (scx-weld) would take the strips.
 - `coplanar`'s disc bound is conservative for a tilt about an axis through the origin.
 ## IS2 as built (11-30)
 
@@ -3983,7 +3983,7 @@ Plan rows named below are in docs/research/72-86. "none" means `grep -rlw` over 
 | `query` | `scx-bodyq`, `scx-brep`, `scx-tess`, `scx-surface` | `scx_bodyq::{tight,pick,classify_point,contact,continuity}`, `scx_surface::gap`, `scx_brep` cells | scx-bodyq (tight_box, pick, classify, contact, continuity, curvature); scx-surface `gap_truth`, `gap_curves_tp` | PT | `poly` has no counterpart (`scx_bodyq::geom` polylines); `LazyBrep` by design |
 | `mass` | `scx-mass`, `scx-algo` | `scx_mass::{mass,area,volume,face_area,edge_length,faceted_volume}`, `scx_algo::ode` | scx-mass (truth, enclosure, memo, faces, far, rounding); difftest `t_mass`, `t_ode`, `odes` | PT | |
 | `boolean` | `scx-boolean` | `boolean`, `boolean_all`, `combine`, `section`, `split`, `trim`, `imprint`, `interference` | scx-boolean 37 test files (algebra, ops_cases, tp_kernel_*, crossed_cylinders); difftest `t_bodies` | PT | `operand_tolerances` by design; algebra tests are slow (10-40 min) |
-| `blend` | `scx-blend`, `scx-make`, `scx-local`, `scx-surface`, `scx-weld-features` | `scx_blend::blend`/`blend_with`, `trace`, `plan_overflow`, `scx_make::sheet_blend`, `scx_surface::blend`, `scx_local::remove_faces` | scx-blend 28 test files; scx-surface `blend_exact`, `blend_tp`; difftest `t_fillets` | PA | analytic blends built; NURBS-support blend cases and BL rows beyond the built set are the 80 plan's later waves (80 BL1-BL27); `hcr`/SmHCR not ported by design (74 Q3) |
+| `blend` | `scx-blend`, `scx-make`, `scx-local`, `scx-surface`, `scx-weld` | `scx_blend::blend`/`blend_with`, `trace`, `plan_overflow`, `scx_make::sheet_blend`, `scx_surface::blend`, `scx_local::remove_faces` | scx-blend 28 test files; scx-surface `blend_exact`, `blend_tp`; difftest `t_fillets` | PA | analytic blends built; NURBS-support blend cases and BL rows beyond the built set are the 80 plan's later waves (80 BL1-BL27); `hcr`/SmHCR not ported by design (74 Q3) |
 | `offset` | `scx-offset`, `scx-algo` | `offset_faces`, `offset_surface`, `shell`, `thicken`, `certified_offset_net`, `outline_touch` | scx-offset 12 test files; difftest `t_offset` | PT | |
 | `sweep`, `primitive` | `scx-make`, `scx-boolean`, `scx-taper` | `extrude`, `revolve`, `loft`, `sweep`, `block`, `cylinder`, `cone`, `sphere`, `torus`, `polyhedron`, `screw`, `scx_taper::extrude` | scx-make 40 test files; scx-taper (extrude, general); difftest `t_taper`, `t_bodies` | PT | |
 | `heal` | `scx-stitch`, `scx-brep`, `scx-bodyq`, `scx-repair` | `stitch`, `sew`, `rebase`, `scx_repair::{heal,repair,patch_holes,rebuild_analytic}` | scx-stitch 8, scx-repair 10 test files | PA | `face_props` (to scx-bodyq) not found; the SMLib healer is deliberately not ported (75 R3), `tolerance_defects` is `scx_repair::heal`/`Sliver` (RP1-RP4). IN5: `face_props` is the healer's cache, not ported with it |
@@ -3992,7 +3992,7 @@ Plan rows named below are in docs/research/72-86. "none" means `grep -rlw` over 
 | `develop` | `scx-sheetmetal` | `Sheet`, `develop`, `fold`, `BendRule`, `offset_contour` | scx-sheetmetal (develop, fold, chart, contour, slit, bead); difftest `t_sheet` | PT | |
 | `hlr` | `scx-hlr` | `prepare`, `trace_silhouettes`, `Visibility`, `outline`, `View` | scx-hlr (visibility, drawings, silhouettes, freeform, outline, pin_cases) | PT | |
 | `teeth` | `scx-teeth` | `gear`, `pair`, `outline::{external,hub}`, `shaft_spline`, `involute`, `seat` | scx-teeth (gear, involute, outline, pair, seat, series, straight, views) | PT | |
-| `weld_symbol` | `scx-weld-features` | `contour_mark`, `v_groove_height`, `WeldContour` | scx-weld-features `symbol` | PT | |
+| `weld_symbol` | `scx-weld` | `contour_mark`, `v_groove_height`, `WeldContour` | scx-weld `symbol` | PT | |
 | `mesh_reconstruction`, `mesh_reduce` | `scx-mesh` | `reconstruct`, `reduce`, `faceted`, `extrusion`, `revolution`, `parts`, `mixed`, STL | scx-mesh 11 test files; difftest `t_mesh` | PT | |
 | `kernel` (`fixes`) | none | none | none | NP | by design: no switches (6.3) |
 | `error` | each crate's `*Error` | per crate | per crate | PT | |
@@ -4028,7 +4028,7 @@ Plan rows named below are in docs/research/72-86. "none" means `grep -rlw` over 
 | `dxf` | `scx-dxf` | `read`, `write`, `FileModel` | scx-dxf (corpus, entities, tokens, write) | PT | |
 | `stop` (extrude to next), `shaft_spline` | `scx-features` | `extrude_to_next`, `to_next`, `shaft_spline` | scx-features (to_next, up_to, shaft_spline) | PT | |
 | `frame_member`, `frame_gusset`, `frame_trim`, `tube_cope`, `section_corners` | `scx-frames` | `member`, `gusset`, `trim`, `cope`, `corners` | scx-frames 5 test files (one per module) | PT | |
-| `bead` | `scx-weld-features` | `bead`, `beads` | scx-weld-features `bead`, `beads` | PT | |
+| `bead` | `scx-weld` | `bead`, `beads` | scx-weld `bead`, `beads` | PT | |
 | `test_corpus` | `scx-testkit` | `corpus` | scx-testkit `corpus.rs`, `pin_layout.rs` | PT | |
 | `session`, `cancel`, `fuel`, `error` | `Cx`, `Settings`, `Budget`/`Stop`, each crate's error | `scx_brep::op::{Cx,Settings}`, `scx_num::budget` | scx-brep op; every crate's `Stop` and budget tests | PT | `session` gone by design |
 
@@ -4737,6 +4737,6 @@ projection is Open.
 - `TangentField` has no AnyCurve arm, because nothing in scx makes one yet (upstream makes it only
   as a corner-blend temporary).
 
-## Crate rename (12-02)
+## Crate name (12-02)
 
-`scx-weld` is now `scx-weld-features` (Rust name `scx_weld_features`), by Brett's ruling of 12-02: each domain's feature family lives in its own `scx-<domain>-features` crate (joinery goes in `scx-joint-features`). The rename is mechanical: the directory, package name, workspace members, `layers.txt`, 01, the generated API page and the 88 ledger follow; behaviour is unchanged. The crate shares the `scx-features` frame where it fits, but a bead returns a new body as `Done` rather than editing the input, so it takes no `scx-features` dependency. The WE1 to WE3 "as built" sections and the IS2 section keep the old name, marked once each.
+`scx-weld` was renamed `scx-weld-features` and back on 12-02: by Brett's later ruling of that day, a feature crate takes its family's name with no "features" suffix (research 89).

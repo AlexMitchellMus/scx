@@ -1,0 +1,33 @@
+# Written for solidcorex.
+[package]
+name = "scx-surfacing"
+description = "solidcorex feature family: fair, fill and bridge surfaces (research 88 PT31, PT32 and PT37, research 89)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+scx-brep = { path = "../scx-brep" }
+scx-check = { path = "../scx-check" }
+scx-curve = { path = "../scx-curve" }
+# Fairing edits faces through scx-local's control-net edit (PT31).
+scx-local = { path = "../scx-local" }
+scx-make = { path = "../scx-make" }
+scx-num = { path = "../scx-num" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+# The hole a fill patches is scx-repair's selected loop (PT32).
+scx-repair = { path = "../scx-repair" }
+scx-stitch = { path = "../scx-stitch" }
+
+[dev-dependencies]
+# The fill's G1 truth is a block rounded by scx-blend less one ball corner (PT32).
+scx-blend = { path = "../scx-blend" }
+scx-mass = { path = "../scx-mass" }
+scx-surface = { path = "../scx-surface" }
+scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
+
+[lints]
+workspace = true

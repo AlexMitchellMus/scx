@@ -1,0 +1,26 @@
+# Written for solidcorex.
+[package]
+name = "scx-weld"
+description = "Weld beads"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+scx-brep = { path = "../scx-brep" }
+scx-curve = { path = "../scx-curve" }
+scx-make = { path = "../scx-make" }
+scx-num = { path = "../scx-num" }
+scx-planar = { path = "../scx-planar" }
+scx-surface = { path = "../scx-surface" }
+
+[dev-dependencies]
+scx-check = { path = "../scx-check" }
+scx-boolean = { path = "../scx-boolean" }
+scx-mass = { path = "../scx-mass" }
+scx-record = { path = "../scx-record" }
+
+[lints]
+workspace = true
