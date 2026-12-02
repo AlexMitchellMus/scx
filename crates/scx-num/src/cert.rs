@@ -366,11 +366,23 @@ pub enum Owed {
     /// measured at the middles between them. Owed: a certified bound of the sheet from the
     /// exact sections between stations, span by span.
     CreaseTrim,
+    /// A traced intersection branch taken by the pin's sampled span test where the two
+    /// surfaces touch on it (row `PT13f`): a tangent node, where two branches cross at a
+    /// point where the normals agree, or a tangent contact line. Its node is placed by the
+    /// field path within the group of saddle squares the rounding leaves (wider than the
+    /// coincidence, research 73 §26.2 decision 7), and its samples and span ends whose
+    /// normals are parallel are judged by the pin's measure alone (the pin's
+    /// `intersect::surface_intersector::test_span_accuracy`: the surface points within the
+    /// approximation tolerance of each other and of the curve, and the span's tangent turn
+    /// within 20 degrees), as no first-order solve places them. Owed: a certified bound of
+    /// the branch at the tangency (the zero set's two branches enclosed through the node, or
+    /// the contact line's distance from both surfaces), where no Krawczyk box exists.
+    TangentContact,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -400,6 +412,7 @@ impl Owed {
         Self::ThreeTwoRib,
         Self::GeodesicOffset,
         Self::CreaseTrim,
+        Self::TangentContact,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -435,6 +448,7 @@ impl Owed {
             Self::ThreeTwoRib => "ThreeTwoRib",
             Self::GeodesicOffset => "GeodesicOffset",
             Self::CreaseTrim => "CreaseTrim",
+            Self::TangentContact => "TangentContact",
         }
     }
 
@@ -458,7 +472,9 @@ impl Owed {
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",
-            Self::TracedSpan => "intersect::surface_intersector::test_span_accuracy",
+            Self::TracedSpan | Self::TangentContact => {
+                "intersect::surface_intersector::test_span_accuracy"
+            }
             Self::SideFaceTurn => "blend::fillet_geom::calc_fillet_int_side_face",
             Self::MatchSeam => "nurbs::srf_match::match_boundary",
             Self::MixedCorner => "blend::blend_corner::mixed",

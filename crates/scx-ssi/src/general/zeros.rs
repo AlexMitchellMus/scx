@@ -642,6 +642,20 @@ impl Square {
         det.hi < 0.0
     }
 
+    /// The span in space, about the node of a proved saddle square with box `bbox`, over
+    /// which `g` is within its rounding: `sqrt(rounding / |lambda|)` in the square's unit
+    /// square (research 73 §26.2 decision 7), `|lambda|` the smaller eigenvalue of the
+    /// Hessian, bounded below by `-det / |H|_F` over the Hessian's bounds, times the box's
+    /// diagonal. `None` where the square is no saddle or the span is not inside it.
+    fn floor_span(&self, bbox: &Extent3d) -> Option<f64> {
+        let [a, b, c] = self.hessian();
+        let det = a * c - b * b;
+        let frob = (a.mag() * a.mag() + 2.0 * b.mag() * b.mag() + c.mag() * c.mag()).sqrt();
+        let lambda = -det.hi / frob;
+        let u = (self.g.err / lambda).sqrt();
+        (det.hi < 0.0 && u.is_finite() && u <= 1.0).then(|| u * diagonal(bbox))
+    }
+
     /// The side in grid units.
     const fn side(&self) -> u64 {
         1_u64 << (MAX_LEVEL - self.level)
@@ -1316,9 +1330,10 @@ impl<R: Rules> Cell<'_, R> {
 
     /// The arcs of the node squares (module docs): the squares whose boxes meet are one
     /// node; each crossing of the group's outer edges is joined to the node by a chord,
-    /// both ends within the group's box of the zero set. A group wider than the tolerance,
-    /// or with crossings inside it but none out, is refused; the squares whose edges have
-    /// no crossings decided are returned to split.
+    /// both ends within the group's box of the zero set. A group wider than the tolerance
+    /// by more than its rounding floor on both sides ([`Square::floor_span`]), or with
+    /// crossings inside it but none out, is refused; the squares whose edges have no
+    /// crossings decided are returned to split.
     fn node_arcs(
         &self,
         nodes: &[(Square, Extent3d)],
@@ -1371,8 +1386,23 @@ impl<R: Rules> Cell<'_, R> {
                 continue;
             };
             let err = diagonal(&bbox);
+            // A group of saddle squares wider than the tolerance: the field's rounding
+            // leaves the squares near a tangent node signless over its floor, about
+            // `sqrt(rounding / |lambda|)` (research 73 §26.2 decision 7), which can pass the
+            // coincidence. The node lies inside the group's box, so its chords are within
+            // `err` of the zero set: taken while the group is within the tolerance and the
+            // floor on both sides, the floor inside each square, the arcs stating `err`
+            // (the caller judges them by its bar and takes them by the pin's span test,
+            // `Owed::TangentContact`, row `PT13f`). Branches that pass each other wider
+            // than that (a near miss) stay refused.
             if err > self.tol {
-                return Err(bbox);
+                let floor = members
+                    .iter()
+                    .map(|&k| nodes.get(k).and_then(|(q, b)| q.floor_span(b)))
+                    .try_fold(0.0_f64, |m, s| s.map(|s| m.max(s)));
+                if floor.is_none_or(|f| err > self.tol + 2.0 * f) {
+                    return Err(bbox);
+                }
             }
             // A crossing seen from two squares of the group is inside it.
             let mut seen: BTreeMap<PortKey, (usize, Crossing)> = BTreeMap::new();
@@ -1970,7 +2000,17 @@ fn split_into<R: Rules>(
     looped: bool,
     todo: &mut Vec<Square>,
 ) -> Result<(), Halt<R::Error>> {
-    if cell.rules.at_floor(cell.size(q), bbox.as_ref()) || q.level >= MAX_LEVEL {
+    // A proved saddle has at most one critical point and no loop: one already within the
+    // tolerance in space splits on past the floor towards a node square
+    // ([`Cell::classify`]) while its rounding floor ([`Square::floor_span`]) is still
+    // inside it (row `PT13f`: at a tangent node the floor comes before the node squares).
+    // Below that the quarters, all saddles by the Hessian they inherit, resolve nothing
+    // and would only multiply; a wider one is left to the floor, as before.
+    let saddle = R::CRITICAL
+        && bbox
+            .as_ref()
+            .is_some_and(|b| diagonal(b) <= cell.tol && q.saddle() && q.floor_span(b).is_some());
+    if (!saddle && cell.rules.at_floor(cell.size(q), bbox.as_ref())) || q.level >= MAX_LEVEL {
         return Err(cell.stall(StallWhy::Unresolved, q, bbox));
     }
     let h = q.side() / 2;
