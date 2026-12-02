@@ -4128,3 +4128,70 @@ run on and is a follow-up. The three upright-round replay rows #r0.55, #r0.6 and
 the rib (`BL7n: geom_rib_trace`) instead of the corner (`BL10`), still unsupported. The full fillets corpus and
 blend replay land no case worse than main (main's own `blend_crease` pair and 5835 `BL9` Turn are main's); the two
 lifted rows are re-blessed.
+
+## PT10c as built (12-02)
+
+Row PT10c, merged with BL7n-c: an end face's rib cut where a rail end lies past the face.
+`chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` builds, to the pin's volume (7931.916689 against
+7931.916688; the pin's side has no truth). Four rows built Sampled by the marched rib (owed `RibTrace`) now take
+the certified cut: BL7q's concave arcs `1207-fillet-concave-arc-at-boss#3` and
+`every-block-cylinder-crease-concave-arc-r2#3` build to truth, and the two `15505-chamfer-end-cap` rows build
+certified (no truth on either side). `cov-junction-boss-tilt-40-root-round#3` now cuts its rib but is refused
+by name at the insert (`blend_past_face`, below). The 1080 sloped basin ×3 stays `geom_run_out` (below).
+
+### What was built
+
+- **The cut runs over the end face's continuation** (`Ctx::end_box`, `Ctx::cut_through`). Each rail end is
+  inverted on the end face's surface with no domain. Where a foot lies outside the face's uv box, the cut is traced
+  over that box grown over both feet and padded. Where a rail end is off a NURBS or procedural surface's domain (the
+  1080 basin's NURBS plane, 0.5 to 1.0 past it), the surface is first continued (`scx_surface::extend`, Natural,
+  bit for bit on its domain) over the box grown past the foot by twice the distance over the slower partial, and
+  the feet are read again there within reach. The pin cuts the round by the end face's extended surface
+  (`fillet_corner/topology/nx1_end.rs`, `extended_sides`); scx continues it naturally, not by the pin's tangent
+  extension, since the cut only needs the surface near the rail's end. An analytic surface is its own
+  continuation. Both feet inside the box leave the cut as it was.
+- **The face takes on the continued surface** (`Insert::grow`). A rib cut past its face carries the box
+  (`Rib::grown`); the insert puts the continued surface on the face before the rib is cut into it.
+- **An edge that does not reach the rib is refused by name** (`InsertError::PastFace`, `blend_past_face`,
+  unsupported). Where an edge of such a face must run on along the continuation to reach the rib (the pin's
+  extended edge use), `reend` refuses before any smaller size is tried, instead of `blend_trim` and the refit.
+  That is what tilt-40 meets; it is the next step (Open).
+- **No march off the domain.** Where a rail end lies off a bounded end surface's domain and the cut on its
+  continuation finds no rib, the cut's refusal stands: the march (BL7r) runs on the face's own surface and does
+  not reach the rail's end.
+
+### The 1080 sloped basin (Open)
+
+With PT10b's straight NURBS read put back, the 1080 crossings are found and the rib is cut on the continued
+NURBS plane: the chamfers as-wide and half cut both end faces' ribs (F9, F7), then meet `blend_past_face` (the
+face's other edges must run on); fillet r0.5's general cut on the continuation leaves a size-0 region at the rail's
+end unresolved (`geom_rib_trace`). None lifts, and the read costs: chamfers +53% and +65%, r0.5 1.30 G to 14.10 G
+(the general trace of the blend net against the continued face). So the straight read stays out and the three
+keep `geom_run_out` at their old cost; it goes in with the run-on below.
+
+### Counts and checks
+
+`instructions:u`, filtered runs on one pinned core, main f7f1d548 against the branch:
+
+| case | main | branch |
+| --- | --- | --- |
+| chamfer-slot 0-2-fits (#13, #25; #25 now built) | 3.393 G | 4.944 G |
+| 1207 concave arc (Sampled, now truth) | 1.319 G | 7.277 G |
+| every-block crease concave arc r2 (Sampled, now truth) | 1.219 G | 6.198 G |
+| 15505 end caps ×2 (Sampled, now certified) | 3.515 G | 3.602 G |
+| cov-junction tilt-40 (refused, now at the insert) | 16.125 G | 19.064 G (+18%) |
+| 1080 chamfer as wide / half, fillet r0.5 (both rows) | 0.544 / 0.442 / 1.305 G | 0.544 / 0.441 / 1.305 G |
+| 1080 chamfer 2 past, chamfer-slot 0-4 (untouched) | 2.886 / 0.342 G | 2.885 / 0.341 G |
+| whole fillets corpus | 3341.4 G | 3364.0 G (+0.68%) |
+
+The concave arcs' certified cut costs 5 times the march it replaces. Tilt-40 still refuses, 2.9 G later than
+before (its rib is now cut and the insert runs to the face's edge); that is the cost the run-on would turn into a
+build. Full fillets corpus and blend replay land no case worse; the five changed fillets rows are re-blessed (four
+lifts, tilt-40's new name).
+
+### Open
+
+- Running the end face's other edges on to a rib cut past the face (tilt-40; the 1080 chamfers with the straight
+  read).
+- 1080 fillet r0.5: the unresolved size-0 region of the cut on the continued surface, and that trace's cost.
+- The bar-top-into-cylinder concave arcs (×2) stay Sampled (owed `RibTangentEnd`, a tangent end, not this cut).

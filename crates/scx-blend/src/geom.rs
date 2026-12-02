@@ -264,6 +264,10 @@ pub struct Rib {
     /// The record of a rib built by a ported method not yet certified (row `BL7r`): its
     /// sampled accuracy, Sampled with the proof it owes; `None` for a certified rib.
     pub(crate) sampled: Option<Arc<Recorded>>,
+    /// The box the end face's surface is continued over where the cut ran past the face
+    /// (row `PT10c`): the face takes on the continued surface with this rib (an analytic one
+    /// is its own continuation); `None` for a cut within the face.
+    pub(crate) grown: Option<Extent2d>,
 }
 
 impl Rib {
@@ -1728,6 +1732,7 @@ impl Ctx<'_> {
         let over = over.ok_or(GeomError::Empty { edge: e })?;
         let on_blend = self.pcurve(&curve, surface, over)?;
         Ok(Rib {
+            grown: None,
             curve,
             over,
             on_blend,
@@ -1832,6 +1837,7 @@ impl Ctx<'_> {
                 .filter(|x| x.length() > 0.0)
                 .ok_or(refused)?;
             Ok(Rib {
+                grown: None,
                 curve: full.curve().clone(),
                 over,
                 on_blend: self.pcurve(full.curve(), surface, over)?,
@@ -1981,12 +1987,30 @@ impl Ctx<'_> {
         on: OnFace,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
-        match self.cut_through(surface, re, f, p, budget) {
-            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })) => self
-                .marched_rib(surface, re, f, p, on, budget)?
-                .ok_or(refused),
+        let general = GeomError::RibNeedsGeneral {
+            edge: self.edge(),
+            face: f,
+        };
+        let face = self.body.face(f).ok_or(general)?;
+        let raw = face.uv_box().ok_or(general)?;
+        let end = self.end_box(face.surface(), raw, p, self.rib_reach(), budget)?;
+        // a rail end off a bounded end surface's domain is refused at the cut on its
+        // continuation: the march, on the face's own surface, does not reach it (row `PT10c`)
+        let off = end.as_ref().is_some_and(|b| b.off);
+        match self.cut_through(surface, re, f, p, end, budget) {
+            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
+                if !off =>
+            {
+                self.marched_rib(surface, re, f, p, on, budget)?
+                    .ok_or(refused)
+            }
             found => found,
         }
+    }
+
+    /// How far a rib's end may lie from a rail's end.
+    fn rib_reach(&self) -> f64 {
+        4.0 * self.tol + self.run.bound()
     }
 
     /// The rib of the round `surface` and end face `f` marched from rail end `p[0]` to
@@ -2057,6 +2081,7 @@ impl Ctx<'_> {
                 let [on_blend, on_face] = m.on;
                 let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
                 Ok(Some(Rib {
+                    grown: None,
                     curve: m.curve,
                     over: m.over,
                     on_blend,
@@ -2082,13 +2107,14 @@ impl Ctx<'_> {
     }
 
     /// [`Self::cut_between`] by the certified cut: the closed forms, then the general
-    /// intersector.
+    /// intersector, over the face's box or `end`, the box past it ([`Self::end_box`]).
     fn cut_through(
         &self,
         surface: &Surface,
         re: &Extent2d,
         f: FaceId,
         p: [Point3; 2],
+        end: Option<EndBox>,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
         let e = self.edge();
@@ -2096,8 +2122,23 @@ impl Ctx<'_> {
         let face = self.body.face(f).ok_or(general)?;
         let fs = face.surface();
         let raw = face.uv_box().ok_or(general)?;
+        let reach = self.rib_reach();
+        // a rail end past the face's box: the cut runs on over the surface's continuation
+        // (row `PT10c`)
+        let ext;
+        let (fs, raw, grown) = match end {
+            Some(EndBox {
+                surface,
+                over,
+                grown,
+                ..
+            }) => {
+                ext = surface;
+                (ext.as_ref().unwrap_or(fs), over, grown)
+            }
+            None => (fs, raw, None),
+        };
         let fe = padded(&raw).ok_or(general)?;
-        let reach = 4.0 * self.tol + self.run.bound();
         let pieces = self.cut_pieces(surface, re, f, fs, [&fe, &raw], budget)?;
         for piece in pieces {
             let mut feet = [None; 2];
@@ -2149,9 +2190,114 @@ impl Ctx<'_> {
                 on_blend,
                 on_face: Some(on_face),
                 sampled: None,
+                grown,
             });
         }
         Err(general)
+    }
+
+    /// The box end face `f`'s cut is traced over where a rail end `p` lies past the face's
+    /// uv box `raw` (row `PT10c`): the box grown over both rail ends' feet and padded, with
+    /// a NURBS or procedural surface continued over it ([`scx_surface::extend`], the same
+    /// surface bit for bit on its domain), as the pin cuts a round by its end face's
+    /// extended surface (`fillet_corner/topology/nx1_end.rs`). `None` where both feet lie in
+    /// `raw` (the cut is the face's), or where a rail end is off the surface even so.
+    fn end_box(
+        &self,
+        fs: &Surface,
+        raw: Extent2d,
+        p: [Point3; 2],
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<EndBox>, GeomError> {
+        let off = |cause: SurfaceError| match cause {
+            SurfaceError::Exhausted(x) => Err(GeomError::Exhausted(x)),
+            SurfaceError::Stopped => Err(GeomError::Stopped),
+            _ => Ok(None),
+        };
+        let bounded = matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_));
+        let mut feet = [Point2::new(0.0, 0.0); 2];
+        let mut to = raw;
+        let mut far = false;
+        for (slot, &q) in feet.iter_mut().zip(&p) {
+            let foot = match fs.invert(q, None, None, budget, self.stop) {
+                Ok(i) => i.into_foot(),
+                Err(cause) => return off(cause),
+            };
+            *slot = foot.at;
+            if foot.distance > reach {
+                // off a bounded surface's domain: past it by the distance over its
+                // slower partial there, twice over
+                if !bounded {
+                    return Ok(None);
+                }
+                let jet = fs.jet::<1>(foot.at, [Approach::Above; 2]);
+                let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
+                let slow = len(jet.get(1, 0)).min(len(jet.get(0, 1)));
+                if !(slow > 0.0) {
+                    return Ok(None);
+                }
+                let by = 2.0 * foot.distance / slow;
+                let Some(b) = Extent2d::from_bounds(
+                    foot.at.x - by,
+                    foot.at.y - by,
+                    foot.at.x + by,
+                    foot.at.y + by,
+                ) else {
+                    return Ok(None);
+                };
+                to = to.union(b);
+                far = true;
+            }
+        }
+        let inside = |a: Point2| {
+            let (x, y) = (raw.x_interval(), raw.y_interval());
+            x.min() <= a.x && a.x <= x.max() && y.min() <= a.y && a.y <= y.max()
+        };
+        if !far && feet.iter().all(|&a| inside(a)) {
+            return Ok(None);
+        }
+        // the feet on the continued surface, where a rail end was off the domain
+        let mut on = None;
+        if far {
+            let wide = match scx_surface::extend(fs, to) {
+                Ok(x) => x.surface,
+                Err(cause) => return off(cause),
+            };
+            for (slot, &q) in feet.iter_mut().zip(&p) {
+                let foot = match wide.invert(q, None, Some(&to), budget, self.stop) {
+                    Ok(i) => i.into_foot(),
+                    Err(cause) => return off(cause),
+                };
+                if !(foot.distance <= reach) {
+                    return Ok(None);
+                }
+                *slot = foot.at;
+            }
+            on = Some(wide);
+        }
+        let Some(over) = bounds(&[feet[0], feet[1]])
+            .map(|b| b.union(raw))
+            .and_then(|b| padded(&b))
+        else {
+            return Ok(None);
+        };
+        // the continued surface over the cut's whole box, its closed forms' padding too
+        let Some(grown) = padded(&over) else {
+            return Ok(None);
+        };
+        if bounded {
+            match scx_surface::extend(fs, grown) {
+                Ok(x) => on = Some(x.surface),
+                Err(cause) => return off(cause),
+            }
+        }
+        Ok(Some(EndBox {
+            surface: on,
+            over,
+            grown: Some(grown),
+            off: far,
+        }))
     }
 
     /// The arc of a cut piece between its feet `over` that runs over the round (row `BL41`).
@@ -2436,6 +2582,7 @@ impl Ctx<'_> {
             let row = grid.iso(ParamAxis::U, t).map_err(|_| orient)?;
             let over = Extent1d::new(vmin, vmax).ok_or(orient)?;
             Ok(Rib {
+                grown: None,
                 curve: Curve::Nurbs(Arc::new(row)),
                 over,
                 on_blend: Curve2::Line(
@@ -2837,6 +2984,19 @@ fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })
+}
+
+/// The box an end face's cut is traced over past the face (row `PT10c`, [`Ctx::end_box`]).
+struct EndBox {
+    /// The face's surface continued over `grown`; `None` for a surface unbounded there.
+    surface: Option<Surface>,
+    /// The box the cut is traced over: the face's, grown over both rail ends' feet, padded.
+    over: Extent2d,
+    /// The box the face's surface was continued over (an analytic one is its own
+    /// continuation), which the face takes on with its rib.
+    grown: Option<Extent2d>,
+    /// A rail end lies off the face's bounded surface's domain.
+    off: bool,
 }
 
 /// Where a net round's marched end rib may run on its end face (row `BL62`).

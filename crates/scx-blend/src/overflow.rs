@@ -1283,6 +1283,7 @@ impl At<'_> {
             Extent1d::new(0.0, angle).ok_or_else(|| self.geom(GeomError::Empty { edge: e }))?;
         let curve = Curve::Circle(arc);
         let rib = Rib {
+            grown: None,
             on_blend: self.pcurve(&curve, &surface, over)?,
             curve,
             over,
@@ -1459,6 +1460,7 @@ impl At<'_> {
             let on_blend = self.pcurve(&piece.curve, surface, over)?;
             let on_face = self.pcurve(&piece.curve, gs, over)?;
             return Ok(Rib {
+                grown: None,
                 curve: piece.curve,
                 over,
                 on_blend,
