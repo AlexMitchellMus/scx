@@ -1030,12 +1030,21 @@ fn a_turn_just_short_of_whole_stays_open() {
     let m = revolved(
         &[rect(98.0, 0.0, 100.0, 4.0)],
         &plain(),
-        Turn::Partial { from: 0.0, to: sweep },
+        Turn::Partial {
+            from: 0.0,
+            to: sweep,
+        },
     );
     let rim = 98.0 * 4.0 + 100.0 * 4.0 + 2.0 * 99.0 * 2.0;
     judge(
         &m.body,
-        &Want::pappus(8.0 * 99.0 * sweep, rim * sweep + 2.0 * 8.0, [6, 12, 8], 2, 2),
+        &Want::pappus(
+            8.0 * 99.0 * sweep,
+            rim * sweep + 2.0 * 8.0,
+            [6, 12, 8],
+            2,
+            2,
+        ),
         "revolve_just_short_of_whole",
     );
 }
