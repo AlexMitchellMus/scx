@@ -119,11 +119,13 @@ fn vertices_within_a_widened_reach_are_found_and_only_those() {
                 assert_eq!(allowed.mm(), 10.0 * d);
             }
         }
-        assert!(
-            f.list
-                .iter()
-                .all(|x| matches!(x, Finding::VerticesWithinCoincidence { .. }))
-        );
+        // PT30: a ball this wide (far past the ratio limit) also reaches faces and
+        // edges its vertex does not bound, reported once for the vertex.
+        assert!(f.list.iter().all(|x| match x {
+            Finding::VerticesWithinCoincidence { .. } => true,
+            Finding::TubeNotClear { entity, .. } => *entity == scx_brep::Entity::Vertex(v),
+            _ => false,
+        }));
 
         // d: the closest pair at its allowance, found or undecided; nothing else.
         let (b, _) = widened(seed, d);
