@@ -48,7 +48,7 @@
 //! ([`OffsetUnsupported::Kind`]); a vertex where a traced edge meets a third NURBS face
 //! (`OF3n`, undecided). Each is typed, and there is no pipe.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Face, FaceId};
@@ -64,7 +64,7 @@ use scx_surface::Surface;
 
 use crate::error::{JoinWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported};
 use crate::faces::offsets_by;
-use crate::meets::{GROW, Growth, Meet, WIDE, meet_surface};
+use crate::meets::{Meet, meet_surface};
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
 
@@ -300,14 +300,10 @@ fn extended(
 ) -> Result<Done<Offset>, OffsetError> {
     // Analytic faces read no aim and no budget (OF2's closed forms); a NURBS face's offset
     // stands on its certified net, fitted within the approximation tolerance (OF3n). An edge
-    // that runs past a net does not close (a gap), or leaves only a NURBS pair to place its
-    // vertex (undecided): with nets in play, once more at the wider growth.
+    // is fitted out to its extension margin (PT80), the one growth.
     let aim = body.resolution().approx().mm();
-    let done = match replaced_on_nets(body, asks, aim, GROW, budget, cx)? {
-        (Err(e), true) if short_net(&e) => replaced_on_nets(body, asks, aim, WIDE, budget, cx)?.0,
-        (done, _) => done,
-    }
-    .map_err(|e| replaced(body, asks, e, budget))?;
+    let done = replaced_on_nets(body, asks, aim, budget, cx)?
+        .map_err(|e| replaced(body, asks, e, budget))?;
     Ok(Done::new(
         done.body,
         done.changes,
@@ -315,40 +311,25 @@ fn extended(
     ))
 }
 
-/// Whether the replacement's refusal may be a net too small for its face (`extended`).
-fn short_net(e: &LocalError) -> bool {
-    matches!(
-        e,
-        LocalError::Refused(LocalRefusal::Replace(
-            ReplaceRefusal::GapDoesNotClose { .. }
-        )) | LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::Undecided { .. }))
-    )
-}
-
 /// The replacement with every asked face on its offset's surface, NURBS faces on nets grown
-/// by `grow` ([`meet_surface`]); and whether any face is on a net.
+/// by their extension margins ([`meet_surface`]).
 fn replaced_on_nets(
     body: &Brep,
     asks: &[(FaceId, Length)],
     aim: f64,
-    grow: Growth,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Result<Done<scx_local::Replaced>, LocalError>, bool), OffsetError> {
+) -> Result<Result<Done<scx_local::Replaced>, LocalError>, OffsetError> {
     let stop = cx.stop;
+    let distances: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     let made = offsets_by(body, asks, stop, |face, along| {
-        meet_surface(face, along, aim, grow, budget, stop)
+        meet_surface(face, along, &distances, aim, budget, stop)
     })
     .map_err(OffsetError::Faces)?;
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(made.len());
-    let mut nets = false;
     for (face, _, _, meet) in made {
         match meet {
-            Meet::Exact(s) => with.push((face, s)),
-            Meet::Net(s) => {
-                nets = true;
-                with.push((face, s));
-            }
+            Meet::Exact(s) | Meet::Net(s) => with.push((face, s)),
             Meet::No(why) => {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Net {
                     face,
@@ -357,7 +338,7 @@ fn replaced_on_nets(
             }
         }
     }
-    Ok((scx_local::replace_faces(body, &with, cx), nets))
+    Ok(scx_local::replace_faces(body, &with, cx))
 }
 
 /// A refusal that a change of topology may cause, offset again by winding number when the

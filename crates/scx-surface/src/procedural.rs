@@ -1486,25 +1486,7 @@ impl Procedural {
         let zero = Vec3::splat(0.0);
         match &self.def {
             Definition::Revolution(r) => {
-                let tu = TURN.trig::<D>(uv.x, side[0]);
-                let g = r.profile.jet::<D>(uv.y, side[1]);
-                let z = r.axis.as_vec();
-                let w0 = g.point - r.origin;
-                SurfaceJet::from_fn(|i, j| {
-                    let gj = match j.checked_sub(1) {
-                        None => w0,
-                        Some(k) => g.d.get(k).copied().unwrap_or(zero),
-                    };
-                    let rj = r.radial(gj);
-                    let qj = z.cross(rj);
-                    let (c, s) = tu.nth(i);
-                    if i == 0 {
-                        let base = if j == 0 { g.point.to_vec() } else { gj };
-                        base + rj * (c - 1.0) + qj * s
-                    } else {
-                        rj * c + qj * s
-                    }
-                })
+                revolution_jet(r, uv.x, side[0], &r.profile.jet::<D>(uv.y, side[1]))
             }
             Definition::Extrusion(e) => {
                 let g = e.profile.jet::<D>(uv.x, side[0]);
@@ -1538,16 +1520,7 @@ impl Procedural {
             Definition::Sweep(Sweep {
                 profile,
                 motion: Motion::Screw(s),
-            }) => {
-                let g = profile.jet::<D>(uv.y, side[1]);
-                SurfaceJet::from_fn(|i, j| {
-                    let pj = match j.checked_sub(1) {
-                        None => g.point - s.origin(),
-                        Some(k) => g.d.get(k).copied().unwrap_or(zero),
-                    };
-                    s.partial(uv.x, side[0], i, j, pj)
-                })
-            }
+            }) => screw_jet(s, uv.x, side[0], &profile.jet::<D>(uv.y, side[1])),
             Definition::InVolume(iv) => iv.jet::<D>(uv, side),
             Definition::Blend(b) => b.jet::<D>(uv, side),
             Definition::Offset(o) => o.jet::<D>(uv, side),
@@ -1568,6 +1541,54 @@ impl Procedural {
                     Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
                 })
             }
+        }
+    }
+
+    /// Whether the jet reads one profile at `v` and turns it by `u` ([`Procedural::profile_jet`]).
+    #[must_use]
+    pub fn has_profile_jet(&self) -> bool {
+        matches!(
+            &self.def,
+            Definition::Revolution(_)
+                | Definition::Sweep(Sweep {
+                    motion: Motion::Screw(_),
+                    ..
+                })
+        )
+    }
+
+    /// The profile's jet at `v` on the piece `side` picks, for the kinds whose jet reads the
+    /// profile at `v` alone and turns it by `u` (a revolution, a screw sweep); `None` for the
+    /// others. The same value [`Procedural::jet`] reads, so a caller may keep it across `u`
+    /// ([`Procedural::jet_from_profile`]).
+    #[must_use]
+    pub fn profile_jet<const D: usize>(&self, v: f64, side: Approach) -> Option<CurveJet<D>> {
+        match &self.def {
+            Definition::Revolution(r) => Some(r.profile.jet::<D>(v, side)),
+            Definition::Sweep(Sweep {
+                profile,
+                motion: Motion::Screw(_),
+            }) => Some(profile.jet::<D>(v, side)),
+            _ => None,
+        }
+    }
+
+    /// [`Procedural::jet`] at `(u, v)` from the profile's jet `g` at `v` ([`Procedural::profile_jet`]),
+    /// bit for bit; `None` for a kind with no such profile.
+    #[must_use]
+    pub fn jet_from_profile<const D: usize>(
+        &self,
+        u: f64,
+        side: Approach,
+        g: &CurveJet<D>,
+    ) -> Option<SurfaceJet<Vec3, D>> {
+        match &self.def {
+            Definition::Revolution(r) => Some(revolution_jet(r, u, side, g)),
+            Definition::Sweep(Sweep {
+                motion: Motion::Screw(s),
+                ..
+            }) => Some(screw_jet(s, u, side, g)),
+            _ => None,
         }
     }
 
@@ -2058,6 +2079,51 @@ impl Procedural {
             ))),
         }
     }
+}
+
+/// A revolution's jet at angle `u` from its profile's jet `g`.
+fn revolution_jet<const D: usize>(
+    r: &Revolution,
+    u: f64,
+    side: Approach,
+    g: &CurveJet<D>,
+) -> SurfaceJet<Vec3, D> {
+    let zero = Vec3::splat(0.0);
+    let tu = TURN.trig::<D>(u, side);
+    let z = r.axis.as_vec();
+    let w0 = g.point - r.origin;
+    SurfaceJet::from_fn(|i, j| {
+        let gj = match j.checked_sub(1) {
+            None => w0,
+            Some(k) => g.d.get(k).copied().unwrap_or(zero),
+        };
+        let rj = r.radial(gj);
+        let qj = z.cross(rj);
+        let (c, s) = tu.nth(i);
+        if i == 0 {
+            let base = if j == 0 { g.point.to_vec() } else { gj };
+            base + rj * (c - 1.0) + qj * s
+        } else {
+            rj * c + qj * s
+        }
+    })
+}
+
+/// A screw sweep's jet at `u` from its profile's jet `g`.
+fn screw_jet<const D: usize>(
+    s: &Screw,
+    u: f64,
+    side: Approach,
+    g: &CurveJet<D>,
+) -> SurfaceJet<Vec3, D> {
+    let zero = Vec3::splat(0.0);
+    SurfaceJet::from_fn(|i, j| {
+        let pj = match j.checked_sub(1) {
+            None => g.point - s.origin(),
+            Some(k) => g.d.get(k).copied().unwrap_or(zero),
+        };
+        s.partial(u, side, i, j, pj)
+    })
 }
 
 #[cfg(test)]

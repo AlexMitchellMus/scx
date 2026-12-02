@@ -21,6 +21,7 @@ mod closes;
 mod error;
 mod faces;
 mod join;
+mod margin;
 mod meets;
 mod net;
 mod outline;

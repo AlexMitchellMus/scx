@@ -26,6 +26,7 @@
 //! this crate keeps a wildcard arm. It is not `Copy`: the `Nurbs` arm
 //! holds an `Arc`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use scx_curve::{Chart, ChartKind};
@@ -33,18 +34,19 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
-use scx_num::jet::SurfaceJet;
+use scx_num::jet::{CurveJet, SurfaceJet};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{Jets, NurbsSurface};
 
-use crate::common::check_lengths;
+use crate::common::{AxesAt, check_lengths};
 use crate::error::SurfaceError;
 use crate::invert::Inversion;
 use crate::nurbs_invert;
 use crate::to_nurbs::restrict;
 use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
+use crate::{cone, sphere, torus};
 
 /// A surface in space: one of the kinds.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,7 +130,8 @@ fn nurbs_jet<const D: usize>(
 }
 
 /// [`Surface::jet`] at many parameters: a NURBS surface computes each direction's basis
-/// once per parameter ([`Jets`]), every other kind evaluates as [`Surface::jet`] does.
+/// once per parameter ([`Jets`]), a revolution or screw sweep reads its profile once per `v`,
+/// every other kind evaluates as [`Surface::jet`] does.
 /// [`SurfaceJets::jet`] is `surface.jet(uv, side)` bit for bit. Built by [`Surface::jets`].
 #[derive(Debug, Clone)]
 pub struct SurfaceJets<'a, const D: usize>(JetsOf<'a, D>);
@@ -136,10 +139,25 @@ pub struct SurfaceJets<'a, const D: usize>(JetsOf<'a, D>);
 #[derive(Debug, Clone)]
 enum JetsOf<'a, const D: usize> {
     Nurbs(Box<Jets<'a, 3, D>>),
+    Profiled(Box<Profiled<'a, D>>),
     Other(&'a Surface),
 }
 
-impl<const D: usize> SurfaceJets<'_, D> {
+/// The profiles read so far at each parameter of a revolution or a screw sweep, whose jet at
+/// `(u, v)` turns the profile's jet at `v` by `u` ([`Procedural::profile_jet`]): a quadrature
+/// that integrates along `v` for many `u` reads the same `v` again and again.
+#[derive(Debug, Clone)]
+struct Profiled<'a, const D: usize> {
+    surface: &'a Procedural,
+    /// The profile's jet by `v` (its bits) and the side it was read on.
+    read: HashMap<(u64, bool), CurveJet<D>>,
+}
+
+/// The profiles kept before the memo starts over: bounded, and every entry is a pure function of
+/// its key, so a restart changes no result.
+const PROFILES_KEPT: usize = 4096;
+
+impl<'a, const D: usize> SurfaceJets<'a, D> {
     /// `S(u, v)` and its partials to total order `D`: [`Surface::jet`]`::<D>(uv, side)` bit
     /// for bit, NaN where it errs.
     pub fn jet(&mut self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
@@ -148,8 +166,80 @@ impl<const D: usize> SurfaceJets<'_, D> {
                 Ok(j) => j.map(vec3),
                 Err(_) => SurfaceJet::from_fn(|_, _| Vec3::splat(f64::NAN)),
             },
+            JetsOf::Profiled(p) => p.jet(uv, side),
             JetsOf::Other(s) => s.jet(uv, side),
         }
+    }
+
+    /// The jets along the iso-`u` line at `u`, on the arc `side` picks there: for a run of
+    /// samples at one `u` (a quadrature's inner integral). A turned kind (cylinder, cone,
+    /// sphere, torus) builds its axes and the trig at `u` once here, not per sample;
+    /// [`IsoU::jet`] is [`Self::jet`] bit for bit.
+    pub fn iso_u(&mut self, u: f64, side: Approach) -> IsoU<'_, 'a, D> {
+        let turn = match &self.0 {
+            JetsOf::Other(Surface::Cylinder(k)) => {
+                Some(k.axes().at_u(&k.arcs().trig::<D>(u, side)))
+            }
+            JetsOf::Other(Surface::Cone(k)) => Some(k.axes().at_u(&cone::U.trig::<D>(u, side))),
+            JetsOf::Other(Surface::Sphere(k)) => Some(k.axes().at_u(&sphere::U.trig::<D>(u, side))),
+            JetsOf::Other(Surface::Torus(k)) => {
+                Some(k.axes().at_u(&torus::TURN.trig::<D>(u, side)))
+            }
+            _ => None,
+        };
+        IsoU {
+            jets: self,
+            u,
+            side,
+            turn,
+        }
+    }
+}
+
+/// [`SurfaceJets`] along one iso-`u` line, built by [`SurfaceJets::iso_u`].
+#[derive(Debug)]
+pub struct IsoU<'j, 'a, const D: usize> {
+    jets: &'j mut SurfaceJets<'a, D>,
+    u: f64,
+    side: Approach,
+    /// A turned kind's axes at `u`.
+    turn: Option<AxesAt<D>>,
+}
+
+impl<const D: usize> IsoU<'_, '_, D> {
+    /// `S(u, v)` and its partials to total order `D`, `side` picking the piece in `v`:
+    /// [`SurfaceJets::jet`] at `(u, v)` bit for bit.
+    pub fn jet(&mut self, v: f64, side: Approach) -> SurfaceJet<Vec3, D> {
+        let uv = Point2::new(self.u, v);
+        let sides = [self.side, side];
+        match (&self.jets.0, &self.turn) {
+            (JetsOf::Other(Surface::Cylinder(k)), Some(a)) => k.jet_on(a, uv),
+            (JetsOf::Other(Surface::Cone(k)), Some(a)) => k.jet_on(a, uv),
+            (JetsOf::Other(Surface::Sphere(k)), Some(a)) => k.jet_on(a, uv, sides),
+            (JetsOf::Other(Surface::Torus(k)), Some(a)) => k.jet_on(a, uv, sides),
+            _ => self.jets.jet(uv, sides),
+        }
+    }
+}
+
+impl<const D: usize> Profiled<'_, D> {
+    fn jet(&mut self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
+        let key = (uv.y.to_bits(), side[1] == Approach::Below);
+        let g = if let Some(g) = self.read.get(&key) {
+            *g
+        } else {
+            let Some(g) = self.surface.profile_jet::<D>(uv.y, side[1]) else {
+                return self.surface.jet(uv, side);
+            };
+            if self.read.len() >= PROFILES_KEPT {
+                self.read.clear();
+            }
+            self.read.insert(key, g);
+            g
+        };
+        self.surface
+            .jet_from_profile(uv.x, side[0], &g)
+            .unwrap_or_else(|| self.surface.jet(uv, side))
     }
 }
 
@@ -245,6 +335,10 @@ impl Surface {
     pub fn jets<const D: usize>(&self) -> SurfaceJets<'_, D> {
         SurfaceJets(match self {
             Self::Nurbs(n) => JetsOf::Nurbs(Box::new(n.jets::<D>())),
+            Self::Procedural(p) if p.has_profile_jet() => JetsOf::Profiled(Box::new(Profiled {
+                surface: p,
+                read: HashMap::new(),
+            })),
             _ => JetsOf::Other(self),
         })
     }
