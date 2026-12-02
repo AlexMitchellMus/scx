@@ -313,7 +313,9 @@ fn manifest_list(text: &str, key: &str) -> Result<Option<Vec<String>>, String> {
     };
     let rest = text.get(start..).unwrap_or("");
     let open = rest.find('[').ok_or_else(|| format!("{key} has no list"))?;
-    let close = rest.find(']').ok_or_else(|| format!("{key} list is not closed"))?;
+    let close = rest
+        .find(']')
+        .ok_or_else(|| format!("{key} list is not closed"))?;
     let list = rest.get(open + 1..close).unwrap_or("");
     let members: Vec<String> = list
         .lines()
