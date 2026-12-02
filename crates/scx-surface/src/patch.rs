@@ -103,6 +103,17 @@ pub struct Jet1 {
 }
 
 impl Jet1 {
+    /// The componentwise hull of two enclosures, as [`Jet::hull`].
+    #[must_use]
+    pub fn hull(&self, b: &Self) -> Self {
+        let h = |x: Vec3<Ivl>, y: Vec3<Ivl>| Vec3::new(x.x.hull(y.x), x.y.hull(y.y), x.z.hull(y.z));
+        Self {
+            p: h(self.p, b.p),
+            su: h(self.su, b.su),
+            sv: h(self.sv, b.sv),
+        }
+    }
+
     /// The longest side of the box holding the point.
     pub fn size(&self) -> f64 {
         let w = |x: Ivl| x.hi - x.lo;

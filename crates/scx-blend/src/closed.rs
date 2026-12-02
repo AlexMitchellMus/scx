@@ -48,17 +48,31 @@
 //! passed over as a tangent one is.
 //!
 //! Every work unit is one inversion, one curve-surface cut or one pcurve.
+//!
+//! **A face's edges, listed once ([`Rims`]).** Runs share their faces (a rim of many
+//! edges rounds every one on the same cap), so each face's boundary edges are listed once
+//! for all the chains planned on a body, with a box tree over the surfaces across them,
+//! each over its padded uv box. A rail is cut only with the surfaces whose box comes within
+//! [`FAR_ZONES`] zones of the rail's: the cut's hits lie within the zone of its surface
+//! over that uv box, so a surface boxed farther off has none, and passing it over changes
+//! nothing but the work (a rim's far edges). Where an edge's face across has no uv box,
+//! every edge of the face is cut, as the cut of that one gives the run up; on a face of
+//! [`FEW_EDGES`] or fewer every edge is cut, unboxed.
 
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use scx_algo::box_tree::BoxTree;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
 use scx_curve::{Circle, Curve, Curve2, Inversion, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -70,7 +84,7 @@ use scx_surface::{
     Contact, CurveSurfaceHit, Sphere, Surface, SurfaceError, intersect_curve, pcurve_of,
 };
 
-use crate::leave::{Across, Candidate, candidates};
+use crate::leave::{self, Across, Candidate};
 use crate::{Leave, TraceEnd, TraceError};
 
 /// The share of the tolerance a closed-form run's bound may reach.
@@ -106,9 +120,172 @@ pub(crate) struct Pole {
     pub(crate) uv: Point2,
 }
 
+/// Each face's boundary edges for the chains of one body ([`leave::candidates_of`]),
+/// listed on first read (module docs, "A face's edges, listed once").
+pub(crate) struct Rims<'a> {
+    body: &'a Brep,
+    faces: BTreeMap<FaceId, OnceLock<Rim<'a>>>,
+}
+
+/// A face's [`Rim`]: the shared one, or one listed for a face not in the body's list.
+enum RimOf<'s, 'a> {
+    Shared(&'s Rim<'a>),
+    Own(Box<Rim<'a>>),
+}
+
+impl<'a> Deref for RimOf<'_, 'a> {
+    type Target = Rim<'a>;
+
+    fn deref(&self) -> &Rim<'a> {
+        match self {
+            Self::Shared(r) => r,
+            Self::Own(r) => r,
+        }
+    }
+}
+
+/// One face's boundary edges (`None` where listing them failed), those whose face across
+/// is NURBS, and the box tree over the surfaces across, made when a rail is first cut.
+struct Rim<'a> {
+    cands: Option<Vec<Candidate<'a>>>,
+    nurbs: Vec<EdgeId>,
+    boxes: OnceLock<Option<Boxes>>,
+}
+
+/// The surfaces across a face's edges, each over its padded uv box: the tree over those
+/// that have a box, and those that have none (cut always). `None` in [`Rim`] where some
+/// face across has no uv box.
+struct Boxes {
+    tree: BoxTree<Extent3d>,
+    items: Vec<usize>,
+    unboxed: Vec<usize>,
+}
+
+impl<'a> Rims<'a> {
+    /// The rims of the body's faces, each listed when first read.
+    pub(crate) fn new(body: &'a Brep) -> Self {
+        Self {
+            body,
+            faces: body.faces().map(|f| (f.id(), OnceLock::new())).collect(),
+        }
+    }
+
+    fn rim(&self, face: FaceId) -> RimOf<'_, 'a> {
+        match self.faces.get(&face) {
+            Some(cell) => RimOf::Shared(cell.get_or_init(|| Rim::of(self.body, face))),
+            None => RimOf::Own(Box::new(Rim::of(self.body, face))),
+        }
+    }
+}
+
+impl<'a> Rim<'a> {
+    fn of(body: &'a Brep, face: FaceId) -> Self {
+        let Ok(cands) = leave::candidates_of(body, None, face) else {
+            return Self {
+                cands: None,
+                nurbs: Vec::new(),
+                boxes: OnceLock::new(),
+            };
+        };
+        let nurbs = cands
+            .iter()
+            .filter(|c| matches!(c.across, Across::Nurbs(_)))
+            .map(|c| c.edge)
+            .collect();
+        Self {
+            cands: Some(cands),
+            nurbs,
+            boxes: OnceLock::new(),
+        }
+    }
+
+    /// Whether an edge of `face` other than `own` has a NURBS face across; `None` where
+    /// the face's edges other than `own` fail to list (a missing or procedural face across).
+    /// A face whose every edge failed to list is listed without `own`, as it may be the
+    /// one that failed.
+    fn nurbs_of(&self, body: &Brep, own: EdgeId, face: FaceId) -> Option<bool> {
+        match &self.cands {
+            Some(_) => Some(self.nurbs.iter().any(|e| *e != own)),
+            None => leave::candidates(body, own, face)
+                .ok()
+                .map(|cs| cs.iter().any(|c| matches!(c.across, Across::Nurbs(_)))),
+        }
+    }
+
+    /// Whether the closed-form run gives way on `face` for a NURBS face across another
+    /// edge (row `BL7n`): `true` too where the edges fail to list, as the run then does.
+    fn nurbs(&self, body: &Brep, own: EdgeId, face: FaceId) -> bool {
+        self.nurbs_of(body, own, face) != Some(false)
+    }
+
+    /// The face's edges other than `own` a rail boxed `rail` may cut (module docs), in the
+    /// face's order; every one on a face of [`FEW_EDGES`] or fewer, or where the rail or a
+    /// face across has no box.
+    fn near(
+        &self,
+        body: &Brep,
+        own: EdgeId,
+        rail: Option<&Extent3d>,
+        near: f64,
+    ) -> Vec<&Candidate<'a>> {
+        let Some(cands) = &self.cands else {
+            return Vec::new();
+        };
+        if cands.len() <= FEW_EDGES {
+            return cands.iter().filter(|c| c.edge != own).collect();
+        }
+        let boxes = self.boxes.get_or_init(|| Boxes::of(body, cands));
+        let picked = match (boxes, rail) {
+            (Some(b), Some(rail)) => {
+                let mut at: Vec<usize> = b
+                    .tree
+                    .overlapping(rail, near)
+                    .into_iter()
+                    .filter_map(|i| b.items.get(i).copied())
+                    .chain(b.unboxed.iter().copied())
+                    .collect();
+                at.sort_unstable();
+                at
+            }
+            _ => (0..cands.len()).collect(),
+        };
+        picked
+            .into_iter()
+            .filter_map(|k| cands.get(k))
+            .filter(|c| c.edge != own)
+            .collect()
+    }
+}
+
+impl Boxes {
+    fn of(body: &Brep, cands: &[Candidate<'_>]) -> Option<Self> {
+        let mut boxes = Vec::with_capacity(cands.len());
+        let mut items = Vec::with_capacity(cands.len());
+        let mut unboxed = Vec::new();
+        for (k, c) in cands.iter().enumerate() {
+            let across = body.face(c.onto)?;
+            let se = across.uv_box().and_then(|b| padded(&b))?;
+            match across.surface().box_over(se) {
+                Some(b) => {
+                    boxes.push(b);
+                    items.push(k);
+                }
+                None => unboxed.push(k),
+            }
+        }
+        Some(Self {
+            tree: BoxTree::new(&boxes),
+            items,
+            unboxed,
+        })
+    }
+}
+
 /// What the closed-form run is asked over: the trace's own reading of the edge.
-pub(crate) struct Ask<'a> {
+pub(crate) struct Ask<'a, 'r> {
     pub(crate) body: &'a Brep,
+    /// The body's faces' boundary edges, listed once for all its chains.
+    pub(crate) rims: &'a Rims<'r>,
     pub(crate) edge: EdgeId,
     pub(crate) faces: [FaceId; 2],
     pub(crate) lims: [f64; 2],
@@ -177,7 +354,7 @@ fn surface_err(e: SurfaceError) -> Option<TraceError> {
 ///
 /// The budget's and the stop's; a blend not made from the closed rails.
 pub(crate) fn run(
-    ask: &Ask<'_>,
+    ask: &Ask<'_, '_>,
     side: impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
     budget: &mut Budget,
     stop: &Stop,
@@ -249,14 +426,24 @@ pub(crate) fn run(
             .get(j)
             .copied()
             .ok_or(TraceError::NotTwoFaces { edge: ask.edge })?;
-        let Ok(cands) = candidates(ask.body, ask.edge, face) else {
-            return Ok(None);
-        };
+        let rim = ask.rims.rim(face);
         // a NURBS face across: its hit with the rail is not certified to the window's
         // rule here, so the general trace's certified system decides it (row `BL7n`)
-        if cands.iter().any(|c| matches!(c.across, Across::Nurbs(_))) {
+        if rim.nurbs(ask.body, ask.edge, face) {
             return Ok(None);
         }
+        let own;
+        let cands: Vec<&Candidate<'_>> = if rim.cands.is_some() {
+            let near = FAR_ZONES * ask.body.resolution().zone().mm();
+            rim.near(ask.body, ask.edge, rail_box(rail, &reach).as_ref(), near)
+        } else {
+            // the face's list failed on the run's own edge only: listed without it
+            let Ok(cs) = leave::candidates(ask.body, ask.edge, face) else {
+                return Ok(None);
+            };
+            own = cs;
+            own.iter().collect()
+        };
         let Some(hits) = crossings(ask, face, rail, &reach, &cands, bound, budget, stop)? else {
             return Ok(None);
         };
@@ -385,7 +572,7 @@ struct Shape {
 /// whose centre stays on a circle spine's axis, with one rail the pole its foot stays at on
 /// that axis (row `BL31b`).
 fn ball(
-    ask: &Ask<'_>,
+    ask: &Ask<'_, '_>,
     side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
     budget: &mut Budget,
     stop: &Stop,
@@ -457,7 +644,7 @@ fn ball(
 /// radius there. The other rail is the spine's rigid copy through its foot; the bound is
 /// how far it is off its support and off the sphere at the reach's ends and middle.
 fn dome(
-    ask: &Ask<'_>,
+    ask: &Ask<'_, '_>,
     side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
     c: Point3,
     r: f64,
@@ -545,7 +732,7 @@ fn dome(
 /// foot. The other rail is the spine's rigid copy through its foot; the bound is how far
 /// that rail is off its support and off the cone at the reach's ends and middle.
 fn apex(
-    ask: &Ask<'_>,
+    ask: &Ask<'_, '_>,
     side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
     budget: &mut Budget,
     stop: &Stop,
@@ -635,7 +822,7 @@ fn apex(
 /// [`Cylinder`]: scx_surface::Cylinder
 /// [`Plane`]: scx_surface::Plane
 fn chord(
-    ask: &Ask<'_>,
+    ask: &Ask<'_, '_>,
     side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
     budget: &mut Budget,
     stop: &Stop,
@@ -665,10 +852,7 @@ fn chord(
     };
     // a NURBS face across a support turns the run back to the general trace (below), so
     // that is known before any work is spent on the shape
-    let nurbs = |face: FaceId| {
-        candidates(ask.body, ask.edge, face)
-            .is_ok_and(|cs| cs.iter().any(|c| matches!(c.across, Across::Nurbs(_))))
-    };
+    let nurbs = |face: FaceId| ask.rims.rim(face).nurbs_of(ask.body, ask.edge, face) == Some(true);
     if ask.faces.iter().any(|&face| nurbs(face)) {
         return Ok(None);
     }
@@ -870,15 +1054,23 @@ pub(crate) fn rigid(spine: &Curve, foot: Point3, t0: f64) -> Option<Curve> {
     })
 }
 
+/// The most edges a face may have for its rails to be cut with every one, unboxed: boxing
+/// a surface costs about what cutting it does, so the tree pays only on a face of many.
+const FEW_EDGES: usize = 16;
+
+/// How many zones apart a surface across's box and the rail's must be for it to be passed
+/// over uncut: its hits lie within the zone of it, so the rest is margin.
+const FAR_ZONES: f64 = 16.0;
+
 /// The rail's crossings of its face's boundary edges over `reach` (step 4); `None` where a
 /// contact is tangent, an overlap or not decided.
 #[allow(clippy::too_many_arguments)]
 fn crossings(
-    ask: &Ask<'_>,
+    ask: &Ask<'_, '_>,
     face: FaceId,
     rail: &Curve,
     reach: &Extent1d,
-    cands: &[Candidate<'_>],
+    cands: &[&Candidate<'_>],
     bound: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -968,10 +1160,19 @@ fn crossings(
     Ok(Some(out))
 }
 
+/// The rail's certified box over `reach`; `None` where it cannot be enclosed.
+fn rail_box(rail: &Curve, reach: &Extent1d) -> Option<Extent3d> {
+    let p = rail.enclose_over(reach.min(), reach.max());
+    Extent3d::from_corners(
+        Point3::new(p.x.lo, p.y.lo, p.z.lo),
+        Point3::new(p.x.hi, p.y.hi, p.z.hi),
+    )
+}
+
 /// Whether a hit that is not a plain crossing lies at a limit where the chain runs on: within
 /// the tolerance (by the rail's speed) of a joined end. A tangent edge into the next face
 /// of a smooth chain is met there tangentially.
-fn at_join(ask: &Ask<'_>, rail: &Curve, h: &CurveSurfaceHit) -> bool {
+fn at_join(ask: &Ask<'_, '_>, rail: &Curve, h: &CurveSurfaceHit) -> bool {
     let ts: [f64; 2] = match h {
         CurveSurfaceHit::Point {
             contact: Contact::Crossing,
@@ -986,7 +1187,7 @@ fn at_join(ask: &Ask<'_>, rail: &Curve, h: &CurveSurfaceHit) -> bool {
 /// Whether every parameter in `ts` is within the tolerance (by the rail's speed) of a
 /// joined limit.
 /// Whether both ends of the run join links that bound the face of rail `j` too.
-fn held_on(ask: &Ask<'_>, j: usize) -> bool {
+fn held_on(ask: &Ask<'_, '_>, j: usize) -> bool {
     let Some(&face) = ask.faces.get(j) else {
         return false;
     };
@@ -996,7 +1197,7 @@ fn held_on(ask: &Ask<'_>, j: usize) -> bool {
     })
 }
 
-fn near_join(ask: &Ask<'_>, rail: &Curve, ts: [f64; 2]) -> bool {
+fn near_join(ask: &Ask<'_, '_>, rail: &Curve, ts: [f64; 2]) -> bool {
     ask.joins.iter().zip(ask.lims).any(|(join, lim)| {
         let speed = rail.jet::<1>(lim, Approach::Above).d[0].length();
         join.is_some() && speed > 0.0 && ts.iter().all(|t| (t - lim).abs() * speed <= ask.tol)
@@ -1007,7 +1208,7 @@ fn near_join(ask: &Ask<'_>, rail: &Curve, ts: [f64; 2]) -> bool {
 /// the rail's plane and a coplanar one: the rail runs in the plane the seam splits, so it
 /// overlaps the face across, and it meets the seam only at the corner the setback cuts back
 /// from (row `BL14e`). A seam elsewhere, or one the rail meets off its segment, is not one.
-fn seam_at_end(ask: &Ask<'_>, face: FaceId, rail: &Curve, c: &Candidate<'_>) -> bool {
+fn seam_at_end(ask: &Ask<'_, '_>, face: FaceId, rail: &Curve, c: &Candidate<'_>) -> bool {
     let (Curve::Line(_), Curve::Line(_)) = (rail, c.curve) else {
         return false;
     };
