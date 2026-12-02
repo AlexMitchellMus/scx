@@ -121,7 +121,53 @@ pub fn tessellate_faces(
             }
         }
     }
+    cracks(body, &mesh, &ids)?;
     Ok(mesh)
+}
+
+/// The crack statement, checked: each segment of each edge's polyline is a triangle side
+/// once on each of its listed faces, the two (an edge with two) the opposite way round. An
+/// edge with more than two uses (non-manifold) is not checked for direction.
+fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<(), TessError> {
+    let mut sides: Vec<(u32, u32)> = Vec::with_capacity(3 * mesh.triangles.len());
+    for t in &mesh.triangles {
+        let [a, b, c] = *t;
+        sides.extend([(a, b), (b, c), (c, a)]);
+    }
+    sides.sort_unstable();
+    let count = |k: (u32, u32)| {
+        let lo = sides.partition_point(|s| *s < k);
+        let hi = sides.partition_point(|s| *s <= k);
+        hi - lo
+    };
+    for line in &mesh.edges {
+        let Some(edge) = body.edge(line.edge) else {
+            continue;
+        };
+        let uses = edge
+            .uses()
+            .filter(|u| ids.binary_search(&u.face().id()).is_ok())
+            .count();
+        if uses == 0 || uses > 2 {
+            continue;
+        }
+        for w in line.points.windows(2) {
+            let (p, q) = match *w {
+                [p, q] if p != q => (p, q),
+                _ => continue,
+            };
+            let (f, r) = (count((p, q)), count((q, p)));
+            let ok = if uses == 2 {
+                f == 1 && r == 1
+            } else {
+                f + r == 1
+            };
+            if !ok {
+                return Err(TessError::Defect(TessDefect::Crack { edge: line.edge }));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// How one face is triangulated.
@@ -270,4 +316,36 @@ fn plane_face(
     }
     mesh.chord_bound.push((id, chord));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::block;
+
+    use super::*;
+
+    /// A block's mesh passes the crack check; the same mesh with one triangle turned over
+    /// is a crack on the edges along that triangle.
+    #[test]
+    fn a_triangle_turned_over_is_a_crack() {
+        let doc = scx_brep::Document::default();
+        let body = block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+        let mut mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
+        assert_eq!(cracks(&body, &mesh, &ids), Ok(()));
+        let [a, b, c] = mesh.triangles[0];
+        mesh.triangles[0] = [a, c, b];
+        assert!(matches!(
+            cracks(&body, &mesh, &ids),
+            Err(TessError::Defect(TessDefect::Crack { .. }))
+        ));
+    }
 }

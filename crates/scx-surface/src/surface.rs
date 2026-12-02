@@ -156,7 +156,11 @@ impl<const D: usize> SurfaceJets<'_, D> {
 /// A NURBS surface's unit `S_u x S_v` on the pieces `side` picks; `None` where it errs or
 /// the cross product is too short to point (a collapsed edge, a cusp).
 #[inline(never)]
-fn nurbs_normal(n: &NurbsSurface<3>, uv: Point2, side: [Approach; 2]) -> Option<UnitVec3> {
+pub(crate) fn nurbs_normal(
+    n: &NurbsSurface<3>,
+    uv: Point2,
+    side: [Approach; 2],
+) -> Option<UnitVec3> {
     let j = n.jet::<1>(uv.to_array(), side).ok()?;
     let (su, sv) = (vec3(j.get(1, 0)?), vec3(j.get(0, 1)?));
     su.cross(sv).normalized()

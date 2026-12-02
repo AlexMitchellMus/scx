@@ -27,6 +27,9 @@
 //!   at G0, G1 or G2, or its own mirror in a plane (PT21); [`Boundary`],
 //!   [`NurbsSurface::turned`], [`NurbsSurface::with_points`] and [`Net::row_mut`] are the net
 //!   edits it shares with control-point editing;
+//! - [`net_edit`]: control-point editing (PT22): the points tied in one surface
+//!   ([`NurbsSurface::net_ties`]) and across a seam ([`net_edit::seam_twins`]), points moved
+//!   to places and soft moves with a falloff;
 //! - [`NurbsSurface::bernstein_over`]: the Bernstein form of one polynomial piece, for the
 //!   certificates.
 //!
@@ -50,6 +53,7 @@ mod iso;
 mod jets;
 pub mod matching;
 mod net;
+pub mod net_edit;
 pub mod skin;
 #[cfg(test)]
 mod skin_tests;
