@@ -45,6 +45,7 @@ mod replace;
 mod roof;
 mod seams;
 mod untrim;
+mod wedge;
 
 pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, TiedEdge, face_net, move_face_cvs,

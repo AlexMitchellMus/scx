@@ -320,6 +320,22 @@ pub fn delete_faces_within(
     };
     let plan = match plan(&mut work, &gone, reach).map_err(lift) {
         Ok(plan) => plan,
+        // The grown walls would run through the part: one face between two walls closes
+        // by its wedge instead (#23071, [`crate::wedge`]).
+        Err(
+            e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::PatchIntersectsFace {
+                ..
+            })),
+        ) => {
+            let mut one = gone.iter().copied();
+            if let (Some(face), None, true) = (one.next(), one.next(), reach.is_empty())
+                && let Some(done) =
+                    crate::wedge::heal_by_wedge(body, face, |f| out_reversed(body, f), tol, cx)?
+            {
+                return Ok(done);
+            }
+            return Err(e);
+        }
         Err(e @ LocalError::Unsupported(_)) => {
             return Err(incomplete_chain(body, &gone, cx)?.map_or(e, Into::into));
         }
@@ -1047,7 +1063,7 @@ fn close(
         && b0.face != b1.face
     {
         ring_reach(work, faces, [*b0, *b1], reach)?;
-        return ring(work, faces, [*b0, *b1], plan).map(Reach::whole);
+        return ring(work, faces, [*b0, *b1], [&[], &[]], plan).map(Reach::whole);
     }
     if let [c0, c1] = cycles
         && let Some(chain) = chain_of(body, &faces.iter().copied().collect(), [c0, c1])?
@@ -1059,6 +1075,18 @@ fn close(
             reach,
         )?;
         return ring_chain(work, faces, &chain, plan).map(Reach::whole);
+    }
+    // A ring whose rails are cut by vertices nothing else meets (#22985: a slanted rim's
+    // round, its seam apart from the cylinder's): each rail closes as one edge.
+    if let [c0, c1] = cycles
+        && let (Some((b0, r0)), Some((b1, r1))) = (
+            rail_of(body, &faces.iter().copied().collect(), c0)?,
+            rail_of(body, &faces.iter().copied().collect(), c1)?,
+        )
+        && b0.face != b1.face
+    {
+        ring_reach(work, faces, [b0, b1], reach)?;
+        return ring(work, faces, [b0, b1], [&r0, &r1], plan).map(Reach::whole);
     }
     // No other closure measures how far its neighbours grow.
     if let Some(b) = cycles
@@ -1139,6 +1167,7 @@ fn ring(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     b: [Bound; 2],
+    rest: [&[Bound]; 2],
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
     let body = work.body;
@@ -1189,7 +1218,7 @@ fn ring(
     let gap = nth(&rails, 0)?.edge;
     let pieces = match work.section(gap, b[0].face, b[1].face, &corners)? {
         NewCurve::Pieces(pieces, _) => pieces,
-        NewCurve::Coincident => {
+        NewCurve::Coincident if rest.iter().all(|r| r.is_empty()) => {
             return ring_fuse(work, b, &rails, &spokes, plan)?.ok_or_else(refuse);
         }
         _ => return Err(refuse()),
@@ -1250,11 +1279,21 @@ fn ring(
     let mut senses = Vec::with_capacity(2);
     for (k, u) in rails.iter().enumerate() {
         let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
-        let EdgeShape::Curve { curve: rc, .. } = &edge.geometry().shape else {
+        let EdgeShape::Curve {
+            curve: rc,
+            interval,
+        } = &edge.geometry().shape
+        else {
             return Err(LocalDefect::Boundary.into());
         };
         let pk = nth(&[p0, p1], k).copied()?;
-        let t = rc.invert(pk, None)?.foot().at;
+        // The rail's vertex is where its use starts: no inversion (a rail on a round may be
+        // a spline, #22985).
+        let t = if u.sense == Sense::Forward {
+            interval.min()
+        } else {
+            interval.max()
+        };
         let d = rc.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
         let d = if u.sense == Sense::Forward { d } else { -d };
         // The new curve's direction where the rail's vertex stands over it, not at `p`: the
@@ -1311,7 +1350,7 @@ fn ring(
         }
         plan.spokes.insert(e, (c, i));
     }
-    for x in b {
+    for x in b.iter().chain(rest.iter().copied().flatten()) {
         if x.from != keep {
             plan.merges.insert(x.from, keep);
         }
@@ -1319,16 +1358,51 @@ fn ring(
     plan.points.insert(keep, p);
     let idx = plan.edges.len();
     plan.edges.push((curve, ivl, [keep, keep]));
-    for (x, sense) in b.iter().zip([s0, s1]) {
+    for ((x, r), sense) in b.iter().zip(rest).zip([s0, s1]) {
         plan.touched.insert(x.face);
         let ed = plan.edits.entry((x.face, x.lp)).or_default();
         ed.out.insert(x.pos);
+        ed.out.extend(r.iter().map(|y| y.pos));
         ed.new
             .entry(x.pos)
             .or_default()
             .push((Ins::New(idx), sense));
     }
     Ok(patch)
+}
+
+/// A ring's rail cut into several edges (#22985): the cycle `c` on one neighbour's loop,
+/// every vertex but at most one met by nothing off the gap. The bound from that one vertex
+/// (else the first) and the rest, which go with it as the rail closes to one edge; `None`
+/// for any other cycle.
+fn rail_of(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    c: &[Bound],
+) -> Result<Option<(Bound, Vec<Bound>)>, LocalError> {
+    let Some(&first) = c.first() else {
+        return Ok(None);
+    };
+    if c.iter().any(|x| x.face != first.face || x.lp != first.lp) {
+        return Ok(None);
+    }
+    let mut met = None;
+    for (i, x) in c.iter().enumerate() {
+        let vx = body.vertex(x.from).ok_or_else(|| absent(x.from.into()))?;
+        if vx
+            .edges()
+            .any(|e| !e.fins().any(|f| gone.contains(&f.face)))
+        {
+            if met.is_some() {
+                return Ok(None);
+            }
+            met = Some(i);
+        }
+    }
+    let at = met.unwrap_or(0);
+    let mut rest = c.to_vec();
+    let chosen = rest.remove(at);
+    Ok(Some((chosen, rest)))
 }
 
 /// A ring round split by seams into several faces (`CO34b`): its two rails, each cut into the

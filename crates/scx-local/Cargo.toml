@@ -11,6 +11,9 @@ publish.workspace = true
 [dependencies]
 # The tangency of the faces across an edge: a move that would break it touches a blend (LO4).
 scx-bodyq = { path = "../scx-bodyq" }
+# A deleted face's wedge taken away or added where its walls would run through the part
+# (#23071, `wedge`).
+scx-boolean = { path = "../scx-boolean" }
 # The Draft every operation writes, and the bodies it reads.
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
@@ -27,7 +30,6 @@ scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
 # The tests hold each result to the check and to closed-form areas and volumes.
-scx-boolean = { path = "../scx-boolean" }
 scx-check = { path = "../scx-check" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
