@@ -5873,3 +5873,45 @@ Rows of 70 LOC or more are MEASURED, the rest JUDGED by cluster.
 4. PT1003 and PT1100 are not ports of ledger rows: they hold the place for upstream changes after the comparison pin, to be read from the next pin-move batch.
 
 Stitch has no `not-ported` rows: `scx_stitch` takes the whole driver. Its `partial` rows (`bounds.rs`, the sheet and tolerance parts of `heal_data`) are leads for the next pin move.
+
+## PI-6 (PI-2 additions, core, nurbs-surface, hlr) as built (12-02)
+
+Task PI-6, on the ledger reconciled to the pin at 4b559ca428 (PI-2), so line numbers read true. Part 1 maps the 184 rows PI-2 added that were still `unmapped` in make (3), ops (93), brep (38) and bodyq (50), rule `PI-6`. Part 2 maps the `unmapped` rows of core (749 fns), nurbs-surface (302) and hlr (248), rules `PI-core`, `PI-nurbs-surface` and `PI-hlr`. No row of these areas is `unmapped` now. Method as PI-brep and PI-3.
+
+**What the areas are.**
+
+- *PI-2 additions.* Mostly code that arrived with the pin move: batch face deletion with shell reconciliation, prepared shells for rays, fit-gap memos, circle-curve classification, the straight-direction search of a prism body, the ops fillet crossing passes, and two new features, dogbone reliefs and finger joints (kernel and ops sides).
+- *core* is the pin's shared plumbing: error enums with C++ status numbers (about 3,400 LOC, `replaced` by typed causes: 04 typed errors), kernel work counters and cancel polling, attribute lists and region propagation, check memos, spatial caches, and the surface cache (`SmSurfaceCache`: a subdivision tree of a surface with tessellation controls, bounding planes, polar boxes and the trimmed-face classification). The tessellation half of the surface cache serves the NURBS face mesher that scx has not built (PT1 to PT4), so it is `not-ported` there, not here.
+- *nurbs-surface* is the pin's NLib surface layer. scx-nurbs-surface maps most of it by value: evaluation, jets, knot insertion, split, elevation, iso curves, fit, matching, IGES, offset (scx-offset), pole normals and closure. What scx lacks is surface knot removal and join, and the boundary-continuity skin.
+- *hlr* is two pin systems: the new hidden-line code (`hlr.rs`, `hlr/*`: charts, silhouettes, trims) and the old SmHcr ray-traced hidden-curve removal (`blend/hcr.rs`). scx-hlr covers the first stage for stage (HL1 to HL5); the SmHcr rows are `replaced` by the closed-form silhouettes and occluding-face classification.
+
+**Totals (fns / LOC).**
+
+| area | ported | partial | not ported | replaced | not needed | duplicate | total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| core | 12 / 351 | 53 / 1,520 | 44 / 2,193 | 982 / 15,940 | 43 / 633 | 37 / 1,194 | 1,171 / 21,831 |
+| nurbs-surface | 209 / 7,652 | 46 / 2,266 | 65 / 4,396 | 87 / 772 | 6 / 160 | 9 / 72 | 422 / 15,318 |
+| hlr | 160 / 6,405 | 0 / 0 | 3 / 147 | 148 / 2,817 | 6 / 225 | 4 / 26 | 321 / 9,620 |
+| PI-2 additions (4 areas) | 28 / 811 | 74 / 3,236 | 28 / 660 | 54 / 986 | 0 / 0 | 0 / 0 | 184 / 5,693 |
+
+61 rows (1,307 LOC) of these four rules are MEASURED (both sides read: enclosure, IGES, match, pole normals, outline, the dogbone and finger-joint absence); the rest are JUDGED by cluster. Nothing was run. The core `not-ported` LOC is the surface cache's tessellation and subdivision (1,670), plus dogbone and finger joint (523); nurbs-surface `not-ported` LOC is mesher constants (about 2,100 with the surface constants), surface knot removal (1,153) and join (109).
+
+**Precision (two samples of 24 rows, drawn from the rules of this task, rows of 8 LOC or more, read against the pin doc line and the target's module doc).** 44 of 48 draws were readable (the rest are rows in `hlr.rs` and the enclosure file whose items sit in macro bodies). 41 of 44 were sound (93%). The three wrong rows were fixed in the rules: `hlr::scaled` (a tolerance helper mapped to scene preparation), `srf_nurb::reverse` (mapped to `transformed`, is `reversed`) and `cone_elliptic_ends` (a constructor mapped to recognition, is a ruled cone). One more fix came from the target check, not the sample: the three shadow functions of `hlr.rs` were `ported` to hidden lines by the file-wide default, but scx-hlr has no shadow, so they are `not-ported` (PT1400).
+
+**Not ported and partial: new PT rows.** PT1200 and PT1201 (core), PT1300 to PT1302 (nurbs-surface), PT1400 (hlr). The IDs were grepped across `docs/` and are unused. No count file names any of these as a refusal, so the ranking is pin LOC times pin tests under the same paths (81 inventory, an upper bound).
+
+| rank | row | what | pin LOC | pin tests | LOC x tests |
+|---:|---|---|---:|---:|---:|
+| 1 | PT1300 | skin with boundary continuity and maps; sweep with scale on NURBS | 1,607 | 82 | 131,774 |
+| 2 | PT1301 | surface knot removal (conditional, all, constrained) | 1,153 | 47 | 54,191 |
+| 3 | PT1302 | join two surfaces along a direction | 109 | 47 | 5,123 |
+| 4 | PT1400 | shadow cuts of hidden lines | 147 | 2 | 294 |
+| 5 | PT1200 | dogbone relief of pocket corners (core and ops) | 675 | 0 | 0 |
+| 6 | PT1201 | finger joints of two plates (core and ops) | 480 | 0 | 0 |
+
+PT1200 and PT1201 are features, not corpus refusals: ask first whether the app needs them. The `partial` PI-2 rows (74 fns, 3,236 LOC) fold into existing rows: batch face deletion (PT311), prepared shell rays (PT304), cone-slab rims (PT303), fillet crossing passes (PT805), trim by sheet regions (PT800), and the circle-curve classification, which is a verify-first bucket under PT61.
+
+**Open.**
+
+- The surface cache's tessellation half is the NURBS face mesher's dependency (PT1 to PT4); mapping it now to `not-ported` is the same row, not a new gap.
+- The pin's `core` duplicates (1,194 LOC, error enums) were set by PI2 and not revisited.
