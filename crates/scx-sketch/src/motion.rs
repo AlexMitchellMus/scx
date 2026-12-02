@@ -160,8 +160,8 @@ fn linearize(
         let c = system.constraints().get(ci)?;
         let lin = c.linearize(local(c, x)).ok()?;
         let (lv, k) = c.vars();
-        for (r, d) in lin.r.iter().zip(&lin.d).take(lin.len) {
-            out.c.push(*r);
+        for (r, d) in lin.rows() {
+            out.c.push(r);
             out.rows.push(
                 lv.iter()
                     .take(k)
