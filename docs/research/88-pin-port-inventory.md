@@ -6706,3 +6706,36 @@ Builder PF28, branch `pf28` (on main ef113899a). Scope: the pin's #23617 (pin d0
 
 **Open (sub-rows).**
 - PF28b: closed sections in space (tubes) and the capped solid through them (the pin's closed branch with `cap`).
+
+## PF35 as built (12-02)
+
+Builder PF35, branch `pf35` (on main 75977547d, pin 5e7018e9bd). Scope: the two blends research 80 ("PF21 as built", Open) lists as built by the pin and refused by scx: (a) a rim round on a half torus's flat face, refused `Finish(Structure(SidesDisagree))`; (b) the whole concave loop under an overhang, refused `ViaSetback { Turn(Mitre), Crowded }`, where the pin mitres it.
+
+**Built.**
+- (a) `scx-blend/src/trace.rs` `placeholder`: a seed blend's rail before it is traced is now the seed at every spine parameter (`closed::constant2`, a degree-1 curve with both control points at the seed), not a line through the seed with direction (1, 0). `Blend::exact` reads the rails at the spine's middle parameter (pi on a full circle), so the line gave a point pi off the seed. The seed's class then took the round centred at the wrong meet: on the ring (5, 1) with r 0.1, the outer rim got the inner rim's torus (major 4.106, not 5.894), and its sides disagreed. The inner rim had only worked by chance. The fix is closed form: nothing sampled and no Owed.
+- (b) `turn::crossed`: two rounds with no shared support, at a vertex with two other edges, each between one support of either round. This is the pin's regular 4x2 bevel (`make_nx2_corner_topology`). `corner::classify` now builds it as `Turn(Mitre)` instead of `ViaSetback(Crowded)`. `corner::mitre`, finding no shared support, pairs the four rail points by the smaller summed gap, needs each pair within reach (else `Apart`), and ends both rounds on the short arc of the mitre plane's ellipse between the pairs (`FaceEnd::Rounded`, a new helper `ends_rounded` shared with the shared-support case). Insert topology is unchanged. Results: four cylinders, each mitred by the vertical plane through the box's upright corner edge and the block's tapered corner edge, with a crease between them; [V, E, F] [16, 28, 14], as the pin.
+
+**Tests** (`scx-blend/tests/pf35_rim_and_loop.rs`):
+- `both_rims_of_a_half_torus_round_to_their_closed_form`: the pin's three rings (#18270, #19190), r 0.1 b. A valid solid of the Pappus closed form's volume to 1e-9.
+- `each_rim_of_a_half_torus_rounds_alone`: each rim alone, to 1e-9.
+- `the_whole_loop_under_an_overhang_mitres_at_its_corners`: r 2 and r 1, counts [16, 28, 14], volume to 1e-10 against input + 300 A + 8 M (the section's area and moment).
+
+**Cost** (`instructions:u`, one pinned core, release test binaries, main 75977547d vs tip). All 64 existing scx-blend test binaries total −0.015%. Difftest `t_fillets::fillets_corpus_progress` 3,103.12G → 3,101.90G (−0.04%). pf21_e3_overhang −0.001%, corner +0.007%, insert +0.002%.
+
+The moves above noise are all on built cases, and they repeat:
+- run_out +0.60%: all in `a_round_on_a_boss_s_bottom_half_circle_runs_out_onto_the_box_side`, 276.20M → 279.47M (+1.2%). With the old placeholder swapped back in, 276.21M.
+- consumed +0.45%, pole_rim +0.30%, relations +0.17%.
+
+The seed's class is the same torus (equal to within ulps). The cost is the constant curve's evaluation, and the iterations that ulp-level differences start, along the trace. No refused case costs more. New binary: 458M for both rims, 173M for each rim, 351M for the loop. The pin's count was not measured (its tests run in the application crate).
+
+**Checks.**
+- fmt.
+- clippy `-p scx-blend --all-targets -D warnings`.
+- nextest `-p scx-blend`: 384 passed, 7 skipped.
+- Difftest `t_fillets`: passes. Blessing gives no change to the count file (no case moved in the corpus).
+- `xtask lint`: fmt and clippy pass. It fails only on layers (`scx-pin-record` and `scx-bench` may not depend on `cad-values`), which comes from main's PM1-7, not this branch.
+
+**Ledger.** `88-data/pin_fn_ledger.tsv`: `FilletCorner::make_nx2_corner_topology` is partial → `scx_blend::turn::crossed + corner::mitre` (JUDGED); its regular 4x2 bevel is built, and the other Nx2 classes stay as ruled (04 row 112).
+
+**Open.**
+- The pin's other Nx2 bevels (more than two other edges, or rounds of unequal size meeting across them) are still `ViaSetback(Crowded)`; none is in the corpus.
