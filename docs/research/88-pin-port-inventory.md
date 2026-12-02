@@ -3797,3 +3797,51 @@ No Sampled tier and no Owed tag: the fill is BL14c's (its continuity reported as
 **Checks.** fmt, clippy `-p scx-blend --all-targets -D warnings`, full nextest scx-blend (344 passed before the merge), t_fillets unfiltered (once) and t_blend_replay unfiltered, only the g2-oblique line copied back from the bless (main's own count-file lag, three sloped-basin cases worse and two 22821 rows missing at cd11451a, left to main); after merging main: nextest scx-blend 351 passed, clippy, fmt, g2-oblique filtered.
 
 **For / against.** For: the Gⁿ corner goes through the insert on BL14c's fill with certified pcurves, no new Owed; the row's NotPlanar cases are traced to the methods that build them. Against: `g2-oblique` moves from setback Section to `unsupported BL7n` (the oblique end plane cuts the G2 net past its trace end, a separate gap) and is blessed so on purpose; 8 NotPlanar rows stay refused. Open: the BL7n net end cut; re-scope NotPlanar to the mitre (cylinder shared support), ball and BL16/BL35 rows.
+
+## PT15 as built (12-02)
+
+Nothing built; this section re-scopes the row. The row points at the pin's setback graph
+(`k/blend/blend_setback/graph.rs`, `certify.rs`, `convexity.rs`), but none of the
+fillets_count "setback Crowded" rows that the pin builds reaches that logic or scx's own
+Crowded classification:
+
+- **What the label is.** `corner::classify` routes all of them Built: an End OnEndFace
+  corner with three others, taken by BL14h's two-end-face cut (`two_end_faces`).
+  `insert::once` renames the cut's Unsupported failure to
+  `ViaSetback{End(OnEndFace), Crowded}`, so the count file says Crowded. classify's own
+  Crowded paths (closed corner, End not two/free, the Turn and Meet fallbacks) are not hit.
+- **What the pin's files are.** `graph.rs` is the pin's `sm_SbGraphG1`/`sm_SbFillFrom`:
+  the G1 setback fill built as a graph over the corner axis, with `convexity.rs` giving the
+  sector conditions and `certify.rs` a certificate for the convex fill (dual QP in `qp.rs`).
+  `fill_hole` takes it for every G1 setback fill. It is a fill construction, not a crowding
+  rule; scx fills the same holes with `n_sided_tangent` (BL14c). Porting it would change
+  how fills are built, which is not what these refusals need.
+- **The real causes.** Count rows: 9 pin=built, not 5, measured on main 1002c2d7 with a
+  local debug patch.
+
+| Case | Pin | scx cause under the rename |
+|---|---|---|
+| report-round-inside-corner-ending-on-coves#13, report-chamfer-inside-corner-ending-on-coves#13, 22821-round-concave-edge-ends-on-split-cove#2, 22821-chamfer-concave-edge-ends-on-split-cove#2 | built truth | `Unrolled{Leaves}`: at the ledge end a rail leaves tangentially onto a cove cylinder (t ≈ 0.004). The pin ends the round flush with the ledge end. `free_cap` does not apply: `corner::cap` returns None, because the supports' next edges at the vertex are cove arcs, not lines, so no plane cap closes the end |
+| 4365-fillet-top-outline-chain-ending-at-boss#3, 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 | built - | `Unrolled{Off}`, why Chain: overflow off a chained edge onto the boss (BL16) |
+| 14755-round-between-cone-and-plane-chamfers#0 (truth), report-chamfer-slanted-side-into-upright-corner#17, report-drafted-peg-front-round-r2#3 | built | `Geom Crossing{edge, other}`: rails cross a neighbouring edge (RailsCross family) |
+
+- **Tried and rejected.** Letting the crease trim (PT7/BL36c) run on two-end-face plans
+  made 6 of these cases worse: the cove cases and 4369 became "BL16 blend_unrolled
+  Concave", and 4365 stayed Crowded. It was a local measurement only and is not committed.
+
+**Pin-function map.** Pin `blend_setback/graph.rs` (`sm_SbGraphG1`, `sm_SbFillFrom`),
+`convexity.rs` and `certify.rs` correspond to scx `fill::setback_fill` via
+`n_sided_tangent`, as a different construction: not ported, and not needed by any of the
+rows. The pin's flush cove end corresponds to nothing in scx (Open). Its chained overflow
+corresponds to scx `overflow::plan_overflow` Off (BL16, Open). Its rails-crossing corner
+corresponds to scx `geom` Crossing (Open).
+
+**Open, as three new rows.**
+
+1. A flush cove-end cap: a curved cap along the next face where the supports' next edges
+   are arcs (4 cases, all truth).
+2. Chained Off overflow onto a boss (2).
+3. Rail Crossing at an End corner (3).
+
+The Crowded name for the BL14h fallback is a misnomer; the rename in `insert::once` should
+carry the underlying cause. No counts were taken: there is no code change.
