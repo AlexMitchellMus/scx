@@ -29,8 +29,8 @@ use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::hash::FixedState;
 use scx_num::frame::Sense;
+use scx_num::hash::FixedState;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -748,7 +748,9 @@ pub(crate) fn cut(
 /// as before.
 fn near_pairs(atoms: &[Atom], pad: f64) -> Vec<(usize, usize)> {
     if atoms.len() <= PAIR_SCAN_LIMIT {
-        return all_pairs(atoms.len()).filter(|&(i, j)| near(atoms, i, j, pad)).collect();
+        return all_pairs(atoms.len())
+            .filter(|&(i, j)| near(atoms, i, j, pad))
+            .collect();
     }
     let reach = atoms
         .iter()

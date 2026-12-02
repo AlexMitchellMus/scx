@@ -43,6 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
+use scx_algo::geom::line::segment_point_distance;
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -2512,13 +2513,17 @@ pub(crate) fn circle_on_arc(
     start + len <= interval.max() + slack
 }
 
-/// The piece of the line `curve` over `t` with its one open end carried to the nearest
+/// The piece of `curve` over `t` with its one open end carried to the nearest
 /// point on the edge beyond it (in `cuts`), when the gap between them lies on one straight
 /// boundary edge of `of`: both gap ends within coincidence of that edge, inside it. A segment's
 /// distance to a line is convex along it and its foot runs between the ends' feet, so the whole
 /// gap is within coincidence of the edge and on the face's closure (`MR1o`: a far
 /// `cube-turned-a-hair`, where the window and the crossing differ by the input's rounding over
-/// the angle). `None` for any other curve or edge, or no such point.
+/// the angle). A circle or ellipse holds when its ends' farthest distance from the
+/// edge's segment plus the gap arc's sagitta (radius, or the larger semi-axis, times
+/// `1 - cos(sweep / 2)`, a sweep of at most a half turn) is within that edge's coincidence:
+/// the arc is within its sagitta of its chord (`PT18b`: a cap circle grazing a box side a
+/// hair inside its tangent, where the window opens past the corner the merge holds). `None` for any other edge, or no such point.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn bridged(
     ops: Operands<'_>,
@@ -2532,9 +2537,6 @@ fn bridged(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Extent1d, [usize; 2])>, BooleanError> {
-    let Curve::Line(_) = curve else {
-        return Ok(None);
-    };
     // The open end, and the nearest point beyond it.
     let (open, beyond) = match ends {
         [Some(_), None] => (
@@ -2566,20 +2568,74 @@ fn bridged(
     }
     let second = on(curve.point(at), budget)?;
     let body = ops.of(of.side);
-    let straight = first.iter().any(|e| {
-        second.contains(e)
-            && body.edge(*e).is_some_and(|ed| {
-                matches!(
-                    ed.shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Line(_),
-                        ..
-                    }
-                )
+    // The merge holds the point on the edge, inside it or at an end: its own place, where
+    // the curve's point at the cut may stand a hair off the edge's ends.
+    let k = usize::from(of.side == Side::B);
+    let holds = |e: EdgeId| {
+        ix.edges
+            .get(k)
+            .and_then(|m| m.get(&e))
+            .is_some_and(|on| on.iter().any(|&(_, j)| j == i))
+            || body.edge(e).is_some_and(|ed| {
+                ed.ends()
+                    .into_iter()
+                    .any(|v| ix.vertices.get(k).and_then(|m| m.get(&v)) == Some(&i))
             })
-    });
-    if !straight {
+    };
+    let straight: Vec<EdgeId> = first
+        .iter()
+        .copied()
+        .filter(|e| {
+            (second.contains(e) || holds(*e))
+                && body.edge(*e).is_some_and(|ed| {
+                    matches!(
+                        ed.shape(),
+                        EdgeShape::Curve {
+                            curve: Curve::Line(_),
+                            ..
+                        }
+                    )
+                })
+        })
+        .collect();
+    if straight.is_empty() {
         return Ok(None);
+    }
+    // A circle or ellipse: the gap's arc stays within its sagitta of its chord, and the
+    // chord within its ends' farthest distance of the edge's segment (convex along it), so
+    // their sum within the edge's coincidence holds the whole gap on that edge. Any other
+    // curve is not bridged.
+    if !matches!(curve, Curve::Line(_)) {
+        let sweep = (at - open).abs();
+        let scale = match curve {
+            Curve::Circle(c) => c.radius().mm(),
+            Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
+            _ => return Ok(None),
+        };
+        if sweep > core::f64::consts::PI {
+            return Ok(None);
+        }
+        let sagitta = scale * (1.0 - fmath::cos(sweep / 2.0));
+        let (p, q) = (curve.point(open), curve.point(at));
+        let held = straight.iter().any(|&e| {
+            body.edge(e).is_some_and(|ed| {
+                let EdgeShape::Curve {
+                    curve: line,
+                    interval,
+                } = ed.shape()
+                else {
+                    return false;
+                };
+                let (a, b) = (line.point(interval.min()), line.point(interval.max()));
+                let far = segment_point_distance(a, b, p)
+                    .0
+                    .max(segment_point_distance(a, b, q).0);
+                far + sagitta <= ops.coincidence(recorded(ed.accuracy()), acc)
+            })
+        });
+        if !held {
+            return Ok(None);
+        }
     }
     Ok(match ends {
         [Some(j), None] => Extent1d::new(t.min(), at).map(|t| (t, [j, i])),
@@ -2652,11 +2708,16 @@ fn lying(
         cuts.extend(shifted);
     }
     let slack = |t: f64| curve.point(t);
-    cuts.retain(|&(t, _)| {
-        (lo..=hi).contains(&t)
-            || slack(t).distance(slack(lo)) <= reach
-            || slack(t).distance(slack(hi)) <= reach
-    });
+    // A cut past an end of the span is that end only if the curve stays within reach of it
+    // between them (eight samples): a closed curve's point a period away is at the same
+    // place but not the same end, and its copy inside the span stands for it.
+    let at_end = |t: f64, end: f64| {
+        (0..8).all(|k| {
+            let s = t + (end - t) * f64::from(k) / 8.0;
+            slack(s).distance(slack(end)) <= reach
+        })
+    };
+    cuts.retain(|&(t, _)| (lo..=hi).contains(&t) || at_end(t, lo) || at_end(t, hi));
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     // One point named twice (inside the edge and at its end) is one cut; the two ends of a
     // closed edge at one vertex are two, a curve's length apart. Same point only if the
@@ -2705,9 +2766,9 @@ fn lying(
             {
                 continue;
             }
-            // An open end where the window cut a line crossing a straight boundary edge at a
-            // small angle: the crossing the merge holds may lie beyond it by rounding over
-            // the angle. The gap to it on that edge bridges the piece to it.
+            // An open end where the window cut a curve crossing or grazing a straight
+            // boundary edge at a small angle: the crossing the merge holds may lie beyond it
+            // by rounding over the angle. The gap to it on that edge bridges the piece to it.
             if let Some((t, ends)) = bridged(
                 ops,
                 ix,

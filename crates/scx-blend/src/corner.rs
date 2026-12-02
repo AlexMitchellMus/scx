@@ -52,6 +52,8 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod swept;
+
 use core::fmt;
 use std::sync::Arc;
 
@@ -71,6 +73,9 @@ use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{PcurveError, Plane, Sphere, Surface, SurfaceError, pcurve_of};
 
+pub use swept::SweptRefusal;
+pub(crate) use swept::swept_turn;
+
 use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
@@ -89,6 +94,24 @@ pub enum TurnKind {
     /// meeting on the one edge their supports share at the vertex: an opening in their
     /// shared floor starts at the vertex (row `BL38b`, the pin's separate ends).
     Apart,
+    /// Two equal rounds end on their sections through the sharp side edge, and the corner
+    /// is the end section revolved about that edge: a horn torus G1 to both rounds and to
+    /// their shared face (row `PT8b`, the pin's Swept turn; [`TurnChoice`]).
+    Swept,
+}
+
+/// How a turn of two rounds is asked to be built (the pin's `TurnChoice`, row `PT8b`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TurnChoice {
+    /// The mitre, or whatever closed form or fill the turn routes to without the choice.
+    #[default]
+    Mitre,
+    /// The swept turn ([`TurnKind::Swept`]); a turn it does not build is refused by why
+    /// ([`SweptRefusal`]).
+    Swept,
+    /// The swept turn where it is built, else as [`TurnChoice::Mitre`].
+    Auto,
 }
 
 /// How three or more chords or chamfers meeting at a corner are built (rows `BL15`,
@@ -180,7 +203,7 @@ pub enum Fallback {
 }
 
 /// Which builder takes a corner ([`classify`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CornerRoute {
     /// [`blend`](crate::blend) builds it, in closed form.
     Built(CornerEvent),
@@ -212,6 +235,9 @@ pub enum CornerRoute {
         /// The two blended edges, as the plan lists them.
         edges: [EdgeId; 2],
     },
+    /// A swept turn asked ([`TurnChoice::Swept`]) where it is not built, by why (row
+    /// `PT8b`): refused as [`InsertError::TurnRefused`](crate::InsertError::TurnRefused).
+    TurnRefused(SweptRefusal),
     /// Another row builds it, without a setback.
     Unsupported {
         /// The event.
@@ -249,6 +275,8 @@ pub struct BlendOptions {
     /// What a G2 corner does beside a curved face, where its fill can only be G1 (row
     /// `BL14c`; 04, 11-27 and 11-29).
     pub continuity: ContinuityDemand,
+    /// How a turn of two rounds is built (row `PT8b`).
+    pub turn: TurnChoice,
 }
 
 /// What a corner whose rounds ask G2 does where its fill cannot be: beside a face that is not
@@ -413,6 +441,11 @@ pub fn classify(
                 [e] if crate::runout::end_face(body, plan, v, *e).is_some() => {
                     CornerRoute::Built(event)
                 }
+                // no end face cuts it, but a plane cap through the vertex closes it (pin
+                // `blend_corner::end`, row PT6): the smooth vertex's cap (row BL10)
+                [e] if ball_round(plan, asks, *e) && runout_cap(body, plan, v, *e).is_some() => {
+                    CornerRoute::Built(event)
+                }
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
@@ -439,16 +472,25 @@ pub fn classify(
         }
         // two rounds that end apart, each on its own free cap (row BL38b): only where no
         // closed form takes the turn, as a crowded one
-        CornerKind::Turn => match closed(CornerEvent::Turn(TurnKind::Mitre), 1) {
-            CornerRoute::ViaSetback {
-                why: SetbackWhy::Crowded,
-                ..
-            } if blended.iter().all(|&e| ball_round(plan, asks, e))
-                && crate::free_cap::two_caps(body, plan, v).is_some() =>
-            {
-                CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
-            }
-            route => route,
+        // the swept turn where it is asked and built (row PT8b); refused by why where it is
+        // asked alone, else the turn's other routes (the pin's Auto)
+        CornerKind::Turn => match (
+            opts.turn,
+            (opts.turn != TurnChoice::Mitre).then(|| swept::classify(body, plan, asks, corner)),
+        ) {
+            (_, Some(Ok(()))) => CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)),
+            (TurnChoice::Swept, Some(Err(why))) => CornerRoute::TurnRefused(why),
+            _ => match closed(CornerEvent::Turn(TurnKind::Mitre), 1) {
+                CornerRoute::ViaSetback {
+                    why: SetbackWhy::Crowded,
+                    ..
+                } if blended.iter().all(|&e| ball_round(plan, asks, e))
+                    && crate::free_cap::two_caps(body, plan, v).is_some() =>
+                {
+                    CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
+                }
+                route => route,
+            },
         },
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
         CornerKind::Meet { bend: Some(_) } if all_chords(plan, asks, blended) => {
@@ -1321,6 +1363,43 @@ pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Ca
     cap_by(body, plan, v, e, Next::One)
 }
 
+/// The largest sine between a cap's normal and a flush face's ([`runout_cap`]): a
+/// comparison to rounding of directions read from exact data, not a tolerance.
+const FLUSH: f64 = 1e-9;
+
+/// The cap of a run-out end at `v` that no end face cuts ([`crate::runout::end_face`]):
+/// [`cap`]'s plane through the vertex, square to `e`, where a planar face at `v` other than
+/// the round's supports lies in that plane, so the round ends flush with it (row PT6, pin
+/// `blend_corner::end`'s End at a vertex its round runs out at, built at the vertex: a round
+/// past the vertex would leave the material through that face). `None` where an end face
+/// cuts it, no cap closes it, or no face is flush with the cap: the round runs on past the
+/// vertex there until it leaves the material, which no cap builds.
+pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
+    if crate::runout::end_face(body, plan, v, e).is_some() {
+        return None;
+    }
+    let c = cap(body, plan, v, e)?;
+    let Surface::Plane(p) = &c.plane else {
+        return None;
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let supports: Vec<FaceId> = c.spokes.iter().map(|s| s.face).collect();
+    let flush = body.vertex(v)?.edges().any(|x| {
+        x.fins().any(|f| {
+            !supports.contains(&f.face)
+                && body.face(f.face).is_some_and(|face| match face.surface() {
+                    Surface::Plane(q) => {
+                        n.cross(Vec3::from(q.normal(Point2::new(0.0, 0.0))))
+                            .length()
+                            <= FLUSH
+                    }
+                    _ => false,
+                })
+        })
+    });
+    flush.then_some(c)
+}
+
 /// How a cap's spoke finds its support's next edge at the vertex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Next {
@@ -2125,6 +2204,9 @@ pub(crate) struct CornerFace {
     /// Ribs it shares with another face of the same corner (a split apex's sphere ends of
     /// its ridge round, row `BL29c`), by slot: made by the first face that names them.
     pub(crate) seams: Vec<Seam>,
+    /// Whether the loop passes its surface's pole where two of its ribs meet (a swept turn's
+    /// horn torus, row `PT8b`): a collapsed edge there, its use the pole's line in uv.
+    pub(crate) pole: bool,
 }
 
 /// Where a corner face reads its sides from: where its normal agrees with a neighbour's.
@@ -3050,6 +3132,7 @@ pub(crate) fn facet(
         sides: SidesFrom::Rib,
         contacts: Vec::new(),
         seams: Vec::new(),
+        pole: false,
     })
 }
 
@@ -3230,6 +3313,7 @@ pub(crate) fn ball(
         sides: SidesFrom::Rib,
         contacts: Vec::new(),
         seams: Vec::new(),
+        pole: false,
     }])
 }
 
@@ -3377,6 +3461,7 @@ fn ridge_ball(
             sides: SidesFrom::Rib,
             contacts: Vec::new(),
             seams: Vec::new(),
+            pole: false,
         });
     }
     // the ridge round: about the line through the centres, its seam opposite the patch
@@ -3417,6 +3502,7 @@ fn ridge_ball(
         sides: SidesFrom::Contact,
         contacts,
         seams,
+        pole: false,
     });
     Ok(faces)
 }
@@ -3643,6 +3729,7 @@ fn suitcase_ball(
         sides: SidesFrom::Rib,
         contacts: vec![contact],
         seams: Vec::new(),
+        pole: false,
     })
 }
 

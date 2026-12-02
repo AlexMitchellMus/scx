@@ -16778,3 +16778,93 @@ No Sampled math: every step is closed form (projection, circumcircle, sorting, c
 | BL7n-d | The tangent end on 1207: the rib's feet are 2.47 apart, not a cut but a run-out onto the boss | 1207-fillet-bar-top-edge-and-boss-arc-together#3 |
 
 No ledger rows: no Sampled math was added.
+## BL7n-b as built (12-02)
+
+**What.** A round whose run reaches an end face with uncertified leaves (both trace ends `Boundary`, the vertex `OnEndFace`) was always ended at that face's cut (`EndAt::Cut`). Where one rail runs on past the end face `F` onto its support's neighbour `G`, the material is cut by both faces, and the round's end at `F` alone could not be reached by the rib march (`geom_rib_needs_general`, `geom_rib_trace`). Now:
+
+- `geom::uncertified_end` asks, for each rail end, which face it crosses onto (`geom::crossed_onto`: the one boundary edge of its support, other than the round's own, whose foot lies within reach). If exactly one rail crosses onto a `G` other than `F`, and `F` and `G` share one edge `x` (`geom::shared_edge`), the end is `EndAt::Cuts(v, [.., ..], x)`, row BL14h's end with its corner's edge away from the vertex. Otherwise it stays `Cut`.
+- `round_cuts` takes the cut point on `x`'s own interval when `x` is away from the round's edge.
+- `inner_arc` (BL41, a closed cut piece such as a cylinder-cylinder closed NURBS) tests its ends by point distance within `tol`, not a 1e-9 parameter step, and where both arc middles fall in the round's box, the arc whose middle falls in the end face's box wins. Before, `upright#r3` took the long arc and the loop opened by 4 pi in uv.
+- The rolling-ball law check accepts `Cuts` ends as it did `Cut`.
+- `insert::refuse_ends` lets a `Cuts` end through where its corner has two other edges not holding the round's edge, and `Insert::run_past` takes the run past: it drops the gone edge and its far vertex `W`, and re-ends the shared edge and the support's edge at `W` at the new vertices.
+
+**Truth over pin.** The pin places the rail end on the side edge use (`FilletSolver::rail_edgeuse_intersect`: the rail solved against the edge use's trim curve within its interval, extended only for straight edges on planes) and builds the past-the-face topology in `make_nx1_corner_topology`'s `RailXExtendedEdgeuse` branch. scx does not solve on the trim curve: it reads which face the rail crosses onto and cuts the round by both faces' surfaces, which is the material's own boundary. The results are held to truth, not the pin.
+
+**Fix map.** `rail_edgeuse_intersect -> scx_blend::geom::uncertified_end + crossed_onto (partial)`; `fillet_corner::p1::face_by_two_edgeuses -> scx_blend::geom::shared_edge (ported)`; `make_nx1_corner_topology RailXExtendedEdgeuse -> scx_blend::insert::Insert::run_past (partial)`. Ledger rows updated.
+
+No new Owed tag (27 and 35 stay free); the one Sampled result uses the existing `RibTangentEnd`.
+
+**Cases.**
+
+| case | before | after |
+|---|---|---|
+| replay `ladder_012_variable_round_runs_on_into_the_upright_round` | unsupported `geom_rib_needs_general` | built truth |
+| replay `upright_runs_on_into_the_earlier_round#r3` | unsupported `geom_rib_needs_general` | built truth |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r0.55` | unsupported `geom_rib_trace` | built sampled, owed `RibTangentEnd` |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r0.6` | unsupported `geom_rib_trace` | built sampled, owed `RibTangentEnd` |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r0.65` | unsupported `geom_rib_trace` | built sampled, owed `RibTangentEnd` |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r0.7` | unsupported `geom_rib_trace` | built sampled, owed `RibTangentEnd` |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r1` | unsupported `geom_rib_needs_general` | built truth |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r2` | unsupported `geom_rib_needs_general` | built truth |
+| fillets `16654 tube-joint#16` | unsupported | unsupported (Open) |
+
+Against main 2dc16f25 (after PT10b moved r0.55, r0.6 and r0.65 from BL10 to `geom_rib_trace`), blend replay goes from 216 built / 20 unsupported to 224 / 12; no case fell. No fillets case fell against its count file. The work counts below were taken on the base before the merge.
+
+**Work counts** (`perf stat -e instructions:u`, the release difftest binary, base e04a0656 against the branch):
+
+| run | base | branch |
+|---|---|---|
+| `t_blend_replay::blend_replay_progress` | 122,214,928,753 | 123,323,985,252 (+0.91%) |
+| `t_fillets::fillets_corpus_progress` | 3,223,503,611,287 | 3,223,715,369,544 (+0.007%) |
+
+The replay rise is the five cases that now build instead of refusing early. The added work per run end is one edge inversion per boundary edge of each support, paid only at an uncertified `OnEndFace` end.
+
+**Checks.** fmt; clippy `--workspace --all-targets -D warnings`; nextest `-p scx-blend`; difftest `t_fillets::fillets_corpus_progress` and `t_blend_replay`; `xtask pin-ledger --check`.
+
+**Open.** `16654 tube-joint#16`: edge 0 runs out at both ends (BL35). `runout::crossing` places rail 1's end about 1.03 past the vertex, off the clamped NURBS side edge, and it is accepted because the reach (7.4) grows with the run's bound. Solving the crossing on the cone end face's implicit form puts the end on the cone and the rib march then succeeds, but the rib leaves face 3's uv box, so `OnFace::Within` refuses it; `OnFace::Extended` fails later in `blend_rib`, which is worse (BL7q's held finding: insert would need `F` extended past the vertex). Both experiments were reverted. Follow-up is BL35's run-out crossing with an end face extended past its vertex in insert.
+
+
+## BL65c as built (12-02)
+
+**Ported, refusal kept: the pin's trimline tracer, and r5's miss is not the trimline.** `mixed::round::trace_pin` traces the round's trimline as the pin's two-point intersection does (`two_pnts_intersection` → `trace_curve_with` → `compute_next_point`, `test_span_accuracy`, `flush_curve`). It replaces BL65b's root-and-double tracer, so `round.rs` has one tracer.
+
+- **Step choice.** The first step is `100 tol`. A span that fails is shortened by 1.5 until it holds. An easy span is lengthened by 1.5 until a span fails, then steps back one: easy means not clipped, not shortened, its distance under `tol/8` and its turn under a quarter of 30°. The step carries over to the next point. The last step is clipped to the far rail.
+- **Point.** Each point is the guess `uv + rate·h`, refined onto the round and the wall in the plane through the guess across the previous tangent.
+- **Span test.** The turn must be within 30°, and at five inner stations the round's point of the uv Hermite must lie within `tol` of the 3D Hermite.
+- **Parameter.** Each point's parameter is the previous one's plus the 3D chord. The pieces are cubic Hermite in the round's `(u, v)` on that parameter, normalized to `[0, 1]`, and a last span under a tenth of the one before is merged where the merged span holds.
+
+**Departure: tracer location.** The tracer stays in `mixed::round` and is not built into `rib_march`. `rib_march::between` marches two `scx_surface::Surface`s in their own parameters and returns a chord polyline. The trimline is needed as Hermite pieces in the round patch's rational `(u, v)`, the parameters the composition, `c1` and the ribbon use. Folding it in would need either a `Pair` over a patch evaluator or a map from the cylinder's or torus's parameters to the patch's, and the masses below do not call for either.
+
+| row | pin V | BL65b (uniform `v`, chord) | BL65c (pin's tracer) |
+|---|---|---|---|
+| peg-front-and-concave-rounds-together-r2 (and the step peg's) | 9402.007488 | 9402.015515 (8.5e-7) | 9402.015475 (8.5e-7) |
+| peg-front-and-concave-rounds-together-r5 | 9328.445875 | 9328.132115 (3.4e-5) | 9328.132005 (3.4e-5) |
+
+With the pin's tracer at its own `tol` (5e-6), at `tol/100`, and with BL65b's dense tracer, r5 reads 9328.13200 to 9328.13213. The trimline's step choice therefore moves the volume by under 2e-8 of itself, and the remaining 0.31 comes from elsewhere. Local probes, none committed:
+
+- **The pin's round v-domain** (`[0, r]`, `rational_spine_parts`): the ribbon's field is scaled by `1/r`. r5 improves to 1.1e-5, but r2 worsens to 2.4e-6.
+- **The pin's section weights** (`2GL, GL, DaDbL`, `round_rows`): the arc is reparametrized as the pin's, from either end. Both directions move both rows further off.
+
+Both probes show that the round's own `v` parametrization reaches the volume. The pin's round for these corners may not be the exact rational one: `fillet_surface` of a traced geom, whose `v` is the tracer's. That is the next place to look. No property of the corner that we can name separates r2 from r5, so the refusal is not lifted row by row. All six round rows stay `blend_rails_cross`, and the two r2 rows would be `built sampled` once that property is found.
+
+**The pin now refuses these corners.** The pin answers re-recorded at aa961568e2 (PM1-3b, on main after this was built) refuse all six round rows, together with the drafted peg's: the call's corner is refused as a convex and a concave round running into each other at a point where their common face narrows to zero width (`fillet_corner` `MIXED_CORNER_OF_FOUR_EDGES` and its kin). The volumes in the table above are those of the earlier pin. scx's refusal (`blend_rails_cross`) now matches the pin's outcome, so there is no row to lift and no `v` parametrization to match: the pin builds no round there to read. `trace_pin` stays as the logic-level port of the pin's two-point surface intersection tracer, for the round Mixed corner when the pin builds it.
+
+**Open.**
+
+1. **The rounds' `v` parametrization**, should the pin build these corners again: match the patch to the pin's round `fillet_surface` (exact rational or traced, its `v` knots and weights) and lift the refusal for the rows within the rule.
+2. **The three `fillet-concave-arc-and-front-top-edge-together` rows** (r5, r7, and the default size) stop, with the refusal lifted, at the run's `Geom { chain: 0, cause: Crossing { edge: EdgeId(14), other: EdgeId(3) } }`. That is before the Mixed corner: the front top edge's round run crosses the concave arc's. The pin builds them. The run's crossing needs the pin's handling of a round crossing a neighbouring run at the shared vertex, which is not yet traced; it is a separate gap from the corner. Until then they stay `blend_rails_cross` at the corner refusal, which they reach first.
+3. **Fold `trace_pin` into `rib_march`:** a `Pair` over a patch evaluator, once a second caller wants Hermite output.
+
+**Tests.** None changed or removed.
+
+**Counts.** No line moved (`fillets_count.txt` unchanged, the full `t_fillets` passes). The six round rows refuse as the pin does.
+
+**Work.** `instructions:u` on one core, filtered `t_fillets`, main before and this branch after, two runs each:
+
+| filter | before | after |
+|---|---|---|
+| rounds-together | 67068821804 / 67068821155 | 67068407615 / 67068406678 (−6e-6) |
+| chamfers-together | 3363032754 / 3363032601 | 3362889220 / 3362889754 (−4e-5) |
+| front-top-edge-together | 3341501659 / 3341500669 | 3341399524 / 3341398934 (−3e-5) |
+
+No filter rises; every one drops by under 1e-4.
