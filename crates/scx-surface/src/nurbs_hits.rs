@@ -104,6 +104,13 @@ use crate::surface::{Surface, nurbs_normal};
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
 const FLOOR_TOLS: f64 = 1.0;
 
+/// The image size, in floors, below which a grazing box whose two foot boxes fail tries a
+/// third about its feet's path ([`Search::foot_path`], row `PT45c`). A cost bound only (the
+/// proof is the same Krawczyk test at any size): on larger boxes splitting is cheaper, and
+/// at 1e4 the third box adds 0.8% to the `nurbs_hits` tests against 79% on every box, while
+/// still deciding the grazes there that end `Undecided` without it.
+const FOOT_PATH_FLOORS: f64 = 1e4;
+
 /// The most pieces, in one call, kept within `tol` while their feet leave their patch: a
 /// curve lying along a patch's edge, which [`Search::feet`] cuts finely along its whole
 /// length (an edge along a loft's end took 4.3M units, 13 s). Past it the call is
@@ -1146,7 +1153,8 @@ impl<'a> Search<'a> {
     }
 
     /// The box `Y` about the path of the feet of `t` over `T`, for a box `U x V x T` whose
-    /// [`Self::foot_boxes`] both fail (row `PT45c`): the hull of Newton's feet of `T`'s ends
+    /// [`Self::foot_boxes`] both fail and whose image is within [`FOOT_PATH_FLOORS`] floors
+    /// (row `PT45c`): the hull of Newton's feet of `T`'s ends
     /// and middle, grown each way by half its own width and by `U x V`'s, then hulled with
     /// `U x V` grown by an eighth. A curve grazing the surface can move its foot farther over
     /// `T` than `U x V` is wide once the box's image is down to the floor (the arc of fillets
@@ -1254,6 +1262,11 @@ impl<'a> Search<'a> {
                     .flatten()
                     .find_map(|y| self.foot_tight(job, y, t).map(|k| (y, k)))
                     .or_else(|| {
+                        // only on small boxes: a wider box splits for less
+                        if e.reach.iter().fold(0.0_f64, |m, &r| m.max(r)) > FOOT_PATH_FLOORS * floor
+                        {
+                            return None;
+                        }
                         let y = self.foot_path(job, &x)?;
                         self.foot_tight(job, y, t).map(|k| (y, k))
                     });

@@ -6147,3 +6147,25 @@ The pin's validity tests 8 (the infinite region is the one `find_infinite_region
 ### Counts and checks
 
 instructions:u, best of 3, single-threaded test binaries, server build of main `1695779c5` against the branch: `scx-bodyq` unit tests 1,172,170,525 to 1,173,274,946 (+0.09%, the shell filter's branch per face); `scx-check` contract tests 11,250,904,392 to 11,256,201,131 (+0.05%, the cavity bodies now nested); `scx-check` since tests 198,818,087 to 199,677,296 (+0.43%, the same in the scoped contract).
+
+## PT45c as built (12-02)
+
+Row PT45c: `intersect_curve` deciding a grazing hit of an analytic curve on a NURBS surface, for fillets case `14755-round-between-cone-and-plane-chamfers#0` (refused `geom_crossing`: the end faces' edge `x`, an arc of radius 22.5, meets the round only on its extension, and the search ends `Undecided` at `t` 0.92 of `[0, 1.23]`). Pin: `surface/surface/p8.rs` `global_curve_intersect_from`, which takes the general case through the surface tree against the curve tree and Newton, accepting a point within the distance tolerance (sampled, so it never meets a near-singular system).
+
+### What was built
+
+- **A third foot box** (`nurbs_hits.rs`, `Search::foot_path`): where a grazing box's two foot boxes (centred on Newton's foot of `T`'s middle, and `U x V` grown by an eighth) both fail, the box about the path of the feet over `T` (the hull of Newton's feet of `T`'s ends and middle, grown by half its width and by `U x V`'s) is tried. A grazing curve can move its foot over `T` farther than `U x V` is wide (in 14755, about twice). The proof is the same Krawczyk test over a box holding `U x V`, so it is certified; no tolerance moved and no Owed.
+- **Cost bound** `FOOT_PATH_FLOORS` (1e4): the third box is tried only on boxes whose image is within 1e4 floors. Tried on every box it cost 79% on the `nurbs_hits` tests; under the bound, see the counts.
+- **Test** (`tests/nurbs_hits.rs`): a big circle (radius 22.5 and 5, at two angles) grazing the exact rational cylinder on the edge `v = 0` of its extent is one tangent at the closed-form touch point; before, `Undecided`.
+
+### 14755: not moved
+
+It is still `geom_crossing`. With the foot proofs settled, the search stops at a box next to the edge (`v` in `[9.5e-7, 1.9e-6]`) where `g` excludes zero by only about 1e-4 against `|C'| = 22.5`: the box goes to Krawczyk on `F`, whose Jacobian is nearly singular, and fails at the floor. Splitting `T` alone (tried, up to 64 splits) does not help: `F`'s image is set by the box's `U x V` width. Moved to PT45d.
+
+| Row | What | State |
+|---|---|---|
+| PT45d | near-tangent floor route for intersect_curve (14755): certified tangent proof when g is small relative to \|C'\|·\|Su×Sv\|, else Sampled under a new Owed (pin p8 global_curve_intersect_from) | open |
+
+### Counts and checks
+
+instructions:u on one pinned core, best of 3, main `6e9b6aa64` against the branch: the `scx-surface` `nurbs_hits` tests (less the new one) 3,252,817,160 to 3,276,781,719 (+0.74%); `t_fillets` with `t_blend_replay` 173,803,273,345 to 173,803,272,259 (unchanged). `t_blend_replay` passes on both; `fillets_corpus_progress` panics on both at its pin record (`fillets_pin.txt` was made against the earlier pin), so its count file was not rewritten and its case outcomes were not compared here. `scx-surface` nextest 686 passed; clippy, `xtask lint` and `sampled-ledger` clean.
