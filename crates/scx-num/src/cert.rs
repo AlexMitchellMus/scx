@@ -257,11 +257,18 @@ pub enum Owed {
     /// change of side to the coincidence. Owed: a bound that no run of the image shorter than
     /// a step enters or leaves the face between two samples on the same side.
     ProjectTrim,
+    /// A channel fill whose concave face is sized by the pin's closed-form arc clearance
+    /// (row `PT34`, `prism::fill::arc_clearance`): each side of the section is grown towards
+    /// the arcs by twice the near-miss tolerance and the first touch of the pencil of arcs
+    /// is solved in closed form, but the verdict is decided at that tolerance, not at a
+    /// proved bound. Owed: the clearance as an interval-certified distance between the arc
+    /// and each side, so the depth margin is a proved gap.
+    ChannelFill,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -277,6 +284,7 @@ impl Owed {
         Self::MixedCorner,
         Self::VertexGapCap,
         Self::ProjectTrim,
+        Self::ChannelFill,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -298,6 +306,7 @@ impl Owed {
             Self::MixedCorner => "MixedCorner",
             Self::VertexGapCap => "VertexGapCap",
             Self::ProjectTrim => "ProjectTrim",
+            Self::ChannelFill => "ChannelFill",
         }
     }
 
@@ -325,6 +334,7 @@ impl Owed {
             Self::MixedCorner => "blend::blend_corner::mixed",
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
             Self::ProjectTrim => "topology::face::create_curves_by_trimming",
+            Self::ChannelFill => "prism::fill::arc_clearance",
         }
     }
 }
@@ -415,7 +425,8 @@ mod tests {
                     "intersect::",
                     "nurbs::",
                     "offset::",
-                    "topology::"
+                    "topology::",
+                    "prism::"
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))
