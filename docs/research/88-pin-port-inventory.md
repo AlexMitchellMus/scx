@@ -796,3 +796,80 @@ The range is 60 to 190 hours: low if later areas are as adapter-heavy as boolean
 Each builder starts with the typed refusals and stage docs of the scx crate that matches its area, then reads pin docs of the largest functions. The first hour of the first round should be spent on the pairing alone; the whole of boolean's pairing cost was about a third of the time.
 
 **Proposed 04 row.** `| 12-02 | Ruled 12-02 (coordinator), for review | PI3: the boolean area of the pin ledger is mapped function by function (990 fns, 31.3k LOC): 136 ported, 898 replaced, 78 not needed, 97 partial, 16 not ported. Truly unported boolean logic is 0.8k to 4.3k pin LOC; new rows PT60 to PT63. Accepted. | For: typed refusals and stage docs find the gaps cheaply. Against: 937 of 990 rows are JUDGED by cluster, none run. Open: PT61 verify-first; PT60 caller check. | 88 PI3 as built |`
+
+## PT26 as built (12-02)
+
+**Scope landed.** This is a clean sub-step of PT26: the geometry under sketch splines and Pierce, ported from the pin. The solver wiring and `find_profiles` for general curves are Open.
+
+**Built.**
+- `scx_planar::spline` (new):
+  - `fit_beziers` and `fit_pieces` (`Seg2::Cubic`) for a spline through fit points. Open is the pin's natural cubic interpolation (`natural_spans`). Closed is the pin's cyclic interpolation (`cyclic_beziers`, a Sherman-Morrison cyclic tridiagonal solve). Both use chord-length parameters and keep the pin's operation order, including component division (scx's `Vec2 /` suppresses small divisors, so the pin's `divided` is kept).
+  - `control_beziers`, `control_pieces` and `control_point` for a spline over control points.
+    - Open is the pin's clamped uniform B-spline (`uniform_knots`), whose degree is lowered to n - 1 when there are few points.
+    - Closed is the pin's uniform periodic B-spline (`nurbs::closed_control_beziers`). It wraps the points d times on integer knots, and the last piece's end is set to the first piece's start.
+    - Each span is cut out as one Bézier by blossoming (de Boor with the span's knots as arguments). The pin uses Boehm insertion, which gives the same blossom values in a different rounding order.
+  - The pin's refusals are typed `SplineError` causes: TooFewPoints, TooManyPoints, NotFinite, Degree, NotClosed and IllConditioned.
+- `scx_sketch::pierce` (new): `pierce_points` and `pierce_point` port the pin's `pierce.rs`.
+  - Each segment of the other sketch's world polyline is cut against the frame's plane, with tolerance `max(reach, 1) * 1e-9`.
+  - A curve end on the plane pierces there. A vertex on the plane counts as one crossing. A segment lying in the plane gives none.
+  - The answer is in frame coordinates and deduplicated. Errors are typed: `PierceError` NoCurve, NotFinite or NoCrossing.
+  - The solve holds the pierced point fixed at the answer, as the pin does (`place_pierced_points`), using a `System::fixed_point`.
+
+**Decisions** (proposed rulings).
+- *Typed refusal for fewer than two fit points.* The pin returns an empty answer; scx returns `TooFewPoints`. For: no failing default (an empty spline is not a spline). Against: a caller that took empty as "nothing to draw" must now match the error. The difftest counts these two answers as agreeing.
+- *Blossoms instead of Boehm insertion* for control-spline pieces. For: one short routine serves open and closed splines and every degree, and it is checked against de Boor evaluation. Against: the controls can differ from the pin's in the last ulp. The pin's control-spline extraction lives in its sketch crate, which the recorder cannot reach, so it has no difftest.
+- *`fmath::hypot` for chords.* The workspace lint forbids the platform `f64::hypot`, while the pin uses it. Against: some fits differ by an ulp. The difftest measured this (below).
+- *Not Sampled.* Both ports are exact constructions with no fitted tolerance, so no Owed kind is added.
+
+**Work counts.** All code is new, and no existing path changed. A fit costs the pin's: one O(n) tridiagonal solve (two for a closed fit). A control spline costs O(spans * d^3) for the blossoms, against the pin's O(spans * d^2) for insertion. d is at most 9 and typically 3.
+
+**Tests.**
+- `scx-planar/tests/spline.rs` has 12 truth tests:
+  - an open fit passes through its points, is C1 and C2 at the joints, and has natural ends;
+  - collinear evenly spaced points fit a straight line, and two points fit their segment;
+  - a closed fit is C2 across the closing point, and a square's closed fit has the square's quarter-turn symmetry;
+  - control pieces match de Boor evaluation at degrees 1 to 6 and end on the end controls;
+  - cubic joints are C2, and too few controls lower the degree;
+  - a closed control spline is C2 at the closing point and starts at (p0 + 4 p1 + p2) / 6;
+  - the pin's refusals give the typed errors.
+- `scx-sketch/tests/pierce.rs` has the pin's 10 Pierce cases as truths, including a solve that holds the pierced point.
+- The difftest `t_spline_fit` (`spline_fit_pin.txt`, recorded against `solidcore::curve::fit_projection::fit_beziers`) covers 20 inputs, open and closed, including refusals. Result: 20 agree, 11 fits bit for bit, worst difference 1.2e-16 relative, 752 scx controls, 0 mismatches.
+
+**Bugs.** None found in the pin.
+
+**Check tails.**
+- fmt clean.
+- clippy -p scx-planar -p scx-sketch -p scx-difftest --all-targets -D warnings: clean.
+- nextest -p scx-planar -p scx-sketch (full): 430 passed.
+- t_spline_fit: 1 passed.
+- xtask lint: passes.
+
+**Open.**
+- *Solver.* Point-on-spline and tangent-at-end residuals on the exact pieces (the pin uses the signed distance to the Seg2 pieces), the Pierce constraint kind wired into the sketch_replay adapters (4 rows), and the 21 + 5 Spline rows.
+- *`find_profiles` for general curves* (10 rows). The pin samples cubics and ellipses (24 per span), cuts the samples, then restores the exact parts (`refine_crossing`, `exact_between`). scx's region Boolean refuses `Segment::is_general` (`GeneralCurve`), so this needs general-curve crossings in the arrangement.
+- *The remaining constraint kinds.* Tangent, Equal, Concentric, LineAngle, ArcSweep, SlotOverallLength, ArcLength, LinearDiameter, Smooth, PointAlong, PatternPoint, PatternRadius and OffsetDistance.
+- *App-level spline edits.* Inserting or removing a fit point, links and knots.
+
+**Sources.** In the pin: `solidcore/src/curve/fit_projection.rs` (natural_spans, cyclic_beziers, check_periodic, uniform_knots, fit_beziers) and `crates/sketch/src/{curves.rs, spline_points.rs, nurbs.rs, pierce.rs, solver.rs}`.
+
+## Older plan rows folded in (12-02)
+
+These rows from the step plans (78, 80, 86) were open when PI1 made 88 the port list. They are staffed from 88's queue by these rules, with no change to their plan text or IDs:
+
+- **Slow-downs, staffed first:**
+  - MA8: NURBS face quadrature per patch;
+  - XT12f: `Ser` by reference, sized to its degree.
+- **Pin behaviour not yet ported, in order with the PT rows of the same area:**
+  - blend: BL24 (separated ends), BL27 (`move_faces` with reblend), BL45g (the unroll's rail joints);
+  - planar: IN1 (`geom` leftovers), IN3 (curve on surface and projection);
+  - bodyq: IN4 (body-query reads), IN5 (`face_props`).
+  Each one also takes its pin functions in the PI2 ledger.
+- **Design cleanups, after parity:**
+  - SE1e: the Boolean hook behind the footprint test;
+  - SE1f: one seam test;
+  - XT12d: one certified volume.
+- **Decision only:** IN6 (`find_profiles` on the arrangement), taken with PT26b.
+- **Step gate, unchanged:** ST11 and ST11a, the 01 §1.3 inventory. ST11a's scx half now reads the PI2 ledger.
+- **Retired or deferred:**
+  - BL38: retired by PI1;
+  - ME9: 3MF, deferred by ruling G.
