@@ -475,9 +475,10 @@ fn a_row_of_its_net_is_bounded_by_its_control_points() {
     holds(b, h);
 }
 
-/// A procedural surface is refused by name in both gaps, before any work.
+/// A procedural surface is refused by name in the curve's gap, before any work; a pcurve's gap
+/// reads its net.
 #[test]
-fn a_procedural_surface_is_refused_by_name() {
+fn a_procedural_surface_is_refused_by_name_in_the_curve_gap() {
     use crate::{Procedural, Revolution};
     let g =
         Curve::Line(Line::through(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.5, 1.0)).unwrap());
@@ -501,9 +502,53 @@ fn a_procedural_surface_is_refused_by_name() {
         )
         .unwrap(),
     );
-    let e = pcurve_edge_gap(&s, &p, &g, &o, Aim::Width(1e-6), &mut budget, &Stop::new());
-    assert_eq!(e, Err(GapError::Procedural));
     assert_eq!(budget.used(), 0);
+    // A pcurve's gap reads the net, widened by its bound: the generator lies on it.
+    let Surface::Procedural(q) = &s else {
+        unreachable!()
+    };
+    // The width of a widened bracket is at least the bound, so the aim is the check's.
+    let tol = 1e-6 + 4.0 * q.bound();
+    let b = pcurve_edge_gap(&s, &p, &g, &o, Aim::Against(tol), &mut budget, &Stop::new());
+    let b = b.unwrap();
+    assert!(b.upper <= tol, "{b:?}");
+    assert!(budget.used() > 0);
+}
+
+/// A pcurve that leaves the procedural surface's net box has no bound there: undecided,
+/// never a pass.
+#[test]
+fn a_pcurve_past_a_procedural_net_is_undecided() {
+    use crate::{Procedural, Revolution};
+    let g =
+        Curve::Line(Line::through(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.5, 1.0)).unwrap());
+    let r = Revolution::new(
+        &g,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(r).unwrap()));
+    // `v` runs from 0 to 2, past the generator's range: the net's box ends at 1.
+    let p = Curve2::Line(
+        scx_curve::Line2::new(
+            Point2::new(0.0, 0.0),
+            scx_num::vector2d::Vec2::new(0.0, 2.0),
+        )
+        .unwrap(),
+    );
+    let mut budget = Budget::new(10_000);
+    let e = pcurve_edge_gap(
+        &s,
+        &p,
+        &g,
+        &over(0.0, 1.0),
+        Aim::Width(1e-6),
+        &mut budget,
+        &Stop::new(),
+    );
+    assert!(matches!(e, Err(GapError::Undecided { .. })), "{e:?}");
 }
 
 #[test]
