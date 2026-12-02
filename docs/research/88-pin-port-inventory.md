@@ -6870,3 +6870,34 @@ Cases: `t_blend_replay` `fillets/17346-pocket-floor-round-r4-over-r2-corners`, `
 **Not done.** The Steinmetz case stays out of the debug list: it takes the debug truth test from 7.6 s to 31 s.
 
 **Cost.** `instructions:u`, release march test binary, one pinned core, per test, main `4da909b0` vs branch: crossing_branches_meet_at_their_nodes 1,367,755,432 to 1,382,094,805 (+1.0%); every_branch_is_on_the_truth_and_covers_it 379,292,189,107 (stops at the failing case) to 381,005,233,164 (+0.5%, now runs to the end); the other four tests +0.000%.
+
+## PF65 as built (12-02)
+
+Builder PF65, branch `pf65` (on main 75977547d, pin 5e7018e9bd). Scope: the pin's #24528, a slot chamfer whose edge runs on smoothly into a round past its end. The pin refuses it with the largest size that fits. Cases `21936` (×2) and `21937`, already in the fillets group.
+
+**Built** (`scx-blend` `plan.rs`, `runout.rs`, `error.rs`):
+- `PlanError::IntoThePart { edge, vertex, fits }`, kind Refused, name `plan_into_the_part`. The fit is a value in the refusal. It is not a side channel, and no trial build finds it.
+- `plan::into_the_part`, called at the top of `end_at` (every End but `Vanishes`). It applies to a convex asked edge `e` that is a line between two planes. It looks for a face `F` of `e` whose side runs on from `e` at `v` and whose corner `P` meets these conditions:
+  - `P` is not on `e`'s other face `G`;
+  - `F`'s next edge at `P` is concave and leaves `P` deeper into `F`.
+- `runout::side_chain` walks `F`'s side across smooth vertices (the chain joint test, `runs_on`) to `P`. It is the pin's `side_edges_end_into_the_part`.
+- The blend's contact line on `F` is `e`'s line moved the ask's setback `s` into `F` (`Size::at_wedge` at the planes' wedge). Let `h` be `P`'s depth from `e`'s line. Where `s` reaches `h`, the line misses the side and runs past `P` into the part behind the concave edge.
+- Certified, where the pin is not: `runout::no_deeper` proves that the whole side lies no deeper than `h` plus the edge tolerance. It uses branch and bound on `Curve::enclose_over`, at most 4096 pieces per edge. If that is not proved, the hook does not refuse.
+- `fits = scale · h / s`. A setback short of `h` by less than the fit margin is the open bound's, as the pin's `refuse_run_on_into_the_part`. The margin is 1000 edge tolerances on the ball (`FIT_MARGIN`, as `wedge.rs`'s `FOLD_MARGIN`), turned into setback by offset over setback. Such a setback names `h` less the margin. No Sampled code, no Owed tag, no tolerance raised.
+
+**Moved** (fillets corpus, both match the truth's closed form):
+- `21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4#2`: unsupported (BL16 `blend_unrolled` Rollover) to refused `plan_into_the_part`, fits 0.2076210 (truth 0.2076210, pin 0.20762098).
+- `21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076#2`: unsupported (BL10 `End(RunsOut)`) to refused, fits 0.1940107 (truth 0.1940107, pin 0.19401066).
+- The fits are printed in the count file's detail (`t_fillets::landed`), so a bless records them.
+
+**Open.**
+1. `21937` (tangent chain, 1.2) stays unsupported (BL16 `NotLine`). The pin refuses it from its band-cut check (`band_kept_beyond`, `runs_on_smoothly`, `band_cut_of`), and its fit 0.95978 comes from a sampled bisection. scx has no band-cut check. The ledger marks these not-ported. The truth is only "too large", and a certified bound needs the band-cut port first.
+2. The hook covers only line-between-planes edges, and only convex ones. A curved `e`, a curved `F` or `G`, and a concave (fill) edge fall through to the existing paths. The pin uses `ball_touching_at` for those.
+3. The hook does not check where the contact line crosses `F`'s next edge for sizes far past `h`, only that the edge leaves `P` deeper into `F`. This matches the pin.
+
+**Costs** (`perf stat -e instructions:u`, one pinned core, main 75977547d vs the PF65 commit):
+- `fillets_corpus_progress`: 3425.948e9 to 3425.839e9 (−0.003%). `blend_replay_progress`: 216.467e9 to 216.471e9 (+0.002%).
+- `scx-blend` test binaries are within ±0.24% each (largest: `end` +0.24%, `full_round` +0.12%). The hook's added work before any refusal is a shape match (line between two planes) and the side-chain walk, and it stops at the first failed condition.
+- The two refusing 21936 cases now stop in planning, before any trace; per-case counts were not taken, but the group total did not rise.
+
+**Checks**: fmt; `clippy -p scx-blend -p scx-difftest --all-targets -D warnings`; nextest `scx-blend` (381 passed); `t_fillets` (blessed; only the two 21936 lines moved) and `t_blend_replay` pass. `xtask lint` passes all but `layers`. That check fails on main too: `scx-pin-record` and `scx-bench` depend on `cad-values`, which is missing from `layers.txt`.
