@@ -124,16 +124,17 @@ fn a_surface_that_doubles_back_past_its_face_is_flagged() {
         folded
     };
     let (b, face) = block(fold);
+    let sampled = Basis::Sampled {
+        owed: Owed::SurfaceHealth,
+    };
     for scope in [Scope::Import, Scope::Full] {
-        assert_eq!(
-            flaws(&found(&b, scope)),
-            vec![(
-                face,
-                Flaw::Folds,
-                Basis::Sampled {
-                    owed: Owed::SurfaceHealth
-                }
-            )]
-        );
+        // the sheet turns back on itself across the knot u = b: a crease (base test 4) as
+        // well as the fold
+        let got = flaws(&found(&b, scope));
+        let [(f0, Flaw::Crease { axis, .. }, b0), (f1, Flaw::Folds, b1)] = &got[..] else {
+            panic!("{got:?}");
+        };
+        assert_eq!((*f0, *axis, b0), (face, ParamAxis::U, &sampled));
+        assert_eq!((*f1, b1), (face, &sampled));
     }
 }
