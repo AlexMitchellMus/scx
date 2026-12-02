@@ -1322,3 +1322,73 @@ modules and one `Feature` variant (the tag table). New code costs, from the test
 5. `project_onto_face` and `sketch_record_curve` (the sketch's curves onto a face, a sketch segment as a record curve): need a curve-on-face projection; `scx_bodyq`'s `curve_on_face` reads may be the base.
 6. The lip with an arc meeting another edge at a corner, an ellipse or a spline rim edge: refused by name as in the pin; a rim with more than two loops or an inner loop of several faces is `NotARim`.
 7. An axis out of the profile's plane in `sweep_helix` (a profile across the helix).
+
+## PT41 as built (12-02)
+
+Builder PT41, branch `pt41`, after the first half (88 PT27 as built). The Open items of that section, in the
+coordinator's order. Built: 1, 2, 3, 4, 6 (with the proof owed), 7 (answered). Not built: 5.
+
+**1. Spline `PathPiece` and `SpaceBezier`** (`scx_features::{SpaceBezier, PathSeg, catmull_rom}`, `PathPiece::{Spline, Segs}`).
+The pin's drawn 3D spline is the centripetal Catmull-Rom spline (`solidcraft_geom::catmull_rom`), one cubic Bezier per
+span (C1, mirrored open ends, wrapped closed ends), held with edge curves as `PathSeg` lines, arcs and rational
+`SpaceBezier` spans with length (16 pieces of 8-point Gauss-Legendre) and point-at-length (60 bisections). All of it
+is ported whole: `PointPath::{segs, points}`, `along_segs`, `curve_segs` (an ellipse as rational quadratic spans of at
+most a quarter turn, weight cos of half the span; a NURBS edge as its Bezier spans between knots, cut by `NurbsCurve::split`),
+`edge_segs`. These are queries (a length, a point at a length), recorded on no entity, so no Owed. What scx still has no
+port of is a *sweep* along a free-form path (`scx_surface::frames` is closed forms of lines, arcs and helices; the
+pin's `sweep_point_path_with` goes to SMLib): `PointPath::path` of a spline is `PathCause::Spline`, named.
+- pin `point_path.rs::SpaceBezier` and its methods -> `space_path::SpaceBezier` (whole); `PathSeg::{Line, Arc, Bezier}` and its methods -> `PathSeg` (whole); `PathSeg::Curve`, `of_sketch`, `space_bezier` -> `PathSeg::of_segment` (partial: line, arc, circle, cubic; a conic or a degree 4 to 9 Bezier segment is a kind `scx_planar::Segment` has not).
+- pin `catmull_rom::{is_closed, spans, samples, beziers}` -> `catmull_rom` (whole).
+- pin `PathPiece::{points, reversed, spans}`, `PointPath::{points, segs}`, `along_path` -> the same names (whole; the frames path's `along_path` stays beside `along_segs`).
+- pin `curve_path`, `edge_path`, `spline_spans` -> `curve_segs`, `edge_segs` (whole for line, circle, ellipse, NURBS up to degree 9; a parabola or hyperbola is a scx-only curve kind and is `PathCause::Curve`); `curve_path`/`edge_path` of the first half stay as the sweep's lines and arcs (duplicate of `curve_segs` for those two; they feed `frames::Path`).
+- Tests: a rational quarter circle (length pi r / 2, midpoint by length at 45 degrees, polyline on the circle), cubic of collinear steps, Catmull-Rom through its fit points with one tangent direction at each, mirrored end tangent, closed wrap, a spline piece's spans and reversal, the ellipse's perimeter 15.865439589290598 for semi-axes 3 and 2 (1e-10), a two-span quadratic B-spline's knot and span middles, a can's edge lengths.
+
+**2. `project_onto_face`** (`scx_features::project`). The pin hands each sketch curve to SMLib's parallel projection on one record face.
+scx's closed forms are `scx_surface::project_curve` (a plane's affine image; a line's rulings on a cylinder or cone); what the face adds is the cut,
+done here by sampling the image's inside test (256 samples a piece) and bisecting each change to the extent's 2^-60, so the result
+is the image curve on the interval that lies on the face. That is **Sampled, new Owed `ProjectionTrim`, record tag 17** (16 is `ApexCrossing`; 15
+is the highest on main at branch time; clash check at merge): owed the image's crossings with the face's boundary pcurves, proved. A pair with
+no closed form (a circle on a cylinder, anything on a sphere or NURBS face) is `ProjectError::NeedsFitter`, named: the pin's answer is a fitted
+B-spline and scx's fitter is a later step (Open 1).
+- pin `point_path::project_onto_face`, `smlib_sweeps::project_onto_face`, `sweep::project_curves`, `directed::project_along` -> `project_onto_face` (partial: the closed-form pairs; the fitted pairs Open).
+- Tests: a line over a block's top cut at the face's edge (length 5, ends at x = 0 and 5), a circle projected along the normal is its circle (2 pi r) and cut by the face's edge to the closed form `3 (2 pi - 2 acos(1/3))`, a line parallel to a cylinder's axis lands on its two rulings at the radius cut to the face's height, empty, no-face, input and segment refusals.
+
+**3. `loft_to_point_with_rails`** (`scx_make::loft::loft_rails_to_point`, entry `scx_features::loft_to_point_with_rails`). The pin shrinks the base onto the apex as a last section and
+runs its rail stations to it (`railed_to_point`, then `Brep::loft_to_point_through`). scx's `loft_rails` already has the stations and their certificate; the
+apex is the plain loft to a point's collapsed row, and the rails' guide at it is the point each guided at the section before (the pin's `to_point`), the rail's
+end parameter. For one or two rails, polylines (a degree-1 NURBS over chord length). The section may have more than one piece here (the plain
+`loft_to_point` refuses it, `ApexUndecided`), the pin builds it.
+- pin `helix::loft_to_point_with_rails`, `loft_rails::railed_to_point`, `railed_ending(to_point)` -> `loft_rails_to_point` over `Railed` (whole for one and two rails; three or more rails to a point are refused as the pin's `1 or 2`).
+- Tests: a circle on a rail along a generator is the cone (volume pi r^2 h / 3, 1e-3), a square on a rail through a side's middle is the pyramid (4000), rails by cause, no rail is the plain loft.
+
+**4. `sweep_helix_mesh`** (`scx_features::sweep_helix_mesh`): the pin's faceted screw, welded exactly into a `scx_mesh::TriMesh` (closed outward by construction, a
+negative volume turns every triangle). Any axis. Tests: Pappus 4 * 2 pi * 20 * 3 within 2e-3 at 360 stations, the reverse winding, a rigid axis, ranges.
+
+**5. An axis out of the plane (`sweep_helix`): not built.** `scx_make::screw` takes a region in the meridian plane (radii and heights of its points, cylinder
+detection by ruling, caps in the meridian plane at each end); a profile across the helix is a screw sweep of a 3-D generator whose walls and caps need their own
+construction, which is a rewrite of `screw.rs`'s plan (about the size of its 1,000 lines). Refused `AxisOutOfPlane`, named. Open 2. (The mesh sweep takes any axis.)
+
+**6. The rounded-square pyramid** (`loft_hull_to_point`): the `ApexUndecided` guard on a cone beside flat walls is removed; the body builds (volume area * h / 3, 9 faces,
+checked from either side of the plane). The crossing check (`faces_cross`) cannot decide the pairs that meet at the apex or along a shared generator, so `scx_features::loft_to_point`
+reports **`basis: Some(Sampled { owed: ApexCrossing })`, new Owed `ApexCrossing`, record tag 16**: the walls are exact planes and cones from the loop, the volume is the closed form, the
+proof of their contact at the apex is owed. A pyramid and a cone are decided and owe nothing (tested). The half-disc's diameter wall beside its cone builds the same way.
+- pin `Brep::loft_to_point` (a rounded square) -> `loft_hull_to_point` (guard removed) + `loft_to_point`'s basis.
+
+**7. `sketch_record_curve`: app record-keeping, not kernel logic.** It turns a sketch `Seg2` on a plane into the record's `Curve` and interval (a line, a circle with the frame turned for a
+clockwise arc, a cubic or Bezier as a spline of its degree, a conic as a rational quadratic) and checks the numbers finite: a format conversion into the pin's schema 4 record, which
+scx does not have (its curves are `scx_curve::Curve`). Its scx counterparts are `scx_make`'s `rim`/`general_curve` (segment to edge curve), `project::curve_of` (segment to curve and extent) and `PathSeg::of_segment`. Mapped as a duplicate; no function added.
+- pin `point_path::sketch_record_curve` -> duplicate of `scx_make::extrude::rim` and `scx_features::project::curve_of`.
+
+**Decisions (proposed coordinator rulings).**
+1. *Remove the hull guard, owe the proof.* For: the pin builds the rounded square; the body is exact and its mass the closed form; `Sampled` says what is not proved. Against: a body whose `faces_cross` is undecided leaves the constructor (the guard was a refusal that kept it out); the entry reports it, a caller running `contract` still gets the undecided. Adversarial check: the half-disc case (a flat wall cutting a cone at the apex) builds and measures right, so the guard only ever withheld a proof.
+2. *`ProjectionTrim` samples.* For: the pin's SMLib is a tolerance-fit too; scx has no curve-against-pcurve intersection for a face boundary of arbitrary pcurves outside `scx-ssi`; the closed-form image is exact. Against: a sliver of the image on the face shorter than 1/256 of the piece is missed. Certify with the face's pcurves against the image by `scx_ssi`.
+3. *Rails to a point share `Railed`.* For: one implementation of the stations and certificate. Against: the apex anchor is a special case in `Railed::new` (three lines, active only with an apex).
+
+**Work counts.** Existing paths: `Railed::new` gains one `if let` that is false without an apex; `Plan::build` and `Plan.apex` are `pub(super)`; the hull loses a guard (no work). No instruction counts taken (none of the touched loops runs differently without an apex).
+
+**Open.**
+1. The fitter: `project_onto_face` pairs with no closed form (circle on cylinder, any curve on a sphere or NURBS face), and projection of NURBS and ellipse curves on curved faces.
+2. A profile across the helix (axis out of the plane), `scx_make::screw` generalised.
+3. Sweeping along a free-form path (`PathPiece::Spline`, a NURBS edge): `scx_surface::frames` for a spline path with a certified frame.
+4. Certify `ApexCrossing` (contact of the walls at the apex and along generators) and `ProjectionTrim`.
+5. Three or more rails to a point (the pin takes two).
