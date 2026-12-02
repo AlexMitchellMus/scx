@@ -388,6 +388,25 @@ mod tests {
         assert_eq!(unit(Vec3::new(1e-13, 0.0, 0.0)), None);
     }
 
+    /// #23851 (pin d0ca331962): a finite vector whose squared length overflows is refused, not
+    /// certified as the zero vector; a large one that does not overflow keeps its bound.
+    #[test]
+    fn an_overflowing_squared_length_is_no_certified_unit() {
+        for v in [
+            Vec3::new(1e155, 0.0, 0.0),
+            Vec3::new(1e154, 1e154, 1e154),
+            Vec3::new(3e200, -4e200, 0.0),
+            Vec3::new(f64::MAX, 0.0, 0.0),
+        ] {
+            assert!(v.length_squared().is_infinite());
+            assert_eq!(unit(v), None);
+        }
+        let u = unit(Vec3::new(3e100, -4e100, 0.0)).unwrap();
+        assert!((u.x - 0.6).abs() <= unit_error());
+        assert!((u.y + 0.8).abs() <= unit_error());
+        assert_eq!(u.z, 0.0);
+    }
+
     #[test]
     fn unit_vectors_at_a_known_angle() {
         // 60 degrees: 1 - cos = 1/2, |sin| = sqrt(3)/2.
