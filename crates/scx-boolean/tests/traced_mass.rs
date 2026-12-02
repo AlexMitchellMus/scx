@@ -15,7 +15,8 @@
 //!
 //! Each body must pass the contract with its shells' signs certified (the volume enclosure
 //! settles beside the traced edges and across the seams), and its enclosure, refined to a
-//! width of `1e-6` of the volume, must hold the body's own volume estimate.
+//! width of `1e-6` of the volume plus what the trims state ([`stated`]), must hold the body's
+//! own volume estimate.
 
 #![allow(
     clippy::unwrap_used,
@@ -113,8 +114,32 @@ fn common(a: &Brep, b: &Brep, doc: Document) -> Brep {
     body
 }
 
+/// The volume the body's trims leave open (`QK3c`), read from its records: a use recorded
+/// within `b` of its edge's curve, which is recorded within `e` of the true intersection, may
+/// stand that far off the face's true boundary, which moves the face's flux by at most that
+/// width times the use's length times the body's size. Zero for a body of exact trims.
+fn stated(body: &Brep) -> f64 {
+    let size = body.bounding_box().map_or(0.0, |b| b.max_length());
+    let accuracy = RelAccuracy::new(1e-6).unwrap();
+    let mut open = 0.0;
+    for f in body.faces() {
+        for l in f.loops() {
+            for u in l.uses() {
+                let Some(b) = u.bound() else { continue };
+                let e = u.edge();
+                let w = b.acc.length().mm() + e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                let len =
+                    scx_mass::edge_length(e, accuracy, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap();
+                open += w * (len.value + len.error) * size;
+            }
+        }
+    }
+    open
+}
+
 /// The body's volume against `want` (to the marched section's accuracy), and its certified
-/// enclosure, refined to `1e-6` of it, holding its own estimate.
+/// enclosure, refined to `1e-6` of it plus what the trims state, holding its own estimate.
 fn judge(body: &Brep, want: f64, what: &str) {
     let got = scx_mass::volume(
         body,
@@ -129,7 +154,8 @@ fn judge(body: &Brep, want: f64, what: &str) {
         (got - want).abs() <= 1e-5 * want,
         "{what}: {got} against {want}"
     );
-    let e = enclose_volume(body, 1e-6 * want, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let width = 1e-6 * want + stated(body);
+    let e = enclose_volume(body, width, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(e.settle, Settle::Reached, "{what}: {e:?}");
     assert!(e.lo <= got && got <= e.hi, "{what}: {got} outside {e:?}");
 }

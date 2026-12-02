@@ -142,7 +142,7 @@ pub fn trace_zeros(
             stop.check().map_err(|_| Interrupted::Stopped)?;
             continue;
         }
-        let Some((j, d2)) = derivative_bounds(surface, &uv) else {
+        let Some((net, j, d2)) = cell_bounds(surface, &uv) else {
             return Ok(Err(Stall {
                 why: StallWhy::NoBound,
                 at: uv.mid(),
@@ -156,6 +156,7 @@ pub fn trace_zeros(
             g,
             j,
             d2,
+            net,
             rim: rim(&uv, over),
             rules: &plain,
         };
@@ -767,6 +768,9 @@ pub(super) struct Cell<'a, R> {
     pub(super) j: [f64; 2],
     /// The largest second partial's length over the cell.
     pub(super) d2: f64,
+    /// The surface's NURBS form over the cell, for the partials over each graph square's
+    /// part (research 87 "`QK3a` as built").
+    pub(super) net: NurbsSurface<3>,
     /// Which of the cell's edges (`s = 0`, `s = 1`, `t = 0`, `t = 1`) lie on the rim of the
     /// traced extent ([`rim`]).
     pub(super) rim: [bool; 4],
@@ -797,6 +801,32 @@ impl<R: Rules> Cell<'_, R> {
     fn uv_at(&self, st: [f64; 2]) -> Point2 {
         let [s, t] = st;
         Point2::new(self.u_at(s), self.v_at(t))
+    }
+
+    /// The uv box of the cell's `s` and `t` ranges (each in `[0, 1]`), widened by a few
+    /// units of rounding and kept inside the cell's uv: it holds the exact image of the
+    /// ranges, which lies in the cell.
+    fn uv_box(&self, s: [f64; 2], t: [f64; 2]) -> [Ivl; 2] {
+        let widen = |lo: f64, hi: f64, min: f64, max: f64| {
+            let pad = 4.0 * f64::EPSILON * (lo.abs().max(hi.abs()) + (max - min));
+            Ivl::new((lo - pad).max(min), (hi + pad).min(max))
+        };
+        let [s0, s1] = s;
+        let [t0, t1] = t;
+        [
+            widen(
+                self.u_at(s0),
+                self.u_at(s1),
+                self.uv.x_min(),
+                self.uv.x_max(),
+            ),
+            widen(
+                self.v_at(t0),
+                self.v_at(t1),
+                self.uv.y_min(),
+                self.uv.y_max(),
+            ),
+        ]
     }
 
     /// The square's extent in the surface's uv.
@@ -1474,7 +1504,25 @@ impl<R: Rules> Cell<'_, R> {
         let (wu, wv) = (self.uv.x_length() * side, self.uv.y_length() * side);
         let (h_sig, h_tau, j_tau) = if over_s { (wu, wv, jv) } else { (wv, wu, ju) };
         let lead = h_sig + phi1.mag() * h_tau;
-        let k = up(phi2.mag() * h_tau * j_tau + lead * lead * self.d2);
+        let cell_k = up(phi2.mag() * h_tau * j_tau + lead * lead * self.d2);
+        // The arc's own bend, from the partials over its square (research 87 "QK3a as
+        // built"): the arc's uv path lies there, its velocity in uv is `(h_sig, phi1 h_tau)`
+        // and its acceleration `(0, phi2 h_tau)` (in the graph's order), and a chord's
+        // direction lies in the velocity's hull. Both bounds hold, so the smaller is kept.
+        let sig = [o_sig, o_sig + side];
+        let tau = [o_tau, o_tau + side];
+        let (vel, acc) = (
+            [Ivl::from(h_sig), phi1 * Ivl::from(h_tau)],
+            [zero, phi2 * Ivl::from(h_tau)],
+        );
+        let own = if over_s {
+            path_bend(&self.net, self.uv_box(sig, tau), vel, acc)
+        } else {
+            let [v0, v1] = vel;
+            let [a0, a1] = acc;
+            path_bend(&self.net, self.uv_box(tau, sig), [v1, v0], [a1, a0])
+        };
+        let k = own.map_or(cell_k, |b| cell_k.min(b));
         let target = 0.5 * self.bar;
         let length = (sb - sa).abs();
         let n = if k > 0.0 && length > 0.0 {
@@ -1738,13 +1786,45 @@ fn split_into<R: Rules>(
 /// (a wide box of a high-degree net) is bisected, [`WEIGHT_SPLITS`] times at most, and the
 /// halves' bounds joined: each half's bounds hold over it, so their larger holds over both.
 pub(super) fn derivative_bounds(s: &Surface, uv: &Extent2d) -> Option<([f64; 2], f64)> {
+    cell_bounds(s, uv).map(|(_, j, d2)| (j, d2))
+}
+
+/// [`derivative_bounds`] with the surface's NURBS form over `uv` they were taken from.
+pub(super) fn cell_bounds(s: &Surface, uv: &Extent2d) -> Option<(NurbsSurface<3>, [f64; 2], f64)> {
     let n = s.to_nurbs(uv).ok()?;
     let whole = [
         Ivl::new(uv.x_min(), uv.x_max()),
         Ivl::new(uv.y_min(), uv.y_max()),
     ];
     let ([ju, jv], d2) = jet_bounds(&n, whole, whole, WEIGHT_SPLITS)?;
-    (ju.is_finite() && jv.is_finite() && d2.is_finite()).then_some(([up(ju), up(jv)], up(d2)))
+    (ju.is_finite() && jv.is_finite() && d2.is_finite()).then_some((n, [up(ju), up(jv)], up(d2)))
+}
+
+/// A bound of `|x''|` for a curve `x(sigma) = S(u(sigma), v(sigma))` on the surface `n`
+/// whose uv path lies in `uv`, with `d` enclosing `(u', v')` and `dd` enclosing
+/// `(u'', v'')` along it: `x'' = S_uu u'^2 + 2 S_uv u' v' + S_vv v'^2 + S_u u'' + S_v v''`,
+/// each coordinate enclosed from the partials over `uv`, also a bound of the second
+/// derivative of the surface along any uv chord whose direction lies in `d` (the same sum
+/// without the last two terms, which it holds as each coordinate's interval holds that
+/// sum's). `None` where the partials have no finite enclosure over `uv` (research 87
+/// "`QK3a` as built").
+fn path_bend(n: &NurbsSurface<3>, uv: [Ivl; 2], d: [Ivl; 2], dd: [Ivl; 2]) -> Option<f64> {
+    let jet = n.partials_over::<2>(uv, 0, About::Middle).ok()?;
+    let [du, dv] = d;
+    let [ddu, ddv] = dd;
+    let two = Ivl::from(2.0);
+    let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+    let (suu, suv, svv) = (jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?);
+    let along = |i: usize| -> Option<(Ivl, Ivl)> {
+        let dd2 = *suu.get(i)? * du * du + two * *suv.get(i)? * du * dv + *svv.get(i)? * dv * dv;
+        Some((dd2, dd2 + *su.get(i)? * ddu + *sv.get(i)? * ddv))
+    };
+    let ((cx, x), (cy, y), (cz, z)) = (along(0)?, along(1)?, along(2)?);
+    let bend = Vec3::new(x, y, z)
+        .norm()
+        .hi
+        .max(Vec3::new(cx, cy, cz).norm().hi);
+    bend.is_finite().then_some(up(bend))
 }
 
 /// How many times [`derivative_bounds`] halves a box whose weights are not proved positive.

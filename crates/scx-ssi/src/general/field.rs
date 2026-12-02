@@ -156,8 +156,8 @@ use super::traced::{
 use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square, StallAt,
-    casteljau_err, derivative_bounds, diagonal, lerp, link, range, rim, root, strict_sign,
-    trace_cell,
+    casteljau_err, cell_bounds, derivative_bounds, diagonal, lerp, link, range, rim, root,
+    strict_sign, trace_cell,
 };
 use crate::analytic::{Contact, Overlap};
 use crate::error::SsiError;
@@ -847,6 +847,12 @@ impl Out<'_> {
 
     /// The last inside point on the chord from `a` (inside) to `b` (outside), by
     /// bisection; its field uv clamped to the extent.
+    ///
+    /// The point keeps the chord's ends' bound plus its own distance from the chord (`QK3c`):
+    /// the span from `a` to it lies within that distance of a part of the chord, which is
+    /// within the ends' bound plus the sag, as the chord was. Its bound as the ends' plus the
+    /// sag counted the sag twice once its span added the sag again (as the seam cut's did),
+    /// which passed the bar by a rounding once the arcs were spaced to it (`QK3a`).
     fn clip(
         &self,
         a: &Placed,
@@ -869,7 +875,16 @@ impl Out<'_> {
                 hi = mid;
             }
         }
-        best.err = err;
+        let d = b.p - a.p;
+        let dd = d.dot(d);
+        let t = if dd > 0.0 {
+            ((best.p - a.p).dot(d) / dd).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let off = (best.p - (a.p + d * t)).length();
+        let reach = a.p.max_dimension().max(b.p.max_dimension());
+        best.err = up(a.err.max(b.err) + up(off + gamma(16) * reach)).min(err);
         Ok(best)
     }
 }
@@ -879,6 +894,65 @@ fn clamp_to(q: Point2, e: &Extent2d) -> Point2 {
         q.x.clamp(e.x_min(), e.x_max()),
         q.y.clamp(e.y_min(), e.y_max()),
     )
+}
+
+/// The sides of `fe` that `q` lies on, as bits: `u` low, `u` high, `v` low, `v` high.
+fn rim_sides(q: Point2, fe: &Extent2d) -> u8 {
+    u8::from(q.x <= fe.x_min())
+        | (u8::from(q.x >= fe.x_max()) << 1)
+        | (u8::from(q.y <= fe.y_min()) << 2)
+        | (u8::from(q.y >= fe.y_max()) << 3)
+}
+
+/// How many points of a span through the field side's extent are tried for one inside it.
+const CROSS_TRIES: usize = 63;
+
+/// `placed` with an inside vertex added on each span that crosses the field side's extent
+/// between two outside vertices (`QK3c`). Each span was read as changing sides at most
+/// once, so a span whose ends both lie outside was dropped whole, though it may pass
+/// through the extent: on difftest `sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6`
+/// a straight branch of two vertices, far past a plane face on both sides, lost the cut
+/// across it. A span crosses where its ends' feet, clamped to the extent, lie on its rim
+/// with no side in common: the clamped feet's segment then runs through the extent. Its
+/// points are tried at dyadic places, coarsest first, until one is inside; that vertex lies
+/// on the chord, so it keeps the chord's ends' bound plus the sag, as [`Out::clip`]'s
+/// bisection points do, and the runs then clip either side of it as usual. A span with no
+/// inside point found stays dropped, as before. Added work: none on a span with an end
+/// inside or with its ends' feet on one side.
+fn crossed(
+    out: &Out<'_>,
+    placed: Vec<Placed>,
+    sag: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Placed>, SsiError> {
+    let mut result: Vec<Placed> = Vec::with_capacity(placed.len());
+    for v in placed {
+        if let Some(a) = result.last().copied()
+            && !a.inside
+            && !v.inside
+        {
+            let (sa, sv) = (rim_sides(a.q, out.fe), rim_sides(v.q, out.fe));
+            if sa != 0 && sv != 0 && sa & sv == 0 {
+                let err = up(a.err.max(v.err) + sag);
+                for k in 1..=CROSS_TRIES {
+                    // 1/2, 1/4, 3/4, 1/8, ...: the k-th dyadic place, coarsest first.
+                    let level = k.bit_width();
+                    let den = 1_usize << level;
+                    let num = 2 * (k - (den >> 1)) + 1;
+                    #[expect(clippy::cast_precision_loss, reason = "small dyadic places")]
+                    let t = num as f64 / den as f64;
+                    let p = out.place(a.uv + (v.uv - a.uv) * t, err, budget, stop)?;
+                    if p.inside {
+                        result.push(p);
+                        break;
+                    }
+                }
+            }
+        }
+        result.push(v);
+    }
+    Ok(result)
 }
 
 /// A run of placed vertices, how it starts and ends, and whether it closes on itself.
@@ -900,6 +974,7 @@ fn runs(
         stop.check()?;
         placed.push(out.place(uv, err, budget, stop)?);
     }
+    let mut placed = crossed(out, placed, chain.sag, budget, stop)?;
     let closed = chain.ends.is_none();
     // A loop with a vertex outside is read from that vertex, as an open chain.
     if closed && let Some(k) = placed.iter().position(|v| !v.inside) {
@@ -1207,17 +1282,26 @@ fn along(d: Vec2, k: [f64; 3]) -> f64 {
     up(uu * u * u + 2.0 * uv * u * v + vv * v * v)
 }
 
-/// A bound of the field side's chords' second derivative ([`along`]) over the spans of
-/// `vs`, from `k`, the second-partial bounds over a box holding them. Where `1/8` of it
+/// A bound of one side's chords' second derivative ([`along`]) over the spans of `vs`, on
+/// the surface `s` over `e` with each vertex's uv on it `at`, from `k`, the second-partial
+/// bounds over a box holding them. Where `1/8` of it
 /// passes `need`, the run is halved at its middle vertex and each half is bounded over the
 /// box of its own vertices (a chord lies in the box of its ends), `depth` times at most.
 /// One box over a long branch (a helix about a cylinder's whole period) bounds a rational
 /// form's second partials loosely; a short box bounds them nearly exactly (`BO32b`). Each
 /// half's bound holds over its spans, so the larger of the two bounds the whole run, and
 /// the smaller of that and the run's own bound is kept.
-fn bend_over(out: &Out<'_>, vs: &[Placed], k: [f64; 3], need: f64, depth: u32) -> f64 {
+fn bend_over(
+    s: &Surface,
+    e: &Extent2d,
+    at: fn(&Placed) -> Point2,
+    vs: &[Placed],
+    k: [f64; 3],
+    need: f64,
+    depth: u32,
+) -> f64 {
     let whole = vs.windows(2).fold(0.0_f64, |m, w| match w {
-        [a, b] => m.max(along(b.q - a.q, k)),
+        [a, b] => m.max(along(at(b) - at(a), k)),
         _ => m,
     });
     if 0.125 * whole <= need || depth == 0 || vs.len() < 3 {
@@ -1228,10 +1312,10 @@ fn bend_over(out: &Out<'_>, vs: &[Placed], k: [f64; 3], need: f64, depth: u32) -
         let part = part?;
         let mut c = Corners::default();
         for v in part {
-            c.add(v.q);
+            c.add(at(v));
         }
-        let (_, kp) = jet_bounds(out.fs, out.fe, c.extent())?;
-        Some(bend_over(out, part, kp, need, depth - 1))
+        let (_, kp) = jet_bounds(s, e, c.extent())?;
+        Some(bend_over(s, e, at, part, kp, need, depth - 1))
     };
     match (half(vs.get(..=m)), half(vs.get(m..))) {
         (Some(a), Some(b)) => whole.min(a.max(b)),
@@ -1272,6 +1356,71 @@ struct Tangent {
     vn: Option<Vec2>,
     vf: Option<Vec2>,
 }
+
+/// The unit tangent of the intersection at a branch's free end `v`, and its velocities in
+/// the two sides' uv: the cross product of the sides' normals there, turned along `along`
+/// (the Bessel slope's direction). `None` where a jet fails, the normals are within
+/// [`END_TURN`] of parallel or the direction stands that far from `along`.
+///
+/// A free end is where a branch meets a side's rim, and there a neighbouring face's branch
+/// meets it too. The Bessel slope there is the one-sided parabola's, `O(h^2)` from the
+/// curve's: two branches traced on either side of a smooth seam met in directions as far
+/// apart as their spans are long (`3.8e-9` on an ellipse's quarters at `QK3a`'s spacing),
+/// past the rounding the blend's chain test allows, though the intersection runs on
+/// smoothly. The normals' cross is the intersection's direction to the end's own distance
+/// from it, read from the surfaces alone, so both branches read the same direction where
+/// the sides continue each other (`QK3c`). The certificate holds for any slopes (module
+/// docs, "Cubic branches"), so it is unchanged.
+fn end_tangent(out: &Out<'_>, v: &Placed, along: Vec3) -> Option<Tangent> {
+    let jet = |s: &Surface, e: &Extent2d, uv: Point2| -> Option<(Vec3, Vec3)> {
+        let side = [
+            if uv.x >= e.x_max() {
+                Approach::Below
+            } else {
+                Approach::Above
+            },
+            if uv.y >= e.y_max() {
+                Approach::Below
+            } else {
+                Approach::Above
+            },
+        ];
+        let j = s.jet::<1>(uv, side);
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        (su.is_finite() && sv.is_finite()).then_some((su, sv))
+    };
+    let (nu, nv) = jet(out.ns, out.ne, v.uv)?;
+    let (fu, fv) = jet(out.fs, out.fe, v.q)?;
+    let (nn, nf) = (nu.cross(nv), fu.cross(fv));
+    let (an, af) = (nn.length(), nf.length());
+    let c = nn.cross(nf);
+    let len = c.length();
+    if !(len > END_TURN * an * af && len.is_finite()) {
+        return None;
+    }
+    let t = c * (1.0 / len);
+    let t = if t.dot(along) < 0.0 { -t } else { t };
+    if t.cross(along).length() > END_TURN {
+        return None;
+    }
+    let velocity = |su: Vec3, sv: Vec3| -> Option<Vec2> {
+        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let (r, s) = (su.dot(t), sv.dot(t));
+        let det = a * c - b * b;
+        (det > 0.0 && det.is_finite())
+            .then(|| Vec2::new((c * r - b * s) / det, (a * s - b * r) / det))
+    };
+    Some(Tangent {
+        t,
+        vn: Some(velocity(nu, nv)?),
+        vf: Some(velocity(fu, fv)?),
+    })
+}
+
+/// The sine past which an end's normals are too near parallel to give its direction, or
+/// the direction they give too far from the Bessel slope's to be the same branch's
+/// ([`end_tangent`]).
+const END_TURN: f64 = 1e-3;
 
 /// The Bessel slope at vertex `i` of a polyline whose `k`-th span is `d(k)` (its end less its
 /// start) on parameter step `h[k]`: the derivative of the parabola through the vertex and its
@@ -1371,6 +1520,13 @@ impl Cubic {
             let len = m.length();
             if !(len > 0.0 && len.is_finite()) {
                 return None;
+            }
+            // a free end takes the intersection's own direction there (`QK3c`)
+            if !wrap
+                && (i == 0 || i + 1 == n)
+                && let Some(t) = vs.get(i).and_then(|v| end_tangent(out, v, m * (1.0 / len)))
+            {
+                return Some(t);
             }
             let r = 1.0 / len;
             Some(Tangent {
@@ -1591,22 +1747,39 @@ fn branch(
     for limit in [&cubic_limit as &dyn Fn(f64) -> f64, &chords] {
         let cubic = Cubic::new(out, &vs, closed, limit);
         let mut on_n = up(0.125 * hn * hn * chain.d2 + round);
-        let mut on_f_dev = 0.0;
+        let (mut on_n_dev, mut on_f_dev) = (0.0, 0.0);
         let (j1f, d2f) = jet_bounds(out.fs, out.fe, cubic.box_f.extent())
             .ok_or_else(|| unresolved_at(at, 0.0))?;
         let curved = cubic.dev3 > 0.0 || cubic.dev_n > 0.0 || cubic.dev_f > 0.0;
         if curved {
             let (j1n, _) = jet_bounds(out.ns, out.ne, cubic.box_n.extent())
                 .ok_or_else(|| unresolved_at(at, 0.0))?;
-            on_n = up(on_n + cubic.dev3 + j1n * cubic.dev_n + round);
+            on_n_dev = cubic.dev3 + j1n * cubic.dev_n + round;
+            on_n = up(on_n + on_n_dev);
             on_f_dev = up(cubic.dev3 + j1f * cubic.dev_f + round);
+        }
+        // The net side's chords over the bar: their bend bounded again over the box of the
+        // run's uv, then over halves of the run, each over its own box (as the field side's
+        // below), as the arcs' spacing bounded it square by square (research 87 "QK3a as
+        // built"). The cell's bound and the run box's both hold for every partial there, so
+        // the smaller of each starts the halving.
+        if on_n > out.bar {
+            let need = out.bar - up(round + on_n_dev);
+            let mut c = Corners::default();
+            for v in &vs {
+                c.add(v.uv);
+            }
+            let k = jet_bounds(out.ns, out.ne, c.extent())
+                .map_or([chain.d2; 3], |(_, kb)| kb.map(|x| x.min(chain.d2)));
+            let bend = bend_over(out.ns, out.ne, |v| v.uv, &vs, k, need, BEND_DEPTH);
+            on_n = on_n.min(up(up(0.125 * bend + round) + on_n_dev));
         }
         let mut on_f = up(residual + 0.125 * bend_f(d2f) + on_f_dev + round);
         // The last pass over the bar: the bend bounded again over halves of the run, each
         // over its own box (BO32b, [`bend_over`]), before the branch is handed on as loose.
         if on_f > out.bar && !curved {
             let need = out.bar - (residual + on_f_dev + round);
-            let bend = bend_over(out, &vs, d2f, need, BEND_DEPTH);
+            let bend = bend_over(out.fs, out.fe, |v| v.q, &vs, d2f, need, BEND_DEPTH);
             on_f = on_f.min(up(residual + 0.125 * bend + on_f_dev + round));
         }
         let to_intersection = up(cubic.reach_err + chain.sag + 2.0 * round);
@@ -2049,7 +2222,7 @@ pub(crate) fn trace(
             stop.check()?;
             continue;
         }
-        let (j, d2) = derivative_bounds(ns, &uv).ok_or_else(refuse)?;
+        let (cell_net, j, d2) = cell_bounds(ns, &uv).ok_or_else(refuse)?;
         let cell = Cell {
             id,
             uv,
@@ -2058,6 +2231,7 @@ pub(crate) fn trace(
             g,
             j,
             d2,
+            net: cell_net,
             rim: rim(&uv, ne),
             rules: &piece,
         };

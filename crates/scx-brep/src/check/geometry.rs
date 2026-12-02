@@ -84,6 +84,26 @@ fn speeds(surface: &Surface, uv: Point2) -> (f64, f64) {
     (len(jet.get(1, 0)), len(jet.get(0, 1)))
 }
 
+/// Whether a loop's joint from `end` to `start` holds within `budget` (3-D) away from any
+/// pole: each direction's gap taken to 3-D by that direction's own speed, summed, and the
+/// two lifted points themselves, both within `budget`. The larger speed alone, the rule kept
+/// within `budget` of a pole, overstates a gap along the slower direction by the ratio of
+/// the speeds: a cone's slant gap of 2.3e-7 against a budget of 6e-5 was refused because
+/// its turn is 300 times faster (`QK3c`).
+pub(crate) fn joint_off_pole(surface: &Surface, end: Point2, start: Point2, budget: f64) -> bool {
+    let p = surface.point(end);
+    let at_pole = poles(surface)
+        .iter()
+        .filter_map(|&i| pole(surface, i))
+        .any(|q| dist(q.point, p) <= budget);
+    if at_pole {
+        return false;
+    }
+    let (su, sv) = speeds(surface, end);
+    (end.x - start.x).abs() * su + (end.y - start.y).abs() * sv <= budget
+        && dist(surface.point(start), p) <= budget
+}
+
 /// The surface's poles: a sphere's two, a cone's apex, a horn torus's one. A NURBS surface's collapsed
 /// boundary rows are not found here (an open question in 63 §6.7).
 fn poles(surface: &Surface) -> &'static [usize] {
@@ -440,7 +460,7 @@ fn self_reverse(l: &LoopRecord) -> bool {
 /// Each use ends where the next starts in uv, within the budgets of the two ends that meet
 /// (`a`'s end and `b`'s start, both at the vertex they share) taken to uv by the surface's
 /// larger speed there: the tighter of the two, so a pole's line is crossed only by a
-/// pcurve along it.
+/// pcurve along it. Away from a pole, [`joint_off_pole`]'s per-direction reading holds too.
 fn closure(
     surface: &Surface,
     id: FaceId,
@@ -463,7 +483,8 @@ fn closure(
         } else {
             0.0
         };
-        if gap.is_nan() || gap > allowed {
+        let budget = a.end_budget + b.start_budget;
+        if gap.is_nan() || (gap > allowed && !joint_off_pole(surface, a.end, b.start, budget)) {
             return Err(GeometryCause::LoopOpenInUv {
                 face: id,
                 lp,

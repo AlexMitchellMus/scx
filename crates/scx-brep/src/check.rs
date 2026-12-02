@@ -12,6 +12,8 @@
 //! are.
 
 mod geometry;
+
+pub(crate) use geometry::joint_off_pole;
 mod orient;
 mod radial;
 

@@ -309,6 +309,7 @@ pub fn split_faces(
                 contact: c.contact,
                 ends: c.ends,
                 pcurves: [None, None],
+                stated: None,
             })
             .collect(),
         ..FaceFace::default()
