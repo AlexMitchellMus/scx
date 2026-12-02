@@ -1698,10 +1698,12 @@ impl FitCause {
             | Self::Aim { .. }
             | Self::OffSurface { .. }
             | Self::Jumps { .. }
-            | Self::WideBand
             | Self::PoleTangent { .. }
             | Self::NotFinite => ErrorKind::Refused,
-            Self::ProceduralFace | Self::Missed => ErrorKind::Unsupported,
+            // A band half a period wide or more (a curve skimming a pole, its angle turning
+            // fast) is the fitter's limit, as `PcurveFitError::WideBand` has it, not a fault
+            // in the caller's topology (BO40a).
+            Self::ProceduralFace | Self::Missed | Self::WideBand => ErrorKind::Unsupported,
             Self::Fit(e) => e.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
