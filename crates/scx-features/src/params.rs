@@ -38,6 +38,8 @@ pub enum Feature {
     Lip,
     /// NURBS faces faired (PT31).
     Fair,
+    /// A hole bounded by picked edges patched (PT32).
+    Fill,
 }
 
 impl Feature {
@@ -56,10 +58,11 @@ impl Feature {
             Self::SplineBody => "spline_body",
             Self::Lip => "lip",
             Self::Fair => "fair",
+            Self::Fill => "fill",
         }
     }
 
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::ToNext,
         Self::ShaftSpline,
         Self::Emboss,
@@ -71,6 +74,7 @@ impl Feature {
         Self::SplineBody,
         Self::Lip,
         Self::Fair,
+        Self::Fill,
     ];
 }
 
@@ -90,6 +94,7 @@ impl Tag for Feature {
             Self::SplineBody => 8,
             Self::Lip => 9,
             Self::Fair => 10,
+            Self::Fill => 11,
         }
     }
 

@@ -264,6 +264,13 @@ pub enum Owed {
     /// proved bound. Owed: the clearance as an interval-certified distance between the arc
     /// and each side, so the depth margin is a proved gap.
     ChannelFill,
+    /// The health verdict of a NURBS surface (row `PT35`, the pin's
+    /// `surface::surface::assert_valid`, `scx_surface::nurbs_health`): a point, a curve, an
+    /// internal pole, a degenerate control row and a control net that doubles back, each
+    /// decided by the pin's tolerance and turn-angle tests on the net and on samples. Owed: a
+    /// proof that a flagged surface is degenerate or crosses itself, and that a passing one
+    /// does not (an embedding certificate of the patch).
+    SurfaceHealth,
     /// A round's rails traced by the pin's sampled trace (`blend::fillet_solver`) because the
     /// certified march's box test held its first step over 480 times under the step
     /// the rails' own shape asks (row `BB1b`): the station system's interval evaluation on a
@@ -277,7 +284,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -294,6 +301,7 @@ impl Owed {
         Self::VertexGapCap,
         Self::ProjectTrim,
         Self::ChannelFill,
+        Self::SurfaceHealth,
         Self::TraceContraction,
     ];
 
@@ -317,6 +325,7 @@ impl Owed {
             Self::VertexGapCap => "VertexGapCap",
             Self::ProjectTrim => "ProjectTrim",
             Self::ChannelFill => "ChannelFill",
+            Self::SurfaceHealth => "SurfaceHealth",
             Self::TraceContraction => "TraceContraction",
         }
     }
@@ -348,6 +357,7 @@ impl Owed {
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
             Self::ProjectTrim => "topology::face::create_curves_by_trimming",
             Self::ChannelFill => "prism::fill::arc_clearance",
+            Self::SurfaceHealth => "surface::surface::assert_valid",
         }
     }
 }
@@ -439,7 +449,8 @@ mod tests {
                     "nurbs::",
                     "offset::",
                     "topology::",
-                    "prism::"
+                    "surface::",
+                    "prism::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))
