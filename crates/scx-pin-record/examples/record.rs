@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Records the pin's answers for `scx-difftest` (80 QK10; see the crate docs):
-//! `cargo run -p scx-pin-record --example record -- [--all] [name ...]`.
+//! `cargo run --manifest-path crates/scx-pin-record/Cargo.toml --example record -- [--all] [name ...]`.
 
 #![allow(
     dead_code,

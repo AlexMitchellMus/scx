@@ -568,7 +568,7 @@ pub mod s {
         Some(v.map_voxel_index_to_bbox(i)).filter(|b| !b.is_init())
     }
     /// `geom::krawczyk`'s items are `pub(crate)` at the pin: the pin's file, made public by
-    /// the build script (`build.rs`, `pin_krawczyk`), over the pin's own types.
+    /// the recorder's build script (`scx-pin-record/build.rs`, `pin_krawczyk`), over the pin's own types.
     pub mod krawczyk {
         #[allow(clippy::all, clippy::pedantic, dead_code, unused_imports)]
         mod pin {

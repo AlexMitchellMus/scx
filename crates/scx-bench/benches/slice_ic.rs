@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The step-4 slice against the pin, in instructions under callgrind: `cargo bench -p scx-bench
+//! The step-4 slice against the pin, in instructions under callgrind: `cargo bench --manifest-path crates/scx-bench/Cargo.toml
 //! --bench slice_ic` (valgrind and `gungraun-runner` installed). The cases are
 //! `slice_cases`', one batch each; the setup that builds a case's inputs is not counted.
 //! Only the named case is built (`slice_cases::case`), so a benchmark builds one

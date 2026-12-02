@@ -10,7 +10,7 @@
 //! (`solidcore/tests/kernel_cases`, every body, trusted or not) and the pin's STEP fixtures;
 //! `SCX_HEAL_STEP_DIR` adds every STEP file under a directory (the NIST files).
 //!
-//! Run: `cargo run --release -p scx-pin-record --example heal_count`. Deterministic.
+//! Run: `cargo run --release --manifest-path crates/scx-pin-record/Cargo.toml --example heal_count`. Deterministic.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;

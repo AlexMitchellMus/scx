@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! scx-algo against the pin, in instructions under callgrind: `cargo bench -p scx-bench
+//! scx-algo against the pin, in instructions under callgrind: `cargo bench --manifest-path crates/scx-bench/Cargo.toml
 //! --bench algo_ic` (valgrind and `gungraun-runner` installed). The cases are
 //! `scx_bench::algo`'s, one batch each; the setup that builds a case's inputs is not counted.
 //! Every case `scx_bench::algo::cases()` makes is listed here (a library test checks that the

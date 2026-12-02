@@ -2,7 +2,7 @@
 //! The Bernstein polynomials' side of the facade (report 53 section 14): the recipes the
 //! inputs are drawn from, and `scx_algo::bernstein` and the pin's
 //! `offset::construction::bernstein` (with `query::tangent_edge`'s `bernstein_roots`, made
-//! public by the build script) behind one set of functions over plain data ([`x`], [`s`]).
+//! public in its derived copy `pin_bernstein_roots.rs`) behind one set of functions over plain data ([`x`], [`s`]).
 //!
 //! A polynomial is [`Pl`] (degrees and coefficients), a bounded one [`Bd`] (and its error
 //! bound), a refusal [`Er`] (operation and reason). The pin's operations take its binomial
@@ -432,13 +432,13 @@ pub mod x {
     }
 }
 
-/// The pin's `bernstein_roots` (the build script's `pin_bernstein_roots`; every line is the
-/// pin's but for the visibility): plain `f64` code, built without the pin's crates, the oracle
+/// The pin's `bernstein_roots` (`pin_bernstein_roots.rs`, its derived copy; every line is
+/// the pin's but for the visibility): plain `f64` code, built without the pin's crates, the oracle
 /// of the root defects' checks (`pin_defects::bern_roots`).
 pub mod pinr {
     #[allow(clippy::all, clippy::pedantic, dead_code)]
     mod pin {
-        include!(concat!(env!("OUT_DIR"), "/pin_bernstein_roots.rs"));
+        include!("pin_bernstein_roots.rs");
     }
 
     /// The pin's roots in `[lo, hi]` with its halving depth and work budget, and whether it

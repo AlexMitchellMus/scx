@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! RB9 (research 84 §2, §5): what a scratch kept across rebuilds saves, pass by pass.
 //!
-//! `cargo run --release -p scx-bench --example rebuild_reuse [-- --work]`. The history and the
+//! `cargo run --release --manifest-path crates/scx-bench/Cargo.toml --example rebuild_reuse [-- --work]`. The history and the
 //! measurements are `benches/common/rebuild_history.rs`'. One scratch is kept over the five
 //! passes (A cold, B unchanged, C/D/E an edit at step 1, 7 and 0); each changed pass is then
 //! rerun on a fresh scratch for its cold time. `--work` adds the tight box's and the
