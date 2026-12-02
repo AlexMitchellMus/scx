@@ -1562,7 +1562,10 @@ pub fn judge_recorded<A: Args, RX: Bits>(
         }
         let pin = row.full.get(&i);
         // a hashed pin answer: scx's differs from it unless the hashes match
-        let hashed = row.hashed.get(&i).map(|h| out_hash(CHUNK_SEED, i, &ox) != *h);
+        let hashed = row
+            .hashed
+            .get(&i)
+            .map(|h| out_hash(CHUNK_SEED, i, &ox) != *h);
         let covered = judge.skips(c)
             || (judge.disagreeing()
                 && (pin.is_some_and(|os| ox != *os && !tol.agree(&ox, os))

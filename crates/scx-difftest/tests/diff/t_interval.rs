@@ -5,9 +5,115 @@
 //! so reversed, NaN, infinite, subnormal and overflowing ends all occur.
 
 use crate::diff;
-use crate::harness::List;
+use crate::harness::{Law, List};
+use crate::holds;
 
 type I = [f64; 2];
+type Iv = scx_num::interval::Ivl;
+
+/// `got` is `want`, to the bit (a NaN is a NaN).
+fn is<T: std::fmt::Debug>(got: &T, want: &T) -> Result<(), String> {
+    let (g, w) = (format!("{got:?}"), format!("{want:?}"));
+    if g == w {
+        Ok(())
+    } else {
+        Err(format!("got {g}, the definition gives {w}"))
+    }
+}
+fn ends(i: Iv) -> [f64; 2] {
+    [i.lo, i.hi]
+}
+const WHOLE: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
+/// How far `x` is moved outward: twice the rounding error of an operation that gave it,
+/// `|x| 2.3e-16 + 1e-300`.
+fn widening(x: f64) -> f64 {
+    x.abs() * 2.3e-16 + 1.0e-300
+}
+/// The ends `[a - widening, b + widening]`, the whole line for a NaN end.
+fn widened(a: f64, b: f64) -> [f64; 2] {
+    if a.is_nan() || b.is_nan() {
+        WHOLE
+    } else {
+        [a - widening(a), b + widening(b)]
+    }
+}
+/// `sm_sqrt`: 0 at or below 0.
+fn sqrt0(x: f64) -> f64 {
+    if x <= 0.0 { 0.0 } else { x.sqrt() }
+}
+#[allow(clippy::type_complexity)]
+fn i_rounding_law() -> Law<(f64,), (f64, f64)> {
+    Law::new(
+        "x moved down and up by |x| 2.3e-16 + 1e-300",
+        |&(x,), got| is(got, &(x - widening(x), x + widening(x))),
+    )
+}
+#[allow(clippy::type_complexity)]
+fn i_build_law() -> Law<(f64, f64), (Iv, Iv, Iv, Iv, Iv)> {
+    Law::new(
+        "the ends as given, widened, the point, and a step outward",
+        |&(a, b), got| {
+            let ulp = if a.is_finite() && b.is_finite() && a <= b {
+                [a.next_down(), b.next_up()]
+            } else {
+                WHOLE
+            };
+            is(
+                &(
+                    ends(got.0),
+                    ends(got.1),
+                    ends(got.2),
+                    ends(got.3),
+                    ends(got.4),
+                ),
+                &([a, b], WHOLE, widened(a, b), [a, a], ulp),
+            )
+        },
+    )
+}
+#[allow(clippy::type_complexity)]
+fn i_queries_law() -> Law<(I,), (bool, Iv, f64, f64, f64, bool)> {
+    Law::new("each query by its definition", |&(a,), got| {
+        let (lo, hi) = (a[0], a[1]);
+        let sqrt = if hi >= 0.0 {
+            // `cmax(lo, 0)` keeps a NaN `lo`
+            let l = if lo < 0.0 { 0.0 } else { lo };
+            widened(sqrt0(l), sqrt0(hi))
+        } else {
+            WHOLE
+        };
+        let (al, ah) = (lo.abs(), hi.abs());
+        let mig = if lo > 0.0 {
+            lo
+        } else if hi < 0.0 {
+            -hi
+        } else {
+            0.0
+        };
+        is(
+            &(got.0, ends(got.1), got.2, got.3, got.4, got.5),
+            &(
+                lo > 0.0,
+                sqrt,
+                if al < ah { ah } else { al },
+                mig,
+                0.5 * (lo + hi),
+                lo.is_finite() && hi.is_finite() && lo <= hi,
+            ),
+        )
+    })
+}
+#[allow(clippy::type_complexity)]
+fn i_hull_law() -> Law<(I, I), Iv> {
+    Law::new(
+        "the lower of the lower ends and the upper of the upper ends",
+        |&(a, b), got| {
+            let lo = if b[0] < a[0] { b[0] } else { a[0] };
+            let hi = if a[1] < b[1] { b[1] } else { a[1] };
+            is(&ends(*got), &[lo, hi])
+        },
+    )
+}
 
 /// Three intervals from six numbers.
 fn six(a: [f64; 6]) -> [I; 3] {
@@ -15,18 +121,18 @@ fn six(a: [f64; 6]) -> [I; 3] {
 }
 
 // --- interval
-diff!(i_rounding, |x: f64| (
+holds!(i_rounding, i_rounding_law, |x: f64| (
     m::interval::round_down(x),
     m::interval::round_up(x)
 ));
-diff!(i_build, |a: f64, b: f64| (
+holds!(i_build, i_build_law, |a: f64, b: f64| (
     m::interval::Ivl::new(a, b),
     m::interval::Ivl::whole(),
     m::interval::Ivl::checked(a, b),
     m::interval::Ivl::from(a),
     m::interval::Ivl::outward_ulp(a, b)
 ));
-diff!(i_queries, |a: I| {
+holds!(i_queries, i_queries_law, |a: I| {
     let x = m::iv(a);
     (
         x.is_positive(),
@@ -37,18 +143,18 @@ diff!(i_queries, |a: I| {
         x.is_finite(),
     )
 });
-diff!(i_hull, |a: I, b: I| m::iv(a).hull(m::iv(b)));
-diff!(i_operators, |a: I, b: I| {
+holds!(i_hull, i_hull_law, |a: I, b: I| m::iv(a).hull(m::iv(b)));
+diff!(i_operators, recorded, |a: I, b: I| {
     let (x, y) = (m::iv(a), m::iv(b));
     (x + y, x - y, x * y, x / y)
 });
-diff!(i_ulp, |a: I, b: I| {
+diff!(i_ulp, recorded, |a: I, b: I| {
     let (x, y) = (m::iv(a), m::iv(b));
     (x.add_ulp(y), x.sub_ulp(y), x.mul_ulp(y), x.div_ulp(y))
 });
 
 // --- ring (solidcore's `tay`)
-diff!(r_f64, |x: f64| {
+diff!(r_f64, recorded, |x: f64| {
     use m::ring::{Ring, TayScalar};
     (
         <f64 as Ring>::lift(x),
@@ -58,7 +164,7 @@ diff!(r_f64, |x: f64| {
         m::ring::acos_clamped(x),
     )
 });
-diff!(r_ivl, |a: I| {
+diff!(r_ivl, recorded, |a: I| {
     use m::ring::{Ring, TayScalar};
     let x = m::iv(a);
     (
@@ -69,7 +175,7 @@ diff!(r_ivl, |a: I| {
     )
 });
 // arc cosine and sine/cosine where they are defined, off the edge pool
-diff!(r_ivl_inside, |a: f64, b: f64| {
+diff!(r_ivl_inside, recorded, |a: f64, b: f64| {
     use m::ring::TayScalar;
     let (p, q) = (
         (scx_num::fmath::sin(a) + 1.0) / 2.0,
@@ -84,16 +190,17 @@ diff!(r_ivl_inside, |a: f64, b: f64| {
 });
 diff!(
     r_wide,
+    recorded,
     pin_defect = crate::pin_defects::r_wide,
     |a: f64, b: f64| m::ring::wide(a, b)
 );
 
 // --- taylor_model
-diff!(t_consts, || (
+diff!(t_consts, recorded, || (
     m::taylor_model::TM_DEG,
     m::taylor_model::TM_MAX
 ));
-diff!(t_build, |c: List<I>, r: I, p: List<f64>| {
+diff!(t_build, recorded, |c: List<I>, r: I, p: List<f64>| {
     use m::taylor_model::Tm;
     let t = m::tm(&c, r);
     (
@@ -109,7 +216,7 @@ diff!(t_build, |c: List<I>, r: I, p: List<f64>| {
         t.add_ivl(m::iv(r)),
     )
 });
-diff!(t_ranges, |c: List<I>, r: I, x: f64| {
+diff!(t_ranges, recorded, |c: List<I>, r: I, x: f64| {
     let t = m::tm(&c, r);
     (
         t.poly_range(),
@@ -118,12 +225,12 @@ diff!(t_ranges, |c: List<I>, r: I, x: f64| {
         t.at(scx_num::fmath::sin(x)),
     )
 });
-diff!(t_arith, |c: List<I>, d: List<I>, r: I| {
+diff!(t_arith, recorded, |c: List<I>, d: List<I>, r: I| {
     let (a, b) = (m::tm(&c, r), m::tm(&d, [0.0, 0.0]));
     (a + b, a - b, a * b, a / b, a.recip(), a.sqrt_tm())
 });
 // models of functions bounded away from 0, where the reciprocal and the root are made
-diff!(t_positive, |p: List<f64>, q: List<f64>, r: I| {
+diff!(t_positive, recorded, |p: List<f64>, q: List<f64>, r: I| {
     let lift = |v: &List<f64>| {
         let mut c: Vec<f64> = v.0.iter().map(|&x| scx_num::fmath::sin(x)).collect();
         let rest: f64 = c.iter().skip(1).map(|x| x.abs()).sum();
@@ -148,7 +255,7 @@ diff!(t_positive, |p: List<f64>, q: List<f64>, r: I| {
         (a * b).sqrt_tm(),
     )
 });
-diff!(t_scalar_traits, |c: List<I>, r: I, x: f64| {
+diff!(t_scalar_traits, recorded, |c: List<I>, r: I, x: f64| {
     use m::ring::{Ring, TayScalar};
     use m::series::GnScalar;
     use m::taylor_model::Tm;
@@ -163,7 +270,7 @@ diff!(t_scalar_traits, |c: List<I>, r: I, x: f64| {
 });
 
 // --- series
-diff!(s_consts, || (
+diff!(s_consts, recorded, || (
     m::series::MAX_S,
     m::series::MAX_E,
     m::series::TAYLOR,
@@ -171,7 +278,10 @@ diff!(s_consts, || (
     m::series::STORE_E,
     m::sv3(0.0, 0.0, 0.0)
 ));
-diff!(s_trunc, |s: usize, e: usize, d: usize, p: usize| {
+diff!(s_trunc, recorded, |s: usize,
+                          e: usize,
+                          d: usize,
+                          p: usize| {
     use m::series::Trunc;
     let tr = Trunc::new(s, e);
     let ok = tr.as_ref().ok().map(|&t| {
@@ -187,7 +297,7 @@ diff!(s_trunc, |s: usize, e: usize, d: usize, p: usize| {
     });
     (tr.map(|_| ()), ok)
 });
-diff!(s_gn_scalars, |x: f64, a: I| {
+diff!(s_gn_scalars, recorded, |x: f64, a: I| {
     use m::series::GnScalar;
     (
         (
@@ -202,10 +312,10 @@ diff!(s_gn_scalars, |x: f64, a: I| {
         <m::interval::Ivl as GnScalar>::JOINT_OFFSET,
     )
 });
-diff!(s_f64_ops, |u: List<f64>,
-                  v: List<f64>,
-                  s: usize,
-                  e: usize| {
+diff!(s_f64_ops, recorded, |u: List<f64>,
+                            v: List<f64>,
+                            s: usize,
+                            e: usize| {
     let tr = m::trunc(s, e);
     let (a, b) = (m::ser(&u.0, tr), m::ser(&v.0, tr));
     let f = v.0.first().copied().unwrap_or(0.5);
@@ -224,7 +334,10 @@ diff!(s_f64_ops, |u: List<f64>,
         (a.at(s, e), a.at(9, 9)),
     )
 });
-diff!(s_ivl_ops, |u: List<I>, v: List<I>, s: usize, e: usize| {
+diff!(s_ivl_ops, recorded, |u: List<I>,
+                            v: List<I>,
+                            s: usize,
+                            e: usize| {
     let tr = m::trunc(s, e);
     let (a, b) = (m::ser(&m::ivs(&u), tr), m::ser(&m::ivs(&v), tr));
     let f = m::ivs(&v)
@@ -245,40 +358,53 @@ diff!(s_ivl_ops, |u: List<I>, v: List<I>, s: usize, e: usize| {
         a.mul_valued(&b, s % 3, e % 2, tr),
     )
 });
-diff!(s_inv_sqrt_f64, |u: List<f64>, s: usize, e: usize| {
-    let tr = m::trunc(s, e);
-    let a = m::ser(&u.0, tr);
-    let mut inc = m::series::InvSqrtSeries::<f64>::default();
-    let first = inc.update(&a, tr.computing(1, 1)).cloned();
-    let all = inc.update(&a, tr).cloned();
-    (a.inv_sqrt(tr), first, all)
-});
-diff!(s_inv_sqrt_ivl, |u: List<I>, s: usize, e: usize| {
-    let tr = m::trunc(s, e);
-    let a = m::ser(&m::ivs(&u), tr);
-    let mut inc = m::series::InvSqrtSeries::<m::interval::Ivl>::default();
-    let first = inc.update(&a, tr.computing(1, 1)).cloned();
-    let all = inc.update(&a, tr).cloned();
-    (a.inv_sqrt(tr), first, all)
-});
-// positive constants, where the series is made rather than refused
-diff!(s_inv_sqrt_positive, |u: List<f64>, s: usize, e: usize| {
-    let tr = m::trunc(s, e);
-    let mut v: Vec<f64> = u.0.iter().map(|&x| scx_num::fmath::sin(x)).collect();
-    if let Some(v0) = v.first_mut() {
-        *v0 = 1.0 + v0.abs();
+diff!(
+    s_inv_sqrt_f64,
+    recorded,
+    |u: List<f64>, s: usize, e: usize| {
+        let tr = m::trunc(s, e);
+        let a = m::ser(&u.0, tr);
+        let mut inc = m::series::InvSqrtSeries::<f64>::default();
+        let first = inc.update(&a, tr.computing(1, 1)).cloned();
+        let all = inc.update(&a, tr).cloned();
+        (a.inv_sqrt(tr), first, all)
     }
-    let a = m::ser(&v, tr);
-    let ai = m::ser(
-        &v.iter()
-            .map(|&x| m::interval::Ivl::from(x))
-            .collect::<Vec<_>>(),
-        tr,
-    );
-    (a.inv_sqrt(tr), ai.inv_sqrt(tr))
-});
+);
+diff!(
+    s_inv_sqrt_ivl,
+    recorded,
+    |u: List<I>, s: usize, e: usize| {
+        let tr = m::trunc(s, e);
+        let a = m::ser(&m::ivs(&u), tr);
+        let mut inc = m::series::InvSqrtSeries::<m::interval::Ivl>::default();
+        let first = inc.update(&a, tr.computing(1, 1)).cloned();
+        let all = inc.update(&a, tr).cloned();
+        (a.inv_sqrt(tr), first, all)
+    }
+);
+// positive constants, where the series is made rather than refused
+diff!(
+    s_inv_sqrt_positive,
+    recorded,
+    |u: List<f64>, s: usize, e: usize| {
+        let tr = m::trunc(s, e);
+        let mut v: Vec<f64> = u.0.iter().map(|&x| scx_num::fmath::sin(x)).collect();
+        if let Some(v0) = v.first_mut() {
+            *v0 = 1.0 + v0.abs();
+        }
+        let a = m::ser(&v, tr);
+        let ai = m::ser(
+            &v.iter()
+                .map(|&x| m::interval::Ivl::from(x))
+                .collect::<Vec<_>>(),
+            tr,
+        );
+        (a.inv_sqrt(tr), ai.inv_sqrt(tr))
+    }
+);
 diff!(
     s_vectors,
+    recorded,
     |a: [f64; 3], p: [f64; 6], q: [f64; 6], x: I| {
         let (p, q) = (m::v3i(six(p)), m::v3i(six(q)));
         (
@@ -303,46 +429,48 @@ diff!(
         )
     }
 );
-diff!(s_vector_series, |u: List<f64>,
-                        v: List<f64>,
-                        s: usize,
-                        e: usize| {
-    use m::series::VSer;
-    let tr = m::trunc(s, e);
-    let w = |k: usize| u.0.get(k).copied().unwrap_or(1.0);
-    let a = VSer::<f64>::constant(m::sv3(w(0), w(1), w(2)));
-    let mut b = VSer::<f64>::constant(m::sv3(w(2), w(0), w(1)));
-    b.a[0] = m::ser(&v.0, tr);
-    let k = m::ser(&u.0, tr);
-    (
-        a.add(&b, tr),
-        a.sub(&b, tr),
-        b.times(&k, tr),
-        a.dot(&b, tr),
-        a.cross(&b, tr),
-    )
-});
-diff!(s_vector_series_ivl, |p: [f64; 6],
-                            u: List<I>,
-                            s: usize,
-                            e: usize| {
-    use m::series::VSer;
-    let tr = m::trunc(s, e);
-    let a = VSer::<m::interval::Ivl>::constant(m::v3i(six(p)));
-    let mut b = a.clone();
-    b.a[1] = m::ser(&m::ivs(&u), tr);
-    let k = m::ser(&m::ivs(&u), tr);
-    (
-        a.add(&b, tr),
-        a.sub(&b, tr),
-        b.times(&k, tr),
-        a.dot(&b, tr),
-        a.cross(&b, tr),
-    )
-});
+diff!(
+    s_vector_series,
+    recorded,
+    |u: List<f64>, v: List<f64>, s: usize, e: usize| {
+        use m::series::VSer;
+        let tr = m::trunc(s, e);
+        let w = |k: usize| u.0.get(k).copied().unwrap_or(1.0);
+        let a = VSer::<f64>::constant(m::sv3(w(0), w(1), w(2)));
+        let mut b = VSer::<f64>::constant(m::sv3(w(2), w(0), w(1)));
+        b.a[0] = m::ser(&v.0, tr);
+        let k = m::ser(&u.0, tr);
+        (
+            a.add(&b, tr),
+            a.sub(&b, tr),
+            b.times(&k, tr),
+            a.dot(&b, tr),
+            a.cross(&b, tr),
+        )
+    }
+);
+diff!(
+    s_vector_series_ivl,
+    recorded,
+    |p: [f64; 6], u: List<I>, s: usize, e: usize| {
+        use m::series::VSer;
+        let tr = m::trunc(s, e);
+        let a = VSer::<m::interval::Ivl>::constant(m::v3i(six(p)));
+        let mut b = a.clone();
+        b.a[1] = m::ser(&m::ivs(&u), tr);
+        let k = m::ser(&m::ivs(&u), tr);
+        (
+            a.add(&b, tr),
+            a.sub(&b, tr),
+            b.times(&k, tr),
+            a.dot(&b, tr),
+            a.cross(&b, tr),
+        )
+    }
+);
 
 // --- interval_vector (scx-num's public functions against the pin's bodies)
-diff!(v_ops, |p: [f64; 6], q: [f64; 6]| {
+diff!(v_ops, recorded, |p: [f64; 6], q: [f64; 6]| {
     let (a, b) = (six(p).map(m::iv), six(q).map(m::iv));
     (
         m::interval_vector::cross(a, b),
@@ -352,3 +480,30 @@ diff!(v_ops, |p: [f64; 6], q: [f64; 6]| {
         m::interval_vector::unit(a),
     )
 });
+
+crate::diff_recorder!(
+    i_operators,
+    i_ulp,
+    r_f64,
+    r_ivl,
+    r_ivl_inside,
+    r_wide,
+    t_consts,
+    t_build,
+    t_ranges,
+    t_arith,
+    t_positive,
+    t_scalar_traits,
+    s_consts,
+    s_trunc,
+    s_gn_scalars,
+    s_f64_ops,
+    s_ivl_ops,
+    s_inv_sqrt_f64,
+    s_inv_sqrt_ivl,
+    s_inv_sqrt_positive,
+    s_vectors,
+    s_vector_series,
+    s_vector_series_ivl,
+    v_ops
+);
