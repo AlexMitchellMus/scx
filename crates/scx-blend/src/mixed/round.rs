@@ -18,10 +18,10 @@
 //! `mixed/algebra.rs`), with one change of source: the rounds are analytic (a cylinder along
 //! a line, a torus about `T`'s normal), so each is written as one exact rational Bezier patch
 //! (`u` along the rail, `v` the quarter arc from the rail on `T` to the rail on the wall,
-//! end weights 1), and the trimline is traced on it by a one-dimensional root in `u` at
-//! each `v` (the swept rail is a plane or a cylinder along `T`'s normal), interpolated by
-//! C1 cubic Hermite pieces until their middle points are within `1e-9` of the corner's size
-//! of the traced ones. Every later step is the pin's.
+//! end weights 1), and the trimline is traced on it as the pin traces it (row `BL65c`,
+//! [`trace_pin`]: the two-point intersection's step choice and its chord-length parameter,
+//! cubic Hermite pieces in the round's parameters), against the swept rail as a signed
+//! distance (a plane or a cylinder along `T`'s normal). Every later step is the pin's.
 
 use std::sync::Arc;
 
@@ -264,85 +264,302 @@ fn root_u(s: &Srf, g: &dyn Fn(Point3) -> f64, v: f64) -> Result<f64, MixedError>
     Ok(b)
 }
 
-/// The trimline on `s` (`v` from 0 to 1, `u` the root at each `v`) as C1 cubic Hermite
-/// pieces in `(u, v)` by its chord length, normalized to `[0, 1]` (the pin's tracer's
-/// parameter is near it; by `v` instead the masses moved further from the pin's), refined
-/// until each piece's middle is within `zone` of the wall; and the largest such gap.
-fn trace(s: &Srf, g: &dyn Fn(Point3) -> f64, zone: f64) -> Result<(Crv, f64), MixedError> {
+/// The largest turn of the tangent over one traced span: the pin's two-point
+/// intersection's angle tolerance, 30 degrees.
+const TURN: f64 = core::f64::consts::PI / 6.0;
+
+/// One step's outcome: the point, whether its span holds, the span's distance and turn,
+/// and whether the step was clipped at the far rail.
+type Tried = Option<(Tp, bool, f64, f64, bool)>;
+
+/// One traced point of the trimline: its parameters on the round, its place, its unit
+/// tangent, the rates of the parameters along it, and its chord-length parameter.
+#[derive(Debug, Clone, Copy)]
+struct Tp {
+    uv: [f64; 2],
+    p: Point3,
+    t: Vec3,
+    rate: [f64; 2],
+    s: f64,
+}
+
+/// The round's point and first partials at `(u, v)`, by central differences.
+fn partials(s: &Srf, u: f64, v: f64) -> Result<(Point3, Vec3, Vec3), MixedError> {
     let miss = step(MixedStep::Trimline);
     let span = s.ub.last().ok_or(miss)? - s.ub.first().ok_or(miss)?;
-    let (hu, hv) = (1e-6 * span, 1e-6);
-    let slope = |u: f64, v: f64| -> Result<f64, MixedError> {
-        let gu = g(at(s, u + hu, v)?) - g(at(s, u - hu, v)?);
-        let gv = g(at(s, u, v + hv)?) - g(at(s, u, v - hv)?);
-        let du = -(gv / hv) / (gu / hu);
-        if du.is_finite() { Ok(du) } else { Err(miss) }
-    };
-    let mut n = 8;
-    while n <= 1024 {
-        // (parameter, u, v, du/dparam, dv/dparam)
-        let mut knots = Vec::with_capacity(n + 1);
-        let mut len = 0.0_f64;
-        let mut last: Option<Point3> = None;
-        for i in 0..=n {
-            let v = i as f64 / n as f64;
-            let u = root_u(s, g, v)?;
-            let du = slope(u, v)?;
-            let p = at(s, u, v)?;
-            if let Some(q) = last {
-                len += p.distance(q);
-            }
-            last = Some(p);
-            // the curve's speed in v
-            let sp = at(s, u + du * hv, v + hv)?.distance(at(s, u - du * hv, v - hv)?) / (2.0 * hv);
-            knots.push((len, u, v, du, sp));
+    let vspan = s.vb.last().ok_or(miss)? - s.vb.first().ok_or(miss)?;
+    let (hu, hv) = (1e-6 * span, 1e-6 * vspan);
+    let su = (at(s, u + hu, v)? - at(s, u - hu, v)?) * (0.5 / hu);
+    let sv = (at(s, u, v + hv)? - at(s, u, v - hv)?) * (0.5 / hv);
+    Ok((at(s, u, v)?, su, sv))
+}
+
+/// The wall's distance gradient at `p`, by central differences.
+fn grad(g: &dyn Fn(Point3) -> f64, p: Point3) -> Vec3 {
+    let h = 1e-6 * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()));
+    let d = |e: Vec3| (g(p + e * h) - g(p - e * h)) / (2.0 * h);
+    Vec3::new(
+        d(Vec3::new(1.0, 0.0, 0.0)),
+        d(Vec3::new(0.0, 1.0, 0.0)),
+        d(Vec3::new(0.0, 0.0, 1.0)),
+    )
+}
+
+/// The traced point at `uv` with its tangent along `along` and its rates (least squares
+/// on the round's partials); `s` is left to the caller.
+fn traced_at(
+    s: &Srf,
+    g: &dyn Fn(Point3) -> f64,
+    uv: [f64; 2],
+    along: Vec3,
+) -> Result<Tp, MixedError> {
+    let miss = step(MixedStep::Trimline);
+    let (p, su, sv) = partials(s, uv[0], uv[1])?;
+    let t = su
+        .cross(sv)
+        .cross(grad(g, p))
+        .normalized()
+        .ok_or(miss)?
+        .as_vec();
+    let t = if t.dot(along) < 0.0 { t * -1.0 } else { t };
+    let (g11, g12, g22) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let det = g11 * g22 - g12 * g12;
+    if det.is_nan() || det <= 0.0 {
+        return Err(miss);
+    }
+    let (r1, r2) = (su.dot(t), sv.dot(t));
+    Ok(Tp {
+        uv,
+        p,
+        t,
+        rate: [(g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det],
+        s: 0.0,
+    })
+}
+
+/// The point of the round on the wall nearest `guess` in the plane through `q` across `t`
+/// (the pin's local intersection in its trace), by Newton's method.
+fn refine(
+    s: &Srf,
+    g: &dyn Fn(Point3) -> f64,
+    guess: [f64; 2],
+    q: Point3,
+    t: Vec3,
+    tol: f64,
+) -> Result<Option<[f64; 2]>, MixedError> {
+    let [mut u, mut v] = guess;
+    for _ in 0..32 {
+        let (p, su, sv) = partials(s, u, v)?;
+        let n = grad(g, p);
+        let f = [g(p), (p - q).dot(t)];
+        let j = [[n.dot(su), n.dot(sv)], [t.dot(su), t.dot(sv)]];
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if det.is_nan() || det == 0.0 {
+            return Ok(None);
         }
-        let total = len;
-        if total.is_nan() || total <= 0.0 {
+        let du = (f[0] * j[1][1] - f[1] * j[0][1]) / det;
+        let dv = (f[1] * j[0][0] - f[0] * j[1][0]) / det;
+        u -= du;
+        v -= dv;
+        if (su * du + sv * dv).length() <= 1e-6 * tol {
+            let ok = g(at(s, u, v)?).abs() <= tol;
+            return Ok(ok.then_some([u, v]));
+        }
+    }
+    Ok(None)
+}
+
+/// The cubic Hermite blend of `a`, `da`, `b`, `db` at `w` in `[0, 1]`: weights of the four.
+fn hermite(w: f64) -> [f64; 4] {
+    let (w2, w3) = (w * w, w * w * w);
+    [
+        2.0 * w3 - 3.0 * w2 + 1.0,
+        w3 - 2.0 * w2 + w,
+        -2.0 * w3 + 3.0 * w2,
+        w3 - w2,
+    ]
+}
+
+/// The pin's span test (`TestSpanAccuracy`): the tangent's turn within [`TURN`], and at
+/// five inner stations the round's point of the span's Hermite in its parameters within
+/// `tol` of the span's 3D Hermite (and that within `tol` of the wall). Returns whether
+/// the span holds, the largest distance and the turn.
+fn span(
+    s: &Srf,
+    g: &dyn Fn(Point3) -> f64,
+    a: &Tp,
+    b: &Tp,
+    tol: f64,
+) -> Result<(bool, f64, f64), MixedError> {
+    let h = b.s - a.s;
+    let turn = fmath::acos(a.t.dot(b.t).clamp(-1.0, 1.0));
+    if turn > TURN && h > 1e-14 {
+        return Ok((false, 0.0, turn));
+    }
+    let mut dev: f64 = 0.0;
+    for i in 1..=5 {
+        let [h0, h1, h2, h3] = hermite(f64::from(i) / 6.0);
+        let (au, bu) = (a.uv, b.uv);
+        let (ar, br) = (a.rate, b.rate);
+        let uv = [
+            au[0] * h0 + ar[0] * h * h1 + bu[0] * h2 + br[0] * h * h3,
+            au[1] * h0 + ar[1] * h * h1 + bu[1] * h2 + br[1] * h * h3,
+        ];
+        let c = a.p + ((b.p - a.p) * h2 + a.t * (h * h1) + b.t * (h * h3));
+        let d = at(s, uv[0], uv[1])?.distance(c).max(g(c).abs());
+        dev = dev.max(d);
+        if d > tol && h > 1e-14 {
+            return Ok((false, dev, turn));
+        }
+    }
+    Ok((true, dev, turn))
+}
+
+/// The trimline from `from` (on the round's `v = 0` rail) to its end on the `v = 1` rail,
+/// traced as the pin traces it (its two-point surface intersection's `TraceCurve`): steps
+/// from `100 tol`, shortened by 1.5 until the span holds ([`span`]), lengthened by 1.5 while
+/// the span is easy (under an eighth of `tol`, a quarter of [`TURN`]), the last step
+/// clipped to the `v = 1` rail; each point's parameter is the previous one's plus the
+/// chord to it, and a last span under a tenth of the one before is merged into it where
+/// the merged span holds. The pieces are cubic Hermite in the round's parameters on that
+/// parameter, normalised to `[0, 1]`; also the largest span distance.
+fn trace_pin(
+    s: &Srf,
+    g: &dyn Fn(Point3) -> f64,
+    ends: [[f64; 2]; 2],
+    tol: f64,
+) -> Result<(Crv, f64), MixedError> {
+    let miss = step(MixedStep::Trimline);
+    let top = *s.vb.last().ok_or(miss)?;
+    let [a, b] = ends;
+    let along = at(s, b[0], b[1])? - at(s, a[0], a[1])?;
+    let start = traced_at(s, g, a, along)?;
+    let mut pts = vec![start];
+    let mut gap: f64 = 0.0;
+    let mut h = 100.0 * tol;
+    // one step of length `h` from `prev`: the point, whether its span holds, its
+    // distance and turn, and whether the step was clipped at the far rail
+    let attempt = |prev: &Tp, h: f64| -> Result<Tried, MixedError> {
+        let mut h = h;
+        let mut clipped = false;
+        if prev.rate[1] > 0.0 && prev.uv[1] + prev.rate[1] * h > top {
+            h = (top - prev.uv[1]) / prev.rate[1];
+            clipped = true;
+        }
+        if h.is_nan() || h <= 0.0 {
+            return Ok(None);
+        }
+        let guess = [prev.uv[0] + prev.rate[0] * h, prev.uv[1] + prev.rate[1] * h];
+        let next = if clipped {
+            Some([root_u(s, g, top)?, top])
+        } else {
+            let q = at(s, guess[0], guess[1])?.midpoint(prev.p + prev.t * h);
+            refine(s, g, guess, q, prev.t, tol)?
+        };
+        let Some(uv) = next else {
+            return Ok(None);
+        };
+        let mut n = traced_at(s, g, uv, prev.t)?;
+        n.s = prev.s + n.p.distance(prev.p);
+        let (ok, dev, turn) = span(s, g, prev, &n, tol)?;
+        Ok(Some((n, ok, dev, turn, clipped)))
+    };
+    let mut done = false;
+    while !done {
+        if pts.len() > 5000 {
             return Err(miss);
         }
-        let knots: Vec<(f64, f64, f64, f64, f64)> = knots
-            .into_iter()
-            .map(|(l, u, v, du, sp)| {
-                // dv/ds with s the normalized length
-                let dv = total / sp;
-                (l / total, u, v, du * dv, dv)
-            })
-            .collect();
-        let mut c = Crv::default();
-        let mut gap = 0.0_f64;
-        for w in knots.windows(2) {
-            let &[(t0, u0, v0, a0, b0), (t1, u1, v1, a1, b1)] = w else {
-                return Err(miss);
-            };
-            let h = t1 - t0;
-            if h.is_nan() || h <= 0.0 {
+        let prev = *pts.last().ok_or(miss)?;
+        let mut got = attempt(&prev, h)?;
+        let mut decreased = false;
+        while !matches!(got, Some((_, true, ..))) {
+            h /= 1.5;
+            if h < 1e-13 {
                 return Err(miss);
             }
-            let seg = vec![
-                [u0, v0, 0.0, 1.0],
-                [u0 + a0 * h / 3.0, v0 + b0 * h / 3.0, 0.0, 1.0],
-                [u1 - a1 * h / 3.0, v1 - b1 * h / 3.0, 0.0, 1.0],
-                [u1, v1, 0.0, 1.0],
-            ];
-            let piece = Crv {
-                brk: vec![t0, t1],
-                seg: vec![seg.clone()],
-            };
-            let q = algebra::eval(&piece, 0.5 * (t0 + t1)).map_err(step)?;
-            gap = gap.max(g(at(s, q[0], q[1])?).abs());
-            if c.brk.is_empty() {
-                c.brk.push(t0);
+            decreased = true;
+            got = attempt(&prev, h)?;
+        }
+        let Some((mut next, _, mut dev, turn, mut clipped)) = got else {
+            return Err(miss);
+        };
+        if !clipped && !decreased && dev < tol / 8.0 && turn < TURN / 4.0 {
+            let mut last = next.s;
+            let mut good = true;
+            loop {
+                h *= 1.5;
+                match attempt(&prev, h)? {
+                    Some((n, true, d, _, c)) if n.s > last + 1e-13 => {
+                        last = n.s;
+                        (next, dev, clipped) = (n, d, c);
+                        if c {
+                            break;
+                        }
+                    }
+                    _ => {
+                        good = false;
+                        break;
+                    }
+                }
             }
-            c.brk.push(t1);
-            c.seg.push(seg);
+            if !good {
+                h /= 1.5;
+                match attempt(&prev, h)? {
+                    Some((n, true, d, _, c)) => (next, dev, clipped) = (n, d, c),
+                    _ => return Err(miss),
+                }
+            }
         }
-        if gap <= zone {
-            return Ok((c, gap));
-        }
-        n *= 2;
+        gap = gap.max(dev);
+        done = clipped;
+        pts.push(next);
     }
-    Err(miss)
+    // a last span under a tenth of the one before merges into it where the merged span
+    // holds (flush)
+    if let [.., p0, p1, p2] = pts.as_slice() {
+        let (d, df) = (p1.s - p0.s, p2.s - p1.s);
+        if df / d < 0.1 {
+            let mut fin = *p2;
+            fin.s = p2.s;
+            if span(s, g, p0, &fin, tol)?.0 {
+                let k = pts.len() - 2;
+                pts.remove(k);
+            }
+        }
+    }
+    let total = pts.last().ok_or(miss)?.s;
+    if total.is_nan() || total <= 0.0 {
+        return Err(miss);
+    }
+    let mut c = Crv::default();
+    for w in pts.windows(2) {
+        let [p0, p1] = w else {
+            return Err(miss);
+        };
+        let h = p1.s - p0.s;
+        let seg = vec![
+            [p0.uv[0], p0.uv[1], 0.0, 1.0],
+            [
+                p0.uv[0] + p0.rate[0] * h / 3.0,
+                p0.uv[1] + p0.rate[1] * h / 3.0,
+                0.0,
+                1.0,
+            ],
+            [
+                p1.uv[0] - p1.rate[0] * h / 3.0,
+                p1.uv[1] - p1.rate[1] * h / 3.0,
+                0.0,
+                1.0,
+            ],
+            [p1.uv[0], p1.uv[1], 0.0, 1.0],
+        ];
+        if c.brk.is_empty() {
+            c.brk.push(p0.s / total);
+        }
+        c.brk.push(p1.s / total);
+        c.seg.push(seg);
+    }
+    Ok((c, gap))
 }
 
 /// A line or a circle's arc of less than half a turn, over `[t0, t1]` from `t0`, as a
@@ -499,7 +716,9 @@ pub(crate) fn rounded(
         |edge: EdgeId, other: &super::Rails, to: Point3| -> Result<(Crv, Crv, f64), MixedError> {
             let srf = round_patch(plan, edge, sx, to)?;
             let g = swept(&other.top.0, normal, other.edge)?;
-            let (mut pc, gap) = trace(&srf, &g, 1e-9 * size)?;
+            let top = *srf.vb.last().ok_or(step(MixedStep::Table))?;
+            let ends = [[root_u(&srf, &g, 0.0)?, 0.0], [root_u(&srf, &g, top)?, top]];
+            let (mut pc, gap) = trace_pin(&srf, &g, ends, tol)?;
             let cut = algebra::compose(&srf, &pc).map_err(step)?;
             pc = algebra::refine(&pc, &cut.brk).map_err(step)?;
             let mut c = algebra::compose(&srf, &pc).map_err(step)?;
