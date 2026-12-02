@@ -17142,3 +17142,29 @@ The first six rows are the most expensive refused fillets cases on main. The cha
 **Tests.** `ser.rs`: the closed-form series test runs six coefficients, and the product test makes one `b` in four constant so the scaling path is tested. `section/tests.rs` reads `cells::SERIES`. No test was removed.
 
 **Open.** 4143 sits at 1.55× the pin; the goal was 1.5×. Remaining ideas: a constant shortcut for `D1` (a first try took 4143 to 4428 spans, cause not found), a cheaper rail gap search, and doubling the order per Newton step in the feet series.
+
+## BO23m spike (12-02)
+
+**What.** The 9 pin=built booleans rows still refused `nurbs` on main f7d4888c (1140 booleans#6 and sweeps#6, 13462#16, 1391, 3936, 4726, 4829, ladder 011, 968-90deg). Three ports were measured with side-channel probes (uncommitted, off-repo) and reverted: no code lands, as no row builds.
+
+**Where each row stops now (probe on main, then with the ports below).**
+
+| Row | Stops at | After the ports |
+|---|---|---|
+| 1140 ×2, 13462#16 | `given::of_edge_face`: an edge against a NURBS face, `Undecided` | with the floor read below: 1140 still `nurbs` (`feet` past `ALONG_PIECES`: the curve lies along a curved patch edge, 32768 pieces); 13462#16 `failed exhausted` |
+| 1391 | `error::of_surface`: a face `Undecided` at t = 1e-7, a floor box | with the floor read: `failed exhausted` |
+| 3936 | `ve` foot, then stage 4 | with the `ve` port: `failed undecided_span` (a defect, which ranks worse than `nurbs`) |
+| 4726, 968-90deg | `imprint` error path (`Defect(Trace)`, `Defect(Loops)`) | unchanged (BO40b's refit) |
+| 011 | `FaceFace::after_feet`: a stage 5-7 defect after a foot | unchanged |
+| 4829 | the pin's coincidence check, refused | with the range answer below: `unsupported ssi_pair` (PT13's pair) |
+
+**The three ports.** (1) `contact::ve` places a vertex on a curved NURBS edge through `edge_foot`, owing `NurbsEdgeFoot` (`Contact::owing`), and `spread_end`'s foot, which only judges a dip that is refused as `TouchSpread` when yes, owes nothing. No row moved, as BO41 measured. (2) A floor box whose image holds 0 within `tol` pushed as a turning `Stretch` instead of `Undecided`: 1140 reaches `ALONG_PIECES`, 13462#16 and 1391 turn `failed exhausted` (worse). (3) `nurbs_hits::intersect` answering the pin's coincidence check with `Overlap { t: ce }` (the pin's `coincident_drop` range, without its trim to the patch): 4829 moves from `nurbs` to `ssi_pair`, still refused.
+
+**What the rows need.**
+- 1140 ×2, 13462#16: the curve lies along a curved boundary of the patch (an iso curve of the net, not the straight span `along_linear_boundary` certifies). The pin finds it by its sampled coincidence check and drops the whole stretch as a range. The port is that range answer with its trim to the patch (`coincident_drop`, `drop_and_trim_curve_in_context`), certified or owed (a new Owed tag), plus the partial-coincidence split (`spans_in_plane` is the plane-only case). The same port is 4829's, which then waits on PT13's `ssi_pair`.
+- 1391: the floor box at the curve's end on a patch edge; needs the same range answer or the pin's leaf-pair Newton.
+- 3936: a stage 4 span defect after the `ve` foot; `after_feet` does not cover a `ve` contact's feet until the ve port records them (small).
+- 4726, 968: BO40b and the loops defect (outside this row).
+- 011: a defect after a foot in stages 5-7; unmeasured past it.
+
+**Open.** The coincident-range answer (one port, three rows plus 4829's first step) is the next builder's start; `ve` and `spread_end` land with it. No cost counts: nothing landed.
