@@ -22,8 +22,8 @@ scx-check
 scx-boolean
 scx-stitch
 scx-hlr
-scx-deform
 scx-make
+scx-deform
 scx-repair
 scx-local
 scx-mesh
