@@ -38,7 +38,9 @@
 //! `blend_rails_cross` ([`MixedError`]): their patches need G1 to the blends.
 
 mod algebra;
+pub(crate) mod concave_nxn;
 mod round;
+pub(crate) mod three_two;
 
 use core::fmt;
 use std::sync::Arc;
@@ -69,6 +71,8 @@ use crate::plan::Bend;
 use crate::{BlendFace, CornerKind, FaceEnd, FaceRail, Plan, Rib};
 
 pub use algebra::MixedStep;
+pub use concave_nxn::ConcaveNxNStep;
+pub use three_two::{ThreeTwoPoint, ThreeTwoStep};
 
 /// One of the Mixed corner's vertices, as the module docs name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +178,16 @@ pub enum MixedError {
         /// The step and its cause.
         step: MixedStep,
     },
+    /// A 3x2 mixed corner's step refuses (row `PT11e`, [`three_two`]).
+    ThreeTwo {
+        /// The step and its cause.
+        step: ThreeTwoStep,
+    },
+    /// The concave N x N corner's step refuses (rows `PT67g'b1`, `PT67g'b2`, [`concave_nxn`]).
+    ConcaveNxN {
+        /// The step and its cause.
+        step: ConcaveNxNStep,
+    },
 }
 
 impl MixedError {
@@ -193,6 +207,8 @@ impl MixedError {
             Self::InflectionTangentsMiss => "mixed_inflection_tangents_miss",
             Self::NotChamfer { .. } => "mixed_not_chamfer",
             Self::Round { step } => step.name(),
+            Self::ThreeTwo { step } => step.name(),
+            Self::ConcaveNxN { step } => step.name(),
         }
     }
 
@@ -1043,6 +1059,7 @@ fn finish(
                 vertex: v,
                 slot,
                 rib: Rib {
+                    grown: None,
                     curve: side.curve.clone(),
                     over: side.interval,
                     on_blend,
@@ -1071,6 +1088,7 @@ fn finish(
                 curve: inflection.curve.clone(),
                 over: inflection.interval,
             }],
+            pole: false,
         },
         CornerFace {
             vertex: v,
@@ -1080,6 +1098,7 @@ fn finish(
             sides: SidesFrom::Rib,
             contacts: upper_contacts,
             seams: Vec::new(),
+            pole: false,
         },
     ];
     Ok(Solved {

@@ -144,22 +144,113 @@ impl Neg for Ser {
 
 impl Mul for Ser {
     type Output = Self;
-    /// Each coefficient `k` sums `self[i] o[k - i]` for `i` up to `k` in order, skipping zero
-    /// terms; the loops walk both arrays by index (`o`'s backwards), no bounds checks.
+    /// Each coefficient `k` sums `self[i] o[k - i]` for `i` up to `k`, skipping zero terms,
+    /// as one rounded sum ([`fused`]), or term by term where an end is not finite.
     fn mul(self, o: Self) -> Self {
-        let mut c = [zero(); K];
-        for (k, out) in c.iter_mut().enumerate() {
-            let mut s: Option<Ivl> = None;
-            for (&x, &y) in self.c.iter().take(k + 1).zip(o.c.iter().take(k + 1).rev()) {
-                if (x.lo == 0.0 && x.hi == 0.0) || (y.lo == 0.0 && y.hi == 0.0) {
-                    continue;
-                }
-                let t = x * y;
-                s = Some(s.map_or(t, |s| s + t));
-            }
-            *out = s.unwrap_or_else(zero);
+        let (Some(fa), Some(fb)) = (Factor::of(&self.c), Factor::of(&o.c)) else {
+            return Self {
+                c: core::array::from_fn(|k| termwise(&self.c, &o.c, k)),
+            };
+        };
+        Self {
+            c: core::array::from_fn(|k| fused(&self.c, &o.c, &fa, &fb, k)),
         }
-        Self { c }
+    }
+}
+
+/// The coefficient `k` of the product term by term: each product and each partial sum
+/// rounded outward.
+fn termwise(a: &[Ivl; K], b: &[Ivl; K], k: usize) -> Ivl {
+    let mut s: Option<Ivl> = None;
+    for (&x, &y) in a.iter().take(k + 1).zip(b.iter().take(k + 1).rev()) {
+        if is_zero(x) || is_zero(y) {
+            continue;
+        }
+        let t = x * y;
+        s = Some(s.map_or(t, |s| s + t));
+    }
+    s.unwrap_or_else(zero)
+}
+
+fn is_zero(x: Ivl) -> bool {
+    x.lo == 0.0 && x.hi == 0.0
+}
+
+/// Below this a factor's magnitude makes its term [`fused`]'s error term instead of a
+/// product (an end next to zero is about 1e-300 from it, and its products are subnormal).
+const TINY: f64 = 1.0e-150;
+
+/// Each coefficient's magnitude, 0 for an exact zero (a term [`fused`] skips) and under
+/// [`TINY`] for one next to zero.
+struct Factor {
+    mag: [f64; K],
+}
+
+impl Factor {
+    /// `None` unless every coefficient is finite and in order.
+    fn of(c: &[Ivl; K]) -> Option<Self> {
+        let mut mag = [0.0; K];
+        for (m, x) in mag.iter_mut().zip(c) {
+            // each comparison fails for a NaN; with the order, both ends are finite
+            if !(x.lo > f64::NEG_INFINITY && x.hi < f64::INFINITY && x.lo <= x.hi) {
+                return None;
+            }
+            *m = x.lo.abs().max(x.hi.abs());
+        }
+        Some(Self { mag })
+    }
+}
+
+/// The coefficient `k` of the product of finite ordered series as one sum rounded once:
+/// the end products summed in round to nearest, then moved out by a bound on every
+/// rounding made.
+///
+/// The bound: each of the `m` end products is within `u |p|` of its own value, `u = 2^-53`,
+/// or `2^-1074` where it is subnormal, and the running sums of `m` such numbers are within
+/// `(m - 1) u / (1 - (m - 1) u)` of their sum of magnitudes (Higham, Accuracy and Stability
+/// of Numerical Algorithms, 4.2); `(m + 2) 2.3e-16` times the computed sum of magnitudes
+/// (more than `2 (m + 2) u`) and `m 1e-300` hold both with the rounding of the bound itself to
+/// spare, and [`Ivl::checked`] rounds the two ends' last subtraction and addition outward. A
+/// term with a factor under [`TINY`] is not multiplied: its product is under `TINY` times the
+/// larger factor's magnitude (1e-300 where both are under `TINY`), and that goes to the bound.
+/// The end products' least and greatest are taken over all four (finite, so no NaN).
+fn fused(a: &[Ivl; K], b: &[Ivl; K], fa: &Factor, fb: &Factor, k: usize) -> Ivl {
+    let (mut lo, mut hi, mut size, mut small) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let mut m = 0_u32;
+    let mut any = false;
+    for i in 0..=k {
+        let (Some(&x), Some(&y), Some(&mx), Some(&my)) =
+            (a.get(i), b.get(k - i), fa.mag.get(i), fb.mag.get(k - i))
+        else {
+            continue;
+        };
+        if mx == 0.0 || my == 0.0 {
+            continue;
+        }
+        any = true;
+        if mx < TINY || my < TINY {
+            let big = mx.max(my);
+            small += if big < TINY { 1.0e-300 } else { big * TINY };
+            continue;
+        }
+        let (p0, p1, p2, p3) = (x.lo * y.lo, x.lo * y.hi, x.hi * y.lo, x.hi * y.hi);
+        let pl = p0.min(p1).min(p2.min(p3));
+        let ph = p0.max(p1).max(p2.max(p3));
+        lo += pl;
+        hi += ph;
+        size += pl.abs() + ph.abs();
+        m += 1;
+    }
+    if !any {
+        return zero();
+    }
+    let n = f64::from(m);
+    let e = (n + 2.0) * 2.3e-16 * size + n * 1.0e-300 + small;
+    let out = Ivl::checked(lo - e, hi + e);
+    if out.lo > f64::NEG_INFINITY && out.hi < f64::INFINITY {
+        out
+    } else {
+        termwise(a, b, k)
     }
 }
 
@@ -361,6 +452,7 @@ impl<T: Ranged> Ranged for D1<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::expansion::Expansion;
 
     /// `sqrt(1 + s)` and `1 / (2 + s)` against their closed series at a point.
     #[test]
@@ -380,28 +472,28 @@ mod tests {
         }
     }
 
-    /// The product before the index walk (12-01), kept as the reference.
-    fn old_mul(a: Ser, o: Ser) -> Ser {
-        let mut c = [zero(); K];
-        for (k, out) in c.iter_mut().enumerate() {
-            let mut s: Option<Ivl> = None;
-            for (i, &x) in a.c.iter().enumerate().take(k + 1) {
-                let y = o.at(k - i);
-                if (x.lo == 0.0 && x.hi == 0.0) || (y.lo == 0.0 && y.hi == 0.0) {
-                    continue;
-                }
-                let t = x * y;
-                s = Some(s.map_or(t, |s| s + t));
+    /// The exact least (`hi` false) or greatest of `x y` over the two intervals: at one of
+    /// the four end products.
+    fn corner(x: Ivl, y: Ivl, hi: bool) -> Expansion {
+        let ps = [x.lo, x.hi]
+            .into_iter()
+            .flat_map(|a| [y.lo, y.hi].map(move |b| Expansion::of(a).mul(&Expansion::of(b))));
+        ps.reduce(|best, p| {
+            let d = p.sub(&best).sign();
+            if (hi && d > 0) || (!hi && d < 0) {
+                p
+            } else {
+                best
             }
-            *out = s.unwrap_or_else(zero);
-        }
-        Ser { c }
+        })
+        .unwrap_or_default()
     }
 
-    /// The index walk's product is the old one's, bit for bit, over random pairs with exact
-    /// zeros, points, narrow, wide and tiny coefficients (next to zero), of either sign.
+    /// Every product coefficient holds the exact range of its sum of products (the exact
+    /// least and greatest, summed without rounding), over random pairs with exact zeros,
+    /// points, narrow, wide, large and tiny coefficients (next to zero), of either sign.
     #[test]
-    fn the_index_walk_product_is_the_old_one_bit_for_bit() {
+    fn the_product_holds_the_exact_range() {
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = move || {
             state ^= state >> 12;
@@ -417,20 +509,33 @@ mod tests {
             } else {
                 1.0 - 4.0 * u
             };
-            match (r >> 1) % 6 {
+            match (r >> 1) % 7 {
                 0 => zero(),
                 1 => Ivl::from(x),
                 2 => Ivl::new(x, x + 1e-12 * u),
                 3 => Ivl::new(x - u, x + 2.0 * u),
                 4 => Ivl::new(-1e-300 * u, 1e-299 * u),
+                5 => Ivl::new(1e150 * x, 1e150 * x + 1e140 * u),
                 _ => Ivl::new(1e-290 * u, 2e-290),
             }
         };
-        let bits = |s: Ser| s.c.map(|x| (x.lo.to_bits(), x.hi.to_bits()));
-        for _ in 0..50_000 {
+        for _ in 0..20_000 {
             let a = Ser::of(core::array::from_fn(|_| coeff()));
             let b = Ser::of(core::array::from_fn(|_| coeff()));
-            assert_eq!(bits(a * b), bits(old_mul(a, b)), "{a:?} {b:?}");
+            let c = a * b;
+            for k in 0..K {
+                let (mut lo, mut hi) = (Expansion::default(), Expansion::default());
+                for i in 0..=k {
+                    lo = lo.add(&corner(a.at(i), b.at(k - i), false));
+                    hi = hi.add(&corner(a.at(i), b.at(k - i), true));
+                }
+                let got = c.at(k);
+                assert!(
+                    lo.sub(&Expansion::of(got.lo)).sign() >= 0
+                        && Expansion::of(got.hi).sub(&hi).sign() >= 0,
+                    "{k}: {got:?} for {a:?} {b:?}"
+                );
+            }
         }
     }
 }

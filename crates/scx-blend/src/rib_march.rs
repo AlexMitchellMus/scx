@@ -310,6 +310,271 @@ pub(crate) fn between(
     }
 }
 
+/// The most spans [`from_tangent_end`] solves its rib at: from 8, doubled (the pin's).
+const MAX_SPANS: usize = 1024;
+
+/// The most Newton steps one section's point takes (the pin's).
+const SECTION_STEPS: usize = 40;
+
+/// The rib of the round `a` and end surface `b` from `ends[0]` to `ends[1]` where one end
+/// is a tangent end (the two surfaces touch there), solved section by section from that
+/// end outward and never marched into it: the pin's `tangent_end_rib` (WR-600, row
+/// `PT11d`). `round` is `a`'s domain, across one of whose parameters (the section
+/// parameter `sigma`) the ends lie on its two rails; the rib is taken at `sigma` linear
+/// in its parameter `t` from the tangent end (a round's circular section meets its faces
+/// in contact of order 2, even, the pin's `section_contact_order`), each station's point
+/// exact (`section_point`, Newton on the along parameter and `b`'s uv). The three curves
+/// (on `t` in `[0, 1]`: in space, on `a`, on `b`) interpolate the stations' points by
+/// cubics, the spans doubled from 8 to [`MAX_SPANS`] until each span's middle on each
+/// curve is within `tol` of the exact point there. The rib is sampled: those middles are
+/// its gap, not a proof.
+///
+/// # Errors
+///
+/// [`Miss::Exhausted`] and [`Miss::Stopped`] as the budget and `stop` say; else
+/// [`Miss::Declined`] where neither or both ends are tangent ends, an end is off either
+/// surface by more than `reach`, the ends are not across `round` or lie on one section,
+/// the rib does not reach its other end, or no station count gives it within `tol`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn from_tangent_end(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    round: &Extent2d,
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Marched, Miss> {
+    let pair = Pair {
+        s: [a, b],
+        dom,
+        tol,
+    };
+    let [(p0, uv0), (p1, uv1)] = ends;
+    let chord = p1 - p0;
+    let len = chord.length();
+    if len.is_nan() || len <= 4.0 * tol {
+        return Err(Miss::Declined);
+    }
+    let start = pair.state(uv0).ok_or(Miss::Declined)?;
+    let fin = pair.state(uv1).ok_or(Miss::Declined)?;
+    let reverse = match (pair.tangent(&start, chord), pair.tangent(&fin, chord)) {
+        (None, Some(_)) => false,
+        (Some(_), None) => true,
+        _ => return Err(Miss::Declined),
+    };
+    let (tan, other, p_tan, p_other) = if reverse {
+        (fin, start, p1, p0)
+    } else {
+        (start, fin, p0, p1)
+    };
+    for (st, p) in [(tan, p_tan), (other, p_other)] {
+        touching(&pair, st, p, reach)?;
+    }
+    // the section parameter: the ends on the round's two rails across it
+    let across = |x: f64, y: f64, lo: f64, hi: f64| {
+        let slack = 1e-6 * (hi - lo).abs().max(1.0);
+        ((x - lo).abs() <= slack && (y - hi).abs() <= slack)
+            || ((x - hi).abs() <= slack && (y - lo).abs() <= slack)
+    };
+    let (f0, f1) = (tan.uv[0], other.uv[0]);
+    let section = if across(f0.x, f1.x, round.x_min(), round.x_max()) {
+        0
+    } else if across(f0.y, f1.y, round.y_min(), round.y_max()) {
+        1
+    } else {
+        return Err(Miss::Declined);
+    };
+    let split = |uv: Point2| {
+        if section == 0 {
+            (uv.x, uv.y)
+        } else {
+            (uv.y, uv.x)
+        }
+    };
+    let ((sigma0, alpha0), (sigma1, alpha1)) = (split(f0), split(f1));
+    if (alpha1 - alpha0).abs() <= 1e-6 * alpha0.abs().max(1.0) {
+        return Err(Miss::Declined);
+    }
+    let on_round = |sigma: f64, alpha: f64| {
+        if section == 0 {
+            Point2::new(sigma, alpha)
+        } else {
+            Point2::new(alpha, sigma)
+        }
+    };
+    let sigma_at = |t: f64| sigma0 + (sigma1 - sigma0) * t;
+    // the exact point at `t` from a guess, on the other end's side of the tangent end
+    let solve = |t: f64, alpha: f64, uv: Point2| {
+        section_point(&pair, section, sigma_at(t), alpha, uv)
+            .filter(|&(x, _, _)| (x - alpha0) * (alpha1 - alpha0) > 0.0)
+    };
+    let (end0, end1) = (tan.uv[1], other.uv[1]);
+    let mut spans: usize = 8;
+    while spans <= MAX_SPANS {
+        budget.charge(spans as u64)?;
+        stop.check()?;
+        // stations t = j / spans, from the tangent end outward: (t, alpha, b's uv, point)
+        let mut at: Vec<(f64, f64, Point2, Point3)> = Vec::with_capacity(spans + 1);
+        at.push((0.0, alpha0, end0, p_tan));
+        let mut all = true;
+        for j in 1..=spans {
+            let t = j as f64 / spans as f64;
+            // guess: the chord to the other end first, then the last two carried on
+            let (alpha, uv) = if j == spans {
+                (alpha1, end1)
+            } else if let [.., (_, a2, e2, _), (_, a1, e1, _)] = at.as_slice() {
+                (
+                    2.0 * a1 - a2,
+                    Point2::new(2.0 * e1.x - e2.x, 2.0 * e1.y - e2.y),
+                )
+            } else {
+                (
+                    alpha0 + (alpha1 - alpha0) * t,
+                    Point2::new(
+                        end0.x + (end1.x - end0.x) * t,
+                        end0.y + (end1.y - end0.y) * t,
+                    ),
+                )
+            };
+            let Some((x, e, q)) = solve(t, alpha, uv) else {
+                all = false;
+                break;
+            };
+            at.push((t, x, e, q));
+        }
+        if !all {
+            spans *= 2;
+            continue;
+        }
+        let last = at.last_mut().ok_or(Miss::Declined)?;
+        if (last.3 - p_other).length() > reach {
+            return Err(Miss::Declined);
+        }
+        last.3 = p_other;
+        let ts: Vec<f64> = at.iter().map(|s| s.0).collect();
+        let xyz: Vec<[f64; 3]> = at.iter().map(|s| [s.3.x, s.3.y, s.3.z]).collect();
+        let fil: Vec<[f64; 2]> = at
+            .iter()
+            .map(|s| {
+                let q = on_round(sigma_at(s.0), s.1);
+                [q.x, q.y]
+            })
+            .collect();
+        let end: Vec<[f64; 2]> = at.iter().map(|s| [s.2.x, s.2.y]).collect();
+        let (Some(c3), Some(cf), Some(ce)) = (cubic(&xyz, &ts), cubic(&fil, &ts), cubic(&end, &ts))
+        else {
+            return Err(Miss::Declined);
+        };
+        // each span's middle on each curve against the exact point there
+        let mut gap: f64 = 0.0;
+        let mut off = false;
+        for w in at.windows(2) {
+            let [(t0, a0, e0, _), (t1, a1, e1, _)] = w else {
+                return Err(Miss::Declined);
+            };
+            let t = 0.5 * (t0 + t1);
+            let Some((_, _, exact)) = solve(t, 0.5 * (a0 + a1), e0.midpoint(*e1)) else {
+                off = true;
+                break;
+            };
+            let (Ok(q3), Ok(qf), Ok(qe)) = (
+                c3.point(t, Approach::Above),
+                cf.point(t, Approach::Above),
+                ce.point(t, Approach::Above),
+            ) else {
+                return Err(Miss::Declined);
+            };
+            let (Some(on_a), Some(on_b)) = (
+                pair.eval(0, Point2::new(qf[0], qf[1])),
+                pair.eval(1, Point2::new(qe[0], qe[1])),
+            ) else {
+                return Err(Miss::Declined);
+            };
+            let d = (Point3::new(q3[0], q3[1], q3[2]) - exact)
+                .length()
+                .max((on_a.p - exact).length())
+                .max((on_b.p - exact).length());
+            if d.is_nan() || d > tol {
+                off = true;
+                break;
+            }
+            gap = gap.max(d);
+        }
+        if off {
+            spans *= 2;
+            continue;
+        }
+        let (c3, cf, ce) = if reverse {
+            (c3.reversed(), cf.reversed(), ce.reversed())
+        } else {
+            (c3, cf, ce)
+        };
+        return Ok(Marched {
+            over: c3.domain(),
+            curve: Curve::Nurbs(Arc::new(c3)),
+            on: [Curve2::Nurbs(Arc::new(cf)), Curve2::Nurbs(Arc::new(ce))],
+            gap,
+            tangent_end: true,
+        });
+    }
+    Err(Miss::Declined)
+}
+
+/// The round's point at section parameter `sigma` on the end surface (the pair's second),
+/// by Newton on (`alpha`, the round's other parameter; the end surface's uv) from the
+/// guesses, at most [`SECTION_STEPS`] steps (the pin's `tangent_end_rib_point`). Returns
+/// `(alpha, end uv, point)`, or `None` where it does not converge or the system is
+/// singular.
+fn section_point(
+    pair: &Pair<'_>,
+    section: usize,
+    sigma: f64,
+    alpha: f64,
+    uv: Point2,
+) -> Option<(f64, Point2, Point3)> {
+    let (mut alpha, mut uv) = (alpha, uv);
+    for step in 0..SECTION_STEPS {
+        let on = if section == 0 {
+            Point2::new(sigma, alpha)
+        } else {
+            Point2::new(alpha, sigma)
+        };
+        let f = pair.eval(0, on)?;
+        let e = pair.eval(1, uv)?;
+        let r = f.p - e.p;
+        let d_alpha = if section == 0 { f.sv } else { f.su };
+        let scale = f.p.x.abs().max(f.p.y.abs()).max(f.p.z.abs()).max(1.0);
+        if r.length() <= 4e-12 * scale && step > 0 {
+            return Some((alpha, uv, e.p));
+        }
+        let (eu, ev) = (e.su * -1.0, e.sv * -1.0);
+        let n = eu.cross(ev);
+        let det = d_alpha.dot(n);
+        if det.is_nan() || det.abs() <= 1e-12 * d_alpha.length() * eu.length() * ev.length() {
+            return None;
+        }
+        let m = r * -1.0;
+        alpha += m.dot(n) / det;
+        uv = Point2::new(
+            uv.x + d_alpha.dot(m.cross(ev)) / det,
+            uv.y + d_alpha.dot(eu.cross(m)) / det,
+        );
+    }
+    None
+}
+
+/// The cubic through `data` at the parameters `t`.
+fn cubic<const N: usize>(data: &[[f64; N]], t: &[f64]) -> Option<NurbsCurve<N>> {
+    let end = scx_nurbs::fit::End::Point;
+    scx_nurbs::fit::interpolate(data, t, 3, &end, &end)
+        .ok()?
+        .into_curve()
+        .ok()
+}
+
 /// The tangent end `st`, given as `p`: its feet on the two surfaces must be within the
 /// tolerance of each other and its place within `reach` of `p`, else declined.
 fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, Miss> {

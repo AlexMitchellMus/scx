@@ -369,6 +369,10 @@ fn law(radii: &[f64], from: VertexId) -> Result<Size, Out> {
 
 fn landed(e: &InsertError) -> Out {
     use scx_blend::PlanError;
+    // a two-end-face pass's refusal (row BL14h) lands as its own cause
+    if let InsertError::EndFaces { cause, .. } = e {
+        return landed(cause);
+    }
     let detail = match e {
         InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
             format!(" {}", cause.name())
@@ -1660,11 +1664,25 @@ fn solids(cs: &mut Vec<Case>) {
             })
         },
     );
-    // the swept turn: scx has no turn option, its corner is the mitre (BL15)
+    // the swept turn (row PT8b): four horn tori about the boss's upright edges, 2 pi M
     case(
         cs,
         format!("{f}::auto_turns_are_swept_where_built_and_mitred_where_not#boss_swept"),
-        || Out::Unsupported("BL15:_turn_option_missing_the_corner_is_the_mitre".to_owned()),
+        move || {
+            go(|| {
+                let b = boss();
+                let es = edges_at(&b, &base_loop)?;
+                Ok(blend(
+                    &b,
+                    &[round(&es, 1.0)],
+                    &BlendOptions {
+                        turn: scx_blend::TurnChoice::Swept,
+                        ..BlendOptions::default()
+                    },
+                    &Want::Volume(12500.0 + 40.0 * a + 2.0 * PI * m, 1e-9),
+                ))
+            })
+        },
     );
 }
 
@@ -2790,6 +2808,51 @@ fn fin_on_tube(cs: &mut Vec<Case>) {
     );
 }
 
+/// `blend.fillet_executive_p3`'s six `box_diff_cyl` goldens rows (#18640): a 10 mm cube about
+/// the origin less a 2.5 mm cylinder along x on the top face's centre line, 5 mm long, every
+/// edge rounded. The opening's four corners are mixed (two convex edges, one concave), where
+/// the pin builds its WR-613 face-sided corner patch. No closed form holds for those corners,
+/// so each row is judged against the pin's volume at its mass record's accuracy (1e-4). The
+/// `curve-sih` rows set the pin's curve-blend smoothing step, which scx has no ask for, so
+/// `r0.1`, `step2` and `source-file` ask the same round here.
+fn box_diff_cyl(cs: &mut Vec<Case>) {
+    let id = "blend_fillet_executive_p3::box_diff_cyl_all_edges";
+    for (row, r, v) in [
+        ("curve-sih-r0.1", 0.1, 950.647_934_614_294_3),
+        ("curve-sih-r0.25", 0.25, 949.276_353_552_611_3),
+        ("curve-sih-r0.5", 0.5, 944.477_109_231_439),
+        ("curve-sih-r1.0", 1.0, 925.949_013_406_605_9),
+        ("curve-sih-step2", 0.1, 950.647_934_614_294_3),
+        ("source-file", 0.1, 950.648_098_797_075_1),
+    ] {
+        case(cs, format!("{id}#{row}"), move || {
+            go(|| {
+                let pocket = scx_make::cylinder(
+                    &Frame::new(
+                        Point3::new(-2.5, 5.0, 0.0),
+                        Vec3::new(1.0, 0.0, 0.0),
+                        Vec3::new(0.0, 1.0, 0.0),
+                    )
+                    .unwrap(),
+                    mm(2.5),
+                    mm(5.0),
+                    &Document::default(),
+                )
+                .unwrap()
+                .body;
+                let b = minus(&bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]), &pocket);
+                let all: Vec<_> = b.edges().map(|e| e.id()).collect();
+                Ok(blend(
+                    &b,
+                    &[round(&all, r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(v, 1e-4),
+                ))
+            })
+        });
+    }
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cs = Vec::new();
     blend_rs(&mut cs);
@@ -2808,6 +2871,7 @@ fn all_cases() -> Vec<Case> {
     fin_on_tube(&mut cs);
     ends_and_joins(&mut cs);
     plate_arc_end(&mut cs);
+    box_diff_cyl(&mut cs);
     cs.sort_by(|a, b| a.id.cmp(&b.id));
     cs
 }

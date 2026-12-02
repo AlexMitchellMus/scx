@@ -37,7 +37,9 @@ use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
 
 mod neighbour;
+mod past_end;
 mod roll_on;
+pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
     Crossing, chained as roll_on_chained, next_of as roll_on_next, piece as roll_on_piece,
 };
@@ -141,6 +143,9 @@ pub struct Run {
     closes: [Option<TangentClose>; 2],
     past: [bool; 2],
     sampled: Option<Owed>,
+    /// How far the march may run past each end: the WR-609 reach, an arc's closing
+    /// extension or a law's held span ([`past_end`]).
+    lims: [f64; 2],
 }
 
 impl Run {
@@ -261,6 +266,28 @@ impl Run {
             for (j, run) in self.rails.iter().enumerate() {
                 let [lo, hi] = *run;
                 if lo <= a && z <= hi {
+                    b = b.max(s.bound().get(j).copied().unwrap_or(f64::INFINITY));
+                }
+            }
+        }
+        b
+    }
+
+    /// [`Run::bound`] over the rails as built, `over[j]` of rail `j` (row `TB16`): only
+    /// the spans that meet a rail's built run count. A rail trimmed short of its traced
+    /// run (a run-out's crossing, row `BL35`) leaves out the spans past its end, where the
+    /// trace ran on beyond the face.
+    #[must_use]
+    pub fn bound_over(&self, over: [[f64; 2]; 2]) -> f64 {
+        if let Some(c) = &self.closed {
+            return c.bound;
+        }
+        let mut b = 0.0_f64;
+        for s in &self.spans {
+            let [a, z] = s.t();
+            for (j, run) in over.iter().enumerate() {
+                let [lo, hi] = *run;
+                if a < hi && lo < z {
                     b = b.max(s.bound().get(j).copied().unwrap_or(f64::INFINITY));
                 }
             }
@@ -543,21 +570,45 @@ fn trace_links(
         } else {
             [edge_of(next), edge_of(prev)]
         };
-        let r = run(
-            body,
-            link.edge(),
-            m,
-            joins,
-            beside,
-            size,
-            section,
-            tolerance.mm(),
-            past,
-            neighbours,
-            kept,
-            budget,
-            stop,
-        )?;
+        let go = |on: [Option<f64>; 2], budget: &mut Budget| {
+            run(
+                body,
+                link.edge(),
+                m,
+                joins,
+                beside,
+                size,
+                section,
+                tolerance.mm(),
+                past,
+                neighbours,
+                kept,
+                on,
+                budget,
+                stop,
+            )
+        };
+        let mut r = go([None; 2], budget)?;
+        // a rail that ran out at an open end short of its support's edge there runs on
+        // until it crosses it (row `PT10b`, [`crate::runout::run_on`])
+        let (_, tv) = curve_of(body, link.edge())?;
+        let mut on = [None; 2];
+        for _ in 0..crate::runout::RUN_ON {
+            let want =
+                crate::runout::run_on(body, &r, joins, tv, budget, stop).map_err(|m| match m {
+                    crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
+                    _ => TraceError::Stopped,
+                })?;
+            if want == [None; 2] {
+                break;
+            }
+            for (slot, w) in on.iter_mut().zip(want) {
+                if w.is_some() {
+                    *slot = w;
+                }
+            }
+            r = go(on, budget)?;
+        }
         *off |= !r.faces().iter().all(|f| edge.fins().any(|x| x.face == *f));
         runs.push(r);
     }
@@ -700,6 +751,7 @@ fn run(
     past: &[FaceId],
     neighbours: bool,
     kept: Kept<'_>,
+    on: [Option<f64>; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Run, TraceError> {
@@ -864,6 +916,13 @@ fn run(
     };
     let [start_join, end_join] = joins;
     let mut lims = [limit(start_join, ta, -1.0), limit(end_join, tb, 1.0)];
+    // run on past an open end (row `PT10b`), no further than an arc's closing extension
+    for ((l, o), (t, dir)) in lims.iter_mut().zip(on).zip([(ta, -1.0), (tb, 1.0)]) {
+        if let Some(o) = o {
+            let most = t + dir * closing.unwrap_or(f64::INFINITY);
+            *l = if (o - most) * dir > 0.0 { most } else { o };
+        }
+    }
     if let Some(l) = law {
         // past an open end the polynomial runs on and may fall to zero within the reach: each
         // limit is drawn in to where the law stays, certified, above half its least value
@@ -902,6 +961,7 @@ fn run(
                 closes: [None, None],
                 past: [false; 2],
                 sampled: None,
+                lims,
             });
         }
     }
@@ -1209,6 +1269,7 @@ fn march_run(
         closes: [bwd.close, fwd.close],
         past: tracer.past,
         sampled: tracer.sampled,
+        lims,
     })
 }
 

@@ -44,7 +44,7 @@
 //! | `curve_gap::curve_face_gap_bound` (ops' `GapCurve` wrapper) | [`curve_surface_gap`] on a [`Curve`] directly |
 //! | none: vertex distances are sampled in the checker | [`vertex_curve_gap`] |
 //! | none: curve-to-curve distance (the stitcher's pairing) by samples | [`curve_curve_gap`]: the one-sided Hausdorff distance, bracketed |
-//! | `seam_bound::seam_angle_*`: a seam's largest normal angle | not here yet (74 §17) |
+//! | `seam_bound::seam_angle_enclosure`, `_within`, `_lower_bound`: a seam's largest normal angle | [`seam_angle`]: a bracket, `Aim::Against` for `_within`, the bracket's lower end for `_lower_bound` ([`seam`]) |
 //! | `MAX_PIECES = 1 << 15`, `MAX_PATCHES = 4096` | the caller's [`Budget`]: one unit per point evaluated |
 //!
 //! **A NURBS surface** (77 FT4, [`nurbs`]): the same search, a piece's bound through the
@@ -1929,8 +1929,40 @@ pub fn curve_curve_gap(
     ))
 }
 
+/// The largest acute angle between the unit normals of two NURBS sides along `curve` over
+/// `over` (radians, in `[0, π / 2]`), each read at the side's nearest point to `C(t)` near
+/// the correspondence the stations' certified feet join (see [`seam`]), to `aim`; one budget
+/// unit per point evaluated and the nearest point searches' own. A bracket is a proof: where
+/// a fact does not close, the search cuts finer or runs out.
+///
+/// # Errors
+///
+/// [`GapError::Undecided`] with the bracket reached when the budget runs out, `stop` is set,
+/// floating point cannot cut finer or a nearest point search fails; [`GapError::NotFinite`]
+/// for an infinite range; [`GapError::BadAim`].
+pub fn seam_angle(
+    curve: &Curve,
+    over: &Extent1d,
+    sides: [&scx_nurbs_surface::NurbsSurface<3>; 2],
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bracket, GapError> {
+    let aim = aim.check()?;
+    let (lo, hi) = range(over)?;
+    let field = seam::Seam::new(curve, sides, aim.fine());
+    distance(search(
+        &field,
+        &cuts_of(lo, hi, &knots3(curve)),
+        aim,
+        budget,
+        stop,
+    ))
+}
+
 mod chart;
 mod nurbs;
+mod seam;
 
 #[cfg(test)]
 mod tests;
