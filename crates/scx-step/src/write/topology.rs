@@ -97,6 +97,56 @@ struct Item<'a> {
     out: &'a mut Out,
 }
 
+/// A body's items as both exchange formats write them: each solid region's outer shell with
+/// its voids' linings, in region order, and every shell that holds a sheet face, in region then
+/// shell order.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Layout<'b> {
+    /// Each solid region: its outer shell and its voids' linings, in shell id order.
+    pub solids: Vec<(Shell<'b>, Vec<Shell<'b>>)>,
+    /// The shells that hold sheet faces (faces with the same shell on both sides).
+    pub sheets: Vec<Shell<'b>>,
+}
+
+/// The items of `b` ([`Layout`]). `budget` and `stop` serve the volume sign that tells a
+/// solid's outer shell from its voids' (only where a region has several shells).
+///
+/// # Errors
+///
+/// [`BodyCause::WireOrVertex`] for a shell with wires or lone vertices,
+/// [`BodyCause::NoOuterShell`] for a solid region whose outer shell is not certified, and
+/// [`BodyCause::Sign`] where the sign fails.
+pub fn layout<'b>(
+    b: &'b Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> core::result::Result<Layout<'b>, BodyCause> {
+    let mut out = Layout {
+        solids: Vec::new(),
+        sheets: Vec::new(),
+    };
+    for region in b.regions() {
+        for shell in region.shells() {
+            if shell.wires().len() > 0 || shell.lone_vertices().len() > 0 {
+                return Err(BodyCause::WireOrVertex {
+                    at: Entity::Shell(shell.id()),
+                });
+            }
+            if shell.faces().any(|(f, _)| sheet(f)) {
+                out.sheets.push(shell);
+            }
+        }
+        if !region.is_solid() || region.is_outside() {
+            continue;
+        }
+        let shells: Vec<Shell<'_>> = region.shells().collect();
+        out.solids
+            .push(split(b, region.id(), &shells, budget, stop)?);
+    }
+    Ok(out)
+}
+
 /// Writes `b`'s solids and sheets, each item named `name`. `budget` and `stop` serve the
 /// volume sign that tells a solid's outer shell from its voids' (only where a region has
 /// several shells).
@@ -109,24 +159,8 @@ pub(crate) fn body(
 ) -> Result<Out> {
     let mut out = Out::default();
     let item_name = Param::Str(name.to_owned());
-    let mut sheet_shells: Vec<Shell<'_>> = Vec::new();
-    for region in b.regions() {
-        for shell in region.shells() {
-            if shell.wires().len() > 0 || shell.lone_vertices().len() > 0 {
-                return Err(BodyCause::WireOrVertex {
-                    at: Entity::Shell(shell.id()),
-                }
-                .into());
-            }
-            if shell.faces().any(|(f, _)| sheet(f)) {
-                sheet_shells.push(shell);
-            }
-        }
-        if !region.is_solid() || region.is_outside() {
-            continue;
-        }
-        let shells: Vec<Shell<'_>> = region.shells().collect();
-        let (outer, voids) = split(b, region.id(), &shells, budget, stop)?;
+    let items = layout(b, budget, stop)?;
+    for (outer, voids) in items.solids {
         let mut item = Item::new(w, b, &mut out);
         let outer = item.shell(outer, true)?;
         let mut oriented = Vec::with_capacity(voids.len());
@@ -148,6 +182,7 @@ pub(crate) fn body(
         let id = item.w.add_distinct(solid)?;
         out.solids.push(id);
     }
+    let sheet_shells = items.sheets;
     if !sheet_shells.is_empty() {
         let mut item = Item::new(w, b, &mut out);
         let mut ids = Vec::with_capacity(sheet_shells.len());
@@ -164,7 +199,7 @@ pub(crate) fn body(
 }
 
 /// A face with the same shell on both sides: a sheet.
-fn sheet(f: Face<'_>) -> bool {
+pub fn sheet(f: Face<'_>) -> bool {
     f.record().sides[0] == f.record().sides[1]
 }
 
@@ -177,7 +212,7 @@ fn split<'b>(
     shells: &[Shell<'b>],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Shell<'b>, Vec<Shell<'b>>)> {
+) -> core::result::Result<(Shell<'b>, Vec<Shell<'b>>), BodyCause> {
     let none = || BodyCause::NoOuterShell {
         at: Entity::Region(region),
     };
@@ -190,7 +225,7 @@ fn split<'b>(
             {
                 Sign::Positive if outer.is_none() => outer = Some(sh),
                 Sign::Negative => voids.push(sh),
-                _ => return Err(none().into()),
+                _ => return Err(none()),
             }
         }
         return Ok((outer.ok_or_else(none)?, voids));
