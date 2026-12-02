@@ -485,6 +485,23 @@ Builder PT13, branch `pt13`. Scope as built: one method of the pin's, the march 
 
 **Open.** (1) Tangent node (4092, 012): the pin's crossing branches at a touch point. (2) Tangent touch and tangent along a rim (3897, 5037): the pin drops touches; scx must say so as a typed answer, not refuse. (3) The plans refusal of 4305 (a crossing at an extent corner, likely a defect of the extent test) and of curvature-three: answering them builds both rows (pin=built) and takes away the +1.8% and +1.2% they now pay. (4) Solve floors in the loops (3604, 1615) and curvature-three's branch closure in the field path. (5) The pin's drop of a coincident curve as a range (`drop_and_trim_curve_in_context` with `surface_drop_curve`, about 8k lines) for 4829: scx has closed-form drops only (`scx_surface::project::drop_curve`), so a NURBS drop is a row of its own (PT13b). (6) A pole met inside an extent (not on a seam) still ends a walk only by the step bounds; no case needs more.
 
+## PT13c findings (12-02, WIP)
+
+Builder PT13c, branch `pt13c`. Not built: no code is merged and no case moves. These are the probes at each refusal and the design they point to, for the next sitting.
+
+**Tangent node (4092, 012).** On main the node cell stalls `Unresolved` at level 20. The Hessian of `g` is proved indefinite there (g_ss about -2.3e-11, g_tt about 1.2e-10), so the cell is a proved saddle, but `split_into` stops at the rules' floor before the square's diagonal reaches half the tolerance, which a node square needs. When a proved saddle is let split past the floor (it has at most one critical point and no loop), the node group of 8 squares spans 1.049e-5 against the tolerance 1e-5, and `node_arcs` refuses it. This is research 73 section 26.2 decision 7: at a tangent node the rounding floor (about sqrt(rounding/lambda)) is wider than the coincidence. When the group is also let through, the field path answers, and the boolean then refuses `Uncertified` at (-5, 24.45, 36). The branch through the node is loose (to the intersection about 1.05e-5 against `Resolution::approx` 5e-6), and `sampled::refit` cannot certify it: its `onto` Newton is singular where the normals are parallel, and `sample_deviation` refuses at `SAMPLED_PARALLEL`. The march does not help either (it is gated off by the 5 deg guard and, without the gate, refuses `Unresolved` at the node in the survey).
+
+**Tangent touch (3897).** The stall is `Unresolved` at level 24, not a saddle. g_ss is about -2.5e-11 and g_st and g_tt are about 0, so the Hessian is degenerate along t: a tangent valley that runs out to the rim of the net side's extent (x -79.815, y about 0). `valley::piece` returns no valley there.
+
+**Tangent along a rim (5037).** The stall is `AlongRim` at level 0. The plane's NURBS partner piece lies in the plane z = 0 (every coefficient of `g` is about 0) over x -46..-44, y -25.12..-25.0. The screen finds it `within`, but `overlap()` gives no affine map onto the plane's uv (the piece is not affine there), so it falls to a band. `runs_along_the_rim` then fails, because `h` is not strictly signed on the rim, and the cell refuses `AlongRim`. This is a coincident patch, not a touch: dropping it as the pin does is right only if its faces then merge as coincident.
+
+**What answering them needs (the one design).** The pin's span test (`test_span_accuracy`, p1.rs) judges a traced span by its 3D tangent angle and the Hermite deviation, with no normal-angle test, so the pin keeps spans through a tangency that scx's sampled test refuses. One typed answer covers all three tangency classes:
+1. A tangent node or touch whose group lies within the rounding floor's span, but wider than the coincidence, is accepted as a located tangency (decision 2's wide touch, extended to nodes), carrying a named Owed tag from 35, 45 or 46 and a sampled-ledger row.
+2. `sampled::refit` takes near-tangent samples by the pin's rule (the surfaces' points within tolerance of each other and of the curve), instead of refusing parallel normals, under the same tag.
+3. A coincident rim patch (5037) needs a non-affine overlap (a sampled coincidence on the piece) before it can be dropped.
+
+Items 1 and 2 also cover tangent contact lines such as the cylinder/NURBS line of 4305 at (10, 35), z 9.5 to 10.5: the curve is within 3e-13 of both surfaces, and only the refit refuses (1.00000006e-5 against 5e-6). That row still waits on the corner settle (PT13d).
+
 ## PT20 as built (12-02)
 
 Covers PT20 (IGES export) and PT24 (IGES import), both in the new crate `scx-iges` (layer 8, after
@@ -5192,6 +5209,108 @@ face_nurbs now build two iso curves (a copy of the end rows) where they compared
 
 **Open.** (1) A certified `closes` for the rows-differ case (the certified check is exact only for identical rows).
 (2) Certify `SurfaceClosure` from the ledger (PT67-70 Open 4).
+## PT11g as built (12-02)
+
+Builder PT11g, branch `pt11g`. Scope: the slanted chamfer, `report-chamfer-slanted-side-into-upright-corner#17` (`geom_crossing`, BL14h's two-end-face end).
+
+**What the case needs.** The chamfer's end leaves onto two planes of the upright (faces 11, y=17.9, and 9, x=10) that meet along x, the upright's vertical corner line (edge 25). x crosses the chamfer plane once, at (10, 17.9, 26.879), 2.1 below the rails' ends, at uv (-4.268, 1.316): past rail 0 across the round (its domain is v within 0.965), not on it. So the search over the round's own domain finds nothing. The two cuts are each end face's line on the chamfer plane, rail 0's end to P and P to rail 1's end. They meet on the round's continuation past a rail. The sibling `front` case, whose side is not overhanging, crosses inside the domain (v 0.374) and already built.
+
+**What the pin does.** The pin's end patch builds the round over its extended domain: the fillet solver grows the round's domain (`SetupOffsetExtension` and the domain extension in `fillet_solver/p1.rs` and `trace_reach.rs`), and the corner's end patch takes the faces' extended surfaces (`fillet_corner/p3.rs`, `extended_surfaces_map`). The two end-face cuts therefore meet at x's crossing even where that crossing is past a rail. The pin's volumes for `into` and `front` agree to 1e-11 (32608.370273).
+
+**Built (`geom.rs` `round_cuts`).** When no crossing lies on the round, the crossing is searched once more over the round's domain grown across by its own width on each side (`Extent2d::expanded_vec`, v only). The cuts then run over that grown domain. One search, one cut path: the same nearest-to-the-rails'-ends rule and the same `cut_between` as BL14h. The cuts are the same exact plane cuts (Certified), so no Owed tag is taken. Only a round kind with a chart (plane, cylinder, cone, sphere, torus) continues as itself. A NURBS round ends at its knots, so it is not searched again, and its refusal costs what it did.
+
+**Rejected: always search the grown domain.** That moved three built rows to refusals (15505 ×2 to BL7n, 4141 to `geom_crossing`): a nearer hit off the round outranks the one on it. The grown search runs only when the round's own domain has no hit.
+
+| case | main | branch |
+|---|---|---|
+| report-chamfer-slanted-side-into-upright-corner#17 | unsupported `geom_crossing` | built, within the rig's tolerance of the pin (32608.370273) |
+| report-drafted-peg-front-round-r2#3 | unsupported `geom_crossing` | same (NURBS round: not searched past its knots) |
+| 22151-fillet-wing-cusps-tangent-chain-r2#5 | unsupported `geom_crossing` (pin refused) | same (torus round: x misses even the grown domain) |
+
+No other `fillets_count` or blend replay row moves.
+
+**Cost** (`instructions:u`, one filtered `t_fillets` run each on one core, `RAYON_NUM_THREADS=1`, raw, each including the 0.235G empty-filter run; main 822a0ec8 -> branch):
+- into #17 (refused -> built): 0.5547G -> 0.5689G. The sibling `front` #17, built on main by the same path, costs 0.5677G, so the new build costs what the pin-equivalent one does.
+- front #17: 0.5677G -> 0.5677G.
+- peg front-round r2#3 (refused): 0.75087G -> 0.75087G (-0.4k).
+- 22151 r2#5 (refused): 184.4009G -> 184.4009G (+24k, the torus's grown search).
+- peg front-and-concave r2#5, 4141, 15505: within 35k of main.
+
+**Open.** The peg's NURBS round needs the pin's extended round surface past its knots (sampled, an Owed if ported). 22151's x does not cross the round's continuation within one width; the pin refuses it too.
+## NP1 as built (12-02)
+
+**Built: a mitre turn of two analytic rounds on one curved support** (the pin's
+`calc_nx2_vert_fillet_x_fillet`, the vertex between a FilletXFillet and a FilletXSideFace
+edge), in `scx_blend::turn` (`exact_turn`, `exact_mitre`, `exact_side_turn`).
+
+- **Classifier.** A turn vertex whose two runs are exact rounds (torus, cylinder) sharing
+  one curved support face is no longer NotPlanar (`turn::exact_turn`): the support is not a
+  plane, and either the side rails close at the vertex or one round is a cylinder whose
+  side face is a plane cut by the other round's side face plane.
+- **Close rails.** The shared rails' crossing `c` on the support and the side rails' ends
+  are joined by a rib marched between the two rounds (`rib_march::between`, the pin's
+  sampled intersection); both faces end Rounded on it.
+- **Side turn (FilletXSideFace).** Where the side rails end further apart than the reach,
+  the *deep* round is the cylinder: it runs on to its side face plane's cut (a circle where
+  the plane is square to the axis, `corner::cylinder_cut`). The *shallow* round's side rail
+  is trimmed where it meets the deep cylinder (`fv`, a distance root on the rail, not the
+  pin's srf/srf intersection with a reference point). The mitre is marched from `fv` to `c`.
+  The shallow face ends Rounded on the mitre; the deep face ends `SideCut` with the mitre
+  and the cut circle as its ribs.
+- **Exactness.** The rounds, rails and cut are closed form; the mitre is marched, so the
+  case is Sampled under the existing `Owed::RibTangentEnd` (the march ends tangent on the
+  support at `c`). No new record tag.
+- **Room check cost (row BL40, release builds too).** The shallow face ends 0.003 mm off
+  the plane of the deep round's side face, and the two share no vertex. The crossing test
+  spent 15 million units (28 s) proving that pair apart. A *pair across a partner round* (a
+  new face and a face it shares no vertex with, where one face of the same pass shares an
+  edge with each) now shares at most `NEIGHBOUR_WORK` (2048 units) each on average, as
+  neighbour pairs do; every other far pair is asked from the pass's whole budget, as
+  before. An undecided pair builds, as before. Measured over fillets and replay: on main no
+  far pair ran out of work (66 room calls, at most 78,391 units in one call); on the branch
+  two partner pairs run out (851's, and one more pair whose case main proved clean), and no
+  line moves.
+- **Corpus.** 851-fillet-arc-and-upright#3 moves `setback - NotPlanar` to `built sampled
+  owed=RibTangentEnd` (it passes the pin-volume gate). No other fillets or replay line
+  moved.
+- **Open.** 851-fillet-three-edges-at-knife-edge-arc-corner#3 is a three-round ball corner
+  (BL64 ball patch), not a two-round turn: it shares no code with this row.
+- **Cost (instructions:u, main 83404b45 / branch).** The case 1.29G / 3.51G (refused before,
+  now built; the branch figure includes the harness's certified volume, about half of it).
+  fillets ALL 5,128.0G and 5,128.2G / 5,130.1G and 5,130.3G (+2.1G, +0.04%), the case. No
+  replay line moved; replay cost was not measured.
+
+## PT15g as built (12-02)
+
+Builder PT15g, branch `pt15g`. Scope: the cliff overflow for fillets `4365-fillet-top-outline-chain-ending-at-boss#3` and `4369-fillet-boss-base-arc-running-out-at-outer-wall#3`, whose run-out ends sit at a vertex of four edges where `runout::end_face` took exactly two others. Built on TB16's `Insert::extend_past`. The change is in the end-face path only (`runout.rs`, `insert.rs`, one line of `corner.rs`), not in `trace.rs`, so it merges with PT15e.
+
+**The crowded end (`runout::end_shape`).** At the vertex, besides the round's edge, there are three edges: `a` between support `S_l` and the end face `F`, `b` between the other support `S_o` and a face `G` that is no support, and `c` between `F` and `G`. `G` is the boss's overhang underside. `S_l`'s rail leaves onto `F`. `S_o`'s rail runs out on its own face past the vertex, where `F`'s surface, continued below its edge `c`, cuts it. This is the pin's cliff overflow (`fillet_cliff_overflow.rs`, `close_removal_region`): the end face's surface continued past its edge. `end_face` keeps its two-edge shape and also returns `F` here. `end_shape` adds `S_o` and `G`.
+
+**Its rail's end (`runout::crossing`).** `S_o` meets `F` at no edge at the vertex. So the run-out rail ends at its crossing with `F`'s whole surface (`on_surface`), taken over the same span as TB16's. The crossing must lie within the reach plus the rails' chord at the vertex.
+
+**Its edges (`Insert::extend_crowded`).** The edges on `G` keep ending at the vertex. `a` is re-ended as before. A new edge from the vertex to the run-out rail's vertex carries `S_o` against `F`'s continued surface. It is marched by TB16's `continuation`, factored out of `extend_past`. It is Sampled under the existing `Owed::RibTrace` with `Origin::Vertex`. No new Owed tag. `refuse_ends` lets the end-face cut through at a crowded vertex.
+
+**Flush cap first.** Where a face at the vertex is flush with the vertex's plane cap (PT6 lift 2, `corner::runout_cap`), the cap still ends the round, as on main. Without that guard, `4174-fillet-cylinder-base-arc-ending-at-block-edge#3` went from built truth to built Sampled through the crowded path. `runout_cap` now reads `runout::plain_end_face`, the two-edge shape only.
+
+**What it builds.**
+
+| case | main | branch | volume scx / pin |
+|---|---|---|---|
+| 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 | BL10 End(RunsOut) | built sampled `RibTrace`, w=7814 | 26323.544132 / 26323.544135 |
+| 4365-fillet-top-outline-chain-ending-at-boss#3 | BL16 Chain | same | |
+
+- Both of 4369's ends take the crowded path. Every other fillets outcome line, including work units, matches main's (319 calls). `blend_replay_progress` passes with its count file unchanged.
+- 4365 still refuses before its ends: its link traces only from a station an eighth in from the joined end (PT15e). With such a station added locally (not committed), 4365 builds through this path: built sampled `RibTrace`, w=21182, V=26142.508379 against the pin's 26142.508376. PT15e's record has the eighth-in start costing 333G on round-slot r0-9, so 4365 needs a trace start that reaches there at a bounded cost. That is PT15e's area (`trace.rs`), not this row's.
+
+**Cost** (`instructions:u`, `perf stat -r 3`, one filtered `t_fillets` run each, `RAYON_NUM_THREADS=1`, pinned to one core, cpu_atom + cpu_core, raw, each including the 0.229G empty-filter run; main -> branch):
+- 4369: 1.685G refused -> 3.721G built. The total includes the difftest's own volume check. The pin's op-only cost was not measured: no op-only knob exists in the difftest (as in PT15e).
+- 4365: 0.2640G -> 0.2640G. 4174: 0.3006G -> 0.3007G (the flush-cap check). round-slot r0-9 (its #13 and #25 together): 278.70G -> 278.70G.
+- Unchanged by this row, but seen on the way: on main that filter takes 278.7G. PT15e's record gives 0.313G for round-slot r0-9, and the main before PT15e took 0.31G. So PT15e's merge or a later main moved it. It is not checked further here.
+
+**Pin map.**
+- `blend/fillet_cliff_overflow.rs` continued end-face surface (`close_removal_region`) -> `runout::end_shape` crowded shape, `runout::crossing` on the whole surface, `insert::extend_crowded` (partial: the end face's surface is continued only along the one new edge, Sampled under `RibTrace`. No removal region is subtracted.)
+
+**Open.** 4365's trace start (PT15e). The continuation edge's proof (`RibTrace`, as TB16).
 
 ## PT15f as built (12-02)
 

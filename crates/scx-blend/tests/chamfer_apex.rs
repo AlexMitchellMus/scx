@@ -650,9 +650,11 @@ fn unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew() {
 }
 
 #[test]
-fn chamfer_corners_off_the_closed_forms_stay_refused_by_name() {
-    // three chamfers of both convexities at the L block's inside top corner: the concave
-    // chamfer's face is no smooth end for the convex ones
+fn three_chamfers_of_both_convexities_mitre_at_an_inside_top_corner() {
+    // row BL22b (the pin's #23136 mitre): at the L block's inside top corner the concave
+    // chamfer's wedge is added and the convex ones' taken off, their planes running on over
+    // the wedge to the point all three meet. The edges' wedges add 5 and take off 2.5 and
+    // 2.5; the corner takes off 11/12 more (the pin's closed form `11 s^3 / 12`).
     let body = ell();
     let mixed = [equal(
         [p(5.0, 5.0, 5.0), p(7.5, 5.0, 10.0), p(5.0, 7.5, 10.0)]
@@ -662,15 +664,25 @@ fn chamfer_corners_off_the_closed_forms_stay_refused_by_name() {
     )];
     assert_eq!(
         route(&body, &mixed, &BlendOptions::default(), p(5.0, 5.0, 10.0)),
+        CornerRoute::Built(CornerEvent::Apex)
+    );
+    let out = built(&body, &mixed, &BlendOptions::default());
+    close(vol(&out), 750.0 - 11.0 / 12.0);
+    // the point the three planes meet: `(c + a - b) / 2`, `(c - a + b) / 2` off the
+    // vertex in plan, `(a + b + c) / 2` down
+    assert!(has_vertex(&out, p(5.5, 5.5, 8.5)));
+    // a facet there is refused, as the pin refuses it
+    assert_eq!(
+        route(&body, &mixed, &facet(), p(5.0, 5.0, 10.0)),
         CornerRoute::Unsupported {
             event: CornerEvent::Mixed,
             row: "BL22b"
         }
     );
-    assert!(matches!(
-        run(&body, &mixed, &BlendOptions::default()).unwrap_err(),
-        InsertError::Corner { .. }
-    ));
+}
+
+#[test]
+fn chamfer_corners_off_the_closed_forms_stay_refused_by_name() {
     // a crowded vertex: three of an octahedron vertex's four edges
     let r = 10.0;
     let o = octa(r);
