@@ -257,11 +257,18 @@ pub enum Owed {
     /// proof that a flagged surface is degenerate or crosses itself, and that a passing one
     /// does not (an embedding certificate of the patch).
     SurfaceHealth,
+    /// A channel fill whose concave face is sized by the pin's closed-form arc clearance
+    /// (row `PT34`, `prism::fill::arc_clearance`): each side of the section is grown towards
+    /// the arcs by twice the near-miss tolerance and the first touch of the pencil of arcs
+    /// is solved in closed form, but the verdict is decided at that tolerance, not at a
+    /// proved bound. Owed: the clearance as an interval-certified distance between the arc
+    /// and each side, so the depth margin is a proved gap.
+    ChannelFill,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -277,6 +284,7 @@ impl Owed {
         Self::MixedCorner,
         Self::VertexGapCap,
         Self::SurfaceHealth,
+        Self::ChannelFill,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -298,6 +306,7 @@ impl Owed {
             Self::MixedCorner => "MixedCorner",
             Self::VertexGapCap => "VertexGapCap",
             Self::SurfaceHealth => "SurfaceHealth",
+            Self::ChannelFill => "ChannelFill",
         }
     }
 
@@ -325,6 +334,7 @@ impl Owed {
             Self::MixedCorner => "blend::blend_corner::mixed",
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
             Self::SurfaceHealth => "surface::surface::assert_valid",
+            Self::ChannelFill => "prism::fill::arc_clearance",
         }
     }
 }
@@ -416,6 +426,7 @@ mod tests {
                     "nurbs::",
                     "offset::",
                     "surface::",
+                    "prism::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

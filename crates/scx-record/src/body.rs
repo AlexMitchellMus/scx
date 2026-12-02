@@ -174,6 +174,7 @@ tags! {
         MixedCorner = 12, "mixed_corner";
         VertexGapCap = 13, "vertex_gap_cap";
         SurfaceHealth = 14, "surface_health";
+        ChannelFill = 15, "channel_fill";
     }
 }
 
@@ -346,6 +347,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::MixedCorner => OwedKind::MixedCorner,
                 Owed::VertexGapCap => OwedKind::VertexGapCap,
                 Owed::SurfaceHealth => OwedKind::SurfaceHealth,
+                Owed::ChannelFill => OwedKind::ChannelFill,
             });
         }
     }
@@ -575,6 +577,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::MixedCorner => Owed::MixedCorner,
                 OwedKind::VertexGapCap => Owed::VertexGapCap,
                 OwedKind::SurfaceHealth => Owed::SurfaceHealth,
+                OwedKind::ChannelFill => Owed::ChannelFill,
             },
         },
     };

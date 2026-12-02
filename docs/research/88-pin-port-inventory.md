@@ -1033,6 +1033,109 @@ The owner: "prioritize all the port work we already know about, and then we can 
 
 PI4 (surface) stops at a clean sub-step.
 
+
+## PT34 as built (12-02)
+
+PT34 (channel fill) and PT40 (3-D wire profiles, wire fillet geometry), both new modules of `scx-planar`
+(`fill.rs`, `wire3d.rs`; one `pub mod` line each in `lib.rs`), plus one new Owed kind. Sources: the pin
+(`prism/fill.rs`, the sketch crate's `profiles3d.rs` and `wire_fillet.rs`) only; the fill is SolidCraft's own, with no
+upstream or paper to compare, so no other source was read (12-02 port rule).
+
+### What the pin does and what scx keeps
+
+- **Channel fill.** The pin builds the section between two wall chains (lines and arcs) closed by a face of a chosen
+  contour (flat chord, sagitta arc, arc with blended toes, concave arc), with an optional depth cut and a second face on
+  an open far side. Its limits are closed form: half circle for a convex face, and for a concave face the first touch of
+  the pencil of arcs through the toes with another side of the section (`arc_clearance`, each side grown by twice its
+  near-miss tolerance, then a depth margin). Kept whole, in scx types: `Contour`, `Channel`, `FillOptions`, `Filled`,
+  `FillNote`, `fill`, `close`, `arc_clearance`, `cut_chain`.
+- **Left or replaced.**
+  - `loop_crosses`/`near_miss`/`check_regions` over the built loop (the pin's approximate crossing check and profile
+    admission, with a `MAX_SEGMENTS` budget count) became `Region::new`, the certified closure, crossing, touching and
+    degenerate checks. One check where the pin has two; a section that crosses is `FillError::Section(PlanarError)`.
+    The pin's own margins (the clearance growth and the depth margin) are kept, so what the pin built clear still builds.
+  - `smallest_arc_sweep`'s conic-window term is the pin's C++ circle builder's limit (an arc under a hundredth of a
+    degree is built as a full turn). scx's arcs have no such limit, so the arc floor of `shallow` keeps only the radius
+    bound (`MAX_ARC_RADIUS` 1e9). Faces between the zone and the pin's old floor build here and are refused there.
+  - `InvalidInput(&'static str)` and `Failure/Reason::Fill` became `FillInvalid` (14 causes), `FillFailure` (5, as the pin)
+    and `FillError { Invalid, Refused { why, fit }, Section }`; the fit (nearest size that builds) is kept as the pin does.
+  - `&Kernel` became a `Resolution` (the zone tolerance); math through `scx_num::fmath` so results are the same bits on
+    every platform.
+- **Uncertified math** (accepted 12-02): `arc_clearance` and the depth limits taken from it decide at the near-miss
+  tolerance, not at a proved bound. A fill with a concave face reports `Filled::basis = Some(Basis::Sampled { owed: Owed::ChannelFill })`;
+  closed-form fills (flat, convex, blended, cut) are `None` and their region is certified by `Region::new`.
+  **New Owed `ChannelFill`: record tag 15** (13 is the highest on main at merge; the unmerged branch pt44 takes 14
+  for `SurfaceHealth`, so 15 leaves it clear). Owed: the clearance as an interval-certified distance between each arc and side, so the depth margin is a
+  proved gap. Pin source `prism::fill::arc_clearance`.
+- **3-D wire profiles.** `find_planar_3d_profiles(lines, wires, plane, res, budget, stop)`: lifts in-plane lines and
+  wire segments to space, merges nodes within 1e-5, finds candidate planes from the cycle graph (bridges dropped, one
+  spanning plane per piece, one plane per corner, at most 256), traces each plane's edges with `find_profiles` and drops
+  loops bounded only by in-plane lines. The pin traces on a temporary `Sketch`; scx has no sketch model (the solver only),
+  so the inputs are plain `PlaneLine`s and `Wire3` polylines. The ids of a loop are listed in piece order, the pin's in
+  its tracing order. The profile's centroid is the polygon centroid of the region.
+- **Wire fillet.** `round_corner` (the pin's `round`: setback `r / tan(θ/2)`, centre `r / sin(θ/2)` on the bisector),
+  `arc_from_3_points`, `fillet_corner` (the radius, setback-too-large and too-slight refusals, typed as `CornerRefusal`).
+  The rest of the pin's `fillet_drawn_lines` (finding the shared end, refusing a tangent or equal-length constraint,
+  moving held constraints to a kept 3-D point, de-duplicating Fix constraints, adding Tangent and PointOnLine) is the 3-D
+  wire constraint model of PT25, which scx-sketch does not have: Open.
+
+### Pin function map
+
+- `prism::fill::fill` -> `scx_planar::fill::fill` (whole)
+- `prism::fill::{build, check_input, scale, second, finite, left_normal, deepest_points}` -> private helpers of `fill` (whole)
+- `prism::fill::{close, sagitta_arc, arc_about}` -> `fill::close` (whole)
+- `prism::fill::{arc_clearance, leaving, roots}` -> `fill::arc_clearance` (whole; Sampled ChannelFill)
+- `prism::fill::{cut_chain, part}` -> `fill::cut_chain` (whole)
+- `prism::fill::{shallow, toes, check_face, unbuilt}` -> private helpers of `fill` (whole, except the conic-window sweep term of `shallow`: replaced by scx design, see above)
+- `prism::profile::{loop_crosses, near_miss, check_regions}` as used by `fill` -> `Region::new` (replaced by scx design); `near_miss` kept as a private helper for `arc_clearance`
+- `prism::profile::{on_arc, on_seg}` as used by `fill` -> private `fill::{on_arc, on_seg}` (partial: the crossing check's other users are not touched)
+- `error::fill::FillFailure` -> `fill::FillFailure` (whole); `comparison_status`/`kind` -> `FillError::kind`
+- `sketch::profiles3d::find_planar_3d_profiles` -> `wire3d::find_planar_3d_profiles` (whole, on plain inputs)
+- `sketch::profiles3d::{Nodes, canonical, push_plane, add_spanning_plane, add_cycle_planes, bridges, find_root, dedupe}` -> private `wire3d` (whole)
+- `geom::PlaneGeom::{new, from_normal, to_world, to_local, normal}` -> `wire3d::Plane3` (partial: `flipped`, `offset`, `intersect_ray`, `height`, `dir_to_world` are not needed here)
+- `sketch::wire_fillet::round` -> `wire3d::round_corner` (whole)
+- `sketch::wire_fillet::Sketch::fillet_drawn_lines` -> `wire3d::fillet_corner` (partial: the constraint rewriting is left, PT25)
+- `sketch::wire::arc_from_3_points`, `arc_sweep` -> `wire3d::{arc_from_3_points, Arc3::sweep}` (whole)
+- `sketch::wire_fillet::own_points` -> not ported (constraint model, PT25)
+
+### Tests (truths, never pin numbers)
+
+`tests/fill.rs`, 18 tests: a rectangle fills to its area; depth cuts (area `w s`), deeper than the opening and than a
+closed channel with the notes; a V channel is a triangle and a trapezoid; convex faces add the circular segment
+`R² acos((R-h)/R) - (R-h) sqrt(2Rh-h²)` and past the half circle refuse with the half circle as the fit; concave faces
+remove the segment and report the dip below each toe; a concave face past the half circle is refused near it and its
+fit builds; the clearance of a bottom line is its depth (short of it by the growth) and half the chord with nothing in the
+way, a vertex just under the chord gives 0; a depth cut's bottom stops a concave face with the fit just under it; second
+faces convex and concave and unused under a depth cut; a blended face's area against an independent integral of its
+closed-form profile for three (h, o); blended toes off the chord refuse, an overlap within the zone is built sharp with its
+note; a face within the zone is built flat; a half-disc channel (area `π R²/2`, cut at 2.5 by the circular cap formula,
+concave limits); `cut_chain` on a line and on an arc; `close` pieces; seven invalid causes; crossing walls give
+`Section`. `tests/wire3d.rs`, 11 tests: a vertical square wire is a profile with area 100, centroid and id; the four
+sides of a pyramid (area `25 sqrt 2`, centroid a third up); a loop of in-plane lines only is not listed; a flat wire loop; a
+nested square in the plane `y = z` is a hole (area `(100-16) sqrt 2`); an open wire bounds nothing; the square corner of
+radius 20 (setback 20, centre (80,0,20), sweep π/2); tangency at 20, 60, 90, 135 and 170 degrees (setback, centre
+distance, distance of the centre from both lines, sweep `π - θ`); the refusals typed; three points give their circle;
+`from_normal` axes.
+
+### Cost
+
+New code only: no existing path is touched but `Owed` gains a variant (and its record tag) in scx-num and scx-record. A
+fill is a few hundred flops per wall segment plus one `Region::new` over a loop of under ten segments; the clearance is
+O(sides) closed-form roots per concave face. `find_planar_3d_profiles` is linear in edges plus the pairs of cycle edges
+meeting at a node, as the pin, and one `find_profiles` per candidate plane with three or more edges on it.
+
+### Open
+
+- Certify `ChannelFill`: replace the growth-by-tolerance in `arc_clearance` with interval distances from each arc to each
+  side, then the depth margin is a proved gap.
+- The 3-D wire sketch (PT25: the wire model and its constraint kinds) and with it the rest of `fillet_drawn_lines` (moving
+  held constraints to a kept corner point, the Tangent and PointOnLine constraints it adds, the equal-length and tangent
+  refusals). `fillet_corner` is the geometry it calls.
+- No difftest entry: the pin's `fill`, `profiles3d` and `wire_fillet` are not exposed through the difftest harness (no C++
+  comparison exists either: the fill is SolidCraft's own, "SM_ERR (no C++)"). Their pin tests (57 under `prism/fill`, 17
+  under the sketch files) were read for cases; the closed-form ones are in the tests above.
+- Callers: the app `lip` feature imports `ops::prism` for the fill; scx-features would call `fill`.
+
 ## PT30 as built (12-02)
 
 Row PT30 (the pin's wide-vertex and tube-clearance validity checks, `wide_vertices.rs` and the `TubeNotClear` half of `pointers.rs`, plus the repair that centres a wide vertex).
