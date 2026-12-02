@@ -31,7 +31,7 @@ use scx_num::units::Length;
 use scx_surface::{Definition, Surface};
 
 use crate::error::{NetWhy, OffsetSurfaceError};
-use crate::margin::{extended_by_margin, extension_margin};
+use crate::margin::extension_margin;
 use crate::surface::{Apex, Route, clamped, offset_with};
 
 /// An asked face's surface for the replacement, or why it has none.
@@ -68,7 +68,7 @@ pub(crate) fn meet_surface(
             let margin = extension_margin(face, distances).unwrap_or(0.0);
             // A continuation refused (a rational end whose weight would not stay positive)
             // leaves the base as it is: the net then ends at its domain.
-            let (base, to) = extended_by_margin(s, fb, margin);
+            let (base, to) = scx_surface::extend_by_margin(s, fb, margin);
             let over = clamped(to, &base.domain()).ok_or(OffsetSurfaceError::NoBox)?;
             (base, Some(over))
         }

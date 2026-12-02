@@ -98,6 +98,7 @@ mod chart_check;
 mod closed;
 mod common;
 mod cone;
+mod cover;
 mod cylinder;
 mod edit;
 mod enclose;
@@ -120,6 +121,7 @@ mod one_plane;
 pub mod patch;
 mod pcurve;
 mod plane;
+mod pole;
 mod procedural;
 mod project;
 mod read;
@@ -141,11 +143,14 @@ pub use approximate::{
 pub use axial::{AxialError, AxialPiece, Holds, axial_section, holds_axis};
 pub use closed::Closed;
 pub use cone::Cone;
+pub use cover::{COVER_SAMPLES, Cover};
 pub use cylinder::Cylinder;
 pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
-pub use extend::{Continuity, Extended, Joint, extend};
+pub use extend::{
+    Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_STATIONS, extend, extend_by_margin,
+};
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
 };

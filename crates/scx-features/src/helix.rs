@@ -4,10 +4,10 @@
 //!
 //! The constructors are `scx_make::screw` and `scx_make::loft::loft_to_point`; what is here is
 //! what the pin's entries add: a profile drawn in any plane, a helix about an axis through any
-//! point of that plane, and the checks the app relies on, named as causes.
+//! point (in the plane or across it), and the checks the app relies on, named as causes.
 //!
-//! - **Helix.** The profile of `plane` is moved into the screw's frame (origin on the axis, y
-//!   along it, z the plane's) and swept `turns` turns, rising `pitch` per turn, right-handed
+//! - **Helix.** The profile of `plane` is swept by `scx_make::screw` about the axis (in the
+//!   plane, or across it: 88 `PT41b`) `turns` turns, rising `pitch` per turn, right-handed
 //!   about the axis; with a radial law of `(turn, offset)` pairs, a thread's groove fading in
 //!   or out. Turns are in `(0, 200]` and the law's turns ascend within the sweep (pin).
 //!   The pin sweeps the profile's outer loop only; the holes of the region are swept here too
@@ -26,7 +26,7 @@
 use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_make::loft::{LoftEnd, LoftError, LoftRefusal, Section, loft_hull_to_point};
-use scx_make::{LawPoint, Made, MakeError, Screw, ScrewFaces, Walls};
+use scx_make::{LawPoint, Made, MakeError, Screw, ScrewAxis, ScrewFaces, Walls};
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
@@ -68,9 +68,6 @@ pub enum HelixCause {
     Law,
     /// The profile has no area.
     Area,
-    /// The axis does not lie in the profile's plane (the pin sweeps a profile across the
-    /// helix through SMLib; the screw here turns a profile in a plane of its axis).
-    AxisOutOfPlane,
     /// A segment other than a line, an arc or a circle (moved into the screw's frame).
     Segment,
     /// The apex is not finite, the loop is empty or has over 10 000 segments, or the apex
@@ -95,7 +92,6 @@ impl Caused for HelixCause {
             | Self::Motion
             | Self::Law
             | Self::Area
-            | Self::AxisOutOfPlane
             | Self::Apex
             | Self::MeshRange
             | Self::Rails => ErrorKind::Refused,
@@ -111,7 +107,6 @@ impl Caused for HelixCause {
             Self::Motion => "motion",
             Self::Law => "law",
             Self::Area => "area",
-            Self::AxisOutOfPlane => "axis_out_of_plane",
             Self::Segment => "segment",
             Self::Apex => "apex",
             Self::Rails => "rails",
@@ -128,59 +123,19 @@ impl From<MakeError> for HelixCause {
     }
 }
 
-/// `point` of the plane's coordinates moved to the screw frame's.
-fn mapped(plane: &Frame, to: &Frame, p: Point2) -> Point2 {
-    let w = plane.origin().to_vec() + plane.x().as_vec() * p.x + plane.y().as_vec() * p.y
-        - to.origin().to_vec();
-    Point2::new(w.dot(to.x().as_vec()), w.dot(to.y().as_vec()))
-}
-
-/// The segments with each point moved by `m`, a rigid map of the plane (senses kept).
-fn carried(segs: &[Segment], m: impl Fn(Point2) -> Point2) -> Result<Vec<Segment>, HelixCause> {
-    segs.iter()
-        .map(|s| {
-            Ok(match *s {
-                Segment::Line { start, end } => Segment::line(m(start), m(end)),
-                Segment::Arc {
-                    centre,
-                    start,
-                    end,
-                    sense,
-                } => Segment::arc(m(centre), m(start), m(end), sense),
-                Segment::Circle {
-                    centre,
-                    radius,
-                    sense,
-                } => Segment::circle(m(centre), radius, sense),
-                _ => return Err(HelixCause::Segment),
-            })
-        })
-        .collect()
-}
-
-/// The region `profile` of `plane` as a region of frame `to`.
-fn moved_region(profile: &Region, plane: &Frame, to: &Frame) -> Result<Region, HelixCause> {
-    let map = |p: Point2| mapped(plane, to, p);
-    let outer = carried(profile.outer().segments(), map)?;
-    let holes = profile
-        .holes()
-        .iter()
-        .map(|h| carried(h.segments(), map))
-        .collect::<Result<Vec<_>, _>>()?;
-    Region::new(outer, holes, profile.resolution()).map_err(|_| HelixCause::Area)
-}
-
-/// Sweeps `profile`, drawn in `plane`, along a helix about `axis` through `axis_origin`
-/// (both in `plane`): `helix.turns` right-handed turns about the axis, rising `helix.pitch` per
-/// turn, the profile keeping its attitude to the axis as a screw motion does, one wall per
-/// profile segment.
+/// Sweeps `profile`, drawn in `plane`, along a helix about `axis` through `axis_origin`:
+/// `helix.turns` right-handed turns about the axis, rising `helix.pitch` per turn, the profile
+/// keeping its attitude to the axis as a screw motion does, one wall per profile segment. The
+/// axis may lie in the plane or cross it (a profile across the helix, `scx_make::screw`'s
+/// tilted case, reported `Sampled` with `Owed::HelixTilt` in the faces' `basis`).
 ///
 /// # Errors
 ///
 /// [`HelixCause`]: an axis with no direction or a point not finite; turns or pitch out of
-/// range; a law out of order; a profile with no area; an axis out of the plane; a segment other
-/// than a line or an arc; the constructor's own refusals (a profile on both sides of the axis
-/// or touching it, coils that would meet, a pitch of zero without offset).
+/// range; a law out of order; a profile with no area; the constructor's own refusals (a
+/// segment other than a line, an arc or a circle; a profile on both sides of the axis or
+/// touching it, coils that would meet, a pitch of zero without offset; across the helix, a
+/// motion running along the plane or a profile reaching half a turn round the axis).
 pub fn sweep_helix(
     profile: &Region,
     plane: &Frame,
@@ -217,20 +172,6 @@ pub fn sweep_helix(
     if profile.area().abs() < 1e-9 {
         return Err(HelixCause::Area);
     }
-    // The screw's frame: origin on the axis, y along it, z the plane's.
-    let tol = doc.resolution().zone().mm();
-    let z = plane.z().as_vec();
-    if k.dot(z).abs() > 1e-9
-        || (axis_origin.to_vec() - plane.origin().to_vec())
-            .dot(z)
-            .abs()
-            > tol
-    {
-        return Err(HelixCause::AxisOutOfPlane);
-    }
-    let x = k.cross(z);
-    let frame = Frame::new(axis_origin, z, x).ok_or(HelixCause::Axis)?;
-    let region = moved_region(profile, plane, &frame)?;
     let motion = Screw {
         pitch,
         turns,
@@ -244,7 +185,11 @@ pub fn sweep_helix(
             Walls::Pieces
         },
     };
-    Ok(scx_make::screw(&region, &frame, &motion, doc)?)
+    let axis = ScrewAxis {
+        origin: axis_origin,
+        direction: k,
+    };
+    Ok(scx_make::screw(profile, plane, axis, &motion, doc)?)
 }
 
 /// The faces of a [`loft_to_point`], by role.

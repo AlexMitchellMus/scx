@@ -48,6 +48,7 @@
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
@@ -319,15 +320,47 @@ pub(super) fn second_over_run(curve: &Curve, a: f64, b: f64) -> Option<Vec3<Ivl>
     Some(Vec3::new(x, y, z))
 }
 
-/// `|S(p(t)) - C(t)|` on a NURBS surface.
+/// `|S(p(t)) - C(t)|` on a NURBS surface, or on a procedural surface through its net.
 pub(super) struct PcurveOnNurbs<'a> {
     pub(super) n: &'a NurbsSurface<3>,
     pub(super) pcurve: &'a Curve2,
     pub(super) curve: &'a Curve,
+    /// For a procedural surface that is not exactly its net: the net's bound from
+    /// the definition, which holds inside the net's knots' box only.
+    pub(super) net: Option<NetPad>,
+}
+
+/// A procedural surface read through its net (the pin's `eval_offset_on_net` and
+/// approximate-net lift): at a `uv` inside `box_`, the surface is within `bound` of the
+/// net, so `|S(p) - C|` is within `bound` of `|N(p) - C|` (the triangle inequality). A
+/// `uv` enclosure leaving the box has no such bound: the point is undecided and the piece
+/// unbounded, never a pass. An enclosure past an edge by no more than the rounding of a
+/// parameter there ([`EDGE_SLACK`] of the edge's magnitude, at least 1) is read on the edge:
+/// a pcurve along a face's edge (the generator of a revolution at `u = 0`) is enclosed a
+/// rounding past it, and is on it.
+/// The relative rounding of a parameter at a net box's edge ([`NetPad`]).
+const EDGE_SLACK: f64 = 8.0 * f64::EPSILON;
+
+#[derive(Clone, Copy)]
+pub(super) struct NetPad {
+    pub(super) bound: f64,
+    pub(super) box_: Extent2d,
+}
+
+impl NetPad {
+    /// Whether the enclosure `(u, v)` lies in the box, within the rounding at its edges.
+    fn holds(&self, u: Ivl, v: Ivl) -> bool {
+        let (lo, hi) = (self.box_.min(), self.box_.max());
+        let within = |x: Ivl, a: f64, b: f64| {
+            let slack = |e: f64| EDGE_SLACK * e.abs().max(1.0);
+            a - slack(a) <= x.lo && x.hi <= b + slack(b)
+        };
+        within(u, lo.x, hi.x) && within(v, lo.y, hi.y)
+    }
 }
 
 impl Field for PcurveOnNurbs<'_> {
-    /// The gap at the point.
+    /// The gap at the point, on the net.
     type Mark = Ivl;
 
     fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, Ivl), Short> {
@@ -337,10 +370,39 @@ impl Field for PcurveOnNurbs<'_> {
         let g = point_over(self.n, [p.x, p.y]).map_or(Ivl::whole(), |s| {
             norm(sub3(s, ivl3(self.curve.point_over(ti))))
         });
-        Ok((bracket(g.lo.max(0.0), g.hi), g))
+        let Some(pad) = self.net else {
+            return Ok((bracket(g.lo.max(0.0), g.hi), g));
+        };
+        if !pad.holds(p.x, p.y) {
+            return Ok((bracket(0.0, f64::INFINITY), g));
+        }
+        Ok((
+            bracket(
+                round_down(g.lo - pad.bound).max(0.0),
+                round_up(g.hi + pad.bound),
+            ),
+            g,
+        ))
     }
 
-    fn over(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
+    fn over(&self, a: (f64, Ivl), b: (f64, Ivl)) -> f64 {
+        let Some(pad) = self.net else {
+            return self.on_net(a, b);
+        };
+        let p = self
+            .pcurve
+            .jet_over::<Ivl, 0>(Ivl::new(a.0, b.0), Approach::Above)
+            .point;
+        if !pad.holds(p.x, p.y) {
+            return f64::INFINITY;
+        }
+        round_up(self.on_net(a, b) + pad.bound)
+    }
+}
+
+impl PcurveOnNurbs<'_> {
+    /// The bound over `[a, b]` of `|N(p(t)) - C(t)|`, `N` the NURBS surface (the net).
+    fn on_net(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
         let i = Ivl::new(a, b);
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
         let Some((s, c1)) = partials::<2>(self.n, [p.point.x, p.point.y]) else {
@@ -365,9 +427,7 @@ impl Field for PcurveOnNurbs<'_> {
         }
         joint.min(self.by_pieces((a, b), u, v, c))
     }
-}
 
-impl PcurveOnNurbs<'_> {
     /// `|S(p(t)) - C(t)|` over `[a, b]` where the box `(u, v)` of the pcurve's jets crosses a
     /// knot line across which the surface is not C1, piece by piece (module docs): the
     /// largest over the surface's polynomial pieces the box meets, each continued over the

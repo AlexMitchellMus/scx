@@ -25,7 +25,7 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_brep::{Brep, Document, EdgeShape};
-use scx_make::{LawPoint, MakeError, Refusal, Screw, ScrewFault, Walls, screw};
+use scx_make::{LawPoint, MakeError, Refusal, Screw, ScrewAxis, ScrewFault, Walls, screw};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -134,9 +134,15 @@ fn approx() -> f64 {
 }
 
 fn make(loops: &[Vec<Seg>], frame: &Frame, m: &Screw) -> Brep {
-    let b = screw(&region(loops), frame, m, &Document::default())
-        .unwrap()
-        .body;
+    let b = screw(
+        &region(loops),
+        frame,
+        ScrewAxis::of(frame),
+        m,
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
     // The paths are the net's rows, within `approx` of the definition (the certified gap),
     // so the oracle reads at that: still well inside the resolution.
     let tol = Tolerance {
@@ -149,7 +155,13 @@ fn make(loops: &[Vec<Seg>], frame: &Frame, m: &Screw) -> Brep {
 }
 
 fn refusal(loops: &[Vec<Seg>], m: &Screw) -> ScrewFault {
-    match screw(&region(loops), &plain(), m, &Document::default()) {
+    match screw(
+        &region(loops),
+        &plain(),
+        ScrewAxis::of(&plain()),
+        m,
+        &Document::default(),
+    ) {
         Err(MakeError::Refused(Refusal::Screw(f))) => f,
         other => panic!("{other:?}"),
     }
@@ -422,6 +434,7 @@ fn a_line_along_the_axis_sweeps_its_cylinder() {
     let m = screw(
         &region(&[square()]),
         &plain(),
+        ScrewAxis::of(&plain()),
         &motion(2.0, 2.0, &[], Walls::Joined),
         &Document::default(),
     )

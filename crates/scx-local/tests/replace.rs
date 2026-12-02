@@ -352,6 +352,45 @@ fn a_nurbs_side_is_extended_to_meet_a_raised_top() {
 }
 
 #[test]
+fn a_kept_nurbs_side_is_continued_by_its_reach_and_the_move() {
+    // Row PT80c, the pin's local_extension_reach: the top raised by h = 3 meets the side's
+    // plane h past the old edge (reach h) and stands h off it (shift h), so the side is
+    // continued 2h = 6 past its face's box on every side, at the plane net's constant
+    // chord speed: over y and z from -6 to 16 (before: one domain width, -10 to 20).
+    let (m, b) = block_with_a_nurbs_side();
+    let side = m.faces.sides[1];
+    let done = replace(&b, &[(m.faces.top, plane(13.0, 1.0))]).unwrap();
+    let s = done.body.face(side).unwrap().surface().clone();
+    let Surface::Nurbs(_) = &s else {
+        panic!("{s:?}")
+    };
+    let d = s.domain();
+    let (scx_num::domain::ParamDomain::Bounded(u), scx_num::domain::ParamDomain::Bounded(v)) =
+        (d.u, d.v)
+    else {
+        panic!()
+    };
+    let corners = [
+        s.point(scx_num::vector2d::Point2::new(u.min(), v.min())),
+        s.point(scx_num::vector2d::Point2::new(u.max(), v.max())),
+    ];
+    let (lo, hi) = (
+        corners[0]
+            .y
+            .min(corners[1].y)
+            .min(corners[0].z.min(corners[1].z)),
+        corners[0]
+            .y
+            .max(corners[1].y)
+            .max(corners[0].z.max(corners[1].z)),
+    );
+    assert!(
+        (lo + 6.0).abs() < 1e-9 && (hi - 16.0).abs() < 1e-9,
+        "{corners:?}"
+    );
+}
+
+#[test]
 fn a_tangent_meet_at_a_half_cylinder_end_has_its_closed_form_volume() {
     // The +x side replaced by a cylinder about a y-parallel axis at x = z = 5 of radius 5:
     // tangent to the top and the bottom along x = 5. The tangent edges are the closed-form

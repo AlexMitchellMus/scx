@@ -15,6 +15,7 @@
 //! end points held on it ([`Constraint::OnCircle`] each), so the radius, tangency and
 //! equal-radius rows read one variable for circles and arcs alike (research 79 §41).
 
+use core::f64::consts::TAU;
 use core::fmt;
 
 use scx_num::vector3d::{Point3, Vec3};
@@ -384,6 +385,75 @@ pub enum Constraint {
         /// The turn from the first line to the second, finite (radians).
         angle: f64,
     },
+    /// The direction `a -> b` is turned `angle` (radians, counter-clockwise) from the x
+    /// axis: one row, `2 |d| tan((theta - angle) / 2)`, which is `|d| (theta - angle)` to
+    /// first order (the pin's `LineAngle`, its wrapped angle error times the line's length)
+    /// and has the one root `theta = angle` (the opposite direction is a pole,
+    /// [`Degenerate::OppositeAngle`]). A line of no length is
+    /// [`Degenerate::CoincidentLinePoints`].
+    LineAngle {
+        /// The line's start.
+        a: PointVar,
+        /// The line's end.
+        b: PointVar,
+        /// The turn from the x axis, finite (radians).
+        angle: f64,
+    },
+    /// The arc about `centre` turns `sweep` (radians, counter-clockwise; a negative sweep is
+    /// clockwise) from `start` to `end`: one row, [`Constraint::Angle`]'s from
+    /// `centre -> start` to `centre -> end`, `(|s - c| + |e - c|) tan((theta - sweep) / 2)`,
+    /// the radius times the sweep error to first order (the pin's `ArcSweep`). An end at the
+    /// centre is [`Degenerate::CoincidentLinePoints`].
+    ArcSweep {
+        /// The arc's centre.
+        centre: PointVar,
+        /// The arc's start.
+        start: PointVar,
+        /// The arc's end.
+        end: PointVar,
+        /// The turn from start to end, more than none and less than a full turn either way
+        /// (radians).
+        sweep: f64,
+    },
+    /// The slot whose end rounds are `a` and `b` is `length` long overall: one row,
+    /// `|c_b - c_a| + r_a + r_b - length` (the pin's `SlotOverallLength`). One centre for
+    /// both is the radii's row alone; centres that meet otherwise are
+    /// [`Degenerate::ZeroVector`].
+    SlotLength {
+        /// The first end round.
+        a: CircleVar,
+        /// The second end round.
+        b: CircleVar,
+        /// The overall length, finite and not negative (mm).
+        length: f64,
+    },
+    /// `q` is `p` turned `angle` about `centre` (the origin when `None`) and moved by
+    /// `offset`: two rows, `q - c - R(angle) (p - c) - offset` (the pin's `PatternPoint`
+    /// without pattern directions). Linear in the points.
+    PatternPoint {
+        /// The pattern's source point.
+        p: PointVar,
+        /// Its copy.
+        q: PointVar,
+        /// The centre of the turn, or the origin.
+        centre: Option<PointVar>,
+        /// The turn, finite (radians).
+        angle: f64,
+        /// The move after the turn, finite (mm).
+        offset: [f64; 2],
+    },
+    /// `p` lies the fraction `t` of the way from `a` to `b`: two rows, `p - a - t (b - a)`
+    /// (the pin's `PointAlong` on a line). Linear in the points.
+    PointAlong {
+        /// The point held.
+        p: PointVar,
+        /// The line's start.
+        a: PointVar,
+        /// The line's end.
+        b: PointVar,
+        /// The fraction along the line, from 0 (at `a`) to 1 (at `b`).
+        t: f64,
+    },
 }
 
 /// The most variables one constraint reads (four points: [`Constraint::PointOnCircle`],
@@ -421,10 +491,30 @@ impl Constraint {
             | Self::Horizontal { a, b }
             | Self::Vertical { a, b }
             | Self::HorizontalDistance { a, b, .. }
-            | Self::VerticalDistance { a, b, .. } => ([a.x, a.y, b.x, b.y, z, z, z, z], 4),
+            | Self::VerticalDistance { a, b, .. }
+            | Self::LineAngle { a, b, .. }
+            | Self::PatternPoint {
+                p: a,
+                q: b,
+                centre: None,
+                ..
+            } => ([a.x, a.y, b.x, b.y, z, z, z, z], 4),
             Self::PointOnLine { p, a, b }
             | Self::Midpoint { m: p, a, b }
-            | Self::PointLineDistance { p, a, b, .. } => ([p.x, p.y, a.x, a.y, b.x, b.y, z, z], 6),
+            | Self::PointLineDistance { p, a, b, .. }
+            | Self::PointAlong { p, a, b, .. }
+            | Self::ArcSweep {
+                centre: p,
+                start: a,
+                end: b,
+                ..
+            }
+            | Self::PatternPoint {
+                p,
+                q: a,
+                centre: Some(b),
+                ..
+            } => ([p.x, p.y, a.x, a.y, b.x, b.y, z, z], 6),
             Self::PointOnCircle { p, a, b, c }
             | Self::Symmetric {
                 p,
@@ -474,7 +564,9 @@ impl Constraint {
                 let c = circle.centre;
                 ([c.x, c.y, a.x, a.y, b.x, b.y, circle.radius, z], 7)
             }
-            Self::TangentCircles { a, b, .. } | Self::CircleCircleDistance { a, b, .. } => {
+            Self::TangentCircles { a, b, .. }
+            | Self::CircleCircleDistance { a, b, .. }
+            | Self::SlotLength { a, b, .. } => {
                 let (c, d) = (a.centre, b.centre);
                 ([c.x, c.y, d.x, d.y, a.radius, b.radius, z, z], 6)
             }
@@ -491,7 +583,9 @@ impl Constraint {
             Self::Coincident { .. }
             | Self::Distance { distance: 0.0, .. }
             | Self::Midpoint { .. }
-            | Self::Symmetric { .. } => 2,
+            | Self::Symmetric { .. }
+            | Self::PatternPoint { .. }
+            | Self::PointAlong { .. } => 2,
             Self::Distance { .. }
             | Self::Horizontal { .. }
             | Self::Vertical { .. }
@@ -513,7 +607,10 @@ impl Constraint {
             | Self::CircleCircleDistance { .. }
             | Self::Parallel { .. }
             | Self::Perpendicular { .. }
-            | Self::Angle { .. } => 1,
+            | Self::Angle { .. }
+            | Self::LineAngle { .. }
+            | Self::ArcSweep { .. }
+            | Self::SlotLength { .. } => 1,
         }
     }
 
@@ -524,6 +621,9 @@ impl Constraint {
             | Self::PointLineDistance { distance, .. }
             | Self::Radius {
                 radius: distance, ..
+            }
+            | Self::SlotLength {
+                length: distance, ..
             } => distance,
             Self::HorizontalDistance { distance, .. }
             | Self::VerticalDistance { distance, .. }
@@ -660,19 +760,69 @@ impl Constraint {
                 match *self {
                     Self::Parallel { .. } => one(cross * mean / norm),
                     Self::Perpendicular { .. } => one(dot * mean / norm),
-                    _ => {
-                        // sin and cos of (theta - angle), over |d0| |d1|.
-                        let (st, ct) = scx_num::fmath::sin_cos(self.target_turn());
-                        let (st, ct) = (T::lift(st), T::lift(ct));
-                        let sin = cross * ct - dot * st;
-                        let cos = dot * ct + cross * st;
-                        // tan(x / 2) = sin x / (1 + cos x); 1 + cos x is 0 only opposite.
-                        let den = norm + cos;
-                        if den.bounds().1 <= 0.0 {
-                            return Err(Degenerate::OppositeAngle.into());
-                        }
-                        one((lu + lv) * sin / den)
-                    }
+                    _ => one(turn_row(cross, dot, norm, lu + lv, self.target_turn())?),
+                }
+            }
+            // [a, b]: the turn from the x axis, whose unit is (1, 0).
+            Self::LineAngle { angle, .. } => {
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                if is_zero(dx) && is_zero(dy) {
+                    return Err(Degenerate::CoincidentLinePoints.into());
+                }
+                let l = T::hypot3(dx, dy, zero);
+                one(turn_row(dy, dx, l, l + l, angle)?)
+            }
+            // [c, s, e]: Angle's row from c -> s to c -> e.
+            Self::ArcSweep { sweep, .. } => {
+                let (ux, uy, vx, vy) = (x1 - x0, y1 - y0, x2 - x0, y2 - y0);
+                if (is_zero(ux) && is_zero(uy)) || (is_zero(vx) && is_zero(vy)) {
+                    return Err(Degenerate::CoincidentLinePoints.into());
+                }
+                let (lu, lv) = (T::hypot3(ux, uy, zero), T::hypot3(vx, vy, zero));
+                let (cross, dot) = (ux * vy - uy * vx, ux * vx + uy * vy);
+                one(turn_row(cross, dot, lu * lv, lu + lv, sweep)?)
+            }
+            // [c_a, c_b, r_a, r_b]
+            Self::SlotLength { a, b, length } => {
+                let ends = x2 + y2 - T::lift(length);
+                if a.centre == b.centre {
+                    return Ok(one(ends));
+                }
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                if is_zero(dx) && is_zero(dy) {
+                    return Err(Degenerate::ZeroVector.into());
+                }
+                one(T::hypot3(dx, dy, zero) + ends)
+            }
+            // [p, q, c] (c the origin when the centre is None)
+            Self::PatternPoint {
+                centre,
+                angle,
+                offset,
+                ..
+            } => {
+                let (cx, cy) = if centre.is_some() {
+                    (x2, y2)
+                } else {
+                    (zero, zero)
+                };
+                let (st, ct) = scx_num::fmath::sin_cos(angle);
+                let (st, ct) = (T::lift(st), T::lift(ct));
+                let (dx, dy) = (x0 - cx, y0 - cy);
+                Rows {
+                    r: [
+                        x1 - cx - (dx * ct - dy * st) - T::lift(offset[0]),
+                        y1 - cy - (dx * st + dy * ct) - T::lift(offset[1]),
+                    ],
+                    len: 2,
+                }
+            }
+            // [p, a, b]
+            Self::PointAlong { t, .. } => {
+                let t = T::lift(t);
+                Rows {
+                    r: [x0 - x1 - t * (x2 - x1), y0 - y1 - t * (y2 - y1)],
+                    len: 2,
                 }
             }
             // [p, c_a, c_b]
@@ -702,8 +852,8 @@ impl Constraint {
         }
     }
 
-    /// Whether a line of a [`Constraint::Parallel`], [`Constraint::Perpendicular`] or
-    /// [`Constraint::Angle`] is shorter than `zone` at the local values `l`: its direction
+    /// Whether a line of a [`Constraint::Parallel`], [`Constraint::Perpendicular`],
+    /// [`Constraint::Angle`], [`Constraint::LineAngle`] or [`Constraint::ArcSweep`] is shorter than `zone` at the local values `l`: its direction
     /// is not resolved there, so a row that turns it cannot be met by moving its ends.
     pub(crate) fn short_line(&self, l: [f64; MAX_LOCAL], zone: f64) -> bool {
         match self {
@@ -711,6 +861,15 @@ impl Constraint {
                 let [x0, y0, x1, y1, x2, y2, x3, y3] = l;
                 let hypot = scx_num::fmath::hypot;
                 hypot(x1 - x0, y1 - y0) < zone || hypot(x3 - x2, y3 - y2) < zone
+            }
+            Self::LineAngle { .. } => {
+                let [x0, y0, x1, y1, ..] = l;
+                scx_num::fmath::hypot(x1 - x0, y1 - y0) < zone
+            }
+            Self::ArcSweep { .. } => {
+                let [x0, y0, x1, y1, x2, y2, ..] = l;
+                let hypot = scx_num::fmath::hypot;
+                hypot(x1 - x0, y1 - y0) < zone || hypot(x2 - x0, y2 - y0) < zone
             }
             _ => false,
         }
@@ -790,6 +949,7 @@ impl Constraint {
             Self::EqualRadius { a, b }
             | Self::TangentCircles { a, b, .. }
             | Self::CircleCircleDistance { a, b, .. }
+            | Self::SlotLength { a, b, .. }
             | Self::TangentCirclesAt { a, b, .. } => [Some(a.radius), Some(b.radius)],
             _ => [None, None],
         }
@@ -814,13 +974,34 @@ impl Constraint {
                 p: a,
                 circle: CircleVar { centre: b, .. },
                 ..
+            }
+            | Self::LineAngle { a, b, .. }
+            | Self::PatternPoint {
+                p: a,
+                q: b,
+                centre: None,
+                ..
             } => [Some(a), Some(b), n, n],
             Self::TangentCircles { a, b, .. } | Self::CircleCircleDistance { a, b, .. } => {
                 [Some(a.centre), Some(b.centre), n, n]
             }
             Self::PointOnLine { p, a, b }
             | Self::Midpoint { m: p, a, b }
-            | Self::PointLineDistance { p, a, b, .. } => [Some(p), Some(a), Some(b), n],
+            | Self::PointLineDistance { p, a, b, .. }
+            | Self::PointAlong { p, a, b, .. }
+            | Self::ArcSweep {
+                centre: p,
+                start: a,
+                end: b,
+                ..
+            }
+            | Self::PatternPoint {
+                p,
+                q: a,
+                centre: Some(b),
+                ..
+            } => [Some(p), Some(a), Some(b), n],
+            Self::SlotLength { a, b, .. } => [Some(a.centre), Some(b.centre), n, n],
             Self::TangentLine { circle, a, b, .. }
             | Self::LineCircleDistance { circle, a, b, .. } => {
                 [Some(circle.centre), Some(a), Some(b), n]
@@ -877,6 +1058,33 @@ fn on_side<T: Scalar>(z: T, side: Side) -> T {
     }
 }
 
+/// The row of a turn `theta` asked to be `angle`, `scale tan((theta - angle) / 2)`, from
+/// `cross = |u| |v| sin theta`, `dot = |u| |v| cos theta` and `norm = |u| |v|` (one body
+/// for [`Constraint::Angle`], [`Constraint::LineAngle`] and [`Constraint::ArcSweep`]).
+fn turn_row<T: Scalar>(
+    cross: T,
+    dot: T,
+    norm: T,
+    scale: T,
+    angle: f64,
+) -> Result<T, ResidualError> {
+    // sin and cos of (theta - angle), over |u| |v|.
+    let (st, ct) = scx_num::fmath::sin_cos(angle);
+    let (st, ct) = (T::lift(st), T::lift(ct));
+    let sin = cross * ct - dot * st;
+    let cos = dot * ct + cross * st;
+    // tan(x / 2) = sin x / (1 + cos x); 1 + cos x is 0 only opposite.
+    let den = norm + cos;
+    if den.bounds().1 <= 0.0 {
+        return Err(Degenerate::OppositeAngle.into());
+    }
+    Ok(scale * sin / den)
+}
+
+/// The pin's least and most sweep margin (radians): an arc sweep must be more than this and
+/// less than a full turn by more than this (sketch model.rs `ArcSweep`).
+const SWEEP_ZONE: f64 = 1e-9;
+
 /// Whether a scalar is exactly the point zero.
 fn is_zero<T: Scalar>(t: T) -> bool {
     t.bounds() == (0.0, 0.0)
@@ -905,6 +1113,18 @@ pub enum SystemError {
         /// The angle given (radians).
         angle: f64,
     },
+    /// An arc sweep that is not finite, is no turn or is a full turn (or more).
+    BadSweep {
+        /// The sweep given (radians).
+        sweep: f64,
+    },
+    /// A point held along a line that is one of the line's own ends.
+    OwnPoint,
+    /// A fraction along a line outside 0 to 1, or not finite.
+    BadFraction {
+        /// The fraction given.
+        t: f64,
+    },
 }
 
 impl fmt::Display for SystemError {
@@ -918,6 +1138,14 @@ impl fmt::Display for SystemError {
                 write!(f, "the radius {radius} is not positive or not finite")
             }
             Self::BadAngle { angle } => write!(f, "the angle {angle} is not finite"),
+            Self::BadSweep { sweep } => {
+                write!(
+                    f,
+                    "the sweep {sweep} is no turn, a full turn or more, or not finite"
+                )
+            }
+            Self::OwnPoint => write!(f, "a line's own end cannot be held along it"),
+            Self::BadFraction { t } => write!(f, "the fraction {t} is not from 0 to 1"),
         }
     }
 }
@@ -1014,8 +1242,40 @@ impl System {
             Constraint::Radius { radius, .. } if !(radius.is_finite() && radius > 0.0) => {
                 return Err(SystemError::BadRadius { radius });
             }
-            Constraint::Angle { angle, .. } if !angle.is_finite() => {
+            Constraint::Angle { angle, .. }
+            | Constraint::LineAngle { angle, .. }
+            | Constraint::PatternPoint { angle, .. }
+                if !angle.is_finite() =>
+            {
                 return Err(SystemError::BadAngle { angle });
+            }
+            Constraint::SlotLength { length, .. } if !(length.is_finite() && length >= 0.0) => {
+                return Err(SystemError::BadDistance { distance: length });
+            }
+            Constraint::PatternPoint { offset, .. } if !offset.iter().all(|o| o.is_finite()) => {
+                let distance = if offset[0].is_finite() {
+                    offset[1]
+                } else {
+                    offset[0]
+                };
+                return Err(SystemError::BadDistance { distance });
+            }
+            // The pin's bounds (sketch model.rs `ArcSweep`): no turn and a full turn are not
+            // arcs.
+            Constraint::ArcSweep { sweep, .. }
+                if !(sweep.is_finite()
+                    && sweep.abs() > SWEEP_ZONE
+                    && sweep.abs() < TAU - SWEEP_ZONE) =>
+            {
+                return Err(SystemError::BadSweep { sweep });
+            }
+            // The pin's (sketch model.rs `PointAlong`): a share of the line from 0 to 1, of a
+            // point that is not one of the line's own.
+            Constraint::PointAlong { t, .. } if !(t.is_finite() && (0.0..=1.0).contains(&t)) => {
+                return Err(SystemError::BadFraction { t });
+            }
+            Constraint::PointAlong { p, a, b, .. } if p == a || p == b => {
+                return Err(SystemError::OwnPoint);
             }
             _ => {}
         }
@@ -1272,6 +1532,44 @@ mod tests {
                 a1: p[2],
                 b1: p[3],
                 angle: 0.7,
+            },
+            // PT26c: the pin's LineAngle, ArcSweep, SlotOverallLength, PatternPoint and
+            // PointAlong.
+            Constraint::LineAngle {
+                a: p[0],
+                b: p[1],
+                angle: -2.1,
+            },
+            Constraint::ArcSweep {
+                centre: p[0],
+                start: p[1],
+                end: p[2],
+                sweep: 2.2,
+            },
+            Constraint::SlotLength {
+                a: c[0],
+                b: c[1],
+                length: 6.0,
+            },
+            Constraint::PatternPoint {
+                p: p[0],
+                q: p[1],
+                centre: Some(p[2]),
+                angle: 1.1,
+                offset: [0.5, -2.0],
+            },
+            Constraint::PatternPoint {
+                p: p[0],
+                q: p[1],
+                centre: None,
+                angle: -0.4,
+                offset: [0.0, 0.0],
+            },
+            Constraint::PointAlong {
+                p: p[0],
+                a: p[1],
+                b: p[2],
+                t: 0.3,
             },
         ]
     }
