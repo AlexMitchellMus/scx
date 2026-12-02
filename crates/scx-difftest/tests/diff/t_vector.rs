@@ -25,12 +25,14 @@ fn is<T: std::fmt::Debug>(got: &T, want: &T) -> Result<(), String> {
 fn sqrt0(x: f64) -> f64 {
     if x <= 0.0 { 0.0 } else { x.sqrt() }
 }
+#[allow(clippy::type_complexity)]
 fn sqrt_law() -> Law<(f64,), f64> {
     Law::new(
         "the square root, 0 at or below 0 (to the bit)",
         |&(a,), got| is(got, &sqrt0(a)),
     )
 }
+#[allow(clippy::type_complexity)]
 fn cbrt_law() -> Law<(f64,), f64> {
     Law::new(
         "the correctly rounded cube root (testkit's `mp`)",
@@ -44,6 +46,7 @@ fn cbrt_law() -> Law<(f64,), f64> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn acos_law() -> Law<(f64,), f64> {
     Law::new(
         "the correctly rounded arc cosine, clamped to 0 and PI",
@@ -61,6 +64,7 @@ fn acos_law() -> Law<(f64,), f64> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn asin_law() -> Law<(f64,), f64> {
     Law::new(
         "the correctly rounded arc sine, clamped to +-PI/2",
@@ -130,6 +134,7 @@ fn arr3(v: &Vec3) -> V {
     v.to_array()
 }
 
+#[allow(clippy::type_complexity)]
 fn v3_consts_law() -> Law<(), [Vec3; 4]> {
     Law::new("zero and the three axes", |(), got| {
         is(
@@ -138,11 +143,13 @@ fn v3_consts_law() -> Law<(), [Vec3; 4]> {
         )
     })
 }
+#[allow(clippy::type_complexity)]
 fn v3_from_array_law() -> Law<(V,), V> {
     Law::new("the round trip", |&(a,), got| is(got, &a))
 }
 /// An undirected axis is turned to the positive side of its first near-largest component
 /// (within a relative 1e-9 of the largest magnitude), keeping its length.
+#[allow(clippy::type_complexity)]
 fn v3_canonical_law() -> Law<(V,), Vec3> {
     Law::new(
         "the vector or its negation, turned positive at its largest",
@@ -158,12 +165,14 @@ fn v3_canonical_law() -> Law<(V,), Vec3> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v3_is_zero_law() -> Law<(V, f64), bool> {
     Law::new(
         "the squared length below the squared tolerance",
         |&(a, t), got| is(got, &(len_sq3(&a) < t * t)),
     )
 }
+#[allow(clippy::type_complexity)]
 fn v3_lengths_law() -> Law<(V,), (f64, f64, f64, f64)> {
     Law::new("the lengths and extreme components", |&(a,), got| {
         is(
@@ -172,30 +181,36 @@ fn v3_lengths_law() -> Law<(V,), (f64, f64, f64, f64)> {
         )
     })
 }
+#[allow(clippy::type_complexity)]
 fn v3_dot_law() -> Law<(V, V), f64> {
     Law::new("the dot product", |&(a, b), got| is(got, &dot3(&a, &b)))
 }
+#[allow(clippy::type_complexity)]
 fn v3_distance_along_law() -> Law<(V, V, V), f64> {
     Law::new("(p - origin) . direction", |&(a, b, c), got| {
         is(got, &dot3(&sub3(&a, &b), &c))
     })
 }
+#[allow(clippy::type_complexity)]
 fn v3_cross_law() -> Law<(V, V), Vec3> {
     Law::new("the cross product", |&(a, b), got| {
         is(&arr3(got), &cross3(&a, &b))
     })
 }
 /// `a . (b x c)`, the same to the bit as the dot of `a` with the cross product.
+#[allow(clippy::type_complexity)]
 fn v3_triple_law() -> Law<(V, V, V), f64> {
     Law::new("a . (b x c)", |&(a, b, c), got| {
         is(got, &dot3(&a, &cross3(&b, &c)))
     })
 }
+#[allow(clippy::type_complexity)]
 fn v3_distance_law() -> Law<(V, V), (f64, f64)> {
     Law::new("the squared distance, and its root", |&(a, b), got| {
         is(got, &(sqrt0(dist_sq3(&a, &b)), dist_sq3(&a, &b)))
     })
 }
+#[allow(clippy::type_complexity)]
 fn v3_closer_than_law() -> Law<(V, f64, V), bool> {
     Law::new(
         "no coordinate gap and not the squared distance beyond the limit",
@@ -206,16 +221,19 @@ fn v3_closer_than_law() -> Law<(V, f64, V), bool> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v3_multiply_law() -> Law<(V, V), Vec3> {
     Law::new("the component-wise product", |&(a, b), got| {
         is(&arr3(got), &[a[0] * b[0], a[1] * b[1], a[2] * b[2]])
     })
 }
+#[allow(clippy::type_complexity)]
 fn v3_component_law() -> Law<(V, usize), f64> {
     Law::new("the component, 0 past the last axis", |&(a, i), got| {
         is(got, &a.get(i).copied().unwrap_or(0.0))
     })
 }
+#[allow(clippy::type_complexity)]
 fn v3_component_mut_law() -> Law<(V, usize, f64), (bool, Vec3)> {
     Law::new(
         "the component set when there is one",
@@ -228,6 +246,7 @@ fn v3_component_mut_law() -> Law<(V, usize, f64), (bool, Vec3)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v3_approx_eq_law() -> Law<(V, V), bool> {
     Law::new(
         "the L1 gap below EFF_ZERO times (1 + the largest coordinate)",
@@ -238,6 +257,7 @@ fn v3_approx_eq_law() -> Law<(V, V), bool> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v3_predicates_law() -> Law<(V,), bool> {
     Law::new(
         "a NaN, or a coordinate beyond +-BIG/100, is invalid",
@@ -247,12 +267,14 @@ fn v3_predicates_law() -> Law<(V,), bool> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v3_from_conversions_law() -> Law<(V, P), (Vec3, Vec3)> {
     Law::new(
         "the array, and the plane vector lifted to z = 0",
         |&(a, b), (x, y)| is(&(arr3(x), arr3(y)), &(a, [b[0], b[1], 0.0])),
     )
 }
+#[allow(clippy::type_complexity)]
 fn v3_ops_law() -> Law<(V, V), (Vec3, Vec3, Vec3, bool)> {
     Law::new(
         "negation, sum, difference and equality, per component",
@@ -269,6 +291,7 @@ fn v3_ops_law() -> Law<(V, V), (Vec3, Vec3, Vec3, bool)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v3_scalar_ops_law() -> Law<(V, f64), (Vec3, Vec3, Vec3, [Vec3; 4])> {
     Law::new(
         "the product, quotient and the in-place forms, per component",
@@ -316,25 +339,30 @@ fn arr2(v: &Vec2) -> P {
     v.to_array()
 }
 
+#[allow(clippy::type_complexity)]
 fn v2_consts_law() -> Law<(), [Vec2; 1]> {
     Law::new("zero", |(), got| {
         is(&got.map(|v| v.to_array()), &[[0.0; 2]])
     })
 }
+#[allow(clippy::type_complexity)]
 fn v2_from_to_array_law() -> Law<(P,), P> {
     Law::new("the round trip", |&(a,), got| is(got, &a))
 }
+#[allow(clippy::type_complexity)]
 fn v2_from_xy_law() -> Law<(V,), Vec2> {
     Law::new("x and y of the 3-vector", |&(a,), got| {
         is(&arr2(got), &[a[0], a[1]])
     })
 }
+#[allow(clippy::type_complexity)]
 fn v2_is_zero_law() -> Law<(P, f64), bool> {
     Law::new(
         "the squared length below the squared tolerance",
         |&(a, t), got| is(got, &(dot2(&a, &a) < t * t)),
     )
 }
+#[allow(clippy::type_complexity)]
 fn v2_lengths_law() -> Law<(P,), (f64, f64, f64, Vec2)> {
     Law::new(
         "the lengths, the largest coordinate and the swap",
@@ -351,14 +379,17 @@ fn v2_lengths_law() -> Law<(P,), (f64, f64, f64, Vec2)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v2_dot_law() -> Law<(P, P), f64> {
     Law::new("the dot product", |&(a, b), got| is(got, &dot2(&a, &b)))
 }
+#[allow(clippy::type_complexity)]
 fn v2_distance_law() -> Law<(P, P), (f64, f64)> {
     Law::new("the squared distance, and its root", |&(a, b), got| {
         is(got, &(sqrt0(dist_sq2(&a, &b)), dist_sq2(&a, &b)))
     })
 }
+#[allow(clippy::type_complexity)]
 fn v2_closer_than_law() -> Law<(P, f64, P), bool> {
     Law::new(
         "no coordinate gap and not the squared distance beyond the limit",
@@ -370,6 +401,7 @@ fn v2_closer_than_law() -> Law<(P, f64, P), bool> {
     )
 }
 /// The rotation by the correctly rounded cosine and sine of the angle.
+#[allow(clippy::type_complexity)]
 fn v2_rotate_law() -> Law<(P, f64), Vec2> {
     Law::new(
         "the rotation matrix of the correctly rounded cosine and sine",
@@ -388,6 +420,7 @@ fn v2_rotate_law() -> Law<(P, f64), Vec2> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v2_approx_law() -> Law<(P, P), (bool, bool)> {
     Law::new(
         "the L1 gap against EFF_ZERO times (1 + the largest coordinate)",
@@ -398,11 +431,13 @@ fn v2_approx_law() -> Law<(P, P), (bool, bool)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v2_component_law() -> Law<(P, usize), Option<f64>> {
     Law::new("the component, none past the last axis", |&(a, i), got| {
         is(got, &a.get(i).copied())
     })
 }
+#[allow(clippy::type_complexity)]
 fn v2_component_mut_law() -> Law<(P, usize, f64), (bool, Vec2)> {
     Law::new(
         "the component set when there is one",
@@ -415,6 +450,7 @@ fn v2_component_mut_law() -> Law<(P, usize, f64), (bool, Vec2)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v2_ops_law() -> Law<(P, P), (Vec2, Vec2, Vec2, [Vec2; 2], bool, Vec2)> {
     Law::new(
         "negation, sum, difference, the in-place forms and equality",
@@ -442,6 +478,7 @@ fn v2_ops_law() -> Law<(P, P), (Vec2, Vec2, Vec2, [Vec2; 2], bool, Vec2)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn v2_scalar_ops_law() -> Law<(P, f64), (Vec2, Vec2, Vec2)> {
     Law::new(
         "the product, quotient and in-place product",

@@ -58,6 +58,7 @@ fn disjoint(a: I, b: I, t: f64) -> bool {
 }
 
 type O1 = Option<Extent1d>;
+#[allow(clippy::type_complexity)]
 fn e1_constructors_law() -> Law<(f64, f64), (O1, O1, O1, O1)> {
     Law::new(
         "a point, the spanned pair, the ordered pair, nothing",
@@ -73,6 +74,7 @@ fn e1_constructors_law() -> Law<(f64, f64), (O1, O1, O1, O1)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e1_queries_law() -> Law<(I,), Option<(f64, f64)>> {
     Law::new(
         "the centre (max + min) / 2 and the length max - min",
@@ -85,11 +87,13 @@ fn e1_queries_law() -> Law<(I,), Option<(f64, f64)>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e1_max_dimension_law() -> Law<(I,), Option<f64>> {
     Law::new("the larger absolute end", |&(a,), got| {
         is(got, &model(a[0], a[1]).map(|_| a[1].abs().max(a[0].abs())))
     })
 }
+#[allow(clippy::type_complexity)]
 fn e1_transforms_law() -> Law<(I, f64), Option<((Extent1d, O1, O1), O1)>> {
     Law::new(
         "negation, shift, scaling and shrinking of each end",
@@ -117,6 +121,7 @@ fn e1_transforms_law() -> Law<(I, f64), Option<((Extent1d, O1, O1), O1)>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e1_snap_value_law() -> Law<(I, f64, f64), Option<f64>> {
     Law::new(
         "the end within the tolerance of it, else the value",
@@ -134,6 +139,7 @@ fn e1_snap_value_law() -> Law<(I, f64, f64), Option<f64>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e1_with_bounds_law() -> Law<(I, f64, f64), Option<(O1, O1, O1)>> {
     Law::new(
         "the interval with one end replaced, refused when inverted",
@@ -143,6 +149,7 @@ fn e1_with_bounds_law() -> Law<(I, f64, f64), Option<(O1, O1, O1)>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e1_pair_law() -> Law<(I, I), Option<bool>> {
     Law::new("both ends equal to the scaled zero", |&(a, b), got| {
         let want = model(a[0], a[1])
@@ -151,6 +158,7 @@ fn e1_pair_law() -> Law<(I, I), Option<bool>> {
         is(got, &want)
     })
 }
+#[allow(clippy::type_complexity)]
 fn e1_union_intersect_law() -> Law<(I, I), Option<(Extent1d, O1)>> {
     Law::new(
         "the hull of the two, and their overlap when they touch",
@@ -166,6 +174,7 @@ fn e1_union_intersect_law() -> Law<(I, I), Option<(Extent1d, O1)>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e1_pair_tol_law() -> Law<(I, I, f64), Option<(bool, bool, bool)>> {
     Law::new(
         "separated, equal to the tolerance, inside the other grown by it",
@@ -181,6 +190,7 @@ fn e1_pair_tol_law() -> Law<(I, I, f64), Option<(bool, bool, bool)>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e1_are_equal_bounds_law() -> Law<(I, f64, f64, f64), Option<bool>> {
     Law::new(
         "each end within the tolerance of the bound",
@@ -192,6 +202,7 @@ fn e1_are_equal_bounds_law() -> Law<(I, f64, f64, f64), Option<bool>> {
     )
 }
 type Value = (bool, (bool, f64), ExtentPointType, bool);
+#[allow(clippy::type_complexity)]
 fn e1_value_tol_law() -> Law<(I, f64, f64), Option<Value>> {
     Law::new(
         "containment, boundary, class and degeneracy by the definitions",
@@ -358,6 +369,7 @@ fn along(lo: f64, hi: f64, t: f64) -> f64 {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn e2_constructors_law() -> Law<(P, P), (O2, O2, O2)> {
     Law::new(
         "the spanned box, the ordered box, nothing",
@@ -376,6 +388,7 @@ fn e2_constructors_law() -> Law<(P, P), (O2, O2, O2)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e2_from_point_law() -> Law<(P,), O2> {
     Law::new("the point, where finite", |&(a,), got| {
         is(
@@ -384,11 +397,13 @@ fn e2_from_point_law() -> Law<(P,), O2> {
         )
     })
 }
+#[allow(clippy::type_complexity)]
 fn e2_from_bounds_law() -> Law<(R,), O2> {
     Law::new("the four bounds, where finite and ordered", |&(a,), got| {
         is(&or2(got), &m2(a))
     })
 }
+#[allow(clippy::type_complexity)]
 fn e2_transposed_law() -> Law<(R,), O2> {
     Law::new("x and y exchanged", |&(a,), got| {
         is(&or2(got), &m2(a).map(|r| [r[1], r[0], r[3], r[2]]))
@@ -399,6 +414,7 @@ type Q2 = (
     (Extent1d, Extent1d, scx_num::vector2d::Vec2),
     (f64, f64),
 );
+#[allow(clippy::type_complexity)]
 fn e2_queries_law() -> Law<(R,), Option<Q2>> {
     Law::new(
         "the bounds, the intervals, the diagonal and the lengths",
@@ -429,12 +445,14 @@ fn e2_queries_law() -> Law<(R,), Option<Q2>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e2_max_dimension_law() -> Law<(R,), Option<f64>> {
     Law::new("the largest absolute coordinate", |&(a,), got| {
         let big = |lo: f64, hi: f64| hi.abs().max(lo.abs());
         is(got, &m2(a).map(|_| big(a[0], a[2]).max(big(a[1], a[3]))))
     })
 }
+#[allow(clippy::type_complexity)]
 fn e2_with_intervals_law() -> Law<
     (R, I),
     Option<(
@@ -457,6 +475,7 @@ fn e2_with_intervals_law() -> Law<
         is(&have, &want)
     })
 }
+#[allow(clippy::type_complexity)]
 fn e2_with_bounds_law() -> Law<(R, f64), Option<((O2, O2), (O2, O2))>> {
     Law::new(
         "each interval with one bound moved, refused when inverted",
@@ -477,11 +496,11 @@ fn e2_with_bounds_law() -> Law<(R, f64), Option<((O2, O2), (O2, O2))>> {
             let have = got
                 .as_ref()
                 .map(|((p, q), (r, s))| ((or2(p), or2(q)), (or2(r), or2(s))));
-            let want = want;
-            is(&have.map(|((p, q), (r, s))| ((p, q), (r, s))), &want)
+            is(&have, &want)
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e2_pair_law() -> Law<(R, R), Option<(bool, f64)>> {
     Law::new(
         "equality to the scaled zero and the largest bound gap",
@@ -501,6 +520,7 @@ fn e2_pair_law() -> Law<(R, R), Option<(bool, f64)>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e2_union_intersect_law() -> Law<(R, R), Option<(scx_num::extent2d::Extent2d, O2)>> {
     Law::new("the hull of the two and their overlap", |&(a, b), got| {
         let want = m2(a).zip(m2(b)).map(|_| {
@@ -525,6 +545,7 @@ fn e2_union_intersect_law() -> Law<(R, R), Option<(scx_num::extent2d::Extent2d, 
         is(&have, &want)
     })
 }
+#[allow(clippy::type_complexity)]
 fn e2_pair_tol_law() -> Law<(R, R, f64), Option<(bool, bool, bool, bool)>> {
     Law::new(
         "separated, equal, contained and degenerate by the definitions",
@@ -541,6 +562,7 @@ fn e2_pair_tol_law() -> Law<(R, R, f64), Option<(bool, bool, bool, bool)>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e2_clamp_point_law() -> Law<(R, P), Option<scx_num::vector2d::Point2>> {
     Law::new("the point with each coordinate clamped", |&(a, p), got| {
         let clamp = |v: f64, lo: f64, hi: f64| {
@@ -557,6 +579,7 @@ fn e2_clamp_point_law() -> Law<(R, P), Option<scx_num::vector2d::Point2>> {
         is(&got.map(|q| [z(q.x), z(q.y)]), &want)
     })
 }
+#[allow(clippy::type_complexity)]
 fn e2_left_eval_law() -> Law<(R, f64), Option<(bool, bool)>> {
     Law::new(
         "not above the middle (NaN is on the left)",
@@ -569,6 +592,7 @@ fn e2_left_eval_law() -> Law<(R, f64), Option<(bool, bool)>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e2_classify_point_law()
 -> Law<(R, P, f64, Option<f64>), Option<(ExtentPointType, ExtentPointType)>> {
     Law::new(
@@ -595,6 +619,7 @@ fn e2_classify_point_law()
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e2_shrunk_law() -> Law<(R, f64), Option<O2>> {
     Law::new(
         "each interval moved inwards by |d|, refused when it inverts",
@@ -609,6 +634,7 @@ fn e2_shrunk_law() -> Law<(R, f64), Option<O2>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e2_evaluate_law() -> Law<(R, f64, f64), Option<scx_num::vector2d::Point2>> {
     Law::new(
         "the point at the normalised coordinates, clamped to the box",
@@ -634,6 +660,7 @@ fn e2_evaluate_law() -> Law<(R, f64, f64), Option<scx_num::vector2d::Point2>> {
     )
 }
 
+#[allow(clippy::type_complexity)]
 fn e3_constructors_law() -> Law<(V, V), (O3, O3, O3)> {
     Law::new(
         "the spanned box, the ordered box, nothing",
@@ -651,6 +678,7 @@ fn e3_constructors_law() -> Law<(V, V), (O3, O3, O3)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e3_from_point_law() -> Law<(V,), O3> {
     Law::new("the point, where finite", |&(a,), got| {
         is(
@@ -661,11 +689,13 @@ fn e3_from_point_law() -> Law<(V,), O3> {
         )
     })
 }
+#[allow(clippy::type_complexity)]
 fn e3_from_bounds_law() -> Law<(B,), O3> {
     Law::new("the six bounds, where finite and ordered", |&(a,), got| {
         is(&or3(got), &m3(a))
     })
 }
+#[allow(clippy::type_complexity)]
 fn e3_max_length_law() -> Law<(B,), Option<f64>> {
     Law::new("the longest side", |&(a,), got| {
         is(
@@ -674,6 +704,7 @@ fn e3_max_length_law() -> Law<(B,), Option<f64>> {
         )
     })
 }
+#[allow(clippy::type_complexity)]
 fn e3_evaluate_law() -> Law<(B, f64, f64, f64), Option<scx_num::vector3d::Point3>> {
     Law::new(
         "the point at the normalised coordinates",
@@ -690,6 +721,7 @@ fn e3_evaluate_law() -> Law<(B, f64, f64, f64), Option<scx_num::vector3d::Point3
     )
 }
 type U3 = (scx_num::extent3d::Extent3d, O3, f64, f64);
+#[allow(clippy::type_complexity)]
 fn e3_union_intersect_far_law() -> Law<(B, B), Option<U3>> {
     Law::new(
         "the hull, the overlap, and the squared and plain diagonal of the hull",
@@ -728,6 +760,7 @@ fn e3_union_intersect_far_law() -> Law<(B, B), Option<U3>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e3_pair_tol_law() -> Law<(B, B, f64), Option<(bool, bool, bool)>> {
     Law::new(
         "separated, contained and point sized by the definitions",
@@ -751,6 +784,7 @@ fn e3_pair_tol_law() -> Law<(B, B, f64), Option<(bool, bool, bool)>> {
     )
 }
 /// The distance from `p` to the farthest of the box's eight corners.
+#[allow(clippy::type_complexity)]
 fn e3_point_law() -> Law<(B, V), Option<f64>> {
     Law::new(
         "the distance to the farthest of the eight corners",
@@ -776,6 +810,7 @@ fn e3_point_law() -> Law<(B, V), Option<f64>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e3_point_tol_law() -> Law<(B, V, f64), Option<(bool, (bool, scx_num::vector3d::Vec3))>> {
     Law::new(
         "inside the grown box, and on a side with the inward direction",
@@ -809,6 +844,7 @@ fn e3_point_tol_law() -> Law<(B, V, f64), Option<(bool, (bool, scx_num::vector3d
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e3_shrunk_law() -> Law<(B, f64), Option<O3>> {
     Law::new(
         "each interval moved inwards by |d|, refused when it inverts",
@@ -826,6 +862,7 @@ fn e3_shrunk_law() -> Law<(B, f64), Option<O3>> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn e3_min_max_at_law() -> Law<(B, usize), Option<(f64, f64)>> {
     Law::new("the bounds on the axis, 0 past the last", |&(a, i), got| {
         let want = m3(a).map(|_| if i < 3 { (a[i], a[i + 3]) } else { (0.0, 0.0) });

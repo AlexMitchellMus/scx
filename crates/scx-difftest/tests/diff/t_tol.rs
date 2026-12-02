@@ -63,6 +63,7 @@ oracle_law!(
     (f64, V, I, B)
 );
 
+#[allow(clippy::type_complexity)]
 fn small_topo_codes_law() -> Law<(i32,), Option<i32>> {
     Law::new(
         "the code of each of the five flags, none for another",
@@ -76,6 +77,7 @@ fn gamma32() -> f64 {
     let nu = 32.0 * UNIT;
     nu / (1.0 - nu)
 }
+#[allow(clippy::type_complexity)]
 fn zone_for_size_law() -> Law<(f64,), f64> {
     Law::new(
         "the zone of the size's range, or 10^floor(log10(size) / 2) * 1e-5",
@@ -95,7 +97,8 @@ fn zone_for_size_law() -> Law<(f64,), f64> {
                 None => {
                     let a = s.abs();
                     // `mp` leaves the exact logarithms (powers of ten) and the power 0 to the caller
-                    let l = scx_testkit::mp::log10(a).unwrap_or_else(|| a.log10().round());
+                    let l = scx_testkit::mp::log10(a)
+                        .unwrap_or_else(|| scx_num::fmath::log10(a).round());
                     let e = (l / 2.0).floor();
                     let p = if e == 0.0 {
                         1.0
@@ -109,23 +112,28 @@ fn zone_for_size_law() -> Law<(f64,), f64> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn tol3d_law() -> Law<(f64,), f64> {
     Law::new("the magnitude", |&(d,), got| is(got, &d.abs()))
 }
+#[allow(clippy::type_complexity)]
 fn tol_mul_law() -> Law<(f64, f64), f64> {
     Law::new("the product", |&(a, b), got| is(got, &(a * b)))
 }
+#[allow(clippy::type_complexity)]
 fn within_contact_tol_law() -> Law<(f64, f64, f64), bool> {
     Law::new(
         "the distance within the contact tolerance and gamma_32 of the size",
         |&(d, c, s), got| is(got, &(d <= c + gamma32() * s.abs())),
     )
 }
+#[allow(clippy::type_complexity)]
 fn zone_reach_3d_law() -> Law<(f64, f64), f64> {
     Law::new("the zone and gamma_32 of the size", |&(z, s), got| {
         is(got, &(z + gamma32() * s.abs()))
     })
 }
+#[allow(clippy::type_complexity)]
 fn in_tol_law() -> Law<(f64, f64), (bool, bool, bool)> {
     Law::new(
         "within the tolerance, its magnitude, and the scaled zero of the pair",
@@ -138,6 +146,7 @@ fn in_tol_law() -> Law<(f64, f64), (bool, bool, bool)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn is_zero_law() -> Law<(f64,), (bool, bool)> {
     Law::new("within EFF_ZERO, and within its square", |&(a,), got| {
         is(
@@ -149,6 +158,7 @@ fn is_zero_law() -> Law<(f64,), (bool, bool)> {
         )
     })
 }
+#[allow(clippy::type_complexity)]
 fn are_same_to_tol_law() -> Law<(f64, f64, f64), bool> {
     Law::new(
         "the gap within the tolerance's magnitude",
@@ -156,6 +166,7 @@ fn are_same_to_tol_law() -> Law<(f64, f64, f64), bool> {
     )
 }
 /// `tol / |deriv|`, or a hundredth of the interval's length where the derivative is nearly 0.
+#[allow(clippy::type_complexity)]
 fn map_to_1d_law() -> Law<(f64, V, I), Option<f64>> {
     Law::new(
         "the tolerance over the derivative's length, or a hundredth of the interval",
@@ -216,6 +227,7 @@ fn accs(a: f64, b: f64) -> Option<(Accuracy, Accuracy)> {
     Accuracy::new(Length::from_mm(a)).zip(Accuracy::new(Length::from_mm(b)))
 }
 /// Whether `a` is an accuracy (finite, at least 0), as the pin reads a zone tolerance.
+#[cfg(scx_pin_recorder)]
 fn acc_ok(a: f64) -> bool {
     a.is_finite() && a >= 0.0
 }

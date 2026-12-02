@@ -393,6 +393,7 @@ fn xtol(b: &xp::PseudoBox, tol: f64) -> f64 {
 }
 
 /// The box of an extent: the coordinate axes, and the extent's intervals along them.
+#[allow(clippy::type_complexity)]
 fn pb_from_extent3d_law() -> Law<([f64; 6],), Option<([XV; 3], [XIv; 3])>> {
     Law::new("the axes and the extent's intervals", |&(a,), got| {
         let ok = (0..3).all(|k| a[k].is_finite() && a[k + 3].is_finite() && a[k] <= a[k + 3]);

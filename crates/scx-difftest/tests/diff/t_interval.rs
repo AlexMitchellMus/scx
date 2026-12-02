@@ -41,12 +41,14 @@ fn widened(a: f64, b: f64) -> [f64; 2] {
 fn sqrt0(x: f64) -> f64 {
     if x <= 0.0 { 0.0 } else { x.sqrt() }
 }
+#[allow(clippy::type_complexity)]
 fn i_rounding_law() -> Law<(f64,), (f64, f64)> {
     Law::new(
         "x moved down and up by |x| 2.3e-16 + 1e-300",
         |&(x,), got| is(got, &(x - widening(x), x + widening(x))),
     )
 }
+#[allow(clippy::type_complexity)]
 fn i_build_law() -> Law<(f64, f64), (Iv, Iv, Iv, Iv, Iv)> {
     Law::new(
         "the ends as given, widened, the point, and a step outward",
@@ -69,6 +71,7 @@ fn i_build_law() -> Law<(f64, f64), (Iv, Iv, Iv, Iv, Iv)> {
         },
     )
 }
+#[allow(clippy::type_complexity)]
 fn i_queries_law() -> Law<(I,), (bool, Iv, f64, f64, f64, bool)> {
     Law::new("each query by its definition", |&(a,), got| {
         let (lo, hi) = (a[0], a[1]);
@@ -100,6 +103,7 @@ fn i_queries_law() -> Law<(I,), (bool, Iv, f64, f64, f64, bool)> {
         )
     })
 }
+#[allow(clippy::type_complexity)]
 fn i_hull_law() -> Law<(I, I), Iv> {
     Law::new(
         "the lower of the lower ends and the upper of the upper ends",
