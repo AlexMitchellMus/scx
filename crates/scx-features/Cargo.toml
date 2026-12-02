@@ -17,6 +17,7 @@ scx-check = { path = "../scx-check" }
 scx-local = { path = "../scx-local" }
 scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
+scx-offset = { path = "../scx-offset" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
