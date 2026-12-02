@@ -6619,3 +6619,29 @@ Case 1's op-only cost drops from about 1052G to about 306G, now about 64x the pi
 | 8 | about 1e-14 | about 3e-6 (passes the 5e-6 tolerance) |
 
 So the net goes about 4 levels deeper (256x more spans) than its true error needs. The final net has about 10k spans over a spine of length 3.3. Tightening the bound would make the certified net coarser. That changes the output surface, so it is a design question for the certificate, not this row. It is left open here. The remaining cost is spread out: tracer march, the conversions left in `to_nurbs`, and the mass check. Case 2 (66x) has no single hotspot: pcurve gap 37%, tracer march 31%, net 11%.
+## PF29 as built (12-02)
+
+Builder PF29, branch `pf29` (on main 7e8bae15). Scope: pin #23522 and #23561, which store the screw sweep's surface kind in the record, so a thread's or coil's wall is saved with its exact definition and not as a bare net.
+
+**Record.** `SurfaceKind::Sweep` (7, "sweep") in `scx-record`, module `sweep.rs`, with typed tags `GeneratorTag` (line, conic, nurbs) and `MotionTag` (screw). The record holds the definition only: two reversal flags, the generator and its range, then the screw's origin, unit axis, pitch, optional radial law (unit direction, angles, offsets) and stations. Nothing derived is stored. The net, its bound and the screw's gap are built again on read through `Screw::stationed`, `Sweep::from_generator` and `Procedural::new`, each with its own checks, so a record cannot disagree with its definition. The pin stores half angles, the map and the bound as well, because it keeps the net as the face's geometry and the definition as a label checked by sampling; here the definition is the surface. A path sweep stays `NoRecord`, as in the pin.
+
+**Canonical reads.** The axis and law direction are kept to the bit (`UnitVec3::checked`, unit within `AXIS_TOLERANCE`); one the reader would have to normalize is `NonCanonical`. A reversed sweep's net is the net reversed, which can differ in the last bit from the reversed definition's own net, so the writer stores the first of none, `u`, `v`, both that takes the face back to the surface its definition builds, and the reader applies them; a record stating a later choice when an earlier one also works is `NonCanonical`. So `encode(decode(x)) == x`.
+
+**Version.** `FORMAT_VERSION` is 2 (01 §7.4: a new record kind is a new version). Versions 1 and 2 share the layout; 2 only adds the tag, so a version 1 body or history loads as before. The history record (`SCXH`) shares the number.
+
+**New API.** `scx-surface`: `Sweep::from_generator`, `Sweep::generator`, `Screw::stationed`, `RadialLaw::along`. `scx-num`: `UnitVec3::checked`. `scx-cadir` needs no change: it already writes a sweep face as its net with the bound.
+
+**Tests.** `scx-record/tests/sweep.rs` (7): line, circle and NURBS generators under plain, left-handed, law and tilted off-origin screws round-trip to the bit in binary and text; the record holds the definition, not the net; reversed in `u` and `v` and moved by rotation, scale and mirror round-trip to the bit; the read surface is the closed-form screw within its bound; bad stations are refused with the constructor's cause; a non-unit axis is not canonical; version 1 records (every testkit body, binary and text) load to the same body. `scx-make/tests/screw.rs`: square threads (pieces, joined, tilted with a law) read back to the bit with their walls still screw sweeps, and the read body holds Pappus' volume. `scx-fates`: a version 1 history loads as the same history.
+
+**Costs** (instructions:u, core 7, scx-record test binaries, two runs each; 7e8bae15 → pf29).
+
+| binary | before | after | change |
+|---|---|---|---|
+| roundtrip | 4,616,431,463 | 4,618,308,065 | +0.04% |
+| geometry | 68,879,278,698 | 68,898,363,534 | +0.03% |
+| body | 5,307,395,046 | 5,306,967,009 | −0.01% |
+| blend | 46,989,748,917 | 46,989,701,621 | 0.00% |
+
+Run-to-run spread is about ±0.1%, so the paths that hold no sweep cost the same: the new arm is one more match case. A sweep face had no record before (`NoRecord`), so it has no baseline; writing one rebuilds its net once per reversal tried (one to four), and reading one builds the net once and checks each earlier reversal choice. The new `sweep` test binary is 16.40G in all.
+
+**Not built.** Path sweeps (as in the pin). The pin's `agrees` sampling check is not needed: the read face is built from the definition.
