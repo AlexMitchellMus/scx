@@ -862,7 +862,7 @@ fn refusal(edge: EdgeId, cause: PcurveError, re: f64) -> PcurveWriteError {
 fn certified_gap(
     surface: &Surface,
     pc: &Curve2,
-    curve: &scx_curve::Curve,
+    curve: &Curve,
     over: &Extent1d,
     width: f64,
     budget: &mut Budget,
@@ -918,7 +918,7 @@ fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
 
 /// A use's edge, the edge's curve, the use's geometry and its certified bound, as a face
 /// was last written: a rewrite to the same bits keeps the bound.
-type Bounded = (EdgeId, scx_curve::Curve, UseGeom, Arc<Recorded>);
+type Bounded = (EdgeId, Curve, UseGeom, Arc<Recorded>);
 
 /// A use [`Draft::write_pcurves_projecting`] gave its curve's projection, with the
 /// certified gap its pcurve's image leaves from the curve (mm); its upper end is the use's
@@ -1568,7 +1568,7 @@ impl Fitter<'_> {
     fn fit(
         &mut self,
         edge: EdgeId,
-        curve: &scx_curve::Curve,
+        curve: &Curve,
         surface: &Surface,
         interval: Extent1d,
         res: Resolution,
