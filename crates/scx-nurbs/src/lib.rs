@@ -49,6 +49,7 @@ mod point;
 pub mod proportion;
 mod removal;
 mod reverse;
+mod run_tree;
 pub mod span_tree;
 mod trim;
 

@@ -220,8 +220,10 @@ pub(crate) fn leaves_in(
 
 /// The surface across a boundary edge, as its crossing is certified.
 pub(crate) enum Across<'a> {
-    /// An analytic kind: its implicit form, whose sign along the rail is read.
-    Form(Implicit),
+    /// An analytic kind: its implicit form ([`Implicit::of`], made where the rail's crossing
+    /// is read by its sign, not for every candidate listed), whose sign along the rail is
+    /// read.
+    Analytic(&'a Surface),
     /// A NURBS surface: crossed where the rail's point is the surface's ([`patch`]).
     Nurbs(&'a Surface),
 }
@@ -301,14 +303,14 @@ fn leave(
     let mut fenced: Vec<usize> = Vec::new();
 
     // the analytic faces across, by the sign of their forms along the rail
-    let forms: Vec<(usize, &Implicit)> = candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(k, c)| match &c.across {
-            Across::Form(f) => Some((k, f)),
-            Across::Nurbs(_) => None,
-        })
-        .collect();
+    let mut owned: Vec<(usize, Implicit)> = Vec::new();
+    for (k, c) in candidates.iter().enumerate() {
+        if let Across::Analytic(s) = c.across {
+            let form = Implicit::of(s).ok_or(TraceError::Procedural { face: c.onto })?;
+            owned.push((k, form));
+        }
+    }
+    let forms: Vec<(usize, &Implicit)> = owned.iter().map(|(k, f)| (*k, f)).collect();
     if !forms.is_empty() {
         lv.by_forms(&candidates, &forms, bracket, end, &mut best, budget, stop)?;
     }
@@ -364,7 +366,7 @@ fn leave(
     // face's undecided crossing is above
     if seams && best.is_none() {
         for (k, c) in candidates.iter().enumerate() {
-            if !matches!(c.across, Across::Form(_)) {
+            if !matches!(c.across, Across::Analytic(_)) {
                 continue;
             }
             let Some(form) = fence::fence(support.surface(), c, true) else {
@@ -440,6 +442,16 @@ pub(crate) fn candidates(
     own: EdgeId,
     face: FaceId,
 ) -> Result<Vec<Candidate<'_>>, TraceError> {
+    candidates_of(body, Some(own), face)
+}
+
+/// [`candidates`], every boundary edge where `own` is `None`: the list a face's links share,
+/// each passing over its own edge in it.
+pub(crate) fn candidates_of(
+    body: &Brep,
+    own: Option<EdgeId>,
+    face: FaceId,
+) -> Result<Vec<Candidate<'_>>, TraceError> {
     let f = body.face(face).ok_or(TraceError::RegionUnproved { face })?;
     let zone = body.resolution().zone().mm();
     let mut out: Vec<Candidate<'_>> = Vec::new();
@@ -447,7 +459,10 @@ pub(crate) fn candidates(
         for u in lp.uses() {
             let edge = u.edge();
             let id = edge.id();
-            if id == own || out.iter().any(|c| c.edge == id) {
+            // an edge used twice by the face's loops has two fins on it: only then can it
+            // be listed already
+            let twice = edge.fins().filter(|fin| fin.face == face).nth(1).is_some();
+            if Some(id) == own || (twice && out.iter().any(|c| c.edge == id)) {
                 continue;
             }
             let Some(onto) = edge.fins().map(|fin| fin.face).find(|g| *g != face) else {
@@ -461,12 +476,10 @@ pub(crate) fn candidates(
             let across = body
                 .face(onto)
                 .ok_or(TraceError::RegionUnproved { face: onto })?;
-            let across = match Implicit::of(across.surface()) {
-                Some(form) => Across::Form(form),
-                None if matches!(across.surface(), Surface::Nurbs(_)) => {
-                    Across::Nurbs(across.surface())
-                }
-                None => return Err(TraceError::Procedural { face: onto }),
+            let across = match across.surface() {
+                s @ Surface::Nurbs(_) => Across::Nurbs(s),
+                Surface::Procedural(_) => return Err(TraceError::Procedural { face: onto }),
+                s => Across::Analytic(s),
             };
             let accuracy = edge
                 .accuracy()

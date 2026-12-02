@@ -191,9 +191,12 @@ enum Verdict {
         axis: usize,
         at: f64,
     },
-    /// Split at the middle; `conceded`, the looser bound to keep should the split fail.
+    /// Split at the middle; `conceded`, the looser bound to keep should the split fail;
+    /// `stuck`, the span lies no nearer a node than its length and the test ran but did not
+    /// close: split once more, its halves then keep the bound by the node.
     Split {
         conceded: Option<Proved>,
+        stuck: bool,
     },
 }
 
@@ -203,6 +206,8 @@ struct Span {
     depth: u32,
     /// Knot lines are cut at (cleared when a cut failed: the span is split instead).
     knots: bool,
+    /// Its parent was stuck beside a node (`Verdict::Split::stuck`): split once already.
+    stuck: bool,
     proved: Option<Proved>,
 }
 
@@ -220,6 +225,7 @@ impl March<'_, '_> {
             Span {
                 depth: 0,
                 knots: true,
+                stuck: false,
                 proved: None,
             };
             vs.len().saturating_sub(1)
@@ -249,12 +255,7 @@ impl March<'_, '_> {
                 self.budget.charge(1)?;
                 self.stop.check()?;
                 let at = Hermite::new(a.p, a.t, b.p, b.t).point(0.5);
-                let deeper = Span {
-                    depth: s.depth + 1,
-                    proved: None,
-                    ..*s
-                };
-                match self.span(&a, &b, s.depth, s.knots, &nodes) {
+                match self.span(&a, &b, s, &nodes) {
                     Verdict::Proved(p) => out_s.push(Span {
                         proved: Some(p),
                         ..*s
@@ -308,7 +309,13 @@ impl March<'_, '_> {
                             None => out_s.push(Span { knots: false, ..*s }),
                         }
                     }
-                    Verdict::Split { conceded } => {
+                    Verdict::Split { conceded, stuck } => {
+                        let deeper = Span {
+                            depth: s.depth + 1,
+                            stuck,
+                            proved: None,
+                            ..*s
+                        };
                         let short = (b.p - a.p).length() <= self.res || s.depth >= MAX_DEPTH;
                         let m = if short { None } else { self.mid_vert(&a, &b)? };
                         match (m, conceded) {
@@ -459,15 +466,10 @@ impl March<'_, '_> {
     }
 
     /// The test of the span from `a` to `b` (module docs).
-    fn span(
-        &mut self,
-        a: &Vert,
-        b: &Vert,
-        depth: u32,
-        knots: bool,
-        nodes: &[(Point3, f64)],
-    ) -> Verdict {
-        if knots && let Some((k, axis, at)) = self.straddle(a, b) {
+    fn span(&mut self, a: &Vert, b: &Vert, s: &Span, nodes: &[(Point3, f64)]) -> Verdict {
+        if s.knots
+            && let Some((k, axis, at)) = self.straddle(a, b)
+        {
             return Verdict::Knot { k, axis, at };
         }
         let c = Hermite::new(a.p, a.t, b.p, b.t);
@@ -487,7 +489,12 @@ impl March<'_, '_> {
             self.residual(1, a, b, pb, &c, delta),
         ) {
             (Some(x), Some(y)) if x <= RESIDUAL * self.tol && y <= RESIDUAL * self.tol => [x, y],
-            _ => return Verdict::Split { conceded: None },
+            _ => {
+                return Verdict::Split {
+                    conceded: None,
+                    stuck: false,
+                };
+            }
         };
         // The bound by the nearest node, and whether the span lies no nearer it than its
         // own length (so no split shrinks that bound by half).
@@ -520,14 +527,22 @@ impl March<'_, '_> {
         // Proved, but looser: by the test where the residual's ends dominate it (the
         // vertices' own coincidence over the conditioning by a near node, which no split
         // shrinks), or by the distance to a node.
+        // A stuck span the test ran on is split once more before it keeps the bound by
+        // the node: no split halves that bound, but the halves may close the test.
+        let late = s.depth >= NODE_DEPTH;
+        let retry =
+            late && stuck && k.is_none() && !s.stuck && a.node.is_none() && b.node.is_none();
         let conceded = (k.is_some() || direct <= cap).then_some(Proved { on, dist });
-        if depth >= NODE_DEPTH
-            && (k.is_some() || direct <= near || stuck)
+        if late
+            && (k.is_some() || direct <= near || (stuck && !retry))
             && let Some(p) = conceded
         {
             return Verdict::Proved(p);
         }
-        Verdict::Split { conceded }
+        Verdict::Split {
+            conceded,
+            stuck: retry,
+        }
     }
 
     /// A knot line of either surface strictly between the span's ends where the surface is
