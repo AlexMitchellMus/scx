@@ -3905,6 +3905,70 @@ corresponds to scx `geom` Crossing (Open).
 
 The Crowded name for the BL14h fallback is a misnomer; the rename in `insert::once` should
 carry the underlying cause. No counts were taken: there is no code change.
+
+## PT40b as built (12-02)
+
+A slow-down found by PT40's cost check: in the 2112-segment profile loop about 46% of scx's instructions were
+`scx_planar::boolean::pieces` merging vertices through `Vertices::of`, which scanned every vertex so far (n^2 distance
+tests). Shared by every region Boolean and `find_profiles`.
+
+- **Change.** Past 64 vertices (`SCAN_LIMIT`) the vertices are also filed in a grid of square cells `2 tol` wide, and a
+  point tests the vertices of the nine cells round its own, taking the lowest number found. The answer is the vertex
+  the scan in order gives: a vertex within `tol` (as `dist` rounds it) is under half a cell away on each axis, and the
+  cell quotient is rounded by under 2^-3 below `GRID_REACH` (2^50 cells). Coordinates past it or not finite, and a zone
+  that is not a positive finite width, stay with the scan (vertices listed apart, always tested). Up to 64 vertices the
+  scan is the old code unchanged.
+- **Same results.** With a temporary assertion that the grid's answer equals the scan's on every call: nextest of
+  scx-planar, scx-sketch, scx-blend and scx-offset (1117 passed) and the fillets and blend_replay progress difftests
+  (count files unchanged) all passed. Without it: scx-planar and scx-sketch 527 passed, clippy --workspace clean.
+- **Cost** (`instructions:u`, one core, start-up subtracted, best of 3, base and branch twice each back to back):
+
+| Case | before | after | change | pin |
+|---|---|---|---|---|
+| 2112-segment loop | 444.1M | 276.9M | -37.7% | 212.4M (was 2.09x, now 1.30x) |
+| wire3d tests, whole binary | 488.3M | 322.4M | -34.0% | |
+| region_boolean tests, whole binary | 2065.5M | 1947.2M | -5.7% | |
+| profiles tests, whole binary (start-up included) | 31.58M | 31.58M | flat | |
+| flat square of line wires (small) | 323.3k | 323.9k | +0.2% | |
+| bent edge crossing its neighbour (region Boolean) | 142.37M | 142.84-142.98M | +0.4% | |
+
+  The last row stayed at +0.6M when a draft of the change had the grid never used (limit set to 10^6), so it is code
+  layout, not the grid.
+- **Open.** The loop's remaining excess over the pin: `boolean::cut` and `cert::exact_pair` (9% each before).
+
+## PT40c as built (12-02)
+
+The rest of the 2112-segment loop's excess over the pin. Profile on main 0b19b783: `boolean::cut` about 15% of the
+loop's instructions in its own code, nearly all the all-pairs box test (n^2 for n pieces). `Nodes::add` about 11%,
+`Vertices::of` 8.5% and `cert::exact_pair` 7.5% came next. The pin finds its crossing candidates through a uniform
+grid over the boxes (`profiles.rs` `Grid`), not every pair.
+
+- **Change.** `cut` takes its pairs from `near_pairs`. Past 64 atoms (`PAIR_SCAN_LIMIT`) `scx-algo`'s box tree gives
+  the pairs, asked with the pad grown by 8 ulps of the largest coordinate. Every pair kept by `Bbox::apart`'s rounding
+  is then also kept by the tree's, and each pair the tree gives is filtered by `apart` itself. The tree returns pairs
+  ascending, the order the cuts are listed in and so the vertex numbers. Up to 64 atoms, or with a box or pad not
+  finite, every pair is tested as before. `Vertices`' grid (PT40b) moves from a `BTreeMap` to a `HashMap` under the
+  fixed hash, as the pin has it. It is only looked up, and only past 64 vertices.
+- **Same results.** A temporary assertion checked that the tree's pairs equal the all-pairs list on every call, with
+  the tree used at every size. These passed with it: nextest of scx-planar, scx-sketch, scx-blend and scx-offset
+  (1121 passed), and the fillets and blend_replay progress difftests (count files unchanged). Without it,
+  scx-planar and scx-sketch pass (525) and clippy --workspace is clean.
+- **Cost** (`instructions:u`, one core, start-up subtracted, best of 3, base and branch twice each back to back):
+
+| Case | main 0b19b783 | branch | change | pin |
+|---|---|---|---|---|
+| 2112-segment loop | 276.8M | 207.7M | -25.0% | 212.4M (was 1.30x, now 0.98x) |
+| wire3d tests, whole binary | 322.4M | 252.3M | -21.7% | |
+| region_boolean tests, whole binary | 1947.3M | 1897.6M | -2.6% | |
+| profiles tests, whole binary (start-up included) | 31.57M | 31.53M | -0.1% | |
+| flat square of line wires (small) | 323.9-324.4k | 324.2-324.8k | +0.1% | |
+| bent edge crossing its neighbour (region Boolean) | 142.96M | 143.11M | +0.1% | |
+
+  The tree used at every size cost the two small cases +1.4% and +1.7%, so 64 atoms is the cutoff.
+- **Not taken.** `Nodes` (wire3d's 3-D merge grid) on the fixed-hash map took the loop to 195.0M (another -6%), but it
+  hashes three words on each of 27 probes. That cost the small square +0.6%, so it stays on `BTreeMap`. A switch at a
+  size like `Vertices`' would get the gain without the cost.
+
 ## PT7b as built (12-02)
 
 Builder PT7b, branch `pt7b`, on PT7's open Cap case
@@ -4201,6 +4265,75 @@ come from the pin's post_foot tests and closed forms):
   `not-ported`, PT36).
 - Curved support edges count as "runs on".
 
+## PT15b as built (12-02)
+
+This is a partial build. It types the BL14h relabel and measures the four cove ends. The
+cove-end cut itself is Open.
+
+**Built: the relabel carries its cause.** `insert::once` used to rename any Unsupported
+answer of a pass with a two-end-face corner (row BL14h) to
+`ViaSetback{End(OnEndFace), Crowded}`. It now answers `InsertError::EndFaces{vertex,
+cause}`, keeping the pass's own refusal as `cause`. Its kind is the cause's, and its name
+is `blend_end_faces`, row BL14h. The fillets and replay landings (`landed`) read through
+to the cause, so the count file names the real refusal. Renamed lines (11, `setback ... Crowded` before, the cut's own cause now, so they move from `setback` to `unsupported` in the rank): the four cove ends (report round/chamfer inside-corner-ending-on-coves#13, 22821 round/chamfer #2) as `BL16: blend_unrolled Partway`; 4365#3 and 4369#3 as `BL16: blend_unrolled Chain`; 14755#0, 22151-r2#5, report-chamfer-slanted-side-into-upright-corner#17, report-drafted-peg-front-round-r2#3 and report-drafted-peg-front-and-concave-rounds-together-r2#5 as `geom_crossing`. No other line changed; blend_replay_count is unchanged. Instructions (main fd5a3f3f / branch, two runs each): fillets 3,313,317,162,549 and 3,313,317,213,010 / 3,313,337,656,536 and 3,313,337,655,380 (+20.5M, +0.0006%, the boxed cause and its formatting); replay 128,894,030,069 and 128,894,030,616 / 128,894,164,442 and 128,894,150,899 (+0.0001%).
+
+**Measured: what the cove ends are.** The traced leaves on main fd5a3f3f, with a local
+debug patch:
+
+- **report-round/chamfer-inside-corner-ending-on-coves#13.** At both ends:
+  - rail 0 (ledge) leaves onto the base cove B exactly at the vertex, and B holds the
+    vertex;
+  - rail 1 (upright, z = 30) leaves onto the upright's front plane F, which does not hold
+    the vertex. At the −y end it leaves at t = 0.0036, before the vertex; at the +y end at
+    t = 1.0036, running on past it.
+  - F is G1 to the upright cove U along z = 29.96.
+  - B and U are one cylinder (axis x, r 5) split along z = 29: the vertex has 3 others.
+    `two_end_faces` gives [B, U].
+- **22821 round/chamfer #2.** The same, with the rails swapped (upright rail onto F at
+  z = 30.24; chamfer rail onto B at z = 28.12). The cut crosses B, U and F.
+- **No plane cap fits.** `corner::cap` returns None. At the −y end the upright's cove arc
+  leans back over the round (cos −0.19). A cap there would cut it.
+- **Why the volume is exact.** The two coves are one cylinder shifted by exactly 25.8 in y,
+  so every (x, z) section of the end region is 25.8 long. That is why the truth (V =
+  20129.536727384346, the pin's 20129.536727384377) holds: the round runs to the coves.
+  It is not capped square.
+
+**The pin's path.** The pin's NByOne end (`fillet_corner/topology/nx1_end.rs`,
+`finish_nx1_end`, SmFilletCorner.cpp 6177–6443):
+
+- No face holds both side edges (`face_by_two_edgeuses` is None: B ≠ U), so the end face
+  is multi-neighbour.
+- One end face's surface is extended, CInfinity at a tangent side (WR-600). Its cap edges
+  are `OnExtendEdge`.
+- The rib (`FilletXSideFace`) is the round cut by that one extended surface: the cove
+  cylinder, which B and U share.
+- `Nx1GapCheck` runs the gap checks of a multi-neighbour end face.
+- The pin's result has 15 faces from 16 input faces plus the round. That fits B and U
+  merged at each end.
+- The pin's cut by the extended cylinder alone differs from F by at most 1.6e-4 mm where
+  rail 1 lies on F. The volume cannot tell the two apart, so the pin is lenient there.
+
+**Pin-function map.**
+
+| Pin | scx |
+|---|---|
+| `make_nx1_corner_topology`/`finish_nx1_end`, multi-neighbour end face | not ported (Open); nearest is `geom::round_cuts`/`FaceEnd::Cuts` (BL14h/j, x at the vertex) |
+| `find_surface_extension_dist_at_corner` | none needed: scx's cuts extend the face to the rib (`OnFace::Extended`, BL62) |
+| `Nx1GapCheck` (vertex, side-edge, extended-surface coincidence) | not ported |
+
+**Open: the scx shape for the port.**
+
+- An End OnEndFace whose end faces are a G1 chain from the vertex is one path, extending
+  BL14h's Cuts. Here the chain is B and U (same surface) and then F (tangent to U).
+- The plan takes a leave onto a face of that chain as an end leave, not
+  `Overflow::Leaves`.
+- `round_cuts` cuts the round by each face's surface between the chain's edges, extended
+  past the vertex. Here x = U|F does not end at the vertex.
+- The insert extends each face over its piece, removes the side edge that the round
+  covers (the upright|U arc), and runs U|F on to its crossing.
+- scx keeps F exact, so it cuts by U then F, not by the cylinder alone.
+- This is about three steps (plan, geom, insert) of new topology. It did not fit this
+  window.
 ## PT36b as built (12-02)
 
 Row PT36b closes the PT36 Open item: the corridor over curved faces, trimmed spans and rail

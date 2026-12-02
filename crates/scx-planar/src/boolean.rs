@@ -23,10 +23,13 @@
 //! (vertex clustering); a tangent direction tie at a vertex falls to curvature.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::hash::FixedState;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
@@ -690,50 +693,97 @@ pub(crate) fn cut(
 ) -> Result<Cuts, RegionBooleanError> {
     let pad = res.zone().mm();
     let mut at: BTreeMap<usize, Vec<Point2>> = BTreeMap::new();
-    for (i, p) in atoms.iter().enumerate() {
-        for (j, q) in atoms.iter().enumerate().skip(i + 1) {
-            if p.bbox.apart(&q.bbox, pad) {
-                continue;
-            }
-            let ends_on = |at: &mut BTreeMap<usize, Vec<Point2>>| {
-                for (on, atom, end) in [(j, q, p.a), (j, q, p.b), (i, p, q.a), (i, p, q.b)] {
-                    if lies_on(atom, end, pad) {
-                        at.entry(on).or_default().push(end);
-                    }
+    for (i, j) in near_pairs(atoms, pad) {
+        let (Some(p), Some(q)) = (atoms.get(i), atoms.get(j)) else {
+            continue;
+        };
+        let ends_on = |at: &mut BTreeMap<usize, Vec<Point2>>| {
+            for (on, atom, end) in [(j, q, p.a), (j, q, p.b), (i, p, q.a), (i, p, q.b)] {
+                if lies_on(atom, end, pad) {
+                    at.entry(on).or_default().push(end);
                 }
-            };
-            if touches == Touches::Decided
-                && let Some(pt) = touch(p, q, pad)?
-            {
-                // The crossings, if any, are within the sliver: the touch stands for them.
-                if lies_on(p, pt, pad) && lies_on(q, pt, pad) {
-                    at.entry(i).or_default().push(pt);
-                    at.entry(j).or_default().push(pt);
-                }
-                ends_on(&mut at);
-                continue;
             }
-            let found = crossings(&p.conic, &q.conic, res, budget, stop).map_err(|e| match e {
-                CrossError::Exhausted(x) => RegionBooleanError::Exhausted(x),
-                CrossError::Stopped(_) => RegionBooleanError::Stopped,
-                _ => RegionBooleanError::Undecided,
-            })?;
-            let meets = found
-                .meets
-                .iter()
-                .map(|m| to_end(p, q, polish(p, q, m.at), pad));
-            let ends = found
-                .overlaps
-                .iter()
-                .flat_map(|o| o.a.map(|t| point_on(&p.conic, t)));
-            for pt in meets.chain(ends) {
+        };
+        if touches == Touches::Decided
+            && let Some(pt) = touch(p, q, pad)?
+        {
+            // The crossings, if any, are within the sliver: the touch stands for them.
+            if lies_on(p, pt, pad) && lies_on(q, pt, pad) {
                 at.entry(i).or_default().push(pt);
                 at.entry(j).or_default().push(pt);
             }
             ends_on(&mut at);
+            continue;
         }
+        let found = crossings(&p.conic, &q.conic, res, budget, stop).map_err(|e| match e {
+            CrossError::Exhausted(x) => RegionBooleanError::Exhausted(x),
+            CrossError::Stopped(_) => RegionBooleanError::Stopped,
+            _ => RegionBooleanError::Undecided,
+        })?;
+        let meets = found
+            .meets
+            .iter()
+            .map(|m| to_end(p, q, polish(p, q, m.at), pad));
+        let ends = found
+            .overlaps
+            .iter()
+            .flat_map(|o| o.a.map(|t| point_on(&p.conic, t)));
+        for pt in meets.chain(ends) {
+            at.entry(i).or_default().push(pt);
+            at.entry(j).or_default().push(pt);
+        }
+        ends_on(&mut at);
     }
     Ok(Cuts { at })
+}
+
+/// The pairs `i < j` of atoms whose boxes are not `pad` apart (`Bbox::apart`), ascending:
+/// the order the cuts are listed in, which numbers the vertices.
+///
+/// A box tree (`scx-algo`) finds them, as the pin's uniform grid did, instead of testing
+/// every pair (a loop of n pieces was n^2 box tests). The tree's own test rounds otherwise,
+/// so it is asked with `pad` grown by more than the rounding of any coordinate plus `pad`,
+/// which can only add pairs, and each pair it gives is kept only if `apart` keeps it. Up to
+/// `PAIR_SCAN_LIMIT` atoms, or with a box or pad that is not finite, every pair is tested,
+/// as before.
+fn near_pairs(atoms: &[Atom], pad: f64) -> Vec<(usize, usize)> {
+    if atoms.len() <= PAIR_SCAN_LIMIT {
+        return all_pairs(atoms.len()).filter(|&(i, j)| near(atoms, i, j, pad)).collect();
+    }
+    let reach = atoms
+        .iter()
+        .flat_map(|a| [a.bbox.lo.x, a.bbox.lo.y, a.bbox.hi.x, a.bbox.hi.y])
+        .fold(pad.abs(), |m, v| m.max(v.abs()));
+    let extents: Option<Vec<Extent2d>> = atoms
+        .iter()
+        .map(|a| Extent2d::from_bounds(a.bbox.lo.x, a.bbox.lo.y, a.bbox.hi.x, a.bbox.hi.y))
+        .collect();
+    let grown = pad + 8.0 * f64::EPSILON * (reach + f64::MIN_POSITIVE);
+    let keep = |&(i, j): &(usize, usize)| near(atoms, i, j, pad);
+    match extents {
+        Some(e) if grown.is_finite() && reach.is_finite() => BoxTree::new(&e)
+            .self_pairs(grown)
+            .into_iter()
+            .filter(keep)
+            .collect(),
+        _ => all_pairs(atoms.len()).filter(keep).collect(),
+    }
+}
+
+/// Up to this many atoms testing every pair is cheaper than building the tree.
+const PAIR_SCAN_LIMIT: usize = 64;
+
+/// The pairs `i < j` below `n`, ascending.
+fn all_pairs(n: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..n).flat_map(move |i| (i + 1..n).map(move |j| (i, j)))
+}
+
+/// Whether atoms `i` and `j` have boxes not `pad` apart.
+fn near(atoms: &[Atom], i: usize, j: usize, pad: f64) -> bool {
+    match (atoms.get(i), atoms.get(j)) {
+        (Some(p), Some(q)) => !p.bbox.apart(&q.bbox, pad),
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -748,27 +798,112 @@ pub(crate) struct Vtx {
 
 /// The vertices so far: a point within `tol` of one is that vertex (the earliest), else a
 /// new one. An operand's own ends come first, so they name the vertices they sit at.
+///
+/// Past `SCAN_LIMIT` vertices they are also filed in a grid of square cells `2 tol` wide, so
+/// a point looks only at the nine cells round its own instead of every vertex so far (a loop
+/// of n pieces was n^2 distance tests). The answer is the vertex the scan in order would
+/// give: a vertex within `tol` (as `dist` rounds it) is less than half a cell away on each
+/// axis, so it lies in one of the nine cells, and of those found there the lowest number is
+/// taken. A coordinate past `GRID_REACH` cells or not finite, or a zone that is not a
+/// positive finite width, leaves the grid: such vertices are listed apart and always tested,
+/// and such a point tests every vertex, as the scan does.
 struct Vertices {
     reps: Vec<Point2>,
     tol: f64,
+    /// The vertices of each cell, filed once there are more than `SCAN_LIMIT` vertices.
+    /// Only looked up, never walked, so a hash map (the fixed hash) holds them.
+    grid: HashMap<(i64, i64), Vec<usize>, FixedState>,
+    apart: Vec<usize>,
 }
 
+/// Up to this many vertices the scan in order is cheaper than the grid.
+const SCAN_LIMIT: usize = 64;
+
+/// The largest cell number on either axis the grid files. Below it the quotient `x / 2 tol`
+/// is rounded by under `2^-3`, which keeps a vertex within `tol` in a neighbouring cell.
+const GRID_REACH: f64 = 1_125_899_906_842_624.0; // 2^50
+
 impl Vertices {
-    fn of(&mut self, p: Point2) -> Vtx {
+    fn new(tol: f64) -> Self {
+        Self {
+            reps: Vec::new(),
+            tol,
+            grid: HashMap::with_hasher(FixedState),
+            apart: Vec::new(),
+        }
+    }
+
+    /// The cell holding `p`, or `None` when `p` or the zone is outside the grid.
+    fn cell(&self, p: Point2) -> Option<(i64, i64)> {
+        let width = 2.0 * self.tol;
+        if !(width.is_finite() && width > 0.0) {
+            return None;
+        }
+        let (u, v) = ((p.x / width).floor(), (p.y / width).floor());
+        // `as` is exact here: both are whole and within 2^50.
+        (u.abs() <= GRID_REACH && v.abs() <= GRID_REACH).then_some((u as i64, v as i64))
+    }
+
+    /// Files vertex `id` at `p` in the grid, or apart.
+    fn file(&mut self, id: usize, p: Point2) {
+        match self.cell(p) {
+            Some(key) => self.grid.entry(key).or_default().push(id),
+            None => self.apart.push(id),
+        }
+    }
+
+    /// The earliest vertex within `tol` of `p` once the grid is filed.
+    fn near_filed(&self, p: Point2) -> Option<usize> {
         let tol = self.tol;
-        if let Some((id, at)) = self
-            .reps
-            .iter()
-            .enumerate()
-            .find(|(_, r)| dist(**r, p) <= tol)
+        let within = |id: &usize| self.reps.get(*id).is_some_and(|r| dist(*r, p) <= tol);
+        let Some((u, v)) = self.cell(p) else {
+            return (0..self.reps.len()).find(|id| within(id));
+        };
+        let mut best = self.apart.iter().copied().find(|id| within(id));
+        for cu in u - 1..=u + 1 {
+            for cv in v - 1..=v + 1 {
+                let found = self
+                    .grid
+                    .get(&(cu, cv))
+                    .and_then(|ids| ids.iter().copied().find(|id| within(id)));
+                best = match (best, found) {
+                    (Some(b), Some(f)) => Some(b.min(f)),
+                    (b, f) => b.or(f),
+                };
+            }
+        }
+        best
+    }
+
+    fn of(&mut self, p: Point2) -> Vtx {
+        if self.reps.len() <= SCAN_LIMIT {
+            let tol = self.tol;
+            if let Some((id, at)) = self
+                .reps
+                .iter()
+                .enumerate()
+                .find(|(_, r)| dist(**r, p) <= tol)
+            {
+                return Vtx { id, at: *at };
+            }
+        } else if let Some((id, at)) = self
+            .near_filed(p)
+            .and_then(|id| self.reps.get(id).map(|at| (id, *at)))
         {
-            return Vtx { id, at: *at };
+            return Vtx { id, at };
         }
+        let id = self.reps.len();
         self.reps.push(p);
-        Vtx {
-            id: self.reps.len() - 1,
-            at: p,
+        if id == SCAN_LIMIT {
+            for k in 0..=id {
+                if let Some(&q) = self.reps.get(k) {
+                    self.file(k, q);
+                }
+            }
+        } else if id > SCAN_LIMIT {
+            self.file(id, p);
         }
+        Vtx { id, at: p }
     }
 }
 
@@ -830,10 +965,7 @@ fn mid(geo: Geo, p: Point2, q: Point2) -> Point2 {
 /// The pieces of the atoms between cuts, grouped where several lie on one curve between the
 /// same two vertices: each group is the pieces that coincide.
 pub(crate) fn pieces(atoms: &[Atom], cuts: &Cuts, zone: f64) -> Vec<Vec<Sub>> {
-    let mut verts = Vertices {
-        reps: Vec::new(),
-        tol: zone,
-    };
+    let mut verts = Vertices::new(zone);
     let ends: Vec<(Vtx, Vtx)> = atoms
         .iter()
         .map(|a| (verts.of(a.a), verts.of(a.b)))
