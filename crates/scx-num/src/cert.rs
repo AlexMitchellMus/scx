@@ -353,11 +353,18 @@ pub enum Owed {
     /// marched between its two end feet, as the pin's rib is. Owed: a bound of the marched
     /// curve's distance from the true section between its stations.
     ThreeTwoRib,
+    /// The crease trim of a convex chain whose section changes along it (row `BL63c`; the
+    /// pin's `blend::fillet_executive::session::trim_at_creases` over the sheet traced past
+    /// the chain's face and across the smooth seams its feet cross): the sheet is lofted
+    /// through the ball's chords at sampled stations and its distance from the chords is
+    /// measured at the middles between them. Owed: a certified bound of the sheet from the
+    /// exact sections between stations, span by span.
+    CreaseTrim,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -385,6 +392,7 @@ impl Owed {
         Self::PathSkin,
         Self::SurfaceClosure,
         Self::ThreeTwoRib,
+        Self::CreaseTrim,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -418,6 +426,7 @@ impl Owed {
             Self::PathSkin => "PathSkin",
             Self::SurfaceClosure => "SurfaceClosure",
             Self::ThreeTwoRib => "ThreeTwoRib",
+            Self::CreaseTrim => "CreaseTrim",
         }
     }
 
@@ -460,6 +469,7 @@ impl Owed {
             }
             Self::SurfaceClosure => "surface::surface::base_is_closed",
             Self::ThreeTwoRib => "blend::fillet_corner::topology::mixed_3x2",
+            Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
         }
     }
 }

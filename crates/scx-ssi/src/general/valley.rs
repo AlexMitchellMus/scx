@@ -686,6 +686,7 @@ pub(super) fn chains(ne: &Extent2d, floors: &[Floor]) -> Option<Vec<Chain>> {
                 verts,
                 ends: None,
                 sag,
+                net: f64::INFINITY,
                 d2,
             });
         } else {
@@ -693,6 +694,7 @@ pub(super) fn chains(ne: &Extent2d, floors: &[Floor]) -> Option<Vec<Chain>> {
                 verts,
                 ends: Some([Open::Rim, Open::Rim]),
                 sag,
+                net: f64::INFINITY,
                 d2,
             });
         }

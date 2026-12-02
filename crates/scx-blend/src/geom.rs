@@ -919,6 +919,9 @@ enum EndAt {
 /// `BL47d`): a chain's faces are all made ready before any is built.
 struct Ready {
     ends: [EndAt; 2],
+    /// Per end, whether a rail ran past the end face onto its surface beyond (row `TB16`):
+    /// the face's cut there runs on the extended face ([`OnFace::Extended`]).
+    crossed: [bool; 2],
     along: Extent1d,
     overs: [Extent1d; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
@@ -1048,6 +1051,8 @@ fn ready(
     // edge on that face; the end is then the face's cut
     let mut run_out = [None; 2];
     let mut spokes = [None; 2];
+    // an end whose rail crossed the end face's surface beyond the face (row TB16)
+    let mut crossed_past = [false; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
         if kind != Some(CornerKind::End(EndKind::RunsOut))
             || seams.get(end).is_some_and(Option::is_some)
@@ -1074,7 +1079,13 @@ fn ready(
                 reach,
                 budget,
                 stop,
-            );
+            )
+            .map(|(t, beyond)| {
+                if beyond && let Some(slot) = crossed_past.get_mut(end) {
+                    *slot = true;
+                }
+                t
+            });
             let t = spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)).map_err(
                 |m| match m {
                     crate::runout::Missed::NoCrossing | crate::runout::Missed::PastFar(_) => {
@@ -1217,6 +1228,7 @@ fn ready(
     });
     Ok(Ready {
         ends,
+        crossed: crossed_past,
         along,
         overs: [o0, o1],
         exact,
@@ -1250,6 +1262,7 @@ fn build(
 ) -> Result<BlendFace, GeomError> {
     let Ready {
         ends,
+        crossed,
         along,
         overs,
         exact,
@@ -1259,6 +1272,7 @@ fn build(
     let ctx = Ctx {
         body,
         run,
+        crossed,
         blend: run.blend(),
         tol,
         fit,
@@ -1356,6 +1370,8 @@ fn on_net_past(
 struct Ctx<'a> {
     body: &'a Brep,
     run: &'a Run,
+    /// [`Ready`]'s ends whose rails crossed past their end faces (row `TB16`).
+    crossed: [bool; 2],
     blend: &'a Blend,
     tol: f64,
     fit: NetFit,
@@ -1778,15 +1794,19 @@ impl Ctx<'_> {
         };
         let re = re.ok_or(general)?;
         let [r0, r1] = rails;
-        self.cut_between(
-            surface,
-            re,
-            f,
-            [rail_end(r0, end), rail_end(r1, end)],
-            OnFace::Within,
-            vertex,
-            budget,
-        )
+        let p = [rail_end(r0, end), rail_end(r1, end)];
+        // a rail that ends past the end face, on its surface (a run-out's crossing past the
+        // vertex, row TB16): the face is extended to cover the round, as the pin's Nx1 end
+        // extends its end face (`fillet_corner/topology/nx1_end.rs`), and the rib is the
+        // round's march with that surface first; the cut over the face's own box, which
+        // stops at its edge, only where the march finds none
+        if self.crossed.get(end).copied().unwrap_or(false) {
+            if let Some(rib) = self.marched_rib(surface, re, f, p, OnFace::Extended, budget)? {
+                return Ok(rib);
+            }
+            return self.cut_between(surface, re, f, p, OnFace::Extended, vertex, budget);
+        }
+        self.cut_between(surface, re, f, p, OnFace::Within, vertex, budget)
     }
 
     /// A spoke end (row `BL35s`): the round cut by end face `f` from rail end to rail end
@@ -1956,13 +1976,6 @@ impl Ctx<'_> {
         if let ParamDomain::Bounded(d) = curve.domain() {
             wide = wide.intersect(d).unwrap_or(*interval);
         }
-        let hits =
-            scx_surface::intersect_curve(curve, &wide, surface, &re, self.res, budget, self.stop)
-                .map_err(|cause| match cause {
-                SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
-                SurfaceError::Stopped => GeomError::Stopped,
-                _ => crossing,
-            })?;
         // the crossing nearest the corner: both rails' ends lie beside it; where `x` is not
         // at the corner (a rail run past its end face onto the face beyond, row `BL7n-b`)
         // the crossing is on `x` itself, which bounds both faces there
@@ -1973,19 +1986,42 @@ impl Ctx<'_> {
         let [r0, r1] = rails;
         let q = [rail_end(r0, end), rail_end(r1, end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
-        let mut best: Option<(f64, Point3)> = None;
-        for h in hits {
-            // a run along the round is no crossing: the end is not two cuts
-            let scx_surface::CurveSurfaceHit::Point { point, t, .. } = h else {
-                return Err(crossing);
-            };
-            if away && !interval.contains_value(t, 0.0) {
-                continue;
+        let nearest = |on: &Extent2d, budget: &mut Budget| {
+            let hits = scx_surface::intersect_curve(
+                curve, &wide, surface, on, self.res, budget, self.stop,
+            )
+            .map_err(|cause| match cause {
+                SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+                SurfaceError::Stopped => GeomError::Stopped,
+                _ => crossing,
+            })?;
+            let mut best: Option<(f64, Point3)> = None;
+            for h in hits {
+                // a run along the round is no crossing: the end is not two cuts
+                let scx_surface::CurveSurfaceHit::Point { point, t, .. } = h else {
+                    return Err(crossing);
+                };
+                if away && !interval.contains_value(t, 0.0) {
+                    continue;
+                }
+                let d = (point - mid).length();
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, point));
+                }
             }
-            let d = (point - mid).length();
-            if best.is_none_or(|b| d < b.0) {
-                best = Some((d, point));
-            }
+            Ok(best)
+        };
+        // with no crossing on the round, the cuts meet on its continuation past a rail
+        // (row `PT11g`): the pin's end patch takes the round over its extended domain, so
+        // the search and the cuts run across it by its own width again each side. Only a
+        // kind with a chart continues as itself; a NURBS round ends at its knots
+        let mut re = re;
+        let mut best = nearest(&re, budget)?;
+        if best.is_none() && surface.chart().is_some() {
+            re = re
+                .expanded_vec(Vec2::new(0.0, re.size().y))
+                .ok_or(crossing)?;
+            best = nearest(&re, budget)?;
         }
         let (_, p) = best.ok_or(crossing)?;
         // `x` crosses at a rail's end: that rail's face is left whole, the other's cut runs

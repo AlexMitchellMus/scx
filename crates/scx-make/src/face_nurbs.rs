@@ -28,7 +28,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis, closure};
 use scx_planar::Segment;
 use scx_surface::{Surface, SurfaceError};
 
@@ -105,19 +105,6 @@ pub(crate) fn nurbs_face(
     build(surface, nurbs, &loops, doc)
 }
 
-/// Whether the iso-curves at the ends `a` and `b` of `axis` are one curve (a surface closed
-/// across that parameter): the same control points, each within `zone`.
-fn closed_across(n: &NurbsSurface<3>, axis: ParamAxis, a: f64, b: f64, zone: f64) -> bool {
-    let (Ok(x), Ok(y)) = (n.iso(axis, a), n.iso(axis, b)) else {
-        return false;
-    };
-    x.points().len() == y.points().len()
-        && x.points().iter().zip(y.points()).all(|(p, q)| {
-            let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
-            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= zone
-        })
-}
-
 /// The sheet of the whole domain of a surface closed in one parameter (a tube: the iso-curves
 /// at the two ends of that parameter are one curve), as a cylinder's face is made: one seam
 /// edge used twice, and the two ends of the other parameter each one closed edge round the
@@ -157,9 +144,10 @@ fn seamed(
     if !(corners_u || corners_v) {
         return Ok(None);
     }
-    // `u` closed: the iso-curves of `U` at the ends of `u` agree; `v` closed likewise.
-    let u_closed = closed_across(n, ParamAxis::U, ui.min(), ui.max(), zone);
-    let v_closed = closed_across(n, ParamAxis::V, vi.min(), vi.max(), zone);
+    // `u` closed: the iso-curves of `U` at the ends of `u` (the whole domain's) are one curve
+    // within the zone, proved; `v` closed likewise.
+    let u_closed = closure::ends_within(n, ParamAxis::U, zone);
+    let v_closed = closure::ends_within(n, ParamAxis::V, zone);
     if u_closed == v_closed {
         return Ok(None);
     }

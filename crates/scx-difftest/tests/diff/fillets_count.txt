@@ -23,7 +23,7 @@
 12034-round-loft-square-to-circle-circular-rim#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
 12060-chamfer-circular-shoulder-between-tangent-walls#0 built truth pin=built -
 12060-chamfer-closed-shoulder-at-tangent-seam#0 built truth pin=built -
-12060-round-circular-shoulder-between-tangent-walls#0 unsupported - pin=built BL16: blend_unrolled Concave
+12060-round-circular-shoulder-between-tangent-walls#0 built sampled pin=built owed=RibTangentEnd
 12060-round-closed-shoulder-at-tangent-seam#0 built sampled pin=built owed=RibTangentEnd
 1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused - pin=refused plan_trace trace_continues_tangentially (the rail along edge EdgeId(7) rolls on across smooth seam EdgeId(11) where the edge continues tangentially into edge EdgeId(8), which is not asked)
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 built sampled pin=built owed=RibTangentEnd
@@ -61,7 +61,7 @@
 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 built sampled pin=built owed=RibTrace
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built - pin=built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 built - pin=built -
-16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 unsupported - pin=built BL7n: geom_rib_trace
+16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 built sampled pin=built owed=RibTrace
 16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(13) })
 1667-fillet-rim-line-beside-quarter-turns#3 built truth pin=built -
 1668-fillet-both-sides-of-thin-wall-r7#3 built truth pin=built -
@@ -80,14 +80,14 @@
 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
 18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
 18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
-18823-chamfer-slot-wall-edge-running-on-into-a-round#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=CreaseTrim
 190-fillet-disc-rim-past-its-2mm-wall#3 built truth pin=built -
 190-fillet-rim-as-tall-as-wall#3 built truth pin=built -
 193-paste-copies-the-fillets#3 built - pin=built -
 193-paste-copies-the-fillets#7 built - pin=built -
 1986-chamfer-arc-edge-of-joined-sectors#3 built truth pin=built -
 199-fillet-uses-up-end-face#3 built truth pin=built -
-20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 unsupported - pin=built BL16: blend_unrolled Concave
+20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 built sampled pin=built owed=RibTangentEnd
 20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built truth pin=built -
 219-pattern-of-filleted-pockets#3 built truth pin=built -
 22151-fillet-wing-cusps-tangent-chain-r2#5 unsupported - pin=refused geom_crossing
@@ -136,7 +136,7 @@
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 built truth pin=built -
 4332-two-distance-chamfer-of-spline-rim#3 built - pin=built -
 4365-fillet-top-outline-chain-ending-at-boss#3 unsupported - pin=built BL16: blend_unrolled Chain
-4369-fillet-boss-base-arc-running-out-at-outer-wall#3 unsupported - pin=built BL16: blend_unrolled Chain
+4369-fillet-boss-base-arc-running-out-at-outer-wall#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
 4702-chamfer-slot-wall-edge-on-outer-cylinder#3 built truth pin=built -
 477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3 built truth pin=built -
 4782-fillet-bar-edge-wider-than-both-faces#3 unsupported - pin=built BL16: blend_unrolled Blocked
@@ -243,7 +243,7 @@ every-block-cylinder-crease-concave-arc-r2#3 built truth pin=built -
 every-block-cylinder-crease-cylinder-top-rim-r2#3 built truth pin=built -
 every-block-cylinder-crease-top-edge-after-arc-round-r1#3 built sampled pin=built owed=RibTangentEnd
 every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=RibTangentEnd
-every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 unsupported - pin=built BL16: blend_unrolled Concave
+every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 built sampled pin=built owed=RibTangentEnd
 every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(11) })
 every-boss-root-round-r10-as-tall-as-boss#3 built truth pin=built -
 every-boss-root-round-r2#3 built truth pin=built -
@@ -259,7 +259,7 @@ every-chamfer-pocket-rim-5-5-past-the-floor#3 built truth pin=built -
 every-chamfer-pocket-rim-5-full-depth#3 built truth pin=built -
 every-chamfer-pocket-rim-two-distances-2-1#3 built truth pin=built -
 every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 unsupported - pin=refused plan_trace trace_undecided (the rail along edge EdgeId(1) crosses the NURBS face across boundary edge EdgeId(0), but the crossing is not certified)
-every-fillet-after-fillet-curvature-front-then-side-r3#3 unsupported - pin=refused plan_trace trace_rail (along edge EdgeId(14): the rails over t in [2.3585165140430844, 2.3606655845079674]: the station's series is not enclosed)
+every-fillet-after-fillet-curvature-front-then-side-r3#3 unsupported - pin=refused plan_trace trace_rail (along edge EdgeId(14): the rails over t in [2.3585165140430844, 2.360665557163945]: the station's series is not enclosed)
 every-fillet-after-fillet-front-r3-then-vertical-r2#3 built truth pin=built -
 every-fillet-after-fillet-front-then-vertical-r2#3 built truth pin=built -
 every-fillet-after-fillet-vertical-then-front-r2#3 built truth pin=built -
@@ -285,7 +285,7 @@ report-chamfer-inside-corner-ending-on-coves#13 unsupported - pin=built BL16: bl
 report-chamfer-slanted-side-front-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-front-upright-corner#17 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#5 built - pin=built -
-report-chamfer-slanted-side-into-upright-corner#17 unsupported - pin=built geom_crossing
+report-chamfer-slanted-side-into-upright-corner#17 built - pin=built -
 report-chamfer-wider-than-a-round-the-edge-ends-on#5 unsupported - pin=built BL16: blend_unrolled NotPlane
 report-drafted-peg-front-and-concave-rounds-together-r2#5 unsupported - pin=refused geom_crossing
 report-drafted-peg-front-round-r2#3 unsupported - pin=built geom_crossing

@@ -70,7 +70,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
 use scx_check::{CheckError, Finding};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -202,7 +202,7 @@ fn vertices(face: Face<'_>) -> BTreeSet<VertexId> {
 }
 
 /// The room check of one pass (module docs) on its blended body `out`, whose new faces are
-/// `made` and `fills`'.
+/// `made` and `fills`', with `changes` from the pass's body to `out`.
 ///
 /// # Errors
 ///
@@ -210,6 +210,7 @@ fn vertices(face: Face<'_>) -> BTreeSet<VertexId> {
 /// order), [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub(crate) fn room(
     out: &Brep,
+    changes: &Changes,
     made: &[MadeFace],
     fills: &[MadeFill],
     budget: &mut Budget,
@@ -238,8 +239,27 @@ pub(crate) fn room(
     // (new face, neighbour) pairs asked under row BL28, in debug builds only: everything of
     // that row sits behind `cfg!(debug_assertions)`, so a release build runs BL40's check alone
     let mut neighbours = BTreeSet::new();
+    // the faces this pass made, which BL28 does not ask of each other: its rounds and fills,
+    // and the faces it created otherwise (a corner's faces, row PT67g'c), less the pieces of
+    // a face it cut
     let fresh: BTreeSet<FaceId> = if cfg!(debug_assertions) {
-        new.iter().map(|&(id, _)| id).collect()
+        let pieces: BTreeSet<FaceId> = changes
+            .faces
+            .split
+            .iter()
+            .flat_map(|s| s.pieces.iter().copied())
+            .collect();
+        new.iter()
+            .map(|&(id, _)| id)
+            .chain(
+                changes
+                    .faces
+                    .created
+                    .iter()
+                    .map(|&(id, _)| id)
+                    .filter(|id| !pieces.contains(id)),
+            )
+            .collect()
     } else {
         BTreeSet::new()
     };

@@ -10,7 +10,8 @@
 
 use core::f64::consts::PI;
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, CornerKind, InsertError, Size, TurnChoice, blend, blend_with,
+    BlendAsk, BlendOptions, Chamfer, ChamferCorner, CornerKind, InsertError, Size, TurnChoice,
+    blend, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -318,38 +319,56 @@ fn l_block() -> (Brep, [EdgeId; 3]) {
 
 /// solidcore #23152 (`blend_chamfer_corner.rs`): a concave chamfer (size `c`, on the upright
 /// edge) and two convex ones (`a` along `x`, `b` along `y`) meeting at the L's top inside
-/// corner. The pin mitres them on the three chamfer planes meeting at one point (2, 2, 2:
-/// 11 faces, `18000 - 15 s^2 / 2 - 11 s^3 / 12` = 17962.6667; 3, 1, 2: 18041) and refuses
-/// 0.5, 1, 2 (the 2 fits up to `a + c` = 1.5). scx refuses the mixed triple at the corner,
-/// row `BL22b` (both convexities at one vertex, one planar pass); the pin's construction is
-/// carried there (research 80 `PM1-3cbd as built`).
+/// corner. The top's angle there is reflex, so the convex chamfers' rails on it lie on the
+/// far side of their edges from the other edge. The pin mitres them on the three chamfer
+/// planes meeting at one point `M` (2, 2, 2: 11 faces, `18000 - 15 s^2 / 2 - 11 s^3 / 12` =
+/// 17962.6667; 3, 1, 2: 18041) and refuses 0.5, 1, 2, where `M` leaves the concave
+/// chamfer's rails (the 2 fits up to `a + c` = 1.5); a facet there it refuses. scx builds
+/// the pin's mitre (row `BL22b`, research 80 `BL22b as built`).
 #[test]
-fn a_concave_and_two_convex_chamfers_at_a_corner_are_refused_for_bl22b() {
+fn a_concave_and_two_convex_chamfers_mitre_at_the_point_their_planes_meet() {
     let (l, [up, ex, ey]) = l_block();
     assert!(rel(vol(&l), 18_000.0) < 1e-12);
     let s: f64 = 2.0;
-    assert!(
-        (18_000.0 - 15.0 * s * s / 2.0 - 11.0 * fmath::powi(s, 3) / 12.0 - 17_962.666_666_666_67)
-            .abs()
-            < 1e-9
-    );
-    for (c, a, b) in [(2.0, 2.0, 2.0), (3.0, 1.0, 2.0), (0.5, 1.0, 2.0)] {
+    let equal = 18_000.0 - 15.0 * s * s / 2.0 - 11.0 * fmath::powi(s, 3) / 12.0;
+    assert!((equal - 17_962.666_666_666_67).abs() < 1e-9);
+    let chamfered = |[c, a, b]: [f64; 3], opts: &BlendOptions| {
         let ask = |e: EdgeId, x: f64| BlendAsk {
             edges: vec![e],
             size: Size::Chamfer(Chamfer::Equal(mm(x))),
             section: Section::Chord,
         };
         let asks = [ask(up, c), ask(ex, a), ask(ey, b)];
-        match with_cx(|cx| blend(&l, &asks, cx)) {
-            Err(InsertError::Corner {
-                kind: CornerKind::Meet { bend: None },
-                ..
-            }) => {}
-            other => panic!(
-                "{c} {a} {b}: {:?}",
-                other.map(|d| d.done.body.faces().len())
-            ),
+        with_cx(|cx| blend_with(&l, &asks, opts, cx)).map(|d| d.done.body)
+    };
+    let mitre = BlendOptions::default();
+    for (sizes, truth) in [([2.0, 2.0, 2.0], equal), ([3.0, 1.0, 2.0], 18_041.0)] {
+        let out = chamfered(sizes, &mitre).unwrap_or_else(|e| panic!("{sizes:?}: {e:?}"));
+        assert_eq!(class(&out), Class::Solid, "{sizes:?}");
+        assert_eq!(out.faces().len(), 11, "{sizes:?}");
+        let got = vol(&out);
+        assert!(rel(got, truth) < 1e-10, "{sizes:?}: {got} against {truth}");
+        // the same body again, bit for bit
+        let again = chamfered(sizes, &mitre).unwrap();
+        assert_eq!(vol(&again).to_bits(), got.to_bits(), "{sizes:?}");
+    }
+    match chamfered([0.5, 1.0, 2.0], &mitre) {
+        Err(InsertError::TooLarge { edge, fits }) => {
+            assert_eq!(edge, ey);
+            assert!(fits < 1.5 && fits > 1.5 - 1e-4, "{fits}");
         }
+        other => panic!("{:?}", other.map(|b| b.faces().len())),
+    }
+    let facet = BlendOptions {
+        chamfer_corner: ChamferCorner::Facet,
+        ..BlendOptions::default()
+    };
+    match chamfered([2.0, 2.0, 2.0], &facet) {
+        Err(InsertError::Corner {
+            kind: CornerKind::Meet { bend: None },
+            ..
+        }) => {}
+        other => panic!("{:?}", other.map(|b| b.faces().len())),
     }
 }
 
