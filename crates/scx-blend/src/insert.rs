@@ -1534,7 +1534,7 @@ fn once(
         .any(|(_, r)| matches!(r, CornerRoute::Unsupported { .. }))
         && let Some(made) = crate::rollover::concave(body, plan, asks, budget, cx)?
     {
-        crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
         return Ok(made);
     }
     refuse_corners(body, plan, asks, opts, routes)?;
@@ -1557,7 +1557,7 @@ fn once(
         let rolls = rolls(body, plan, asks, budget, cx)?;
         if rolls.is_none() {
             let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
-            crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
             return Ok(made);
         }
         rolled = rolls;
@@ -1586,7 +1586,7 @@ fn once(
                 _ => e,
             }
         })?;
-    crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)
 }
 
