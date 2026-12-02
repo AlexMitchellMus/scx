@@ -19,7 +19,8 @@
 //! | `crate::extrude` | [`scx_make::extrude`] |
 //! | `Region2::centroid`, `polyline(1e-4)` | the outline sampled 64 times a segment (private `outline`) |
 //! | `nearest_projected_patch`, `patch_separates_ends`, the `whole_slab_fits` lump count | not ported: a piece in several parts is [`EmbossCause::PatchChoice`] (needs `point_closest` over faces and lump splitting, Open) |
-//! | `emboss_cylinder`, `emboss_cylinder_at`, `infer_cylinder_emboss`, `has_cylinder_emboss_wall`, `emboss_impl`, `complete_wall`, `wall_sector`, `meets`, `swept`, `Wrap`, `OnForm`, and `emboss/{chain, flat, strip}` | not ported: the exact wrap, which edits the record (fitted B-spline edges and ruled walls on the wall's form, a developable strip across a tangent plane): Open, [`EmbossCause::ExactWrap`] names it |
+//! | `emboss_cylinder`, `emboss_cylinder_at`, `infer_cylinder_emboss`, `has_cylinder_emboss_wall`, `emboss_impl` and their helpers | the exact wrap, [`wrap`] ([`emboss_cylinder`]): the profiles' prisms bent round the axis and joined in one Boolean; its table names each helper |
+//! | `emboss/{chain, flat, strip}` | not ported: a profile past a partial wall's side is [`EmbossCause::CrossesEdge`] (Open) |
 //!
 //! The faces offset are those `scx_offset` offsets: planes, cylinders, spheres and cones and
 //! the rest it takes; where it refuses, the refusal is [`EmbossCause::Offset`].
@@ -50,6 +51,12 @@ pub const DEPTH: core::ops::RangeInclusive<f64> = 1e-6..=1e6;
 pub const MAX_PROFILES: usize = 4096;
 /// The largest coordinate (mm) of the picked point.
 pub const MAX_COORD: f64 = 1e9;
+pub mod wrap;
+pub use wrap::{
+    CylinderEmboss, MAX_WRAP_PROFILES, emboss_cylinder, has_cylinder_emboss_wall,
+    infer_cylinder_emboss,
+};
+
 /// Samples a segment of a profile's outline is read at for its centroid and box.
 const SAMPLES: usize = 64;
 
@@ -97,8 +104,27 @@ pub enum EmbossCause {
         /// The profile (from 1).
         profile: usize,
     },
-    /// The wrap the pin builds exactly on a cylinder (its fitted record edit) is not built.
-    ExactWrap,
+    /// No cylindrical wall the sketch plane touches clear of its seam (the exact wrap).
+    NoWall,
+    /// Several walls touch the sketch plane and the profiles reach them; a pick names one.
+    AmbiguousWall,
+    /// A partial wall that is not a rectangle in angle and height.
+    WallShape,
+    /// A profile (from 1) reaches the wall's seam, its side or its ends: the pin's strip
+    /// across a tangent plane (`emboss/{chain, flat, strip}`) is not built.
+    CrossesEdge {
+        /// The profile (from 1).
+        profile: usize,
+    },
+    /// The sketch's normal points into the outside wall it touches.
+    Facing,
+    /// On a partial wall, raised material runs into the body or sunk material breaks out.
+    Meets {
+        /// Raised (runs into another part) or sunk (breaks through).
+        raised: bool,
+    },
+    /// The bend of a profile's prism round the axis was refused.
+    Deform(scx_deform::DeformError),
     /// A tool of a profile was not made.
     Make(MakeError),
     /// The offset of the face was refused.
@@ -112,7 +138,8 @@ pub enum EmbossCause {
 impl Caused for EmbossCause {
     fn kind(&self) -> ErrorKind {
         match self {
-            Self::ExactWrap | Self::PatchChoice { .. } => ErrorKind::Unsupported,
+            Self::PatchChoice { .. } | Self::CrossesEdge { .. } => ErrorKind::Unsupported,
+            Self::Deform(e) => wrap::deform_kind(e),
             Self::Make(e) => e.kind(),
             Self::Offset(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -129,7 +156,13 @@ impl Caused for EmbossCause {
             Self::DepthPastRadius => "depth_past_radius",
             Self::NotFitting { .. } => "not_fitting",
             Self::PatchChoice { .. } => "patch_choice",
-            Self::ExactWrap => "exact_wrap",
+            Self::NoWall => "no_wall",
+            Self::AmbiguousWall => "ambiguous_wall",
+            Self::WallShape => "wall_shape",
+            Self::CrossesEdge { .. } => "crosses_edge",
+            Self::Facing => "facing",
+            Self::Meets { .. } => "meets",
+            Self::Deform(_) => "deform",
             Self::Make(e) => e.name(),
             Self::Offset(_) => "offset",
             Self::Boolean(e) => e.name(),
@@ -544,14 +577,4 @@ pub fn emboss(
         return Err(fail(Stage::Boolean, EmbossCause::Misses));
     }
     exit_since(Feature::Emboss, body, done, cx, Contacts::Refused)
-}
-
-/// The exact wrap of profiles on a cylindrical wall, which the pin builds by editing the
-/// record (fitted edges and ruled walls): not built, refused by name.
-///
-/// # Errors
-///
-/// Always [`EmbossCause::ExactWrap`].
-pub fn emboss_cylinder_exact(_body: &Brep, _e: &Emboss<'_>) -> Result<(), EmbossError> {
-    Err(fail(Stage::Make, EmbossCause::ExactWrap))
 }

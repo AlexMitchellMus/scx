@@ -400,6 +400,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-deform",
  "scx-local",
  "scx-make",
  "scx-mass",

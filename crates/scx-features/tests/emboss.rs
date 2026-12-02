@@ -14,10 +14,8 @@
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_features::emboss::{
-    DEPTH, Emboss, EmbossCause, emboss, emboss_anchor, emboss_cylinder_exact,
-};
-use scx_features::{FeatureError, Stage};
+use scx_features::FeatureError;
+use scx_features::emboss::{DEPTH, Emboss, EmbossCause, emboss, emboss_anchor};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -309,10 +307,6 @@ fn bad_parameters_are_refused_by_cause() {
         cause(with_cx(|cx| emboss(&m.body, &deep, cx))),
         EmbossCause::DepthPastRadius
     );
-    assert!(matches!(
-        emboss_cylinder_exact(&body, &base).unwrap_err(),
-        FeatureError::Op { step, cause: EmbossCause::ExactWrap } if step.stage == Stage::Make
-    ));
 }
 
 #[test]
