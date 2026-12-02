@@ -598,7 +598,7 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
             Ok((
                 vec![BlendAsk {
                     edges: vec![*e],
-                    size: Size::Law(law),
+                    size: Size::law(law),
                     section: Section::Circle,
                 }],
                 BlendOptions::default(),

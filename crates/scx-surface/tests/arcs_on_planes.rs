@@ -113,3 +113,38 @@ fn a_semicircle_ending_on_the_plane_meets_it_at_both_ends() {
     assert_eq!(quarter.len(), 1, "{quarter:?}");
     assert!((quarter[0].1 - R).abs() < 1e-9);
 }
+
+/// An arc that starts a hair inside its circle on a plane crossing it there touches the
+/// plane at its start, not at the crossing a little further on: the arc stays within the
+/// tolerance between the two (the thin lens; case 20390-edge-notches, the pin's
+/// `Ellipse::intersect_with_line`, PR1k).
+#[test]
+fn an_arc_starting_a_hair_inside_the_plane_meets_it_at_its_start() {
+    // The plane y = c crosses the circle at t = w; the arc starts `dt` before, short of
+    // the plane by about `R cos(w) dt`, 8e-8 mm, within the 1e-6 mm tolerance.
+    let c = 6.0;
+    let w = fmath::asin(c / R);
+    let dt = 1e-8;
+    let hits = meet(w - dt, PI / 2.0, c);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].0, w - dt, "{hits:?}");
+    assert_eq!(hits[0].3, Contact::Crossing, "{hits:?}");
+}
+
+/// An arc that starts a hair before the top, against a plane a hair inside the top (a lens
+/// thinner than the resolution), touches the plane at its start: there the arc stands nearer
+/// the plane (1e-10) than at its top (4e-10). Against the top's own tangent plane the top is
+/// the nearer, and the touch stays there.
+#[test]
+fn an_arc_starting_a_hair_before_the_top_touches_at_its_start() {
+    let dt = 1e-5;
+    let hits = meet(FRAC_PI_2 - dt, PI, R - 4e-10);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].0, FRAC_PI_2 - dt, "{hits:?}");
+    assert_eq!(hits[0].3, Contact::Tangent, "{hits:?}");
+
+    let hits = meet(FRAC_PI_2 - dt, PI, R);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!((hits[0].0 - FRAC_PI_2).abs() < 1e-9, "{hits:?}");
+    assert_eq!(hits[0].3, Contact::Tangent, "{hits:?}");
+}

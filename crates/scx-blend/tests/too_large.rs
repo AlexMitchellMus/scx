@@ -67,7 +67,7 @@ fn edge_at(body: &Brep, q: [f64; 3]) -> EdgeId {
 fn ask(edges: &[EdgeId], size: &Size, section: Section) -> BlendAsk {
     BlendAsk {
         edges: edges.to_vec(),
-        size: *size,
+        size: size.clone(),
         section,
     }
 }

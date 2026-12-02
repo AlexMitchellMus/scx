@@ -79,7 +79,7 @@ fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
 fn blended(case: &str, b: &Brep, edges: Vec<EdgeId>, size: &Size, section: Section) -> Brep {
     let ask = BlendAsk {
         edges,
-        size: *size,
+        size: size.clone(),
         section,
     };
     with_cx(|cx| blend(b, &[ask], cx))

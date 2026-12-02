@@ -378,7 +378,7 @@ fn follow<K>(
     let mut blend_asks = Vec::with_capacity(carried.len());
     for c in carried {
         let size = match c.route {
-            Route::Reblend => c.size,
+            Route::Reblend => c.size.clone(),
             Route::Exact(Some(r)) => AskSize::Radius(r),
             // The round collapses: the edge stays sharp.
             Route::Exact(None) => continue,

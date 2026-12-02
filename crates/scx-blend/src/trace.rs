@@ -345,7 +345,7 @@ impl Trace {
 pub fn trace(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     budget: &mut Budget,
@@ -354,7 +354,7 @@ pub fn trace(
     traced(
         body,
         chain,
-        &size,
+        size,
         section,
         tolerance,
         &[],
@@ -405,7 +405,7 @@ pub(crate) fn trace_kept(
 pub fn trace_across_seams(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     budget: &mut Budget,
@@ -414,7 +414,7 @@ pub fn trace_across_seams(
     traced(
         body,
         chain,
-        &size,
+        size,
         section,
         tolerance,
         &[],
@@ -478,7 +478,7 @@ pub(crate) fn trace_tried(
 pub fn trace_past(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     past: &[FaceId],
@@ -488,7 +488,7 @@ pub fn trace_past(
     traced_past(
         body,
         chain,
-        &size,
+        size,
         section,
         tolerance,
         past,
@@ -885,7 +885,7 @@ fn run(
     };
     // a law is mapped onto the edge and read at its middle; its reach is judged by the top
     // of its certified range over the edge (the march's run is certified below)
-    let law = match *asked {
+    let law = match asked {
         Size::Law(l) => {
             let ends = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
             Some(l.on(e, [ta, tb], ends).map_err(size_err)?)

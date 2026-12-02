@@ -90,8 +90,8 @@ fn ck1s_shell_states_its_rounding() {
     }
 }
 
-/// Thinner and wider shells: (1e4, 1e-5) at every accuracy, (1e3, 1e-6) at 1e-6 (at finer
-/// accuracies its `mass` is the open `StepControl` of 72 §14.31, before and after).
+/// Thinner and wider shells: (1e4, 1e-5) and (1e3, 1e-6) at every accuracy (the latter's
+/// `mass` stopped at 1e-9 and 1e-12 on its step control before 88 PF38).
 #[test]
 fn thinner_shells_state_their_rounding() {
     let b = shell(1e4, 1e-5);
@@ -101,7 +101,9 @@ fn thinner_shells_state_their_rounding() {
     }
     let b = shell(1e3, 1e-6);
     let want = PI / 4.0 * (2.0 * 1e3 * 1e-6 + 1e-12);
-    holds("shell (1e3, 1e-6)", &b, 1e-6, want, None);
+    for acc in [1e-6, 1e-9, 1e-12] {
+        holds("shell (1e3, 1e-6)", &b, acc, want, None);
+    }
 }
 
 /// Small cubes far from the origin: each face's flux is its distance times its area, the

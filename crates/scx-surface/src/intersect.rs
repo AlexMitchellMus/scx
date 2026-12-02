@@ -49,6 +49,10 @@
 //!   (an exact double root is a turning point of `g`; a near miss or a pair of crossings
 //!   closer than `tol` allows is the same touch at the tolerance);
 //! - a run with one root and no turning point: a [`Contact::Crossing`] at the root;
+//! - either of those placed at the curve's end where the run holds one, a turn only where
+//!   the end is no farther off the surface than the turn (the curve is within `tol` over
+//!   the run, so the end stands for it: an arc starting on a plane a hair inside its
+//!   circle touches at its start);
 //! - a run that is only an end: a crossing at that end (the root lies just past it).
 //!
 //! **The uv** is the foot of the hit's point on the surface in D13's parameters, with no
@@ -405,14 +409,24 @@ fn isolate(
 
 /// The hit a run of near events stands for: the nearest turning point as a tangent, else
 /// the one root as a crossing (the middle one, should rounding leave more), else a lone
-/// end as a crossing.
+/// end as a crossing. One root is placed at the run's end of the curve if it holds one,
+/// a turn where that end is no farther off the surface than the turn.
 fn classify(run: &[Event]) -> Option<(f64, Contact)> {
+    // The curve is within the tolerance over the whole run (its events are all near, and
+    // between two `g` is monotone), so a run holding the curve's end may touch at that end:
+    // an arc that starts on a plane a hair inside its circle touches it at its start, not
+    // at the turn or crossing a little further on (case 20390-edge-notches, the pin's
+    // `Ellipse::intersect_with_line`; the depth rule, research 04 SS4 thin lens). A touch
+    // stays at its turn where the end stands farther off the surface than the turn does: a
+    // line grazing a small sphere whose end is only just within the tolerance.
+    let end = run.iter().find(|e| e.kind == Kind::End);
     let nearest_turn = run
         .iter()
         .filter(|e| e.kind == Kind::Turn)
         .min_by(|a, b| a.distance.total_cmp(&b.distance));
     if let Some(e) = nearest_turn {
-        return Some((e.t, Contact::Tangent));
+        let at = end.filter(|x| x.distance <= e.distance).unwrap_or(e);
+        return Some((at.t, Contact::Tangent));
     }
     let roots: Vec<&Event> = run.iter().filter(|e| e.kind == Kind::Root).collect();
     match roots.len() {
@@ -420,7 +434,9 @@ fn classify(run: &[Event]) -> Option<(f64, Contact)> {
             .iter()
             .find(|e| e.kind == Kind::End)
             .map(|e| (e.t, Contact::Crossing)),
-        1 => roots.first().map(|e| (e.t, Contact::Crossing)),
+        1 => end
+            .or_else(|| roots.first().copied())
+            .map(|e| (e.t, Contact::Crossing)),
         n => roots.get(n / 2).map(|e| (e.t, Contact::Tangent)),
     }
 }

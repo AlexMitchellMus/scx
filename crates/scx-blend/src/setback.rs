@@ -581,8 +581,8 @@ fn join_round(
             face: f0.face,
         }));
     }
-    let r = match ask_of(plan, asks, e).map(|x| x.size) {
-        Some(Size::Radius(r)) if r.mm().is_finite() && r.mm() > 0.0 => r.mm(),
+    let r = match ask_of(plan, asks, e).and_then(|x| x.size.radius()) {
+        Some(r) if r.mm().is_finite() && r.mm() > 0.0 => r.mm(),
         _ => return Err(HoleError::NotCircle { edge: e }),
     };
     Ok(JoinRound {

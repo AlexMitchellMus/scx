@@ -147,7 +147,7 @@ fn axis(body: &Brep) -> Vec<EdgeId> {
 fn ask(edges: Vec<EdgeId>, size: &Size, section: Section) -> [BlendAsk; 1] {
     [BlendAsk {
         edges,
-        size: *size,
+        size: size.clone(),
         section,
     }]
 }

@@ -6,6 +6,8 @@
 //! the kind's origin. Where the plane leans off the axis, `s = |(nx, ny)|`, `e_r` is the
 //! horizontal unit vector along `(nx, ny)` and `e_t = z x e_r`: `e_t` lies in the plane.
 
+use core::f64::consts::TAU;
+
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -236,7 +238,7 @@ pub(super) fn cylinder(
     let (nl, s, e_r, e_t) = lean(&axes, n);
     let nz = nl[2];
     let d = n.dot(p0 - axes.o);
-    let (_, [v0, v1]) = step_bounds(|p| k.to_step(p), se);
+    let ([u0, u1], [v0, v1]) = step_bounds(|p| k.to_step(p), se);
     if apart(d, nz, s, [(v0, r), (v1, r)], tol) {
         return Some(());
     }
@@ -265,7 +267,10 @@ pub(super) fn cylinder(
             if s * (r - dm.abs()) <= tol {
                 // The lines no deeper than the tolerance into the cylinder between them
                 // (or a miss within it): one tangent line at the deepest.
-                let at = add(scale(e_r, r * dm.signum()), scale(Z, vm));
+                let deepest = scale(e_r, dm.signum());
+                let dir = touched_end([u0, u1], deepest, |c| s * (r * c - dm.abs()), tol)
+                    .unwrap_or(deepest);
+                let at = add(scale(dir, r), scale(Z, vm));
                 found.line(axes.point(at), axes.z, Tangent)?;
             } else {
                 for side in [1.0, -1.0] {
@@ -287,6 +292,36 @@ pub(super) fn cylinder(
     let a = n.cross(w) * semi;
     found.conic(axes.point([0.0, 0.0, d / nz]), a, w * r, false, Transversal);
     Some(())
+}
+
+/// The direction, in the axes, of the one end of a wall's sweep `[u0, u1]` along which the
+/// wall touches a plane it is in contact with: where `gap(cos a)` (the plane's offset from
+/// the generator `a` from `deepest`, the tangent line's direction) is within `tol` at one
+/// end of a sweep short of a full turn and not at the other. The plane stays within `tol`
+/// of the wall from the tangent line to that end, so the strip between them is a touch no
+/// deeper than the tolerance (the depth rule, research 04 SS4 thin lens), and the face's own
+/// end is the line it touches along: the tangent line off the face (the pin's
+/// `sweep_end_on_the_lens`, case 20390-edge-notches) or on it a hair inside the end (a sliver of the face
+/// that lies on the plane). `None` otherwise: the tangent line stays.
+fn touched_end(
+    [u0, u1]: [f64; 2],
+    deepest: [f64; 3],
+    gap: impl Fn(f64) -> f64,
+    tol: f64,
+) -> Option<[f64; 3]> {
+    if u1 - u0 >= TAU - 1e-12 {
+        return None;
+    }
+    let ends = [u0, u1].map(|u| {
+        let (sn, cs) = fmath::sin_cos(u);
+        let dir = [cs, sn, 0.0];
+        let c = dir[0] * deepest[0] + dir[1] * deepest[1];
+        (dir, gap(c).abs() <= tol)
+    });
+    match ends {
+        [(dir, true), (_, false)] | [(_, false), (dir, true)] => Some(dir),
+        _ => None,
+    }
 }
 
 /// A cone: an ellipse, a circle, a parabola, a hyperbola's branch, generators or the apex.

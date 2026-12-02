@@ -2451,7 +2451,7 @@ fn rails_of(
     phi: f64,
 ) -> Result<Rails, SetbackError> {
     let size = |cause| SetbackError::Size { edge: e, cause };
-    let Size::Law(law) = ask.size else {
+    let Size::Law(law) = &ask.size else {
         let at = ask
             .size
             .at_wedge(e, faces, phi, ask.section)
