@@ -93,8 +93,16 @@ fn zone_for_size_law() -> Law<(f64,), f64> {
                 None if s == 0.0 => 0.0,
                 None if s.is_infinite() => f64::INFINITY,
                 None => {
-                    let e = (scx_testkit::mp::log10(s.abs()).ok_or("no reference")? / 2.0).floor();
-                    (scx_testkit::mp::pow(10.0, e).ok_or("no reference")? * 1.0e-5).abs()
+                    let a = s.abs();
+                    // `mp` leaves the exact logarithms (powers of ten) and the power 0 to the caller
+                    let l = scx_testkit::mp::log10(a).unwrap_or_else(|| a.log10().round());
+                    let e = (l / 2.0).floor();
+                    let p = if e == 0.0 {
+                        1.0
+                    } else {
+                        scx_testkit::mp::pow(10.0, e).ok_or("no reference")?
+                    };
+                    (p * 1.0e-5).abs()
                 }
             };
             is(got, &want)

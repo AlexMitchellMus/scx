@@ -11,9 +11,10 @@
 use crate::diff;
 use crate::harness::{Bits, Law, List, Out, Tol};
 use crate::holds;
-use scx_num::extent1d::{Extent1d, ExtentPointType};
+use scx_num::extent1d::ExtentPointType;
 
 type I = [f64; 2];
+type Extent1d = scx_num::extent1d::Extent1d;
 type R = [f64; 4];
 type B = [f64; 6];
 type V = [f64; 3];
@@ -388,12 +389,9 @@ fn e2_from_bounds_law() -> Law<(R,), O2> {
         is(&or2(got), &m2(a))
     })
 }
-fn e2_transposed_law() -> Law<(R,), Option<O2>> {
+fn e2_transposed_law() -> Law<(R,), O2> {
     Law::new("x and y exchanged", |&(a,), got| {
-        is(
-            &got.as_ref().map(or2),
-            &m2(a).map(|r| Some([r[1], r[0], r[3], r[2]])),
-        )
+        is(&or2(got), &m2(a).map(|r| [r[1], r[0], r[3], r[2]]))
     })
 }
 type Q2 = (
@@ -437,7 +435,14 @@ fn e2_max_dimension_law() -> Law<(R,), Option<f64>> {
         is(got, &m2(a).map(|_| big(a[0], a[2]).max(big(a[1], a[3]))))
     })
 }
-fn e2_with_intervals_law() -> Law<(R, I), Option<(O2, O2, O2)>> {
+fn e2_with_intervals_law() -> Law<
+    (R, I),
+    Option<(
+        scx_num::extent2d::Extent2d,
+        scx_num::extent2d::Extent2d,
+        scx_num::extent2d::Extent2d,
+    )>,
+> {
     Law::new("the box with an interval replaced", |&(a, i), got| {
         let want = m2(a).zip(model(i[0], i[1])).map(|(r, _)| {
             (

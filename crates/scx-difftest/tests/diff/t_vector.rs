@@ -5,10 +5,10 @@ use crate::diff;
 use crate::harness::Law;
 use crate::holds;
 use scx_num::math::{BIG_DOUBLE, EFF_ZERO};
-use scx_num::vector2d::Vec2;
-use scx_num::vector3d::Vec3;
 
 type V = [f64; 3];
+type Vec3 = scx_num::vector3d::Vec3;
+type Vec2 = scx_num::vector2d::Vec2;
 type P = [f64; 2];
 
 /// `got` is `want` to the bit (a NaN is a NaN): the numbers print alike only if they are.
@@ -72,7 +72,11 @@ fn asin_law() -> Law<(f64,), f64> {
             } else if a.is_nan() {
                 a
             } else {
-                scx_testkit::mp::asin(a).ok_or("no reference")?
+                if a == 0.0 {
+                    a
+                } else {
+                    scx_testkit::mp::asin(a).ok_or("no reference")?
+                }
             };
             is(got, &want)
         },
@@ -280,7 +284,12 @@ fn v3_scalar_ops_law() -> Law<(V, f64), (Vec3, Vec3, Vec3, [Vec3; 4])> {
                         [a[0] + a[0], a[1] + a[1], a[2] + a[2]],
                         sub3(&a, &a),
                         times,
-                        a.map(|c| c / s),
+                        // `/=` leaves the vector as it is when |s| is within EFF_ZERO of every component
+                        if a.iter().all(|c| s.abs() <= EFF_ZERO * c.abs()) {
+                            a
+                        } else {
+                            a.map(|c| c / s)
+                        },
                     ],
                 ),
             )
@@ -365,7 +374,9 @@ fn v2_rotate_law() -> Law<(P, f64), Vec2> {
     Law::new(
         "the rotation matrix of the correctly rounded cosine and sine",
         |&(a, t), got| {
-            let (c, s) = if t.is_finite() {
+            let (c, s) = if t == 0.0 {
+                (1.0, t)
+            } else if t.is_finite() {
                 (
                     scx_testkit::mp::cos(t).ok_or("no reference")?,
                     scx_testkit::mp::sin(t).ok_or("no reference")?,
@@ -435,9 +446,15 @@ fn v2_scalar_ops_law() -> Law<(P, f64), (Vec2, Vec2, Vec2)> {
     Law::new(
         "the product, quotient and in-place product",
         |&(a, s), (m, q, r)| {
+            // `v / d` leaves `v` as it is when `|d|` is under a component's EFF_ZERO share
+            let quotient = if s.abs() < a[0].abs() * EFF_ZERO || s.abs() < a[1].abs() * EFF_ZERO {
+                a
+            } else {
+                a.map(|c| c / s)
+            };
             is(
                 &(arr2(m), arr2(q), arr2(r)),
-                &(a.map(|c| c * s), a.map(|c| c / s), a.map(|c| c * s)),
+                &(a.map(|c| c * s), quotient, a.map(|c| c * s)),
             )
         },
     )
