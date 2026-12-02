@@ -2,8 +2,14 @@
 //! Where a curve meets a NURBS surface: a line, circle, ellipse, parabola or hyperbola
 //! (research 77 §6.3, row RY2) or a NURBS curve (research 80 `BO23g`, lifting 77 Q5).
 //! Certified boxes in `(u, v, t)` over the surface's Bézier patches, through
-//! [`scx_algo::global_solve`] as [`crate::nurbs_invert`] is. Nothing samples a grid.
+//! [`scx_algo::global_solve`] as [`crate::nurbs_invert`] is. Nothing samples a grid; only
+//! the pin's coincidence check samples the curve, to refuse ([`Search::coincident`]).
 //!
+//! - **Coincident.** Before any search, the pin's coincidence check
+//!   ([`Search::coincident`]): a curve it reads as lying on the surface is one the pin drops
+//!   to the surface as a range (`Surface::global_curve_intersect`) instead of searching.
+//!   That drop is not ported, so the call is undecided there, as the pin stops searching
+//!   there, not walked through the floor to [`ALONG_PIECES`] (80 `BO41` as built).
 //! - **Cull.** Each patch's certified hull ([`Surface::hulls`]) grown by `tol` is a box; the
 //!   patches form a balanced tree of them, and a node the curve's slab (a line's `t` range
 //!   through the box, a conic's interval box over its range, a NURBS curve's Bézier pieces'
@@ -38,8 +44,8 @@
 //!   that leaves the surface's extent marks an edge. A curve lying along the patch's edge
 //!   within `tol` stops being cut where `|delta|` plus its feet's reach past the patch is
 //!   within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
-//!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one
-//!   already proved is skipped.
+//!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one already
+//!   proved is skipped.
 //! - **Undecided.** A box whose image is down to `tol` and is neither dropped, proved nor
 //!   grazing-proved ends the call with [`SurfaceError::Undecided`] at its `t`: the caller
 //!   reads it as unclean (a ray tries its next direction), never as an empty answer. A ray
@@ -90,7 +96,8 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use crate::error::SurfaceError;
 use crate::hull::Hulls;
 use crate::intersect::{Contact, CurveSurfaceHit};
-use crate::surface::Surface;
+use crate::nurbs_invert;
+use crate::surface::{Surface, nurbs_normal};
 
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
 const FLOOR_TOLS: f64 = 1.0;
@@ -159,6 +166,9 @@ pub(crate) fn intersect(
     let Some(mut search) = Search::new(c, ce, n, &hulls, clip, tol, stop) else {
         return Ok(Vec::new());
     };
+    if search.coincident(budget)? {
+        return Err(SurfaceError::Undecided { t: ce.mid() });
+    }
     search.run(budget).map_err(SurfaceError::from)?;
     search.answer(budget).map_err(SurfaceError::from)
 }
@@ -1287,6 +1297,106 @@ impl<'a> Search<'a> {
             stack.push((lo, sub));
         }
         Ok(())
+    }
+
+    /// Whether the curve lies on the patch as the pin reads it before any search
+    /// (`Surface::simple_coincidence_checker`, partial coincidence allowed, as
+    /// `Surface::global_curve_intersect` calls it): the middle of the range dropped to the
+    /// surface by the global foot, then `degree + 5` pairs of points stepping out from it to
+    /// both ends, each dropped by Newton from the last foot on its side. A point is coincident
+    /// when its foot is within `tol` and the curve's tangent is within about one degree of
+    /// the surface there (`|t . n| < 0.017`); a fourth hit ends the sampling. The curve is
+    /// coincident when its hits span more than one parameter and are not only the range's
+    /// ends. Asked once per call, before the search, as the pin asks it; the feet are charged
+    /// to `budget`.
+    fn coincident(&self, budget: &mut Budget) -> Result<bool, Halt> {
+        let ce = self.ce;
+        let degree = match self.c {
+            Curve::Line(_) => 1,
+            Curve::Nurbs(n) => n.degree(),
+            _ => 2,
+        };
+        let halt = |e: SurfaceError| match e {
+            SurfaceError::Exhausted(x) => Err(Halt::Exhausted(x)),
+            SurfaceError::Stopped => Err(Halt::Stopped),
+            _ => Ok(None),
+        };
+        let mid = ce.mid();
+        let [cu, cv] = self.clip;
+        let Some(domain) = Extent2d::from_bounds(cu.lo, cv.lo, cu.hi, cv.hi) else {
+            return Ok(false);
+        };
+        let first = match nurbs_invert::invert(
+            self.n,
+            self.c.point(mid),
+            None,
+            Some(&domain),
+            budget,
+            self.stop,
+        ) {
+            Ok(inv) => {
+                let f = inv.into_foot();
+                Some((f.at, f.distance))
+            }
+            Err(e) => halt(e)?,
+        };
+        let Some((mid_uv, mid_d)) = first else {
+            return Ok(false);
+        };
+        let hit = |t: f64, uv: Point2, d: f64| -> bool {
+            let inside = domain.contains_point(uv, 0.0);
+            let n = nurbs_normal(self.n, uv, [Approach::Above; 2]);
+            let dir = self.c.tangent_dir(t, Approach::Above);
+            inside
+                && d <= self.tol
+                && matches!((n, dir), (Some(n), Some(dir)) if dir.dot(*n).abs() < 0.017)
+        };
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut hits = 0u32;
+        let mut ends_only = true;
+        if hit(mid, mid_uv, mid_d) {
+            (lo, hi) = (mid, mid);
+            hits += 1;
+            ends_only = false;
+        }
+        let mut guess = [mid_uv, mid_uv];
+        let count = degree + 5;
+        'sample: for i in 0..count {
+            let frac = ((i + 1) as f64 / count as f64) / 2.0;
+            let fracs = if i == count - 1 {
+                [0.0, 1.0]
+            } else {
+                [0.5 - frac, 0.5 + frac]
+            };
+            for (g, frac) in guess.iter_mut().zip(fracs) {
+                let t = ce.min() + (ce.max() - ce.min()) * frac;
+                let foot = match nurbs_invert::local_foot(
+                    self.n,
+                    self.c.point(t),
+                    *g,
+                    budget,
+                    self.stop,
+                ) {
+                    Ok(f) => f,
+                    Err(e) => halt(e)?,
+                };
+                let Some((uv, d)) = foot else { continue };
+                if !hit(t, uv, d) {
+                    continue;
+                }
+                if t != ce.min() && t != ce.max() {
+                    ends_only = false;
+                }
+                lo = lo.min(t);
+                hi = hi.max(t);
+                *g = uv;
+                hits += 1;
+                if hits > 3 {
+                    break 'sample;
+                }
+            }
+        }
+        Ok(hi > lo && !ends_only)
     }
 
     /// Whether the curve over a piece whose feet lie in `k`, with `delta` enclosed, is within

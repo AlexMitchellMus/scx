@@ -790,8 +790,9 @@ fn screw_of_a_profile_beside_and_across_the_axis() {
 
 /// A round wire coiled six turns (pitch 1.5, radius 3, wire radius 0.5) ending tangent to a
 /// shaft's end face, or centred on it, then cut from the shaft: the wire builds (Pappus). The
-/// tangent wire touches both end faces at a point, a contact whose vertex imprint does not make,
-/// so that cut is refused by name. The centred one cuts through the top face. What is left of
+/// tangent wire touches both end faces at a point, built as the pin builds a curved NURBS edge's
+/// touch (80 `BO41` as built): the wire lies wholly inside, so what is left is the shaft less
+/// the wire. The centred one cuts through the top face. What is left of
 /// the shaft is then the shaft less the wire less the wire's part above the face: at turn angle
 /// `a` before the end, the wire's section stands `c = 1.5 a / 2pi` below the face, and the part
 /// of it above has centroid radius 3, so by Pappus that part is
@@ -822,7 +823,7 @@ fn coiled_wire_cut_from_a_shaft_end() {
         truth(&Ok(tube.clone()), want, 1e-9);
         let cut = run(&shaft, &tube, BooleanOp::Subtract);
         if yc0 == -9.5 {
-            refused(&cut, "Nurbs");
+            truth(&cut, 160.0 * PI - want, 1e-9);
         } else {
             truth(&cut, 160.0 * PI - want + PI / 3.0, 1e-9);
             let b = cut.as_ref().unwrap_or_else(|e| panic!("refused: {e}"));

@@ -15553,3 +15553,70 @@ Every other record changed its header only. No pin answer got worse against trut
 **QK14/QK17 coupling.** After QK14 only the recorder (`scx-pin-record`) and the bench link the pin, so the dependency and `PIN` moves sit in those two manifests, their build scripts and the difftest's `PIN`. The four difftest files that read case inputs at run time (`t_booleans`, `t_fillets`, `t_slice7`, `t_p21`) and the recorder's corpus tests keep main's paths: QK17 copies those inputs into scx behind one shared path constant with a re-sync step, and later batches run that re-sync before re-recording, so inputs and records come from one pin.
 
 **Open.** Port the pin's `trim_at_creases` for `12342-round-wall-and-ledge-edges-r5-refused#0` (Sampled, parity first). Measure the cylinder-along-box join (#22437) and the `union_all` pruning (#22471/#23028) in scx. Batches PM1-2 to PM1-7 (private triage).
+
+## BO41 as built (12-02)
+
+**What.** The 16 t_booleans rows the pin builds and scx refused at the `nurbs` stage (main e9aab29f, `awk '$2!~/^built/ && /pin=built/ && $3=="nurbs"' booleans_count.txt`). A 30-minute spike classified each row by the typed cause it stops on, with uncommitted side-channel probes (eprintln tags at every `BooleanUnsupported::Nurbs` site, `of_surface` caller and nurbs_hits `Undecided` site; none committed). One of the pin's methods is ported as `Basis::Sampled { owed: Owed::NurbsEdgeFoot }` in `scx-boolean/src/contact.rs`:
+- `contact::ef`, tangent touch: a curved NURBS edge (degree > 1) touching a face is built as the pin builds any curve's tangent hit, a touching contact (`tangent` set), owing `NurbsEdgeFoot` on the touching edge, instead of the BO23h refusal at the edge.
+`Contact::sampled` becomes one slot per side (`[Option<EdgeId>; 2]`), since a tangent edge-face contact can owe on one side while its rim foot owes on the other; `Contact::feet` lists them for `FaceFace::feet`.
+- `contact::ve` (a vertex on a curved NURBS edge read through the edge's foot, the pin's `drop_point`) was ported too, then taken back out: it moved no row (13462#16, 1391 and 3936 each stop at the next site instead), and it made 3936 61 times the work on the way to the same refusal. It is still refused at `EdgeFoot::certified`. The rest of BO23k's carry (imprint's `record_sampled`, `FaceFace::after_feet`) is unchanged, so a stage 5-7 defect after such a contact is still refused `Unsupported::Nurbs` at the edge.
+
+**Spike: what stops the 16 rows (main e9aab29f, each row alone).**
+
+| Cause | Rows | After BO41 |
+|---|---|---|
+| none: already builds alone (stale count rows) | 06-threads 017, 023, 027, 028 | already built on main by the time of the merge; unchanged |
+| `contact::ef` tangent touch | 561, 04/012, 4092, 4305, 4829 | 561 `built truth+pin` (V 6111.857894892, the pin's); 012, 4092, 4305 `unsupported ssi_pair` (the next site, a named refusal); 4829 next site nurbs_hits, refused at the pin's coincidence check (stays `nurbs`, below) |
+| `contact::ve` foot | 13462#16, 1391, 3936 | unchanged (refused at `ve`); with the port measured, each reached the next site, a nurbs_hits `Undecided` or `ALONG_PIECES`, and stayed `nurbs` |
+| nurbs_hits `Undecided`, box at the floor (`search_range`) | 1140 ×2, (13462#16, 1391 past `ve`) | unchanged, see the floor finding below |
+| nurbs_hits `ALONG_PIECES` (`feet`) | (3936 past `ve`), (4829 after the touch) | 4829: refused before the search, where the pin stops searching (below) |
+| imprint error path | 4726 (`Defect(Trace)` on a traced cut), 968-90deg (`Defect(Loops)` at the rim) | unchanged; 4726 is the loose traced refit BO40b is changing |
+
+**The floor finding (not landed).** At each of the four floor boxes, a side-channel probe read the box: `g = (S_u x S_v) . C'` holds 0 (graze or a degenerate patch corner); the box sits at the curve's end and the patch's edge (u = 1.0, v = 0.25, u near 0, t = 0); the Newton foot exists, at 1e-11 to 1e-14 from the curve against a tolerance of 1e-5; foot boxes were found but neither proved unique nor tight. So the curve truly ends on the surface at a patch edge. The pin's `CsiGlobalSolver::local_solve_branch` (surface p9.rs) never refuses as undecided: it takes a local Newton solve from the leaf's middle and keeps it when within `tolerance_3d`. A port of that reading (a `Floor::Sample` mode of `nurbs_hits::intersect`, a new `Owed::CurveEndOnPatch` with record tag 9, carried through `FaceFace::feet` into `record_sampled` with its kind) was built and measured, then removed:
+- reading every floor box: 13462#16 and 1391 turned `failed exhausted` (worse than `unsupported`). After the end box, the search went on down a grazing stretch, reading it floor box by floor box.
+- reading only a box at an end of an open curve's range, with its whole `(u, v)` slice marked decided: no row moved (all four still `unsupported nurbs`, at a later box inside the range).
+Neither builds a row, so nothing lands ("no infrastructure nothing calls"). The patch is kept off-repo for the next builder. What the rows need is the pin's reading of a grazing interior stretch: the leaf-pair Newton plus `nearby_intersection`'s at most six extra guesses, read as a tangent run in `answer`, not point by point.
+
+**4829: where the pin stops.** With the touch built, 4829's next site is a closed circle (range 0..2 pi) lying on the v = 1 edge of a fillet patch. scx's patch search cut it into pieces at the floor along that edge and walked them to `ALONG_PIECES` (1<<15), 26 times main's work. The pin never searches there: `Surface::global_curve_intersect` (surface p8.rs), after its line case, asks `simple_coincidence_checker` with partial coincidence allowed. That check reads the curve as lying on the surface, and the pin drops it to the surface as a range (`drop_and_trim_curve_in_context`) with no tree solve. That check is ported as `nurbs_hits::Search::coincident`, asked once per call after the cull and before the search, as the pin asks it:
+- the middle of the range dropped by the global foot (`nurbs_invert::invert` over the clip);
+- then `degree + 5` pairs stepping out to both ends (the last pair the range's ends), each dropped by Newton (`local_foot`) from the last foot on its side;
+- a point is coincident at foot distance within `tol` and `|t . n| < 0.017` (the curve's tangent within about one degree of the surface);
+- a fourth hit ends the sampling; coincident when the hits span a parameter range and are not only the ends.
+The drop the pin does next is not ported (a range answer through imprint is a new owed path), so a coincident call is `Undecided` there, at the point where the pin stops searching. The cap is not lowered and stays as the guard for walks that are not coincident. 4829 is refused 112k search steps earlier and costs main's work (below).
+
+**Decision (proposed ruling): the tangent touch reuses `Owed::NurbsEdgeFoot`.**
+- For: the proof owed is the same one BO23k named, that imprint's topology at a point read on a curved NURBS edge is right. The touch is such a point (the pin's touching contact), and one kind keeps the ledger's queue by proof, not by caller.
+- Against: the touch's point comes from the patch search (`nurbs_hits` tangent), not `edge_foot`, so the kind's name says "foot" where no foot search ran.
+- Adversarial check: the ledger counts each kind's sites. A certifier for `NurbsEdgeFoot` must prove the contact's topology, which covers the touch whatever placed the point, so no certification is missed. If the touch's certificate turns out different (a tangency order rather than a topology), split it then.
+
+**Decision: degree > 1 only, as BO23h's refusal was.** A degree-1 NURBS edge is a polyline, whose tangent hits the main path already builds; the refusal it replaces never covered it.
+
+**Work counts (instructions:u, filtered t_booleans, taskset one core, main 6457b749 vs bo41 95421be1).**
+
+| Row | main | bo41 | Change | Outcome |
+|---|---|---|---|---|
+| 561 | 1.142e9 | 1.994e9 | +75% | unsupported nurbs → built truth+pin |
+| 012 | 3.886e9 | 4.686e9 | +21% | nurbs → ssi_pair |
+| 4092 | 3.972e9 | 4.828e9 | +22% | nurbs → ssi_pair |
+| 4305 | 1.827e9 | 1.996e9 | +9% | nurbs → ssi_pair |
+| 4829 | 3.077e9 | 3.095e9 | +0.6% | nurbs → nurbs (coincidence check; 80.0e9 before it) |
+| 13462 | 1.820e9 | 1.875e9 | +3% | built sampled, unchanged |
+| 1391 | 0.817e9 | 0.816e9 | 0% | unchanged |
+| 3936 | 0.793e9 | 0.792e9 | 0% | unchanged (61 times with the `ve` port, hence its removal) |
+| 1753 | 13.593e9 | 13.592e9 | 0% | built, unchanged |
+| 06-threads 017 / 023 / 027 / 028 | 16.41 / 33.62 / 16.60 / 14.64 e9 | 16.47 / 33.71 / 16.64 / 14.69 e9 | +0.3% | built, unchanged |
+
+The added work on rows that move is the stage after the touch (they now reach `ssi_pair` or build). The +3% on 13462 and +0.3% on the threads rows is the coincidence check, one global foot and up to 2(degree + 5) Newton feet per NURBS curve-surface call, which the pin also pays.
+
+**Checks.** `cargo fmt`; clippy `-D warnings` on scx-boolean and scx-offset (all targets); clippy `-D warnings` on scx-surface; full unfiltered nextest of scx-boolean, scx-offset and scx-difftest: 1293 run, 1293 passed, 19 skipped; unfiltered t_booleans bless on the merge with main (561, 012, 4092, 4305 move as above, nothing worse); `cargo xtask sampled-ledger` and `xtask lint` clean.
+
+**Tests.** One test changed, on purpose: `scx-offset` `ec1_probe::coiled_wire_cut_from_a_shaft_end` pinned the refusal of the coil tangent to the shaft's end face. That cut now builds, and the test checks it against the closed form `160 pi - 9 pi^2` (shaft less wire) to 1e-9, valid solid. No test removed. The count rows that moved are the blessed outcomes above.
+
+**Open.**
+- 13462#16, 1391, 3936: the `ve` foot, once the sites past it are ported (it was measured above: it moves no row alone).
+- 4829: port the pin's drop of a coincident curve (`drop_and_trim_curve_in_context`) as a range answer owed through imprint; then 4829 goes on past the check.
+- 1140 ×2, 13462#16, 1391: the floor port above, done as the pin reads a graze (a tangent run from the leaf Newton and `nearby_intersection`, `Owed::CurveEndOnPatch` or a graze kind). The end-only version is not enough.
+- 3936: `ALONG_PIECES` in `feet` past the `ve` foot (measured only with the `ve` port). Check whether the pin's coincidence check reads that curve too.
+- 012, 4092, 4305: now `ssi_pair`, a surface-surface pair the SSI does not build (outside this row).
+- 4726: BO40b's traced refit. 968-90deg: `Defect(Loops)` at the rim after `imprint_loops`.
+- Certification of the touch: a tangency-order certificate at the touching point (the curve's second-order contact with the face proved within reach), then the imprint topology as for `NurbsEdgeFoot`.
