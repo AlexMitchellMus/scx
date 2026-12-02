@@ -1549,10 +1549,10 @@ fn horn_torus_face(
     let z = unit(axis);
     let x = unit(sub3(ref_dir, scale(z, dot(ref_dir, z))));
     let y = cross(z, x);
-    let (su, cu) = meridian.sin_cos();
+    let (su, cu) = fmath::sin_cos(meridian);
     let radial = plus(scale(x, cu), scale(y, su));
     let tangent = cross(z, radial);
-    let (sw, cw) = parallel.unwrap_or(start).sin_cos();
+    let (sw, cw) = fmath::sin_cos(parallel.unwrap_or(start));
     let at = plus(
         origin,
         plus(scale(radial, r * (1.0 + cw)), scale(z, r * sw)),
@@ -1593,7 +1593,7 @@ fn horn_torus_is_its_closed_form(w: W, face: u64, uncertainty: f64, r: f64, labe
         .unwrap_or_else(|e| panic!("{label}: {e} ({})", e.name()));
     assert!(s.findings.list.is_empty(), "{label}: {:?}", s.findings.list);
     assert_eq!(counts(&s)[0], 2, "{label}: {:?}", counts(&s));
-    let (v, a) = (2.0 * PI * PI * r.powi(3), 4.0 * PI * PI * r * r);
+    let (v, a) = (2.0 * PI * PI * r * r * r, 4.0 * PI * PI * r * r);
     assert!(
         (vol(&s) - v).abs() <= 1e-7 * v,
         "{label}: volume {} vs {v}",
@@ -1709,7 +1709,7 @@ fn a_full_horn_torus_void_in_a_cube_takes_its_closed_form() {
     let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.T.)"));
     let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
     let s = built(&w.file(&[solid]));
-    let want = 40.0f64.powi(3) - 2.0 * PI * PI * 125.0;
+    let want = 40.0 * 40.0 * 40.0 - 2.0 * PI * PI * 125.0;
     assert!(
         (vol(&s) - want).abs() <= 1e-7 * want,
         "{} vs {want}",

@@ -98,7 +98,7 @@ fn a_domed_cylinder_cut_by_two_rods_keeps_its_closed_form() {
     .unwrap()
     .body;
     let joined = run(&body, &ball, BooleanOp::Union);
-    let mut want = PI * 600.0 * 600.0 * 2400.0 + 2.0 / 3.0 * PI * 120.0f64.powi(3);
+    let mut want = PI * 600.0 * 600.0 * 2400.0 + 2.0 / 3.0 * PI * 120.0 * 120.0 * 120.0;
     valid("joined", &joined);
     assert_eq!(solids(&joined), 1);
     let v = volume(&joined);

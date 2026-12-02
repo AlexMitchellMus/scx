@@ -699,8 +699,8 @@ fn deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side() {
     close(vol(&pocketed), pocket_plate_volume());
     let round = pocket_round(&pocketed, 3.0, 17.0);
     let width = |x: f64| {
-        let top = (15.0 + (25.0 - (x - 5.0).powi(2)).max(0.0).sqrt()).min(19.0);
-        (top - 17.0 - (4.0 - (x - 3.0).powi(2)).max(0.0).sqrt()).max(0.0)
+        let top = (15.0 + (25.0 - (x - 5.0) * (x - 5.0)).max(0.0).sqrt()).min(19.0);
+        (top - 17.0 - (4.0 - (x - 3.0) * (x - 3.0)).max(0.0).sqrt()).max(0.0)
     };
     let n = 1_000_000;
     let h = 2.0 / f64::from(n);
