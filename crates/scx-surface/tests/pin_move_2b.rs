@@ -101,7 +101,9 @@ fn a_circle_trim_on_a_bilinear_cap_has_a_tight_gap_bound() {
         [0.0, 0.0],
     ];
     let kv = || KnotVector::new(2, knots.clone()).unwrap();
-    let c = Curve::Nurbs(Arc::new(NurbsCurve::from_homogeneous(kv(), c3, w.clone()).unwrap()));
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::from_homogeneous(kv(), c3, w.clone()).unwrap(),
+    ));
     let p = Curve2::Nurbs(Arc::new(NurbsCurve::from_homogeneous(kv(), c2, w).unwrap()));
     let end = 30.61467458920718;
     let mut ranges = vec![(0.0, end)];
@@ -109,33 +111,69 @@ fn a_circle_trim_on_a_bilinear_cap_has_a_tight_gap_bound() {
     for (a, b) in ranges {
         let truth = sampled(&s, &p, &c, a, b);
         let mut budget = Budget::new(1_000_000);
-        let got = pcurve_edge_gap(&s, &p, &c, &over(a, b), Aim::Width(1e-7), &mut budget, &Stop::new())
-            .unwrap();
-        assert!(got.lower() <= truth + 1e-12, "[{a}, {b}]: {got:?} under sampled {truth:e}");
-        assert!(got.upper() >= truth, "[{a}, {b}]: {got:?} under sampled {truth:e}");
-        assert!(got.upper() <= truth.max(1e-7) + 2e-7, "[{a}, {b}]: {got:?} against {truth:e}");
+        let got = pcurve_edge_gap(
+            &s,
+            &p,
+            &c,
+            &over(a, b),
+            Aim::Width(1e-7),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            got.lower() <= truth + 1e-12,
+            "[{a}, {b}]: {got:?} under sampled {truth:e}"
+        );
+        assert!(
+            got.upper() >= truth,
+            "[{a}, {b}]: {got:?} under sampled {truth:e}"
+        );
+        assert!(
+            got.upper() <= truth.max(1e-7) + 2e-7,
+            "[{a}, {b}]: {got:?} against {truth:e}"
+        );
     }
 }
 
 /// #21512 (pin `cone_net_offset`): an axial line on a full-turn cylinder r12.5 halfway round
 /// from its seam, its edge stood off radially by `e`. A cylinder here is its closed form, not
-/// a net, so the bracket holds `e` with no seam tear or net residual added.
+/// a net (its `u` is arc length, `12.5 * angle`), so the bracket holds `e` with no seam tear or net residual added.
 #[test]
 fn an_axial_trim_away_from_the_seam_on_a_cylinder_holds_its_offset() {
-    let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0))
-        .unwrap();
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
     let s = Surface::Cylinder(Cylinder::new(f, Length::from_mm(12.5), Sense::Forward).unwrap());
     for (angle, e) in [(PI, 0.0), (PI, 1e-6), (PI, 3e-4), (2.0 * PI - 1e-3, 1e-6)] {
-        let p = Curve2::Line(Line2::new(Point2::new(angle, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+        let p =
+            Curve2::Line(Line2::new(Point2::new(12.5 * angle, 0.0), Vec2::new(0.0, 1.0)).unwrap());
         let r = 12.5 + e;
         let c = Curve::Line(
-            Line::new(Point3::new(r * angle.cos(), r * angle.sin(), 0.0), Vec3::new(0.0, 0.0, 1.0))
-                .unwrap(),
+            Line::new(
+                Point3::new(r * angle.cos(), r * angle.sin(), 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
         );
         let mut budget = Budget::new(1_000_000);
-        let got = pcurve_edge_gap(&s, &p, &c, &over(0.0, 40.0), Aim::Width(1e-9), &mut budget, &Stop::new())
-            .unwrap();
-        assert!(got.lower() <= e + 1e-12 && got.upper() >= e - 1e-12, "{angle} {e}: {got:?}");
+        let got = pcurve_edge_gap(
+            &s,
+            &p,
+            &c,
+            &over(0.0, 40.0),
+            Aim::Width(1e-9),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            got.lower() <= e + 1e-12 && got.upper() >= e - 1e-12,
+            "{angle} {e}: {got:?}"
+        );
         assert!(got.upper() <= e + 2e-9, "{angle} {e}: {got:?}");
     }
 }

@@ -1553,7 +1553,10 @@ fn horn_torus_face(
     let radial = plus(scale(x, cu), scale(y, su));
     let tangent = cross(z, radial);
     let (sw, cw) = parallel.unwrap_or(start).sin_cos();
-    let at = plus(origin, plus(scale(radial, r * (1.0 + cw)), scale(z, r * sw)));
+    let at = plus(
+        origin,
+        plus(scale(radial, r * (1.0 + cw)), scale(z, r * sw)),
+    );
     let v = w.vertex(at);
     let m_ref = plus(scale(radial, cw), scale(z, sw));
     let mc = w.circle(plus(origin, scale(radial, r)), neg(tangent), m_ref, r);
@@ -1591,7 +1594,11 @@ fn horn_torus_is_its_closed_form(w: W, face: u64, uncertainty: f64, r: f64, labe
     assert!(s.findings.list.is_empty(), "{label}: {:?}", s.findings.list);
     assert_eq!(counts(&s)[0], 2, "{label}: {:?}", counts(&s));
     let (v, a) = (2.0 * PI * PI * r.powi(3), 4.0 * PI * PI * r * r);
-    assert!((vol(&s) - v).abs() <= 1e-7 * v, "{label}: volume {} vs {v}", vol(&s));
+    assert!(
+        (vol(&s) - v).abs() <= 1e-7 * v,
+        "{label}: volume {} vs {v}",
+        vol(&s)
+    );
     assert!(
         (sheet_area(&s) - a).abs() <= 1e-7 * a,
         "{label}: area {} vs {a}",
@@ -1601,24 +1608,57 @@ fn horn_torus_is_its_closed_form(w: W, face: u64, uncertainty: f64, r: f64, labe
 
 /// Pin #23153 (#21218): a full horn torus, one face bounded by a meridian and a parallel
 /// seam, imports as one solid of the closed form's volume and area, in every frame, at any
-/// meridian and parallel, and written as a `DEGENERATE_TOROIDAL_SURFACE`.
+/// meridian and parallel, written as a `DEGENERATE_TOROIDAL_SURFACE` (outer part).
 #[test]
 fn a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form() {
     let z = [0.0, 0.0, 1.0];
     let x = [1.0, 0.0, 0.0];
     let cases = [
-        ("origin, uncertainty 2e-5", [0.0; 3], z, x, 0.0, 0.0, false, 2e-5),
-        ("tilted off the origin", [17.3, -9.4, 5.2], [1.0, 2.0, 3.0], [2.0, -1.0, 0.0], 0.0, 0.0, false, 1e-7),
-        ("meridian off the reference", [0.0; 3], z, x, 0.7, 0.0, false, 1e-7),
-        ("parallel at the top", [0.0; 3], z, x, 0.0, PI / 2.0, false, 1e-7),
-        ("parallel near the pinch", [0.0; 3], z, x, 0.7, 3.0, false, 1e-7),
-        ("degenerate surface", [0.0; 3], z, x, 0.0, 0.0, true, 2e-5),
+        ("origin, uncertainty 2e-5", [0.0; 3], z, x, 0.0, 0.0, 2e-5),
+        (
+            "tilted off the origin",
+            [17.3, -9.4, 5.2],
+            [1.0, 2.0, 3.0],
+            [2.0, -1.0, 0.0],
+            0.0,
+            0.0,
+            1e-7,
+        ),
+        ("meridian off the reference", [0.0; 3], z, x, 0.7, 0.0, 1e-7),
+        ("parallel at the top", [0.0; 3], z, x, 0.0, PI / 2.0, 1e-7),
+        ("parallel near the pinch", [0.0; 3], z, x, 0.7, 3.0, 1e-7),
     ];
-    for (label, o, axis, rd, lon, par, degen, tol) in cases {
+    for (label, o, axis, rd, lon, par, tol) in cases {
         let mut w = W::default();
-        let f = horn_torus_face(&mut w, o, axis, rd, 5.0, lon, Some(par), 0.0, degen, true);
+        let f = horn_torus_face(&mut w, o, axis, rd, 5.0, lon, Some(par), 0.0, true, true);
         horn_torus_is_its_closed_form(w, f, tol, 5.0, label);
     }
+}
+
+/// Pin #23153 wrote the horn torus as a plain `TOROIDAL_SURFACE` of equal radii too; scx
+/// refuses that surface as self-intersecting by design (`geom_truth`'s horn-or-spindle test)
+/// and reads the horn only from `DEGENERATE_TOROIDAL_SURFACE`, outer part.
+#[test]
+fn a_full_horn_torus_written_as_a_plain_toroidal_surface_is_refused() {
+    let mut w = W::default();
+    let f = horn_torus_face(
+        &mut w,
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        5.0,
+        0.0,
+        Some(0.0),
+        0.0,
+        false,
+        true,
+    );
+    let shell = closed_shell(&mut w, &[f]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let e = try_built(&w.file_in(&[solid], 1e-7, false))
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(e.name(), "step_bad_geometry", "{e}");
 }
 
 /// Pin #23153: a full horn torus bounded by its meridian slit alone, starting at the outer
@@ -1627,7 +1667,18 @@ fn a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form() {
 fn a_full_horn_torus_with_its_meridian_slit_alone_is_its_closed_form() {
     for (label, start) in [("equator", 0.0), ("off the grid", 0.3), ("pinch pole", PI)] {
         let mut w = W::default();
-        let f = horn_torus_face(&mut w, [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0, 0.4, None, start, false, true);
+        let f = horn_torus_face(
+            &mut w,
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            5.0,
+            0.4,
+            None,
+            start,
+            true,
+            true,
+        );
         horn_torus_is_its_closed_form(w, f, 1e-7, 5.0, label);
     }
 }
@@ -1639,11 +1690,26 @@ fn a_full_horn_torus_void_in_a_cube_takes_its_closed_form() {
     let none = &mut |_: &mut W, _: f64| Vec::new();
     let outer = box_faces(&mut w, [-20.0; 3], [20.0; 3], BoxStyle::default(), none);
     let outer = closed_shell(&mut w, &outer);
-    let f = horn_torus_face(&mut w, [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0, 0.0, Some(0.0), 0.0, false, false);
+    let f = horn_torus_face(
+        &mut w,
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        5.0,
+        0.0,
+        Some(0.0),
+        0.0,
+        true,
+        false,
+    );
     let inner = closed_shell(&mut w, &[f]);
     let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.T.)"));
     let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
     let s = built(&w.file(&[solid]));
     let want = 40.0f64.powi(3) - 2.0 * PI * PI * 125.0;
-    assert!((vol(&s) - want).abs() <= 1e-7 * want, "{} vs {want}", vol(&s));
+    assert!(
+        (vol(&s) - want).abs() <= 1e-7 * want,
+        "{} vs {want}",
+        vol(&s)
+    );
 }

@@ -1109,11 +1109,13 @@ fn rank_of(text: &str) -> u8 {
 }
 
 /// The traced operands of pin #22878 (`issue_17118`): a grooved target with rounds and ten
-/// wedges cut over it, as the pin recorded them.
+/// wedges cut over it, as the pin recorded them, opened with the heal (the target's recorded
+/// pcurves sit up to 2.6e-5 off their edges, over the build's 1e-5).
 fn wedge_operands() -> (Brep, Vec<Brep>) {
     let doc = Document::default();
     let gz = std::fs::File::open(
-        super::pin_cases::ops_data().join("issue_17118_wedge_cut_over_groove_rounds.bodies.json.gz"),
+        super::pin_cases::ops_data()
+            .join("issue_17118_wedge_cut_over_groove_rounds.bodies.json.gz"),
     )
     .unwrap();
     let mut text = String::new();
@@ -1121,10 +1123,17 @@ fn wedge_operands() -> (Brep, Vec<Brep>) {
         .read_to_string(&mut text)
         .unwrap();
     let all: serde_json::Map<String, Json> = serde_json::from_str(&text).unwrap();
-    let target = open(&all["target"], &doc).unwrap();
-    let wedges = (0..10)
-        .map(|i| open(&all[&format!("wedge{i}")], &doc).unwrap_or_else(|e| panic!("wedge{i}: {e}")))
-        .collect();
+    let healed = |key: &str| -> Brep {
+        let r = scx_import_sc::record::Brep::from_value(&tree(&all[key]).unwrap()).unwrap();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_import_sc::open(&r, scx_import_sc::Trust::Heal, &mut cx)
+            .unwrap_or_else(|e| panic!("{key}: {e:?}"))
+            .body
+    };
+    let target = healed("target");
+    let wedges = (0..10).map(|i| healed(&format!("wedge{i}"))).collect();
     (target, wedges)
 }
 
