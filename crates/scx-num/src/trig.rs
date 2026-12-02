@@ -89,6 +89,15 @@ pub trait Ranged: Ring + Neg<Output = Self> {
     /// squares of its points (from zero when it holds zero).
     #[must_use]
     fn sqr(self) -> Self;
+
+    /// `x` itself where the ring holds an interval as one value ([`Ivl`]); `None` for every
+    /// other ring (the default). A routine that encloses in [`Ivl`] from a cache hands its
+    /// result back through it, and takes its own arithmetic over the ring otherwise.
+    #[must_use]
+    fn from_ivl(x: Ivl) -> Option<Self> {
+        let _ = x;
+        None
+    }
 }
 
 impl Ranged for f64 {
@@ -138,6 +147,10 @@ impl Ranged for Ivl {
     #[inline]
     fn undefined() -> Self {
         Ivl::whole()
+    }
+    #[inline]
+    fn from_ivl(x: Ivl) -> Option<Self> {
+        Some(x)
     }
     #[inline]
     fn gap(_right: Self, _left: Self, high: f64, low: f64) -> Self {

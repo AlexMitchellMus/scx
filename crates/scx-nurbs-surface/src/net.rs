@@ -130,7 +130,11 @@ impl<P> Net<P> {
     {
         let mut points = Vec::with_capacity(self.points.len());
         for j in 0..self.cols {
-            points.extend(self.points.iter().skip(j).step_by(self.cols).cloned());
+            for row in self.points.chunks_exact(self.cols) {
+                if let Some(p) = row.get(j) {
+                    points.push(p.clone());
+                }
+            }
         }
         Self {
             rows: self.cols,

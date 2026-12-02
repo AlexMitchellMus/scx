@@ -98,9 +98,11 @@ pub(crate) fn hull<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> Opt
     // each. A traced curve has tens of thousands of spans.
     let polynomial = !curve.is_rational();
     let mut run: Option<(usize, usize)> = None;
-    for s in first..=last.max(first) {
+    let mut s = first;
+    while s <= last.max(first) {
         let (lo, hi) = (*knots.get(s)?, *knots.get(s + 1)?);
         if lo >= hi {
+            s += 1;
             continue;
         }
         let (x, y) = (
@@ -108,16 +110,29 @@ pub(crate) fn hull<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> Opt
             if s == last { b } else { b.min(hi) },
         );
         if x >= y {
+            s += 1;
             continue;
         }
         if polynomial && x == lo && y == hi {
-            run = Some(run.map_or((s, s), |(s0, _)| (s0, s)));
+            // Every later span before `last` starts past `a` and ends at or below
+            // `U[last] < b`, so it is whole too, and `last` is whole where it ends at `b`:
+            // the run reaches the last non-empty span of those, found by bisection.
+            let e = if *knots.get(last + 1)? == b {
+                last
+            } else {
+                last.saturating_sub(1).max(s)
+            };
+            let end = *knots.get(e + 1)?;
+            let s1 = s + knots.get(s..=e + 1)?.partition_point(|&k| k < end).max(1) - 1;
+            run = Some(run.map_or((s, s1), |(s0, _)| (s0, s1)));
+            s = e + 1;
             continue;
         }
         if let Some((s0, s1)) = run.take() {
             add(spans(curve, s0, s1)?);
         }
         add(piece(curve, s, x, y)?);
+        s += 1;
     }
     if let Some((s0, s1)) = run {
         add(spans(curve, s0, s1)?);
@@ -272,6 +287,10 @@ fn spans<const D: usize>(curve: &NurbsCurve<D>, s0: usize, s1: usize) -> Option<
     };
     if s0 == s1 || p == 0 || lo >= hi {
         return each();
+    }
+    // A long run from the curve's cache, the same boxes.
+    if let Some((point, d)) = curve.run_hull_boxes(s0, s1) {
+        return Some(Hull { point, d });
     }
     let points = curve.points();
     let none = [Ivl::new(f64::INFINITY, f64::NEG_INFINITY); D];
