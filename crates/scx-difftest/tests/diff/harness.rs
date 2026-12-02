@@ -1259,12 +1259,16 @@ pub const REC_DRIVERS: [&str; 2] = ["facade.rs", "harness.rs"];
 
 /// One recorded test's answers: the input count; per [`CHUNK`] of inputs, the hash of the
 /// pin's answers on the inputs it answered exactly as scx did when recorded (`None` where
-/// there were none); and the pin's answer in full on every other compared input.
+/// there were none); the pin's answer in full on every other compared input whose verdict
+/// reads it; and only the hash of the pin's answer ([`out_hash`] from [`CHUNK_SEED`]) where
+/// it differed beyond the tolerance and the judge, a [`PinDefect`] or [`TruthDefect`] that
+/// never reads the pin's answer, accepted scx's (80 QK12b).
 #[derive(Debug, Default, PartialEq)]
 pub struct RecRow {
     pub n: usize,
     pub chunks: Vec<Option<u64>>,
     pub full: std::collections::BTreeMap<usize, Out>,
+    pub hashed: std::collections::BTreeMap<usize, u64>,
 }
 
 /// The hash of input `i`'s answer `o`, fed into a chunk's hash `h`.
@@ -1313,7 +1317,23 @@ impl RecRow {
             }
             full.insert(i, Out { bits, text });
         }
-        Ok(Self { n, chunks, full })
+        // the hashed answers (80 QK12b), absent from older rows
+        let mut hashed = std::collections::BTreeMap::new();
+        if let Some(t) = d.0.next() {
+            let k: usize = t.parse().map_err(|_| format!("`{t}` is not an integer"))?;
+            for _ in 0..k {
+                let i = d.u()? as usize;
+                let t = d.w()?;
+                let h = u64::from_str_radix(&t, 16).map_err(|_| format!("`{t}` is no hash"))?;
+                hashed.insert(i, h);
+            }
+        }
+        Ok(Self {
+            n,
+            chunks,
+            full,
+            hashed,
+        })
     }
 
     /// Writes a row's tokens.
@@ -1338,6 +1358,13 @@ impl RecRow {
                     Item::F(b) => e.w(&format!("f{b:x}")),
                     Item::I(v) => e.w(&format!("i{v}")),
                 }
+            }
+        }
+        if !self.hashed.is_empty() {
+            e.u(self.hashed.len() as u64);
+            for (i, h) in &self.hashed {
+                e.u(*i as u64);
+                e.w(&format!("{h:016x}"));
             }
         }
         e.0
@@ -1396,6 +1423,18 @@ impl<A, RX> RecJudge<'_, A, RX> {
         }
     }
 
+    /// Whether the record may keep only the hash of the pin's answer `os` on `c`: the
+    /// judge never reads it (a [`PinDefect`] or [`TruthDefect`] on disagreeing inputs), the
+    /// answers differ beyond the tolerance, and the judge accepts scx's answer `ox`.
+    #[cfg(scx_pin_recorder)]
+    fn excuses(&self, c: &A, rx: impl FnOnce() -> RX, ox: &Out, os: &Out) -> bool {
+        matches!(self, RecJudge::Defect(_) | RecJudge::Truth(_))
+            && self.disagreeing()
+            && !Tol::DEFAULT.agree(ox, os)
+            && catch_unwind(AssertUnwindSafe(|| self.check(c, &rx(), ox, None)))
+                .is_ok_and(|v| matches!(v, Ok(Verdict::Defect)))
+    }
+
     /// The judge's check of a covered input; `pin` is the pin's answer where recorded.
     fn check(&self, c: &A, rx: &RX, ox: &Out, pin: Option<&Out>) -> Result<Verdict, String> {
         match self {
@@ -1418,7 +1457,8 @@ impl<A, RX> RecJudge<'_, A, RX> {
 }
 
 /// Records one test's answers: runs scx and the pin on every input the judge compares,
-/// keeps the pin's answer in full where it differs from scx's, and hashes the rest by
+/// keeps the pin's answer in full where it differs from scx's and the verdict reads it, its
+/// hash alone where the judge accepts scx's without reading it, and hashes the rest by
 /// chunk.
 #[cfg(scx_pin_recorder)]
 pub fn record_rec<A: Args, RX: Bits, RS: Bits>(
@@ -1441,9 +1481,12 @@ pub fn record_rec<A: Args, RX: Bits, RS: Bits>(
                 continue;
             }
             let os = shot(|| sf(c.clone()));
-            if shot(|| xf(c.clone())) == os {
+            let ox = shot(|| xf(c.clone()));
+            if ox == os {
                 let h = &mut row.chunks[i / CHUNK];
                 *h = Some(out_hash(h.unwrap_or(CHUNK_SEED), i, &os));
+            } else if judge.excuses(c, || xf(c.clone()), &ox, &os) {
+                row.hashed.insert(i, out_hash(CHUNK_SEED, i, &os));
             } else {
                 row.full.insert(i, os);
             }
@@ -1514,8 +1557,12 @@ pub fn judge_recorded<A: Args, RX: Bits>(
             unstable.push(format!("{c:?}\n    run 1: {ox:?}\n    run 2: {ox2:?}"));
         }
         let pin = row.full.get(&i);
+        // a hashed pin answer: scx's differs from it unless the hashes match
+        let hashed = row.hashed.get(&i).map(|h| out_hash(CHUNK_SEED, i, &ox) != *h);
         let covered = judge.skips(c)
-            || (judge.disagreeing() && pin.is_some_and(|os| ox != *os && !tol.agree(&ox, os)));
+            || (judge.disagreeing()
+                && (pin.is_some_and(|os| ox != *os && !tol.agree(&ox, os))
+                    || hashed == Some(true)));
         if covered {
             applied += 1;
             let checked = catch_unwind(AssertUnwindSafe(|| {
@@ -1528,9 +1575,20 @@ pub fn judge_recorded<A: Args, RX: Bits>(
                 Ok(Verdict::Better(what)) => better.push(format!("{c:?}\n    {what}")),
                 Ok(Verdict::Labelled(why)) => *labelled.entry(why).or_default() += 1,
                 Err(why) => bad.push(format!(
-                    "{c:?}\n    pin defect ({reason}), check failed: {why}\n    scx: {ox:?}"
+                    "{c:?}\n    pin defect ({reason}), check failed: {why}\n    scx: {ox:?}{}",
+                    if hashed.is_some() {
+                        format!(
+                            "\n    (the record keeps only the pin's answer's hash here; \
+                             rerun the recorder (`{}`) if scx's answer changed)",
+                            crate::pin_cache::regen(recorder)
+                        )
+                    } else {
+                        String::new()
+                    }
                 )),
             }
+        } else if hashed == Some(false) {
+            exact += 1;
         } else if let Some(os) = pin {
             if ox == *os {
                 exact += 1;
