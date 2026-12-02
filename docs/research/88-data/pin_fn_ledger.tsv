@@ -29718,3 +29718,27 @@ solidcore_step::kernel::SurfaceEval::strip_shift_bound	solidcore-step	kernel.rs	
 solidcore_step::read::operator_axes	solidcore-step	read.rs	98	8	io	ported	scx_step::geom::surface	JUDGED	PI-io	STEP geometry entities to plain data and then kernel kinds: `scx_p21::part42` and `scx_step::geom`
 solidcore_step::topology::Builder::whole_surface	solidcore-step	topology.rs	1142	13	io	ported	scx_step::skeleton::body	JUDGED	PI-io	STEP topology (shells, faces, loops, edges, vertices) into the kernel body: the entity plan `skeleton` and the build
 solidcore_convert::cell_grid::sketch_cell	solidcore-convert	cell_grid.rs	178	11	io	partial	scx_import_sc::open::open	JUDGED	PI-io	record to kernel body (read side): scx-import-sc `open`; kernel body to the pin's record (write side) is replaced by scx-record's own writer
+solidcore::geom::curve_sweep::sweep_direction	solidcore	geom/curve_sweep.rs	54	36	boolean	ported	scx_boolean::curve_sweep::sweep_direction	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore::geom::curve_sweep::line_strip	solidcore	geom/curve_sweep.rs	110	17	boolean	ported	scx_boolean::curve_sweep::line_strip	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore::geom::curve_sweep::arc_strip	solidcore	geom/curve_sweep.rs	156	38	boolean	ported	scx_boolean::curve_sweep::arc_strip	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore::geom::curve_sweep::arc_beziers	solidcore	geom/curve_sweep.rs	201	34	boolean	replaced	scx_boolean::curve_sweep::extruded: the arc extruded exactly over whole quarter arcs (no Bezier rows)	JUDGED	PF25	#22680 truth over pin: exact Extrusion
+solidcore::geom::curve_sweep::extruded_rows	solidcore	geom/curve_sweep.rs	244	52	boolean	replaced	scx_boolean::curve_sweep::extruded: an exact Extrusion of the piece over heights that pass the box	JUDGED	PF25	#22680 truth over pin: exact Extrusion
+solidcore::geom::curve_sweep::reach_past	solidcore	geom/curve_sweep.rs	301	3	boolean	ported	scx_boolean::curve_sweep::reach_past	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore::geom::curve_sweep::run_on	solidcore	geom/curve_sweep.rs	308	5	boolean	ported	scx_boolean::curve_sweep::run_on_across	MEASURED	PF25	folded into its one caller
+solidcore::geom::curve_sweep::run_on_across	solidcore	geom/curve_sweep.rs	321	8	boolean	ported	scx_boolean::curve_sweep::run_on_across	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore::geom::curve_sweep::closes	solidcore	geom/curve_sweep.rs	333	3	boolean	ported	scx_boolean::curve_sweep::closes	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore::geom::curve_sweep::turn_about	solidcore	geom/curve_sweep.rs	341	13	boolean	ported	scx_boolean::curve_sweep::turn_about	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore::geom::curve_sweep::loop_turn	solidcore	geom/curve_sweep.rs	368	81	boolean	ported	scx_boolean::curve_sweep::loop_turn	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore_ops::curve_sweep::vec	solidcore-ops	curve_sweep.rs	9	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	PF25	
+solidcore_ops::curve_sweep::arr	solidcore-ops	curve_sweep.rs	13	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	PF25	
+solidcore_ops::curve_sweep::sweep_direction	solidcore-ops	curve_sweep.rs	33	13	ops	ported	scx_boolean::curve_sweep::sweep_direction	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore_ops::curve_sweep::line_strip	solidcore-ops	curve_sweep.rs	64	8	ops	ported	scx_boolean::curve_sweep::line_strip	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore_ops::curve_sweep::arc_strip	solidcore-ops	curve_sweep.rs	93	16	ops	ported	scx_boolean::curve_sweep::arc_strip	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore_ops::curve_sweep::arc_beziers	solidcore-ops	curve_sweep.rs	113	8	ops	replaced	scx_boolean::curve_sweep::extruded: the arc extruded exactly over whole quarter arcs (no Bezier rows)	JUDGED	PF25	#22680 truth over pin: exact Extrusion
+solidcore_ops::curve_sweep::extruded_rows	solidcore-ops	curve_sweep.rs	125	8	ops	replaced	scx_boolean::curve_sweep::extruded: an exact Extrusion of the piece over heights that pass the box	JUDGED	PF25	#22680 truth over pin: exact Extrusion
+solidcore_ops::curve_sweep::reach_past	solidcore-ops	curve_sweep.rs	136	3	ops	ported	scx_boolean::curve_sweep::reach_past	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore_ops::curve_sweep::run_on	solidcore-ops	curve_sweep.rs	142	3	ops	ported	scx_boolean::curve_sweep::run_on_across	MEASURED	PF25	folded into its one caller
+solidcore_ops::curve_sweep::run_on_across	solidcore-ops	curve_sweep.rs	149	3	ops	ported	scx_boolean::curve_sweep::run_on_across	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore_ops::curve_sweep::closes	solidcore-ops	curve_sweep.rs	155	3	ops	ported	scx_boolean::curve_sweep::closes	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore_ops::curve_sweep::turn_about	solidcore-ops	curve_sweep.rs	161	4	ops	ported	scx_boolean::curve_sweep::turn_about	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
+solidcore_ops::curve_sweep::loop_turn	solidcore-ops	curve_sweep.rs	169	4	ops	ported	scx_boolean::curve_sweep::loop_turn	MEASURED	PF25	#22680; closed-form tests in curve_sweep_tests.rs
