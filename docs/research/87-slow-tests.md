@@ -685,6 +685,67 @@ CPU time (user, one thread, the test binary):
 | t_curve_surface | 1.79 s | 0.52 s |
 | t_pcurve | 3.10 s | 0.01 s |
 
+## QK16 as built (12-02)
+
+QK16 fixes a red gate. Three recorded checks failed on the gate and passed for the recorder and
+every builder: t_extent `pe_queries` (inputs 128-191), and t_vector `v3_normal_in_plane` (inputs
+2432-2495) and `v3_derivative_of_cross_product`.
+
+**Cause.** Rust leaves unspecified the sign and payload of a NaN that arithmetic makes, and
+they move with codegen. The gate's build is incremental, which splits codegen units differently
+from the recorder's non-incremental build. LLVM then propagates the other NaN operand in some
+operations, so some NaN results flip sign. The harness's fingerprint (`Bits for f64`) hashed raw
+bits, so each 64-input chunk holding such a NaN hashed differently. Three things ruled out other
+causes:
+- the host, libm and the input generator: every host passes with the recorder's build;
+- an incremental build on a builder host reproduces the gate's mismatch counts exactly (64, 1280
+  and 64 inputs, in the same chunks);
+- the scx functions involved (`normal_in_plane`, `derivative_of_cross_product`, the periodic
+  extent's `mid`) are plain arithmetic, with no libm and no data-dependent order.
+
+**Fix (test harness only, no scx path changed).**
+- Every NaN now fingerprints as one NaN (`f64::NAN`'s bits). A NaN's sign and payload are no part
+  of any answer. `Tol::floats_agree` already treated any two NaNs as agreeing.
+- Every other float stays bit-exact, `-0.0` included.
+- The fingerprint lives in the pin-driver region, so the six harness-driven records are
+  re-recorded: controls, t_extent, t_vector, t_interval, t_tol and t_pbox. The records hold no
+  negative or payload NaN any more.
+- No tolerance moved. No input was dropped. No check was loosened beyond NaN sign and payload.
+
+Changed on purpose: the control `the_fingerprint_is_bit_exact` asserted that `NaN` and `-NaN`
+fingerprint differently. It now asserts that they, and a payload NaN, fingerprint alike, as the
+bits of `f64::NAN`, and it still asserts that `0.0` and `-0.0` differ. It guards the fix.
+
+Checks:
+- re-recorded on both builder hosts, and in an incremental build: the records are
+  byte-identical every time;
+- full scx-difftest, both builds, on both builder hosts: see the table;
+- fmt, clippy (-p scx-difftest, all targets, -D warnings) and xtask lint are clean;
+- scx-num is unchanged, so no wasm32 check or dependents' nextest was needed.
+
+A cross-host, cross-build check outside the repo runs the full scx-difftest in both builds on
+any host.
+
+| Run | Build | Result |
+|---|---|---|
+| Builder host A | non-incremental (recorder) | records re-recorded; 566 run, 566 passed, 1 skipped |
+| Builder host A | incremental | records byte-identical; 566 passed |
+| Builder host B | non-incremental | records byte-identical; 566 passed |
+| Builder host B | incremental | records byte-identical; 566 passed |
+| Gate host | incremental (as the gate builds) | 566 passed (before the fix: 3 failed) |
+
+For: one rule, in one place, makes every record independent of codegen. A NaN's bits were
+never an answer. Against: a change in scx that only flips a NaN's sign goes unseen. Adversarial
+check: no scx API documents a NaN's sign, Rust gives no guarantee to honour one, and a
+NaN-versus-number change still fails.
+
+Open:
+- scx returns NaN from these APIs in degenerate cases (a zero normal, an empty extent's `mid`).
+  Typed errors there would be more idiomatic (04 §1). That is a separate scx change with its own
+  work counts.
+- The gate's target builds incrementally and builders' targets don't. Building the gate
+  non-incremental would match the recorder, but the fix above makes the records hold in both.
+
 ## QK12b as built (12-02)
 
 **What changed.** These 19 difftest modules no longer call the pin in their regular build:
@@ -799,17 +860,20 @@ pin's answer, and that costs twice:
 | controls | 0.03 | 0.04 |
 | **total** | **379.41** | **307.28** |
 
-**Records.** Record bytes, 18 files, 6,714,973 in all:
+**Records.** Record bytes, 18 files, 6,497,336 in all, re-recorded once after QK16's
+one-NaN fingerprint (driver `27e72b65a5993034`). That re-record shrank t_rest from
+197,547 bytes, t_gutil from 538,985 and t_math from 1,466,620: rows that differed from
+the pin only in a NaN's sign no longer store the full answer.
 
 | Module | Bytes | Module | Bytes |
 |---|---|---|---|
-| t_math | 1,466,620 | t_pset | 277,198 |
-| t_nurbs | 1,077,763 | t_rest | 197,547 |
-| t_curve_query | 735,178 | t_open_conic | 109,814 |
+| t_math | 1,459,854 | t_pset | 277,198 |
+| t_nurbs | 1,077,763 | t_open_conic | 109,814 |
+| t_curve_query | 735,178 | t_rest | 58,523 |
 | t_kraw | 676,235 | t_nurbs_surface | 27,510 |
 | t_nurbs_surface_eval | 616,419 | t_nurbs_surface_edit | 25,369 |
-| t_gutil | 538,985 | t_hash | 24,432 |
-| t_nurbs_surface_enclose | 480,955 | t_bern | 15,913 |
+| t_nurbs_surface_enclose | 480,955 | t_hash | 24,432 |
+| t_gutil | 467,316 | t_bern | 15,735 |
 | t_curve | 427,400 | t_nurbs_surface_iges | 15,288 |
 | | | t_solve | 2,157 |
 | | | t_ode | 190 |
@@ -821,7 +885,7 @@ The first draft was 10.5 MB. The laws above took 3.8 MB out:
 - `ode_step`: 0.61 MB.
 
 The total is still over the 5 MB budget, and two files are over 1 MB:
-- t_math 1.47 MB: `offset_quad` 0.43 MB, `frame_new` 0.21 MB, `tr_into_plane_frame`
+- t_math 1.46 MB: `offset_quad` 0.43 MB, `frame_new` 0.21 MB, `tr_into_plane_frame`
   0.16 MB;
 - t_nurbs 1.08 MB: `nurbs_derivs` 1.05 MB, whose truth fails as above.
 

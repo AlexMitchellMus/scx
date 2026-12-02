@@ -640,9 +640,18 @@ pub trait Bits {
     fn bits(&self, o: &mut Out);
 }
 
+/// A float by its bits, except that every NaN is one NaN (`f64::NAN`): Rust leaves the sign
+/// and payload of a NaN that arithmetic makes unspecified, and they move with codegen (an
+/// incremental build splits codegen units differently and flips the sign of some NaNs:
+/// 87 QK16), so they are no part of any answer.
 impl Bits for f64 {
     fn bits(&self, o: &mut Out) {
-        o.bits.push(Item::F(self.to_bits()));
+        let b = if self.is_nan() {
+            f64::NAN.to_bits()
+        } else {
+            self.to_bits()
+        };
+        o.bits.push(Item::F(b));
     }
 }
 macro_rules! int_bits {

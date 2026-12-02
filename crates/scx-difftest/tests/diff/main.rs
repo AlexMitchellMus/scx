@@ -87,11 +87,11 @@ pub mod t_transform;
 pub mod t_vector;
 
 /// The harness itself: a different function, a nondeterministic one and a change in shape
-/// must each fail; a rounding error of drift must pass; the fingerprint stays bit-exact; a
+/// must each fail; a rounding error of drift must pass; the fingerprint stays bit-exact (one NaN); a
 /// pin defect excuses only inputs whose check passes, and one that applies to none fails.
 pub mod controls {
     use crate::harness::{
-        Applies, CHUNK, CHUNK_SEED, Law, PinDefect, RecBetter, RecJudge, RecRow, Tol,
+        Applies, CHUNK, CHUNK_SEED, Item, Law, PinDefect, RecBetter, RecJudge, RecRow, Tol,
         judge_recorded, out_hash, run, run_defect, run_law, shard_cases, shot,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -343,10 +343,17 @@ pub mod controls {
         assert!(!t.agree(&shot(|| 1.0f64), &shot(|| -> f64 { panic!("x") })));
     }
 
+    /// Bit-exact on every float but NaN: a NaN's sign and payload are unspecified in Rust and
+    /// move with codegen (87 QK16), so every NaN fingerprints as one, on any host and build.
     #[test]
     fn the_fingerprint_is_bit_exact() {
         assert_ne!(shot(|| 0.0f64), shot(|| -0.0f64));
-        assert_ne!(shot(|| f64::NAN), shot(|| -f64::NAN));
+        assert_eq!(shot(|| f64::NAN), shot(|| -f64::NAN));
+        assert_eq!(
+            shot(|| f64::NAN),
+            shot(|| f64::from_bits(0xfff0_0000_0000_0001))
+        );
+        assert_eq!(shot(|| f64::NAN).bits, [Item::F(0x7ff8_0000_0000_0000)]);
         assert_ne!(shot(|| 1.0f64), shot(|| 1.0f64 + f64::EPSILON));
         assert_ne!(shot(|| 1.0f64), shot(|| -> f64 { panic!("x") }));
         assert_eq!(
