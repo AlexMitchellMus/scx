@@ -291,3 +291,148 @@ fn a_rays_direction_is_a_direction_at_any_finite_length() {
     assert!(pick_with(Vec3::new(0.0, 0.0, 0.0)).is_err());
     assert!(pick_with(Vec3::new(f64::NAN, 0.0, 0.0)).is_err());
 }
+
+/// Pin #23181, #22030 and #23392: shallow rays through a large cylinder's side, also across
+/// its seam. On the cylinder of radius r and height 4r about z, the ray through
+/// p = r(cos t, sin t, 0) + (0, 0, 2r) on its side along d = c r̂ + s t̂ + ẑ (r̂ and t̂ the
+/// radial and tangent directions at p, c = -1e-5 inward, s the skew), from p - r d. At
+/// p + k d its squared distance from the axis is r^2 + 2rck + (c^2 + s^2)k^2, so it crosses
+/// the side at k = 0 and again at k = -2rc / (c^2 + s^2), before the top at k = 2r. The
+/// first hit is the side at k = 0 (depth r |d|), the second the side at the other root; a
+/// crossing this shallow is only known to the band where the distance is within `T` of r,
+/// so each depth is held to that band (the roots of r +- T), not to a fixed width. t = 0
+/// puts the first crossing on the seam.
+#[test]
+fn a_shallow_ray_through_a_large_cylinders_side_is_hit_at_its_first_crossing() {
+    // the roots of a k^2 + b k = rhs, least first (b is never 0 here)
+    let roots = |a: f64, b: f64, rhs: f64| -> Option<(f64, f64)> {
+        let disc = b * b + 4.0 * a * rhs;
+        if disc < 0.0 {
+            return None;
+        }
+        let q = -0.5 * (b + b.signum() * disc.sqrt());
+        let (k1, k2) = (q / a, -rhs / q);
+        Some((k1.min(k2), k1.max(k2)))
+    };
+    // the band of k around the crossing `at` where the ray is within `t` of the side
+    let band = |a: f64, b: f64, r: f64, t: f64, at: f64| -> (f64, f64) {
+        let (p1, p2) = roots(a, b, (r + t) * (r + t) - r * r).unwrap();
+        match roots(a, b, (r - t) * (r - t) - r * r) {
+            Some((q1, _)) if at <= q1 => (p1, q1),
+            Some((_, q2)) => (q2, p2),
+            None => (p1, p2),
+        }
+    };
+    let c = -1e-5;
+    for r in [500.0_f64, 5000.0, 50000.0] {
+        let tube = cylinder(&at(0.0, 0.0, 0.0), mm(r), mm(4.0 * r), &doc())
+            .unwrap()
+            .body;
+        // the band's half-width: the body's coincidence, generously
+        let t = 1e-6 * (1.0 + r);
+        for degrees in [0.0_f64, 67.5, 80.0, 85.0] {
+            for s in [0.01, -0.01] {
+                let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+                let radial = Vec3::new(cos, sin, 0.0);
+                let tangent = Vec3::new(-sin, cos, 0.0);
+                let d = radial * c + tangent * s + Vec3::new(0.0, 0.0, 1.0);
+                let len = d.length();
+                let p = Point3::new(r * cos, r * sin, 2.0 * r);
+                let o = p - d * r;
+                let hits = go(
+                    &tube,
+                    [o.x, o.y, o.z],
+                    [d.x, d.y, d.z],
+                    EntityKind::Face,
+                    0.0,
+                );
+                let ks: Vec<f64> = hits.iter().map(|h| h.depth / len - r).collect();
+                let (a, b) = (c * c + s * s, 2.0 * r * c);
+                let second = -b / a;
+                let (lo1, hi1) = band(a, b, r, t, 0.0);
+                let (lo2, hi2) = band(a, b, r, t, second);
+                let at = (r, degrees, s);
+                assert_eq!(ks.len(), 2, "{at:?}: two side crossings, got {ks:?}");
+                let slack = 1e-9 * r;
+                assert!(
+                    ks[0] >= lo1 - slack && ks[0] <= hi1 + slack,
+                    "{at:?}: first at k {} not in [{lo1}, {hi1}]",
+                    ks[0]
+                );
+                assert!(
+                    ks[1] >= lo2 - slack && ks[1] <= hi2 + slack,
+                    "{at:?}: second at k {} not in [{lo2}, {hi2}]",
+                    ks[1]
+                );
+            }
+        }
+    }
+}
+
+/// Pin #23873: a ray at latitude 0 or 45 degrees and longitude 0, 30, 90 or 200 (0 is in the
+/// seam's plane), tangent to a parallel `inset` inside a sphere of radius 2 at the origin, passes
+/// the centre at distance `2 - inset` at depth 20. A ray inside the silhouette crosses twice, at
+/// depth `20 -+ sqrt(inset (4 - inset))`; a tangent ray touches the sphere at depth 20 only. A
+/// ray less than the coincidence `T` inside is tangent to within `T`, so one touch or two
+/// crossings are both true; each depth is held to the band where the ray is within `T` of the
+/// sphere: for the ray at distance `h` from the centre, `|depth - 20| <= sqrt((2 + T)^2 - h^2)`.
+/// A ray deeper than `T` crosses twice at the closed form.
+#[test]
+fn a_ray_at_a_spheres_silhouette_is_hit_on_and_off_the_seam() {
+    let ball = sphere(&at(0.0, 0.0, 0.0), mm(2.0), &doc()).unwrap().body;
+    let t = 1e-6 * 3.0;
+    for inset in [0.0_f64, 1e-7, 1e-6, 1e-4] {
+        let h = 2.0 - inset;
+        let reach = ((2.0 + t) * (2.0 + t) - h * h).sqrt();
+        let half = (inset * (4.0 - inset)).sqrt();
+        for latitude in [0.0_f64, 45.0] {
+            let (sin_lat, cos_lat) = fmath::sin_cos(latitude.to_radians());
+            for longitude in [0.0_f64, 30.0, 90.0, 200.0] {
+                let (sin_lon, cos_lon) = fmath::sin_cos(longitude.to_radians());
+                let radial = Vec3::new(cos_lon, sin_lon, 0.0);
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                let foot = radial * (cos_lat * h) + up * (sin_lat * h);
+                let d = radial * (-sin_lat) + up * cos_lat;
+                let o = Point3::new(foot.x, foot.y, foot.z) - d * 20.0;
+                let hits = go(
+                    &ball,
+                    [o.x, o.y, o.z],
+                    [d.x, d.y, d.z],
+                    EntityKind::Face,
+                    0.0,
+                );
+                let depths: Vec<f64> = hits.iter().map(|h| h.depth).collect();
+                let at = (inset, latitude, longitude);
+                assert!(!depths.is_empty(), "{at:?}: the ray meets the sphere");
+                for &g in &depths {
+                    assert!((g - 20.0).abs() <= reach + 1e-12, "{at:?}: {depths:?}");
+                }
+                if inset > t {
+                    // deeper than the coincidence: two crossings at the closed form
+                    close(&depths, &[20.0 - half, 20.0 + half]);
+                }
+                assert!(depths.len() <= 2, "{at:?}: {depths:?}");
+            }
+        }
+    }
+}
+
+/// Pin #23873: a ray starting a hair (5e-6) off a sphere of radius 2 and pointing away has its
+/// closest contact at its start, within the coincidence; one along z past the equator at that
+/// gap may touch at depth 20 (it is within the coincidence); at 2e-5 off it misses.
+#[test]
+fn a_ray_grazing_a_sphere_within_its_coincidence_touches_it_and_beyond_misses() {
+    let ball = sphere(&at(0.0, 0.0, 0.0), mm(2.0), &doc()).unwrap().body;
+    let depths = |o: [f64; 3], d: [f64; 3]| -> Vec<f64> {
+        go(&ball, o, d, EntityKind::Face, 0.0)
+            .iter()
+            .map(|h| h.depth)
+            .collect()
+    };
+    let away = depths([2.000_005, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let past = depths([2.000_005, 0.0, -20.0], [0.0, 0.0, 1.0]);
+    let clear = depths([2.000_02, 0.0, -20.0], [0.0, 0.0, 1.0]);
+    assert!(away.iter().all(|&g| g.abs() < 1e-9), "{away:?}");
+    assert!(past.iter().all(|&g| (g - 20.0).abs() < 1e-2), "{past:?}");
+    assert!(clear.is_empty(), "{clear:?}");
+}

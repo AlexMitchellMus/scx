@@ -22,6 +22,13 @@ use crate::error::{TessError, TessRefusal};
 ///   facets finer than the chord asks for (the pin's display rule, [`crate::MeshTolerance`]).
 ///   A NURBS face or edge, with no one radius, keeps the angle everywhere.
 /// - **Edge length.** No segment is longer.
+/// - **Smallest angle** (radians, the pin's `MeshSpec::min_angle`). Each face is shaped
+///   after it holds the chord: a point at the circumcentre of each triangle sharper than
+///   the angle, or, where that point would cross or crowd a boundary segment (Ruppert's
+///   rule), that segment's edge cut at its middle parameter and every face planned again.
+///   An aim, not a bound: a corner of the boundary sharper than the angle keeps it, and a
+///   face that rounds leave short is named in [`crate::PlanStats::unshaped`]. With it,
+///   planar faces are triangulated with inner points too. Without it nothing is shaped.
 ///
 /// There is no default: an invalid chord is refused, never replaced (the pin's 0.05 mm).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,7 +38,17 @@ pub struct TessSpec {
     angle: Option<f64>,
     angle_floor: Option<Length>,
     edge_length: Option<Length>,
+    min_angle: Option<f64>,
 }
+
+/// The smallest angle a shaped mesh aims for unless asked otherwise: 25°, in radians (the
+/// pin's `MESH_MIN_ANGLE`).
+pub const MESH_MIN_ANGLE: f64 = 25.0 * core::f64::consts::PI / 180.0;
+
+/// The largest smallest angle a shaped mesh takes: 30°, in radians (the pin's
+/// `MAX_MESH_MIN_ANGLE`). Past about 30° Delaunay refinement need not end: each point it adds
+/// can make new triangles sharper than the angle.
+pub const MAX_MESH_MIN_ANGLE: f64 = 30.0 * core::f64::consts::PI / 180.0;
 
 impl TessSpec {
     /// A spec holding `chord`, for bodies of resolution `resolution`.
@@ -48,6 +65,7 @@ impl TessSpec {
                 angle: None,
                 angle_floor: None,
                 edge_length: None,
+                min_angle: None,
             })
         } else {
             Err(TessError::Refused(TessRefusal::Chord { value: chord.mm() }))
@@ -105,6 +123,29 @@ impl TessSpec {
                 value: length.mm(),
             }))
         }
+    }
+
+    /// The same, shaped to the smallest angle `radians` ([`MESH_MIN_ANGLE`] the pin's
+    /// default).
+    ///
+    /// # Errors
+    ///
+    /// [`TessRefusal::MinAngle`] for an angle not in (0, [`MAX_MESH_MIN_ANGLE`]].
+    pub fn with_min_angle(self, radians: f64) -> Result<Self, TessError> {
+        if radians > 0.0 && radians <= MAX_MESH_MIN_ANGLE {
+            Ok(Self {
+                min_angle: Some(radians),
+                ..self
+            })
+        } else {
+            Err(TessError::Refused(TessRefusal::MinAngle { value: radians }))
+        }
+    }
+
+    /// The smallest angle shaped to, in radians.
+    #[must_use]
+    pub const fn min_angle(&self) -> Option<f64> {
+        self.min_angle
     }
 
     /// The chord bound.

@@ -801,7 +801,8 @@ pub enum CornerRefusal {
 /// # Errors
 ///
 /// [`CornerRefusal`]: a line of no length, lines that continue each other or lie on each
-/// other (within [`NO_CORNER`] radians), or a radius out of range.
+/// other (within [`NO_CORNER`] radians), then a radius that is not finite and positive, or
+/// out of range.
 pub fn round_corner(
     corner: Point3,
     far_a: Point3,
@@ -818,6 +819,11 @@ pub fn round_corner(
     }
     if angle < NO_CORNER {
         return Err(CornerRefusal::OnEachOther);
+    }
+    // Asked after the corner, as the pin's `corner_round` does (#22494): a corner with no
+    // arc is named as that whatever the radius.
+    if !(r > 0.0 && r.is_finite()) {
+        return Err(CornerRefusal::BadRadius);
     }
     let half = 0.5 * angle;
     let bisector = Vec3::from((u + v).normalized().ok_or(CornerRefusal::Straight)?);

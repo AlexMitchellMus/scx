@@ -962,6 +962,39 @@ fn push_shape(shapes: &mut Vec<PathShape>, shape: PathShape) -> Result<()> {
 struct Run {
     vertices: Vec<Vertex>,
     end: Option<Point2>,
+    /// Start index in `vertices` of the contiguous trailing suffix of zero-length straight
+    /// vertices whose stored position tracks `end` (the pin's #23467).
+    ///
+    /// Invariant: whenever `end` is `Some(end)`, every vertex in `vertices[zero_suffix_start..]`
+    /// has `bulge == 0.0` and logically lies at `end` (written lazily when `zero_suffix_dirty`).
+    /// No earlier vertex can satisfy `at == end && bulge == 0.0` when [`Polylines::point`] runs
+    /// with `end == a`:
+    /// - packed arc edges always have `bulge != 0.0` ([`arc_bulge`] rejects 0);
+    /// - non-zero-length straight edges passed `exact`, so their ends encode apart, and the
+    ///   trailing zero-length edges and slivers keep `end` under coordinate equality (including
+    ///   `-0.0 == +0.0`) or its encoded point, so `end` stays distinct from the vertex before.
+    zero_suffix_start: usize,
+    /// True when one or more [`Polylines::point`] shifts moved `end` after the trailing
+    /// zero-length straight vertices were pushed.
+    zero_suffix_dirty: bool,
+}
+
+impl Run {
+    /// Applies the deferred endpoint shifts of [`Polylines::point`] to the trailing zero-length
+    /// straight suffix in one pass.
+    fn materialize_zero_suffix(&mut self) {
+        if !self.zero_suffix_dirty {
+            return;
+        }
+        if let (Some(end), Some(suffix)) =
+            (self.end, self.vertices.get_mut(self.zero_suffix_start..))
+        {
+            for vertex in suffix {
+                vertex.at = end;
+            }
+        }
+        self.zero_suffix_dirty = false;
+    }
 }
 
 struct Polylines {
@@ -969,6 +1002,10 @@ struct Polylines {
     run: Run,
     vertices: usize,
     uninterrupted: bool,
+    /// Pieces written as one point before the first non-zero-length edge of an uninterrupted
+    /// path: the original start and the current first vertex's position. A closed path may
+    /// close through them.
+    lead: Option<(Point2, Point2)>,
 }
 
 impl Polylines {
@@ -1000,12 +1037,23 @@ impl Polylines {
             // incoming end with the outgoing one, or bridge them with a straight edge.
             self.flush(false)?;
             self.uninterrupted = false;
+        } else if self.run.vertices.is_empty() && self.lead.is_some_and(|(_, end)| end != a) {
+            self.uninterrupted = false;
         }
         if !(finite(a) && finite(b) && bulge.is_finite()) {
             return Err(piece.refuse(PathCause::PolylineNonFinite));
         }
+        let zero_straight = a == b && bulge == 0.0;
+        if !zero_straight {
+            // Finalize any deferred trailing zero-length shifts before advancing the suffix
+            // boundary past this non-zero-length or curved edge.
+            self.run.materialize_zero_suffix();
+        }
         self.vertex(Vertex { at: a, bulge })?;
         self.run.end = Some(b);
+        if !zero_straight {
+            self.run.zero_suffix_start = self.run.vertices.len();
+        }
         Ok(())
     }
 
@@ -1013,6 +1061,7 @@ impl Polylines {
         let Some(end) = self.run.end else {
             return Ok(());
         };
+        self.run.materialize_zero_suffix();
         if !closed {
             self.vertex(Vertex {
                 at: end,
@@ -1021,6 +1070,8 @@ impl Polylines {
         }
         let vertices = std::mem::take(&mut self.run.vertices);
         self.run.end = None;
+        self.run.zero_suffix_start = 0;
+        self.run.zero_suffix_dirty = false;
         push_shape(
             &mut self.shapes,
             PathShape::BulgedPolyline { vertices, closed },
@@ -1032,6 +1083,95 @@ impl Polylines {
         self.uninterrupted = false;
         push_shape(&mut self.shapes, shape)
     }
+
+    fn extend_lead(&mut self, a: Point2, b: Point2) {
+        self.lead = match self.lead {
+            None => Some((a, b)),
+            Some((start, end)) if end == a => Some((start, b)),
+            Some(_) => {
+                self.uninterrupted = false;
+                None
+            }
+        };
+    }
+
+    /// A piece from `a` to `b` that is written as one point ([`written_as_one_point`]). It adds
+    /// no vertex: a run ending at `a` goes on from `b`, which is written where `a` is, so the
+    /// file holds the same polyline without two vertices on one written point. Trailing stored
+    /// zero-length straight vertices at `a` move to `b` with the run's end, so adjacent vertices
+    /// never differ in storage while encoding to the same point; if that shifts vertex 0 of an
+    /// uninterrupted first run, `lead` records the shift so a closed path can still close to it.
+    fn point(&mut self, a: Point2, b: Point2) {
+        match self.run.end {
+            Some(end) if end == a => {
+                // The shift of the zero-length suffix waits for a non-zero or curved edge, a
+                // flush or the loop-close check, so chains and interleavings of slivers stay
+                // linear.
+                let shifted = self
+                    .run
+                    .vertices
+                    .len()
+                    .saturating_sub(self.run.zero_suffix_start);
+                if shifted > 0 {
+                    self.run.zero_suffix_dirty = true;
+                }
+                self.run.end = Some(b);
+                if shifted > 0
+                    && shifted == self.run.vertices.len()
+                    && self.uninterrupted
+                    && self.shapes.is_empty()
+                {
+                    self.extend_lead(a, b);
+                }
+            }
+            None if self.uninterrupted
+                && self.run.vertices.is_empty()
+                && self.shapes.is_empty() =>
+            {
+                self.extend_lead(a, b);
+            }
+            // Apart from the run or after another entity: nothing to draw, but the path is no
+            // longer one run.
+            Some(_) | None => self.uninterrupted = false,
+        }
+    }
+}
+
+/// Whether the caller writes every support point of `seg` as one and the same point although
+/// they are not all equal in storage: a line whose ends meet on the writer's grid, or a
+/// free-form piece whose controls (and so, inside their hull, the whole curve) do. Written as
+/// its own entity it would be a zero-length one. An arc is never one: its written ends can
+/// meet while it sweeps a whole turn, and its centre, radius and angles are certified
+/// separately. A point that cannot be encoded is left to the exact conversion's refusal.
+fn written_as_one_point(seg: &Seg2, encoding: ScalarEncoding) -> bool {
+    let (line, conic, cubic);
+    let support: &[Point2] = match *seg {
+        Seg2::Line { a, b } => {
+            line = [a, b];
+            &line
+        }
+        Seg2::Conic { a, apex, b, .. } => {
+            conic = [a, apex, b];
+            &conic
+        }
+        Seg2::Cubic { p0, p1, p2, p3 } => {
+            cubic = [p0, p1, p2, p3];
+            &cubic
+        }
+        Seg2::Bezier(ref bezier) => bezier.controls(),
+        // An arc, and any piece kind added later: not written as one point.
+        _ => return false,
+    };
+    let Some(first) = support.first() else {
+        return false;
+    };
+    let Some(written) = encoded_point(first.to_vec(), encoding) else {
+        return false;
+    };
+    support.iter().any(|p| p != first)
+        && support
+            .iter()
+            .all(|p| encoded_point(p.to_vec(), encoding) == Some(written))
 }
 
 fn polylines(segs: &[Seg2], closed: bool, encoding: ScalarEncoding) -> Result<Vec<PathShape>> {
@@ -1040,12 +1180,20 @@ fn polylines(segs: &[Seg2], closed: bool, encoding: ScalarEncoding) -> Result<Ve
         run: Run::default(),
         vertices: 0,
         uninterrupted: true,
+        lead: None,
     };
     for (index, seg) in segs.iter().enumerate() {
         let piece = Piece {
             index,
             total: segs.len(),
         };
+        if written_as_one_point(seg, encoding)
+            && let (Some(a), Some(b)) = (seg.start(), seg.end())
+        {
+            // Its own entity would have zero length as written: it joins its neighbours.
+            out.point(a, b);
+            continue;
+        }
         match *seg {
             Seg2::Line { a, b } => {
                 // The exact conversion refuses ends that cannot be written or that collapse.
@@ -1109,10 +1257,14 @@ fn polylines(segs: &[Seg2], closed: bool, encoding: ScalarEncoding) -> Result<Ve
             _ => out.exact(exact(seg, piece, encoding)?)?,
         }
     }
-    // Only a run that covers the whole closed path can take the closing flag. Its last
-    // outgoing bulge stays on the final vertex; the first vertex is not appended again. A
-    // single authored zero-length line stays an open two-vertex entity: it cannot be a
-    // writable one-vertex closed polyline.
+    // Materialize any deferred trailing zero-length shifts before reading `first.at`/`last.at`.
+    out.run.materialize_zero_suffix();
+    // Only a run that covers the whole closed path can take the closing flag. Its last outgoing
+    // bulge stays on the final vertex; the first vertex is not appended again. A single authored
+    // zero-length line, or a loop whose last vertex encodes to the same point as its first (such
+    // as one ending with a zero-length line), stays an open entity: a closed polyline cannot
+    // repeat or collapse its closing edge. Pieces written as one point before the first
+    // non-zero-length edge close the loop when they lead from the run's end to its first vertex.
     let close = closed
         && out.uninterrupted
         && out.run.vertices.len() >= 2
@@ -1120,7 +1272,16 @@ fn polylines(segs: &[Seg2], closed: bool, encoding: ScalarEncoding) -> Result<Ve
             .run
             .vertices
             .first()
-            .is_some_and(|first| Some(first.at) == out.run.end);
+            .zip(out.run.vertices.last())
+            .is_some_and(|(first, last)| {
+                (Some(first.at) == out.run.end
+                    || out
+                        .lead
+                        .is_some_and(|(start, end)| end == first.at && Some(start) == out.run.end))
+                    && encoded_point(first.at.to_vec(), encoding)
+                        .zip(encoded_point(last.at.to_vec(), encoding))
+                        .is_some_and(|(a, b)| a != b)
+            });
     out.flush(close)?;
     Ok(out.shapes)
 }

@@ -17,7 +17,8 @@
 //! For [`Want::Solid`] the stitched sheets are then oriented (ST3): each closed, connected
 //! set of faces is labelled by parity across its edges, its material side read from MA4's
 //! certified volume sign, and closed sheets inside others made cavities by point
-//! classification (analytic faces; NURBS waits on step 5's ray). An open edge is refused
+//! classification (its ray certified against NURBS faces too, research 77 RY2/RY3 and 88 PT400;
+//! a procedural face with no net within the zone is still refused). An open edge is refused
 //! ([`StitchRefusal::NotSolid`]), or unsupported when the edge stage left it undecided.
 //! Everything is deterministic: the same sheets give the same bits, and the merged points
 //! and kept curves do not depend on the sheets' order.

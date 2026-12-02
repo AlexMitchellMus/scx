@@ -188,6 +188,7 @@ tags! {
         ThreeTwoRib = 27, "three_two_rib";
         GeodesicOffset = 44, "geodesic_offset";
         CreaseTrim = 33, "crease_trim";
+        TangentContact = 45, "tangent_contact";
         ChordTouch = 36, "chord_touch";
     }
 }
@@ -377,6 +378,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::ThreeTwoRib => OwedKind::ThreeTwoRib,
                 Owed::GeodesicOffset => OwedKind::GeodesicOffset,
                 Owed::CreaseTrim => OwedKind::CreaseTrim,
+                Owed::TangentContact => OwedKind::TangentContact,
             });
         }
     }
@@ -622,6 +624,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::ThreeTwoRib => Owed::ThreeTwoRib,
                 OwedKind::GeodesicOffset => Owed::GeodesicOffset,
                 OwedKind::CreaseTrim => Owed::CreaseTrim,
+                OwedKind::TangentContact => Owed::TangentContact,
             },
         },
     };

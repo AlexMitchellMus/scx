@@ -1,4 +1,4 @@
-# pin 4b559ca4285d8baad076f1414902ec86b4c7851f driver 8628c795aec46e51
+# pin 42fdff6544751567ad88abb62560f9e0b8aba5d4 driver 8628c795aec46e51
 ball-r10-offsets-in-10-to-its-centre e71260d27bacb2b8 refused Empty
 ball-r10-offsets-out-2-as-a-sheet 7315eb385ca7fdf0 truth 1
 block-shell-in-15-open-top-no-room bceeec908548fff8 refused NoRoom
@@ -88,12 +88,12 @@ wr657-all-chamfered-shell-1-open-chamfer8 d5f4178bda1d09ee truth 1
 wr657-all-chamfered-shell-1-open-x30 8da5e732c34d2863 truth 1
 wr657-three-chamfers-offset--1 5d01fb8ec791465a differs 3f670207e54c557b
 wr657-three-chamfers-offset-1 88448e1fed6b041f differs 3f7432d307f12894
-wr657-three-chamfers-shell--1-open-x30 5e20d9913ff12b0c differs 3f9fd1971fb11d34
+wr657-three-chamfers-shell--1-open-x30 5e20d9913ff12b0c differs 3f9fd1971fb11ca3
 wr657-three-chamfers-shell-1-open-chamfer8 9c16806f53c57d3c input 0%20faces%20for%20Plane%28%5b0.7071067811865475%2c%20-0.7071067811865475%2c%200.0%5d%2c%2019.79898987322333%29
-wr657-three-chamfers-shell-1-open-x30 f3980f205ecab6d0 differs 3fa24d650be1583f
-wr657-two-chamfers-shell--1-open-x30 9af36c74e8cb81cc differs 3f990c1f1bf31b9d
-wr657-two-chamfers-shell--1-open-y0 b468a975ba843a43 differs 3f7b839a9a6a4489
+wr657-three-chamfers-shell-1-open-x30 f3980f205ecab6d0 differs 3fa24d650be1587b
+wr657-two-chamfers-shell--1-open-x30 9af36c74e8cb81cc differs 3f990c1f1bf31be6
+wr657-two-chamfers-shell--1-open-y0 b468a975ba843a43 differs 3f7b839a9a6a435d
 wr657-two-chamfers-shell-1-open-chamfer0 b416831b8c351d01 input 0%20faces%20for%20Plane%28%5b0.7071067811865475%2c%200.0%2c%200.7071067811865475%5d%2c%2026.870057685088803%29
 wr657-two-chamfers-shell-1-open-chamfer9 f4d8289481193e60 input 0%20faces%20for%20Plane%28%5b0.0%2c%20-0.7071067811865475%2c%200.7071067811865475%5d%2c%205.65685424949238%29
 wr657-two-chamfers-shell-1-open-x30 3851e65b4685ebae differs 3f9a96e86768dc04
-wr657-two-chamfers-shell-1-open-y0 7c5b1ff946f168e9 differs 3f80a66819e271f9
+wr657-two-chamfers-shell-1-open-y0 7c5b1ff946f168e9 differs 3f80a66819e26f3b

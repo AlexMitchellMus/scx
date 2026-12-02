@@ -16,15 +16,18 @@
 
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 use scx_tess::{
-    DISPLAY_ANGLE, MIN_DISPLAY_ANGLE, Mesh, MeshTolerance, PreviewBudget, TessError, TessRefusal,
-    TessSpec, extent, plan, tessellate,
+    DISPLAY_ANGLE, MIN_DISPLAY_ANGLE, Mesh, MeshTolerance, PreviewBudget, TessDefect, TessError,
+    TessRefusal, TessSpec, extent, plan, tessellate,
 };
-use scx_testkit::bodies::made::{block, cone, cylinder, sphere, torus};
+use scx_testkit::bodies::made::{Span, block, cone, cylinder, extrude, sphere, torus};
 use scx_testkit::mesh as oracle;
 
 fn mm(v: f64) -> Length {
@@ -208,7 +211,7 @@ fn a_plan_of_a_whole_body_is_its_mesh() {
             assert_eq!(stats.meshed(), body.faces().len(), "{name}");
             let planes = body
                 .faces()
-                .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)))
                 .count();
             assert_eq!((stats.planar, stats.grid), (planes, 0), "{name}");
             let with = mesh.faces_with_triangles(body.face_slots());
@@ -284,4 +287,77 @@ fn a_preview_budget_admits_and_charges_triangles() {
         TessError::Refused(TessRefusal::NotFinite)
     );
     assert_eq!(b.remaining(), n);
+}
+
+/// A 5 mm disc 2 mm thick with a square hole whose corners come within `gap` of its rim.
+fn thin_walled(gap: f64) -> Brep {
+    let d = Document::default();
+    let h = (5.0 - gap) * core::f64::consts::FRAC_1_SQRT_2;
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let pts = [q(-h, -h), q(h, -h), q(h, h), q(-h, h)];
+    let hole = (0..4)
+        .map(|k| Segment::line(pts[k], pts[(k + 1) % 4]))
+        .collect();
+    let rim = vec![Segment::circle(q(0.0, 0.0), 5.0, Sense::Forward)];
+    let r = Region::new(rim, vec![hole], d.resolution()).unwrap();
+    extrude(&r, &at(), Span::new(mm(0.0), mm(2.0)), &d)
+        .unwrap()
+        .body
+}
+
+#[test]
+fn a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest() {
+    // The rim's chords sag 0.01 mm inwards, across the hole's corners 1 µm in: the disc's
+    // two faces cannot be triangulated within that chord. The rim's side and the hole's
+    // four walls can.
+    let body = thin_walled(1e-3);
+    let s = spec(0.01);
+    let e = tessellate(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap_err();
+    assert!(
+        matches!(e, TessError::Defect(TessDefect::Crossing { .. })),
+        "{e:?}"
+    );
+    let (mesh, stats) = plan(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let discs: Vec<_> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)) && f.loops().count() == 2)
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(discs.len(), 2);
+    let mut out: Vec<_> = stats.unmeshed.iter().map(|r| r.face).collect();
+    out.sort();
+    let mut want = discs.clone();
+    want.sort();
+    assert_eq!(out, want, "{stats:?}");
+    for r in &stats.unmeshed {
+        assert_eq!(
+            r.reason,
+            TessError::Defect(TessDefect::Crossing { face: r.face })
+        );
+    }
+    assert!(stats.unsampled_edges.is_empty());
+    assert_eq!((stats.planar, stats.curved, stats.grid), (4, 1, 0));
+    // Every other face has triangles, the two left out none.
+    let with = mesh.faces_with_triangles(body.face_slots());
+    for f in body.faces() {
+        assert_eq!(
+            with[f.id().index()],
+            !discs.contains(&f.id()),
+            "{:?}",
+            f.id()
+        );
+    }
+    for (f, c) in &mesh.chord_bound {
+        assert!(!discs.contains(f) && *c <= mm(0.01), "{f:?}");
+    }
+    for &f in &mesh.face_of {
+        assert!(!discs.contains(&f));
+    }
+    // Finer than the gap, the chords stay clear of the corners: the whole body, as
+    // `tessellate` meshes it.
+    let fine = spec(5e-4);
+    let (whole, stats) = plan(&body, &fine, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(stats.unmeshed.is_empty(), "{stats:?}");
+    closed("thin-walled", &whole);
+    assert_eq!(whole, mesh_of(&body, &fine));
 }

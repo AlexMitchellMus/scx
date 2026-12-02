@@ -66,7 +66,7 @@ need: a crate pulls in only the crates below it ([01 §1.4](01-architecture.md#1
 | STEP read and write (Part 21 text in [`scx-p21`](api/scx-p21.md)) | [`scx-step`](api/scx-step.md) |
 | Save and load bodies exactly | [`scx-record`](api/scx-record.md) |
 | Open designs saved by solidcore; the CADIR neutral model | [`scx-import-sc`](api/scx-import-sc.md), [`scx-cadir`](api/scx-cadir.md) |
-| Features (hole, pocket, pattern, gear); frames; welds; naming across edits | [`scx-features`](api/scx-features.md), [`scx-frames`](api/scx-frames.md), [`scx-weld`](api/scx-weld.md), [`scx-fates`](api/scx-fates.md) |
+| Features (hole, pocket, pattern, gear); frames; welds; naming across edits | [`scx-features`](api/scx-features.md), [`scx-frames`](api/scx-frames.md), [`scx-weld-features`](api/scx-weld-features.md), [`scx-fates`](api/scx-fates.md) |
 
 The workspace also holds four crates that are not libraries and have no reference file:
 
@@ -275,7 +275,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-mesh`](api/scx-mesh.md) | 9 | Triangle meshes (research 78 §3, task ME1). | 72 |
 | [`scx-repair`](api/scx-repair.md) | 9 | Certified repair of bodies (research 75, tasks RP1-RP8): `heal` with items per defect, `sew` within a gap, `patch_holes`, `rebuild_analytic`, and `repair`'s list of steps; none needing Booleans. | 42 |
 | [`scx-taper`](api/scx-taper.md) | 9 | solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5). | 10 |
-| [`scx-weld`](api/scx-weld.md) | 9 | solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3). | 44 |
+| [`scx-weld-features`](api/scx-weld-features.md) | 9 | solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3). | 44 |
 | [`scx-offset`](api/scx-offset.md) | 10 | solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7). | 46 |
 <!-- api-index:end -->
 
