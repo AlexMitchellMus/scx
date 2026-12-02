@@ -6677,3 +6677,32 @@ The slack for the end circles is `(tol + tilt) · max sec`. Two cylinders stay w
 **Open.**
 1. At tol 1e-7 the 19685 pair crosses in a lens 1.56e-7 deep. The closed form answers `General` there, as in the pin, and the general intersector returns empty for it. That is a general-path miss, left for the general intersector's owner.
 2. The 19685 bodies use the pin's tagged booleans and shells, so they are not in scx's difftest pin cases.
+
+## PF28 as built (12-02)
+
+Builder PF28, branch `pf28` (on main ef113899a). Scope: the pin's #23617 (pin d0ca331962), "loft guide rails via 3D sketch curves": a loft held to guide rails where a section need not lie in a plane. Kernel part only (`sweep/loft_rails.rs`, the space parts of solidcore-ops `sweep/railed.rs`).
+
+**Built** (`scx-make/src/loft/space.rs`, `scx_make::loft::{CurveSection, loft_rails_space}`):
+- `CurveSection { curve, plane: Option<(Point3, UnitVec3)> }`, the pin's `SpaceRailSection`. `loft_rails_space(sections, rails, fit, tolerance, doc, budget, stop) -> Made<RailSheet>`.
+- The plain loft: the sections made compatible (refined for three or more rails, as `loft_rails`), skinned open at their chord lengths, degree `min(3, n - 1)`. A section's normal is its plane's, or for a section in space the plain loft's direction of travel there (`middle`, shared with `loft_rails`); each is flipped to agree with the one before (the pin's rule).
+- Anchors: a planar section is met where the rail crosses its plane (the rail loft's crossing), its point the certified nearest point of the curve within the resolution. A section in space is met at the rail's point nearest the curve, the pin's `anchor_rail_to_curves`: 64 section chords, the rail's knot spans (16 pieces each past degree 1), box filter padded by the tolerance, the longest chord and the span's sag; seed by the nearest points of two segments (the ops crate's `segment_segment_closest`); 48 golden-section steps on the certified distance to the curve (`Curve::invert_within`), one end reused per step; the span's ends and the seed tried too. Reach is the larger of the resolution and the loft's tolerance (the pin's). With any section in space, a rail's parameters must run strictly one way.
+- From there the rail loft's own path: `Railed` (now also built from `Parts` by `Railed::of`, with `closed` false giving the wire parameter by interpolation, not `around`), stations, maps (one or two rails) or warp (three or more), MK10's certificate loop, and the sheet tail shared with `sweep_two_rails` (`two_rails::sheet`).
+- Typed refusals added: `LoftRefusal::{SectionClosed, SectionsTogether, RailTurnsBack}`; `LoftDefect::Inversion(CurveError)` for an inversion that fails other than by budget or stop. Existing: `TooFewSections`, `Rails`, `NotFinite`, `OffSection`, `RailsMeet`.
+
+**Tests** (`scx-make/tests/loft_rails_space.rs`):
+- `a_bow_along_a_straight_rail_sweeps_the_translational_sheet`: a cubic bow along a line rail, Scale and Stretch, is the translational sheet `bow(u) + (0, 20 v, 0)` to 1e-9.
+- `a_bow_doubled_between_line_rails_is_the_ruled_sheet_that_scales_it`: two line rails spreading the bow to twice its size; the sheet is `(1 + v) bow(u) + (0, 20 v, 0)` to 1e-9.
+- `a_quarter_circle_rail_stays_on_the_sheet_at_its_exact_points`: a rational quadratic quarter circle rail; its exact points lie on the sheet within the tolerance, the edge rows are the sections, certified.
+- `pin_space_sheet_follows_one_two_and_three_rails` (parity with the pin's application test of #23617): space sections with one, two and three polyline rails and spline rails through the same points, certified at 1e-3, every rail point within 0.05 of the sheet; and the mixed planar (xz) and space case.
+- `a_rail_off_a_section_turning_back_or_a_closed_section_is_refused`: OffSection, RailTurnsBack, SectionClosed, SectionsTogether.
+
+**Differences from the pin.** One open curve per section (a caller joins pieces first), so the result is the sheet (the pin's `cap` off); closed sections in space (tubes), capped solids through them and `arc_nurbs` are not ported. Section parameters are the chord lengths of the plain loft, not the mean distance between curve starts. The nearest point on a section is the certified inversion, not the pin's sampled search. No Sampled basis: the certificate is MK10's, nothing Owed.
+
+**Cost** (`instructions:u`, one pinned core, release test binaries, main ef113899a vs tip). Existing loft binaries: loft 2,251.77M → 2,251.61M; loft_rails 1,853.67M → 1,853.80M (+0.007%); loft_to_point 3,280.48M → 3,280.56M; loft_hull, loft_bulge_box, loft_facing, loft_flat, loft_ends, loft_walls, sweep_two_rails within ±0.1% (all slightly down or flat); loft_slab_tp 17.59M → 18.35M (+4.4%, repeatable) before the fix below. The slab_tp move was codegen, not work (callgrind): `#[inline] Basis::at` (scx-nurbs) became an out-of-line call returning its basis by copy inside scx-make's own instance of `NurbsSurface<3>::point` (+3.04M `Basis::at`, +0.71M memcpy, −2.04M `values_into`, −0.94M `point`); slab_tp uses only the plain `loft`, which this change does not touch. Fix: `Basis::at` is `#[inline(always)]` (with the clippy expectation and the reason). After it, tip without → with the fix: loft_slab_tp 18.35M → 17.61M (+0.16% on main); loft_rails 1,853.78M → 1,853.78M; loft_spirals 86.89G → 86.92G (main 86.84G, +0.09%; this binary moves about 0.2% run to run); scx-nurbs-surface truth_tp_b3 1.0427M → 1.0410M; difftest t_mass 2,027.00M → 2,027.00M. No refusing case is in these binaries. New: `loft_rails_space` 27.25G for its five tests (debug run about 2 s), mostly the certified inversions of the space anchors and MK10's rounds over 1 to 3 rails. The pin's count was not measured (its test runs in the application crate).
+
+**Checks.** fmt; clippy `-p scx-make --all-targets -D warnings`; nextest `-p scx-make` 487 passed, 8 skipped; `xtask lint` passed (headers: records match the pin); `xtask pin-ledger --check` against the pin d0ca331962 shows no problem on the PF28 rows. No difftest group replays loft rails.
+
+**Ledger.** `88-data/pin_fn_ledger.tsv`: `closest_on_section` → `scx_make::loft::space::nearest`, `anchor_rail_to_curves` → `space::space_hit`, `loft_rails_space` (core and ops) partial → `space::loft_rails_space`, ops `segment_segment_closest` → `space::segment_nearest`, both `arc_nurbs` replaced; `Loft::anchor_rails` notes its space branch.
+
+**Open (sub-rows).**
+- PF28b: closed sections in space (tubes) and the capped solid through them (the pin's closed branch with `cap`).

@@ -211,7 +211,10 @@ pub struct Basis {
 
 impl Basis {
     /// The basis functions of `knots` at `u`, in the span `side` picks ([`KnotVector::span`]).
-    #[inline]
+    // Always inlined: left to the inliner, a downstream crate's codegen units can call it out
+    // of line and copy its basis back on every surface point (measured on scx-make's loft).
+    #[expect(clippy::inline_always, reason = "measured: see above")]
+    #[inline(always)]
     pub(crate) fn at(knots: &KnotVector, u: f64, side: Approach) -> Result<Self> {
         let span = knots.span(u, side)?;
         let window = knots.window(span).ok_or(MISSING_KNOT)?;
