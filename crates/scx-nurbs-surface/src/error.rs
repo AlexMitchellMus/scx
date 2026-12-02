@@ -34,7 +34,7 @@ use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_nurbs::NurbsError;
 
-use crate::ParamAxis;
+use crate::{Boundary, ParamAxis};
 
 /// Why a control net or a NURBS surface cannot be built or evaluated, or an edit cannot be
 /// made.
@@ -269,6 +269,28 @@ pub enum CollapseCause {
         /// The direction of approach.
         dir: [f64; 2],
     },
+    /// The 3-D direction a pole's iso-line should leave along is zero or not finite
+    /// ([`NurbsSurface::pole_param_toward`](crate::NurbsSurface::pole_param_toward)).
+    Toward {
+        /// The direction given.
+        dir: [f64; 3],
+    },
+    /// The side is not one point within the reach.
+    NotAPole {
+        /// The side.
+        side: Boundary,
+    },
+    /// No iso-line leaves the pole with a positive alignment to the direction (every
+    /// leaving tangent points away from it, or vanishes).
+    NoTangentToward {
+        /// The side.
+        side: Boundary,
+    },
+    /// The stationary points of a span's alignment could not be isolated.
+    PoleSearch {
+        /// The side.
+        side: Boundary,
+    },
 }
 
 impl CollapseCause {
@@ -277,7 +299,9 @@ impl CollapseCause {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NotCertified { .. } | Self::HighOrderPole { .. } => ErrorKind::Unsupported,
+            Self::NotCertified { .. } | Self::HighOrderPole { .. } | Self::PoleSearch { .. } => {
+                ErrorKind::Unsupported
+            }
             _ => ErrorKind::Refused,
         }
     }
@@ -293,6 +317,10 @@ impl CollapseCause {
             Self::NotCertified { .. } => "collapse_not_certified",
             Self::Direction { .. } => "pole_direction_invalid",
             Self::HighOrderPole { .. } => "pole_order_too_high",
+            Self::Toward { .. } => "pole_toward_invalid",
+            Self::NotAPole { .. } => "pole_side_not_a_pole",
+            Self::NoTangentToward { .. } => "pole_no_tangent_toward",
+            Self::PoleSearch { .. } => "pole_search_undecided",
         }
     }
 }
@@ -327,6 +355,21 @@ impl fmt::Display for CollapseCause {
             } => write!(
                 f,
                 "no normal at ({u}, {v}) along ({a}, {b}): every term to order 3 may vanish"
+            ),
+            Self::Toward { dir: [a, b, c] } => {
+                write!(
+                    f,
+                    "({a}, {b}, {c}) is not a direction to leave a pole along"
+                )
+            }
+            Self::NotAPole { side } => write!(f, "the {side} side is not one point"),
+            Self::NoTangentToward { side } => write!(
+                f,
+                "no iso-line leaves the pole at the {side} side toward the direction"
+            ),
+            Self::PoleSearch { side } => write!(
+                f,
+                "the most aligned iso-line at the {side} side could not be isolated"
             ),
         }
     }
@@ -775,6 +818,18 @@ mod tests {
                 uv: [0.0, 0.5],
                 dir: [1.0, 0.0],
             }),
+            NurbsSurfaceError::Collapse(CollapseCause::Toward {
+                dir: [0.0, 0.0, 0.0],
+            }),
+            NurbsSurfaceError::Collapse(CollapseCause::NotAPole {
+                side: Boundary::UMin,
+            }),
+            NurbsSurfaceError::Collapse(CollapseCause::NoTangentToward {
+                side: Boundary::VMax,
+            }),
+            NurbsSurfaceError::Collapse(CollapseCause::PoleSearch {
+                side: Boundary::VMin,
+            }),
             NurbsSurfaceError::NoSurfaces,
             NurbsSurfaceError::Defect { why: "a test" },
         ]
@@ -806,7 +861,9 @@ mod tests {
                 NurbsSurfaceError::Overflow(_)
                 | NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })
                 | NurbsSurfaceError::Collapse(
-                    CollapseCause::NotCertified { .. } | CollapseCause::HighOrderPole { .. },
+                    CollapseCause::NotCertified { .. }
+                    | CollapseCause::HighOrderPole { .. }
+                    | CollapseCause::PoleSearch { .. },
                 ) => ErrorKind::Unsupported,
                 NurbsSurfaceError::Defect { .. } => ErrorKind::Defect,
                 _ => ErrorKind::Refused,

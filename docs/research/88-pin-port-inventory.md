@@ -145,7 +145,7 @@ Path prefixes: `k/` = the pin's kernel crate `src/`; `ops/` = `solidcore-ops/src
 | PT43 | curve | Curve proximity (`proved_near`, `proved_together`) and `plane_of` | `k/curve/proximity.rs` | pin 1,021 / est 800 | scx-curve | none | unknown (kernel-internal; 0 outside call sites found) | none measured | 01 1.3 / 81 33: "no task row". 81 (11-29) tests under the pin paths: N 10, G 0. |
 | PT44 | surface | B-spline volume and NURBS volume maps (`b_spline_volume`, `b_spline_volume_n_lib`) | `k/surface/b_spline_volume.rs`, `k/surface/b_spline_volume_n_lib.rs` | pin 968 / est 800 | scx-surface (volume_map) / scx-deform | none | none found (deform maps have closed forms in scx) | none measured | Defer. 81 (11-29) tests under the pin paths: N 12, G 1. |
 | PT45 | nurbs | Proportional curve extension (`crv_proportion`) and the 3-D arc definition (`curve/arc.rs`) | `k/nurbs/crv_proportion.rs`, `k/curve/arc.rs` | pin 1,214 / est 1,000 | scx-nurbs / scx-curve | none | unknown | none measured | "Not upstream": pin-only extension. 81 (11-29) tests under the pin paths: N 20, G 0. |
-| PT80 | offset | The offset's surface-extension margin (`extension_reach`, `extended_by_margin`, `shortest_across`), replacing scx's fixed growth of the NURBS face's net | `k/offset/offset_executive/reach.rs` | area 2,193 / est 300 | scx-offset | OF3n (built) | Y: every offset, shell and thicken of a NURBS face | 0 replay cases (t_offset_replay has no NURBS body); the 5 `offset_nurbs` tests | Built 12-02 (PT80 as built). |
+| PT80 | offset | The offset's surface-extension margin (`extension_reach`, `extended_by_margin`, `shortest_across`), replacing scx's fixed growth of the NURBS face's net | `k/offset/offset_executive/reach.rs` | area 2,193 / est 300 | scx-offset | OF3n (built) | Y: every offset, shell and thicken of a NURBS face | 0 replay cases (t_offset_replay has no NURBS body); the 5 `offset_nurbs` tests | Built 12-02 (PT80 as built); `local_extension_reach` built 12-02 as PT80c (PT80c as built). |
 
 ### 4.1 Reading the order
 
@@ -2228,6 +2228,41 @@ The block case is 2.3% slower. Its margin `d (1 + sqrt 2)` is smaller than the o
 - `shortest_across` as a bound from the control rows, not stations.
 - The block case's +2.3%.
 
+## PT80c as built (12-02)
+
+**What landed.** A kept NURBS face round a replacement (`scx_local::replace`, so every face move, draft, local offset and delete that closes over moved faces) is now continued by the pin's `local_extension_reach` margin, `(reach + shift).max(tolerance)`, in a new module `scx_local::replace::reach`. Before, it was continued by its own domain width on every side.
+- **Shift.** The largest distance from a station of the face's boundary to a moved neighbour's new surface: 9 stations (8 intervals) on each edge with a moved neighbour, and each vertex against every moved face there.
+- **Reach.** The largest distance from a station to where the face's surface meets the new surfaces: at an edge station, the face, the neighbour's new surface and the edge's normal section; at a vertex, the face with every two others there, at least one moved. Each meeting is found by Newton's method on the surfaces' tangent planes from their feet; each surface's foot starts from one certified inversion per edge or vertex, carried from station to station, and then steps by Gauss-Newton on the surface's first jet, the parameter held inside a bounded domain, falling back to an inversion where the steps do not settle. Faces within the tangent angle of dependent, and a meeting not found in 16 steps, add nothing, as the pin's tangent and apart pairs add nothing. A face with no neighbour gets no margin, as in the pin.
+- **Extension.** `scx_surface::extend_by_margin` (moved from `scx_offset::margin`, so PT80's offset margin and this one share one continuation and `MARGIN_STATIONS`).
+
+**Sizing, not Sampled results; no record tag.** The pin bounds each meeting over whole edge pieces in interval arithmetic (`edge_interval_maximum`, the plane, quadric, torus and net pieces, `net::line_meets`, `quadric::meet`, the near-parallel horizons, `extension_within`), because its executive trusts the extension. Here the margin only sizes the continuation. Every section the replacement cuts on it is certified over the domain it has, and an edge or vertex that runs past it is the gap refusal. A short margin costs a refusal, never a wrong body, so as PT80 (04, 12-02) no `Basis` is recorded and record tag 34 was not taken.
+
+**Pin mapping** (ledger rows, rule `PT80c`):
+- `reach.rs::local_extension_reach` -> `scx_local::replace::reach::Work::local_reach` (partial: sampled, not bounded; the own-moved branch is not needed, because scx continues kept faces only and takes a new surface over the domain its caller gives)
+- `reach.rs::corner`, `faces_around` -> the vertex loop of `local_reach`; `corner_of` -> `three_planes`; `meeting_near` and the point, line and corner distances -> `Work::meeting` and the foot distance
+- `p1.rs::record_extension_reach` -> `LocalReach::margin` (+ PT80's `extension_margin` for the offset case); `body_extension_reach` -> not needed (no fallback caller)
+- `extended_by_margin`, `shortest_across` -> `scx_surface::extend::{extend_by_margin, shortest_across}` (partial, as PT80)
+- the certified machinery of `reach.rs`, `reach/net.rs` and `reach/quadric.rs` (106 fns: `Dv`, `Di`, the pieces, `edge_interval_maximum`, `interval_maximum`, the near-parallel cones, `Radical`, `quadric::meet`, `net::Net`'s rows and jets, `line_meets`, ...) -> replaced by the sampled meeting
+- PT80's own rows (`signed_reach`, `edge_reach`, `corner_reach`, `extension_reach`) and PT16's `past_extent` (-> `scx_offset::closes::past_side`) mapped as built
+
+**Truth tests.** `a_kept_nurbs_side_is_continued_by_its_reach_and_the_move`: a block's NURBS side beside a top raised by h = 3 is continued exactly 2h past its box (reach h, shift h), from -6 to 16 (before: -10 to 20). Unit tests: three square planes meet at their corner; planes within the tangent angle do not meet. `a_nurbs_side_is_extended_to_meet_a_raised_top` keeps its volume, and the lowered top still keeps the side's surface.
+
+**Counts** (instructions:u, release test binaries, before `ca636c0e`, after this branch; 53 tests of `scx-local` `replace` and `move_faces` and `scx-offset` `offset_nurbs`): total +0.01%; every test within 0.1% except:
+
+| test | before | after | change |
+|---|---|---|---|
+| a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain | 4.120 G | 4.239 G | +2.9% |
+| a_nurbs_side_is_extended_to_meet_a_raised_top | 1.458 G | 1.459 G | +0.1% |
+| a_kept_nurbs_side_is_continued_by_its_reach_and_the_move (new) | - | 0.575 G | - |
+
+The first cut was +21% on the top case: every Newton step re-inverted each surface with the certified inversion. The foot now starts from one inversion per edge or vertex, carried across stations, and steps locally on the first jet; the +2.9% left is the reach's sampling itself (the margin's size does not move the count: 2.5 times the margin measured the same).
+
+**Open.**
+- The pin's `PastSide` and `ReachUncertified` refusals for local operations (scx refuses such a move as a gap, not by name).
+- Past the patch the foot stays on its edge and the tangent plane there continues it (first order); the `no_wide` retry (sections cut over the surfaces' own domains when a continued trace is uncertified) stays.
+- A certified bound of the margin, if a caller ever trusts the extension.
+- The top case's +2.9% (the reach's sampling).
+
 ## PT32 as built (12-02)
 
 **Landed.** Hole fill at body level.
@@ -3133,6 +3168,37 @@ switches edge at the nearest sample). (3) A bound on the fit (certify `BoundaryC
 **Proposed 04 row.**
 `| 11-30 | Ruled 11-30 (coordinator), for review | PT37c: a loft's first and last curve are held G1 or G2 against the open edge's face by the pin's natural cross-boundary derivative (network_surface's EndCondition), fitted as fit_direction does and held in interpolate_rows; Sampled, Owed::BoundaryContinuity, tag 32. Accepted. | For: the pin's logic whole for the loft case, one loft implementation (loft_strands + loft_face shared with G0), truth tests by closed form (flat normals; cylinder curvature -1/R). Against: the fit is checked at samples, not bounded; Coons/Gordon held sides still refused. Open: held sides on Coons/Gordon with crossing-curve corrections; held inner loft curves; certify the fit. | 88 PT37c as built |`
 
+## PT9 as built (12-02)
+
+Builder PT9, branch `pt9`, scoped by the coordinator to three of the row's refusals (the two
+`trace_station` cases belong to BL63c/BL65c; the procedural face, `trace_procedural`, and the
+BL36c crease trim are left).
+
+- **rail_at_seam (1213-round-end-circle-of-bent-tube#3): built, Sampled (`TraceAtSeam`).**
+  The closed rail's crossing of its support's seam (`insert.rs`, `crossings`/`crossing`) read
+  the seam's feet with the unbudgeted `Curve::invert`, which refuses a NURBS curve above
+  degree 1; a lofted wall's seam is cubic, so every foot was `None` and the crossing was never
+  bracketed. The pin solves the rail against the side edge use on that face for a curve of any
+  degree (`sm_CalcRailXEdge` / `RailEdgeuseIntersect`). scx keeps its bracket and reads the
+  feet by the certified budgeted search (`Curve::invert_within`), charged to the insert's
+  budget; analytic curves answer as before (no added work). No new Owed: the search is
+  certified, and the build owes only the seam unroll's existing `TraceAtSeam`.
+- **finish Unfinished (851-fillet-arc-then-top-front#3): unchanged.** It does not build on
+  main 6971691b (`input`, `finish: Unfinished`); the row stays.
+- **trace_roll_on (report-peg-concave-round-then-front-round-r2#3): not built; spiked.**
+  The refusal is not at the roll-on: edge 1 (the first round's boundary on the front face,
+  a cubic NURBS) is not chained to edge 9, so `next_of` has no link on face 0 to roll on to.
+  Its end tangent stands 1.77e-4 rad off edge 9's (true geometry is G1; the gap is the
+  approximation's), and scx's joint test admits only the stored data's rounding (~1e-9). The
+  pin chains at its tangency tolerance (`tan_tol_deg`, 10 degrees when unset). Spike: chaining
+  at 10 degrees moves the refusal to `trace_station` on edge 1 at t = 0.5 (residual 2.7), where
+  the round must fade to nothing against the cylinder, and turns two other peg cases into
+  `failed blend_finish`; not kept. Open: a joint tolerance tied to an edge's recorded fit
+  (not the pin's 10 degrees), then the fading station along edge 1.
+- **Counts (t_fillets):** 1213#3 `unsupported` -> `built sampled`; no other row changes
+  class. 14283-chamfer-tangent-bore-edges#3's text was stale on main (main itself gives
+  `geom_run_out`), re-blessed.
+
 ## ST1b as built (12-02)
 
 Builder ST1b, branch `st1b`. Scope: ST1's Open (1), the stitch's edge-match gap on two rational edges of one shape at different parameters (`scx-make/tests/nurbs_sheet_stitch.rs`, `a_row_at_another_parameter_stitches_on_a_fitted_pcurve_within_its_bound`), about 50 s at the dev profile.
@@ -3332,6 +3398,67 @@ unchanged, so the instruction counts are unchanged too.
 ### Checks
 
 No code change. The debug instrumentation used for the measurements was reverted, and no count file changed.
+
+## PT64d as built (12-02)
+
+**Landed.** Two of PT64's four remaining opens, each in the scx place that owns it.
+
+1. **The exact-pieces lift onto NURBS, offset and procedural surfaces**
+   (`scx_surface::pcurve_edge_gap`, `gap/nurbs.rs`). The pin's `certified_lift` bounds
+   `|S(uv(t)) - C(t)|` through `LiftSurface` (a NURBS part, an offset evaluated on its net,
+   `surface_uses_approximate_net`). In scx that bound is the pcurve gap: it already took
+   analytic surfaces, NURBS, and procedurals that are exactly their net (blends), and
+   refused every other procedural (`GapError::Procedural`). It now reads such a surface
+   (an offset, a revolution, an extrusion, a sweep: every `Procedural` whose `exact_net` is
+   none) through its net, widened by the net's `bound` on both sides (`NetPad`): inside the
+   net's box `|S - N| <= bound`, so `|S(p) - C|` is within `bound` of `|N(p) - C|`. A point
+   or piece whose uv enclosure leaves the box is unbounded (Undecided, never a pass); an
+   enclosure past an edge by no more than a parameter's rounding there (`EDGE_SLACK`,
+   8 eps of the edge's magnitude, at least 1) is read on the edge, so a pcurve along the
+   face's edge is decided. The control-point first pass (`row_gap`) is skipped for a padded
+   net. One implementation: the same NURBS field, with or without the pad.
+   - *Not changed.* `curve_surface_gap` (the whole surface's gap, no pcurve) still refuses
+     a procedural: its nearest point may lie past the net's box. `scx-check` and
+     `PcurveFitError::ProceduralFace` docs now say only that gap refuses.
+   - *Not ported, by design.* The pin's lift builds the uv curve (`LiftCurve`, Taylor
+     steps, singular-uv clamps); scx's pcurve is given (`pcurve_of`, the fit), and only the
+     certificate was missing.
+   - The test `a_procedural_surface_is_refused_by_name` becomes
+     `a_procedural_surface_is_refused_by_name_in_the_curve_gap`, on purpose: the pcurve
+     gap on the revolution's own generator is now decided (within `1e-6 + 4 bound`); a new
+     test shows a pcurve past the box is Undecided.
+   - **Counts:** the padded branch logged on a scratch copy across nextest of 16 crates (scx-nurbs-surface, scx-surface, scx-check and their dependents; 3,817 run, 3,817 passed). Before, all 3,862 calls refused `GapError::Procedural`; after, 3,861 give a bound (3,744 in the shaped/railed sweep band, 48 screw, 24+12+12 spheroid, 18 coiled wire, 2 spindle torus, 1 unit) and 1 is undecided (the past-the-net unit test). No case worse: the whole-surface curve gap still refuses as before.
+2. **p7 `degen_param_search`** (`NurbsSurface::pole_param_toward`, `scx-nurbs-surface`
+   `toward.rs`). The parameter along a pole side whose iso-line leaves the pole most nearly
+   along a 3-D direction. The pin samples ten parameters, breaks near-ties, and runs Newton
+   (`singular_param_solve`) from the best; here, per Bezier span of the side, the leaving
+   direction is the polynomial `E(s) = X_t - P0 W_t` (the first row of the homogeneous net
+   across the side less the pole's), the alignment `E.d/|E|` is largest at a span end or a
+   root of `(E'.d)(E.E) - (E.d)(E.E')`, and those roots come from `bernstein_roots`. The
+   most aligned candidate wins, ties within 4 eps going to the caller's guess. No samples,
+   no Newton, no Owed (record tag 35 not taken): every stationary point is found, or the
+   span is `PoleSearch` (Unsupported). New `CollapseCause` variants with kind, name and
+   Display: `Toward`, `NotAPole`, `NoTangentToward` (the pin's `NoTangentTowardDirection`),
+   `PoleSearch`. `dir_from_pole` is the caller negating `d`.
+   - **Counts.** No scx caller yet (the pin's callers are vertexuse, the surface
+     intersector, the drop library, curve classification and point inversion near a
+     singularity, none ported on these paths): before, no such search; after, one
+     function, five tests (a cone apex at 30 degrees, a sphere pole on a max side at 45
+     degrees, a direction past the side's end, away from every meridian, a side that is no
+     pole and a zero direction).
+3. **Still Open.**
+   - *A pcurve past the knot range* (`partial_bound`, `rational_partial_bound`,
+     `strip_shift_bound`, `pcurve_onto_knots`, `onto_range`, `collapse_near`,
+     `bezier_piece`, about 1,000 pin LOC): moving a pcurve's control points onto a NURBS
+     knot range with a certified displacement bound. Its scx home is `scx-nurbs-surface`
+     beside `collapse.rs`, used by `pcurve_edge_gap` before the search; a row of its own.
+   - *The swept fold* (`fold_certificate::swept`, `extruded_net`, 125 pin LOC): the fold
+     certificate of a procedural extrusion or revolution needs the net's error carried into
+     `certify_no_fold`'s prover (a fold margin widened by `bound`), as the gap now carries it.
+4. **Ledger.** 13 exact-pieces lift rows replaced on `scx_surface::gap::pcurve_edge_gap`
+   (rule PT64d); the 3 p7 rows ported on
+   `scx_nurbs_surface::toward::NurbsSurface::pole_param_toward`. The rest of the PT64
+   Open rows are unchanged.
 
 ## PT18b as built (12-02)
 

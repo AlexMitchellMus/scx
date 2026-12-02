@@ -239,8 +239,9 @@ pub enum GapError {
         value: f64,
     },
     /// The surface is procedural and not exactly its net (a blend's is, and is read as
-    /// that NURBS surface): its gap would be its net's, widened by the net's bound, and that
-    /// arm is not built.
+    /// that NURBS surface): a curve's gap from it ([`curve_surface_gap`]) would need the
+    /// nearest point past the net's box too, and that arm is not built. A pcurve's gap
+    /// ([`pcurve_edge_gap`]) reads the net, widened by its bound.
     Procedural,
 }
 
@@ -1454,9 +1455,15 @@ impl Field for PcurveField<'_> {
 /// parameter), to `aim`, one budget unit per point evaluated. It is also an upper bound on
 /// the edge's gap from the face the pcurve lies in.
 ///
+/// On a procedural surface that is not exactly its net (the pin's lift through an
+/// approximate or offset net), the gap is its net's widened by
+/// [`Procedural::bound`](crate::Procedural::bound) on both sides, which holds where the
+/// pcurve's enclosure stays inside the net's box: a piece leaving it is unbounded, so such
+/// a pcurve is [`GapError::Undecided`], never a pass.
+///
 /// # Errors
 ///
-/// As [`curve_surface_gap`].
+/// As [`curve_surface_gap`], but a procedural surface is never [`GapError::Procedural`].
 pub fn pcurve_edge_gap(
     surface: &Surface,
     pcurve: &Curve2,
@@ -1468,10 +1475,20 @@ pub fn pcurve_edge_gap(
 ) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
-    let net = match surface {
-        Surface::Nurbs(n) => Some(&**n),
-        Surface::Procedural(p) => Some(p.exact_net().ok_or(GapError::Procedural)?),
-        _ => None,
+    let (net, pad) = match surface {
+        Surface::Nurbs(n) => (Some(&**n), None),
+        Surface::Procedural(p) => match p.exact_net() {
+            Some(n) => (Some(n), None),
+            // Through the net, widened by its bound inside its box.
+            None => (
+                Some(p.net()),
+                Some(nurbs::NetPad {
+                    bound: p.bound(),
+                    box_: p.net().domain(),
+                }),
+            ),
+        },
+        _ => (None, None),
     };
     let mut breaks = knots3(curve);
     breaks.extend(knots2(pcurve));
@@ -1482,13 +1499,20 @@ pub fn pcurve_edge_gap(
         breaks.extend(knots2(pcurve));
         // A first pass from the control points alone: a blend's rail is the row of its net
         // the pcurve runs along, and that bound needs no search.
-        if let Some(upper) = nurbs::row_gap(n, pcurve, curve, (lo, hi)) {
+        if pad.is_none()
+            && let Some(upper) = nurbs::row_gap(n, pcurve, curve, (lo, hi))
+        {
             let b = Bracket { lower: 0.0, upper };
             if aim.met(b) {
                 return Ok(b);
             }
         }
-        let field = nurbs::PcurveOnNurbs { n, pcurve, curve };
+        let field = nurbs::PcurveOnNurbs {
+            n,
+            pcurve,
+            curve,
+            net: pad,
+        };
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
     // A first pass for a pcurve that is the edge's curve through the surface's own plane or
