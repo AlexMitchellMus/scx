@@ -704,7 +704,7 @@ pub struct BoundaryCurve {
     pub order: EndOrder,
 }
 
-fn side_of(k: usize, c: &BoundaryCurve, doc: &Document) -> Result<PatchSide, BridgeError> {
+fn side_of(k: usize, c: &BoundaryCurve, doc: Document) -> Result<PatchSide, BridgeError> {
     if c.order != EndOrder::G0 {
         return Err(BridgeError::Unsupported(
             BridgeUnsupported::EdgeContinuity { curve: k },
@@ -755,7 +755,7 @@ fn side_of(k: usize, c: &BoundaryCurve, doc: &Document) -> Result<PatchSide, Bri
                     )
                 })
                 .collect::<Result<_, _>>()?;
-            scx_make::chain_side(&sides, doc).map_err(BridgeError::Patch)
+            scx_make::chain_side(&sides, &doc).map_err(BridgeError::Patch)
         }
         CurveSource::Point(p) => {
             // A side collapsed to a point: a curve of two equal points, the apex of a three-sided
@@ -799,7 +799,7 @@ pub fn boundary_surface(
         let sides: Vec<PatchSide> = u
             .iter()
             .enumerate()
-            .map(|(k, c)| side_of(k, c, doc))
+            .map(|(k, c)| side_of(k, c, *doc))
             .collect::<Result<_, _>>()?;
         let m = scx_make::loft_curves(&sides, doc, budget, stop).map_err(BridgeError::Patch)?;
         return Ok(Made {
@@ -816,12 +816,12 @@ pub fn boundary_surface(
     let us: Vec<PatchSide> = u
         .iter()
         .enumerate()
-        .map(|(k, c)| side_of(k, c, doc))
+        .map(|(k, c)| side_of(k, c, *doc))
         .collect::<Result<_, _>>()?;
     let vs: Vec<PatchSide> = v
         .iter()
         .enumerate()
-        .map(|(k, c)| side_of(u.len() + k, c, doc))
+        .map(|(k, c)| side_of(u.len() + k, c, *doc))
         .collect::<Result<_, _>>()?;
     if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
         let sides = [u0.clone(), v1.clone(), u1.clone(), v0.clone()];

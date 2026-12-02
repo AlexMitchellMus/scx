@@ -225,28 +225,27 @@ pub fn section_frames(
     stations
         .iter()
         .map(|s| {
-            let face = match common {
-                Some(f) => f,
-                None => {
-                    let slot = chosen.get_mut(s.run).ok_or(SheetBlendError::Defect {
+            let face = if let Some(f) = common {
+                f
+            } else {
+                let slot = chosen.get_mut(s.run).ok_or(SheetBlendError::Defect {
+                    why: "a station's run",
+                })?;
+                if slot.is_none() {
+                    let run = walk.runs.get(s.run).ok_or(SheetBlendError::Defect {
                         why: "a station's run",
                     })?;
-                    if slot.is_none() {
-                        let run = walk.runs.get(s.run).ok_or(SheetBlendError::Defect {
-                            why: "a station's run",
-                        })?;
-                        let t = 0.5 * (run.interval.min() + run.interval.max());
-                        let middle = Station {
-                            run: s.run,
-                            t,
-                            p: run.curve.point(t),
-                        };
-                        *slot = Some(pick(&run.faces, &middle)?);
-                    }
-                    slot.ok_or(SheetBlendError::Defect {
-                        why: "a support face",
-                    })?
+                    let t = 0.5 * (run.interval.min() + run.interval.max());
+                    let middle = Station {
+                        run: s.run,
+                        t,
+                        p: run.curve.point(t),
+                    };
+                    *slot = Some(pick(&run.faces, &middle)?);
                 }
+                slot.ok_or(SheetBlendError::Defect {
+                    why: "a support face",
+                })?
             };
             let (surface, uv, _) = walk.on_face(body, face, s)?;
             frame_at(surface, uv, s.p, leave)

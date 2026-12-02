@@ -264,7 +264,7 @@ pub fn loft_curves(
             sum += a.point(s)?.distance(b.point(s)?);
         }
         let step = sum / (LOFT_SAMPLES + 1) as f64;
-        if !(step > zone) {
+        if step.is_nan() || step <= zone {
             return Err(PatchError::Refused(PatchRefusal::Touching {
                 u: v_at.len() - 1,
                 v: v_at.len(),
