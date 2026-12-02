@@ -25812,50 +25812,50 @@ solidcore::teeth::in_range	solidcore	teeth.rs	131	17	teeth	unmapped		JUDGED	R0
 solidcore::teeth::zero_up_to	solidcore	teeth.rs	151	12	teeth	unmapped		JUDGED	R0	
 solidcore::weld_symbol::weld_contour_mark	solidcore	weld_symbol.rs	42	64	weld	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_weld::symbol; this fn not found there
 solidcore::weld_symbol::v_groove_height	solidcore	weld_symbol.rs	111	9	weld	ported	scx_weld::symbol::v_groove_height	JUDGED	R8	distinct name in home crate
-solidcore_ops::affine::finite	solidcore-ops	affine.rs	28	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
+solidcore_ops::affine::finite	solidcore-ops	affine.rs	28	3	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::vec3	solidcore-ops	affine.rs	33	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::affine::taken	solidcore-ops	affine.rs	38	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::translation	solidcore-ops	affine.rs	46	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::rotation	solidcore-ops	affine.rs	58	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
+solidcore_ops::affine::taken	solidcore-ops	affine.rs	38	3	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::translation	solidcore-ops	affine.rs	46	6	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::rotation	solidcore-ops	affine.rs	58	3	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::is_rigid	solidcore-ops	affine.rs	64	3	ops	replaced	direct call of `is_rigid` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::affine::projection_motion	solidcore-ops	affine.rs	71	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::orthonormal_axes	solidcore-ops	affine.rs	91	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::axis_squared_axes	solidcore-ops	affine.rs	104	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
+solidcore_ops::affine::projection_motion	solidcore-ops	affine.rs	71	12	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::orthonormal_axes	solidcore-ops	affine.rs	91	7	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::axis_squared_axes	solidcore-ops	affine.rs	104	4	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::signed_unit_angle	solidcore-ops	affine.rs	115	5	ops	ported	scx_num::vector3d::Vec3::signed_unit_angle	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::affine::rigid_plane_axes	solidcore-ops	affine.rs	127	6	ops	ported	scx_num::math::Affine::rigid_plane_axes	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::affine::rigid_plane_through	solidcore-ops	affine.rs	139	11	ops	ported	scx_num::math::Affine::rigid_plane_through	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::affine::scaling	solidcore-ops	affine.rs	156	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::reflection	solidcore-ops	affine.rs	167	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::then	solidcore-ops	affine.rs	175	10	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::inverse	solidcore-ops	affine.rs	192	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::line_in_frame	solidcore-ops	affine.rs	204	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
+solidcore_ops::affine::scaling	solidcore-ops	affine.rs	156	6	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::reflection	solidcore-ops	affine.rs	167	3	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::then	solidcore-ops	affine.rs	175	10	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::inverse	solidcore-ops	affine.rs	192	7	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::line_in_frame	solidcore-ops	affine.rs	204	14	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::canonical_axis_direction	solidcore-ops	affine.rs	220	3	ops	ported	scx_num::vector3d::Vec3::canonical_axis_direction	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::affine::unit_axis_direction	solidcore-ops	affine.rs	228	5	ops	ported	scx_num::vector3d::Vec3::unit_axis_direction	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::affine::placed_axis	solidcore-ops	affine.rs	238	21	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
+solidcore_ops::affine::placed_axis	solidcore-ops	affine.rs	238	21	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::distance_along	solidcore-ops	affine.rs	263	3	ops	ported	scx_num::vector3d::Point3::distance_along	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::affine::apply_point	solidcore-ops	affine.rs	269	6	ops	replaced	direct call of `transform_points` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::affine::rect_of_aspect	solidcore-ops	affine.rs	281	16	ops	ported	scx_num::math::rect_of_aspect	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::affine::fit_aspect	solidcore-ops	affine.rs	301	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::offset_quad	solidcore-ops	affine.rs	313	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
+solidcore_ops::affine::fit_aspect	solidcore-ops	affine.rs	301	3	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::offset_quad	solidcore-ops	affine.rs	313	5	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::parallelogram_point	solidcore-ops	affine.rs	321	4	ops	ported	scx_num::math::parallelogram_point	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::affine::span_along	solidcore-ops	affine.rs	332	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::refused	solidcore-ops	affine.rs	361	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::extent_along	solidcore-ops	affine.rs	381	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::along_own_axes	solidcore-ops	affine.rs	401	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::square_plane_offset	solidcore-ops	affine.rs	413	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
-solidcore_ops::affine::ray_meets_box	solidcore-ops	affine.rs	432	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
+solidcore_ops::affine::span_along	solidcore-ops	affine.rs	332	16	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::refused	solidcore-ops	affine.rs	361	11	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::extent_along	solidcore-ops	affine.rs	381	14	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::along_own_axes	solidcore-ops	affine.rs	401	3	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::square_plane_offset	solidcore-ops	affine.rs	413	14	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
+solidcore_ops::affine::ray_meets_box	solidcore-ops	affine.rs	432	15	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::transformed_box	solidcore-ops	affine.rs	455	21	ops	ported	scx_num::math::Affine::transformed_box	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::affine::pivot_displacement	solidcore-ops	affine.rs	483	11	ops	ported	scx_num::math::Affine::pivot_displacement	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::affine::same_sense	solidcore-ops	affine.rs	499	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::math::Affine; this fn not found there
+solidcore_ops::affine::same_sense	solidcore-ops	affine.rs	499	4	ops	replaced	scx-num Affine and typed frames	JUDGED	PI-ops	affine maps from the app's numbers: scx takes Affine values
 solidcore_ops::affine::chord_coordinates	solidcore-ops	affine.rs	509	13	ops	ported	scx_planar::transform::chord_coordinates	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::axial_section::vec	solidcore-ops	axial_section.rs	77	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::axial_section::surface	solidcore-ops	axial_section.rs	81	37	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::axial; this fn not found there
-solidcore_ops::axial_section::piece	solidcore-ops	axial_section.rs	119	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::axial; this fn not found there
-solidcore_ops::axial_section::holds_axis	solidcore-ops	axial_section.rs	142	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::axial; this fn not found there
+solidcore_ops::axial_section::surface	solidcore-ops	axial_section.rs	81	37	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::axial_section::piece	solidcore-ops	axial_section.rs	119	17	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::axial_section::holds_axis	solidcore-ops	axial_section.rs	142	16	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::axial_section::axial_section	solidcore-ops	axial_section.rs	169	22	ops	ported	scx_surface::axial::axial_section	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::bead::beads	solidcore-ops	bead.rs	59	54	ops	unmapped		JUDGED	R0	
-solidcore_ops::bead::on_body	solidcore-ops	bead.rs	115	43	ops	unmapped		JUDGED	R0	
-solidcore_ops::bead::refused	solidcore-ops	bead.rs	163	26	ops	unmapped		JUDGED	R0	
+solidcore_ops::bead::beads	solidcore-ops	bead.rs	59	54	ops	ported	scx_weld::beads::beads	JUDGED	PI-ops	beads laid along joints: scx-weld beads
+solidcore_ops::bead::on_body	solidcore-ops	bead.rs	115	43	ops	ported	scx_weld::beads::beads	JUDGED	PI-ops	beads laid along joints: scx-weld beads
+solidcore_ops::bead::refused	solidcore-ops	bead.rs	163	26	ops	ported	scx_weld::beads::beads	JUDGED	PI-ops	beads laid along joints: scx-weld beads
 solidcore_ops::blend::exact_round::Input::point	solidcore-ops	blend/exact_round.rs	114	3	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
 solidcore_ops::blend::exact_round::Input::plane	solidcore-ops	blend/exact_round.rs	120	7	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
 solidcore_ops::blend::exact_round::Input::faces_of	solidcore-ops	blend/exact_round.rs	128	6	ops	partial	scx_blend::insert::blend	JUDGED	PI-ops	constant rounds between planes built in closed form before the fillet session: scx-blend plane rounds (corner::plane_round); vertex endings of three rounds are the corner cases of PT6
@@ -25970,61 +25970,61 @@ solidcore_ops::blend_surface::inside_points	solidcore-ops	blend_surface.rs	455	1
 solidcore_ops::blend_surface::fillet_crossing	solidcore-ops	blend_surface.rs	507	22	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::blend_surface::half	solidcore-ops	blend_surface.rs	535	42	ops	ported	scx_make::sheet_blend::edges::blend_edges	MEASURED	PI-ops	blend sheet between two sheet edges at G0 to G3: scx sheet_blend blend_edges
 solidcore_ops::board_drill::direction_angle	solidcore-ops	board_drill.rs	7	3	ops	replaced	direct call of `direction_angle` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::board_drill::hole_reaches_loops	solidcore-ops	board_drill.rs	15	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Settings::of	solidcore-ops	body.rs	88	11	ops	unmapped		JUDGED	R0	
+solidcore_ops::board_drill::hole_reaches_loops	solidcore-ops	board_drill.rs	15	8	ops	replaced	scx-features hole features	JUDGED	PI-ops	board drill helper
+solidcore_ops::body::Settings::of	solidcore-ops	body.rs	88	11	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
 solidcore_ops::body::Outward::holds	solidcore-ops	body.rs	103	3	ops	replaced	direct call of `of` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::body::prove	solidcore-ops	body.rs	113	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::prove_naming	solidcore-ops	body.rs	123	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::give_missing_trims	solidcore-ops	body.rs	152	6	ops	unmapped		JUDGED	R0	
+solidcore_ops::body::prove	solidcore-ops	body.rs	113	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::prove_naming	solidcore-ops	body.rs	123	12	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::give_missing_trims	solidcore-ops	body.rs	152	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
 solidcore_ops::body::<BodyGuard as Deref>::deref	solidcore-ops	body.rs	168	3	ops	replaced	scx types' own derives and impls (std trait `Deref`)	JUDGED	R2	
 solidcore_ops::body::<BodyGuard as DerefMut>::deref_mut	solidcore-ops	body.rs	174	5	ops	replaced	scx types' own derives and impls (std trait `DerefMut`)	JUDGED	R2	
 solidcore_ops::body::Body::from_kernel	solidcore-ops	body.rs	189	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::body::Body::kernel	solidcore-ops	body.rs	195	3	ops	replaced	direct call of `lock` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::body::Body::kernel_left_unfinished	solidcore-ops	body.rs	201	3	ops	replaced	direct call of `is_poisoned` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::body::Body::new	solidcore-ops	body.rs	209	3	ops	replaced	direct call of `held` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::body::Body::held	solidcore-ops	body.rs	215	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::primitive	solidcore-ops	body.rs	227	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::lock	solidcore-ops	body.rs	237	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::lock_pair	solidcore-ops	body.rs	245	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::try_read	solidcore-ops	body.rs	257	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::take_held	solidcore-ops	body.rs	266	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::take_from	solidcore-ops	body.rs	277	7	ops	unmapped		JUDGED	R0	
+solidcore_ops::body::Body::held	solidcore-ops	body.rs	215	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::primitive	solidcore-ops	body.rs	227	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::lock	solidcore-ops	body.rs	237	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::lock_pair	solidcore-ops	body.rs	245	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::try_read	solidcore-ops	body.rs	257	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::take_held	solidcore-ops	body.rs	266	8	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::take_from	solidcore-ops	body.rs	277	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
 solidcore_ops::body::Body::is_poisoned	solidcore-ops	body.rs	287	3	ops	replaced	direct call of `is_poisoned` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::body::Body::into_inner	solidcore-ops	body.rs	294	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::copy	solidcore-ops	body.rs	309	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::own_order	solidcore-ops	body.rs	330	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::copy_with_order	solidcore-ops	body.rs	346	39	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::transform	solidcore-ops	body.rs	397	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::turn_over	solidcore-ops	body.rs	423	23	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::turn_over_listed	solidcore-ops	body.rs	461	17	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::counts	solidcore-ops	body.rs	483	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::tolerance	solidcore-ops	body.rs	498	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::volume	solidcore-ops	body.rs	508	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::turn_faces	solidcore-ops	body.rs	524	14	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::sheet_face	solidcore-ops	body.rs	540	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::refused	solidcore-ops	body.rs	571	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Body::from_record	solidcore-ops	body.rs	589	22	ops	unmapped		JUDGED	R0	
+solidcore_ops::body::Body::into_inner	solidcore-ops	body.rs	294	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::copy	solidcore-ops	body.rs	309	15	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::own_order	solidcore-ops	body.rs	330	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::copy_with_order	solidcore-ops	body.rs	346	39	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::transform	solidcore-ops	body.rs	397	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::turn_over	solidcore-ops	body.rs	423	23	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::turn_over_listed	solidcore-ops	body.rs	461	17	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::counts	solidcore-ops	body.rs	483	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::tolerance	solidcore-ops	body.rs	498	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::volume	solidcore-ops	body.rs	508	11	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::turn_faces	solidcore-ops	body.rs	524	14	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::sheet_face	solidcore-ops	body.rs	540	11	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::refused	solidcore-ops	body.rs	571	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Body::from_record	solidcore-ops	body.rs	589	22	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
 solidcore_ops::body::Body::to_record	solidcore-ops	body.rs	619	3	ops	replaced	direct call of `with_record` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::body::Body::with_record	solidcore-ops	body.rs	629	20	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Expect::of	solidcore-ops	body.rs	688	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Expect::of_held	solidcore-ops	body.rs	711	20	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Expect::under	solidcore-ops	body.rs	738	14	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::Expect::touching	solidcore-ops	body.rs	755	6	ops	unmapped		JUDGED	R0	
+solidcore_ops::body::Body::with_record	solidcore-ops	body.rs	629	20	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Expect::of	solidcore-ops	body.rs	688	11	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Expect::of_held	solidcore-ops	body.rs	711	20	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Expect::under	solidcore-ops	body.rs	738	14	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::Expect::touching	solidcore-ops	body.rs	755	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
 solidcore_ops::body::Expect::solid	solidcore-ops	body.rs	776	3	ops	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
-solidcore_ops::body::finish	solidcore-ops	body.rs	787	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::finish_proved	solidcore-ops	body.rs	797	32	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::finish_under	solidcore-ops	body.rs	838	20	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::attribute_copies	solidcore-ops	body.rs	860	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::copy_attributes	solidcore-ops	body.rs	872	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::copy_attributes_within	solidcore-ops	body.rs	888	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::upward	solidcore-ops	body.rs	903	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::point	solidcore-ops	body.rs	910	6	ops	unmapped		JUDGED	R0	
+solidcore_ops::body::finish	solidcore-ops	body.rs	787	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::finish_proved	solidcore-ops	body.rs	797	32	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::finish_under	solidcore-ops	body.rs	838	20	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::attribute_copies	solidcore-ops	body.rs	860	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::copy_attributes	solidcore-ops	body.rs	872	11	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::copy_attributes_within	solidcore-ops	body.rs	888	10	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::upward	solidcore-ops	body.rs	903	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::point	solidcore-ops	body.rs	910	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
 solidcore_ops::body::positive	solidcore-ops	body.rs	917	3	ops	replaced	direct call of `is_finite` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::body::make_box	solidcore-ops	body.rs	925	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::make_cylinder	solidcore-ops	body.rs	939	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::make_sphere	solidcore-ops	body.rs	963	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::make_cone	solidcore-ops	body.rs	977	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::body::make_torus	solidcore-ops	body.rs	997	19	ops	unmapped		JUDGED	R0	
+solidcore_ops::body::make_box	solidcore-ops	body.rs	925	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::make_cylinder	solidcore-ops	body.rs	939	19	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::make_sphere	solidcore-ops	body.rs	963	8	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::make_cone	solidcore-ops	body.rs	977	15	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
+solidcore_ops::body::make_torus	solidcore-ops	body.rs	997	19	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	ops helper over records
 solidcore_ops::boolean::<Done as Answer>::refusal	solidcore-ops	boolean.rs	58	6	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
 solidcore_ops::boolean::finished	solidcore-ops	boolean.rs	69	7	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
 solidcore_ops::boolean::after_boolean	solidcore-ops	boolean.rs	84	3	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
@@ -26049,10 +26049,10 @@ solidcore_ops::boolean::boolean2d	solidcore-ops	boolean.rs	375	21	ops	ported	scx
 solidcore_ops::boolean::counts	solidcore-ops	boolean.rs	398	7	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
 solidcore_ops::boolean::imprint	solidcore-ops	boolean.rs	414	3	ops	replaced	direct call of `imprint_with` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::boolean::imprint_with	solidcore-ops	boolean.rs	425	31	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
-solidcore_ops::cancel::within	solidcore-ops	cancel.rs	31	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::cancel::current	solidcore-ops	cancel.rs	41	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::cancel::is_cancelled	solidcore-ops	cancel.rs	47	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::cancel::scoped	solidcore-ops	cancel.rs	53	8	ops	unmapped		JUDGED	R0	
+solidcore_ops::cancel::within	solidcore-ops	cancel.rs	31	7	ops	not-ported		JUDGED	PI-ops	cooperative cancellation token of ops calls (solidcore#3247): scx has work budgets but no cancel token
+solidcore_ops::cancel::current	solidcore-ops	cancel.rs	41	3	ops	not-ported		JUDGED	PI-ops	cooperative cancellation token of ops calls (solidcore#3247): scx has work budgets but no cancel token
+solidcore_ops::cancel::is_cancelled	solidcore-ops	cancel.rs	47	3	ops	not-ported		JUDGED	PI-ops	cooperative cancellation token of ops calls (solidcore#3247): scx has work budgets but no cancel token
+solidcore_ops::cancel::scoped	solidcore-ops	cancel.rs	53	8	ops	not-ported		JUDGED	PI-ops	cooperative cancellation token of ops calls (solidcore#3247): scx has work budgets but no cancel token
 solidcore_ops::cancel::scoped::<Restore as Drop>::drop	solidcore-ops	cancel.rs	57	4	ops	replaced	scx types' own derives and impls (std trait `Drop`)	JUDGED	R2	
 solidcore_ops::cap::vec	solidcore-ops	cap.rs	20	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::cap::is_square_plane_at_height	solidcore-ops	cap.rs	28	17	ops	ported	scx_bodyq::cap::is_square_plane_at_height	JUDGED	R8	distinct name elsewhere in scx
@@ -26060,20 +26060,20 @@ solidcore_ops::cap::is_point_on_plane	solidcore-ops	cap.rs	49	3	ops	ported	scx_b
 solidcore_ops::cap::is_face_on_plane	solidcore-ops	cap.rs	57	10	ops	ported	scx_bodyq::cap::is_face_on_plane	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::cap::edges_lie_on_face	solidcore-ops	cap.rs	117	38	ops	ported	scx_bodyq::cap::prism_part	JUDGED	PI-ops	is a face a prism cap: scx bodyq cap
 solidcore_ops::cap::prism_part	solidcore-ops	cap.rs	165	41	ops	ported	scx_bodyq::cap::prism_part	JUDGED	PI-ops	is a face a prism cap: scx bodyq cap
-solidcore_ops::cell_grid::default_spec	solidcore-ops	cell_grid.rs	20	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::cell_grid::plan_cell_grid	solidcore-ops	cell_grid.rs	31	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::cell_grid::cell_regions	solidcore-ops	cell_grid.rs	45	4	ops	unmapped		JUDGED	R0	
+solidcore_ops::cell_grid::default_spec	solidcore-ops	cell_grid.rs	20	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::cell_grid::plan_cell_grid	solidcore-ops	cell_grid.rs	31	7	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::cell_grid::cell_regions	solidcore-ops	cell_grid.rs	45	4	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::cell_grid::cell_center	solidcore-ops	cell_grid.rs	55	3	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::check::CheckReport::is_valid	solidcore-ops	check.rs	42	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::check::CheckReport::failed_tests	solidcore-ops	check.rs	49	10	ops	unmapped		JUDGED	R0	
+solidcore_ops::check::CheckReport::is_valid	solidcore-ops	check.rs	42	3	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::check::CheckReport::failed_tests	solidcore-ops	check.rs	49	10	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
 solidcore_ops::check::<CheckReport as Display>::fmt	solidcore-ops	check.rs	62	7	ops	replaced	scx types' own derives and impls (std trait `Display`)	JUDGED	R2	
-solidcore_ops::check::Refusal::error	solidcore-ops	check.rs	81	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::check::<Result as Answer>::refusal	solidcore-ops	check.rs	93	3	ops	unmapped		JUDGED	R0	
+solidcore_ops::check::Refusal::error	solidcore-ops	check.rs	81	6	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::check::<Result as Answer>::refusal	solidcore-ops	check.rs	93	3	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
 solidcore_ops::check::Body::check	solidcore-ops	check.rs	108	3	ops	replaced	direct call of `check_scoped` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::check::Body::check_scoped	solidcore-ops	check.rs	118	52	ops	unmapped		JUDGED	R0	
-solidcore_ops::check::text	solidcore-ops	check.rs	173	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::check::report_line	solidcore-ops	check.rs	183	16	ops	unmapped		JUDGED	R0	
-solidcore_ops::check::collect	solidcore-ops	check.rs	203	7	ops	unmapped		JUDGED	R0	
+solidcore_ops::check::Body::check_scoped	solidcore-ops	check.rs	118	52	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::check::text	solidcore-ops	check.rs	173	7	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::check::report_line	solidcore-ops	check.rs	183	16	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::check::collect	solidcore-ops	check.rs	203	7	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
 solidcore_ops::conic_projection::record_projection	solidcore-ops	conic_projection.rs	14	36	ops	not-ported	PT49	JUDGED	R10	
 solidcore_ops::conic_projection::kernel_projection	solidcore-ops	conic_projection.rs	51	36	ops	not-ported	PT49	JUDGED	R10	
 solidcore_ops::conic_projection::plane_relation	solidcore-ops	conic_projection.rs	89	8	ops	not-ported	PT49	JUDGED	R10	
@@ -26088,9 +26088,9 @@ solidcore_ops::constraint::of	solidcore-ops	constraint.rs	13	3	ops	replaced	dire
 solidcore_ops::constraint::point_on_curve	solidcore-ops	constraint.rs	19	7	ops	ported	scx_sketch::residual::point_on_curve	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::constraint::circle_points	solidcore-ops	constraint.rs	28	3	ops	ported	scx_sketch::operand::circle_points	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::constraint::arc_circle_points	solidcore-ops	constraint.rs	33	4	ops	ported	scx_sketch::operand::arc_circle_points	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::constraint::same_plane	solidcore-ops	constraint.rs	39	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sketch::residual; this fn not found there
+solidcore_ops::constraint::same_plane	solidcore-ops	constraint.rs	39	3	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ops::constraint::plane_normal	solidcore-ops	constraint.rs	44	4	ops	ported	scx_blend::fill::plane_normal	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::constraint::plane_point	solidcore-ops	constraint.rs	50	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sketch::residual; this fn not found there
+solidcore_ops::constraint::plane_point	solidcore-ops	constraint.rs	50	4	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ops::contact::array	solidcore-ops	contact.rs	36	3	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
 solidcore_ops::contact::copy_of	solidcore-ops	contact.rs	43	4	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
 solidcore_ops::contact::decided	solidcore-ops	contact.rs	50	11	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
@@ -26180,21 +26180,21 @@ solidcore_ops::curve_knots::record_of	solidcore-ops	curve_knots.rs	268	19	ops	po
 solidcore_ops::curve_knots::interior	solidcore-ops	curve_knots.rs	289	3	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
 solidcore_ops::curve_knots::multiplicity	solidcore-ops	curve_knots.rs	294	3	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
 solidcore_ops::curve_plane::plane_of	solidcore-ops	curve_plane.rs	30	20	ops	replaced	scx_check::gaps (certified gaps), scx-curve plane fit	JUDGED	PI-ops	plane of free curves and curve-to-surface gap: scx certified gaps
-solidcore_ops::cylinder_wall::wall_frame	solidcore-ops	cylinder_wall.rs	11	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::develop::develop	solidcore-ops	develop.rs	40	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::fold	solidcore-ops	develop.rs	52	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::crossings	solidcore-ops	develop.rs	70	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
+solidcore_ops::cylinder_wall::wall_frame	solidcore-ops	cylinder_wall.rs	11	10	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::develop::develop	solidcore-ops	develop.rs	40	5	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::fold	solidcore-ops	develop.rs	52	14	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::crossings	solidcore-ops	develop.rs	70	6	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
 solidcore_ops::develop::offset_contour	solidcore-ops	develop.rs	84	9	ops	ported	scx_sheetmetal::contour::offset_contour	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::develop::offset_closed_contour	solidcore-ops	develop.rs	100	10	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::develop::curve_through	solidcore-ops	develop.rs	114	4	ops	ported	scx_sheetmetal::rip::curve_through	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::develop::tear_slit	solidcore-ops	develop.rs	126	20	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::Fold::panel_point	solidcore-ops	develop.rs	163	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
+solidcore_ops::develop::tear_slit	solidcore-ops	develop.rs	126	20	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::Fold::panel_point	solidcore-ops	develop.rs	163	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
 solidcore_ops::develop::Fold::surface_point	solidcore-ops	develop.rs	169	3	ops	ported	scx_iges::to_step::Tr::surface_point	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::develop::Fold::placement	solidcore-ops	develop.rs	175	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::Fold::flat_point	solidcore-ops	develop.rs	181	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::Fold::param	solidcore-ops	develop.rs	187	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::Fold::surface	solidcore-ops	develop.rs	193	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::Fold::axis	solidcore-ops	develop.rs	199	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
+solidcore_ops::develop::Fold::placement	solidcore-ops	develop.rs	175	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::Fold::flat_point	solidcore-ops	develop.rs	181	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::Fold::param	solidcore-ops	develop.rs	187	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::Fold::surface	solidcore-ops	develop.rs	193	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::Fold::axis	solidcore-ops	develop.rs	199	5	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
 solidcore_ops::develop::Bent::point	solidcore-ops	develop.rs	213	3	ops	ported	scx_sheetmetal::fold::Bent::point	JUDGED	R8	owner and name match
 solidcore_ops::develop::Bent::at	solidcore-ops	develop.rs	220	3	ops	ported	scx_sheetmetal::fold::Bent::at	JUDGED	R8	owner and name match
 solidcore_ops::develop::Bent::wrapped	solidcore-ops	develop.rs	227	3	ops	ported	scx_sheetmetal::fold::Bent::wrapped	JUDGED	R8	owner and name match
@@ -26203,80 +26203,80 @@ solidcore_ops::develop::Bent::unwrapped	solidcore-ops	develop.rs	241	5	ops	porte
 solidcore_ops::develop::Bent::axis	solidcore-ops	develop.rs	249	4	ops	ported	scx_sheetmetal::fold::Bent::axis	JUDGED	R8	owner and name match
 solidcore_ops::develop::Bent::angle	solidcore-ops	develop.rs	256	3	ops	replaced	direct call of `angle` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::develop::Bent::flat_way	solidcore-ops	develop.rs	262	3	ops	ported	scx_sheetmetal::fold::Bent::flat_way	JUDGED	R8	owner and name match
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::turn	solidcore-ops	develop.rs	296	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::onto	solidcore-ops	develop.rs	299	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::angle	solidcore-ops	develop.rs	303	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::vector	solidcore-ops	develop.rs	306	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::point	solidcore-ops	develop.rs	309	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::then	solidcore-ops	develop.rs	312	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::inverse	solidcore-ops	develop.rs	315	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::seg	solidcore-ops	develop.rs	318	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::loop2	solidcore-ops	develop.rs	321	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid2 as Rigid2Ops>::region	solidcore-ops	develop.rs	324	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid3 as Rigid3Ops>::frame	solidcore-ops	develop.rs	350	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid3 as Rigid3Ops>::vector	solidcore-ops	develop.rs	353	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid3 as Rigid3Ops>::point	solidcore-ops	develop.rs	356	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid3 as Rigid3Ops>::then	solidcore-ops	develop.rs	359	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid3 as Rigid3Ops>::inverse	solidcore-ops	develop.rs	362	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Rigid3 as Rigid3Ops>::angle_to	solidcore-ops	develop.rs	365	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Bend as BendOps>::allowance	solidcore-ops	develop.rs	379	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Bend as BendOps>::setback	solidcore-ops	develop.rs	382	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::<Lap as LapOps>::cuts	solidcore-ops	develop.rs	395	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::turn	solidcore-ops	develop.rs	296	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::onto	solidcore-ops	develop.rs	299	4	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::angle	solidcore-ops	develop.rs	303	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::vector	solidcore-ops	develop.rs	306	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::point	solidcore-ops	develop.rs	309	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::then	solidcore-ops	develop.rs	312	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::inverse	solidcore-ops	develop.rs	315	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::seg	solidcore-ops	develop.rs	318	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::loop2	solidcore-ops	develop.rs	321	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid2 as Rigid2Ops>::region	solidcore-ops	develop.rs	324	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid3 as Rigid3Ops>::frame	solidcore-ops	develop.rs	350	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid3 as Rigid3Ops>::vector	solidcore-ops	develop.rs	353	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid3 as Rigid3Ops>::point	solidcore-ops	develop.rs	356	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid3 as Rigid3Ops>::then	solidcore-ops	develop.rs	359	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid3 as Rigid3Ops>::inverse	solidcore-ops	develop.rs	362	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Rigid3 as Rigid3Ops>::angle_to	solidcore-ops	develop.rs	365	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Bend as BendOps>::allowance	solidcore-ops	develop.rs	379	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Bend as BendOps>::setback	solidcore-ops	develop.rs	382	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::<Lap as LapOps>::cuts	solidcore-ops	develop.rs	395	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
 solidcore_ops::develop::hermite::Smooth::span	solidcore-ops	develop.rs	421	3	ops	replaced	direct call of `span` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::develop::hermite::Smooth::rates	solidcore-ops	develop.rs	428	3	ops	replaced	direct call of `rates` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::develop::hermite::Smooth::slack	solidcore-ops	develop.rs	435	3	ops	replaced	direct call of `slack` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::develop::hermite::Smooth::at	solidcore-ops	develop.rs	442	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::hermite::smooth_pieces	solidcore-ops	develop.rs	452	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
+solidcore_ops::develop::hermite::Smooth::at	solidcore-ops	develop.rs	442	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::hermite::smooth_pieces	solidcore-ops	develop.rs	452	4	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
 solidcore_ops::develop::hermite::fourth	solidcore-ops	develop.rs	460	3	ops	replaced	direct call of `fourth` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::develop::hermite::remainder	solidcore-ops	develop.rs	468	3	ops	replaced	direct call of `remainder` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::develop::hermite::nodes	solidcore-ops	develop.rs	475	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::hermite::cubic	solidcore-ops	develop.rs	486	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::Fold::bead_form	solidcore-ops	develop.rs	498	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::Fold::bead_outline	solidcore-ops	develop.rs	508	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::Fold::bead_note	solidcore-ops	develop.rs	518	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::Fold::line_in_chart	solidcore-ops	develop.rs	533	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
+solidcore_ops::develop::hermite::nodes	solidcore-ops	develop.rs	475	7	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::hermite::cubic	solidcore-ops	develop.rs	486	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::Fold::bead_form	solidcore-ops	develop.rs	498	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::Fold::bead_outline	solidcore-ops	develop.rs	508	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::Fold::bead_note	solidcore-ops	develop.rs	518	9	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::Fold::line_in_chart	solidcore-ops	develop.rs	533	13	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
 solidcore_ops::develop::bead_footprint	solidcore-ops	develop.rs	553	3	ops	ported	scx_sheetmetal::bead::bead_footprint	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::develop::bead_against	solidcore-ops	develop.rs	563	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
-solidcore_ops::develop::segment_in_region	solidcore-ops	develop.rs	573	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
+solidcore_ops::develop::bead_against	solidcore-ops	develop.rs	563	6	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
+solidcore_ops::develop::segment_in_region	solidcore-ops	develop.rs	573	3	ops	ported	scx_sheetmetal::develop::develop	JUDGED	PI-ops	sheet metal development to a flat pattern: scx-sheetmetal develop
 solidcore_ops::develop::bead_flank_angle	solidcore-ops	develop.rs	582	3	ops	replaced	direct call of `bead_flank_angle` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::dome::dome	solidcore-ops	dome.rs	26	24	ops	ported	scx_local::dome::dome	MEASURED	PI-ops	dome on a planar face: scx-local dome
 solidcore_ops::dxf::export::bounds::record	solidcore-ops	dxf/export/bounds.rs	16	6	ops	replaced	direct call of `record_vec2` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::dxf::export::bounds::union_bounds	solidcore-ops	dxf/export/bounds.rs	23	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::bounds; this fn not found there
+solidcore_ops::dxf::export::bounds::union_bounds	solidcore-ops	dxf/export/bounds.rs	23	12	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
 solidcore_ops::dxf::export::bounds::supporting_circle	solidcore-ops	dxf/export/bounds.rs	36	3	ops	ported	scx_planar::bounds::supporting_circle	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::dxf::export::bounds::ellipse_bounds	solidcore-ops	dxf/export/bounds.rs	40	3	ops	ported	scx_planar::bounds::ellipse_bounds	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::dxf::export::bounds::point_bounds	solidcore-ops	dxf/export/bounds.rs	44	21	ops	ported	scx_planar::bounds::point_bounds	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::dxf::export::bounds::transformed_point	solidcore-ops	dxf/export/bounds.rs	66	4	ops	ported	scx_planar::transform::transformed_point	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::dxf::export::bounds::scaled_axis	solidcore-ops	dxf/export/bounds.rs	71	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::bounds; this fn not found there
+solidcore_ops::dxf::export::bounds::scaled_axis	solidcore-ops	dxf/export/bounds.rs	71	3	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
 solidcore_ops::dxf::export::bounds::axis_nonzero	solidcore-ops	dxf/export/bounds.rs	75	3	ops	ported	scx_planar::arc_conversion::axis_nonzero	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::dxf::export::bounds::bulged_bounds	solidcore-ops	dxf/export/bounds.rs	79	42	ops	ported	scx_planar::bounds::bulged_bounds	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::dxf::export::bounds::transform_anchor	solidcore-ops	dxf/export/bounds.rs	123	7	ops	ported	scx_planar::transform::transform_anchor	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::dxf::export::checked_style	solidcore-ops	dxf/export.rs	29	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
-solidcore_ops::dxf::export::admit_path	solidcore-ops	dxf/export.rs	48	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
-solidcore_ops::dxf::export::admit_piece	solidcore-ops	dxf/export.rs	57	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
-solidcore_ops::dxf::export::input	solidcore-ops	dxf/export.rs	61	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
+solidcore_ops::dxf::export::checked_style	solidcore-ops	dxf/export.rs	29	17	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
+solidcore_ops::dxf::export::admit_path	solidcore-ops	dxf/export.rs	48	7	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
+solidcore_ops::dxf::export::admit_piece	solidcore-ops	dxf/export.rs	57	3	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
+solidcore_ops::dxf::export::input	solidcore-ops	dxf/export.rs	61	12	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
 solidcore_ops::dxf::export::recognized_path	solidcore-ops	dxf/export.rs	75	13	ops	ported	scx_planar::arc_conversion::recognized_path	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::dxf::export::path_shapes	solidcore-ops	dxf/export.rs	90	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
-solidcore_ops::dxf::export::exact_piece	solidcore-ops	dxf/export.rs	106	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
-solidcore_ops::dxf::export::bulge_arc	solidcore-ops	dxf/export.rs	116	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
+solidcore_ops::dxf::export::path_shapes	solidcore-ops	dxf/export.rs	90	14	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
+solidcore_ops::dxf::export::exact_piece	solidcore-ops	dxf/export.rs	106	8	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
+solidcore_ops::dxf::export::bulge_arc	solidcore-ops	dxf/export.rs	116	11	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
 solidcore_ops::dxf::export::bulged_edge_points	solidcore-ops	dxf/export.rs	129	10	ops	ported	scx_planar::arc_conversion::bulged_edge_points	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::dxf::export::record_shape	solidcore-ops	dxf/export.rs	140	43	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
-solidcore_ops::dxf::import::scale_point	solidcore-ops	dxf/import.rs	10	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
-solidcore_ops::dxf::import::collapsed_coordinate	solidcore-ops	dxf/import.rs	14	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::arc_conversion; this fn not found there
+solidcore_ops::dxf::export::record_shape	solidcore-ops	dxf/export.rs	140	43	ops	ported	scx_dxf::write::write_dxf	JUDGED	PI-ops	DXF writing of paths with bounds and checks: scx-dxf write
+solidcore_ops::dxf::import::scale_point	solidcore-ops	dxf/import.rs	10	3	ops	ported	scx_dxf::convert::convert	JUDGED	PI-ops	DXF import conversion: scx-dxf convert
+solidcore_ops::dxf::import::collapsed_coordinate	solidcore-ops	dxf/import.rs	14	3	ops	ported	scx_dxf::convert::convert	JUDGED	PI-ops	DXF import conversion: scx-dxf convert
 solidcore_ops::dxf::import::ellipse_support	solidcore-ops	dxf/import.rs	18	3	ops	ported	scx_planar::arc_conversion::ellipse_support	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::error::FailureCode::of_kernel	solidcore-ops	error.rs	508	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::error::FailureCode::of_ops	solidcore-ops	error.rs	519	8	ops	unmapped		JUDGED	R0	
+solidcore_ops::error::FailureCode::of_kernel	solidcore-ops	error.rs	508	8	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::error::FailureCode::of_ops	solidcore-ops	error.rs	519	8	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ops::error::<FailureCode as Display>::fmt	solidcore-ops	error.rs	531	3	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
-solidcore_ops::error::Error::not_solid_test	solidcore-ops	error.rs	543	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::error::Error::name	solidcore-ops	error.rs	553	67	ops	unmapped		JUDGED	R0	
+solidcore_ops::error::Error::not_solid_test	solidcore-ops	error.rs	543	6	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::error::Error::name	solidcore-ops	error.rs	553	67	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ops::error::<OffsetRefusal as Display>::fmt	solidcore-ops	error.rs	732	73	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
 solidcore_ops::error::<Unsoundness as Display>::fmt	solidcore-ops	error.rs	849	27	ops	replaced	scx types' own derives and impls (std trait `Display`)	JUDGED	R2	
 solidcore_ops::error::<RecordEntity as Display>::fmt	solidcore-ops	error.rs	891	7	ops	replaced	scx types' own derives and impls (std trait `Display`)	JUDGED	R2	
-solidcore_ops::error::RoomReason::words	solidcore-ops	error.rs	967	27	ops	unmapped		JUDGED	R0	
-solidcore_ops::error::RoomReason::words_for	solidcore-ops	error.rs	999	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::error::FitKind::word	solidcore-ops	error.rs	1019	10	ops	unmapped		JUDGED	R0	
+solidcore_ops::error::RoomReason::words	solidcore-ops	error.rs	967	27	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::error::RoomReason::words_for	solidcore-ops	error.rs	999	15	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::error::FitKind::word	solidcore-ops	error.rs	1019	10	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ops::error::<Error as Display>::fmt	solidcore-ops	error.rs	1032	238	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
-solidcore_ops::error::status	solidcore-ops	error.rs	1286	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::error::typed	solidcore-ops	error.rs	1292	53	ops	unmapped		JUDGED	R0	
+solidcore_ops::error::status	solidcore-ops	error.rs	1286	4	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::error::typed	solidcore-ops	error.rs	1292	53	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ops::extend::along	solidcore-ops	extend.rs	68	3	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
 solidcore_ops::extend::edge_distance	solidcore-ops	extend.rs	73	6	ops	ported	scx_bodyq::pick_at::edge_distance	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::extend::collapsed	solidcore-ops	extend.rs	82	18	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
@@ -26294,9 +26294,9 @@ solidcore_ops::extend::surface_grown	solidcore-ops	extend.rs	400	57	ops	ported	s
 solidcore_ops::extend::pieces_extended	solidcore-ops	extend.rs	459	74	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
 solidcore_ops::extend::merged_extended	solidcore-ops	extend.rs	537	22	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
 solidcore_ops::extend::side_extended	solidcore-ops	extend.rs	562	41	ops	ported	scx_local::extend::extend_sheet	MEASURED	PI-ops	sheet extended past a side of its surface box: scx-local extend_sheet (LO8)
-solidcore_ops::face_pair::plane	solidcore-ops	face_pair.rs	39	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_pair; this fn not found there
+solidcore_ops::face_pair::plane	solidcore-ops	face_pair.rs	39	6	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::face_pair::facing_planes	solidcore-ops	face_pair.rs	53	11	ops	ported	scx_bodyq::face_pair::facing_planes	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::face_pair::cylinder	solidcore-ops	face_pair.rs	92	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_pair; this fn not found there
+solidcore_ops::face_pair::cylinder	solidcore-ops	face_pair.rs	92	8	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::face_pair::facing_cylinders	solidcore-ops	face_pair.rs	108	12	ops	ported	scx_bodyq::face_pair::facing_cylinders	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::face_pair::vec	solidcore-ops	face_pair.rs	121	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::face_pair::material_toward_axis	solidcore-ops	face_pair.rs	132	10	ops	ported	scx_bodyq::face_pair::material_toward_axis	JUDGED	R8	distinct name elsewhere in scx
@@ -26312,14 +26312,14 @@ solidcore_ops::face_surface::FaceSurface::closest_point	solidcore-ops	face_surfa
 solidcore_ops::face_surface::Analytic::kernel	solidcore-ops	face_surface.rs	255	43	ops	ported	scx_bodyq::face_surface::face_surface	JUDGED	PI-ops	a face's exact surface for the app: scx bodyq face_surface
 solidcore_ops::face_surface::same_surface	solidcore-ops	face_surface.rs	311	13	ops	ported	scx_bodyq::tight::same_surface	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::faceted::faceted_volume	solidcore-ops	faceted.rs	32	77	ops	ported	scx_mass::faceted::faceted_volume	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::faceted::faceted_faces	solidcore-ops	faceted.rs	112	53	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_mass::faceted; this fn not found there
+solidcore_ops::faceted::faceted_faces	solidcore-ops	faceted.rs	112	53	ops	ported	scx_mass::body::volume	JUDGED	PI-ops	exact volume of a faceted record: scx-mass volume
 solidcore_ops::facing_trough::vec	solidcore-ops	facing_trough.rs	7	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::facing_trough::arr	solidcore-ops	facing_trough.rs	11	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::trough; this fn not found there
-solidcore_ops::facing_trough::trough	solidcore-ops	facing_trough.rs	45	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::trough; this fn not found there
+solidcore_ops::facing_trough::arr	solidcore-ops	facing_trough.rs	11	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::facing_trough::trough	solidcore-ops	facing_trough.rs	45	15	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::facing_trough::facing_trough	solidcore-ops	facing_trough.rs	65	20	ops	ported	scx_surface::trough::facing_trough	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::file::bytes	solidcore-ops	file.rs	26	13	ops	unmapped		JUDGED	R0	
-solidcore_ops::file::Body::from_smb	solidcore-ops	file.rs	46	17	ops	unmapped		JUDGED	R0	
-solidcore_ops::file::Body::to_smb	solidcore-ops	file.rs	68	3	ops	unmapped		JUDGED	R0	
+solidcore_ops::file::bytes	solidcore-ops	file.rs	26	13	ops	not-ported		MEASURED	PI-ops	a body as native .smb bytes and back: no .smb reader or writer (PT302)
+solidcore_ops::file::Body::from_smb	solidcore-ops	file.rs	46	17	ops	not-ported		MEASURED	PI-ops	a body as native .smb bytes and back: no .smb reader or writer (PT302)
+solidcore_ops::file::Body::to_smb	solidcore-ops	file.rs	68	3	ops	not-ported		MEASURED	PI-ops	a body as native .smb bytes and back: no .smb reader or writer (PT302)
 solidcore_ops::fit_projection::points	solidcore-ops	fit_projection.rs	12	3	ops	not-ported	PT49	JUDGED	R10	
 solidcore_ops::fit_projection::fit_splines	solidcore-ops	fit_projection.rs	17	15	ops	not-ported	PT49	JUDGED	R10	
 solidcore_ops::fit_projection::fit_beziers	solidcore-ops	fit_projection.rs	34	10	ops	not-ported	PT49	JUDGED	R10	
@@ -26331,88 +26331,88 @@ solidcore_ops::fit_projection::linear_image	solidcore-ops	fit_projection.rs	86	1
 solidcore_ops::fit_projection::homogeneous_controls	solidcore-ops	fit_projection.rs	99	3	ops	not-ported	PT49	JUDGED	R10	
 solidcore_ops::fit_projection::reversed_metadata	solidcore-ops	fit_projection.rs	104	3	ops	replaced	direct call of `reversed_metadata` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::frame_gusset::Support::data	solidcore-ops	frame_gusset.rs	20	3	ops	replaced	direct call of `record_support` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::frame_gusset::Support::from_data	solidcore-ops	frame_gusset.rs	30	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_gusset::sound	solidcore-ops	frame_gusset.rs	44	21	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_gusset::refused	solidcore-ops	frame_gusset.rs	66	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_gusset::support_plane	solidcore-ops	frame_gusset.rs	77	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_gusset::support	solidcore-ops	frame_gusset.rs	103	68	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_gusset::prepare	solidcore-ops	frame_gusset.rs	178	38	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_gusset::support_pick	solidcore-ops	frame_gusset.rs	219	6	ops	unmapped		JUDGED	R0	
+solidcore_ops::frame_gusset::Support::from_data	solidcore-ops	frame_gusset.rs	30	10	ops	ported	scx_frames::gusset::plan	JUDGED	PI-ops	gusset support material, contact strips, outline: scx-frames gusset
+solidcore_ops::frame_gusset::sound	solidcore-ops	frame_gusset.rs	44	21	ops	ported	scx_frames::gusset::plan	JUDGED	PI-ops	gusset support material, contact strips, outline: scx-frames gusset
+solidcore_ops::frame_gusset::refused	solidcore-ops	frame_gusset.rs	66	6	ops	ported	scx_frames::gusset::plan	JUDGED	PI-ops	gusset support material, contact strips, outline: scx-frames gusset
+solidcore_ops::frame_gusset::support_plane	solidcore-ops	frame_gusset.rs	77	19	ops	ported	scx_frames::gusset::plan	JUDGED	PI-ops	gusset support material, contact strips, outline: scx-frames gusset
+solidcore_ops::frame_gusset::support	solidcore-ops	frame_gusset.rs	103	68	ops	ported	scx_frames::gusset::plan	JUDGED	PI-ops	gusset support material, contact strips, outline: scx-frames gusset
+solidcore_ops::frame_gusset::prepare	solidcore-ops	frame_gusset.rs	178	38	ops	ported	scx_frames::gusset::plan	JUDGED	PI-ops	gusset support material, contact strips, outline: scx-frames gusset
+solidcore_ops::frame_gusset::support_pick	solidcore-ops	frame_gusset.rs	219	6	ops	ported	scx_frames::gusset::plan	JUDGED	PI-ops	gusset support material, contact strips, outline: scx-frames gusset
 solidcore_ops::frame_member::<Failure as Display>::fmt	solidcore-ops	frame_member.rs	27	6	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
-solidcore_ops::frame_member::<Checked as Answer>::refusal	solidcore-ops	frame_member.rs	40	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::query	solidcore-ops	frame_member.rs	45	6	ops	unmapped		JUDGED	R0	
+solidcore_ops::frame_member::<Checked as Answer>::refusal	solidcore-ops	frame_member.rs	40	3	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::query	solidcore-ops	frame_member.rs	45	6	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
 solidcore_ops::frame_member::Piece::data	solidcore-ops	frame_member.rs	59	3	ops	replaced	direct call of `record_piece` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::frame_member::Piece::from_data	solidcore-ops	frame_member.rs	70	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::Piece::line_length	solidcore-ops	frame_member.rs	87	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::line	solidcore-ops	frame_member.rs	96	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::spatial_arc	solidcore-ops	frame_member.rs	104	18	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::planar	solidcore-ops	frame_member.rs	127	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::retained_line	solidcore-ops	frame_member.rs	135	5	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::orient	solidcore-ops	frame_member.rs	146	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::member_axes	solidcore-ops	frame_member.rs	162	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::section_plane	solidcore-ops	frame_member.rs	170	5	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::terminal_planes	solidcore-ops	frame_member.rs	183	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_member::check_bend_clearance	solidcore-ops	frame_member.rs	198	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_trim::Member::along	solidcore-ops	frame_trim.rs	31	16	ops	unmapped		JUDGED	R0	
+solidcore_ops::frame_member::Piece::from_data	solidcore-ops	frame_member.rs	70	12	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::Piece::line_length	solidcore-ops	frame_member.rs	87	3	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::line	solidcore-ops	frame_member.rs	96	3	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::spatial_arc	solidcore-ops	frame_member.rs	104	18	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::planar	solidcore-ops	frame_member.rs	127	3	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::retained_line	solidcore-ops	frame_member.rs	135	5	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::orient	solidcore-ops	frame_member.rs	146	11	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::member_axes	solidcore-ops	frame_member.rs	162	3	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::section_plane	solidcore-ops	frame_member.rs	170	5	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::terminal_planes	solidcore-ops	frame_member.rs	183	10	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_member::check_bend_clearance	solidcore-ops	frame_member.rs	198	12	ops	ported	scx_frames::member::member	JUDGED	PI-ops	frame stock path: scx-frames member
+solidcore_ops::frame_trim::Member::along	solidcore-ops	frame_trim.rs	31	16	ops	ported	scx_frames::trim::trim	JUDGED	PI-ops	frame member trim: scx-frames trim
 solidcore_ops::frame_trim::Member::data	solidcore-ops	frame_trim.rs	50	3	ops	replaced	direct call of `record_member` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::frame_trim::Member::from_data	solidcore-ops	frame_trim.rs	61	10	ops	unmapped		JUDGED	R0	
+solidcore_ops::frame_trim::Member::from_data	solidcore-ops	frame_trim.rs	61	10	ops	ported	scx_frames::trim::trim	JUDGED	PI-ops	frame member trim: scx-frames trim
 solidcore_ops::frame_trim::Member::dir	solidcore-ops	frame_trim.rs	74	3	ops	replaced	direct call of `record_vec3` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::frame_trim::Member::length	solidcore-ops	frame_trim.rs	80	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_trim::frames	solidcore-ops	frame_trim.rs	126	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_trim::axis	solidcore-ops	frame_trim.rs	135	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_trim::extent	solidcore-ops	frame_trim.rs	144	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::frame_trim::trim	solidcore-ops	frame_trim.rs	155	60	ops	unmapped		JUDGED	R0	
-solidcore_ops::fuel::Fuel::limit	solidcore-ops	fuel.rs	46	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::fuel::default_limit	solidcore-ops	fuel.rs	67	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::fuel::within	solidcore-ops	fuel.rs	81	8	ops	unmapped		JUDGED	R0	
+solidcore_ops::frame_trim::Member::length	solidcore-ops	frame_trim.rs	80	3	ops	ported	scx_frames::trim::trim	JUDGED	PI-ops	frame member trim: scx-frames trim
+solidcore_ops::frame_trim::frames	solidcore-ops	frame_trim.rs	126	3	ops	ported	scx_frames::trim::trim	JUDGED	PI-ops	frame member trim: scx-frames trim
+solidcore_ops::frame_trim::axis	solidcore-ops	frame_trim.rs	135	3	ops	ported	scx_frames::trim::trim	JUDGED	PI-ops	frame member trim: scx-frames trim
+solidcore_ops::frame_trim::extent	solidcore-ops	frame_trim.rs	144	3	ops	ported	scx_frames::trim::trim	JUDGED	PI-ops	frame member trim: scx-frames trim
+solidcore_ops::frame_trim::trim	solidcore-ops	frame_trim.rs	155	60	ops	ported	scx_frames::trim::trim	JUDGED	PI-ops	frame member trim: scx-frames trim
+solidcore_ops::fuel::Fuel::limit	solidcore-ops	fuel.rs	46	8	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::fuel::default_limit	solidcore-ops	fuel.rs	67	7	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::fuel::within	solidcore-ops	fuel.rs	81	8	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::fuel::within::<Restore as Drop>::drop	solidcore-ops	fuel.rs	85	4	ops	replaced	scx types' own derives and impls (std trait `Drop`)	JUDGED	R2	
 solidcore_ops::fuel::current	solidcore-ops	fuel.rs	96	3	ops	replaced	direct call of `with` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::fuel::limit	solidcore-ops	fuel.rs	101	3	ops	unmapped		JUDGED	R0	
+solidcore_ops::fuel::limit	solidcore-ops	fuel.rs	101	3	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::heal::classes	solidcore-ops	heal.rs	79	13	ops	ported	scx_repair::heal::heal	JUDGED	PI-ops	heal tolerance-scale defects (short edges squeezed, gaps): scx-repair heal
 solidcore_ops::heal::refusal_text	solidcore-ops	heal.rs	93	52	ops	ported	scx_repair::heal::heal	JUDGED	PI-ops	heal tolerance-scale defects (short edges squeezed, gaps): scx-repair heal
 solidcore_ops::heal::summarise	solidcore-ops	heal.rs	146	24	ops	ported	scx_repair::heal::heal	JUDGED	PI-ops	heal tolerance-scale defects (short edges squeezed, gaps): scx-repair heal
 solidcore_ops::heal::heal_tolerance_defects	solidcore-ops	heal.rs	183	147	ops	ported	scx_repair::heal::heal	JUDGED	PI-ops	heal tolerance-scale defects (short edges squeezed, gaps): scx-repair heal
-solidcore_ops::history::Operand::joined	solidcore-ops	history.rs	32	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::<Operand as Provenance>::split	solidcore-ops	history.rs	45	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::<Operand as Provenance>::merge	solidcore-ops	history.rs	48	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::<Operand as Provenance>::coincident	solidcore-ops	history.rs	51	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::recorded	solidcore-ops	history.rs	127	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::recorded_if_changed	solidcore-ops	history.rs	141	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::result_history	solidcore-ops	history.rs	152	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::with_tags	solidcore-ops	history.rs	157	8	ops	unmapped		JUDGED	R0	
+solidcore_ops::history::Operand::joined	solidcore-ops	history.rs	32	7	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::<Operand as Provenance>::split	solidcore-ops	history.rs	45	3	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::<Operand as Provenance>::merge	solidcore-ops	history.rs	48	3	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::<Operand as Provenance>::coincident	solidcore-ops	history.rs	51	3	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::recorded	solidcore-ops	history.rs	127	11	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::recorded_if_changed	solidcore-ops	history.rs	141	10	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::result_history	solidcore-ops	history.rs	152	4	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::with_tags	solidcore-ops	history.rs	157	8	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
 solidcore_ops::history::recorded_into	solidcore-ops	history.rs	174	20	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::history::tag	solidcore-ops	history.rs	197	14	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::tag_edges	solidcore-ops	history.rs	219	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::untagged_edges	solidcore-ops	history.rs	235	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::clear	solidcore-ops	history.rs	244	20	ops	unmapped		JUDGED	R0	
+solidcore_ops::history::tag	solidcore-ops	history.rs	197	14	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::tag_edges	solidcore-ops	history.rs	219	12	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::untagged_edges	solidcore-ops	history.rs	235	7	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::clear	solidcore-ops	history.rs	244	20	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
 solidcore_ops::history::tags	solidcore-ops	history.rs	266	3	ops	replaced	direct call of `map_or_else` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::history::role	solidcore-ops	history.rs	271	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::read	solidcore-ops	history.rs	279	47	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::change	solidcore-ops	history.rs	328	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::history::along	solidcore-ops	history.rs	343	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::hlr::scaled	solidcore-ops	hlr.rs	27	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
-solidcore_ops::hlr::kernel_accuracy	solidcore-ops	hlr.rs	31	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
-solidcore_ops::hlr::accuracy	solidcore-ops	hlr.rs	45	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
+solidcore_ops::history::role	solidcore-ops	history.rs	271	6	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::read	solidcore-ops	history.rs	279	47	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::change	solidcore-ops	history.rs	328	11	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::history::along	solidcore-ops	history.rs	343	10	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::hlr::scaled	solidcore-ops	hlr.rs	27	3	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::hlr::kernel_accuracy	solidcore-ops	hlr.rs	31	13	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::hlr::accuracy	solidcore-ops	hlr.rs	45	13	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
 solidcore_ops::hlr::View::new	solidcore-ops	hlr.rs	75	3	ops	ported	scx_hlr::view::View::new	JUDGED	R8	owner and name match
 solidcore_ops::hlr::View::screen	solidcore-ops	hlr.rs	80	3	ops	ported	scx_hlr::view::View::screen	JUDGED	R8	owner and name match
-solidcore_ops::hlr::kernel_view	solidcore-ops	hlr.rs	85	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
-solidcore_ops::hlr::view_back	solidcore-ops	hlr.rs	93	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
-solidcore_ops::hlr::kernel_placement	solidcore-ops	hlr.rs	112	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
-solidcore_ops::hlr::kernel_body	solidcore-ops	hlr.rs	175	62	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
+solidcore_ops::hlr::kernel_view	solidcore-ops	hlr.rs	85	7	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::hlr::view_back	solidcore-ops	hlr.rs	93	7	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::hlr::kernel_placement	solidcore-ops	hlr.rs	112	7	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::hlr::kernel_body	solidcore-ops	hlr.rs	175	62	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
 solidcore_ops::hlr::prepare	solidcore-ops	hlr.rs	242	3	ops	replaced	direct call of `prepare_cancellable` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::hlr::prepare_cancellable	solidcore-ops	hlr.rs	251	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
+solidcore_ops::hlr::prepare_cancellable	solidcore-ops	hlr.rs	251	8	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
 solidcore_ops::hlr::hidden_lines	solidcore-ops	hlr.rs	265	9	ops	ported	scx_hlr::visibility::Scene::hidden_lines	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::hlr::hidden_lines_on	solidcore-ops	hlr.rs	279	34	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
-solidcore_ops::hlr::silhouettes	solidcore-ops	hlr.rs	319	18	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
+solidcore_ops::hlr::hidden_lines_on	solidcore-ops	hlr.rs	279	34	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::hlr::silhouettes	solidcore-ops	hlr.rs	319	18	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
 solidcore_ops::hole_stacks::hole_stacks	solidcore-ops	hole_stacks.rs	30	51	ops	ported	scx_bodyq::recognize::stacks::hole_stacks	JUDGED	PI-ops	hole stacks through touching bodies: scx bodyq recognize stacks
 solidcore_ops::hole_stacks::one_stack	solidcore-ops	hole_stacks.rs	83	22	ops	ported	scx_bodyq::recognize::stacks::hole_stacks	JUDGED	PI-ops	hole stacks through touching bodies: scx bodyq recognize stacks
 solidcore_ops::hole_stacks::slot	solidcore-ops	hole_stacks.rs	107	6	ops	replaced	direct call of `record_vec3` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::joint_turn::joint_turn	solidcore-ops	joint_turn.rs	14	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::label::natural	solidcore-ops	label.rs	10	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::label::surface_natural	solidcore-ops	label.rs	21	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::label::edge_curve_interval	solidcore-ops	label.rs	31	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::label::curve_interval	solidcore-ops	label.rs	38	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::label::form_turns	solidcore-ops	label.rs	53	14	ops	unmapped		JUDGED	R0	
+solidcore_ops::joint_turn::joint_turn	solidcore-ops	joint_turn.rs	14	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::label::natural	solidcore-ops	label.rs	10	6	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::label::surface_natural	solidcore-ops	label.rs	21	6	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::label::edge_curve_interval	solidcore-ops	label.rs	31	3	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::label::curve_interval	solidcore-ops	label.rs	38	9	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::label::form_turns	solidcore-ops	label.rs	53	14	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ops::measure::read_else_make	solidcore-ops	measure.rs	75	16	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::centroidal_properties	solidcore-ops	measure.rs	94	9	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::array	solidcore-ops	measure.rs	113	3	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
@@ -26512,9 +26512,9 @@ solidcore_ops::measure::nearer_line_meeting	solidcore-ops	measure.rs	2843	3	ops	
 solidcore_ops::measure::point_along_line	solidcore-ops	measure.rs	2850	10	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::distance_across_surface	solidcore-ops	measure.rs	2865	4	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::first_places	solidcore-ops	measure.rs	2872	7	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
-solidcore_ops::mesh::reconstruct_mesh	solidcore-ops	mesh.rs	28	38	ops	unmapped		JUDGED	R0	
+solidcore_ops::mesh::reconstruct_mesh	solidcore-ops	mesh.rs	28	38	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ops::mid_joint::vec	solidcore-ops	mid_joint.rs	24	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::mid_joint::array	solidcore-ops	mid_joint.rs	28	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::mid_joint; this fn not found there
+solidcore_ops::mid_joint::array	solidcore-ops	mid_joint.rs	28	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::mid_joint::plane	solidcore-ops	mid_joint.rs	32	6	ops	replaced	direct call of `vec` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::mid_joint::planes_meeting	solidcore-ops	mid_joint.rs	45	10	ops	ported	scx_bodyq::mid_joint::planes_meeting	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::mid_joint::move_edge_onto_line	solidcore-ops	mid_joint.rs	65	15	ops	ported	scx_bodyq::mid_joint::move_edge_onto_line	JUDGED	R8	distinct name elsewhere in scx
@@ -26527,7 +26527,7 @@ solidcore_ops::mid_sheet::polygon_area	solidcore-ops	mid_sheet.rs	112	4	ops	port
 solidcore_ops::mid_sheet::onto_plane	solidcore-ops	mid_sheet.rs	122	5	ops	ported	scx_bodyq::mid_sheet::wall_holds	JUDGED	PI-ops	mid-sheet plane geometry: scx bodyq mid_sheet
 solidcore_ops::mid_sheet::in_frame	solidcore-ops	mid_sheet.rs	132	5	ops	ported	scx_bodyq::mid_sheet::wall_holds	JUDGED	PI-ops	mid-sheet plane geometry: scx bodyq mid_sheet
 solidcore_ops::mid_sheet::from_frame	solidcore-ops	mid_sheet.rs	142	5	ops	ported	scx_bodyq::mid_sheet::wall_holds	JUDGED	PI-ops	mid-sheet plane geometry: scx bodyq mid_sheet
-solidcore_ops::network::refused	solidcore-ops	network.rs	15	9	ops	unmapped		JUDGED	R0	
+solidcore_ops::network::refused	solidcore-ops	network.rs	15	9	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ops::network::gordon	solidcore-ops	network.rs	47	27	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::offset::status	solidcore-ops	offset.rs	54	6	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
 solidcore_ops::offset::refusal	solidcore-ops	offset.rs	65	3	ops	replaced	direct call of `typed` (forwarder: no logic of its own)	JUDGED	R5	
@@ -26562,17 +26562,17 @@ solidcore_ops::offset::surface::offset_surface	solidcore-ops	offset/surface.rs	3
 solidcore_ops::offset::surface::face_sheet	solidcore-ops	offset/surface.rs	72	29	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
 solidcore_ops::offset::surface::joined	solidcore-ops	offset/surface.rs	103	14	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
 solidcore_ops::offset::surface::copied_into	solidcore-ops	offset/surface.rs	120	23	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
-solidcore_ops::order::face	solidcore-ops	order.rs	11	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::order::edge	solidcore-ops	order.rs	16	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::order::vertex	solidcore-ops	order.rs	21	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::outline::to_kernel	solidcore-ops	outline.rs	13	36	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::outline; this fn not found there
-solidcore_ops::outline::from_kernel	solidcore-ops	outline.rs	50	36	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::outline; this fn not found there
-solidcore_ops::outline::all_to_kernel	solidcore-ops	outline.rs	87	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::outline; this fn not found there
-solidcore_ops::outline::all_from_kernel	solidcore-ops	outline.rs	91	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::outline; this fn not found there
-solidcore_ops::outline::tidy_stretch	solidcore-ops	outline.rs	100	10	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::outline; this fn not found there
-solidcore_ops::outline::tidy_silhouette	solidcore-ops	outline.rs	114	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::outline; this fn not found there
-solidcore_ops::outline::near	solidcore-ops	outline.rs	122	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::outline; this fn not found there
-solidcore_ops::outline::meet_at_shared_ends	solidcore-ops	outline.rs	133	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::outline; this fn not found there
+solidcore_ops::order::face	solidcore-ops	order.rs	11	3	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::order::edge	solidcore-ops	order.rs	16	3	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::order::vertex	solidcore-ops	order.rs	21	3	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
+solidcore_ops::outline::to_kernel	solidcore-ops	outline.rs	13	36	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::outline::from_kernel	solidcore-ops	outline.rs	50	36	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::outline::all_to_kernel	solidcore-ops	outline.rs	87	3	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::outline::all_from_kernel	solidcore-ops	outline.rs	91	3	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::outline::tidy_stretch	solidcore-ops	outline.rs	100	10	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::outline::tidy_silhouette	solidcore-ops	outline.rs	114	5	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::outline::near	solidcore-ops	outline.rs	122	7	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
+solidcore_ops::outline::meet_at_shared_ends	solidcore-ops	outline.rs	133	5	ops	ported	scx_hlr::outline::outline	JUDGED	PI-ops	hidden lines, silhouettes and tidied outline pieces: scx-hlr outline
 solidcore_ops::outline::drop_coincident	solidcore-ops	outline.rs	141	3	ops	ported	scx_hlr::outline::drop_coincident	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::paper_gaps::straight_length	solidcore-ops	paper_gaps.rs	7	3	ops	replaced	direct call of `straight_length` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::paper_gaps::projected_endpoints_are_distinct	solidcore-ops	paper_gaps.rs	12	10	ops	ported	scx_planar::paper_gaps::projected_ends_apart	JUDGED	IN1	app wrapper over the geom fn
@@ -26645,21 +26645,21 @@ solidcore_ops::prism::plane_gap	solidcore-ops	prism.rs	610	15	ops	ported	scx_mak
 solidcore_ops::prism::plane_raised	solidcore-ops	prism.rs	632	5	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::slab_sides	solidcore-ops	prism.rs	645	8	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::fill_channel	solidcore-ops	prism.rs	692	29	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::profile::clip_line_family	solidcore-ops	profile.rs	19	33	ops	unmapped		JUDGED	R10	PT23 built 12-02 (88 PT23 as built); fn-level target not yet recorded
-solidcore_ops::profile::admit_region	solidcore-ops	profile.rs	56	23	ops	unmapped		JUDGED	R10	PT23 built 12-02 (88 PT23 as built); fn-level target not yet recorded
-solidcore_ops::profile::dot_region	solidcore-ops	profile.rs	82	5	ops	unmapped		JUDGED	R10	PT23 built 12-02 (88 PT23 as built); fn-level target not yet recorded
+solidcore_ops::profile::clip_line_family	solidcore-ops	profile.rs	19	33	ops	ported	scx_planar::line_family::clip::loops	JUDGED	PI-ops	line families clipped to a region: scx-planar line_family
+solidcore_ops::profile::admit_region	solidcore-ops	profile.rs	56	23	ops	ported	scx_planar::line_family::clip::loops	JUDGED	PI-ops	line families clipped to a region: scx-planar line_family
+solidcore_ops::profile::dot_region	solidcore-ops	profile.rs	82	5	ops	ported	scx_planar::line_family::clip::loops	JUDGED	PI-ops	line families clipped to a region: scx-planar line_family
 solidcore_ops::provenance::id	solidcore-ops	provenance.rs	83	4	ops	replaced	direct call of `let` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::provenance::take	solidcore-ops	provenance.rs	96	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::provenance::on	solidcore-ops	provenance.rs	116	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::provenance::place	solidcore-ops	provenance.rs	126	13	ops	unmapped		JUDGED	R0	
-solidcore_ops::provenance::<Carried as AttributeHandlers>::split	solidcore-ops	provenance.rs	141	16	ops	unmapped		JUDGED	R0	
-solidcore_ops::provenance::<Carried as AttributeHandlers>::merge	solidcore-ops	provenance.rs	163	27	ops	unmapped		JUDGED	R0	
-solidcore_ops::provenance::<Carried as AttributeHandlers>::coincident	solidcore-ops	provenance.rs	191	9	ops	unmapped		JUDGED	R0	
+solidcore_ops::provenance::take	solidcore-ops	provenance.rs	96	15	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::provenance::on	solidcore-ops	provenance.rs	116	8	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::provenance::place	solidcore-ops	provenance.rs	126	13	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::provenance::<Carried as AttributeHandlers>::split	solidcore-ops	provenance.rs	141	16	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::provenance::<Carried as AttributeHandlers>::merge	solidcore-ops	provenance.rs	163	27	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::provenance::<Carried as AttributeHandlers>::coincident	solidcore-ops	provenance.rs	191	9	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
 solidcore_ops::provenance::attach	solidcore-ops	provenance.rs	210	4	ops	replaced	direct call of `put` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::provenance::put	solidcore-ops	provenance.rs	216	16	ops	unmapped		JUDGED	R0	
-solidcore_ops::provenance::read	solidcore-ops	provenance.rs	235	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::provenance::Body::attach	solidcore-ops	provenance.rs	273	25	ops	unmapped		JUDGED	R0	
-solidcore_ops::provenance::Body::carried	solidcore-ops	provenance.rs	304	20	ops	unmapped		JUDGED	R0	
+solidcore_ops::provenance::put	solidcore-ops	provenance.rs	216	16	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::provenance::read	solidcore-ops	provenance.rs	235	7	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::provenance::Body::attach	solidcore-ops	provenance.rs	273	25	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
+solidcore_ops::provenance::Body::carried	solidcore-ops	provenance.rs	304	20	ops	ported	scx_fates::history::apply	JUDGED	PI-ops	where each face and edge of a result came from, and the app data carried through edits: scx Changes/Origin (carry) and scx-fates records
 solidcore_ops::query::kernel_record	solidcore-ops	query.rs	36	52	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
 solidcore_ops::query::Query::new	solidcore-ops	query.rs	93	4	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
 solidcore_ops::query::Query::record	solidcore-ops	query.rs	100	3	ops	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
@@ -26675,14 +26675,14 @@ solidcore_ops::query::Query::face_contains	solidcore-ops	query.rs	181	3	ops	port
 solidcore_ops::query::Query::faces_at	solidcore-ops	query.rs	187	3	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
 solidcore_ops::query::Query::faces_against	solidcore-ops	query.rs	195	4	ops	ported	scx_bodyq::reads::faces_against	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::query::Query::ray	solidcore-ops	query.rs	205	7	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
-solidcore_ops::record_check::validate	solidcore-ops	record_check.rs	13	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::record_check::validate_built	solidcore-ops	record_check.rs	22	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::record_check::geometry	solidcore-ops	record_check.rs	32	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::record_check::frame	solidcore-ops	record_check.rs	56	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::record_check::curve	solidcore-ops	record_check.rs	65	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::record_check::surface	solidcore-ops	record_check.rs	74	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::record_check::faces_facing_apart	solidcore-ops	record_check.rs	88	35	ops	unmapped		JUDGED	R0	
-solidcore_ops::record_check::agreement	solidcore-ops	record_check.rs	132	90	ops	unmapped		JUDGED	R0	
+solidcore_ops::record_check::validate	solidcore-ops	record_check.rs	13	4	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::record_check::validate_built	solidcore-ops	record_check.rs	22	4	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::record_check::geometry	solidcore-ops	record_check.rs	32	19	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::record_check::frame	solidcore-ops	record_check.rs	56	3	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::record_check::curve	solidcore-ops	record_check.rs	65	3	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::record_check::surface	solidcore-ops	record_check.rs	74	3	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::record_check::faces_facing_apart	solidcore-ops	record_check.rs	88	35	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
+solidcore_ops::record_check::agreement	solidcore-ops	record_check.rs	132	90	ops	ported	scx_brep::draft::Draft::finish	JUDGED	PI-ops	validity check of a record (pointers, AssertValid, structural validation): scx Draft::finish structure and geometry checks and scx-check findings
 solidcore_ops::round_face::moved_bounds	solidcore-ops	round_face.rs	36	5	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::round_face::piece	solidcore-ops	round_face.rs	44	21	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::round_face::met	solidcore-ops	round_face.rs	67	7	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
@@ -26698,75 +26698,75 @@ solidcore_ops::round_face::shut_end	solidcore-ops	round_face.rs	234	3	ops	replac
 solidcore_ops::round_face::end_run_out	solidcore-ops	round_face.rs	241	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::round_face::end_run_past	solidcore-ops	round_face.rs	249	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
 solidcore_ops::round_face::end_carried	solidcore-ops	round_face.rs	258	3	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
-solidcore_ops::section_corners::inside_corner_arcs	solidcore-ops	section_corners.rs	17	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::section_corners::is_open	solidcore-ops	section_corners.rs	25	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::section_corners::exit_through_box	solidcore-ops	section_corners.rs	35	5	ops	unmapped		JUDGED	R0	
-solidcore_ops::section_corners::exit_through_round	solidcore-ops	section_corners.rs	45	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::set_recertify_memo	solidcore-ops	session.rs	76	5	ops	unmapped		JUDGED	R0	
+solidcore_ops::section_corners::inside_corner_arcs	solidcore-ops	section_corners.rs	17	3	ops	ported	scx_frames::cut::section_box	JUDGED	PI-ops	section corners and end reach: scx-frames cut section_box
+solidcore_ops::section_corners::is_open	solidcore-ops	section_corners.rs	25	4	ops	ported	scx_frames::cut::section_box	JUDGED	PI-ops	section corners and end reach: scx-frames cut section_box
+solidcore_ops::section_corners::exit_through_box	solidcore-ops	section_corners.rs	35	5	ops	ported	scx_frames::cut::section_box	JUDGED	PI-ops	section corners and end reach: scx-frames cut section_box
+solidcore_ops::section_corners::exit_through_round	solidcore-ops	section_corners.rs	45	15	ops	ported	scx_frames::cut::section_box	JUDGED	PI-ops	section corners and end reach: scx-frames cut section_box
+solidcore_ops::session::set_recertify_memo	solidcore-ops	session.rs	76	5	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::session::<FixesRefused as Display>::fmt	solidcore-ops	session.rs	118	6	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
-solidcore_ops::session::named	solidcore-ops	session.rs	129	14	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::set_fixes	solidcore-ops	session.rs	150	7	ops	unmapped		JUDGED	R0	
+solidcore_ops::session::named	solidcore-ops	session.rs	129	14	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::set_fixes	solidcore-ops	session.rs	150	7	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::session::set_thread_fixes	solidcore-ops	session.rs	170	7	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::session::fixes	solidcore-ops	session.rs	180	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::current_fixes	solidcore-ops	session.rs	188	9	ops	unmapped		JUDGED	R0	
+solidcore_ops::session::fixes	solidcore-ops	session.rs	180	7	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::current_fixes	solidcore-ops	session.rs	188	9	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::session::set_failure_hook	solidcore-ops	session.rs	200	3	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::session::fresh	solidcore-ops	session.rs	220	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::most_idle	solidcore-ops	session.rs	236	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::take	solidcore-ops	session.rs	242	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::start_clean	solidcore-ops	session.rs	253	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::give_back	solidcore-ops	session.rs	259	13	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::noted	solidcore-ops	session.rs	313	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::note	solidcore-ops	session.rs	322	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::note_back	solidcore-ops	session.rs	327	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::noted_as	solidcore-ops	session.rs	333	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::profiled	solidcore-ops	session.rs	374	13	ops	unmapped		JUDGED	R0	
+solidcore_ops::session::fresh	solidcore-ops	session.rs	220	12	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::most_idle	solidcore-ops	session.rs	236	4	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::take	solidcore-ops	session.rs	242	4	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::start_clean	solidcore-ops	session.rs	253	3	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::give_back	solidcore-ops	session.rs	259	13	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::noted	solidcore-ops	session.rs	313	3	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::note	solidcore-ops	session.rs	322	3	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::note_back	solidcore-ops	session.rs	327	3	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::noted_as	solidcore-ops	session.rs	333	7	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::profiled	solidcore-ops	session.rs	374	13	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::session::profiled::<Restore as Drop>::drop	solidcore-ops	session.rs	379	11	ops	replaced	scx types' own derives and impls (std trait `Drop`)	JUDGED	R2	
 solidcore_ops::session::in_call	solidcore-ops	session.rs	402	3	ops	replaced	direct call of `with` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::session::current_call	solidcore-ops	session.rs	410	7	ops	unmapped		JUDGED	R0	
+solidcore_ops::session::current_call	solidcore-ops	session.rs	410	7	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::session::take_failure_detail	solidcore-ops	session.rs	427	3	ops	replaced	direct call of `with` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::session::take_failure_code	solidcore-ops	session.rs	447	3	ops	replaced	direct call of `with` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::session::Answer::refusal	solidcore-ops	session.rs	454	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::<Result as Answer>::refusal	solidcore-ops	session.rs	460	3	ops	unmapped		JUDGED	R0	
+solidcore_ops::session::Answer::refusal	solidcore-ops	session.rs	454	3	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::<Result as Answer>::refusal	solidcore-ops	session.rs	460	3	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::session::run	solidcore-ops	session.rs	488	6	ops	replaced	direct call of `run_on` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::session::message	solidcore-ops	session.rs	496	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::run_on	solidcore-ops	session.rs	510	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::run_taking	solidcore-ops	session.rs	524	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::run_with	solidcore-ops	session.rs	532	172	ops	unmapped		JUDGED	R0	
+solidcore_ops::session::message	solidcore-ops	session.rs	496	6	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::run_on	solidcore-ops	session.rs	510	7	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::run_taking	solidcore-ops	session.rs	524	7	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::run_with	solidcore-ops	session.rs	532	172	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::session::run_with::<Depth as Drop>::drop	solidcore-ops	session.rs	541	4	ops	replaced	scx types' own derives and impls (std trait `Drop`)	JUDGED	R2	
-solidcore_ops::session::written	solidcore-ops	session.rs	712	20	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::answer	solidcore-ops	session.rs	746	13	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::with_body	solidcore-ops	session.rs	773	30	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::kept	solidcore-ops	session.rs	807	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::read_else_edit	solidcore-ops	session.rs	825	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::read_body	solidcore-ops	session.rs	850	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::read_held	solidcore-ops	session.rs	863	10	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::read_locked	solidcore-ops	session.rs	876	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::session::measure_body	solidcore-ops	session.rs	888	16	ops	unmapped		JUDGED	R0	
+solidcore_ops::session::written	solidcore-ops	session.rs	712	20	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::answer	solidcore-ops	session.rs	746	13	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::with_body	solidcore-ops	session.rs	773	30	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::kept	solidcore-ops	session.rs	807	8	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::read_else_edit	solidcore-ops	session.rs	825	19	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::read_body	solidcore-ops	session.rs	850	7	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::read_held	solidcore-ops	session.rs	863	10	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::read_locked	solidcore-ops	session.rs	876	6	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::session::measure_body	solidcore-ops	session.rs	888	16	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
 solidcore_ops::session::unfinished	solidcore-ops	session.rs	905	5	ops	replaced	direct call of `Internal` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::session::crash_test	solidcore-ops	session.rs	918	5	ops	unmapped		JUDGED	R0	
-solidcore_ops::shaft_spline::plan	solidcore-ops	shaft_spline.rs	36	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::section; this fn not found there
+solidcore_ops::session::crash_test	solidcore-ops	session.rs	918	5	ops	replaced	scx_brep::op budgets (Work, Scratch); operations are functions of a Document, no kernel session or panic guard	JUDGED	PI-ops	kernel session, panic guard and work fuel of an ops call: scx work budgets are charged in the operation and nothing is shared between calls
+solidcore_ops::shaft_spline::plan	solidcore-ops	shaft_spline.rs	36	5	ops	ported	scx_teeth::hub::spline_pair	JUDGED	PI-ops	shaft spline profiles: scx-teeth hub spline_pair
 solidcore_ops::shaft_spline::fit_to_shaft_within	solidcore-ops	shaft_spline.rs	48	8	ops	ported	scx_teeth::shaft_spline::fit_to_shaft_within	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::shaft_spline::module_for_major_radius	solidcore-ops	shaft_spline.rs	60	8	ops	ported	scx_teeth::shaft_spline::module_for_major_radius	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::shaft_spline::same_size	solidcore-ops	shaft_spline.rs	72	3	ops	replaced	direct call of `same_size` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::shaft_spline::tool_margin	solidcore-ops	shaft_spline.rs	79	3	ops	replaced	direct call of `tool_margin` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::shaft_spline::cutter_radius	solidcore-ops	shaft_spline.rs	90	8	ops	ported	scx_teeth::shaft_spline::cutter_radius	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::shaft_spline::space_section	solidcore-ops	shaft_spline.rs	107	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::section; this fn not found there
-solidcore_ops::shaft_spline::outline_points	solidcore-ops	shaft_spline.rs	131	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::section; this fn not found there
-solidcore_ops::shaft_spline::bezier_pieces	solidcore-ops	shaft_spline.rs	147	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::section; this fn not found there
+solidcore_ops::shaft_spline::space_section	solidcore-ops	shaft_spline.rs	107	15	ops	ported	scx_teeth::hub::spline_pair	JUDGED	PI-ops	shaft spline profiles: scx-teeth hub spline_pair
+solidcore_ops::shaft_spline::outline_points	solidcore-ops	shaft_spline.rs	131	9	ops	ported	scx_teeth::hub::spline_pair	JUDGED	PI-ops	shaft spline profiles: scx-teeth hub spline_pair
+solidcore_ops::shaft_spline::bezier_pieces	solidcore-ops	shaft_spline.rs	147	7	ops	ported	scx_teeth::hub::spline_pair	JUDGED	PI-ops	shaft spline profiles: scx-teeth hub spline_pair
 solidcore_ops::shaft_spline::off_cylinder	solidcore-ops	shaft_spline.rs	158	3	ops	ported	scx_teeth::seat::off_cylinder	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::shaft_spline::nearer_start	solidcore-ops	shaft_spline.rs	165	3	ops	ported	scx_teeth::seat::nearer_start	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::shaft_spline::seat_frame	solidcore-ops	shaft_spline.rs	177	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::section; this fn not found there
+solidcore_ops::shaft_spline::seat_frame	solidcore-ops	shaft_spline.rs	177	9	ops	ported	scx_teeth::hub::spline_pair	JUDGED	PI-ops	shaft spline profiles: scx-teeth hub spline_pair
 solidcore_ops::shaft_spline::start_candidates	solidcore-ops	shaft_spline.rs	192	4	ops	ported	scx_teeth::seat::start_candidates	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::shaft_spline::moved_out	solidcore-ops	shaft_spline.rs	200	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::section; this fn not found there
+solidcore_ops::shaft_spline::moved_out	solidcore-ops	shaft_spline.rs	200	3	ops	ported	scx_teeth::hub::spline_pair	JUDGED	PI-ops	shaft spline profiles: scx-teeth hub spline_pair
 solidcore_ops::shaft_spline::into_frame	solidcore-ops	shaft_spline.rs	208	3	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::shaft_spline::axis_gap	solidcore-ops	shaft_spline.rs	215	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::section; this fn not found there
+solidcore_ops::shaft_spline::axis_gap	solidcore-ops	shaft_spline.rs	215	8	ops	ported	scx_teeth::hub::spline_pair	JUDGED	PI-ops	shaft spline profiles: scx-teeth hub spline_pair
 solidcore_ops::shaft_spline::chord_gap	solidcore-ops	shaft_spline.rs	226	3	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::shaft_spline::centre_angle	solidcore-ops	shaft_spline.rs	233	3	ops	ported	scx_teeth::seat::centre_angle	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::shaft_spline::copy_turn	solidcore-ops	shaft_spline.rs	240	3	ops	replaced	direct call of `copy_turn` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::shaft_spline::turn_tells_sense	solidcore-ops	shaft_spline.rs	247	3	ops	replaced	direct call of `turn_tells_sense` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::shaft_spline::lies_turned_back	solidcore-ops	shaft_spline.rs	254	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::section; this fn not found there
+solidcore_ops::shaft_spline::lies_turned_back	solidcore-ops	shaft_spline.rs	254	3	ops	ported	scx_teeth::hub::spline_pair	JUDGED	PI-ops	shaft spline profiles: scx-teeth hub spline_pair
 solidcore_ops::shaft_spline::quarter_turn_in	solidcore-ops	shaft_spline.rs	261	3	ops	replaced	direct call of `quarter_turn_in` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::shaft_spline::lies_inward	solidcore-ops	shaft_spline.rs	268	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::section; this fn not found there
+solidcore_ops::shaft_spline::lies_inward	solidcore-ops	shaft_spline.rs	268	3	ops	ported	scx_teeth::hub::spline_pair	JUDGED	PI-ops	shaft spline profiles: scx-teeth hub spline_pair
 solidcore_ops::shaft_spline::points_apart	solidcore-ops	shaft_spline.rs	274	3	ops	replaced	direct call of `points_apart` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::shaft_spline::outline_loop	solidcore-ops	shaft_spline.rs	287	12	ops	ported	scx_teeth::section::outline_loop	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::shaft_spline::tooth_at	solidcore-ops	shaft_spline.rs	304	3	ops	replaced	direct call of `tooth_at` (forwarder: no logic of its own)	JUDGED	R5	
@@ -26775,16 +26775,16 @@ solidcore_ops::shaft_spline::space_region	solidcore-ops	shaft_spline.rs	345	11	o
 solidcore_ops::shaft_spline::chamfer_section	solidcore-ops	shaft_spline.rs	364	9	ops	ported	scx_teeth::section::chamfer_section	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::shaft_spline::chamfer_plane	solidcore-ops	shaft_spline.rs	378	7	ops	ported	scx_teeth::section::chamfer_plane	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::sketch_arc::distance	solidcore-ops	sketch_arc.rs	11	3	ops	replaced	direct call of `distance_2d` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::sketch_arc::left_side_along_line	solidcore-ops	sketch_arc.rs	19	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::sketch_arc::left_side_inside_circle	solidcore-ops	sketch_arc.rs	34	10	ops	unmapped		JUDGED	R0	
+solidcore_ops::sketch_arc::left_side_along_line	solidcore-ops	sketch_arc.rs	19	9	ops	replaced	scx-sketch circle and arc constraints	JUDGED	PI-ops	2D arithmetic of sketch arc snaps: scx-sketch
+solidcore_ops::sketch_arc::left_side_inside_circle	solidcore-ops	sketch_arc.rs	34	10	ops	replaced	scx-sketch circle and arc constraints	JUDGED	PI-ops	2D arithmetic of sketch arc snaps: scx-sketch
 solidcore_ops::sketch_arc::unit_between	solidcore-ops	sketch_arc.rs	47	3	ops	replaced	direct call of `unit_between_2d` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::sketch_arc::left_normal_between	solidcore-ops	sketch_arc.rs	54	3	ops	replaced	direct call of `left_normal_between_2d` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::sketch_arc::tangent_arc_centre	solidcore-ops	sketch_arc.rs	61	7	ops	unmapped		JUDGED	R0	
+solidcore_ops::sketch_arc::tangent_arc_centre	solidcore-ops	sketch_arc.rs	61	7	ops	replaced	scx-sketch circle and arc constraints	JUDGED	PI-ops	2D arithmetic of sketch arc snaps: scx-sketch
 solidcore_ops::sketch_arc::bisector_centre	solidcore-ops	sketch_arc.rs	72	3	ops	replaced	direct call of `bisector_centre_2d` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::sketch_arc::is_square_to_radius	solidcore-ops	sketch_arc.rs	79	3	ops	replaced	direct call of `is_square_to_radius_2d` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::sketch_arc::circumcentre	solidcore-ops	sketch_arc.rs	85	3	ops	replaced	direct call of `circumcentre_2d` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::sketch_arc::three_point_circle	solidcore-ops	sketch_arc.rs	92	3	ops	replaced	direct call of `three_point_circle_2d` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::sketch_arc::arc_third_point	solidcore-ops	sketch_arc.rs	100	9	ops	unmapped		JUDGED	R0	
+solidcore_ops::sketch_arc::arc_third_point	solidcore-ops	sketch_arc.rs	100	9	ops	replaced	scx-sketch circle and arc constraints	JUDGED	PI-ops	2D arithmetic of sketch arc snaps: scx-sketch
 solidcore_ops::spline_projection::kernel_spline	solidcore-ops	spline_projection.rs	17	8	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
 solidcore_ops::spline_projection::record_spline	solidcore-ops	spline_projection.rs	26	8	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
 solidcore_ops::spline_projection::record_pieces	solidcore-ops	spline_projection.rs	35	11	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
@@ -26807,13 +26807,13 @@ solidcore_ops::split::both_sides	solidcore-ops	split.rs	383	28	ops	partial	scx_b
 solidcore_ops::split::split_body	solidcore-ops	split.rs	423	29	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
 solidcore_ops::split::by_closed_tool	solidcore-ops	split.rs	462	33	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
 solidcore_ops::split::split_body_by_sheet	solidcore-ops	split.rs	506	45	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-ops	cut faces along curves, trim a sheet by another sheet, split a solid by a surface or a sheet: scx boolean cuts bodies; sheet-by-sheet trims and the split of one face by a tool surface are not public entries
-solidcore_ops::step_assembly::placed_bodies	solidcore-ops	step_assembly.rs	52	23	ops	unmapped		JUDGED	R0	
-solidcore_ops::step_assembly::representation_closure	solidcore-ops	step_assembly.rs	76	25	ops	unmapped		JUDGED	R0	
-solidcore_ops::step_assembly::Walk::definition	solidcore-ops	step_assembly.rs	103	39	ops	unmapped		JUDGED	R0	
-solidcore_ops::step_assembly::Walk::representation	solidcore-ops	step_assembly.rs	143	56	ops	unmapped		JUDGED	R0	
-solidcore_ops::step_assembly::occurrence_matrix	solidcore-ops	step_assembly.rs	201	13	ops	unmapped		JUDGED	R0	
-solidcore_ops::step_assembly::link_matrix	solidcore-ops	step_assembly.rs	215	25	ops	unmapped		JUDGED	R0	
-solidcore_ops::step_assembly::frame	solidcore-ops	step_assembly.rs	241	20	ops	unmapped		JUDGED	R0	
+solidcore_ops::step_assembly::placed_bodies	solidcore-ops	step_assembly.rs	52	23	ops	partial	scx_step::products::tree	JUDGED	PI-ops	compose a STEP product structure into placed instances: scx-step products tree; placements of occurrences are read, instance composition is the app
+solidcore_ops::step_assembly::representation_closure	solidcore-ops	step_assembly.rs	76	25	ops	partial	scx_step::products::tree	JUDGED	PI-ops	compose a STEP product structure into placed instances: scx-step products tree; placements of occurrences are read, instance composition is the app
+solidcore_ops::step_assembly::Walk::definition	solidcore-ops	step_assembly.rs	103	39	ops	partial	scx_step::products::tree	JUDGED	PI-ops	compose a STEP product structure into placed instances: scx-step products tree; placements of occurrences are read, instance composition is the app
+solidcore_ops::step_assembly::Walk::representation	solidcore-ops	step_assembly.rs	143	56	ops	partial	scx_step::products::tree	JUDGED	PI-ops	compose a STEP product structure into placed instances: scx-step products tree; placements of occurrences are read, instance composition is the app
+solidcore_ops::step_assembly::occurrence_matrix	solidcore-ops	step_assembly.rs	201	13	ops	partial	scx_step::products::tree	JUDGED	PI-ops	compose a STEP product structure into placed instances: scx-step products tree; placements of occurrences are read, instance composition is the app
+solidcore_ops::step_assembly::link_matrix	solidcore-ops	step_assembly.rs	215	25	ops	partial	scx_step::products::tree	JUDGED	PI-ops	compose a STEP product structure into placed instances: scx-step products tree; placements of occurrences are read, instance composition is the app
+solidcore_ops::step_assembly::frame	solidcore-ops	step_assembly.rs	241	20	ops	partial	scx_step::products::tree	JUDGED	PI-ops	compose a STEP product structure into placed instances: scx-step products tree; placements of occurrences are read, instance composition is the app
 solidcore_ops::stitch::stitch	solidcore-ops	stitch.rs	68	33	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
 solidcore_ops::stitch::gather	solidcore-ops	stitch.rs	107	31	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
 solidcore_ops::stitch::sew	solidcore-ops	stitch.rs	155	12	ops	ported	scx_repair::sew::sew	JUDGED	PI-ops	sew a body's faces within a tolerance and orient; gather bodies: scx-repair sew and scx-stitch
@@ -27016,26 +27016,26 @@ solidcore_ops::trim::validate_face_indices	solidcore-ops	trim.rs	799	13	ops	part
 solidcore_ops::trim::remove_ring_groove	solidcore-ops	trim.rs	821	26	ops	partial	scx_local::delete::delete_faces	JUDGED	PI-ops	remove a groove or feature and close the gap: scx-local delete_faces; groove recognition is not ported (PT14 family)
 solidcore_ops::trim::remove_selected_ring	solidcore-ops	trim.rs	849	17	ops	partial	scx_local::delete::delete_faces	JUDGED	PI-ops	remove a groove or feature and close the gap: scx-local delete_faces; groove recognition is not ported (PT14 family)
 solidcore_ops::trim::recognize_ring_groove	solidcore-ops	trim.rs	867	26	ops	partial	scx_local::delete::delete_faces	JUDGED	PI-ops	remove a groove or feature and close the gap: scx-local delete_faces; groove recognition is not ported (PT14 family)
-solidcore_ops::tube_cope::kernel_terminal	solidcore-ops	tube_cope.rs	17	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::tube_cope::record_terminal	solidcore-ops	tube_cope.rs	27	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::tube_cope::kernel_mate	solidcore-ops	tube_cope.rs	37	10	ops	unmapped		JUDGED	R0	
+solidcore_ops::tube_cope::kernel_terminal	solidcore-ops	tube_cope.rs	17	9	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
+solidcore_ops::tube_cope::record_terminal	solidcore-ops	tube_cope.rs	27	9	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
+solidcore_ops::tube_cope::kernel_mate	solidcore-ops	tube_cope.rs	37	10	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
 solidcore_ops::tube_cope::record_box	solidcore-ops	tube_cope.rs	48	6	ops	replaced	direct call of `record_vec3` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::tube_cope::kernel_box	solidcore-ops	tube_cope.rs	55	6	ops	replaced	direct call of `vec3` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::tube_cope::terminal_at	solidcore-ops	tube_cope.rs	67	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::tube_cope::terminal_ok	solidcore-ops	tube_cope.rs	81	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::tube_cope::mate_ok	solidcore-ops	tube_cope.rs	87	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::tube_cope::line_box	solidcore-ops	tube_cope.rs	93	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::tube_cope::arc_box	solidcore-ops	tube_cope.rs	99	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::tube_cope::fit	solidcore-ops	tube_cope.rs	108	13	ops	unmapped		JUDGED	R0	
-solidcore_ops::tube_cope::template	solidcore-ops	tube_cope.rs	127	27	ops	unmapped		JUDGED	R0	
+solidcore_ops::tube_cope::terminal_at	solidcore-ops	tube_cope.rs	67	11	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
+solidcore_ops::tube_cope::terminal_ok	solidcore-ops	tube_cope.rs	81	3	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
+solidcore_ops::tube_cope::mate_ok	solidcore-ops	tube_cope.rs	87	3	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
+solidcore_ops::tube_cope::line_box	solidcore-ops	tube_cope.rs	93	3	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
+solidcore_ops::tube_cope::arc_box	solidcore-ops	tube_cope.rs	99	3	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
+solidcore_ops::tube_cope::fit	solidcore-ops	tube_cope.rs	108	13	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
+solidcore_ops::tube_cope::template	solidcore-ops	tube_cope.rs	127	27	ops	ported	scx_frames::cope::cope	JUDGED	PI-ops	tube cope: scx-frames cope
 solidcore_ops::tube_cope::ends_cross	solidcore-ops	tube_cope.rs	158	3	ops	replaced	direct call of `ends_cross` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::untrim::hole_refused	solidcore-ops	untrim.rs	52	3	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
 solidcore_ops::untrim::pieces_of	solidcore-ops	untrim.rs	68	32	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
 solidcore_ops::untrim::is_disc	solidcore-ops	untrim.rs	102	8	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
 solidcore_ops::untrim::rebuild_hole	solidcore-ops	untrim.rs	114	102	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
 solidcore_ops::untrim::untrim_face	solidcore-ops	untrim.rs	232	221	ops	ported	scx_local::untrim::untrim	MEASURED	PI-ops	face restored towards its surface: scx-local untrim (LO7)
-solidcore_ops::vertex_meet::points_meet	solidcore-ops	vertex_meet.rs	11	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::reduce_mesh	solidcore-ops	lib.rs	223	15	ops	unmapped		JUDGED	R0	
+solidcore_ops::vertex_meet::points_meet	solidcore-ops	vertex_meet.rs	11	8	ops	replaced	scx-bodyq recognizers and cell grid (round_face, cylinder_wall, face_pair, joints)	JUDGED	PI-ops	ops adapters for kernel recognizers (round face, wall, pair, joints, axial section, trough): the scx recognizers take typed bodies
+solidcore_ops::reduce_mesh	solidcore-ops	lib.rs	223	15	ops	replaced	scx typed errors (a cause enum per crate); the app words them	JUDGED	PI-ops	error values, labels and the crate surface of ops: typed causes and typed ids in scx
 solidcore_ssi::curves::Node::of	solidcore-ssi	curves.rs	99	6	ssi	unmapped		JUDGED	R0	
 solidcore_ssi::curves::sub	solidcore-ssi	curves.rs	107	3	ssi	unmapped		JUDGED	R0	
 solidcore_ssi::curves::add	solidcore-ssi	curves.rs	111	3	ssi	unmapped		JUDGED	R0	
