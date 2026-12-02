@@ -3969,6 +3969,33 @@ grid over the boxes (`profiles.rs` `Grid`), not every pair.
   hashes three words on each of 27 probes. That cost the small square +0.6%, so it stays on `BTreeMap`. A switch at a
   size like `Vertices`' would get the gain without the cost.
 
+## PT40d as built (12-02)
+
+The `Nodes` follow-up from PT40c's "Not taken". `Nodes` is wire3d's 3-D merge grid (`wire3d.rs`, in scx-planar).
+
+- **Change.** The grid's cells are only looked up, never walked; the nodes' order and numbers are `pts`. Up to 64
+  nodes (`SMALL_LIMIT`, `Vertices`' `SCAN_LIMIT`) an ordered `BTreeMap` holds the cells, as before. The add that
+  would make the 65th node moves every cell into a `HashMap` under the fixed hash (`Cells::grow`), and the grid
+  stays there.
+- **Same results.** A temporary assertion ran a copy of the old all-`BTreeMap` grid beside the real one and checked
+  every `add` returned the same index and the node lists were the same length, at every size. nextest of scx-planar,
+  scx-sketch, scx-blend and scx-offset passed with it (1121 passed). The assertion is removed.
+- **Cost** (`instructions:u`, one core, start-up subtracted, best of 3, main c2da4760 and branch back to back, twice):
+
+| Case | main | branch | change |
+|---|---|---|---|
+| 2112-segment loop | 255.28M | 246.59M | -3.4% |
+| wire3d tests, whole binary | 308.34M | 298.68M | -3.1% |
+| region_boolean tests, whole binary | 2643.4M | 2643.4M | -0.0005% |
+| profiles tests, whole binary | 41.41M | 41.41M | 0.0% |
+| flat square of line wires (small) | 360.8k | 360.7-361.4k | within +-0.17% |
+| bent edge crossing its neighbour (region Boolean) | 170.120M | 170.120M | 0.0% |
+
+  The loop's figures are on this binary's own counts, not PT40c's (207.7M); only the ratios compare. The 3-4% is
+  less than the all-hash 6% since the first 64 nodes stay on the ordered map.
+- **Threshold.** 64 follows `Vertices`: below it a scan or a few ordered probes beat hashing three words on each of
+  27 probes (the square is 4 nodes); past it the hash wins as the node count grows.
+
 ## PT7b as built (12-02)
 
 Builder PT7b, branch `pt7b`, on PT7's open Cap case

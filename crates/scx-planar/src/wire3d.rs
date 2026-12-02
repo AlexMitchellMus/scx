@@ -33,10 +33,11 @@
 //! The area and ids of a profile are reported as the pin does. Piece ids of a loop are in
 //! piece order, not loop order (the pin lists them in the order its tracing met them).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, sin_cos};
+use scx_num::hash::FixedState;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -191,14 +192,50 @@ struct Edge3 {
 /// Node set with end points merged within [`MERGE_TOL`] (a uniform grid, one node per cell).
 struct Nodes {
     pts: Vec<Point3>,
-    cells: BTreeMap<(i64, i64, i64), Vec<usize>>,
+    cells: Cells,
+}
+
+/// The grid's cells. Only looked up (never walked), so the order of the cells is free: the
+/// nodes' order is `pts`. Up to [`SMALL_LIMIT`] nodes an ordered map holds them, which costs
+/// less than hashing three words on each of 27 probes; past it a hash map (the fixed hash).
+enum Cells {
+    Small(BTreeMap<(i64, i64, i64), Vec<usize>>),
+    Large(HashMap<(i64, i64, i64), Vec<usize>, FixedState>),
+}
+
+/// Up to this many nodes the ordered map is cheaper than the hash map.
+const SMALL_LIMIT: usize = 64;
+
+impl Cells {
+    fn get(&self, key: &(i64, i64, i64)) -> Option<&Vec<usize>> {
+        match self {
+            Self::Small(m) => m.get(key),
+            Self::Large(m) => m.get(key),
+        }
+    }
+
+    fn file(&mut self, key: (i64, i64, i64), id: usize) {
+        match self {
+            Self::Small(m) => m.entry(key).or_default().push(id),
+            Self::Large(m) => m.entry(key).or_default().push(id),
+        }
+    }
+
+    /// Moves to the hash map, keeping every cell.
+    fn grow(&mut self) {
+        if let Self::Small(m) = self {
+            let mut h = HashMap::with_capacity_and_hasher(2 * SMALL_LIMIT, FixedState);
+            h.extend(core::mem::take(m));
+            *self = Self::Large(h);
+        }
+    }
 }
 
 impl Nodes {
     fn new() -> Self {
         Self {
             pts: Vec::new(),
-            cells: BTreeMap::new(),
+            cells: Cells::Small(BTreeMap::new()),
         }
     }
 
@@ -226,7 +263,10 @@ impl Nodes {
                 }
             }
         }
-        self.cells.entry(key).or_default().push(self.pts.len());
+        if self.pts.len() >= SMALL_LIMIT {
+            self.cells.grow();
+        }
+        self.cells.file(key, self.pts.len());
         self.pts.push(p);
         self.pts.len() - 1
     }
