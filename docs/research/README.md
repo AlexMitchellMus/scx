@@ -88,6 +88,8 @@ a data directory kept outside this repository (`count-kit/`, `scratch*/`, `perf-
 - Report 48 (why the certified bound is 38% of regeneration: what each caller proves, how often a proof
   changes anything, whether a proved bound is kept). Started, stopped before it reported.
 
+**Crate split (12-02, FS1).** `scx-features`, named throughout the notes above, was split on 12-02 into family crates (research 89): hole, pocket, extrude-cut, extrude to next and pattern to `scx-prismatic`; toothed bodies, shaft splines and the spline record to `scx-gears`; emboss and lip to `scx-plastic`; fair, fill and bridge to `scx-surfacing`; space and point paths, path sweep, helix and project to `scx-paths`. `line_family` and `paper_gaps` left `scx-planar` for `scx-drawing`. `scx-weld-features` is `scx-weld` again. The dated notes keep the old names.
+
 ## Other folders
 
 - `reviews/`: independent reviews of changes, published and unpublished.

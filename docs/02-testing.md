@@ -102,7 +102,7 @@ deterministic; see 01 §9.1).
 | `scx-record` | the stored form | round trip keeps ids and bytes; a second trip changes nothing |
 | `scx-bodyq` | mass, classification, validity check, contact | mass against analytic values; the checker's findings on bodies broken on purpose; outcome against the pin as a smoke check |
 | operation crates | Boolean, blend, offset, sweep, repair, ... | the properties of section 5; outcome against the pin as a smoke check |
-| helpers (`scx-fates`, `scx-features`, ...) | what they add | the same properties, per feature, over the design corpus |
+| helpers (`scx-fates`, the feature families, ...) | what they add | the same properties, per feature, over the design corpus |
 
 Batched evaluation is out of the first design (01 §9.4), so there is no "batched equals single" test
 yet. If `eval_many` is added later, it gets one.

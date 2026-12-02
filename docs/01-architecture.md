@@ -84,7 +84,7 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 | 2 | `scx-nurbs-surface` | NURBS surfaces as plain data: evaluation, surface fitting and approximation, match and seam, Gordon and n-sided patches at the NURBS level, surface enclosures and deviations, the `Nurbs` record, IGES entity 128 | nurbs, algo | 19,386 |
 | 2 | `scx-curve` | every free curve kind, 2-D and 3-D (analytic, B-spline, the 2-D curves of pcurves), `Curve` and its dispatch, evaluation generic over the scalar, natural parameterisation, `restrict`, transforms, closed-form properties, curve-curve queries and joins, length bounds, `Procedural` | nurbs, algo | 63,747 |
 | 3 | `scx-surface` | every surface kind: analytic, NURBS, procedural (offset, blend with its section, station and certificate mathematics, sweep); the one blend section generator (chord, circle, Gⁿ orders 2-4 with fullness solved per station, conic) and the blend's exact classes, with the conic's rational quadratic extrusion and revolution beside the circle's (research 61 §7); `AnyCurve` with the curves defined on surfaces and in volumes and the intersection curve with its point refinement on two surfaces; the volume maps and their images; `SurfaceFn` approximation; the geometry queries: point inversion, projection with the tracer, curve-surface intersection, recognition (with exact blends), plane fitting, distance, certified gap bounds | curve, nurbs-surface | 201,369 |
-| 3 | `scx-planar` | 2-D regions from loops, their Booleans and offsets, profiles and line families, arc conversion and loop recognition, fill, cell grids, paper gaps, projection of curves into a plane, bounded 2-D intersections for drawings | curve, algo, num | 14,915 |
+| 3 | `scx-planar` | 2-D regions from loops, their Booleans and offsets, profiles, arc conversion and loop recognition, fill, cell grids, projection of curves into a plane, bounded 2-D intersections for drawings | curve, algo, num | 14,915 |
 | 4 | `scx-sketch` | constraint residuals over dual numbers and their solver, sketch arc arithmetic | planar | 363 |
 | 4 | `scx-teeth` | spline (and later gear) tooth outlines, their planning and seats. `InvoluteRack::standard` names the ISO 4156-1 30° fillet root basic rack once: pressure angle 30°, addendum 0.5 m, dedendum 0.9 m, tip round 0.4 m, no shift, no thinning (`round_face` is in `scx-bodyq`, not here) | planar, algo, num, nurbs | 7,512 |
 | 4 | `scx-dxf` | DXF read and write of 2-D paths | planar | — |
@@ -134,7 +134,12 @@ These are not core.
 | Crate | Purpose | Depends on |
 |---|---|---|
 | `scx-fates` | turns `Changes` (2.6) into the typed record of what became of each face, edge and vertex. It follows names across a chain of operations and stores that history in its own record | brep, record |
-| `scx-features` | feature compositions (hole, pocket, pattern, extrude-cut, extrude to next, gear and spline bodies) built from operation calls. It computes no geometry itself | ops crates, fates, teeth |
+| `scx-prismatic` | prismatic features: hole, pocket, extrude-cut, extrude to next, pattern, built from operation calls. It computes no geometry itself | make, boolean, planar, check, record |
+| `scx-gears` | toothed bodies and shaft splines from `scx-teeth` outlines, and the spline's record | teeth, make, boolean, check, record |
+| `scx-plastic` | plastic-part features: emboss (flat and wrapped) and lips | make, boolean, offset, deform, bodyq, check |
+| `scx-surfacing` | surfacing features: fair, fill and bridge | make, local, repair, stitch, nurbs-surface, check |
+| `scx-paths` | path features: space and point paths, path sweeps, helix, projection onto a face | make, boolean, mesh, bodyq, check |
+| `scx-drawing` | drawing features: hatch line families clipped to a region, paper strokes cut around crossings | planar |
 | `scx-frames` | structural frame members, gussets, end trims, tube copes, section corners | make |
 | `scx-weld` | weld symbols, and bead bodies laid along joints | blend |
 | `scx-fabrication` | fabrication features: dogbone corner relief and finger joints (later tab and slot, other joints) | boolean, make, bodyq, mass, check |
@@ -253,7 +258,8 @@ because the app holds `Brep`s directly.
 | `scx-mesh` | `mesh`, `faceted` |
 | `scx-step` | `step_assembly` |
 | `scx-dxf` | `dxf` |
-| `scx-features` | `stop` (extrude to next), `shaft_spline` |
+| `scx-prismatic` | `stop` (extrude to next) |
+| `scx-gears` | `shaft_spline` |
 | `scx-frames` | `frame_member`, `frame_gusset`, `frame_trim`, `tube_cope`, `section_corners` |
 | `scx-weld` | `bead` |
 | `scx-testkit` | `test_corpus` |
@@ -288,7 +294,7 @@ A user picks crates, not features. Each row is the closure of its top crates in 
 | drawings (hidden lines) | pick and classification, plus hlr. No Boolean |
 | a modeller | the translator, plus record, boolean, hlr, make, and the layer-9 to layer-11 crates it needs |
 | defeaturing imported parts for analysis | the modeller's base up to make, plus local. No blend |
-| an app with history | add `scx-fates` and, if it suits, `scx-features` |
+| an app with history | add `scx-fates` and the feature families it uses (`scx-prismatic`, `scx-gears`, ...) |
 
 No facade crate re-exporting everything is provided at first. A facade is easy to add and easy to get
 wrong: it becomes the place where everything depends on everything.
@@ -503,7 +509,7 @@ pub enum FinishCause { Structure(StructureCause), Geometry(GeometryCause) }
   outwardness (`solidcore-ops/src/body.rs`, READ).
 - The proof intersects surfaces and integrates volume, so it is defined in `scx-check`
   (`scx_check::contract`), not in `scx-brep`.
-- It is applied where a result leaves the kernel: `scx-features` proves every feature result, and an
+- It is applied where a result leaves the kernel: each feature crate returns `Proved`, and an
   app that calls an operation crate directly calls the contract on what it keeps.
 - Operations do not call it. Internal calls are then not proved twice, and `scx-boolean` and
   `scx-stitch`, which sit beside or below `scx-check`, need no new edge.
@@ -1368,7 +1374,7 @@ early.
 | 8 | Layers 9 and 4: `scx-local`, `scx-mesh`, `scx-taper`; `scx-sheetmetal` (research 78) | each family by outcome, kept-face counts; mesh round trips |
 | 9 | Layer 10: `scx-blend`, the new fillet system only (1.1; research 61 §7). **Gate:** before the app switches, side-channel counts (not committed) of which corner path each of the pin's 326 fillet cases reaches decide the order of the corner work | as above; every corner the old classes took is built (or `Unsupported` by name), none refused; results that move from the pin are checked against the truth |
 | 10 | Layer 11: `scx-offset`; reblend carries the recorded section | as above; a G2 round offset and reblended stays G2 |
-| 11 | Helpers: `scx-fates`, `scx-features`, `scx-frames`, `scx-weld`, `scx-fabrication`, `scx-cadir`, `scx-import-sc` | every row of 1.3 has a home that passes its tests; the app's design corpus runs on solidcorex |
+| 11 | Helpers: `scx-fates`, the feature families (`scx-prismatic`, `scx-gears`, `scx-plastic`, `scx-surfacing`, `scx-paths`, `scx-drawing`), `scx-frames`, `scx-weld`, `scx-fabrication`, `scx-cadir`, `scx-import-sc` | every row of 1.3 has a home that passes its tests; the app's design corpus runs on solidcorex |
 | 12 | Cross-platform | `fmath` hashes equal on x86_64, aarch64 and wasm32 |
 | 13 | App switch | in one go, checked against the 1.3 inventory and the 9.4 target |
 
@@ -1419,7 +1425,7 @@ early.
 | Dense ids never reused | cheap and stable within a line of descent | research 51 |
 | Recorded gaps rather than recomputed ones | removing gap storage made later passes recompute | research 20 |
 | Interval arithmetic and Taylor models for certified bounds | pure, already moved; certified trims depend on them | research 53, 55 |
-| The ops layer computes no geometry, and errors are data | kept as `scx-features`' rule | READ, solidcore-ops |
+| The ops layer computes no geometry, and errors are data | kept as the feature crates' rule (07 "Feature crates") | READ, solidcore-ops |
 | One natural parameterisation per kind | parameters keep their meaning | doc 07 |
 | The mesher and HLR working over plain data | already parallel and safe | research 03 |
 | The evaluator error classes | they decide solver control flow correctly | 04, 11-26 |
