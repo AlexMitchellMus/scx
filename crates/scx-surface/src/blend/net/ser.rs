@@ -24,13 +24,18 @@ use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 
-/// The coefficients held: `sigma^0` to `sigma^4`, what the cubic Hermite remainder reads.
-pub(in crate::blend) const K: usize = 5;
+/// The coefficients held: `sigma^0` to `sigma^5`. The cubic Hermite remainder reads the
+/// fourth over a span, bounded from the ends' series and the last over the span (row
+/// `BL7n-tm`).
+pub(in crate::blend) const K: usize = 6;
 
 /// A truncated series in `sigma` with interval coefficients (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Ser {
     pub(super) c: [Ivl; K],
+    /// The coefficients held: `c[n..]` are not taken (zero), and every operation keeps the
+    /// fewer of its operands' (a series only needed to a lower order is run to it).
+    n: usize,
 }
 
 fn zero() -> Ivl {
@@ -42,17 +47,35 @@ impl Ser {
     pub(super) fn constant(x: Ivl) -> Self {
         let mut c = [zero(); K];
         c[0] = x;
-        Self { c }
+        Self { c, n: K }
     }
 
     /// The series of the given coefficients.
     pub(super) const fn of(c: [Ivl; K]) -> Self {
-        Self { c }
+        Self { c, n: K }
     }
 
-    /// The coefficient `k`, zero past the last.
+    /// The number of coefficients held.
+    pub(in crate::blend) fn order(&self) -> usize {
+        self.n
+    }
+
+    /// The series held to `sigma^(n-1)` only (at most what it holds).
+    pub(super) fn to_order(mut self, n: usize) -> Self {
+        self.n = self.n.min(n).max(1);
+        for x in self.c.iter_mut().skip(self.n) {
+            *x = zero();
+        }
+        self
+    }
+
+    /// The coefficient `k`: the whole line past those held.
     pub(super) fn at(&self, k: usize) -> Ivl {
-        self.c.get(k).copied().unwrap_or_else(zero)
+        if k < self.n {
+            self.c.get(k).copied().unwrap_or_else(zero)
+        } else {
+            Ivl::whole()
+        }
     }
 
     /// The constant term.
@@ -65,8 +88,10 @@ impl Ser {
     fn compose(self, f: [Ivl; K]) -> Self {
         let mut h = self;
         h.c[0] = zero();
-        let mut out = Self::constant(f[K - 1]);
-        for &fk in f.iter().take(K - 1).rev() {
+        // `h^k` starts at `sigma^k`: the terms from the order held on add nothing
+        let m = self.n.clamp(1, K);
+        let mut out = Self::constant(f.get(m - 1).copied().unwrap_or_else(Ivl::whole));
+        for &fk in f.iter().take(m - 1).rev() {
             out = out * h;
             out.c[0] = out.c[0] + fk;
         }
@@ -107,27 +132,29 @@ impl Ser {
 
     /// Every coefficient finite.
     pub(super) fn is_finite(&self) -> bool {
-        self.c.iter().all(|x| x.is_finite())
+        self.c.iter().take(self.n).all(|x| x.is_finite())
     }
 }
 
 impl Add for Ser {
     type Output = Self;
     fn add(mut self, o: Self) -> Self {
-        for (x, y) in self.c.iter_mut().zip(o.c) {
+        let n = self.n.min(o.n);
+        for (x, y) in self.c.iter_mut().zip(o.c).take(n) {
             *x = *x + y;
         }
-        self
+        self.to_order(n)
     }
 }
 
 impl Sub for Ser {
     type Output = Self;
     fn sub(mut self, o: Self) -> Self {
-        for (x, y) in self.c.iter_mut().zip(o.c) {
+        let n = self.n.min(o.n);
+        for (x, y) in self.c.iter_mut().zip(o.c).take(n) {
             *x = *x - y;
         }
-        self
+        self.to_order(n)
     }
 }
 
@@ -147,14 +174,33 @@ impl Mul for Ser {
     /// Each coefficient `k` sums `self[i] o[k - i]` for `i` up to `k`, skipping zero terms,
     /// as one rounded sum ([`fused`]), or term by term where an end is not finite.
     fn mul(self, o: Self) -> Self {
-        let (Some(fa), Some(fb)) = (Factor::of(&self.c), Factor::of(&o.c)) else {
-            return Self {
-                c: core::array::from_fn(|k| termwise(&self.c, &o.c, k)),
-            };
-        };
-        Self {
-            c: core::array::from_fn(|k| fused(&self.c, &o.c, &fa, &fb, k)),
+        let n = self.n.min(o.n);
+        // by a constant (the de Boor steps' ratios, a lifted number): the one term per
+        // coefficient, each product rounded outward
+        for (a, b) in [(&self, &o), (&o, &self)] {
+            if b.c.iter().take(n).skip(1).all(|&x| is_zero(x)) {
+                let d = b.value();
+                let c = a.c.map(|x| {
+                    if is_zero(x) || is_zero(d) {
+                        zero()
+                    } else {
+                        x * d
+                    }
+                });
+                return Self { c, n }.to_order(n);
+            }
         }
+        let mut c = [zero(); K];
+        let (Some(fa), Some(fb)) = (Factor::of(&self.c, n), Factor::of(&o.c, n)) else {
+            for (k, x) in c.iter_mut().enumerate().take(n) {
+                *x = termwise(&self.c, &o.c, k);
+            }
+            return Self { c, n };
+        };
+        for (k, x) in c.iter_mut().enumerate().take(n) {
+            *x = fused(&self.c, &o.c, &fa, &fb, k);
+        }
+        Self { c, n }
     }
 }
 
@@ -187,10 +233,10 @@ struct Factor {
 }
 
 impl Factor {
-    /// `None` unless every coefficient is finite and in order.
-    fn of(c: &[Ivl; K]) -> Option<Self> {
+    /// `None` unless every coefficient of the first `n` is finite and in order.
+    fn of(c: &[Ivl; K], n: usize) -> Option<Self> {
         let mut mag = [0.0; K];
-        for (m, x) in mag.iter_mut().zip(c) {
+        for (m, x) in mag.iter_mut().zip(c).take(n) {
             // each comparison fails for a NaN; with the order, both ends are finite
             if !(x.lo > f64::NEG_INFINITY && x.hi < f64::INFINITY && x.lo <= x.hi) {
                 return None;
@@ -265,7 +311,9 @@ impl Div for Ser {
             let d = o.value();
             return Self {
                 c: self.c.map(|x| x / d),
-            };
+                n: self.n.min(o.n),
+            }
+            .to_order(K);
         }
         self * o.recip()
     }
@@ -288,15 +336,17 @@ impl Ranged for Ser {
     }
 
     fn join(mut self, other: Self) -> Self {
-        for (x, y) in self.c.iter_mut().zip(other.c) {
+        let n = self.n.min(other.n);
+        for (x, y) in self.c.iter_mut().zip(other.c).take(n) {
             *x = x.hull(y);
         }
-        self
+        self.to_order(n)
     }
 
     fn undefined() -> Self {
         Self {
             c: [Ivl::whole(); K],
+            n: K,
         }
     }
 
@@ -385,12 +435,18 @@ impl<T: Ring> Mul for D1<T> {
 
 impl<T: Ring> Div for D1<T> {
     type Output = Self;
+    /// By the one reciprocal of `o`'s value, which the three quotients share.
+    #[allow(
+        clippy::suspicious_arithmetic_impl,
+        reason = "a quotient is the product by the reciprocal"
+    )]
     fn div(self, o: Self) -> Self {
-        let q = self.f / o.f;
+        let r = T::lift(1.0) / o.f;
+        let q = self.f * r;
         Self {
             f: q,
-            u: (self.u - q * o.u) / o.f,
-            v: (self.v - q * o.v) / o.f,
+            u: (self.u - q * o.u) * r,
+            v: (self.v - q * o.v) * r,
         }
     }
 }
@@ -457,15 +513,17 @@ mod tests {
     /// `sqrt(1 + s)` and `1 / (2 + s)` against their closed series at a point.
     #[test]
     fn series_match_closed_forms() {
-        let s = Ser::of([Ivl::from(1.0), Ivl::from(1.0), zero(), zero(), zero()]);
+        let s = Ser::of(core::array::from_fn(|k| {
+            if k < 2 { Ivl::from(1.0) } else { zero() }
+        }));
         let r = s.sqrt();
-        let want = [1.0, 0.5, -0.125, 0.0625, -0.039_062_5];
+        let want = [1.0, 0.5, -0.125, 0.0625, -0.039_062_5, 0.027_343_75];
         for (k, &w) in want.iter().enumerate() {
             let c = r.at(k);
             assert!(c.lo <= w && w <= c.hi && c.hi - c.lo < 1e-14, "{k}: {c:?}");
         }
         let q = Ser::lift(1.0) / (Ser::lift(1.0) + s);
-        let want = [0.5, -0.25, 0.125, -0.0625, 0.031_25];
+        let want = [0.5, -0.25, 0.125, -0.0625, 0.031_25, -0.015_625];
         for (k, &w) in want.iter().enumerate() {
             let c = q.at(k);
             assert!(c.lo <= w && w <= c.hi, "{k}: {c:?}");
@@ -519,9 +577,12 @@ mod tests {
                 _ => Ivl::new(1e-290 * u, 2e-290),
             }
         };
-        for _ in 0..20_000 {
+        for t in 0..20_000 {
             let a = Ser::of(core::array::from_fn(|_| coeff()));
-            let b = Ser::of(core::array::from_fn(|_| coeff()));
+            // every fourth a constant, the product's scaling path
+            let b = Ser::of(core::array::from_fn(|k| {
+                if t % 4 == 0 && k > 0 { zero() } else { coeff() }
+            }));
             let c = a * b;
             for k in 0..K {
                 let (mut lo, mut hi) = (Expansion::default(), Expansion::default());

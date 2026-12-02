@@ -808,16 +808,17 @@ fn weight_series_follows_the_angle() {
 /// read again without a further integral.
 #[test]
 fn area_cells_enclose_the_weight_series() {
+    const S: usize = cells::SERIES;
     let n = 2;
     let x0 = 0.1;
-    let u = half_angle(&Tay::<f64, 5>::of_terms(x0, 1.0));
+    let u = half_angle(&Tay::<f64, S>::of_terms(x0, 1.0));
     let weight = equal_area_weight(n, u.c[0]).unwrap();
-    let (d, _) = integral(n, Tay::<f64, 5>::of_terms(weight.w, 1.0), 1e-18).unwrap();
+    let (d, _) = integral(n, Tay::<f64, S>::of_terms(weight.w, 1.0), 1e-18).unwrap();
     let ws = invert(&target(&u), &d, weight.w);
-    let ui = half_angle(&Tay::<Ivl, 5>::of_terms(Ivl::from(x0), Ivl::from(1.0)));
-    let mut cells = AreaCells::new(n, -1.0, 0.0, 128);
-    let wi = weight_series(&mut cells, &target(&ui), weight.proved).unwrap();
-    for m in 0..5 {
+    let ui = half_angle(&Tay::<Ivl, S>::of_terms(Ivl::from(x0), Ivl::from(1.0)));
+    let mut area = AreaCells::new(n, -1.0, 0.0, 128);
+    let wi = weight_series(&mut area, &target(&ui), weight.proved).unwrap();
+    for m in 0..S {
         assert!(
             wi.c[m].lo <= ws.c[m] && ws.c[m] <= wi.c[m].hi,
             "{m}: {:?} {}",
@@ -842,28 +843,28 @@ fn area_cells_enclose_the_weight_series() {
         "{:?} {fd}",
         wi.c[1]
     );
-    let taken = cells.integrals;
+    let taken = area.integrals;
     assert!((1..=2).contains(&taken), "{taken}");
-    weight_series(&mut cells, &target(&ui), weight.proved).unwrap();
-    assert_eq!(cells.integrals, taken);
+    weight_series(&mut area, &target(&ui), weight.proved).unwrap();
+    assert_eq!(area.integrals, taken);
     // a run wider than a cell: the hull of the cells it meets, each integrated once
     let wide = Ivl::new(-0.505, -0.495);
-    let hull = cells.over(wide).unwrap();
-    let inside = cells.over(Ivl::from(-0.5)).unwrap();
+    let hull = area.over(wide).unwrap();
+    let inside = area.over(Ivl::from(-0.5)).unwrap();
     for m in 0..5 {
         assert!(
             hull.c[m].lo <= inside.c[m].lo && inside.c[m].hi <= hull.c[m].hi,
             "{m}"
         );
     }
-    let taken = cells.integrals;
-    cells.over(wide).unwrap();
-    assert_eq!(cells.integrals, taken);
+    let taken = area.integrals;
+    area.over(wide).unwrap();
+    assert_eq!(area.integrals, taken);
     // off the grid: integrated once, memoised by its ends
     let off = Ivl::new(0.25, 0.26);
-    let a = cells.over(off).unwrap();
-    assert_eq!(cells.over(off), Some(a));
-    assert_eq!(cells.integrals, taken + 1);
+    let a = area.over(off).unwrap();
+    assert_eq!(area.over(off), Some(a));
+    assert_eq!(area.integrals, taken + 1);
 }
 
 /// A double-double `hi + lo`, for the rule's check: its sums and products err by about
