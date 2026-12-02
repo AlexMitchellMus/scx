@@ -27,6 +27,13 @@
 //! circles (row `BL56c`), its volume the conic sections' area swept along the edge; a curved
 //! rolling-ball law is refused by name.
 //!
+//! A law of several pieces (a B-spline, row `PT200`) is blended on its edge cut at its
+//! breaks: each piece's face reads its own piece back, section by section, against the
+//! B-spline evaluated by de Boor's algorithm (not the pieces it was extracted to), and the
+//! body's volume is the closed form summed piece by piece: a linear piece as above, a
+//! quadratic piece's `r^2` (a quartic) by three-point Gauss, exact for it. A rolling-ball
+//! law with a corner is refused by name; one whose pieces run on one line is its cone.
+//!
 //! A law that falls to zero on the run the trace marches, and a law whose vertex is off the
 //! edge, are refused by name.
 
@@ -43,7 +50,7 @@ use scx_blend::{
     BlendAsk, Blended, EdgeLaw, InsertError, PlanError, Size, SizeError, TraceError, blend,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{
     MassError, MassUnsupported, RelAccuracy, enclose_net_volume, enclose_volume, volume,
@@ -53,10 +60,10 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Fullness, LawRound, Measure, Rho, Section, SmoothOrder};
 use scx_surface::{NetProof, Surface};
-use scx_testkit::bodies::made;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -101,6 +108,7 @@ fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Blended, InsertError> {
 
 /// The made face of an ask on the block's top front edge: its surface, its uv box, and
 /// the net's certified bound.
+#[derive(Clone)]
 struct Made {
     body: Brep,
     surface: Surface,
@@ -121,7 +129,12 @@ fn made_face(ask: BlendAsk) -> Made {
     assert_eq!(report.class, Class::Solid, "{report:?}");
     scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
     assert_eq!(got.made.len(), 1);
-    let face = out.face(got.made[0].face()).unwrap();
+    made_of(&out, got.made[0].face())
+}
+
+/// Face `face` of `out`, the block blended.
+fn made_of(out: &Brep, face: FaceId) -> Made {
+    let face = out.face(face).unwrap();
     let uv = face.uv_box().unwrap();
     let surface = face.surface().clone();
     let bound = match &surface {
@@ -534,4 +547,508 @@ fn the_net_bodys_enclosure_is_tight_on_a_many_span_net() {
     let (r0, r1) = (1.0, 2.0);
     let m = made_face(ask(law(Measure::Radius, &[r0, r1], v0), Section::Circle));
     m.enclosure(CIRCLE * 10.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0, 1.0);
+}
+
+/// The B-spline of degree `p`, knots `knots` and control values `values` at `u`, by de
+/// Boor's algorithm.
+fn de_boor(p: usize, knots: &[f64], values: &[f64], u: f64) -> f64 {
+    let n = values.len();
+    let k = (p..n).rev().find(|&k| knots[k] <= u).unwrap_or(p);
+    let mut d: Vec<f64> = (0..=p).map(|j| values[j + k - p]).collect();
+    for r in 1..=p {
+        for j in (r..=p).rev() {
+            let i = j + k - p;
+            let a = (u - knots[i]) / (knots[i + 1 + p - r] - knots[i]);
+            d[j] = (1.0 - a) * d[j - 1] + a * d[j];
+        }
+    }
+    d[p]
+}
+
+/// The block blended by the B-spline radius law (`round`, from `x = 0`, knots over
+/// `[0, 1]`) on its top front edge, checked as a solid and under the contract: the made
+/// faces, one per piece, in the blended body.
+fn bspline_faces(round: LawRound, p: usize, knots: &[f64], values: &[f64]) -> Vec<Made> {
+    let body = block();
+    let (e, v0) = top_front(&body);
+    let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
+    let law = EdgeLaw::bspline(Measure::Radius, round, p, knots, &v, v0).unwrap();
+    let got = run(
+        &body,
+        &[BlendAsk {
+            edges: vec![e],
+            size: Size::Law(law),
+            section: Section::Circle,
+        }],
+    )
+    .unwrap();
+    let out = got.done.body;
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
+    assert_eq!(got.made.len(), law.pieces());
+    // every made face names the asked edge, not its pieces
+    assert!(got.made.iter().all(|m| m.edge() == e));
+    got.made.iter().map(|m| made_of(&out, m.face())).collect()
+}
+
+impl Made {
+    /// The run of `x` the face's sections cover.
+    fn x_run(&self) -> [f64; 2] {
+        let vm = 0.5 * (self.v[0] + self.v[1]);
+        let [a, b] = self.u.map(|u| self.surface.point(Point2::new(u, vm)).x);
+        [a.min(b), a.max(b)]
+    }
+}
+
+/// Each section at `x = 0.25, 0.75, ..` read on the face covering it, against the circle of
+/// radius `r(x)`.
+fn pieces_hold(faces: &[Made], r: impl Fn(f64) -> f64) {
+    for k in 0..20 {
+        let x = 0.25 + 0.5 * f64::from(k);
+        let m = faces
+            .iter()
+            .find(|m| {
+                let [a, b] = m.x_run();
+                a < x && x < b
+            })
+            .unwrap_or_else(|| panic!("no face covers x = {x}"));
+        let (a, len) = m.area_at(x);
+        let want = CIRCLE * r(x) * r(x);
+        assert!(
+            (a - want).abs() <= m.bound * len + CHORD,
+            "area {a} at x = {x}, want {want}"
+        );
+    }
+}
+
+#[test]
+fn a_cornered_law_rounds_each_piece_and_removes_the_pieces_closed_forms() {
+    // degree 1, a corner at x = 4: r runs 1 -> 2 over [0, 4], then 2 -> 1.2 over [4, 10]
+    let (knots, values) = ([0.0, 0.0, 0.4, 1.0, 1.0], [1.0, 2.0, 1.2]);
+    let faces = bspline_faces(LawRound::CrossSection, 1, &knots, &values);
+    assert_eq!(faces.len(), 2);
+    pieces_hold(&faces, |x| de_boor(1, &knots, &values, x / 10.0));
+    let lin = |l: f64, a: f64, b: f64| CIRCLE * l * (a * a + a * b + b * b) / 3.0;
+    faces[0].mass(lin(4.0, 1.0, 2.0) + lin(6.0, 2.0, 1.2));
+}
+
+#[test]
+fn a_quadratic_bspline_law_rounds_each_span_and_removes_its_gauss_sum() {
+    // degree 2, a smooth knot at x = 5 and a double knot (a corner) at x = 8
+    let knots = [0.0, 0.0, 0.0, 0.5, 0.8, 0.8, 1.0, 1.0, 1.0];
+    let values = [1.0, 2.0, 1.5, 1.2, 1.8, 1.4];
+    let faces = bspline_faces(LawRound::CrossSection, 2, &knots, &values);
+    assert_eq!(faces.len(), 3);
+    let r = |x: f64| de_boor(2, &knots, &values, x / 10.0);
+    pieces_hold(&faces, r);
+    // r^2 is a quartic on each span: three-point Gauss is exact for it
+    let g = 0.6_f64.sqrt();
+    let mut removed = 0.0;
+    for [a, b] in [[0.0, 5.0], [5.0, 8.0], [8.0, 10.0]] {
+        let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+        for (s, w) in [(-g, 5.0 / 9.0), (0.0, 8.0 / 9.0), (g, 5.0 / 9.0)] {
+            let x = m + h * s;
+            removed += h * w * CIRCLE * r(x) * r(x);
+        }
+    }
+    faces[0].mass(removed);
+}
+
+#[test]
+fn a_rolling_ball_law_with_a_corner_is_refused_by_name_and_one_on_a_line_is_its_cone() {
+    let body = block();
+    let (e, v0) = top_front(&body);
+    let ball = |knots: &[f64], values: &[f64]| {
+        let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
+        Size::Law(
+            EdgeLaw::bspline(Measure::Radius, LawRound::RollingBall, 1, knots, &v, v0).unwrap(),
+        )
+    };
+    let ask = |size| BlendAsk {
+        edges: vec![e],
+        size,
+        section: Section::Circle,
+    };
+    let err = run(
+        &body,
+        &[ask(ball(&[0.0, 0.0, 0.5, 1.0, 1.0], &[1.0, 2.0, 1.0]))],
+    )
+    .unwrap_err();
+    let SizeError::LawCornerRolling { at, .. } = size_cause(err) else {
+        panic!("not the corner's refusal");
+    };
+    assert!((at - 0.5).abs() < 1e-15);
+    // pieces on one line are the one line, r = 1 + x / 10: one piece, its one cone
+    let (knots, values) = ([0.0, 0.0, 0.3, 1.0, 1.0], [1.0, 1.3, 2.0]);
+    let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
+    let line = EdgeLaw::bspline(Measure::Radius, LawRound::RollingBall, 1, &knots, &v, v0).unwrap();
+    let one = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::RollingBall,
+        &[mm(1.0), mm(2.0)],
+        v0,
+    )
+    .unwrap();
+    assert_eq!(line, one);
+    let faces = bspline_faces(LawRound::RollingBall, 1, &knots, &values);
+    assert_eq!(faces.len(), 1);
+    assert!(
+        matches!(faces[0].surface, Surface::Cone(_)),
+        "{:?}",
+        faces[0].surface
+    );
+    let k = 0.1;
+    faces[0].mass(envelope_area(k) * (8.0 - 1.0) / (3.0 * k));
+}
+
+/// The block with its top front edge cut at `x` (two edges, one line, the pin's tangent
+/// chain at its simplest): the body, the edges from `x = 0` and the vertex there.
+fn cut_block(x: f64) -> (Brep, [EdgeId; 2], VertexId) {
+    let body = block();
+    let (e, v0) = top_front(&body);
+    let EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape().clone() else {
+        panic!("no curve");
+    };
+    // the edge's parameter at `x`, on a line from either end
+    let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t).x);
+    let t = interval.min() + (x - a) / (b - a) * interval.length();
+    let mut draft = body.into_draft();
+    let (_, new) = draft.split_edge(e, t).unwrap();
+    let (body, _) = draft.finish(&Document::default()).unwrap();
+    let near = |id: EdgeId| body.edge(id).unwrap().ends().contains(&v0);
+    let edges = if near(e) { [e, new] } else { [new, e] };
+    (body, edges, v0)
+}
+
+/// `body` blended by `law` along `edges`, checked as a solid and under the contract: each
+/// made face, with the asked edge it names.
+fn chain_faces(body: &Brep, edges: &[EdgeId], law: EdgeLaw) -> Vec<(EdgeId, Made)> {
+    let got = run(
+        body,
+        &[BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Law(law),
+            section: Section::Circle,
+        }],
+    )
+    .unwrap();
+    let out = got.done.body;
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
+    got.made
+        .iter()
+        .map(|m| (m.edge(), made_of(&out, m.face())))
+        .collect()
+}
+
+#[test]
+fn a_law_along_a_tangent_chain_runs_on_through_its_edges_as_on_one_edge() {
+    // the pin's `chain_of_radii` (#19147): one law along a chain of edges, each its share
+    // (on a line, its length), asked in either order; the round is the one-edge round's
+    let lin = |l: f64, a: f64, b: f64| CIRCLE * l * (a * a + a * b + b * b) / 3.0;
+    let v = |xs: &[f64]| xs.iter().map(|&x| mm(x)).collect::<Vec<_>>();
+    let cs = LawRound::CrossSection;
+    // one linear piece, the chain cut at x = 3
+    let (body, [e0, e1], v0) = cut_block(3.0);
+    let line = EdgeLaw::new(Measure::Radius, cs, &v(&[1.0, 2.0]), v0).unwrap();
+    let faces = chain_faces(&body, &[e1, e0], line);
+    assert_eq!(faces.len(), 2);
+    pieces_hold(
+        &faces.iter().map(|f| f.1.clone()).collect::<Vec<_>>(),
+        |x| 1.0 + x / 10.0,
+    );
+    faces[0].1.mass(lin(10.0, 1.0, 2.0));
+    // a corner at x = 4 inside the second edge: three faces, the second edge's two
+    // naming it
+    let (knots, values) = ([0.0, 0.0, 0.4, 1.0, 1.0], [1.0, 2.0, 1.2]);
+    let corner = EdgeLaw::bspline(Measure::Radius, cs, 1, &knots, &v(&values), v0).unwrap();
+    let faces = chain_faces(&body, &[e0, e1], corner);
+    assert_eq!(faces.len(), 3);
+    assert_eq!(faces.iter().filter(|f| f.0 == e1).count(), 2);
+    let made: Vec<Made> = faces.iter().map(|f| f.1.clone()).collect();
+    pieces_hold(&made, |x| de_boor(1, &knots, &values, x / 10.0));
+    made[0].mass(lin(4.0, 1.0, 2.0) + lin(6.0, 2.0, 1.2));
+    // the corner on the chain's vertex: no cut, two faces
+    let (body, [e0, e1], v0) = cut_block(4.0);
+    let corner = EdgeLaw::bspline(Measure::Radius, cs, 1, &knots, &v(&values), v0).unwrap();
+    let faces = chain_faces(&body, &[e0, e1], corner);
+    assert_eq!(faces.len(), 2);
+    faces[0].1.mass(lin(4.0, 1.0, 2.0) + lin(6.0, 2.0, 1.2));
+}
+
+#[test]
+fn a_law_on_edges_that_are_not_one_chain_from_its_start_is_refused_by_name() {
+    let (body, [e0, e1], v0) = cut_block(3.0);
+    let law = |from| {
+        Size::Law(
+            EdgeLaw::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[mm(1.0), mm(2.0)],
+                from,
+            )
+            .unwrap(),
+        )
+    };
+    let ask = |edges: Vec<EdgeId>, size| BlendAsk {
+        edges,
+        size,
+        section: Section::Circle,
+    };
+    // an edge off the chain: the top back edge, from (0, 10, 10)
+    let back = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - Point3::new(5.0, 10.0, 10.0)).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let err = run(&body, &[ask(vec![e0, e1, back], law(v0))]).unwrap_err();
+    assert_eq!(size_cause(err), SizeError::LawChain { edge: back });
+    // the law's start inside the chain, at the cut
+    let mid = body
+        .edge(e0)
+        .unwrap()
+        .ends()
+        .into_iter()
+        .find(|&v| v != v0)
+        .unwrap();
+    let err = run(&body, &[ask(vec![e0, e1], law(mid))]).unwrap_err();
+    assert_eq!(size_cause(err).name(), "size_law_chain");
+}
+
+#[test]
+fn a_bspline_laws_knots_and_pieces_are_checked_by_name() {
+    let v0 = top_front(&block()).1;
+    let v = |xs: &[f64]| xs.iter().map(|&x| mm(x)).collect::<Vec<_>>();
+    let b = |p, knots: &[f64], values: &[f64]| {
+        EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::CrossSection,
+            p,
+            knots,
+            &v(values),
+            v0,
+        )
+    };
+    // not clamped, the wrong count, a knot repeated past the degree, falling knots, degree 4
+    for (p, knots, values) in [
+        (1, &[0.0, 0.1, 0.5, 1.0, 1.0][..], &[1.0, 2.0, 1.0][..]),
+        (1, &[0.0, 0.0, 1.0, 1.0][..], &[1.0, 2.0, 1.0][..]),
+        (
+            1,
+            &[0.0, 0.0, 0.5, 0.5, 1.0, 1.0][..],
+            &[1.0, 2.0, 1.0, 1.0][..],
+        ),
+        (
+            1,
+            &[0.0, 0.0, 0.7, 0.5, 1.0, 1.0][..],
+            &[1.0, 2.0, 1.0, 1.0][..],
+        ),
+        (4, &[0.0; 10][..], &[1.0; 5][..]),
+    ] {
+        assert_eq!(b(p, knots, values).unwrap_err().name(), "size_law_knots");
+    }
+    let many: Vec<f64> = (0..=9).map(|i| f64::from(i) / 9.0).collect();
+    let knots: Vec<f64> = [0.0]
+        .into_iter()
+        .chain(many.iter().copied())
+        .chain([1.0])
+        .collect();
+    assert_eq!(
+        b(1, &knots, &[1.0; 10]).unwrap_err().name(),
+        "size_law_pieces"
+    );
+    // a control value not above zero
+    assert_eq!(
+        b(1, &[0.0, 0.0, 0.5, 1.0, 1.0], &[1.0, -1.0, 1.0])
+            .unwrap_err()
+            .name(),
+        "size_law"
+    );
+    // one span is the one-piece law
+    let one = b(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], &[1.0, 2.0, 1.5]).unwrap();
+    let two = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &v(&[1.0, 2.0, 1.5]),
+        v0,
+    )
+    .unwrap();
+    assert_eq!(one, two);
+    // corners: a degree-1 turn is one, a degree-2 single knot is not, a double knot is
+    let q = b(
+        2,
+        &[0.0, 0.0, 0.0, 0.5, 0.8, 0.8, 1.0, 1.0, 1.0],
+        &[1.0, 2.0, 1.5, 1.2, 1.8, 1.4],
+    )
+    .unwrap();
+    assert_eq!(q.pieces(), 3);
+    assert_eq!(q.breaks(), &[0.0, 0.5, 0.8, 1.0]);
+    assert!(!q.corner(1));
+    assert!(q.corner(2));
+}
+
+/// A block `x ∈ [-30, 0], y ∈ [-9.5, 9.5], z ∈ [0, 30]` with a slot `x > -5, z ∈ [12, 18]`
+/// and a step `x > -5, z > 20` cut from it, as the pin's #22016 test cuts them (its
+/// `make_box([-30, -9.5, 0], [30, 19, 30])` less the boxes at `[-5, -10, 12]` and
+/// `[-5, -10, 20]`, sizes `[12, 20, 6]` and `[12, 20, 20]`): the profile in the `x, z` plane
+/// extruded along `y`.
+fn slot_and_step() -> Brep {
+    let doc = Document::default();
+    let p = [
+        (-30.0, 0.0),
+        (0.0, 0.0),
+        (0.0, 12.0),
+        (-5.0, 12.0),
+        (-5.0, 18.0),
+        (0.0, 18.0),
+        (0.0, 20.0),
+        (-5.0, 20.0),
+        (-5.0, 30.0),
+        (-30.0, 30.0),
+    ];
+    let segs = (0..p.len())
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            Segment::line(Point2::new(a.0, a.1), Point2::new(b.0, b.1))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    // x along x, the profile's y along z, extruded along -y
+    let frame = Frame::from_axes(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    )
+    .unwrap();
+    made::extrude(&region, &frame, Span::new(mm(-9.5), mm(9.5)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The edge of `body` through `on` and its vertex at `start`.
+fn edge_through(body: &Brep, on: Point3, start: Point3) -> (EdgeId, VertexId) {
+    let e = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+                ((on - a).length() + (b - on).length() - (b - a).length()).abs() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap();
+    let v = e
+        .ends()
+        .into_iter()
+        .find(|v| {
+            body.vertex(*v)
+                .is_some_and(|x| (x.point() - start).length() < 1e-9)
+        })
+        .unwrap();
+    (e.id(), v)
+}
+
+fn body_volume(body: &Brep) -> (f64, f64) {
+    let est = volume(
+        body,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    (est.value, est.error)
+}
+
+#[test]
+fn cornered_laws_on_a_slots_and_a_steps_edges_land_on_their_corners() {
+    // pin #22016 (on #21179): a law with a middle value, one corner, on the edges a slot and a
+    // step leave. Each piece is linear on a right-angled edge whose ends lie on faces square
+    // to it, so the cross-section round changes the volume by `(1 - π/4)` times the pieces'
+    // `L (r0^2 + r0 r1 + r1^2) / 3`, less on a convex edge and more on a concave one. (The
+    // pin's own answers are its rolling ball's, refused here by name until the corner ball's
+    // zone and the pieces' crossing are built: row PT200, Open. Its removed or added volumes
+    // for the three laws, for that builder: edge of length 6, 2.900200, 0.744330, 2.883669;
+    // 19, 9.479435, 2.376334, 9.472978; 10, 4.942629, 1.247737, 4.931130.)
+    let body = slot_and_step();
+    let (whole, _) = body_volume(&body);
+    assert!(
+        (whole - 19.0 * (900.0 - 30.0 - 50.0)).abs() < 1e-6,
+        "{whole}"
+    );
+    // (a point on the edge, its start, its length, removed (+1) or added (-1))
+    let edges = [
+        (
+            Point3::new(-5.0, -9.5, 15.0),
+            Point3::new(-5.0, -9.5, 12.0),
+            6.0,
+            1.0,
+        ),
+        (
+            Point3::new(-5.0, 0.0, 12.0),
+            Point3::new(-5.0, -9.5, 12.0),
+            19.0,
+            -1.0,
+        ),
+        (
+            Point3::new(-5.0, 0.0, 20.0),
+            Point3::new(-5.0, -9.5, 20.0),
+            19.0,
+            -1.0,
+        ),
+        (
+            Point3::new(-5.0, -9.5, 25.0),
+            Point3::new(-5.0, -9.5, 20.0),
+            10.0,
+            1.0,
+        ),
+    ];
+    // the pin's laws: degree 1, knots [0, 0, c, 1, 1]
+    let laws = [
+        (0.5, [1.0, 2.0, 1.0]),
+        (0.5, [1.0, 0.5, 1.0]),
+        (0.3, [1.0, 2.0, 1.0]),
+    ];
+    let lin = |l: f64, a: f64, b: f64| CIRCLE * l * (a * a + a * b + b * b) / 3.0;
+    for (on, start, length, sign) in edges {
+        let (e, from) = edge_through(&body, on, start);
+        for (c, values) in laws {
+            let knots = [0.0, 0.0, c, 1.0, 1.0];
+            let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
+            let at = |round| {
+                let law = EdgeLaw::bspline(Measure::Radius, round, 1, &knots, &v, from).unwrap();
+                BlendAsk {
+                    edges: vec![e],
+                    size: Size::Law(law),
+                    section: Section::Circle,
+                }
+            };
+            let got = run(&body, &[at(LawRound::CrossSection)])
+                .unwrap_or_else(|err| panic!("{on:?} law {c} {values:?}: {err}"));
+            assert_eq!(got.made.len(), 2);
+            let removed = lin(c * length, values[0], values[1])
+                + lin((1.0 - c) * length, values[1], values[2]);
+            let (after, error) = body_volume(&got.done.body);
+            let want = whole - sign * removed;
+            assert!(
+                (after - want).abs() <= error + 1e-6,
+                "{on:?} law {c} {values:?}: volume {after} +- {error}, want {want}"
+            );
+            let err = run(&body, &[at(LawRound::RollingBall)]).unwrap_err();
+            assert_eq!(size_cause(err).name(), "size_law_corner_rolling");
+        }
+    }
 }

@@ -19,6 +19,7 @@
 
 mod heal;
 mod reverse;
+mod split;
 mod transform;
 
 use std::collections::BTreeSet;
@@ -47,6 +48,7 @@ use crate::view::{At, Drafting, Edge, Face, Region, Shell, Vertex};
 
 pub use heal::{EdgeJoin, FaceMerge, Healed, Left, Refusal, Why};
 pub use reverse::ReverseError;
+pub use split::SplitError;
 pub use transform::TransformError;
 
 /// A body being edited.

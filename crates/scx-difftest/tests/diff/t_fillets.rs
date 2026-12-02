@@ -47,7 +47,7 @@ use serde_json::Value as Json;
 use super::pin_record::tree;
 use super::sampled;
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, TurnChoice,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, SizeError, TurnChoice,
     edge_faces_along,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -566,15 +566,6 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
             let degree = p["degree"].as_u64().ok_or_else(|| input("degree"))? as usize;
             let knots = numbers(&p["knots"]).ok_or_else(|| input("knots"))?;
             let radii = numbers(&p["radii"]).ok_or_else(|| input("radii"))?;
-            let bezier = knots.len() == 2 * (degree + 1)
-                && knots[..=degree].iter().all(|&k| k == knots[0])
-                && knots[degree + 1..]
-                    .iter()
-                    .all(|&k| k == knots[knots.len() - 1])
-                && radii.len() == degree + 1;
-            if !bezier {
-                return Err(Land::Unsupported("a knotted radius law".into()));
-            }
             let start = point(&p["start"]).ok_or_else(|| input("start"))?;
             let s = Point3::new(start[0], start[1], start[2]);
             let ends = o.body.edge(*e).ok_or_else(|| input("edge"))?.ends();
@@ -591,8 +582,19 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
             // The pin's variable round is the envelope of the balls: the case's method names
             // the characteristic circle (research 80 "BL56 as built").
             let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
-            let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &values, from)
-                .map_err(|w| Land::Refused(format!("law: {w}")))?;
+            // a knotted law is a B-spline of several pieces (row PT200)
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::RollingBall,
+                degree,
+                &knots,
+                &values,
+                from,
+            )
+            .map_err(|w| match w {
+                SizeError::LawKnots { .. } => Land::Unsupported(format!("law: {w}")),
+                w => Land::Refused(format!("law: {w}")),
+            })?;
             Ok((
                 vec![BlendAsk {
                     edges: vec![*e],
