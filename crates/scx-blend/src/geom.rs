@@ -1038,6 +1038,10 @@ fn ready(
     // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
     let capped = [verts.0, verts.1].map(|v| match plan.corner(v).map(crate::Corner::kind) {
         Some(CornerKind::End(EndKind::AtSmooth { .. })) => true,
+        // a run-out end no end face cuts, capped at the vertex (row PT6)
+        Some(CornerKind::End(EndKind::RunsOut)) => {
+            crate::corner::runout_cap(body, plan, v, e).is_some()
+        }
         Some(CornerKind::End(EndKind::OnEndFace)) => {
             crate::free_cap::free_cap(body, plan, v, e).is_some()
         }
