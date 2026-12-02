@@ -66,7 +66,7 @@ need: a crate pulls in only the crates below it ([01 §1.4](01-architecture.md#1
 | STEP read and write (Part 21 text in [`scx-p21`](api/scx-p21.md)) | [`scx-step`](api/scx-step.md) |
 | Save and load bodies exactly | [`scx-record`](api/scx-record.md) |
 | Open designs saved by solidcore; the CADIR neutral model | [`scx-import-sc`](api/scx-import-sc.md), [`scx-cadir`](api/scx-cadir.md) |
-| Features (hole, pocket, pattern, gear); frames; welds; naming across edits | [`scx-features`](api/scx-features.md), [`scx-frames`](api/scx-frames.md), [`scx-weld`](api/scx-weld.md), [`scx-fates`](api/scx-fates.md) |
+| Features (hole, pocket, pattern, gear, emboss, fill, helix, hatch lines); frames; welds; naming across edits | [`scx-prismatic`](api/scx-prismatic.md), [`scx-gears`](api/scx-gears.md), [`scx-plastic`](api/scx-plastic.md), [`scx-surfacing`](api/scx-surfacing.md), [`scx-paths`](api/scx-paths.md), [`scx-drawing`](api/scx-drawing.md), [`scx-frames`](api/scx-frames.md), [`scx-weld`](api/scx-weld.md), [`scx-fates`](api/scx-fates.md) |
 
 The workspace also holds four crates that are not libraries and have no reference file:
 
@@ -247,9 +247,10 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-sketch`](api/scx-sketch.md) | 1 | The sketch constraint residuals, written once over a scalar ring and evaluated in `f64`, in intervals (`Ivl`) and in the gradient dual `Grad`. | 90 |
 | [`scx-curve`](api/scx-curve.md) | 2 | solidcorex layer 2: the analytic curves as plain data (research 63 §3). | 230 |
 | [`scx-nurbs-surface`](api/scx-nurbs-surface.md) | 2 | solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`. | 103 |
-| [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 257 |
+| [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 329 |
 | [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 624 |
 | [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 350 |
+| [`scx-drawing`](api/scx-drawing.md) | 4 | Drawing features (research 89): the 2-D geometry under a drawing's hatches, breaks and centre marks, on `scx-planar`'s validated regions. | 40 |
 | [`scx-dxf`](api/scx-dxf.md) | 4 | solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2). | 98 |
 | [`scx-sheetmetal`](api/scx-sheetmetal.md) | 4 | solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7). | 241 |
 | [`scx-ssi`](api/scx-ssi.md) | 4 | solidcorex layer 4: surface-surface intersection (research 63 §5, research 73). | 71 |
@@ -274,6 +275,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-paths`](api/scx-paths.md) | 10 | Path features: space paths, sweeps along points or a helix, lofts to a point and projection onto a face (research 88 PT41; research 89). | 72 |
 | [`scx-surfacing`](api/scx-surfacing.md) | 10 | Surfacing features: fair, fill and bridge (research 88 PT31, PT32 and PT37; research 89). | 47 |
 | [`scx-plastic`](api/scx-plastic.md) | 12 | Plastic-part features: emboss and raised lips (research 86 §3, task FE5; research 88 PT27 and PT38; research 89). | 33 |
+| [`scx-fabrication`](api/scx-fabrication.md) | 9 | Fabrication features: the cuts that let parts made separately fit together. This crate is the home of the fabrication family (FC1). Tab and slot and other joints land here later. | 36 |
 | [`scx-frames`](api/scx-frames.md) | 9 | Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); tube copes (FR3); gussets (FR4, `gusset`); section corners (FR5, `corners`). | 139 |
 | [`scx-local`](api/scx-local.md) | 9 | solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft. | 65 |
 | [`scx-mesh`](api/scx-mesh.md) | 9 | Triangle meshes (research 78 §3, task ME1). | 72 |

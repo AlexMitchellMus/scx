@@ -346,6 +346,7 @@ dependencies = [
  "scx-cadir",
  "scx-check",
  "scx-curve",
+ "scx-drawing",
  "scx-import-sc",
  "scx-local",
  "scx-make",
@@ -367,6 +368,14 @@ dependencies = [
  "scx-tess",
  "scx-testkit",
  "serde_json",
+]
+
+[[package]]
+name = "scx-drawing"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+ "scx-planar",
 ]
 
 [[package]]

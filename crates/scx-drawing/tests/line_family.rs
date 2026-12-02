@@ -12,15 +12,15 @@
 
 use core::f64::consts::FRAC_PI_2;
 
+use scx_drawing::line_family::{
+    Cap, Caps, Dash, HatchError, LineFamily, LineFamilyError, MAX_FAMILIES, Mark, PIN_WORK, clip,
+    dot_region,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::line_family::{
-    Cap, Caps, Dash, HatchError, LineFamily, LineFamilyError, MAX_FAMILIES, Mark, PIN_WORK, clip,
-    dot_region,
-};
 use scx_planar::{Region, Segment};
 
 // Comparison only: rotated and decimal fixtures stay within 66 mm.

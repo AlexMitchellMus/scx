@@ -14,9 +14,9 @@ use scx_num::vector2d::Point2;
 use super::bound::{Bound, UNCERTAIN, difference, product};
 use super::phase::Param;
 use super::{Cap, HatchError, MAX_LENGTH, Tally};
-use crate::error::{LoopId, SegmentRef};
-use crate::region::Region;
-use crate::segment::Segment;
+use scx_planar::Region;
+use scx_planar::Segment;
+use scx_planar::{LoopId, SegmentRef};
 
 type Result<T> = core::result::Result<T, HatchError>;
 

@@ -8,7 +8,7 @@ use scx_num::fmath;
 use super::clip::{Clipped, Frame, Prepared};
 use super::phase::{Dyadic, Param};
 use super::{Cap, Caps, Dash, HatchError, LineFamily, MAX_FAMILIES, Mark, Progress, Tally};
-use crate::region::Region;
+use scx_planar::Region;
 
 type Result<T> = core::result::Result<T, HatchError>;
 

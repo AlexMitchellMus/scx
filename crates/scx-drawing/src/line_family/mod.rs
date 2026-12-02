@@ -30,7 +30,7 @@
 //! | `LineFamily` with public fields and `validate()` | [`LineFamily::new`] checks once; the fields are read through methods |
 //! | signed dash lengths (positive draws, negative gaps, zero a dot) | [`Dash`]; [`Dash::from_signed`] reads the pin's form |
 //! | `Region2` of loose `Seg2`, checked here for closure, simplicity and nesting | a [`Region`], which [`Region::new`] already proved closed, simple, apart and nested |
-//! | a circle as one full-turn arc or two semicircles, exactly | [`Segment::Circle`](crate::Segment::Circle) |
+//! | a circle as one full-turn arc or two semicircles, exactly | [`Segment::Circle`](scx_planar::Segment::Circle) |
 //! | `Invalid(&'static str)` | [`HatchError`] and [`LineFamilyError`], typed |
 //! | `Limits` internal, one cumulative budget | [`Caps`] public; the work on the caller's [`Budget`]; [`Stop`] polled per member |
 //! | `dot_region(at, width) -> Option<Region2>` | [`dot_region`] gives a [`Region`] at a resolution |
@@ -49,9 +49,9 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
-use crate::error::SegmentRef;
-use crate::region::Region;
-use crate::segment::Segment;
+use scx_planar::Region;
+use scx_planar::Segment;
+use scx_planar::SegmentRef;
 
 pub use generate::clip;
 

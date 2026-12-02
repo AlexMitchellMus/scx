@@ -1,13 +1,13 @@
 // Written for solidcorex. Apache-2.0.
-//! Paper strokes (`scx_planar::paper_gaps`, research 86 IN1) against closed forms: a stroke cut
+//! Paper strokes (`scx_drawing::paper_gaps`, research 86 IN1) against closed forms: a stroke cut
 //! at a crossing line or a box is the stroke less the excluded interval, widened by the margin;
 //! an extended stroke reaches `overshoot` past its ends along its own direction.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
 
+use scx_drawing::paper_gaps::{PaperError, Piece, centre_cross, cut, extend, projected_ends_apart};
 use scx_num::cert::{Basis, Owed};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::paper_gaps::{PaperError, Piece, centre_cross, cut, extend, projected_ends_apart};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)

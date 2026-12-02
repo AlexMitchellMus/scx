@@ -19,8 +19,8 @@ use super::bound::{self, Bound};
 use super::clip::{Clipped, Frame, Prepared};
 use super::phase::{Dyadic, Param};
 use super::{Cap, Caps, HatchError, Tally};
-use crate::region::Region;
-use crate::segment::Segment;
+use scx_planar::Region;
+use scx_planar::Segment;
 
 const TOL: f64 = 1e-9;
 
