@@ -60,6 +60,7 @@ use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{StitchReport, Want, sew_within};
 use scx_surface::{
     Aim, Bracket, GapError, PcurveError, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_of,
@@ -900,6 +901,10 @@ impl<'a> Assembler<'a> {
                 });
             }
         }
+        if let Surface::Nurbs(n) = surface {
+            let segments = pole_segments(draft, n, about, &out);
+            out.extend(segments);
+        }
         Ok(out)
     }
 
@@ -916,6 +921,7 @@ impl<'a> Assembler<'a> {
             Surface::Sphere(s) => s.poles().iter().map(|p| p.point).collect(),
             Surface::Cone(c) => vec![c.pole().point],
             Surface::Torus(t) => t.pole().map(|p| p.point).into_iter().collect(),
+            Surface::Nurbs(n) => net_poles(n, doc.resolution().zone().mm()),
             _ => return None,
         };
         let uses = face.loops.get(lp)?;
@@ -1130,6 +1136,124 @@ impl<'a> Assembler<'a> {
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         Ok(body)
     }
+}
+
+/// The points a NURBS surface's net collapses to on its sides, within `reach` (mm): a side
+/// is the control line at a clamped end of the knots (the surface's boundary there), and it
+/// is a pole when every one of its control points lies within `reach` of its first. A side
+/// is taken only where the surface narrows to it: some control line parallel to it spans
+/// more than `10 reach`, so a sliver is thin, not collapsed (the pin's `poles_within`, which
+/// also snaps a side within its tolerance to one point; Owed: the read takes a near-pole
+/// side as found, its vertex within the reach).
+fn net_poles(n: &NurbsSurface<3>, reach: f64) -> Vec<Point3> {
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let pt = |i: usize, j: usize| net.get(i, j).map(|&[x, y, z]| Point3::new(x, y, z));
+    // The control line `i` across direction `d` (`0`: row `i`, along v; `1`: column `i`).
+    let line = |d: usize, i: usize| -> Vec<Point3> {
+        if d == 0 {
+            (0..cols).filter_map(|j| pt(i, j)).collect()
+        } else {
+            (0..rows).filter_map(|r| pt(r, i)).collect()
+        }
+    };
+    let spread = |l: &[Point3]| -> f64 {
+        l.first().map_or(0.0, |&a| {
+            l.iter().map(|&p| (p - a).length()).fold(0.0, f64::max)
+        })
+    };
+    let mut out = Vec::new();
+    for (d, axis, count) in [(0, ParamAxis::U, rows), (1, ParamAxis::V, cols)] {
+        if count < 2 || !n.knot_vector(axis).is_clamped() {
+            continue;
+        }
+        let wide = (0..count).any(|i| spread(&line(d, i)) > 10.0 * reach);
+        if !wide {
+            continue;
+        }
+        for i in [0, count - 1] {
+            let side = line(d, i);
+            if spread(&side) <= reach
+                && let Some(&p) = side.first()
+            {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// A pcurve for each collapsed use of `about` on a NURBS face whose neighbours' given
+/// pcurves meet it at one side of the domain: the segment along that side from where the
+/// use before ends to where the use after starts, over `[0, 1]`. A pole of a net has no
+/// period to place it by (a sphere's or a cone's has), so the writer, given none, would
+/// leave the loop open across the side.
+fn pole_segments(
+    draft: &Draft,
+    n: &NurbsSurface<3>,
+    about: &[Vec<(EdgeId, Sense)>],
+    given: &[Given],
+) -> Vec<Given> {
+    let dom = n.domain();
+    let sides = [
+        [dom.x_interval().min(), dom.x_interval().max()],
+        [dom.y_interval().min(), dom.y_interval().max()],
+    ];
+    let find = |e: EdgeId, s: Sense| given.iter().find(|g| g.edge == e && g.sense == s);
+    // Where a given use starts (`at_end` false) or ends, in the use's direction.
+    let tip = |g: &Given, at_end: bool| {
+        let (lo, hi) = (
+            g.pcurve.point(g.interval.min()),
+            g.pcurve.point(g.interval.max()),
+        );
+        if (g.sense == Sense::Forward) == at_end {
+            hi
+        } else {
+            lo
+        }
+    };
+    let Some(unit) = Extent1d::new(0.0, 1.0) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Given> = Vec::new();
+    for uses in about {
+        let k = uses.len();
+        for (at, &(e, sense)) in uses.iter().enumerate() {
+            let collapsed = draft
+                .edge(e)
+                .is_some_and(|v| matches!(v.shape(), Some(EdgeShape::Collapsed)));
+            if !collapsed || out.iter().any(|g| g.edge == e && g.sense == sense) {
+                continue;
+            }
+            let (Some(&(pe, ps)), Some(&(ne, ns))) =
+                (uses.get((at + k - 1) % k), uses.get((at + 1) % k))
+            else {
+                continue;
+            };
+            let (Some(before), Some(after)) = (find(pe, ps), find(ne, ns)) else {
+                continue;
+            };
+            let (a, b) = (tip(before, true), tip(after, false));
+            let on_side = sides.iter().enumerate().any(|(d, ends)| {
+                let (ca, cb) = if d == 0 { (a.x, b.x) } else { (a.y, b.y) };
+                ends.iter().any(|&end| ca == end && cb == end)
+            });
+            if !on_side {
+                continue;
+            }
+            let Ok(line) = Line2::new(a, b - a) else {
+                continue;
+            };
+            out.push(Given {
+                edge: e,
+                sense,
+                pcurve: Curve2::Line(line),
+                interval: unit,
+                bound: None,
+            });
+        }
+    }
+    out
 }
 
 /// The uv line `curve` over `over` lies along on `surface`, certified within `zone` by

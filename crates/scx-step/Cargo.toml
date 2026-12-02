@@ -8,7 +8,8 @@ version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-# SP4 adds stitch (closing gaps, 74 §68).
+# SP4 adds stitch (closing gaps, 74 §68). PT29 adds mesh (tessellated geometry as a
+# `TriMesh`) and repair (the import-time heal).
 # SP1 adds only the edge to scx-p21 (research 74 §8), and scx-num for the five error kinds
 # `scx-p21`'s own errors already use. SP2 adds check, mass and surface (its row), and brep
 # and curve, which the build cannot do without: the draft it fills and the edge curves it
@@ -19,10 +20,12 @@ scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
 scx-mass = { path = "../scx-mass" }
+scx-mesh = { path = "../scx-mesh" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-p21 = { path = "../scx-p21" }
+scx-repair = { path = "../scx-repair" }
 scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
