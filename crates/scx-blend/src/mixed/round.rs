@@ -75,7 +75,12 @@ const fn step(s: MixedStep) -> MixedError {
 /// The round of `e` as one rational Bezier patch: `u` along its rail over `around` the
 /// rail parameters of `from` and `to` (both on it), `v` its arc from the rail through `from`
 /// (`v = 0`) to the rail through `to` (`v = 1`).
-fn round_patch(plan: &Plan, e: EdgeId, from: Point3, to: Point3) -> Result<Srf, MixedError> {
+pub(super) fn round_patch(
+    plan: &Plan,
+    e: EdgeId,
+    from: Point3,
+    to: Point3,
+) -> Result<Srf, MixedError> {
     let refuse = MixedError::NotClosedForm { edge: e };
     let (run, _) = crate::runout::run_of(plan, e).ok_or(refuse)?;
     let surface = run.exact().ok_or(refuse)?.surface();
@@ -162,6 +167,37 @@ fn round_patch(plan: &Plan, e: EdgeId, from: Point3, to: Point3) -> Result<Srf, 
                 vb: vec![0.0, 1.0],
                 p: vec![p],
             })
+        }
+        _ => Err(refuse),
+    }
+}
+
+/// The `u` of [`round_patch`]'s patch `srf` of `e` at the point `p` on the round: a
+/// cylinder's height along its axis; a torus's angle about its axis carried to the
+/// rational arc's parameter (the arc over `[u0, u1]` about its middle `m`, half sweep `h`,
+/// has `tan((angle - m) / 2) = tan(h / 2) (2 s - 1)` at `s = (u - u0) / (u1 - u0)`).
+pub(super) fn u_of(plan: &Plan, e: EdgeId, srf: &Srf, p: Point3) -> Result<f64, MixedError> {
+    let refuse = MixedError::NotClosedForm { edge: e };
+    let (run, _) = crate::runout::run_of(plan, e).ok_or(refuse)?;
+    let (u0, u1) = (
+        *srf.ub.first().ok_or(refuse)?,
+        *srf.ub.last().ok_or(refuse)?,
+    );
+    match run.exact().ok_or(refuse)?.surface() {
+        Surface::Cylinder(cyl) => {
+            let f = cyl.frame();
+            Ok((p - f.origin()).dot(f.z().as_vec()))
+        }
+        Surface::Torus(t) => {
+            let f = t.frame();
+            let d = p - f.origin();
+            let turn = 2.0 * core::f64::consts::PI;
+            let mid = 0.5 * (u0 + u1);
+            let half = 0.5 * (u1 - u0);
+            let mut a = fmath::atan2(d.dot(f.y().as_vec()), d.dot(f.x().as_vec()));
+            a += turn * ((mid - a) / turn).round();
+            let s = 0.5 + 0.5 * fmath::tan(0.5 * (a - mid)) / fmath::tan(0.5 * half);
+            Ok(u0 + s * (u1 - u0))
         }
         _ => Err(refuse),
     }
@@ -599,7 +635,7 @@ fn crv_of(curve: &Curve, t0: f64, t1: f64, edge: EdgeId) -> Result<Crv, MixedErr
 }
 
 /// A piecewise Bezier as a rational B-spline curve on its breaks.
-fn to_curve(c: &Crv) -> Result<NurbsCurve<3>, MixedError> {
+pub(super) fn to_curve(c: &Crv) -> Result<NurbsCurve<3>, MixedError> {
     let bad = step(MixedStep::Table);
     let p = c.deg().ok_or(bad)?;
     let mut pts = Vec::new();

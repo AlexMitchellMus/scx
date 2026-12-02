@@ -294,17 +294,9 @@ pub enum InsertError {
     /// there (row `PT67f`): the concave round's other boundary at the vertex, which the wrap's
     /// rib is cut against, curves out of the plane the rib lies in, so the rib's ends meet no
     /// rail's end. Where every Mixed corner is the pin's concave N x N corner the blend is
-    /// one pass instead ([`InsertError::ConcaveNxN`]); this is the rest.
+    /// one pass instead ([`CornerRoute::ConcaveNxN`]); this is the rest.
     WrapSeam {
         /// The link vertex.
-        vertex: VertexId,
-    },
-    /// The pin's concave N x N corner ([`CornerRoute::ConcaveNxN`], row `PT67g'a`): every
-    /// edge at the vertex rounded, of both convexities, where the wrap cannot take it. The
-    /// box less a cylinder's opening corners (`box_diff_cyl`) are such. The pin fills it with
-    /// its default corner patch, not built here yet (row `PT67g'b`).
-    ConcaveNxN {
-        /// The vertex.
         vertex: VertexId,
     },
     /// A round ending on two end faces (row `BL14h`) is cut there, and the pass does not
@@ -492,7 +484,6 @@ impl InsertError {
             | Self::SplitApex { .. }
             | Self::ViaSetback { .. }
             | Self::WrapSeam { .. }
-            | Self::ConcaveNxN { .. }
             | Self::Consumed { .. }
             | Self::Ring { .. }
             | Self::OneCurve { .. }
@@ -537,7 +528,6 @@ impl InsertError {
             Self::SplitApex { .. } => "blend_split_apex",
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::WrapSeam { .. } => "blend_wrap_seam",
-            Self::ConcaveNxN { .. } => "blend_concave_nxn",
             Self::EndFaces { .. } => "blend_end_faces",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
@@ -645,11 +635,6 @@ impl fmt::Display for InsertError {
                 f,
                 "the wrap's link at {vertex:?} has a seam leaving the section plane, which the \
                  wrap does not take (row PT67f)"
-            ),
-            Self::ConcaveNxN { vertex } => write!(
-                f,
-                "the corner at {vertex:?} is the pin's concave N x N corner (every edge rounded, \
-                 both convexities), whose corner patch is not built yet (row PT67g'b)"
             ),
             Self::Fill { vertex, cause } => {
                 write!(f, "the setback corner at {vertex:?} is not filled: {cause}")
@@ -801,8 +786,8 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Unrolled`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
 ///   [`InsertError::Crowded`], a wrap's link whose seam leaves its section plane
 ///   ([`InsertError::WrapSeam`], row `PT67f`) unless every Mixed corner is the pin's concave
-///   N x N corner, blended in one pass and refused as [`InsertError::ConcaveNxN`] (row
-///   `PT67g'a`), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
+///   N x N corner, blended in one pass (row `PT67g'a`) and built by its corner
+///   ([`CornerRoute::ConcaveNxN`], rows `PT67g'b1`, `PT67g'b2`), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
 ///   [`GeomError::RibNeedsGeneral`] or [`GeomError::RibTrace`]. A pass with a round ending
 ///   on two end faces (row `BL14h`) that cannot finish answers [`InsertError::EndFaces`],
 ///   the pass's own refusal its cause. A corner
@@ -1797,6 +1782,15 @@ fn once_routed(
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
+            // the pin's concave N x N corner (rows PT67g'b1, PT67g'b2): one tangent Coons face
+            CornerRoute::ConcaveNxN => {
+                budget.charge(1)?;
+                let solved =
+                    crate::mixed::concave_nxn::corner(body, plan, &mut all, *v, tolerance, res)
+                        .map_err(solve)?;
+                extra.extend(solved.faces);
+                points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
+            }
             _ => {}
         }
     }
@@ -1927,12 +1921,8 @@ fn refuse_corners(
             return Err(InsertError::TooLarge { edge, fits });
         }
         match route {
-            // a 3x2 mixed corner is built (row PT11e)
-            CornerRoute::Built(_) | CornerRoute::ThreeTwo { .. } => {}
-            // the pin's concave N x N corner, whose patch is not built yet (row PT67g'b)
-            CornerRoute::ConcaveNxN => {
-                return Err(InsertError::ConcaveNxN { vertex: *vertex });
-            }
+            // a 3x2 mixed corner (row PT11e) and the concave N x N corner (rows PT67g'b1, PT67g'b2) are built
+            CornerRoute::Built(_) | CornerRoute::ThreeTwo { .. } | CornerRoute::ConcaveNxN => {}
             CornerRoute::TurnRefused(why) => {
                 return Err(InsertError::TurnRefused {
                     vertex: *vertex,
@@ -2052,7 +2042,11 @@ fn refuse_ends(
                     // (row BL65): the leave there is the corner's
                     let mixed = matches!(
                         route(*vertex),
-                        Some(CornerRoute::RailsCross { .. } | CornerRoute::ThreeTwo { .. })
+                        Some(
+                            CornerRoute::RailsCross { .. }
+                                | CornerRoute::ThreeTwo { .. }
+                                | CornerRoute::ConcaveNxN
+                        )
                     );
                     if let Some(&o) = unsettled
                         && !mixed
@@ -2063,6 +2057,7 @@ fn refuse_ends(
                         Some(
                             CornerRoute::RailsCross { .. }
                             | CornerRoute::ThreeTwo { .. }
+                            | CornerRoute::ConcaveNxN
                             | CornerRoute::Built(
                                 CornerEvent::Turn(TurnKind::Mitre | TurnKind::Swept)
                                 | CornerEvent::Ball
