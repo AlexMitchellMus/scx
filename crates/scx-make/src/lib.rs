@@ -26,6 +26,7 @@
 //! vertex corners, the [`Assembly`](crate::assembly) that writes them, and a record struct
 //! of [`FaceId`](scx_brep::FaceId)s by role.
 
+mod arc_runs;
 mod assembly;
 mod blend;
 mod block;
@@ -96,7 +97,7 @@ pub use sheet_blend::{
 pub use sphere::{SphereFaces, sphere};
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
-    Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placements, sweep,
+    Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placement_at, placements, sweep,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_solid::{

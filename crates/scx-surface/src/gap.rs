@@ -44,7 +44,7 @@
 //! | `curve_gap::curve_face_gap_bound` (ops' `GapCurve` wrapper) | [`curve_surface_gap`] on a [`Curve`] directly |
 //! | none: vertex distances are sampled in the checker | [`vertex_curve_gap`] |
 //! | none: curve-to-curve distance (the stitcher's pairing) by samples | [`curve_curve_gap`]: the one-sided Hausdorff distance, bracketed |
-//! | `seam_bound::seam_angle_*`: a seam's largest normal angle | not here yet (74 §17) |
+//! | `seam_bound::seam_angle_enclosure`, `_within`, `_lower_bound`: a seam's largest normal angle | [`seam_angle`]: a bracket, `Aim::Against` for `_within`, the bracket's lower end for `_lower_bound` ([`seam`]) |
 //! | `MAX_PIECES = 1 << 15`, `MAX_PATCHES = 4096` | the caller's [`Budget`]: one unit per point evaluated |
 //!
 //! **A NURBS surface** (77 FT4, [`nurbs`]): the same search, a piece's bound through the
@@ -239,8 +239,9 @@ pub enum GapError {
         value: f64,
     },
     /// The surface is procedural and not exactly its net (a blend's is, and is read as
-    /// that NURBS surface): its gap would be its net's, widened by the net's bound, and that
-    /// arm is not built.
+    /// that NURBS surface): a curve's gap from it ([`curve_surface_gap`]) would need the
+    /// nearest point past the net's box too, and that arm is not built. A pcurve's gap
+    /// ([`pcurve_edge_gap`]) reads the net, widened by its bound.
     Procedural,
 }
 
@@ -1454,9 +1455,15 @@ impl Field for PcurveField<'_> {
 /// parameter), to `aim`, one budget unit per point evaluated. It is also an upper bound on
 /// the edge's gap from the face the pcurve lies in.
 ///
+/// On a procedural surface that is not exactly its net (the pin's lift through an
+/// approximate or offset net), the gap is its net's widened by
+/// [`Procedural::bound`](crate::Procedural::bound) on both sides, which holds where the
+/// pcurve's enclosure stays inside the net's box: a piece leaving it is unbounded, so such
+/// a pcurve is [`GapError::Undecided`], never a pass.
+///
 /// # Errors
 ///
-/// As [`curve_surface_gap`].
+/// As [`curve_surface_gap`], but a procedural surface is never [`GapError::Procedural`].
 pub fn pcurve_edge_gap(
     surface: &Surface,
     pcurve: &Curve2,
@@ -1468,10 +1475,20 @@ pub fn pcurve_edge_gap(
 ) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
-    let net = match surface {
-        Surface::Nurbs(n) => Some(&**n),
-        Surface::Procedural(p) => Some(p.exact_net().ok_or(GapError::Procedural)?),
-        _ => None,
+    let (net, pad) = match surface {
+        Surface::Nurbs(n) => (Some(&**n), None),
+        Surface::Procedural(p) => match p.exact_net() {
+            Some(n) => (Some(n), None),
+            // Through the net, widened by its bound inside its box.
+            None => (
+                Some(p.net()),
+                Some(nurbs::NetPad {
+                    bound: p.bound(),
+                    box_: p.net().domain(),
+                }),
+            ),
+        },
+        _ => (None, None),
     };
     let mut breaks = knots3(curve);
     breaks.extend(knots2(pcurve));
@@ -1482,13 +1499,20 @@ pub fn pcurve_edge_gap(
         breaks.extend(knots2(pcurve));
         // A first pass from the control points alone: a blend's rail is the row of its net
         // the pcurve runs along, and that bound needs no search.
-        if let Some(upper) = nurbs::row_gap(n, pcurve, curve, (lo, hi)) {
+        if pad.is_none()
+            && let Some(upper) = nurbs::row_gap(n, pcurve, curve, (lo, hi))
+        {
             let b = Bracket { lower: 0.0, upper };
             if aim.met(b) {
                 return Ok(b);
             }
         }
-        let field = nurbs::PcurveOnNurbs { n, pcurve, curve };
+        let field = nurbs::PcurveOnNurbs {
+            n,
+            pcurve,
+            curve,
+            net: pad,
+        };
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
     // A first pass for a pcurve that is the edge's curve through the surface's own plane or
@@ -1905,8 +1929,40 @@ pub fn curve_curve_gap(
     ))
 }
 
+/// The largest acute angle between the unit normals of two NURBS sides along `curve` over
+/// `over` (radians, in `[0, π / 2]`), each read at the side's nearest point to `C(t)` near
+/// the correspondence the stations' certified feet join (see [`seam`]), to `aim`; one budget
+/// unit per point evaluated and the nearest point searches' own. A bracket is a proof: where
+/// a fact does not close, the search cuts finer or runs out.
+///
+/// # Errors
+///
+/// [`GapError::Undecided`] with the bracket reached when the budget runs out, `stop` is set,
+/// floating point cannot cut finer or a nearest point search fails; [`GapError::NotFinite`]
+/// for an infinite range; [`GapError::BadAim`].
+pub fn seam_angle(
+    curve: &Curve,
+    over: &Extent1d,
+    sides: [&scx_nurbs_surface::NurbsSurface<3>; 2],
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bracket, GapError> {
+    let aim = aim.check()?;
+    let (lo, hi) = range(over)?;
+    let field = seam::Seam::new(curve, sides, aim.fine());
+    distance(search(
+        &field,
+        &cuts_of(lo, hi, &knots3(curve)),
+        aim,
+        budget,
+        stop,
+    ))
+}
+
 mod chart;
 mod nurbs;
+mod seam;
 
 #[cfg(test)]
 mod tests;

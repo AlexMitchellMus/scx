@@ -43,6 +43,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, Size as AskSize};
+use scx_brep::Changes;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
@@ -76,11 +77,23 @@ enum Route {
     Exact(Option<Length>),
 }
 
+/// How the asked faces move, for the blends that follow them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moves {
+    /// Each offset by its distance (module docs' routes).
+    Offset,
+    /// Each turned onto a new surface (a draft): a blend beside one, rolled on the old surface,
+    /// lies off the new one, so every blend that follows is made again.
+    Turned,
+}
+
 /// The blends `asks` touch, routed (module docs); empty where there are none, so the
-/// executive runs as without blends.
+/// executive runs as without blends. Under [`Moves::Turned`] the distances are not read and
+/// an asked face is never carried.
 fn found(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    moves: Moves,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Carried>, OffsetError> {
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
@@ -95,6 +108,9 @@ fn found(
     let mut out = Vec::new();
     for f in near {
         let Some(face) = body.face(f) else { continue };
+        if moves == Moves::Turned && asked.contains_key(&f) {
+            continue;
+        }
         let read = match face.surface() {
             Surface::Procedural(p) => match p.definition() {
                 Definition::Blend(b) => stored(body, f, b.base().blend())?,
@@ -117,7 +133,7 @@ fn found(
         {
             return Err(unsupported(f, BlendWhy::Distance));
         }
-        let route = if d1 == d2 && d1 != 0.0 {
+        let route = if moves == Moves::Offset && d1 == d2 && d1 != 0.0 {
             if section != Section::Circle || !matches!(size, AskSize::Radius(_)) {
                 return Err(unsupported(f, BlendWhy::NotExact));
             }
@@ -298,28 +314,69 @@ pub(crate) fn with_blends(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let carried = found(body, asks, cx)?;
+    let carried = found(body, asks, Moves::Offset, cx)?;
     if carried.is_empty() {
         return Ok(None);
     }
     let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
-    let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
-    let mut work = removed.report.work;
     let rest: Vec<(FaceId, Length)> = asks
         .iter()
         .copied()
         .filter(|(f, _)| !gone.contains(f))
         .collect();
-    let (moved, changes) = if rest.is_empty() {
-        (removed.body, removed.changes)
-    } else {
-        let off = extend_resolved(&removed.body, &rest, cx)?;
-        work = work.saturating_add(off.report.work);
-        let changes = removed.changes.then(off.changes, &off.body, |o| o);
-        (off.body, changes)
+    follow(body, &carried, cx, |removed, cx| {
+        if rest.is_empty() {
+            return Ok(None);
+        }
+        let off = extend_resolved(removed, &rest, cx)?;
+        Ok(Some((off.body, off.changes, off.report.work)))
+    })
+    .map(Some)
+}
+
+/// `body` with the faces `faces` turned by `turn` (a draft onto new surfaces), the blends on
+/// them following as they follow an offset (module docs, [`Moves::Turned`]): taken off, the
+/// faces turned, each blend made again on its supports' new edge at its recorded size and
+/// section. `None` where the faces carry no blend, so the turn runs alone.
+pub(crate) fn turned_with_blends<K>(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+    turn: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
+) -> Result<Option<Done<K>>, OffsetError> {
+    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
+    let carried = found(body, &asks, Moves::Turned, cx)?;
+    if carried.is_empty() {
+        return Ok(None);
+    }
+    follow(body, &carried, cx, |removed, cx| {
+        let t = turn(removed, cx)?;
+        Ok(Some((t.body, t.changes, t.report.work)))
+    })
+    .map(Some)
+}
+
+/// The blends `carried` taken off `body`, the rest moved by `step` (`None`: nothing else
+/// moves) and the blends made again on their supports' new edges; gated.
+fn follow<K>(
+    body: &Brep,
+    carried: &[Carried],
+    cx: &mut Cx<'_>,
+    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<(Brep, Changes, u64)>, OffsetError>,
+) -> Result<Done<K>, OffsetError> {
+    let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
+    let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
+    let mut work = removed.report.work;
+    let (moved, changes) = match step(&removed.body, cx)? {
+        None => (removed.body, removed.changes),
+        Some((b, c, w)) => {
+            work = work.saturating_add(w);
+            let changes = removed.changes.then(c, &b, |o| o);
+            (b, changes)
+        }
     };
     let mut blend_asks = Vec::with_capacity(carried.len());
-    for c in &carried {
+    for c in carried {
         let size = match c.route {
             Route::Reblend => c.size,
             Route::Exact(Some(r)) => AskSize::Radius(r),
@@ -336,14 +393,14 @@ pub(crate) fn with_blends(
     }
     if blend_asks.is_empty() {
         gate(&moved, cx)?;
-        return Ok(Some(Done::new(moved, changes, Report::empty(work))));
+        return Ok(Done::new(moved, changes, Report::empty(work)));
     }
     let made = scx_blend::blend(&moved, &blend_asks, cx).map_err(OffsetError::Reblend)?;
     let done = made.done;
     gate(&done.body, cx)?;
     let work = work.saturating_add(done.report.work);
     let changes = changes.then(done.changes, &done.body, |o| o);
-    Ok(Some(Done::new(done.body, changes, Report::empty(work))))
+    Ok(Done::new(done.body, changes, Report::empty(work)))
 }
 
 /// The one edge between the two faces, where they now meet.

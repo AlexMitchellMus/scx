@@ -77,6 +77,7 @@
 
 mod angle;
 mod chain;
+mod cliff;
 mod closed;
 mod corner;
 mod crease;
@@ -106,7 +107,8 @@ mod wedge;
 pub use chain::{Chain, Link, sides};
 pub use corner::{
     BlendOptions, ChamferCorner, ContinuityDemand, CornerError, CornerEvent, CornerRoute,
-    EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
+    EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind,
+    classify, setbacks,
 };
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};

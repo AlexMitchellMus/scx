@@ -87,6 +87,10 @@
 //! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
 //! body's faces, sharing no edge or vertex, that come closer than a length, each with
 //! [`faces_contact`]'s bracket and whether material or air lies between.
+//!
+//! **Hole spacing** (#23124). [`spacing`] reads round items' centres across their shared axis
+//! as a row or a bolt circle and gives the order, the gaps, the span, the pitch and the odd
+//! gaps; the app picks the items.
 
 mod along;
 mod betti;
@@ -120,6 +124,7 @@ mod recognize;
 mod round_face;
 mod sheet_seam;
 mod side;
+mod spacing;
 mod still;
 mod tangent;
 mod thin;
@@ -178,6 +183,7 @@ pub use round_face::{
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use side::{Along, Sides, side_at_touch, sides_along};
+pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
 pub use still::{Standing, Step, Stored, still_names};
 pub use tangent::{Tangency, tangent_all_along};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
