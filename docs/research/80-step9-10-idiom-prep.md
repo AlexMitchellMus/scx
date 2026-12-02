@@ -15522,3 +15522,34 @@ full scx-difftest once (t_fillets in it, count file unchanged); xtask lint; samp
   from 80 BL61 as built): 851 ×3, BL16's leave at a grazing crossing (`NoCrossing` at the
   knife vertex); 851 `top-front-and-upright`, the pin's `FilletXSideFace` mitre (rails
   0.174 mm apart); 1080 ×4, BL16 `Interacts` plus the runout `NoCrossing` (BL35).
+
+
+## PM1-1 as built (12-02)
+
+**What.** The comparison pin moves from solidcore 03e16c9ee7 to 0cd414fdb7 (the same day's last merge; `solidcore/` tree 4a137a2ecb, public mirror commit a99ddcaba7). The path dependencies of `scx-pin-record` and `scx-bench` (their own workspaces since 80 QK14), their build scripts' `PIN`/`PIN_TREE`, the difftest's `PIN` (`SCX_PIN_COMMIT`, the records' header) and the CI pin script now name a read-only worktree `<parent>/sc-wt/scx-pin-0cd414fdb7`. The case input files the tests read at run time (kernel cases, `solidcore-ops` test data) stay where main reads them: QK17 copies them into scx behind one path constant with a re-sync step, so this batch does not move them; the records and the difftest both read the same inputs, so the records are the new pin's code on those inputs, and the corpus rows the new pin adds (ten fillets cases, two p21 files) arrive with the first re-sync. Every record was re-recorded (`cargo run --manifest-path crates/scx-pin-record/Cargo.toml --example record -- --all`); no record was edited by hand. The count files' `pin=` column follows the records; the one row whose pin category moved was set to the recorded category (no full run was blessed in this batch, see Checks).
+
+**Decision (proposed ruling): the comparison pin moves, the provenance pin does not.** `xtask`'s `PIN`/`PIN_TREE` stay at 03e16c9ee7: they are the commit the moved files' headers cite as their source, and the files were derived from that commit. For: a header must name the source it was moved from, and moving it would claim a derivation that never happened. Against: two pins to keep apart. Adversarial check: the comparison pin is checked by the build scripts at every difftest build, the provenance pin only by `xtask lint` over headers; the two never meet in one check.
+
+**Decision: one worktree per pin, named by its short commit.** For: a moved pin never changes the checkout another branch still builds against (branches not yet merged keep `sc-wt/scx-pin` at 03e16c9ee7), and the name states the commit. Against: every move edits the same path lines (eleven after QK14, in two manifests, two build scripts and the CI pin script). Adversarial check: a symlink with a fixed name would hide which commit a branch expects; the build script's tree check catches a wrong checkout either way.
+
+**What the pin's answers did (records, 03e16c9ee7 -> 0cd414fdb7).**
+Six answers moved, all from the pin's code (the case inputs are unchanged):
+- fillets `12342-round-wall-and-ledge-edges-r5-refused#0`: refused (`a blend past its faces`) -> built (#22535 below). The count row's `pin=` moves to `built`; scx still refuses it (`unsupported`, BL16), a parity gap.
+- fillets `15437-fillet-round-ends-at-crease-beside-drafted-side#13`: volume moves 11 ulps (a blend change in this range); within the comparison tolerance, no scx change.
+- booleans `3455-join-of-64-separate-pegs#192`, sweeps `1093` and `1856`: mass and area move in the last 1-4 ulps. #22471 changes the order in which the pin unions many bodies, so the floating-point sums run in another order. Neither answer is more correct; no scx change.
+- slice7 `prism-two-regions`: area moves 1 ulp (same cause class: summation order). No scx change.
+Every other record changed its header only. No pin answer got worse against truth, so no pin defect is recorded.
+
+**Upstream items in this range and what scx does (triage of the 33 (a)/(e) merges).**
+- #21906 (unclamped B-spline inner domain ends evaluate): already right in scx. `NurbsCurve::point` looks up the span over the closed domain `[U[p], U[m-p]]`; new truth test `scx-nurbs/tests/pin_move_truth.rs` (closed-form basis values, polynomial and rational, both sides).
+- #22595 (cubic with a near-zero discriminant drops crossings; circle/ellipse misses hits): already right in scx's solver. The research 71 rewrite brackets roots between critical points and reads no `zero_tol` branch; new truth tests `scx-algo/tests/pin_move_truth.rs` (a shifted double root and three nearby quartic roots, exact binary coefficients). scx has no conic-conic intersection, so the circle/ellipse half is n/a.
+- #22437 (split-arc trim gaps proved without bisecting; perf): n/a as a port. scx's gap (`scx-surface/src/gap.rs`, research 74) is its own branch and bound, not the pin's bisection. Whether the cylinder-along-box join is slow in scx is Open.
+- #22471 (a union of many bodies runs booleans only between bodies that may touch): changes the pin's union order, hence the last-ulp mass moves above. scx's `union_all` is Open for the same pruning (perf, with #23028 in a later batch).
+- #22535 (rounding a wall's corner and the ledge below past both faces builds; `trim_at_creases`): the pin now builds `12342-round-wall-and-ledge-edges-r5-refused#0`; scx refuses it (`blend_unrolled`, BL16). The row turns from `unsupported pin=refused` to `unsupported pin=built`: a parity gap, Open (port `trim_at_creases` as Sampled; too large for this batch).
+- The other (a) items (blend, offset, boolean, make, healing) moved no recorded answer: either scx's cases do not reach them or the pin's answer on those cases was unchanged.
+
+**Checks.** fmt (workspace, recorder, bench) clean; clippy `-D warnings` on scx-algo, scx-nurbs, the recorder and the bench clean; nextest scx-algo + scx-nurbs pass (the nurbs run: 402 passed); the recorder's nextest 15 passed; `xtask lint` clean; the full scx-difftest after the last merge of main: 572 passed, 1 skipped (the ignored `wide_fillets_corpus_transformed`). The count files were not re-blessed from a full run: the only moved category is the 12342 row above, set to the recorded `pin=built`, and the unfiltered t_fillets/t_booleans count checks pass with it.
+
+**QK14/QK17 coupling.** After QK14 only the recorder (`scx-pin-record`) and the bench link the pin, so the dependency and `PIN` moves sit in those two manifests, their build scripts and the difftest's `PIN`. The four difftest files that read case inputs at run time (`t_booleans`, `t_fillets`, `t_slice7`, `t_p21`) and the recorder's corpus tests keep main's paths: QK17 copies those inputs into scx behind one shared path constant with a re-sync step, and later batches run that re-sync before re-recording, so inputs and records come from one pin.
+
+**Open.** Port the pin's `trim_at_creases` for `12342-round-wall-and-ledge-edges-r5-refused#0` (Sampled, parity first). Measure the cylinder-along-box join (#22437) and the `union_all` pruning (#22471/#23028) in scx. Batches PM1-2 to PM1-7 (private triage).

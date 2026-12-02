@@ -4,5 +4,5 @@ description: Check out the pinned solidcore beside the workspace, where scx-diff
 runs:
   using: composite
   steps:
-    - run: ${{ github.workspace }}/.github/scripts/pin.sh "${{ github.workspace }}/../sc-wt/scx-pin"
+    - run: ${{ github.workspace }}/.github/scripts/pin.sh "${{ github.workspace }}/../sc-wt/scx-pin-0cd414fdb7"
       shell: bash
