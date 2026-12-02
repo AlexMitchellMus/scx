@@ -3634,7 +3634,7 @@ Certified on the line case as before (convexity). The non-line gap check is samp
   2. a coincidence band from the face's own tolerance, not its edges' worst accuracy;
   3. the sector-side read where planar faces part, feeding the seeds.
 
-  Open.
+  Open. This matches 88 "PT19 spike", which bypassed the same three layers in turn and was waiting on this row. With PT18b in, PT19's next step (the pin's plane near-coincidence test by angle and gap, in faceface and classify, together with the pcurve rule) is unblocked on the scx-boolean side; it still waits on PT13.
 
 **Pin fn -> scx fn map.**
 - `topology/brep/p3.rs::remove_slit_loops_where_solids_touch` (after `MergeCoincidentSurfaces` imprint) -> `scx-boolean/src/faceface.rs::lying` (the cut filter) + `faceface.rs::bridged` (non-line curves, held corner) (partial: the grazing curve beside a straight edge; the general slit removal stays BO31b's and PT18's)
