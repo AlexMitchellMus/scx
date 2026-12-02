@@ -146,6 +146,17 @@ fn seamed(
     if !whole {
         return Ok(None);
     }
+    // The corners first (four points): a surface closed in a parameter has its corners meet in
+    // pairs, and the iso-curves (knot insertion) are read only for one that does.
+    let corner = |u: f64, v: f64| surface.point(Point2::new(u, v));
+    let meets = |a: Point3, b: Point3| a.distance(b) <= zone;
+    let corners_u = meets(corner(ui.min(), vi.min()), corner(ui.max(), vi.min()))
+        && meets(corner(ui.min(), vi.max()), corner(ui.max(), vi.max()));
+    let corners_v = meets(corner(ui.min(), vi.min()), corner(ui.min(), vi.max()))
+        && meets(corner(ui.max(), vi.min()), corner(ui.max(), vi.max()));
+    if !(corners_u || corners_v) {
+        return Ok(None);
+    }
     // `u` closed: the iso-curves of `U` at the ends of `u` agree; `v` closed likewise.
     let u_closed = closed_across(n, ParamAxis::U, ui.min(), ui.max(), zone);
     let v_closed = closed_across(n, ParamAxis::V, vi.min(), vi.max(), zone);
