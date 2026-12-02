@@ -430,6 +430,13 @@ fn reversed_bounds(body: &Brep, want_volume: f64, n: usize) -> Out {
     Out::MatchTruth(format!("bounds{n}"))
 }
 
+/// Adds `line` to the DATA section, before its `ENDSEC;`.
+fn add_data(lines: &mut Vec<String>, line: String) {
+    if let Some(at) = lines.iter().rposition(|l| l.trim() == "ENDSEC;") {
+        lines.insert(at, line);
+    }
+}
+
 /// The first EDGE_CURVE line of `text`: (line index, edge id, start vertex id, rest after the start).
 fn first_edge(lines: &[String]) -> Option<(usize, String, String, String)> {
     for (i, l) in lines.iter().enumerate() {
@@ -458,7 +465,10 @@ enum Edited {
     Refused,
 }
 
-/// A box written, then its exchange text edited by `edit` (given the lines, which it may
+/// A box written, then its exchange text edited by `edit` and read with the option that joins what
+/// the file writes twice (`closing_gaps`: scx's importer makes no change to the file's topology
+/// by default, 74 R3, where the pin joins a vertex written twice and an edge written twice
+/// always) (given the lines, which it may
 /// extend), parsed and read, and judged against `want`.
 fn edited_box(edit: impl Fn(&mut Vec<String>) -> Option<()>, want: &Edited) -> Out {
     let body = match bx([0.0; 3], [2.0, 3.0, 4.0]) {
@@ -487,7 +497,7 @@ fn edited_box(edit: impl Fn(&mut Vec<String>) -> Option<()>, want: &Edited) -> O
         Ok(p) => p.exchange,
         Err(_) => return Out::Differs("reparse".to_owned()),
     };
-    let imp = match with_cx(|cx| import(&ex, &ReadOptions::default(), cx)) {
+    let imp = match with_cx(|cx| import(&ex, &ReadOptions::default().closing_gaps(), cx)) {
         Ok(i) => i,
         Err(e) => return Out::Differs(format!("read_{}", after(&format!("{e:?}"), ""))),
     };
@@ -542,10 +552,10 @@ fn second_start_vertex(dx: f64) -> impl Fn(&mut Vec<String>) -> Option<()> {
                 .iter()
                 .find(|l| l.starts_with(&format!("{cp}=CARTESIAN_POINT")))?;
             let _ = l;
-            lines.push(format!("#9000=CARTESIAN_POINT('',({dx:?},0.,0.));"));
+            add_data(lines, format!("#9000=CARTESIAN_POINT('',({dx:?},0.,0.));"));
             "#9000".to_owned()
         };
-        lines.push(format!("#9001=VERTEX_POINT('',{at});"));
+        add_data(lines, format!("#9001=VERTEX_POINT('',{at});"));
         lines[i] = format!("{id}=EDGE_CURVE('',#9001{rest}");
         Some(())
     }
@@ -560,7 +570,7 @@ fn edge_written_twice(lines: &mut Vec<String>) -> Option<()> {
         .iter()
         .position(|l| l.contains("ORIENTED_EDGE(") && l.contains(&key))?;
     lines[j] = lines[j].replacen(&key, ",*,*,#9002,", 1);
-    lines.push(copy);
+    add_data(lines, copy);
     Some(())
 }
 

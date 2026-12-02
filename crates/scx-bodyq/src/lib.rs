@@ -102,6 +102,7 @@ mod continuity;
 mod convex_along;
 mod curvature;
 mod cylinder_wall;
+mod edge_contacts;
 mod error;
 mod face_chain;
 mod face_pair;
@@ -127,6 +128,7 @@ mod shell_side;
 mod side;
 mod spacing;
 mod still;
+mod straight;
 mod tangent;
 mod thin;
 mod tight;
@@ -145,6 +147,9 @@ pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, c
 pub use convex_along::{ConvexAlong, convex_along};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_wall::{WallFrame, Wrap, wall_frame};
+pub use edge_contacts::{
+    EdgeOnFace, FacePlane, FlushEdges, SideEdge, edges_on_faces, flush_edges, side_edges,
+};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_pair::{
@@ -187,6 +192,10 @@ pub use shell_side::{ShellSide, shell_box, shell_side};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
 pub use still::{Standing, Step, Stored, still_names};
+pub use straight::{
+    FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,
+    inside, straight_candidates, straight_direction,
+};
 pub use tangent::{Tangency, tangent_all_along};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{tight_body_box, tight_box, tight_box_charged};
