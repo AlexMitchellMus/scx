@@ -6389,11 +6389,80 @@ It is still `geom_crossing`. With the foot proofs settled, the search stops at a
 
 | Row | What | State |
 |---|---|---|
-| PT45d | near-tangent floor route for intersect_curve (14755): certified tangent proof when g is small relative to \|C'\|·\|Su×Sv\|, else Sampled under a new Owed (pin p8 global_curve_intersect_from) | open |
+| PT45d | near-tangent floor route for intersect_curve (14755): certified tangent proof when g is small relative to \|C'\|·\|Su×Sv\|, else Sampled under a new Owed (pin p8 global_curve_intersect_from) | built (PT45d as built) |
 
 ### Counts and checks
 
 instructions:u on one pinned core, best of 3, main `6e9b6aa64` against the branch: the `scx-surface` `nurbs_hits` tests (less the new one) 3,252,817,160 to 3,276,781,719 (+0.74%); `t_fillets` with `t_blend_replay` 173,803,273,345 to 173,803,272,259 (unchanged). `t_blend_replay` passes on both; `fillets_corpus_progress` panics on both at its pin record (`fillets_pin.txt` was made against the earlier pin), so its count file was not rewritten and its case outcomes were not compared here. `scx-surface` nextest 686 passed; clippy, `xtask lint` and `sampled-ledger` clean.
+
+## PT45d as built (12-02)
+
+Row PT45d: the near-tangent route for `intersect_curve`, fillets case `14755-round-between-cone-and-plane-chamfers#0` (left at `geom_crossing` by PT45c). The ruling allowed a certified tangent proof or a Sampled port of the pin's `surface/surface/p8.rs` `global_curve_intersect_from` under Owed 50. It is certified; no Owed was taken and tag 50 stays free.
+
+### What was found
+
+PT45c read the stop as Krawczyk on `F` failing near a singular Jacobian. Tracing the boxes showed the near-singular box never needed `F`: the foot test should have proved it. That test failed on a width, not on geometry. It enclosed `G = ((S - C) . S_u, (S - C) . S_v)` at the box's middle point over all of `T` with `C` over `T` held in an axis-aligned box. A curve moving along the ruling of a cylinder whose axis is not a coordinate axis then widens the `S_u` row as much as the `S_v` row. In 14755 the `S_u` row was 6.6e-6 wide where the feet move 5e-7, so Krawczyk could not contract.
+
+### What was built
+
+- **Mean-value foot rows** (`nurbs_hits.rs`, `Search::foot_middle`): `G` at the middle point over `T` is the direct enclosure met with `G(m, t_m) - (C'(T) . S_u, C'(T) . S_v)(T - t_m)`, and the columns come from the same jet. This replaces the two `foot_system` calls in `foot_over`. Both forms enclose `G`, so their meet does too, and the proof stays certified.
+- **Proved regions** (`Search::search_range`, grazing branch): where a grazing box's foot box `k` misses `U x V`, the box holds no root. Before, `y x T` was still marked proved, which skipped the neighbouring box that does hold the feet. Once the mean-value rows proved more boxes, an oblique graze within `tol` came back with no hit. Now only a box whose feet it analyses (`k` meets `U x V`) marks the region proved.
+- **Test** (`tests/nurbs_hits.rs`, `a_circle_grazing_an_oblique_cylinder_within_tol_touches_it_once`): big circles graze an exact rational cylinder on two oblique axes. The radii are 1 and 4.17, at three angle and size pairs, 1e-6 inside the edge `v = 0`. A gap of 0, 0.5e-6 or 0.9e-6 gives one certified tangent at the touch point; 1.1e-6 or 2e-6 gives none. On main, these cases were `Undecided`.
+
+Probe grid over 480 configurations (3 axes, 2 radii, 4 circles, 5 gaps, 4 heights about the edge): on main 164 were `Undecided`, on the branch none are. The z-axis results are unchanged. Two things are left open and outside the test. Touches just past the edge (`v` -1e-6 to -3e-6, within `tol`) give one hit on oblique axes and none on z; both readings are within `tol`. Radius 4.17 at angle 2.0 gives no hit on any axis even at gap 0, on main as well.
+
+### Moved
+
+`14755-round-between-cone-and-plane-chamfers#0`: `unsupported geom_crossing` to `built [truth]` (V 53547.850656; pin 53547.850741). No other fillets outcome changed. `fillets_count.txt` was re-blessed for that one line only. `fillets_corpus_progress` passes on main and on the branch; it no longer panics at its pin record.
+
+### Counts and checks
+
+These are `instructions:u` counts on one pinned core, best of 3, comparing branch point `a1bc8c5a6` with the branch.
+
+- **`scx-surface` `nurbs_hits` tests** (less the new one): 3,789,140,624 to 3,377,622,981 (-10.9%). Fewer boxes fail the foot test and split.
+- **`t_blend_replay`**: 216,486,075,142 to 216,486,161,510 (unchanged).
+- **`t_fillets`**: 4,473,670,698,776 to 4,622,210,788,901 (+3.3%). All of the rise is 14755, which is now built. Run alone, 14755 goes from 54,402,208,095 to 203,054,862,021 (+148.65e9), against a group change of +148.62e9 at the median. The refused cases' cost is unchanged.
+- **Open:** 14755 against the pin. The difftest reads the pin's recorded answer, so this run gives no pin count for it.
+
+`scx-surface` nextest: 696 passed. Clippy (`-p scx-surface --all-targets -D warnings`) and fmt are clean. No API changed. The rest of the difftest suite (577 tests) passes. `xtask lint` passes after the merge of main. At the branch point it stopped at a clippy type error in `scx-fates` `tests/roles.rs`, outside this change. After the merge, `scx-surface` nextest is 697 passed, and fillets and blend_replay pass with 14755 still `built [truth]`.
+
+## PF100 as built (12-03)
+
+Row PF100: case `14755-round-between-cone-and-plane-chamfers#0`, built `[truth]` by PT45d. Its op cost 122.6e9 `instructions:u` against the pin's 2.53e9 (48 times the pin), where the guard allows 1.5 times.
+
+### What was found
+
+The certified net and trace are held by interval wrapping, not by the geometry.
+- At a point, the feet's series coefficients read x2 ≈ 2e-4, x3 ≈ 4e-6 and x4 ≈ 1.3e-7.
+- Over a span 0.0034 wide they read x2 ≈ 2.2, x3 ≈ 20 and x4 ≈ 200. Over 0.0067 they read x4 ≈ 3500 and x5 ≈ 8e4.
+- The span's bound grows about as h^7: 3e-5 at width 0.0067 (over the 5e-6 allowance), 2.6e-8 at half that.
+- The net kept 5248 spans and the trace took 4442 knots. The rails' own step is 2.05, which asks for about 9.
+- Raising the series order (K from 6 to 7) did not help: 4896 spans.
+- Tightening constants cannot close the gap against an h^7 bound.
+
+### What was built
+
+The run goes to the pin's own shape, the sampled trace of row BB1b (`Owed::TraceContraction`), as the 12-01 parity rule allows. The ledger owes its certification.
+
+`trace.rs` `CONTRACTED` (the first knot's ratio of the rails' own step to the box test's) moves from 480 to 390.
+
+The fillets corpus's first-knot ratios fall in two groups: up to 325, and from 454 on. The values above 325 are 454 for 14755, 544 for one case on an edge 87 long, and 505 to 829 for the far-centred crown. The bound sits near the middle of the empty band, so no case lies close to it on either side. Its doc comment says so.
+
+### Moved
+
+`14755-round-between-cone-and-plane-chamfers#0`: `built [truth]` to `built [sampled]`, owed `TraceContraction`. V is 53547.850657 (pin 53547.850741). No other fillets or blend_replay outcome moved.
+
+### Counts
+
+These are `instructions:u` counts, best of 3.
+
+- **14755 op only** (`nomass - noop`, one pinned core): 3,235,297,065 - 2,544,837,248 = 0.690e9. That is 0.27 times the pin's 2.531e9, down from 122.57e9 certified.
+- **`t_fillets`**: 3,513,208,972,906 to 3,382,664,290,079 (-3.7%), over main merged at `c92ecba84`.
+- **`blend_replay`**: passes, with its count file unchanged.
+
+### Research row
+
+Taylor-model certificate for blend net/trace series (wrap confined to the top-order remainder); 14755 certified needs it; would cut span counts across certified nets.
 
 ## PT1200/PT1201 as built (12-02)
 
