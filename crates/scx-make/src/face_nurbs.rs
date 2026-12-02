@@ -10,7 +10,9 @@
 //!
 //! What is not made stays typed [`Unsupported`]: a segment that is not along `u` or `v`
 //! waits on a curve-on-surface kind (step 5), and a boundary that meets itself (a seam of a
-//! closed surface) is [`Unsupported::NurbsFace`], since its edges would need merging. A side
+//! closed surface in both directions) is [`Unsupported::NurbsFace`], since its edges would need
+//! merging. A surface closed in one parameter alone (a tube) over its whole domain is made with one seam
+//! edge used twice, as a cylinder's face is. A side
 //! the surface collapses to a point (a pole, as a cone's apex or a dome's) is accepted: its
 //! two ends are one vertex and the edge between them is collapsed.
 
@@ -97,7 +99,181 @@ pub(crate) fn nurbs_face(
         }
     };
     let loops = within_domain(nurbs, loops)?;
+    if let Some(made) = seamed(surface, nurbs, bound, &loops, doc)? {
+        return Ok(made);
+    }
     build(surface, nurbs, &loops, doc)
+}
+
+/// Whether the iso-curves at the ends `a` and `b` of `axis` are one curve (a surface closed
+/// across that parameter): the same control points, each within `zone`.
+fn closed_across(n: &NurbsSurface<3>, axis: ParamAxis, a: f64, b: f64, zone: f64) -> bool {
+    let (Ok(x), Ok(y)) = (n.iso(axis, a), n.iso(axis, b)) else {
+        return false;
+    };
+    x.points().len() == y.points().len()
+        && x.points().iter().zip(y.points()).all(|(p, q)| {
+            let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= zone
+        })
+}
+
+/// The sheet of the whole domain of a surface closed in one parameter (a tube: the iso-curves
+/// at the two ends of that parameter are one curve), as a cylinder's face is made: one seam
+/// edge used twice, and the two ends of the other parameter each one closed edge round the
+/// tube. `None` when the bound is not the whole domain, the surface is closed in neither
+/// parameter or in both, or a side is a pole (the generic path then decides).
+fn seamed(
+    surface: &Surface,
+    n: &NurbsSurface<3>,
+    bound: &Bound,
+    loops: &Loops,
+    doc: Document,
+) -> Result<Option<Made<FaceId>>, MakeError> {
+    let zone = doc.resolution().zone().mm();
+    let (Bound::Box(_), [ring]) = (bound, loops.as_slice()) else {
+        return Ok(None);
+    };
+    let d = n.domain();
+    let (ui, vi) = (d.x_interval(), d.y_interval());
+    let whole = ring.len() == 4
+        && ring
+            .iter()
+            .flatten()
+            .all(|p| (p.x == ui.min() || p.x == ui.max()) && (p.y == vi.min() || p.y == vi.max()))
+        && Extent2d::hull(ring.iter().flatten().copied())
+            .is_some_and(|h| h.x_interval() == ui && h.y_interval() == vi);
+    if !whole {
+        return Ok(None);
+    }
+    // `u` closed: the iso-curves of `U` at the ends of `u` agree; `v` closed likewise.
+    let u_closed = closed_across(n, ParamAxis::U, ui.min(), ui.max(), zone);
+    let v_closed = closed_across(n, ParamAxis::V, vi.min(), vi.max(), zone);
+    if u_closed == v_closed {
+        return Ok(None);
+    }
+    // `along` runs round the tube (the closed parameter) and `across` from end to end of it.
+    let (closing, around, across) = if u_closed {
+        (ParamAxis::U, ui, vi)
+    } else {
+        (ParamAxis::V, vi, ui)
+    };
+    let uv = |t: f64, s: f64| {
+        if u_closed {
+            Point2::new(t, s)
+        } else {
+            Point2::new(s, t)
+        }
+    };
+    if [across.min(), across.max()]
+        .iter()
+        .any(|&s| is_pole(n, uv(around.min(), s), uv(around.max(), s), zone))
+    {
+        return Ok(None);
+    }
+    let other = if u_closed { ParamAxis::V } else { ParamAxis::U };
+    let mut draft = Draft::new();
+    let shell = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
+    let low = draft.add_vertex(VertexRecord::new(
+        surface.point(uv(around.min(), across.min())),
+    ))?;
+    let high = draft.add_vertex(VertexRecord::new(
+        surface.point(uv(around.min(), across.max())),
+    ))?;
+    let defect = |e| MakeError::Defect(Defect::Curve(e));
+    let interval =
+        |lo: f64, hi: f64| Extent1d::new(lo, hi).ok_or(MakeError::Defect(Defect::Interval));
+    let nurbs_edge = |draft: &mut Draft, axis, t: f64, range: [f64; 2], ends: [VertexId; 2]| {
+        let iso = n.iso(axis, t).map_err(|_| meets_itself())?;
+        Ok::<_, MakeError>(draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(iso)),
+                interval: interval(range[0], range[1])?,
+            },
+            ends,
+        ))?)
+    };
+    // The rings round the tube at the two ends of `across`, the seam across it at the start of
+    // `around`.
+    let round_low = nurbs_edge(
+        &mut draft,
+        other,
+        across.min(),
+        [around.min(), around.max()],
+        [low, low],
+    )?;
+    let round_high = nurbs_edge(
+        &mut draft,
+        other,
+        across.max(),
+        [around.min(), around.max()],
+        [high, high],
+    )?;
+    let seam = nurbs_edge(
+        &mut draft,
+        closing,
+        around.min(),
+        [across.min(), across.max()],
+        [low, high],
+    )?;
+    let (ia, ic) = (
+        interval(around.min(), around.max())?,
+        interval(across.min(), across.max())?,
+    );
+    // A line in uv along the parameter `around` at `s` of `across`, or across it at `t` of `around`.
+    let line_round = |s: f64| {
+        let (o, dir) = if u_closed {
+            (Point2::new(0.0, s), Vec2::new(1.0, 0.0))
+        } else {
+            (Point2::new(s, 0.0), Vec2::new(0.0, 1.0))
+        };
+        Line2::new(o, dir).map_err(defect)
+    };
+    let line_across = |t: f64| {
+        let (o, dir) = if u_closed {
+            (Point2::new(t, 0.0), Vec2::new(0.0, 1.0))
+        } else {
+            (Point2::new(0.0, t), Vec2::new(1.0, 0.0))
+        };
+        Line2::new(o, dir).map_err(defect)
+    };
+    let pcurve = |edge, sense, line, interval| {
+        EdgeUse::new(
+            edge,
+            sense,
+            UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval,
+            },
+        )
+    };
+    // Counter-clockwise in uv. For `u` closed: along the low ring, up the seam at `u = hi`, back
+    // along the high ring, down the seam at `u = lo`. For `v` closed the roles of the axes swap:
+    // the seam is the bottom and the rings are the sides.
+    let uses = if u_closed {
+        vec![
+            pcurve(round_low, Sense::Forward, line_round(across.min())?, ia),
+            pcurve(seam, Sense::Forward, line_across(around.max())?, ic),
+            pcurve(round_high, Sense::Reversed, line_round(across.max())?, ia),
+            pcurve(seam, Sense::Reversed, line_across(around.min())?, ic),
+        ]
+    } else {
+        vec![
+            pcurve(seam, Sense::Forward, line_across(around.min())?, ic),
+            pcurve(round_high, Sense::Forward, line_round(across.max())?, ia),
+            pcurve(seam, Sense::Reversed, line_across(around.max())?, ic),
+            pcurve(round_low, Sense::Reversed, line_round(across.min())?, ia),
+        ]
+    };
+    let face = draft.add_face(FaceRecord::new(
+        surface.clone(),
+        [shell, shell],
+        vec![LoopRecord::new(uses)],
+    ))?;
+    match draft.finish(&doc) {
+        Ok((body, _)) => Ok(Some(Made { body, faces: face })),
+        Err(un) => Err(MakeError::Defect(Defect::Finish(un.cause))),
+    }
 }
 
 fn box_loops(b: &Extent2d) -> Result<Loops, MakeError> {

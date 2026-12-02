@@ -435,13 +435,24 @@ fn what_is_not_an_iso_line_box_is_refused_by_name() {
     ))));
     // A parameter within rounding of the end is the end.
     face(&surface, &bx(0.0, 1.0 + 1e-14, 0.0, 1.0), &doc()).unwrap();
-    // The cylinder's whole turn meets itself at the seam; a turn less a sliver does not.
+    // The cylinder's whole turn meets itself at the seam: one seam edge used twice, the two
+    // ends each one closed ring, and the area is the lateral surface 2 pi r h. A turn less a
+    // sliver has no seam.
     let cyl = Surface::Nurbs(Arc::new(cylinder(2.0, 3.0)));
-    assert_eq!(
-        refused(face(&cyl, &bx(0.0, 1.0, 0.0, 1.0), &doc())),
-        MakeError::Unsupported(Unsupported::NurbsFace)
+    let tube = face(&cyl, &bx(0.0, 1.0, 0.0, 1.0), &doc()).unwrap();
+    assert_eq!(tube.body.edges().len(), 3, "two rings and the seam");
+    let seam_uses = tube.body.edges().map(|e| e.uses().len()).max().unwrap();
+    assert_eq!(seam_uses, 2, "the seam is used twice");
+    is_sheet(&tube.body);
+    assert!(
+        rel(area_of(&tube.body), 2.0 * PI * 2.0 * 3.0) < 1e-9,
+        "{}",
+        area_of(&tube.body)
     );
     face(&cyl, &bx(0.0, 0.99, 0.0, 1.0), &doc()).unwrap();
+    // The same by `nurbs_sheet`.
+    let sheet = nurbs_sheet(cylinder(2.0, 3.0), None, &doc()).unwrap();
+    assert!(rel(area_of(&sheet.body), 2.0 * PI * 2.0 * 3.0) < 1e-9);
 }
 
 /// A NURBS plane: the exact form of a plane over a box is a bilinear patch, and its face is

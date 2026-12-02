@@ -161,7 +161,9 @@ pub fn open_section_turns(
 ///
 /// The support face is the face bounding every chain edge whose tangent plane at the first
 /// edge's middle keeps most of `leave` (the length of its projection, `leave` taken unit); it
-/// must keep at least `min_in_plane` (in `[0, 1]`).
+/// must keep at least `min_in_plane` (in `[0, 1]`). A chain no one face bounds throughout (a
+/// tube's rim along the halves of its wall) takes for each edge the face of its own keeping most
+/// of `leave` at that edge's middle, and each station reads its edge's face.
 ///
 /// # Errors
 ///
@@ -189,23 +191,63 @@ pub fn section_frames(
         .map(Vec3::from)
         .ok_or(refused(SheetBlendRefusal::NotFinite))?;
     let walk = Walk::new(body, chain)?;
-    let mut best: Option<(f64, FaceId)> = None;
-    for &f in &walk.faces {
-        let Some(n) = walk.normal_at_middle(body, f) else {
-            continue;
-        };
-        let keeps = (leave - n * leave.dot(n)).length();
-        if best.is_none_or(|(s, _)| keeps > s) {
-            best = Some((keeps, f));
-        }
-    }
-    let face = match best {
-        Some((keeps, f)) if keeps >= min_in_plane && keeps > 0.0 => f,
-        _ => return Err(refused(SheetBlendRefusal::NoSupport)),
+    // One support face bounding every edge where there is one (the one keeping most of `leave`
+    // at the first edge's middle); a chain along several faces (a tube's rim along the halves of
+    // its wall) takes, for each edge, the face of its own that keeps most of `leave` at that
+    // edge's middle (the pin's `support_faces`).
+    let keeps_at = |f: FaceId, s: &Station| -> Option<f64> {
+        let (surface, uv, _) = walk.on_face(body, f, s).ok()?;
+        let n = Vec3::from(surface.normal(uv, [Approach::Above; 2])?);
+        Some((leave - n * leave.dot(n)).length())
     };
-    walk.stations(stations)?
+    let pick = |from: &[FaceId], s: &Station| -> Result<FaceId, SheetBlendError> {
+        let mut best: Option<(f64, FaceId)> = None;
+        for &f in from {
+            let Some(keeps) = keeps_at(f, s) else {
+                continue;
+            };
+            if best.is_none_or(|(b, _)| keeps > b) {
+                best = Some((keeps, f));
+            }
+        }
+        match best {
+            Some((keeps, f)) if keeps >= min_in_plane && keeps > 0.0 => Ok(f),
+            _ => Err(refused(SheetBlendRefusal::NoSupport)),
+        }
+    };
+    let stations = walk.stations(stations)?;
+    let common = if walk.faces.is_empty() {
+        None
+    } else {
+        Some(pick(&walk.faces, &walk.first_middle())?)
+    };
+    let mut chosen: Vec<Option<FaceId>> = vec![None; walk.runs.len()];
+    stations
         .iter()
         .map(|s| {
+            let face = match common {
+                Some(f) => f,
+                None => {
+                    let slot = chosen.get_mut(s.run).ok_or(SheetBlendError::Defect {
+                        why: "a station's run",
+                    })?;
+                    if slot.is_none() {
+                        let run = walk.runs.get(s.run).ok_or(SheetBlendError::Defect {
+                            why: "a station's run",
+                        })?;
+                        let t = 0.5 * (run.interval.min() + run.interval.max());
+                        let middle = Station {
+                            run: s.run,
+                            t,
+                            p: run.curve.point(t),
+                        };
+                        *slot = Some(pick(&run.faces, &middle)?);
+                    }
+                    slot.ok_or(SheetBlendError::Defect {
+                        why: "a support face",
+                    })?
+                }
+            };
             let (surface, uv, _) = walk.on_face(body, face, s)?;
             frame_at(surface, uv, s.p, leave)
         })
@@ -240,6 +282,9 @@ pub fn section_frames_outward(
         .map(Vec3::from)
         .ok_or(refused(SheetBlendRefusal::NotFinite))?;
     let walk = Walk::new(body, chain)?;
+    if walk.faces.is_empty() {
+        return Err(refused(SheetBlendRefusal::NoFace));
+    }
     let middle = walk.first_middle();
     let mut best: Option<(f64, FaceId)> = None;
     for &f in &walk.faces {
@@ -282,6 +327,8 @@ struct Run {
     interval: Extent1d,
     /// Whether the chain runs against the edge's direction.
     backwards: bool,
+    /// The faces bounding this edge, in id order.
+    faces: Vec<FaceId>,
     /// The arc length at each piece's end, from the run's start in the chain's direction.
     lengths: [f64; PIECES],
 }
@@ -297,7 +344,8 @@ pub(super) struct Station {
 /// An edge chain walked for its stations.
 pub(super) struct Walk {
     runs: Vec<Run>,
-    /// The faces bounding every edge, in id order.
+    /// The faces bounding every edge, in id order (none when the chain runs along several
+    /// faces, each edge bounded by its own).
     pub(super) faces: Vec<FaceId>,
 }
 
@@ -341,11 +389,15 @@ impl Walk {
             let mut own: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
             own.sort_unstable();
             own.dedup();
+            if own.is_empty() {
+                return Err(refused(SheetBlendRefusal::NoFace));
+            }
             faces = Some(match faces {
-                None => own,
+                None => own.clone(),
                 Some(f) => f.into_iter().filter(|x| own.contains(x)).collect(),
             });
             runs.push(Run {
+                faces: own,
                 edge: e,
                 curve: curve.clone(),
                 interval: *interval,
@@ -354,9 +406,6 @@ impl Walk {
             });
         }
         let faces = faces.unwrap_or_default();
-        if faces.is_empty() {
-            return Err(refused(SheetBlendRefusal::NoFace));
-        }
         let _ = first;
         Ok(Self { runs, faces })
     }
@@ -446,12 +495,6 @@ impl Walk {
             Sense::Reversed => -d,
         };
         Ok((f.surface(), uv, tangent))
-    }
-
-    /// The support face's natural normal at the first edge's middle.
-    fn normal_at_middle(&self, body: &Brep, face: FaceId) -> Option<Vec3> {
-        let (surface, uv, _) = self.on_face(body, face, &self.first_middle()).ok()?;
-        surface.normal(uv, [Approach::Above; 2]).map(Vec3::from)
     }
 }
 

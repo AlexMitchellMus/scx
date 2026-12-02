@@ -457,6 +457,18 @@ fn two_closed_rims_pair_corner_to_corner_whichever_way_they_run() {
         };
         let out = blend_between(&sa, &sb, [0.0, 0.0], 17, &doc()).unwrap();
         assert!(out.closed);
+        // The tube has its sheet, one face with a seam: its area is the ruled strip between the
+        // rims. Each side of the square moves by (20, 0, -5), so a side along x adds
+        // |x cross d| = 5 a mm and a side along y 20.6155 a mm: 2 * 10 * 5 + 2 * 10 * sqrt(425)
+        // (the cubic through the stations overshoots a little at each corner).
+        let made = out.blend.made.as_ref().unwrap();
+        let strip = 20.0 * 5.0 + 20.0 * (20.0f64 * 20.0 + 5.0 * 5.0).sqrt();
+        assert!(
+            (area_of(&made.body) - strip).abs() < 0.04 * strip,
+            "{} vs {strip}",
+            area_of(&made.body)
+        );
+        assert_eq!(made.body.faces().len(), 1);
         // every station of the first rim meets its partner 20 along x and 5 down: no twist
         for w in [0.0, 0.1, 0.35, 0.5, 0.8] {
             let (q0, q1) = (at(&out.blend, 0.0, w), at(&out.blend, 1.0, w));
@@ -607,5 +619,60 @@ fn a_join_sews_sheets_that_share_an_edge_and_refuses_those_that_do_not() {
     assert_eq!(
         with_cx(|cx| boundary_join(&a, &apart, cx)).unwrap_err(),
         BridgeError::NoSharedEdge
+    );
+}
+
+fn box_at(x: f64, y: f64) -> Brep {
+    block(
+        &Frame::new(p(x, y, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap(),
+        [10.0, 8.0, 6.0].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The top-front edge, the front-right upright and the bottom-right edge of the block at `(x, y)`:
+/// no one face bounds all three.
+fn three_faces(b: &Brep, x: f64, y: f64) -> Vec<EdgeId> {
+    vec![
+        edge_at(b, p(x + 5.0, y, 6.0)),
+        edge_at(b, p(x + 10.0, y, 3.0)),
+        edge_at(b, p(x + 10.0, y + 4.0, 0.0)),
+    ]
+}
+
+#[test]
+fn a_blend_between_chains_along_several_faces_builds() {
+    let (a, b) = (box_at(0.0, 0.0), box_at(20.0, 16.0));
+    let (ca, cb) = (three_faces(&a, 0.0, 0.0), three_faces(&b, 20.0, 16.0));
+    let side = |body, chain: &'static [EdgeId]| ChainSide {
+        body,
+        chain,
+        order: EndOrder::G0,
+        align: None,
+        seam: None,
+    };
+    let (ca, cb): (&'static [EdgeId], &'static [EdgeId]) = (
+        Box::leak(ca.into_boxed_slice()),
+        Box::leak(cb.into_boxed_slice()),
+    );
+    let out = blend_between(&side(&a, ca), &side(&b, cb), [0.0, 0.0], 25, &doc()).unwrap();
+    assert!(!out.closed);
+    // The first boundary runs from the chain's start to its end, and meets its partner chain
+    // station by station: the chains differ by (20, 16, 0).
+    at_point(at(&out.blend, 0.0, 0.0), 0.0, 0.0, 6.0, 1e-6);
+    at_point(at(&out.blend, 0.0, 1.0), 10.0, 8.0, 0.0, 1e-6);
+    at_point(at(&out.blend, 1.0, 0.0), 20.0, 16.0, 6.0, 1e-6);
+    at_point(at(&out.blend, 1.0, 1.0), 30.0, 24.0, 0.0, 1e-6);
+    // Ruled between partners, each station moving by d = (20, 16, 0): the area is the integral
+    // of |tangent x d| along the chain: the top-front edge (x, 10 long) gives 10 * 16, the
+    // upright (down z, 6 long) 6 * |(16, -20, 0)| = 6 * sqrt(656), the bottom edge (y, 8 long) 8 * 20.
+    let want = 160.0 + 6.0 * 656.0f64.sqrt() + 160.0;
+    let made = out.blend.made.as_ref().unwrap();
+    assert!(
+        (area_of(&made.body) - want).abs() < 0.03 * want,
+        "{} vs {want}",
+        area_of(&made.body)
     );
 }

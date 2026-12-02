@@ -793,3 +793,57 @@ fn a_rolling_round_along_a_whole_circle_waits_for_the_seam() {
         SheetBlendError::Make(crate::MakeError::Unsupported(crate::Unsupported::NurbsFace))
     );
 }
+
+/// A chain along three faces of a block (the top-front edge, the front-right upright, the
+/// bottom-right edge: no face bounds all three) takes each edge's own support face, where one
+/// face bounding every edge was needed before.
+#[test]
+fn a_chain_along_several_faces_takes_a_support_face_for_each_edge() {
+    let b = block(&Frame::WORLD, [10.0, 8.0, 6.0].map(Length::from_mm), &doc())
+        .unwrap()
+        .body;
+    let chain = [
+        edge_at(&b, p(5.0, 0.0, 6.0)),
+        edge_at(&b, p(10.0, 0.0, 3.0)),
+        edge_at(&b, p(10.0, 4.0, 0.0)),
+    ];
+    let leave = v(1.0, 1.0, 0.0);
+    let frames = section_frames(&b, &chain, leave, 12, 0.5).unwrap();
+    assert_eq!(frames.len(), 12);
+    // The chain's ends and its corners.
+    close(frames[0].p.x, 0.0, 1e-9);
+    close(frames[0].p.z, 6.0, 1e-9);
+    close(frames[11].p.y, 8.0, 1e-9);
+    close(frames[11].p.z, 0.0, 1e-9);
+    // On the top-front edge the top face holds all of `leave`; on every edge the frame's
+    // direction lies in the face it was read from (a unit vector perpendicular to that face's
+    // normal), and none runs along its edge.
+    let first = Vec3::from(frames[0].leave.normalized().unwrap());
+    close(
+        first.dot(v(1.0, 1.0, 0.0).normalized().map(Vec3::from).unwrap()),
+        1.0,
+        1e-9,
+    );
+    for f in &frames {
+        assert!(f.leave.length() > 0.5, "{:?}", f.leave);
+    }
+    // Every station of the same edge shares its support face: the leave direction is constant
+    // along a straight edge of a plane face.
+    let upright: Vec<_> = frames
+        .iter()
+        .filter(|f| (f.p.x - 10.0).abs() < 1e-9 && f.p.y.abs() < 1e-9 && f.p.z > 0.0 && f.p.z < 6.0)
+        .collect();
+    for w in upright.windows(2) {
+        close(
+            w[0].leave.dot(w[1].leave) / (w[0].leave.length() * w[1].leave.length()),
+            1.0,
+            1e-9,
+        );
+    }
+    // A direction no face of an edge holds enough of is refused by name.
+    let flat = section_frames(&b, &chain, v(1.0, 1.0, 1.0), 12, 0.9);
+    assert!(matches!(
+        flat,
+        Err(SheetBlendError::Refused(SheetBlendRefusal::NoSupport))
+    ));
+}
