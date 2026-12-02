@@ -675,6 +675,13 @@ pub(crate) fn across_seam_vertex(
 /// once and none already in `taken`; `None` where none does. Pin #2864
 /// (`fillet_executive::session::runs_on_across_seams`): a seam is the surface's
 /// parameterisation, not a feature, so a round never ends at one.
+///
+/// Unlike the pin, a walk is kept only where it closes: it comes back to an edge already
+/// taken (the asked run's own, or one an earlier walk took), or stops at a vertex of one,
+/// so no End is left on the run.
+/// A walk that stops at a vertex that is not a seam's only moves the End there, and the
+/// blend asked again is paid for twice (every-block's partial chain: 1.47G to 2.39G
+/// instructions for a refusal by another name, measured 12-02); its End stays the corner's.
 pub(crate) fn across_seam_vertices(
     body: &Brep,
     edges: &[EdgeId],
@@ -685,14 +692,28 @@ pub(crate) fn across_seam_vertices(
         let ea = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
         for start in [ea.start().id(), ea.end().id()] {
             let (mut cur, mut at) = (e, start);
+            let mut walk = Vec::new();
             for _ in 0..SEAM_STEPS {
                 let Some(n) = across_seam_vertex(body, cur, at)? else {
+                    // closed too where the walk's far vertex is on the run already
+                    let back = body.vertex(at).is_some_and(|vx| {
+                        vx.edges().any(|x| {
+                            x.id() != cur && (taken.contains(&x.id()) || walk.contains(&x.id()))
+                        })
+                    });
+                    if back {
+                        taken.extend(walk.iter().copied());
+                        added.append(&mut walk);
+                    }
                     break;
                 };
-                if !taken.insert(n) {
+                if taken.contains(&n) || walk.contains(&n) {
+                    // closed: every piece the walk named is kept
+                    taken.extend(walk.iter().copied());
+                    added.append(&mut walk);
                     break;
                 }
-                added.push(n);
+                walk.push(n);
                 let en = body.edge(n).ok_or(TraceError::NoEdge { edge: n })?;
                 let far = if en.start().id() == at {
                     en.end().id()
