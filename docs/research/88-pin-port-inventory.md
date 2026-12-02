@@ -146,7 +146,7 @@ Path prefixes: `k/` = the pin's kernel crate `src/`; `ops/` = `solidcore-ops/src
 | PT43 | curve | Curve proximity (`proved_near`, `proved_together`) and `plane_of` | `k/curve/proximity.rs` | pin 1,021 / est 800 | scx-curve | none | unknown (kernel-internal; 0 outside call sites found) | none measured | 01 1.3 / 81 33: "no task row". 81 (11-29) tests under the pin paths: N 10, G 0. |
 | PT44 | surface | B-spline volume and NURBS volume maps (`b_spline_volume`, `b_spline_volume_n_lib`) | `k/surface/b_spline_volume.rs`, `k/surface/b_spline_volume_n_lib.rs` | pin 968 / est 800 | scx-surface (volume_map) / scx-deform | none | none found (deform maps have closed forms in scx) | none measured | Defer. 81 (11-29) tests under the pin paths: N 12, G 1. |
 | PT45 | nurbs | Proportional curve extension (`crv_proportion`) and the 3-D arc definition (`curve/arc.rs`) | `k/nurbs/crv_proportion.rs`, `k/curve/arc.rs` | pin 1,214 / est 1,000 | scx-nurbs / scx-curve | none | unknown | none measured | "Not upstream": pin-only extension. 81 (11-29) tests under the pin paths: N 20, G 0. |
-| PT80 | offset | The offset's surface-extension margin (`extension_reach`, `extended_by_margin`, `shortest_across`), replacing scx's fixed growth of the NURBS face's net | `k/offset/offset_executive/reach.rs` | area 2,193 / est 300 | scx-offset | OF3n (built) | Y: every offset, shell and thicken of a NURBS face | 0 replay cases (t_offset_replay has no NURBS body); the 5 `offset_nurbs` tests | Built 12-02 (PT80 as built); `local_extension_reach` built 12-02 as PT80c (PT80c as built). |
+| PT80 | offset | The offset's surface-extension margin (`extension_reach`, `extended_by_margin`, `shortest_across`), replacing scx's fixed growth of the NURBS face's net | `k/offset/offset_executive/reach.rs` | area 2,193 / est 300 | scx-offset | OF3n (built) | Y: every offset, shell and thicken of a NURBS face | 0 replay cases (t_offset_replay has no NURBS body); the 5 `offset_nurbs` tests | Built 12-02 (PT80 as built); `local_extension_reach` built 12-02 as PT80c, redone as PT80d (PT80c, PT80d as built). |
 
 ### 4.1 Reading the order
 
@@ -2319,6 +2319,31 @@ The first cut was +21% on the top case: every Newton step re-inverted each surfa
 - Past the patch the foot stays on its edge and the tangent plane there continues it (first order); the `no_wide` retry (sections cut over the surfaces' own domains when a continued trace is uncertified) stays.
 - A certified bound of the margin, if a caller ever trusts the extension.
 - The top case's +2.9% (the reach's sampling).
+
+## PT80d as built (12-02)
+
+**What landed.** PT80c's port again (reverted on main at `4fad1226` for three lost fillets cases), with one change: a kept NURBS face whose margin `reach + shift` is within the body's tolerance is not continued at all, and its sections are cut over its own domain (`LocalReach::margin` is `None` there; `Work::widen` leaves the surface). The pin floors that margin at the tolerance instead.
+
+**Why the floor lost three cases.** The blends put NURBS loft walls proved planes onto their planes through `replace_faces` (crease, BL16n; corner, `flat::flatten`). Nothing moves, so the kept loft wall beside them measures reach about 2e-14 and shift about 2e-15, and the floor makes its margin the tolerance (2e-5). That grows its box by about 9e-7 in parameter, and the continuation keeps the end piece with a joint at the old side, so the surface gains a span a millionth of the domain wide. The sections' subdivision cannot prove pieces that thin apart from, or crossing, the new plane: both flattens refused with `Section { Unresolved at (80, 50, 30), size 8.3e-8 }`, at the corner of the wall's domain. `Unresolved` is not `Uncertified`, so the `no_wide` retry did not run. The pin's own comment on the floor says that with nothing moved beside the face it is the only margin, and a tolerance-sized extension builds nothing different there; here it is worse than none. The cases:
+
+- `1080-fillet-sloped-basin-1-mm-rim-r4#3` and `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3`: built truth, unsupported `blend_crease` under PT80c, built truth again.
+- `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3` (not in the revert's list): built truth, unsupported `BL9: blend_corner Turn` under PT80c, built truth again.
+
+A floor sized to the sections' resolution was the other way out; it would add a tuning constant tied to the SSI, so it was not taken (ruling 12-02).
+
+**Pin mapping.** As PT80c (its 113 ledger rows redone, rule `PT80c`); `record_extension_reach` -> `LocalReach::margin` now notes the tolerance case.
+
+**Checks.** After merging main `f1782c14`: fillets corpus (319 calls) and blend replay (264 cases) pass against their count files, with no case moving either way, and the three above are built truth as recorded. Nextest on scx-local, scx-offset, scx-surface and scx-blend passes (1486 tests). Clippy `-D warnings` is clean, and `pin-ledger --check` names no missing scx or pin target.
+
+**Instructions** (user-space `instructions`, one core, minimum of 3 runs, `offset_nurbs` test binary, main `f1782c14` against this branch):
+
+| case | main | PT80d | change |
+|---|---|---|---|
+| `a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain` | 4.127G | 4.240G | +2.7% |
+
+PT80c measured +2.9% here. The extra work is the reach's meetings and the continuation's sections, which PT80d leaves as they were: the faces it stops continuing are the blends' flattened walls, and this test has none. PT80c's two new tests have no counterpart on main.
+
+**Open.** As PT80c.
 
 ## PT32 as built (12-02)
 
