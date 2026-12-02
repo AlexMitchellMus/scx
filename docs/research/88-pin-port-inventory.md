@@ -242,6 +242,80 @@ Success paths do no new geometric work. The corner closure costs 3 sections and 
 - *open_rim.* The pin's `fillet_removal` chain (`chain.rs`, `chain_edit.rs`) removes a rim chain plus its top face, and the unselected bore's loop then has to move to the new cap. scx's `band` sees two cycles, one of them the bore's, and gives MixedLoops.
 - *The other N-class pin tests.* 81 lists 35 N-class tests under the pin paths. Only the 6 replay rows were taken up here, and the rest need `.smb` operands or the two methods above.
 - *Certification.* The ridge and the corner are exact, so nothing is owed. IncompleteChain relies on `identify`'s recognition.
+
+## PT23 as built (12-02)
+
+Line families are ported to `scx_planar::line_family` (new module, about 2,000 library lines; the pin's is 2,107). It covers the pin's `prism::profile::line_family`: phase, clip, generate and `dot_region`. The method is the pin's: exact dyadic phase, open/closed interval contacts, event sweep, and certified circle roots. It is interval-certified throughout, so nothing is Sampled and nothing is Owed.
+
+**What was built.**
+- `phase.rs`: the pin's `Dyadic` (i128 × 2^e) and `Param` (lo, hi, nearest), method for method, charging the same work units.
+- `bound.rs`: the pin's `Bound` enclosures with open-end certificates (two_sum, FMA residual, the underflow guard on products).
+- `clip.rs`:
+  - `Prepared` from a `Region`: a polygon with polygon holes, or one circle with at most one concentric circle hole;
+  - the `Frame`;
+  - polygon events (vertex contacts, on-line edges, crossings) sorted and swept into spans;
+  - circle secants from the certified discriminant and square root;
+  - the `dot` / `dash` / `window` queries on a clipped member.
+- `generate.rs`: `clip(families, region, caps, budget, stop) -> Result<Vec<Mark>, HatchError>`, which is the pin's `clip_with_limits`:
+  - candidate members are padded by one each side;
+  - the dash cycles are expanded from the exact floor ratio, with every visit charged up front;
+  - one rounding per output end.
+- `mod.rs`: `LineFamily::new` (the pin's `validate` at construction), `Dash`, `Mark`, `Caps`, `HatchError`, `LineFamilyError`, and `dot_region`.
+
+**Decisions** (For / Against). The pin is departed from only where scx forbids its shape:
+- *Input is a `Region`.* For: `Region::new` already proves closure, simplicity, nesting and apartness, so the pin's own copies of those checks (in its `support.rs` and `clip.rs`) are not ported, and a touching hole never reaches the clip. Against: a fixture smaller than the region's resolution cannot be built. The pin's underflowed-product case is now held at the `Bound` level instead of through a rectangle 1e-146 wide.
+- *The circle is `Segment::Circle`.* For: scx has one exact whole-circle segment, so the pin's check for a "two semicircles or one full-turn arc" signature has nothing to check. Against: none found. A circle hole in a polygon, or an arc or a cubic in a loop, is `HatchError::Boundary`, as the pin refuses them.
+- *Typed errors.* `LineFamilyError` (Refused) and `HatchError` (Refused, Unsupported, Exhausted or Cancelled by `kind`) replace `Invalid(&str)`. For: scx idiom (02). Against: none.
+- *Caps public, work on the caller's `Budget`, a `Stop` per member.* For: scx's cancellation and budget shape. The pin's `Limits` are `Caps::default()`, and its work limit is `PIN_WORK`, charged in the same units. Against: a caller passing `Budget::unlimited()` loses the pin's 2,000,000 limit. The default caps still bound every count.
+- *`fmath::sin_cos`.* For: the same bits on every platform (01 §8.3). Against: it can differ from the pin's `std` by an ulp, so the difftest compares lengths and sums to 1e-9 relative, and the counts exactly.
+- *`dot_region` takes a `Resolution`.* For: `Region::new` needs one. Against: one more argument than the pin.
+
+**Work counts.** This is a new module and no existing path changed, so no work was added anywhere else. Its own work is charged exactly as the pin's (`Dyadic` from_parts/from_f64 cost 2; add, sub, mul_index, floor_ratio and param cost 4; the queries charge before any index access). That is checked by the ported exhaustion tests.
+
+**Tests** (all truth; no pin output copied):
+- `src/line_family/phase_tests.rs`: the pin's 20 phase tests. Expectations are exact binary neighbours of the exact values.
+- `src/line_family/clip_tests.rs`: the pin's clip tests on one member (26). These are:
+  - axis-aligned and 3-4-5 circle geometry;
+  - dyadic dot ownership;
+  - dash touching;
+  - reflex and skinny-hole contacts;
+  - disk and annulus tangencies;
+  - the oblique frame against independent circle equations;
+  - refusal of non-line and eccentric boundaries;
+  - cap and budget refusals.
+- `tests/line_family.rs`: 32 tests on the public API. They are the pin's `generate_tests` and family validation, re-derived by hand:
+  - phase across holes and members;
+  - rotated and negative steps;
+  - repeated zero tokens;
+  - every cap;
+  - the large cancelling phase;
+  - decimal dash cycles rounded once;
+  - dot enclosure refusal;
+  - disk and annulus outputs with exact order and length;
+  - `dot_region`.
+  The pin's remaining N-class generate tests (circle work-charge totals, decimal spacing, near-tangency counts) exercise these same paths. They were not taken up, and the difftest covers decimal steps in circles.
+- Difftest `t_line_family`: 30 cases, which are 6 fields × 5 family sets:
+  - the fields are a plate, a plate with two holes, a concave shelf with a hole, a triangle, a disk and an annulus;
+  - the family sets are continuous, dashed, dashed with dots, dots only, and a two-family crosshatch.
+  The two sides are compared on refusal, on line and dot counts (exact), and on stroke length and endpoint sums (1e-9 relative). All 30 agree: 28 match to the printed digits and 2 are refused by both. The refusals are the 45° dashed set on the shelf and on the triangle, where a member passes within rounding of a vertex and the contact is `Undecided`. That is the certified method's answer, not a defect. scx gives 7,890 marks in all. The record is `line_family_pin.txt`.
+
+**Bugs.** None found in the pin's method. One brief path was wrong (the pin's files live under `solidcore/crates/...`).
+
+**Checks.** On the lane:
+- `cargo fmt` is clean.
+- `cargo clippy -p scx-planar --all-targets -- -D warnings` is clean, before and after the main merge.
+- `cargo nextest run -p scx-planar`: 315 passed.
+- `cargo nextest run -p scx-difftest -E 'test(t_line_family)'`: 1 passed ("30 inputs, 30 agree, 7890 scx marks, 0 mismatches").
+- `cargo run -p xtask -- lint`: "lint: passed".
+- No wasm run: scx-num, scx-algo and scx-nurbs are unchanged.
+
+**Open.**
+- The kernel-api `Hatch` trait facade (`clip_line_family`, `dot_region`): scx has no kernel-api crate. It goes with the app-facing facade when one exists.
+- Arcs and general curved boundaries, and several circular holes: the pin refuses them too.
+- A pin port of the app's PAT reader: none exists at the pin.
+
+**Sources.** The pin at 0cd414fdb7: `solidcore/crates/solidcore/src/prism/profile/line_family.rs`, `line_family/{phase,clip,generate,support,budget}.rs`, `line_family/clip/circle.rs` and their `*_tests.rs`; `solidcore-ops/src/profile.rs`.
+
 ## PT16 as built (12-02)
 
 Row PT16 (offset, shell and thicken when the topology changes). Spike order, by cases unlocked: the three naming cases (one change, three cases), the rounded-box shell (one case, a closed-form carry), the cone shell broken by a hole (one case, scx-local's replace trace), the frustum-on-ledge shells (three cases, the pin's general offset executive). Built in `scx-offset`, two commits.
@@ -287,3 +361,85 @@ Builder PT21, branch `pt21`. Scope as built: the kernel half of the row, the pin
 **Checks.** fmt; clippy `-D warnings` on scx-nurbs-surface, scx-num, scx-record, scx-difftest; nextest of scx-nurbs-surface, scx-num, scx-record 614 passed; difftest `nurbs_surface` group 29 passed; `xtask lint` passed; wasm32-wasip1 lib tests of scx-num, scx-algo, scx-nurbs exit 0 (162, 246, 96 passed); after the merge of main, full unfiltered nextest of scx-boolean, scx-make, scx-blend, scx-offset and scx-difftest (the full difftest) 2061 passed, 27 skipped, 0 failed. `cargo xtask sampled-ledger` adds the `MatchSeam` row.
 
 **Open.** (1) Face-level `match_surface` and `seam_continuity` and the engine command `surface_match`: after PT37's bridge core lands in scx-features. (2) Certifying `MatchSeam`: bound the seam between stations span by span (the difference of the interpolant and the target's boundary data as a spline, enclosed by its Bernstein coefficients); the plane and polynomial-in-space targets already hold everywhere.
+
+## PT14b as built (12-02)
+
+The two delete_faces rows that PT14 left Open now match. The N-class pin tests from 81 that apply are replay rows.
+
+| Row | Before | After |
+|---|---|---|
+| `delete_one_round_or_its_ball_corner_on_a_rounded_housing#strip` | unsupported Surface | match-pin (the 11-edge control's volume and faces) |
+| `delete_open_rim_of_step_block_keeps_the_unselected_bore` | unsupported MixedLoops | match-truth |
+| `fork_52bfef0_ring_fillet_removal.rs`: `to_the_sharp_edge`, `beside_a_spherical_seam`, `beside_a_toroidal_seam` | not replayed | match-truth (closed forms) |
+| `fork_52bfef0_ring_fillet_removal.rs::ring_fillet_is_removed_on_a_body_its_caller_names` | not replayed | skip: it tests the caller's naming scheme, not a shape |
+| `hang52_defeature_trace_budget.rs::defeature_of_a_filleted_box_face_returns_the_same_body` | not replayed | skip: the face is the pin's 15th by list order and the counts are the pin's own (an ignored failed intersection), not a truth |
+
+**What was built.**
+- **Round junction** (`round_junction`, `ball_end`, called at the top of `delete_faces`). This is the pin's kernel `round_junction_faces` and `ball_end` (`crates/kernel/src/delete_face.rs`). Suppose every selected face is either a ball corner or a cylinder strip with four neighbours, two of them planes it rolls on and each of the others a plane or a ball corner, and at least one ball is involved. Then the ball corners at the strip's ends are deleted too. A ball corner here is a sphere with three neighbouring cylinders of its radius whose axes pass through its centre. So the delete is wider than the selection, as in the pin. The pin also checks convexity; scx does not.
+- **Round ends closure** (`round_ends`, tried in `close` before `collapse`). This is the pin's `solidcore_ops::trim::remove_round_junction` (one ExtendSurface boundary loop). It applies when the gap's cycle runs `[A, X1, Y1, B, X2, Y2]`: A and B are the planes the strip rolls on, and Xi and Yi are the other strips at corner i. At each end, the rail of X on A is hit with B, and the rail of Y on B must pass through that point Pi. The vertices on A and B merge at Pi. A and B meet on a new line from P1 to P2, and Xi and Yi meet on their section from Pi to the corner vertex. The section of two equal cylinders gives each ellipse twice, once in each sense, so arcs with the same midpoint are one arc, and two different arcs equally near refuse as Ambiguous. Everything is closed-form, so the result is exact and not Sampled.
+- **Open rim.** No new closure: `band` already closes the 5-round rim plus its top face. Two checks in `plan` blocked it:
+  - `patch_meets`'s "wholly on the material side" now also needs the face's box to lie within one of the patch's zones. The bore under the rim is on the side wall's material side but nowhere near the material the band adds.
+  - A band's zones are now each deleted face's box, plus that box joined with each piece it meets, one piece at a time. Before, a box was joined with every piece it met, and the corner rounds' zones grew to cover the bore.
+- **Replay fix.** The open-rim row's face filter picked the top plane and dropped the x = 20 round, so it was not the pin's selection. It now picks the 5 rounds.
+
+**Decisions.**
+- *No Sampled basis.* Both closures are exact (lines, planes, cylinder-pair conics, and a closed-form hit), so there is no Owed kind to name. `sampled-ledger` is unchanged.
+- *Wider than the selection.* This follows the pin's behaviour, which the brief asked to port. Against: a caller who selects one strip gets its ball corners deleted as well. The recognition is narrow (cylinder strip, four neighbours, two rolled-on planes, a ball corner present), so ordinary selections are untouched.
+
+**Work counts** (side-channel eprintln counters, uncommitted and removed; full `t_defeature_replay`, 87 cases):
+- `round_junction` ran on all 57 delete calls (117 selected faces). It did 18 face-adjacency walks and no geometry.
+- `round_ends` was tried 20 times. One got past the face-kind gate.
+- The zone-reach test ran 14 times. It sits last in the `inner` chain, so it runs only when the distance tests already passed, and does box containment only.
+- The split band zones grew from 22 to 176 boxes over the 4 split plans. The zone tests (`meets_zone`) went from 10 to 80 box-disjointness checks over 2 calls. All of this is box arithmetic.
+- No new geometric work on paths that matched before.
+
+**Tests.**
+- The rows above, with closed-form truths: torus 24 pi^2, post with spherical cap 340 pi / 3, plate with boss 24000 + 1000 pi, and open rim 8 (240 - 18 (1 - pi/4) - 1.5625 pi). The strip is held to its control round's volume and face count.
+- scx-local cannot build `scx_blend` rounds, because scx-blend depends on it, so these stay replay rows.
+- `defeature_replay_count.txt`: only these lines moved (2 changed, 5 added).
+
+**Open.**
+- *Convexity.* `round_junction` does not check convexity as the pin does. No row needs it yet.
+- *The remaining N-class tests.* 81's other N-class rows under the pin's delete paths are already replayed (delete_face, issue_3218, fillet_removal_check), need `.smb` operands (issue_3093), or test the pin's exact-only configuration, glue or imprint, or internal units. None of those is a shape scx can be held to.
+
+
+## PT16b as built (12-02)
+
+Row PT16b (the pin's offset executive on the path of the four pin=built rows PT16 left Open). Traced first: the pin's `solidcore-ops` tests for the two families run under `-C instrument-coverage` (llvm-cov), giving the lines of the executive each family runs. Both run about 7k of its ~31k lines (`offset_geometry_creation` 2.4k, `p1` 1.1k, `p2` 1.0k, `edgeuse` 0.55k, and the rest); the ledge alone runs `step_gaps` (724 lines against the hole's 151): `close_loop_gaps`, `cap_vertex_gaps`, `cap_gap_polygon` and `p1::make_cap_face`. The hole's refusal in scx is not in the executive at all: it is the section trace of scx-local's face replacement.
+
+**Built.**
+
+- **Loose traced section taken by the pin's span test** (`scx-local/src/replace.rs`, `scx-ssi/src/general/sampled.rs`). The replace's traced section refused a branch `Uncertified` where its certificate (2.46e-5 here) was looser than the approximation tolerance (5e-6). The pin's intersector takes such a branch by its sampled span test (`surface_intersector::test_span_accuracy`), which the Boolean already ports (`BO40`, `refit` and `sampled_deviation`). Both move from `scx-boolean` into `scx-ssi::general` so the replace takes the same method; the Boolean calls them there unchanged. The replace's own sections (not draft, delete or extend) take a branch that refits within the tolerance once no surface is continued (the existing `no_wide` retry runs first), and every edge built on it is recorded `Basis::Sampled { owed: Owed::TracedSpan }` with its sampled deviation. Reuses `Owed::TracedSpan` (same pin method, same owed proof). One fix in the shared march: a Hermite span is halved on the first-order deviation the whole is judged by, not only the pin's distance test; the cone's branch had a span the pin's test passed at 5.46e-6, which failed the whole. Case: `cone-side-broken-by-a-hole-shell-in-2-open-bottom` builds to truth (`built sampled owed=TracedSpan`), the pin test `a_cones_side_broken_through_by_a_hole_past_its_seam_shells_to_its_closed_form` (offset/tests.rs:351), already replayed by `offset_replay`.
+- **offset_replay marks Sampled builds**: a build at its truth whose body owes a proof ends its line `built sampled owed=<Kind>`, so the ledger counts it; it ranks as its landing.
+
+**Decisions (proposed ruling).**
+
+- Reuse the Boolean's BO40 refit in the replace, Sampled, rather than port the executive's own section. For: the pin builds this case with the same intersector test; one implementation for both callers; no tolerance raised. Against: the replace now owes `TracedSpan` too (one more site in the ledger). Adversarial: draft, delete and extend keep refusing a loose branch (their `Work` has `sampled: None`), and the wide plan still retries without continued surfaces before any refit, so cases that certified before take no sampled branch.
+- The stricter Hermite span test. For: it only halves spans the whole would have failed, so a branch that refit before refits to the same spans. Against: a branch with a sample the first-order solve cannot place is now halved until the span cap or budget share, where before it was refused after one pass.
+
+**Work counts** (side-channel, uncommitted). Hermite span tries over the booleans difftest (every branch the Boolean refits): 37 on main, 37 here, the same branches and spans. The replace's refit runs only on a loose branch once no surface is continued, where main refused: over offset_replay it runs once (the cone hole, 144 spans before the stricter test refused the whole; after it the refit passes at 4.96e-6). Every case that built on main does no added work.
+
+**Checks.** fmt; clippy `--all-targets -D warnings` on scx-ssi, scx-local, scx-boolean; nextest of scx-ssi, scx-local, scx-boolean, scx-offset, scx-make, scx-blend: 1847 passed, 31 skipped; offset_replay count test passes (one line changed, re-blessed; the file's `#` summary lines were stale on main and are rewritten by the bless); `xtask lint` passed; `xtask sampled-ledger` 12 sites, 49 cases after the merge of main (`TracedSpan` gains the replace site and the cone-hole case).
+
+**Open.**
+
+- `frustum-on-ledge-shell-in-{0.5,1,2}-open-end-and-lid` (three cases). The pin builds them in `step_gaps`: at the vertex (±r, 0, 0) where the cone, cylinder, side plane and ledge meet, the four offsets do not meet in one point (the cylinder and side plane are tangent along the edge below it), `close_loop_gaps` closes each face's loop there with a straight segment, `cap_vertex_gaps` chains the segments into a polygon, and `cap_gap_polygon` with `p1::make_cap_face` fills it with a new plane face (the trace runs `cap_gap_polygon`, not `widen_face_over_polygon`). Route in scx: a vertex cap in `scx-local` after the replace's `GapDoesNotClose` at a vertex whose faces' new surfaces have no common point: split the vertex into the polygon of the pairwise meets, add the plane face, Sampled under a new kind (`Owed::VertexGapCap`, pin `cap_vertex_gaps`). That is a topology edit the replace does not make today (it moves vertices and edges, never adds a face); not started in this box.
+- The pin's executive unit tests in research 81 (N class: `p1`, `p2`, `edgeuse`, `step_gaps`) test its internal structures (edgeuse order, extension cache, segment chaining); none maps onto scx's replace. The step_gaps polygon tests (`a_curved_side_bounds_area_its_corners_do_not`, `a_curved_segment_is_bordered_only_by_an_edge_along_it`) come in with the vertex cap.
+
+## PT22 as built (12-02)
+
+Builder PT22, branch `pt22`. Scope as built: the net edits of the pin's `nurbs::srf_seam` and `BSplineSurface::net_ties` / `Surface::displace_cpts` in `scx_nurbs_surface::net_edit`, and the face level of ops `surface_cvs` (`face_net`, `tied_points`, `move_face_cvs`, `move_face_net`, with its `follow` and `splice`) in `scx-local` (`cvs.rs`), not scx-brep as the row proposed: the face rebuild is a local operation on a body (`Cx`, `Done`, `LocalError`) like the other face edits there. The pin's kernel `face_editable_sheet` (an analytic or planar face as an exact NURBS form or a Coons spline) is **Open**.
+
+**What the pin does, kept.** `seam_twins` pairs two surfaces' rows along a side each way round (clamped ends, degree, knot count, knots and weights mapped affinely, points within `tol`), or names the first mismatch (`SeamMismatch::{Unclamped, Degree, KnotCount, Knots, Weights, Points}`). `net_ties` groups the points of a net that closes or meets at a pole. `displace` moves points by shares of a delta, all or nothing; `net_weights` gives rows, columns or points with a linear or smooth falloff by index distance (falloff does not cross seams, as in the pin). On a body: a face has a net when it is the whole box of its NURBS surface, untrimmed (as `nurbs_sheet` makes it). A move follows ties and seams with a worklist until nothing is left (`follow`); `splice` sets each edge on a moved side to the moved surface's iso curve there, moves the vertex at each moved net corner (decided from the net, not from coordinates), runs a line between planar faces on to a moved vertex, and gives a planar neighbour the moved edge while its control points stay in the plane within the zone. Refusals by name, as the pin's: `NetUnsupported::{NotNurbs, Holes, Trimmed, SeamMismatch, EdgeLeftBehind, LeavesPlane, Neighbour}`, and the kernel's refusals as `NetRefusal::Edit`.
+
+**Departures (scx shapes only).** (1) Exact throughout: the edited faces keep their pcurves (axis lines of the box, exact for the moved surface too), and a moved edge is the iso curve itself (or its reverse), so nothing is fitted and nothing is owed (no Sampled, no Owed, ledger unchanged). (2) Typed errors in `LocalError` (`LocalRefusal::Net`, `LocalCause::Net`, `LocalDefect::NetEdit`) instead of strings; `SeamMismatch::Unclamped { first }` for the pin's `{ a }`. (3) The operation checks the document and the stop as every scx-local edit does.
+
+**Truth tests.** `scx-nurbs-surface/src/net_edit/tests.rs` (10): falloff closed forms; index-distance weights; ties of closed, doubly closed and pole nets; a tied point's move keeps a closed seam shut; a soft move keeps poles and seams; displace by shares, all or nothing; twins move together and keep a two-surface seam shut along its length; twins pair the way the rows run (reversed, affine knots); each mismatch named; closed rows pair the way they run. `scx-local/tests/net_edit.rs` (9), each result passing the import check as one sheet: an inner point moves the surface (closed form of the biquadratic at its middle) and no edge; a corner moves its vertex and both its edges; a seam point moves both faces' rows and the seam stays one curve (the neighbour's inner point unmoved); a soft move up to a seam keeps it shut; a seam of two degrees refuses a move on it by name; a planar neighbour takes a moved edge in its plane and refuses one out of it (`LeavesPlane`); a corner a plane's line ends is `EdgeLeftBehind`; a face with no net says why; two half moves equal one move.
+
+**Difftest.** `t_nurbs_surface_seam` (recorded, `t_nurbs_surface_seam_pin.txt`): `nurbs_surface_seam_twins` (three surfaces, every side pair, twins with no change, a point moved, the degree, the knot count, a knot), `nurbs_surface_net_ties` (open, closed one or both ways, poles), `nurbs_surface_displace` (one to six shares, an index past the net). Results: seam_twins 240 inputs, net_ties 16, displace 12, all exact; no refusal differs.
+
+**Work counts.** No existing path changed: the kernel methods and the local operation are new; `LocalError` gains three variants. The new operation's own work is reported (`Report` steps: follow steps, moved curve points and moved net points), linear in the points moved and the seams crossed, as the pin's.
+
+**Checks.** fmt; clippy `-D warnings --all-targets` on scx-nurbs-surface, scx-local and scx-difftest; full nextest of scx-nurbs-surface and scx-local 332 passed; difftest `t_nurbs_surface_seam` 3 passed; `xtask lint` passed; wasm not needed (scx-num, scx-algo, scx-nurbs unchanged); the full difftest after the merge of main is in the hand-back.
+
+**Open.** (1) `face_editable_sheet`: an analytic or planar face given a net (exact NURBS forms, Coons spline). (2) A neighbour on a curved surface other than a net face, and a net face with a trimmed or non-identity pcurve (refused by name, as the pin refuses the first). (3) The pin's `rebuild` of a net to a new point count.

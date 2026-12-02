@@ -119,8 +119,7 @@ const HANGS: [(&str, &str); 0] = [];
 const KNOWN: [(&str, &str); 0] = [];
 
 fn corpus() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../sc-wt/scx-pin/solidcore/crates/solidcore/tests/kernel_cases")
+    crate::pin_cases::kernel_cases()
 }
 
 /// Where an operand comes from: a recorded body, or a step scx builds itself.
@@ -320,6 +319,10 @@ fn line(c: &Call, scx: &Land, pin: &Land) -> Line {
 
 /// The case files under `dir`, descending into subfolders (the ladder's steps).
 fn walk(dir: &Path, paths: &mut Vec<PathBuf>) {
+    // An area with no Boolean call has no directory in the copy (`pin_cases`).
+    if !dir.is_dir() {
+        return;
+    }
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         let name = p.file_name().unwrap().to_string_lossy().into_owned();
