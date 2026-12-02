@@ -47,15 +47,16 @@ pub fn tessellate(
 ///
 /// Each triangle is counter-clockwise seen from outside the solid (from the face's front
 /// when neither or both sides are solid). A plane's normals are the plane's on that side; a
-/// curved face's are the surface's at each corner (at the triangle's middle for a corner on
-/// a pole or apex). One unit of `budget` per point inserted and per flip, on top of the
+/// curved face's are the surface's at each corner: on a pole or apex its limit along the
+/// triangle's way in, on a NURBS face's C0 knot line its triangle's side's. One unit of `budget` per point inserted and per flip, on top of the
 /// wireframe's; a curved face pays again for each refinement round's triangulation.
 ///
 /// # Errors
 ///
 /// [`TessRefusal::NoFace`] for an id that is not a live face; [`TessUnsupported::FaceKind`]
-/// for a listed NURBS or procedural face with no bound (no net over it, under an angle bound a C0 knot line or a pole,
-/// or second partials that cannot be enclosed); [`TessRefusal::FaceTooFine`] when a curved face would need more
+/// for a listed NURBS or procedural face with no bound (no net over it, second partials
+/// that cannot be enclosed, or under an angle bound a pole's turn not proved or a C0 knot
+/// line not kept as triangle sides); [`TessRefusal::FaceTooFine`] when a curved face would need more
 /// points than a mesh indexes; [`TessDefect::Crossing`] when two of a face's polyline
 /// segments cross (two edges closer than their chords allow); [`TessDefect::Duplicate`]
 /// when two of a face's points coincide in `uv`; [`TessDefect::Refinement`] when a curved
@@ -192,6 +193,15 @@ fn grid_face(
     let chord = gather(mesh, lines, face, s, &|a, b| grid.pole_steps(a, b))?;
     grid.lattice(surface, s)
         .map_err(|needed| TessError::Refused(TessRefusal::FaceTooFine { face: id, needed }))?;
+    // A crease not kept as edges leaves the angle bound unproved across it; the chord bound
+    // is read over the triangles' boxes as before. After the lattice, so the lattice's points
+    // on a crease become its stops.
+    if grid.constrain(surface, s).is_err() && grid.angled() {
+        return Err(TessError::Unsupported(TessUnsupported::FaceKind {
+            face: id,
+            kind: SurfaceKind::of(surface),
+        }));
+    }
     refine(
         mesh,
         face,
