@@ -21,11 +21,15 @@
 //!   on a neutral plane in closed form, with break-through into other faces refused.
 //! - [`untrim`] (LO7): a face's holes taken away and its outer loop put back on the natural
 //!   boundary of its surface.
+//! - [`move_face_cvs`] and [`move_face_net`] (PT22): an untrimmed NURBS face's control
+//!   points moved, its net neighbours' seams kept shut and its planar neighbours following,
+//!   exactly; [`face_net`] and [`tied_points`] read the nets and their ties.
 //!
 //! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft), does not run the
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
 
 pub mod blend;
+mod cvs;
 mod delete;
 pub mod dome;
 mod draft;
@@ -40,6 +44,10 @@ mod roof;
 mod seams;
 mod untrim;
 
+pub use cvs::{
+    FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, TiedEdge, face_net, move_face_cvs,
+    move_face_net, tied_points,
+};
 pub use delete::{DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, delete_faces};
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{

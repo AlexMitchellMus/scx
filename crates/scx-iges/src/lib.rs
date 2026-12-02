@@ -1,0 +1,27 @@
+// Written for solidcorex. Apache-2.0.
+//! IGES 5.3 import and export of solids and sheets (research 88 PT20 and PT24, ported from the
+//! pin's `iges_out.rs` and `iges_in.rs`).
+//!
+//! - **Export** ([`write_bodies`]): each body's solids as manifold solid B-reps (186, with their
+//!   voids) and its sheets as open shells (514 form 2), with face (510), loop (508), edge list
+//!   (504) and vertex list (502) entities, on analytic surfaces (190 to 198) and rational
+//!   B-splines (126, 128). The geometry is the STEP writer's, exact
+//!   ([`scx_step::write::geometry`]), so both formats share one mapping.
+//! - **Import** ([`read`], [`to_step`], [`import`]): the file is parsed into its directory and
+//!   parameter data ([`File`]), restated as an equivalent STEP exchange, and read by
+//!   [`scx_step::import`], so both formats share one geometry and topology path. B-rep solids
+//!   (186/514) keep their topology; trimmed surfaces (144, 143, bare 128) are sewn into shells.
+//!
+//! Every malformed input is a typed [`IgesError`] naming its directory entry or line; nothing
+//! panics on bad input, and the output depends on nothing but the input.
+
+mod error;
+mod file;
+mod text;
+mod to_step;
+mod write;
+
+pub use error::{IgesError, Malformed};
+pub use file::{Entity, File, Global, MAX_IGES_BYTES, read};
+pub use to_step::{MAX_TRIM_GAP, Translated, import, to_step};
+pub use write::{Body, WriteOptions, write_bodies};
