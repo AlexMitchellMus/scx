@@ -31,16 +31,32 @@
 //! - **Partial selection.** Only the chosen faces move. An edge they share with a face not
 //!   chosen must stay within the aim at samples (else [`MorphRefusal::Tears`]) and is
 //!   kept, as is every vertex on an edge of a face not chosen.
-//! - **Accuracy.** Each kept pcurve's gap on the new surface is read at samples; the use's
-//!   bound is the larger of that gap and the sum of the face's and edge's fit misses and
-//!   the use's old bound, and the edge's accuracy the largest over its uses: all
-//!   [`Basis::Sampled`] owing [`Owed::MorphFit`] (the pin proves these with interval
-//!   mean-value forms). A gap past the aim is refused, as the pin's.
+//! - **Certificates.** Once a grid passes at its midpoints, the fit is proved as the pin's
+//!   `certify_surface_fit` and `certify_curve_fit`: over each cell (span) the map's
+//!   Jacobian is enclosed and the mean-value form `|M(m) - S'(m)| + |(S'_u - J S_u) du| +
+//!   |(S'_v - J S_v) dv|` bounds the miss; a cell that fails is cut in four (two), at most
+//!   10 deep and 65 536 cells (4 096 spans), breadth first. A cell whose midpoint misses
+//!   grows the grid; a fit the caps cannot prove keeps its sampled miss. The map's foot is
+//!   proved by Krawczyk over the base (or by interval frame dots along a direction) and
+//!   proved the only one: every other piece of the base domain is ruled out by distance,
+//!   by the sign of the gradient where no minimum can lie, or by a Krawczyk step whose
+//!   zeros lie in the proved box. A foot on or past the rim of a curved base is not proved.
+//!   A kept edge is proved within the aim the same way, its tear refused where proved.
+//! - **Accuracy.** Each kept pcurve's gap on the new surface is bracketed by
+//!   [`pcurve_edge_gap`] against the larger of its sampled gap and the sum of the face's
+//!   and edge's fit misses and the use's old bound, then against the aim; the use's bound
+//!   is the first allowance it is proved within (past the first, the bracket's upper end),
+//!   the edge's accuracy the largest over its uses. Where the fits, the edge and the gap are all
+//!   proved the bound is [`Basis::Certified`] (an interval [`Claim::PcurveOnSurface`],
+//!   joined with the old bound's basis); otherwise it is the sampled gap,
+//!   [`Basis::Sampled`] owing [`Owed::MorphFit`]. A gap proved past the aim, or sampled
+//!   past it, is refused, as the pin's.
 //! - **Orientation.** A closed shell that turns inside out or collapses is refused by
 //!   [`Draft::finish`](scx_brep::Draft)'s orientation check ([`MorphRefusal::Inverted`]),
 //!   the pin's volume sign.
 
 use core::fmt;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
@@ -49,12 +65,13 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -62,9 +79,13 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::fit::End;
 use scx_nurbs_surface::Net;
-use scx_surface::{Inversion, Surface, SurfaceError};
+use scx_surface::{Aim, GapError, Inversion, Short, Surface, SurfaceError, pcurve_edge_gap};
 
 use crate::NoItems;
+
+mod enclose;
+
+use enclose::{Jacobian, Lack, Sole, jet1_at, lift};
 
 /// The largest grid side and curve sample count (the pin's `MAX_SAMPLES`).
 const MAX_SAMPLES: usize = 65;
@@ -74,6 +95,12 @@ const GAP_SAMPLES: usize = 17;
 const ALONG_SEED: usize = 10;
 /// The directional projection's Newton steps.
 const ALONG_STEPS: usize = 24;
+/// The most cells a surface fit's certificate inspects (the pin's 65 536).
+const CERT_CELLS: usize = 65_536;
+/// The most spans a curve's certificate inspects (the pin's 4 096).
+const CERT_SPANS: usize = 4_096;
+/// How many times a certificate's cell or span is cut in two (the pin's 10).
+const CERT_DEPTH: usize = 10;
 
 /// How a point finds its parameter on the base surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -327,7 +354,8 @@ impl SurfaceMorph {
 
     /// The pin's `project_direction`: the best of a `10 x 10` grid over the base domain by
     /// distance from the line, then Newton steps on the two across-line components, clamped
-    /// to the domain; refused where the end is farther than `within` from the line.
+    /// to the domain; refused unless the end is proved within `within` of the line (an
+    /// interval enclosure of its point; the pin's reads it in floating point).
     fn along(&self, p: Point3, d: UnitVec3, within: Length) -> Result<Point2, MorphError> {
         let (e1, e2) = across(d.as_vec());
         let s = &self.base.surface;
@@ -376,9 +404,10 @@ impl SurfaceMorph {
                 break;
             }
         }
-        let (a, b) = off(s.point(uv));
-        let miss = hypot(a, b);
-        if miss.is_finite() && miss <= within.mm() {
+        // The end, certified: the enclosed point's distance from the line `|(S - P) x d|`.
+        let dl = d.as_vec().map(Ivl::from);
+        let miss = jet1_at(s, uv.x, uv.y).map(|j| (j.p - lift(p)).cross(dl).norm() / dl.norm());
+        if miss.is_some_and(|m| m.is_finite() && m.hi <= within.mm()) {
             Ok(uv)
         } else {
             Err(MorphError::Refused(MorphRefusal::Miss))
@@ -735,8 +764,29 @@ fn mids(t: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// The pin's `refit_surface`, checked at the grid's midpoints: the surface and its largest
-/// miss, or `None` where 65 samples a side do not come within `aim`.
+/// A fit, its largest miss at the checks, and whether it is proved within the aim
+/// everywhere ([`Fit::Proved`]).
+struct Refit<T> {
+    fit: T,
+    miss: f64,
+    proved: bool,
+}
+
+/// A fit certificate's answer (the pin's `CertOutcome`).
+enum Fit {
+    /// Within the aim over every cell or span.
+    Proved,
+    /// A midpoint is proved past the aim, or a cell is not proved within it at the most
+    /// cuts: a finer fit is asked for.
+    Refine,
+    /// The map or a piece cannot be enclosed.
+    Unknown,
+}
+
+/// The pin's `refit_surface`, checked at the grid's midpoints, then certified
+/// ([`certify_surface`], refined both ways while it asks and the grid can grow): the
+/// surface, or `None` where 65 samples a side do not come within `aim` at the checks. A
+/// fit the certificate cannot prove is the last one the checks passed, unproved.
 fn refit_surface(
     src: &Surface,
     dom: Extent2d,
@@ -744,10 +794,18 @@ fn refit_surface(
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Surface, f64)>, MorphError> {
+) -> Result<Option<Refit<Surface>>, MorphError> {
     let (lo, hi) = (dom.min(), dom.max());
     let (mut nu, mut nv) = (5, 5);
     let mut near = None;
+    let mut passed = None;
+    let grow = |n: usize, r: bool| {
+        if r {
+            ((n - 1) * 2 + 1).min(MAX_SAMPLES)
+        } else {
+            n
+        }
+    };
     loop {
         stop.check()?;
         let (us, vs) = (uniform(lo.x, hi.x, nu), uniform(lo.y, hi.y, nv));
@@ -792,25 +850,254 @@ fn refit_surface(
             }
         }
         if !ru && !rv {
-            return Ok(Some((fit, worst)));
-        }
-        let grow = |n: usize, r: bool| {
-            if r {
-                ((n - 1) * 2 + 1).min(MAX_SAMPLES)
-            } else {
-                n
+            let (gu, gv) = (grow(nu, true), grow(nv, true));
+            match certify_surface(src, &fit, (&us, &vs), map, aim, budget, stop)? {
+                Fit::Proved => {
+                    return Ok(Some(Refit {
+                        fit,
+                        miss: worst,
+                        proved: true,
+                    }));
+                }
+                Fit::Refine if (gu, gv) != (nu, nv) => {
+                    passed = Some((fit, worst));
+                    (nu, nv) = (gu, gv);
+                    continue;
+                }
+                Fit::Refine | Fit::Unknown => {
+                    return Ok(Some(Refit {
+                        fit,
+                        miss: worst,
+                        proved: false,
+                    }));
+                }
             }
-        };
+        }
         let (gu, gv) = (grow(nu, ru), grow(nv, rv));
         if (gu, gv) == (nu, nv) {
-            return Ok(None);
+            return Ok(passed.map(|(fit, miss)| Refit {
+                fit,
+                miss,
+                proved: false,
+            }));
         }
         (nu, nv) = (gu, gv);
     }
 }
 
-/// The pin's `refit_curve`, its ends `ends`, checked at the spans' midpoints: the curve
-/// and its largest miss, or `None` where 65 samples do not come within `aim`.
+/// The pin's `certify_surface_fit`: `|fit(u, v) - M(src(u, v))|` within `aim` over every
+/// cell of the grid `us x vs`, in mean-value form about each cell's middle,
+///
+/// `fit - M(src) ∈ e_m + (fit_u - J src_u) du + (fit_v - J src_v) dv + slack`,
+///
+/// `e_m` the error at the middle (the map enclosed there), `J` and the slack the map's
+/// Jacobian over the cell's box of points; a cell not proved is cut in four, at most
+/// [`CERT_DEPTH`] times and [`CERT_CELLS`] cells. Where the map cannot be enclosed at a
+/// middle the fit is [`Fit::Unknown`] at once (the pin cuts the cell and tries its
+/// quarters' middles, whose feet then lie on the same unproved boundary). A cell whose
+/// Jacobian is still not proved at the depth cap is [`Fit::Unknown`] too, where the pin
+/// refines the grid: the grids double, so that cell is a cell of every finer grid at one
+/// depth less, and its box and enclosure are the same.
+fn certify_surface(
+    src: &Surface,
+    fit: &Surface,
+    (us, vs): (&[f64], &[f64]),
+    map: &SurfaceMorph,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fit, MorphError> {
+    let mut work = VecDeque::new();
+    for u in us.windows(2) {
+        for v in vs.windows(2) {
+            if let ([a, b], [c, d]) = (u, v) {
+                work.push_back(([*a, *b, *c, *d], 0, None::<Sole>));
+            }
+        }
+    }
+    let mut seen = 0;
+    while let Some(([ua, ub, va, vb], depth, mut sole)) = work.pop_front() {
+        seen += 1;
+        if seen > CERT_CELLS {
+            return Ok(Fit::Refine);
+        }
+        let (um, vm) = ((ua + ub) / 2.0, (va + vb) / 2.0);
+        let (Some(o), Some(f)) = (jet1_at(src, um, vm), jet1_at(fit, um, vm)) else {
+            return Ok(Fit::Unknown);
+        };
+        let Some(m) = map.enclose_point(o.p, sole, budget, stop)? else {
+            return Ok(Fit::Unknown);
+        };
+        let err = f.p - m;
+        if err.norm().lo > aim {
+            return Ok(Fit::Refine);
+        }
+        let cell = Extent2d::from_corners(Point2::new(ua, va), Point2::new(ub, vb));
+        let (Some(oc), Some(fc)) = (
+            cell.and_then(|c| src.jet1_over(c)),
+            cell.and_then(|c| fit.jet1_over(c)),
+        ) else {
+            return Ok(Fit::Unknown);
+        };
+        let Some(bound) = mean_value(map.enclose_jet(oc.p, &mut sole, budget, stop)?, |j| {
+            let du = Ivl::new(ua, ub) - Ivl::from(um);
+            let dv = Ivl::new(va, vb) - Ivl::from(vm);
+            let e = err + (fc.su - j.times(oc.su)) * du + (fc.sv - j.times(oc.sv)) * dv + j.slack;
+            e.norm().hi
+        }) else {
+            return Ok(Fit::Unknown);
+        };
+        if bound <= aim {
+            continue;
+        }
+        let unproved = bound == f64::INFINITY;
+        if depth >= CERT_DEPTH {
+            return Ok(if unproved { Fit::Unknown } else { Fit::Refine });
+        }
+        for (a, b) in [(ua, um), (um, ub)] {
+            for (c, d) in [(va, vm), (vm, vb)] {
+                cut(&mut work, ([a, b, c, d], depth + 1, sole), unproved);
+            }
+        }
+    }
+    Ok(Fit::Proved)
+}
+
+/// The pin's `certify_curve_fit`: [`certify_surface`] over the spans of `ts`, each cut in
+/// two where not proved, at most [`CERT_SPANS`] spans.
+fn certify_curve(
+    src: &Curve,
+    fit: &Curve,
+    ts: &[f64],
+    map: &SurfaceMorph,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fit, MorphError> {
+    let mut work: VecDeque<_> = ts
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some((*a, *b, 0, None::<Sole>)),
+            _ => None,
+        })
+        .collect();
+    let mut seen = 0;
+    while let Some((a, b, depth, mut sole)) = work.pop_front() {
+        seen += 1;
+        if seen > CERT_SPANS {
+            return Ok(Fit::Refine);
+        }
+        let m = (a + b) / 2.0;
+        let at = |c: &Curve| c.point_over(Ivl::from(m)).to_vec();
+        let Some(phi) = map.enclose_point(at(src), sole, budget, stop)? else {
+            return Ok(Fit::Unknown);
+        };
+        let err = at(fit) - phi;
+        if err.norm().lo > aim {
+            return Ok(Fit::Refine);
+        }
+        let (o, f) = (src.enclose_jet_over(a, b), fit.enclose_jet_over(a, b));
+        let Some(bound) = mean_value(
+            map.enclose_jet(o.point.to_vec(), &mut sole, budget, stop)?,
+            |j| {
+                let [od] = o.d;
+                let [fd] = f.d;
+                let e = err + (fd - j.times(od)) * (Ivl::new(a, b) - Ivl::from(m)) + j.slack;
+                e.norm().hi
+            },
+        ) else {
+            return Ok(Fit::Unknown);
+        };
+        if bound <= aim {
+            continue;
+        }
+        let unproved = bound == f64::INFINITY;
+        if depth >= CERT_DEPTH {
+            return Ok(if unproved { Fit::Unknown } else { Fit::Refine });
+        }
+        cut(&mut work, (a, m, depth + 1, sole), unproved);
+        cut(&mut work, (m, b, depth + 1, sole), unproved);
+    }
+    Ok(Fit::Proved)
+}
+
+/// Queues a piece of a cell or span not proved: breadth first where its bound was finite (a
+/// midpoint that misses, which refines the grid, is met early), depth first where the map's
+/// Jacobian was not proved over it, so a box that no cut proves reaches the depth cap after
+/// a few pieces instead of after every shallower one.
+fn cut<T>(work: &mut VecDeque<T>, piece: T, unproved: bool) {
+    if unproved {
+        work.push_front(piece);
+    } else {
+        work.push_back(piece);
+    }
+}
+
+/// A mean-value bound from the map's Jacobian over a box, by `bound`: infinite where the
+/// Jacobian is not proved over the box (a smaller one may be), `None` where no cut will
+/// prove it ([`Lack::Rim`]).
+fn mean_value(j: Result<Jacobian, Lack>, bound: impl FnOnce(&Jacobian) -> f64) -> Option<f64> {
+    match j {
+        Ok(j) => Some(bound(&j)),
+        Err(Lack::Unproved) => Some(f64::INFINITY),
+        Err(Lack::Rim) => None,
+    }
+}
+
+/// The pin's `check_boundary_edge_fixed`: whether `|M(C(t)) - C(t)|` is proved within
+/// `aim` over `over` (the same mean-value form, `J - I` for `J`), `Some(false)` where it is
+/// proved past it at a span's middle, `None` where it is not decided.
+fn certify_kept(
+    curve: &Curve,
+    over: Extent1d,
+    map: &SurfaceMorph,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, MorphError> {
+    let mut work = VecDeque::from([(over.min(), over.max(), 0, None::<Sole>)]);
+    let mut seen = 0;
+    while let Some((a, b, depth, mut sole)) = work.pop_front() {
+        seen += 1;
+        if seen > CERT_SPANS {
+            return Ok(None);
+        }
+        let m = (a + b) / 2.0;
+        let pm = curve.point_over(Ivl::from(m)).to_vec();
+        let Some(q) = map.enclose_point(pm, sole, budget, stop)? else {
+            return Ok(None);
+        };
+        let moved = q - pm;
+        if moved.norm().lo > aim {
+            return Ok(Some(false));
+        }
+        let c = curve.enclose_jet_over(a, b);
+        let Some(bound) = mean_value(
+            map.enclose_jet(c.point.to_vec(), &mut sole, budget, stop)?,
+            |j| {
+                let [cd] = c.d;
+                let e = moved + (j.times(cd) - cd) * (Ivl::new(a, b) - Ivl::from(m)) + j.slack;
+                e.norm().hi
+            },
+        ) else {
+            return Ok(None);
+        };
+        if bound <= aim {
+            continue;
+        }
+        if depth >= CERT_DEPTH {
+            return Ok(None);
+        }
+        let unproved = bound == f64::INFINITY;
+        cut(&mut work, (a, m, depth + 1, sole), unproved);
+        cut(&mut work, (m, b, depth + 1, sole), unproved);
+    }
+    Ok(Some(true))
+}
+
+/// The pin's `refit_curve`, its ends `ends`, checked at the spans' midpoints, then
+/// certified ([`certify_curve`]) as [`refit_surface`]: the curve, or `None` where 65
+/// samples do not come within `aim` at the checks.
 fn refit_curve(
     src: &Curve,
     over: Extent1d,
@@ -819,9 +1106,10 @@ fn refit_curve(
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Curve, f64)>, MorphError> {
+) -> Result<Option<Refit<Curve>>, MorphError> {
     let mut n = 9;
     let mut near = None;
+    let mut passed = None;
     loop {
         stop.check()?;
         let ts = uniform(over.min(), over.max(), n);
@@ -848,13 +1136,93 @@ fn refit_curve(
             refine |= e > aim;
         }
         if !refine {
-            return Ok(Some((fit, worst)));
-        }
-        if n >= MAX_SAMPLES {
-            return Ok(None);
+            match certify_curve(src, &fit, &ts, map, aim, budget, stop)? {
+                Fit::Proved => {
+                    return Ok(Some(Refit {
+                        fit,
+                        miss: worst,
+                        proved: true,
+                    }));
+                }
+                Fit::Refine if n < MAX_SAMPLES => passed = Some((fit, worst)),
+                Fit::Refine | Fit::Unknown => {
+                    return Ok(Some(Refit {
+                        fit,
+                        miss: worst,
+                        proved: false,
+                    }));
+                }
+            }
+        } else if n >= MAX_SAMPLES {
+            return Ok(passed.map(|(fit, miss)| Refit {
+                fit,
+                miss,
+                proved: false,
+            }));
         }
         n = ((n - 1) * 2 + 1).min(MAX_SAMPLES);
     }
+}
+
+/// A record of `mm` certified by interval enclosure (the pcurve gap proved within it on a
+/// fit proved within its aim), joined with the basis of the bound it grew from.
+fn certified(mm: f64, from: Option<Basis>) -> Result<Arc<Recorded>, MorphError> {
+    let bound = Length::from_mm(mm);
+    let acc = Accuracy::new(bound).ok_or(MorphError::Refused(MorphRefusal::NotFinite))?;
+    let basis = Basis::Certified(Cert {
+        claim: Claim::PcurveOnSurface,
+        bound,
+        method: Method::Interval,
+        reads: Reads::NONE,
+    });
+    Ok(Arc::new(Recorded {
+        acc,
+        basis: from.map_or(basis, |b| basis.join(b)),
+    }))
+}
+
+/// What [`gap_within`] proved of a pcurve's gap.
+enum Gap {
+    /// Within this many millimetres.
+    Within(f64),
+    /// Past the last allowance.
+    Past,
+    /// Neither.
+    Undecided,
+}
+
+/// The gap of `pc` lifted onto `s` from `c` over `over`, proved by [`pcurve_edge_gap`]
+/// against each allowance in turn: [`Gap::Within`] where proved within one (the first
+/// allowance itself, else the bracket's upper end).
+fn gap_within(
+    s: &Surface,
+    pc: &Curve2,
+    c: &Curve,
+    over: Extent1d,
+    allowances: &[f64],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Gap, MorphError> {
+    let mut past = false;
+    for (k, &allowance) in allowances.iter().enumerate() {
+        match pcurve_edge_gap(s, pc, c, &over, Aim::Against(allowance), budget, stop) {
+            Ok(b) => match b.exceeds(allowance) {
+                Some(false) => return Ok(Gap::Within(if k == 0 { allowance } else { b.upper() })),
+                Some(true) => past = true,
+                None => past = false,
+            },
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(e.into()),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(MorphError::Cancelled),
+            Err(_) => past = false,
+        }
+    }
+    Ok(if past { Gap::Past } else { Gap::Undecided })
 }
 
 /// A Sampled record of `mm` owing [`Owed::MorphFit`].
@@ -971,8 +1339,10 @@ pub fn morph(
         }
     }
 
-    // A shared edge must stay within the aim; its motion is its miss.
+    // A shared edge must stay within the aim; its motion is its miss, proved within the aim
+    // where `proved` says so.
     let mut miss = vec![0.0f64; ne];
+    let mut proved = vec![false; ne];
     if partial {
         for e in body.edges() {
             let i = e.id().index();
@@ -993,6 +1363,15 @@ pub fn morph(
                     if let Some(m) = miss.get_mut(i) {
                         *m = m.max(d);
                     }
+                }
+                match certify_kept(curve, *interval, map, aim, &mut budget, cx.stop)? {
+                    Some(false) => return Err(refused(MorphRefusal::Tears { edge: e.id() })),
+                    Some(true) => {
+                        if let Some(p) = proved.get_mut(i) {
+                            *p = true;
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -1026,7 +1405,7 @@ pub fn morph(
             .or_else(|| body.vertex(v).map(scx_brep::Vertex::point))
     };
 
-    let mut surfaces: Vec<(FaceId, Surface, f64)> = Vec::new();
+    let mut surfaces: Vec<(FaceId, Refit<Surface>)> = Vec::new();
     for f in body.faces() {
         let id = f.id();
         if !is_chosen(id) {
@@ -1035,9 +1414,9 @@ pub fn morph(
         let dom = f
             .uv_box()
             .ok_or_else(|| refused(MorphRefusal::NoDomain { face: id }))?;
-        let (s, m) = refit_surface(f.surface(), dom, map, fit_aim, &mut budget, cx.stop)?
+        let s = refit_surface(f.surface(), dom, map, fit_aim, &mut budget, cx.stop)?
             .ok_or_else(|| refused(MorphRefusal::FaceFit { face: id }))?;
-        surfaces.push((id, s, m));
+        surfaces.push((id, s));
     }
     let mut curves: Vec<Option<Curve>> = vec![None; ne];
     for e in body.edges() {
@@ -1054,11 +1433,14 @@ pub fn morph(
         let [Some(a), Some(b)] = ends else {
             return Err(MorphError::Defect(MorphDefect::Fit));
         };
-        let (c, m) = refit_curve(curve, *interval, [a, b], map, fit_aim, &mut budget, cx.stop)?
+        let c = refit_curve(curve, *interval, [a, b], map, fit_aim, &mut budget, cx.stop)?
             .ok_or_else(|| refused(MorphRefusal::EdgeFit { edge: e.id() }))?;
-        if let (Some(slot), Some(mm)) = (curves.get_mut(i), miss.get_mut(i)) {
-            *slot = Some(c);
-            *mm = m;
+        if let (Some(slot), Some(mm), Some(p)) =
+            (curves.get_mut(i), miss.get_mut(i), proved.get_mut(i))
+        {
+            *slot = Some(c.fit);
+            *mm = c.miss;
+            *p = c.proved;
         }
     }
 
@@ -1066,7 +1448,10 @@ pub fn morph(
     let zone = cx.doc.resolution().zone().mm();
     let mut bounds: Vec<(FaceId, Vec<Option<Arc<Recorded>>>)> = Vec::new();
     let mut reach = vec![0.0f64; ne];
-    for (id, s, sm) in &surfaces {
+    // Whether every use of an edge is certified.
+    let mut sure = vec![true; ne];
+    for (id, fit) in &surfaces {
+        let (s, sm) = (&fit.fit, fit.miss);
         let Some(f) = body.face(*id) else { continue };
         let mut b = Vec::new();
         for u in f.uses() {
@@ -1079,30 +1464,76 @@ pub fn morph(
                 .map_or(zone, |r| r.acc.length().mm());
             let em = miss.get(i).copied().unwrap_or(0.0);
             let curve = curves.get(i).and_then(Option::as_ref);
-            let gap = match (&u.record().geom, &edge.geometry().shape) {
+            let gap_refused = || {
+                refused(MorphRefusal::Gap {
+                    face: *id,
+                    edge: edge.id(),
+                })
+            };
+            let (gap, pcurve) = match (&u.record().geom, &edge.geometry().shape) {
                 (
                     UseGeom::Pcurve {
                         curve: pc,
                         interval,
                     },
                     EdgeShape::Curve { curve: c0, .. },
-                ) => gap(s, pc, curve.unwrap_or(c0), *interval),
-                (UseGeom::Point(uv), _) => {
-                    point_of(u.start().id()).map_or(f64::INFINITY, |p| s.point(*uv).distance(p))
+                ) => {
+                    let c = curve.unwrap_or(c0);
+                    (gap(s, pc, c, *interval), Some((pc, c, *interval)))
                 }
-                _ => 0.0,
+                (UseGeom::Point(uv), _) => (
+                    point_of(u.start().id()).map_or(f64::INFINITY, |p| s.point(*uv).distance(p)),
+                    None,
+                ),
+                _ => (0.0, None),
             };
             if gap.is_nan() || gap > aim {
-                return Err(refused(MorphRefusal::Gap {
-                    face: *id,
-                    edge: edge.id(),
-                }));
+                return Err(gap_refused());
             }
-            let bound = gap.max(sm + em + old);
-            if let Some(r) = reach.get_mut(i) {
-                *r = r.max(bound);
-            }
-            b.push(Some(sampled(bound)?));
+            let cur = gap.max(sm + em + old);
+            let edge_sure = proved.get(i).copied().unwrap_or(false);
+            // A bound that is not certified needs only the aim's verdict (a gap proved past
+            // the aim is refused); `cur` is tried first only where the bound can be.
+            let allowances = [cur, aim];
+            let allowances = if fit.proved && edge_sure {
+                &allowances[..]
+            } else {
+                &allowances[1..]
+            };
+            // The bound proved: `cur`, or past it within the aim; `None` where undecided.
+            let shown = match (&u.record().geom, pcurve) {
+                (_, Some((pc, c, over))) => {
+                    match gap_within(s, pc, c, over, allowances, &mut budget, cx.stop)? {
+                        Gap::Within(mm) => Some(mm),
+                        Gap::Past => return Err(gap_refused()),
+                        Gap::Undecided => None,
+                    }
+                }
+                (UseGeom::Point(uv), None) => point_of(u.start().id()).and_then(|p| {
+                    let d = jet1_at(s, uv.x, uv.y)?.p - lift(p);
+                    let d = d.norm();
+                    (d.is_finite() && d.hi <= cur).then_some(cur)
+                }),
+                _ => Some(cur),
+            };
+            let bound = match shown {
+                Some(mm) if fit.proved && edge_sure => {
+                    if let Some(r) = reach.get_mut(i) {
+                        *r = r.max(mm);
+                    }
+                    certified(mm, u.record().bound.as_ref().map(|r| r.basis))?
+                }
+                _ => {
+                    if let Some(r) = reach.get_mut(i) {
+                        *r = r.max(cur);
+                    }
+                    if let Some(c) = sure.get_mut(i) {
+                        *c = false;
+                    }
+                    sampled(cur)?
+                }
+            };
+            b.push(Some(bound));
         }
         bounds.push((*id, b));
     }
@@ -1122,8 +1553,13 @@ pub fn morph(
         if curve.is_none() && r == 0.0 {
             continue;
         }
-        let old = e.accuracy().map_or(0.0, |a| a.acc.length().mm());
-        let acc = sampled(r.max(old).max(zone))?;
+        let old = e.accuracy();
+        let mm = r.max(old.map_or(0.0, |a| a.acc.length().mm())).max(zone);
+        let acc = if at(&sure, i) && r > 0.0 {
+            certified(mm, old.map(|a| a.basis))?
+        } else {
+            sampled(mm)?
+        };
         if let Some(g) = draft.edge_mut(e.id()) {
             if let Some(c) = curve
                 && let EdgeShape::Curve { curve, .. } = &mut g.shape
@@ -1133,9 +1569,9 @@ pub fn morph(
             g.accuracy = Some(acc);
         }
     }
-    for ((id, s, _), (_, b)) in surfaces.into_iter().zip(bounds) {
+    for ((id, s), (_, b)) in surfaces.into_iter().zip(bounds) {
         if let Some(rec) = draft.face_mut(id) {
-            rec.surface = s;
+            rec.surface = s.fit;
             let uses = rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut());
             for (u, b) in uses.zip(b) {
                 u.bound = b;

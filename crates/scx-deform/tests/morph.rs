@@ -18,6 +18,7 @@ use scx_deform::{
 };
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -109,6 +110,25 @@ fn run(body: &Brep, m: &SurfaceMorph, faces: Faces<'_>, aim: f64) -> Result<Brep
             .unwrap_or_else(|e| panic!("contract: {e:?}"));
     }
     Ok(done.body)
+}
+
+/// How many of the body's use and edge records are certified, and how many are not.
+fn certified(b: &Brep) -> (usize, usize) {
+    let uses = b.faces().flat_map(|f| {
+        f.uses()
+            .map(|u| u.record().bound.as_deref().copied())
+            .collect::<Vec<_>>()
+    });
+    let edges = b.edges().map(|e| e.accuracy().copied());
+    let (mut yes, mut no) = (0, 0);
+    for r in uses.chain(edges).flatten() {
+        if matches!(r.basis, Basis::Certified(_)) {
+            yes += 1;
+        } else {
+            no += 1;
+        }
+    }
+    (yes, no)
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -258,6 +278,35 @@ fn dome_shapes_block_and_sheet() {
     assert!((top.z - 3.0).abs() <= aim, "sheet centre {top:?}");
 }
 
+/// `PF26b`: on a curved-kind base wider than the body (every foot inside its domain, proved
+/// by Krawczyk), the shear onto the dome is certified: every use and edge record of the
+/// moved block certified, the volume Cavalieri's 200 within the fits' reach.
+#[test]
+fn shear_over_a_wide_base_is_certified() {
+    let wide = nurbs(1, &[0.0, 0.0, 1.0, 1.0], |i, j| {
+        [i as f64 * 20.0 - 5.0, j as f64 * 20.0 - 5.0, 0.0]
+    });
+    let (base, bf) = sheet(wide);
+    let (control, cf) = sheet(dome(20.0, 3.0));
+    let m = map(
+        Reference::of_face(&base, bf).unwrap(),
+        Reference::of_face(&control, cf).unwrap(),
+        Projection::Normal,
+        Carry::Translate,
+        1.0,
+    );
+    let aim = 1e-2;
+    let out = run(&block([10.0, 10.0, 2.0]), &m, Faces::All, aim).unwrap();
+    let (yes, no) = certified(&out);
+    assert!(yes > 0 && no == 0, "certified {yes}, not {no}");
+    let reach = surface_area(&out) * aim / 4.0;
+    let v = vol(&out);
+    assert!(
+        (v - 200.0).abs() <= reach,
+        "Cavalieri volume {v}, reach {reach}"
+    );
+}
+
 /// The pin's `cell_interior_bump_vanishing_on_initial_grid_lines_is_captured`: a bump
 /// strictly inside the first cell of the `5 x 5` grid, zero on every grid line, is caught.
 #[test]
@@ -286,6 +335,7 @@ fn bump_inside_a_cell_is_caught() {
     let aim = 1e-2;
     let (s, _) = sheet(flat(10.0));
     let out = run(&s, &m, Faces::All, aim).unwrap();
+    assert_eq!(certified(&out).1, 0, "a plane base's records are certified");
     let got = out
         .faces()
         .next()
@@ -462,6 +512,11 @@ fn partial_bump_on_the_top() {
     let aim = 1e-2;
     let out = run(&m.body, &m2, Faces::Only(&top), aim).unwrap();
     assert_eq!(points(&out), points(&m.body));
+    assert_eq!(
+        certified(&out).1,
+        0,
+        "the kept edges and the fit are proved"
+    );
     // The dome's volume over the square: the mean of the biquadratic Bezier patch's heights,
     // (1/3)^2 of the centre pole's 4, times 100.
     let gain = 100.0 * 4.0 / 9.0;
