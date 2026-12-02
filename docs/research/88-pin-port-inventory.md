@@ -3763,6 +3763,66 @@ is not a gap, the rest are Open with causes measured.
   15437 trying the run-on before its refusal); scx-blend test binaries flat (each within
   ±0.02%).
 
+## PT40 as built (12-02)
+
+PT34 already built PT40's geometry (`scx_planar::wire3d`: `find_planar_3d_profiles`, `round_corner`, `fillet_corner`,
+`arc_from_3_points`; 88 PT34 as built). What it left Open was the constraint rewriting of the pin's
+`fillet_drawn_lines`, which needed PT25's wire model. PT40 ports it as `scx_sketch::wire::fillet_lines` (new
+`wire/fillet.rs`), over PT25's `WireSystem`, and adds the pin's untested `profiles3d` rows as truth tests. Source: the pin
+only (`sketch/src/wire_fillet.rs`, `wire_solve.rs`, `profiles3d_tests.rs`).
+
+### What the pin does and what scx keeps
+
+- **`fillet_drawn_lines` -> `fillet_lines(sys, a, b, r, fixed_alike)`**, whole, in the pin's order: refuse one line
+  twice, a curve that is not a line, a bad radius; find the shared end (within `MEET`, or joined by a Coincident; ends
+  joined more than `ACCEPT` apart are `JoinedApart`); refuse a Tangent or Equal already holding the two lines; round the
+  corner by `fillet_corner`; move the line ends, append the arc's three points and an `Arc` curve; drop the joint
+  Coincident; if constraints held the corner points, add the kept corner point (a one-point curve) and rewrite them onto
+  it; drop repeats; add a PointOnLine per line and the two Tangents; check every added constraint holds and the arc's
+  radius is within `ACCEPT` of r. Refusals are typed (`FilletRefusal`, the geometry's as `Corner(CornerRefusal)`).
+  The result is a new `WireSystem` and a `DrawnFillet` (arc, tangents, kept corner, moved constraints, and an old-to-new
+  constraint index map so the caller can carry its own ids).
+- **Left with the caller.** The pin's coordinate-space check (both lines in one space) and its linked-wire check read the
+  app's record, which `WireSystem` does not hold; the app makes them before calling. The pin's Fix check compares the
+  two Fix expressions; scx's Fix has no expressions, so the caller says whether two Fix constraints are alike through
+  `fixed_alike(i, j)` (`FixedApart` otherwise).
+- **`own_points`** -> a private `own_points(&WireKind)`. **`same_as`**: the kinds the rewriting can repeat (Coincident
+  unordered, Fix, OnPlane, PointOnLine, PointOnCurve, Tangent). **`prune_wire_constraints`**: limited to what the
+  rewriting can make degenerate, an own-point pair collapsed onto the kept point (Coincident, Distance, AxisDistance).
+  The dedupe checks only the moved constraints against the list: O(moved x n) where the pin is O(n^2), same result.
+- No new Owed: the corner is the closed form of PT34 (`r / tan(θ/2)` setback, centre on the bisector).
+
+### Tests
+
+- `wire/fillet_tests.rs`, 6 truths with closed forms: a square corner rounded by a quarter circle (ends, centre, r, sweep
+  π/2, nothing moves on a solve); the same centre `corner + bisector r / sin(θ/2)` for 8 ways of drawing the lines; a
+  corner held by a third line, a Fix and a Distance moves them to the kept point (the second joint deduped); two fixed
+  ends become one fixed point and equal lines stay equal; every refusal by cause; a re-solve with a Radius and a moved far
+  end keeps the tangency and r = 20.
+- `scx-planar/tests/wire3d.rs`: 15 of the pin's 17 `profiles3d` tests not covered by PT34, as truths on plain inputs
+  (areas from closed forms: inscribed 2n-gons, the parabola segment, the 345 quarter-point loop; the zigzag, skew and
+  bent-leg rows by count).
+- scx-sketch and scx-planar: 527 tests pass; xtask lint and clippy (all targets) clean.
+
+### Cost against the pin
+
+`instructions:u`, one core, start-up (a run of no test) subtracted, best of 3:
+
+| Case | pin | scx | change |
+|---|---|---|---|
+| square corner fillet (`a_square_corner_is_rounded_by_a_quarter_circle_that_holds_as_built`) | 265k | 116k | -56% |
+| 2112-segment loop (`planar_loop_of_over_two_thousand_segments_is_a_profile` / `a_loop_of_over_two_thousand_segments_is_a_profile`) | 212.4M | 444.1M | +109% |
+
+The loop is PT34's code, measured here as its first large case: about 46% of scx's count is `boolean::pieces` merging
+vertices through `Vertices::of`, a linear scan of every vertex so far (quadratic in the loop's vertices); 9% each in
+`boolean::cut` and `cert::exact_pair`. A grid keyed at the zone, keeping the first vertex within it, would keep the result.
+
+### Open
+
+- The quadratic vertex merge in `scx_planar::boolean` (`Vertices::of`), shared with every region Boolean; proposed as a
+  slow-down row (PT40b), not changed here.
+- The space and linked-wire checks belong to the app record (no scx type holds them).
+
 ## PT12 as built (12-02)
 
 **Gap.** Row PT12 counts 9 `pin=built` refusals in `fillets_count.txt`: setback `NotPlanar` 8 and `Section` 1, pointed at `k/blend/blend_setback/curved`.
