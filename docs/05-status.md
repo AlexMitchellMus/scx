@@ -134,6 +134,7 @@ empty or the owner accepts the named kinds.
 | `ApexCrossing` | `scx-features/src/helix.rs:255`, `scx-features/src/helix.rs:377` | none |
 | `BoundaryContinuity` | `scx-make/src/patch/across.rs:193`, `scx-make/src/patch/gordon.rs:222` | none |
 | `ChannelFill` | `scx-planar/src/fill.rs:577`, `scx-planar/src/fill.rs:590` | none |
+| `ChordTouch` | `scx-planar/src/profiles.rs:223` | none |
 | `CreaseTrim` | `scx-blend/src/crease_trim.rs:178` | 1: fillets_count: 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 |
 | `FarNetSpan` | `scx-blend/src/geom.rs:2697` | none |
 | `GeodesicOffset` | `scx-surface/src/geodesic_offset.rs:202` | none |

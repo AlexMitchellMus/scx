@@ -366,11 +366,19 @@ pub enum Owed {
     /// measured at the middles between them. Owed: a certified bound of the sheet from the
     /// exact sections between stations, span by span.
     CreaseTrim,
+    /// A chord of an ellipse arc or a cubic crossing a line or arc again, taken for a touch
+    /// at the chord's end (row `PT26d`, the pin's `chord_crossing_from_sampling`, sketch
+    /// `profiles.rs`, used by `scx_planar::find_profiles`): one end of the chord lies on the
+    /// line or circle, and the curve between the chord's ends is read at 15 points and found
+    /// nowhere beyond it on the far side by more than the resolution, so the crossings away
+    /// from that end are dropped. Owed: a bound of the curve's side of the line or circle
+    /// between the samples.
+    ChordTouch,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -400,6 +408,7 @@ impl Owed {
         Self::ThreeTwoRib,
         Self::GeodesicOffset,
         Self::CreaseTrim,
+        Self::ChordTouch,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -435,6 +444,7 @@ impl Owed {
             Self::ThreeTwoRib => "ThreeTwoRib",
             Self::GeodesicOffset => "GeodesicOffset",
             Self::CreaseTrim => "CreaseTrim",
+            Self::ChordTouch => "ChordTouch",
         }
     }
 
@@ -479,6 +489,7 @@ impl Owed {
             Self::ThreeTwoRib => "blend::fillet_corner::topology::mixed_3x2",
             Self::GeodesicOffset => "curve::geodesic_offset",
             Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
+            Self::ChordTouch => "sketch::profiles::chord_crossing_from_sampling",
         }
     }
 }
@@ -575,6 +586,7 @@ mod tests {
                     "geom::",
                     "sweep::",
                     "network::",
+                    "sketch::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

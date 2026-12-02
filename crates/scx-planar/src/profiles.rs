@@ -30,6 +30,7 @@
 //! chords.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::units::Resolution;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,8 +40,7 @@ use core::f64::consts::TAU;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::boolean::{
-    Geo, Kept, Pair, Sub, Touches, Unplaced, cut, dist, pieces, pinched_or_undecided, regions,
-    trace,
+    Geo, Kept, Pair, SAMPLED_NEAR, Sub, Touches, Unplaced, cut, dist, pieces, regions, trace,
 };
 use crate::{Atom, Join, JoinError, Region, RegionBooleanError, Segment, Which, join};
 
@@ -62,6 +62,11 @@ pub struct Profiles {
     pub profiles: Vec<Profile>,
     /// Every join made before cutting, with the gap it closed.
     pub joins: Vec<Join>,
+    /// `Some(Basis::Sampled { owed: Owed::ChordTouch })` where a crossing of a chord of an
+    /// ellipse arc or a cubic with a line or arc was dropped, or two merged, as the chord
+    /// only touching it at its end, from samples of the curve; `None` where no cut rests on
+    /// samples.
+    pub basis: Option<Basis>,
 }
 
 /// Why [`find_profiles`] has no answer.
@@ -141,7 +146,12 @@ pub fn find_profiles(
             }
         }
     }
-    let cuts = cut(&all, res, Touches::Decided, budget, stop)?;
+    let tol = res.zone().mm();
+    let touch_at = |p: &Atom, q: &Atom| {
+        chord_crossing_from_sampling(p, q, &origins, tol)
+            .or_else(|| chord_crossing_from_sampling(q, p, &origins, tol))
+    };
+    let cuts = cut(&all, res, Touches::Decided, &touch_at, budget, stop)?;
     let groups = pieces(&all, &cuts, res.zone().mm());
     let edges = edges_of(&groups);
     let bridges = bridges(&edges);
@@ -161,17 +171,31 @@ pub fn find_profiles(
             faces: edge.faces.clone(),
         });
     }
-    let loops = trace(&kept, Touches::Decided)?;
+    let near = SAMPLED_NEAR * tol;
+    let exact = |k: &Kept, at_end: bool| {
+        let u = if at_end { k.to.at } else { k.from.at };
+        if !cuts.touched.iter().any(|&t| dist(t, u) <= near) {
+            return None;
+        }
+        k.faces
+            .a
+            .iter()
+            .find_map(|&f| chord_heading(origins.get(f)?, u, at_end))
+    };
+    let loops = trace(&kept, Touches::Decided, &exact)?;
     let through = two_exits(&kept);
-    let built = regions(&loops, &through, Unplaced::Drop, Touches::Decided, res)?;
-    let general = origins.iter().any(|o| matches!(o, Origin::Chord { .. }));
+    let zone = res.zone().mm();
+    let built = regions(
+        &loops,
+        &through,
+        Unplaced::Drop,
+        Touches::Decided,
+        res,
+        &|segs, faces| exact_loop(segs, faces, &origins, zone),
+    )?;
     let mut profiles: Vec<Profile> = Vec::with_capacity(built.len());
     for b in built {
-        let region = if general {
-            exact_region(&b.region, &b.outer_faces.a, &b.hole_faces, &origins, res)?
-        } else {
-            b.region
-        };
+        let region = b.region;
         let of = |faces: &[usize]| {
             sorted(
                 faces
@@ -195,7 +219,85 @@ pub fn find_profiles(
     Ok(Profiles {
         profiles,
         joins: joined.joins,
+        basis: (!cuts.touched.is_empty()).then_some(Basis::Sampled {
+            owed: Owed::ChordTouch,
+        }),
     })
+}
+
+/// Samples of the curve between a chord's ends that [`chord_crossing_from_sampling`] looks
+/// at (the pin's `CHORD_SIDE_SAMPLES`, sketch `profiles.rs`).
+const CHORD_SIDE_SAMPLES: usize = 16;
+
+/// Whether `chord`, an atom of a chord of an ellipse arc or a cubic, crosses `other`, an
+/// atom of an input line, arc or circle, only because it is straight: one end of the chord
+/// lies on `other`'s carrier (within `tol`), the other end lies off it, and the curve between
+/// the two ends never gets more than `tol` to the far side. The chord then cuts across a
+/// bulge of `other` the curve only touches (a cubic tangent to an arc where both end). Gives
+/// the chord's end on `other`: a crossing there is the touch, one further along the chord is
+/// sampling. The pin's `chord_crossing_from_sampling` (sketch `profiles.rs`), on the exact
+/// chord parameters where the pin finds them by the closest point; uncertified between the
+/// samples ([`Owed::ChordTouch`]).
+fn chord_crossing_from_sampling(
+    chord: &Atom,
+    other: &Atom,
+    origins: &[Origin],
+    tol: f64,
+) -> Option<Point2> {
+    let Some(&Origin::Chord { seg, s0, s1, .. }) = origins.get(chord.index()) else {
+        return None;
+    };
+    if !matches!(origins.get(other.index()), Some(Origin::Plain(_))) {
+        return None;
+    }
+    let (a, b) = chord.ends();
+    let (sa, sb) = (other.side_of(a), other.side_of(b));
+    let (on, s_off, t0, t1) = match (sa.abs() <= tol, sb.abs() <= tol) {
+        (true, false) => (a, sb, s0, s1),
+        (false, true) => (b, sa, s1, s0),
+        _ => return None,
+    };
+    if !s_off.is_finite() {
+        return None;
+    }
+    (1..CHORD_SIDE_SAMPLES)
+        .all(|n| {
+            let t = t0 + (t1 - t0) * n as f64 / CHORD_SIDE_SAMPLES as f64;
+            let s = other.side_of(at(&seg, t));
+            s.is_finite() && s * s_off.signum() >= -tol
+        })
+        .then_some(on)
+}
+
+/// The heading (tangent angle, signed curvature, as the arrangement's `heading`) of the
+/// curve a chord stands for, leaving its end at `u` along the chord (`at_end` false) or
+/// arriving there (`at_end` true): at a sampled touch the chord cuts across the curve it
+/// touches, and the curve's own tangent and bend decide which side it lies on. The bend is
+/// a central difference of the derivative (sampled, [`Owed::ChordTouch`]). `None` when `o`
+/// is not a chord.
+fn chord_heading(o: &Origin, u: Point2, at_end: bool) -> Option<(f64, f64)> {
+    let &Origin::Chord { seg, s0, s1, .. } = o else {
+        return None;
+    };
+    let (su, so) = if dist(at(&seg, s0), u) <= dist(at(&seg, s1), u) {
+        (s0, s1)
+    } else {
+        (s1, s0)
+    };
+    // Travel runs with the parameter when it leaves `u` toward `so`, or arrives from it.
+    let forward = (so > su) != at_end;
+    let sign = if forward { 1.0 } else { -1.0 };
+    let d = seg.derivative_at(su);
+    let h = 1e-6;
+    let (lo, hi) = ((su - h).max(0.0), (su + h).min(1.0));
+    let (dl, dh) = (seg.derivative_at(lo), seg.derivative_at(hi));
+    let dd = Vec2::new((dh.x - dl.x) / (hi - lo), (dh.y - dl.y) / (hi - lo));
+    let len = d.length();
+    if len.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) || !len.is_finite() {
+        return None;
+    }
+    let bend = (d.x * dd.y - d.y * dd.x) / (len * len * len);
+    Some((scx_num::fmath::atan2(sign * d.y, sign * d.x), sign * bend))
 }
 
 /// Chords a cubic is drawn with while the arrangement is cut, as the pin samples a span
@@ -281,33 +383,10 @@ enum Item {
     Run(Run),
 }
 
-/// The region `region`, traced over chords, with each run of chords put back as the exact
-/// ellipse arc or cubic between where it meets its neighbours (the pin's "sample, cut,
-/// restore exact": `restore_exact`, `refine_crossing`, `exact_between`), checked again by
-/// [`Region::new`].
-fn exact_region(
-    region: &Region,
-    outer_faces: &[usize],
-    hole_faces: &[Pair<Vec<usize>>],
-    origins: &[Origin],
-    res: Resolution,
-) -> Result<Region, RegionBooleanError> {
-    let zone = res.zone().mm();
-    let outer = exact_loop(region.outer().segments(), outer_faces, origins, zone);
-    let holes = region
-        .holes()
-        .iter()
-        .enumerate()
-        .map(|(i, h)| {
-            let faces = hole_faces.get(i).map_or(&[][..], |f| f.a.as_slice());
-            exact_loop(h.segments(), faces, origins, zone)
-        })
-        .collect();
-    Region::new(outer, holes, res).map_err(pinched_or_undecided)
-}
-
-/// One traced loop with its chords put back as exact curves; `faces` are the flat pieces
-/// on it.
+/// One traced loop with each run of its chords put back as the exact ellipse arc or cubic
+/// between where it meets its neighbours (the pin's "sample, cut, restore exact":
+/// `restore_exact`, `refine_crossing`, `exact_between`); `faces` are the flat pieces on it.
+/// [`Region::new`] checks the result.
 fn exact_loop(segs: &[Segment], faces: &[usize], origins: &[Origin], zone: f64) -> Vec<Segment> {
     let chords: Vec<Origin> = faces
         .iter()

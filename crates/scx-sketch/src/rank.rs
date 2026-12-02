@@ -366,7 +366,7 @@ fn jacobian(
                 cause,
             })?;
         let lc = c.gather(|v| col.get(v.index()).copied().flatten(), None);
-        for d in lin.d.iter().take(lin.len) {
+        for (_, d) in lin.rows() {
             let mut row = vec![0.0; n];
             for (a, ca) in lc.iter().enumerate() {
                 if let (Some(ca), Some(da)) = (ca, d.get(a))
