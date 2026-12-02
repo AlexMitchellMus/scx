@@ -367,6 +367,7 @@ pub(crate) fn corner(
             sides: SidesFrom::Rib,
             contacts: vec![contact],
             seams: Vec::new(),
+            pole: false,
         }],
         points: vec![
             (fv0, vec![rc.side, re.side]),
