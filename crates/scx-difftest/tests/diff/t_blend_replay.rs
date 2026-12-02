@@ -2853,6 +2853,131 @@ fn box_diff_cyl(cs: &mut Vec<Case>) {
     }
 }
 
+/// #24283's `17346` corpus cases (the pin records their blends' operands as built steps, so
+/// `t_fillets` cannot replay them): a round larger than the corner cylinder it runs past, built
+/// here from scx's own block and boolean, judged against each case's closed-form volume.
+fn tight_corners(cs: &mut Vec<Case>) {
+    let f = "fillets/17346";
+    // the 40 x 20 x 20 block with the 20 x 10 x 10 pocket open at its front and top, its two
+    // vertical corners rounded 2, then the floor's tangent chain rounded `big`
+    for (big, v) in [(4.0, 14_139.952_832_593_157), (5.0, 14_204.941_040_741_447)] {
+        case(
+            cs,
+            format!("{f}-pocket-floor-round-r{big}-over-r2-corners"),
+            move || {
+                go(|| {
+                    let b = minus(
+                        &bx([0.0; 3], [40.0, 20.0, 20.0]),
+                        &bx([10.0, -1.0, 10.0], [20.0, 11.0, 11.0]),
+                    );
+                    let d = 1.0 / 2f64.sqrt();
+                    let arc =
+                        |x: f64, s: f64| [x + s * 2.0 * (1.0 - d), 10.0 - 2.0 * (1.0 - d), 10.0];
+                    Ok(steps(
+                        &b,
+                        &[
+                            Step::Round(vec![[10.0, 10.0, 15.0], [30.0, 10.0, 15.0]], 2.0),
+                            Step::RoundNear(
+                                vec![
+                                    [20.0, 10.0, 10.0],
+                                    [30.0, 4.0, 10.0],
+                                    arc(30.0, -1.0),
+                                    arc(10.0, 1.0),
+                                    [10.0, 4.0, 10.0],
+                                ],
+                                big,
+                            ),
+                        ],
+                        &Want::Volume(v, 1e-9),
+                    ))
+                })
+            },
+        );
+    }
+    // its convex dual: the block's four vertical edges rounded 2, then its whole top loop 5
+    case(
+        cs,
+        format!("{f}-convex-box-top-round-r5-over-r2-corners"),
+        || {
+            go(|| {
+                let b = bx([0.0; 3], [40.0, 20.0, 20.0]);
+                let c = 2.0 * (1.0 - 1.0 / 2f64.sqrt());
+                Ok(steps(
+                    &b,
+                    &[
+                        Step::Round(
+                            vec![
+                                [40.0, 20.0, 10.0],
+                                [0.0, 20.0, 10.0],
+                                [0.0, 0.0, 10.0],
+                                [40.0, 0.0, 10.0],
+                            ],
+                            2.0,
+                        ),
+                        Step::RoundNear(
+                            vec![
+                                [0.0, 10.0, 20.0],
+                                [c, c, 20.0],
+                                [20.0, 0.0, 20.0],
+                                [40.0 - c, c, 20.0],
+                                [40.0, 10.0, 20.0],
+                                [40.0 - c, 20.0 - c, 20.0],
+                                [20.0, 20.0, 20.0],
+                                [c, 20.0 - c, 20.0],
+                            ],
+                            5.0,
+                        ),
+                    ],
+                    &Want::Volume(15_341.179_788_058_147, 1e-9),
+                ))
+            })
+        },
+    );
+}
+
+/// #24585's design (`fuzz_seed_73_boolean_join`, step 6): the prism of a 45 x 25 rectangle and
+/// the arc through (-10, 12.5) on its side x = 0, 27.5 tall; its back face meets the arc at a
+/// shallow kink (12.7 degrees). The arc side's back edge and the back face's foot are rounded
+/// 3, the two rounds meeting at the corner (0, 25, 0) with the arc's foot sharp. Truth: the
+/// prism less the union of the two rounds' cut-offs, slice by slice a closed form in
+/// circle-segment primitives (the foot round's strip above y = 22 + sqrt(9 - (3 - z)^2) running
+/// on to the arc, and the kink round's circle about (0.3558, 22) beyond the mitre
+/// x = z - 3 + 0.3558), integrated over z by Gauss-Legendre in z = 3 - 3 cos t, split where the
+/// mitre leaves the kink round (100 and 200 nodes agree to the last digit). The foot round's cut
+/// on the arc is marched (Sampled), 8e-10 off.
+const SEED_73_FILLET: f64 = 35_972.084_978_098_23;
+
+fn shallow_kink_corner(cs: &mut Vec<Case>) {
+    case(
+        cs,
+        "boolean_regression_tests.rs::fuzz_seed_73_boolean_join_builds#fillet",
+        || {
+            go(|| {
+                let doc = Document::default();
+                let p = |x: f64, y: f64| Point2::new(x, y);
+                let segs = vec![
+                    Segment::line(p(0.0, 0.0), p(45.0, 0.0)),
+                    Segment::line(p(45.0, 0.0), p(45.0, 25.0)),
+                    Segment::line(p(45.0, 25.0), p(0.0, 25.0)),
+                    Segment::arc(p(2.8125, 12.5), p(0.0, 25.0), p(0.0, 0.0), Sense::Forward),
+                ];
+                let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+                let b =
+                    scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(27.5)), &doc)
+                        .unwrap()
+                        .body;
+                let es = edges_at(&b, &[[0.0, 25.0, 13.75], [22.5, 25.0, 0.0]])?;
+                Ok(blend(
+                    &b,
+                    &[round(&es, 3.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(SEED_73_FILLET, 1e-9),
+                ))
+            })
+        },
+    );
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cs = Vec::new();
     blend_rs(&mut cs);
@@ -2872,6 +2997,8 @@ fn all_cases() -> Vec<Case> {
     ends_and_joins(&mut cs);
     plate_arc_end(&mut cs);
     box_diff_cyl(&mut cs);
+    tight_corners(&mut cs);
+    shallow_kink_corner(&mut cs);
     cs.sort_by(|a, b| a.id.cmp(&b.id));
     cs
 }

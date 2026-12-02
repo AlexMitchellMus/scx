@@ -5,7 +5,7 @@
 //!   (normal, build or dev) only on libraries listed above it and on the external crates
 //!   `layers.txt` `[external]` names (none today). The differential-test crates may
 //!   depend on any library, alone on the pinned solidcore (`solidcore`, `solidcore-record`,
-//!   `solidcore-convert`, `solidcore-step`) and on the `[difftest-external]` crates as
+//!   `solidcore-convert`, `solidcore-step`, `solidcore-ops`, `cad-values`) and on the `[difftest-external]` crates as
 //!   dev-dependencies only; tool crates depend on no
 //!   workspace crate. The test-kit crates (`[testkit]`) may depend on any library, are
 //!   depended on only as a dev-dependency (by a library, difftest or bench crate), and say
@@ -206,13 +206,15 @@ fn bench(root: &Path) -> Result<String, String> {
 /// The crates the differential and bench crates may (alone) depend on: the pinned
 /// solidcore, its record crate (the Part 21 reader `scx-p21` is compared with), and its
 /// conversion and STEP reader (the healer count over STEP files, `examples/heal_count`), and
-/// its application operations (the step-7 difftest `t_slice7` sets them beside scx's entries).
+/// its application operations (the step-7 difftest `t_slice7` sets them beside scx's entries),
+/// and its kernel-neutral values (`cad-values`), which its record types re-export.
 const PINNED: &[&str] = &[
     "solidcore",
     "solidcore-record",
     "solidcore-convert",
     "solidcore-step",
     "solidcore-ops",
+    "cad-values",
 ];
 
 /// The difftest crates that build without the pin (80 QK14): they read the pin's recorded

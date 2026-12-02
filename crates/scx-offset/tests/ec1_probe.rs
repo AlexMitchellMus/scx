@@ -182,15 +182,20 @@ fn cone_of(f: &Frame, r0: f64, r1: f64, h: f64) -> Brep {
 }
 
 /// A cone frustum (radius 10 to 4, height 10) and a short round tool whose side overlaps the
-/// cone's seam line by 1e-5: every operation is refused by name.
+/// cone's seam line by 1e-5, the default zone: the overlap is within the coincidence, so the
+/// walls touch at the tool's foot (PF31's parallel walls) and each operation is exact: the
+/// cut leaves the cone, the join adds the tool, the common part is empty.
 #[test]
-fn cone_seam_overlapped_by_a_round_tool_is_refused() {
+fn cone_seam_touched_by_a_round_tool_within_the_zone() {
     let cone = cone_of(&at([0.0; 3]), 10.0, 4.0, 10.0);
-    close(vol(&cone), PI * 10.0 / 3.0 * (100.0 + 40.0 + 16.0), 1e-12);
+    let v_cone = PI * 10.0 / 3.0 * (100.0 + 40.0 + 16.0);
+    close(vol(&cone), v_cone, 1e-12);
     let tool = cyl([5.2 + 2.0 - 1e-5, 0.0, 8.0], 2.0, 2.0);
-    for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Union] {
-        refused(&run(&cone, &tool, op), "TouchSpread");
-    }
+    let v_tool = PI * 4.0 * 2.0;
+    truth(&run(&cone, &tool, BooleanOp::Subtract), v_cone, 1e-9);
+    truth(&run(&cone, &tool, BooleanOp::Union), v_cone + v_tool, 1e-9);
+    let common = run(&cone, &tool, BooleanOp::Intersect).expect("the common part is answered");
+    assert!(is_empty(&common), "common part: {}", verdict(&common));
 }
 
 /// A rectangle touching the axis, turned three quarters of a turn: a block joined flush on

@@ -6733,6 +6733,84 @@ Every case of every corpus, as its own process with mass properties on (case-cos
 
 Open: 17167's remaining curve work is `hull::piece` blossoms and was not re-profiled. Why `Net::transposed` is called so often in the crease fillet (about 13% of that case) was not looked at.
 
+## PF32 as built (12-02)
+
+Builder PF32, branch `pf32`. Task: the rim-round cost that PF21 measured for #23496 (e2) grows about n^2.3 over a rim's edges. At 1704 edges, `leave::candidates` was 34% and the general intersector's implicit forms were 21%. The pin's fix for #23496 is a box prune of the pairs it tests; this is the same shape for scx's closed-form runs.
+
+**What was built (scx-blend; one helper in scx-brep).**
+- **A face's edges, listed once (`closed::Rims`).** Each closed-form run read its support face's boundary-edge candidates afresh, and so did each of its chords. A rim of n edges rounds every one on the same cap, so that was n lists of n edges, each with an implicit form built per candidate. Now `plan_body` keeps one `Rims` for the body. It lists each face's candidates once (`leave::candidates_of`, lazily, under a `OnceLock` per face) and shares them across all the chains planned on it. Each run passes over its own edge in the shared list. `trace`, `trace_across_seams` and `trace_past` make their own `Rims`, so their signatures are unchanged.
+- **A box tree over the surfaces across (`Rim::near`).** On a face of more than `FEW_EDGES` (16) edges, the surfaces across get a `BoxTree<Extent3d>`, each surface boxed over its padded uv box (the same `se` that `crossings` passes to `intersect_curve`). A rail is cut only with the surfaces whose box comes within `FAR_ZONES` (16) zones of the rail's box over its reach. `intersect_curve` returns only hits inside the surface over `se`, so a surface boxed farther away than that has no hit, and dropping it changes nothing. A surface without a box (no uv box, or a box that cannot be enclosed) is always cut. If the rail has no box, or any face across has no box, every edge is cut. Below 16 edges the tree costs more than it saves (the `leave` tests rose 1.5% with it on every face), so a face of few edges cuts every one, unboxed, in face order as before.
+- **Implicit forms made where they are read.** `leave::Across::Form(Implicit)` became `Across::Analytic(&Surface)`, and `leave()` builds the forms of the candidates it reads by sign. The closed-form runs never read a form, so the shared list no longer builds n of them per run.
+- **Dedupe only where it can repeat.** `candidates_of` looks for an edge already listed only when the face uses that edge twice (two fins on it). That removes the n^2 scan of the list.
+- **`Draft::edit_face` trims the shared head and tail.** Before it sorts the old and new fin keys to find the uses removed and added, it drops the run the two lists share at each end. That gives the same removed and added uses in the same order, and an edit of a few uses of a face of many sorts only those few. This was the next n log n to n^2 term in the profile once the candidates were shared (each round's insert edits the cap face).
+
+**No result changed.**
+- The scaling series is a regular n-gon prism with its top rim rounded 0.3: n = 200, 400, 852 and 1704. Faces, class (Solid) and volume are bit-identical, main against the branch. At 1704 that is 3410 faces, V = 3.14146426150093379e5, and the closed form 3.14146418018074823e5.
+- Fillets difftest: every outcome row is identical to main's, w included. No corpus face has more than 16 edges, so the box tree never prunes there. Before the 16-edge cutoff, w fell in 141 rows and rose in none, with the same outcomes.
+- Departures, all on faces of more than 16 edges:
+  - fewer budget charges (one per candidate cut);
+  - an intersect error on a surface out of reach is no longer reached;
+  - a corrupt analytic frame across the face is refused as `Procedural` when `leave()` reads it, not when the list is made.
+
+**Cost (`instructions:u`, one pinned core, `RAYON_NUM_THREADS=1`).**
+
+Scaling series, release, the whole test process including the prism's build, main (old base) against the branch:
+
+| n | main | branch | ratio |
+|---|---|---|---|
+| 200 | 513,760,649 | 239,701,015 | 0.47 |
+| 400 | 1,697,470,760 | 512,646,919 | 0.30 |
+| 852 | 7,506,255,172 | 1,281,221,856 | 0.17 |
+| 1704 | 34,438,502,590 | 3,260,845,697 | 0.095 |
+
+Growth goes from about n^2.2 to about n^1.3. At 1704 the wall time goes from 1.97 s to 0.20 s. The profile at 1704 is now flat. Its largest terms are face accuracy (4%), the prism's own build, `corner::classify`, the inserts' rails, `vanishes_at` and the draft's fin keys.
+
+The same tree, main `50534a9b3` against the branch tip, test profile:
+
+| what | main | branch | change |
+|---|---|---|---|
+| fillets difftest (`fillets_corpus_progress`) | 3,424,097,699,093 | 3,424,164,923,045 | +0.002% (noise) |
+| scx-blend tests, 62 binaries | 4,479,664,055,610 | 4,477,620,408,610 | −0.046% |
+| scx-brep tests, 19 binaries | 25,793,571,407 | 25,781,279,547 | −0.048% |
+| `pf21_e2_long_rim` (#23496's 426-gon) | 6,086,767,898 | 4,468,331,779 | −26.6% |
+
+No other test binary moved by more than 0.3%, except three others that fell: `setback` −0.66%, `full_round` −0.39%, and `heal` −0.91% from the draft's trim. The fillets outcome table is byte-identical, w included.
+
+**Checks.**
+- fmt;
+- clippy `-p scx-blend -p scx-brep --all-targets -D warnings`;
+- nextest scx-blend and scx-brep (575 passed, 7 skipped);
+- difftest `t_fillets` (rc 0, outcomes as main);
+- xtask lint: clean for the branch's files. On main at `50534a9b3` it reports the layers rule for `scx-bench` and `scx-pin-record` depending on `cad-values` (from PM1-7), which this branch does not touch.
+
+No Sampled code, no Owed, no tolerance raised. No pin function was ported, so the ledger is unchanged.
+
+**Open.**
+1. The remaining growth of about n^1.3 is outside the leave path: face accuracy, corner classification, the inserts and the draft's fin keys over a cap of n uses.
+2. `FEW_EDGES` and `FAR_ZONES` were set from the `leave` tests and the scaling series. The boxes are already over the padded `se`, so the margin is slack: a smaller `FAR_ZONES` would prune a little more, and a larger one only less.
+## PF67 as built (12-02)
+
+Builder PF67, branch `pf67` (on main 75977547d). Scope: two pin blend-corner fixes, #24585 (bcec76fed9) and #24283 (8d496a60bb), read at pin 5e7018e9bd (their files are the same as at d0ca331962). Tests and docs only: no kernel code changed.
+
+**#24585: scx already right.** The pin's fix is in SMLib's rail-rail solve (`calc_rail_int_rail_with_solvers`, `second_order_rail_guess`): where a side face kinks shallowly the two rails cross twice, and the midpoint guess found the far crossing. scx has no guessed solve at this corner. Its route is the closed-form turn mitre (`Turn(Mitre)`, row `BL64a`): the two r 3 cylinders' axes meet at (0.3558, 22, 3), so they meet in the planar mitre `x - 0.3558 = z - 3`. The deeper (foot) round runs on and is cut by the arc cylinder (`side_turn`, `FaceEnd::SideCut`, marched and Sampled under the existing `Owed::SideFaceTurn`). There is no second crossing to pick.
+
+Test: `t_blend_replay` case `boolean_regression_tests.rs::fuzz_seed_73_boolean_join_builds#fillet`, the step-6 fillet of `fuzz_seed_73_boolean_join` (the prism of the 45 x 25 rectangle and the arc through (-10, 12.5), 27.5 tall; the arc's back edge and the back face's foot rounded 3). The truth is a closed form per z-slice in circle-segment primitives: the prism less the union of the two rounds' cut-offs. Integrated by Gauss-Legendre in `z = 3 - 3 cos t`, split where the mitre leaves the kink round. 100 and 200 nodes agree to the last digit: 35,972.084978098. scx gives 35,972.084948 (8e-10 relative), judged at 1e-9. Each round alone also agrees: the kink round exactly; the foot round 7.7e-10 off, the same marched cut. The pin's regression test only asserts that the result builds.
+
+An earlier truth that stopped the foot round at the mitre plane gave 35,972.8215. It was wrong: past the kink round's end that leaves a flat mitre face standing, so the foot round must run on to the arc, as scx builds.
+
+**#24283: not ported; cases in, refused as on main.** The pin's `TightCorner` bridges a round of radius `R` across a tighter same-convexity corner cylinder `r < R` between two plane walls square to the base: an exact degree-(2, 2) rational patch, ellipse seams to the flanking rounds, a pole at `P` on the base, and the arc at height `R` on `Cr`. In scx the bridge link's march refuses first (`TraceError::TooTight`, the ball does not fit in `Cr`), and `plan_body` turns that into a plan refusal. Building it needs a corner spread over one edge and its two vertices, which is a plan-level change, not a `corner.rs` change:
+1. In `plan_body`, on `TooTight` for a link whose edge passes the pin's certified checks (`detect_bridge_for_solver`, `classify_tight_corners`), drop the link from the chain and record a bridge corner at its two vertices. This is a new `CornerKind` or route.
+2. Each flank ends on the plane cut through `V_i` and `P`: `plane_cut` plus `trim_rail_at`, as the turn mitre's shallower round does (`FaceEnd::Rounded`). The wall rail ends at `U_i`, the base rail at `P`.
+3. The patch is a `CornerFace`: ribs are the two seams; one `Contact` on `Cr` (the arc at `R`); `pole` at `P`, where the two base rails meet.
+4. The pin's closed-form volume (`corner_volume_delta`) is the truth.
+
+`plan.rs` is PF65's at the moment, so this is left for a sub-row (PF67b), with the three cases waiting to flip.
+
+Cases: `t_blend_replay` `fillets/17346-pocket-floor-round-r4-over-r2-corners`, `-r5-`, and `fillets/17346-convex-box-top-round-r5-over-r2-corners`. They are built from scx's own block and boolean, because the pin records the blends' operands as built steps that `t_fillets` cannot replay. Each has the pin's closed-form volume at 1e-9 (14,139.952832593157, 14,204.941040741447, 15,341.179788058147). All three are refused `trace_too_tight` today, and the count file records that. `17346-drafted-wall-near-miss-r5-over-r2-refused` is not added: scx does not draft an extrude.
+
+**Ledger.** `calc_rail_int_rail_with_solvers` stays `replaced`, with a note on #24585. `tight_corner.rs` has no rows in `pin_fn_ledger.tsv`. They are left for PF67b to add as it ports them.
+
+**Cost.** No kernel code changed, so the existing cases are unchanged. The four new cases add their own run to `t_blend_replay`: the 17346 refusals stop at the bridge's first march station, and seed 73 builds as on main.
 ## PF98 as built (12-02)
 
 **The failure.** `scx-ssi` `march::every_branch_is_on_the_truth_and_covers_it` failed on `cylinders_perpendicular` (Steinmetz pair `cylinders(1.5, 1.5, 0.0)`) with a claim of 1.18e-6 on a branch ending at a crossing node (bound 1e-6). It is not a debug/release drift: the debug run takes a shorter case list (`cfg!(debug_assertions)`) that leaves this case out, and the march's answer has the same bits under both profiles. No FMA contraction or reassociation is involved.
