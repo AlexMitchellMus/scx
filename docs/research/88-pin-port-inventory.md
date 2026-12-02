@@ -3936,6 +3936,39 @@ tests). Shared by every region Boolean and `find_profiles`.
   layout, not the grid.
 - **Open.** The loop's remaining excess over the pin: `boolean::cut` and `cert::exact_pair` (9% each before).
 
+## PT40c as built (12-02)
+
+The rest of the 2112-segment loop's excess over the pin. Profile on main 0b19b783: `boolean::cut` about 15% of the
+loop's instructions in its own code, nearly all the all-pairs box test (n^2 for n pieces). `Nodes::add` about 11%,
+`Vertices::of` 8.5% and `cert::exact_pair` 7.5% came next. The pin finds its crossing candidates through a uniform
+grid over the boxes (`profiles.rs` `Grid`), not every pair.
+
+- **Change.** `cut` takes its pairs from `near_pairs`. Past 64 atoms (`PAIR_SCAN_LIMIT`) `scx-algo`'s box tree gives
+  the pairs, asked with the pad grown by 8 ulps of the largest coordinate. Every pair kept by `Bbox::apart`'s rounding
+  is then also kept by the tree's, and each pair the tree gives is filtered by `apart` itself. The tree returns pairs
+  ascending, the order the cuts are listed in and so the vertex numbers. Up to 64 atoms, or with a box or pad not
+  finite, every pair is tested as before. `Vertices`' grid (PT40b) moves from a `BTreeMap` to a `HashMap` under the
+  fixed hash, as the pin has it. It is only looked up, and only past 64 vertices.
+- **Same results.** A temporary assertion checked that the tree's pairs equal the all-pairs list on every call, with
+  the tree used at every size. These passed with it: nextest of scx-planar, scx-sketch, scx-blend and scx-offset
+  (1121 passed), and the fillets and blend_replay progress difftests (count files unchanged). Without it,
+  scx-planar and scx-sketch pass (525) and clippy --workspace is clean.
+- **Cost** (`instructions:u`, one core, start-up subtracted, best of 3, base and branch twice each back to back):
+
+| Case | main 0b19b783 | branch | change | pin |
+|---|---|---|---|---|
+| 2112-segment loop | 276.8M | 207.7M | -25.0% | 212.4M (was 1.30x, now 0.98x) |
+| wire3d tests, whole binary | 322.4M | 252.3M | -21.7% | |
+| region_boolean tests, whole binary | 1947.3M | 1897.6M | -2.6% | |
+| profiles tests, whole binary (start-up included) | 31.57M | 31.53M | -0.1% | |
+| flat square of line wires (small) | 323.9-324.4k | 324.2-324.8k | +0.1% | |
+| bent edge crossing its neighbour (region Boolean) | 142.96M | 143.11M | +0.1% | |
+
+  The tree used at every size cost the two small cases +1.4% and +1.7%, so 64 atoms is the cutoff.
+- **Not taken.** `Nodes` (wire3d's 3-D merge grid) on the fixed-hash map took the loop to 195.0M (another -6%), but it
+  hashes three words on each of 27 probes. That cost the small square +0.6%, so it stays on `BTreeMap`. A switch at a
+  size like `Vertices`' would get the gain without the cost.
+
 ## PT7b as built (12-02)
 
 Builder PT7b, branch `pt7b`, on PT7's open Cap case
