@@ -39,6 +39,14 @@
 //! [`SsiError::Stalled`] there. One unit of the budget is charged per step tried, and the
 //! stop polled after it.
 //!
+//! The march is bounded as the pin bounds its traces, whatever the budget: a walk takes at
+//! most [`MAX_WALK_STEPS`] steps (the pin's `MAX_TRACE_POINTS`) and the march tries at most
+//! [`MAX_MARCH_TRIES`] steps over all its walks (the pin's `MAX_START_LOOP_TRACE_STEPS`);
+//! past either it is `Stalled` where it got to. A walk moved across a seam that leaves by
+//! the same seam again at once, short of a quarter step, has run into a pole on the seam
+//! (the tangent's uv velocity points out of the extent on both sides): it is `Stalled`
+//! there, as the pin's trace ends at a singular point, rather than hop from side to side.
+//!
 //! # Where an arc ends (linking by identity)
 //!
 //! Every curve of the intersection within the extents meets a seed (73 §4.4): it ends on the
@@ -149,6 +157,16 @@ const FIT: f64 = 0.125;
 
 /// A seed within this many coincidences of a step's span is on it.
 const NEAR: f64 = 4.0;
+
+/// The most steps one walk takes, as the pin's trace (`MAX_TRACE_POINTS`: upstream fails a
+/// trace on its 5000th point, "the tolerance is too small or a surface is poorly defined").
+/// A walk past it is [`SsiError::Stalled`] where it got to.
+const MAX_WALK_STEPS: usize = 5000;
+
+/// The most steps the march tries over all its walks, as the pin bounds the traces of one
+/// start-point loop together (`MAX_START_LOOP_TRACE_STEPS`, HANG-52: 95 times the most it
+/// measured over its SSI corpus). A march past it is [`SsiError::Stalled`] where it got to.
+const MAX_MARCH_TRIES: u64 = 50_000;
 
 /// The march's answer: branches and the nodes their ends name.
 pub(crate) struct Marched {
@@ -556,6 +574,8 @@ struct March<'a, 'b> {
     seams: Vec<Node>,
     budget: &'b mut Budget,
     stop: &'b Stop,
+    /// The steps tried so far, against [`MAX_MARCH_TRIES`].
+    tries: u64,
     /// The certificate's vertex terms (`certify::March::ends`), by the vertex's bits: a vertex
     /// is an end of the spans either side of it, at every depth they are split to.
     ends: std::collections::BTreeMap<[u64; 12], (f64, f64)>,
@@ -597,6 +617,7 @@ pub(crate) fn march(
         seams: Vec::new(),
         budget,
         stop,
+        tries: 0,
         ends: std::collections::BTreeMap::new(),
     };
     for s in seeds {
@@ -1288,7 +1309,12 @@ impl March<'_, '_> {
         verts.push(Self::vert(&st, &fr0, sign));
         let mut run_start = start;
         let mut steps = 0_usize;
+        // The seam the walk was last moved across, until it takes a step inside.
+        let mut crossed: Option<(usize, usize)> = None;
         loop {
+            if steps >= MAX_WALK_STEPS {
+                return Err(stalled(st.p, last_h.unwrap_or(0.0)));
+            }
             let fr = frame(&st).ok_or_else(|| stalled(st.p, last_h.unwrap_or(0.0)))?;
             let dir = fr.t * sign;
             let bound = self.bound(&fr);
@@ -1334,6 +1360,10 @@ impl March<'_, '_> {
             let (next, exit) = loop {
                 self.budget.charge(1)?;
                 self.stop.check()?;
+                self.tries += 1;
+                if self.tries > MAX_MARCH_TRIES {
+                    return Err(stalled(st.p, h));
+                }
                 if h.partial_cmp(&self.res)
                     .is_none_or(core::cmp::Ordering::is_lt)
                 {
@@ -1377,9 +1407,18 @@ impl March<'_, '_> {
             match exit {
                 None => {
                     verts.push(Self::vert(&next, &nfr, sign));
+                    crossed = None;
                 }
                 Some((k, axis)) => {
                     let seam = self.side(k).seam.get(axis).copied().unwrap_or(false);
+                    // Moved across a seam, the walk leaves by that seam again at once, short
+                    // of the least step it takes inside: the tangent's uv velocity points out
+                    // of the extent on both sides of the seam, as it does where the curve
+                    // runs into a pole on it. The march stops there, as the pin's trace ends
+                    // at a singular point, rather than hop from side to side.
+                    if seam && crossed == Some((k, axis)) && (next.p - st.p).length() < 0.25 * h {
+                        return Err(stalled(next.p, h));
+                    }
                     if seam {
                         verts.push(Self::vert(&next, &nfr, sign));
                         let n = self.seam_node(&next);
@@ -1404,6 +1443,7 @@ impl March<'_, '_> {
                         st = moved;
                         last_h = Some(h);
                         steps += 1;
+                        crossed = Some((k, axis));
                         continue;
                     }
                     // The rim: the exit must be at a seed.

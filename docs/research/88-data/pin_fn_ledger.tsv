@@ -15878,11 +15878,11 @@ solidcore::intersect::surface_intersector::p4::SurfaceIntersector::find_interior
 solidcore::intersect::surface_intersector::p4::SurfaceIntersector::do_point_intersection	solidcore	intersect/surface_intersector/p4.rs	923	8	ssi	unmapped		JUDGED	R0	in the area of PT13
 solidcore::intersect::surface_intersector::p4::SurfaceIntersector::do_law_intersection	solidcore	intersect/surface_intersector/p4.rs	947	9	ssi	unmapped		JUDGED	R0	in the area of PT13
 solidcore::intersect::surface_intersector::p4::do_law_intersection_with	solidcore	intersect/surface_intersector/p4.rs	967	187	ssi	unmapped		JUDGED	R0	in the area of PT13
-solidcore::intersect::surface_intersector::p4::trace_step	solidcore	intersect/surface_intersector/p4.rs	1157	32	ssi	unmapped		JUDGED	R0	in the area of PT13
+solidcore::intersect::surface_intersector::p4::trace_step	solidcore	intersect/surface_intersector/p4.rs	1157	32	ssi	partial	scx_ssi::general::march::March::walk	JUDGED	PT13	the start-point loop bound (HANG-52, 50000 steps over all traces) as MAX_MARCH_TRIES over the march's walks; the step itself is the march's own (predictor, corrector, analytic step bounds)
 solidcore::intersect::surface_intersector::p4::approach_certified	solidcore	intersect/surface_intersector/p4.rs	1223	77	ssi	unmapped		JUDGED	R0	in the area of PT13
 solidcore::intersect::surface_intersector::p4::span_end_bits	solidcore	intersect/surface_intersector/p4.rs	1303	23	ssi	unmapped		JUDGED	R0	in the area of PT13
 solidcore::intersect::surface_intersector::p4::trace_test	solidcore	intersect/surface_intersector/p4.rs	1328	11	ssi	unmapped		JUDGED	R0	in the area of PT13
-solidcore::intersect::surface_intersector::p4::trace_curve_with	solidcore	intersect/surface_intersector/p4.rs	1347	340	ssi	unmapped		JUDGED	R0	in the area of PT13
+solidcore::intersect::surface_intersector::p4::trace_curve_with	solidcore	intersect/surface_intersector/p4.rs	1347	340	ssi	partial	scx_ssi::general::march::March::walk	JUDGED	PT13	the trace bound (MAX_TRACE_POINTS, 5000) as MAX_WALK_STEPS, and the end at a singular point as the stop at a pole on a seam; the walk, seeds and ends are the march's own (research 73 §4.5)
 solidcore::intersect::surface_intersector::p4::note_lone_start_on_found_curve	solidcore	intersect/surface_intersector/p4.rs	1693	6	ssi	unmapped		JUDGED	R0	in the area of PT13
 solidcore::intersect::surface_intersector::p4::stop_at_found_curve_end	solidcore	intersect/surface_intersector/p4.rs	1711	94	ssi	unmapped		JUDGED	R0	in the area of PT13
 solidcore::intersect::surface_intersector::p4::do_point_intersection_with	solidcore	intersect/surface_intersector/p4.rs	1814	8	ssi	unmapped		JUDGED	R0	in the area of PT13
