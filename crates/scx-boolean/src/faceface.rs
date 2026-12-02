@@ -56,7 +56,6 @@ use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
@@ -1514,13 +1513,14 @@ fn worse(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     }
 }
 
-/// A loose branch as the pin's intersector would emit it: refitted to cubic spans (the pin
-/// marches Hermite cubics, so its curves have few spans where the certified march's chords,
-/// at a sag within half the bar, have thousands), each of the curve and its two pcurves within
-/// a quarter of the bar of the branch's own, through the same ends on the same parameter, and
-/// then judged as a whole by the pin's span test ([`sampled_deviation`]). `None` where a fit
-/// does not come within its aim ([`scx_nurbs::fit::MAX_CONTROL_POINTS`] reached included) or the test fails:
-/// the branch is then refused as before.
+/// A loose branch as the pin's intersector would emit it: re-approximated by Hermite cubic
+/// spans (the pin marches Hermite cubics, so its curves have few spans where the certified
+/// march's chords, at a sag within half the bar, have thousands), each span of the curve and
+/// its two pcurves within a quarter of the bar of the branch's own at the sampled points, on
+/// the same parameter and through the same ends, and then judged as a whole by the pin's
+/// span test ([`sampled_deviation`]). `None` where the spans do not come within their aim
+/// ([`MAX_HERMITE_SPANS`] reached, or a span that cannot be halved) or the test fails: the
+/// branch is then refused as before.
 pub(crate) fn refit(
     curve: &NurbsCurve<3>,
     pcurves: &[Curve2; 2],
@@ -1550,32 +1550,31 @@ fn refit_within(
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], f64)>, SsiError> {
     let aim = tol * REFIT_SHARE;
-    let Some(c3) = fitted(curve, aim, budget, stop)? else {
+    let [Curve2::Nurbs(na), Curve2::Nurbs(nb)] = pcurves else {
         return Ok(None);
     };
-    let mut out: [Option<Curve2>; 2] = [None, None];
-    for (o, p) in out.iter_mut().zip(pcurves) {
-        let Curve2::Nurbs(n) = p else {
-            return Ok(None);
-        };
-        // The uv aim: the 3D aim over the most the curve moves in space per unit of uv along
-        // the branch (sampled; the test after judges the result in space).
-        let Some(rate) = space_per_uv(curve, n) else {
-            return Ok(None);
-        };
-        let Some(f) = fitted(n, aim / rate, budget, stop)? else {
-            return Ok(None);
-        };
-        *o = Some(Curve2::Nurbs(Arc::new(f)));
-    }
-    let [Some(pa), Some(pb)] = out else {
+    let uv: [&NurbsCurve<2>; 2] = [na, nb];
+    // The uv aims: the 3D aim over the most the curve moves in space per unit of uv along
+    // the branch (sampled; the test after judges the result in space).
+    let (Some(ra), Some(rb)) = (space_per_uv(curve, na), space_per_uv(curve, nb)) else {
         return Ok(None);
     };
-    let pcurves = [pa, pb];
+    let Some(spans) = hermite_spans(curve, uv, [aim, aim / ra, aim / rb], budget, stop)? else {
+        return Ok(None);
+    };
+    let (Some(c3), Some(pa), Some(pb)) = (
+        chain(&spans, |s| s.space),
+        chain(&spans, |s| s.uv.0),
+        chain(&spans, |s| s.uv.1),
+    ) else {
+        return Ok(None);
+    };
+    let pcurves = [pa, pb].map(|p| Curve2::Nurbs(Arc::new(p)));
     Ok(sampled_deviation(&c3, &pcurves, surfaces, tol).map(|dev| (c3, pcurves, dev)))
 }
 
-/// The share of the bar each refitted curve may stray from the branch's own ([`refit`]).
+/// The share of the bar each re-approximated curve may stray from the branch's own
+/// ([`refit`]).
 const REFIT_SHARE: f64 = 0.25;
 
 /// The share of the call's remaining budget a refit may spend, as its divisor ([`refit`]).
@@ -1584,26 +1583,194 @@ const REFIT_BUDGET_SHARE: u64 = 4;
 /// How many points of the branch [`space_per_uv`] samples.
 const RATE_SAMPLES: u32 = 64;
 
-/// `source` as a cubic within `aim` of it on its own parameter ([`fit_within`]); `None` where
-/// the search ends short of the aim.
-fn fitted<const D: usize>(
-    source: &NurbsCurve<D>,
-    aim: f64,
+/// The most Hermite spans a refit makes: [`scx_nurbs::fit::MAX_CONTROL_POINTS`] control
+/// points of the chain.
+const MAX_HERMITE_SPANS: usize = scx_nurbs::fit::MAX_CONTROL_POINTS / 3;
+
+/// One end of a Hermite span: the point and the first derivative of the curve and of each
+/// pcurve at a parameter.
+#[derive(Clone, Copy)]
+struct Jet<const D: usize> {
+    at: [f64; D],
+    d1: [f64; D],
+}
+
+/// A span's end on the curve and its two pcurves.
+#[derive(Clone, Copy)]
+struct Ends3 {
+    t: f64,
+    space: Jet<3>,
+    uv: (Jet<2>, Jet<2>),
+}
+
+/// A Hermite span's Bezier points on the curve and its two pcurves, over `[from, to]`.
+#[derive(Clone, Copy)]
+struct Span3 {
+    from: f64,
+    to: f64,
+    space: [[f64; 3]; 4],
+    uv: ([[f64; 2]; 4], [[f64; 2]; 4]),
+}
+
+/// The jet of `c` at `t`, on the side `side` picks.
+fn jet<const D: usize>(c: &NurbsCurve<D>, t: f64, side: Approach) -> Option<Jet<D>> {
+    let [at, d1] = c.derivs::<2>(t, side).ok()?;
+    Some(Jet { at, d1 })
+}
+
+/// The ends at `t`, each curve on the side `side` picks.
+fn ends_at(
+    curve: &NurbsCurve<3>,
+    uv: [&NurbsCurve<2>; 2],
+    t: f64,
+    side: Approach,
+) -> Option<Ends3> {
+    let [a, b] = uv;
+    Some(Ends3 {
+        t,
+        space: jet(curve, t, side)?,
+        uv: (jet(a, t, side)?, jet(b, t, side)?),
+    })
+}
+
+/// The cubic Hermite span from `a` to `b` over a parameter step `h`, as Bezier points.
+fn hermite<const D: usize>(a: &Jet<D>, b: &Jet<D>, h: f64) -> [[f64; D]; 4] {
+    let off = |p: [f64; D], d: [f64; D], k: f64| {
+        let mut o = p;
+        for (x, v) in o.iter_mut().zip(d) {
+            *x += v * k;
+        }
+        o
+    };
+    [
+        a.at,
+        off(a.at, a.d1, h / 3.0),
+        off(b.at, b.d1, -h / 3.0),
+        b.at,
+    ]
+}
+
+/// The cubic Bezier `p` at `s` in `[0, 1]`.
+fn bezier3<const D: usize>(p: &[[f64; D]; 4], s: f64) -> [f64; D] {
+    let r = 1.0 - s;
+    let w = [r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s];
+    let mut out = [0.0; D];
+    for (q, wi) in p.iter().zip(w) {
+        for (o, x) in out.iter_mut().zip(q) {
+            *o += wi * x;
+        }
+    }
+    out
+}
+
+/// The distance of two points of `D` coordinates.
+fn gap<const D: usize>(a: &[f64; D], b: &[f64; D]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y) * (x - y))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// The pin's `ApproximateCurve` with its parameterisation matched, on the curve and its two
+/// pcurves together: each span from one parameter to the next a Hermite cubic through the
+/// three curves' points and first derivatives at its ends, halved at its middle parameter
+/// until each of the three is within its aim (`aims`: space, then each uv) of its source at
+/// [`SPAN_SAMPLES`] points of the span (`sm_TestSpanAccuracy`). The spans in order; `None`
+/// where more than [`MAX_HERMITE_SPANS`] are needed or a failing span's middle is not inside
+/// it, or the refit's budget share runs out. The pin passes a span shorter than `1/1500` of
+/// the interval untested; here every span is tested, and the span count and budget bound
+/// the work instead (sweeps 4683's branch needs far shorter spans where a pcurve turns).
+fn hermite_spans(
+    curve: &NurbsCurve<3>,
+    uv: [&NurbsCurve<2>; 2],
+    aims: [f64; 3],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<NurbsCurve<D>>, SsiError> {
-    let want = FitAim {
-        within: aim,
-        degree: 3,
-        start: None,
-        end: None,
+) -> Result<Option<Vec<Span3>>, SsiError> {
+    let [aim3, aim_a, aim_b] = aims;
+    let [ua, ub] = uv;
+    let d = curve.domain();
+    let (lo, hi) = (d.min(), d.max());
+    let Some(mut last) = ends_at(curve, uv, lo, Approach::Above) else {
+        return Ok(None);
     };
-    match fit_within(source, &want, budget, stop) {
-        Ok(f) if f.ended == Ended::Within => Ok(Some(f.curve)),
-        Err(FitError::Stopped(_)) => Err(SsiError::Stopped),
-        // Short of the aim, out of the refit's budget, or a fit refused: not refitted.
-        Ok(_) | Err(_) => Ok(None),
+    let Some(end) = ends_at(curve, uv, hi, Approach::Below) else {
+        return Ok(None);
+    };
+    // The span ends still ahead, the nearest last (the pin's stack).
+    let mut ahead = vec![end];
+    let mut out = Vec::new();
+    while let Some(&next) = ahead.last() {
+        stop.check().map_err(|_| SsiError::Stopped)?;
+        // Out of the refit's share: not refitted (the call keeps the rest).
+        if budget.charge(1).is_err() {
+            return Ok(None);
+        }
+        let h = next.t - last.t;
+        let span = Span3 {
+            from: last.t,
+            to: next.t,
+            space: hermite(&last.space, &next.space, h),
+            uv: (
+                hermite(&last.uv.0, &next.uv.0, h),
+                hermite(&last.uv.1, &next.uv.1, h),
+            ),
+        };
+        let mut within = true;
+        for i in 1..=SPAN_SAMPLES {
+            let s = f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            let t = last.t + h * s;
+            let (Ok(p), Ok(qa), Ok(qb)) = (
+                curve.point(t, Approach::Above),
+                ua.point(t, Approach::Above),
+                ub.point(t, Approach::Above),
+            ) else {
+                return Ok(None);
+            };
+            if !(gap(&bezier3(&span.space, s), &p) <= aim3
+                && gap(&bezier3(&span.uv.0, s), &qa) <= aim_a
+                && gap(&bezier3(&span.uv.1, s), &qb) <= aim_b)
+            {
+                within = false;
+                break;
+            }
+        }
+        if within {
+            out.push(span);
+            last = next;
+            ahead.pop();
+            continue;
+        }
+        let mid = last.t + h / 2.0;
+        if out.len() + ahead.len() >= MAX_HERMITE_SPANS || mid <= last.t || mid >= next.t {
+            return Ok(None);
+        }
+        let Some(m) = ends_at(curve, uv, mid, Approach::Above) else {
+            return Ok(None);
+        };
+        ahead.push(m);
     }
+    Ok(Some(out))
+}
+
+/// The C1 cubic through the spans' Bezier points that `pick` takes, each span between its
+/// own two knots (each inner break a triple knot), on the branch's parameter.
+fn chain<const D: usize>(
+    spans: &[Span3],
+    pick: impl Fn(&Span3) -> [[f64; D]; 4],
+) -> Option<NurbsCurve<D>> {
+    let (first, rest) = spans.split_first()?;
+    let mut knots = vec![first.from; 4];
+    let mut points = pick(first).to_vec();
+    for s in rest {
+        knots.extend([s.from; 3]);
+        points.extend(pick(s).into_iter().skip(1));
+    }
+    let last = rest.last().unwrap_or(first);
+    knots.extend([last.to; 4]);
+    let kv = KnotVector::new(3, knots).ok()?;
+    NurbsCurve::new(kv, points, None).ok()
 }
 
 /// The most `curve` moves in space per unit `pcurve` moves in uv, over [`RATE_SAMPLES`] steps

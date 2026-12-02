@@ -101,9 +101,23 @@ fn a_branch_of_many_chords_is_refitted_to_few_spans_on_the_same_ends() {
 #[test]
 fn a_refit_out_of_budget_leaves_the_branch_refused() {
     let [a, b] = planes();
-    let (on, pcurves) = branch(4096, 0.0);
+    // A spike 1e-5 off both planes at the middle knot: one cubic over the ends misses it, so
+    // the refit must halve the branch, more often than its one unit of budget allows.
+    let (spike, pcurves) = branch(4096, 1e-5);
     let mut budget = Budget::new(4);
-    let got = refit(&on, &pcurves, [&a, &b], TOL, &mut budget, &Stop::new()).unwrap();
+    let got = refit(&spike, &pcurves, [&a, &b], TOL, &mut budget, &Stop::new()).unwrap();
     assert!(got.is_none());
     assert!(budget.used() <= 4);
+    // With budget to spare the refit follows the spike, and the span test then refuses it:
+    // the spike is twice the bar off each plane.
+    let got = refit(
+        &spike,
+        &pcurves,
+        [&a, &b],
+        TOL,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(got.is_none());
 }

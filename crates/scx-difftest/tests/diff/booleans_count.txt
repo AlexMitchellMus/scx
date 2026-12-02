@@ -120,7 +120,7 @@ crashes/140-join-pad-hanging-past-the-edge#6 built truth+pin pin=built
 crashes/1985-step-export-enclosure-screw-hole#6 built truth+pin pin=built
 crashes/2243-step-export-flanged-enclosure#6 built truth+pin pin=built
 crashes/2357-join-ring-of-90-cylinder-segments#270 built truth+pin pin=built
-crashes/2992-join-disk-and-36-twisted-loft-blades#111 unsupported ssi_pair pin=built
+crashes/2992-join-disk-and-36-twisted-loft-blades#111 built sampled owed=TracedSpan pin=built
 crashes/3540-cut-with-coincident-cylinder-face#6 built truth+pin pin=built
 crashes/4092-loft-ribs-rounded-pad-union-panics#6 unsupported nurbs pin=built
 crashes/4542-join-fluted-wall-on-revolved-base#6 built sampled owed=NurbsEdgeFoot pin=built
@@ -144,7 +144,7 @@ fillets/cov-fillet-turn-mitre-boss-base-r1#8 built pin pin=built
 fillets/cov-fillet-turn-mitre-pocket-floor-corners-r1#8 built pin pin=built
 fillets/cov-fillet-turn-swept-boss-base-r1#8 built pin pin=built
 fillets/cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#8 built pin pin=built
-fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6 unsupported nurbs pin=built
+fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6 unsupported ssi_pair pin=built
 fillets/report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback#6 unsupported ssi_pair pin=built
 fillets/report-round-branch-tube-under-flange-ledge#8 built pin pin=built
 fillets/report-round-branch-tube-under-flange-ledge#16 built pin pin=built
@@ -186,7 +186,7 @@ ladder/02-booleans/024-wall-halves-merged-into-a-flange#6 built truth+pin pin=bu
 ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin pin=built
 ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin pin=built
 ladder/04-spline-profiles/010-part-bezier-window#6 built sampled owed=NurbsEdgeFoot pin=built
-ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported ssi_pair pin=built
+ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported nurbs pin=built
 ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6 unsupported nurbs pin=built
 ladder/05-holes-and-taps/001-simple-through#6 built truth+pin pin=built
 ladder/05-holes-and-taps/002-simple-blind-flat#6 built truth+pin pin=built

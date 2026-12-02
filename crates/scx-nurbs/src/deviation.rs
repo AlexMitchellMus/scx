@@ -71,7 +71,7 @@ use core::fmt;
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 
-use crate::{NurbsCurve, NurbsError, bezier};
+use crate::{MAX_DEGREE, NurbsCurve, NurbsError, bezier};
 
 /// Combinations one control point of a Bezier piece is chained through, per degree, times
 /// this many `gamma` terms: each combination is a quotient of two differences (`gamma_3`),
@@ -328,17 +328,18 @@ pub fn interpolation_bound<const D: usize>(
             }
             .into());
         }
-        let k = span_at(c.knots(), p, net.rows.len(), u);
+        let k = span_at(c.knots(), p, net.len(), u);
         let row = net.point_at(k, u)?;
-        let at: Vec<f64> = if rational {
-            let (w, num) = row
-                .split_last()
-                .ok_or(defect("a homogeneous row has a weight"))?;
-            num.iter().map(|x| x / w).collect()
+        let w = if rational {
+            *row.last().ok_or(defect("a homogeneous row has a weight"))?
         } else {
-            row
+            1.0
         };
-        let diff: Vec<f64> = at.iter().zip(q).map(|(x, y)| x - y).collect();
+        let mut diff = [0.0_f64; D];
+        for ((d, x), y) in diff.iter_mut().zip(&row).zip(q) {
+            let at = if rational { x / w } else { *x };
+            *d = at - y;
+        }
         let d = norm_up(&diff).ok_or(DeviationError::BoundOverflows)?;
         largest = largest.max(d);
     }
@@ -352,7 +353,11 @@ pub fn interpolation_bound<const D: usize>(
 struct Net<'a> {
     knots: &'a [f64],
     degree: usize,
-    rows: Vec<Vec<f64>>,
+    /// The rows in order, `dim` coordinates each, in one buffer (`BO40b`: a row each was an
+    /// allocation per control point of a long source on every round of a refit).
+    coords: Vec<f64>,
+    /// The coordinates of a row: `D`, or `D + 1` with the weight.
+    dim: usize,
     /// The largest absolute coordinate of the rows, weights included.
     size: f64,
     /// The largest absolute coordinate of the affine points (before the weights).
@@ -362,74 +367,90 @@ struct Net<'a> {
 impl<'a> Net<'a> {
     fn new<const D: usize>(c: &'a NurbsCurve<D>, origin: [f64; D], homogeneous: bool) -> Self {
         let weights = c.weights();
+        let dim = if homogeneous { D + 1 } else { D };
         let mut size = 0.0_f64;
         let mut reach = 0.0_f64;
-        let mut rows = Vec::with_capacity(c.points().len());
+        let mut coords = Vec::with_capacity(c.points().len() * dim);
         for (i, p) in c.points().iter().enumerate() {
             let w = if homogeneous {
                 weights.and_then(|ws| ws.get(i)).copied().unwrap_or(1.0)
             } else {
                 1.0
             };
-            let mut row: Vec<f64> = Vec::with_capacity(D + 1);
             for (x, o) in p.iter().zip(&origin) {
                 let moved = x - o;
                 reach = reach.max(moved.abs());
                 let coord = if homogeneous { w * moved } else { moved };
                 size = size.max(coord.abs());
-                row.push(coord);
+                coords.push(coord);
             }
             if homogeneous {
                 size = size.max(w.abs());
-                row.push(w);
+                coords.push(w);
             }
-            rows.push(row);
         }
         Self {
             knots: c.knots(),
             degree: c.degree(),
-            rows,
+            coords,
+            dim,
             size,
             reach,
         }
     }
 
-    fn least_weight(&self) -> Result<f64> {
-        self.rows
-            .iter()
-            .filter_map(|r| r.last().copied())
-            .reduce(f64::min)
-            .ok_or(DeviationError::Empty)
+    /// How many rows (control points) the net holds.
+    fn len(&self) -> usize {
+        self.coords.len().checked_div(self.dim).unwrap_or(0)
     }
 
-    /// The Bezier control points of the piece over `[s, e]`, inside the span `k`.
-    fn piece(&self, k: usize, s: f64, e: f64) -> Result<Vec<Vec<f64>>> {
+    fn least_weight(&self) -> Result<f64> {
+        least_weight(&self.coords, self.dim)
+    }
+
+    /// The Bezier control points of the piece over `[s, e]`, inside the span `k`: `degree + 1`
+    /// rows of [`Net::dim`] coordinates, in one buffer.
+    fn piece(&self, k: usize, s: f64, e: f64) -> Result<Vec<f64>> {
         let p = self.degree;
-        (0..=p)
-            .map(|i| {
-                let args: Vec<f64> = (0..p).map(|j| if j < p - i { s } else { e }).collect();
-                self.blossom(k, &args)
-            })
-            .collect()
+        let mut out = Vec::with_capacity((p + 1) * self.dim);
+        let mut buf = Vec::with_capacity((p + 1) * self.dim);
+        let mut held = [0.0_f64; MAX_DEGREE];
+        let args = held
+            .get_mut(..p)
+            .ok_or(defect("a curve's degree is at most MAX_DEGREE"))?;
+        for i in 0..=p {
+            for (j, a) in args.iter_mut().enumerate() {
+                *a = if j < p - i { s } else { e };
+            }
+            self.blossom_into(k, args, &mut buf)?;
+            out.extend_from_slice(&buf);
+        }
+        Ok(out)
     }
 
     /// The curve's (homogeneous) point at `u`, inside the span `k`.
     fn point_at(&self, k: usize, u: f64) -> Result<Vec<f64>> {
-        self.blossom(k, &vec![u; self.degree])
+        let held = [u; MAX_DEGREE];
+        let args = held
+            .get(..self.degree)
+            .ok_or(defect("a curve's degree is at most MAX_DEGREE"))?;
+        let mut buf = Vec::with_capacity((self.degree + 1) * self.dim);
+        self.blossom_into(k, args, &mut buf)?;
+        Ok(buf)
     }
 
     /// The blossom of the span `k`'s local polynomial at `args` (`degree` of them, each in
-    /// the span): de Boor's recurrence with the arguments in turn.
-    fn blossom(&self, k: usize, args: &[f64]) -> Result<Vec<f64>> {
+    /// the span), written to `buf` (one row): de Boor's recurrence with the arguments in turn.
+    fn blossom_into(&self, k: usize, args: &[f64], buf: &mut Vec<f64>) -> Result<()> {
         let p = self.degree;
+        let dim = self.dim;
         let first = k.checked_sub(p).ok_or(defect(
             "a span of a curve has its degree of points before it",
         ))?;
         let rows = self
-            .rows
-            .get(first..=k)
+            .coords
+            .get(first * dim..(k + 1) * dim)
             .ok_or(defect("a span's points are inside the net"))?;
-        let dim = rows.first().map_or(0, Vec::len);
         let knot = |i: usize| {
             self.knots
                 .get(i)
@@ -440,11 +461,9 @@ impl<'a> Net<'a> {
         // rows `t` and `t + 1`, which this level has not touched yet. The same products in the
         // same order as a fresh row per level, without the allocations (`BO40a`: they were
         // most of a long refit's cost).
-        let mut buf: Vec<f64> = rows.iter().flatten().copied().collect();
-        if buf.len() != rows.len() * dim {
-            return Err(defect("a net's rows have one length"));
-        }
-        let mut live = rows.len();
+        buf.clear();
+        buf.extend_from_slice(rows);
+        let mut live = p + 1;
         for (r, &x) in (1..).zip(args) {
             live = live.saturating_sub(1);
             for t in 0..live {
@@ -468,7 +487,7 @@ impl<'a> Net<'a> {
             return Err(defect("the recurrence leaves a point"));
         }
         buf.truncate(dim);
-        Ok(buf)
+        Ok(())
     }
 }
 
@@ -567,8 +586,11 @@ fn polynomial_spans<const D: usize>(
         let pa = raised::<D>(a.piece(ka, from, to)?, q)?;
         let pb = raised::<D>(b.piece(kb, from, to)?, q)?;
         let mut gap = 0.0_f64;
-        for (x, y) in pa.iter().zip(&pb) {
-            let diff: Vec<f64> = x.iter().zip(y).map(|(u, v)| u - v).collect();
+        for (x, y) in pa.as_chunks::<D>().0.iter().zip(pb.as_chunks::<D>().0) {
+            let mut diff = [0.0_f64; D];
+            for ((d, u), v) in diff.iter_mut().zip(x).zip(y) {
+                *d = u - v;
+            }
             gap = gap.max(norm_up(&diff).ok_or(DeviationError::BoundOverflows)?);
         }
         let bound = finite((gap + err) * grow)?;
@@ -577,19 +599,17 @@ fn polynomial_spans<const D: usize>(
     Ok(out)
 }
 
-/// A Bezier piece's points raised to degree `q` (the points as they are for `q` its degree).
-fn raised<const D: usize>(piece: Vec<Vec<f64>>, q: usize) -> Result<Vec<Vec<f64>>> {
-    let p = piece.len().saturating_sub(1);
+/// A Bezier piece's points (rows of `D` in one buffer) raised to degree `q` (the points as
+/// they are for `q` its degree).
+fn raised<const D: usize>(piece: Vec<f64>, q: usize) -> Result<Vec<f64>> {
+    let p = (piece.len() / D.max(1)).saturating_sub(1);
     if q == p {
         return Ok(piece);
     }
-    let arrays = piece
-        .iter()
-        .map(|r| <[f64; D]>::try_from(r.as_slice()).map_err(|_| defect("a row has D coordinates")))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(bezier::elevate(&arrays, q - p)?
+    let arrays = piece.as_chunks::<D>().0;
+    Ok(bezier::elevate(arrays, q - p)?
         .into_iter()
-        .map(Vec::from)
+        .flatten()
         .collect())
 }
 
@@ -622,24 +642,27 @@ fn rational_spans(
     // terms are each at most `2 s^2` and whose coefficients sum to one
     let numerator_err =
         4.0 * s * e + 2.0 * s * s * gamma(terms + NUMERATOR_UNITS) * (1.0 + gamma(FORM_UNITS));
-    let dims = a.rows.first().map_or(0, Vec::len);
+    let dims = a.dim;
     let factor = ((dims.saturating_sub(1)) as f64).sqrt();
     let mut out = Vec::with_capacity(spans.len());
+    let mut n = vec![0.0_f64; dims.saturating_sub(1)];
     for &(from, to, ka, kb) in spans {
         let xa = a.piece(ka, from, to)?;
         let xb = b.piece(kb, from, to)?;
-        let lo_a = least_weight(&xa)? - ea;
-        let lo_b = least_weight(&xb)? - eb;
+        let lo_a = least_weight(&xa, dims)? - ea;
+        let lo_b = least_weight(&xb, dims)? - eb;
         if lo_a.is_nan() || lo_b.is_nan() || lo_a <= 0.0 || lo_b <= 0.0 {
             return Err(DeviationError::WeightsLost);
         }
         let mut largest = 0.0_f64;
         for k in 0..=(pa + pb) {
-            let mut n = vec![0.0_f64; dims.saturating_sub(1)];
+            n.fill(0.0);
             let den = binomial(pa + pb, k) as f64;
-            for (i, ai) in xa.iter().enumerate().take(k + 1) {
+            for (i, ai) in xa.chunks_exact(dims).enumerate().take(k + 1) {
                 let Some(j) = k.checked_sub(i) else { continue };
-                let Some(bj) = xb.get(j) else { continue };
+                let Some(bj) = xb.chunks_exact(dims).nth(j) else {
+                    continue;
+                };
                 let coef = (binomial(pa, i) * binomial(pb, j)) as f64 / den;
                 let (wa, wb) = (last(ai)?, last(bj)?);
                 for ((acc, &x), &y) in n.iter_mut().zip(ai).zip(bj) {
@@ -660,11 +683,15 @@ fn last(row: &[f64]) -> Result<f64> {
     row.last().copied().ok_or(defect("a row has a weight"))
 }
 
-fn least_weight(piece: &[Vec<f64>]) -> Result<f64> {
-    piece
-        .iter()
-        .map(|r| last(r))
-        .try_fold(f64::INFINITY, |m, w| Ok(m.min(w?)))
+/// The least weight (each row's last coordinate) of rows of `dim` in one buffer.
+fn least_weight(rows: &[f64], dim: usize) -> Result<f64> {
+    if dim == 0 {
+        return Err(DeviationError::Empty);
+    }
+    rows.chunks_exact(dim)
+        .filter_map(|r| r.last().copied())
+        .reduce(f64::min)
+        .ok_or(DeviationError::Empty)
 }
 
 /// An upper bound of the length of the vector `v`, every rounding included and nothing lost to
