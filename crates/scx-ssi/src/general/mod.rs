@@ -49,6 +49,7 @@ mod march;
 mod net;
 mod patch;
 mod pieces;
+mod sampled;
 mod shared;
 mod solve;
 mod traced;
@@ -59,6 +60,7 @@ mod zeros;
 pub use implicit::Implicit;
 pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
+pub use sampled::{refit, sampled_deviation};
 pub use traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced};
 pub use zeros::{Interrupted, Stall, StallWhy, ZeroChain, trace_zeros};
 
