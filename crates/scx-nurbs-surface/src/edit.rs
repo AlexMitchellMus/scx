@@ -28,7 +28,7 @@ use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{CompatibleCurves, NurbsError};
 
-use crate::{Net, NetCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+use crate::{Boundary, Net, NetCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
 /// A row of a valid surface was refused as a curve.
 const LINE: NurbsSurfaceError = NurbsSurfaceError::Defect {
@@ -152,6 +152,31 @@ impl<const D: usize> NurbsSurface<D> {
             self.points().transposed(),
             rational,
         )
+    }
+
+    /// The same surface turned so that its side `side` is the side `u = u_min`, its first
+    /// row of control points that side's and the rows counting away from it: `u_max` is
+    /// [`Self::reversed`] along u, `v_min` [`Self::swapped`], `v_max` swapped then reversed
+    /// along u. Exact: no value rounds. [`Self::unturned`] turns it back bit for bit.
+    #[must_use]
+    pub fn turned(&self, side: Boundary) -> Self {
+        match side {
+            Boundary::UMin => self.clone(),
+            Boundary::UMax => self.reversed(ParamAxis::U),
+            Boundary::VMin => self.swapped(),
+            Boundary::VMax => self.swapped().reversed(ParamAxis::U),
+        }
+    }
+
+    /// [`Self::turned`] undone: the surface a turned one (edited or not) came from.
+    #[must_use]
+    pub fn unturned(&self, side: Boundary) -> Self {
+        match side {
+            Boundary::UMin => self.clone(),
+            Boundary::UMax => self.reversed(ParamAxis::U),
+            Boundary::VMin => self.swapped(),
+            Boundary::VMax => self.reversed(ParamAxis::U).swapped(),
+        }
     }
 
     /// The surfaces `N` edits of the lines along `axis` give: the lines as

@@ -32,6 +32,57 @@ impl fmt::Display for ParamAxis {
     }
 }
 
+/// A side of a surface's parameter rectangle: the boundary curve `u = u_min`, `u = u_max`,
+/// `v = v_min` or `v = v_max` (the pin's `crv_basic::Boundary`: `Left`, `Right`, `Bottom`,
+/// `Top`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Boundary {
+    /// `u = u_min`, running along v (the pin's `Left`).
+    UMin,
+    /// `u = u_max`, running along v (`Right`).
+    UMax,
+    /// `v = v_min`, running along u (`Bottom`).
+    VMin,
+    /// `v = v_max`, running along u (`Top`).
+    VMax,
+}
+
+impl Boundary {
+    /// Every side, in a fixed order.
+    pub const ALL: [Self; 4] = [Self::UMin, Self::UMax, Self::VMin, Self::VMax];
+
+    /// The direction the side runs along (v for the `u` sides).
+    #[must_use]
+    pub const fn along(self) -> ParamAxis {
+        match self {
+            Self::UMin | Self::UMax => ParamAxis::V,
+            Self::VMin | Self::VMax => ParamAxis::U,
+        }
+    }
+
+    /// The side opposite.
+    #[must_use]
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::UMin => Self::UMax,
+            Self::UMax => Self::UMin,
+            Self::VMin => Self::VMax,
+            Self::VMax => Self::VMin,
+        }
+    }
+}
+
+impl fmt::Display for Boundary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UMin => "u min",
+            Self::UMax => "u max",
+            Self::VMin => "v min",
+            Self::VMax => "v max",
+        })
+    }
+}
+
 /// A tensor-product NURBS surface in `D` dimensions: a [`KnotVector`] per direction, of
 /// degrees `p` (u) and `q` (v), a net of `(m_u - p) × (m_v - q)` control points, and for a
 /// rational surface one positive weight per point.
@@ -177,6 +228,18 @@ impl<const D: usize> NurbsSurface<D> {
     #[must_use]
     pub fn weighted_points(&self) -> Option<&Net<[f64; D]>> {
         self.rational.as_ref().map(|r| &r.weighted)
+    }
+
+    /// The same surface with the control points `points` (a net of the same shape), on the
+    /// same knots and, for a rational surface, the same weights: a control-point edit. Every
+    /// check of [`Self::new`] runs on the new points.
+    pub fn with_points(&self, points: Net<[f64; D]>) -> Result<Self> {
+        Self::new(
+            self.u.clone(),
+            self.v.clone(),
+            points,
+            self.weights().cloned(),
+        )
     }
 
     /// Whether the surface has weights.
