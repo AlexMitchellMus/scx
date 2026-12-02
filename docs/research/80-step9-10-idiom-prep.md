@@ -17075,3 +17075,32 @@ The 0.5, 1, 2 refusal costs 3.2e6 more: `too_large`'s bisection, which main skip
 **Tests.** `pin_move_pm1_3cbd.rs`: `a_concave_and_two_convex_chamfers_at_a_corner_are_refused_for_bl22b` (the three asks refused at the corner) is replaced on purpose by `a_concave_and_two_convex_chamfers_mitre_at_the_point_their_planes_meet` (the truths above, the fit, the refused facet). `chamfer_apex.rs`: the mixed ell leaves `chamfer_corners_off_the_closed_forms_stay_refused_by_name` (which keeps the crowded octahedron vertex) for the new `three_chamfers_of_both_convexities_mitre_at_an_inside_top_corner`.
 
 **Open.** `setbacks()`'s `into` and `facet_crossings` still take the direction toward the other edge; they serve no reflex face today. BL22b's rest stays: the generalised chamfer, law and curved chamfers, crowded vertices, skew facets.
+
+## BL7n-tm as built (12-02)
+
+**What.** The net's knot certificate gets a Taylor-model bound on the feet series' fourth coefficient, as proposed in BL7n-cost. A span's bound on `|q4|` is now the smaller of the box bound and a bound taken from the span's ends: the knot's own coefficients from the fourth up, plus the box's last coefficient times half the span. Tolerances are unchanged and nothing is Sampled.
+
+- **Worked order** (`net.rs`, `ser.rs`). `Ser` carries the order it is worked to. Every operation keeps the lower of its operands' orders, and a coefficient past it reads as the whole line. Knots work the feet series to `KNOT_ORDER = K - 1`, certify works it to `K = 6`, and the rail asks for 2 or `FOURTH + 1` (`feet_coefficients(.., order)`). The spine series and the smooth weight stop at the feet's order. Before, every series ran to the full order.
+- **Constant product** (`Ser::mul`). When one side is a constant, each coefficient is a single scaled product.
+- **Split** (`parts_for`). `SPLIT_MOST = 4`. A span with no bound (its station or series not reached) is cut into 4 parts at once instead of 2 while it is shallower than half `MAX_DEPTH`, and into 2 below that. Cutting every unbounded span into 4 raised the refused `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` from 2955 to 3122 work units (+3.8% instructions): its deep unbounded spans are ones the net goes on to refuse. Cutting into 2 at every depth fixes that case but takes 4143 to 48.4e9. The depth limit keeps both.
+- **Series length** (`section`, `cells`). `SERIES` follows `net::K`.
+
+**Work.** `instructions:u` on one core, filtered `t_fillets`, main (bda1160b) before and this branch after:
+
+| filter | before | after |
+|---|---|---|
+| 4143-fillet-notch-rim-on-bspline-ramp (refused) | 59159463594 | 46921300067 (−21%, 1.55× the pin's 30.3e9) |
+| round-slot-back-wall-across-a-rounded-groove-r0-9 (refused) | 278705729692 | 228403967703 (−18%) |
+| cov-junction-y-junction-120-round (refused) | 239210726972 | 236393123786 (−1.2%) |
+| 22151-fillet-wing-cusps-tangent-chain-r2 (refused) | 189028487643 | 157036861103 (−17%) |
+| 14755-round-between-cone-and-plane-chamfers (refused) | 68205104111 | 54532091677 (−20%) |
+| report-drafted-peg-front-and-concave-rounds-together-r2 (refused) | 50577652346 | 41682268554 (−18%) |
+| chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits (refused) | 4564812991 | 4233671408 (−7.3%) |
+| all `t_fillets` | 5484560049111 | 4630867758620 (−15.6%) |
+| `t_blend_replay` | 190783828075 | 185828364236 (−2.6%) |
+
+The first six rows are the most expensive refused fillets cases on main. The chamfer-slot 0.2 row (2955 → 2921 work units) was the one refused row that rose before the depth limit. No refused row's work units now rise over main's. 4143 drops from 2129 net spans to 1485. Over all rows, the work units fall from 2269478 to 1922223. Every row's outcome matches main's. The only change is the end of one refusal's t interval (`every-fillet-after-fillet-curvature-front-then-side-r3#3`, ninth digit).
+
+**Tests.** `ser.rs`: the closed-form series test runs six coefficients, and the product test makes one `b` in four constant so the scaling path is tested. `section/tests.rs` reads `cells::SERIES`. No test was removed.
+
+**Open.** 4143 sits at 1.55× the pin; the goal was 1.5×. Remaining ideas: a constant shortcut for `D1` (a first try took 4143 to 4428 spans, cause not found), a cheaper rail gap search, and doubling the order per Newton step in the feet series.
