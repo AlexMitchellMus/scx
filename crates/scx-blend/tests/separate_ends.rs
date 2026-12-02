@@ -27,6 +27,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Contacts;
+use scx_curve::Line;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -314,6 +315,131 @@ fn foot_blends_keep_the_mitre_without_an_opening() {
         assert_vol(
             &built,
             13_000.0 + 20.0 * kind.area(1.0) + mitre,
+            &format!("{kind:?}"),
+        );
+    }
+}
+
+fn cx_run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+/// The opening's wall under the rim: the plane `y = 10` face holding `(12.5, 10, 2)`.
+fn rim_wall(b: &Brep) -> scx_brep::FaceId {
+    b.faces()
+        .find(|f| {
+            f.bounding_box().is_some_and(|x| {
+                x.contains_point(Point3::new(12.5, 10.0, 2.0), 1e-9) && x.y_length() < 1e-3
+            })
+        })
+        .unwrap()
+        .id()
+}
+
+#[test]
+fn foot_blends_name_no_fit_at_a_rim_that_runs_on() {
+    // a line x = 13 imprinted on the opening's wall under the rim cuts the opening's rim at (13, 10, 4): the rim
+    // beside the round now ends there, and the next edge runs on along the same line to
+    // the opening's corner at x = 15. The vertex is no bound on the room (the pin's
+    // `support_stops`), so asked 6 no fit is named at 3
+    let b = post_foot(true);
+    let line = Line::new(Point3::new(13.0, 10.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let cut = scx_boolean::Cut::whole(scx_curve::Curve::Line(line));
+    let b = cx_run(|cx| scx_boolean::imprint_curves(&b, rim_wall(&b), &[cut], cx))
+        .unwrap()
+        .done
+        .body;
+    assert!(has_vertex(&b, [13.0, 10.0, 4.0]));
+    let es = foot_edges(&b);
+    for kind in [Kind::Round, Kind::Chamfer] {
+        if let Err(InsertError::TooLarge { fits, .. }) = run(&b, &[kind.ask(&es, 6.0)]) {
+            assert!((fits - 3.0).abs() > 1e-6, "{kind:?}: named {fits}");
+        }
+    }
+}
+
+/// An upright cylinder of radius `r` on the floor from z = 4 to 6, centred on `(x, y)`.
+fn upright_cylinder(x: f64, y: f64, r: f64) -> Brep {
+    let frame = Frame::new(
+        Point3::new(x, y, 4.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::cylinder(
+        &frame,
+        Length::from_mm(r),
+        Length::from_mm(2.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+#[test]
+fn foot_blends_name_no_fit_past_a_cylinder_boss_across_the_sweep() {
+    // an upright cylinder boss of radius 0.5 at (11, 5) on the floor: inside the sweep of
+    // the round along x = 10 from size 1.5 up (its near side at x = 10.5, its top at z =
+    // 6). Its wall and its cap (a plane bounded by a circle) are curved-bounded faces the
+    // pin leaves unproven; here they are proved inside the sweep, so the corner refuses
+    // and no fit is named through it, as for the block boss. At 0.25 it is proved off the
+    // sweep and the body is the plate, post and boss with the two strips
+    let boss = upright_cylinder(11.0, 5.0, 0.5);
+    let b = combine(&post_foot(true), &boss, BooleanOp::Union);
+    let es = foot_edges(&b);
+    let pi = std::f64::consts::PI;
+    for kind in [Kind::Round, Kind::Chamfer] {
+        for asked in [0.25, 4.75, 6.0] {
+            let what = format!("{kind:?} {asked}");
+            let got = run(&b, &[kind.ask(&es, asked)]);
+            if asked > 1.0 {
+                let e = got.expect_err(&what);
+                assert!(!matches!(e, InsertError::TooLarge { .. }), "{what}: {e}");
+            } else {
+                let built = got.unwrap();
+                assert_vol(&built, 12_900.0 + pi * 0.5 + 20.0 * kind.area(asked), &what);
+            }
+        }
+    }
+}
+
+#[test]
+fn foot_blends_build_beside_a_curved_face_their_box_test_cannot_clear() {
+    // a horizontal cylinder of radius 1 along y over 2..8, its axis at x = 12.8, z = 6.8,
+    // held on a block x in [12.5, 13.1], z in [4, 6.8] under it. The cylinder's box reaches
+    // into the sweep of size 2 (x in [10, 12], z in [4, 6]) past its corner at (12, 6), but
+    // the circle passes the corner at 0.8 sqrt(2) > 1 from its axis: its cells prove it off
+    // the sweep and both foot blends build. The block takes the circle's strip |x| <= 0.3
+    // below the axis: a sqrt(1 - a^2) + asin(a) per unit length, a = 0.3
+    let frame = Frame::new(
+        Point3::new(12.8, 2.0, 6.8),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cyl = made::cylinder(
+        &frame,
+        Length::from_mm(1.0),
+        Length::from_mm(6.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let block = moved_block([12.5, 2.0, 4.0], [0.6, 6.0, 2.8]);
+    let held = combine(&cyl, &block, BooleanOp::Union);
+    let b = combine(&post_foot(true), &held, BooleanOp::Union);
+    let es = foot_edges(&b);
+    let a: f64 = 0.3;
+    let overlap = 6.0 * (a * (1.0 - a * a).sqrt() + scx_num::fmath::asin(a));
+    let extra = 6.0 * std::f64::consts::PI + 0.6 * 6.0 * 2.8 - overlap;
+    for kind in [Kind::Round, Kind::Chamfer] {
+        let built = run(&b, &[kind.ask(&es, 2.0)]).unwrap();
+        assert_vol(
+            &built,
+            12_900.0 + extra + 20.0 * kind.area(2.0),
             &format!("{kind:?}"),
         );
     }

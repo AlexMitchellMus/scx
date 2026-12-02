@@ -4334,3 +4334,72 @@ debug patch:
 - scx keeps F exact, so it cuts by U then F, not by the cylinder alone.
 - This is about three steps (plan, geom, insert) of new topology. It did not fit this
   window.
+## PT36b as built (12-02)
+
+Row PT36b closes the PT36 Open item: the corridor over curved faces, trimmed spans and rail
+ends (the pin's `corridor/placed.rs`, `corridor/placed/levels.rs`, `corridor/trim.rs` and the
+spline, uv and rail-end helpers in `corridor.rs`).
+
+**Built** (`scx-blend` `free_cap.rs`):
+- `free_cap::Frame`, the sweep's affine frame: coordinates by Cramer's rule, the pin's span
+  rules (`crosses`), and `holds`, which is true for a point strictly inside the sweep.
+- `Frame::face`, which decides any face over uv cells. It starts from the face's uv box and
+  works through a stack of cells (budget 1024):
+  - a cell that `Face::side_of_cell` puts outside the face is dropped;
+  - so is a cell whose certified `Surface::box_over`, grown by tolerance plus the face's
+    accuracy, misses the sweep;
+  - a cell whose middle is inside the face (`contains_uv`) and whose point lies strictly
+    inside the sweep is a witness, so the face is Obstructed;
+  - any other cell is halved along its longer side.
+  - Running out of budget, a cell that cannot be split, or a surface with no box answers
+    Unproven.
+- `sweep` keeps the PT36 path for plane faces with line edges (vertex extents and the end
+  face exemption), and sends every other face in the box to `Frame::face`. Planar vertex
+  extents are now only a prefilter. A face whose extents cross is decided by its cells and
+  is Obstructed only with a witness; PT36 called it Obstructed from the extents alone.
+- `two_caps` builds a corner only when every sweep is Clear. An Unproven sweep refuses, as
+  the pin's Unproven corridor becomes NotApplicable (not separated ends). scx has no ordinary
+  end construction to fall back on. Before this change an Unproven sweep built.
+- `runs_on`, as the pin's `rotated_support_stops`:
+  - any continuation that is not a line runs on;
+  - a line continuation runs on unless its far end departs sideways by more than twice the
+    tolerance;
+  - the PT36 test that it points forward (`dot > 0`) is gone.
+
+**The verdict is exact.** Clear needs certified boxes or a certified `side_of_cell` for every
+cell. Obstructed needs a witness point strictly inside the sweep. No Owed tag is claimed.
+
+**Truth over pin.** The pin never answers Obstructed for a curved face: a curved face whose
+box reaches an arm is Unproven, and the corner falls back to an ordinary end. scx proves it
+either way. A curved obstruction refuses as a planar one does, and a curved face whose box
+reaches the sweep but whose surface does not builds. The pin would leave both unproven.
+
+**Truths** (`crates/scx-blend/tests/separate_ends.rs`):
+- **Rim that runs on.** A line x = 13 imprinted on the opening's wall splits the rim at
+  (13, 10, 4), and the next edge runs on collinear to x = 15. At an ask of 6, round and
+  chamfer never name `TooLarge 3`. With `runs_on` forced to "stops", it names 3 and the test
+  fails.
+- **Cylinder boss across the sweep.** An upright cylinder of radius 0.5 at (11, 5) on the
+  floor, z from 4 to 6. At asks 4.75 and 6, round and chamfer refuse and never name
+  `TooLarge`. At 0.25 the sweep is clear and the corner builds to 12,900 + π/2 + 20·area(0.25).
+- **Curved face beside the sweep.** A cylinder of radius 1 along y over 2..8 with its axis at
+  x = 12.8, z = 6.8, held on a block x in [12.5, 13.1], z in [4, 6.8]. Its box reaches the
+  size-2 sweep past the sweep's corner (12, 6), but the circle passes that corner at
+  0.8·√2 > 1. Round and chamfer at 2 build to 12,900 + 6π + 0.6·6·2.8 − 6(a√(1−a²) + asin a)
+  + 20·area(2), with a = 0.3. If `Frame::face` gives up at once, it refuses and the test
+  fails.
+- No test removed.
+
+**Work counts.** `perf stat -e instructions:u` (core counter), `taskset` one core,
+`RAYON_NUM_THREADS=1`, `--test-threads 1`, release difftest binary, base 3543461b against the
+branch.
+- fillets_corpus_progress: 3,255.453e9 against 3,255.450e9.
+- blend_replay_progress: 123.263e9 against 123.263e9.
+- Both pass on both binaries, no case is worse, and the count files are unchanged. The cells
+  run only for Apart corners whose sweep box a non-planar face reaches, and no corpus case
+  has one.
+
+**Open.**
+- A curved face that only touches the sweep's boundary (tangent, or within tolerance)
+  cannot be split down to a decided cell, so it answers Unproven and refuses.
+- `resolved_vertex` stays not-ported (scx is tolerance based).
