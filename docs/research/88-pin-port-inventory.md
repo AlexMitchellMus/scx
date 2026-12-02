@@ -3459,3 +3459,58 @@ No code change. The debug instrumentation used for the measurements was reverted
    (rule PT64d); the 3 p7 rows ported on
    `scx_nurbs_surface::toward::NurbsSurface::pole_param_toward`. The rest of the PT64
    Open rows are unchanged.
+
+## PT7 as built (12-02)
+
+Builder PT7, branch `pt7`, on the 18 pin=built `BL16` unrolled refusals (fillets_count 7,
+blend_replay_count 11). They split into six causes; the clear one (Cap 9) is built, one bucket
+is not a gap, the rest are Open with causes measured.
+
+- **Cap 9, blend_replay `neighbouring_unequal_chamfers_build_in_either_history_order`
+  (`rev0`, fa/fd 00, 01, 10 at s 0.5, 1, 2): built, truth.** A distance chamfer asked after
+  a narrower angle chamfer on the neighbouring edge: its rail on the side face meets the first
+  chamfer's plane below that face's edge, so the crease trim's `line_cap` refused the cap
+  (`Cap`). The pin's `TrimAtCreases` continues the sheet past its faces and trims it where it
+  meets the body. scx now does the same in its crease-trim design (`crease.rs`): where a
+  chord section's rail runs on past the end face, the region is cut square to the edge past
+  the body's box (`Cut::past`), so the Boolean trims the flat sheet at the creases beyond the
+  end face. Guards: every other edge at the vertex is convex (new `plan::convex`, over the
+  existing `character`); not taken for a leave past a planar end face (row BL23's run-out keeps
+  it); the Boolean's changed faces must be the edge's faces, the faces at its ends, the end
+  face or a face across one of its edges (`ran_past`); a run-on whose region or Boolean does
+  not finish, or that changes a face farther off, answers the `Cap` refusal it had before.
+  Exact (plane cuts and the Boolean): no Owed, record tags 35 and 27 not taken. Truth is the
+  test's closed form `neighbouring_volume` (second prism intersected with the remaining body).
+- **Cap 1, 15437-fillet-round-ends-at-crease-beside-drafted-side#13: Open (PT7b).** Spiked:
+  running a circular round on through the end face builds V = 458.876 against the truth
+  459.949 (the round at a 3 degree crease ends on the plane through the crease vertex that
+  holds the crease, the pin's open end). The run-on is therefore limited to chord sections;
+  a circular round there stays refused by name. Port: the pin's open end on a plane through
+  the crease (`exact_round` `open_end`).
+- **Concave 3 (20421#12, cov-fillet-exact-cylinders-touching-at-a-point-r1#3,
+  every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3): Open (PT7c).** The crease
+  trim takes only convex chains (`crease.rs`, `Concave`): a concave round's region adds
+  material (a fill, a union), which the subtract-only design does not build.
+- **Interacts 1 (12342-round-wall-and-ledge-edges-r5-refused#0): Open.** Two chains round both
+  edges of the off face and meet over it; their two cut regions do not build the swallowed flat.
+- **Blocked 2 (4782-fillet-bar-edge-wider-than-both-faces#3,
+  5158-fillet-round-just-past-a-10mm-face#3): Open.** `insert.rs` `rolls()` keeps a roll
+  blocked on its face refused on purpose: the region would run past both faces, which the trim
+  does not certify. Not touched here.
+- **Blocked 2, blend_replay `a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss`
+  `#r38_refused`, `#r40_refused`: not a gap.** The pin refuses both too (its test asserts
+  `Error::TooLarge`: no ball fits, 86 r - 301 > 54^2), and the replay wants a refusal. scx
+  refuses as `Blocked`; only the name differs. Recommend removing them from PT7's count.
+
+### Checks
+
+- blend_replay: the 9 `rev0` cases built truth; no other case changed (blessed, full suite).
+- fillets: no change against main (15437 back to its `Cap` refusal). Main 9d8cb6f9 already
+  lands two cases worse than fillets_count records, before this change and with it:
+  1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3 and 1080-fillet-sloped-basin-1-mm-rim-r4#3
+  (`unsupported blend_crease`, recorded `built truth`); left to the coordinator.
+- scx-blend tests pass; clippy -p scx-blend --all-targets clean.
+- Instructions (`instructions:u`, start-up subtracted, against 9d8cb6f9): blend replay
+  (t_blend) +0.109% (+140M), which is the 9 cases now building; t_fillets +0.001% (+31.6M,
+  15437 trying the run-on before its refusal); scx-blend test binaries flat (each within
+  ±0.02%).
