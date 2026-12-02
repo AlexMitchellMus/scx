@@ -1,0 +1,308 @@
+// Written for solidcorex. Apache-2.0.
+//! A smooth body of closed-form faces offset whole (row `PT16`, research 88 "PT16 as built"):
+//! every face of the body asked at one distance, every face a plane, cylinder, cone, sphere or
+//! torus, and every edge one where its two faces share a tangent plane (a rounded box: its
+//! rounds and corner balls tangent to its sides). The offset of such a body is the offset of
+//! one smooth closed surface, so it keeps the body's topology: each face goes on its offset
+//! surface ([`crate::offset_surface`]'s closed form), its pcurves under the offset's
+//! [`UvMap`](scx_surface::UvMap), each edge on the offset of its curve and each vertex moved
+//! along the shared normal. This is the extension of the revolutions' carry (`CO22`,
+//! `crate::revolved`) to bodies whose faces are not about one axis, and the shape the pin's
+//! general executive gives such a body (its edges and vertices kept, the rounds' radii less
+//! the distance).
+//!
+//! **The edges.** An edge's offset is its points moved by `w(t) = d n(t)`, `n` the shared unit
+//! normal, read from one of its faces. A line whose `w` is one vector is that line moved by
+//! it; a circle whose `w` is `a z + b ρ(t)` (`z` its axis, `ρ(t)` the way out from its
+//! centre) with `a` and `b` constant is the circle of radius `R + b` about the centre moved by
+//! `a z`. Both keep the edge's parameter. Any other edge, or one whose offset does not lie on
+//! both its faces' new surfaces at [`SAMPLES`] points to the zone, is not carried, and the
+//! body falls through to the face-by-face join unchanged. That two far parts of the offset do
+//! not meet is the executive's gate.
+//!
+//! **Cost.** A body with an asked face missing, two distances or a face of another kind is
+//! turned down on one pass over its faces. Otherwise each face's closed-form offset (O(1)) and,
+//! per edge, `SAMPLES` points on its faces: a box's first sharp edge turns it down.
+
+use std::collections::BTreeMap;
+
+use scx_brep::op::Cx;
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Vec2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::{Surface, UvMap};
+
+use crate::error::OffsetError;
+use crate::faces::offsets_by;
+use crate::surface::offset_over;
+
+/// Points read along each edge to check it on its faces' new surfaces.
+const SAMPLES: usize = 9;
+
+/// The carried body: the body with every face offset, what changed, and the work charged.
+pub(crate) struct Carried {
+    pub body: Brep,
+    pub changes: Changes,
+    pub work: u64,
+}
+
+/// `body` offset whole by the one distance of `asks` (module docs); `None` where it is not
+/// such a body, or an edge is not carried.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`].
+pub(crate) fn carry(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Carried>, OffsetError> {
+    let Some(&(_, d)) = asks.first() else {
+        return Ok(None);
+    };
+    if asks.len() != body.faces().len()
+        || asks.iter().any(|&(_, a)| a != d)
+        || body.faces().any(|f| {
+            !matches!(
+                f.surface(),
+                Surface::Plane(_)
+                    | Surface::Cylinder(_)
+                    | Surface::Cone(_)
+                    | Surface::Sphere(_)
+                    | Surface::Torus(_)
+            )
+        })
+    {
+        return Ok(None);
+    }
+    let aim = body.resolution().approx().mm();
+    let tol = body.resolution().zone().mm();
+    let mut budget = cx.budget();
+    let stop = cx.stop;
+    let Ok(made) = offsets_by(body, asks, stop, |face, along| {
+        offset_over(
+            face.surface(),
+            along,
+            || face.uv_extent(),
+            aim,
+            &mut budget,
+            stop,
+        )
+    }) else {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        return Ok(None);
+    };
+    // Each face's new surface, its uv map and its distance along its natural normal.
+    let new: BTreeMap<FaceId, (Surface, UvMap, f64)> = made
+        .into_iter()
+        .map(|(f, _, along, o)| (f, (o.surface, o.map, along.mm())))
+        .collect();
+    let mut edges: BTreeMap<EdgeId, EdgeShape> = BTreeMap::new();
+    let mut ends: BTreeMap<VertexId, Point3> = BTreeMap::new();
+    for edge in body.edges() {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let uses: Vec<_> = edge.uses().collect();
+        let Some(first) = uses.first() else {
+            return Ok(None);
+        };
+        let Some((_, _, along)) = new.get(&first.face().id()) else {
+            return Ok(None);
+        };
+        let UseGeom::Pcurve { curve: pc, .. } = first.geom() else {
+            return Ok(None);
+        };
+        let old = first.face().surface();
+        // the move of the edge's point at `t`
+        let w = |t: f64| -> Option<Vec3> {
+            Some(old.normal(pc.point(t), [Approach::Above; 2])?.as_vec() * *along)
+        };
+        let ts: Vec<f64> = (0..SAMPLES)
+            .map(|k| {
+                #[allow(clippy::cast_precision_loss)]
+                let s = k as f64 / (SAMPLES - 1) as f64;
+                interval.min() + s * (interval.max() - interval.min())
+            })
+            .collect();
+        let Some(moved) = moved_curve(curve, &ts, &w, tol) else {
+            return Ok(None);
+        };
+        for u in &uses {
+            let (UseGeom::Pcurve { curve: pc, .. }, Some((s, map, _))) =
+                (u.geom(), new.get(&u.face().id()))
+            else {
+                return Ok(None);
+            };
+            if ts
+                .iter()
+                .any(|&t| (s.point(map.apply(pc.point(t))) - moved.point(t)).length() > tol)
+            {
+                return Ok(None);
+            }
+        }
+        if !put(
+            &mut ends,
+            edge.start().id(),
+            moved.point(interval.min()),
+            tol,
+        ) || !put(&mut ends, edge.end().id(), moved.point(interval.max()), tol)
+        {
+            return Ok(None);
+        }
+        edges.insert(
+            edge.id(),
+            EdgeShape::Curve {
+                curve: moved,
+                interval: *interval,
+            },
+        );
+    }
+    let mut edit = body.edit();
+    for (f, (s, map, _)) in new {
+        let Some(rec) = edit.face_mut(f) else {
+            return Ok(None);
+        };
+        rec.surface = s;
+        for lp in &mut rec.loops {
+            for u in &mut lp.uses {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    return Ok(None);
+                };
+                let Some(mapped) = mapped(curve, &map) else {
+                    return Ok(None);
+                };
+                u.geom = UseGeom::Pcurve {
+                    curve: mapped,
+                    interval: *interval,
+                };
+            }
+        }
+    }
+    for (e, shape) in edges {
+        let Some(rec) = edit.edge_mut(e) else {
+            return Ok(None);
+        };
+        rec.shape = shape;
+    }
+    for (v, p) in ends {
+        let Some(rec) = edit.vertex_mut(v) else {
+            return Ok(None);
+        };
+        rec.point = p;
+    }
+    let Ok((made, changes)) = edit.finish(cx.doc) else {
+        return Ok(None);
+    };
+    Ok(Some(Carried {
+        body: made,
+        changes,
+        work: budget.used(),
+    }))
+}
+
+/// `curve` moved by `w` (module docs): a line moved by one vector, or a circle whose move is
+/// one rise along its axis and one growth of its radius; checked at `ts` to `tol`.
+fn moved_curve(
+    curve: &Curve,
+    ts: &[f64],
+    w: &dyn Fn(f64) -> Option<Vec3>,
+    tol: f64,
+) -> Option<Curve> {
+    match curve {
+        Curve::Line(l) => {
+            let w0 = w(*ts.first()?)?;
+            for &t in ts {
+                if (w(t)? - w0).length() > tol {
+                    return None;
+                }
+            }
+            Line::new(l.origin() + w0, l.direction())
+                .ok()
+                .map(Curve::Line)
+        }
+        Curve::Circle(c) => {
+            let f = c.frame();
+            let (o, z) = (f.origin(), f.z().as_vec());
+            let r = c.radius().mm();
+            let parts = |t: f64| -> Option<(f64, f64)> {
+                let rho = (c.point(t) - o) * (1.0 / r);
+                let wt = w(t)?;
+                Some((wt.dot(z), wt.dot(rho)))
+            };
+            let (a, b) = parts(*ts.first()?)?;
+            for &t in ts {
+                let (at, bt) = parts(t)?;
+                if (at - a).abs() > tol || (bt - b).abs() > tol {
+                    return None;
+                }
+            }
+            let frame = Frame::from_axes(o + z * a, f.x().as_vec(), z).ok()?;
+            Circle::new(frame, Length::from_mm(r + b), c.sense())
+                .ok()
+                .map(Curve::Circle)
+        }
+        _ => None,
+    }
+}
+
+/// A pcurve under the offset's uv map, where the image keeps its kind and parameter: any
+/// pcurve under the identity, a line under any map, and an angle line under a scaling of its
+/// height alone or of its angle with the angle's period (a cylinder's `u`), as
+/// `scx_brep`'s transform maps them.
+fn mapped(curve: &Curve2, map: &UvMap) -> Option<Curve2> {
+    if *map == UvMap::IDENTITY {
+        return Some(curve.clone());
+    }
+    let [[p, q], [r, s]] = map.matrix();
+    match curve {
+        Curve2::Line(l) => {
+            let d = l.direction();
+            Line2::new(
+                map.apply(l.origin()),
+                Vec2::new(p * d.x + q * d.y, r * d.x + s * d.y),
+            )
+            .ok()
+            .map(Curve2::Line)
+        }
+        Curve2::AngleLine(l) if q == 0.0 && r == 0.0 && map.offset() == [0.0, 0.0] => {
+            let (scale, other) = match l.axis() {
+                AngleAxis::U => (p, s),
+                AngleAxis::V => (s, p),
+            };
+            let arcs = l.arcs();
+            let arcs = if scale == 1.0 {
+                arcs
+            } else if arcs.is_turn() {
+                Arcs::try_turn(scale * arcs.length()).ok()?
+            } else {
+                return None;
+            };
+            AngleLine2::new(
+                arcs,
+                l.axis(),
+                l.start(),
+                l.sense(),
+                other * l.other(),
+                other * l.rate(),
+            )
+            .ok()
+            .map(Curve2::AngleLine)
+        }
+        _ => None,
+    }
+}
+
+/// Records `p` as vertex `v`'s new point, or checks it against the one recorded.
+fn put(ends: &mut BTreeMap<VertexId, Point3>, v: VertexId, p: Point3, tol: f64) -> bool {
+    if let Some(q) = ends.get(&v) {
+        return (*q - p).length() <= tol;
+    }
+    ends.insert(v, p);
+    true
+}
