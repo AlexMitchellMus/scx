@@ -860,17 +860,20 @@ pin's answer, and that costs twice:
 | controls | 0.03 | 0.04 |
 | **total** | **379.41** | **307.28** |
 
-**Records.** Record bytes, 18 files, 6,714,973 in all:
+**Records.** Record bytes, 18 files, 6,497,336 in all, re-recorded once after QK16's
+one-NaN fingerprint (driver `27e72b65a5993034`). That re-record shrank t_rest from
+197,547 bytes, t_gutil from 538,985 and t_math from 1,466,620: rows that differed from
+the pin only in a NaN's sign no longer store the full answer.
 
 | Module | Bytes | Module | Bytes |
 |---|---|---|---|
-| t_math | 1,466,620 | t_pset | 277,198 |
-| t_nurbs | 1,077,763 | t_rest | 197,547 |
-| t_curve_query | 735,178 | t_open_conic | 109,814 |
+| t_math | 1,459,854 | t_pset | 277,198 |
+| t_nurbs | 1,077,763 | t_open_conic | 109,814 |
+| t_curve_query | 735,178 | t_rest | 58,523 |
 | t_kraw | 676,235 | t_nurbs_surface | 27,510 |
 | t_nurbs_surface_eval | 616,419 | t_nurbs_surface_edit | 25,369 |
-| t_gutil | 538,985 | t_hash | 24,432 |
-| t_nurbs_surface_enclose | 480,955 | t_bern | 15,913 |
+| t_nurbs_surface_enclose | 480,955 | t_hash | 24,432 |
+| t_gutil | 467,316 | t_bern | 15,735 |
 | t_curve | 427,400 | t_nurbs_surface_iges | 15,288 |
 | | | t_solve | 2,157 |
 | | | t_ode | 190 |
@@ -882,7 +885,7 @@ The first draft was 10.5 MB. The laws above took 3.8 MB out:
 - `ode_step`: 0.61 MB.
 
 The total is still over the 5 MB budget, and two files are over 1 MB:
-- t_math 1.47 MB: `offset_quad` 0.43 MB, `frame_new` 0.21 MB, `tr_into_plane_frame`
+- t_math 1.46 MB: `offset_quad` 0.43 MB, `frame_new` 0.21 MB, `tr_into_plane_frame`
   0.16 MB;
 - t_nurbs 1.08 MB: `nurbs_derivs` 1.05 MB, whose truth fails as above.
 
