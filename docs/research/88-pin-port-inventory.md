@@ -2308,6 +2308,108 @@ profile, a union per extra piece and one application.
   (assembly of new faces and fitted pcurves), which is a construction of its own, not glue over the core.
 - The multi-part patch choice for a face crossing the prism more than once.
 - The pin's emboss on a face the offset does not take (a NURBS face).
+## PT38b as built (12-02)
+
+PT38b (the pin's exact cylinder wrap for emboss) as `scx_features::emboss::wrap`, one new file (new dep `scx-deform`,
+layer 25 under scx-features' 39, the edge research 86 planned for FE5c). It lifts PT38's `EmbossCause::ExactWrap`
+refusal and removes `emboss_cylinder_exact`. No Owed and no record tag 29 entry: the bend's helix edges, exact pcurves
+and helicoid and arc walls are FE5b's certified forms, and the rest is the Boolean. This is FE5c of research 86 (the
+scx-features composition), done.
+
+### What the pin does and what is kept
+
+`emboss_impl` picks the cylindrical face the sketch plane touches (`wall_frame`, the face's angles straddling the line of
+contact), narrowed by the profiles' reach and the pick; reads the wall's bounds from a complete cylinder or sleeve
+(`complete_wall`: endcaps, the radius across the material) or a rectangular partial face; checks the depth against the
+axis and the sleeve's other wall, the pick against the face, every segment clear of the seam and ends; on a partial wall
+refuses raised material that runs into the body or sunk material that breaks out (`meets`); then edits the record: the
+wall loses each footprint, each profile adds fitted B-spline edges, ruled walls and a cap on the radius `r +- depth`.
+Kept whole: the wall search and its pick, both bound readings, the depth, pick and clearance checks, the meets check,
+the qualifying search (`infer_cylinder_emboss`, returning the face and a point on it that names it again as the pick)
+and `has_cylinder_emboss_wall`. The record edit is replaced: each profile is extruded in the plane `u = r` of a
+`Bend` frame centred on the profiles' middle angle and bent at the neutral radius `r` (`scx_deform::deform`,
+`VolumeMap::Bend`), so arc length is kept exactly; the bent prisms are united and joined to or cut from the body in one
+Boolean.
+
+### Decisions (proposed coordinator rulings)
+
+1. **Bend and Boolean, not a record edit.** For: every face is the core's certified form (FE5b), the record stays the
+   Boolean's, one path for the outside wall and the bore, about 770 lines against the pin's 3,800; the Boolean already
+   handles the coincident footprint (a probe: the coincident span and one 0.5 mm into the material add the same
+   `A (rr^2 - r^2) / 2r` to 1e-13). Against: one Boolean per extra profile and one for the body where the pin edits once;
+   a body the Boolean refuses is refused where the pin's edit might go through, today every slanted or free-form edge
+   (its helicoid wall is a NURBS face, Bugs).
+2. **One meets check on the united tool.** The pin runs `wall_sector` then a Boolean per profile's swept solid. For: the
+   same answer (the union meets the body iff some profile does), one Boolean. Against: the refusal does not name the
+   profile.
+3. **Profiles that overlap are joined, not refused.** The pin's `validate_profiles` refuses profiles that cross or
+   overlap; here each profile's own checks are `Region::new`'s and overlapping profiles are united by the Boolean.
+   For: the result is the union the user drew, no extra pass. Against: a different answer from the pin on overlapping
+   input (the pin refuses).
+4. **The tangent-plane strip is refused by name.** `emboss/{chain, flat, strip}` lay a profile running past a partial
+   outside wall's side onto the plane tangent there (a developable strip). Not ported: such a profile is
+   `EmbossCause::CrossesEdge { profile }` (Unsupported). For: a piecewise map (bend then flat) is its own construction.
+   Against: a profile the pin builds is refused. Open.
+5. **PatchChoice stays as PT38 left it.** The slab route's multi-part piece choice needs closest points over faces and
+   lump splitting; not straightforward, so not lifted.
+
+### Pin function map
+
+- `emboss::emboss_cylinder` -> `emboss::wrap::emboss_cylinder` with `at: None` (whole)
+- `emboss::emboss_cylinder_at` -> `emboss::wrap::emboss_cylinder` with `at: Some` (whole)
+- `emboss::infer_cylinder_emboss` -> `emboss::wrap::infer_cylinder_emboss` (whole)
+- `emboss::has_cylinder_emboss_wall` -> `emboss::wrap::has_cylinder_emboss_wall` (whole)
+- `emboss::emboss_impl` -> `emboss::wrap::{emboss_cylinder, chosen_wall, place}` (partial: the record edit replaced by the bend and the Boolean)
+- `emboss::{complete_wall, rectangular_wall}` -> private `wrap::{complete_wall, rectangular_wall}` (whole)
+- `emboss::{wall_sector, meets, swept}` -> private `wrap::meets` (replaced by one Boolean on the united tool, decision 2)
+- `emboss::{on_wall, seg_box, clear_within, profile_interval_overlaps}` -> private `wrap::{Laid, reach, overlaps, profiles_extent}` (whole: exact extents for lines, arcs, circles; hull for cubics and ellipses)
+- `emboss::{Wrap, OnForm, reversed, refusal}` -> replaced by `scx_deform::deform` with `VolumeMap::Bend`
+- `emboss::{param_rate, crossings, bernstein_roots, derivative_bounds, across_bounds, polynomial_bounds, fit_spans, newell, split_single, segs_meet}` -> replaced by FE5b's certified fits in `scx_deform`
+- `emboss::validate_profiles` -> replaced by `Region::new` and the Boolean's union (decision 3)
+- `emboss::wall_frame` -> `scx_bodyq::wall_frame` (duplicate of it)
+- `emboss/chain.rs`, `emboss/flat.rs`, `emboss/strip.rs` -> not ported (`EmbossCause::CrossesEdge`, decision 4, Open)
+
+### Tests
+
+`tests/emboss_wrap.rs`, 8 tests against closed forms (truth: a profile of area `A` raised or sunk from `r` to `rr` adds or
+removes `A |rr^2 - r^2| / 2r`): a 4 by 3 rectangle raised 1 and sunk 1.5 on a radius-10 rod, and every wrap edge between
+two points of radius 10 or `rr` lies on that cylinder at nine points; a disc (area `4 pi`, arc walls) raised and sunk;
+a slanted parallelogram refused by the Boolean's `Unsupported(Nurbs)` raised and sunk (below); two profiles together (`25 + 14`); in a bore of a sleeve raised towards
+the axis and sunk; a partial wall (a rod flatted at `y = 5`) takes a wrap, refuses sinking through the flat
+(`Meets { raised: false }`) and a profile past its side (`CrossesEdge`); refusals by cause (depth past the radius, depth
+not finite, no profile, a plane clear of the wall `NoWall`, past the top and round the seam `CrossesEdge`, a pick off
+the wall); the qualifying search returns the wall face and a point on it that, saved as the pick, builds the same wall,
+`Facing` for a plane touching from inside, `None` for a plane clear of every wall. `tests/emboss.rs` loses only the
+`emboss_cylinder_exact` assertion (the refusal it proved is lifted on purpose).
+
+### Cost
+
+New code only; the slab route (`emboss`) is unchanged. A wrap of `n` profiles is `n` extrudes and bends, `n - 1` unions,
+on a partial wall one meets Boolean, and one application. Probe timings (release): tool 0.4-2.2 ms, Boolean 1.5-3.7 ms;
+the emboss tests run in 0.1-1.3 s each in total.
+
+### Check tails
+
+- `cargo fmt`, `cargo clippy -p scx-features --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-features --release`: `143 tests run: 143 passed, 0 skipped`.
+- `cargo run -p xtask -- lint`: exit 0. No Owed added, so no sampled-ledger run.
+
+### Bugs
+
+None found in the core. The coincident footprint (tool face on the wall cylinder) goes through the Boolean exactly.
+Gap found: a profile edge slanted across the wall bends to a helicoid wall, a NURBS face (FE5b), and `scx_boolean`
+refuses NURBS faces (`BooleanUnsupported::Nurbs`), so slanted lines, cubics and ellipses are refused by that cause
+today. Lines along the wall's arc length or axis, arcs and circles build. Lifting it is the Boolean's NURBS-face work,
+not this module's; the emboss needs no change when it lands.
+
+### Open
+
+- Slanted and free-form profile edges: their helicoid walls wait on the Boolean taking NURBS faces (the Boolean's
+  `Unsupported(Nurbs)`, named through `EmbossCause::Boolean`).
+- The tangent-plane strip (`emboss/{chain, flat, strip}`): a profile past a partial outside wall's side.
+- The multi-part patch choice of the slab route (PT38's `PatchChoice`).
+- A refusal of the meets check that names the profile.
+
 ## PT41 as built (12-02)
 
 Builder PT41, branch `pt41`, after the first half (88 PT27 as built). The Open items of that section, in the
