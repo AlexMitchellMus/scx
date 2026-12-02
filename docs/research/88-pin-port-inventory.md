@@ -4282,6 +4282,149 @@ rows `face_sided_patch`, `seam_limit`, `read_within`, `certified_within` are mis
 **Checks.** clippy `--workspace --all-targets -D warnings` clean; nextest `-p scx-surface` 665 passed, 3 skipped;
 `xtask pin-ledger --check` passed. No difftest (no blend or make change); no wasm run (no scx-num or scx-algo change).
 
+## PT67g'a as built (12-02)
+
+Builder PT67g'a, branch `pt67ga`: the six `box_diff_cyl` rows now reach the corner the pin builds there, and are
+refused by its name (`unsupported blend_concave_nxn`, was `blend_wrap_seam`). No case built, none worse, no tolerance
+raised, no Owed.
+
+**What the pin does.** One pass for every round: the fillet executive classifies each vertex
+(`SmFilletCorner::Create`, `fillet_corner/p3.rs`) with all its rounds at once, and has no concave-first order. A vertex
+whose every edge is rounded, three or more, with concave edge uses and not all chamfers, is `ConcaveNByN`; Ball and
+Setback then decline the mixed one beside a curved face (PT67f, corrected), so it keeps `concave_nxn` topology and the
+default corner patch. PT67g (stopped) showed the 3x2 corner is not it: that needs exactly two of three edges rounded.
+
+**The route.** `corner::concave_nxn` is the pin's test on scx's plan (`Mixed` or `Meet { bend: None }`, no unblended
+edge, three or more rounds, not all chords), and `CornerRoute::ConcaveNxN` its route. Where `off_section` proves BL32's
+wrap cannot take a link (PT67f), the blend no longer refuses there: when every Mixed corner of the plan is the pin's
+concave N x N corner, it blends all the rounds in one pass on the original body with those corners so routed (the pin's
+flow); `refuse_corners` refuses them as `InsertError::ConcaveNxN` (Unsupported, `blend_concave_nxn`) until PT67g'b
+builds the corner face. A Mixed corner of another kind keeps `blend_wrap_seam`. The wraps that build (BL32) are
+untouched: the route is taken only past `off_section`.
+
+**Not in scope.** The concave pass still runs before `off_section` reads its seams. Moving the choice into `classify`
+would need the concave round's seam before the round is built; the check stays exact as it is.
+
+## PT67f as built (12-02)
+
+Builder PT67f, branch `pt67f`: the six `box_diff_cyl` blend replay rows (PT67e) failed as a defect
+(`differs failed blend_rib`); they are now refused by name (`unsupported blend_wrap_seam`). No case built, none worse,
+no tolerance raised, no Owed.
+
+**The cause.** The pocket's four opening corners are Mixed (two convex edges, one concave), so BL11 rounds the concave
+half-circle first, then the convex edges on that body, and BL32 wraps the convex round around the arc the concave
+round leaves on the top face. BL32 cuts the wrap's rib at each link vertex in the plane through it normal to the asked
+chain. That is exact only where the concave round's other boundary at the vertex (its seam) lies in that plane: the
+straight seam of a cylinder round in BL32's L-block. Here the concave round is a torus about the pocket axis and its seam
+on the end wall is a circle of radius `2.5 - r` about that axis, in the wall's plane. At r = 0.5 the convex round's rail
+on the end wall (y = 4.5) reaches the seam at z = -1.936, not at the link's plane z = -2, so the rib's end
+(2.5, 4.5, -2.0) meets no rail end (`vertex_at` with no face, `InsertError::Rib`). Main then also ran the refit and the
+Auto mitre retry.
+
+**The refusal.** `off_section` (scx-blend `insert.rs`) runs on the concave pass's body before the convex pass is drawn:
+at each end of a wrapped arc it takes the asked chain's tangent and reads the seam (the edge there that is neither
+asked nor the arc) at its two ends and middle; a point farther than the resolution from the plane proves the seam
+leaves it, and the blend answers `InsertError::WrapSeam { vertex }` (Unsupported, `blend_wrap_seam`). A seam that leaves
+only between the points read is left to the pass as before, so no wrap that built can be refused.
+
+**What the pin does there.** Not a wrap. *Corrected by PT67g (12-02): this paragraph first named the 3x2 corner,
+which is wrong.* Every edge at the vertex is rounded, so the pin's `SmFilletCorner::Create` (`fillet_corner/p3.rs`)
+takes its all-blended arm and, the vertex having concave edge uses, makes it `FilletCornerKind::ConcaveNByN`
+(`ThreeByTwoMixed` needs exactly two blended edges of three). The session's later checks leave it there:
+`classify_ball` refuses mixed convexity, and `classify_setback` refuses a mixed corner beside a curved face (the
+cylinder). So the pin builds `concave_nxn` topology (`fillet_corner/topology/concave_nxn.rs`) and fills it with
+`create_corner_patch_default_with`: the Coons corner (`create_corner_blend_on_faces`, `corner_blend_4`, WR-547 tangent
+Coons, WR-613 face-sided patch; the goldens' certificates record 4 face sides for the `curve-sih` rows, 2 for
+`source-file`, all enclosed), in the one pass that rounds every edge.
+
+**Rows.**
+
+| Row | Before (main d5efc5fa) | After |
+|---|---|---|
+| `curve-sih-r0.1` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `curve-sih-r0.25` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `curve-sih-r0.5` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `curve-sih-r1.0` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `curve-sih-step2` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `source-file` | differs failed blend_rib | unsupported blend_wrap_seam |
+
+**Perf** (`instructions:u`, the replay binary run on each row alone, main against this branch): the refused rows cost
+about 1% of main's failed ones, since main drew both passes, then ran the refit and the Auto mitre retry.
+
+| Row | Main | PT67f |
+|---|---|---|
+| `curve-sih-r0.1` | 42.0 G | 0.31 G |
+| `curve-sih-r0.25` | 49.6 G | 0.41 G |
+| `curve-sih-r0.5` | 78.3 G | 0.34 G |
+| `curve-sih-r1.0` | 139.6 G | 0.30 G |
+| `curve-sih-step2` | 43.8 G | 0.43 G |
+| `source-file` | 46.6 G | 0.59 G |
+
+The BL32 wraps that build (`mixed_wrap`, 4 tests) add one tangent and three points per link: 2.35-2.52 G on main,
+2.31-2.33 G here over two runs of ten, within the run-to-run spread.
+
+**Proposed.** PT67g: the pin's 3x2 mixed corner there. *Superseded*: the corner is the pin's concave N x N one (above),
+split as PT67g'a (the one-pass route to its classifier) and PT67g'b (its topology and patch).
+
+**Checks.** blend replay (bless moved only the six lines, gated pass), fillets difftest unchanged, scx-blend nextest
+(BL32 `mixed_wrap` passes), clippy `-p scx-blend --all-targets -D warnings`, fmt.
+
+## PT67b as built (12-02)
+
+Builder PT67b, branch `pt67b`: scope of the WR-613 corner-patch candidate certification, the one pin caller of
+`scx_surface::seam_angle`. **Not built**: the pass has no input in scx. No code, no case moves, no added work.
+
+**What the pin does.** `FilletCorner::create_corner_patch_default_with` (`blend/fillet_corner/p3.rs`), the fillet
+executive's corner fallback where no analytic corner surface fits, marks the patch sides lying on a face of the body
+(`face_sides`) and calls `create_corner_blend_on_faces`. For a four-sided bicubic patch with a surface on every side
+(`corner_blend_4`), the patch that ships (the bar) is the mean-twist Coons patch made tangent to its sides by WR-547
+(`make_coons_patch_tangent_to_sides`, with `coons_side_*`, `project_coons_side_rows`, `refine_to_spans`). WR-613 then
+builds the face-sided patch (`create_coons_srf` giving each face/blend corner the blend side's twist,
+`face_side_twist`) and `face_sided_patch` takes a candidate only where it is proved no worse than the bar:
+`seam_limit` is the bar's largest proved lower bound over the sides (`seam_angle_lower_bound`), capped at the seam
+check's tangent angle; candidates are the face-sided patch, then refined to 8, 16, 32 and 64 spans with 0 to 3
+corner-span halvings (`grade_corner_spans`) and side rows projected; each must read within the limit at every
+station (`coons_side_seams`, `read_within`) and be proved within it over each whole side (`certified_within`,
+`seam_angle_within`, 2048 pieces a side). Any error but unported or cancelled keeps the bar bit for bit
+(`face_sided_or_bar`, `keep_bar_on_error`).
+
+**Which cases reach it.** Only the goldens unit `blend.fillet_executive_p3`: the merge of #18640 re-blessed that file
+alone (no `kernel_cases` or corpus expectation changed). 24 rows have corner-patch sides on plane faces; the face-sided
+patch is taken on the six `box_diff_cyl` all-edges rows (`curve-sih-…-r0.1`, `-r0.25`, `-r0.5`, `-r1.0`, `-step2`,
+`source-file-box_diff_cyl-all-edges`). `corner3x2` (12) and `stubs3` (5) have a side with no surface and never try it;
+`stubs4-Heart` does not close its proof. None of these rows is in scx's difftest corpus (no fillets, blend replay or
+Boolean count row names them), so there is no pin=built against scx status to report. The WR-613 trigger itself
+(`report-fillet-concave-arc-and-front-top-edge-together*`, the 3x2 mixed corner) is pin=refused, scx refused
+(`blend_rails_cross`), equal.
+
+**Why it is not built here.** The pass selects between the WR-547 bar and the face-sided patch, and scx builds
+neither. Its corners are closed forms (ball, mitre, suitcase, swept turn), the Mixed corner (`scx_blend::mixed`), and
+the vertex blend's fill (`scx_blend::fill` on `scx_make::n_sided_tangent`): n four-sided faces round a centre, G1 to a
+plane or cylinder neighbour by projecting each corner's twist onto that neighbour (the WR-613 crossing cannot arise),
+with each outer join bounded by `OuterJoin`. That is not the pin's one bicubic patch. The ledger row
+`make_coons_patch_tangent_to_sides -> scx_make::patch::coons::coons` was wrong: `coons` is the plain G0 Coons patch,
+with no side tangency. Porting the pass alone would leave it with no caller, as `seam_angle` already is.
+
+**Proposed split.**
+- PT67c: the pin's four-sided corner patch tangent to its sides, `scx_make::patch` on the existing bicubically
+  blended Coons (`hermite`): cross derivatives from the side surfaces, the corner twist rule (mean, or the blend side's
+  at a face/blend corner, WR-613's `face_side_twist`), WR-547's side tangency and row projection. Sampled under a new
+  Owed (next free tag 45) for its interior tangency. About 1,200 pin LOC (p2 2316-3480 plus `create_coons_srf`'s twist).
+- PT67d: the WR-613 candidate pass on PT67c (`face_sided_patch`, `seam_limit`, `read_within`, `certified_within`,
+  `coons_side_{seams,within,lower_bounds}`, `grade_corner_spans`; about 300 pin LOC), certifying with
+  `seam_angle(…, Aim::Against(limit), …)` and the bracket's lower end for the bar. The selection is proved, so it adds no Owed.
+- PT67e: a caller, verify first. Run the six `box_diff_cyl` rows through scx (add them as blend replay rows) and the
+  five pin=built `setback NotPlanar` fillets rows (851 ×2, 1080 ×3), then decide whether a Coons corner fallback in
+  scx-blend beside the vertex fill is the right home. Without that, PT67c and PT67d lift no case.
+
+**Ledger.** 11 rows are not-ported under PT67 with no target: `face_sided_patch`, `seam_limit`, `read_within`,
+`certified_within` (already), plus `coons_side_seams`, `coons_side_within`, `coons_side_lower_bounds`,
+`face_sided_or_bar`, `keep_bar_on_error`, `grade_corner_spans` (were duplicate or replaced, mis-mapped) and
+`make_coons_patch_tangent_to_sides` (was ported to `coons`). WR-547's helpers (`coons_side_normal` … `coons_side_angle`,
+`project_coons_side_rows`, `refine_to_spans`) still read duplicate or replaced; they belong to PT67c and are left for it.
+
+**Checks.** `xtask pin-ledger --check` passed. No code, so no clippy, nextest or difftest run.
+
 ## PT10b as built (12-02)
 
 Two of the five targets lift: `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` builds Sampled
@@ -4316,64 +4459,43 @@ surface (the pin's extended edge use and surface), proposed as PT10c.
 
 ### Counts and checks
 
-`instructions:u`, filtered runs, main 64221ce0 and the branch twice each, back to back on one pinned core:
+`instructions:u`, filtered runs on one pinned core (raw, each including the 0.235 G empty-filter run), main
+2dc16f25 against the branch; the pin by the recorder (`scx-pin-record`, `record fillets --all`, the same filter,
+pinned), less its own empty-filter run (0.234 G):
 
-| case | main | branch |
-| --- | --- | --- |
-| 16654 drum (refused, now built) | 0.262 G | 5.419 G |
-| cov arc (refused, now built) | 1.043 G | 23.849 G |
-| 1080 chamfer as wide | 0.544 G | 0.544 G |
-| 1080 chamfer half | 0.441 G | 0.441 G |
-| 1080 fillet r0.5 (both rows) | 1.304 G | 1.305 G |
-| replay `the_upright_round_runs_on_until_it_leaves_the_material` (all rows) | 4.821 G | 5.433 G (+12.7%) |
+| case | main | branch | pin |
+| --- | --- | --- | --- |
+| chamfer-slot 0-2-fits (#13, #25; #25 now built) | 3.393 G | 4.944 G | 2.011 G |
+| 1207 concave arc (Sampled, now truth) | 1.319 G | 7.277 G | 0.764 G |
+| every-block crease concave arc r2 (Sampled, now truth) | 1.219 G | 6.198 G | 0.451 G |
+| 15505 end caps ×2 (Sampled, now certified) | 3.515 G | 3.602 G | 7.921 G |
+| cov-junction tilt-40 (refused, now before the cut) | 16.125 G | 16.124 G | 0.772 G |
+| 1080 chamfer as wide / half, fillet r0.5 | 0.544 / 0.442 / 1.305 G | 0.544 / 0.441 / 1.305 G | 1.133 / 1.127 / 1.226 G |
+| 1080 chamfer 2 past, chamfer-slot 0-4 (untouched) | 2.886 / 0.342 G | 2.885 / 0.342 G | 1.689 / 1.982 G |
+| whole fillets corpus | 3341.98 G | 3361.28 G (+0.58%) | |
 
-The two lifts' cost is the run-on trace and the rib they now build; the cov's 23.8 G is mostly its marched rails
-run on and is a follow-up. The three upright-round replay rows #r0.55, #r0.6 and #r0.65 now run on and refuse at
-the rib (`BL7n: geom_rib_trace`) instead of the corner (`BL10`), still unsupported. The full fillets corpus and
-blend replay land no case worse than main (main's own `blend_crease` pair and 5835 `BL9` Turn are main's); the two
-lifted rows are re-blessed.
-## PT36 as built (12-02)
+Where the concave arcs' cost goes, by stage (the harness stopped after the op, after the volume, and whole; less
+the empty run):
 
-Row PT36 (plan row BL24): the pin's separated ends (`separate_ends.rs`,
-`separate_ends/corridor.rs`, `separate_ends/selection.rs`, entered by `separated_end_passes`).
-Earlier rows had already built most of it in scx form. BL38b built the classify case
-(`TurnKind::Apart`, `free_cap::two_caps`: six-edge fan, caps proved apart by plane sides, one
-pass with a free cap per round). BL38c built the size limit (`free_cap::two_caps_room`: a
-closed-form k that becomes `TooLarge`). What the pin still did that scx did not:
+| case | op main / branch / pin | op + volume main / branch / pin | checks (contract, forward) main / branch |
+| --- | --- | --- | --- |
+| 1207 concave arc | 0.211 / 0.369 / 0.490 G | 0.386 / 1.462 / 0.764 G | 0.699 / 5.577 G |
+| every-block concave arc r2 | 0.272 / 0.402 / 0.207 G | 0.406 / 1.203 / 0.451 G | 0.579 / 4.759 G |
 
-**Built** (`scx-blend` `free_cap.rs`, `insert.rs`):
-- The least fit across pairs (the pin's `Limited` over all pairs). `insert::refuse_corners`
-  names `TooLarge` with the least fit over every Apart corner of the call, not the first
-  corner's (`insert::apart_fit`, which also takes over the two inline `two_caps_room` arms).
-- The resolution floor (`check_resolution`): a fit at or below the body's resolution is not
-  named.
-- Support stops (`support_stops`, `rotated_support_stops`): `free_cap::runs_on`. A short
-  spoke whose support line runs on collinear past its far vertex is not a bound, so no fit is
-  named. Missing data counts as "runs on" (conservative).
-- The corridor (`check_corridor`): `free_cap::sweep`, tri-state `Clear` / `Obstructed` /
-  `Unproven`.
-  - Each round's sweep is a prism in the affine frame of the cap vertex, the far vertex and
-    the two feet. The faces in its box are tested by their vertex extents in that frame,
-    with the pin's span rules (open along the edge with closed across, or closed along with
-    half-open across).
-  - End faces lying in the end planes at the far vertex or the cap vertex are exempt.
-  - A face that is not a plane, or has a curved edge, makes the sweep Unproven.
-  - `two_caps_room` names a fit only when every sweep is Clear.
-  - `two_caps` refuses the corner when a sweep is Obstructed. This also covers asks that
-    fit, which the pin refuses as well.
+The op is not where the 5 times go: 1207's certified cut is cheaper than the pin's op, every-block's 1.9 times it
+(0.13 G over main's march). The cost is in measuring and checking the result. The certified rib is the general
+intersector's cubic Hermite branch, its spans sized to the coincidence (`κ³h⁴/384` within an eighth of it): 5934
+and 7106 spans on 1207 against the march's 530 linear ones. That is the same density as any certified general cut
+already on main (926's top edge on the boss wall: 4927 spans). The volume and the contract walk every span.
+Cutting the traced piece down to the rib's span between the rail ends drops a quarter of the spans but only 0.3%
+of the cost, so it is not kept. Lowering the cost means fewer certified spans out of the general intersector
+(`scx-ssi`), not a change here, so it is Open. Tilt-40's refusal is decided before the cut and now costs what it
+did on main.
 
-**Found on main and now refused.** A chamfer of 4.75 at a post foot whose sweep crosses a
-small boss built a wrong body: volume 13,129.625 against the union's 13,125.625, so the
-boss's overlap was counted twice. `scx_check::contract` and `faces_cross` passed it. It now
-refuses, as the pin does.
+Full fillets corpus and blend replay land no case worse. The five changed fillets rows are re-blessed: four lifts,
+and tilt-40's new name.
 
-**Not ported, by decision.**
-- Envelope disjointness between pairs (`swept_envelope`): scx proves each corner on its own,
-  and the overflow path handles two rounds that meet.
-- The two-pass build with trailing attributes: one pass, as BL38b decided.
-- `has_room`'s exact expansion and `support_limit`'s bisection on f64 bits: the closed-form k
-  is exact for plane-line rounds, and equality builds.
-- `resolved_vertex`: scx is tolerance based and the test harness does not edit records.
+### Open
 
 **Truths** (`crates/scx-blend/tests/separate_ends.rs`; no corpus case reaches this, so they
 come from the pin's post_foot tests and closed forms):
@@ -4591,3 +4713,104 @@ Certified: the line case as before (convexity), the circle and ellipse case by t
 - `algebra::known_loosespan` is removed on purpose, and its four `loosespan` rigid-motion cases (boxB with the torus, under difference both ways, intersection and union) leave `KNOWN`. The ignored test proved that those cases still failed; they now pass the rigid-motion law, so the main sweep runs them and the test would select nothing.
 
 **Check tails** (after the last merge of main): fmt clean; clippy -p scx-boolean --all-targets -D warnings clean; xtask lint passed; nextest -p scx-boolean -p scx-offset 756 run, 756 passed, 20 skipped; full difftest (nextest -p scx-difftest) 579 run, 579 passed, 2 skipped, with the counts as blessed after the last merge. No Owed kind, so no sampled-ledger run. The algebra `known_tracegap` (ignored) also passes on this tree; it is left as it is, since its 3e-9 measure gap is not this change's.
+
+## PT6 as built (12-02)
+
+Builder PT6, branch `pt6`. Scope: the 19 pin=built Corner End refusals (`BL10 End`: fillets_count 7, blend_replay_count 12). Each was traced to its End with a scratch print of the corner (not committed) and grouped by cause. One lifts to truth (lift 2); lift 1 is ported whole but lifts no corpus case at about the pin's cost (its one lift, the tee, is held back by the cost guard below); the rest stay refused, causes below. No Owed: both lifts are exact (topology, one tangent test, and BL10's certified cap).
+
+**Lift 1: a round runs on across a seam's vertex (pin #2864).** A seam is the surface's parameterisation, not a feature, so a round never ends at one. Where an asked edge ends at a vertex of exactly three edges, the other two being an open edge between the same two faces that runs on from it smoothly (`chain::runs_on`, the chain's own joint test) and a seam of one of those faces, the continuation is blended with the asked edge's size and section, piece by piece up to 64 (`chain::across_seam_vertex`, `chain::across_seam_vertices`, `insert::runs_on_across_seams`). A law's ask is not run on (its law gives no size past its edge); its End there stays refused as the corner's End, as the pin refuses it (`RUNS_ON_ACROSS_SEAM`). Unlike the pin, scx asks the run-on only after the blend as asked is refused at an End (AtSmooth or RunsOut): the fin-on-tube rounds of `tangent_rollover.rs` already pass their seam by a roll-on (BL47b) and built to truth; run on up front they fell to `BL16 blend_unrolled Concave` (measured, then the retry made). So no blend that builds pays for the walk. **Closed walks only**: unlike the pin, a walk is kept only where it closes, coming back to an edge already taken or stopping at a vertex of one, so no End is left on the run. An open walk only moved the End: every-block's partial chain was blended twice for a refusal by another name (BL16 Concave), 1.47G to 2.39G instructions; it now stays at its first End at main's cost. **Cost guard** (`chain::RUN_ON_SPANS`, `chain::run_on_spans`): a run whose curves hold more than 512 knot spans together is not run on, and its End stays refused. The blend's net (`scx_surface::blend::net`) certifies one first span per spine knot span. On the tee each span costs about 45M instructions and certifies on its first try (no bisection, no failed series). The tee's saddle is the Boolean union's marched intersection: 5758 knot spans a piece, 11516 first spans in all. That came to 525G instructions against the pin's 48G for the whole test. 512 spans bound the net near 23G.
+
+**Lift 2: a run-out end flush with a planar face is capped at the vertex.** A RunsOut end that no end face cuts (`runout::end_face` None), of one ball round, where BL10's cap (`corner::cap`, the plane through the vertex square to the edge) closes it and a planar face at the vertex other than the supports lies in that plane (normals parallel to rounding, `FLUSH` 1e-9 sine), is built as BL10's cap (`corner::runout_cap`; routed in `classify`, capped in `geom`, the cap read in `insert`). The flush face is the guard: without it the seven `round_runs_out_past_its_side_edge.rs` upright cases built 7e-7 to 2e-6 off their truth (measured, the round truly runs on through the r5 cylinder until it leaves the material), so they stay refused. BL10's `CapShort` check still refuses a rail that does not reach the vertex.
+
+**The 19 cases.**
+
+| case | was | now | cause / owner |
+|---|---|---|---|
+| fillets 4174-fillet-cylinder-base-arc-ending-at-block-edge#3 | BL10 End(RunsOut) | built truth | lift 2 (ends flush with the block's front face) |
+| blend_replay wr697 a_tee_s_closed_saddle_is_a_closed_join | BL10 End(AtSmooth) | same | lift 1 builds it to truth (the saddle's two pieces close into one join) but at 525G; held by the cost guard (Open 5) |
+| fillets every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 | BL10 End(AtSmooth) | same | its run-on across the seam is open (it stops at the tangent side planes), so it is not taken; run on, it fell to BL16 Concave at 1.6x the cost. The run-out at the tangent side planes is PT7's (Open) |
+| fillets 16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20 | BL10 End(AtSmooth) | same | the crossings of two equal tubes' split pieces (4 edges): no cap (Open) |
+| fillets 10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 | BL10 End(AtSmooth) | same | the pin rolls over there (#16286): PT9 / roll-over (Open) |
+| fillets report-fillet-edge-tangent-at-one-end-into-cylinder#3 | BL10 End(RunsOut) | same | the back face is tangent to the peg; the pin runs on past the end (global merge, Open) |
+| fillets report-peg-front-round-r1-5-then-concave-round-r3#3, report-peg-front-round-then-concave-round-r2#3 | BL10 End | same | the concave round after the front round's mixed corner (BL35j/BL35m area, Open) |
+| blend_replay round_runs_out_past_its_side_edge upright #r0.42 to #r0.65 (7) | BL10 End(RunsOut) | same | the round runs on through the r5 cylinder until it leaves the material: an end cut by a curved face past the trace's reach (`end_face` takes a planar leave only; Open) |
+| blend_replay tangent_rollover fin cases (4) | BL10 End(RunsOut) | same | a seam in the fin side with roll-over: PT9 RollOn/AtSeam (Open) |
+
+**Pin map.**
+- `blend/fillet_executive/session.rs::runs_on_across_seams` -> `scx-blend chain.rs::across_seam_vertices` (whole).
+- `blend/blend_corner/end.rs::side_edgeuse_across_seam_vertex` -> `chain.rs::across_seam_vertex` (whole; the G1 test is the chain's joint test, not `test_g1_continuity` at the angle tolerance).
+- `blend/fillet_executive/p2.rs` set-parameters run-on loop (law skip) -> `insert.rs::runs_on_across_seams` and `blend_with` (partial: asked after an End refusal only).
+- `blend/blend_corner/end.rs::runs_on_across_seam` (`RUNS_ON_ACROSS_SEAM`) -> replaced: a law's End there stays the corner's End refusal.
+- `blend/blend_corner/end.rs` End geometry of a run-out end flush with a face at the vertex -> `corner.rs::runout_cap` with BL10's cap (replaced: BL10's cap geometry, not the pin's).
+
+**Truth.** The two lifts meet their cases' own truth: 4174 the corpus case's volume, the tee (measured with the guard off) the replay case's volume (5e-3 relative, its test's). Neither lift has a scx-blend-local test: both inputs need a Boolean union, which scx-blend's tests do not take.
+
+**Open.** (1) The upright run-out: an end cut by the r5 cylinder past the trace's reach (an analytic line rail could reach it; `end_face` would take a curved face and a tangent Boundary leave). (2) every-block's run-out at tangent side planes (PT7). (3) A typed cause naming the pin's `RUNS_ON_ACROSS_SEAM` for a law's End at a seam's vertex (now the plain End refusal). (4) 16654, 10876, the tangent peg and the two peg rounds above.
+
+**Counts.** fillets: 317 calls, scx built truth 170, built sampled 26, unsupported 77 (4174 from unsupported to built truth); blend replay: 258 cases, built 203, refused 21, unsupported 34, as main (the tee stays unsupported behind the cost guard). Each call's scx work units match main's except 4174 (refused before, 154 now), so a call that builds on main does no added work: the run-on retry is asked only after a Corner End refusal, and `runout_cap` is topology first (`end_face` returns before any geometry for BL35 ends). Instructions (perf, `instructions:u`, one filtered run each, main -> branch): 4174 0.29G -> 0.30G; every-block partial chain 1.47G -> 1.47G (2.39G before the closed-walk rule); 14283 6.31G -> 6.29G; tangent_rollover file 53.0G -> 53.8G; the tee 3.15G -> 525G with the guard off. **The tee's cost**: the pin takes 48.3G instructions and 2.29 s task-clock for the whole test (union, round, 1e-8 volume). That was measured with perf on a prebuilt pin test binary from 11-15, not the exact pin commit; no solidcore was built. scx took 11 to 15 s for the blend and 5 s for its volume check. The cost is in the count of first spans, not in series depth: two nets of 5758 spans each, every span certified within tolerance on its first try. No series cap or early exit lowers that. Merging knot spans into one first span would put a knot inside a Taylor series, which `certify` does not allow. So lift 1 is guarded instead (above), and the tee costs what it does on main. Open (5): blend the tee at about the pin's cost. Two routes: a coarser intersection from the Boolean (the pin's own curve is far coarser), or a net whose first spans follow the section's own smoothness instead of every spine knot. Then lift the guard.
+
+**Checks.** `cargo fmt --check` clean; clippy `-p scx-blend --all-targets -D warnings` clean; `xtask lint` passed; nextest `-p scx-blend` 363 passed, 7 skipped (after the cost guard and the merge with main b4d0bd77); difftest `t_fillets` and `blend_replay_progress` ok, count files unchanged; the tee 3.15G instructions, as main.
+- Running the end face's other edges on to a rib cut past the face (tilt-40; the 1080 chamfers with the straight
+  read).
+- Fewer spans in the general intersector's certified branches, which the volume and the contract checks pay for on
+  every certified general cut (the concave arcs here; 926 on main).
+- 1080 fillet r0.5: the unresolved size-0 region of the cut on the continued surface, and that trace's cost.
+- The bar-top-into-cylinder concave arcs (×2) stay Sampled (owed `RibTangentEnd`, a tangent end, not this cut).
+
+
+## PT11e as built (12-02)
+
+**Built: the pin's 3x2 mixed-convexity corner** (`fillet_corner/topology/mixed_3x2.rs`,
+`make_3x2_mixed_corner_topology`, SmFilletCorner's `SmFillet3x2MixedConvexityCorner`), as
+`scx_blend::mixed::three_two::corner` behind a new route `CornerRoute::ThreeTwo { edges }`.
+The classifier sends a `Mixed` vertex there when exactly one edge is left unblended and both
+blended edges are ball rounds. That is the shape the pin sends to 3x2.
+
+- **Roles.** The *cross* round is the one whose side rail meets the unblended edge `Eu`
+  itself (at `fv0`). The *extended* round's side rail meets `Eu`'s line past the vertex (at
+  `fv2`). The pin picks the cross round by `IsConvexRadialSector(5)` of `Eu` (WR-524), which
+  is true for a geometrically concave edge. So the cross round has the convexity opposite
+  to `Eu`'s: the concave fillet in an L-shaped box, the convex round on 1207's concave
+  bar/boss edge. scx reads the roles from where the rails meet `Eu`'s line. Where `Eu` is
+  sharp, it refuses (`mixed_3x2_roles`) if the pin's rule disagrees. Where `Eu`'s faces are
+  tangent at the vertex (WR-597), the pin decides by the convex round's face turn, and scx
+  lets the geometry decide.
+- **Face.** The common face's rails cross at `fv1`, the crossing nearest the vertex that
+  lies inside both runs. The corner face is the plane through `Eu`'s line and `fv1`. Its
+  boundary is:
+  - the cross round's section from `fv0` to `fv1` (rib slot 0);
+  - the extended round's section from `fv1` to `fv2` (rib slot 1);
+  - the line from `fv2` to `fv0` on the extended round's side face.
+
+  `Eu` re-ends at `fv0` and the vertex goes. The pin's
+  `find_surface_extension_dist_at_corner` extends the side surface to meet the corner
+  patch. The plane already contains `Eu`'s line, so it needs no extension.
+- **Exactness.** All four points are closed-form crossings of lines and circles. A rib is
+  `section_by_plane` where that is closed: a plane, a cylinder, or a torus cut through its
+  axis. Otherwise the rib is marched between its feet (`rib_march::between`, the pin's
+  sampled rib), and the corner records Sampled `Owed::ThreeTwoRib` (record tag 27).
+  Refused by name (`MixedError::ThreeTwo`, `mixed_3x2_*`): a curved `Eu`, no common face,
+  no crossing of the common-face rails, roles the pin would swap, no room, and a section
+  with no piece between the feet.
+- **Corpus.** 1207-fillet-bar-top-edge-and-boss-arc-together#3 (concave torus on the boss
+  arc, cylinder round on the bar top) now builds to its truth (V 49711.0248). It was
+  refused as `BL7n: geom_rib_needs_general`. The torus is cut off its axis, so that rib is
+  marched. The count line reads `owed=RibTrace` because the rails' own RibTrace ranks
+  first, but ThreeTwoRib is recorded too. No other fillets or blend replay line changed;
+  the count file is re-blessed for that one line.
+- **BL11 kept.** Concave-first stays for the shape the pin does not send to 3x2: a concave
+  unasked edge between two asked convex edges, which is not mixed. Its test
+  `a_concave_edge_between_two_asked_convex_edges_is_built_concave_first` is unchanged.
+  The L-box test `a_mixed_corner_is_built_concave_first` is now 3x2. It is renamed to
+  `a_three_two_mixed_corner_is_one_plane_through_the_unblended_edge` and checks the plane,
+  the four points and the volume `before + section(r)·(h − 5)`. No test was removed.
+- **Shared code touched.**
+  - New: `CornerRoute::ThreeTwo` and `MixedError::ThreeTwo` (with `ThreeTwoStep`,
+    `ThreeTwoPoint`).
+  - `plan::Character`/`plan::character` made `pub(crate)`.
+  - `insert.rs`: new arms in `once_routed`, `refuse_corners` and `refuse_ends`, the last
+    giving the overflow exemption that `mixed` routes have.
+  - `cert::Owed::ThreeTwoRib` and record tag 27.
+
+  PT6's branch also edits `corner.rs` and `insert.rs`. This change only adds arms there.
+- **Cost (instructions:u, main / branch, main 3bbc514e, branch two runs).** fillets 3,250,549,181,064 / 3,250,911,599,451 and 3,251,256,147,257 (+0.36G to +0.71G, +0.01% to +0.02%). That is 1207#3, which was refused and now builds and marches its torus rib. Replay 123,018,103,926 / 123,010,881,612 and 123,017,665,532 (−0.006% to −0.0004%, noise: no replay case reaches the route).

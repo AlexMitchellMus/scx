@@ -226,6 +226,22 @@ pub enum CornerRoute {
         /// The two blended edges, as the plan lists them.
         edges: [EdgeId; 2],
     },
+    /// Two rounds of opposite convexity and one unblended edge at the vertex: the pin's 3x2
+    /// mixed corner (`fillet_corner::topology::mixed_3x2`, row `PT11e`). One round crosses
+    /// the other's rail on their common face, the other runs on past it to the unblended
+    /// edge's extension, and one plane face through the unblended edge closes the corner
+    /// ([`crate::mixed::three_two`]).
+    ThreeTwo {
+        /// The two blended edges, as the plan lists them.
+        edges: [EdgeId; 2],
+    },
+    /// Every edge at the vertex rounded, of both convexities, where the wrap of the two-pass
+    /// blend (row `BL32`) cannot take the corner (row `PT67f`): the pin's concave N x N corner
+    /// (`FilletCornerKind::ConcaveNByN`; `fillet_corner::topology::concave_nxn` and the
+    /// default corner patch), blended in one pass with all the rounds (row `PT67g'a`).
+    /// Its corner face is not built yet (row `PT67g'b`): refused as
+    /// [`InsertError::ConcaveNxN`](crate::InsertError::ConcaveNxN).
+    ConcaveNxN,
     /// A swept turn asked ([`TurnChoice::Swept`]) where it is not built, by why (row
     /// `PT8b`): refused as [`InsertError::TurnRefused`](crate::InsertError::TurnRefused).
     TurnRefused(SweptRefusal),
@@ -432,6 +448,11 @@ pub fn classify(
                 [e] if crate::runout::end_face(body, plan, v, *e).is_some() => {
                     CornerRoute::Built(event)
                 }
+                // no end face cuts it, but a plane cap through the vertex closes it (pin
+                // `blend_corner::end`, row PT6): the smooth vertex's cap (row BL10)
+                [e] if ball_round(plan, asks, *e) && runout_cap(body, plan, v, *e).is_some() => {
+                    CornerRoute::Built(event)
+                }
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
@@ -517,11 +538,34 @@ pub fn classify(
         {
             CornerRoute::RailsCross { edges }
         }
+        // two rounds of opposite convexity and one unblended edge (row PT11e): the pin's 3x2
+        // mixed corner, one plane face through the unblended edge
+        // ([`crate::mixed::three_two`])
+        CornerKind::Mixed
+            if corner.others().len() == 1
+                && let [a, b] = *blended
+                && ball_round(plan, asks, a)
+                && ball_round(plan, asks, b) =>
+        {
+            CornerRoute::ThreeTwo { edges: [a, b] }
+        }
         // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
             CornerRoute::Built(CornerEvent::Mixed)
         }
     }
+}
+
+/// Whether `corner` is the pin's concave N x N corner (`SmFilletCorner::Create`, its
+/// `FilletCornerKind::ConcaveNByN`): three or more edges at the vertex, every one blended,
+/// of both convexities, not all chamfers (the pin's chamfer corner is its convex one).
+pub(crate) fn concave_nxn(plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    matches!(
+        corner.kind(),
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+    ) && corner.others().is_empty()
+        && corner.blended().len() >= 3
+        && !all_chords(plan, asks, corner.blended())
 }
 
 /// Whether every edge at the corner is blended by a chord or a chamfer.
@@ -1336,6 +1380,43 @@ pub(crate) struct Cap {
 /// short of it.
 pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
     cap_by(body, plan, v, e, Next::One)
+}
+
+/// The largest sine between a cap's normal and a flush face's ([`runout_cap`]): a
+/// comparison to rounding of directions read from exact data, not a tolerance.
+const FLUSH: f64 = 1e-9;
+
+/// The cap of a run-out end at `v` that no end face cuts ([`crate::runout::end_face`]):
+/// [`cap`]'s plane through the vertex, square to `e`, where a planar face at `v` other than
+/// the round's supports lies in that plane, so the round ends flush with it (row PT6, pin
+/// `blend_corner::end`'s End at a vertex its round runs out at, built at the vertex: a round
+/// past the vertex would leave the material through that face). `None` where an end face
+/// cuts it, no cap closes it, or no face is flush with the cap: the round runs on past the
+/// vertex there until it leaves the material, which no cap builds.
+pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
+    if crate::runout::end_face(body, plan, v, e).is_some() {
+        return None;
+    }
+    let c = cap(body, plan, v, e)?;
+    let Surface::Plane(p) = &c.plane else {
+        return None;
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let supports: Vec<FaceId> = c.spokes.iter().map(|s| s.face).collect();
+    let flush = body.vertex(v)?.edges().any(|x| {
+        x.fins().any(|f| {
+            !supports.contains(&f.face)
+                && body.face(f.face).is_some_and(|face| match face.surface() {
+                    Surface::Plane(q) => {
+                        n.cross(Vec3::from(q.normal(Point2::new(0.0, 0.0))))
+                            .length()
+                            <= FLUSH
+                    }
+                    _ => false,
+                })
+        })
+    });
+    flush.then_some(c)
 }
 
 /// How a cap's spoke finds its support's next edge at the vertex.
@@ -2358,6 +2439,7 @@ pub(crate) fn rib_on(
     res: Resolution,
 ) -> Result<Rib, CornerError> {
     Ok(Rib {
+        grown: None,
         curve: curve.clone(),
         over,
         on_blend: pcurve_of(curve, &f.surface, over, res).map_err(CornerError::Pcurve)?,
@@ -2663,6 +2745,7 @@ fn side_turn(
     let f = face_at(all, deep)?;
     let shared = rib_on(f, &mitre, mitre_over, res)?;
     let cut = Rib {
+        grown: None,
         curve: cut_curve,
         over: cut_over,
         on_blend,
@@ -2950,6 +3033,7 @@ fn chord_side_turn(
     let f = face_at(all, deep)?;
     let shared = rib_on(f, &mitre, mitre_over, res)?;
     let cut = Rib {
+        grown: None,
         curve: cut_curve,
         over: cut_over,
         on_blend,

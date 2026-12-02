@@ -2406,12 +2406,38 @@ fn columns_of(ends: &[f64], joins: &[(f64, usize)], every: usize) -> Vec<(f64, f
     );
     ends.sort_by(f64::total_cmp);
     ends.dedup();
+    let ends = merge_close(&ends);
     ends.windows(2)
         .filter_map(|w| match *w {
             [a, b] if a < b => Some((a, b)),
             _ => None,
         })
         .collect()
+}
+
+/// Sorted column ends with each interior end a few ulps from the one before it dropped
+/// (the last end moves onto the last kept place instead, so the first and last stay put).
+/// A column that thin is no column: its `t` cannot be halved, so a cell over it never
+/// narrows, while the column it joins covers the same `t` and splits where a break line
+/// it may now straddle by an ulp says to (a cell over a line hulls every patch it meets).
+fn merge_close(ends: &[f64]) -> Vec<f64> {
+    let close = |a: f64, b: f64| b - a <= 8.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0);
+    let mut out: Vec<f64> = Vec::with_capacity(ends.len());
+    for (i, &e) in ends.iter().enumerate() {
+        let last_end = i + 1 == ends.len();
+        match out.last().copied() {
+            // The first end stays; a close end after it goes unless it is the last.
+            Some(prev) if close(prev, e) && out.len() == 1 && !last_end => {}
+            Some(prev) if close(prev, e) && out.len() > 1 => {
+                if last_end {
+                    out.pop();
+                    out.push(e);
+                }
+            }
+            _ => out.push(e),
+        }
+    }
+    out
 }
 
 /// A piece's ends and where it crosses a break line (in `[lo, hi]`), and its own joins.
@@ -2807,6 +2833,18 @@ mod tests {
         }
         let n = norm([Ivl::from(3.0), Ivl::from(-4.0), Ivl::new(-1e-20, 1e-20)]);
         assert!(n.lo >= 5.0, "{n:?}");
+    }
+
+    /// Ulp-thin columns merge into their neighbour; the outer ends stay where they were.
+    #[test]
+    fn ulp_thin_columns_merge() {
+        let t: f64 = 2.679_491_924_311_227_6;
+        let t2 = f64::from_bits(t.to_bits() + 2);
+        assert_eq!(merge_close(&[0.0, t, t2, 4.0]), vec![0.0, t, 4.0]);
+        assert_eq!(merge_close(&[0.0, 1.0, t, t2]), vec![0.0, 1.0, t2]);
+        assert_eq!(merge_close(&[t, t2, 4.0]), vec![t, 4.0]);
+        assert_eq!(merge_close(&[t, t2]), vec![t, t2]);
+        assert_eq!(merge_close(&[0.0, 0.5, 1.0]), vec![0.0, 0.5, 1.0]);
     }
 
     fn block() -> Brep {

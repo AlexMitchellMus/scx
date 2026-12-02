@@ -28,10 +28,10 @@
 1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused - pin=refused plan_trace trace_continues_tangentially (the rail along edge EdgeId(7) rolls on across smooth seam EdgeId(11) where the edge continues tangentially into edge EdgeId(8), which is not asked)
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 unsupported - pin=built geom_tangent_end
 1207-fillet-bar-top-edge-after-boss-arc-round#3 unsupported - pin=built geom_tangent_end
-1207-fillet-bar-top-edge-and-boss-arc-together#3 unsupported - pin=built BL7n: geom_rib_needs_general
+1207-fillet-bar-top-edge-and-boss-arc-together#3 built sampled pin=built owed=RibTrace
 1207-fillet-box-end-edge-into-unblended-round-partial-chain#3 built truth pin=built -
 1207-fillet-box-end-edge-into-unblended-round#3 built truth pin=built -
-1207-fillet-concave-arc-at-boss#3 built sampled pin=built owed=RibTrace
+1207-fillet-concave-arc-at-boss#3 built truth pin=built -
 1207-fillet-straight-edge-ending-on-boss#3 built sampled pin=built owed=RibTrace
 1213-round-end-circle-of-bent-tube#3 built sampled pin=built owed=TraceAtSeam
 12342-round-wall-and-ledge-edges-r2-5#0 built truth pin=built -
@@ -43,8 +43,8 @@
 14755-round-between-cone-and-plane-chamfers#0 unsupported - pin=built geom_crossing
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -
-15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=RibTrace
-15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=RibTrace
+15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built - pin=built -
+15505-chamfer-end-cap-on-one-cylinder-face#3 built - pin=built -
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth pin=built -
@@ -132,7 +132,7 @@
 4101-chamfer-tapered-plug-corners#3 built truth pin=built -
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 built - pin=built -
 4143-fillet-notch-rim-on-bspline-ramp#3 unsupported - pin=built BL7n: geom_rib_trace
-4174-fillet-cylinder-base-arc-ending-at-block-edge#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
+4174-fillet-cylinder-base-arc-ending-at-block-edge#3 built truth pin=built -
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 built truth pin=built -
 4332-two-distance-chamfer-of-spline-rim#3 built - pin=built -
 4365-fillet-top-outline-chain-ending-at-boss#3 unsupported - pin=built BL16: blend_unrolled Chain
@@ -180,7 +180,7 @@
 926-chamfer-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -
 926-fillet-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 built - pin=built -
-chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 unsupported - pin=built BL7n: geom_rib_needs_general
+chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 unsupported - pin=built plan_trace trace_station (along edge EdgeId(23): the station at t = -0.25268025514208003 is not proved (residual 0.06944981616452363))
 cov-chamfer-concave-edge-through-up-down-joined-squares#3 built truth pin=built -
@@ -195,7 +195,7 @@ cov-fillet-exact-sphere-coaxial-cone-r3#3 built truth pin=built -
 cov-fillet-exact-sphere-plane-rim-r2#3 built truth pin=built -
 cov-fillet-g2-corner-beside-a-cylinder#3 setback - pin=unsupported Section
 cov-fillet-g2-mixed-corner#0 unsupported - pin=built plan_trace trace_procedural (face FaceId(8) or its boundary is procedural: no enclosure certifies a crossing with it)
-cov-fillet-g2-oblique-three-edge-corner#3 unsupported - pin=built BL7n: geom_rib_needs_general
+cov-fillet-g2-oblique-three-edge-corner#3 built MISSED pin=built owed=RibTrace
 cov-fillet-pocket-floor-round-corners-r3-chain-r1#3 built truth pin=built -
 cov-fillet-section-chamfer-box-edge-3#3 built truth pin=built -
 cov-fillet-section-chamfer-pipe-on-plate-2#3 built truth pin=built -
@@ -212,7 +212,7 @@ cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#12 refused truth pin=refuse
 cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 built truth pin=built -
 cov-junction-boss-tilt-00-root-round#3 built - pin=built -
 cov-junction-boss-tilt-20-root-round#3 unsupported - pin=refused geom_run_out
-cov-junction-boss-tilt-40-root-round#3 unsupported - pin=built BL7n: geom_rib_needs_general
+cov-junction-boss-tilt-40-root-round#3 unsupported - pin=built geom_past_face
 cov-junction-tee-equal-round#3 built - pin=built -
 cov-junction-tee-oblique-round#3 built - pin=built -
 cov-junction-tee-oblique-unequal-round#3 built - pin=built -
@@ -239,7 +239,7 @@ cov-junction-wedge-150-round#3 built truth pin=built -
 cov-junction-y-junction-120-round#3 setback - pin=refused NotPlanar
 every-block-cylinder-crease-block-top-edge-r2-curvature#3 built sampled pin=built owed=RibTrace
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=RibTrace
-every-block-cylinder-crease-concave-arc-r2#3 built sampled pin=built owed=RibTrace
+every-block-cylinder-crease-concave-arc-r2#3 built truth pin=built -
 every-block-cylinder-crease-cylinder-top-rim-r2#3 built truth pin=built -
 every-block-cylinder-crease-top-edge-after-arc-round-r1#3 unsupported - pin=built geom_tangent_end
 every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=RibTangentEnd

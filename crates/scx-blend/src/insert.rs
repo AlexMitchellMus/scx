@@ -290,6 +290,23 @@ pub enum InsertError {
         /// Why no closed form takes it.
         why: SetbackWhy,
     },
+    /// A wrap (row `BL32`) whose link vertex's seam leaves the convex chain's section plane
+    /// there (row `PT67f`): the concave round's other boundary at the vertex, which the wrap's
+    /// rib is cut against, curves out of the plane the rib lies in, so the rib's ends meet no
+    /// rail's end. Where every Mixed corner is the pin's concave N x N corner the blend is
+    /// one pass instead ([`InsertError::ConcaveNxN`]); this is the rest.
+    WrapSeam {
+        /// The link vertex.
+        vertex: VertexId,
+    },
+    /// The pin's concave N x N corner ([`CornerRoute::ConcaveNxN`], row `PT67g'a`): every
+    /// edge at the vertex rounded, of both convexities, where the wrap cannot take it. The
+    /// box less a cylinder's opening corners (`box_diff_cyl`) are such. The pin fills it with
+    /// its default corner patch, not built here yet (row `PT67g'b`).
+    ConcaveNxN {
+        /// The vertex.
+        vertex: VertexId,
+    },
     /// A round ending on two end faces (row `BL14h`) is cut there, and the pass does not
     /// finish: `cause` is the pass's own refusal (an overflow, a crossing, a corner), kept
     /// so the refusal names what stopped it.
@@ -355,6 +372,14 @@ pub enum InsertError {
         edge: EdgeId,
         /// The corner's vertex.
         vertex: VertexId,
+    },
+    /// An edge of an end face whose rib was cut past the face, on the face's continued
+    /// surface (row `PT10c`), that does not reach the rib: running the edge on is not built.
+    PastFace {
+        /// The edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
     },
     /// A support the blend consumes (its rails meet the edge across, row `BL33`) whose
     /// strip between two coincident edges has more loops in it: the rounds would swallow
@@ -466,11 +491,14 @@ impl InsertError {
             | Self::Crowded { .. }
             | Self::SplitApex { .. }
             | Self::ViaSetback { .. }
+            | Self::WrapSeam { .. }
+            | Self::ConcaveNxN { .. }
             | Self::Consumed { .. }
             | Self::Ring { .. }
             | Self::OneCurve { .. }
             | Self::Unbounded { .. }
-            | Self::AtSeam { .. } => ErrorKind::Unsupported,
+            | Self::AtSeam { .. }
+            | Self::PastFace { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -508,6 +536,8 @@ impl InsertError {
             Self::Crowded { .. } => "blend_crowded",
             Self::SplitApex { .. } => "blend_split_apex",
             Self::ViaSetback { .. } => "blend_via_setback",
+            Self::WrapSeam { .. } => "blend_wrap_seam",
+            Self::ConcaveNxN { .. } => "blend_concave_nxn",
             Self::EndFaces { .. } => "blend_end_faces",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
@@ -516,6 +546,7 @@ impl InsertError {
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
             Self::Trim { .. } => "blend_trim",
+            Self::PastFace { .. } => "blend_past_face",
             Self::Consumed { .. } => "blend_consumed",
             Self::Ring { .. } => "blend_ring",
             Self::OneCurve { .. } => "blend_one_curve",
@@ -610,6 +641,16 @@ impl fmt::Display for InsertError {
                 f,
                 "the corner at {vertex:?} is {event:?}, for the vertex blend: {why:?}, a hole the fill does not take yet (row BL14g)"
             ),
+            Self::WrapSeam { vertex } => write!(
+                f,
+                "the wrap's link at {vertex:?} has a seam leaving the section plane, which the \
+                 wrap does not take (row PT67f)"
+            ),
+            Self::ConcaveNxN { vertex } => write!(
+                f,
+                "the corner at {vertex:?} is the pin's concave N x N corner (every edge rounded, \
+                 both convexities), whose corner patch is not built yet (row PT67g'b)"
+            ),
             Self::Fill { vertex, cause } => {
                 write!(f, "the setback corner at {vertex:?} is not filled: {cause}")
             }
@@ -645,6 +686,10 @@ impl fmt::Display for InsertError {
             Self::Trim { edge, vertex } => write!(
                 f,
                 "edge {edge:?} at {vertex:?} cannot be trimmed back to a rail's end"
+            ),
+            Self::PastFace { edge, face } => write!(
+                f,
+                "edge {edge:?} does not reach the rib cut past end face {face:?}"
             ),
             Self::Consumed { face, loops } => write!(
                 f,
@@ -754,7 +799,10 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// - [`InsertError::OtherDocument`] for a body under another resolution than `cx.doc`'s.
 /// - By name, with its row ([`InsertError::row`]): [`InsertError::Overflow`],
 ///   [`InsertError::Unrolled`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
-///   [`InsertError::Crowded`], and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
+///   [`InsertError::Crowded`], a wrap's link whose seam leaves its section plane
+///   ([`InsertError::WrapSeam`], row `PT67f`) unless every Mixed corner is the pin's concave
+///   N x N corner, blended in one pass and refused as [`InsertError::ConcaveNxN`] (row
+///   `PT67g'a`), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
 ///   [`GeomError::RibNeedsGeneral`] or [`GeomError::RibTrace`]. A pass with a round ending
 ///   on two end faces (row `BL14h`) that cannot finish answers [`InsertError::EndFaces`],
 ///   the pass's own refusal its cause. A corner
@@ -768,6 +816,32 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Full`], [`InsertError::Lineage`]) when the faces cannot be stitched in.
 /// - [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub fn blend_with(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let first = blend_asks(body, asks, opts, cx);
+    // a round refused at an End at a smooth vertex or a run-out, where an asked edge runs on
+    // across a seam's vertex (pin #2864): blended again with each asked edge run on across
+    // such vertices, so no round ends at a seam. Asked only after that refusal: where the plan
+    // already passes the seam (a roll-on across it, row `BL47b`) the first blend stands, and
+    // no blend that builds pays for the walk.
+    let Err(InsertError::Corner {
+        kind: CornerKind::End(EndKind::AtSmooth { .. } | EndKind::RunsOut),
+        ..
+    }) = first
+    else {
+        return first;
+    };
+    match runs_on_across_seams(body, asks)? {
+        Some(more) => blend_asks(body, &more, opts, cx),
+        None => first,
+    }
+}
+
+/// [`blend_with`] of `asks` as asked.
+fn blend_asks(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -813,6 +887,49 @@ fn blend_turned(
         }
         done => done,
     }
+}
+
+/// `asks` with each ask's edges run on across seams' vertices into the rest of their own
+/// curves ([`crate::chain::across_seam_vertices`], pin #2864,
+/// `fillet_executive::p2` `parameters_runs_on_across_seams`), each continuation taking its
+/// ask's size and section; `None` where no edge runs on. A chamfer's distances name their
+/// face, which the continuation shares, so none is swapped. A law's ask is not run on: its
+/// law gives no size past its own edge, and its End there stays refused as an End at a smooth
+/// vertex (the pin refuses it too, `blend_corner::end::RUNS_ON_ACROSS_SEAM`). Nor is a run
+/// whose curves hold more than [`crate::chain::RUN_ON_SPANS`] knot spans: its blend would
+/// cost far past the pin's. Topology, knot reads and one tangent test per end of each asked
+/// edge.
+fn runs_on_across_seams(
+    body: &Brep,
+    asks: &[BlendAsk],
+) -> Result<Option<Vec<BlendAsk>>, InsertError> {
+    let mut taken: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut out: Option<Vec<BlendAsk>> = None;
+    for (i, a) in asks.iter().enumerate() {
+        if matches!(a.size, crate::Size::Law(_)) {
+            continue;
+        }
+        let more = crate::chain::across_seam_vertices(body, &a.edges, &mut taken)
+            .map_err(|cause| InsertError::Plan(PlanError::Trace { ask: i, cause }))?;
+        // a run too fine to blend at about the pin's cost is not run on (`RUN_ON_SPANS`)
+        let more = match more {
+            Some(edges)
+                if crate::chain::run_on_spans(body, &edges)
+                    .map_err(|cause| InsertError::Plan(PlanError::Trace { ask: i, cause }))?
+                    > crate::chain::RUN_ON_SPANS =>
+            {
+                None
+            }
+            more => more,
+        };
+        if let Some(edges) = more {
+            let all = out.get_or_insert_with(|| asks.to_vec());
+            if let Some(slot) = all.get_mut(i) {
+                slot.edges = edges;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The failure `first` of the blend of `asks`, named by size where the size is the cause
@@ -1162,6 +1279,23 @@ fn blend_once(
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
+            // row PT67f: a link the wrap's rib cannot take is refused before the pass is drawn
+            if let Some(vertex) = off_section(&at, &part, &found, tolerance.mm()) {
+                // the pin blends every round in one pass, each such corner its concave
+                // N x N corner (row PT67g'a); a Mixed corner of another kind stays refused
+                let routes =
+                    one_pass(&plan, asks, &routes).ok_or(InsertError::WrapSeam { vertex })?;
+                let (out, changes, made, fills) =
+                    once(body, &plan, asks, &routes, opts, &mut budget, cx)?;
+                return Ok(Blended {
+                    done: {
+                        let report = reported(&out, budget.used());
+                        Done::new(out, changes, report)
+                    },
+                    made,
+                    fills,
+                });
+            }
             for &(ask, arc, asked) in &found {
                 if let Some(a) = part.get_mut(ask) {
                     a.edges.push(arc);
@@ -1270,6 +1404,84 @@ fn wraps(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<(usize, EdgeId, Edg
         }
     }
     out
+}
+
+/// The first end of a wrapped arc of `found` ([`wraps`]) on `at`, the concave pass's body,
+/// whose seam leaves the section plane there (row `PT67f`); `None` where every link's does
+/// not.
+///
+/// The wrap cuts its rib at each link vertex in the plane through it normal to the asked
+/// chain's tangent there, between the two supports the convex rounds share and swap. The rails
+/// meet that rib only where the concave round's other boundary at the vertex (the seam, an
+/// edge neither asked nor the arc) lies in that plane, as the straight seam of a cylinder
+/// round does (row `BL32`'s L-block). A seam with a point farther than `tol` from the plane
+/// leaves it: the rib's ends then meet no rail's end, a defect after the whole pass is drawn.
+/// The points read are the seam's ends and middle, so a refusal is proven and a seam that
+/// leaves only between them is left to the pass as before. Topology, one tangent per link and
+/// three points per seam.
+fn off_section(
+    at: &Brep,
+    asks: &[BlendAsk],
+    found: &[(usize, EdgeId, EdgeId)],
+    tol: f64,
+) -> Option<VertexId> {
+    let asked = |x: EdgeId| asks.iter().any(|a| a.edges.contains(&x));
+    for &(_, arc, _) in found {
+        let Some(edge) = at.edge(arc) else {
+            continue;
+        };
+        for v in edge.ends() {
+            let Some(vertex) = at.vertex(v) else {
+                continue;
+            };
+            let o = vertex.point();
+            let others = || vertex.edges().filter(|x| x.id() != arc);
+            let Some(normal) = others().filter(|x| asked(x.id())).find_map(|x| {
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    return None;
+                };
+                if x.ends()[0] == v {
+                    curve.tangent_dir(interval.min(), Approach::Above)
+                } else {
+                    curve.tangent_dir(interval.max(), Approach::Below)
+                }
+            }) else {
+                continue;
+            };
+            let leaves = others().filter(|x| !asked(x.id())).any(|x| {
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    return false;
+                };
+                [interval.min(), interval.mid(), interval.max()]
+                    .into_iter()
+                    .any(|t| (curve.point(t) - o).dot(*normal).abs() > tol)
+            });
+            if leaves {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// `routes` with each Mixed corner of `plan` routed as the pin's concave N x N corner
+/// ([`CornerRoute::ConcaveNxN`]), for one pass of every round; `None` where a Mixed corner is
+/// not one.
+fn one_pass(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+) -> Option<Vec<(VertexId, CornerRoute)>> {
+    plan.corners()
+        .iter()
+        .zip(routes)
+        .map(|(c, (v, r))| match r {
+            CornerRoute::Built(CornerEvent::Mixed) => {
+                corner::concave_nxn(plan, asks, c).then_some((*v, CornerRoute::ConcaveNxN))
+            }
+            r => Some((*v, r.clone())),
+        })
+        .collect()
 }
 
 /// Each planned corner's route ([`classify`]).
@@ -1575,6 +1787,16 @@ fn once_routed(
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
+            // a 3x2 mixed corner (row PT11e): one plane face through the unblended edge
+            CornerRoute::ThreeTwo { edges } => {
+                budget.charge(1)?;
+                let solved = crate::mixed::three_two::corner(
+                    body, plan, &mut all, *v, *edges, tolerance, res, budget, cx.stop,
+                )
+                .map_err(solve)?;
+                extra.extend(solved.faces);
+                points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
+            }
             _ => {}
         }
     }
@@ -1603,6 +1825,13 @@ fn once_routed(
             }
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), _) => {
                 return Err(refused);
+            }
+            // a run-out end no end face cuts, capped at the vertex (row PT6)
+            (CornerRoute::Built(CornerEvent::End(EndKind::RunsOut)), [e]) => {
+                if let Some(cap) = corner::runout_cap(body, plan, *v, *e) {
+                    budget.charge(1)?;
+                    caps.push(cap);
+                }
             }
             // a crowded end's free cap (row BL14i)
             (CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace)), [e]) => {
@@ -1636,6 +1865,7 @@ fn once_routed(
         collapsed: Vec::new(),
         rings: Vec::new(),
         handed: Vec::new(),
+        past: Vec::new(),
         stop: cx.stop,
     };
     ins.whole_spokes()?;
@@ -1697,7 +1927,12 @@ fn refuse_corners(
             return Err(InsertError::TooLarge { edge, fits });
         }
         match route {
-            CornerRoute::Built(_) => {}
+            // a 3x2 mixed corner is built (row PT11e)
+            CornerRoute::Built(_) | CornerRoute::ThreeTwo { .. } => {}
+            // the pin's concave N x N corner, whose patch is not built yet (row PT67g'b)
+            CornerRoute::ConcaveNxN => {
+                return Err(InsertError::ConcaveNxN { vertex: *vertex });
+            }
             CornerRoute::TurnRefused(why) => {
                 return Err(InsertError::TurnRefused {
                     vertex: *vertex,
@@ -1724,9 +1959,10 @@ fn refuse_corners(
                 ..
             } => return Err(InsertError::SplitApex { vertex: *vertex }),
             // a chamfered Mixed corner is built (row BL65; a chamfer's corner that cannot is
-            // refused the same, by `once_mixed`); a round's stays refused: its path is ported
-            // (row BL65b, `mixed::round`) but its volume misses the pin's past the Sampled
-            // rule, by the trimline's parametrization (research 80, BL65b as built)
+            // refused the same, by `once_mixed`); a round's stays refused as the pin refuses it
+            // (its convex and concave rounds meeting at the corner, recorded at aa961568e2):
+            // its path is ported (rows BL65b, BL65c, `mixed::round`) for when the pin builds it
+            // (research 80, BL65c as built)
             CornerRoute::RailsCross { edges } => {
                 let chamfer = |e: EdgeId| {
                     crate::runout::run_of(plan, e).is_some_and(|(run, _)| {
@@ -1814,7 +2050,10 @@ fn refuse_ends(
                     });
                     // a Mixed corner's rails run past their crossing, which ends them
                     // (row BL65): the leave there is the corner's
-                    let mixed = matches!(route(*vertex), Some(CornerRoute::RailsCross { .. }));
+                    let mixed = matches!(
+                        route(*vertex),
+                        Some(CornerRoute::RailsCross { .. } | CornerRoute::ThreeTwo { .. })
+                    );
                     if let Some(&o) = unsettled
                         && !mixed
                     {
@@ -1823,6 +2062,7 @@ fn refuse_ends(
                     match route(*vertex) {
                         Some(
                             CornerRoute::RailsCross { .. }
+                            | CornerRoute::ThreeTwo { .. }
                             | CornerRoute::Built(
                                 CornerEvent::Turn(TurnKind::Mitre | TurnKind::Swept)
                                 | CornerEvent::Ball
@@ -1955,6 +2195,9 @@ struct Insert<'a> {
     /// Each rail piece past a same-surface edge at a plain join, with the face across it
     /// (row `BL9o`).
     handed: Vec<(FaceId, (EdgeId, Curve2, Extent1d))>,
+    /// Each end face whose rib was cut past the face, on its continued surface (row
+    /// `PT10c`).
+    past: Vec<FaceId>,
     stop: &'a Stop,
 }
 
@@ -2058,6 +2301,7 @@ impl Insert<'_> {
                                 self.on_cliff(id, *face);
                             }
                             let on_face = rib.on_face().ok_or(InsertError::Loop { face: *face })?;
+                            self.grow(*face, rib)?;
                             cuts.push((*face, id, on_face.clone(), rib.over()));
                             id
                         }
@@ -2090,6 +2334,7 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, faces)?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *f })?;
+                                self.grow(*f, rib)?;
                                 // a spoke's piece beyond its edge bounds the new face (BL35s)
                                 match spoke {
                                     Some(s) if spoke_piece(s) == i => {
@@ -2117,6 +2362,7 @@ impl Insert<'_> {
                             let id = self.rib(*vertex, cut.curve(), cut.over())?;
                             self.sampled(id, cut);
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
+                            self.grow(*face, cut)?;
                             cuts.push((*face, id, on_face.clone(), cut.over()));
                             let chain = if *cut_first {
                                 vec![id, shared]
@@ -3444,6 +3690,28 @@ impl Insert<'_> {
         }
     }
 
+    /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its
+    /// domain (row `PT10c`, [`Rib::grown`]): the same surface on its old domain, so the
+    /// face's pcurves hold, as the pin's end face takes its extended surface.
+    fn grow(&mut self, face: FaceId, rib: &Rib) -> Result<(), InsertError> {
+        let Some(b) = rib.grown else {
+            return Ok(());
+        };
+        if !self.past.contains(&face) {
+            self.past.push(face);
+        }
+        let bad = InsertError::Loop { face };
+        let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
+        if !matches!(rec.surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
+            // an analytic surface is its own continuation
+            return Ok(());
+        }
+        let wide = scx_surface::extend(&rec.surface, b)
+            .map_err(|_| bad.clone())?
+            .surface;
+        self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
+    }
+
     /// One of two end faces' ribs at `at` (row `BL14h`): its end at a rail's end is that
     /// rail's vertex, its other end the vertex where the end `faces` meet the round, made by
     /// the first rib and found by the second.
@@ -3611,12 +3879,20 @@ impl Insert<'_> {
         key: VertexId,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        let trim = InsertError::Trim { edge: x, vertex: v };
-        let edge = self.draft.edge(x).ok_or_else(|| trim.clone())?;
+        let edge = self
+            .draft
+            .edge(x)
+            .ok_or(InsertError::Trim { edge: x, vertex: v })?;
         let geom = edge.geometry().clone();
         let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         on.sort_unstable();
         on.dedup();
+        // an edge of a face whose rib lies past it would run on along the face's continued
+        // surface, which is not built: refused by name, before any smaller size is tried
+        let trim = match on.iter().find(|f| self.past.contains(f)) {
+            Some(&face) => InsertError::PastFace { edge: x, face },
+            None => InsertError::Trim { edge: x, vertex: v },
+        };
         let EdgeShape::Curve { curve, interval } = &geom.shape else {
             return Err(trim);
         };
