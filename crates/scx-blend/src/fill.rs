@@ -227,6 +227,29 @@ pub fn setback_fill(
     })
 }
 
+/// The fill a blend pass builds at a setback corner (row `PT12`): [`setback_fill_g2`]'s
+/// where a round there is of a Gⁿ section (the pin's `fill_hole_to` at order 2 for
+/// curvature-continuous sections), else [`setback_fill`]'s. A Gⁿ round's section is the
+/// round's own at the setback, so the round's face ends on the fill's side exactly.
+pub(crate) fn corner_fill(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SetbackFill, FillError> {
+    let smooth = corner.blended().iter().any(|&e| {
+        ask_of(plan, asks, e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
+    });
+    if smooth {
+        setback_fill_g2(body, plan, asks, corner, opts, budget, stop).map(|s| s.fill)
+    } else {
+        setback_fill(body, plan, asks, corner, opts, budget, stop)
+    }
+}
+
 /// What a G2 corner's fill is ([`setback_fill_g2`]): never G2 asserted.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
