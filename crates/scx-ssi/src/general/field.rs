@@ -143,7 +143,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{About, ParamAxis};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{Pole, Surface};
 
 use super::implicit::Implicit;
@@ -156,8 +156,8 @@ use super::traced::{
 use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square, StallAt,
-    casteljau_err, cell_bounds, derivative_bounds, diagonal, lerp, link, range, rim, root,
-    strict_sign, trace_cell,
+    casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link, range, rim,
+    root, strict_sign, trace_cell,
 };
 use crate::analytic::{Contact, Overlap};
 use crate::error::SsiError;
@@ -1248,9 +1248,8 @@ fn seam_cut(
 
 /// The first- and second-partial bounds of `fs` over the uv box of `qs`: the largest first
 /// partial's length, and the lengths of `S_uu`, `S_uv` and `S_vv` each.
-fn jet_bounds(fs: &Surface, fe: &Extent2d, b: Option<Extent2d>) -> Option<(f64, [f64; 3])> {
+fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<(f64, [f64; 3])> {
     let b = b?;
-    let n = fs.to_nurbs(fe).ok()?;
     let jet = n
         .partials_over::<2>(
             [
@@ -1292,8 +1291,7 @@ fn along(d: Vec2, k: [f64; 3]) -> f64 {
 /// half's bound holds over its spans, so the larger of the two bounds the whole run, and
 /// the smaller of that and the run's own bound is kept.
 fn bend_over(
-    s: &Surface,
-    e: &Extent2d,
+    n: &NurbsSurface<3>,
     at: fn(&Placed) -> Point2,
     vs: &[Placed],
     k: [f64; 3],
@@ -1314,8 +1312,8 @@ fn bend_over(
         for v in part {
             c.add(at(v));
         }
-        let (_, kp) = jet_bounds(s, e, c.extent())?;
-        Some(bend_over(s, e, at, part, kp, need, depth - 1))
+        let (_, kp) = jet_bounds(n, c.extent())?;
+        Some(bend_over(n, at, part, kp, need, depth - 1))
     };
     match (half(vs.get(..=m)), half(vs.get(m..))) {
         (Some(a), Some(b)) => whole.min(a.max(b)),
@@ -1743,16 +1741,26 @@ fn branch(
     // intersection; a branch whose pcurves' bounds would then pass the bar is all chords.
     let cubic_limit = |e: f64| (2.0 * (chain.sag + e)).min(out.bar - (e + chain.sag + 4.0 * round));
     let chords = |_: f64| -1.0;
+    // The sides' NURBS forms over their extents, which the bounds below enclose over boxes.
+    // The net side's only where a bound below needs it.
+    let nn = std::cell::OnceCell::new();
+    let nn = || nn.get_or_init(|| out.ns.to_nurbs(out.ne).ok()).as_ref();
+    let nf = out
+        .fs
+        .to_nurbs(out.fe)
+        .map_err(|_| unresolved_at(at, 0.0))?;
     let mut built = None;
     for limit in [&cubic_limit as &dyn Fn(f64) -> f64, &chords] {
         let cubic = Cubic::new(out, &vs, closed, limit);
-        let mut on_n = up(0.125 * hn * hn * chain.d2 + round);
+        // The net side's chords: the arcs' spacing bounds their bend too (the chain's `net`).
+        let mut on_n = up(up(0.125 * hn * hn * chain.d2).min(chain.net) + round);
         let (mut on_n_dev, mut on_f_dev) = (0.0, 0.0);
-        let (j1f, d2f) = jet_bounds(out.fs, out.fe, cubic.box_f.extent())
-            .ok_or_else(|| unresolved_at(at, 0.0))?;
+        let (j1f, d2f) =
+            jet_bounds(&nf, cubic.box_f.extent()).ok_or_else(|| unresolved_at(at, 0.0))?;
         let curved = cubic.dev3 > 0.0 || cubic.dev_n > 0.0 || cubic.dev_f > 0.0;
         if curved {
-            let (j1n, _) = jet_bounds(out.ns, out.ne, cubic.box_n.extent())
+            let (j1n, _) = nn()
+                .and_then(|n| jet_bounds(n, cubic.box_n.extent()))
                 .ok_or_else(|| unresolved_at(at, 0.0))?;
             on_n_dev = cubic.dev3 + j1n * cubic.dev_n + round;
             on_n = up(on_n + on_n_dev);
@@ -1763,23 +1771,27 @@ fn branch(
         // below), as the arcs' spacing bounded it square by square (research 87 "QK3a as
         // built"). The cell's bound and the run box's both hold for every partial there, so
         // the smaller of each starts the halving.
-        if on_n > out.bar {
-            let need = out.bar - up(round + on_n_dev);
+        // Where the cubics' own deviation leaves nothing of the bar, no bend can meet it.
+        let need = out.bar - up(round + on_n_dev);
+        if on_n > out.bar && need > 0.0 {
             let mut c = Corners::default();
             for v in &vs {
                 c.add(v.uv);
             }
-            let k = jet_bounds(out.ns, out.ne, c.extent())
+            let k = nn()
+                .and_then(|n| jet_bounds(n, c.extent()))
                 .map_or([chain.d2; 3], |(_, kb)| kb.map(|x| x.min(chain.d2)));
-            let bend = bend_over(out.ns, out.ne, |v| v.uv, &vs, k, need, BEND_DEPTH);
+            let bend = nn().map_or(f64::INFINITY, |n| {
+                bend_over(n, |v| v.uv, &vs, k, need, BEND_DEPTH)
+            });
             on_n = on_n.min(up(up(0.125 * bend + round) + on_n_dev));
         }
         let mut on_f = up(residual + 0.125 * bend_f(d2f) + on_f_dev + round);
         // The last pass over the bar: the bend bounded again over halves of the run, each
         // over its own box (BO32b, [`bend_over`]), before the branch is handed on as loose.
-        if on_f > out.bar && !curved {
-            let need = out.bar - (residual + on_f_dev + round);
-            let bend = bend_over(out.fs, out.fe, |v| v.q, &vs, d2f, need, BEND_DEPTH);
+        let need = out.bar - (residual + on_f_dev + round);
+        if on_f > out.bar && !curved && need > 0.0 {
+            let bend = bend_over(&nf, |v| v.q, &vs, d2f, need, BEND_DEPTH);
             on_f = on_f.min(up(residual + 0.125 * bend + on_f_dev + round));
         }
         let to_intersection = up(cubic.reach_err + chain.sag + 2.0 * round);
@@ -2071,6 +2083,7 @@ fn rim_runs(
             verts,
             ends: Some([open(a), open(b)]),
             sag,
+            net: sag,
             d2,
         });
     }
@@ -2117,12 +2130,20 @@ fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
                 rv.reverse();
             }
             let other = if end == 0 { ends[1] } else { ends[0] };
+            let d2 = c.d2.max(run.d2);
+            // The chord from the chain's last vertex to the run's second, the run's first
+            // (at the same place) skipped.
+            let join = match (c.verts.last(), rv.get(1)) {
+                (Some(l), Some(r)) => chord_net(l.0, r.0, d2),
+                _ => 0.0,
+            };
             c.verts.extend(rv.into_iter().skip(1));
             run = Chain {
                 verts: c.verts,
                 ends: Some([ce[0], other]),
                 sag: c.sag.max(run.sag),
-                d2: c.d2.max(run.d2),
+                net: c.net.max(run.net).max(join),
+                d2,
             };
         }
         chains.push(run);

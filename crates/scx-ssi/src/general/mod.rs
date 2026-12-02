@@ -70,6 +70,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{SingularKind, SsiError};
@@ -168,7 +169,7 @@ fn intersect_here(
 }
 
 /// [`intersect_here`] by the general method: the field path, shared rims, or the survey's
-/// plans traced.
+/// plans traced, which also run where the field path cannot resolve a square.
 fn traced_here(
     a: &Surface,
     ae: &Extent2d,
@@ -191,7 +192,7 @@ fn traced_here(
     };
     let survey = Survey::new(a, ae, b, be, acc, res, budget, stop)?;
     let found = survey.candidates();
-    if let Some(t) = field::trace(
+    match field::trace(
         found,
         [a, b],
         [ae, be],
@@ -199,9 +200,77 @@ fn traced_here(
         within.mm(),
         budget,
         stop,
-    )? {
-        return Ok(t);
+    ) {
+        Ok(Some(t)) => return Ok(t),
+        Ok(None) => {}
+        // Where the field path cannot resolve a square, the pin's method, its march from
+        // the survey's seeds, may still trace the pair: march it, in the one order of the
+        // operands the march takes, and keep the field path's refusal where the march
+        // refuses too (row PT13). As the pin skips a pair whose normals lie within 5 degrees
+        // at its seed, a square where the surfaces touch (a tangent node or touch, which the
+        // field path refuses where it lies) keeps its refusal unmarched. The march spends
+        // the caller's budget; its own bounds are the pin's trace limits (`march`).
+        Err(e @ SsiError::Unresolved { at, .. }) => {
+            if !crosses_at(a, ae, b, be, at, budget, stop) {
+                return Err(e);
+            }
+            let marched = if key(b, be) < key(a, ae) {
+                let [acc_a, acc_b] = acc;
+                Survey::new(b, be, a, ae, [acc_b, acc_a], res, budget, stop)
+                    .and_then(|s| marched(b, be, a, ae, &s, true, budget, stop))
+            } else {
+                marched(a, ae, b, be, &survey, false, budget, stop)
+            };
+            return match marched {
+                Err(cut @ (SsiError::Stopped | SsiError::Budget(_))) => Err(cut),
+                Err(_) => Err(e),
+                ok => ok,
+            };
+        }
+        Err(e) => return Err(e),
     }
+    marched(a, ae, b, be, &survey, swap, budget, stop)
+}
+
+/// The pin's seed test for its march: whether the surfaces' normals at their feet of `at`
+/// lie more than 5 degrees apart. A foot that cannot be found, or a point with no normal,
+/// does not cross.
+fn crosses_at(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    let mut normal = |s: &Surface, e: &Extent2d| {
+        let uv = s
+            .invert(at, None, Some(e), budget, stop)
+            .ok()?
+            .into_foot()
+            .at;
+        s.normal(uv, [Approach::Above; 2])
+    };
+    match (normal(a, ae), normal(b, be)) {
+        (Some(na), Some(nb)) => !na.is_parallel_to(*nb, 5.0f64.to_radians()),
+        _ => false,
+    }
+}
+
+/// The survey's plans traced: the pair's answer where no side has an implicit form, and where
+/// the field path refuses a square it cannot resolve.
+fn marched(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    survey: &Survey,
+    swap: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
+    let found = survey.candidates();
     let tol = found.tolerance();
     // Two patches on one basis whose rims are shared meet along the rims alone, when the
     // proof of 73 §36 closes; the survey would refuse at their corners.

@@ -1107,7 +1107,7 @@ gap heal.
 | BL27 | blend | `move_faces` (translate, rotate) with reblend (§6h; ruling F) | BL19, BL8c, BL17; 78's local move | blend → local | Opus |
 | BL28 | blend | A section that cuts a non-support face's interior while both rails stay on their supports (BL7a open question 1): test each blend face against the faces that are not its supports by a certified separation before the draft, and refuse by name or trim (from the 11-30 gist review); built 12-01 after the draft in BL40's room check as a debug-build invariant, no case reaching it (80 BL28 as built) | BL16, BL7a | — | Opus |
 | BL29 | blend | Chamfers of every edge of a convex polyhedron (the octahedron brep-bench cases): each vertex a plane-only corner solved in closed form, built with no setback search (from the 11-30 gist review) | BL15, BL22 | — | Sonnet |
-| BL22b | blend | Chamfer corners BL22 refuses by name: the both-convexity triple as one combined planar pass (exact plane arrangement, ruled 11-30), then the generalised chamfer (#2345, #2348), law and curved chamfers, crowded vertices and skew facets once the setback fill takes chord sections (BL14g) | BL22, BL14g | — | Opus |
+| BL22b | blend | Chamfer corners BL22 refuses by name: the both-convexity triple as one combined planar pass (exact plane arrangement, ruled 11-30), then the generalised chamfer (#2345, #2348), law and curved chamfers, crowded vertices and skew facets once the setback fill takes chord sections (BL14g); the triple's mitre built 12-02 as the pin's #23136 mitre (80 BL22b as built), its facet and four or more still refused | BL22, BL14g | — | Opus |
 | BL30 | blend | A distance-and-angle chamfer whose second face is curved (ball, sector, hemisphere, frustum) ends on that surface, not its tangent plane: 13 brep-bench chamfer cases are wrong in both scx and the pin (74 §79); the chamfer line's end is the curve where the cutting plane or cone meets the second surface | BL15, CO10 | — | Opus |
 | BL31 | blend | Rim blends on circular and elliptic edges refused at `plan_trace` (all 14 such brep-bench fillet cases, 74 §79): find why the plan refuses, then build them (closed-form torus rims first) | CO10 | — | Opus |
 | BL31b | blend | rims with no station at the edge middle (9 bbench cases): sphere-class rims (major radius 0: dome, pocket floors) in closed form, apex chamfers, distance-angle chamfers on cones and spheres (80 BL31 as built) | BL31 | — | Opus |
@@ -5380,6 +5380,7 @@ BL22 builds the chamfer corners the closed forms reach: the mitre (apex) of thre
    - For: in the two-pass Mixed path the concave chamfer is built first. The convex chamfers then run out on the concave chamfer's face (`End RunsOut`, the BL10 code), and their strips do not form one closed chain. The convex chamfer planes bound only local half-spaces there, so the polytope closed form is ill-defined. Probed on the L block's inside top corner.
    - Against: the plan's truth line asks for it built. The F14 plan row itself says "three of both convexities refused", so the two lines disagree.
    - Adversarial check: is it simply unsolved here? Yes. It needs either a combined pass, with the convex strips clipped by the concave chamfer's plane, or a fill. Recorded as BL22b, needing a coordinator ruling.
+   - Superseded 12-02 for the mitre: the pin's #23136 mitre is built in one pass (80 "BL22b as built (12-02)"); the facet stays refused, as the pin refuses it.
 4. *A free vertex (on no support) for the mitre's inner points*, rather than a vertex placed on a support.
    - For: the apex lies on chamfer faces only, and placing it on a support would be false.
    - Adversarial check: the check passes (`Class::Solid`, the contract with contacts refused) on every built case.
@@ -16901,3 +16902,176 @@ Both probes show that the round's own `v` parametrization reaches the volume. Th
 | front-top-edge-together | 3341501659 / 3341500669 | 3341399524 / 3341398934 (−3e-5) |
 
 No filter rises; every one drops by under 1e-4.
+## PM1-3cbd as built (12-02)
+
+**What.** Tables PM1-3c-b (blend) and PM1-3c-d (Boolean, trims, coil) of PM1-3c: each pin fix's scenario run in scx, with a test that lands whether scx is right or refuses. No library code changed: of the seven, four are already right or better in scx, one does not apply, and two are carried to named rows because scx stops before the pin's fix would act.
+
+- #23310 (a coil's section on a plane across the axis, or parallel to it but off it, builds; one that would sweep over itself is refused): already like the pin. `scx-make` `screw.rs` takes any axis (`ScrewAxis`, row PT41b), proves `t . n` affine and of one sign over the region, else `ScrewFault::Along`, and marks the faces `Basis::Sampled { owed: HelixTilt }`. New `scx-make` `tests/screw_axis.rs`: the disk across the axis is `96 pi` (Cavalieri), the 1 x 1 square 24, the disks on planes parallel at 5 and 3 keep Pappus (`480 pi^2`, `100 pi^2`), and the disk centred on the line nearest the axis is refused `Along`; each built body passes the testkit check at the part's tolerance.
+- #22226 (a uv trim that slows down at a knot is fitted without folding back): already better. `scx-surface` `fit_pcurve.rs` fits by least squares at the edge's own parameters, certified by the 3-D gap per span, with no Hermite span tangents to overshoot. New test `drop_truth.rs` `a_curve_slowing_down_at_a_knot_fits_without_folding_back`: a degree-1 curve whose speed drops five-fold at a knot, on a bilinear NURBS plane, fits within 1e-6 to the closed-form `u(t)`, monotone.
+- #23047 (a notch cut on a cone's seam keeps its proto-topology): not applicable, scx has no proto-topology; the Boolean splits faces on the seam directly. New test `ops_cases.rs` `a_round_notch_a_tolerance_over_a_revolved_cones_seam_is_cut`: the issue's cone revolved top-down and clockwise, a 0.06 notch centred on its seam and turned 1e-5 off it, cut to one solid at the frustum less the lens (Simpson in `z`); the old backwards-seam test shares the lens helper.
+- #22955 (a swept corner's notch far from the origin: the tori's axis taken from the side edge's line point, far along it, tilted the torus): already like the fix. PT8b's swept turn (`scx-blend` `corner/swept.rs`, on main since this branch's base) takes the balls' feet from the corner's vertex, as the pin's fix does. New test `pin_move_pm1_3cbd.rs` `auto_turns_swept_at_a_notch_far_from_the_origin_meet_the_closed_form`: the 100 x 200 plate's notch, Auto turns at 0.2, a solid at the pin's closed form to 1e-9 (wip: its first run was still queued at hand-back).
+- #23152 (a concave chamfer and two convex ones meeting at a corner mitre on the three chamfer planes): carried to row BL22b. scx refuses the L block's mixed triple at the corner (`Corner { Meet { bend: None } }`) before any geometry. The pin's construction (finding `blend.blend_corner--23136`): the three planes meet at `M`; each mitre line `X_i M` lies where the crossing is on the vertex's side of the third chamfer (the opposite sign to a one-convexity corner); the pair's surfaces extend to `M`; the rail direction on a reflex face is taken toward the face's interior, not toward its other edge (scx's `rails_at` takes the other edge, wrong on a reflex face). 533 lines of pin chamfer code; BL22b's ruling (one planar pass) is the place. New test `scx-blend` `tests/pin_move_pm1_3cbd.rs` `a_concave_and_two_convex_chamfers_at_a_corner_are_refused_for_bl22b`: the three asks (2, 2, 2), (3, 1, 2), (0.5, 1, 2) refused as now, with the pin's truths in its comment (17962.6667 = `18000 - 15 s^2/2 - 11 s^3/12`, 18041, and the last refused: the 2 fits to 1.5).
+- #23105 (rounds on a sphere-trimmed block's top edges, whose bands cross past their edges' free ends, mitre): scx builds every case below the crossing and every case of opposite edges at the pin's closed form (`mitred_sphere_block_volume`, ported into the test) to 1e-9, a valid solid; above the crossing (`r > 25 - sqrt(625 - (1300 - rho^2)/2)` = 1.8503) on neighbours it refuses `TooLarge`, its `fits` the crossing to 1e-5. The pin builds such neighbours in turns and mitres them. Built in turns by hand, scx gives the closed form at 1 but the second turn stops at 2 on `RibNeedsGeneral` across the first round (row PT11). Carried to PT8 (the mitre turn) after PT11; the pin's 350 lines of turn ordering in `solidcore-ops` `blend.rs` port with it. Tests: `rounds_on_a_sphere_trimmed_blocks_top_edges_that_do_not_cross_meet_the_closed_form`, `neighbouring_rounds_crossing_past_their_ends_are_refused_at_the_crossing`.
+- #23259 (a concave edge ending on split coves runs out, backed by the part's slab when the moved face fails): carried to row PT7. Both copied cases (`22821-chamfer-...` and `22821-round-concave-edge-ends-on-split-cove#2`) stop in scx on main as `unsupported BL16: blend_unrolled Partway` (on this branch's base they stopped earlier, at the corner as `setback Crowded`), before any run-out; the pin builds both at truth. The slab backing (`BackingSlab`, `slab_is_prism`) is a fallback of the run-out, row PT10, once PT7 unrolls the overflow.
+
+**Fix map.** `#23310 geom::axial_section -> scx-make screw::screw (already like it: ScrewAxis, PT41b; tests/screw_axis.rs)`; `#22226 surface_drop_lib::knot_lines -> scx-surface fit_pcurve::fit_pcurve (already better: least squares at the edge's parameters, no span tangents; drop_truth.rs)`; `#23047 proto_topology::p3 -> scx-boolean split faces (not applicable: no proto-topology; ops_cases.rs)`; `#22955 blend_corner::swept::swept_corner_edge_geom -> scx-blend corner/swept.rs (already like it: feet from the vertex)`; `#23152 blend_corner::chamfer -> scx-blend corner::chord_corner/apex (deferred: BL22b; pin_move_pm1_3cbd.rs)`; `#23105 ops blend crossing_in_turns -> scx-blend insert::blend (deferred: PT11 then PT8; pin_move_pm1_3cbd.rs)`; `#23259 run_out BackingSlab -> scx-blend runout.rs (deferred: PT7 then PT10; fillets corpus)`.
+
+**Counts.** No library code changed, so no instruction counts moved.
+
+**Open.** BL22b (the mixed triple, #23152's construction); PT8 (#23105's mitre); PT11 (the round-on-round rib #23105's second turn needs); PT7 then PT10 (#23259).
+
+## TB16 as built (12-02)
+
+**Lifted: `16654 tube-joint-across-a-chamfer-crease-r1#16`, a run-out past a bounded side edge.** The r1 round on the slanted tube runs out at both crease vertices onto the chamfer cone (face 3). The side edge there (tube ∩ cone) is a clamped NURBS, and rail 1 runs past its end, below the crease, onto the cone's surface beyond the face. BL65c's open item 1 left it `geom_rib_trace`. The pin builds it as follows. The rail's end is the rail's crossing with the side face's surface (`RailXExtendedEdgeuse`, `session.rs`). The Nx1 end extends its end face (`fillet_corner/topology/nx1_end.rs`). The side edge is continued by an `OnExtendEdge`, the intersection of the side face and the extended end face (`fillet_geom/p5.rs` `calc_edge_on_extended_edge_with_surfaces`), and the corner vertex is kept between the edge and its continuation. scx ports each step into its run-out and Insert design:
+
+- **Crossing** (`runout::crossing`, `past_vertex`). When a rail's foot on a NURBS side edge is clamped at the vertex end (Inside at the end, off the curve) or lies outside it, the end is the rail's crossing with the end face's surface. It is scanned and then bisected on the signed side of that surface, and accepted within the reach of the vertex. `crossing` also returns whether this route was taken.
+- **Cut** (`geom.rs` `round_cut`). An end whose rail crossed past the vertex (`Ready::past`, carried in `Ctx`) cuts the round on the extended end face (`OnFace::Extended`). Every other end stays `Within`. A first try that tested the rail end against the face's uv box chose `Extended` too broadly: two rows went from `geom_rib_needs_general` to `blend_too_large`. The flag from the crossing replaces that test.
+- **Continued side edge** (`Insert::extend_past`). Where re-ending the side edge at the rail's vertex fails (`Trim`), a new edge from the kept vertex to the rail's vertex runs where the support and the end face's surface meet. It is marched by `rib_march::between`, has origin `Edge(x)`, and is Sampled with the rib's owed proof (`Owed::RibTrace`, the same tracer as the pin's). The cut on the end face closes its gap together with the continuation that meets it. The support closes its gap with the continuation. The corner vertex is kept.
+- **Insert reach** (`Run::bound_over`). The reach is now the run's bound over the rails as built, not over its whole trace. The untrimmed trace spans past a run-out's end had made it 7.4, enough to accept a degenerate rib. Every other row's work is unchanged.
+
+**No new Owed tag.** The continuation reuses `Owed::RibTrace`, so tag 45 stays free.
+
+**Counts.** `16654 tube-joint#16` moves from unsupported `geom_rib_trace` to `built sampled owed=RibTrace`. Its volume is 112506.839414 against the pin's 112506.838975 (3.9e-9). No other row moves. Each row's work units and outcome in `fillets_outcomes.txt` are identical to main's apart from this one. `blend_replay` passes.
+
+**Work.** `instructions:u` on one core, filtered `t_fillets`, main (5d335598c) before and this branch after, two runs each:
+
+| filter | before | after |
+|---|---|---|
+| tube-joint-across-a-chamfer-crease-r1 (#4, #16) | 13846219330 / 13846222399 | 23810082137 / 23810079752 (+9.96e9, #16 now builds) |
+| all | 3383470297229 / 3383470348147 | 3393684982600 / 3393684999158 (+3.0e-3) |
+
+Of the +10.21e9 on all, building #16 accounts for +9.96e9. The remaining +0.25e9 (7e-5) adds no budget work units on any row. No refused case costs more than on main. After the rebase onto that main, #16's build took 68681 work units. 65745 of them were the first net, not `on_net_past`, and 61k of those went on two `cut_through` calls over face 3's grown box: the general cut stops `Unresolved` at the crease (z=50) before the marched rib builds it. A crossed end therefore marches the rib on the extended face first (`round_cut`) and falls back to the cut only where the march finds none. #16 now takes 7312 work units, and against main 83404b458 no other row's outcome or work changes. The table above was measured before this fix.
+
+**Tests.** None changed or removed.
+
+**Open.** Certify the continuation when `RibTrace` is certified. It is the same march, so it leaves the ledger with the rib.
+
+## BL63c as built (12-02)
+
+**What.** The pin's seam-crossing splice (`fillet_executive/session/trim_at_creases.rs`,
+`trim_sheet_into`) for a convex chain off its face from the start whose links are not lines
+between planes, the case `crease` refuses `Unrolled { NotLine }`. Ported in scx idiom as
+`crease`'s one Boolean: `B \ W`, `W` the solid between the round's sheet and the edge.
+
+- **Plan.** `plan::plan_past` traces the chain past its face (`trace_past` on
+  `StartsOutside`), so the rails run on past the chain's ends on the supports continued.
+- **Sections** (`trace/sections.rs`, `chords_at`). Each run is sampled at given parameters,
+  marched outward from the middle of its rails; a station whose foot is off its face is
+  solved again on each smooth neighbour of that face (`smooth_neighbours`, `side_across`),
+  seeded at the foot, and the first whose foot lies on it is kept with that face's support
+  from there on (the pin's roll-over past a smooth edge). A past slot is never swapped.
+- **Sheet** (`crease_trim.rs`, `sheet`). Each section is a triangle: the chord between the
+  feet run on 10% past both, and an apex beyond the edge on the line from the ball's centre
+  through the chord's middle. `W` is the loft through the triangles (wall 0 the chord
+  wall), intersected with the slab between the end faces' planes at the chain's end
+  vertices. Stations start at 16 intervals per run; each round solves only the middles not
+  yet solved (a halved interval's middle becomes its station, so no section is solved
+  twice), lofts, and reads the chord wall against every middle; each interval whose middle
+  is off by more than the resolution's approx (5e-6) is halved, at most 16 rounds and 1200
+  stations. Uniform doubling converges only as h² (the curvature jumps at the smooth
+  seams: 24 stations 3.2e-3, 96 stations 2.7e-4); the halving reaches 3.9e-6 at 139
+  stations on round 10.
+- **Reading the off** (`Surface::distances_within`, new in scx-surface). The middles' feet
+  and chord middles are read in the chain's order: each point after the first by Newton
+  from the last one's foot, and only a point it does not settle within the tolerance by
+  the certified global search, over the wall's Bezier patches cut once per loft (the
+  pattern of `fit_pcurve::seen_off`). A point settled by Newton is within the tolerance and
+  no nearer than the nearest, so each interval is halved exactly where the global search
+  would halve it: the same 139 stations, and the recorded off an upper bound
+  (3.9028562950e-6 against 3.9028562956e-6).
+- **Record.** The made face is owned by the chain's first link (`crease::own`); every edge
+  of it is recorded `Sampled { owed: CreaseTrim }` at the measured off (an edge already
+  less accurate keeps its accuracy). `Owed::CreaseTrim` is new (record tag 33,
+  `crease_trim`, after main's tags; the `Owed::ALL` name and record round trips cover it).
+  Owed: a certified bound of the sheet from the exact sections between stations, span by
+  span.
+- **Gate.** `insert::blend_once` tries it only after the normal path (and the run-out
+  retry) refuses `Unrolled { NotLine }` with the plan's overflow `Off`, on a plan of one
+  convex chain (`off_not_line`). The plan's chains come from the asks, not the trace, so the
+  plan past the face has the same chains and bends as the one that refused: a plan of two
+  chains or a concave one declines there, before `plan_past` and the sampling. Where the
+  trim declines later (no past trace, no plane end face, a section, loft or Boolean that
+  does not finish, a sheet off its chords by more than the tolerance) the original refusal
+  stands.
+
+**Result.** `18823-chamfer-slot-wall-edge-running-on-into-a-round#3` moves from
+`unsupported` (`BL16: blend_unrolled NotLine`) to `built sampled owed=CreaseTrim`,
+V = 4961.569335, inside truth [4961.5659, 4961.5719] and equal to the pin. No other count
+line moves.
+
+**Open.**
+- The ten built 18823 chain-and-wall-window rows: their second chain (the window chamfer)
+  leaves onto face 9 into the band; the trim takes one chain only, so they stay `NotLine`
+  (now declined at the gate). They need the mixed crease (a second chain's room) on top of
+  this.
+- The four pin-refused 18823 "bands overlap" rows stay refused.
+- round-slot#25's `trace_past` stall, the 851 mitre (arc-and-upright) and ball
+  (three-edges) corners, 12342 r5: as BL63b left them.
+- Certifying the sheet's bound (the Owed).
+- The pin's wall time on the chamfer-slot row: not measured (below).
+
+**Decisions.** (1) Adaptive halving, not uniform. For: the error concentrates at the seams
+and the chain's joins, where uniform refinement wastes stations everywhere else; the pin's
+sampled span test is the same middle-of-interval reading. Against: the stations depend on
+the measured error, so the sheet's knots are not a fixed function of the chain. (2) The
+gate on `Off` + `NotLine` + one convex chain, after every other path. For: no row that
+builds or refuses otherwise pays anything, and the two-chain window rows decline before
+the past plan (their cost back to main's). Against: a one-chain row that refuses later
+still pays the past plan and the sampling. (3) A loft per round, the off read cheaply,
+not one loft from predicted stations. Tried: predicting each middle from the cubic
+through the four stations about it and halving where the prediction misses, lofting
+once at the end (sheet 0.45 s against 3.6 s, 113 to 132 stations at a prediction bound
+of 0.5, 0.25 and 0.1 of the tolerance, every middle within it). Each of those sheets
+makes `B \ W` fail (an SSI of the round's cylinder with the loft, `Unresolved` at a
+3.5e-5 feature, or a NURBS refusal on face 5), and only the 139-station sheet of the
+actual-off halving builds. Profiled, each loft costs about 1 ms; the cost was the
+certified global inversion of every middle's three points each round (over 3,000
+searches, each cutting every Bezier patch of the wall). For: the same stations and result
+as before, the sheet at 0.15 s. Against: the stations still hang on the measured off, so
+the Boolean's success hangs on them (an Open for the certified bound).
+
+**Counts.** `instructions:u`, pinned to the performance cores, main (bc2c45ab) then
+branch, two runs each: chamfer-slot 0.2667e9 / 33.57e9 (was 69.08e9 before this round; of it the blend
+itself, `blend_with` under callgrind, 8.76e9, the rest the harness's mass, contract and
+forward checks of the built body, which main skips on a refusal); window s1p65-top5p1
+0.356914e9 / 0.356915e9 (+0.001%), top5p15 0.356496e9 / 0.356490e9, 1008 tray-floor
+0.511019e9 / 0.511017e9: the refusing rows are main's. Count lines on the 15 18823 rows,
+the 16 851 rows and round-slot r0-9 match the committed file (18823: one `built sampled`,
+fourteen `unsupported`).
+
+**Checks.** `cargo fmt`, clippy `-D warnings` (scx-surface, scx-blend, scx-num, scx-record),
+nextest on those crates (1473 tests), scx-difftest nextest (579 passed), `xtask lint`,
+`xtask sampled-ledger` regenerated (`CreaseTrim`: one case).
+
+**Sources.** scx: `crease_trim.rs` (new), `trace/sections.rs` (new), `insert.rs`
+(`blend_once`, `off_not_line`, `trimmed`), `plan.rs` (`plan_past`), `crease.rs` (`oriented`,
+`own`), `scx-surface/src/surface.rs` (`distances_within`), `scx-num/src/cert.rs`
+(`Owed::CreaseTrim`), `scx-record/src/body.rs` (tag 33). Pin:
+`fillet_executive/session/trim_at_creases.rs` (`trim_sheet_into`).
+## BL22b as built (12-02)
+
+**Built: three chamfers of both convexities mitred at a vertex** (solidcore #23152, the pin's #23136 mitre, traced in "PM1-3cbd as built"). One pass, in the BL22 apex builder; no face is added, and no new Owed tag (the corner is planes in closed form, Certified as BL22's).
+
+- **Route** (`corner::classify`). A `Meet { bend: None }` corner of exactly three chords or chamfers and no other edge, under `ChamferCorner::Mitre`, goes to `chord_corner` (`Apex`) instead of `Unsupported { Mixed, "BL22b" }`. The facet there stays refused (the pin refuses it); four or more, or an unblended edge besides, stay refused under BL22b (the pin declines four or more).
+- **Rails into a reflex face** (`into_face`, `reflex_at`). A face's angle at the vertex is reflex where its loop turns right there about the plane's front normal. The rail direction into such a face is away from its other edge, not toward it (the pin's `chamfer_planes_at`). `rails_at` and `apex_route` take it; at a one-convexity vertex of three edges no face is reflex, so nothing else moves.
+- **The mitre** (`mixed_ends`, chosen by `mitre_ends`). The three planes meet at `M`. Each support's crossing `X` is the rail of one of its chamfers where the other's plane cuts it; each chamfer's chain is `[X, M, X]`, so the builder's trims, ribs and `FaceEnd::Mitred` ends are BL22's. It exists (the pin's `MitreForms` of both convexities, each strict) where `M` lies between the odd chamfer's rails, on the pair's side of the reflex face, and each `X` on the vertex's side of the third chamfer's plane (the opposite sign to `apex_ends`). `mitre_ends` decides by the reflex face, not the cone: three edges always span a cone, so `cone_of` alone accepted the mixed vertex.
+- **Too wide.** Where `M` leaves the odd chamfer's rails the route fails, and BL43's `too_large` names the chamfer and its fit, as the pin's `too_wide_of` does.
+
+**Truths.** The pin's L block (`40 x 30 x 20` less `x > 20, y > 15`, corner `(20, 15, 20)`): (2, 2, 2) builds 11 faces, volume 17962.6667 (`18000 - 15 s^2/2 - 11 s^3/12`), (3, 1, 2) 11 faces, 18041, both to 1e-10, Solid, bit-equal run to run; (0.5, 1, 2) is `TooLarge` on the 2 with a fit just under 1.5 (`a + c`); a facet is `Corner { Meet { bend: None } }`. The ell of `chamfer_apex.rs` (size 1): `750 - 11/12`, with a vertex at `M = (5.5, 5.5, 8.5)`.
+
+**Counts.** No row moves in `t_fillets` (every call's outcome and verdict as `fillets_count.txt`) or `t_blend_replay` (as `blend_replay_count.txt`): no corpus call is a mixed chamfer triple.
+
+**Work.** `instructions:u`, 20 calls each on the L block (an L block's build, 33.2e6, taken off), main's `corner.rs` before and this branch after:
+
+| case | before (per call) | after (per call) |
+|---|---|---|
+| 2, 2, 2 | 170.30e6 (refused) | 171.48e6 (built) |
+| 3, 1, 2 | 166.21e6 (refused) | 167.40e6 (built) |
+| 0.5, 1, 2 | 167.87e6 (refused `Corner`) | 171.09e6 (refused `TooLarge`, +1.9%) |
+| facet | 170.30e6 | 170.30e6 |
+
+The 0.5, 1, 2 refusal costs 3.2e6 more: `too_large`'s bisection, which main skipped by refusing the corner before any geometry; it now names the fit. One-convexity corners pay `reflex_at` per support: `chamfer_apex`'s mitres +1.8e-4 at most, `chamfer_corner`'s facets +7e-5, refusals unchanged.
+
+**Tests.** `pin_move_pm1_3cbd.rs`: `a_concave_and_two_convex_chamfers_at_a_corner_are_refused_for_bl22b` (the three asks refused at the corner) is replaced on purpose by `a_concave_and_two_convex_chamfers_mitre_at_the_point_their_planes_meet` (the truths above, the fit, the refused facet). `chamfer_apex.rs`: the mixed ell leaves `chamfer_corners_off_the_closed_forms_stay_refused_by_name` (which keeps the crowded octahedron vertex) for the new `three_chamfers_of_both_convexities_mitre_at_an_inside_top_corner`.
+
+**Open.** `setbacks()`'s `into` and `facet_crossings` still take the direction toward the other edge; they serve no reflex face today. BL22b's rest stays: the generalised chamfer, law and curved chamfers, crowded vertices, skew facets.

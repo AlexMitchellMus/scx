@@ -24,7 +24,8 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::closure::{
-    BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closure, join, knot_joins, periodic,
+    BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closes, closure, ends_within, join, knot_joins,
+    periodic,
 };
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
@@ -167,6 +168,77 @@ fn a_tiny_circle_closes_and_a_tiny_hairpin_does_not() {
         None,
     );
     assert!(!closure(&s, ParamAxis::U, tol).closed);
+    // `closes` is `closure`'s answer from points alone.
+    assert!(!closes(&s, ParamAxis::U, tol));
+    assert!(closes(&cylinder(r), ParamAxis::U, tol));
+}
+
+/// Row `PT70b`: the iso curves at the ends of u of a cylinder are the same circle (its first
+/// and last rows and weights are equal), so they are one curve exactly; the ends of v are
+/// circles a unit apart.
+#[test]
+fn a_cylinders_seam_is_one_curve_exactly() {
+    let s = cylinder(2.0);
+    assert!(ends_within(&s, ParamAxis::U, 0.0));
+    assert!(!ends_within(&s, ParamAxis::V, 0.5));
+    assert!(ends_within(&s, ParamAxis::V, 1.0));
+    assert!(closes(&s, ParamAxis::U, Tol::Scaled));
+    assert!(!closes(&s, ParamAxis::V, Tol::Scaled));
+}
+
+/// Row `PT70b`: a flat strip whose last row is its first moved `d` in y: the two end iso
+/// curves are lines a distance `d` apart at every parameter (polynomial, the difference is
+/// the rows' difference), so they are one curve within `d` and not within less.
+#[test]
+fn ends_moved_apart_are_within_their_distance_only() {
+    let d = 1.0e-4;
+    let rows = vec![
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        vec![[1.0, 0.5, 0.0], [1.0, 0.5, 1.0]],
+        vec![[0.0, d, 0.0], [0.0, d, 1.0]],
+    ];
+    let s = surface(
+        kv(1, &[0.0, 0.0, 0.5, 1.0, 1.0]),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        &rows,
+        None,
+    );
+    assert!(ends_within(&s, ParamAxis::U, d * (1.0 + 1e-12)));
+    assert!(!ends_within(&s, ParamAxis::U, 0.5 * d));
+}
+
+/// Row `PT70b` (`scx_make::face_nurbs`'s old check compared points only): the end rows of a
+/// quadratic in v have the same points `(0,0) (1,1) (0,2)` but middle weights 1 and 3. At
+/// `v = 1/2` a curve is `(P0 + 2w P1 + P2) / (2 + 2w)`, so `x = 2w / (2 + 2w)`: `1/2` against
+/// `3/4`. The two ends are different curves, a quarter apart there, and `ends_within` does not
+/// show them one.
+#[test]
+fn equal_points_with_other_weights_are_not_one_curve() {
+    let row = vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 2.0, 0.0]];
+    let mut moved = row.clone();
+    for p in &mut moved {
+        p[2] = 5.0;
+    }
+    let rows = vec![row.clone(), moved, row];
+    let w = vec![
+        vec![1.0, 1.0, 1.0],
+        vec![1.0, 1.0, 1.0],
+        vec![1.0, 3.0, 1.0],
+    ];
+    let s = surface(
+        kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        &rows,
+        Some(&w),
+    );
+    let at = |u: f64| s.point([u, 0.5], [scx_nurbs::Approach::Above; 2]).unwrap();
+    let (a, b) = (at(0.0), at(1.0));
+    assert!(
+        (a[0] - 0.5).abs() < 1e-12 && (b[0] - 0.75).abs() < 1e-12,
+        "{a:?} {b:?}"
+    );
+    assert!(!ends_within(&s, ParamAxis::U, 0.1));
+    assert!(!ends_within(&s, ParamAxis::U, 0.0));
 }
 
 #[test]
