@@ -2698,10 +2698,10 @@ and a correction from the crossing curves; the second has the normal component I
 cubic spline space with every crossing a break, and enters the across operator of all three of Gordon's operators (`P_u`, `P_v`, `P_uv`) as Hermite end conditions, with
 the check that the crossing curves already leave the face tangent. scx's `scx_nurbs_surface::fit::Edge::Held` takes per-control-point derivative conditions and `scx_make::section_blend`
 does the one-edge two-section case from `SectionFrame`s, but a network with conditions on its outer curves needs the derivative functions fitted and the
-Gordon sum rebuilt with them (`exact` and `refit` assume Point ends and a surface with the curves as iso-curves). That is the algorithm to design (Open 1). `BoundaryCurve::order` other than G0 stays `EdgeContinuity`.
+Gordon sum rebuilt with them (`exact` and `refit` assume Point ends and a surface with the curves as iso-curves). That is the algorithm to design (Open 1). `BoundaryCurve::order` other than G0 stayed `EdgeContinuity` (held loft ends built in PT37c, held network ends in PT37d; held curves both ways remain `EdgeContinuity`).
 
 **Pin function map.**
-- `boundary_network::boundary_surface` -> `bridge::boundary_surface` (partial: G0 sides; a G1/G2 side is `EdgeContinuity`; a point side in a Gordon network)
+- `boundary_network::boundary_surface` -> `bridge::boundary_surface` (partial: G0 sides; a G1/G2 side is `EdgeContinuity` (since PT37c/PT37d: a held first or last curve of one direction builds, held curves both ways are `EdgeContinuity`); a point side in a Gordon network)
 - `network::network_surface` with curves one way (`S = P_u`) -> `scx_make::loft_curves` (whole for open curves; the pin's chord parameters kept)
 - `boundary_network::{EdgeChain, as_spline}` for several edges -> `scx_make::chain_side` (replaced: the exact joined NURBS, not a fitted spline)
 - `network::PointCurve`, `boundary_network::CurveSource::Point` -> `CurveSource::Point` + `coons` point side (partial: Coons only)
@@ -2736,7 +2736,7 @@ a quarter cylinder from two arcs), a side of two edges is one curve (an L of two
 2. `scx-features/tests/bridge.rs::a_boundary_surface_refuses_what_it_does_not_build_by_name`: three assertions removed, each of a `BridgeUnsupported` variant that no longer exists because the case builds:
    `LoftThroughCurves` (two curves in one direction: now `curves_in_one_direction_are_skinned`, a plane's area, the chord parameter, a reversed curve, a quarter cylinder),
    `EdgeChain { curve: 0 }` (a chain of two edges: now `a_side_of_several_edges_is_one_curve`, area 200 and the joint at the middle), and `PointSide { curve: 1 }`
-   (now `a_point_side_makes_a_three_sided_patch`, area 25 pi / 4). The test keeps `Curves`, `EdgeContinuity` (G1 side) and `Points`.
+   (now `a_point_side_makes_a_three_sided_patch`, area 25 pi / 4). The test keeps `Curves`, `EdgeContinuity` (G1 side; since PT37d a G1 side of points is `NoFace` and held curves both ways are `EdgeContinuity`) and `Points`.
 3. `scx-features/tests/bridge.rs::two_closed_rims_pair_corner_to_corner_whichever_way_they_run`: not removed, extended (the sheet's area and one face).
    Before, `Bridged::made` for two closed rims was `Err(NurbsFace)` and no test asserted it.
 
@@ -2975,7 +2975,7 @@ Builder PT37c, branch `pt37c`: item 4 of "88 PT37b as built" (G1/G2 against an e
 `scx_make::loft_curves_across(sides, [Option<AcrossFace>; 2], doc, budget, stop)` holds the first and last curve of the loft G1 or G2 against the
 face beside each (`AcrossFace { body, edges, order }`), and `scx_features::bridge::boundary_surface` calls it when a loft's first or last
 `BoundaryCurve` has `order` G1 or G2 (it now returns `Made<BoundaryFace { face, basis }>`). A Coons or Gordon network with a held curve, and a held
-inner curve of a loft, are still `BridgeUnsupported::EdgeContinuity` (Open 1).
+inner curve of a loft, are still `BridgeUnsupported::EdgeContinuity` (Open 1; built in PT37d, the inner loft curve now `BridgeError::InnerHeld` as the pin refuses it).
 
 **What the pin does, kept.** The pin's `network_surface` with an `EndCondition` on a u-curve: the natural derivative across
 (`step` the chord to the neighbouring curve, `a = |step| / gap` negated at the last curve, `c = step . t / gap`, `S_v = a b + c t`), for G2
@@ -2999,7 +2999,7 @@ record tag 32 (`boundary_continuity`; main's highest was 25). The ledger row is 
   the cylinder's (+-y) within 1e-6 and the normal curvature across the edge is -1/R within 1e-3/R at nine points; held G1, the normal matches and the
   curvature is off by more than 1e-2/R (G2 is what carries it).
 - `a_held_loft_refuses_what_has_no_face_or_more_than_one`: points have no face (`NoFace`), a block edge has two (`NotOpen`), a held inner curve
-  (`EdgeContinuity`), G3 (`AcrossOrder`).
+  (`EdgeContinuity`, since PT37d `InnerHeld`), G3 (`AcrossOrder`).
 
 **Pin fn map.**
 - `network::EndCondition::natural -> scx_make::patch::across::Held::targets (whole)`
@@ -3043,3 +3043,59 @@ Builder ST1b, branch `st1b`. Scope: ST1's Open (1), the stitch's edge-match gap 
 **Proposed 04 row.** `| 12-02 | Ruled 12-02 (coordinator), for review | ST1b: the curve-curve gap bounds a piece also through a cubic Hermite correspondence (the nearest's slopes at both ends, Bernstein-enclosed so certified), and seeds each inner nearest search with a Newton-polished guess as a point, not a cut; the stitch's joined gap on two parameterisations of one rational arc falls from 588e9 to 7.7e9 instructions (28.5 s to 0.35 s), no bound looser. The pin's sampled max-distance is not ported. Accepted. | For: certified as before, third-order pieces, no aim or tolerance changed, suites no slower. Against: one more point per inner search where the curves stand apart; a cubic tried on pieces it cannot help. Open: Hermite across a knot of b is refused (falls back to the linear bound). | 88 ST1b as built |`
 
 **Open.** (1) A piece whose cubic enclosure holds a knot of `b` keeps the old bounds; splitting the outer pieces at the knots' feet would extend the cubic there. (2) The decision searches (`Against`) gain little: the stitch's two coincidence decisions on the case still take about 8 ms each.
+## PT37d as built (12-02)
+
+Builder PT37d, branch `pt37d`: Open 1 of "88 PT37c as built", G1/G2 on a Coons or Gordon network. `scx_make::gordon_across(us, vs, [Option<AcrossFace>; 2], doc, budget, stop)`
+holds the first and last u-curve of a network G1 or G2 against the face beside each (two curves each way included), returning `HeldGordonFaces { face, us, vs, fit, basis }`.
+`scx_features::bridge::boundary_surface` calls it when the first or last curve of one direction of a network is held; with the `v` curves held the families are swapped.
+
+**What the pin does, kept.** `network_surface`'s `EndCondition::derivatives_framed` through the crossing curves: at each crossing the v-curve's derivative must leave the
+face tangent (`|D' . n| <= sin(0.0175) |D'|`) and outward, and for G2 its normal curvature `D'' . n / |D'|^2` must be the face's along its projection within
+`0.02 max(|want|, 1/size)` (`size` the diagonal of the network's box); then `a`, `c` (and `kb = D'' . b`, `kt = D'' . t`) less the natural ones are interpolated
+along the held curve at degree `min(3, n - 1)` (the pin's `Interpolant::lowest` for up to four crossings; averaged knots) and added to the natural condition, so at every
+crossing the target derivative is the v-curve's own. `fit_direction` breaks at the crossing parameters and the correction's and curve's knots, doubled from 8 spans to 512.
+Held curves in both directions are refused as the pin does (`BridgeUnsupported::EdgeContinuity`), and so is a held inner curve ("lies inside the network: continuity
+applies only to a boundary curve", now `BridgeError::InnerHeld`, also for a loft).
+
+**Departures (scx shapes only).** (1) The pin refits the v-curves to the held derivatives; here every curve stays exact. The held surface is `L1 + L2 - T`: `L1` the
+u-curves skinned with the fitted targets held (`Edge::Held`, cross degree `min(3, m - 1 + held)`), `L2` unchanged, `T` the rows of crossings interpolated across `u` by
+`L2`'s own operator with the targets' values at the crossing parameters held across `v`; so `L2 - T` vanishes on the u-curves and their held derivatives and `L1 - T` on
+the v-curves. Between crossings the derivative across is the fit plus the interpolated normal part of the v-curves' derivative, which the tangent check bounds. (2) One
+implementation: `gordon` and `gordon_across` share `network_of` and `surface_face`; the plain path's tensor interpolant is unchanged. (3) Typed refusals naming the pin
+source: `PatchRefusal::{CrossNotTangent, CrossCurvature}`, `TurnsBack` for a cross curve, `BridgeError::InnerHeld`.
+
+**Owed.** No new kind: the fit is checked at samples, `Basis::Sampled` owing `Owed::BoundaryContinuity` (tag 32, pin `network::network_surface`), a second site in `gordon.rs`.
+
+**Truth tests** (`scx-features/tests/bridge.rs`, each result passes `scx_check::check`):
+- `a_network_held_g1_between_two_flat_sheets_leaves_each_flat`: the two sheets of the loft test with level cubic S-curves across, held G1: the normal is +-z within 1e-6
+  at nine points of both edges, as a Coons patch and as a Gordon network through the S-curves' middle line too.
+- `a_network_held_g2_to_a_cylinder_takes_its_curvature_across_the_edge`: the R = 10 quarter cylinder continued past its open edge by arcs at z = 0 and 6: held G2,
+  the normal is the cylinder's within 1e-6, the normal curvature across is -1/R within 1e-3/R, and 81 points are within 1e-3 of the cylinder.
+- `a_held_network_refuses_what_the_pin_refuses`: a straight ramp across (`CrossNotTangent`), level S-curves against a plane held G2 (`CrossCurvature`), a held inner curve
+  (`InnerHeld`). `a_boundary_surface_refuses_what_it_does_not_build_by_name` now expects `NoFace` for G1 on points and `EdgeContinuity` (curve 2) for held curves both ways;
+  `a_held_loft_refuses_what_has_no_face_or_more_than_one` expects `InnerHeld` for the inner loft curve (was `EdgeContinuity`).
+
+**Pin fn map.**
+- `network::EndCondition::derivatives_framed -> scx_make::patch::across::crossing (whole)`
+- `network::Frame::second -> scx_make::patch::across::crossing (whole: Surface::normal_curvature)`
+- `network::fit_direction -> scx_make::patch::across::fit_across (partial: no end derivatives)`
+- `network::network_surface -> scx_make::gordon_across (partial: curves kept exact, not refitted)`
+- `network::network_surface -> scx_make::patch::across::network_holds (partial: the corrections through the cross curves)`
+- `boundary_network::boundary_surface -> scx_features::bridge::boundary_surface (whole for held first/last curves of one direction)`
+
+**Work counts.** `perf stat -e instructions:u`, `taskset -c 7`, main `79b01598` against the branch, two runs each, test binaries. Start-up (`no_such_test`): bridge 812k to
+817k, gordon 736k to 734k, gordon_truth 734k to 736k. Less that, every bridge test on main is within +-0.01% (`curves_in_one_direction_are_skinned` 16,715,133 to
+16,721,032 whole) except `a_boundary_surface_refuses_what_it_does_not_build_by_name` (+38.7k: one more refused call); `gordon` and `gordon_truth` (plain networks) within
++-0.1% (`crossings_off_common_parameters_are_refitted` 76,562,428 to 76,499,512; `a_deck_whose_rails_cross_at_different_parameters_holds_every_curve` 1,916,644,148 to
+1,915,161,272). New: the held G1 networks (Coons and Gordon) 24.0M, the G2 cylinder network 10.8M, the refusals 4.7M, whole tests.
+
+**Checks.** fmt, clippy `-p scx-make -p scx-features --all-targets -D warnings`, full nextest of both crates (605 passed), `xtask lint`, `xtask sampled-ledger`. No
+difftest: no compared code changed.
+
+**Open.** (1) The held refit path (crossings off the common parameters) is built but not covered by a truth test. (2) The family swap counts a per-curve patch refusal
+on the held `v` family first (curve numbers from the bridge are right; `PatchRefusal` numbers inside are the swapped network's). (3) A bound on the fit (certify
+`BoundaryContinuity` from the ledger). (4) A held chain whose edges meet at a corner (PT37c Open 2).
+
+**Proposed 04 row.**
+`| 11-30 | Ruled 11-30 (coordinator), for review | PT37d: a Coons or Gordon network's first and last curve of one direction are held G1 or G2 against the open edge's face, with the pin's crossing-curve checks and corrections (network_surface derivatives_framed), the curves kept exact (L1 held + L2 - T held) instead of the pin's refit; inner held curves refused as the pin does (InnerHeld); Sampled, Owed::BoundaryContinuity, tag 32. Accepted. | For: the pin's crossing logic whole, exact curves, one Gordon implementation shared with G0, truth tests by closed form (flat normals; cylinder curvature -1/R and on-cylinder), plain Gordon within +-0.1%. Against: the fit is checked at samples, not bounded; the result differs from the pin's refit between crossings; refit-path held case untested. Open: certify the fit; truth test on the held refit path; held curves both ways (pin refuses too). | 88 PT37d as built |`
+
