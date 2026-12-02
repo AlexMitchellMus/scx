@@ -2518,7 +2518,7 @@ pub(crate) fn circle_on_arc(
 /// distance to a line is convex along it and its foot runs between the ends' feet, so the whole
 /// gap is within coincidence of the edge and on the face's closure (`MR1o`: a far
 /// `cube-turned-a-hair`, where the window and the crossing differ by the input's rounding over
-/// the angle). Any other curve must stay on that edge at samples across the gap (PT18b: a
+/// the angle). Any other curve must stay on that edge at samples across the gap (`PT18b`: a
 /// cap circle grazing a box side a hair inside its tangent, where the window opens past
 /// the corner the merge holds). `None` for any other edge, or no such point.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]

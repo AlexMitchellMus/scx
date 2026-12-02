@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! PT18b: a cap circle grazing a box side a hair inside its tangent. A cylinder stands on
+//! `PT18b`: a cap circle grazing a box side a hair inside its tangent. A cylinder stands on
 //! the box's bottom plane, its cap coincident with the box's bottom, and the box's side
 //! `y = -r + 1e-7` cuts the cap circle a hair inside the tangent, so the circle runs on that
 //! side's bottom edge from the box's corner to where it re-enters (`x = 1.6e-3`). The window
