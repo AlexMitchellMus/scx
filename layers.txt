@@ -38,6 +38,7 @@ scx-fates
 scx-import-sc
 scx-features
 scx-weld
+scx-joint-features
 scx-cadir
 
 # Crates outside the order. `difftest` may depend on any library (and on the pinned

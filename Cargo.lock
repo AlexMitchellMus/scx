@@ -479,6 +479,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-joint-features"
+version = "0.1.0"
+dependencies = [
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-features",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-record",
+ "scx-surface",
+ "scx-testkit",
+]
+
+[[package]]
 name = "scx-local"
 version = "0.1.0"
 dependencies = [

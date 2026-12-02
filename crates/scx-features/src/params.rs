@@ -40,6 +40,10 @@ pub enum Feature {
     Fair,
     /// A hole bounded by picked edges patched (PT32).
     Fill,
+    /// Pocket corners relieved for a square tab (PT1200, `scx-joint-features`).
+    Dogbone,
+    /// Fingers cut where two plates cross (PT1201, `scx-joint-features`).
+    FingerJoint,
 }
 
 impl Feature {
@@ -59,10 +63,12 @@ impl Feature {
             Self::Lip => "lip",
             Self::Fair => "fair",
             Self::Fill => "fill",
+            Self::Dogbone => "dogbone",
+            Self::FingerJoint => "finger_joint",
         }
     }
 
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 14] = [
         Self::ToNext,
         Self::ShaftSpline,
         Self::Emboss,
@@ -75,6 +81,8 @@ impl Feature {
         Self::Lip,
         Self::Fair,
         Self::Fill,
+        Self::Dogbone,
+        Self::FingerJoint,
     ];
 }
 
@@ -95,6 +103,8 @@ impl Tag for Feature {
             Self::Lip => 9,
             Self::Fair => 10,
             Self::Fill => 11,
+            Self::Dogbone => 12,
+            Self::FingerJoint => 13,
         }
     }
 

@@ -6111,3 +6111,61 @@ Builder PF19-a, branch `pf19a` (on main 221763da). Scope: the surface, sweep and
 **Deferred elsewhere:** #23509 (torus label kept only where its form proves it) is on the import path, scx-step (PT1004–1006's area). #23277 (cone p3) and #23439 (tests only) belong to scx-ssi. Boolean: #18494, #22970, #23099, #23419, #23465, #23481, #23576 are PF19-b.
 
 **Cost.** Tests only; no existing path changes, so main's paths cost the same.
+
+## PT1200/PT1201 as built (12-02)
+
+Branch `pt1200`. Placement ruled 12-02 (Brett: domain feature crates): the joinery features go in a new crate, `scx-joint-features`. It sits in layer 11 after `scx-weld` and uses the `scx-features` frame (`Featured`, `FeatureError<C>`, `Params`, `exit_since`). `Feature` gains `Dogbone` (code 12) and `FingerJoint` (code 13). Each module's doc has the pin-to-here table, and the ledger maps all 51 pin functions (30 dogbone, 21 finger joint).
+
+**PT1200, `dogbone`.**
+- The pin's logic is kept: picked edges first, then the vertical corners of picked faces; the off-axis skips; the wedge, T-bone and minimal centres; and the extension through open ends and the pull-back at blind ends.
+- One cylinder per relieved corner, all cut in one `boolean_all`.
+- Every skipped pick is in the report's `skipped` as a typed `DogboneSkip` (`Why`, `Corner`). When nothing is relieved, the feature refuses `NoRelief(skips)`.
+- The parameters are a canonical record.
+- Not ported: picking by point (`faces_at`, `face_point`). The caller picks with `scx_bodyq`, so a skip names its face by id.
+
+**PT1201, `finger_joint`.**
+- The pin's plate axis (area-scored opposed planar faces), joint line, frame, `2n + 1` pattern, allowances and cutter box are kept.
+- Each plate's tools are cut in one `boolean_all`. The overlap is one `boolean` intersection.
+- Divergences:
+  - Parallel and apart plates are refused (`Parallel`, `Apart`), not `Ok(None)`.
+  - An overlap face that is not planar is refused `Curved` (Unsupported, owed): the extent is read exactly from the overlap's vertices.
+  - The shortest segment is the document's zone, not the pin's 1e-6 mm, which is below the resolution.
+  - The margin across the plate is ten zones.
+  - The stepped-overlap clip unions a plate's tools and intersects them once with the whole overlap. The pin clips per region. The two match unless one region's tools reach into another region.
+  - Both plates must be given in one frame. The pin's world transforms are the caller's.
+
+**Truth** (`crates/scx-joint-features/tests`, 16 tests). Each feature result is run twice and must be the same both times, with its input unchanged.
+- Dogbone, on a 40 x 30 x 20 block with a 20 x 10 x 5 pocket. The volume removed per corner is computed in closed form:
+  - normal: `r² (π/2 − 1)`;
+  - minimal: two circular segments at `(r + gap)/√2`;
+  - T-bone (both sides): `π r²/2`.
+  - Picking the floor and picking the four edges give the same volume.
+  - Picking the convex outer edges refuses `NoRelief` with 4 skips.
+  - The refusals are: radius, gap, angle, and a missing edge or face. The parameters round-trip.
+- Finger joint, on crossing plates 100 x 40 x 10 and 100 x 10 x 50:
+  - With 1, 3 and 2 inverted fingers, the volumes are `A − n·w·100` and `B − (n+1)·w·100`, with `4n + 6` faces each.
+  - Clearance and edge offset volumes match the pin's cutter box.
+  - A stepped overlap keeps the second plate's material over the step, by the step's volume.
+  - The refusals are: count 0 and 65, negative clearance, clearance at least a segment wide, offset, parallel plates and apart plates.
+- `scx-features`' `feature_tags_agree_both_ways` now counts 14 tags.
+- The pin does have tests at 02ff0aab6e: `dogbone_tests.rs` in core and in ops, and two small `finger_joint` tests. PT1200's earlier note "no pin tests" came from the 81 inventory, which missed them.
+
+**Cost** (`instructions:u`, one pinned core, whole test binary). The figures include the test's own block and Boolean setup, both runs and the mass checks.
+
+| Test | instructions |
+|---|---|
+| Empty harness | 1.0M |
+| Dogbone, normal from floor | 364M |
+| Dogbone, normal from edges | 361M |
+| Dogbone, minimal | 390M |
+| Dogbone, T-bone (2 sides) | 702M |
+| Dogbone, convex refused | 5.2M |
+| Finger joint, 1 finger | 94M |
+| Finger joint, 3 fingers | 171M |
+| Finger joint, 2 inverted | 131M |
+| Finger joint, clearance | 103M |
+| Finger joint, offset | 94M |
+| Finger joint, stepped (clipped) | 178M |
+| Finger joint, parallel and apart | 7.6M |
+
+No existing path changes: `scx-features` only gains two `Feature` variants.
