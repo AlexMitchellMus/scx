@@ -5932,6 +5932,6 @@ PT1200 and PT1201 are features, not corpus refusals: ask first whether the app n
 
 (fns / LOC for the whole area.) Algo, planar and teeth are ports already built in scx's own shape (the solvers, the cell planner, the tooth modules). Check is `replaced` by scx's typed findings and `finish`. Local is mostly `partial`: scx removes chains of analytic rounds and the pin also does STEP-import repairs (PT14) and defeature by patches (new PT1700, 1,824 LOC, 29 fns).
 
-**Precision.** A sample of 24 rows of 12 to 69 LOC: 15 sound, 9 loose (utility helpers pointed at a neighbouring function, e.g. `is_dog_leg` at `line_line_closest_point`), 0 wrong. No PT1500, PT1600 or PT1800 to PT1900 rows were needed: no behaviour of those areas was found absent beyond rows already held (PT14, PT23, PT32, PT33, PT47, PT803).
+**Precision.** A sample of 24 rows of 12 to 69 LOC: 15 sound, 9 loose (utility helpers pointed at a neighbouring function, e.g. `is_dog_leg` at `line_line_closest_point`), 0 wrong. **PT1700 corpus (corrected).** 0 cases. The 9 named defeature refusals (4 `NoMeet`, 3 `PatchIntersectsFace`, 2 `PatchEnclosesFace`) match the pin, which refuses them too; the other 24 replay cases are not-replayed (native .smb input or a pin-internal API). The tier stays; the row is unstaffed until a case reaches it. No PT1500, PT1600 or PT1800 to PT1900 rows were needed: no behaviour of those areas was found absent beyond rows already held (PT14, PT23, PT32, PT33, PT47, PT803).
 
 **Open.** `pin-ledger --check` against 4b559ca428 now passes clean.
