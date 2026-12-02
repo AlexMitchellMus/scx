@@ -196,6 +196,7 @@ pub(super) fn on_neighbour(
             },
             unrolled: tracer.unrolled,
             sampled: tracer.sampled,
+            kept: tracer.kept,
         };
         let reading = Reading {
             faces,

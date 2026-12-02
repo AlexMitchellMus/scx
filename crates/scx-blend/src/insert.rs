@@ -68,6 +68,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, sampled_warnings};
@@ -77,7 +78,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -99,10 +100,11 @@ use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, setback_fill};
 use crate::geom::chain_faces;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
+use crate::trace::Kept;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy,
-    TurnKind, classify, plan,
+    TurnKind, classify,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -738,7 +740,8 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    match blend_once(body, asks, opts, cx) {
+    let mut choice = Choice::default();
+    match blend_once(body, asks, opts, cx, &mut choice) {
         Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
             // and fail to stitch fails at that crossing, not at its size: the crossing is
@@ -749,7 +752,7 @@ pub fn blend_with(
                 .find_map(|&x| crate::trace::seam_of_edge(body, x))
             {
                 Some((face, seam)) => Err(InsertError::AtSeam { seam, face }),
-                None => Err(refit(body, asks, opts, cx, e)),
+                None => Err(refit(body, asks, opts, cx, &choice.given(), e)),
             }
         }
         done => done,
@@ -768,9 +771,10 @@ fn refit(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
+    choice: &Choice,
     first: InsertError,
 ) -> InsertError {
-    refit_search(body, asks, opts, cx, first).unwrap_or_else(|stopped| stopped)
+    refit_search(body, asks, opts, cx, choice, first).unwrap_or_else(|stopped| stopped)
 }
 
 /// [`refit`]: `Err` is a stop or a spent budget in a trial.
@@ -779,6 +783,7 @@ fn refit_search(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
+    choice: &Choice,
     first: InsertError,
 ) -> Result<InsertError, InsertError> {
     /// How many tolerances a fit stands off the boundary.
@@ -804,7 +809,8 @@ fn refit_search(
         let Some(moved) = scaled(k) else {
             return Ok(false);
         };
-        match blend_once(body, &moved, opts, cx) {
+        // each trial traces each run as the first attempt did (row `BB1b`)
+        match blend_once(body, &moved, opts, cx, &mut choice.clone()) {
             Ok(_) => Ok(true),
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
             Err(_) => Ok(false),
@@ -925,6 +931,7 @@ fn across_seams(
     asks: &[BlendAsk],
     plan: Plan,
     tolerance: Length,
+    choice: &Choice,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, InsertError> {
@@ -936,10 +943,51 @@ fn across_seams(
     if !unsettled(&plan) {
         return Ok(plan);
     }
-    match crate::plan_across_seams(body, asks, tolerance, budget, stop) {
+    match crate::plan::plan_across_seams_kept(body, asks, tolerance, choice.kept(), budget, stop) {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) => Ok(p),
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
         _ => Ok(plan),
+    }
+}
+
+/// Row `BB1b`: which runs a blend's first attempt traced by the pin's sampled trace because
+/// the certified march's box test held its steps far under the rails' own
+/// ([`Owed::TraceContraction`]). The first attempt chooses at each run's first knot and
+/// notes its choice; a refit's trials at other sizes are [`Choice::given`] it, so each run is
+/// traced as the first attempt traced it: one choice per blend, not one per size.
+#[derive(Debug, Clone, Default)]
+struct Choice {
+    given: bool,
+    edges: BTreeSet<EdgeId>,
+}
+
+impl Choice {
+    /// This choice, given to later attempts.
+    fn given(self) -> Self {
+        Self {
+            given: true,
+            ..self
+        }
+    }
+
+    /// What the trace is told: nothing while choosing, the noted runs once given.
+    fn kept(&self) -> Kept<'_> {
+        self.given.then_some(&self.edges)
+    }
+
+    /// Notes the runs of `plan` traced so, while choosing.
+    fn note(&mut self, plan: &Plan) {
+        if self.given {
+            return;
+        }
+        self.edges.extend(
+            plan.chains()
+                .iter()
+                .filter_map(crate::Planned::trace)
+                .flat_map(crate::Trace::runs)
+                .filter(|r| r.sampled() == Some(Owed::TraceContraction))
+                .map(crate::Run::edge),
+        );
     }
 }
 
@@ -948,14 +996,18 @@ fn blend_once(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
+    choice: &mut Choice,
 ) -> Result<Blended, InsertError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(InsertError::OtherDocument);
     }
     let tolerance = cx.doc.resolution().approx();
     let mut budget = cx.budget();
-    let plan = plan(body, asks, tolerance, &mut budget, cx.stop).map_err(InsertError::Plan)?;
-    let plan = across_seams(body, asks, plan, tolerance, &mut budget, cx.stop)?;
+    let plan = crate::plan::plan_kept(body, asks, tolerance, choice.kept(), &mut budget, cx.stop)
+        .map_err(InsertError::Plan)?;
+    choice.note(&plan);
+    let plan = across_seams(body, asks, plan, tolerance, choice, &mut budget, cx.stop)?;
+    choice.note(&plan);
     let routes = route(body, &plan, asks, opts);
     // row BL60: corners refused NotPlanar only because their supports are NURBS planes along
     // NURBS lines are blended on the body with those faces put on their planes; the faces
@@ -983,7 +1035,8 @@ fn blend_once(
             Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
         };
         if let Some((flat, first)) = flat {
-            match blend_once(&flat, asks, opts, cx) {
+            // the flattened body's edges are its own: its trace chooses afresh
+            match blend_once(&flat, asks, opts, cx, &mut Choice::default()) {
                 Ok(Blended { done, made, fills }) => {
                     let changes = first.then(done.changes, &done.body, |o| o);
                     let report = reported(&done.body, budget.used() + done.report.work);
@@ -1010,8 +1063,16 @@ fn blend_once(
                 // refused runs out at the end face instead (row BL35's end); a blend the roll
                 // builds keeps its route
                 Err(e) if past_end_face(&plan, &e) => {
-                    let plan = plan::plan_run_out(body, asks, tolerance, &mut budget, cx.stop)
-                        .map_err(InsertError::Plan)?;
+                    let plan = crate::plan::plan_run_out(
+                        body,
+                        asks,
+                        tolerance,
+                        choice.kept(),
+                        &mut budget,
+                        cx.stop,
+                    )
+                    .map_err(InsertError::Plan)?;
+                    choice.note(&plan);
                     let routes = route(body, &plan, asks, opts);
                     if routes
                         .iter()
@@ -1044,7 +1105,8 @@ fn blend_once(
         }
         let mut part = part;
         let mut p =
-            crate::plan(&at, &part, tolerance, &mut budget, cx.stop).map_err(InsertError::Plan)?;
+            crate::plan::plan_kept(&at, &part, tolerance, choice.kept(), &mut budget, cx.stop)
+                .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
@@ -1054,9 +1116,10 @@ fn blend_once(
                 }
                 bridged.push((arc, asked));
             }
-            p = crate::plan(&at, &part, tolerance, &mut budget, cx.stop)
+            p = crate::plan::plan_kept(&at, &part, tolerance, choice.kept(), &mut budget, cx.stop)
                 .map_err(InsertError::Plan)?;
         }
+        choice.note(&p);
         let r = route(&at, &p, &part, opts);
         if let Some((vertex, _)) = r
             .iter()

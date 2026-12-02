@@ -5,6 +5,7 @@
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
@@ -71,6 +72,12 @@ const CONTRACTION: f64 = 0.15;
 /// fillets corpus's first knots read at most 544 (one, on an edge 87 long), all others
 /// under 460; the far-centred crown's 505 to 829.
 const CONTRACTED: f64 = 480.0;
+
+/// Each run's trace as an earlier attempt chose it (row `BB1b`): `None` chooses at each run's
+/// first knot ([`Tracer::contracted`]); `Some(edges)` traces the runs of `edges` by the pin's
+/// sampled trace and every other certified, so a refit's trials at other sizes trace each run
+/// as the first attempt did.
+pub(crate) type Kept<'a> = Option<&'a BTreeSet<EdgeId>>;
 
 /// The most spans one leg of the march takes: a leg that needs more stops with
 /// [`TraceError::Stalled`]. Where the rails' system turns ill-conditioned the step rule's
@@ -323,6 +330,33 @@ pub fn trace(
         tolerance,
         &[],
         false,
+        None,
+        budget,
+        stop,
+    )
+}
+
+/// [`trace`], each run traced as `kept` says ([`Kept`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_kept(
+    body: &Brep,
+    chain: &Chain,
+    size: Size,
+    section: Section,
+    tolerance: Length,
+    kept: Kept<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    traced(
+        body,
+        chain,
+        size,
+        section,
+        tolerance,
+        &[],
+        false,
+        kept,
         budget,
         stop,
     )
@@ -353,19 +387,22 @@ pub fn trace_across_seams(
         tolerance,
         &[],
         true,
+        None,
         budget,
         stop,
     )
 }
 
 /// [`trace_across_seams`], and whether a run was traced off its edge's own faces before it
-/// ended.
+/// ended, each run traced as `kept` says ([`Kept`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn trace_tried(
     body: &Brep,
     chain: &Chain,
     size: Size,
     section: Section,
     tolerance: Length,
+    kept: Kept<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> (Result<Trace, TraceError>, bool) {
@@ -377,6 +414,7 @@ pub(crate) fn trace_tried(
         tolerance,
         &[],
         true,
+        kept,
         budget,
         stop,
     )
@@ -413,7 +451,7 @@ pub fn trace_past(
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
     traced(
-        body, chain, size, section, tolerance, past, true, budget, stop,
+        body, chain, size, section, tolerance, past, true, None, budget, stop,
     )
 }
 
@@ -426,11 +464,12 @@ fn traced(
     tolerance: Length,
     past: &[FaceId],
     neighbours: bool,
+    kept: Kept<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
     traced_off(
-        body, chain, size, section, tolerance, past, neighbours, budget, stop,
+        body, chain, size, section, tolerance, past, neighbours, kept, budget, stop,
     )
     .0
 }
@@ -446,12 +485,13 @@ fn traced_off(
     tolerance: Length,
     past: &[FaceId],
     neighbours: bool,
+    kept: Kept<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> (Result<Trace, TraceError>, bool) {
     let mut off = false;
     let trace = trace_links(
-        body, chain, size, section, tolerance, past, neighbours, &mut off, budget, stop,
+        body, chain, size, section, tolerance, past, neighbours, kept, &mut off, budget, stop,
     );
     (trace, off)
 }
@@ -465,6 +505,7 @@ fn trace_links(
     tolerance: Length,
     past: &[FaceId],
     neighbours: bool,
+    kept: Kept<'_>,
     off: &mut bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -513,6 +554,7 @@ fn trace_links(
             tolerance.mm(),
             past,
             neighbours,
+            kept,
             budget,
             stop,
         )?;
@@ -640,6 +682,9 @@ struct Tracer<'a> {
     unrolled: [Option<(ParamAxis, f64)>; 2],
     /// Why the trace is the pin's sampled one ([`Tracer::sampled`]); `None` for certified.
     sampled: Option<Owed>,
+    /// Whether an earlier attempt traced this run by the pin's sampled trace ([`Kept`]);
+    /// `None` chooses at the first knot.
+    kept: Option<bool>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -654,6 +699,7 @@ fn run(
     tol: f64,
     past: &[FaceId],
     neighbours: bool,
+    kept: Kept<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Run, TraceError> {
@@ -803,6 +849,7 @@ fn run(
             .iter()
             .any(Option::is_some)
             .then_some(Owed::TraceAtSeam),
+        kept: kept.map(|k| k.contains(&e)),
     };
 
     let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
@@ -1850,14 +1897,18 @@ impl Tracer<'_> {
     /// rails curve (a support whose centre lies far off, a sphere of radius 800 under a
     /// round of 2), and the march would take tens of thousands of certified knots where the
     /// pin's sampled trace (`blend::fillet_solver`) takes tens. Such a trace is the pin's
-    /// (row `BB1b`, [`Owed::TraceContraction`]).
+    /// (row `BB1b`, [`Owed::TraceContraction`]). A run an earlier attempt chose for is
+    /// traced as it was ([`Kept`]).
     ///
     /// [`own_step`]: Tracer::own_step
     fn contracted(&self, k0: &RailKnot) -> bool {
         let own = self
             .own_step(k0)
             .min((self.edge_t[1] - self.edge_t[0]).abs());
-        !self.sampled() && CONTRACTED * CONTRACTION / k0.rate() < own
+        !self.sampled()
+            && self
+                .kept
+                .unwrap_or_else(|| CONTRACTED * CONTRACTION / k0.rate() < own)
     }
 
     fn station_at(
