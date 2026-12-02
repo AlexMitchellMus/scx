@@ -1,0 +1,559 @@
+// Written for solidcorex. Apache-2.0.
+//! Collapsed directions of a NURBS surface (its poles), and the normal approached at one
+//! (PT64).
+//!
+//! The iso-line along `axis` through `uv` (the other parameter held at its value) is the
+//! B-spline whose control points are the net's lines across `axis` evaluated at that value
+//! (de Boor across, homogeneous for a rational surface). It is one point if and only if those
+//! control points are one point: a B-spline basis is a partition of unity with linearly
+//! independent functions on each span, so a curve is constant on a span only where the
+//! span's control points coincide. With every weight positive (a [`NurbsSurface`] has no
+//! other) the line lies in the hull of its control points, so it lies within `reach` of a
+//! point when their bounding box's diagonal does. Both questions are decided on the control
+//! points, with their rounding bounded (Higham's `γ_n`): no derivative, no sample, no
+//! absolute threshold, so the answer is the same at any offset and any scale.
+//!
+//! [`NurbsSurface::collapsed`] asks one direction (over the iso-line's whole range or a part,
+//! a trimmed face's), [`NurbsSurface::collapse`] both, as a [`Collapse`].
+//!
+//! At a pole `S_u × S_v` vanishes, but along a line of parameters `uv + t dir`, `t > 0`, the
+//! normal has a limit: with `D = dir_u ∂/∂u + dir_v ∂/∂v`,
+//! `S_u × S_v = Σ_k t^k N_k / k!`, `N_k = Σ_m C(k, m) D^m S_u × D^(k−m) S_v`, and the normal
+//! tends to the first `N_k` that does not vanish. [`NurbsSurface::pole_normal`] takes the
+//! partials to the fourth order on the piece `dir` points into, enclosed
+//! ([`NurbsSurface::partials_over_piece`] on the point box), sets the pure partials along a
+//! collapsed direction to exact zero (the line along it is one point, so they are
+//! identically zero), and sums `N_k` in outward-rounded intervals: `N_k` is certified not to
+//! vanish when an interval of it excludes zero. No threshold here either.
+//!
+//! | solidcore at the pin (`eval/collapse.rs`, `eval/pole.rs`) | here |
+//! |---|---|
+//! | `Collapse {Neither, U, V, Both}`, `Collapse::of` | [`Collapse`], [`Collapse::of`] |
+//! | `collapsed(s, uv, d, reach)`, `collapsed_on(.., range)` (`EvalSurface::Nurbs`) | [`NurbsSurface::collapsed`] with `range` `None` or `Some` |
+//! | `collapse(s, uv, reach)` | [`NurbsSurface::collapse`] |
+//! | `Hom`, `de_boor`, `Row`, `indices`, `iso_line`, `decide` | private here, the same bounds |
+//! | `iso_line`'s mixed-sign branch, `Row`'s points at infinity, 0 / 0 points | none: a [`NurbsSurface`] has positive weights only |
+//! | `along` for `Plane`, `Revolved`; `circle`, `radius`, `norms` | none: analytic poles are the analytic surfaces' (`Sphere::poles`, `Cone::pole`, `Torus::pole` in scx-geom) |
+//! | `pole::limit_along`, `directional`, `zero_collapsed` | [`NurbsSurface::pole_normal`]: interval sums in place of the pin's error sums over `certified_partials` |
+//! | `collapse::certified_partials` | [`NurbsSurface::partials_over_piece`] on a point box (NS4) |
+//! | `Surface::get_singularities`, `find_singularities` (p3: sampled sides, two tolerances) | [`NurbsSurface::boundary_collapsed`] at reach 0 and at the tolerance; pole points are [`NurbsSurface::point`] |
+//! | `Surface::evaluate_normal_at_singularity` (p5: the mean of 17 sampled normals beside it) | [`NurbsSurface::pole_normal`]: the exact limit |
+//! | `Surface::is_singularity` (p5: a short first derivative or a point near a pole) | [`NurbsSurface::collapse`] at `uv` |
+//! | `iso_within`, `collapse_near`, `onto_range`, `partial_bound`, `rational_partial_bound`, `strip_shift_bound`, `pcurve_onto_knots` | not ported in PT64: a pcurve's end past the knot range (88 PT64 as built) |
+//! | `EvalError::Refused`, `Malformed`, `Degenerate` | [`CollapseCause`] under [`NurbsSurfaceError::Collapse`] |
+
+use scx_num::certified::{UNIT, above, gamma};
+use scx_num::interval::Ivl;
+use scx_nurbs::{Approach, MAX_DEGREE};
+
+use crate::{About, Boundary, CollapseCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+
+/// The directions a surface is collapsed along at a parameter point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Collapse {
+    /// Neither iso-line is a point.
+    Neither,
+    /// The iso-line along u (v held) is one point.
+    U,
+    /// The iso-line along v (u held) is one point.
+    V,
+    /// Both are: a doubly degenerate corner.
+    Both,
+}
+
+impl Collapse {
+    /// The verdict from the two answers, u first.
+    #[must_use]
+    pub const fn of(u: bool, v: bool) -> Self {
+        match (u, v) {
+            (false, false) => Self::Neither,
+            (true, false) => Self::U,
+            (false, true) => Self::V,
+            (true, true) => Self::Both,
+        }
+    }
+
+    /// Whether the iso-line along `axis` is one point.
+    #[must_use]
+    pub const fn along(self, axis: ParamAxis) -> bool {
+        matches!(
+            (self, axis),
+            (Self::Both, _) | (Self::U, ParamAxis::U) | (Self::V, ParamAxis::V)
+        )
+    }
+}
+
+/// The normal approached at a pole ([`NurbsSurface::pole_normal`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoleNormal {
+    /// The unit normal, along `S_u × S_v`'s limit.
+    pub normal: [f64; 3],
+    /// The order `k` of the first term `N_k` certified not to vanish: 0 off a pole.
+    pub order: usize,
+}
+
+/// A homogeneous point with certified bounds on the rounding of its coordinates (`ex` on
+/// each coordinate, `ew` on the weight).
+#[derive(Clone, Copy)]
+struct Hom<const D: usize> {
+    x: [f64; D],
+    w: f64,
+    ex: f64,
+    ew: f64,
+}
+
+impl<const D: usize> Hom<D> {
+    const ZERO: Self = Self {
+        x: [0.0; D],
+        w: 0.0,
+        ex: 0.0,
+        ew: 0.0,
+    };
+
+    /// The Euclidean point and a certified bound on its distance from the true one, or
+    /// `None` where the weight is not certified positive or a value is not finite.
+    fn euclid(self) -> Option<([f64; D], f64)> {
+        if !(self.w > self.ew && self.w.is_finite() && self.x.iter().all(|c| c.is_finite())) {
+            return None;
+        }
+        let p = self.x.map(|c| c / self.w);
+        let len = norm(&p);
+        // The numerator's and the weight's errors over the weight's floor, and the
+        // division's own rounding.
+        let e = (root(D) * self.ex + len * self.ew) / (self.w - self.ew) + 2.0 * UNIT * len;
+        (len.is_finite() && e.is_finite()).then_some((p, e))
+    }
+}
+
+/// `sqrt(n)` rounded up.
+fn root(n: usize) -> f64 {
+    let n = u32::try_from(n).map_or(f64::INFINITY, f64::from);
+    n.sqrt() * (1.0 + gamma(1))
+}
+
+fn norm<const D: usize>(p: &[f64; D]) -> f64 {
+    p.iter().map(|c| c * c).sum::<f64>().sqrt()
+}
+
+/// The bounding box of an iso-line's control points and the largest of their rounding
+/// bounds.
+struct Row<const D: usize> {
+    lo: [f64; D],
+    hi: [f64; D],
+    err: f64,
+}
+
+impl<const D: usize> Row<D> {
+    const fn new() -> Self {
+        Self {
+            lo: [f64::INFINITY; D],
+            hi: [f64::NEG_INFINITY; D],
+            err: 0.0,
+        }
+    }
+
+    fn push(&mut self, (p, e): ([f64; D], f64)) {
+        for ((lo, hi), c) in self.lo.iter_mut().zip(self.hi.iter_mut()).zip(p) {
+            *lo = lo.min(c);
+            *hi = hi.max(c);
+        }
+        self.err = self.err.max(e);
+    }
+
+    /// The box's diagonal and a certified bound on its error: every point within `err`, so
+    /// each extent within `2 err` and the diagonal within `2 √D err`; the extents'
+    /// differences, squares, sum and root rounded within `γ_(D+3)`.
+    fn diameter(&self) -> (f64, f64) {
+        let mut d = [0.0; D];
+        for ((x, lo), hi) in d.iter_mut().zip(self.lo).zip(self.hi) {
+            *x = hi - lo;
+        }
+        let diag = norm(&d);
+        (diag, 2.0 * root(D) * self.err + gamma(D + 3) * diag)
+    }
+}
+
+/// Whether a line whose control points' box has diagonal `diameter` (within `err`) is one
+/// point to rounding, or within `reach`.
+fn decide(diameter: f64, err: f64, reach: f64) -> bool {
+    diameter <= err || (reach > 0.0 && diameter + err <= reach)
+}
+
+/// The control points' index span `[first, end]` of the iso-line of degree `p` on `knots`
+/// over `n` points, over its whole range or `range` clamped to it; `None` when the clamped
+/// range is empty.
+fn indices(p: usize, knots: &[f64], n: usize, range: Option<[f64; 2]>) -> Option<(usize, usize)> {
+    let (lo, hi) = (*knots.get(p)?, *knots.get(n)?);
+    let (a, b) = match range {
+        Some([a, b]) => (a.min(b).max(lo), a.max(b).min(hi)),
+        None => (lo, hi),
+    };
+    if a.is_nan() || b.is_nan() || a > b {
+        return None;
+    }
+    let last = n.checked_sub(1)?;
+    // The last span k in [p, n − 1] whose start is at or before t (`strict`: before t).
+    let span = |t: f64, strict: bool| -> Option<usize> {
+        let mut k = p;
+        while k < last {
+            let next = *knots.get(k + 1)?;
+            if next < t || (!strict && next <= t) {
+                k += 1;
+            } else {
+                break;
+            }
+        }
+        Some(k)
+    };
+    let start = span(a, false)?;
+    let first = start.checked_sub(p)?;
+    let end = span(b, true)?.max(start);
+    Some((first, end))
+}
+
+/// The point at `t` (in the domain) of the homogeneous B-spline of degree `p` on `knots`
+/// whose control points are `at(i)`, `i < n`, by de Boor's algorithm, with its rounding:
+/// the inputs' plus `γ_(12p+4)` of their largest coordinate (each of the `p` levels rounds
+/// its coefficient by three operations and its convex combination by four). `None` for
+/// knots or points that do not fit.
+fn de_boor<const D: usize>(
+    p: usize,
+    knots: &[f64],
+    n: usize,
+    at: impl Fn(usize) -> Option<Hom<D>>,
+    t: f64,
+) -> Option<Hom<D>> {
+    if p > MAX_DEGREE || n <= p {
+        return None;
+    }
+    let last = n - 1;
+    let mut k = p;
+    while k < last && knots.get(k + 1).is_some_and(|x| *x <= t) {
+        k += 1;
+    }
+    let first = k - p;
+    let mut d = [Hom::<D>::ZERO; MAX_DEGREE + 1];
+    let (mut ex, mut ew, mut sx, mut sw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for (j, slot) in d.iter_mut().take(p + 1).enumerate() {
+        let q = at(first + j)?;
+        ex = ex.max(q.ex);
+        ew = ew.max(q.ew);
+        sx = q.x.iter().fold(sx, |s, c| s.max(c.abs()));
+        sw = sw.max(q.w.abs());
+        *slot = q;
+    }
+    for r in 1..=p {
+        for j in (r..=p).rev() {
+            let i = first + j;
+            let lo = *knots.get(i)?;
+            let span = *knots.get(i + p + 1 - r)? - lo;
+            if !above(span, 0.0) {
+                return None;
+            }
+            let a = (t - lo) / span;
+            let prev = *d.get(j - 1)?;
+            let cur = d.get_mut(j)?;
+            for (c, q) in cur.x.iter_mut().zip(prev.x) {
+                *c = (1.0 - a) * q + a * *c;
+            }
+            cur.w = (1.0 - a) * prev.w + a * cur.w;
+        }
+    }
+    let g = gamma(12 * p + 4);
+    let mut out = *d.get(p)?;
+    out.ex = ex + g * sx;
+    out.ew = ew + g * sw;
+    Some(out)
+}
+
+const fn other(axis: ParamAxis) -> ParamAxis {
+    match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    }
+}
+
+const fn index(axis: ParamAxis) -> usize {
+    match axis {
+        ParamAxis::U => 0,
+        ParamAxis::V => 1,
+    }
+}
+
+fn refused(cause: CollapseCause) -> NurbsSurfaceError {
+    NurbsSurfaceError::Collapse(cause)
+}
+
+impl<const D: usize> NurbsSurface<D> {
+    /// Checks `uv` (finite, the parameter across `axis` in its domain) and `reach` (finite,
+    /// not negative).
+    fn check_collapse(&self, uv: [f64; 2], reach: f64, axes: &[ParamAxis]) -> Result<()> {
+        if !(reach.is_finite() && reach >= 0.0) {
+            return Err(refused(CollapseCause::Reach { reach }));
+        }
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let t = uv.get(index(axis)).copied().unwrap_or(f64::NAN);
+            if !t.is_finite() {
+                return Err(refused(CollapseCause::ParameterNotFinite { axis }));
+            }
+        }
+        for &axis in axes {
+            let across = other(axis);
+            let t = uv.get(index(across)).copied().unwrap_or(f64::NAN);
+            let (lo, hi) = self.knot_vector(across).ends();
+            if !(lo <= t && t <= hi) {
+                return Err(refused(CollapseCause::ParameterOutside {
+                    axis: across,
+                    at: t,
+                    domain: [lo, hi],
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the iso-line along `axis` through `uv` (the other parameter held at its
+    /// value in `uv`) is one point to rounding, or, for `reach > 0`, lies within `reach` of
+    /// one point (its diameter, rounding included, is at most `reach`). Over the line's
+    /// whole range for `range` `None`, or over the parameters of `range` along `axis` only
+    /// (a trimmed face's; clamped to the domain, either order). Certified on the control
+    /// points (module doc).
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::Collapse`] over [`CollapseCause::ParameterNotFinite`],
+    /// [`CollapseCause::ParameterOutside`] (the parameter across `axis` off its domain),
+    /// [`CollapseCause::Reach`], [`CollapseCause::Range`] (not finite, or off the domain),
+    /// or [`CollapseCause::NotCertified`] (a line point whose rounding is not bounded: an
+    /// overflow).
+    pub fn collapsed(
+        &self,
+        axis: ParamAxis,
+        uv: [f64; 2],
+        reach: f64,
+        range: Option<[f64; 2]>,
+    ) -> Result<bool> {
+        self.check_collapse(uv, reach, &[axis])?;
+        if let Some(r) = range
+            && !r.iter().all(|x| x.is_finite())
+        {
+            return Err(refused(CollapseCause::Range { axis, range: r }));
+        }
+        let across = other(axis);
+        let t0 = uv.get(index(across)).copied().unwrap_or(f64::NAN);
+        let (along_kv, across_kv) = (self.knot_vector(axis), self.knot_vector(across));
+        let (pd, kd, nd) = (along_kv.degree(), along_kv.knots(), along_kv.point_count());
+        let (po, ko, no) = (
+            across_kv.degree(),
+            across_kv.knots(),
+            across_kv.point_count(),
+        );
+        let (first, end) = indices(pd, kd, nd, range).ok_or_else(|| {
+            refused(CollapseCause::Range {
+                axis,
+                range: range.unwrap_or([f64::NAN; 2]),
+            })
+        })?;
+        // The net's point `along` (index along `axis`) and `across`.
+        let net = |along: usize, across: usize| -> Option<Hom<D>> {
+            let (i, j) = match axis {
+                ParamAxis::U => (along, across),
+                ParamAxis::V => (across, along),
+            };
+            match self.weighted_points().zip(self.weights()) {
+                Some((wp, w)) => Some(Hom {
+                    x: *wp.get(i, j)?,
+                    w: *w.get(i, j)?,
+                    ex: 0.0,
+                    ew: 0.0,
+                }),
+                None => Some(Hom {
+                    x: *self.points().get(i, j)?,
+                    w: 1.0,
+                    ex: 0.0,
+                    ew: 0.0,
+                }),
+            }
+        };
+        let rational = self.weights().is_some();
+        let mut row = Row::<D>::new();
+        for j in first..=end {
+            let mut q =
+                de_boor(po, ko, no, |i| net(j, i), t0).ok_or(NurbsSurfaceError::Defect {
+                    why: "a valid surface's line does not fit its knots",
+                })?;
+            if !rational {
+                // A polynomial surface's weight is exactly one, not the rounded sum of its
+                // basis.
+                q.w = 1.0;
+                q.ew = 0.0;
+            }
+            let e = q
+                .euclid()
+                .ok_or_else(|| refused(CollapseCause::NotCertified { axis, uv }))?;
+            row.push(e);
+        }
+        let (diag, err) = row.diameter();
+        if !(diag.is_finite() && err.is_finite()) {
+            return Err(refused(CollapseCause::NotCertified { axis, uv }));
+        }
+        Ok(decide(diag, err, reach))
+    }
+
+    /// Which directions are collapsed at `uv` ([`Self::collapsed`] along u and along v, each
+    /// over its whole range), exactly to rounding at `reach` 0, or within `reach`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::collapsed`]; both parameters must be in the domain.
+    pub fn collapse(&self, uv: [f64; 2], reach: f64) -> Result<Collapse> {
+        self.check_collapse(uv, reach, &[ParamAxis::U, ParamAxis::V])?;
+        Ok(Collapse::of(
+            self.collapsed(ParamAxis::U, uv, reach, None)?,
+            self.collapsed(ParamAxis::V, uv, reach, None)?,
+        ))
+    }
+
+    /// Whether the natural boundary `side` is one point (a pole side), to rounding at
+    /// `reach` 0 or within `reach`: [`Self::collapsed`] along the side at its parameter.
+    /// The pin's `GetSingularities` sampled each side's speed and box against two
+    /// tolerances; here the side's control points decide, and its `singular` and
+    /// `approx_singular` bits are this at reach 0 and at the approximation tolerance.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::collapsed`] ([`CollapseCause::Reach`], [`CollapseCause::NotCertified`]).
+    pub fn boundary_collapsed(&self, side: Boundary, reach: f64) -> Result<bool> {
+        let (lo, hi) = (self.domain().min(), self.domain().max());
+        let at = match side {
+            Boundary::UMin | Boundary::VMin => [lo.x, lo.y],
+            Boundary::UMax => [hi.x, lo.y],
+            Boundary::VMax => [lo.x, hi.y],
+        };
+        self.collapsed(side.along(), at, reach, None)
+    }
+}
+
+/// The highest order of partial the pole normal reads.
+const ORDER: usize = 4;
+
+/// `C(n, k)`, exact for the small orders used.
+fn binomial(n: usize, k: usize) -> f64 {
+    (1..=k).fold(1.0, |acc, i| {
+        let (num, den) = (
+            u32::try_from(n + 1 - i).map_or(f64::NAN, f64::from),
+            u32::try_from(i).map_or(f64::NAN, f64::from),
+        );
+        acc * num / den
+    })
+}
+
+/// `x^n` as a point interval's power, rounded outward.
+fn power(x: f64, n: usize) -> Ivl {
+    (0..n).fold(Ivl::from(1.0), |acc, _| acc.mul_ulp(Ivl::from(x)))
+}
+
+fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    [
+        a1.mul_ulp(b2).sub_ulp(a2.mul_ulp(b1)),
+        a2.mul_ulp(b0).sub_ulp(a0.mul_ulp(b2)),
+        a0.mul_ulp(b1).sub_ulp(a1.mul_ulp(b0)),
+    ]
+}
+
+impl NurbsSurface<3> {
+    /// The unit normal approached at `uv` along the parameter direction `dir` (from `uv`
+    /// into the domain), and the order of the first non-vanishing term of `S_u × S_v`'s
+    /// expansion along it (module doc). Off a pole it is the normal at `uv` on the piece
+    /// `dir` points into, order 0. The collapsed directions are [`Self::collapse`]'s at
+    /// `reach`: 0 for exact poles, more for a pole an importer left spread within it (its
+    /// pure partials along the collapsed direction then read as zero).
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::Collapse`] over [`CollapseCause::Direction`] (`dir` zero or not
+    /// finite), [`CollapseCause::HighOrderPole`] (every term to order 3 may vanish: a pole of
+    /// higher order, or one this enclosure cannot separate from zero), and the errors of
+    /// [`Self::collapse`] and [`Self::partials_over_piece`].
+    pub fn pole_normal(&self, uv: [f64; 2], dir: [f64; 2], reach: f64) -> Result<PoleNormal> {
+        if !(dir.iter().all(|x| x.is_finite()) && dir.iter().any(|x| *x != 0.0)) {
+            return Err(refused(CollapseCause::Direction { dir }));
+        }
+        let verdict = self.collapse(uv, reach)?;
+        let side = |x: f64| {
+            if x < 0.0 {
+                Approach::Below
+            } else {
+                Approach::Above
+            }
+        };
+        let [u, v] = uv;
+        let [a, b] = dir;
+        let span = |axis: ParamAxis, t: f64, d: f64| {
+            self.knot_vector(axis)
+                .span(t, side(d))
+                .map_err(|cause| NurbsSurfaceError::Basis { axis, cause })
+        };
+        let spans = [span(ParamAxis::U, u, a)?, span(ParamAxis::V, v, b)?];
+        let mut jet =
+            self.partials_over_piece::<ORDER>(spans, [Ivl::from(u), Ivl::from(v)], About::Middle)?;
+        // The pure partials along a collapsed direction are identically zero.
+        for n in 1..=ORDER {
+            for (axis, (i, j)) in [(ParamAxis::U, (n, 0)), (ParamAxis::V, (0, n))] {
+                if verdict.along(axis)
+                    && let Some(x) = jet.get_mut(i, j)
+                {
+                    *x = [Ivl::from(0.0); 3];
+                }
+            }
+        }
+        let zero = [Ivl::from(0.0); 3];
+        // `D^m` of `S_u` (`first` U) or `S_v` (V).
+        let directional = |first: ParamAxis, m: usize| -> [Ivl; 3] {
+            (0..=m).fold(zero, |acc, r| {
+                let (i, j) = match first {
+                    ParamAxis::U => (r + 1, m - r),
+                    ParamAxis::V => (r, m - r + 1),
+                };
+                let s = jet.get(i, j).unwrap_or([Ivl::whole(); 3]);
+                let c = Ivl::from(binomial(m, r))
+                    .mul_ulp(power(a, r))
+                    .mul_ulp(power(b, m - r));
+                let mut out = acc;
+                for (o, x) in out.iter_mut().zip(s) {
+                    *o = o.add_ulp(x.mul_ulp(c));
+                }
+                out
+            })
+        };
+        for k in 0..ORDER {
+            let mut n = zero;
+            for m in 0..=k {
+                let term = cross(
+                    directional(ParamAxis::U, m),
+                    directional(ParamAxis::V, k - m),
+                );
+                let c = Ivl::from(binomial(k, m));
+                for (o, x) in n.iter_mut().zip(term) {
+                    *o = o.add_ulp(x.mul_ulp(c));
+                }
+            }
+            if n.iter().any(|x| x.lo > 0.0 || x.hi < 0.0) {
+                let mid = n.map(Ivl::mid);
+                let len = norm(&mid);
+                if len > 0.0 && len.is_finite() {
+                    return Ok(PoleNormal {
+                        normal: mid.map(|x| x / len),
+                        order: k,
+                    });
+                }
+            }
+        }
+        Err(refused(CollapseCause::HighOrderPole { uv, dir }))
+    }
+}
+
+#[cfg(test)]
+mod tests;

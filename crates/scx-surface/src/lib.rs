@@ -150,7 +150,7 @@ pub use gap::{
     Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
     point_curve_gap, vertex_curve_gap,
 };
-pub use health::{Flaw, Health, nurbs_health};
+pub use health::{Flaw, Health, nurbs_health, procedural_health};
 pub use hull::{Hull, Hulls};
 pub use intersect::{Contact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve};
 pub use invert::{Closest, Foot, Inversion};

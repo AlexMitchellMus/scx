@@ -731,3 +731,30 @@ fn a_draft_through_a_nurbs_hole_under_a_nurbs_top_is_refused_naming_both() {
         32000.0 - 80.0 - 8000.0 * fmath::tan(t),
     );
 }
+
+/// solidcore#23001 (issue #22807, pin 750a307f11, `draft_surface`'s span test): an R 10, height 100
+/// cylinder drafted 6 degrees about its base would close to a point at z = 10 / tan 6 (about
+/// 95.1), inside the face, so it is refused (the pin: `ConeCloses`; scx: the replace step's
+/// `ConePastApex`, the top's vertices past the apex); drafted 5 degrees its apex is at
+/// about 114.3, past the top, and it builds the frustum of radii 10 and 10 - 100 tan 5.
+#[test]
+fn a_cylinder_that_closes_before_its_top_is_refused() {
+    let tall = scx_make::cylinder(&plain(), mm(10.0), mm(100.0), &doc()).unwrap();
+    let wall = tall.faces.wall;
+    // scx refuses it where its replace step finds the top's vertices past the new apex.
+    assert!(matches!(
+        draft(&tall.body, &[wall], &floor(), up(), 6.0 * DEG),
+        Err(LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::ConePastApex { .. }
+        )))
+    ));
+    let t = 5.0 * DEG;
+    drafted(
+        &tall.body,
+        &[wall],
+        &floor(),
+        up(),
+        t,
+        frustum(100.0, 10.0, 10.0 - 100.0 * fmath::tan(t)),
+    );
+}

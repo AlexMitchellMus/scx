@@ -626,3 +626,15 @@ fn refusals() {
     assert_eq!(f.name(), "coils");
     assert_eq!(MakeError::Refused(Refusal::Screw(f)).name(), "screw");
 }
+
+/// solidcore #22619 (#22577): a thread along a whole rod, 202 turns of pitch 1.25, builds
+/// (the fork stopped at 200 turns). Its section is a V 1 wide at radius 8.5 with its point
+/// at 7.2. Truth: Pappus.
+#[test]
+fn a_thread_of_202_turns_builds() {
+    let v = [polygon(&[[7.2, 0.5], [8.5, 0.0], [8.5, 1.0]])];
+    let turns = 202.0;
+    let b = make(&v, &plain(), &motion(1.25, turns, &[], Walls::Joined));
+    let (area, centroid) = (0.5 * 1.3, (7.2 + 8.5 + 8.5) / 3.0);
+    assert_volume(&b, &plain(), area * TAU * turns * centroid, "202 turns");
+}
