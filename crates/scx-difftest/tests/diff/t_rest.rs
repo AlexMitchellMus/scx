@@ -79,12 +79,7 @@ diff!(c_distance, recorded, |a: V, b: V| m::certified::distance(
     m::p3(a),
     m::p3(b)
 ));
-diff!(
-    c_unit,
-    recorded,
-    pin_defect = crate::pin_defects::c_unit,
-    |a: V| m::certified::unit(m::v3(a))
-);
+diff!(c_unit, recorded, |a: V| m::certified::unit(m::v3(a)));
 diff!(c_errors, recorded, |a: f64, b: f64| (
     m::certified::unit_error(),
     m::certified::unit_error_of(a, b),

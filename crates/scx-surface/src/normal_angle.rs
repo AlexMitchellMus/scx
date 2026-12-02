@@ -1,0 +1,305 @@
+// Written for solidcorex. Apache-2.0.
+//! The angle between a surface's normals over a uv box and a direction, proved
+//! ([`Surface::normal_angle_over`]): the pin's normal-angle interval (#23138 and its review).
+//!
+//! The box is cut into pieces. On each piece a cone is proved to hold every normal
+//! `S_u x S_v` ([`Surface::normal_over`], a certified box `N`): its axis `a` is the middle
+//! of `N`, and with `m` the least `N . a` and `P` the largest `|N x a|` over the box, every
+//! normal of the piece lies within `h = atan(P / m)` of `a` when `m > 0` (the tangent of the
+//! angle between a normal and `a` is `|N x a| / N . a`). A sphere's piece also has the cone
+//! of the radial directions to the piece's certified 3D box ([`Surface::box_over`]): every
+//! point of a ball of radius `rho` is seen from the centre within `asin(rho / |m - c|)`, a
+//! cone that holds at a pole, where `S_u x S_v` vanishes. The piece's angle interval is the
+//! angle `theta` between its axis and the direction, less and plus `h`, with the rounding of
+//! `theta` (`gamma_8` relative and absolute) added outward; the answer is the hull over the
+//! pieces, less those the caller proves outside (a face's trim). A piece is split while it has no cone, or while its cone is wider than
+//! [`FINE_ANGLE`] and its interval would widen the hull so far, [`ANGLE_SPLITS`] times at
+//! most.
+//!
+//! Deviations from the pin: one implementation for every kind (the pin reads a ball cone
+//! for the analytic kinds and a Bezier net's cone for B-splines); the sense is the caller's
+//! (it negates the direction), where the pin reads it from a sampled outward normal; and a
+//! whole tube or sphere is proved (`[0, pi]` and the like), where the pin's one ball over
+//! the face refuses a cone a quarter turn wide.
+
+use core::f64::consts::{FRAC_PI_2, PI};
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::certified::{above, gamma};
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::vector3d::Vec3;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+
+use crate::error::SurfaceError;
+use crate::surface::Surface;
+
+/// The half angle (radians) below which a piece is not split further: its cone is then
+/// within this of the piece's own normals (the pin's `FINE_ANGLE`).
+pub const FINE_ANGLE: f64 = 0.02;
+
+/// The most times a piece is split (the pin's `ANGLE_SPLITS`): a piece is then `1 / 256` of
+/// the box (or of its knot span) across.
+pub const ANGLE_SPLITS: usize = 8;
+
+/// The least `N . a` a cone is read from, `N` scaled to its largest magnitude in `[1, 2)`:
+/// below it the bounds are near the subnormal range, where relative rounding does not hold
+/// (the pin's `LEAST_ALONG`).
+const LEAST_ALONG: f64 = f64::MIN_POSITIVE / f64::EPSILON;
+
+/// The scale a net is brought into before its normals are boxed: `2^-64..2^64` holds a
+/// product of two partials and its rounding far from both ends of the range.
+const NET_SCALE: (f64, f64) = (5.421_010_862_427_522e-20, 1.844_674_407_370_955_2e19);
+
+impl Surface {
+    /// A proved interval `[lo, hi]` (radians, within `0..=PI`) of the angle between
+    /// `direction` and the normal ([`Surface::normal`]'s sense, `S_u x S_v`) at every point
+    /// of the surface over `uv` but the pieces `outside` proves hold none of the points asked
+    /// about (a face's trim: a piece outside its region); for the opposite sense pass
+    /// `-direction`. Built from the
+    /// pieces' normal cones (module docs), so `hi - lo` is at most the true spread plus about
+    /// `2 FINE_ANGLE` where the pieces were not split down to their own width.
+    ///
+    /// `None` for a direction of no length or not finite, a `uv` not finite, or a piece not
+    /// outside, split [`ANGLE_SPLITS`] times, without a cone: a normal that vanishes there (a cone's
+    /// apex, a net's collapsed edge or pole), or that `normal_over` cannot enclose (a
+    /// procedural surface other than an exact net). A sphere's pole has a cone.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Exhausted`] when `budget` (one unit per piece) runs out,
+    /// [`SurfaceError::Stopped`] when `stop` is set.
+    pub fn normal_angle_over(
+        &self,
+        uv: Extent2d,
+        direction: Vec3,
+        outside: &mut dyn FnMut(Extent2d) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[f64; 2]>, SurfaceError> {
+        let Some(d) = scaled(direction) else {
+            return Ok(None);
+        };
+        let (lo, hi) = (uv.min(), uv.max());
+        if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
+            return Ok(None);
+        }
+        // a net far from unit size is scaled about the origin (exact, directions kept),
+        // so that `S_u x S_v` neither underflows nor overflows
+        let rescaled = match self {
+            Self::Nurbs(n) => rescale(n),
+            Self::Procedural(p) => p.exact_net().and_then(rescale),
+            _ => None,
+        };
+        let surface = rescaled.as_ref().unwrap_or(self);
+        let net = match surface {
+            Self::Nurbs(n) => Some(&**n),
+            Self::Procedural(p) => p.exact_net(),
+            _ => None,
+        };
+        // the normal of a plane, a cylinder or a cone does not change along `v`
+        let split_v = !matches!(self, Self::Plane(_) | Self::Cylinder(_) | Self::Cone(_));
+        let mut stack: Vec<(Extent2d, usize)> = Vec::new();
+        for x in cuts(lo.x, hi.x, net.map(|n| n.knots(ParamAxis::U))) {
+            for y in cuts(lo.y, hi.y, net.map(|n| n.knots(ParamAxis::V))) {
+                if let Some(r) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
+                    stack.push((r, 0));
+                }
+            }
+        }
+        if stack.is_empty() {
+            return Ok(None);
+        }
+        let (mut lo, mut hi) = (PI, 0.0_f64);
+        while let Some((r, depth)) = stack.pop() {
+            stop.check().map_err(|_| SurfaceError::Stopped)?;
+            budget.charge(1).map_err(SurfaceError::Exhausted)?;
+            if outside(r) {
+                continue;
+            }
+            let last = depth >= ANGLE_SPLITS;
+            match surface.piece_cone(r) {
+                Some((a, h)) => {
+                    let theta = fmath::atan2(a.cross(d).length(), a.dot(d));
+                    if !theta.is_finite() {
+                        return Ok(None);
+                    }
+                    let up = theta * (1.0 + gamma(8)) + gamma(8) + h;
+                    let down = theta * (1.0 - gamma(8)) - gamma(8) - h;
+                    // a piece that can widen neither end is not split
+                    if last || h <= FINE_ANGLE || (up <= hi && down >= lo) {
+                        hi = hi.max(up);
+                        lo = lo.min(down);
+                    } else {
+                        stack.extend(splits(r, split_v).into_iter().map(|q| (q, depth + 1)));
+                    }
+                }
+                None if last => return Ok(None),
+                None => stack.extend(splits(r, split_v).into_iter().map(|q| (q, depth + 1))),
+            }
+        }
+        Ok(Some([lo.max(0.0), hi.min(PI)]))
+    }
+
+    /// The narrowest cone proved to hold the normal of every point over `r`: `(axis, half
+    /// angle)`, the half angle below a quarter turn with its rounding (module docs).
+    fn piece_cone(&self, r: Extent2d) -> Option<(Vec3, f64)> {
+        let boxed = self.normal_over(r).and_then(box_cone);
+        let radial = match self {
+            Self::Sphere(s) => {
+                let b = self.box_over(r)?;
+                let c = s.frame().origin().to_vec();
+                let m = b.mid().to_vec();
+                let rho = 0.5 * b.size().length() * (1.0 + gamma(4));
+                let e = gamma(16) * (m.length() + c.length());
+                let v = (m - c) * s.sense().sign();
+                seen_within(rho, v.length(), e).map(|h| (v, h))
+            }
+            _ => None,
+        };
+        match (boxed, radial) {
+            (Some(x), Some(y)) => Some(if y.1 < x.1 { y } else { x }),
+            (x, y) => x.or(y),
+        }
+    }
+}
+
+/// The cone of the normal box `n` about its middle (module docs); `None` where it holds a
+/// normal square to the middle or zero, or is not finite.
+fn box_cone(n: Vec3<Ivl>) -> Option<(Vec3, f64)> {
+    let top = n.x.mag().max(n.y.mag()).max(n.z.mag());
+    if !(top.is_finite() && above(top, 0.0)) {
+        return None;
+    }
+    let s = pow2_below(top)?;
+    let n = n.map(|c| Ivl::new(c.lo * s, c.hi * s));
+    let a = Vec3::new(n.x.mid(), n.y.mid(), n.z.mid());
+    let ai = a.map(Ivl::from);
+    let least = n.dot(ai).lo;
+    let across = n.cross(ai).norm().hi;
+    if !(least.is_finite() && across.is_finite() && above(least, LEAST_ALONG)) {
+        return None;
+    }
+    let ratio = (Ivl::from(across) / Ivl::from(least)).hi;
+    let h = fmath::atan(ratio) * (1.0 + gamma(8)) + gamma(8);
+    (h.is_finite() && above(FRAC_PI_2, h)).then_some((a, h))
+}
+
+/// The angle within which every point of a ball of radius `rho` is seen from a point at the
+/// distance `len` (read to `e`) of its centre, rounding included; `None` where the ball
+/// reaches that point or a number is not finite (the pin's `seen_within`).
+fn seen_within(rho: f64, len: f64, e: f64) -> Option<f64> {
+    let (num, den) = (rho + 2.0 * e, len - e);
+    if !(num.is_finite() && den.is_finite() && num >= 0.0 && den > 0.0 && num < den) {
+        return None;
+    }
+    let half = fmath::asin(num / den) * (1.0 + gamma(8)) + gamma(8);
+    (half.is_finite() && half < FRAC_PI_2).then_some(half)
+}
+
+/// `2^-e` for `x` in `[2^e, 2^(e + 1))`, a normal positive number: `x` times it is in
+/// `[1, 2)`, exactly. `None` for a subnormal, zero, infinite or NaN `x`, or one whose
+/// reciprocal power is not normal.
+fn pow2_below(x: f64) -> Option<f64> {
+    let biased = (x.to_bits() >> 52) & 0x7ff;
+    (x.is_finite() && x > 0.0 && (1..=2045).contains(&biased))
+        .then(|| f64::from_bits((2046 - biased) << 52))
+}
+
+/// `direction` scaled by a power of two to its largest component in `[1, 2)`; `None` for
+/// one of no length or not finite.
+fn scaled(direction: Vec3) -> Option<Vec3> {
+    let top = direction
+        .x
+        .abs()
+        .max(direction.y.abs())
+        .max(direction.z.abs());
+    if !(direction.x.is_finite() && direction.y.is_finite() && direction.z.is_finite()) {
+        return None;
+    }
+    if top == 0.0 {
+        return None;
+    }
+    // a subnormal direction is first brought up by `2^64`, exactly
+    let (d, top) = if top < f64::MIN_POSITIVE {
+        let up = NET_SCALE.1;
+        (direction * up, top * up)
+    } else {
+        (direction, top)
+    };
+    Some(d * pow2_below(top)?)
+}
+
+/// `n` scaled about the origin by a power of two to its largest coordinate in `[1, 2)`, and a
+/// rational net's weights by another to the largest in `[1, 2)` (the same surface), when
+/// either is outside [`NET_SCALE`]: the same surface's normals, in direction and sense, of a
+/// size whose products neither underflow nor overflow. Exact: the homogeneous net the
+/// enclosures read is scaled by powers of two. `None` when no scaling is needed or the
+/// scaled net is refused.
+fn rescale(n: &NurbsSurface<3>) -> Option<Surface> {
+    let largest = |xs: &mut dyn Iterator<Item = f64>| xs.fold(0.0_f64, |m, x| m.max(x.abs()));
+    let top = largest(&mut n.points().points().iter().flatten().copied());
+    let weight = n
+        .weights()
+        .map_or(1.0, |w| largest(&mut w.points().iter().copied()));
+    let within = |x: f64| (NET_SCALE.0..=NET_SCALE.1).contains(&x);
+    if within(top) && within(weight) {
+        return None;
+    }
+    let (sp, sw) = (pow2_below(top)?, pow2_below(weight)?);
+    let (u, v) = (
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+    );
+    let scaled = match (n.weighted_points(), n.weights()) {
+        (Some(wp), Some(w)) => NurbsSurface::from_homogeneous(
+            u,
+            v,
+            wp.map(|p| p.map(|x| x * sw * sp)),
+            w.map(|x| x * sw),
+        ),
+        _ => NurbsSurface::new(u, v, n.points().map(|p| p.map(|x| x * sp)), None),
+    };
+    scaled
+        .ok()
+        .map(|net| Surface::Nurbs(std::sync::Arc::new(net)))
+}
+
+/// `[lo, hi]` cut at the `breaks` strictly inside it (a net's knots), in order.
+fn cuts(lo: f64, hi: f64, breaks: Option<&[f64]>) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    let mut at = lo;
+    for &b in breaks.unwrap_or(&[]) {
+        if b > at && b < hi {
+            out.push([at, b]);
+            at = b;
+        }
+    }
+    out.push([at, hi]);
+    out
+}
+
+/// `r` quartered, or halved across `u` when the normal does not depend on `v`.
+fn splits(r: Extent2d, split_v: bool) -> Vec<Extent2d> {
+    let (lo, hi, m) = (r.min(), r.max(), r.mid());
+    let us = [[lo.x, m.x], [m.x, hi.x]];
+    let vs: &[[f64; 2]] = if split_v {
+        &[[lo.y, m.y], [m.y, hi.y]]
+    } else {
+        &[[lo.y, hi.y]]
+    };
+    let mut out = Vec::with_capacity(4);
+    for x in us {
+        for y in vs {
+            if let Some(q) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
+                out.push(q);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "normal_angle_tests.rs"]
+mod tests;

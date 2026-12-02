@@ -207,6 +207,24 @@ fn number(id: u64, index: usize, p: Option<&Param>) -> Result<f64> {
     }
 }
 
+/// `x`, parameter `index` of `#id`, times a unit `factor`: refused when the product overflows,
+/// as a number out of range (a finite coordinate in a huge conversion-based unit is no model
+/// size; the pin refuses it too since #23901).
+fn scaled(id: u64, index: usize, x: f64, factor: f64) -> Result<f64> {
+    let y = x * factor;
+    if y.is_finite() {
+        Ok(y)
+    } else {
+        refuse(
+            id,
+            EntityCause::BadParam {
+                index,
+                expected: IN_RANGE,
+            },
+        )
+    }
+}
+
 /// A LOGICAL, if `p` is one.
 fn logical_of(p: Option<&Param>) -> Option<Logical> {
     match p.and_then(Param::as_enum) {
@@ -269,6 +287,11 @@ impl<'a> Fields<'a> {
 
     fn num(self, i: usize) -> Result<f64> {
         number(self.id, self.slot(i).unwrap_or(0), self.get(i))
+    }
+
+    /// Parameter `i` times a unit `factor`, refused when the product overflows.
+    fn scaled(self, i: usize, factor: f64) -> Result<f64> {
+        scaled(self.id, self.slot(i).unwrap_or(0), self.num(i)?, factor)
     }
 
     fn list(self, i: usize, expected: &'static str) -> Result<&'a [Param]> {
@@ -561,11 +584,11 @@ impl<'a> Reader<'a> {
     }
 
     fn length(&self, f: Fields<'_>, i: usize) -> Result<f64> {
-        Ok(f.num(i)? * self.units.len)
+        scaled(f.id, f.slot(i).unwrap_or(0), f.num(i)?, self.units.len)
     }
 
     fn angle(&self, f: Fields<'_>, i: usize) -> Result<f64> {
-        Ok(f.num(i)? * self.units.ang)
+        scaled(f.id, f.slot(i).unwrap_or(0), f.num(i)?, self.units.ang)
     }
 
     /// A `CARTESIAN_POINT`, each coordinate times its factor in `sp`.
@@ -600,10 +623,10 @@ impl<'a> Reader<'a> {
         };
         let [sx, sy, sz] = sp.pts;
         Ok([
-            g(0)? * sx,
-            g(1)? * sy,
+            scaled(id, 1, g(0)?, sx)?,
+            scaled(id, 1, g(1)?, sy)?,
             if sp.dim == Dim::Three {
-                g(2)? * sz
+                scaled(id, 1, g(2)?, sz)?
             } else {
                 0.0
             },
@@ -648,9 +671,13 @@ impl<'a> Reader<'a> {
         };
         let [sx, sy, sz] = s;
         let d = [
-            g(0)? * sx,
-            g(1)? * sy,
-            if dim == Dim::Three { g(2)? * sz } else { 0.0 },
+            scaled(id, 1, g(0)?, sx)?,
+            scaled(id, 1, g(1)?, sy)?,
+            if dim == Dim::Three {
+                scaled(id, 1, g(2)?, sz)?
+            } else {
+                0.0
+            },
         ];
         if d == [0.0; 3] {
             return invalid(id, InvalidValue::ZeroDirection);
@@ -865,7 +892,7 @@ impl<'a> Reader<'a> {
                 let position = self.placement_in(f.reference(1)?, sp)?;
                 Ok(Curve::Circle {
                     position,
-                    radius: positive(id, f.num(2)? * k, InvalidValue::CircleRadius)?,
+                    radius: positive(id, f.scaled(2, k)?, InvalidValue::CircleRadius)?,
                 })
             }
             "ELLIPSE" => {
@@ -874,8 +901,8 @@ impl<'a> Reader<'a> {
                 let what = InvalidValue::EllipseSemiAxis;
                 Ok(Curve::Ellipse {
                     position,
-                    semi_axis_1: positive(id, f.num(2)? * k, what)?,
-                    semi_axis_2: positive(id, f.num(3)? * k, what)?,
+                    semi_axis_1: positive(id, f.scaled(2, k)?, what)?,
+                    semi_axis_2: positive(id, f.scaled(3, k)?, what)?,
                 })
             }
             "HYPERBOLA" => {
@@ -884,14 +911,14 @@ impl<'a> Reader<'a> {
                 let what = InvalidValue::HyperbolaSemiAxis;
                 Ok(Curve::Hyperbola {
                     position,
-                    semi_axis: positive(id, f.num(2)? * k, what)?,
-                    semi_imag_axis: positive(id, f.num(3)? * k, what)?,
+                    semi_axis: positive(id, f.scaled(2, k)?, what)?,
+                    semi_imag_axis: positive(id, f.scaled(3, k)?, what)?,
                 })
             }
             "PARABOLA" => {
                 let k = Self::conic_scale(id, name, sp)?;
                 let position = self.placement_in(f.reference(1)?, sp)?;
-                let focal_dist = f.num(2)? * k;
+                let focal_dist = f.scaled(2, k)?;
                 if focal_dist == 0.0 {
                     return invalid(id, InvalidValue::ParabolaFocalDistance);
                 }
@@ -1001,11 +1028,14 @@ impl<'a> Reader<'a> {
             .map(|t| match t {
                 Param::Ref(r) => Ok(Trim::Point(self.point_in(*r, sp)?)),
                 Param::Typed { name, value } if name == "PARAMETER_VALUE" => Ok(Trim::Parameter(
-                    number(f.id, at, Some(value))? * self.factor(kind),
+                    scaled(f.id, at, number(f.id, at, Some(value))?, self.factor(kind))?,
                 )),
-                Param::Real(_) | Param::Int(_) => Ok(Trim::Parameter(
-                    number(f.id, at, Some(t))? * self.factor(kind),
-                )),
+                Param::Real(_) | Param::Int(_) => Ok(Trim::Parameter(scaled(
+                    f.id,
+                    at,
+                    number(f.id, at, Some(t))?,
+                    self.factor(kind),
+                )?)),
                 _ => Err(f.bad(i, "trims that are points or parameter values")),
             })
             .collect()
@@ -1247,10 +1277,10 @@ impl<'a> Reader<'a> {
                 let (ku, kv) = Self::param_kinds(&basis);
                 let (fu, fv) = (self.factor(ku), self.factor(kv));
                 Ok(Surface::RectangularTrimmed {
-                    u1: f.num(2)? * fu,
-                    u2: f.num(3)? * fu,
-                    v1: f.num(4)? * fv,
-                    v2: f.num(5)? * fv,
+                    u1: f.scaled(2, fu)?,
+                    u2: f.scaled(3, fu)?,
+                    v1: f.scaled(4, fv)?,
+                    v2: f.scaled(5, fv)?,
                     u_sense: f.boolean(6)?,
                     v_sense: f.boolean(7)?,
                     basis,

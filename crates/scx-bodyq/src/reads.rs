@@ -15,6 +15,7 @@
 //! | `Query::edge_distance(e, p, sag)`: a sampled polyline | [`edge_distance`]: the closed-form foot and both ends |
 //! | `Query::face_uv(f, p, accept)`: `None` beyond `accept` | [`face_uv`]: the foot and its gap; the caller compares |
 //! | `Query::face_normal(f, uv)`: `forward` flag | [`outward_normal`]: out of the material, by the regions |
+//! | `query::face_normal_angle::normal_angle_interval` (#23138) | [`face_normal_angle`]: the sense by the regions; a whole tube is proved |
 //! | `Query::face_contains`, `faces_at` | [`face_contains`], [`faces_at`] |
 //! | `Query::faces_against` | [`faces_against`] |
 //! | `closest_to_point` (`closest_to_members`) | [`closest_to_point`], with the proof stated |
@@ -239,6 +240,52 @@ pub fn outward_normal(body: &Brep, face: FaceId, uv: Point2) -> Result<Option<Ve
     }
     let sign = if front { -1.0 } else { 1.0 };
     Ok(f.surface().normal(uv, ABOVE).map(|n| n.as_vec() * sign))
+}
+
+/// A proved interval `[lo, hi]` (radians, within `0..=PI`) of the angle between `direction`
+/// and the normal out of face `face`'s material at every point of the face: the surface's
+/// normal cones over the face's uv box less the pieces its trim proves outside
+/// ([`Surface::normal_angle_over`], [`Face::side_of_cell`]), in the sense the regions give (as [`outward_normal`]). An upper end below a quarter turn makes the
+/// projection along `direction` a local diffeomorphism on the face, not one to one (a
+/// helical ramp is not).
+///
+/// `None` for a direction of no length, a face whose uv box is unbounded, or one with a
+/// normal that vanishes on it (a cone's apex, a net's pole) or cannot be enclosed (a
+/// procedural surface other than an exact net). A whole tube or sphere is proved, where the
+/// pin's one cone over the face refuses it.
+///
+/// # Errors
+///
+/// Refused for a face the body does not have, a `direction` not finite, or a face with
+/// material on both sides or neither; [`Exhausted`](BodyqError::Exhausted) and
+/// [`Cancelled`](BodyqError::Cancelled) as the budget and stop say (one unit per piece).
+pub fn face_normal_angle(
+    body: &Brep,
+    face: FaceId,
+    direction: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, BodyqError> {
+    for c in [direction.x, direction.y, direction.z] {
+        finite(c)?;
+    }
+    let f = face_of(body, face)?;
+    let (front, back) = (
+        f.shell(FaceSide::Front).region().is_solid(),
+        f.shell(FaceSide::Back).region().is_solid(),
+    );
+    if front == back {
+        return Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { face }));
+    }
+    let Some(r) = f.uv_box() else {
+        return Ok(None);
+    };
+    // the angle to the reversed normal is the angle to the reversed direction: exact
+    let d = if front { -direction } else { direction };
+    let mut outside = |cell| f.side_of_cell(cell) == Some(UvSide::Outside);
+    f.surface()
+        .normal_angle_over(r, d, &mut outside, budget, stop)
+        .map_err(|e| BodyqError::of_surface(e, face))
 }
 
 /// Whether `p` is on face `face`: within coincidence of its surface and inside its loops, or

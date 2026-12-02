@@ -388,6 +388,43 @@ fn anchor_reference_and_signature_sections_are_kept() {
     );
 }
 
+/// #23771 (pin d0ca331962): the end of a skipped section is the word `ENDSEC` in any case, a
+/// comment allowed before its `;`; one inside a resource identifier or a longer word with `-`
+/// is data, and a section with only such ends is unterminated.
+#[test]
+fn a_section_ends_at_a_whole_endsec_word_outside_resources() {
+    let t = "ISO-10303-21;HEADER;ENDSEC;\nANCHOR;<n>=('it''s ENDSEC; inside');\
+             /* ENDSEC; */ ENDSEC /* gap */ ;\nREFERENCE;#2=<https://h/ENDSEC;r>;X-ENDSEC;endsec ;\
+             \nDATA;#1=A();ENDSEC;\nEND-ISO-10303-21;\n";
+    let ex = parse(t).unwrap().exchange;
+    assert_eq!(ex.get(1).unwrap().name(), "A");
+    assert_eq!(
+        ex.anchor.as_deref(),
+        Some("<n>=('it''s ENDSEC; inside');/* ENDSEC; */ ")
+    );
+    assert_eq!(
+        ex.reference.as_deref(),
+        Some("#2=<https://h/ENDSEC;r>;X-ENDSEC;")
+    );
+    for t in [
+        "ISO-10303-21;HEADER;ENDSEC;ANCHOR;<name>='ENDSEC;';",
+        "ISO-10303-21;HEADER;ENDSEC;REFERENCE;#1=<ENDSEC;>;",
+        "ISO-10303-21;HEADER;ENDSEC;ANCHOR;/* ENDSEC; */",
+        "ISO-10303-21;HEADER;ENDSEC;ANCHOR;NOT_ENDSEC;",
+    ] {
+        assert!(
+            matches!(
+                refusal(t),
+                Refusal::Syntax {
+                    cause: Syntax::UnterminatedSection(_),
+                    ..
+                }
+            ),
+            "{t}"
+        );
+    }
+}
+
 #[test]
 fn text_after_the_end_is_a_warning() {
     let p = parse(&format!("{}\ntrailing junk", file(""))).unwrap();
@@ -727,4 +764,23 @@ fn progress_is_told_and_can_stop() {
     let stopped = parse_with(&t, Limits::default(), &watch(2)).unwrap_err();
     assert_eq!(stopped, P21Error::Cancelled);
     assert_eq!(stopped.kind(), ErrorKind::Cancelled);
+}
+
+/// #23857 (pin d0ca331962): instances repeating one id are counted for progress too, so a file
+/// of 9000 copies of `#1` is still asked about (and can stop) every 4096 instances.
+#[test]
+fn repeated_ids_still_tell_progress_and_can_stop() {
+    let t = file(&"#1=A('repeated instance with enough bytes');".repeat(9000));
+    let watch = |stop_at| Watch {
+        stop_at,
+        checks: 0.into(),
+        last: 0.into(),
+    };
+    let all = watch(usize::MAX);
+    let p = parse_with(&t, Limits::default(), &all).unwrap();
+    assert_eq!(p.exchange.len(), 1);
+    assert_eq!(p.warnings.len(), 8999);
+    assert_eq!(all.checks.into_inner(), 1 + 9000 / 4096);
+    let stopped = parse_with(&t, Limits::default(), &watch(2)).unwrap_err();
+    assert_eq!(stopped, P21Error::Cancelled);
 }

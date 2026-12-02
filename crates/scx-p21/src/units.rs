@@ -312,7 +312,8 @@ fn factor(ex: &Exchange, id: u64, depth: usize) -> Option<(UnitKind, f64)> {
 /// several times alike), [`Unit::Conflicting`] for two different ones; a kind it names no
 /// unit of is [`Unit::Missing`]. Each `UNCERTAINTY_MEASURE_WITH_UNIT` that
 /// `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT` lists with a readable value is kept for
-/// [`Context::uncertainty`].
+/// [`Context::uncertainty`], unless its unit reads as another dimension than length (an angle
+/// uncertainty is no distance tolerance, as the pin's since #23899).
 #[must_use]
 pub fn context(ex: &Exchange, id: u64) -> Context {
     let mut c = Context::default();
@@ -338,13 +339,17 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
         for uid in unc.iter().filter_map(Param::as_ref_id) {
             let Some(m) = ex.get(uid) else { continue };
             if let Some(v) = m.params().first().and_then(Param::as_f64) {
-                let f = m
+                let f = match m
                     .params()
                     .get(1)
                     .and_then(Param::as_ref_id)
                     .and_then(|x| unit_factor(ex, x))
-                    .map(|x| x.1)
-                    .filter(|f| size(*f));
+                {
+                    Some((UnitKind::Length, f)) => Some(f).filter(|f| size(*f)),
+                    // An angle or other dimension cannot describe a distance tolerance.
+                    Some(_) => continue,
+                    None => None,
+                };
                 c.distances.push((v, f));
             }
         }
@@ -700,6 +705,26 @@ mod tests {
             "#20,#21",
         );
         assert!(!c.uncertainty(1.0).several);
+    }
+
+    /// #23899 (pin d0ca331962): an angle or solid angle uncertainty is no distance tolerance.
+    #[test]
+    fn uncertainty_of_another_dimension_is_left_out() {
+        let data = format!(
+            "{MM}#20=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-04),#1,'distance','');\
+             #21=UNCERTAINTY_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.1),#2,'angle','');\
+             #22=UNCERTAINTY_MEASURE_WITH_UNIT(SOLID_ANGLE_MEASURE(0.2),#3,'solid angle','');"
+        );
+        let u = ctx(&data, "#1,#2,#3", "#20,#21,#22").uncertainty(1.0);
+        assert_eq!((u.largest, u.several), (Some(1e-4), false));
+        assert_eq!(
+            ctx(&data, "#1,#2,#3", "#21,#22").uncertainty(1.0).largest,
+            None
+        );
+        assert_eq!(
+            ctx(&data, "#1,#2,#3", "#21,#20").uncertainty(1.0).largest,
+            Some(1e-4)
+        );
     }
 
     #[test]
