@@ -10,8 +10,10 @@
 //!   [`BooleanRefusal::ThinnerThanResolution`]. A sliver that joins solid on one side (a union's
 //!   neck, a subtraction's dimple) is within the resolution of the result and passes; so does
 //!   a void sliver (a gap closed within the resolution). Faces stage 4 found coincident over a
-//!   patch are asked the same at a point of the patch (`MR1q`, 74 §106): a cube less a copy of
-//!   itself raised by less than the resolution would otherwise lose the slab between them.
+//!   patch are asked the same at points of the patch (`MR1q`, 74 §106): a cube less a copy of
+//!   itself raised by less than the resolution would otherwise lose the slab between them, and
+//!   a cube in common with the half-space above a plane a millionth steep through its top's
+//!   middle the wedge between them (research 88 `BB1`).
 //! - **A body enclosing no volume** ([`encloses_volume`]). Every solid region of a built
 //!   result must enclose a certified volume above the resolution's cube; a region whose
 //!   enclosure cannot leave zero, or stays below it, is
@@ -41,8 +43,8 @@ const COORD_ROUNDINGS: f64 = 16.0;
 /// Refuses a selection that would drop a solid sliver thinner than the resolution at a
 /// tangent contact of stage 4 (a touch point, or a tangent section's middle), where the exact
 /// surfaces cross, or between two faces it found coincident over a patch (at the vertex
-/// centroid of the patch's first piece, on `a`'s surface), where the exact surfaces stand
-/// apart.
+/// centroid of the patch's first piece and, unless both faces lie on one surface, halfway from
+/// it to each of the piece's corners, on `a`'s surface), where the exact surfaces stand apart.
 ///
 /// Along `a`'s face normal at the contact, `a`'s surface is at 0 and `b`'s at `s` (each
 /// surface's foot of the contact point). Where `|s|` is above rounding the cells below, between
@@ -51,9 +53,10 @@ const COORD_ROUNDINGS: f64 = 16.0;
 /// loses. A component of the same kind kept elsewhere hides a lost one (two separate
 /// overlaps, one thin at a touch): not caught.
 ///
-/// Its work is two foot points per tangent contact or coincident pair where the operation
-/// could lose a solid there (an intersection's, or a subtraction's across a coincident pair);
-/// none elsewhere.
+/// Its work is two foot points per tangent contact, and per asked point of a coincident pair
+/// (one more than the piece has corners, or the centroid alone on one surface), where the
+/// operation could lose a solid there (an intersection's, or a subtraction's across a
+/// coincident pair); none elsewhere.
 ///
 /// # Errors
 ///
@@ -73,9 +76,24 @@ pub(crate) fn thin_at_contacts(
         .iter()
         .filter(|s| s.contact == Contact::Tangent)
         .map(|s| (s.faces, s.curve.point(s.t.mid())));
-    let coincident = ff.coincident.iter().filter_map(|c| {
-        let uv = crate::faceface::centroid(&c.overlaps.first()?.on_a)?;
-        Some((c.faces, ops.a.face(c.faces[0])?.surface().point(uv)))
+    // A coincident pair is asked at its first piece's centroid and halfway from it to each
+    // of the piece's corners: two planes within coincidence that cross under the piece
+    // (a wedge a millionth steep, research 88 `BB1`) stand apart nowhere near a centroid on
+    // their crossing line, and furthest apart at the piece's corners. Two faces on one
+    // surface stand apart nowhere: the centroid alone is asked (a part less itself).
+    let coincident = ff.coincident.iter().flat_map(|c| {
+        let piece = c.overlaps.first().map_or(&[][..], |o| o.on_a.as_slice());
+        let mid = crate::faceface::centroid(piece);
+        let surface = ops.a.face(c.faces[0]).map(scx_brep::Face::surface);
+        let same =
+            surface.is_some_and(|s| ops.b.face(c.faces[1]).is_some_and(|f| f.surface() == s));
+        let corners = if same { &[][..] } else { piece };
+        let toward = corners.iter().map(move |q| {
+            mid.map(|m| scx_num::vector2d::Point2::new(0.5 * (m.x + q.x), 0.5 * (m.y + q.y)))
+        });
+        core::iter::once(mid)
+            .chain(toward)
+            .filter_map(move |uv| Some((c.faces, surface?.point(uv?))))
     });
     for (faces, at) in touches.chain(tangents).chain(coincident) {
         stop.check()?;

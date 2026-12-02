@@ -800,3 +800,43 @@ fn a_horn_torus_written_and_read_back_keeps_its_closed_form_volume_and_area() {
     close(v, 2.0 * PI * PI * 2.0 * 4.0, 1e-8);
     close(a, 4.0 * PI * PI * 2.0 * 2.0, 1e-8);
 }
+
+#[test]
+fn a_solid_with_an_edge_of_four_uses_is_refused_by_name() {
+    // Research 88 `BB1`: two blocks united along one shared edge, which the Boolean builds
+    // as an edge of four uses (D5, BO31), as it does where a bore runs within the resolution
+    // of a tube's wall. A `MANIFOLD_SOLID_BREP` uses each edge twice: the writer refuses the
+    // solid by name rather than write a shell no reader closes.
+    let a = block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+    let b = block([1.0, 1.0, 0.0], [1.0, 1.0, 1.0]);
+    let body = run(|cx| boolean(&a, &b, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let four = body.edges().find(|e| e.fins().len() == 4).map(|e| e.id());
+    assert!(four.is_some(), "the union touches along an edge");
+    let got = run(|cx| {
+        write_bodies(
+            "part",
+            &[Body {
+                name: "touch",
+                body: &body,
+            }],
+            &WriteOptions::default(),
+            cx,
+        )
+    });
+    match got {
+        Err(WriteError::Body {
+            cause: scx_step::write::BodyCause::NonManifold { at },
+            ..
+        }) => assert_eq!(Some(at), four.map(scx_brep::Entity::Edge)),
+        other => panic!("{:?}", other.map(|w| w.text.len())),
+    }
+    // Each block alone writes, and the two apart write as two solids.
+    let apart = block([1.5, 1.5, 0.0], [1.0, 1.0, 1.0]);
+    let two = run(|cx| boolean(&a, &apart, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let (ex, _) = read_back(&written(&two, "apart").text);
+    assert_eq!(solids(&ex).len(), 2);
+}

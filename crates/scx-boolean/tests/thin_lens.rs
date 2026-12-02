@@ -318,3 +318,69 @@ fn a_cube_less_itself_raised_within_the_resolution_is_refused() {
 fn doc_fine() -> Document {
     doc(3e-6)
 }
+
+/// The cube `[-5, 5]² × [-10, 0]` in common with a block standing on the plane
+/// `z = k·y` (normal `(0, -k, 1)`, the block's `x` along `x`): the wedge between the plane
+/// and the cube's top over `y < 0`.
+fn wedge(k: f64, doc: Document) -> Result<Brep, BooleanError> {
+    let cube = block(
+        &at([-5.0, -5.0, -10.0]),
+        [
+            Length::from_mm(10.0),
+            Length::from_mm(10.0),
+            Length::from_mm(10.0),
+        ],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let frame = Frame::new(
+        Point3::new(-20.0, -20.0, -20.0 * k),
+        Vec3::new(0.0, -k, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let size = [
+        Length::from_mm(40.0),
+        Length::from_mm(40.0),
+        Length::from_mm(20.0),
+    ];
+    let above = block(&frame, size, &doc).unwrap().body;
+    run(&cube, &above, BooleanOp::Intersect, doc)
+}
+
+/// The wedge's volume `∫₋₅⁰ 10·(−k·y) dy = 125k` and area: the top's half `50`, the plane's
+/// half `50·√(1 + k²)`, the two end triangles `2·(5·5k)/2` and the face at `y = −5`, `10·5k`.
+fn wedge_truth(k: f64) -> (f64, f64) {
+    (
+        125.0 * k,
+        50.0 + 50.0 * (1.0 + k * k).sqrt() + 25.0 * k + 50.0 * k,
+    )
+}
+
+#[test]
+fn a_wedge_a_millionth_steep_is_refused_not_emptied() {
+    // Research 88 `BB1` (brep-bench `tangent/wedge-a-millionth-steep`): at slope 1e-6 the
+    // plane stands within the 1e-5 resolution of the cube's top at every corner, so stage 4
+    // finds the two coincident; the wedge, 5e-6 at its thickest, is all the common part
+    // keeps. Asked only at the piece's centroid (on the planes' crossing line) the guard saw
+    // no gap and the result came back empty; it is refused by name.
+    let got = wedge(1e-6, doc(1e-5));
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { .. }
+            ))
+        ),
+        "{got:?}"
+    );
+    // Steep enough that the corners stand apart, the planes cross and the wedge is built.
+    // Under a resolution below its thickness the millionth-steep wedge is a body too.
+    for (k, res) in [(4e-6, 1e-5), (1e-2, 1e-5), (1e-6, 1e-7)] {
+        let (v, ar) = measure(&wedge(k, doc(res)).unwrap());
+        let (want_v, want_a) = wedge_truth(k);
+        close(v, want_v, 1e-6, &format!("wedge volume, slope {k}"));
+        close(ar, want_a, 1e-9, &format!("wedge area, slope {k}"));
+    }
+}
