@@ -53,7 +53,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{LoopPlacement, PlacementError, Region, Segment, placement};
 use scx_surface::{Cylinder, Plane, Surface};
 
@@ -206,7 +206,7 @@ impl Piece {
             None => self.a + (self.b - self.a) * f,
             Some(Arc { centre, sweep }) => {
                 let x = self.a - centre;
-                let (s, c) = (f * sweep).sin_cos();
+                let (s, c) = scx_num::fmath::sin_cos(f * sweep);
                 centre + x * c + n.cross(x) * s
             }
         }
@@ -307,7 +307,7 @@ fn turn(pieces: &[Piece], n: Vec3, about: Vec3) -> f64 {
     let mut sum = Vec3::new(0.0, 0.0, 0.0);
     for (i, p) in ring.iter().enumerate() {
         if let Some(q) = ring.get((i + 1) % ring.len()) {
-            sum = sum + p.cross(*q);
+            sum += p.cross(*q);
         }
     }
     sum.dot(about)
@@ -343,9 +343,9 @@ fn extent(body: &Brep) -> f64 {
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for v in body.vertices() {
         let p = v.point().to_array();
-        for i in 0..3 {
-            lo[i] = lo[i].min(p[i]);
-            hi[i] = hi[i].max(p[i]);
+        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
+            *l = l.min(x);
+            *h = h.max(x);
         }
     }
     let d = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
@@ -551,7 +551,7 @@ pub fn rim_band(
 /// The unit direction of `v`, or the zero vector.
 fn unit(v: Vec3) -> Vec3 {
     v.normalized()
-        .map_or(Vec3::new(0.0, 0.0, 0.0), |u| u.as_vec())
+        .map_or(Vec3::new(0.0, 0.0, 0.0), UnitVec3::as_vec)
 }
 
 /// What the writer needs: the draft, the document and the edges made.

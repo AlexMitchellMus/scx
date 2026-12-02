@@ -25,6 +25,7 @@
 
 use core::f64::consts::TAU;
 
+use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::segment::Segment;
@@ -148,11 +149,14 @@ impl Piece {
 }
 
 fn at_angle(c: Point2, r: f64, a: f64) -> Point2 {
-    Point2::new(c.x + r * a.cos(), c.y + r * a.sin())
+    {
+        let (s, c2) = fmath::sin_cos(a);
+        Point2::new(c.x + r * c2, c.y + r * s)
+    }
 }
 
 fn angle_of(v: Vec2) -> f64 {
-    v.y.atan2(v.x)
+    fmath::atan2(v.y, v.x)
 }
 
 fn cross(a: Vec2, b: Vec2) -> f64 {
@@ -256,7 +260,7 @@ fn point_distance(p: Point2, s: &Piece) -> f64 {
 fn line_circle(p: Point2, q: Point2, c: Point2, r: f64) -> Vec<Point2> {
     let d = q - p;
     let l2 = d.length_squared();
-    if !(l2 > 0.0) {
+    if l2 <= 0.0 || l2.is_nan() {
         return Vec::new();
     }
     let foot = p + d * ((c - p).dot(d) / l2);
@@ -372,7 +376,8 @@ fn span_on(a: &Piece, b: &Piece, tol: f64) -> Option<(f64, f64)> {
                 ..
             },
         ) => {
-            if !(ca.distance(cb) + (ra - rb).abs() <= tol) {
+            let near = ca.distance(cb) + (ra - rb).abs() <= tol;
+            if !near {
                 return None;
             }
             let t0 = turned(angle_of(b.start() - ca) - sa, wa);

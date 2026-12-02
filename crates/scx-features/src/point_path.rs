@@ -74,9 +74,10 @@ pub enum PathCause {
 impl Caused for PathCause {
     fn kind(&self) -> ErrorKind {
         match self {
-            Self::BadPoint | Self::Interval | Self::NoEdge(_) => ErrorKind::Refused,
+            Self::BadPoint | Self::Interval | Self::NoEdge(_) | Self::Frames(_) => {
+                ErrorKind::Refused
+            }
             Self::Spline | Self::Curve(_) => ErrorKind::Unsupported,
-            Self::Frames(_) => ErrorKind::Refused,
         }
     }
 
@@ -127,18 +128,15 @@ impl PointPath {
                         return Err(PathCause::BadPoint);
                     }
                     let mut pts = pts.clone();
-                    if let (Some(end), Some(first)) = (out.last().and_then(end_of), pts.first_mut())
-                    {
+                    if let (Some(end), Some(first)) = (out.last().map(end_of), pts.first_mut()) {
                         *first = end;
                     }
-                    out.extend(
-                        pts.windows(2)
-                            .filter(|w| w[0].distance(w[1]) > MIN_LINE)
-                            .map(|w| Piece::Line {
-                                from: w[0],
-                                to: w[1],
-                            }),
-                    );
+                    out.extend(pts.windows(2).filter_map(|w| match w {
+                        [a, b] if a.distance(*b) > MIN_LINE => {
+                            Some(Piece::Line { from: *a, to: *b })
+                        }
+                        _ => None,
+                    }));
                 }
             }
         }
@@ -157,9 +155,9 @@ impl PointPath {
 }
 
 /// Where a piece ends.
-fn end_of(p: &Piece) -> Option<Point3> {
+fn end_of(p: &Piece) -> Point3 {
     match *p {
-        Piece::Line { to, .. } => Some(to),
+        Piece::Line { to, .. } => to,
         Piece::Arc {
             centre,
             axis,
@@ -182,8 +180,8 @@ fn end_of(p: &Piece) -> Option<Point3> {
             let d = start - centre;
             let radial = d - n * n.dot(d);
             let foot = start - radial;
-            let (s, c) = angle.sin_cos();
-            Some(foot + radial * c + n.cross(radial) * s + n * (rise * angle))
+            let (s, c) = scx_num::fmath::sin_cos(angle);
+            foot + radial * c + n.cross(radial) * s + n * (rise * angle)
         }
     }
 }
@@ -245,7 +243,7 @@ pub fn edge_path(body: &Brep, edge: EdgeId) -> Result<Vec<Piece>, PathCause> {
     let e = body.edge(edge).ok_or(PathCause::NoEdge(edge))?;
     match e.shape() {
         EdgeShape::Curve { curve, interval } => curve_path(curve, [interval.min(), interval.max()]),
-        _ => Err(PathCause::Curve("a collapsed edge")),
+        EdgeShape::Collapsed => Err(PathCause::Curve("a collapsed edge")),
     }
 }
 
