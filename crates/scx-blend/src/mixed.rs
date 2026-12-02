@@ -68,7 +68,7 @@ use scx_surface::{
 
 use crate::corner::{Contact, CornerError, CornerFace, Seam, SidesFrom, ends_at, face_at};
 use crate::plan::Bend;
-use crate::{BlendFace, CornerKind, FaceEnd, FaceRail, Plan, Rib};
+use crate::{BlendAsk, BlendFace, CornerKind, FaceEnd, FaceRail, Plan, PlanError, Rib};
 
 pub use algebra::MixedStep;
 pub use concave_nxn::ConcaveNxNStep;
@@ -1146,4 +1146,167 @@ fn trim_to(
     rail.on_support = pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
     rail.over = over;
     Ok(())
+}
+
+/// The angle within which two asked edges leave a vertex in one direction, or one runs on
+/// from the other, for [`turned_over`]: the pin's `TURN_OVER_ANGLE` (SolidCraft's tangent
+/// chain's, 2 degrees), as its cosine.
+const TURN_OVER_COS: f64 = 0.999_390_827_019_095_7;
+
+/// The equal chamfers `asks` split into two turns where some of their edges turn over (pin
+/// #24186, `turned_over`): a convex asked edge and a concave one meet tangentially at a
+/// shared vertex, folding back on each other (they leave it within 2 degrees of one
+/// direction), so the face between them ends in a point there, as a slot's top rim and the
+/// foot of a post standing on the slot's rounded end, coaxial with it. Chamfered together,
+/// the two bevels would meet at that point in a corner of their own (the Mixed corner,
+/// [`mixed_edges`]); the convex edges chamfered first and the concave ones after, on what the
+/// first turn left, give the shape the edges chamfered one at a time give: the convex bevel
+/// runs on until it meets the face the concave edge bounds, and the concave bevel, cut by the
+/// convex one, ends in a point.
+///
+/// The second turn is each such concave edge, then each concave asked edge that runs on from
+/// one of those (within 2 degrees, concave too), and so on; the first turn every other asked
+/// edge. Each turn keeps its edges' asks, in order. `None` where no asked edge turns over, or
+/// every one does. Decided from the geometry before anything is built: topology, one tangent
+/// per asked edge end at a vertex another asked edge shares, and each touching pair's
+/// convexity ([`crate::plan::character`], read along the whole edge where the pin reads it at
+/// the vertex: an edge whose convexity changes along it is not sharp there, and turns over
+/// nothing).
+///
+/// # Errors
+///
+/// A spent budget or a stop while reading a convexity.
+pub(crate) fn turned_over(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Vec<BlendAsk>; 2]>, PlanError> {
+    let picked: Vec<(EdgeId, f64)> = asks
+        .iter()
+        .flat_map(|a| a.edges.iter().map(|&e| (e, a.size.scale().mm())))
+        .collect();
+    // each picked edge's ends, with its direction leaving each (none for a closed edge)
+    let ends: Vec<Vec<(VertexId, Vec3)>> =
+        picked.iter().map(|&(e, _)| ends_leaving(body, e)).collect();
+    let mut bend: Vec<Option<Option<Bend>>> = vec![None; picked.len()];
+    let mut bend_of = |i: usize, budget: &mut Budget| -> Result<Option<Bend>, PlanError> {
+        if let Some(Some(b)) = bend.get(i) {
+            return Ok(*b);
+        }
+        let Some(&(e, size)) = picked.get(i) else {
+            return Ok(None);
+        };
+        let b = match crate::plan::character(body, e, size, budget, stop) {
+            Ok(crate::plan::Character::Sharp(b)) => Some(b),
+            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => return Err(e),
+            Ok(crate::plan::Character::Smooth) | Err(_) => None,
+        };
+        if let Some(slot) = bend.get_mut(i) {
+            *slot = Some(b);
+        }
+        Ok(b)
+    };
+    // each picked edge's asked pairs `c` meeting it at a vertex, with the cosine between
+    // their directions leaving it
+    let meetings: Vec<Vec<(usize, f64)>> = ends
+        .iter()
+        .enumerate()
+        .map(|(a, at)| {
+            let mut out = Vec::new();
+            for &(v, da) in at {
+                for (c, other) in ends.iter().enumerate() {
+                    let same = picked.get(c).map(|p| p.0) == picked.get(a).map(|p| p.0);
+                    if let Some(&(_, dc)) = other.iter().find(|(w, _)| *w == v)
+                        && c != a
+                        && !same
+                    {
+                        out.push((c, da.dot(dc)));
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    let meets = |a: usize| meetings.get(a).map_or(&[][..], Vec::as_slice);
+    let mut second = vec![false; picked.len()];
+    for a in 0..picked.len() {
+        for &(c, cos) in meets(a) {
+            if cos > TURN_OVER_COS
+                && bend_of(a, budget)? == Some(Bend::Convex)
+                && bend_of(c, budget)? == Some(Bend::Concave)
+                && let Some(s) = second.get_mut(c)
+            {
+                *s = true;
+            }
+        }
+    }
+    // the concave chains they start, along the picked edges
+    let mut grown = true;
+    while grown {
+        grown = false;
+        for a in 0..picked.len() {
+            if !second.get(a).copied().unwrap_or(false) {
+                continue;
+            }
+            for &(c, cos) in meets(a) {
+                if !second.get(c).copied().unwrap_or(true)
+                    && cos < -TURN_OVER_COS
+                    && bend_of(c, budget)? == Some(Bend::Concave)
+                    && let Some(s) = second.get_mut(c)
+                {
+                    *s = true;
+                    grown = true;
+                }
+            }
+        }
+    }
+    if !second.contains(&true) || !second.contains(&false) {
+        return Ok(None);
+    }
+    let mut turns: [Vec<BlendAsk>; 2] = [Vec::new(), Vec::new()];
+    let mut i = 0;
+    for a in asks {
+        let mut edges: [Vec<EdgeId>; 2] = [Vec::new(), Vec::new()];
+        for &e in &a.edges {
+            let s = second.get(i).copied().unwrap_or(false);
+            if let Some(to) = edges.get_mut(usize::from(s)) {
+                to.push(e);
+            }
+            i += 1;
+        }
+        for (turn, edges) in turns.iter_mut().zip(edges) {
+            if !edges.is_empty() {
+                turn.push(BlendAsk {
+                    edges,
+                    size: a.size,
+                    section: a.section,
+                });
+            }
+        }
+    }
+    Ok(Some(turns))
+}
+
+/// Each end of edge `e` with its unit direction leaving it there; none for a closed edge, a
+/// collapsed one, or a direction that does not normalise.
+fn ends_leaving(body: &Brep, e: EdgeId) -> Vec<(VertexId, Vec3)> {
+    let (Some(edge), Ok((curve, [a, b]))) = (body.edge(e), crate::chain::curve_of(body, e)) else {
+        return Vec::new();
+    };
+    let [s, t] = [edge.start().id(), edge.end().id()];
+    if s == t {
+        return Vec::new();
+    }
+    let unit = |d: Vec3| {
+        let l = d.length();
+        (l > 0.0 && l.is_finite()).then(|| d / l)
+    };
+    [
+        (s, unit(curve.jet::<1>(a, Approach::Above).d[0])),
+        (t, unit(-curve.jet::<1>(b, Approach::Below).d[0])),
+    ]
+    .into_iter()
+    .filter_map(|(v, d)| Some((v, d?)))
+    .collect()
 }
