@@ -16731,3 +16731,44 @@ The three added `bounds` calls are the cases main refused early (the pocket insi
 **Checks.** fmt, clippy `-D warnings` (`--all-targets`), nextest and `xtask lint` over `scx-local`, `scx-offset`, `scx-planar`, `scx-hlr`, `scx-make` and `scx-step`. The full `scx-difftest` was not run on this branch.
 
 **Open.** #23071's pocket corner (`heal_by_wedge`); #22997 (seams for an unbounded torus); #23038 (the closed spline's pcurve fit); callers that revolve arc profiles (the features layer) must call `join_circle_arcs` themselves.
+## BL7n-b as built (12-02)
+
+**What.** A round whose run reaches an end face with uncertified leaves (both trace ends `Boundary`, the vertex `OnEndFace`) was always ended at that face's cut (`EndAt::Cut`). Where one rail runs on past the end face `F` onto its support's neighbour `G`, the material is cut by both faces, and the round's end at `F` alone could not be reached by the rib march (`geom_rib_needs_general`, `geom_rib_trace`). Now:
+
+- `geom::uncertified_end` asks, for each rail end, which face it crosses onto (`geom::crossed_onto`: the one boundary edge of its support, other than the round's own, whose foot lies within reach). If exactly one rail crosses onto a `G` other than `F`, and `F` and `G` share one edge `x` (`geom::shared_edge`), the end is `EndAt::Cuts(v, [.., ..], x)`, row BL14h's end with its corner's edge away from the vertex. Otherwise it stays `Cut`.
+- `round_cuts` takes the cut point on `x`'s own interval when `x` is away from the round's edge.
+- `inner_arc` (BL41, a closed cut piece such as a cylinder-cylinder closed NURBS) tests its ends by point distance within `tol`, not a 1e-9 parameter step, and where both arc middles fall in the round's box, the arc whose middle falls in the end face's box wins. Before, `upright#r3` took the long arc and the loop opened by 4 pi in uv.
+- The rolling-ball law check accepts `Cuts` ends as it did `Cut`.
+- `insert::refuse_ends` lets a `Cuts` end through where its corner has two other edges not holding the round's edge, and `Insert::run_past` takes the run past: it drops the gone edge and its far vertex `W`, and re-ends the shared edge and the support's edge at `W` at the new vertices.
+
+**Truth over pin.** The pin places the rail end on the side edge use (`FilletSolver::rail_edgeuse_intersect`: the rail solved against the edge use's trim curve within its interval, extended only for straight edges on planes) and builds the past-the-face topology in `make_nx1_corner_topology`'s `RailXExtendedEdgeuse` branch. scx does not solve on the trim curve: it reads which face the rail crosses onto and cuts the round by both faces' surfaces, which is the material's own boundary. The results are held to truth, not the pin.
+
+**Fix map.** `rail_edgeuse_intersect -> scx_blend::geom::uncertified_end + crossed_onto (partial)`; `fillet_corner::p1::face_by_two_edgeuses -> scx_blend::geom::shared_edge (ported)`; `make_nx1_corner_topology RailXExtendedEdgeuse -> scx_blend::insert::Insert::run_past (partial)`. Ledger rows updated.
+
+No new Owed tag (27 and 35 stay free); the one Sampled result uses the existing `RibTangentEnd`.
+
+**Cases.**
+
+| case | before | after |
+|---|---|---|
+| replay `ladder_012_variable_round_runs_on_into_the_upright_round` | unsupported `geom_rib_needs_general` | built truth |
+| replay `upright_runs_on_into_the_earlier_round#r3` | unsupported `geom_rib_needs_general` | built truth |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r0.7` | unsupported `geom_rib_trace` | built sampled, owed `RibTangentEnd` |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r1` | unsupported `geom_rib_needs_general` | built truth |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r2` | unsupported `geom_rib_needs_general` | built truth |
+| fillets `16654 tube-joint#16` | unsupported | unsupported (Open) |
+
+Blend replay goes from 215 built / 21 unsupported to 220 / 16; no case fell. The fillets corpus is unchanged.
+
+**Work counts** (`perf stat -e instructions:u`, the release difftest binary, base e04a0656 against the branch):
+
+| run | base | branch |
+|---|---|---|
+| `t_blend_replay::blend_replay_progress` | 122,214,928,753 | 123,323,985,252 (+0.91%) |
+| `t_fillets::fillets_corpus_progress` | 3,223,503,611,287 | 3,223,715,369,544 (+0.007%) |
+
+The replay rise is the five cases that now build instead of refusing early. The added work per run end is one edge inversion per boundary edge of each support, paid only at an uncertified `OnEndFace` end.
+
+**Checks.** fmt; clippy `--workspace --all-targets -D warnings`; nextest `-p scx-blend`; difftest `t_fillets::fillets_corpus_progress` and `t_blend_replay`; `xtask pin-ledger --check`.
+
+**Open.** `16654 tube-joint#16`: edge 0 runs out at both ends (BL35). `runout::crossing` places rail 1's end about 1.03 past the vertex, off the clamped NURBS side edge, and it is accepted because the reach (7.4) grows with the run's bound. Solving the crossing on the cone end face's implicit form puts the end on the cone and the rib march then succeeds, but the rib leaves face 3's uv box, so `OnFace::Within` refuses it; `OnFace::Extended` fails later in `blend_rib`, which is worse (BL7q's held finding: insert would need `F` extended past the vertex). Both experiments were reverted. Follow-up is BL35's run-out crossing with an end face extended past its vertex in insert.
