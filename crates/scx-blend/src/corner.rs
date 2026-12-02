@@ -2674,7 +2674,7 @@ fn side_turn(
         _ => return Err(apart),
     };
     let mitre_over = ellipse.arc(crossing, adjust)?;
-    let mitre = Curve::Ellipse(ellipse.curve.clone());
+    let mitre = Curve::Ellipse(ellipse.curve);
     let f = face_at(all, shallow)?;
     let rib = rib_on(f, &mitre, mitre_over, res)?;
     if let Some(end) = f.ends.get_mut(shallow.2) {
