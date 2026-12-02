@@ -99,7 +99,10 @@ impl Gen for TolR {
 /// skips a marked end in its transforms, so an input extent with any other end is `None` on
 /// both sides.
 pub fn plain_ends(v: &[f64]) -> bool {
-    use solidcore::math::{INFINITE_PARAMETER, INFINITE_PARAMETER_SQRT};
+    use crate::harness::{
+        PIN_INFINITE_PARAMETER as INFINITE_PARAMETER,
+        PIN_INFINITE_PARAMETER_SQRT as INFINITE_PARAMETER_SQRT,
+    };
     v.iter().all(|x| {
         x.is_finite() && x.abs() != INFINITE_PARAMETER && x.abs() != INFINITE_PARAMETER_SQRT
     })
@@ -214,9 +217,9 @@ pub mod x {
     pub use crate::odes::x as od;
     pub use crate::solvers::x as sv;
     pub use scx_algo::hash_table;
-    /// An error's text as the difftest compares it ([`crate::facade::pin_text`]).
+    /// An error's text as the difftest compares it ([`crate::facade::num_text`]).
     pub fn err_text(e: &scx_num::NumError) -> String {
-        crate::facade::pin_text(&crate::facade::num_as_pin(e))
+        crate::facade::num_text(e)
     }
     /// `find_coincident_pairs`, which reads no tolerances.
     pub fn ht_find_pairs(
@@ -252,7 +255,7 @@ pub mod x {
             other => format!("{other:?}"),
         };
         (
-            format!("{:?}", crate::facade::num_as_pin(e).kind()),
+            crate::facade::num_kind(e).to_string(),
             e.operation(),
             f,
         )
@@ -533,6 +536,7 @@ pub mod x {
 }
 
 /// The pinned solidcore.
+#[cfg(scx_pin)]
 pub mod s {
     pub use crate::berns::s as bern;
     pub use crate::odes::s as od;
@@ -774,6 +778,7 @@ macro_rules! both {
                 $body
             }
         }
+        #[cfg(scx_pin)]
         impl Bits for s::$($p)::+ {
             fn bits(&self, $o: &mut Out) {
                 let $e = self;
@@ -827,6 +832,7 @@ macro_rules! series_bits {
     };
 }
 series_bits!(x);
+#[cfg(scx_pin)]
 series_bits!(s);
 
 /// A point, a vector and a unit vector are one class at the pin: each by its coordinates.
@@ -865,6 +871,7 @@ impl<T: Bits> Bits for x::vector3d::Point3<T> {
         self.z.bits(o);
     }
 }
+#[cfg(scx_pin)]
 impl<T: Bits> Bits for s::series::V3<T> {
     fn bits(&self, o: &mut Out) {
         self.x.bits(o);
@@ -872,13 +879,12 @@ impl<T: Bits> Bits for s::series::V3<T> {
         self.z.bits(o);
     }
 }
-xyz_bits!(x::vector3d::UnitVec3, s::vector3d::Vec3);
-xy_bits!(
-    x::vector2d::Vec2,
-    x::vector2d::Point2,
-    x::vector2d::UnitVec2,
-    s::vector2d::Vec2
-);
+xyz_bits!(x::vector3d::UnitVec3);
+xy_bits!(x::vector2d::Vec2, x::vector2d::Point2, x::vector2d::UnitVec2);
+#[cfg(scx_pin)]
+xyz_bits!(s::vector3d::Vec3);
+#[cfg(scx_pin)]
+xy_bits!(s::vector2d::Vec2);
 both!(extent1d::Extent1d => |e, o| { e.min().bits(o); e.max().bits(o); });
 both!(extent2d::Extent2d => |e, o| { e.min().bits(o); e.max().bits(o); });
 both!(extent3d::Extent3d => |e, o| { e.min().bits(o); e.max().bits(o); });
@@ -893,6 +899,7 @@ impl Bits for x::math::Affine {
         affine_bits(&(*self).into(), o);
     }
 }
+#[cfg(scx_pin)]
 impl Bits for s::math::Transform {
     fn bits(&self, o: &mut Out) {
         affine_bits(&self.m, o);
@@ -941,6 +948,7 @@ impl Bits for x::extent3d::LineHit {
         }
     }
 }
+#[cfg(scx_pin)]
 impl Bits for s::extent3d::LineHit {
     fn bits(&self, o: &mut Out) {
         use s::extent3d::LineHit as H;
@@ -961,16 +969,13 @@ impl Bits for s::extent3d::LineHit {
 
 /// A typed failure, field by field: its variant name, then each field (`f64`s by their
 /// bits, so a NaN payload or a signed zero counts). The variants and fields are the same on
-/// both sides (`NumFailure` here, `GeomFailure` at the pin).
+/// both sides (`NumFailure` here, `GeomFailure` at the pin; the pin's `CallFailed`, which
+/// scx frames as a `NumError::Call`, is matched before this).
 macro_rules! failure_bits {
     ($f:expr, $o:expr, $F:path) => {{
         use $F as F;
         let o: &mut Out = $o;
         match $f {
-            F::CallFailed { class } => {
-                o.tag("CallFailed");
-                o.tag(&format!("{class:?}"));
-            }
             F::Disjoint { a, b } => {
                 o.tag("Disjoint");
                 a.bits(o);
@@ -1028,6 +1033,7 @@ macro_rules! failure_bits {
 /// (`GeomFailure` of the same name and fields, the series' two `BlendFailure`s, and a
 /// [`scx_num::NumError::Call`] frame to `GeomFailure::CallFailed` with the cause's class,
 /// as the pin's `geom_call` builds it). A cause not mapped here mismatches.
+#[cfg(scx_pin)]
 pub fn num_as_pin(e: &scx_num::NumError) -> solidcore::SolidError {
     use scx_num::NumError;
     use scx_num::error::NumFailure as N;
@@ -1113,10 +1119,144 @@ pub fn num_as_pin(e: &scx_num::NumError) -> solidcore::SolidError {
     }
 }
 
-/// A layer-0 error, as the pin's error its causes map to ([`num_as_pin`]).
+/// The pin's class of the error [`num_as_pin`] maps `e` to, by its `Debug` name (the
+/// pin's `ErrorKind`): written out so the difftest builds without the pin; the recorder
+/// checks it against [`num_as_pin`] (`pin_err_encoding`).
+pub fn num_kind(e: &scx_num::NumError) -> &'static str {
+    use scx_num::NumError;
+    use scx_num::error::NumFailure as N;
+    match e {
+        NumError::InvalidInput { .. } | NumError::Exhausted { .. } => "InvalidInput",
+        NumError::Call { cause, .. } => num_kind(cause),
+        NumError::Failed { failure, .. } => match failure {
+            N::Disjoint { .. } | N::PointOutsideExtent { .. } => "Failed",
+            N::IndexOutOfRange { .. }
+            | N::NotSquare { .. }
+            | N::NotSymmetric
+            | N::SpanOutsidePeriod { .. }
+            | N::TooFewRows { .. } => "InvalidInput",
+            N::NoPerpendicular | N::Singular { .. } | N::VectorVanishes => "Degenerate",
+            // `Defect`, `JacobiDidNotConverge`, and (as the pin's `Defect`) any cause not
+            // mapped
+            _ => "StageFailed",
+        },
+    }
+}
+
+/// The pin's `Display` of the reason [`num_as_pin`] gives a failed cause.
+fn num_reason(f: &scx_num::error::NumFailure) -> String {
+    use scx_num::error::NumFailure as N;
+    match f {
+        N::Disjoint { a, b } => format!(
+            "the intervals [{}, {}] and [{}, {}] are disjoint",
+            a[0], a[1], b[0], b[1]
+        ),
+        N::IndexOutOfRange { index, len } => {
+            format!("the index {index} is not below the {len} entries")
+        }
+        N::JacobiDidNotConverge {
+            sweeps,
+            off_diagonal,
+        } => format!(
+            "stage_failed: the Jacobi sweeps did not converge after {sweeps} sweeps (off-diagonal sum {off_diagonal:e})"
+        ),
+        N::NoPerpendicular => "no perpendicular vector found".into(),
+        N::NotSquare { rows, cols } => format!("the {rows}x{cols} matrix is not square"),
+        N::NotSymmetric => "the matrix is not symmetric".into(),
+        N::PointOutsideExtent { u, v } => format!("the point ({u}, {v}) lies outside the extent"),
+        N::Singular { measure } => {
+            format!("the system is singular (its pivot or determinant is {measure:e})")
+        }
+        N::SpanOutsidePeriod { from, to, period } => format!(
+            "the span from {from} to {to} does not lie in the period [0, {period}]"
+        ),
+        N::TooFewRows { rows, cols } => {
+            format!("the {rows}x{cols} matrix is empty or has fewer rows than columns")
+        }
+        N::Defect { why } => format!("stage_failed: {why}"),
+        N::VectorVanishes => "degenerate: a vector the section normalises vanishes (a face's normal at a foot, or the leader's tangent)".into(),
+        _ => format!("stage_failed: {UNMAPPED}"),
+    }
+}
+
+/// The reason a cause [`num_as_pin`] does not map gets (the pin's `Defect`).
+const UNMAPPED: &str = "a layer-0 failure the facade does not map";
+
+/// One frame of the error's text, as the pin's `pin_frame` gives the error [`num_as_pin`]
+/// maps `e` to.
+fn num_frame(e: &scx_num::NumError) -> String {
+    use scx_num::NumError;
+    match e {
+        NumError::InvalidInput { operation, .. } | NumError::Exhausted { operation, .. } => {
+            format!("{operation}: invalid input")
+        }
+        NumError::Failed { operation, failure } => {
+            format!("{operation}: {}", num_reason(failure))
+        }
+        NumError::Call { operation, .. } => format!("{operation}: a routine it calls failed"),
+    }
+}
+
+/// An error's text frame by frame, as the pin's `pin_text` gives the error [`num_as_pin`]
+/// maps `e` to. The difftest compares errors' texts with this, so an invalid input's reason
+/// is never compared.
+pub fn num_text(e: &scx_num::NumError) -> String {
+    let mut text = num_frame(e);
+    let mut at = e;
+    while let scx_num::NumError::Call { cause, .. } = at {
+        text.push_str(": ");
+        text.push_str(&num_frame(cause));
+        at = cause;
+    }
+    text
+}
+
+/// A layer-0 error, fingerprinted as the pin's error its causes map to ([`num_as_pin`]):
+/// its class, operation, typed failure (fields by bits), its frame's text, then its cause's.
+/// An invalid input is compared by its class alone. Written out so the difftest builds
+/// without the pin; the recorder checks it against the pin's fingerprint
+/// (`pin_err_encoding`).
 impl Bits for scx_num::NumError {
     fn bits(&self, o: &mut Out) {
-        num_as_pin(self).bits(o);
+        use scx_num::NumError;
+        use scx_num::error::NumFailure as N;
+        o.tag(num_kind(self));
+        match self {
+            NumError::InvalidInput { .. } | NumError::Exhausted { .. } => {
+                o.tag("InvalidInput");
+                return;
+            }
+            NumError::Failed { operation, failure } => {
+                o.tag(operation);
+                match failure {
+                    N::VectorVanishes => o.tag("VectorVanishes"),
+                    N::Defect { why } => {
+                        o.tag("Defect");
+                        o.tag(why);
+                    }
+                    N::Disjoint { .. }
+                    | N::IndexOutOfRange { .. }
+                    | N::JacobiDidNotConverge { .. }
+                    | N::NoPerpendicular
+                    | N::NotSquare { .. }
+                    | N::NotSymmetric
+                    | N::PointOutsideExtent { .. }
+                    | N::Singular { .. }
+                    | N::SpanOutsidePeriod { .. }
+                    | N::TooFewRows { .. } => failure_bits!(failure, o, scx_num::error::NumFailure),
+                    _ => o.tag(&format!("other Defect {{ why: {UNMAPPED:?} }}")),
+                }
+            }
+            NumError::Call { operation, cause } => {
+                o.tag(operation);
+                o.tag("CallFailed");
+                o.tag(num_kind(cause));
+            }
+        }
+        o.tag(&num_frame(self));
+        if let NumError::Call { cause, .. } = self {
+            cause.bits(o);
+        }
     }
 }
 
@@ -1125,6 +1265,7 @@ impl Bits for scx_num::NumError {
 /// alone: which operation names the refusal and the words of its reason are text, free to
 /// change (a refused input is the decision compared; scx names its own operation where the
 /// pin names the helper that refused).
+#[cfg(scx_pin)]
 impl Bits for solidcore::SolidError {
     fn bits(&self, o: &mut Out) {
         // The series' blend failures, by the names scx-num gives them (`NumFailure`).
@@ -1145,6 +1286,10 @@ impl Bits for solidcore::SolidError {
                     o.tag(why);
                 }
                 (Some(other), _) => o.tag(&format!("blend {other:?}")),
+                (None, Some(solidcore::error::geom::GeomFailure::CallFailed { class })) => {
+                    o.tag("CallFailed");
+                    o.tag(&format!("{class:?}"));
+                }
                 (None, Some(f)) => failure_bits!(f, o, solidcore::error::geom::GeomFailure),
                 (None, None) => o.tag(&format!("no typed failure: {self:?}")),
             }
@@ -1157,6 +1302,7 @@ impl Bits for solidcore::SolidError {
 }
 
 /// A pin error's cause, when it is a pin error.
+#[cfg(scx_pin)]
 fn pin_source(e: &solidcore::SolidError) -> Option<&solidcore::SolidError> {
     std::error::Error::source(e).and_then(|c| c.downcast_ref::<solidcore::SolidError>())
 }
@@ -1164,6 +1310,7 @@ fn pin_source(e: &solidcore::SolidError) -> Option<&solidcore::SolidError> {
 /// One frame of a pin error's text: its own words, without the "; caused by" text of
 /// its cause, and an invalid input's operation without its reason (compared by class
 /// only, research 62 T4).
+#[cfg(scx_pin)]
 fn pin_frame(e: &solidcore::SolidError) -> String {
     if let solidcore::SolidError::InvalidInput { operation, .. } = e {
         return format!("{operation}: invalid input");
@@ -1180,6 +1327,7 @@ fn pin_frame(e: &solidcore::SolidError) -> String {
 /// A pin error's text frame by frame, each as [`pin_frame`] gives it. The difftest
 /// compares errors' texts with this, on both sides, so an invalid input's reason,
 /// typed in scx and text in the pin, is never compared.
+#[cfg(scx_pin)]
 pub fn pin_text(e: &solidcore::SolidError) -> String {
     let mut text = pin_frame(e);
     let mut at = e;

@@ -137,11 +137,15 @@ pub fn thresholds() -> Vec<f64> {
 pub const PIN_UNDEF_DOUBLE: f64 = 1.23456e-61;
 pub const PIN_INFINITE_PARAMETER: f64 = 1234567.0;
 pub const PIN_USE_DEFAULT: f64 = 9876543.21;
+/// The pin's `SM_INFINITE_PARAMETER_SQRT` end marker (`solidcore::math::INFINITE_PARAMETER_SQRT`).
+pub const PIN_INFINITE_PARAMETER_SQRT: f64 = 1111.111;
 #[cfg(scx_pin_recorder)]
 const _: () = assert!(
     PIN_UNDEF_DOUBLE.to_bits() == solidcore::math::UNDEF_DOUBLE.to_bits()
         && PIN_INFINITE_PARAMETER.to_bits() == solidcore::math::INFINITE_PARAMETER.to_bits()
         && PIN_USE_DEFAULT.to_bits() == solidcore::geom::tol::USE_DEFAULT.to_bits()
+        && PIN_INFINITE_PARAMETER_SQRT.to_bits()
+            == solidcore::math::INFINITE_PARAMETER_SQRT.to_bits()
 );
 
 /// Each threshold, and one ulp below and above it (the zone and `EFF_ZERO` with both signs).

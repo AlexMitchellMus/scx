@@ -205,6 +205,9 @@ fn pin_spatial() -> Result<(), String> {
 pub fn main() -> std::process::ExitCode {
     // The recorder package (`scx-pin-record`) builds these sources with this cfg.
     println!("cargo:rustc-check-cfg=cfg(scx_pin_recorder)");
+    // The pin is linked: its side of the facade and the live comparisons build.
+    println!("cargo:rustc-check-cfg=cfg(scx_pin)");
+    println!("cargo:rustc-cfg=scx_pin");
     // The pin commit, for the record of the pin's answers (`tests/diff/pin_cache.rs`).
     println!("cargo:rustc-env=SCX_PIN_COMMIT={PIN}");
     match check()
