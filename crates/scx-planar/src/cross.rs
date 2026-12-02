@@ -462,6 +462,11 @@ fn pow2(e: i32) -> f64 {
 /// The deepest halving of a parameter range.
 const MAX_DEPTH: u32 = 100;
 
+/// The levels [`Job::refine`] leaves to its halving after narrowing by point values: a
+/// piece's diameter roughly halves with each level, so this many short of the estimate the
+/// piece is still wider than the resolution.
+const MARGIN: u32 = 2;
+
 /// Extra halvings past the resolution to place a crossing inside or outside the second
 /// curve's range.
 const EXTRA: u32 = 12;
@@ -645,6 +650,13 @@ struct Coef {
     sign: Option<i8>,
 }
 
+/// Exactly 0: what a list of coefficients starts from.
+impl Default for Coef {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
 impl Coef {
     const ZERO: Self = Self {
         iv: Ivl::new(0.0, 0.0),
@@ -810,25 +822,233 @@ fn exact_coef(value: Iv, sign: i8, weight: f64) -> Coef {
     Coef::new(value.0, Some(sign)).scale(Ivl::from(weight))
 }
 
-/// A polynomial's Bernstein coefficients on a range.
-type Poly = Vec<Coef>;
+/// The most coefficients a polynomial here has: `F` of a conic against a conic is of degree
+/// 4. Rational Béziers of degree 3 and more are refused before any polynomial is made
+/// ([`Pending::Bezier`]); when they land, this grows with them.
+const CAP: usize = 5;
 
-/// The two halves of a Bernstein polynomial (de Casteljau at 1/2).
+/// A list of at most `N` values held in place: the halving makes two pieces per step and
+/// each holds several polynomials, so they are kept off the heap.
+#[derive(Debug, Clone, Copy)]
+struct Fixed<T: Copy + Default, const N: usize> {
+    v: [T; N],
+    n: usize,
+}
+
+impl<T: Copy + Default, const N: usize> Default for Fixed<T, N> {
+    fn default() -> Self {
+        Self {
+            v: [T::default(); N],
+            n: 0,
+        }
+    }
+}
+
+impl<T: Copy + Default, const N: usize> Fixed<T, N> {
+    /// `n` default values (at most `N`).
+    fn filled(n: usize) -> Self {
+        Self {
+            v: [T::default(); N],
+            n: n.min(N),
+        }
+    }
+
+    /// Adds `x` at the end. The inputs bound every list (see [`CAP`]): one past `N` is a
+    /// defect of this module, caught in debug builds.
+    fn push(&mut self, x: T) {
+        debug_assert!(self.n < N, "a list past its capacity {N}");
+        if let Some(slot) = self.v.get_mut(self.n) {
+            *slot = x;
+            self.n += 1;
+        }
+    }
+
+    fn as_slice(&self) -> &[T] {
+        self
+    }
+
+    /// Drops the last value.
+    fn pop_last(&mut self) {
+        self.n = self.n.saturating_sub(1);
+    }
+}
+
+impl<T: Copy + Default, const N: usize> core::ops::Deref for Fixed<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        self.v.get(..self.n).unwrap_or(&[])
+    }
+}
+
+impl<T: Copy + Default, const N: usize> core::ops::DerefMut for Fixed<T, N> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        self.v.get_mut(..self.n).unwrap_or(&mut [])
+    }
+}
+
+impl<'a, T: Copy + Default, const N: usize> IntoIterator for &'a Fixed<T, N> {
+    type Item = &'a T;
+    type IntoIter = core::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<T: Copy + Default, const N: usize> FromIterator<T> for Fixed<T, N> {
+    fn from_iter<I: IntoIterator<Item = T>>(it: I) -> Self {
+        let mut out = Self::default();
+        for x in it {
+            out.push(x);
+        }
+        out
+    }
+}
+
+/// A polynomial's Bernstein coefficients on a range.
+type Poly = Fixed<Coef, CAP>;
+
+/// The membership polynomials of a piece: two for a line's range, three for a conic arc's.
+type Mems = Fixed<Poly, 3>;
+
+/// The two halves of a Bernstein polynomial (de Casteljau at 1/2), in place.
 fn halves(c: &[Coef]) -> (Poly, Poly) {
-    let mut row: Poly = c.to_vec();
-    let mut left = Vec::with_capacity(c.len());
-    let mut right = Vec::with_capacity(c.len());
-    while let (Some(f), Some(l)) = (row.first(), row.last()) {
-        left.push(*f);
-        right.push(*l);
-        row = row
-            .iter()
-            .zip(row.iter().skip(1))
-            .map(|(x, y)| x.add(*y).half())
-            .collect();
+    let mut row: Poly = c.iter().copied().collect();
+    let mut left = Poly::default();
+    let mut right = Poly::default();
+    while let (Some(f), Some(l)) = (row.first().copied(), row.last().copied()) {
+        left.push(f);
+        right.push(l);
+        // row[i] = (row[i] + row[i + 1]) / 2, left to right: each step reads the next value
+        // before it is replaced.
+        for i in 1..row.len() {
+            if let Some(&y) = row.get(i)
+                && let Some(x) = row.get_mut(i - 1)
+            {
+                *x = x.add(y).half();
+            }
+        }
+        row.pop_last();
     }
     right.reverse();
     (left, right)
+}
+
+/// The coefficients on `[a, b]` of a Bernstein polynomial on `[0, 1]`: the `j`-th is its
+/// blossom at `a` taken `n - j` times and `b` taken `j` times, by de Casteljau's steps in
+/// outward-rounded arithmetic (exact while they stay exact).
+fn restrict(c: &[Coef], a: f64, b: f64) -> Poly {
+    let at = |t: f64| {
+        (
+            Coef::new(Ivl::from(t), None),
+            Coef::new(
+                exact_sum(Ivl::from(1.0), Ivl::from(-t))
+                    .unwrap_or_else(|| Ivl::outward_ulp(1.0 - t, 1.0 - t)),
+                None,
+            ),
+        )
+    };
+    let (ta, tb) = (at(a), at(b));
+    let n = c.len();
+    let mut out = Poly::default();
+    for j in 0..n {
+        let mut row: Poly = c.iter().copied().collect();
+        let mut step = 0;
+        while row.len() > 1 {
+            let (t, u) = if step < j { tb } else { ta };
+            for i in 1..row.len() {
+                if let Some(&y) = row.get(i)
+                    && let Some(x) = row.get_mut(i - 1)
+                {
+                    *x = x.mul(u).add(y.mul(t));
+                }
+            }
+            row.pop_last();
+            step += 1;
+        }
+        if let Some(&x) = row.first() {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// A bound on the rounding of `deg` de Casteljau steps (or a blossom of that degree) in plain
+/// floating point on values at most `m` in magnitude, at parameters in `[0, 1]`: every result
+/// is a convex combination, each step two products and a sum with `1 - t` itself rounded,
+/// so within a few ulps of `m` per step; taken as four, plus a floor for subnormal results.
+fn steps_error(deg: usize, m: f64) -> f64 {
+    let deg = u32::try_from(deg).unwrap_or(u32::MAX);
+    4.0 * f64::from(deg) * f64::EPSILON * m + 4.0 * f64::MIN_POSITIVE
+}
+
+/// The blossom of the Bernstein coefficients `c` at `a` taken `n - j` times and `b` taken
+/// `j` times, for each `j`: the coefficients on `[a, b]`, in plain floating point.
+fn blossoms(c: &Fixed<f64, CAP>, a: f64, b: f64) -> Fixed<f64, CAP> {
+    let mut out = Fixed::<f64, CAP>::default();
+    for j in 0..c.len() {
+        let mut row = *c;
+        let mut step = 0;
+        while row.len() > 1 {
+            let t = if step < j { b } else { a };
+            for i in 1..row.len() {
+                if let Some(&y) = row.get(i)
+                    && let Some(x) = row.get_mut(i - 1)
+                {
+                    *x = (1.0 - t) * *x + t * y;
+                }
+            }
+            row.pop_last();
+            step += 1;
+        }
+        if let Some(&x) = row.first() {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// The sign of the polynomial at `t`, when its coefficients' bounds certify it nonzero: the
+/// value at `t` of the lower bounds and of the upper (each a convex combination, so a bound
+/// on the polynomial's value), in plain floating point within [`steps_error`].
+fn sign_at(c: &[Coef], t: f64) -> Option<i8> {
+    let m = c
+        .iter()
+        .fold(0.0_f64, |m, x| m.max(x.iv.lo.abs()).max(x.iv.hi.abs()));
+    if !m.is_finite() {
+        return None;
+    }
+    let e = steps_error(c.len().saturating_sub(1), m);
+    let lo: Fixed<f64, CAP> = c.iter().map(|x| x.iv.lo).collect();
+    if blossoms(&lo, t, t).first().is_some_and(|v| *v > e) {
+        return Some(1);
+    }
+    let hi: Fixed<f64, CAP> = c.iter().map(|x| x.iv.hi).collect();
+    if blossoms(&hi, t, t).first().is_some_and(|v| *v < -e) {
+        return Some(-1);
+    }
+    None
+}
+
+/// [`restrict`] for a polynomial whose exact signs nothing reads (the parameter curve's
+/// homogeneous coordinates, which bound its box): the blossoms of the bounds in plain
+/// floating point, widened by [`steps_error`].
+fn restrict_bounds(c: &[Coef], a: f64, b: f64) -> Poly {
+    let m = c
+        .iter()
+        .fold(0.0_f64, |m, x| m.max(x.iv.lo.abs()).max(x.iv.hi.abs()));
+    let e = steps_error(c.len().saturating_sub(1), m);
+    let lo = blossoms(&c.iter().map(|x| x.iv.lo).collect(), a, b);
+    let hi = blossoms(&c.iter().map(|x| x.iv.hi).collect(), a, b);
+    lo.iter()
+        .zip(hi.iter())
+        .map(|(l, h)| {
+            if m.is_finite() {
+                Coef::new(Ivl::new((l - e).next_down(), (h + e).next_up()), None)
+            } else {
+                Coef::new(Ivl::whole(), None)
+            }
+        })
+        .collect()
 }
 
 /// The forward differences: the next derivative's coefficients, up to a positive factor.
@@ -842,7 +1062,7 @@ fn diffs(c: &[Coef]) -> Poly {
 /// The product of two Bernstein polynomials.
 fn product(f: &[Coef], g: &[Coef]) -> Poly {
     let (n, m) = (f.len().saturating_sub(1), g.len().saturating_sub(1));
-    let mut out = vec![Coef::ZERO; n + m + 1];
+    let mut out = Poly::filled(n + m + 1);
     for (i, fi) in f.iter().enumerate() {
         for (j, gj) in g.iter().enumerate() {
             let k =
@@ -965,7 +1185,7 @@ fn straddle(f: &[Coef], first: i8, tol: f64) -> [f64; 2] {
 /// `F` and its derivatives on `[0, 1]`, up to positive factors: the forward differences of
 /// its coefficients, order by order.
 fn derivatives(f: &[Coef]) -> Vec<Poly> {
-    let mut out = vec![f.to_vec()];
+    let mut out = vec![f.iter().copied().collect::<Poly>()];
     while let Some(d) = out.last().filter(|d| d.len() > 1).map(|d| diffs(d)) {
         out.push(d);
     }
@@ -983,13 +1203,16 @@ fn derivatives(f: &[Coef]) -> Vec<Poly> {
 fn eval_over(c: &[Coef], lo: f64, hi: f64) -> Ivl {
     let t = Ivl::new(lo, hi);
     let u = Ivl::outward_ulp(1.0 - hi, 1.0 - lo);
-    let mut row: Vec<Ivl> = c.iter().map(|x| x.iv).collect();
+    let mut row: Fixed<Ivl, CAP> = c.iter().map(|x| x.iv).collect();
     while row.len() > 1 {
-        row = row
-            .iter()
-            .zip(row.iter().skip(1))
-            .map(|(x, y)| x.mul_ulp(u).add_ulp(y.mul_ulp(t)))
-            .collect();
+        for i in 1..row.len() {
+            if let Some(&y) = row.get(i)
+                && let Some(x) = row.get_mut(i - 1)
+            {
+                *x = x.mul_ulp(u).add_ulp(y.mul_ulp(t));
+            }
+        }
+        row.pop_last();
     }
     match row.first() {
         Some(v) => {
@@ -1010,13 +1233,16 @@ fn eval_at(c: &[Coef], s: f64) -> Ivl {
             .unwrap_or_else(|| Ivl::outward_ulp(1.0 - s, 1.0 - s)),
         None,
     );
-    let mut row = c.to_vec();
+    let mut row: Poly = c.iter().copied().collect();
     while row.len() > 1 {
-        row = row
-            .iter()
-            .zip(row.iter().skip(1))
-            .map(|(x, y)| x.mul(u).add(y.mul(t)))
-            .collect();
+        for i in 1..row.len() {
+            if let Some(&y) = row.get(i)
+                && let Some(x) = row.get_mut(i - 1)
+            {
+                *x = x.mul(u).add(y.mul(t));
+            }
+        }
+        row.pop_last();
     }
     row.first().map_or(Ivl::whole(), |x| x.iv)
 }
@@ -1042,7 +1268,7 @@ struct Piece {
     /// The composed equation, `F = D^deg (implicit . param)`.
     f: Poly,
     /// The implicit curve's range: the piece is in it where every one is at least 0.
-    mem: Vec<Poly>,
+    mem: Mems,
     /// The parameter curve's homogeneous coordinates: `x w`, `y w`, `w`.
     hx: Poly,
     hy: Poly,
@@ -1053,7 +1279,12 @@ impl Piece {
     fn halves(&self) -> (Self, Self) {
         let mid = 0.5 * (self.lo + self.hi);
         let (fl, fr) = halves(&self.f);
-        let (ml, mr): (Vec<Poly>, Vec<Poly>) = self.mem.iter().map(|m| halves(m)).unzip();
+        let (mut ml, mut mr) = (Mems::default(), Mems::default());
+        for m in &self.mem {
+            let (l, r) = halves(m);
+            ml.push(l);
+            mr.push(r);
+        }
         let (xl, xr) = halves(&self.hx);
         let (yl, yr) = halves(&self.hy);
         let (dl, dr) = halves(&self.d);
@@ -1080,6 +1311,25 @@ impl Piece {
                 d: dr,
             },
         )
+    }
+
+    /// The piece on `[a, b]` of its own parameter, `[lo, hi]` of the curve's, `levels`
+    /// halvings down.
+    fn restrict(&self, a: f64, b: f64, lo: f64, hi: f64, levels: u32) -> Self {
+        let mut mem = Mems::default();
+        for m in &self.mem {
+            mem.push(restrict(m, a, b));
+        }
+        Self {
+            lo,
+            hi,
+            depth: self.depth + levels,
+            f: restrict(&self.f, a, b),
+            mem,
+            hx: restrict_bounds(&self.hx, a, b),
+            hy: restrict_bounds(&self.hy, a, b),
+            d: restrict_bounds(&self.d, a, b),
+        }
     }
 
     /// Certified off the implicit curve's range.
@@ -1236,7 +1486,7 @@ impl Job<'_> {
                 let f = pts.iter().zip(ws).map(|(p, w)| side(p, w)).collect();
                 let m0 = pts.iter().zip(ws).map(|(p, w)| ahead(p, w)).collect();
                 let m1 = pts.iter().zip(ws).map(|(p, w)| behind(p, w)).collect();
-                (f, vec![m0, m1])
+                (f, [m0, m1].into_iter().collect())
             }
             Imp::Conic {
                 q: [q0, q1, q2],
@@ -1299,11 +1549,11 @@ impl Job<'_> {
             lo: 0.0,
             hi: 1.0,
             depth: 0,
-            f: Vec::new(),
-            mem: Vec::new(),
-            hx: Vec::new(),
-            hy: Vec::new(),
-            d: Vec::new(),
+            f: Poly::default(),
+            mem: Mems::default(),
+            hx: Poly::default(),
+            hy: Poly::default(),
+            d: Poly::default(),
         }
     }
 
@@ -1400,6 +1650,53 @@ impl Job<'_> {
         Ok(())
     }
 
+    /// The first stretch of [`Self::refine`]'s halving, taken by `F`'s sign at each
+    /// bracket's middle, evaluated from the piece's own coefficients: no polynomial is
+    /// halved, and the piece on the bracket reached is made once. It stops [`MARGIN`] levels
+    /// short of where the piece's diameter, halving with each level, would reach the
+    /// resolution, so the halving after it still takes the last levels and settles the root's
+    /// place as before; and at any middle whose sign is not certified nonzero (a root there,
+    /// or rounding about it), which the halving decides. `None` when no level was taken.
+    fn narrow(
+        &self,
+        p: &Piece,
+        first: i8,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Piece>, CrossError> {
+        let mut levels = 0_u32;
+        let mut d = p.diameter();
+        let floor = self.res * f64::from(1_u32 << MARGIN);
+        while d > floor && levels < MAX_DEPTH.saturating_sub(p.depth) {
+            d *= 0.5;
+            levels += 1;
+        }
+        // [a, b]: the bracket in the piece's own parameter; [lo, hi]: the same in the curve's,
+        // by the halving's own sums, so the piece made is the one the halving would reach.
+        let (mut a, mut b) = (0.0_f64, 1.0_f64);
+        let (mut lo, mut hi) = (p.lo, p.hi);
+        let mut taken = 0;
+        while taken < levels {
+            budget.charge(1)?;
+            stop.check()?;
+            let Some(s) = sign_at(&p.f, 0.5 * (a + b)) else {
+                break;
+            };
+            // `F` has the sign `first` before its root: a middle of that sign is before it.
+            let (m, mid) = (0.5 * (a + b), 0.5 * (lo + hi));
+            if s * first > 0 {
+                (a, lo) = (m, mid);
+            } else {
+                (b, hi) = (m, mid);
+            }
+            taken += 1;
+        }
+        if taken == 0 {
+            return Ok(None);
+        }
+        Ok(Some(p.restrict(a, b, lo, hi, taken)))
+    }
+
     /// Narrows a piece's one simple root by halving, to the resolution and until its place
     /// against the implicit curve's range is settled.
     fn refine(
@@ -1416,7 +1713,9 @@ impl Job<'_> {
             self.linear_root(p, *c0, *c1, first, events);
             return Ok(());
         }
-        let mut cur = p.clone();
+        let mut cur = self
+            .narrow(p, first, budget, stop)?
+            .unwrap_or_else(|| p.clone());
         let mut extra = 0;
         loop {
             // The implicit curve's range certainly excludes the whole piece, so the root too:

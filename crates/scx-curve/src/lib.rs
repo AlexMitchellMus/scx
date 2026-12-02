@@ -39,6 +39,7 @@
 //! [`Sense`](scx_num::frame::Sense): reversed runs it clockwise about its frame's z (D14).
 
 mod angle_line;
+pub mod arc_def;
 pub mod arcs;
 mod chart;
 pub mod chart_invert;
@@ -52,8 +53,9 @@ mod invert;
 mod line;
 mod nurbs_invert;
 mod open_conic;
-mod plane_of;
+pub mod plane_of;
 mod projected;
+pub mod proximity;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
@@ -65,7 +67,6 @@ pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
 pub use invert::{Closest, Foot, Inversion, POLISH_STEPS};
 pub use line::{Line, Line2};
 pub use open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
-pub use plane_of::{PlaneOf, PlaneOfError, plane_of};
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
 
 /// `Result` with [`CurveError`].

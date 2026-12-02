@@ -4511,24 +4511,116 @@ view direction projects to a point.
 - Certify `PaperGaps`: decide each crossing and box entry on intervals.
 - The pin's `Cardinality::from_code` row (a duplicate of another from_code) is left as the PI2 scan has it.
 
+## IN4b as built (12-02)
+
+**What landed.** `scx_bodyq::project_curve_onto_body` now picks one path per face and image piece:
+
+- *Exact cut* (new). When the image's uv curve on the face (`scx_surface::pcurve_of`) is a line,
+  circle or ellipse, and every boundary pcurve of the face is a line, circle, ellipse or an angle line
+  at one height (a rim of a surface of revolution, straight in the NURBS-compatible uv), the cuts are
+  the certified crossings (`scx_planar::crossings`) of the image with each boundary curve in uv.
+  Conics go in as rational quadratic pieces of at most a quarter turn, `apex = C + (P(m) - C)/cos h`
+  and middle weight `cos h`; a piece's own parameter maps back to the angle by
+  `m + 2 atan((2s - 1) tan(h/2))`. Each meet is cut at the middle of its proved bracket; overlaps are
+  cut at both ends. Between two cuts the image does not cross the boundary, so one point in each run's
+  middle (`face_foot`, as before) says whether it is on the face. Boundary pieces whose control-point
+  box is more than the zone from the image piece's are skipped. The runs are Certified under the new
+  `Claim::CutAtBoundary` (record `ClaimKind` tag 7, `cut_at_boundary`; brep content word 7), method
+  Bernstein, bounded by the widest bracket's chord in mm. This covers planes with line and arc edges
+  and cylinder (or cone, sphere, torus) faces whose image is a ruling or a parallel and whose edges are
+  rulings, seams and rims.
+- *Sampled trim* (IN4's, unchanged logic, split into `sampled_cuts` and `keep`). Taken when either
+  side has no closed form in uv (a NURBS image or edge, an angle line that climbs, an `OnChart` or
+  `AngleWave` pcurve), or when the crossings refuse a pair (`Undecided`, `Pending`, `Degenerate`).
+  Still owes `ProjectTrim`.
+- *Fitter* (new, in place of the `NeedsFitter` refusal). The pin's
+  `create_parallel_projection_curves` fallback: the curve as a NURBS curve over its extent (a line as
+  degree 1, a circle or ellipse as quarter-turn rational pieces knotted at their angles, a NURBS curve
+  as is), swept both ways along the direction by `scx_ssi::views::both_ways` (now public) to
+  `2 * max_distance(curve box, face box)`, the pin's `4 * max_distance` moved back by half; met with
+  the face's surface over its uv extent by `scx_ssi::general::intersect`; each branch cut by the
+  sampled trim. `from` comes from the branch's pcurve on the sweep (u is the source parameter, through
+  the quarter-turn map for a conic). New Owed `ProjectFit` (record tag 25, pin method
+  `surface::surface::create_parallel_projection_curves`; `surface::` added to the prefix test).
+  Touch points and coincident regions of sweep and surface give no run. A parabola or hyperbola still
+  refuses as `NeedsFitter` (no NURBS form here yet); the intersector's refusals surface as the new
+  `BodyqUnsupported::Fitter { face, cause }`.
+
+**Pin fn -> scx fn.** `surface::Surface::create_parallel_projection_curves_in` (p7.rs) ->
+`project.rs::fit`; `BSplineSurface::create_linear_sweep` + translate -> `scx_ssi::views::both_ways`;
+`do_intersection` -> `scx_ssi::general::intersect`; `face2::create_curves_by_trimming` ->
+`exact_cuts` (closed forms) or `sampled_cuts` + `keep`; the curve's NURBS copy -> `nurbs_of`.
+
+**Decisions** (each with its adversarial check).
+1. *Crossings against each boundary pcurve, not a region builder.* For: `scx_planar::crossings` is
+   public and certified; the side of each run is still read by `face_foot`, so no second
+   classification path exists. Against: IN4's note expected a shared region builder. Check: the
+   region builder decides containment, which `face_foot` already does; only the cut places were
+   uncertified, and those are what the crossings give.
+2. *Undecided crossings fall back to sampling, per piece.* For: the answer stays total; the basis says
+   which path ran. Against: two paths for one face kind. Check: the choice is fixed by the inputs
+   (kinds, then the crossings' own verdict), and the fallback's basis is Sampled, so no Certified run
+   rests on samples.
+3. *The fitter's branches are trimmed by sampling.* For: a traced NURBS branch has no closed-form uv
+   image to cross. Against: a NURBS uv pcurve could go to the crossings as Bézier pieces once `Pending`
+   Bézier pairs land. Open.
+
+**Tests.** `scx-bodyq/tests/project_onto_body.rs` (6): `a_circle_onto_a_wall_needs_the_fitter`
+replaced on purpose by `a_circle_onto_a_wall_lands_on_both_sides_by_the_fitter` (it proved the
+refusal, which is gone): a radius-1 circle projected along `-x` onto a radius-3 wall lands on the near
+and far sides, every point with `x² + y² = 9` and `(y, z)` on the circle to 1e-3, each run's start at
+the source point of its `from`, and the runs' `from` totalling `2π` on each side.
+`a_line_over_a_holed_plate_lands_in_two_runs_on_each_cap` now asserts the Certified
+`CutAtBoundary` basis (was Sampled `ProjectTrim`); `a_line_along_a_cylinder_lands_in_two_rulings_cut_to_its_height`
+asserts it too. Other expectations unchanged. No test removed.
+
+**Work counts** (side-channel counters, not committed: points placed against a face by `face_foot`,
+and certified crossing calls; time per call in release over 500 calls on one build server, before
+and after in one session).
+
+| test | before: placed | after: placed + crossings | before µs/call | after µs/call |
+|---|---|---|---|---|
+| holed plate, line | 188 | 10 + 12 | 506 | 31 |
+| wider circle, plate cap | 174 | 12 + 8 | 26 | 38 to 41 |
+| circle inside the cap (all faces; one face) | 44; 22 | 8 + 0; 4 + 0 | 6.2; 2.9 | 6.4; 3.1 |
+| line beside the plate | 44 | 2 + 0 | 2.4 | 1.3 |
+| line onto a cylinder, rulings | 112 | 6 + 4 | 118 | 8.8 |
+| circle onto a wall | refused | 88 placed (fitter, sampled trim) | refused | 10 177 |
+
+The crossings' refinement first narrows a root by `F`'s sign at each bracket's middle (the
+coefficient bounds' de Casteljau value in plain floating point, widened by a rounding bound, so a
+sign is taken only when certified), builds the piece on the bracket reached once by blossoms, and
+leaves the last two levels and the settling of the root's place to the halving as before; the
+polynomials are fixed-size arrays, so halving allocates nothing. The wider circle's halvings went
+from about 160 to 32 per projection (8 crossing calls), 184 to about 40 µs.
+
+**Against.** The wider circle (a circle image crossing a plate's rim) is about 1.5 times the old
+sampled route's time (38 to 41 µs against 26). Accepted: a certified cut replaces a sampled one, and
+the other cases are 2 to 16 times faster. About two thirds of the remaining time is outside the
+crossings (the projection itself and its trigonometry). `scx_features::project_onto_face` (PT41)
+calls this function, so the change reaches real work.
+
+**Open.** Cut the projection and trigonometry part of a circle image's time; `ProjectTrim` stays
+owed for the sampled fallback and `ProjectFit` for the fitter's trim; NURBS uv curves (the fitter's
+branches, NURBS faces' edges) to the crossings as Bézier pieces when `Pending` Bézier pairs land; a
+NURBS form for parabolas and hyperbolas.
+
+
 
 ## IN3 as built (12-02)
 
 Row IN3 (the curve-on-surface and projection family). Per the owner's 12-02 rules the port takes
 the whole family, not only the parts that app-corpus code calls. It is a logic-level port in scx
-idiom and is truth-tested against closed forms. Six modules landed; the sketch-level spline and fit
+idiom and is truth-tested against closed forms. Five modules landed; the sketch-level spline and fit
 projection is Open.
 
 **Built.**
-- `scx_curve::plane_of` (the pin's `curve_plane`): the plane of a set of curve pieces.
-  - Method: the pin's control-hull points, then the far chord, then the largest cross.
-  - The deviation from the plane is bounded with γ factors. An overflowing bound is refused rather
-    than read as a plane.
-  - Returns `Option<PlaneOf>` with a typed `PlaneOfError`.
+- `curve_plane` is PT43's `scx_curve::plane_of`, which reached main while IN3 was in flight. IN3's own
+  port of it was dropped at the merge in favour of main's, with its 6 tests.
 - `scx_surface::geodesic_offset` (the pin's `curve::geodesic_offset`): the pin's marching and
   fitting method. The result is `Basis::Sampled { owed: Owed::GeodesicOffset }`, because the pin's
   stations are sampled and the bound is uncertified.
-  - New `Owed` kind and record tag `geodesic_offset` = 24 (above every tag on main at the merge, `paper_gaps` = 23).
+  - New `Owed` kind and record tag `geodesic_offset` = 26 (above every tag on main at the merge, `project_fit` = 25).
   - Typed `GeodesicOffsetError`.
 - `scx_surface::IsoCurve` (the pin's `iso_curve`): a surface's constant-parameter curve, with exact
   jets.
@@ -4550,7 +4642,7 @@ projection is Open.
 
 | pin | scx | status |
 |---|---|---|
-| `curve_plane` (ops), `plane_of` | `scx_curve::plane_of` | ported |
+| `curve_plane` (ops), `plane_of` | `scx_curve::plane_of` | ported by PT43 (IN3's copy dropped) |
 | `geodesic_offset` (whole module) | `scx_surface::geodesic_offset` | ported, Sampled |
 | `iso_curve::{new, evaluate, evaluate_point, natural_interval, knots}` | `IsoCurve::{new, jet, point, domain, knots}` | ported |
 | `iso_curve` as a curve kind | `IsoCurve::on_surface` (`AnyCurve::OnSurface`) | replaced: no arm |
@@ -4567,14 +4659,14 @@ projection is Open.
 | `spline_projection` (whole module), `fit_projection` (whole module), ops `conic_projection` wrappers | none | Open |
 
 **Tests.**
-- scx-curve `plane_of` (6) and `projected` (4).
+- scx-curve `projected` (4).
 - scx-surface `geodesic_offset` (4), `iso_curve` (3) and `tangent_field` (3).
 - scx-planar `sketch_projection` (4).
 - All are closed forms: lines, circles and their ellipses, latitudes, the cosine blend, eye rays,
   finite differences for exact derivatives, and refusals.
 
-**Shared paths.** One shared path changed: `Owed` gained `GeodesicOffset` (`ALL` is now 20) and
-`scx-record` gained tag 24. This was checked across the workspace (counts in the hand-back) and by
+**Shared paths.** One shared path changed: `Owed` gained `GeodesicOffset` (`ALL` is now 22) and
+`scx-record` gained tag 26. This was checked across the workspace (counts in the hand-back) and by
 `cargo xtask sampled-ledger`. Everything else is new modules.
 
 **Against.**
