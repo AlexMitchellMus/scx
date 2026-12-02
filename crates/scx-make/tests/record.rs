@@ -156,3 +156,68 @@ fn an_extruded_rectangle_on_a_tilted_plane_round_trips() {
     let want = 9.0 * 13.0 * 12.0;
     assert!((m.volume - want).abs() <= 1e-9 * want, "{}", m.volume);
 }
+
+/// A circular segment's arc wall is a cylinder about the arc's own axis, through the record
+/// and back, however short the arc (pin `a_short_arcs_wall_is_a_cylinder_in_the_record`,
+/// solidcore#23236, from solidcraft#3383: the pin recognised the wall from a circle fitted
+/// through three of its points, whose centre a short arc throws off the axis, and recorded
+/// the wall as a rational spline). The radius and the axis are the arc's, exactly.
+#[test]
+fn a_short_arcs_wall_is_a_cylinder_in_the_record() {
+    for (radius, deg) in [
+        (10.0_f64, 90.0_f64),
+        (10.0, 2.0),
+        (10.0, 1.0),
+        (1000.0, 5.0),
+        (1000.0, 2.0),
+        (1000.0, 1.0),
+        (1000.0, 0.1),
+        (1e4, 1.0),
+        (1e5, 0.01),
+    ] {
+        let half = deg.to_radians() / 2.0;
+        let start = core::f64::consts::FRAC_PI_2 - half;
+        let at = |t: f64| Point2::new(radius * t.cos(), radius * t.sin());
+        let (a, b) = (at(start), at(start + 2.0 * half));
+        let segs = vec![
+            Segment::arc(
+                Point2::new(0.0, 0.0),
+                a,
+                b,
+                scx_num::frame::Sense::Forward,
+            ),
+            Segment::line(b, a),
+        ];
+        let what = format!("r {radius}, {deg} deg");
+        let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+        let body = extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            &doc(),
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+        .body;
+        check(&body, &what);
+        let back = decode(&encode(&body).unwrap(), &doc(), Limits::default()).unwrap();
+        let cylinders: Vec<_> = back
+            .faces()
+            .filter_map(|f| match f.surface() {
+                scx_surface::Surface::Cylinder(c) => Some(c.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cylinders.len(), 1, "{what}: one cylinder wall");
+        assert_eq!(cylinders[0].radius().mm(), radius, "{what}: radius");
+        let o = cylinders[0].frame().origin();
+        assert!(
+            o.x.abs() <= 1e-12 * radius && o.y.abs() <= 1e-12 * radius,
+            "{what}: axis through the arc's centre: {o:?}"
+        );
+        assert_eq!(
+            back.faces().count(),
+            4,
+            "{what}: the arc wall, the chord's plane and two caps"
+        );
+    }
+}
