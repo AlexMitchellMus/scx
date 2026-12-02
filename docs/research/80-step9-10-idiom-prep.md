@@ -15553,3 +15553,79 @@ Every other record changed its header only. No pin answer got worse against trut
 **QK14/QK17 coupling.** After QK14 only the recorder (`scx-pin-record`) and the bench link the pin, so the dependency and `PIN` moves sit in those two manifests, their build scripts and the difftest's `PIN`. The four difftest files that read case inputs at run time (`t_booleans`, `t_fillets`, `t_slice7`, `t_p21`) and the recorder's corpus tests keep main's paths: QK17 copies those inputs into scx behind one shared path constant with a re-sync step, and later batches run that re-sync before re-recording, so inputs and records come from one pin.
 
 **Open.** Port the pin's `trim_at_creases` for `12342-round-wall-and-ledge-edges-r5-refused#0` (Sampled, parity first). Measure the cylinder-along-box join (#22437) and the `union_all` pruning (#22471/#23028) in scx. Batches PM1-2 to PM1-7 (private triage).
+
+## BL63 as built (12-02)
+
+**Landed: a clean sub-step, no row moved.** `trace_past` could not carry a link whose other
+rail's first foot lies off its face: `trace::run`'s neighbour fallback (row `BL16u`,
+`trace/neighbour.rs`) was skipped whenever any rail was continued (`tracer.past != [false; 2]`),
+so a chain the pin traces with its faces continued refused `StartsOutside` there. The guard now
+skips only the continued rail: a rail on its support continued is never swapped, the rail on
+its face may be swapped onto a smooth neighbour as before, and the neighbour tracer keeps the
+other rail's `past` flag (it cleared both). On every existing production path `past` is
+`[false; 2]` (only `trace_past` sets it, and no production code calls it yet), so the guard
+reduces to main's `slots.is_empty()` test there: no count file line moves and no work is added.
+Test: `tests/trace_past.rs`
+`a_chamfer_past_a_low_riser_whose_top_rail_lies_on_a_tangent_arc_runs_on_the_arc` (a low step
+whose top is 0.2 wide before a tangent arc of radius 1 drops away; the past rail is the riser's,
+the other rail runs on the arc, not on one of the edge's own faces; rails against the closed
+forms, centre y = 0.2 + sqrt(0.32), riser foot (5, cy), arc foot (4.8 - 0.2/0.6, 0.2 + (cy -
+0.2)/0.6); the arc rail's ends are `Boundary` at z = 0 and z = 6). It fails on main (the trace
+refuses) and passes with the fix.
+
+**What the pin does.** The pin builds the 10 pin=built bands-apart rows, the chamfer-slot row
+and round-slot#25 by tracing the sheet with its faces continued and cutting it at the creases
+with the faces beyond (`fillet_executive/session/trim_at_creases.rs` `trim_sheet_into`;
+`fillet_overflow.rs` `creases`, `pieces_in_face`, `extend`): a sheet-into-target trim, imprint
+and sew of about 3,800 + 1,500 lines. scx inserts its rounds face by face (`insert`, corner
+routes), so the port is the trim's effect expressed as scx's plan and end routes, below.
+
+**Spike map (local probes, all reverted; `BL63_PLANPAST`, `BL63_PROBE`, `BL63_ACROSS`,
+`BL63_PASTN` were uncommitted env-var experiments, none committed).**
+
+- 18823 (all 15 rows): `trace` refuses `StartsOutside` (the overflow `Off { edge: 35, face:
+  16 }`), then the crease section refuses the ellipse link `NotLine`. With the fix and the plan
+  retrying an Off chain with `trace_past(&[face])`, all 15 rows trace (runs 35, 25, 29 on faces
+  [11, 16], [11, 16], [8, 16]) and move to `unsupported BL10: blend_corner End(RunsOut)`, the
+  same rank. Routes on chamfer-slot: vertex 26 (run 35's start, both rails run out onto back wall
+  E = face 17) `Built(End(RunsOut))`; joins 19, 18 built; vertex 22 (run 29's end)
+  `Unsupported BL10`. At 22 the run's rail 0 lies on neighbour face 8 (the round the wall edge
+  runs on into) over [0.5436, 0.7926] only, `Boundary` at both ends, and `leaves_in` refuses
+  `NoCrossing { edge: 29, face: 8 }` (`Overflow::Unsettled`); `runout::end_face` finds the end
+  face F = 12 from edges 30 [9, 12] and 40 [12, 16] but the run's support is 8, not 9. So that
+  rail runs 9 -> 8 -> 9 across two smooth seams: the pin's seam-crossing splice, which scx's
+  insert does not do yet (`trace_across_seams`: "the insert does not splice such a run yet").
+  The plan retry was not landed: it adds a trace on every Off chain and moves no row.
+- round-slot-back-wall-across-a-rounded-groove-r0-9#25: `trace_past` stalls on edge 23 (step
+  7e-12, too many spans); `plan_across_seams` refuses `RollOn { 23, 15, 7 }`.
+- 12342-round-wall-and-ledge-edges-r5-refused#0: truth refuses (the round does not fit), the pin
+  builds a wrong body, scx refuses `Interacts` (unsupported). Left as it is: building it would be
+  a wrong body.
+
+**Decisions.** (1) Land the trace fix alone. For: it is the first step of the pin's method
+(the sheet traced with its faces continued) that scx could not take, it is inert on every
+current path (no work added, no row moved), and it is truth-tested. Against: it moves no row by
+itself and `trace_past` still has no production caller. Adversarial check: could swapping the
+on-face rail while the other is continued pair a neighbour foot with a continued foot that the
+first station does not decide? The neighbour path re-traces the whole link from its first
+station and is kept only where its run starts on the neighbour and marches, as for `BL16u`; the
+continued rail keeps its support and its `past` flag, so `leaves_in` and the end routes read it
+as continued. (2) No Sampled path and no new Owed kind: nothing built, so nothing owed.
+
+**Counts.** No count file line moves (the fix is inert where `past` is `[false; 2]`). Work
+(instructions:u, filtered `SCX_FILLETS_ONLY=18823-chamfer-slot`, one pinned core, twice each,
+main e9aab29f against the branch): 18823-chamfer-slot 265,042,293 / 265,042,056 main, 265,042,973 / 265,041,953 branch; round-slot-back-wall-across-a-rounded-groove-r0-9 300,165,604 / 300,165,649 main, 300,169,369 / 300,168,502 branch (all within run-to-run noise). The whole t_fillets was not counted: the change is inert on every production path.
+
+**Checks.** fmt clean; clippy `-p scx-blend --all-targets -D warnings` clean; full unfiltered nextest scx-blend 332 passed, 1 skipped; `xtask lint` clean; the full scx-difftest after the final merge of main: DIFFTEST. No shared geometry crate touched (scx-blend only), so no dependent suites beyond the difftest.
+
+**Sources.** Pin: `blend/fillet_executive/session/trim_at_creases.rs` (`trim_at_creases`,
+`trim_sheet_into`), `blend/fillet_overflow.rs` (`creases`, `pieces_in_face`, `extend`). scx:
+`trace.rs` (`run`, `trace_past`), `trace/neighbour.rs`, `plan.rs` (overflows, `leaves_in`),
+`corner.rs` (`End(RunsOut)` routing), `runout.rs` (`end_face`).
+
+**Open.** (a) The seam-crossing splice in the insert: a rail that crosses smooth seams of its
+support (18823's run 29, rail 0, face 9 -> 8 -> 9) spliced into one rail per face, then the plan
+retries an Off chain with `trace_past` and run 29's end at vertex 22 becomes `runout::end_face`'s
+cut by F = 12; port Sampled (`Owed::CreaseTrim`, pin source `trim_at_creases.rs`
+`trim_sheet_into`). (b) round-slot#25: `trace_past`'s stall on edge 23 at a step of 7e-12.
+(c) 12342 r5: a typed "the largest radius that fits" refusal through refit/TooLarge.
