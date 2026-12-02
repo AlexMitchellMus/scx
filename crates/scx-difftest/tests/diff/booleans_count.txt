@@ -122,7 +122,7 @@ crashes/2243-step-export-flanged-enclosure#6 built truth+pin pin=built
 crashes/2357-join-ring-of-90-cylinder-segments#270 built truth+pin pin=built
 crashes/2992-join-disk-and-36-twisted-loft-blades#111 built pin pin=built
 crashes/3540-cut-with-coincident-cylinder-face#6 built truth+pin pin=built
-crashes/4092-loft-ribs-rounded-pad-union-panics#6 unsupported nurbs pin=built
+crashes/4092-loft-ribs-rounded-pad-union-panics#6 unsupported ssi_pair pin=built
 crashes/4542-join-fluted-wall-on-revolved-base#6 built sampled owed=NurbsEdgeFoot pin=built
 fillets/15437-fillet-round-ends-at-crease-beside-drafted-side#9 built pin pin=built
 fillets/16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#8 built pin pin=built
@@ -187,7 +187,7 @@ ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin pin=built
 ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin pin=built
 ladder/04-spline-profiles/010-part-bezier-window#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported nurbs pin=built
-ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6 unsupported nurbs pin=built
+ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6 unsupported ssi_pair pin=built
 ladder/05-holes-and-taps/001-simple-through#6 built truth+pin pin=built
 ladder/05-holes-and-taps/002-simple-blind-flat#6 built truth+pin pin=built
 ladder/05-holes-and-taps/003-drilled-blind-118#6 built truth+pin pin=built
@@ -285,7 +285,7 @@ sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6 unsupported nurbs pin=
 sweeps/396-loft-join-standing-on-a-box-face#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin pin=built
 sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub#6 built truth+pin pin=built
-sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 unsupported nurbs pin=built
+sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 unsupported ssi_pair pin=built
 sweeps/443-loft-intersect-cone-meets-wall-below-top#6 built truth+pin pin=built
 sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 built pin pin=built
 sweeps/4708-revolve-cut-slot-through-shelled-cup-wall#6 built truth+pin pin=built
@@ -313,7 +313,7 @@ sweeps/5324-sweep-square-round-closed-path-from-mid-edge#24 built truth pin=unsu
 sweeps/5325-sweep-cut-along-quarter-arc-from-face#6 built truth+pin pin=built
 sweeps/561-extrude-the-end-face-of-a-loft#6 built truth+pin pin=built
 sweeps/561-extrude-the-end-face-of-a-sweep#6 built truth+pin pin=built
-sweeps/561-extrude-the-start-face-of-a-coil#6 unsupported nurbs pin=built
+sweeps/561-extrude-the-start-face-of-a-coil#6 built truth+pin pin=built
 sweeps/793-coil-cut-by-a-box-above-a-plane#6 built truth+pin pin=built
 sweeps/793-coil-split-by-a-plane-across-its-axis#6 built pin pin=built
 sweeps/793-coil-split-by-a-plane-across-its-axis#13 built pin pin=built
