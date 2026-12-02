@@ -287,3 +287,43 @@ Builder PT21, branch `pt21`. Scope as built: the kernel half of the row, the pin
 **Checks.** fmt; clippy `-D warnings` on scx-nurbs-surface, scx-num, scx-record, scx-difftest; nextest of scx-nurbs-surface, scx-num, scx-record 614 passed; difftest `nurbs_surface` group 29 passed; `xtask lint` passed; wasm32-wasip1 lib tests of scx-num, scx-algo, scx-nurbs exit 0 (162, 246, 96 passed); after the merge of main, full unfiltered nextest of scx-boolean, scx-make, scx-blend, scx-offset and scx-difftest (the full difftest) 2061 passed, 27 skipped, 0 failed. `cargo xtask sampled-ledger` adds the `MatchSeam` row.
 
 **Open.** (1) Face-level `match_surface` and `seam_continuity` and the engine command `surface_match`: after PT37's bridge core lands in scx-features. (2) Certifying `MatchSeam`: bound the seam between stations span by span (the difference of the interpolant and the target's boundary data as a spline, enclosed by its Bernstein coefficients); the plane and polynomial-in-space targets already hold everywhere.
+
+## PT14b as built (12-02)
+
+The two delete_faces rows that PT14 left Open now match. The N-class pin tests from 81 that apply are replay rows.
+
+| Row | Before | After |
+|---|---|---|
+| `delete_one_round_or_its_ball_corner_on_a_rounded_housing#strip` | unsupported Surface | match-pin (the 11-edge control's volume and faces) |
+| `delete_open_rim_of_step_block_keeps_the_unselected_bore` | unsupported MixedLoops | match-truth |
+| `fork_52bfef0_ring_fillet_removal.rs`: `to_the_sharp_edge`, `beside_a_spherical_seam`, `beside_a_toroidal_seam` | not replayed | match-truth (closed forms) |
+| `fork_52bfef0_ring_fillet_removal.rs::ring_fillet_is_removed_on_a_body_its_caller_names` | not replayed | skip: it tests the caller's naming scheme, not a shape |
+| `hang52_defeature_trace_budget.rs::defeature_of_a_filleted_box_face_returns_the_same_body` | not replayed | skip: the face is the pin's 15th by list order and the counts are the pin's own (an ignored failed intersection), not a truth |
+
+**What was built.**
+- **Round junction** (`round_junction`, `ball_end`, called at the top of `delete_faces`). This is the pin's kernel `round_junction_faces` and `ball_end` (`crates/kernel/src/delete_face.rs`). Suppose every selected face is either a ball corner or a cylinder strip with four neighbours, two of them planes it rolls on and each of the others a plane or a ball corner, and at least one ball is involved. Then the ball corners at the strip's ends are deleted too. A ball corner here is a sphere with three neighbouring cylinders of its radius whose axes pass through its centre. So the delete is wider than the selection, as in the pin. The pin also checks convexity; scx does not.
+- **Round ends closure** (`round_ends`, tried in `close` before `collapse`). This is the pin's `solidcore_ops::trim::remove_round_junction` (one ExtendSurface boundary loop). It applies when the gap's cycle runs `[A, X1, Y1, B, X2, Y2]`: A and B are the planes the strip rolls on, and Xi and Yi are the other strips at corner i. At each end, the rail of X on A is hit with B, and the rail of Y on B must pass through that point Pi. The vertices on A and B merge at Pi. A and B meet on a new line from P1 to P2, and Xi and Yi meet on their section from Pi to the corner vertex. The section of two equal cylinders gives each ellipse twice, once in each sense, so arcs with the same midpoint are one arc, and two different arcs equally near refuse as Ambiguous. Everything is closed-form, so the result is exact and not Sampled.
+- **Open rim.** No new closure: `band` already closes the 5-round rim plus its top face. Two checks in `plan` blocked it:
+  - `patch_meets`'s "wholly on the material side" now also needs the face's box to lie within one of the patch's zones. The bore under the rim is on the side wall's material side but nowhere near the material the band adds.
+  - A band's zones are now each deleted face's box, plus that box joined with each piece it meets, one piece at a time. Before, a box was joined with every piece it met, and the corner rounds' zones grew to cover the bore.
+- **Replay fix.** The open-rim row's face filter picked the top plane and dropped the x = 20 round, so it was not the pin's selection. It now picks the 5 rounds.
+
+**Decisions.**
+- *No Sampled basis.* Both closures are exact (lines, planes, cylinder-pair conics, and a closed-form hit), so there is no Owed kind to name. `sampled-ledger` is unchanged.
+- *Wider than the selection.* This follows the pin's behaviour, which the brief asked to port. Against: a caller who selects one strip gets its ball corners deleted as well. The recognition is narrow (cylinder strip, four neighbours, two rolled-on planes, a ball corner present), so ordinary selections are untouched.
+
+**Work counts** (side-channel eprintln counters, uncommitted and removed; full `t_defeature_replay`, 87 cases):
+- `round_junction` ran on all 57 delete calls (117 selected faces). It did 18 face-adjacency walks and no geometry.
+- `round_ends` was tried 20 times. One got past the face-kind gate.
+- The zone-reach test ran 14 times. It sits last in the `inner` chain, so it runs only when the distance tests already passed, and does box containment only.
+- The split band zones grew from 22 to 176 boxes over the 4 split plans. The zone tests (`meets_zone`) went from 10 to 80 box-disjointness checks over 2 calls. All of this is box arithmetic.
+- No new geometric work on paths that matched before.
+
+**Tests.**
+- The rows above, with closed-form truths: torus 24 pi^2, post with spherical cap 340 pi / 3, plate with boss 24000 + 1000 pi, and open rim 8 (240 - 18 (1 - pi/4) - 1.5625 pi). The strip is held to its control round's volume and face count.
+- scx-local cannot build `scx_blend` rounds, because scx-blend depends on it, so these stay replay rows.
+- `defeature_replay_count.txt`: only these lines moved (2 changed, 5 added).
+
+**Open.**
+- *Convexity.* `round_junction` does not check convexity as the pin does. No row needs it yet.
+- *The remaining N-class tests.* 81's other N-class rows under the pin's delete paths are already replayed (delete_face, issue_3218, fillet_removal_check), need `.smb` operands (issue_3093), or test the pin's exact-only configuration, glue or imprint, or internal units. None of those is a shape scx can be held to.
