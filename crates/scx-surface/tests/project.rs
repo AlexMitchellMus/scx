@@ -420,6 +420,18 @@ fn a_ruling_projects_across_a_cylinder_to_its_two_hits() {
         project_curve(&c, e, &s, UnitVec3::Z, res()),
         Err(ProjectError::Along)
     );
+    // Along the axis the refusal holds for every curve kind, before the kinds with no
+    // closed form (IN4: a body's walls take no image of a curve projected along them).
+    let ring = circle(Frame::new(p(8.0, 0.0, 2.0), Vec3::X, Vec3::Y).unwrap(), 1.0);
+    assert_eq!(
+        project_curve(&ring, ext(0.0, 2.0 * PI), &s, UnitVec3::Z, res()),
+        Err(ProjectError::Along)
+    );
+    let slant = segment(p(8.0, 0.0, 0.0), p(9.0, 1.0, 3.0));
+    assert_eq!(
+        project_curve(&slant.0, slant.1, &s, UnitVec3::Z, res()),
+        Err(ProjectError::Along)
+    );
 }
 
 // ------------------------------------------------------------------ the cone
