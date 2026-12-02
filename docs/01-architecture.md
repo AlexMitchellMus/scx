@@ -136,7 +136,7 @@ These are not core.
 | `scx-fates` | turns `Changes` (2.6) into the typed record of what became of each face, edge and vertex. It follows names across a chain of operations and stores that history in its own record | brep, record |
 | `scx-features` | feature compositions (hole, pocket, pattern, extrude-cut, extrude to next, gear and spline bodies) built from operation calls. It computes no geometry itself | ops crates, fates, teeth |
 | `scx-frames` | structural frame members, gussets, end trims, tube copes, section corners | make |
-| `scx-weld` | weld symbols, and bead bodies laid along joints | blend |
+| `scx-weld-features` | weld symbols, and bead bodies laid along joints | blend |
 | `scx-cadir` | the CADIR neutral model read into bodies | brep, stitch |
 | `scx-import-sc` | opens designs saved by solidcore: decodes their records and heals on load, as the pin's reader does. `scx-record` reads only its own exact form | stitch, record |
 | `scx-testkit` | fixtures built in code, property generators, oracles, determinism harnesses, `assert_kept`; a dev-dependency only | brep, bodyq, check, record |
@@ -207,7 +207,7 @@ at the pin, tests included (READ).
 | `query` | 55,518 | `scx-bodyq`, with the tight boxes; the plain boxes, `LazyBrep` and `poly` to `scx-brep`; `tess` to `scx-tess`; `curve_surface_gap`, `distance_bound`, `deviation`, `seam_bound` to `scx-surface` |
 | `mass` | 9,583 | `scx-mass`; `mass/integrator.rs`, the ODE core, to `scx-algo` |
 | `boolean` | 33,444 | `scx-boolean`; `operand_tolerances` not ported (no body tolerances) |
-| `blend` | 232,788 | `scx-blend`; `fillet_section`'s intervals, series and Taylor models to `scx-num`, and its station, section and certificate to `scx-surface` (they define the blend surface); exact-blend recognition to `scx-surface`; `fillet_removal`, `identify_fillet`, `feature_executive` to `scx-local`; `hcr` to `scx-hlr`; `weld_bead` to `scx-weld` |
+| `blend` | 232,788 | `scx-blend`; `fillet_section`'s intervals, series and Taylor models to `scx-num`, and its station, section and certificate to `scx-surface` (they define the blend surface); exact-blend recognition to `scx-surface`; `fillet_removal`, `identify_fillet`, `feature_executive` to `scx-local`; `hcr` to `scx-hlr`; `weld_bead` to `scx-weld-features` |
 | `offset` | 53,744 | `scx-offset`; `draft` (the face draft) to `scx-local`; the Bernstein construction to `scx-algo` |
 | `sweep`, `primitive` | 26,328 + 20,712 | `scx-make`; the planar Boolean of the primitive builder to `scx-boolean` |
 | `heal` | 23,674 | `stitch` to `scx-stitch`; `gap` to `scx-brep`; `face_props` not ported (the healer's cache, 75 R3; corrected 11-30, IN5); `tolerance_defects` to `scx-repair` |
@@ -216,7 +216,7 @@ at the pin, tests included (READ).
 | `develop` | 10,457 | `scx-sheetmetal` |
 | `hlr` | 13,775 | `scx-hlr` |
 | `teeth` | 24,715 | `scx-teeth` |
-| `weld_symbol` | 377 | `scx-weld` |
+| `weld_symbol` | 377 | `scx-weld-features` |
 | `mesh_reconstruction`, `mesh_reduce` | 4,562 + 2,738 | `scx-mesh` |
 | `kernel` (`fixes`) | 1,900 | not ported: no switches (6.3) |
 | `error` | 35,560 | each crate's own error (5) |
@@ -254,7 +254,7 @@ because the app holds `Brep`s directly.
 | `scx-dxf` | `dxf` |
 | `scx-features` | `stop` (extrude to next), `shaft_spline` |
 | `scx-frames` | `frame_member`, `frame_gusset`, `frame_trim`, `tube_cope`, `section_corners` |
-| `scx-weld` | `bead` |
+| `scx-weld-features` | `bead` |
 | `scx-testkit` | `test_corpus` |
 | `Cx` and errors (6.3, 5) | `session` (gone: no session), `cancel` (the `Stop` in `Cx`), `fuel` (the budget in `Settings`), `error` (each crate's error) |
 
@@ -1367,7 +1367,7 @@ early.
 | 8 | Layers 9 and 4: `scx-local`, `scx-mesh`, `scx-taper`; `scx-sheetmetal` (research 78) | each family by outcome, kept-face counts; mesh round trips |
 | 9 | Layer 10: `scx-blend`, the new fillet system only (1.1; research 61 §7). **Gate:** before the app switches, side-channel counts (not committed) of which corner path each of the pin's 326 fillet cases reaches decide the order of the corner work | as above; every corner the old classes took is built (or `Unsupported` by name), none refused; results that move from the pin are checked against the truth |
 | 10 | Layer 11: `scx-offset`; reblend carries the recorded section | as above; a G2 round offset and reblended stays G2 |
-| 11 | Helpers: `scx-fates`, `scx-features`, `scx-frames`, `scx-weld`, `scx-cadir`, `scx-import-sc` | every row of 1.3 has a home that passes its tests; the app's design corpus runs on solidcorex |
+| 11 | Helpers: `scx-fates`, `scx-features`, `scx-frames`, `scx-weld-features`, `scx-cadir`, `scx-import-sc` | every row of 1.3 has a home that passes its tests; the app's design corpus runs on solidcorex |
 | 12 | Cross-platform | `fmath` hashes equal on x86_64, aarch64 and wasm32 |
 | 13 | App switch | in one go, checked against the 1.3 inventory and the 9.4 target |
 
