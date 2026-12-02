@@ -1269,7 +1269,7 @@ fn coil_with_rod(doc: Document) -> Result<Brep, String> {
         law: Vec::new(),
         walls: Walls::Joined,
     };
-    let coil = screw(&r, &f, &motion, &doc)
+    let coil = screw(&r, &f, scx_make::ScrewAxis::of(&f), &motion, &doc)
         .map(|m| m.body)
         .map_err(|e| deep_name(&e))?;
     let dir = unit3([-1.0, 2.5, 1.0]);

@@ -8,7 +8,7 @@ use scx_bodyq::OnFace;
 use scx_brep::Document;
 use scx_curve::Curve;
 use scx_features::{ProjectCause, project_onto_face};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Claim};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -16,7 +16,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_testkit::bodies::made::{block, cylinder};
 
-/// Where an image leaves the face is placed within the body's coincidence (the Sampled cut).
+/// Where an image leaves the face is placed within the body's coincidence.
 const TRIM: f64 = 1e-4;
 
 fn doc() -> Document {
@@ -71,7 +71,12 @@ fn a_line_over_the_top_is_cut_where_the_face_ends() {
         "{}",
         length(&r.pieces[0])
     );
-    assert_eq!(r.pieces[0].basis.owed(), Some(Owed::ProjectTrim));
+    // The top's edges are lines in uv: the cut is exact (row `IN4b`), no longer sampled.
+    assert!(
+        matches!(r.pieces[0].basis, Basis::Certified(c) if c.claim == Claim::CutAtBoundary),
+        "{:?}",
+        r.pieces[0].basis
+    );
     let Curve::Line(l) = &r.pieces[0].curve else {
         panic!("a line")
     };

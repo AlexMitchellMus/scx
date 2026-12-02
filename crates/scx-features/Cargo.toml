@@ -13,6 +13,8 @@ scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
+# The exact wrap bends an extruded profile onto the wall (PT38b, research 86 FE5a).
+scx-deform = { path = "../scx-deform" }
 scx-check = { path = "../scx-check" }
 # Fairing edits faces through scx-local's control-net edit (PT31).
 scx-local = { path = "../scx-local" }

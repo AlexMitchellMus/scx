@@ -183,11 +183,18 @@ fn helical_sweeps_are_refused_by_cause() {
         go(z(), helix(8.0, 3.0, &[(0.0, 0.0), (4.0, 1.0)])).unwrap_err(),
         HelixCause::Law
     );
-    // The axis out of the profile's plane.
-    assert_eq!(
-        go(Vec3::new(0.0, 1.0, 0.0), helix(8.0, 3.0, &[])).unwrap_err(),
-        HelixCause::AxisOutOfPlane
-    );
+    // The axis across the profile's plane and through it: the disc of radius 2 at 20 wraps
+    // all round an axis through (19, 0, 0).
+    let e = sweep_helix(
+        &r,
+        &meridian(),
+        Point3::new(19.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        &helix(8.0, 3.0, &[]),
+        &doc(),
+    )
+    .unwrap_err();
+    assert_eq!(fault(&e), "around", "{e:?}");
     // Coils that would meet: the section is 4 mm tall along the axis, the pitch 3.
     let e = go(z(), helix(3.0, 3.0, &[])).unwrap_err();
     assert!(matches!(e, HelixCause::Make(_)), "{e:?}");
@@ -974,4 +981,233 @@ fn a_helical_mesh_is_a_closed_outward_screw() {
     assert_eq!(e(&corners, 3.0, 4), HelixCause::MeshRange);
     assert_eq!(e(&corners[..2], 3.0, 64), HelixCause::MeshRange);
     assert_eq!(e(&corners, 201.0, 64), HelixCause::Motion);
+}
+
+// PT41b: the axis out of the profile's plane, a profile across the helix.
+//
+// The truth is Pappus for a screw in its general form: a point `p` moves with the velocity
+// (per radian) `t(p) = k x (p - o) + lambda k`, and a plane region sweeps the volume
+// `Theta * int t . n dA` where the coils stay apart. On a plane `t . n` is affine, so the
+// integral is `A * t(c) . n` at the centroid `c`: `V = Theta A |t(c) . n|`. A profile in a
+// meridian plane has `t . n = r` (Pappus); one across the axis has `t . n = lambda`.
+
+/// The plane through the origin holding world X, turned `alpha` from world Y towards Z.
+fn leaning(alpha: f64) -> Frame {
+    let (s, c) = scx_num::fmath::sin_cos(alpha);
+    Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -s, c),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn square_at(c: (f64, f64), h: f64) -> Region {
+    let p = |x: f64, y: f64| Point2::new(c.0 + x, c.1 + y);
+    let corners = [p(-h, -h), p(h, -h), p(h, h), p(-h, h)];
+    Region::new(
+        (0..4)
+            .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+            .collect(),
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap()
+}
+
+/// The screw's refusal's name.
+fn fault(e: &HelixCause) -> &'static str {
+    match e {
+        HelixCause::Make(scx_make::MakeError::Refused(scx_make::Refusal::Screw(f))) => f.name(),
+        e => panic!("{e:?}"),
+    }
+}
+
+/// `scx_check` on the body: a clean solid at import scope, and its contract.
+fn checked(b: &Brep) {
+    run(|cx| {
+        let report = scx_check::check(b, cx, scx_check::Scope::Import).unwrap();
+        assert!(report.list.is_empty(), "{:?}", report.list);
+        assert_eq!(report.class, scx_check::Class::Solid);
+        scx_check::contract(b, cx, scx_check::Contacts::Refused).unwrap();
+    });
+}
+
+fn tilted_owed(m: &scx_make::Made<scx_make::ScrewFaces>) {
+    assert_eq!(
+        m.faces.basis,
+        Some(scx_num::cert::Basis::Sampled {
+            owed: scx_num::cert::Owed::HelixTilt
+        })
+    );
+}
+
+#[test]
+fn a_disc_across_the_axis_sweeps_its_area_times_the_rise() {
+    // The disc of radius 2 at (20, 0) in the plane z = 0, about Z, pitch 8, 1.5 turns:
+    // `t . n = lambda` everywhere, so `V = Theta A lambda = turns * pitch * A = 48 pi`.
+    let m = sweep_helix(
+        &disc(2.0, (20.0, 0.0)),
+        &xy(),
+        Point3::ORIGIN,
+        z(),
+        &helix(8.0, 1.5, &[]),
+        &doc(),
+    )
+    .unwrap();
+    tilted_owed(&m);
+    near(volume(&m.body), 1.5 * 8.0 * PI * 4.0, 1e-3, "flat disc");
+    checked(&m.body);
+}
+
+#[test]
+fn a_leaning_profile_sweeps_pappus_at_its_centroid() {
+    // The plane leans 45 degrees between the meridian and the cross-section: its normal
+    // `(0, -s, c)`, so `t(p) . n = -s x + lambda c`, at the centroid `x = 20`.
+    let alpha = PI / 4.0;
+    let (s, c) = scx_num::fmath::sin_cos(alpha);
+    let (pitch, turns) = (8.0, 2.0);
+    let lambda = pitch / TAU;
+    let flux = 20.0 * s - lambda * c;
+    for (region, area, what) in [
+        (disc(2.0, (20.0, 0.0)), PI * 4.0, "disc"),
+        (square_at((20.0, 0.0), 1.5), 9.0, "square"),
+    ] {
+        let m = sweep_helix(
+            &region,
+            &leaning(alpha),
+            Point3::ORIGIN,
+            z(),
+            &helix(pitch, turns, &[]),
+            &doc(),
+        )
+        .unwrap();
+        tilted_owed(&m);
+        near(volume(&m.body), TAU * turns * area * flux, 1e-3, what);
+        checked(&m.body);
+    }
+}
+
+#[test]
+fn a_profile_beside_the_axis_sweeps_cylinders_along_it() {
+    // The plane x = 5, parallel to Z and off it: its x is world Y, its y world Z. A square
+    // 2 x 2 at y in [10, 12]: `t . n = (p - o) . (n x k) = -y`, so `V = Theta A 11`; its two
+    // sides along Z sweep cylinders of radius `sqrt(25 + y^2)`.
+    let plane = Frame::new(
+        Point3::new(5.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let m = sweep_helix(
+        &square_at((11.0, 0.0), 1.0),
+        &plane,
+        Point3::ORIGIN,
+        z(),
+        &helix(6.0, 1.25, &[]),
+        &doc(),
+    )
+    .unwrap();
+    tilted_owed(&m);
+    near(volume(&m.body), TAU * 1.25 * 4.0 * 11.0, 1e-3, "beside");
+    let mut radii: Vec<f64> = m
+        .body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some(c.radius().mm()),
+            _ => None,
+        })
+        .collect();
+    radii.sort_by(f64::total_cmp);
+    radii.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let want = [125.0_f64.sqrt(), 169.0_f64.sqrt()];
+    assert_eq!(radii.len(), 2, "{radii:?}");
+    for (g, w) in radii.iter().zip(want) {
+        assert!((g - w).abs() < 1e-9, "{g} vs {w}");
+    }
+    checked(&m.body);
+}
+
+#[test]
+fn a_tilted_screw_rises_its_pitch_a_turn() {
+    // Two whole turns: each corner of the leaning square ends where it began, risen twice the
+    // pitch along the axis (the closed form of the motion), within the resolution's approx.
+    let alpha = PI / 3.0;
+    let (pitch, turns) = (7.0, 2.0);
+    let plane = leaning(alpha);
+    let m = sweep_helix(
+        &square_at((20.0, 0.0), 1.5),
+        &plane,
+        Point3::ORIGIN,
+        z(),
+        &helix(pitch, turns, &[]),
+        &doc(),
+    )
+    .unwrap();
+    let approx = doc().resolution().approx().mm();
+    let pts: Vec<Point3> = m.body.vertices().map(scx_brep::Vertex::point).collect();
+    for (x, y) in [(18.5, -1.5), (21.5, -1.5), (21.5, 1.5), (18.5, 1.5)] {
+        let start = plane.origin() + *plane.x() * x + *plane.y() * y;
+        let end = start + z() * (pitch * turns);
+        for want in [start, end] {
+            let d = pts
+                .iter()
+                .map(|p| p.distance(want))
+                .fold(f64::MAX, f64::min);
+            assert!(d <= approx, "corner {want:?}: nearest vertex {d}");
+        }
+    }
+    checked(&m.body);
+}
+
+#[test]
+fn a_tilted_screw_is_refused_by_cause() {
+    let name = |plane: &Frame, r: &Region, o: Point3, h: Helix<'_>| {
+        fault(&sweep_helix(r, plane, o, z(), &h, &doc()).unwrap_err())
+    };
+    // The plane leans so that the motion runs along it: `t . n = -s x + lambda c` is zero at
+    // `x = lambda c / s`, inside the disc (lambda = 20 / tan(alpha) puts it at the centre).
+    let alpha = PI / 4.0;
+    let pitch = TAU * 20.0;
+    assert_eq!(
+        name(
+            &leaning(alpha),
+            &disc(2.0, (20.0, 0.0)),
+            Point3::ORIGIN,
+            helix(pitch, 0.5, &[])
+        ),
+        "along"
+    );
+    // Coils: the leaning square reaches along the axis, carried back to one half-plane, more
+    // than a pitch of 2.
+    assert_eq!(
+        name(
+            &leaning(alpha),
+            &square_at((20.0, 0.0), 1.5),
+            Point3::ORIGIN,
+            helix(2.0, 2.0, &[])
+        ),
+        "coils"
+    );
+    // A radial law moves a profile within its half-plane, which one across the helix has not.
+    let law = [(0.0, 0.0), (1.0, 2.0)];
+    assert_eq!(
+        name(
+            &xy(),
+            &disc(2.0, (20.0, 0.0)),
+            Point3::ORIGIN,
+            helix(8.0, 1.0, &law)
+        ),
+        "law_across"
+    );
+    // The axis through the profile: the disc in the plane z = 0 about Z through its centre.
+    assert_eq!(
+        name(
+            &xy(),
+            &disc(2.0, (20.0, 0.0)),
+            Point3::new(20.0, 0.0, 0.0),
+            helix(8.0, 1.0, &[])
+        ),
+        "around"
+    );
 }

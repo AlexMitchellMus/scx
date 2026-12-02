@@ -30,7 +30,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::Segment;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -176,11 +176,10 @@ fn seamed(
             Point2::new(s, t)
         }
     };
-    if [across.min(), across.max()]
-        .iter()
-        .any(|&s| is_pole(n, uv(around.min(), s), uv(around.max(), s), zone))
-    {
-        return Ok(None);
+    for s in [across.min(), across.max()] {
+        if is_pole(n, uv(around.min(), s), uv(around.max(), s), zone)? {
+            return Ok(None);
+        }
     }
     let other = if u_closed { ParamAxis::V } else { ParamAxis::U };
     let mut draft = Draft::new();
@@ -351,26 +350,17 @@ fn find(rep: &[usize], mut i: usize) -> usize {
     i
 }
 
-/// Whether the iso-line the segment `a` to `b` lies on is a point of the surface (a pole, as a
-/// sphere's or a cone's apex has): every control point of the iso-curve within `zone` of the
-/// first.
-fn is_pole(n: &NurbsSurface<3>, a: Point2, b: Point2, zone: f64) -> bool {
-    let (axis, t) = if a.y == b.y {
-        (ParamAxis::V, a.y)
+/// Whether the boundary segment `a` to `b` is collapsed: the iso-line it lies on, over the
+/// segment's own range, lies within `zone` of one point (a pole, as a sphere's or a cone's
+/// apex has), certified on the control points ([`NurbsSurface::collapsed`]).
+fn is_pole(n: &NurbsSurface<3>, a: Point2, b: Point2, zone: f64) -> Result<bool, MakeError> {
+    let (axis, range) = if a.y == b.y {
+        (ParamAxis::U, [a.x, b.x])
     } else {
-        (ParamAxis::U, a.x)
+        (ParamAxis::V, [a.y, b.y])
     };
-    let Ok(iso) = n.iso(axis, t) else {
-        return false;
-    };
-    let points = iso.points();
-    let Some(&first) = points.first() else {
-        return false;
-    };
-    points.iter().all(|&q| {
-        let d = [q[0] - first[0], q[1] - first[1], q[2] - first[2]];
-        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= zone
-    })
+    Ok(n.collapsed(axis, [a.x, a.y], zone, Some(range))
+        .map_err(SurfaceError::Nurbs)?)
 }
 
 fn build(
@@ -388,7 +378,10 @@ fn build(
     for segs in loops {
         // A pole is a side the surface collapses to a point: its two ends are one vertex and
         // the edge between them is collapsed.
-        let poles: Vec<bool> = segs.iter().map(|&[a, b]| is_pole(n, a, b, zone)).collect();
+        let poles = segs
+            .iter()
+            .map(|&[a, b]| is_pole(n, a, b, zone))
+            .collect::<Result<Vec<bool>, MakeError>>()?;
         let mut rep: Vec<usize> = (0..segs.len()).collect();
         for (i, _) in poles.iter().enumerate().filter(|&(_, &p)| p) {
             let (a, b) = (find(&rep, i), find(&rep, (i + 1) % segs.len()));
