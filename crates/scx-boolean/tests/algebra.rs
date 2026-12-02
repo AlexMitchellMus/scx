@@ -548,10 +548,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("loops", "partition", "sphere/abut"),
     ("loops", "partition", "sphereOnFace/sphere"),
     ("loops", "partition", "torus/flush"),
-    ("loosespan", "rigid-motion", "difference boxB/torus"),
-    ("loosespan", "rigid-motion", "difference torus/boxB"),
-    ("loosespan", "rigid-motion", "intersection boxB/torus"),
-    ("loosespan", "rigid-motion", "union boxB/torus"),
     ("tracegap", "distributivity", "boxC/cone/torus"),
     ("tracegap", "distributivity", "sphere/cone/torus"),
     ("uvundecided", "absorption-intersection", "boxB/torus"),
@@ -1537,12 +1533,6 @@ fn known_build() {
 #[ignore = "BO10b: Defect(Loops) when an operand is an earlier Boolean result (X op (X op Y)) with a cylinder, cone or sphere"]
 fn known_loops() {
     run_cause("loops");
-}
-
-#[test]
-#[ignore = "BO10b: Defect(LooseSpan) on a torus against a box moved (rigid motion)"]
-fn known_loosespan() {
-    run_cause("loosespan");
 }
 
 #[test]

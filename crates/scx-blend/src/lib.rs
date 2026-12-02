@@ -107,7 +107,8 @@ mod wedge;
 pub use chain::{Chain, Link, sides};
 pub use corner::{
     BlendOptions, ChamferCorner, ContinuityDemand, CornerError, CornerEvent, CornerRoute,
-    EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
+    EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind,
+    classify, setbacks,
 };
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};
@@ -118,7 +119,8 @@ pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
 pub use mixed::{
-    MixedEdges, MixedError, MixedPoint, MixedStep, MixedVertices, mixed_edges, mixed_vertices,
+    MixedEdges, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,
+    mixed_edges, mixed_vertices,
 };
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{

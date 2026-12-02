@@ -462,7 +462,7 @@ impl Plan {
 /// An edge not asked at a corner: smooth (its faces continue each other, or it is a seam of
 /// one face) or sharp with a convexity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Character {
+pub(crate) enum Character {
     Smooth,
     Sharp(Bend),
 }
@@ -1020,7 +1020,7 @@ pub(crate) fn convex(
 }
 
 /// The edge's convexity, or smooth.
-fn character(
+pub(crate) fn character(
     body: &Brep,
     e: EdgeId,
     size: f64,

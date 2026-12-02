@@ -1,0 +1,240 @@
+// Written for solidcorex. Apache-2.0.
+//! The swept turn (row `PT8b`, the pin's BL15 turn option): a 10 x 10 x 5 boss on a
+//! 40 x 30 x 10 plate, its base loop rounded at `r = 1`, each of the four turns swept round
+//! the boss's convex upright edge by a horn torus (`R = r`). With the round's section area
+//! `A = r^2 (1 - pi / 4)` and the mitre's corner `M = r^3 (5 / 6 - pi / 4)`, the body is
+//! `12500 + 40 A + 2 pi M` (each torus a quarter turn of the section about the edge, against
+//! the mitre's `8 M` for four), the pin's closed form. The pocket floor's concave rounds meet
+//! concave upright edges, where no ball passes: the swept turn is refused, naming the radius
+//! the edge must first be rounded at, and the mitre builds `11000 + 60 A - 8 M`; `Auto`
+//! sweeps the boss and mitres the pocket.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, InsertError, Size, SweptRefusal, TurnChoice, blend_with,
+};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Contacts, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn bx(lo: [f64; 3], size: [f64; 3]) -> Brep {
+    let doc = Document::default();
+    let [x, y, z] = lo;
+    let [a, b, c] = size;
+    let pts = [[x, y], [x + a, y], [x + a, y + b], [x, y + b]];
+    let segs = (0..4)
+        .map(|i| {
+            let (p, q) = (pts[i], pts[(i + 1) % 4]);
+            Segment::line(Point2::new(p[0], p[1]), Point2::new(q[0], q[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(z), mm(z + c)), &doc)
+        .unwrap()
+        .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, o, &mut cx).unwrap().body
+}
+
+fn boss() -> Brep {
+    op(
+        &bx([0.0; 3], [40.0, 30.0, 10.0]),
+        &bx([15.0, 10.0, 10.0], [10.0, 10.0, 5.0]),
+        BooleanOp::Union,
+    )
+}
+
+fn pocket() -> Brep {
+    op(
+        &bx([0.0; 3], [40.0, 30.0, 10.0]),
+        &bx([10.0, 10.0, 5.0], [20.0, 10.0, 6.0]),
+        BooleanOp::Subtract,
+    )
+}
+
+/// The edges of `body` whose middles are at the points `at`.
+fn edges_at(body: &Brep, at: &[[f64; 3]]) -> Vec<EdgeId> {
+    at.iter()
+        .map(|p| {
+            let p = Point3::new(p[0], p[1], p[2]);
+            body.edges()
+                .find(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        (curve.point(interval.mid()) - p).length() < 1e-9
+                    }
+                    EdgeShape::Collapsed => false,
+                })
+                .map(scx_brep::Edge::id)
+                .unwrap()
+        })
+        .collect()
+}
+
+const BASE: [[f64; 3]; 4] = [
+    [20.0, 10.0, 10.0],
+    [25.0, 15.0, 10.0],
+    [20.0, 20.0, 10.0],
+    [15.0, 15.0, 10.0],
+];
+const FLOOR: [[f64; 3]; 4] = [
+    [20.0, 10.0, 5.0],
+    [30.0, 15.0, 5.0],
+    [20.0, 20.0, 5.0],
+    [10.0, 15.0, 5.0],
+];
+
+fn round(edges: Vec<EdgeId>, r: f64) -> [BlendAsk; 1] {
+    [BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }]
+}
+
+fn run(body: &Brep, at: &[[f64; 3]], turn: TurnChoice) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = BlendOptions {
+        turn,
+        ..BlendOptions::default()
+    };
+    blend_with(body, &round(edges_at(body, at), 1.0), &opts, &mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn sound(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
+}
+
+fn rel(a: f64, b: f64) -> f64 {
+    (a - b).abs() / b.abs()
+}
+
+const A: f64 = 1.0 - PI / 4.0;
+const M: f64 = 5.0 / 6.0 - PI / 4.0;
+
+/// The horn tori of `b`, as `(R, r)`.
+fn tori(b: &Brep) -> Vec<(f64, f64)> {
+    b.faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Torus(t) => Some((t.major().mm(), t.minor().mm())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_boss_base_swept_is_four_horn_tori_and_the_closed_form() {
+    for turn in [TurnChoice::Swept, TurnChoice::Auto] {
+        let b = run(&boss(), &BASE, turn).unwrap().done.body;
+        sound(&b);
+        assert_eq!(b.faces().count(), 19, "{turn:?}");
+        assert_eq!(tori(&b), vec![(1.0, 1.0); 4], "{turn:?}");
+        let v = vol(&b);
+        assert!(
+            rel(v, 12500.0 + 40.0 * A + 2.0 * PI * M) < 1e-9,
+            "{turn:?}: {v}"
+        );
+    }
+    // the mitre stays the default
+    let b = run(&boss(), &BASE, TurnChoice::Mitre).unwrap().done.body;
+    assert_eq!(b.faces().count(), 15);
+    assert!(rel(vol(&b), 12500.0 + 40.0 * A + 8.0 * M) < 1e-9);
+}
+
+#[test]
+fn a_pocket_floor_swept_is_refused_naming_the_edge_radius() {
+    let p = pocket();
+    let e = run(&p, &FLOOR, TurnChoice::Swept).unwrap_err();
+    let InsertError::TurnRefused {
+        why: why @ SweptRefusal::NoRoom { concave: true, .. },
+        ..
+    } = &e
+    else {
+        panic!("{e:?}");
+    };
+    assert!(
+        why.to_string()
+            .contains("round that edge at a radius of at least 1 first"),
+        "{why}"
+    );
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
+    // Auto mitres where the swept turn is refused
+    let b = run(&p, &FLOOR, TurnChoice::Auto).unwrap().done.body;
+    sound(&b);
+    assert!(tori(&b).is_empty());
+    assert!(rel(vol(&b), 11000.0 + 60.0 * A - 8.0 * M) < 1e-9);
+}
+
+#[test]
+fn unequal_rounds_swept_are_not_built_yet() {
+    let b = boss();
+    let es = edges_at(&b, &BASE);
+    let asks: Vec<BlendAsk> = es
+        .iter()
+        .zip([1.0, 1.5, 1.0, 1.5])
+        .map(|(&e, r)| round(vec![e], r).into_iter().next().unwrap())
+        .collect();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = BlendOptions {
+        turn: TurnChoice::Swept,
+        ..BlendOptions::default()
+    };
+    let e = blend_with(&b, &asks, &opts, &mut cx).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            InsertError::TurnRefused {
+                why: SweptRefusal::NotEqualConstant,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(e.row(), Some("PT8b"));
+}

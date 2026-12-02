@@ -1,0 +1,446 @@
+// Written for solidcorex. Apache-2.0.
+//! Separate ends (row `PT36`, the pin's `blend_corner::separate_ends` and its `post_foot`
+//! tests, ported as truths): a 10 x 10 post on a 50 x 50 x 4 plate, a 5 x 5 opening through
+//! the plate whose corner touches the post's at (10, 10, 4), both foot edges blended. Each
+//! blend ends on its own cap ([`scx_blend::TurnKind::Apart`]), so the body is the plate and
+//! post with the section along the two 10-long foot edges: `s² (1 - pi/4)` for a round of
+//! radius `s`, `s²/2` for a chamfer of distance `s`.
+//!
+//! - built at 2 (round) and 5 (chamfer), in both orders;
+//! - asked 6, refused naming 5 (the rim's length), and built at 5;
+//! - a boss on the floor across the sweep (at x = 10.5): built at 0.25, refused without a fit
+//!   from 4.75 up (5 would not build either); a boss away from it does not change the answers;
+//! - two posts with openings, one rim 3 long: asked 6, refused naming 3 at the short rim's
+//!   edge, and built at 3; with equal openings both corners build in one call;
+//! - with no opening the turn is the ordinary mitre: `13000 + arms + mitre`, the mitre's
+//!   volume the integral of the square of the section's width over the height.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::Contacts;
+use scx_curve::Line;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made;
+
+const QUARTER: f64 = 1.0 - std::f64::consts::FRAC_PI_4;
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Round,
+    Chamfer,
+}
+
+impl Kind {
+    fn ask(self, edges: &[EdgeId], s: f64) -> BlendAsk {
+        let l = Length::from_mm(s);
+        let (size, section) = match self {
+            Self::Round => (Size::Radius(l), Section::Circle),
+            Self::Chamfer => (Size::Chamfer(Chamfer::Equal(l)), Section::Chord),
+        };
+        BlendAsk {
+            edges: edges.to_vec(),
+            size,
+            section,
+        }
+    }
+
+    /// The section's area at size `s`.
+    fn area(self, s: f64) -> f64 {
+        match self {
+            Self::Round => QUARTER * s * s,
+            Self::Chamfer => s * s / 2.0,
+        }
+    }
+}
+
+fn moved_block(lo: [f64; 3], size: [f64; 3]) -> Brep {
+    let frame = Frame::new(
+        Point3::new(lo[0], lo[1], lo[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::block(&frame, size.map(Length::from_mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, op, &mut cx).unwrap().body
+}
+
+/// The pin's `post_foot`: the plate and post, with the opening at the post's corner.
+fn post_foot(opening: bool) -> Brep {
+    let plate = moved_block([0.0; 3], [50.0, 50.0, 4.0]);
+    let post = moved_block([0.0, 0.0, 4.0], [10.0, 10.0, 30.0]);
+    let joined = combine(&plate, &post, BooleanOp::Union);
+    if opening {
+        let cut = moved_block([10.0, 10.0, -1.0], [5.0, 5.0, 6.0]);
+        combine(&joined, &cut, BooleanOp::Subtract)
+    } else {
+        joined
+    }
+}
+
+fn edge_at(body: &Brep, q: [f64; 3]) -> EdgeId {
+    let q = Point3::new(q[0], q[1], q[2]);
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (curve.point(interval.mid()) - q).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-6, "no edge at {q:?}");
+    best.1.unwrap()
+}
+
+/// The line edge whose segment holds `q`.
+fn edge_through(body: &Brep, q: [f64; 3]) -> EdgeId {
+    let q = Point3::new(q[0], q[1], q[2]);
+    let found: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| {
+            let (Some(a), Some(z)) = (body.vertex(e.ends()[0]), body.vertex(e.ends()[1])) else {
+                return false;
+            };
+            let (a, z) = (a.point(), z.point());
+            let (d, p) = (z - a, q - a);
+            let t = p.dot(d) / d.dot(d);
+            (0.0..=1.0).contains(&t) && (p - d * t).length() < 1e-9
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(found.len(), 1, "edges through {q:?}: {found:?}");
+    found[0]
+}
+
+fn foot_edges(b: &Brep) -> [EdgeId; 2] {
+    [edge_at(b, [10.0, 5.0, 4.0]), edge_at(b, [5.0, 10.0, 4.0])]
+}
+
+/// The body built, checked against the contract and for crossing faces, or the refusal.
+fn run(b: &Brep, asks: &[BlendAsk]) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(1_000_000_000);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = scx_blend::blend(b, asks, &mut cx)?.done.body;
+    scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
+    let f = scx_check::faces_cross(&out, &mut cx).unwrap();
+    assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+    Ok(out)
+}
+
+fn vol(b: &Brep) -> f64 {
+    let acc = RelAccuracy::new(1e-10).unwrap();
+    volume(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn assert_vol(b: &Brep, want: f64, what: &str) {
+    let got = vol(b);
+    assert!((got - want).abs() <= 1e-9 * want, "{what}: {got} != {want}");
+}
+
+fn too_large(e: &InsertError) -> (EdgeId, f64) {
+    assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+    match e {
+        InsertError::TooLarge { edge, fits } => (*edge, *fits),
+        other => panic!("{other}"),
+    }
+}
+
+fn has_vertex(b: &Brep, q: [f64; 3]) -> bool {
+    let q = Point3::new(q[0], q[1], q[2]);
+    b.vertices().any(|v| (v.point() - q).length() < 1e-9)
+}
+
+const BASE: f64 = 50.0 * 50.0 * 4.0 + 10.0 * 10.0 * 30.0 - 5.0 * 5.0 * 4.0;
+
+#[test]
+fn foot_blends_stop_at_a_through_cut_corner() {
+    for (kind, s) in [(Kind::Round, 2.0), (Kind::Chamfer, 5.0)] {
+        for reverse in [false, true] {
+            let b = post_foot(true);
+            let mut es = foot_edges(&b);
+            if reverse {
+                es.reverse();
+            }
+            let built = run(&b, &[kind.ask(&es, s)]).unwrap();
+            assert_vol(&built, BASE + 20.0 * kind.area(s), &format!("{kind:?}"));
+            // both ends meet the post's upright at the height of the size; the opening's
+            // upright below the plate's top and the post's above stay apart
+            assert!(has_vertex(&built, [10.0, 10.0, 4.0 + s]), "{kind:?}");
+            assert_ne!(
+                edge_through(&built, [10.0, 10.0, 2.0]),
+                edge_through(&built, [10.0, 10.0, 5.0 + s])
+            );
+        }
+    }
+}
+
+#[test]
+fn foot_blends_past_the_rim_name_its_length_and_build_at_it() {
+    for kind in [Kind::Round, Kind::Chamfer] {
+        let b = post_foot(true);
+        let es = foot_edges(&b);
+        let err = run(&b, &[kind.ask(&es, 6.0)]).unwrap_err();
+        let (edge, fits) = too_large(&err);
+        assert!(es.contains(&edge), "{kind:?}: {edge:?}");
+        assert!((fits - 5.0).abs() <= 1e-9, "{kind:?}: {fits}");
+        let built = run(&b, &[kind.ask(&es, fits)]).unwrap();
+        assert_vol(
+            &built,
+            12_900.0 + 20.0 * kind.area(5.0),
+            &format!("{kind:?}"),
+        );
+    }
+}
+
+#[test]
+fn foot_blends_name_no_fit_past_a_boss_across_the_sweep() {
+    for kind in [Kind::Round, Kind::Chamfer] {
+        for (at, across) in [([10.5, 4.0, 4.0], true), ([20.0, 20.0, 4.0], false)] {
+            let boss = moved_block(at, [1.0, 2.0, 2.0]);
+            let b = combine(&post_foot(true), &boss, BooleanOp::Union);
+            let es = foot_edges(&b);
+            for asked in [0.25, 4.75, 5.0, 6.0] {
+                let what = format!("{kind:?} boss at {at:?}, {asked}");
+                let got = run(&b, &[kind.ask(&es, asked)]);
+                if across && asked >= 4.75 {
+                    // the section reaches the boss (the round's arc over its top; the
+                    // chamfer's wedge holds it whole, which the caps alone do not see):
+                    // refused, and past the rim no fit is named through it (the pin's
+                    // corridor)
+                    let e = got.expect_err(&what);
+                    assert!(!matches!(e, InsertError::TooLarge { .. }), "{what}: {e}");
+                } else if asked == 6.0 {
+                    let (_, fits) = too_large(&got.expect_err(&what));
+                    assert!((fits - 5.0).abs() <= 1e-9, "{what}: {fits}");
+                } else {
+                    // the boss stays apart from the two strips and adds its 4 mm³
+                    let built = got.unwrap();
+                    assert_vol(&built, 12_904.0 + 20.0 * kind.area(asked), &what);
+                }
+            }
+        }
+    }
+}
+
+/// Two posts, each with an opening at its corner: the second's rim is `rim` long.
+fn two_posts(rim: f64) -> (Brep, [EdgeId; 4]) {
+    let post = moved_block([40.0, 0.0, 4.0], [10.0, 10.0, 30.0]);
+    let cut = moved_block([40.0 - rim, 10.0, -1.0], [rim, 5.0, 6.0]);
+    let joined = combine(&post_foot(true), &post, BooleanOp::Union);
+    let b = combine(&joined, &cut, BooleanOp::Subtract);
+    let es = [
+        [10.0, 5.0, 4.0],
+        [40.0, 5.0, 4.0],
+        [5.0, 10.0, 4.0],
+        [45.0, 10.0, 4.0],
+    ]
+    .map(|q| edge_at(&b, q));
+    (b, es)
+}
+
+#[test]
+fn foot_blends_name_the_shortest_rim_across_two_corners() {
+    for kind in [Kind::Round, Kind::Chamfer] {
+        let (b, es) = two_posts(3.0);
+        let err = run(&b, &[kind.ask(&es, 6.0)]).unwrap_err();
+        let (edge, fits) = too_large(&err);
+        assert_eq!(edge, es[1], "{kind:?}");
+        assert!((fits - 3.0).abs() <= 1e-9, "{kind:?}: {fits}");
+        let built = run(&b, &[kind.ask(&es, fits)]).unwrap();
+        assert_vol(
+            &built,
+            15_840.0 + 40.0 * kind.area(3.0),
+            &format!("{kind:?}"),
+        );
+    }
+}
+
+#[test]
+fn foot_blends_stop_at_two_corners_in_one_call() {
+    for (kind, s) in [(Kind::Round, 2.0), (Kind::Chamfer, 5.0)] {
+        let (b, es) = two_posts(5.0);
+        let built = run(&b, &[kind.ask(&es, s)]).unwrap();
+        let base = 50.0 * 50.0 * 4.0 + 2.0 * (10.0 * 10.0 * 30.0 - 5.0 * 5.0 * 4.0);
+        assert_vol(&built, base + 40.0 * kind.area(s), &format!("{kind:?}"));
+        for x in [10.0, 40.0] {
+            assert!(has_vertex(&built, [x, 10.0, 4.0 + s]), "{kind:?} at {x}");
+        }
+    }
+}
+
+#[test]
+fn foot_blends_keep_the_mitre_without_an_opening() {
+    // size 1: the arms add 20 sections; the mitre adds the integral over z in [0, 1] of the
+    // section's width squared, (1 - z)² for the chamfer and (1 - sqrt(1 - (1 - z)²))² for the
+    // round
+    for (kind, mitre) in [
+        (Kind::Chamfer, 1.0 / 3.0),
+        (Kind::Round, 5.0 / 3.0 - std::f64::consts::FRAC_PI_2),
+    ] {
+        let b = post_foot(false);
+        let built = run(&b, &[kind.ask(&foot_edges(&b), 1.0)]).unwrap();
+        assert_vol(
+            &built,
+            13_000.0 + 20.0 * kind.area(1.0) + mitre,
+            &format!("{kind:?}"),
+        );
+    }
+}
+
+fn cx_run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+/// The opening's wall under the rim: the plane `y = 10` face holding `(12.5, 10, 2)`.
+fn rim_wall(b: &Brep) -> scx_brep::FaceId {
+    b.faces()
+        .find(|f| {
+            f.bounding_box().is_some_and(|x| {
+                x.contains_point(Point3::new(12.5, 10.0, 2.0), 1e-9) && x.y_length() < 1e-3
+            })
+        })
+        .unwrap()
+        .id()
+}
+
+#[test]
+fn foot_blends_name_no_fit_at_a_rim_that_runs_on() {
+    // a line x = 13 imprinted on the opening's wall under the rim cuts the opening's rim at (13, 10, 4): the rim
+    // beside the round now ends there, and the next edge runs on along the same line to
+    // the opening's corner at x = 15. The vertex is no bound on the room (the pin's
+    // `support_stops`), so asked 6 no fit is named at 3
+    let b = post_foot(true);
+    let line = Line::new(Point3::new(13.0, 10.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let cut = scx_boolean::Cut::whole(scx_curve::Curve::Line(line));
+    let b = cx_run(|cx| scx_boolean::imprint_curves(&b, rim_wall(&b), &[cut], cx))
+        .unwrap()
+        .done
+        .body;
+    assert!(has_vertex(&b, [13.0, 10.0, 4.0]));
+    let es = foot_edges(&b);
+    for kind in [Kind::Round, Kind::Chamfer] {
+        if let Err(InsertError::TooLarge { fits, .. }) = run(&b, &[kind.ask(&es, 6.0)]) {
+            assert!((fits - 3.0).abs() > 1e-6, "{kind:?}: named {fits}");
+        }
+    }
+}
+
+/// An upright cylinder of radius `r` on the floor from z = 4 to 6, centred on `(x, y)`.
+fn upright_cylinder(x: f64, y: f64, r: f64) -> Brep {
+    let frame = Frame::new(
+        Point3::new(x, y, 4.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::cylinder(
+        &frame,
+        Length::from_mm(r),
+        Length::from_mm(2.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+#[test]
+fn foot_blends_name_no_fit_past_a_cylinder_boss_across_the_sweep() {
+    // an upright cylinder boss of radius 0.5 at (11, 5) on the floor: inside the sweep of
+    // the round along x = 10 from size 1.5 up (its near side at x = 10.5, its top at z =
+    // 6). Its wall and its cap (a plane bounded by a circle) are curved-bounded faces the
+    // pin leaves unproven; here they are proved inside the sweep, so the corner refuses
+    // and no fit is named through it, as for the block boss. At 0.25 it is proved off the
+    // sweep and the body is the plate, post and boss with the two strips
+    let boss = upright_cylinder(11.0, 5.0, 0.5);
+    let b = combine(&post_foot(true), &boss, BooleanOp::Union);
+    let es = foot_edges(&b);
+    let pi = std::f64::consts::PI;
+    for kind in [Kind::Round, Kind::Chamfer] {
+        for asked in [0.25, 4.75, 6.0] {
+            let what = format!("{kind:?} {asked}");
+            let got = run(&b, &[kind.ask(&es, asked)]);
+            if asked > 1.0 {
+                let e = got.expect_err(&what);
+                assert!(!matches!(e, InsertError::TooLarge { .. }), "{what}: {e}");
+            } else {
+                let built = got.unwrap();
+                assert_vol(&built, 12_900.0 + pi * 0.5 + 20.0 * kind.area(asked), &what);
+            }
+        }
+    }
+}
+
+#[test]
+fn foot_blends_build_beside_a_curved_face_their_box_test_cannot_clear() {
+    // a horizontal cylinder of radius 1 along y over 2..8, its axis at x = 12.8, z = 6.8,
+    // held on a block x in [12.5, 13.1], z in [4, 6.8] under it. The cylinder's box reaches
+    // into the sweep of size 2 (x in [10, 12], z in [4, 6]) past its corner at (12, 6), but
+    // the circle passes the corner at 0.8 sqrt(2) > 1 from its axis: its cells prove it off
+    // the sweep and both foot blends build. The block takes the circle's strip |x| <= 0.3
+    // below the axis: a sqrt(1 - a^2) + asin(a) per unit length, a = 0.3
+    let frame = Frame::new(
+        Point3::new(12.8, 2.0, 6.8),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cyl = made::cylinder(
+        &frame,
+        Length::from_mm(1.0),
+        Length::from_mm(6.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let block = moved_block([12.5, 2.0, 4.0], [0.6, 6.0, 2.8]);
+    let held = combine(&cyl, &block, BooleanOp::Union);
+    let b = combine(&post_foot(true), &held, BooleanOp::Union);
+    let es = foot_edges(&b);
+    let a: f64 = 0.3;
+    let overlap = 6.0 * (a * (1.0 - a * a).sqrt() + scx_num::fmath::asin(a));
+    let extra = 6.0 * std::f64::consts::PI + 0.6 * 6.0 * 2.8 - overlap;
+    for kind in [Kind::Round, Kind::Chamfer] {
+        let built = run(&b, &[kind.ask(&es, 2.0)]).unwrap();
+        assert_vol(
+            &built,
+            12_900.0 + extra + 20.0 * kind.area(2.0),
+            &format!("{kind:?}"),
+        );
+    }
+}

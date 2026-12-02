@@ -339,11 +339,25 @@ pub enum Owed {
     /// rotation-minimising frame, and of the skin's distance from the swept surface between
     /// the stations.
     PathSkin,
+    /// A surface's closure, periodicity and continuity across its own knot lines (row `PT70`,
+    /// the pin's `surface::surface` `base_is_closed`, `is_periodic` and
+    /// `calculate_continuities`, `scx_nurbs_surface::closure`): read at six iso lines across
+    /// the seam and up to five across each knot line, so a gap or crease between them is not
+    /// seen. Owed: a certified bound on the gap and the normal angle across the whole seam or
+    /// knot line.
+    SurfaceClosure,
+    /// A rib of a 3x2 mixed-convexity corner on a torus or another surface whose section
+    /// by the corner's plane has no closed form (row `PT11e`, the pin's
+    /// `blend::fillet_corner::topology::mixed_3x2::make_3x2_mixed_corner_topology`): the
+    /// blend's cut by the plane through the unblended edge and the rails' crossing is
+    /// marched between its two end feet, as the pin's rib is. Owed: a bound of the marched
+    /// curve's distance from the true section between its stations.
+    ThreeTwoRib,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -369,6 +383,8 @@ impl Owed {
         Self::HelixTilt,
         Self::BoundaryContinuity,
         Self::PathSkin,
+        Self::SurfaceClosure,
+        Self::ThreeTwoRib,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -400,6 +416,8 @@ impl Owed {
             Self::HelixTilt => "HelixTilt",
             Self::BoundaryContinuity => "BoundaryContinuity",
             Self::PathSkin => "PathSkin",
+            Self::SurfaceClosure => "SurfaceClosure",
+            Self::ThreeTwoRib => "ThreeTwoRib",
         }
     }
 
@@ -440,6 +458,8 @@ impl Owed {
             Self::PathSkin => {
                 "nurbs::srf_adv::create_sweep_scale (kernel point_path::sweep_point_path_with)"
             }
+            Self::SurfaceClosure => "surface::surface::base_is_closed",
+            Self::ThreeTwoRib => "blend::fillet_corner::topology::mixed_3x2",
         }
     }
 }

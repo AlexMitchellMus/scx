@@ -47,7 +47,8 @@ use serde_json::Value as Json;
 use super::pin_record::tree;
 use super::sampled;
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, edge_faces_along,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, TurnChoice,
+    edge_faces_along,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
@@ -87,7 +88,16 @@ const HANGS: [(&str, &str); 0] = [];
 /// Built calls that break the contract or miss their truth today, each a named defect
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
-const KNOWN: [(&str, &str); 0] = [];
+///
+/// `cov-fillet-g2-oblique-three-edge-corner#3` (row `BL7n-a`): a Sampled build with no
+/// truth, judged against a pin volume the case itself records as wrong. Its engine error
+/// says the pin gives every edge the first edge's equal-area weight, and its edges meet at
+/// 105 and 93.8 deg, while scx proves the weight per section. scx encloses 4725.954, the pin
+/// 4731.954. It stays here until the case has a truth or a ruling on the pin's volume.
+const KNOWN: [(&str, &str); 1] = [(
+    "cov-fillet-g2-oblique-three-edge-corner#3",
+    "pin volume off by its own record (first edge's weight for every edge); no truth yet",
+)];
 const OPS: [&str; 5] = [
     "blend_dropping",
     "chamfer_sides",
@@ -456,12 +466,20 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
     let kind = p["kind"].as_str().unwrap_or("");
     match c.op.as_str() {
         "blend_dropping" => {
-            match p["turn"].as_str() {
-                None | Some("mitre" | "auto") => {}
-                Some(t) => return Err(Land::Unsupported(format!("BL15: turn {t}"))),
-            }
+            let turn = match p["turn"].as_str() {
+                None | Some("mitre") => TurnChoice::Mitre,
+                Some("swept") => TurnChoice::Swept,
+                Some("auto") => TurnChoice::Auto,
+                Some(t) => return Err(input(&format!("turn {t}"))),
+            };
             let sizes = numbers(&p["sizes"]).ok_or_else(|| input("sizes"))?;
-            Ok((grouped(kind, &sizes)?, BlendOptions::default()))
+            Ok((
+                grouped(kind, &sizes)?,
+                BlendOptions {
+                    turn,
+                    ..BlendOptions::default()
+                },
+            ))
         }
         "blend_setback" | "blend_setback_open" => {
             let sizes = numbers(&p["sizes"]).ok_or_else(|| input("sizes"))?;
@@ -608,6 +626,10 @@ fn scx_volume(b: &Brep) -> Result<f64, String> {
 
 fn landed(e: &InsertError) -> Land {
     use scx_blend::PlanError;
+    // a two-end-face pass's refusal (row BL14h) lands as its own cause
+    if let InsertError::EndFaces { cause, .. } = e {
+        return landed(cause);
+    }
     let detail = match e {
         InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
             format!(" {} ({cause})", cause.name())

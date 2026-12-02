@@ -10,8 +10,10 @@ use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
-use super::{Flaw, Health};
-use crate::procedural::{Definition, Extrusion, Generator, Procedural, Revolution};
+use super::crossing::self_crossing;
+use super::{Flaw, Health, NET_TOL, base_health, net_points, nurbs_health};
+use crate::Surface;
+use crate::procedural::{Definition, Extrusion, Generator, Offset, Procedural, Revolution};
 
 /// The pin's section tolerance of a curve of the default zone, its zone twice (test 15's
 /// `IsDegenerate`).
@@ -32,7 +34,14 @@ pub fn procedural_health(p: &Procedural) -> Health {
     let flaws = match p.definition() {
         Definition::Revolution(r) => revolution(r).into_iter().collect(),
         Definition::Extrusion(e) => extrusion(e).into_iter().collect(),
-        _ => Vec::new(),
+        Definition::Offset(o) => offset(o),
+        Definition::InVolume(v) => match v.base() {
+            Surface::Nurbs(n) => nurbs_health(n).flaws,
+            Surface::Procedural(p) => procedural_health(p).flaws,
+            _ => Vec::new(),
+        },
+        Definition::Blend(b) => nurbs_health(b.net()).flaws,
+        Definition::Sweep(_) | Definition::DraftWall(_) => Vec::new(),
     };
     Health {
         flaws,
@@ -53,6 +62,19 @@ fn revolution(r: &Revolution) -> Option<Flaw> {
             .is_none_or(|h| h.max_length() <= XSECT),
     };
     small.then_some(Flaw::DegenerateGenerator)
+}
+
+/// `SmOffsetSurface::AssertValid`: the base surface tests on the offset (its net), then
+/// test 2, whether it crosses itself ([`Flaw::SelfIntersecting`]). Two pieces of the net
+/// within twice its bound of each other may be the same piece of the offset, so only pieces
+/// farther apart are cleared by distance.
+fn offset(o: &Offset) -> Vec<Flaw> {
+    let s = o.net();
+    let mut flaws = Vec::new();
+    if base_health(s, &net_points(s), &mut flaws) {
+        flaws.extend(self_crossing(s, 2.0 * o.bound(), NET_TOL));
+    }
+    flaws
 }
 
 fn tangent(n: &NurbsCurve<3>, t: f64, side: Approach) -> Option<Vec3> {
@@ -139,8 +161,17 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
     use super::{Flaw, procedural_health, tangent};
-    use crate::procedural::{Extrusion, Procedural, Revolution};
+    use crate::Surface;
+    use crate::procedural::{Extrusion, InVolume, Offset, Procedural, Revolution};
+    use crate::volume_map::{Bend, VolumeMap};
 
     fn quadratic(pts: [[f64; 3]; 3]) -> Arc<NurbsCurve<3>> {
         let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
@@ -180,5 +211,130 @@ mod tests {
         let fair = quadratic([[1.0, 0.0, 0.0], [1.5, 0.0, 0.5], [1.0, 0.0, 1.0]]);
         let r = Revolution::new(&Curve::Nurbs(fair), unit(), Point3::ORIGIN, Vec3::Z).unwrap();
         assert!(procedural_health(&Procedural::new(r).unwrap()).is_healthy());
+    }
+
+    /// The extrusion along z, from 0 to 1, of the clamped cubic through the plane points
+    /// `profile`, as a NURBS surface (U along the profile).
+    fn extruded(profile: &[[f64; 2]]) -> Surface {
+        let n = profile.len();
+        #[allow(clippy::cast_precision_loss)]
+        let interior = (1..n - 3).map(|k| k as f64 / (n - 3) as f64);
+        let mut knots = vec![0.0; 4];
+        knots.extend(interior);
+        knots.extend([1.0; 4]);
+        let u = KnotVector::new(3, knots).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = profile
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let net = Net::new(n, 2, points).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    fn offset(base: &Surface, d: f64) -> Offset {
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let mut budget = Budget::new(50_000_000);
+        Offset::new(
+            base.clone(),
+            Length::from_mm(d),
+            over,
+            1e-3,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// A keyhole: two straight arms 0.8 apart (`x = -0.4` and `x = 0.4` from `y = 3` down
+    /// to `y = 2`) joined below by a round bulb 4 wide, every bend of radius well above 0.6.
+    const KEYHOLE: [[f64; 2]; 8] = [
+        [-0.4, 3.0],
+        [-0.4, 2.0],
+        [-2.0, 1.0],
+        [-2.0, -1.0],
+        [2.0, -1.0],
+        [2.0, 1.0],
+        [0.4, 2.0],
+        [0.4, 3.0],
+    ];
+
+    /// The offset by `0.6` toward the middle (the sign that moves the left arm to `+x`).
+    fn inward(base: &Surface) -> f64 {
+        let probe = offset(base, 0.6);
+        let at = Point2::new(0.0, 0.5);
+        let moved = Procedural::new(probe).unwrap().point(at).x - base.point(at).x;
+        if moved > 0.0 { 0.6 } else { -0.6 }
+    }
+
+    #[test]
+    fn offset_whose_arms_cross_is_flagged() {
+        // inward, each arm moves 0.6 toward the other across a gap of 0.8: the two offset
+        // arms pass through each other, though no bend folds (the offset is made)
+        let base = extruded(&KEYHOLE);
+        let d = inward(&base);
+        let o = offset(&base, d);
+        let p = Procedural::new(o).unwrap();
+        let flaws = procedural_health(&p).flaws;
+        let [Flaw::SelfIntersecting { at: [a, b] }] = flaws[..] else {
+            panic!("{flaws:?}");
+        };
+        // the two parameters meet by the definition, on different arms
+        let (pa, pb) = (
+            p.point(Point2::new(a[0], a[1])),
+            p.point(Point2::new(b[0], b[1])),
+        );
+        assert!(pa.distance(pb) < 1e-2, "{pa:?} {pb:?}");
+        let (xa, xb) = (
+            base.point(Point2::new(a[0], a[1])).x,
+            base.point(Point2::new(b[0], b[1])).x,
+        );
+        assert!(xa * xb < 0.0, "{xa} {xb}");
+        // outward, the arms move apart: no crossing
+        let p = Procedural::new(offset(&base, -d)).unwrap();
+        let h = procedural_health(&p);
+        assert!(h.is_healthy(), "{h:?}");
+    }
+
+    #[test]
+    fn closed_offset_is_healthy_across_its_seam() {
+        // a rounded square loop, closed with matching tangents at its seam, offset outward
+        // and inward by 0.3: its pieces either side of the seam meet but do not cross
+        let loop_ = [
+            [2.0, 0.0],
+            [2.0, 2.0],
+            [-2.0, 2.0],
+            [-2.0, -2.0],
+            [2.0, -2.0],
+            [2.0, 0.0],
+        ];
+        let base = extruded(&loop_);
+        for d in [0.3, -0.3] {
+            let p = Procedural::new(offset(&base, d)).unwrap();
+            let h = procedural_health(&p);
+            assert!(h.is_healthy(), "{d}: {h:?}");
+        }
+    }
+
+    #[test]
+    fn surface_in_volume_carries_its_base_flaws() {
+        // the pin's test 0: a surface in a volume checks the surface it carries
+        let g = quadratic([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 2.0]]);
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let map = VolumeMap::Bend(Bend::new(frame, Length::from_mm(20.0)).unwrap());
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let carried = |along| {
+            let e = Extrusion::new(&Curve::Nurbs(Arc::clone(&g)), unit(), along, unit()).unwrap();
+            let base = Surface::Procedural(Arc::new(Procedural::new(e).unwrap()));
+            let mut budget = Budget::new(50_000_000);
+            let v = InVolume::new(base, map.clone(), over, 1e-3, &mut budget, &Stop::new());
+            procedural_health(&Procedural::new(v.unwrap()).unwrap()).flaws
+        };
+        let flaws = carried(Vec3::Z);
+        assert!(
+            matches!(flaws[..], [Flaw::TangentAlong { .. }]),
+            "{flaws:?}"
+        );
+        assert_eq!(carried(Vec3::Y), vec![]);
     }
 }
