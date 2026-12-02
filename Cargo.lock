@@ -394,15 +394,24 @@ dependencies = [
 name = "scx-features"
 version = "0.1.0"
 dependencies = [
+ "scx-blend",
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-local",
  "scx-make",
  "scx-mass",
+ "scx-mesh",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-offset",
  "scx-planar",
  "scx-record",
+ "scx-repair",
+ "scx-stitch",
  "scx-surface",
  "scx-teeth",
  "scx-testkit",
@@ -438,6 +447,19 @@ dependencies = [
  "scx-ssi",
  "scx-surface",
  "scx-testkit",
+]
+
+[[package]]
+name = "scx-iges"
+version = "0.1.0"
+dependencies = [
+ "scx-brep",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-p21",
+ "scx-planar",
+ "scx-step",
 ]
 
 [[package]]
@@ -667,11 +689,13 @@ dependencies = [
  "scx-hlr",
  "scx-make",
  "scx-mass",
+ "scx-mesh",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-p21",
  "scx-planar",
+ "scx-repair",
  "scx-stitch",
  "scx-surface",
  "scx-testkit",

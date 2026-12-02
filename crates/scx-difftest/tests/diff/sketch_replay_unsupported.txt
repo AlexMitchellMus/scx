@@ -77,25 +77,19 @@ periodic.rs::periodic_c2_unequal_chords_and_legacy_natural_are_distinct|skipped-
 periodic.rs::periodic_link_projection_keeps_mode_and_break_geometry|unsupported|curve kind missing: Spline
 periodic.rs::periodic_rejects_two_samples_and_hostile_geometry|unsupported|feature missing: spline curves
 periodic.rs::periodic_solver_closes_shared_roles_and_refuses_immutable_or_collapsed_nodes|unsupported|curve kind missing: Spline
-profiles.rs::a_line_crossing_a_spline_at_a_shallow_angle_keeps_the_exact_curve|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
 profiles.rs::a_lobe_of_no_area_is_left_out_and_a_loop_with_no_revisited_node_keeps_all|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
 profiles.rs::a_loops_weight_counts_the_alternates_of_its_pieces|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::a_spline_crossing_a_circle_keeps_its_exact_curve_to_the_crossings|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve|unsupported|curve kind missing: Ellipse (find_profiles refuses ellipse arcs by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::cubic_boundaries_with_the_same_ends_keep_their_distinct_regions|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::duplicate_cubic_outlines_keep_the_profile_and_source_curves|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::exact_between_ends_a_conic_part_at_its_given_point|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop|unsupported|harness: picks the region by a point inside it among slivers between the copies; find_profiles takes cubics since PT26b
+profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region|unsupported|curve kind missing: periodic fit spline (the pin's exact_pieces and polyline samples place the bulge); find_profiles takes cubics since PT26b
+profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve|unsupported|curve kind missing: Ellipse in the harness (find_profiles takes ellipse arcs since PT26b, but a touch within the chords' sagitta is judged by the chords: PT26b Open)
+profiles.rs::exact_between_ends_a_conic_part_at_its_given_point|skipped-D|pin internals (exact_between, a private helper, on the pin's rational conic Seg2 kind); no solve
 profiles.rs::grid_cells_refuse_infinite_and_huge_boxes|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::moving_a_duplicate_cubic_outline_updates_cached_profiles|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
 profiles.rs::outline_and_hull_box_answer_as_the_polylines|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::profile_at_point_from_the_sampled_loops_matches_the_regions|unsupported|feature missing: text outlines (scx-sketch has no text curves)
 profiles.rs::profile_limit_holds_per_island_and_says_when_it_cuts_the_search_short|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::profiles_found_island_by_island_match_one_whole_search|unsupported|feature missing: text outlines (scx-sketch has no text curves)
 profiles.rs::profiles_from_the_island_cache_follow_a_moved_point|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers|unsupported|curve kind missing: Ellipse (find_profiles refuses ellipse arcs by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers|unsupported|curve kind missing: Ellipse in the harness (find_profiles takes ellipse arcs since PT26b, but a touch within the chords' sagitta is judged by the chords: PT26b Open)
 profiles.rs::whole_boundary_coverage_requires_every_piece_once_in_one_direction|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_records_holes_but_refuses_intersection_fragments|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_refuses_globally_truncated_graph_context|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
@@ -139,10 +133,7 @@ tests.rs::a_loose_spline_tangent_to_an_arc_at_a_corner_leaves_the_loop_whole|uns
 tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_corner_mirrors|unsupported|feature missing: sketch fillets and patterns (curves rebuilt from their corners)
 tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Arc
 tests.rs::a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Arc
-tests.rs::a_pierce_constraint_holds_its_point_where_the_other_sketches_curve_crosses_this_plane|unsupported|constraint kind missing: Pierce
-tests.rs::a_pierce_constraint_remaps_its_point|unsupported|constraint kind missing: Pierce
-tests.rs::a_pierce_constraint_whose_curve_never_crosses_the_plane_is_refused|unsupported|constraint kind missing: Pierce
-tests.rs::a_pierced_point_follows_the_curve_of_the_other_sketch|unsupported|constraint kind missing: Pierce
+tests.rs::a_pierce_constraint_remaps_its_point|skipped-D|pin internals (ConstraintKind::remap, the document model's renumbering); no solve
 tests.rs::a_point_removed_from_a_spline_goes_and_the_curve_keeps_the_others|unsupported|curve kind missing: Spline
 tests.rs::a_point_the_duplicate_fold_could_hide_is_kept|skipped-D|pin internals (crate::) or seed statistics
 tests.rs::a_side_on_a_projected_line_still_closes_its_rectangle|unsupported|feature missing: links to outside geometry
@@ -209,53 +200,12 @@ virtual_corner_tests.rs::many_virtual_corners_are_indexed_in_point_order|unsuppo
 virtual_corner_tests.rs::oversized_reference_input_is_refused_without_scanning_or_mutating_it|unsupported|curve kind missing: Spline
 virtual_corner_tests.rs::virtual_corner_extensions_keep_constraint_order_and_distinct_curves|unsupported|feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 virtual_corner_tests.rs::virtual_corner_inside_lines_stays_visible_without_extensions_and_origin_is_excluded|unsupported|feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
-wire_solve_tests.rs::a_curve_that_cannot_be_rebuilt_holds_back_only_its_own_group|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_drawn_point_is_held_on_a_model_plane_once_it_is_resolved|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_drawn_point_is_held_to_an_included_model_edge_its_end_line_and_circle|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_drawn_point_is_held_to_the_sketchs_own_2d_point_line_and_circle|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_driven_dimension_measures_without_constraining_and_a_second_one_is_refused|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_driven_dimension_takes_any_number_it_measures_and_opens_again|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_failing_group_leaves_the_others_to_solve|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_fixed_corner_holds_and_joined_lines_stay_joined|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_group_too_large_to_solve_fails_saying_so_and_moves_nothing|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_held_point_stays_where_it_was_put_and_the_rest_follows|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_length_dimension_stretches_a_line_along_itself|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_line_cannot_be_joined_to_itself|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_line_turns_tangent_to_the_arc_it_leaves|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_new_id_never_takes_a_3d_constraint_s_id|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_point_on_a_line_slides_onto_it|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_radius_dimension_resizes_an_arc_through_fixed_ends|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_rejected_anchor_keeps_its_dependent_group_but_valid_groups_still_commit|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_saved_constraint_cannot_take_another_entity_s_id|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_sketch_without_3d_constraints_moves_nothing_and_counts_three_freedoms_per_point|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_solved_control_spline_stays_the_spline_over_its_control_points|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_tangent_at_the_arc_s_start_from_the_line_s_end_runs_back_before_it|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_tangent_line_leaves_the_arc_the_way_it_runs_and_never_folds_back|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::along_axis_turns_a_line_onto_the_axis_and_keeps_its_length_along_it|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_angle_at_a_joint_is_the_corner_and_turns_parallel_lines_apart|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_angle_beside_a_length_solves_at_building_scale|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_angle_dimension_turns_the_free_line|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_angle_stalled_beside_a_solved_distance_is_still_turned|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_arc_squeezed_into_a_line_fails_instead_of_breaking_the_curve|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_axis_distance_keeps_its_side|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::angles_of_0_and_180_degrees_hold_lines_parallel_either_way|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::angles_to_a_plane_drive_from_lying_in_it_to_standing_square|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::collinear_puts_the_second_line_on_the_first|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::conflicting_constraints_fail_name_the_conflict_and_move_nothing|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::constraints_are_checked_deduplicated_and_pruned_with_their_curves|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::constraints_on_a_rebuilt_curve_can_be_dropped|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::constraints_that_move_nothing_or_fix_fixed_geometry_are_refused|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::curves_drawn_one_at_a_time_join_the_ends_they_meet_once|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::equal_arcs_from_a_semicircle_follow_a_radius|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::equal_arcs_hold_one_radius_survive_a_save_and_go_with_an_arc|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::face_dimension_identity_keeps_pick_coordinates_without_accepting_duplicate_picks|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::freedoms_are_counted_exactly_far_from_the_origin|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::hostile_saved_constraints_are_refused|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::joined_points_fixed_in_two_places_conflict|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::model_plane_constraints_never_mix_component_planes_with_world_fixed_points|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::no_constraint_reads_more_points_than_its_jacobian_holds|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::parallel_perpendicular_and_equal_hold_between_free_lines|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_length|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes|unsupported|3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices|unsupported|3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_line_cannot_be_joined_to_itself|unsupported|the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::a_new_id_never_takes_a_3d_constraint_s_id|unsupported|the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::a_saved_constraint_cannot_take_another_entity_s_id|unsupported|the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::constraints_are_checked_deduplicated_and_pruned_with_their_curves|unsupported|the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::constraints_on_a_rebuilt_curve_can_be_dropped|unsupported|the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::constraints_that_move_nothing_or_fix_fixed_geometry_are_refused|unsupported|the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::face_dimension_identity_keeps_pick_coordinates_without_accepting_duplicate_picks|unsupported|the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::hostile_saved_constraints_are_refused|unsupported|the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices|unsupported|the application's sketch record (ids, references, validation, saving), outside scx-sketch

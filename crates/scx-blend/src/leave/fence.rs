@@ -24,7 +24,9 @@
 //!
 //! A cylinder support's ruling has the plane through the axis and the ruling for its fence
 //! (row `BL16u`), where the caller reads such seams (`seams`; the plan before that row's
-//! does not). Any other support or edge (another curved support, a NURBS or conic edge)
+//! does not). The same double root comes where the faces meet tangentially folding back onto
+//! each other (a cusp, the knife edge of a concave cylinder on a plane, row `BL63b`): the
+//! caller reads such an edge across its fence too. Any other support or edge (another curved support, a NURBS or conic edge)
 //! has no fence here and the crossing stays undecided.
 
 use scx_curve::Curve;

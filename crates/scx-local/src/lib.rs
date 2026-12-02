@@ -11,7 +11,8 @@
 //! - [`move_faces`] (LO4): analytic faces moved by a rigid motion or offset along their
 //!   outward normal, over [`replace_faces`]; faces tangent to a blend are refused.
 //! - [`delete_faces`] (LO5): faces taken away and the gap closed by the neighbours: a
-//!   hole loop dropped, or the neighbours extended to their closed-form meet.
+//!   hole loop dropped, or the neighbours extended to their closed-form meet;
+//!   [`delete_faces_within`] (PT39) bounds how far each neighbour grows.
 //! - [`blend::identify`] and [`blend::remove`] (LO6): the chain of analytic rounds through a
 //!   face read by exact predicates, and chains deleted with the gap closed by their supports.
 //! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
@@ -38,6 +39,7 @@ mod extend;
 mod feet;
 mod loops;
 mod motion;
+mod reach;
 mod remove;
 mod replace;
 mod roof;
@@ -48,7 +50,9 @@ pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, TiedEdge, face_net, move_face_cvs,
     move_face_net, tied_points,
 };
-pub use delete::{DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, delete_faces};
+pub use delete::{
+    DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, delete_faces, delete_faces_within,
+};
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
     AXIS_ALONG_PULL, DraftRefusal, DraftUnsupported, Drafted, HINGE_CONDITION, PLANE_ACROSS_PULL,
@@ -57,6 +61,7 @@ pub use draft::{
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use extend::{Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet};
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
+pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces};
 pub use replace::{ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};

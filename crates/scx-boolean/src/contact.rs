@@ -220,6 +220,23 @@ impl Touched {
         t
     }
 
+    /// The faces `faces` of `side` and their parts, nothing on the other side: the faces a
+    /// wire edge of the other side is tested against (PT60).
+    pub(crate) fn of_side(ops: Operands<'_>, side: Side, faces: &[FaceId]) -> Self {
+        let mut t = Self::default();
+        let [pa, pb] = &mut t.0;
+        let map = match side {
+            Side::A => pa,
+            Side::B => pb,
+        };
+        for &f in faces {
+            if let Some(face) = ops.of(side).face(f) {
+                map.entry(f).or_insert_with(|| Parts::of(face));
+            }
+        }
+        t
+    }
+
     /// The faces of `side`, in id order.
     pub(crate) const fn faces(&self, side: Side) -> &BTreeMap<FaceId, Parts> {
         let [pa, pb] = &self.0;
@@ -392,6 +409,73 @@ pub(crate) fn interferences(
     }
     found.touched = touched;
     Ok(found)
+}
+
+/// The parameters where the wire edge `e` of `side`, which no face of its body uses, meets
+/// the other operand: each place it meets a face, an edge or a vertex of a face of the other
+/// within coincidence, and the ends of each stretch where it lies on a face (PT60; the pin's
+/// `sm_IntersectWireLaminaEdges`, `topology_intersector/p1.rs`). Sorted, each once. The tests
+/// are the stage 2 tests of an edge of a face pair, so a wire is cut where a face edge would be.
+///
+/// # Errors
+///
+/// As [`interferences`].
+pub(crate) fn wire_cuts(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, BooleanError> {
+    let Some(ed) = ops.of(side).edge(e) else {
+        return Ok(Vec::new());
+    };
+    let Some(eb) = ed.bounding_box() else {
+        return Ok(Vec::new());
+    };
+    let reach = ops.coincidence(recorded(ed.accuracy()), None);
+    let other = side.other();
+    let faces: Vec<FaceId> = ops
+        .of(other)
+        .faces_meeting(eb.expanded(reach).unwrap_or(eb))
+        .map(Face::id)
+        .collect();
+    let touched = Touched::of_side(ops, other, &faces);
+    let at = |c: &Contact| {
+        let [ma, mb] = &c.members;
+        match (match side {
+            Side::A => ma,
+            Side::B => mb,
+        })
+        .on
+        {
+            On::Edge { edge, t } if edge == e => Some(t),
+            _ => None,
+        }
+    };
+    let mut ts: Vec<f64> = Vec::new();
+    for &f in &faces {
+        stop.check()?;
+        let (contacts, spans) = ef(ops, &touched, &Given::NONE, side, e, f, budget, stop)?;
+        ts.extend(contacts.iter().filter_map(at));
+        for s in spans {
+            ts.extend([s.t.min(), s.t.max()]);
+        }
+    }
+    let vertices: std::collections::BTreeSet<VertexId> = touched
+        .faces(other)
+        .values()
+        .flat_map(|p| p.vertices.iter().copied())
+        .collect();
+    for v in vertices {
+        stop.check()?;
+        if let Some(c) = ve(ops, other, v, e, budget, stop)? {
+            ts.extend(at(&c));
+        }
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.dedup();
+    Ok(ts)
 }
 
 /// A vertex of `a` against a vertex of `b`: a distance, no work charged.

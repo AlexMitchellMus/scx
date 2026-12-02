@@ -24,9 +24,10 @@
 //!   edge further from a face's surface than its reach, a use's lift further from its edge
 //!   than its bound, an edge's end further from its vertex than the two reaches;
 //! - [`Finding::DegenerateEdge`]: an edge whose whole curve spans no more than its reach;
-//! - [`Finding::WideVertex`], [`Finding::WideEdge`]: under [`Scope::Full`], an accuracy at
-//!   or past [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the
-//!   resolution.
+//! - [`Finding::WideVertex`], [`Finding::WideEdge`]: under [`Scope::Full`], a vertex's
+//!   accuracy past twice and an edge's at or past
+//!   [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution (a
+//!   vertex from once to twice it is held by its clearance instead);
 //!
 //! and, by vertex pairs ([`crate::clearance`], RP1):
 //!
@@ -51,24 +52,37 @@
 //!   more fins, a piece the certificate cannot close and a spent share are
 //!   [`Undecided::RadialOrder`].
 //!
-//! Tube clearance (74 §3.3's `TubeNotClear`, the edge half of the plan's `CF2b`; its vertex
-//! half is RP1's) is not built yet.
+//! and by balls and tubes past the ratio limit ([`crate::tube`], PT30, the edge half of the
+//! plan's `CF2b`):
+//!
+//! - [`Finding::TubeNotClear`]: a vertex ball or an edge tube at or past the ratio limit
+//!   reaches a face or an edge it does not bound.
+//!
+//! and by the health of each NURBS face's surface ([`crate::health`], PT35, the pin's
+//! `SmBSplineSurface::AssertValid`):
+//!
+//! - [`Finding::SurfaceFlaw`]: the surface is a point or a curve, has an internal pole or a
+//!   degenerate control row, or its net doubles back. These are the pin's sampled tests,
+//!   not proved bounds, and say so in their `basis`.
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, FaceId, Fin, ShellId, VertexId};
+use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, ShellId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_ssi::SsiError;
-use scx_surface::Bracket;
+use scx_surface::{Bracket, Flaw};
 
 use crate::clearance;
 use crate::cross;
 use crate::error::CheckError;
 use crate::gaps;
+use crate::health;
 use crate::radial;
 use crate::structure::{Class, classify, pinched};
+use crate::tube;
 
 /// How much of the check to run. Every scope runs the structure part and the gaps; the
 /// scopes differ in what they hold a body to.
@@ -79,17 +93,19 @@ pub enum Scope {
     /// the default at import. An accuracy past the ratio limit is not a defect of imported
     /// data (09 §6: it is a recorded raise with a warning, and clearance is what holds it),
     /// so no
-    /// [`Finding::WideVertex`] or [`Finding::WideEdge`] is made.
+    /// [`Finding::WideVertex`] or [`Finding::WideEdge`] is made: each vertex and edge past it
+    /// is asked for clearance ([`Finding::TubeNotClear`]).
     #[default]
     Import,
     /// As [`Scope::Import`], for a body a stitch produced. The pin's `ValidityScope::Stitched`
     /// excuses a gap past half a vertex's tolerance up to the sum of the two zones; here every
     /// allowance already is that sum (09 §3: distances add), so the two scopes ask the same
-    /// gaps, and the clearance the pin then proves is the plan's tube clearance (not built;
-    /// the vertex pairs are RP1's).
+    /// gaps, and the clearance the pin then proves is the tube clearance of
+    /// [`Finding::TubeNotClear`].
     Stitched,
     /// Everything: as [`Scope::Import`], the ratio limit of results of our own operations
-    /// ([`Finding::WideVertex`], [`Finding::WideEdge`]) and faces crossing
+    /// ([`Finding::WideVertex`] past twice it, a vertex from once to twice it held by its
+    /// clearance; [`Finding::WideEdge`]) and faces crossing
     /// ([`Finding::FacesCross`], `CF3`).
     Full,
 }
@@ -162,14 +178,15 @@ pub enum Finding {
         /// The edge's reach.
         allowed: Length,
     },
-    /// Under [`Scope::Full`]: the vertex's accuracy is at or past the validity limit.
+    /// Under [`Scope::Full`]: the vertex's accuracy is past twice the validity limit (the
+    /// pin's Test #82 with `GROWTH_PAST_RATIO`), too wide for clearance to excuse.
     WideVertex {
         /// The vertex.
         vertex: VertexId,
         /// Its accuracy.
         accuracy: Length,
-        /// The limit, [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the
-        /// resolution.
+        /// The limit, twice [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times
+        /// the resolution.
         limit: Length,
     },
     /// Under [`Scope::Full`]: the edge's accuracy is at or past the validity limit.
@@ -192,6 +209,20 @@ pub enum Finding {
         /// Their distance; its upper bound is within `allowed`.
         distance: Bracket,
         /// The larger of the two reaches.
+        allowed: Length,
+    },
+    /// A vertex ball or an edge tube wide past the ratio limit reaches an entity it does
+    /// not bound (74 §3.3, 09 §6.3; [`crate::tube`]): their distance is within the sum of
+    /// the two reaches. Under [`Scope::Full`] only vertices are asked (an edge past the
+    /// limit is [`Finding::WideEdge`]).
+    TubeNotClear {
+        /// The vertex or edge whose ball or tube reaches.
+        entity: Entity,
+        /// The face or edge it reaches.
+        reaches: Entity,
+        /// Their distance; its upper bound is within `allowed`.
+        distance: Bracket,
+        /// The two reaches, summed.
         allowed: Length,
     },
     /// Under [`Scope::Full`]: two faces of the body cross (74 §3.3, `CF3`). Their
@@ -224,6 +255,20 @@ pub enum Finding {
         fins: Option<[Fin; 2]>,
         /// The bracket on the parameter where the order changes.
         at: Ivl,
+    },
+    /// The face's NURBS surface is unfit to carry a face (row `PT35`, the pin's
+    /// `SmBSplineSurface::AssertValid` run on each face's surface): a point, a curve, an
+    /// internal pole, a degenerate control row or a control net that doubles back
+    /// ([`scx_surface::nurbs_health`]). Unlike the gap findings this verdict is not a proved
+    /// bound: it is the pin's tolerance and turn-angle tests, so `basis` is
+    /// [`Basis::Sampled`], owed [`Owed::SurfaceHealth`](scx_num::cert::Owed::SurfaceHealth).
+    SurfaceFlaw {
+        /// The face.
+        face: FaceId,
+        /// What is wrong with its surface.
+        flaw: Flaw,
+        /// How far the verdict is proved.
+        basis: Basis,
     },
 }
 
@@ -319,6 +364,21 @@ pub enum Undecided {
         /// The higher vertex.
         b: VertexId,
         /// The bracket.
+        distance: Bracket,
+        /// The allowance.
+        allowed: Length,
+        /// Why.
+        why: Why,
+    },
+    /// As [`Finding::TubeNotClear`], undecided: no search proved the ball or tube clear
+    /// of the entity or within it (a box that cannot be had, a piece too small to cut, the
+    /// pair cap or the budget, or a neighbourhood that could not be told).
+    TubeNotClear {
+        /// The vertex or edge.
+        entity: Entity,
+        /// The face or edge.
+        reaches: Entity,
+        /// The bracket reached.
         distance: Bracket,
         /// The allowance.
         allowed: Length,
@@ -476,7 +536,8 @@ pub fn faces_cross_pairs(
 /// they were.
 ///
 /// The work is charged to a fresh budget of `cx`'s settings: one unit per edge use for the
-/// structure, one per vertex and one per vertex pair tested for clearance, then each edge in id order gets an equal share of what is left for its gaps
+/// structure, one per vertex and one per vertex pair tested for clearance, one per piece pair
+/// a ball or tube past the ratio limit is searched over, then each edge in id order gets an equal share of what is left for its gaps
 /// (74 R6), one unit per point evaluated; an edge that spends its share is listed as
 /// undecided with what it reached, and its unspent share passes to the edges after it.
 /// The radial order then shares what is left the same way over the edges with two fins or
@@ -507,12 +568,17 @@ pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Che
     list.extend(shells.into_iter().map(|shell| Finding::NotSolid { shell }));
     let found = gaps::run(body, scope, &mut budget, cx.stop)?;
     let clear = clearance::run(body, &mut budget, cx.stop)?;
+    let tubes = tube::run(body, scope, &mut budget, cx.stop)?;
     let order = radial::run(body, &mut budget, cx.stop)?;
+    let flaws = health::run(body, &mut budget, cx.stop)?;
     list.extend(found.list);
     list.extend(clear.list);
+    list.extend(tubes.list);
     list.extend(order.list);
+    list.extend(flaws);
     let mut undecided = found.undecided;
     undecided.extend(clear.undecided);
+    undecided.extend(tubes.undecided);
     undecided.extend(order.undecided);
     if scope == Scope::Full {
         let crossed = cross::run(body, &mut budget, cx.stop)?;

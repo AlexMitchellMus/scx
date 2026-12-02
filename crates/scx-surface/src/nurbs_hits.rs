@@ -6,7 +6,8 @@
 //! the pin's coincidence check samples the curve, to refuse ([`Search::coincident`]).
 //!
 //! - **Coincident.** Before any search, the pin's coincidence check
-//!   ([`Search::coincident`]): a curve it reads as lying on the surface is one the pin drops
+//!   ([`Search::coincident`]), for a curve that is not a line (the pin answers lines by its
+//!   line intersector first, so a line on the surface keeps its overlap): a curve it reads as lying on the surface is one the pin drops
 //!   to the surface as a range (`Surface::global_curve_intersect`) instead of searching.
 //!   That drop is not ported, so the call is undecided there, as the pin stops searching
 //!   there, not walked through the floor to [`ALONG_PIECES`] (80 `BO41` as built).
@@ -87,6 +88,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
+use scx_num::math::EFF_ZERO;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -140,6 +142,49 @@ impl From<Halt> for SurfaceError {
     }
 }
 
+/// Whether `c` is a line, as the pin's `SmCurve::IsLine(10, EFF_ZERO)` decides before its
+/// global curve intersect hands a line to the line intersector: a [`Curve::Line`]; a NURBS
+/// curve of degree 1 with two unweighted control points; or one whose ten samples step evenly
+/// along the chord between its ends within [`EFF_ZERO`] and whose tangents lie within one
+/// degree of that chord. Other curves are not lines.
+fn is_line(c: &Curve) -> bool {
+    const SAMPLES: usize = 10;
+    let n = match c {
+        Curve::Line(_) => return true,
+        Curve::Nurbs(n) => n,
+        _ => return false,
+    };
+    let domain = n.domain();
+    let (start, end) = (c.point(domain.min()), c.point(domain.max()));
+    let base = end - start;
+    if base.length_squared() < EFF_ZERO * EFF_ZERO {
+        return false;
+    }
+    if n.degree() == 1 && n.points().len() == 2 && n.weights().is_none() {
+        return true;
+    }
+    let spans = (SAMPLES - 1) as f64;
+    let step = base / spans;
+    let mut p1 = start;
+    for i in 1..SAMPLES {
+        let (t, side) = if i == SAMPLES - 1 {
+            (domain.max(), Approach::Below)
+        } else {
+            (domain.evaluate(i as f64 / spans), Approach::Above)
+        };
+        let j = c.jet::<1>(t, side);
+        let p0 = p1;
+        p1 = j.point;
+        if (p1 - p0 - step).length_squared() > EFF_ZERO * EFF_ZERO {
+            return false;
+        }
+        if !j.d[0].is_parallel_to(base, 1.0f64.to_radians()) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Every place the analytic curve `c` over `ce` meets the NURBS surface `n` (`s`'s arm) in
 /// `se`, as [`crate::intersect::intersect_curve`] gives them (module docs).
 pub(crate) fn intersect(
@@ -166,7 +211,9 @@ pub(crate) fn intersect(
     let Some(mut search) = Search::new(c, ce, n, &hulls, clip, tol, stop) else {
         return Ok(Vec::new());
     };
-    if search.coincident(budget)? {
+    // The pin answers a line by its line intersector before any coincidence check, so a line
+    // lying on the surface keeps its overlap answer from the search.
+    if !is_line(c) && search.coincident(budget)? {
         return Err(SurfaceError::Undecided { t: ce.mid() });
     }
     search.run(budget).map_err(SurfaceError::from)?;

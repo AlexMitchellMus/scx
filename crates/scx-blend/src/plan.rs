@@ -492,7 +492,9 @@ pub fn plan(
 /// seam onto an analytic face (a double root of the face's form, read across the seam's
 /// fence) and of a cylinder support's ruling; and a roll-on piece that leaves its face across
 /// another smooth seam rolls on again ([`Plan::on_neighbours`] says the plan has either). The
-/// insert does not splice those yet, so [`crate::blend`] plans with [`plan`].
+/// insert does not splice those yet, so [`crate::blend`] plans with [`plan`], and takes this
+/// plan only where [`plan`] leaves a crossing unsettled and this one settles every crossing
+/// with neither (row `BL63b`).
 ///
 /// # Errors
 ///
