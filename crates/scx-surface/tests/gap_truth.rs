@@ -300,3 +300,66 @@ fn an_arc_tangent_to_the_patchs_end_is_its_height() {
         holds(pgap(&s, &uv, &edge, over(0.0, PI)), h);
     }
 }
+
+/// PM1-3b-e (the pin's #23142 ruling bound): a pcurve along a ruling `u = u0` of a net of
+/// degree 3 in `u` and 1 in `v`, under an edge that is that ruling moved by `e0` at its start
+/// and `e1` at its end, straight between. Both are straight in `t`, so their difference is
+/// `(1 - t) e0 + t e1` and its length, convex, is largest at an end: the gap is
+/// `max(|e0|, |e1|)`. The chord bound's second derivative is zero along the ruling, so the
+/// search closes on its first cuts, as the pin's dedicated bound does.
+#[test]
+fn a_pcurve_along_a_ruling_has_the_larger_end_gap() {
+    let f = tilted();
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let mut p = Vec::new();
+    for i in 0..5 {
+        let x = f64::from(i) * 0.25;
+        for y in [0.0, 1.0] {
+            let q = at(
+                &f,
+                x,
+                y + 0.3 * x * x,
+                0.4 * fmath::sin(3.0 * x) * (1.0 + y),
+            );
+            p.push([q.x, q.y, q.z]);
+        }
+    }
+    let s = Surface::from(NurbsSurface::new(u, v, Net::new(5, 2, p).unwrap(), None).unwrap());
+    for (u0, e0, e1) in [
+        (
+            0.3,
+            Vec3::new(1e-4, -2e-4, 5e-5),
+            Vec3::new(-3e-4, 1e-4, 2e-4),
+        ),
+        (0.4, Vec3::new(0.0, 0.0, 0.0), Vec3::new(2e-5, 0.0, 0.0)),
+        (
+            0.77,
+            Vec3::new(-6e-6, 1e-6, 3e-6),
+            Vec3::new(1e-6, 1e-6, 1e-6),
+        ),
+    ] {
+        let a = s.point(Point2::new(u0, 0.0)) + e0;
+        let b = s.point(Point2::new(u0, 1.0)) + e1;
+        let edge = nurbs(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![[a.x, a.y, a.z], [b.x, b.y, b.z]],
+            None,
+        );
+        let pcurve = Curve2::Line(Line2::new(Point2::new(u0, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+        let truth = e0.length().max(e1.length());
+        let mut budget = Budget::new(50_000_000);
+        let got = pcurve_edge_gap(
+            &s,
+            &pcurve,
+            &edge,
+            &over(0.0, 1.0),
+            Aim::Width(W),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        holds(got, truth);
+    }
+}

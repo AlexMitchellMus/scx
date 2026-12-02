@@ -114,13 +114,19 @@ fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Exten
         x: 0.5 * (p0.x + p1.x),
         y: 0.5 * (p0.y + p1.y),
     });
-    let (u, v) = (m - a, z - a);
-    let w = u.cross(v);
-    let ww = w.dot(w);
-    if ww.is_nan() || ww <= f64::MIN_POSITIVE {
-        return None;
-    }
-    let c = a + (v.cross(w) * u.dot(u) + w.cross(u) * v.dot(v)) / (2.0 * ww);
+    // A sphere's meridian is centred on the sphere's own centre: the circle through three
+    // points of a short seam (one near a pole) is not, and ends a hair past the pole.
+    let c = if let Surface::Sphere(s) = surface {
+        s.frame().origin()
+    } else {
+        let (u, v) = (m - a, z - a);
+        let w = u.cross(v);
+        let ww = w.dot(w);
+        if ww.is_nan() || ww <= f64::MIN_POSITIVE {
+            return None;
+        }
+        a + (v.cross(w) * u.dot(u) + w.cross(u) * v.dot(v)) / (2.0 * ww)
+    };
     let x = a - c;
     let frame = Frame::new(c, x.cross(m - c), x)?;
     let circle = Circle::new(frame, Length::from_mm(x.length()), Sense::Forward).ok()?;
@@ -535,6 +541,67 @@ impl Assembler<'_> {
                 curve,
                 interval,
             }));
+        }
+        // No vertex sees the pole (the pin's #22812: arcs passing near the pole fan out round
+        // it, so the loop passes the vertices' angles more than once): the seam starts where
+        // the loop crosses the middle of the widest gap between its samples' angles, the edge
+        // split there.
+        let Some(pu) = pers[0] else { return Ok(None) };
+        let mut angles: Vec<f64> = la
+            .uses
+            .iter()
+            .flat_map(|u| &u.pts)
+            .map(|p| p.x.rem_euclid(pu))
+            .collect();
+        angles.sort_by(f64::total_cmp);
+        let mut gaps: Vec<(f64, f64)> = angles
+            .iter()
+            .zip(angles.iter().cycle().skip(1))
+            .map(|(&lo, &hi)| {
+                let w = (hi - lo).rem_euclid(pu);
+                (w, lo + 0.5 * w)
+            })
+            .collect();
+        gaps.sort_by(|x, y| y.0.total_cmp(&x.0));
+        for &(_, c) in gaps.iter().take(4) {
+            for u in &la.uses {
+                let Some(t) = crossing(u, 0, c, pu) else {
+                    continue;
+                };
+                let pa = u.at(t);
+                let span = (pole.v - pa.y) * side;
+                if span <= 0.0 || Self::blocked(lifted, 0, pa.x, pa.y, side, span, pers) {
+                    continue;
+                }
+                let Some((curve, interval)) = seam_curve(surface, pa, with(pa, 1, pole.v)) else {
+                    continue;
+                };
+                let edge = u.edge;
+                let Some(e) = self.edge_in(edge) else {
+                    continue;
+                };
+                let (iv, [e0, e1]) = (e.interval, e.ends);
+                let eps = 1e-9 * iv.length();
+                let va = if (t - iv.min()).abs() <= eps {
+                    e0
+                } else if (t - iv.max()).abs() <= eps {
+                    e1
+                } else {
+                    let Some((v, _)) = self.split(edge, t)? else {
+                        continue;
+                    };
+                    v
+                };
+                let vb = self.pole_vertex(pole.point, points)?;
+                return Ok(Some(Seam {
+                    a: Some(a),
+                    va,
+                    b: None,
+                    vb,
+                    curve,
+                    interval,
+                }));
+            }
         }
         Ok(None)
     }
