@@ -38,14 +38,6 @@ pub enum VolumeAxis {
 impl VolumeAxis {
     /// The three, in order.
     pub const ALL: [Self; 3] = [Self::U, Self::V, Self::W];
-
-    const fn index(self) -> usize {
-        match self {
-            Self::U => 0,
-            Self::V => 1,
-            Self::W => 2,
-        }
-    }
 }
 
 /// Why a [`BSplineVolume`] cannot be made, or a point not mapped.
@@ -153,9 +145,8 @@ impl BSplineVolume {
         points: Vec<Point3>,
         weights: Option<Vec<f64>>,
     ) -> Result<Self, VolumeError> {
-        for axis in VolumeAxis::ALL {
-            knots[axis.index()]
-                .check_continuous()
+        for (axis, kv) in VolumeAxis::ALL.into_iter().zip(&knots) {
+            kv.check_continuous()
                 .map_err(|cause| VolumeError::Knots { axis, cause })?;
         }
         let expected = knots
@@ -191,7 +182,12 @@ impl BSplineVolume {
     /// The knots of `axis`.
     #[must_use]
     pub fn knot_vector(&self, axis: VolumeAxis) -> &KnotVector {
-        &self.knots[axis.index()]
+        let [u, v, w] = &self.knots;
+        match axis {
+            VolumeAxis::U => u,
+            VolumeAxis::V => v,
+            VolumeAxis::W => w,
+        }
     }
 
     /// The degree of `axis` (`GetDegree`).
@@ -281,29 +277,33 @@ impl BSplineVolume {
     /// [`BSplineVolume::domain`], and [`VolumeError::Overflow`] where the point overflows.
     pub fn map(&self, uvw: [f64; 3]) -> Result<Point3, VolumeError> {
         let outside = || VolumeError::OutsideDomain { uvw };
-        let mut bases: [(usize, Vec<f64>); 3] = Default::default();
-        for axis in VolumeAxis::ALL {
-            let d = axis.index();
-            let kv = self.knot_vector(axis);
+        // the first basis function that is not zero at `t` along `kv`, and the values
+        let basis = |kv: &KnotVector, t: f64| -> Result<(usize, Vec<f64>), VolumeError> {
             let (lo, hi) = kv.ends();
-            let t = uvw[d];
             if !(lo..=hi).contains(&t) {
                 return Err(outside());
             }
             let span = kv.span(t, Approach::Above).map_err(|_| outside())?;
-            let basis = kv.basis(t, Approach::Above).map_err(|_| outside())?;
+            let values = kv.basis(t, Approach::Above).map_err(|_| outside())?;
             let first = span.checked_sub(kv.degree()).ok_or_else(outside)?;
-            bases[d] = (first, basis.values().to_vec());
-        }
-        let [nv, nw] = [VolumeAxis::V, VolumeAxis::W].map(|a| self.knot_vector(a).point_count());
+            Ok((first, values.values().to_vec()))
+        };
+        let [ku, kv, kw] = &self.knots;
+        let [u, v, w] = uvw;
+        let (fu, bu) = basis(ku, u)?;
+        let (fv, bv) = basis(kv, v)?;
+        let (fw, bw) = basis(kw, w)?;
+        let (nv, nw) = (kv.point_count(), kw.point_count());
         let (mut sum, mut weight) = ([0.0f64; 3], 0.0f64);
-        let [(fu, bu), (fv, bv), (fw, bw)] = &bases;
         for (a, nu_) in bu.iter().enumerate() {
             for (b, nv_) in bv.iter().enumerate() {
                 for (c, nw_) in bw.iter().enumerate() {
                     let index = ((fu + a) * nv + fv + b) * nw + fw + c;
-                    let p = self.points[index];
-                    let w = self.weights.as_ref().map_or(1.0, |ws| ws[index]);
+                    let p = *self.points.get(index).ok_or_else(outside)?;
+                    let w = match &self.weights {
+                        None => 1.0,
+                        Some(ws) => *ws.get(index).ok_or_else(outside)?,
+                    };
                     let f = nu_ * nv_ * nw_ * w;
                     sum[0] += f * p.x;
                     sum[1] += f * p.y;
@@ -357,16 +357,23 @@ impl BSplineVolume {
                     .total_cmp(&q.distance_squared(*b.1))
             })
             .map_or(0, |(i, _)| i);
-        let [nv, nw] = [VolumeAxis::V, VolumeAxis::W].map(|a| self.knot_vector(a).point_count());
-        let index = [nearest / (nv * nw), (nearest / nw) % nv, nearest % nw];
-        VolumeAxis::ALL.map(|a| {
-            let kv = self.knot_vector(a);
-            let (p, i) = (kv.degree(), index[a.index()]);
+        let [ku, kv, kw] = &self.knots;
+        let (nv, nw) = (kv.point_count(), kw.point_count());
+        let greville = |kv: &KnotVector, i: usize| {
+            let p = kv.degree();
             let (lo, hi) = kv.ends();
             #[allow(clippy::cast_precision_loss)]
-            let g = kv.knots()[i + 1..=i + p].iter().sum::<f64>() / p as f64;
+            let g = kv
+                .knots()
+                .get(i + 1..=i + p)
+                .map_or(lo, |k| k.iter().sum::<f64>() / p as f64);
             g.clamp(lo, hi)
-        })
+        };
+        [
+            greville(ku, nearest / (nv * nw)),
+            greville(kv, (nearest / nw) % nv),
+            greville(kw, nearest % nw),
+        ]
     }
 
     /// Whether the parameter box `b` (say a parameter curve's box) lies in the domain within

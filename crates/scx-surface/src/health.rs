@@ -204,7 +204,7 @@ fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     let scaled_zero = EFF_ZERO * (1.0 + size(at(0.0, 0.0)).max(size(at(0.0, 1.0))));
     [(0, u1 - u0), (1, v1 - v0)].into_iter().any(|(k, side)| {
         d.iter().all(|pair| {
-            let speed_sq = pair[k].length_squared();
+            let speed_sq = pair.get(k).map_or(0.0, |v| v.length_squared());
             speed_sq <= tol * tol
                 || (speed_sq <= scaled_zero * scaled_zero
                     && speed_sq * side * side <= scaled_zero * scaled_zero)
@@ -259,11 +259,11 @@ fn internal_pole(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<F
             .knot_vector(other)
             .knots()
             .chunk_by(|a, b| a == b)
-            .map(|c| (c[0], c.len()))
+            .filter_map(|c| c.first().map(|&k| (k, c.len())))
             .collect();
         let along: Vec<(f64, usize)> = knots
             .chunk_by(|a, b| a == b)
-            .map(|c| (c[0], c.len()))
+            .filter_map(|c| c.first().map(|&k| (k, c.len())))
             .collect();
         let mut count = along.first().map_or(0, |k| k.1);
         for &(knot, mult) in along.iter().take(along.len().saturating_sub(1)).skip(1) {
@@ -309,8 +309,8 @@ fn degenerate_row(net: &[Vec<Point3>], tol: f64) -> Option<Flaw> {
     let point_sized = |pts: &mut dyn Iterator<Item = Point3>| {
         Extent3d::hull(pts).is_some_and(|b| b.is_point_sized(tol))
     };
-    for i in 1..rows.saturating_sub(1) {
-        if point_sized(&mut net[i].iter().copied()) {
+    for (i, row) in net.iter().enumerate().take(rows.saturating_sub(1)).skip(1) {
+        if point_sized(&mut row.iter().copied()) {
             return Some(Flaw::DegenerateRow {
                 axis: ParamAxis::U,
                 index: i,
@@ -351,17 +351,20 @@ fn line_folds(line: &[Point3], closed: bool) -> bool {
     if n < 2 {
         return false;
     }
-    let step = |a: usize, b: usize| {
-        let (p, q) = (line[a], line[b]);
+    let step = |(&p, &q): (&Point3, &Point3)| {
         let v = q - p;
         (v.length() > step_within_rounding(p, q)).then_some(v)
     };
     let mut steps: Vec<Vec3> = Vec::with_capacity(n);
     if closed {
-        steps.extend(step(n - 1, 0));
+        steps.extend(line.last().zip(line.first()).and_then(step));
     }
-    steps.extend((0..n - 1).filter_map(|i| step(i, i + 1)));
-    if steps.windows(2).any(|w| turns_back(w[1], w[0])) {
+    steps.extend(line.iter().zip(line.iter().skip(1)).filter_map(step));
+    if steps
+        .iter()
+        .zip(steps.iter().skip(1))
+        .any(|(&a, &b)| turns_back(b, a))
+    {
         return true;
     }
     closed
@@ -399,8 +402,7 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
         let chord = b - a;
         let length = chord.length();
         let mut previous: Option<Vec3> = None;
-        line.windows(2).all(|w| {
-            let (p, q) = (w[0], w[1]);
+        line.iter().zip(line.iter().skip(1)).all(|(&p, &q)| {
             let step = q - p;
             if interior
                 && previous
@@ -416,7 +418,7 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
         })
     };
     let skip = usize::from(interior);
-    (skip..rows - skip).all(|i| advances(&net[i]))
+    net.iter().take(rows - skip).skip(skip).all(|r| advances(r))
         && (skip..cols - skip).all(|j| {
             let col: Vec<Point3> = net.iter().filter_map(|r| r.get(j).copied()).collect();
             advances(&col)
@@ -457,11 +459,11 @@ fn certify_monotone(s: &NurbsSurface<3>, net: &[Vec<Point3>]) -> bool {
                 break;
             }
             let mids: Vec<f64> = distinct
-                .windows(2)
-                .map(|w| w[0] + (w[1] - w[0]) * 0.5)
-                .zip(distinct.windows(2))
-                .filter(|&(m, w)| w[0] < m && m < w[1])
-                .map(|(m, _)| m)
+                .iter()
+                .zip(distinct.iter().skip(1))
+                .map(|(&lo, &hi)| (lo, lo + (hi - lo) * 0.5, hi))
+                .filter(|&(lo, m, hi)| lo < m && m < hi)
+                .map(|(_, m, _)| m)
                 .collect();
             if mids.is_empty() {
                 break;
