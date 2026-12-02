@@ -39,6 +39,7 @@
 //! [`Sense`](scx_num::frame::Sense): reversed runs it clockwise about its frame's z (D14).
 
 mod angle_line;
+pub mod arc_def;
 pub mod arcs;
 mod chart;
 pub mod chart_invert;
@@ -52,6 +53,8 @@ mod invert;
 mod line;
 mod nurbs_invert;
 mod open_conic;
+pub mod plane_of;
+pub mod proximity;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
