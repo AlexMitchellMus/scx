@@ -265,6 +265,7 @@ pub fn delete_faces(
         wide: BTreeMap::new(),
         no_wide: false,
         feet: crate::feet::Feet::default(),
+        sampled: None,
     };
     let plan = match plan(&mut work, &gone).map_err(lift) {
         Ok(plan) => plan,

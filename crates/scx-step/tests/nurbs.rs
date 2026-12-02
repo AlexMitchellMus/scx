@@ -271,3 +271,57 @@ fn a_square_to_circle_loft_round_trips_with_its_volume() {
     assert!(n >= 16, "{n}");
     assert!(worst <= zone(), "{worst} past {}", zone());
 }
+
+/// A spheroid turned from a half ellipse: its wall is a procedural revolution, written as
+/// the revolution's NURBS net (its gap within the resolution, its `uv` box past the net's
+/// domain only by rounding). The file parses, its wall is a `B_SPLINE_SURFACE_WITH_KNOTS`,
+/// and the net's points lie on the spheroid `x²/a² + y²/a² + z²/b² = 1` (scx's reader does
+/// not yet rebuild a face on a closed B-spline's seam, so the file is not read back here).
+#[test]
+fn a_turned_ellipse_writes_its_wall_as_its_net() {
+    let (a, b) = (3.0, 5.0);
+    let doc = Document::default();
+    let outer = vec![
+        Segment::ellipse(
+            Point2::new(0.0, 0.0),
+            scx_num::vector2d::Vec2::new(0.0, b),
+            a / b,
+            [Point2::new(0.0, -b), Point2::new(0.0, b)],
+            Sense::Forward,
+        ),
+        Segment::line(Point2::new(0.0, b), Point2::new(0.0, -b)),
+    ];
+    let region = scx_planar::Region::new(outer, vec![], doc.resolution()).unwrap();
+    let axis = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let body = scx_make::revolve(&region, &axis, scx_make::Turn::Full, &doc)
+        .unwrap()
+        .body;
+    let Some(Surface::Procedural(p)) = body
+        .faces()
+        .map(|f| f.surface())
+        .find(|s| matches!(s, Surface::Procedural(_)))
+    else {
+        panic!("the wall is procedural");
+    };
+    let w = write(&body);
+    parse(&w.text).unwrap();
+    assert!(w.text.contains("B_SPLINE_SURFACE_WITH_KNOTS"), "{}", w.text);
+    let net = Surface::Nurbs(std::sync::Arc::new(p.net().clone()));
+    let d = p.net().domain();
+    for i in 0..=8 {
+        for j in 0..=8 {
+            let uv = Point2::new(
+                d.min().x + (d.max().x - d.min().x) * f64::from(i) / 8.0,
+                d.min().y + (d.max().y - d.min().y) * f64::from(j) / 8.0,
+            );
+            let q = net.point(uv);
+            let r = (q.x * q.x + q.y * q.y) / (a * a) + q.z * q.z / (b * b);
+            assert!((r - 1.0).abs() <= 1e-12, "{uv:?}: {r}");
+        }
+    }
+}

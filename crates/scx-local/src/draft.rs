@@ -543,6 +543,7 @@ fn break_through(
         wide: BTreeMap::new(),
         no_wide: false,
         feet: crate::feet::Feet::default(),
+        sampled: None,
     };
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     for &(d, mv) in moves {

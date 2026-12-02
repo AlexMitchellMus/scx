@@ -21,7 +21,9 @@
 //! (a typed refusal; correct when the truth is `refuse`), `unsupported:<Name>`,
 //! `differs:<rel>` (built, and the volume is off by that relative error, or built where a
 //! refusal is the truth), `failed:<why>` (a panic, the budget, a defect) or `input:<why>`
-//! (the case does not map to this side).
+//! (the case does not map to this side). An scx build at its truth whose body owes a proof
+//! (`Basis::Sampled`) adds ` built sampled owed=<Kind>` at the end of its line (the ledger's
+//! case, `cargo xtask sampled-ledger`); it ranks as its landing does.
 //!
 //! **The gate.** The test fails when a case's scx landing ranks below the one in
 //! `offset_replay_count.txt`; a better one prints a note. `SCX_BLESS_OFFSET=1` rewrites the
@@ -40,6 +42,7 @@ use core::f64::consts::PI;
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use super::sampled;
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -239,7 +242,15 @@ fn shell_of(open: &[Pick], t: f64) -> Act {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Land {
-    Truth { contract: bool },
+    Truth {
+        contract: bool,
+    },
+    /// scx's build at its truth whose body owes a proof (`Basis::Sampled`, 04 §1 12-01): it
+    /// lands and ranks as `Truth`, and its count line ends `built sampled owed=<Kind>`.
+    Sampled {
+        contract: bool,
+        owed: String,
+    },
     Refused(String),
     Unsupported(String),
     Differs(f64),
@@ -250,8 +261,13 @@ enum Land {
 impl Land {
     fn text(&self) -> String {
         match self {
-            Self::Truth { contract: true } => "truth".to_owned(),
-            Self::Truth { contract: false } => "truth!contract".to_owned(),
+            Self::Truth { contract: true } | Self::Sampled { contract: true, .. } => {
+                "truth".to_owned()
+            }
+            Self::Truth { contract: false }
+            | Self::Sampled {
+                contract: false, ..
+            } => "truth!contract".to_owned(),
             Self::Refused(n) => format!("refused:{n}"),
             Self::Unsupported(n) => format!("unsupported:{n}"),
             Self::Differs(e) => format!("differs:{e:.1e}"),
@@ -594,11 +610,24 @@ fn run_scx(c: &Case) -> Land {
         rel,
     } = c.truth
     {
-        return judge_exact(&out, vol, area, counts, rel, solid);
+        return sampled_at_truth(&out, judge_exact(&out, vol, area, counts, rel, solid));
     }
-    match judge(c.truth, vol_scx(&out)) {
+    let land = match judge(c.truth, vol_scx(&out)) {
         Land::Truth { .. } => Land::Truth { contract: solid },
         l => l,
+    };
+    sampled_at_truth(&out, land)
+}
+
+/// `land` as [`Land::Sampled`] where it is at the truth and `out` owes a proof; a Sampled
+/// build off its truth keeps its landing (`differs`), which the gate ranks below.
+fn sampled_at_truth(out: &Brep, land: Land) -> Land {
+    match (land, sampled::owed(out)) {
+        (Land::Truth { contract }, Some(o)) => Land::Sampled {
+            contract,
+            owed: sampled::words(o),
+        },
+        (l, _) => l,
     }
 }
 
@@ -1710,8 +1739,12 @@ fn line(c: &Case, scx: &Land, pin: &Land) -> String {
         Truth::Exact { .. } => "exact",
         Truth::Refuse => "refuse",
     };
+    let sampled = match scx {
+        Land::Sampled { owed, .. } => format!(" built {owed}"),
+        _ => String::new(),
+    };
     format!(
-        "{} truth={truth} scx={} pin={}",
+        "{} truth={truth} scx={} pin={}{sampled}",
         c.name,
         scx.text(),
         pin.text()

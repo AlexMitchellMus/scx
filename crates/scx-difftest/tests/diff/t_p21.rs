@@ -779,17 +779,13 @@ fn preflight<const P: usize>() {
 
 // ---- the corpus ----------------------------------------------------------------------------
 
-/// The pin's STEP fixtures, beside this repository as the pin is (the Discord-origin
-/// fixtures are left out).
+/// The STEP fixtures copied from the pin (`pin_cases`; the Discord-origin ones are left out).
 fn fixtures() -> Vec<PathBuf> {
-    let pin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sc-wt/scx-pin/solidcore");
-    let mut v: Vec<PathBuf> = std::fs::read_dir(pin.join("crates/solidcore-step/tests/fixtures"))
-        .expect("the pin's solidcore-step fixtures")
+    let mut v: Vec<PathBuf> = std::fs::read_dir(crate::pin_cases::step_fixtures())
+        .expect("the copied STEP fixtures")
         .map(|e| e.unwrap().path())
-        .filter(|p| is_step(p) && !name_of(p).starts_with("discord-"))
+        .filter(|p| is_step(p))
         .collect();
-    v.push(pin.join("crates/step-export/src/tetra_disk.stp"));
-    v.push(pin.join("crates/solidcore-ops/tests/data/assembly_extract.stp"));
     v.sort();
     v
 }

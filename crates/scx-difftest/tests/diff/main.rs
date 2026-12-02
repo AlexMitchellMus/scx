@@ -21,6 +21,7 @@ pub mod harness;
 pub mod odes;
 pub mod pin_arc;
 pub mod pin_cache;
+pub mod pin_cases;
 pub mod pin_defects;
 pub mod pin_err;
 #[cfg(scx_pin_recorder)]
@@ -62,6 +63,7 @@ pub mod t_nurbs_surface_enclose;
 pub mod t_nurbs_surface_eval;
 pub mod t_nurbs_surface_iges;
 pub mod t_nurbs_surface_match;
+pub mod t_nurbs_surface_seam;
 pub mod t_ode;
 pub mod t_offset;
 pub mod t_offset_replay;

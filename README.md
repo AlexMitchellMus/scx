@@ -232,8 +232,9 @@ cargo xtask tests --except scx-boolean
 cargo xtask bench                     # build the benches (none run)
 ```
 
-**Differential tests** build without the pin (they read its recorded answers) and read its case
-files at run time from a clean checkout at `../sc-wt/scx-pin`, beside this repository. The
+**Differential tests** build and run without the pin: they read its recorded answers and the
+input files copied from it (`crates/scx-difftest/tests/data/pin-cases/`, with its `NOTICE`;
+`cargo xtask sync-pin-cases` refreshes them from a clean checkout at `../sc-wt/scx-pin`). The
 recorder and the benchmarks link it: they are their own workspaces (`--manifest-path
 crates/scx-pin-record/Cargo.toml`, `crates/scx-bench/Cargo.toml`), and their build scripts
 refuse any other checkout.

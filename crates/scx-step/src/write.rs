@@ -20,7 +20,7 @@
 //! for is a typed [`WriteError`].
 
 mod error;
-pub(crate) mod geometry;
+pub mod geometry;
 mod topology;
 mod validation;
 
@@ -36,6 +36,7 @@ use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
 
 pub use error::{BodyCause, Unwritable, WriteError};
+pub use topology::{Layout, layout, sheet};
 pub use validation::{FileValidation, Validation, validation_properties};
 
 use topology::Fault;
