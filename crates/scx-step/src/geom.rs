@@ -421,8 +421,8 @@ mod tests {
     // ---- SP2b: quadrics written as other kinds (74 §38)
 
     use scx_num::extent2d::Extent2d;
-    use scx_nurbs::Approach;
     use scx_num::fmath::hypot;
+    use scx_nurbs::Approach;
     use scx_p21::part42::geom::{KnotSpec, Logical, SurfaceForm};
 
     fn accuracy(mm: f64) -> Accuracy {
