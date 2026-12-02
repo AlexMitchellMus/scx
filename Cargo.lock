@@ -321,6 +321,7 @@ dependencies = [
 name = "scx-deform"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-brep",
  "scx-check",
  "scx-curve",

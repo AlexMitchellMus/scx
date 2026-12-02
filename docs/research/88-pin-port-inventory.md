@@ -6296,6 +6296,54 @@ Builder PF26, branch `pf26` (on main 839cdf40). Scope: the pin's #22231 "morph",
 - PF26c: the pin's in-domain constrained nearest point for `Projection::Normal` where the global foot falls outside.
 - PF26d: a local warm-started foot first for `Projection::Normal` on a NURBS base, the certified global inversion only where it is not proved (each mapped point now pays a global search).
 
+## PF26b as built (12-02)
+
+Builder PF26b, branch `pf26b`. Scope: `Owed::MorphFit` (tag 48), the pin's #22231 interval certificates of the morph (`certify_surface_fit`, `certify_curve_fit`, `check_boundary_edge_fixed`, `SpaceMap::enclose_box`/`enclose_jet`).
+
+**Built.**
+- `scx-surface`: `Surface::jet_over` and `jet1_over(Extent2d)` (the partials to order 2, or the point and first partials, over a box, cut at arc breaks and knot lines, hulled) and `Jet1::hull`.
+- `scx-deform` `morph/enclose.rs`: the map enclosed over a box of points (`enclose_point`, `enclose_jet` -> `Jacobian { times, slack }`). The base foot by Krawczyk (`scx-algo`) over the base for `Projection::Normal` (gradient of `|P - S|^2`), by interval frame dots for `Projection::Along` (the certified directional end); a plane base is exact. The foot is proved the only one: a quadtree over the whole base domain (512 pieces, as the pin's) drops a piece by distance, by the KKT gradient-sign test where no minimum can lie, or by a Krawczyk step whose zeros lie in the proved box (`unique_box`, the root's box grown to 1/16, 1/64, 1/256 of the domain). The pin drops by distance only.
+- `morph.rs`: `certify_surface`, `certify_curve` and `certify_kept`, the pin's mean-value forms and caps (65 536 cells, 4 096 spans, depth 10). Fits keep the PF26 sampled midpoint refinement; the certificate runs on a grid once it passes there (the pin certifies every grid from 5x5). A gap is bracketed by `pcurve_edge_gap` against the sampled/fit allowance, then the aim. Use bounds and edge accuracies are `Basis::Certified` (`Claim::PcurveOnSurface`, `Method::Interval`, joined with the old bound's basis) where the fits, the kept edge and the gap are proved; a proved tear or a gap proved past the aim is refused.
+
+**Remainder Sampled (`Owed::MorphFit` stays, doc narrowed).** A foot on or past the rim of a curved base, or not proved unique (needs PF26c's in-domain constrained foot; the pin's enclosure handles the clamp); a fit the caps cannot prove; a gap that neither clears nor misses its allowance. Cases: `dome_shapes_block_and_sheet` stays Sampled (feet on the bilinear base's rim); `bump_inside_a_cell_is_caught`, `partial_bump_on_the_top` and the new `shear_over_a_wide_base_is_certified` are wholly Certified (tests assert no Sampled record).
+
+**Differences from the pin.**
+- Uniqueness of the foot is proved (KKT, Krawczyk pieces), not assumed from the distance test.
+- A midpoint the map cannot enclose ends the certificate (`Unknown`, Sampled) where the pin quarters the cell; a cell whose Jacobian is still unproved at depth 10 is `Unknown` where the pin refines the grid (grids double, so the same box recurs one level up at every finer grid).
+- Cells are cut breadth first, unproved ones depth first, so a box no cut proves reaches the depth cap after a few pieces.
+- A fit not proved keeps its sampled bound (the pin refuses).
+
+**Truth test.** `shear_over_a_wide_base_is_certified`: a 10x10x2 block over a bilinear NURBS base on [-5, 15]^2, carried by translation onto a dome; volume 200 (Cavalieri) within area x aim/4, every record Certified.
+
+**Cost** (`instructions:u`, one pinned core, dev profile, whole test; before = main). Refusals and exact paths unchanged (refusals 1.16M, tears 3.97M, identity 4.49M, planes 5.13M, cylinder 44.8M). `dome_shapes_block_and_sheet` 9.32G -> 10.1G (+8%; the certificate meets the rim and stops). `bump_inside_a_cell_is_caught` 36.3M -> 9.43G and `partial_bump_on_the_top` 41.8M -> 3.48G: the certificate itself, about 20 000 and 11 000 cells (the mean-value form needs small cells near the bump). The new wide shear 25.8G. The pin's count was not measured (its test needs the pin's kernel build); the same form and caps over the same or fewer cells (the pin also certifies every coarser grid), with scx's enclosure at about a quarter of the pin's products (SM12b), so it is at or below the pin's.
+
+## PF26b-cost as built (12-03)
+
+Builder PF26b-cost, branch `pf26bc` (on `pf26b`). Scope: the cost of PF26b's certificates against the pin (comparison pin 5e7018e9bd) and main.
+
+**Where the work went.** On a curved base every certificate cell enclosed the base foot twice (at its middle and over it), each with a global inversion seed, a Krawczyk box and the whole-domain proof that no other foot competes (`only_foot`, about 11 pieces): the wide shear ran 33 664 such proofs, 368 000 pieces, about 760 000 instructions each. Interval jets of the base were most of it.
+
+**Built.**
+- `Sole`: the `only_foot`/`unique_box` proof over a box of points holds for every box inside it, so a cell hands it to its middle point and the cells it is cut into (`certify_surface`, `certify_curve`, `certify_kept`). They prove only their own Krawczyk box, which must lie inside the proof's region; otherwise they prove afresh. Wide shear: 33 664 -> 624 proofs.
+- Under a `Sole` (nearest point only), the seed is Newton from its region (`newton_foot`, 8 steps, inside the domain); the global inversion runs where that fails. The proof, not the seed, makes the foot the map's.
+- The base jet the Krawczyk foot evaluated at the root is reused by `point_from`/`jet_from`; the system's value at the seed is not evaluated twice.
+- A gap whose bound cannot be certified (fit or edge not proved) is bracketed against the aim alone, not first against the sampled allowance; a gap proved past the aim is still refused.
+- No tolerance, cap or early exit changed; the same cells, records and refusals on every case.
+
+**Cost** (`instructions:u` of the op alone: the run that skips only volume and area minus the run that also skips the op; one pinned core, best of 3; the pin through an uncommitted recorder probe, scx through an uncommitted test probe; main = 50534a9b3).
+
+| Case | Pin | pf26b | This | Main |
+|---|---|---|---|---|
+| bump (plane base) | 27.15G | 9.09G | 9.08G (0.33x pin) | 34.3M |
+| partial bump | 9.17G | 3.32G | 3.30G (0.36x) | 1.9M |
+| plane base, dome, shear | 43.29G | 15.56G | 15.55G (0.36x) | 10.3M |
+| plane base, dome, normal | 145.1G | 51.26G | 51.30G (0.35x) | 240M |
+| wide shear, bilinear base | refuses, 0.77G | 24.58G | 8.19G | 37.2M |
+| dome on bilinear base, shear | refuses, 0.54G | 0.194G | 0.194G | 35.1M |
+| dome on bilinear base, normal | refuses, 0.57G | 1.70G | 1.53G (+24% on main) | 1.23G |
+
+Main certifies nothing, so its counts are not the certificate's price; no case refuses on scx. The dome cases stay Sampled (feet on the base's rim) and spend most of their time in the sampled fit, as on main. The wide shear, which the pin refuses, still costs about 10x the pin's refusal; what is left is per-cell interval jets of the source, fit, base and control (about 500 000 instructions a cell over 16 352 cells). Next: a tighter form (second-order) for fewer cells.
+
 ## PF30 as built (12-02)
 
 Pin #23509 (a torus read back from SMLib's flat arrays is kept only where its form proves it: `Torus::from_label_unless_found_stands` now asks `AnalyticSupport::proved_on`, the form lying on the torus found and the torus evaluating as the form, where it asked only `lies_on`). No library change: scx has no found-versus-label choice to make. A written `TOROIDAL_SURFACE` is the torus of its own numbers, to the last bit (`scx-step` `geom::surface`; the record's reader likewise reads the stored frame and radii exactly). A B-spline is a torus only where `recognize` proves it within the body's allowance (certificate, deviation recorded), and otherwise stays the written net unchanged. The pin's wrong torus (found by circles through three points of a short tube, off the form by rounding over the arc squared) cannot arise.
