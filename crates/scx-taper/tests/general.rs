@@ -26,7 +26,9 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_taper::{Corner, Span, Taper, TaperError, TaperFaces, TaperRefusal, extrude};
+use scx_taper::{
+    Corner, Span, Taper, TaperError, TaperFaces, TaperRefusal, TaperUnsupported, extrude,
+};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -258,4 +260,121 @@ fn past_the_fold_height_the_taper_is_refused() {
     }
     // Leaning out a convex wall does not fold.
     let _ = built(&r, &plain(), [0.0, 3.0], -1.0);
+}
+
+/// The cubic's area term `∫ (x y' - y x') / 2` (exact by three-point Gauss-Legendre: the
+/// integrand is of degree 5) and its length (by the same rule on 64 panels).
+fn cubic_area_length(c: [Point2; 4]) -> (f64, f64) {
+    let at = |s: f64| {
+        let r = 1.0 - s;
+        let b = [r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s];
+        let d = [
+            -3.0 * r * r,
+            3.0 * r * (r - 2.0 * s),
+            3.0 * s * (2.0 * r - s),
+            3.0 * s * s,
+        ];
+        let mut q = [0.0; 4];
+        for k in 0..4 {
+            q[0] += b[k] * c[k].x;
+            q[1] += b[k] * c[k].y;
+            q[2] += d[k] * c[k].x;
+            q[3] += d[k] * c[k].y;
+        }
+        q
+    };
+    let g = f64::sqrt(0.6) / 2.0;
+    let rule = [
+        (0.5 - g, 5.0 / 18.0),
+        (0.5, 8.0 / 18.0),
+        (0.5 + g, 5.0 / 18.0),
+    ];
+    let mut area = 0.0;
+    for (s, w) in rule {
+        let [x, y, dx, dy] = at(s);
+        area += w * (x * dy - y * dx) / 2.0;
+    }
+    let panels = 64;
+    let mut len = 0.0;
+    for i in 0..panels {
+        for (s, w) in rule {
+            let [_, _, dx, dy] = at((f64::from(i) + s) / f64::from(panels));
+            len += w * fmath::hypot(dx, dy) / f64::from(panels);
+        }
+    }
+    (area, len)
+}
+
+/// The stadium of [`a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners`]
+/// with its top the cubics `top`, and its area and length.
+fn stadium(top: [[Point2; 4]; 2]) -> (Vec<Segment>, f64, f64) {
+    let r = 24.3;
+    let (start, end) = (top[0][0], top[1][3]);
+    let (left, right) = (p(end.x, end.y - r), p(start.x, start.y - r));
+    let (bl, br) = (p(end.x, end.y - 2.0 * r), p(start.x, start.y - 2.0 * r));
+    let mut outer: Vec<Segment> = top
+        .iter()
+        .map(|c| Segment::cubic(c[0], c[1], c[2], c[3]))
+        .collect();
+    outer.push(Segment::arc(left, end, bl, Sense::Forward));
+    outer.push(Segment::line(bl, br));
+    outer.push(Segment::arc(right, br, start, Sense::Forward));
+    let (mut area, mut len) = (0.0, 0.0);
+    for c in top {
+        let (a, l) = cubic_area_length(c);
+        area += a;
+        len += l;
+    }
+    // Each half circle: `∫ (x y' - y x') / 2 = r² π / 2 + (centre × chord) / 2`.
+    for (centre, a, b) in [(left, end, bl), (right, br, start)] {
+        area += r * r * PI / 2.0 + (centre.x * (b.y - a.y) - centre.y * (b.x - a.x)) / 2.0;
+        len += PI * r;
+    }
+    area += (bl.x * br.y - bl.y * br.x) / 2.0;
+    len += br.x - bl.x;
+    (outer, area, len)
+}
+
+/// Pin #23378 and #23598 (`a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners`):
+/// a stadium whose top is two cubics within `1e-7` of the line `y = 108.6` (from an imported
+/// spline), the half circles of radius 24.3 at its ends and a line along the bottom, drafted
+/// 10° outward over 80. The pin recognised the near-straight cubics' walls as planes and lost
+/// the corners between them; here a cubic's wall is a drafted surface of its own and no form
+/// is recognised. The pin's cubics leave the arcs at kinks of `4e-8` and `4e-7` radians, past
+/// the `1e-9` of a smooth joint, and a kink between a cubic and an arc is refused `Seam` (sub-row
+/// PF19-a2). With the cubics' end tangents along the line (their inner control points at either
+/// end moved onto it, by at most `3e-7`) it is a closed solid of the offset volume
+/// `A h - L t h² / 2 + π t² h³ / 3`, `A` and `L` summed from the pieces (the cubics' by
+/// Gauss-Legendre).
+#[test]
+fn a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners() {
+    let y = 108.60000000000001;
+    let mut top = [
+        [
+            p(22.9046875, y),
+            p(22.1226345485602, 108.59999969569137),
+            p(21.340581597201535, 108.59999991448386),
+            p(20.558528645833334, y),
+        ],
+        [
+            p(20.558528645833334, y),
+            p(19.740407986132755, 108.60000008946011),
+            p(18.922287326421745, 108.60000003306719),
+            p(18.104166666666668, y),
+        ],
+    ];
+    let t = -fmath::tan(10.0_f64.to_radians());
+    let h = 80.0;
+    let (outer, _, _) = stadium(top);
+    let e = taper(&region(outer, vec![]), &plain(), [0.0, h], t).unwrap_err();
+    assert!(
+        matches!(e, TaperError::Unsupported(TaperUnsupported::Seam { .. })),
+        "{e:?}"
+    );
+    top[0][1].y = y;
+    top[1][2].y = y;
+    let (outer, area, len) = stadium(top);
+    let (body, _) = built(&region(outer, vec![]), &plain(), [0.0, h], t);
+    let want = offset_volume(area, len, PI, t, h);
+    close(volume(&body, Point3::ORIGIN), want, REL);
 }

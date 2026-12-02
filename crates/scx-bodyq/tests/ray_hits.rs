@@ -368,3 +368,71 @@ fn a_shallow_ray_through_a_large_cylinders_side_is_hit_at_its_first_crossing() {
         }
     }
 }
+
+/// Pin #23873: a ray at latitude 0 or 45 degrees and longitude 0, 30, 90 or 200 (0 is in the
+/// seam's plane), tangent to a parallel `inset` inside a sphere of radius 2 at the origin, passes
+/// the centre at distance `2 - inset` at depth 20. A ray inside the silhouette crosses twice, at
+/// depth `20 -+ sqrt(inset (4 - inset))`; a tangent ray touches the sphere at depth 20 only. A
+/// ray less than the coincidence `T` inside is tangent to within `T`, so one touch or two
+/// crossings are both true; each depth is held to the band where the ray is within `T` of the
+/// sphere: for the ray at distance `h` from the centre, `|depth - 20| <= sqrt((2 + T)^2 - h^2)`.
+/// A ray deeper than `T` crosses twice at the closed form.
+#[test]
+fn a_ray_at_a_spheres_silhouette_is_hit_on_and_off_the_seam() {
+    let ball = sphere(&at(0.0, 0.0, 0.0), mm(2.0), &doc()).unwrap().body;
+    let t = 1e-6 * 3.0;
+    for inset in [0.0_f64, 1e-7, 1e-6, 1e-4] {
+        let h = 2.0 - inset;
+        let reach = ((2.0 + t) * (2.0 + t) - h * h).sqrt();
+        let half = (inset * (4.0 - inset)).sqrt();
+        for latitude in [0.0_f64, 45.0] {
+            let (sin_lat, cos_lat) = fmath::sin_cos(latitude.to_radians());
+            for longitude in [0.0_f64, 30.0, 90.0, 200.0] {
+                let (sin_lon, cos_lon) = fmath::sin_cos(longitude.to_radians());
+                let radial = Vec3::new(cos_lon, sin_lon, 0.0);
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                let foot = radial * (cos_lat * h) + up * (sin_lat * h);
+                let d = radial * (-sin_lat) + up * cos_lat;
+                let o = Point3::new(foot.x, foot.y, foot.z) - d * 20.0;
+                let hits = go(
+                    &ball,
+                    [o.x, o.y, o.z],
+                    [d.x, d.y, d.z],
+                    EntityKind::Face,
+                    0.0,
+                );
+                let depths: Vec<f64> = hits.iter().map(|h| h.depth).collect();
+                let at = (inset, latitude, longitude);
+                assert!(!depths.is_empty(), "{at:?}: the ray meets the sphere");
+                for &g in &depths {
+                    assert!((g - 20.0).abs() <= reach + 1e-12, "{at:?}: {depths:?}");
+                }
+                if inset > t {
+                    // deeper than the coincidence: two crossings at the closed form
+                    close(&depths, &[20.0 - half, 20.0 + half]);
+                }
+                assert!(depths.len() <= 2, "{at:?}: {depths:?}");
+            }
+        }
+    }
+}
+
+/// Pin #23873: a ray starting a hair (5e-6) off a sphere of radius 2 and pointing away has its
+/// closest contact at its start, within the coincidence; one along z past the equator at that
+/// gap may touch at depth 20 (it is within the coincidence); at 2e-5 off it misses.
+#[test]
+fn a_ray_grazing_a_sphere_within_its_coincidence_touches_it_and_beyond_misses() {
+    let ball = sphere(&at(0.0, 0.0, 0.0), mm(2.0), &doc()).unwrap().body;
+    let depths = |o: [f64; 3], d: [f64; 3]| -> Vec<f64> {
+        go(&ball, o, d, EntityKind::Face, 0.0)
+            .iter()
+            .map(|h| h.depth)
+            .collect()
+    };
+    let away = depths([2.000_005, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let past = depths([2.000_005, 0.0, -20.0], [0.0, 0.0, 1.0]);
+    let clear = depths([2.000_02, 0.0, -20.0], [0.0, 0.0, 1.0]);
+    assert!(away.iter().all(|&g| g.abs() < 1e-9), "{away:?}");
+    assert!(past.iter().all(|&g| (g - 20.0).abs() < 1e-2), "{past:?}");
+    assert!(clear.is_empty(), "{clear:?}");
+}

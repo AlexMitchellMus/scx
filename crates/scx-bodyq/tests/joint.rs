@@ -347,3 +347,42 @@ fn convex_mid_reads_a_closed_rim_and_agrees_with_the_ends_elsewhere() {
     // The same refusals as convex_at.
     assert!(convex_mid(&body, inside, 0.0).is_err());
 }
+
+/// The pin's #22977: how far a frame and a rigid placement moved. A turn by a known angle about
+/// an axis through a point, after a placement of its own, reads that angle and the shift of
+/// the origin, over the whole range to a half turn; a frame flipped end for end (the pin's
+/// relinked box, its +X end face now facing −X) turns its Z axis through pi.
+#[test]
+fn a_placement_turned_about_an_axis_moved_by_that_angle() {
+    use scx_bodyq::{frame_moved, pose_moved};
+    use scx_num::math::Affine;
+    use scx_num::vector3d::{Point3, Vec3};
+    let start = Affine::rotation(Point3::new(1.0, -2.0, 3.0), Vec3::new(0.3, 0.4, 1.2), 0.7)
+        .unwrap()
+        * Affine::translation(Vec3::new(10.0, 0.0, -4.0));
+    for angle in [0.0, 1e-9, 0.1, 1.0, FRAC_PI_2, 3.0, PI - 1e-9, PI] {
+        let turn = Affine::rotation(
+            Point3::new(5.0, 7.0, -1.0),
+            Vec3::new(-1.0, 2.0, 0.5),
+            angle,
+        )
+        .unwrap();
+        let moved = turn * start;
+        let got = pose_moved(&moved, &start);
+        assert!((got.turn - angle).abs() < 1e-14, "{angle}: {}", got.turn);
+        let want = (moved.translation_part() - start.translation_part()).length();
+        assert!((got.shift - want).abs() < 1e-12, "{angle}: {}", got.shift);
+        assert!((pose_moved(&start, &moved).turn - angle).abs() < 1e-14);
+    }
+    // A face's frame on the end of a 100 mm box, turned a half turn about the box's vertical
+    // axis at its centre: its origin crosses the box and its Z axis faces the other way.
+    let face = Affine::from_axes(Vec3::Y, Vec3::Z, Vec3::X, Point3::new(100.0, 20.0, 10.0));
+    let half = Affine::rotation(Point3::new(50.0, 20.0, 0.0), Vec3::Z, PI).unwrap();
+    let got = frame_moved(&face, &(half * face));
+    assert!(
+        (got.shift - 100.0).abs() < 1e-12 && (got.turn - PI).abs() < 1e-12,
+        "{got:?}"
+    );
+    let same = frame_moved(&face, &face);
+    assert_eq!((same.shift, same.turn), (0.0, 0.0));
+}

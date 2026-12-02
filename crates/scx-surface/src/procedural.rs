@@ -973,6 +973,12 @@ impl Sweep {
         self.profile.range
     }
 
+    /// The generator's curve.
+    #[must_use]
+    pub fn generator(&self) -> Generator {
+        self.profile.generator()
+    }
+
     const fn screw(&self) -> Option<&Screw> {
         match &self.motion {
             Motion::Screw(s) => Some(s),

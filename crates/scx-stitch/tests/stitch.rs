@@ -678,3 +678,41 @@ fn a_stopped_stitch_is_cancelled() {
         StitchError::Cancelled
     );
 }
+
+/// The pin's #22996 (per-entity candidate split): two unit squares side by side and below
+/// both a 2 x 1 sheet whose top edge has no vertex where the squares meet. The long edge is
+/// cut at (1, 0) by the squares' shared corner and each half joined to a square's bottom; the
+/// squares' shared side is joined too: 8 vertices, 10 edges, every inner edge on two faces.
+#[test]
+fn a_long_edge_under_two_sheets_is_cut_at_their_corner_and_joined_to_both() {
+    let a = sheet(Vec3::new(0.0, 0.0, 0.0));
+    let b = sheet(Vec3::new(1.0, 0.0, 0.0));
+    let p = [
+        Point3::new(0.0, -1.0, 0.0),
+        Point3::new(2.0, -1.0, 0.0),
+        Point3::new(2.0, 0.0, 0.0),
+        Point3::new(0.0, 0.0, 0.0),
+    ];
+    let edges = (0..4)
+        .map(|i| (line(p[i], p[(i + 1) % 4]), [0.0, 1.0], [i, (i + 1) % 4]))
+        .collect();
+    let c = face_sheet(
+        &p,
+        edges,
+        &[
+            (0, Sense::Forward),
+            (1, Sense::Forward),
+            (2, Sense::Forward),
+            (3, Sense::Forward),
+        ],
+    );
+    let out = run(&[&a, &b, &c]).unwrap();
+    let body = &out.done.body;
+    assert!(out.report.left.is_empty(), "{:?}", out.report.left);
+    assert_eq!((body.vertices().count(), body.edges().count()), (8, 10));
+    assert_eq!(out.report.joined.len(), 3);
+    let at = vertex_at(body, Point3::new(1.0, 0.0, 0.0));
+    let through: Vec<_> = body.edges().filter(|e| e.ends().contains(&at)).collect();
+    assert_eq!(through.len(), 3);
+    assert!(through.iter().all(|e| e.fins().len() == 2));
+}

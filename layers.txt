@@ -22,8 +22,8 @@ scx-check
 scx-boolean
 scx-stitch
 scx-hlr
-scx-deform
 scx-make
+scx-deform
 scx-repair
 scx-local
 scx-mesh
@@ -37,7 +37,8 @@ scx-frames
 scx-fates
 scx-import-sc
 scx-features
-scx-weld
+scx-weld-features
+scx-fabrication
 scx-cadir
 
 # Crates outside the order. `difftest` may depend on any library (and on the pinned

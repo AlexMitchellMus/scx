@@ -82,16 +82,16 @@ fn edges_where(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
         .collect()
 }
 
-fn ask(edges: Vec<EdgeId>, size: Size, section: Section) -> BlendAsk {
+fn ask(edges: Vec<EdgeId>, size: &Size, section: Section) -> BlendAsk {
     BlendAsk {
         edges,
-        size,
+        size: *size,
         section,
     }
 }
 
 fn round(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
-    ask(edges, Size::Radius(mm(r)), Section::Circle)
+    ask(edges, &Size::Radius(mm(r)), Section::Circle)
 }
 
 fn run(body: &Brep, asks: &[BlendAsk]) -> Blended {

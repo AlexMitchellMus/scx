@@ -168,8 +168,9 @@ pub enum Refusal {
         tilt: f64,
     },
     /// A sweep's arc piece is too tight for the profile: the profile reaches `reach` mm
-    /// towards the arc's axis from the path, not less than the arc's `radius` by more than
-    /// the resolution, so the swept profile would pass through the axis and itself.
+    /// towards the arc's axis from the path, more than the arc's `radius` by more than the
+    /// corner band, so the swept profile would pass through the axis and itself; or it
+    /// reaches the axis other than at outer-loop vertices between two lines.
     TightArc {
         /// The path piece.
         piece: usize,

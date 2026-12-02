@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `scx_weld::beads` (research 86 WE2) on a tee of two plates and on a block standing on a
+//! `scx_weld_features::beads` (research 86 WE2) on a tee of two plates and on a block standing on a
 //! plate. Volumes are closed forms (area times length, the circular segment), every body
 //! passes `scx_check` at import scope, and the refusals are read as typed causes.
 //!
@@ -46,7 +46,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_weld::{Bead, BeadError, BeadRefusal, BeadsError, Crown, Joint, JointFailure, Legs, beads};
+use scx_weld_features::{
+    Bead, BeadError, BeadRefusal, BeadsError, Crown, Joint, JointFailure, Legs, beads,
+};
 
 const LEG: f64 = 6.0;
 const LENGTH: f64 = 100.0;

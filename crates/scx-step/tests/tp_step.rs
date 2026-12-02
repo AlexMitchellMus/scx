@@ -2050,3 +2050,124 @@ fn a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+fn dot3(a: V, b: V) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn unit3(a: V) -> V {
+    let l = dot3(a, a).sqrt();
+    [a[0] / l, a[1] / l, a[2] / l]
+}
+
+/// The lens of the pin's #22669 on the sphere of radius 100 about the origin, bounded by two
+/// circle arcs that meet at A = (60, 69.28, −40) and B = (60, 69.28, 40): the sphere's circle
+/// in the plane x = 60 from A to B through (60, 80, 0), and its circle through B, (`x1`, y, 0)
+/// and A back to A. The sphere's frame has its axis along `pole` and its reference direction
+/// +z. Written as an open shell, or `closed` by the two planes of the circles, which meet along
+/// AB. Returns the file and, in closed form (Gauss-Bonnet), the lens's area, the closed
+/// wedge's area and its volume.
+fn sphere_lens(x1: f64, pole: V, closed: bool) -> (Exchange, f64, f64, f64) {
+    let (radius, x0) = (100.0_f64, 60.0_f64);
+    let r1 = (radius * radius - x0 * x0).sqrt();
+    let (a, b) = (
+        [x0, r1 * 0.75_f64.sqrt(), -0.5 * r1],
+        [x0, r1 * 0.75_f64.sqrt(), 0.5 * r1],
+    );
+    let p = [x1, (radius * radius - x1 * x1).sqrt(), 0.0];
+    let n = unit3(cross3(sub3(a, p), sub3(b, p)));
+    let d = dot3(n, p);
+    let c2 = [n[0] * d, n[1] * d, n[2] * d];
+    let r2 = (radius * radius - d * d).sqrt();
+    let t1 = unit3(cross3([1.0, 0.0, 0.0], sub3(a, [x0, 0.0, 0.0])));
+    let t2 = unit3(cross3(sub3(a, c2), n));
+    let alpha = fmath::acos(dot3(t1, t2));
+    let phi1 = PI / 3.0;
+    let phi2 = fmath::acos(dot3(unit3(sub3(b, c2)), unit3(sub3(a, c2))));
+    let lens = radius * radius * (2.0 * alpha - x0 / radius * phi1 + d.abs() / radius * phi2);
+    let segment = |r: f64, phi: f64| 0.5 * r * r * (phi - fmath::sin(phi));
+    let (s1, s2) = (segment(r1, phi1), segment(r2, phi2));
+    let area = lens + s1 + s2;
+    let volume = (radius * lens - x0 * s1 + d.abs() * s2) / 3.0;
+
+    let mut w = W::default();
+    let (va, vb) = (w.vertex(a), w.vertex(b));
+    let k1 = w.circle([x0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], r1);
+    let arc1 = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k1},.T.)"));
+    let k2 = w.circle(c2, n, unit3(sub3(b, c2)), r2);
+    let arc2 = w.add(format!("EDGE_CURVE('',#{vb},#{va},#{k2},.T.)"));
+    let fs = w.axis([0.0; 3], unit3(pole), [0.0, 0.0, 1.0]);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{fs},{})", real(radius)));
+    let (o1, o2) = (w.oe(arc1, true), w.oe(arc2, true));
+    let bound = w.bound(&[o1, o2], false, true);
+    let lens_face = w.face(&[bound], sphere, true);
+    let item = if closed {
+        let chord = w.line_edge((va, a), (vb, b), true);
+        let plane1 = w.plane([x0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let plane2 = w.plane(c2, unit3(c2), unit3(sub3(b, c2)));
+        let (o1, o2) = (w.oe(arc1, false), w.oe(chord, true));
+        let bound = w.bound(&[o1, o2], false, true);
+        let side1 = w.face(&[bound], plane1, true);
+        let (o1, o2) = (w.oe(arc2, false), w.oe(chord, false));
+        let bound = w.bound(&[o1, o2], false, true);
+        let side2 = w.face(&[bound], plane2, true);
+        let shell = closed_shell(&mut w, &[lens_face, side1, side2]);
+        w.add(format!("MANIFOLD_SOLID_BREP('wedge',#{shell})"))
+    } else {
+        let shell = w.add(format!("OPEN_SHELL('',(#{lens_face}))"));
+        w.add(format!("SHELL_BASED_SURFACE_MODEL('lens',(#{shell}))"))
+    };
+    (w.file(&[item]), lens, area, volume)
+}
+
+/// The pin's #22812 (#22669): a sphere face whose sphere's frame holds its pole inside the
+/// face reads as the same face as with the pole outside: the issue's lens with the pole at
+/// (100, 0, 0), outside it, then with the pole inside, on the lens up to x = 62 and on the
+/// thinner one up to x = 61 (whose arcs pass 0.6 mm from the pole), each as a sheet and
+/// closed. The pin refused the sheet ("a loop round a pole that misses its seam's angle") and
+/// read the closed wedge open before the fix.
+#[test]
+fn a_sphere_face_that_holds_its_frames_pole_reads_as_with_the_pole_outside() {
+    let mut failed = Vec::new();
+    for (x1, pole) in [
+        (62.0, [1.0, 0.0, 0.0]),
+        (62.0, [61.0, 79.6806, 0.0]),
+        (61.0, [60.5, 79.6225, 0.0]),
+    ] {
+        for closed in [false, true] {
+            let case = format!("x1 {x1}, pole {pole:?}, closed {closed}");
+            let (ex, lens, area, volume) = sphere_lens(x1, pole, closed);
+            let s = match try_built(&ex) {
+                Ok(s) => s,
+                Err(e) => {
+                    failed.push(format!("{case}: {e} ({})", e.name()));
+                    continue;
+                }
+            };
+            let kind = if closed {
+                SolidOrSheet::Solid
+            } else {
+                SolidOrSheet::Sheet
+            };
+            if s.kind != kind || !s.findings.list.is_empty() {
+                failed.push(format!("{case}: {:?} {:?}", s.kind, s.findings.list));
+                continue;
+            }
+            let rel = |got: f64, want: f64| (got - want).abs() / want.abs();
+            if closed {
+                let (a, v) = (sheet_area(&s), vol(&s));
+                if rel(a, area) > 1e-6 || rel(v, volume) > 1e-6 {
+                    failed.push(format!(
+                        "{case}: area {a} vs {area}, volume {v} vs {volume}"
+                    ));
+                }
+            } else {
+                let a = sheet_area(&s);
+                if rel(a, lens) > 1e-6 {
+                    failed.push(format!("{case}: area {a} vs {lens}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
