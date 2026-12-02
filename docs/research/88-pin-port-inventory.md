@@ -3167,3 +3167,64 @@ one-surface growth of `scx-bodyq` onto the drop grid of PT64b.
 3. **pin-ledger --check** was already clean on this branch's main (28,785 pin functions,
    29,105 rows, all present; the `MovedTrimPair::bound_before` and `projected_residual::
    cross` errors were fixed before it), and is clean after the rows above.
+
+## PT64d as built (12-02)
+
+**Landed.** Two of PT64's four remaining opens, each in the scx place that owns it.
+
+1. **The exact-pieces lift onto NURBS, offset and procedural surfaces**
+   (`scx_surface::pcurve_edge_gap`, `gap/nurbs.rs`). The pin's `certified_lift` bounds
+   `|S(uv(t)) - C(t)|` through `LiftSurface` (a NURBS part, an offset evaluated on its net,
+   `surface_uses_approximate_net`). In scx that bound is the pcurve gap: it already took
+   analytic surfaces, NURBS, and procedurals that are exactly their net (blends), and
+   refused every other procedural (`GapError::Procedural`). It now reads such a surface
+   (an offset, a revolution, an extrusion, a sweep: every `Procedural` whose `exact_net` is
+   none) through its net, widened by the net's `bound` on both sides (`NetPad`): inside the
+   net's box `|S - N| <= bound`, so `|S(p) - C|` is within `bound` of `|N(p) - C|`. A point
+   or piece whose uv enclosure leaves the box is unbounded (Undecided, never a pass); an
+   enclosure past an edge by no more than a parameter's rounding there (`EDGE_SLACK`,
+   8 eps of the edge's magnitude, at least 1) is read on the edge, so a pcurve along the
+   face's edge is decided. The control-point first pass (`row_gap`) is skipped for a padded
+   net. One implementation: the same NURBS field, with or without the pad.
+   - *Not changed.* `curve_surface_gap` (the whole surface's gap, no pcurve) still refuses
+     a procedural: its nearest point may lie past the net's box. `scx-check` and
+     `PcurveFitError::ProceduralFace` docs now say only that gap refuses.
+   - *Not ported, by design.* The pin's lift builds the uv curve (`LiftCurve`, Taylor
+     steps, singular-uv clamps); scx's pcurve is given (`pcurve_of`, the fit), and only the
+     certificate was missing.
+   - The test `a_procedural_surface_is_refused_by_name` becomes
+     `a_procedural_surface_is_refused_by_name_in_the_curve_gap`, on purpose: the pcurve
+     gap on the revolution's own generator is now decided (within `1e-6 + 4 bound`); a new
+     test shows a pcurve past the box is Undecided.
+   - **Counts:** the padded branch logged on a scratch copy across nextest of 16 crates (scx-nurbs-surface, scx-surface, scx-check and their dependents; 3,817 run, 3,817 passed). Before, all 3,862 calls refused `GapError::Procedural`; after, 3,861 give a bound (3,744 in the shaped/railed sweep band, 48 screw, 24+12+12 spheroid, 18 coiled wire, 2 spindle torus, 1 unit) and 1 is undecided (the past-the-net unit test). No case worse: the whole-surface curve gap still refuses as before.
+2. **p7 `degen_param_search`** (`NurbsSurface::pole_param_toward`, `scx-nurbs-surface`
+   `toward.rs`). The parameter along a pole side whose iso-line leaves the pole most nearly
+   along a 3-D direction. The pin samples ten parameters, breaks near-ties, and runs Newton
+   (`singular_param_solve`) from the best; here, per Bezier span of the side, the leaving
+   direction is the polynomial `E(s) = X_t - P0 W_t` (the first row of the homogeneous net
+   across the side less the pole's), the alignment `E.d/|E|` is largest at a span end or a
+   root of `(E'.d)(E.E) - (E.d)(E.E')`, and those roots come from `bernstein_roots`. The
+   most aligned candidate wins, ties within 4 eps going to the caller's guess. No samples,
+   no Newton, no Owed (record tag 35 not taken): every stationary point is found, or the
+   span is `PoleSearch` (Unsupported). New `CollapseCause` variants with kind, name and
+   Display: `Toward`, `NotAPole`, `NoTangentToward` (the pin's `NoTangentTowardDirection`),
+   `PoleSearch`. `dir_from_pole` is the caller negating `d`.
+   - **Counts.** No scx caller yet (the pin's callers are vertexuse, the surface
+     intersector, the drop library, curve classification and point inversion near a
+     singularity, none ported on these paths): before, no such search; after, one
+     function, five tests (a cone apex at 30 degrees, a sphere pole on a max side at 45
+     degrees, a direction past the side's end, away from every meridian, a side that is no
+     pole and a zero direction).
+3. **Still Open.**
+   - *A pcurve past the knot range* (`partial_bound`, `rational_partial_bound`,
+     `strip_shift_bound`, `pcurve_onto_knots`, `onto_range`, `collapse_near`,
+     `bezier_piece`, about 1,000 pin LOC): moving a pcurve's control points onto a NURBS
+     knot range with a certified displacement bound. Its scx home is `scx-nurbs-surface`
+     beside `collapse.rs`, used by `pcurve_edge_gap` before the search; a row of its own.
+   - *The swept fold* (`fold_certificate::swept`, `extruded_net`, 125 pin LOC): the fold
+     certificate of a procedural extrusion or revolution needs the net's error carried into
+     `certify_no_fold`'s prover (a fold margin widened by `bound`), as the gap now carries it.
+4. **Ledger.** 13 exact-pieces lift rows replaced on `scx_surface::gap::pcurve_edge_gap`
+   (rule PT64d); the 3 p7 rows ported on
+   `scx_nurbs_surface::toward::NurbsSurface::pole_param_toward`. The rest of the PT64
+   Open rows are unchanged.
