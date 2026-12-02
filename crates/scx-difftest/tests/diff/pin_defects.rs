@@ -990,23 +990,6 @@ pub fn mx_eigen() -> PinDefect<(crate::harness::MatR,), Eigen> {
     }
 }
 
-/// `certified::unit(a)`: `None` when the square of `a` is not finite (its error bound is for
-/// the plain quotient) or `a` has no direction, else the direction.
-pub fn c_unit() -> PinDefect<(V,), Option<scx_num::vector3d::Vec3>> {
-    PinDefect {
-        reason: "the pin's unit of an overflowing vector is zero, not a unit vector",
-        applies: Applies::Disagreeing,
-        check: |(a,), r| match r {
-            None if !square3(a).is_finite() || dir3(*a).is_none() => Ok(()),
-            None => Err("a vector of finite square has its unit".to_owned()),
-            Some(u) if square3(a).is_finite() => along(u.to_array(), *a),
-            Some(u) => Err(format!(
-                "no certified unit for a square not finite, not {u:?}"
-            )),
-        },
-    }
-}
-
 /// `transform::Transform::mirror_simple(point, normal)`: the transform followed by the
 /// mirror in the plane (`x - 2 ((x - point)·n) n`), refused (unchanged) when the plane has
 /// no normal or the mirrored transform is too large to represent.
