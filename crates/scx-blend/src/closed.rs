@@ -56,7 +56,8 @@
 //! [`FAR_ZONES`] zones of the rail's: the cut's hits lie within the zone of its surface
 //! over that uv box, so a surface boxed farther off has none, and passing it over changes
 //! nothing but the work (a rim's far edges). Where an edge's face across has no uv box,
-//! every edge of the face is cut, as the cut of that one gives the run up.
+//! every edge of the face is cut, as the cut of that one gives the run up; on a face of
+//! [`FEW_EDGES`] or fewer every edge is cut, unboxed.
 
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -143,12 +144,12 @@ impl<'a> Deref for RimOf<'_, 'a> {
     }
 }
 
-/// One face's boundary edges, those whose face across is NURBS, and the box tree over the
-/// surfaces across; `None` where listing them failed.
+/// One face's boundary edges (`None` where listing them failed), those whose face across
+/// is NURBS, and the box tree over the surfaces across, made when a rail is first cut.
 struct Rim<'a> {
     cands: Option<Vec<Candidate<'a>>>,
     nurbs: Vec<EdgeId>,
-    boxes: Option<Boxes>,
+    boxes: OnceLock<Option<Boxes>>,
 }
 
 /// The surfaces across a face's edges, each over its padded uv box: the tree over those
@@ -183,7 +184,7 @@ impl<'a> Rim<'a> {
             return Self {
                 cands: None,
                 nurbs: Vec::new(),
-                boxes: None,
+                boxes: OnceLock::new(),
             };
         };
         let nurbs = cands
@@ -191,11 +192,10 @@ impl<'a> Rim<'a> {
             .filter(|c| matches!(c.across, Across::Nurbs(_)))
             .map(|c| c.edge)
             .collect();
-        let boxes = Boxes::of(body, &cands);
         Self {
             cands: Some(cands),
             nurbs,
-            boxes,
+            boxes: OnceLock::new(),
         }
     }
 
@@ -219,12 +219,23 @@ impl<'a> Rim<'a> {
     }
 
     /// The face's edges other than `own` a rail boxed `rail` may cut (module docs), in the
-    /// face's order; every one where the rail or a face across has no box.
-    fn near(&self, own: EdgeId, rail: Option<&Extent3d>, near: f64) -> Vec<&Candidate<'a>> {
+    /// face's order; every one on a face of [`FEW_EDGES`] or fewer, or where the rail or a
+    /// face across has no box.
+    fn near(
+        &self,
+        body: &Brep,
+        own: EdgeId,
+        rail: Option<&Extent3d>,
+        near: f64,
+    ) -> Vec<&Candidate<'a>> {
         let Some(cands) = &self.cands else {
             return Vec::new();
         };
-        let picked = match (&self.boxes, rail) {
+        if cands.len() <= FEW_EDGES {
+            return cands.iter().filter(|c| c.edge != own).collect();
+        }
+        let boxes = self.boxes.get_or_init(|| Boxes::of(body, cands));
+        let picked = match (boxes, rail) {
             (Some(b), Some(rail)) => {
                 let mut at: Vec<usize> = b
                     .tree
@@ -424,7 +435,7 @@ pub(crate) fn run(
         let own;
         let cands: Vec<&Candidate<'_>> = if rim.cands.is_some() {
             let near = FAR_ZONES * ask.body.resolution().zone().mm();
-            rim.near(ask.edge, rail_box(rail, &reach).as_ref(), near)
+            rim.near(ask.body, ask.edge, rail_box(rail, &reach).as_ref(), near)
         } else {
             // the face's list failed on the run's own edge only: listed without it
             let Ok(cs) = leave::candidates(ask.body, ask.edge, face) else {
@@ -1042,6 +1053,10 @@ pub(crate) fn rigid(spine: &Curve, foot: Point3, t0: f64) -> Option<Curve> {
         _ => return None,
     })
 }
+
+/// The most edges a face may have for its rails to be cut with every one, unboxed: boxing
+/// a surface costs about what cutting it does, so the tree pays only on a face of many.
+const FEW_EDGES: usize = 16;
 
 /// How many zones apart a surface across's box and the rail's must be for it to be passed
 /// over uncut: its hits lie within the zone of it, so the rest is margin.
