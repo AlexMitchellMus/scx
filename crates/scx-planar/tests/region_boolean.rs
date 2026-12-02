@@ -1076,3 +1076,32 @@ fn a_vertex_a_hair_beside_a_strip_edge_leaves_its_band_closed() {
         );
     }
 }
+
+/// The pin's #23741 made a loop's area independent of where it lies when a join was left open
+/// within its tolerance (a line welded onto a neighbouring arc only within the line's own
+/// tolerance). A scx region holds only closed loops, so there is no open join to count a chord
+/// for; the truth that stays is that a closed loop's area is the same wherever it lies.
+#[test]
+fn a_closed_loops_area_does_not_depend_on_where_it_lies() {
+    // A half disc of radius 5: an arc and the chord under it.
+    let half = |shift: f64| {
+        let (a, b) = (p(5.0 + shift, shift), p(-5.0 + shift, shift));
+        let centre = p(shift, shift);
+        region(
+            vec![
+                Segment::arc(centre, a, b, Sense::Forward),
+                Segment::line(b, a),
+            ],
+            vec![],
+        )
+    };
+    let want = PI * 25.0 / 2.0;
+    for shift in [0.0, 1.0e3, -1.0e5, 1.0e6] {
+        let r = half(shift);
+        assert!(
+            (r.area() - want).abs() < 1e-6 * (1.0 + shift.abs() * 1e-3),
+            "{shift}: {}",
+            r.area()
+        );
+    }
+}
