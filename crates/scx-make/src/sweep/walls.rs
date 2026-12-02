@@ -24,8 +24,16 @@
 //!   from the stretch). A corner next to an arc piece would cut a cone, sphere or torus in a
 //!   curve that is not a conic: [`Unsupported::CornerOnArc`]. A closed path may close at a
 //!   corner between lines; its first section is then that mitre.
-//! - **Refused.** An arc piece whose radius does not exceed the profile's reach towards its
-//!   axis by more than the resolution ([`Refusal::TightArc`]); a line piece too short for
+//! - **On the axis** (#23447, #23517). The profile may reach an arc piece's axis to within
+//!   its corner band `near`, the larger of the zone and `zone_for_size(radius) √2`: outer
+//!   loop vertices there turn in place, and a segment between two of them sweeps no face
+//!   ([`Wall::OnAxis`]). Each such vertex is merged where the walls either side meet (the
+//!   path-tangent lines through its places at the chain's two ends), its accuracy recorded
+//!   when the spread passes the zone; the walls keep the true offset, so the volume does.
+//!   It must lie between two lines of the outer loop, and arcs and holes must keep `near`
+//!   off the axis.
+//! - **Refused.** An arc piece the profile passes through the axis of by more than `near`,
+//!   or touches other than as above ([`Refusal::TightArc`]); a line piece too short for
 //!   its two mitres ([`Refusal::MitresMeet`]); an arc of a whole turn or more on a path that
 //!   is not that one turn ([`Refusal::ArcTurn`]); a closed path that brings the profile back
 //!   turned ([`Refusal::ClosedTurned`], a twist law's case); a frame not at the path's start
@@ -36,7 +44,7 @@
 //! What is not checked: the swept body meeting itself across pieces that are not
 //! neighbours (a path that comes back near itself).
 
-use core::f64::consts::TAU;
+use core::f64::consts::{SQRT_2, TAU};
 use std::collections::BTreeMap;
 
 use scx_brep::{Document, EdgeId, FaceId, ShellId, VertexId};
@@ -45,6 +53,7 @@ use scx_num::certified::{Bounded, UNDERFLOW_ROOT, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::tol::zone_for_size;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -56,6 +65,11 @@ use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{given, loops_of};
 use crate::frames::{Corner, FrameError, G1_TANGENTS, Path, Piece, Rotation, Station, Stop};
+use crate::revolve::Wall;
+
+/// Merged vertices by (section, outer-loop vertex): the place and its accuracy (mm) when
+/// past the zone.
+type Turns = BTreeMap<(usize, usize), (Point3, Option<f64>)>;
 
 /// The faces of a [`sweep`](crate::sweep), by role.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,8 +82,9 @@ pub struct SweepFaces {
     /// The walls, `[piece][loop][segment]`: each path piece's in order; loop 0 is the
     /// profile's outer loop and loop `1 + k` hole `k`, each segment at its index as given to
     /// [`Region::new`], whichever way the region turned the loop. A sweep with a twist or
-    /// an end scale has one entry for the whole path: each wall runs its length.
-    pub walls: Vec<Vec<Vec<FaceId>>>,
+    /// an end scale has one entry for the whole path: each wall runs its length. A segment
+    /// lying on an arc piece's axis sweeps no face there: [`Wall::OnAxis`].
+    pub walls: Vec<Vec<Vec<Wall>>>,
 }
 
 /// The plain sweep ([`sweep`](crate::sweep) with [`Shape::PLAIN`](crate::Shape::PLAIN)):
@@ -190,8 +205,16 @@ struct Plan {
     /// The section at each joint, the first piece's start first: one per piece and the end
     /// for an open path, one per piece for a closed one.
     sections: Vec<Place>,
-    /// The surface of each wall, `[piece][loop][segment]` in the stored order.
-    surfaces: Vec<Vec<Vec<Surface>>>,
+    /// The surface of each wall, `[piece][loop][segment]` in the stored order; none for a
+    /// segment on an arc piece's axis, which sweeps no face.
+    surfaces: Vec<Vec<Vec<Option<Surface>>>>,
+    /// By piece: the outer loop's vertices (by stored segment start) on the arc piece's
+    /// axis; empty for a line piece and an arc the profile keeps off its axis.
+    on_axis: Vec<Vec<bool>>,
+    /// By `(section, vertex)`, where a run of arc pieces keeping an outer vertex on their
+    /// axes starts: the one vertex it is across them, and its accuracy beyond the
+    /// resolution (`turns`).
+    turns: Turns,
     /// The start's and the end's tangent.
     tangents: [Vec3; 2],
     closed: bool,
@@ -308,6 +331,7 @@ impl Plan {
         // Each piece's own rigid placement at its start, its run and its tangent.
         let mut rigid = Vec::with_capacity(n);
         let mut runs = Vec::with_capacity(n);
+        let mut on_axis: Vec<Vec<bool>> = Vec::new();
         for (i, (piece, ..)) in joints.iter().enumerate() {
             let s = station(i)?;
             let place = Place::station(&s, x, y);
@@ -327,13 +351,26 @@ impl Plan {
                         .normalized()
                         .ok_or(MakeError::Defect(Defect::PlaneFrame))?
                         .as_vec();
-                    let inward = reach(outer, place.coords(u * -1.0));
-                    if (radius - inward).is_nan() || radius - inward <= zone {
-                        return Err(MakeError::Refused(Refusal::TightArc {
+                    let toward = place.coords(u * -1.0);
+                    let inward = reach(outer, toward);
+                    // Within `near` of the axis a profile vertex turns about it in place
+                    // (#23447, #23517): the larger of the resolution and the pin's corner
+                    // band for this radius, `zone_for_size(radius) √2`.
+                    let near = zone.max(zone_for_size(radius).mm() * SQRT_2);
+                    let tight = || {
+                        MakeError::Refused(Refusal::TightArc {
                             piece: i,
                             radius,
                             reach: inward,
-                        }));
+                        })
+                    };
+                    if (radius - inward).is_nan() || radius - inward < -near {
+                        return Err(tight());
+                    }
+                    if radius - inward <= near {
+                        let holes = loops.get(1..).unwrap_or_default();
+                        on_axis.resize_with(i, Vec::new);
+                        on_axis.push(touch(outer, holes, toward, radius, near).ok_or_else(tight)?);
                     }
                     let widest = radius + reach(outer, place.coords(u));
                     let whole = closed && n == 1;
@@ -429,8 +466,13 @@ impl Plan {
             let to = sections
                 .get((p + 1) % count)
                 .ok_or(MakeError::Defect(Defect::Interval))?;
-            for lp in &loops {
-                for s in &lp.segments {
+            let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
+            for (l, lp) in loops.iter().enumerate() {
+                for (j, s) in lp.segments.iter().enumerate() {
+                    if l == 0 && axis.get(j) == Some(&true) {
+                        // it stays on the axis: no edge
+                        continue;
+                    }
                     let q = s.start();
                     let length = rail_length(run, from.point(q), to.point(q));
                     if length.above(zone) != Verdict::Yes {
@@ -443,14 +485,23 @@ impl Plan {
             }
         }
 
+        let turns = turns(&on_axis, &runs, &sections, outer, closed, zone)?;
+
         // Every wall's surface.
         let mut surfaces = Vec::with_capacity(n);
-        for (&run, &(place, t)) in runs.iter().zip(&rigid) {
+        for (p, (&run, &(place, t))) in runs.iter().zip(&rigid).enumerate() {
+            let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
             let mut per_loop = Vec::with_capacity(loops.len());
-            for lp in &loops {
+            for (l, lp) in loops.iter().enumerate() {
                 let mut walls = Vec::with_capacity(lp.segments.len());
+                let m = lp.segments.len();
                 for (i, s) in lp.segments.iter().enumerate() {
-                    walls.push(wall(run, &place, t, s, lp.at(i), zone)?);
+                    let on = |j: usize| l == 0 && axis.get(j % m.max(1)) == Some(&true);
+                    walls.push(if on(i) && on(i + 1) {
+                        None
+                    } else {
+                        Some(wall(run, &place, t, s, lp.at(i), zone)?)
+                    });
                 }
                 per_loop.push(walls);
             }
@@ -461,6 +512,8 @@ impl Plan {
             runs,
             sections,
             surfaces,
+            on_axis,
+            turns,
             tangents: [t_start, t_end],
             closed,
         })
@@ -691,6 +744,136 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
     off > 0.0 && off < sweep
 }
 
+/// Where each outer vertex that turns in place (`touch`) stands: one vertex for each run of
+/// arc pieces `a..b` keeping it on their axes, by `(a, vertex)`. The pin grows the stitched
+/// vertex to cover the turn's chord and leaves the walls where they are (#23517); here the
+/// vertex is where the profile's paths into and out of the run meet, the lines through its
+/// places at sections `a` and `b` along the path there, so the straight walls either side
+/// meet on it exactly (the sharp corner the run's sliver stands in for). Its accuracy covers
+/// its distance from each of its places across the run, with the pin's gap gain 1.1;
+/// recorded only beyond the resolution. A run round the whole of a closed path keeps the
+/// vertex at its place at the start. [`Refusal::TightArc`] when the two lines do not meet
+/// within twice the run's own spread (a run turning the path back on itself).
+fn turns(
+    on_axis: &[Vec<bool>],
+    runs: &[Run],
+    sections: &[Place],
+    outer: &[Segment],
+    closed: bool,
+    zone: f64,
+) -> Result<Turns, MakeError> {
+    let mut out = BTreeMap::new();
+    if on_axis.is_empty() {
+        return Ok(out);
+    }
+    let n = runs.len();
+    let flag = |p: usize, j: usize| on_axis.get(p).and_then(|f| f.get(j)).copied() == Some(true);
+    for (j, s) in outer.iter().enumerate() {
+        if !(0..n).any(|p| flag(p, j)) {
+            continue;
+        }
+        let q = s.start();
+        let place = |k: usize| {
+            sections
+                .get(k % sections.len().max(1))
+                .ok_or(MakeError::Defect(Defect::Interval))
+        };
+        for a in 0..n {
+            let before = if a > 0 {
+                Some(a - 1)
+            } else if closed {
+                Some(n - 1)
+            } else {
+                None
+            };
+            let whole = (0..n).all(|p| flag(p, j)) && closed;
+            if !flag(a, j) || (!whole && before.is_some_and(|p| flag(p, j))) || (whole && a > 0) {
+                continue;
+            }
+            let mut b = a;
+            while b - a < n && flag(b % n, j) && (closed || b < n) {
+                b += 1;
+            }
+            let at = place(a)?.point(q);
+            let point = if whole {
+                at
+            } else {
+                let (pa, pb) = (place(a)?, place(b)?);
+                let to = pb.point(q);
+                let (u, v) = (pa.ex.cross(pa.ey), pb.ex.cross(pb.ey));
+                // The closest points of `at + s u` and `to + r v`, their midpoint.
+                let w = at - to;
+                let (uu, uv, vv, uw, vw) = (u.dot(u), u.dot(v), v.dot(v), u.dot(w), v.dot(w));
+                let den = uu * vv - uv * uv;
+                let s = (uv * vw - vv * uw) / den;
+                let r = (uu * vw - uv * uw) / den;
+                let (m1, m2) = (at + u * s, to + v * r);
+                m1 + (m2 - m1) * 0.5
+            };
+            let mut spread = 0.0_f64;
+            let mut size = 0.0_f64;
+            for k in a..=b {
+                let p = place(k)?.point(q);
+                spread = spread.max((point - p).length());
+                size = size.max((at - p).length());
+            }
+            if spread.is_nan() || spread > 2.0 * size + zone {
+                let run = runs.get(a).copied().unwrap_or(Run::Line);
+                let radius = match run {
+                    Run::Arc { foot, u, .. } => (place(a)?.at - foot).dot(u),
+                    Run::Line => 0.0,
+                };
+                return Err(MakeError::Refused(Refusal::TightArc {
+                    piece: a,
+                    radius,
+                    reach: radius + spread,
+                }));
+            }
+            let acc = 1.1 * spread;
+            out.insert((a, j), (point, (acc > zone).then_some(acc)));
+        }
+    }
+    Ok(out)
+}
+
+/// The outer loop's vertices within `near` of an arc piece's axis, the line `d . q =
+/// radius` in the profile's plane (`d` towards the axis), by stored segment start; none when
+/// the profile reaches the axis by no vertex. Such a vertex turns about the axis in place
+/// (#23447, #23517): it sweeps no edge, and a line between two of them no face. The walls
+/// are not moved. Only a vertex between two lines may do so: none for an arc reaching that
+/// close (its wall would pinch off its ends) or a hole.
+fn touch(
+    outer: &[Segment],
+    holes: &[Lp],
+    d: (f64, f64),
+    radius: f64,
+    near: f64,
+) -> Option<Vec<bool>> {
+    let inside = radius - near;
+    if holes.iter().any(|h| reach(&h.segments, d) > inside) {
+        return None;
+    }
+    let line = |s: &Segment| matches!(s, Segment::Line { .. });
+    let m = outer.len();
+    let mut flags = vec![false; m];
+    for (j, here) in outer.iter().enumerate() {
+        let before = outer.get((j + m - 1) % m)?;
+        if !line(here) && reach(&[*here], d) > inside {
+            return None;
+        }
+        let q = here.start();
+        if d.0 * q.x + d.1 * q.y > inside {
+            if !line(here) || !line(before) {
+                return None;
+            }
+            if let Some(f) = flags.get_mut(j) {
+                *f = true;
+            }
+        }
+    }
+    flags.contains(&true).then_some(flags)
+}
+
 /// The most `d . q` over the points `q` of the loop `segments` (a region's outer loop
 /// bounds it): at a vertex, or inside an arc where its normal is along `d`.
 fn reach(segments: &[Segment], d: (f64, f64)) -> f64 {
@@ -777,13 +960,58 @@ impl<'p, 'd> Build<'p, 'd> {
         Ok((k, place))
     }
 
-    fn vertex(&mut self, k: usize, l: usize, i: usize) -> Result<VertexId, MakeError> {
-        let (k, place) = self.section(k)?;
+    /// Whether the outer loop's vertex `i` stays on arc piece `p`'s axis.
+    fn on_axis(&self, p: usize, l: usize, i: usize) -> bool {
         let i = i % self.count(l).max(1);
+        l == 0
+            && self
+                .plan
+                .on_axis
+                .get(p)
+                .and_then(|f| f.get(i))
+                .copied()
+                .unwrap_or(false)
+    }
+
+    /// The first section, going back from `k`, that has what `same(piece)` says each arc
+    /// piece passed over leaves where it was: a vertex or edge on its axis.
+    fn first_section(&self, k: usize, same: impl Fn(usize) -> bool) -> usize {
+        let n = self.plan.sections.len().max(1);
+        let mut k = k % n;
+        for _ in 0..n {
+            let back = if k == 0 {
+                if !self.plan.closed {
+                    return k;
+                }
+                n - 1
+            } else {
+                k - 1
+            };
+            if back >= self.plan.runs.len() || !same(back) {
+                return k;
+            }
+            k = back;
+        }
+        // every piece keeps it: a whole turn about one axis
+        0
+    }
+
+    fn vertex(&mut self, k: usize, l: usize, i: usize) -> Result<VertexId, MakeError> {
+        let i = i % self.count(l).max(1);
+        let k = self.first_section(k, |p| self.on_axis(p, l, i));
+        let (k, place) = self.section(k)?;
         if let Some(&v) = self.vertices.get(&(k, l, i)) {
             return Ok(v);
         }
-        let v = self.asm.vertex(place.point(self.segment(l, i)?.start()))?;
+        let turn = if l == 0 {
+            self.plan.turns.get(&(k, i)).copied()
+        } else {
+            None
+        };
+        let v = match turn {
+            Some((point, acc)) => self.asm.vertex_within(point, acc)?,
+            None => self.asm.vertex(place.point(self.segment(l, i)?.start()))?,
+        };
         self.vertices.insert((k, l, i), v);
         Ok(v)
     }
@@ -791,6 +1019,7 @@ impl<'p, 'd> Build<'p, 'd> {
     /// Segment `i`'s edge in section `k`: a line, a circle in a station's section, an
     /// ellipse in a mitre's.
     fn rim(&mut self, k: usize, l: usize, i: usize) -> Result<(EdgeId, Sense), MakeError> {
+        let k = self.first_section(k, |p| self.on_axis(p, l, i) && self.on_axis(p, l, i + 1));
         let (k, place) = self.section(k)?;
         if let Some(&e) = self.rims.get(&(k, l, i)) {
             return Ok(e);
@@ -798,6 +1027,8 @@ impl<'p, 'd> Build<'p, 'd> {
         let s = self.segment(l, i)?;
         let (va, vb) = (self.vertex(k, l, i)?, self.vertex(k, l, i + 1)?);
         let e = match arc2(&s) {
+            // A line to a vertex turning in place ends at its merged place, which lies on
+            // the line's walls either side (the walls' common line through the section).
             None => self.asm.line(va, vb)?,
             Some(g) => {
                 let ends = match g.sense {
@@ -866,6 +1097,7 @@ impl<'p, 'd> Build<'p, 'd> {
             .copied()
             .ok_or(MakeError::Defect(Defect::Interval))?;
         let e = match run {
+            // A merged end lies on the rail's line: the line through it is the rail.
             Run::Line => self.asm.line(va, vb)?,
             Run::Arc {
                 foot, axis, angle, ..
@@ -890,7 +1122,7 @@ impl<'p, 'd> Build<'p, 'd> {
     }
 
     /// Every wall, in the record's order.
-    fn walls(&mut self) -> Result<Vec<Vec<Vec<FaceId>>>, MakeError> {
+    fn walls(&mut self) -> Result<Vec<Vec<Vec<Wall>>>, MakeError> {
         for l in 0..self.plan.loops.len() {
             // A closed path's holes line hollows of their own; an open one's caps join them
             // to the outer loop's shell.
@@ -935,7 +1167,7 @@ impl<'p, 'd> Build<'p, 'd> {
     /// The wall of segment `i` of loop `l` along piece `p`: seen from its front, along the
     /// segment in the piece's start section, along the piece from its end, back along the
     /// segment in the end section, back along the piece to its start.
-    fn wall(&mut self, p: usize, l: usize, i: usize) -> Result<FaceId, MakeError> {
+    fn wall(&mut self, p: usize, l: usize, i: usize) -> Result<Wall, MakeError> {
         let surface = self
             .plan
             .surfaces
@@ -944,6 +1176,9 @@ impl<'p, 'd> Build<'p, 'd> {
             .and_then(|w| w.get(i))
             .cloned()
             .ok_or(MakeError::Defect(Defect::Interval))?;
+        let Some(surface) = surface else {
+            return Ok(Wall::OnAxis);
+        };
         let sides = self
             .sides
             .get(l)
@@ -961,26 +1196,36 @@ impl<'p, 'd> Build<'p, 'd> {
                 let v = place.point(q) - foot;
                 (v - axis * v.dot(axis)).length()
             };
-            let mut rings = [
-                (radius(s.end()), vec![self.rail(p, l, i + 1)?]),
-                (radius(s.start()), {
-                    let (e, s) = self.rail(p, l, i)?;
-                    vec![(e, s.reversed())]
-                }),
-            ];
+            // a ring on the axis is a point: the plane is a disc
+            let mut rings = Vec::with_capacity(2);
+            if !self.on_axis(p, l, i + 1) {
+                rings.push((radius(s.end()), vec![self.rail(p, l, i + 1)?]));
+            }
+            if !self.on_axis(p, l, i) {
+                let (e, sense) = self.rail(p, l, i)?;
+                rings.push((radius(s.start()), vec![(e, sense.reversed())]));
+            }
             rings.sort_by(|a, b| b.0.total_cmp(&a.0));
             let loops: Vec<_> = rings.into_iter().map(|(_, u)| u).collect();
-            return self.asm.face_between(surface, &loops, sides);
+            return Ok(Wall::Face(self.asm.face_between(surface, &loops, sides)?));
+        }
+        // A vertex on an arc piece's axis has no rail: the wall closes to it.
+        let mut uses = Vec::with_capacity(4);
+        uses.push(self.rim(p, l, i)?);
+        if !self.on_axis(p, l, i + 1) {
+            uses.push(self.rail(p, l, i + 1)?);
         }
         let (back, back_sense) = self.rim(p + 1, l, i)?;
-        let (down, down_sense) = self.rail(p, l, i)?;
-        let uses = vec![
-            self.rim(p, l, i)?,
-            self.rail(p, l, i + 1)?,
-            (back, back_sense.reversed()),
-            (down, down_sense.reversed()),
-        ];
-        self.asm.face_between(surface, &[uses], sides)
+        uses.push((back, back_sense.reversed()));
+        if !self.on_axis(p, l, i) {
+            let (down, down_sense) = self.rail(p, l, i)?;
+            uses.push((down, down_sense.reversed()));
+        }
+        Ok(Wall::Face(self.asm.face_between(
+            surface,
+            &[uses],
+            sides,
+        )?))
     }
 
     /// An open path's cap at its start or its end: the section's loops, the outer one

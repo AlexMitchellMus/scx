@@ -4,15 +4,17 @@
 //! loops get their exact pcurves from `Draft::exact_loops`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::{
     Absent, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord,
     RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
@@ -112,6 +114,25 @@ impl<'d> Assembly<'d> {
 
     pub(crate) fn vertex(&mut self, p: Point3) -> Result<VertexId, MakeError> {
         Ok(self.draft.add_vertex(VertexRecord::new(p))?)
+    }
+
+    /// A vertex at `p` whose accuracy is `acc` mm when given, beyond the resolution (a
+    /// sweep's profile vertex turning in place about an arc piece's axis).
+    pub(crate) fn vertex_within(
+        &mut self,
+        p: Point3,
+        acc: Option<f64>,
+    ) -> Result<VertexId, MakeError> {
+        let mut record = VertexRecord::new(p);
+        record.accuracy = acc
+            .and_then(|mm| Accuracy::new(Length::from_mm(mm)))
+            .map(|acc| {
+                Arc::new(Recorded {
+                    acc,
+                    basis: Basis::Measured,
+                })
+            });
+        Ok(self.draft.add_vertex(record)?)
     }
 
     /// An edge along `curve` over `interval` from `ends[0]` to `ends[1]`, not shared.
