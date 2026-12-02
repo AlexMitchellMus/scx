@@ -23,6 +23,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
+/// The sampling grid's steps along each parameter.
+const N: usize = 600;
+
 #[test]
 fn a_loft_wall_bulging_between_its_sections_is_boxed_to_the_bulge() {
     let doc = Document::default();
@@ -52,7 +55,6 @@ fn a_loft_wall_bulging_between_its_sections_is_boxed_to_the_bulge() {
     assert_eq!(m.faces.walls.len(), 1);
     let wall = m.body.face(m.faces.walls[0]).unwrap();
     // The face's points over its domain, densely.
-    const N: usize = 600;
     let uv = wall.uv_box().unwrap();
     let (lo, hi) = (uv.min(), uv.max());
     let mut sampled = f64::MIN;

@@ -177,15 +177,15 @@ fn a_short_arcs_wall_is_a_cylinder_in_the_record() {
     ] {
         let half = deg.to_radians() / 2.0;
         let start = core::f64::consts::FRAC_PI_2 - half;
-        let at = |t: f64| Point2::new(radius * scx_num::fmath::cos(t), radius * scx_num::fmath::sin(t));
+        let at = |t: f64| {
+            Point2::new(
+                radius * scx_num::fmath::cos(t),
+                radius * scx_num::fmath::sin(t),
+            )
+        };
         let (a, b) = (at(start), at(start + 2.0 * half));
         let segs = vec![
-            Segment::arc(
-                Point2::new(0.0, 0.0),
-                a,
-                b,
-                scx_num::frame::Sense::Forward,
-            ),
+            Segment::arc(Point2::new(0.0, 0.0), a, b, scx_num::frame::Sense::Forward),
             Segment::line(b, a),
         ];
         let what = format!("r {radius}, {deg} deg");

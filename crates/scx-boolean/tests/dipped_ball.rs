@@ -73,7 +73,9 @@ fn joins(block: &Brep, what: &str) {
 #[test]
 fn a_ball_dipped_twice_the_tolerance_into_a_box_face_joins_it() {
     let doc = Document::default();
-    let block = made::block(&Frame::WORLD, [mm(50.0); 3], &doc).unwrap().body;
+    let block = made::block(&Frame::WORLD, [mm(50.0); 3], &doc)
+        .unwrap()
+        .body;
     joins(&block, "box");
 }
 
