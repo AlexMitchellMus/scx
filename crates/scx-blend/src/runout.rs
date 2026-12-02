@@ -55,42 +55,135 @@ const HALVINGS: usize = 64;
 /// support, each on one support; and each rail of `e`'s run at `v` either leaves onto `F`
 /// or runs out. `None` otherwise (the row's other shapes, `BL10`).
 pub(crate) fn end_face(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<FaceId> {
+    end_shape(body, plan, v, e).map(|(f, _)| f)
+}
+
+/// [`end_face`] at a vertex of two other edges only (row `BL35`), not a crowded one.
+pub(crate) fn plain_end_face(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<FaceId> {
+    match shape(body, plan, v, e)? {
+        (f, None) => Some(f),
+        (_, Some(_)) => None,
+    }
+}
+
+/// [`end_face`]'s face, with, at row `PT15g`'s crowded vertex, the support `S_o` whose rail
+/// runs out past the vertex and the face `G` across from the end face (else `None`).
+///
+/// A crowded vertex has three other edges: `a` between support `S_l` and the end face `F`,
+/// `b` between the other support `S_o` and a face `G` that is no support, and `c` between
+/// `F` and `G` (a boss standing over a block's edge: `G` the boss's underside where it
+/// overhangs). `S_l`'s rail leaves onto `F`; `S_o`'s runs out on its own face past the
+/// vertex, where `F`'s surface continued past its edge `c` cuts it (the pin's cliff overflow,
+/// `fillet_cliff_overflow.rs`: the end face's surface continued past its edge). `G`, `b` and
+/// `c` keep ending at the vertex; `S_o` and `F` meet from it to the rail's end along a new
+/// edge ([`crate::insert`]'s continuation). Where a face at the vertex is flush with the
+/// vertex's cap, the cap ends the round there instead ([`crate::corner::runout_cap`], row
+/// `PT6`), as on main.
+pub(crate) fn end_shape(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+) -> Option<(FaceId, Option<[FaceId; 2]>)> {
+    match shape(body, plan, v, e)? {
+        (_, Some(_)) if crate::corner::runout_cap(body, plan, v, e).is_some() => None,
+        got => Some(got),
+    }
+}
+
+/// [`end_shape`] before the flush cap is preferred.
+fn shape(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+) -> Option<(FaceId, Option<[FaceId; 2]>)> {
     let corner = plan.corner(v)?;
     let (run, leaves) = run_of(plan, e)?;
     let end = end_at(body, e, v)?;
     let supports = run.faces();
-    let [a, b] = corner.others() else {
-        return None;
-    };
     let faces = |x: EdgeId| -> Option<[FaceId; 2]> {
         let fs: Vec<FaceId> = body.edge(x)?.fins().map(|f| f.face).collect();
         fs.try_into().ok()
     };
-    let (fa, fb) = (faces(*a)?, faces(*b)?);
     let off = |fs: [FaceId; 2]| -> Option<(FaceId, FaceId)> {
         match fs {
             [s, f] | [f, s] if supports.contains(&s) && !supports.contains(&f) => Some((s, f)),
             _ => None,
         }
     };
-    let ((sa, f), (sb, g)) = (off(fa)?, off(fb)?);
-    if f != g || sa == sb {
-        return None;
-    }
     let traced = run.ends();
-    let mut ran_out = false;
-    for (j, ends) in traced.iter().enumerate() {
-        let left = leaves
+    let left_onto = |j: usize| {
+        leaves
             .iter()
             .find(|l| l.rail() == j && l.end() == end)
-            .map(Leave::onto);
-        match (left, ends.get(end)?) {
-            (Some(onto), _) if onto == f => {}
-            (None, TraceEnd::RunsOut { .. }) => ran_out = true,
-            _ => return None,
+            .map(Leave::onto)
+    };
+    match corner.others() {
+        [a, b] => {
+            let ((sa, f), (sb, g)) = (off(faces(*a)?)?, off(faces(*b)?)?);
+            if f != g || sa == sb {
+                return None;
+            }
+            let mut ran_out = false;
+            for (j, ends) in traced.iter().enumerate() {
+                match (left_onto(j), ends.get(end)?) {
+                    (Some(onto), _) if onto == f => {}
+                    (None, TraceEnd::RunsOut { .. }) => ran_out = true,
+                    _ => return None,
+                }
+            }
+            ran_out.then_some((f, None))
         }
+        [x, y, z] => {
+            // two edges each between one support and a face that is none, the third
+            // between those two faces
+            let fs = [faces(*x)?, faces(*y)?, faces(*z)?];
+            let mut sides = Vec::new();
+            let mut across = None;
+            for f in fs {
+                match off(f) {
+                    Some(p) => sides.push(p),
+                    None if !supports.contains(&f[0]) && !supports.contains(&f[1]) => {
+                        if across.replace(f).is_some() {
+                            return None;
+                        }
+                    }
+                    None => return None,
+                }
+            }
+            let (&[(sa, fa), (sb, fb)], Some(c)) = (&sides[..], across) else {
+                return None;
+            };
+            if sa == sb || fa == fb || !(c.contains(&fa) && c.contains(&fb)) {
+                return None;
+            }
+            // one rail leaves onto its side's face (the end face), the other runs out
+            let mut shape = None;
+            for (j, ends) in traced.iter().enumerate() {
+                let s = *supports.get(j)?;
+                let (mine, theirs) = if s == sa { (fa, fb) } else { (fb, fa) };
+                match (left_onto(j), ends.get(end)?) {
+                    (Some(onto), _) if onto == mine => {
+                        if shape.replace((mine, theirs)).is_some() {
+                            return None;
+                        }
+                    }
+                    (None, TraceEnd::RunsOut { .. }) => {}
+                    _ => return None,
+                }
+            }
+            let (f, g) = shape?;
+            // the support whose rail runs out
+            let ran = traced.iter().enumerate().find_map(|(j, ends)| {
+                matches!(ends.get(end), Some(TraceEnd::RunsOut { .. }))
+                    .then(|| supports.get(j).copied())
+                    .flatten()
+            })?;
+            Some((f, Some([ran, g])))
+        }
+        _ => None,
     }
-    ran_out.then_some(f)
 }
 
 /// Why a run-out rail's end is not found.
@@ -127,19 +220,11 @@ pub(crate) fn crossing(
     budget.charge(1).map_err(Missed::Exhausted)?;
     let support = *run.faces().get(k).ok_or(Missed::NoCrossing)?;
     let s = run.blend().supports().get(k).ok_or(Missed::NoCrossing)?;
-    let ek = body
-        .vertex(v)
-        .ok_or(Missed::NoCrossing)?
-        .edges()
-        .find(|x| {
-            let fs: Vec<FaceId> = x.fins().map(|g| g.face).collect();
-            fs.contains(&support) && fs.contains(&f)
-        })
-        .ok_or(Missed::NoCrossing)?;
-    let EdgeShape::Curve { curve, interval } = ek.shape() else {
-        return Err(Missed::NoCrossing);
-    };
-    let side = |t: f64, budget: &mut Budget| side(s, curve, t, budget, stop);
+    let vertex = body.vertex(v).ok_or(Missed::NoCrossing)?;
+    let ek = vertex.edges().find(|x| {
+        let fs: Vec<FaceId> = x.fins().map(|g| g.face).collect();
+        fs.contains(&support) && fs.contains(&f)
+    });
     // from as far inside the vertex as the trace ran past it (not past the rail's other
     // end) out to where it stopped
     let span = reached - tv;
@@ -149,6 +234,37 @@ pub(crate) fn crossing(
     } else {
         inner
     };
+    // a crowded vertex's run-out rail (row PT15g, [`end_shape`]): its support meets the end
+    // face at no edge there, so its end is its crossing with the end face's surface,
+    // continued past the face, within the reach of the vertex (as TB16's past a bounded
+    // side edge)
+    let Some(ek) = ek else {
+        let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
+        let t = on_surface(s, fs, [start, reached], budget, stop)?;
+        let q = s.surface().point(s.rail().point(t));
+        // within the round's section there of the vertex: the rails' chord at the vertex
+        let chord = {
+            let ps: Vec<Point3> = run
+                .blend()
+                .supports()
+                .iter()
+                .map(|x| x.surface().point(x.rail().point(tv)))
+                .collect();
+            match ps[..] {
+                [a, b] => (a - b).length(),
+                _ => 0.0,
+            }
+        };
+        return if (q - vertex.point()).length() <= reach + chord {
+            Ok((t, true))
+        } else {
+            Err(Missed::NoCrossing)
+        };
+    };
+    let EdgeShape::Curve { curve, interval } = ek.shape() else {
+        return Err(Missed::NoCrossing);
+    };
+    let side = |t: f64, budget: &mut Budget| side(s, curve, t, budget, stop);
     let at = |i: usize| start + (reached - start) * (i as f64 / SCAN as f64);
     let mut lo = (start, side(start, budget)?.ok_or(Missed::NoCrossing)?);
     let mut hi = None;

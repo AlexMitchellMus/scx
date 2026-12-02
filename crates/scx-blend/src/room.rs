@@ -56,6 +56,14 @@
 //! spine or such a cylinder: every size below it keeps clear of every obstacle found. Any
 //! other crossed face, size or section gives no fit (`None`), not a guess.
 //!
+//! **Pairs across a partner round** (row `NP1`): a new face and a face it shares no vertex
+//! with, where a face of the same pass shares an edge with each (a turn's round, the other
+//! round of the turn, and that round's side face). They are built to meet within a round's
+//! width of each other, so they share at most `NEIGHBOUR_WORK` (2048 units) each on average,
+//! as neighbour pairs do. On 851 `arc-and-upright` the turn's torus ends 0.003 mm
+//! off the upright's plane, and the test took 15 million units (28 s) to settle that the two
+//! do not cross. Every other far pair is asked as before, from the pass's whole budget.
+//!
 //! **Not decided here.** A pair the crossing test leaves undecided is not a refusal (the
 //! blend is built, as before the check); a cavity wholly inside the region a round takes, with
 //! no face crossing the new face, is not seen (a void shell left outside the body).
@@ -172,6 +180,17 @@ fn supports(face: Face<'_>, m: &MadeFace) -> BTreeSet<FaceId> {
         .map(scx_brep::Use::face)
         .filter(|f| f.id() != face.id() && on.iter().any(|s| s.surface() == f.surface()))
         .map(Face::id)
+        .collect()
+}
+
+/// The faces across an edge of `face`.
+fn across(face: Face<'_>) -> BTreeSet<FaceId> {
+    face.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .flat_map(|u| u.edge().uses())
+        .map(scx_brep::Use::face)
+        .map(Face::id)
+        .filter(|&f| f != face.id())
         .collect()
 }
 
@@ -293,8 +312,32 @@ pub(crate) fn room(
     } else {
         (Vec::new(), pairs.into_iter().collect())
     };
-    let (found, _undecided) =
+    // a pair across a partner round shares at most `NEIGHBOUR_WORK` on average (module docs,
+    // row NP1); every other far pair is asked as before
+    let made_ids: BTreeSet<FaceId> = new.iter().map(|&(id, _)| id).collect();
+    let partnered = |a: FaceId, b: FaceId| {
+        out.face(a).is_some_and(|fa| {
+            across(fa)
+                .intersection(&made_ids)
+                .any(|&y| out.face(y).is_some_and(|fy| across(fy).contains(&b)))
+        })
+    };
+    let (partners, far): (Vec<_>, Vec<_>) = far.into_iter().partition(|&(a, b)| {
+        (made_ids.contains(&a) && partnered(a, b)) || (made_ids.contains(&b) && partnered(b, a))
+    });
+    let (mut found, _undecided) =
         scx_check::faces_cross_pairs(out, &far, budget, stop).map_err(lift)?;
+    if !partners.is_empty() {
+        let cap = NEIGHBOUR_WORK
+            .saturating_mul(partners.len() as u64)
+            .min(budget.remaining());
+        let mut share = Budget::new(cap);
+        let (more, _undecided) =
+            scx_check::faces_cross_pairs(out, &partners, &mut share, stop).map_err(lift)?;
+        // the share is at most what was left, so this charge fits
+        let _ = budget.charge(share.used());
+        found.extend(more);
+    }
     if !near.is_empty() {
         // row BL28's pairs share at most `NEIGHBOUR_WORK` each (module docs)
         let cap = NEIGHBOUR_WORK
@@ -310,6 +353,12 @@ pub(crate) fn room(
             "row BL28: a blend face cuts a neighbour that is not its support: {more:?}"
         );
     }
+    // the partner pairs' findings come after the others': back into pair order, as
+    // `scx_check` lists one call's
+    found.sort_by_key(|f| match f {
+        Finding::FacesCross { a, b, .. } => Some((*a, *b)),
+        _ => None,
+    });
     let crossed: Vec<(FaceId, FaceId, Point3, f64)> = found
         .iter()
         .filter_map(|f| match f {

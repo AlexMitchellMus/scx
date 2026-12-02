@@ -186,6 +186,9 @@ tags! {
         PathSkin = 37, "path_skin";
         SurfaceClosure = 40, "surface_closure";
         ThreeTwoRib = 27, "three_two_rib";
+        GeodesicOffset = 44, "geodesic_offset";
+        CreaseTrim = 33, "crease_trim";
+        ChordTouch = 36, "chord_touch";
     }
 }
 
@@ -364,6 +367,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::SurfaceCover => OwedKind::SurfaceCover,
                 Owed::HelixTilt => OwedKind::HelixTilt,
                 Owed::PathSkin => OwedKind::PathSkin,
+                Owed::ChordTouch => OwedKind::ChordTouch,
                 Owed::ChannelFill => OwedKind::ChannelFill,
                 Owed::ApexCrossing => OwedKind::ApexCrossing,
                 Owed::TraceContraction => OwedKind::TraceContraction,
@@ -371,6 +375,8 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::BoundaryContinuity => OwedKind::BoundaryContinuity,
                 Owed::SurfaceClosure => OwedKind::SurfaceClosure,
                 Owed::ThreeTwoRib => OwedKind::ThreeTwoRib,
+                Owed::GeodesicOffset => OwedKind::GeodesicOffset,
+                Owed::CreaseTrim => OwedKind::CreaseTrim,
             });
         }
     }
@@ -606,6 +612,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::SurfaceCover => Owed::SurfaceCover,
                 OwedKind::HelixTilt => Owed::HelixTilt,
                 OwedKind::PathSkin => Owed::PathSkin,
+                OwedKind::ChordTouch => Owed::ChordTouch,
                 OwedKind::ChannelFill => Owed::ChannelFill,
                 OwedKind::ApexCrossing => Owed::ApexCrossing,
                 OwedKind::TraceContraction => Owed::TraceContraction,
@@ -613,6 +620,8 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::BoundaryContinuity => Owed::BoundaryContinuity,
                 OwedKind::SurfaceClosure => Owed::SurfaceClosure,
                 OwedKind::ThreeTwoRib => Owed::ThreeTwoRib,
+                OwedKind::GeodesicOffset => Owed::GeodesicOffset,
+                OwedKind::CreaseTrim => Owed::CreaseTrim,
             },
         },
     };

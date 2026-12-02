@@ -18,6 +18,7 @@
 use core::f64::consts::TAU;
 use core::fmt;
 
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::Grad;
@@ -428,8 +429,11 @@ pub enum Constraint {
         length: f64,
     },
     /// `q` is `p` turned `angle` about `centre` (the origin when `None`) and moved by
-    /// `offset`: two rows, `q - c - R(angle) (p - c) - offset` (the pin's `PatternPoint`
-    /// without pattern directions). Linear in the points.
+    /// `offset` and along each of `directions`: two rows,
+    /// `q - c - R(angle) (p - c) - offset - sum(u d.x + perp(u) d.y)`, `u` a direction line's
+    /// unit (the pin's `PatternPoint`).
+    /// Linear in the points without directions; a direction line of no length is
+    /// [`Degenerate::CoincidentLinePoints`].
     PatternPoint {
         /// The pattern's source point.
         p: PointVar,
@@ -441,6 +445,8 @@ pub enum Constraint {
         angle: f64,
         /// The move after the turn, finite (mm).
         offset: [f64; 2],
+        /// Moves along and across live lines after the turn (at most two).
+        directions: [Option<PatternDirection>; 2],
     },
     /// `p` lies the fraction `t` of the way from `a` to `b`: two rows, `p - a - t (b - a)`
     /// (the pin's `PointAlong` on a line). Linear in the points.
@@ -454,27 +460,179 @@ pub enum Constraint {
         /// The fraction along the line, from 0 (at `a`) to 1 (at `b`).
         t: f64,
     },
+    /// The arc about `centre` from `start` counter-clockwise to `end` is `length` long: one
+    /// row, `|s - c| theta - length`, `theta` the counter-clockwise turn from `c -> s` to
+    /// `c -> e` in `(0, 2 pi]` (a turn of at most [`FULL_TURN_ZONE`] is the full turn; the
+    /// pin's `ArcLengthDimension`). An end at the centre is
+    /// [`Degenerate::CoincidentLinePoints`].
+    ArcLength {
+        /// The arc's centre.
+        centre: PointVar,
+        /// The arc's start (its radius is the start's distance from the centre).
+        start: PointVar,
+        /// The arc's end.
+        end: PointVar,
+        /// The length along the arc, finite and not negative (mm).
+        length: f64,
+    },
+    /// `p` lies the share `t` of the way along the arc about `centre` from `start`
+    /// counter-clockwise to `end`: two rows, `p - c - R(t theta) (s - c)`, `theta` as
+    /// [`Constraint::ArcLength`]'s (the pin's `PointAlong` on an arc). An end at the centre
+    /// is [`Degenerate::CoincidentLinePoints`].
+    PointAlongArc {
+        /// The point held.
+        p: PointVar,
+        /// The arc's centre.
+        centre: PointVar,
+        /// The arc's start.
+        start: PointVar,
+        /// The arc's end.
+        end: PointVar,
+        /// The share of the arc's length, from 0 (at `start`) to 1 (at `end`).
+        t: f64,
+    },
+    /// Two curves meet smoothly at `at` (the pin's `Smooth`, its curvature continuity): one
+    /// row, the ends' tangents parallel (as [`Constraint::Parallel`]'s, a line's tangent
+    /// `b - a`, an arc's `at - centre` turned a quarter), and with an arc end two more, the
+    /// curvatures `(centre - at) / r^2` equal, scaled by the arcs' radii (`r_a r_b`) to a
+    /// length. A line and an arc are inconsistent (a line has no curvature): their rows are
+    /// the arc's `(centre - at) / r` times the line's length, never zero. A tangent of no length is [`Degenerate::CoincidentLinePoints`], an arc of
+    /// no radius [`Degenerate::ZeroVector`].
+    Smooth {
+        /// The point the curves meet at (an end of each line).
+        at: PointVar,
+        /// The first curve.
+        a: SmoothEnd,
+        /// The second curve.
+        b: SmoothEnd,
+    },
 }
 
-/// The most variables one constraint reads (four points: [`Constraint::PointOnCircle`],
-/// [`Constraint::Symmetric`], [`Constraint::EqualLength`], [`Constraint::TangentLineAt`]).
-pub(crate) const MAX_LOCAL: usize = 8;
-/// The most rows one constraint gives.
-pub(crate) const MAX_ROWS: usize = 2;
+/// A move of a [`Constraint::PatternPoint`] along a line: `distance[0]` along its unit from
+/// `a` to `b`, `distance[1]` across it (its unit turned a quarter counter-clockwise).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PatternDirection {
+    /// The line's start.
+    pub a: PointVar,
+    /// The line's end.
+    pub b: PointVar,
+    /// Along and across the line, finite (mm).
+    pub distance: [f64; 2],
+}
 
-/// A constraint's rows in a ring: `len` of the `MAX_ROWS` are used.
+/// A curve of a [`Constraint::Smooth`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmoothEnd {
+    /// A line from `a` to `b`; the meeting point is one of them.
+    Line {
+        /// The line's start.
+        a: PointVar,
+        /// The line's end.
+        b: PointVar,
+    },
+    /// An arc or circle about `centre`, its radius the distance to `rim` (an arc's start,
+    /// as the pin's).
+    Arc {
+        /// The centre.
+        centre: PointVar,
+        /// A point on it fixing the radius.
+        rim: PointVar,
+    },
+}
+
+impl SmoothEnd {
+    const fn points(self) -> [PointVar; 2] {
+        match self {
+            Self::Line { a, b } => [a, b],
+            Self::Arc { centre, rim } => [centre, rim],
+        }
+    }
+}
+
+/// The most variables one constraint reads (seven points: a [`Constraint::PatternPoint`]
+/// about a centre along two lines).
+pub(crate) const MAX_LOCAL: usize = 16;
+/// The most rows one constraint gives (three: a [`Constraint::Smooth`] with an arc end).
+pub(crate) const MAX_ROWS: usize = 3;
+/// The most points one constraint reads.
+pub(crate) const MAX_POINTS: usize = MAX_LOCAL / 2;
+
+/// A constraint's rows in a ring: `len` of the `R` are used.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Rows<T> {
-    pub(crate) r: [T; MAX_ROWS],
+pub(crate) struct Rows<T, const R: usize> {
+    pub(crate) r: [T; R],
     pub(crate) len: usize,
 }
 
-/// One constraint's rows in `f64` and their exact gradients in its local variables.
+/// `vals` as rows, the rest of the `R` zero (a kind with more rows than `R` is never asked
+/// for at that size).
+fn rows_of<T: Copy, const R: usize, const K: usize>(zero: T, vals: [T; K]) -> Rows<T, R> {
+    Rows {
+        r: core::array::from_fn(|i| vals.get(i).copied().unwrap_or(zero)),
+        len: K.min(R),
+    }
+}
+
+/// One constraint's rows in `f64` and their exact gradients in `W` locals: `len` of the `R`
+/// rows are used.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Linearized {
-    pub(crate) r: [f64; MAX_ROWS],
-    pub(crate) d: [[f64; MAX_LOCAL]; MAX_ROWS],
-    pub(crate) len: usize,
+pub(crate) struct Lin<const W: usize, const R: usize> {
+    r: [f64; R],
+    d: [[f64; W]; R],
+    len: usize,
+}
+
+/// A constraint's [`Lin`] at its own size: 8 locals and 2 rows for the kinds that fit, as
+/// before `MAX_LOCAL` grew, and the full [`MAX_LOCAL`] by [`MAX_ROWS`] for the rest.
+#[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "returned by value per constraint per iteration: boxing the wide one would allocate"
+)]
+pub(crate) enum Linearized {
+    Narrow(Lin<8, 2>),
+    Wide(Lin<MAX_LOCAL, MAX_ROWS>),
+}
+
+impl Linearized {
+    /// The rows used.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Narrow(l) => l.len,
+            Self::Wide(l) => l.len,
+        }
+    }
+
+    /// Row `i`: its value, and its derivative by each local (the tail past the constraint's
+    /// width is zero).
+    pub(crate) fn row(&self, i: usize) -> (f64, &[f64]) {
+        match self {
+            Self::Narrow(l) => (
+                l.r.get(i).copied().unwrap_or(0.0),
+                l.d.get(i).map_or(&[][..], |d| d.as_slice()),
+            ),
+            Self::Wide(l) => (
+                l.r.get(i).copied().unwrap_or(0.0),
+                l.d.get(i).map_or(&[][..], |d| d.as_slice()),
+            ),
+        }
+    }
+
+    /// Each row used, with its value and derivatives.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (f64, &[f64])> {
+        (0..self.len()).map(|i| self.row(i))
+    }
+}
+
+/// The coordinates of `pts` in order, packed from the front, and how many.
+fn spread(pts: impl Iterator<Item = PointVar>) -> ([Var; MAX_LOCAL], usize) {
+    let mut out = [Var(0); MAX_LOCAL];
+    let mut k = 0;
+    for (p, [x, y]) in pts.zip(out.as_chunks_mut::<2>().0) {
+        (*x, *y) = (p.x, p.y);
+        k += 2;
+    }
+    (out, k)
 }
 
 impl Constraint {
@@ -492,13 +650,9 @@ impl Constraint {
             | Self::Vertical { a, b }
             | Self::HorizontalDistance { a, b, .. }
             | Self::VerticalDistance { a, b, .. }
-            | Self::LineAngle { a, b, .. }
-            | Self::PatternPoint {
-                p: a,
-                q: b,
-                centre: None,
-                ..
-            } => ([a.x, a.y, b.x, b.y, z, z, z, z], 4),
+            | Self::LineAngle { a, b, .. } => {
+                ([a.x, a.y, b.x, b.y, z, z, z, z, z, z, z, z, z, z, z, z], 4)
+            }
             Self::PointOnLine { p, a, b }
             | Self::Midpoint { m: p, a, b }
             | Self::PointLineDistance { p, a, b, .. }
@@ -509,12 +663,15 @@ impl Constraint {
                 end: b,
                 ..
             }
-            | Self::PatternPoint {
-                p,
-                q: a,
-                centre: Some(b),
+            | Self::ArcLength {
+                centre: p,
+                start: a,
+                end: b,
                 ..
-            } => ([p.x, p.y, a.x, a.y, b.x, b.y, z, z], 6),
+            } => (
+                [p.x, p.y, a.x, a.y, b.x, b.y, z, z, z, z, z, z, z, z, z, z],
+                6,
+            ),
             Self::PointOnCircle { p, a, b, c }
             | Self::Symmetric {
                 p,
@@ -552,27 +709,130 @@ impl Constraint {
                 a,
                 b,
                 p: c,
-            } => ([p.x, p.y, a.x, a.y, b.x, b.y, c.x, c.y], 8),
+            }
+            | Self::PointAlongArc {
+                p,
+                centre: a,
+                start: b,
+                end: c,
+                ..
+            } => (
+                [
+                    p.x, p.y, a.x, a.y, b.x, b.y, c.x, c.y, z, z, z, z, z, z, z, z,
+                ],
+                8,
+            ),
             Self::OnCircle { p, circle } | Self::PointCircleDistance { p, circle, .. } => {
                 let c = circle.centre;
-                ([p.x, p.y, c.x, c.y, circle.radius, z, z, z], 5)
+                (
+                    [
+                        p.x,
+                        p.y,
+                        c.x,
+                        c.y,
+                        circle.radius,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                    ],
+                    5,
+                )
             }
-            Self::Radius { circle, .. } => ([circle.radius, z, z, z, z, z, z, z], 1),
-            Self::EqualRadius { a, b } => ([a.radius, b.radius, z, z, z, z, z, z], 2),
+            Self::Radius { circle, .. } => (
+                [circle.radius, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z],
+                1,
+            ),
+            Self::EqualRadius { a, b } => (
+                [a.radius, b.radius, z, z, z, z, z, z, z, z, z, z, z, z, z, z],
+                2,
+            ),
             Self::TangentLine { circle, a, b, .. }
             | Self::LineCircleDistance { circle, a, b, .. } => {
                 let c = circle.centre;
-                ([c.x, c.y, a.x, a.y, b.x, b.y, circle.radius, z], 7)
+                (
+                    [
+                        c.x,
+                        c.y,
+                        a.x,
+                        a.y,
+                        b.x,
+                        b.y,
+                        circle.radius,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                        z,
+                    ],
+                    7,
+                )
             }
             Self::TangentCircles { a, b, .. }
             | Self::CircleCircleDistance { a, b, .. }
             | Self::SlotLength { a, b, .. } => {
                 let (c, d) = (a.centre, b.centre);
-                ([c.x, c.y, d.x, d.y, a.radius, b.radius, z, z], 6)
+                (
+                    [
+                        c.x, c.y, d.x, d.y, a.radius, b.radius, z, z, z, z, z, z, z, z, z, z,
+                    ],
+                    6,
+                )
             }
             Self::TangentCirclesAt { a, b, p } => {
                 let (c, d) = (a.centre, b.centre);
-                ([p.x, p.y, c.x, c.y, d.x, d.y, z, z], 6)
+                (
+                    [p.x, p.y, c.x, c.y, d.x, d.y, z, z, z, z, z, z, z, z, z, z],
+                    6,
+                )
+            }
+            // With no direction, literal arrays, as before directions (this runs per
+            // constraint per iteration and must inline).
+            Self::PatternPoint {
+                p,
+                q,
+                centre: None,
+                directions: [None, None],
+                ..
+            } => ([p.x, p.y, q.x, q.y, z, z, z, z, z, z, z, z, z, z, z, z], 4),
+            Self::PatternPoint {
+                p,
+                q,
+                centre: Some(c),
+                directions: [None, None],
+                ..
+            } => (
+                [p.x, p.y, q.x, q.y, c.x, c.y, z, z, z, z, z, z, z, z, z, z],
+                6,
+            ),
+            Self::PatternPoint {
+                p,
+                q,
+                centre,
+                directions,
+                ..
+            } => {
+                let pts = [Some(p), Some(q), centre]
+                    .into_iter()
+                    .flatten()
+                    .chain(directions.into_iter().flatten().flat_map(|d| [d.a, d.b]));
+                spread(pts)
+            }
+            Self::Smooth { at, a, b } => {
+                let [a0, a1] = a.points();
+                let [b0, b1] = b.points();
+                spread([at, a0, a1, b0, b1].into_iter())
             }
         }
     }
@@ -585,7 +845,15 @@ impl Constraint {
             | Self::Midpoint { .. }
             | Self::Symmetric { .. }
             | Self::PatternPoint { .. }
-            | Self::PointAlong { .. } => 2,
+            | Self::PointAlong { .. }
+            | Self::PointAlongArc { .. } => 2,
+            Self::Smooth { a, b, .. } => {
+                if matches!((a, b), (SmoothEnd::Line { .. }, SmoothEnd::Line { .. })) {
+                    1
+                } else {
+                    3
+                }
+            }
             Self::Distance { .. }
             | Self::Horizontal { .. }
             | Self::Vertical { .. }
@@ -610,6 +878,7 @@ impl Constraint {
             | Self::Angle { .. }
             | Self::LineAngle { .. }
             | Self::ArcSweep { .. }
+            | Self::ArcLength { .. }
             | Self::SlotLength { .. } => 1,
         }
     }
@@ -624,6 +893,9 @@ impl Constraint {
             }
             | Self::SlotLength {
                 length: distance, ..
+            }
+            | Self::ArcLength {
+                length: distance, ..
             } => distance,
             Self::HorizontalDistance { distance, .. }
             | Self::VerticalDistance { distance, .. }
@@ -635,26 +907,41 @@ impl Constraint {
     }
 
     /// The rows over local values `x` (in [`Constraint::vars`]' order; the unused tail
-    /// ignored), one body for every ring.
-    pub(crate) fn residual<T: Scalar>(&self, x: [T; MAX_LOCAL]) -> Result<Rows<T>, ResidualError> {
+    /// ignored, and locals past `N` read as zero), one body for every ring. `N` is at least
+    /// the constraint's width: [`Constraint::linearize`] passes 8 for the narrow kinds, so
+    /// they seed and carry no wider gradient than before `MAX_LOCAL` grew.
+    // Inlined into each width's `linearize_n` and into `value`, as it was when it was small:
+    // left out of line it cost the narrow kinds about 5% more instructions.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: the 5% the narrow kinds lose out of line"
+    )]
+    #[inline(always)]
+    pub(crate) fn residual<T: Scalar, const N: usize, const R: usize>(
+        &self,
+        x: [T; N],
+    ) -> Result<Rows<T, R>, ResidualError> {
         let zero = T::lift(0.0);
-        let [x0, y0, x1, y1, x2, y2, x3, y3] = x;
+        let at = |i: usize| x.get(i).copied().unwrap_or(zero);
+        let (x0, y0, x1, y1, x2, y2, x3, y3, x4, y4) = (
+            at(0),
+            at(1),
+            at(2),
+            at(3),
+            at(4),
+            at(5),
+            at(6),
+            at(7),
+            at(8),
+            at(9),
+        );
         let p3 = |x: T, y: T| Point3::new(x, y, zero);
-        let one = |r: T| Rows {
-            r: [r, zero],
-            len: 1,
-        };
+        let one = |r: T| rows_of(zero, [r]);
         let rows = match *self {
-            Self::Coincident { .. } => Rows {
-                r: [x1 - x0, y1 - y0],
-                len: 2,
-            },
+            Self::Coincident { .. } => rows_of(zero, [x1 - x0, y1 - y0]),
             Self::Distance { distance, .. } => {
                 if distance == 0.0 {
-                    Rows {
-                        r: [x1 - x0, y1 - y0],
-                        len: 2,
-                    }
+                    rows_of(zero, [x1 - x0, y1 - y0])
                 } else {
                     one(T::hypot3(x1 - x0, y1 - y0, zero) - T::lift(distance))
                 }
@@ -673,20 +960,14 @@ impl Constraint {
             Self::VerticalDistance { distance, .. } => one(y1 - y0 - T::lift(distance)),
             Self::Midpoint { .. } => {
                 let half = T::lift(0.5);
-                Rows {
-                    r: [x0 - (x1 + x2) * half, y0 - (y1 + y2) * half],
-                    len: 2,
-                }
+                rows_of(zero, [x0 - (x1 + x2) * half, y0 - (y1 + y2) * half])
             }
             Self::Symmetric { .. } => {
                 let half = T::lift(0.5);
                 let mid = p3((x0 + x1) * half, (y0 + y1) * half);
                 let [_, _, off] = point_on_line(mid, p3(x2, y2), p3(x3, y3))?;
                 let u = unit(Vec3::new(x3 - x2, y3 - y2, zero))?;
-                Rows {
-                    r: [off, (x1 - x0) * u.x + (y1 - y0) * u.y],
-                    len: 2,
-                }
+                rows_of(zero, [off, (x1 - x0) * u.x + (y1 - y0) * u.y])
             }
             // [p, centre, r]
             Self::OnCircle { .. } | Self::PointCircleDistance { .. } => {
@@ -794,11 +1075,13 @@ impl Constraint {
                 }
                 one(T::hypot3(dx, dy, zero) + ends)
             }
-            // [p, q, c] (c the origin when the centre is None)
+            // [p, q, c, a_1, b_1, a_2, b_2] (c the origin when the centre is None; the
+            // directions given, in order)
             Self::PatternPoint {
                 centre,
                 angle,
                 offset,
+                directions,
                 ..
             } => {
                 let (cx, cy) = if centre.is_some() {
@@ -806,24 +1089,97 @@ impl Constraint {
                 } else {
                     (zero, zero)
                 };
+                let (mut ox, mut oy) = (T::lift(offset[0]), T::lift(offset[1]));
+                let base = if centre.is_some() { 6 } else { 4 };
+                for (i, d) in directions.iter().flatten().enumerate() {
+                    let k = base + 4 * i;
+                    let (dx, dy) = (at(k + 2) - at(k), at(k + 3) - at(k + 1));
+                    if is_zero(dx) && is_zero(dy) {
+                        return Err(Degenerate::CoincidentLinePoints.into());
+                    }
+                    let l = T::hypot3(dx, dy, zero);
+                    let (ux, uy) = (dx / l, dy / l);
+                    let (along, across) = (T::lift(d.distance[0]), T::lift(d.distance[1]));
+                    ox = ox + ux * along - uy * across;
+                    oy = oy + uy * along + ux * across;
+                }
                 let (st, ct) = scx_num::fmath::sin_cos(angle);
                 let (st, ct) = (T::lift(st), T::lift(ct));
                 let (dx, dy) = (x0 - cx, y0 - cy);
-                Rows {
-                    r: [
-                        x1 - cx - (dx * ct - dy * st) - T::lift(offset[0]),
-                        y1 - cy - (dx * st + dy * ct) - T::lift(offset[1]),
+                rows_of(
+                    zero,
+                    [
+                        x1 - cx - (dx * ct - dy * st) - ox,
+                        y1 - cy - (dx * st + dy * ct) - oy,
                     ],
-                    len: 2,
-                }
+                )
             }
             // [p, a, b]
             Self::PointAlong { t, .. } => {
                 let t = T::lift(t);
-                Rows {
-                    r: [x0 - x1 - t * (x2 - x1), y0 - y1 - t * (y2 - y1)],
-                    len: 2,
+                rows_of(zero, [x0 - x1 - t * (x2 - x1), y0 - y1 - t * (y2 - y1)])
+            }
+            // [c, s, e]
+            Self::ArcLength { length, .. } => {
+                let (ux, uy, vx, vy) = (x1 - x0, y1 - y0, x2 - x0, y2 - y0);
+                if (is_zero(ux) && is_zero(uy)) || (is_zero(vx) && is_zero(vy)) {
+                    return Err(Degenerate::CoincidentLinePoints.into());
                 }
+                let theta = ccw_turn(ux * vy - uy * vx, ux * vx + uy * vy);
+                one(T::hypot3(ux, uy, zero) * theta - T::lift(length))
+            }
+            // [p, c, s, e]
+            Self::PointAlongArc { t, .. } => {
+                let (ux, uy, vx, vy) = (x2 - x1, y2 - y1, x3 - x1, y3 - y1);
+                if (is_zero(ux) && is_zero(uy)) || (is_zero(vx) && is_zero(vy)) {
+                    return Err(Degenerate::CoincidentLinePoints.into());
+                }
+                let theta = ccw_turn(ux * vy - uy * vx, ux * vx + uy * vy);
+                let (st, ct) = (T::lift(t) * theta).sin_cos();
+                rows_of(
+                    zero,
+                    [x0 - x1 - (ux * ct - uy * st), y0 - y1 - (ux * st + uy * ct)],
+                )
+            }
+            // [at, a_0, a_1, b_0, b_1]
+            Self::Smooth { a, b, .. } => {
+                // Per end: its tangent and, for an arc, its curvature's centre and radius.
+                let end = |e: SmoothEnd, (px, py, qx, qy): (T, T, T, T)| match e {
+                    SmoothEnd::Line { .. } => Ok(((qx - px, qy - py), None)),
+                    SmoothEnd::Arc { .. } => {
+                        let (rx, ry) = (qx - px, qy - py);
+                        if is_zero(rx) && is_zero(ry) {
+                            return Err(Degenerate::ZeroVector);
+                        }
+                        let r = T::hypot3(rx, ry, zero);
+                        Ok(((py - y0, x0 - px), Some((px, py, r))))
+                    }
+                };
+                let (ta, ka) = end(a, (x1, y1, x2, y2))?;
+                let (tb, kb) = end(b, (x3, y3, x4, y4))?;
+                let (ux, uy, vx, vy) = (ta.0, ta.1, tb.0, tb.1);
+                if (is_zero(ux) && is_zero(uy)) || (is_zero(vx) && is_zero(vy)) {
+                    return Err(Degenerate::CoincidentLinePoints.into());
+                }
+                let (lu, lv) = (T::hypot3(ux, uy, zero), T::hypot3(vx, vy, zero));
+                let mean = (lu + lv) * T::lift(0.5);
+                let tangent = (ux * vy - uy * vx) * mean / (lu * lv);
+                // (c_a - at) / r_a^2 - (c_b - at) / r_b^2, times r_a r_b; against a line (no
+                // curvature), the arc's `(c - at) / r` times the line's length, of that
+                // length always: no root, as no arc meets a line smoothly.
+                let bend = match (ka, kb) {
+                    (None, None) => return Ok(one(tangent)),
+                    (Some((cx, cy, r)), None) => ((cx - x0) * lv / r, (cy - y0) * lv / r),
+                    (None, Some((cx, cy, r))) => ((x0 - cx) * lu / r, (y0 - cy) * lu / r),
+                    (Some((cx, cy, ra)), Some((dx, dy, rb))) => {
+                        let (sa, sb) = (rb / ra, ra / rb);
+                        (
+                            (cx - x0) * sa - (dx - x0) * sb,
+                            (cy - y0) * sa - (dy - y0) * sb,
+                        )
+                    }
+                };
+                rows_of(zero, [tangent, bend.0, bend.1])
             }
             // [p, c_a, c_b]
             Self::TangentCirclesAt { .. } => {
@@ -858,7 +1214,7 @@ impl Constraint {
     pub(crate) fn short_line(&self, l: [f64; MAX_LOCAL], zone: f64) -> bool {
         match self {
             Self::Parallel { .. } | Self::Perpendicular { .. } | Self::Angle { .. } => {
-                let [x0, y0, x1, y1, x2, y2, x3, y3] = l;
+                let [x0, y0, x1, y1, x2, y2, x3, y3, ..] = l;
                 let hypot = scx_num::fmath::hypot;
                 hypot(x1 - x0, y1 - y0) < zone || hypot(x3 - x2, y3 - y2) < zone
             }
@@ -883,26 +1239,96 @@ impl Constraint {
         }
     }
 
-    /// The rows in `f64` at local values `x`.
-    pub(crate) fn value(&self, x: [f64; MAX_LOCAL]) -> Result<Rows<f64>, ResidualError> {
-        self.residual(x)
+    /// Whether the kind fits 8 locals and 2 rows, as every kind did before `MAX_LOCAL` grew.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: the narrow kinds lose about 3% out of line"
+    )]
+    #[inline(always)]
+    fn narrow(&self) -> bool {
+        let narrow = match *self {
+            Self::Smooth { .. } => false,
+            Self::PatternPoint { directions, .. } => directions.iter().all(Option::is_none),
+            _ => true,
+        };
+        debug_assert!(!narrow || (self.vars().1 <= 8 && self.rows() <= 2));
+        narrow
     }
 
-    /// The rows and their exact gradients at local values `x`, through [`Grad`] of the
-    /// constraint's own width rounded up to even (2, 4, 6 or 8 variables).
-    pub(crate) fn linearize(&self, x: [f64; MAX_LOCAL]) -> Result<Linearized, ResidualError> {
-        match self.vars().1 {
-            0..=2 => self.linearize_n::<2>(x),
-            3 | 4 => self.linearize_n::<4>(x),
-            5 | 6 => self.linearize_n::<6>(x),
-            _ => self.linearize_n::<8>(x),
+    /// The rows in `f64` at local values `x`.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: the narrow kinds lose about 3% out of line"
+    )]
+    #[inline(always)]
+    pub(crate) fn value(&self, x: [f64; MAX_LOCAL]) -> Result<Rows<f64, MAX_ROWS>, ResidualError> {
+        if self.narrow() {
+            let [n8 @ .., _, _, _, _, _, _, _, _] = x;
+            let r = self.residual::<f64, 8, 2>(n8)?;
+            Ok(Rows {
+                r: core::array::from_fn(|i| r.r.get(i).copied().unwrap_or(0.0)),
+                len: r.len,
+            })
+        } else {
+            self.residual::<f64, MAX_LOCAL, MAX_ROWS>(x)
         }
     }
 
-    fn linearize_n<const K: usize>(
+    /// The rows over intervals at local values `x`, as [`Constraint::value`] sizes them.
+    pub(crate) fn enclose(
         &self,
-        x: [f64; MAX_LOCAL],
-    ) -> Result<Linearized, ResidualError> {
+        x: [Ivl; MAX_LOCAL],
+    ) -> Result<Rows<Ivl, MAX_ROWS>, ResidualError> {
+        if self.narrow() {
+            let [n8 @ .., _, _, _, _, _, _, _, _] = x;
+            let r = self.residual::<Ivl, 8, 2>(n8)?;
+            Ok(Rows {
+                r: core::array::from_fn(|i| r.r.get(i).copied().unwrap_or_else(|| Ivl::from(0.0))),
+                len: r.len,
+            })
+        } else {
+            self.residual::<Ivl, MAX_LOCAL, MAX_ROWS>(x)
+        }
+    }
+
+    /// The rows and their exact gradients at local values `x`, through [`Grad`] of the
+    /// constraint's own width rounded up to even (2 to 12 variables, else 16).
+    pub(crate) fn linearize(&self, x: [f64; MAX_LOCAL]) -> Result<Linearized, ResidualError> {
+        // Locals past 8 are zero for the narrow kinds, so they pass 8 (`x`'s tail unused).
+        let [n8 @ .., _, _, _, _, _, _, _, _] = x;
+        let width = self.vars().1;
+        let narrow = self.narrow();
+        if narrow {
+            return match width {
+                0..=2 => self.linearize_n::<2, 8, 8, 2>(n8),
+                3 | 4 => self.linearize_n::<4, 8, 8, 2>(n8),
+                5 | 6 => self.linearize_n::<6, 8, 8, 2>(n8),
+                _ => self.linearize_n::<8, 8, 8, 2>(n8),
+            }
+            .map(Linearized::Narrow);
+        }
+        match width {
+            0..=2 => self.linearize_n::<2, 8, MAX_LOCAL, MAX_ROWS>(n8),
+            3 | 4 => self.linearize_n::<4, 8, MAX_LOCAL, MAX_ROWS>(n8),
+            5 | 6 => self.linearize_n::<6, 8, MAX_LOCAL, MAX_ROWS>(n8),
+            7 | 8 => self.linearize_n::<8, 8, MAX_LOCAL, MAX_ROWS>(n8),
+            9 | 10 => self.linearize_n::<10, MAX_LOCAL, MAX_LOCAL, MAX_ROWS>(x),
+            11 | 12 => self.linearize_n::<12, MAX_LOCAL, MAX_LOCAL, MAX_ROWS>(x),
+            _ => self.linearize_n::<16, MAX_LOCAL, MAX_LOCAL, MAX_ROWS>(x),
+        }
+        .map(Linearized::Wide)
+    }
+
+    /// With `K` gradient variables over `N` locals, into `W` columns by `R` rows.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: the result is built in place, not copied out"
+    )]
+    #[inline(always)]
+    fn linearize_n<const K: usize, const N: usize, const W: usize, const R: usize>(
+        &self,
+        x: [f64; N],
+    ) -> Result<Lin<W, R>, ResidualError> {
         let mut i = 0;
         let seeded = x.map(|v| {
             let mut d = [0.0; K];
@@ -912,10 +1338,10 @@ impl Constraint {
             i += 1;
             Grad::<K> { v, d }
         });
-        let rows = self.residual(seeded)?;
-        let mut out = Linearized {
-            r: [0.0; MAX_ROWS],
-            d: [[0.0; MAX_LOCAL]; MAX_ROWS],
+        let rows = self.residual::<Grad<K>, N, R>(seeded)?;
+        let mut out = Lin {
+            r: [0.0; R],
+            d: [[0.0; W]; R],
             len: rows.len,
         };
         for ((r, d), g) in out.r.iter_mut().zip(&mut out.d).zip(rows.r) {
@@ -957,7 +1383,7 @@ impl Constraint {
 
     /// The points the constraint reads, in its residual's order (its radii follow them in
     /// [`Constraint::vars`]).
-    pub(crate) fn point_list(&self) -> ([Option<PointVar>; 4], usize) {
+    pub(crate) fn point_list(&self) -> ([Option<PointVar>; MAX_POINTS], usize) {
         let n = None;
         let out = match *self {
             Self::Coincident { a, b }
@@ -975,15 +1401,9 @@ impl Constraint {
                 circle: CircleVar { centre: b, .. },
                 ..
             }
-            | Self::LineAngle { a, b, .. }
-            | Self::PatternPoint {
-                p: a,
-                q: b,
-                centre: None,
-                ..
-            } => [Some(a), Some(b), n, n],
+            | Self::LineAngle { a, b, .. } => [Some(a), Some(b), n, n, n, n, n, n],
             Self::TangentCircles { a, b, .. } | Self::CircleCircleDistance { a, b, .. } => {
-                [Some(a.centre), Some(b.centre), n, n]
+                [Some(a.centre), Some(b.centre), n, n, n, n, n, n]
             }
             Self::PointOnLine { p, a, b }
             | Self::Midpoint { m: p, a, b }
@@ -995,18 +1415,20 @@ impl Constraint {
                 end: b,
                 ..
             }
-            | Self::PatternPoint {
-                p,
-                q: a,
-                centre: Some(b),
+            | Self::ArcLength {
+                centre: p,
+                start: a,
+                end: b,
                 ..
-            } => [Some(p), Some(a), Some(b), n],
-            Self::SlotLength { a, b, .. } => [Some(a.centre), Some(b.centre), n, n],
+            } => [Some(p), Some(a), Some(b), n, n, n, n, n],
+            Self::SlotLength { a, b, .. } => [Some(a.centre), Some(b.centre), n, n, n, n, n, n],
             Self::TangentLine { circle, a, b, .. }
             | Self::LineCircleDistance { circle, a, b, .. } => {
-                [Some(circle.centre), Some(a), Some(b), n]
+                [Some(circle.centre), Some(a), Some(b), n, n, n, n, n]
             }
-            Self::TangentCirclesAt { a, b, p } => [Some(p), Some(a.centre), Some(b.centre), n],
+            Self::TangentCirclesAt { a, b, p } => {
+                [Some(p), Some(a.centre), Some(b.centre), n, n, n, n, n]
+            }
             Self::PointOnCircle { p, a, b, c }
             | Self::Symmetric {
                 p,
@@ -1038,11 +1460,40 @@ impl Constraint {
                 a1: b,
                 b1: c,
                 ..
-            } => [Some(p), Some(a), Some(b), Some(c)],
-            Self::TangentLineAt { circle, a, b, p } => {
-                [Some(circle.centre), Some(a), Some(b), Some(p)]
             }
-            Self::Radius { .. } | Self::EqualRadius { .. } => [n; 4],
+            | Self::PointAlongArc {
+                p,
+                centre: a,
+                start: b,
+                end: c,
+                ..
+            } => [Some(p), Some(a), Some(b), Some(c), n, n, n, n],
+            Self::TangentLineAt { circle, a, b, p } => {
+                [Some(circle.centre), Some(a), Some(b), Some(p), n, n, n, n]
+            }
+            Self::Radius { .. } | Self::EqualRadius { .. } => [n; MAX_POINTS],
+            Self::PatternPoint {
+                p,
+                q,
+                centre,
+                directions,
+                ..
+            } => {
+                let mut out = [n; MAX_POINTS];
+                let pts = [Some(p), Some(q), centre]
+                    .into_iter()
+                    .flatten()
+                    .chain(directions.into_iter().flatten().flat_map(|d| [d.a, d.b]));
+                for (o, q) in out.iter_mut().zip(pts) {
+                    *o = Some(q);
+                }
+                out
+            }
+            Self::Smooth { at, a, b } => {
+                let [a0, a1] = a.points();
+                let [b0, b1] = b.points();
+                [Some(at), Some(a0), Some(a1), Some(b0), Some(b1), n, n, n]
+            }
         };
         let k = out.iter().take_while(|p| p.is_some()).count();
         (out, k)
@@ -1085,6 +1536,25 @@ fn turn_row<T: Scalar>(
 /// less than a full turn by more than this (sketch model.rs `ArcSweep`).
 const SWEEP_ZONE: f64 = 1e-9;
 
+/// The pin's lift of an arc's turn (sketch solver.rs `arc_length`, `segs`): a
+/// counter-clockwise turn of at most this (radians) is the full turn.
+pub const FULL_TURN_ZONE: f64 = 1e-12;
+
+/// The counter-clockwise turn from `u` to `v` in `(0, 2 pi]`, from `cross = u x v` and
+/// `dot = u . v` (neither vector zero): `pi + atan2(-cross, -dot)`, whose cut is at no turn,
+/// lifted by a full turn when at most [`FULL_TURN_ZONE`] (one body for
+/// [`Constraint::ArcLength`] and [`Constraint::PointAlongArc`]). An interval across the cut
+/// is `[0, 2 pi]`, which holds the full turn. `pi` and `2 pi` are their `f64` values, as the
+/// targets' sines and cosines are.
+fn ccw_turn<T: Scalar>(cross: T, dot: T) -> T {
+    let theta = T::lift(core::f64::consts::PI) + T::atan2(-cross, -dot);
+    if theta.bounds().1 <= FULL_TURN_ZONE {
+        theta + T::lift(TAU)
+    } else {
+        theta
+    }
+}
+
 /// Whether a scalar is exactly the point zero.
 fn is_zero<T: Scalar>(t: T) -> bool {
     t.bounds() == (0.0, 0.0)
@@ -1125,6 +1595,9 @@ pub enum SystemError {
         /// The fraction given.
         t: f64,
     },
+    /// A smooth meeting point that is not an end of one of its lines, or is an arc's
+    /// centre.
+    NotAnEnd,
 }
 
 impl fmt::Display for SystemError {
@@ -1146,6 +1619,7 @@ impl fmt::Display for SystemError {
             }
             Self::OwnPoint => write!(f, "a line's own end cannot be held along it"),
             Self::BadFraction { t } => write!(f, "the fraction {t} is not from 0 to 1"),
+            Self::NotAnEnd => write!(f, "curves meet smoothly only at a line's end"),
         }
     }
 }
@@ -1249,16 +1723,20 @@ impl System {
             {
                 return Err(SystemError::BadAngle { angle });
             }
-            Constraint::SlotLength { length, .. } if !(length.is_finite() && length >= 0.0) => {
+            Constraint::SlotLength { length, .. } | Constraint::ArcLength { length, .. }
+                if !(length.is_finite() && length >= 0.0) =>
+            {
                 return Err(SystemError::BadDistance { distance: length });
             }
-            Constraint::PatternPoint { offset, .. } if !offset.iter().all(|o| o.is_finite()) => {
-                let distance = if offset[0].is_finite() {
-                    offset[1]
-                } else {
-                    offset[0]
-                };
-                return Err(SystemError::BadDistance { distance });
+            // The meeting point is an end of each line (the pin's shared end, sketch
+            // solver.rs `Smooth`) and not an arc's centre.
+            Constraint::Smooth { at, a, b }
+                if [a, b].iter().any(|e| match *e {
+                    SmoothEnd::Line { a, b } => at != a && at != b,
+                    SmoothEnd::Arc { centre, .. } => at == centre,
+                }) =>
+            {
+                return Err(SystemError::NotAnEnd);
             }
             // The pin's bounds (sketch model.rs `ArcSweep`): no turn and a full turn are not
             // arcs.
@@ -1271,13 +1749,34 @@ impl System {
             }
             // The pin's (sketch model.rs `PointAlong`): a share of the line from 0 to 1, of a
             // point that is not one of the line's own.
-            Constraint::PointAlong { t, .. } if !(t.is_finite() && (0.0..=1.0).contains(&t)) => {
+            Constraint::PointAlong { t, .. } | Constraint::PointAlongArc { t, .. }
+                if !(t.is_finite() && (0.0..=1.0).contains(&t)) =>
+            {
                 return Err(SystemError::BadFraction { t });
             }
             Constraint::PointAlong { p, a, b, .. } if p == a || p == b => {
                 return Err(SystemError::OwnPoint);
             }
+            Constraint::PointAlongArc {
+                p,
+                centre,
+                start,
+                end,
+                ..
+            } if p == centre || p == start || p == end => {
+                return Err(SystemError::OwnPoint);
+            }
             _ => {}
+        }
+        if let Constraint::PatternPoint {
+            offset, directions, ..
+        } = c
+            && let Some(&distance) = offset
+                .iter()
+                .chain(directions.iter().flatten().flat_map(|d| d.distance.iter()))
+                .find(|o| !o.is_finite())
+        {
+            return Err(SystemError::BadDistance { distance });
         }
         let id = ConstraintId(u32::try_from(self.constraints.len()).unwrap_or(u32::MAX));
         self.constraints.push(c);
@@ -1429,10 +1928,15 @@ impl Part {
 mod tests {
     use super::*;
 
+    /// Eight locals padded to [`MAX_LOCAL`] with zeros.
+    fn pad(x: [f64; 8]) -> [f64; MAX_LOCAL] {
+        core::array::from_fn(|i| x.get(i).copied().unwrap_or(0.0))
+    }
+
     /// The circle-kind constraints over one system: points 0-3, circles 0-1.
     fn kinds() -> Vec<Constraint> {
         let mut s = System::new();
-        let p: Vec<PointVar> = (0..4).map(|_| s.point()).collect();
+        let p: Vec<PointVar> = (0..7).map(|_| s.point()).collect();
         let c = [s.circle(), s.circle()];
         vec![
             Constraint::OnCircle {
@@ -1557,6 +2061,7 @@ mod tests {
                 centre: Some(p[2]),
                 angle: 1.1,
                 offset: [0.5, -2.0],
+                directions: [None, None],
             },
             Constraint::PatternPoint {
                 p: p[0],
@@ -1564,12 +2069,86 @@ mod tests {
                 centre: None,
                 angle: -0.4,
                 offset: [0.0, 0.0],
+                directions: [None, None],
             },
             Constraint::PointAlong {
                 p: p[0],
                 a: p[1],
                 b: p[2],
                 t: 0.3,
+            },
+            // PT26d: the pin's ArcLengthDimension and PointAlong on an arc.
+            Constraint::ArcLength {
+                centre: p[0],
+                start: p[1],
+                end: p[2],
+                length: 4.0,
+            },
+            Constraint::PointAlongArc {
+                p: p[0],
+                centre: p[1],
+                start: p[2],
+                end: p[3],
+                t: 0.6,
+            },
+            // PT26d: the pin's PatternPoint with directions and Smooth.
+            Constraint::PatternPoint {
+                p: p[0],
+                q: p[1],
+                centre: Some(p[2]),
+                angle: 0.8,
+                offset: [1.0, 0.5],
+                directions: [
+                    Some(PatternDirection {
+                        a: p[3],
+                        b: p[4],
+                        distance: [2.0, -1.5],
+                    }),
+                    Some(PatternDirection {
+                        a: p[5],
+                        b: p[6],
+                        distance: [-0.5, 3.0],
+                    }),
+                ],
+            },
+            Constraint::PatternPoint {
+                p: p[0],
+                q: p[1],
+                centre: None,
+                angle: 2.0,
+                offset: [0.0, 0.0],
+                directions: [
+                    None,
+                    Some(PatternDirection {
+                        a: p[2],
+                        b: p[3],
+                        distance: [1.0, 1.0],
+                    }),
+                ],
+            },
+            Constraint::Smooth {
+                at: p[0],
+                a: SmoothEnd::Line { a: p[1], b: p[0] },
+                b: SmoothEnd::Line { a: p[0], b: p[2] },
+            },
+            Constraint::Smooth {
+                at: p[0],
+                a: SmoothEnd::Line { a: p[1], b: p[0] },
+                b: SmoothEnd::Arc {
+                    centre: p[2],
+                    rim: p[3],
+                },
+            },
+            Constraint::Smooth {
+                at: p[0],
+                a: SmoothEnd::Arc {
+                    centre: p[1],
+                    rim: p[2],
+                },
+                b: SmoothEnd::Arc {
+                    centre: p[3],
+                    rim: p[4],
+                },
             },
         ]
     }
@@ -1591,9 +2170,9 @@ mod tests {
                 let x: [f64; MAX_LOCAL] = core::array::from_fn(|_| rnd());
                 let lin = c.linearize(x).unwrap();
                 let val = c.value(x).unwrap();
-                assert_eq!(lin.len, c.rows());
-                for row in 0..lin.len {
-                    assert_eq!(lin.r[row].to_bits(), val.r[row].to_bits(), "{c:?}");
+                assert_eq!(lin.len(), c.rows());
+                for (row, (lr, ld)) in lin.rows().enumerate() {
+                    assert_eq!(lr.to_bits(), val.r[row].to_bits(), "{c:?}");
                     for j in 0..k {
                         let h = 1e-6;
                         let (mut up, mut dn) = (x, x);
@@ -1602,12 +2181,12 @@ mod tests {
                         let fd =
                             (c.value(up).unwrap().r[row] - c.value(dn).unwrap().r[row]) / (2.0 * h);
                         assert!(
-                            (fd - lin.d[row][j]).abs() <= 1e-6 * (1.0 + fd.abs()),
+                            (fd - ld[j]).abs() <= 1e-6 * (1.0 + fd.abs()),
                             "{c:?} d{j}: {} vs {fd}",
-                            lin.d[row][j]
+                            ld[j]
                         );
                     }
-                    assert!(lin.d[row][k..].iter().all(|&d| d == 0.0));
+                    assert!(ld[k..].iter().all(|&d| d == 0.0));
                 }
             }
         }
@@ -1636,7 +2215,7 @@ mod tests {
         }
         // The angle's one pole: the second line opposite the turn asked (0.7 + pi).
         let (s, c) = scx_num::fmath::sin_cos(0.7 + core::f64::consts::PI);
-        let x = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, c, s];
+        let x = pad([0.0, 0.0, 1.0, 0.0, 0.0, 0.0, c, s]);
         assert_eq!(cause_at(&ks[17], x), deg(Degenerate::OppositeAngle));
     }
 
@@ -1652,7 +2231,7 @@ mod tests {
         let row = |c: &Constraint, x: [f64; MAX_LOCAL]| c.value(x).unwrap().r[0];
         let at = |l0: f64, t: f64, l1: f64| {
             let (s, c) = scx_num::fmath::sin_cos(t);
-            [
+            pad([
                 1.0,
                 2.0,
                 1.0 + l0,
@@ -1661,7 +2240,7 @@ mod tests {
                 4.0,
                 -3.0 + l1 * c,
                 4.0 + l1 * s,
-            ]
+            ])
         };
         let (par, perp, ang) = (&ks[15], &ks[16], &ks[17]);
         for t in [0.0, core::f64::consts::PI] {
@@ -1700,10 +2279,11 @@ mod tests {
             gap: 10.0,
         };
         // Radii 20 and 7 about the one centre: the wall is 13, 3 more than asked.
-        let x = [0.0, 0.0, 0.0, 0.0, 20.0, 7.0, 0.0, 0.0];
+        let x = pad([0.0, 0.0, 0.0, 0.0, 20.0, 7.0, 0.0, 0.0]);
         let lin = wall.linearize(x).unwrap();
-        assert!((lin.r[0] + 3.0).abs() < 1e-15);
-        assert_eq!(&lin.d[0][..6], &[0.0, 0.0, 0.0, 0.0, -1.0, 1.0]);
+        let (r0, d0) = lin.rows().next().unwrap();
+        assert!((r0 + 3.0).abs() < 1e-15);
+        assert_eq!(&d0[..6], &[0.0, 0.0, 0.0, 0.0, -1.0, 1.0]);
     }
 
     /// The edge distances against closed forms, and as their zero-gap kinds at a gap of 0.
@@ -1712,16 +2292,16 @@ mod tests {
         let ks = kinds();
         let row = |c: &Constraint, x: [f64; MAX_LOCAL]| c.value(x).unwrap().r[0];
         // A point 4 from a centre of radius 5: 1 within the edge, so a gap of -0.5 is 0.5 off.
-        let x = [4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0];
+        let x = pad([4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0]);
         assert!((row(&ks[12], x) + 0.5).abs() < 1e-15);
         // A centre 9 left of the line y = 0 run along +x, radius 3: the edge 6 from it.
-        let x = [0.0, 9.0, -1.0, 0.0, 1.0, 0.0, 3.0, 0.0];
+        let x = pad([0.0, 9.0, -1.0, 0.0, 1.0, 0.0, 3.0, 0.0]);
         assert!((row(&ks[13], x) - 4.0).abs() < 1e-15);
         // The point 1.5 right of that line.
-        let x = [7.0, -1.5, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        let x = pad([7.0, -1.5, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
         assert!(row(&ks[11], x).abs() < 1e-15);
         // A radius 2 circle 3 off a radius 6 one's centre: the wall's narrowest is 1.
-        let x = [0.0, 0.0, 3.0, 0.0, 6.0, 2.0, 0.0, 0.0];
+        let x = pad([0.0, 0.0, 3.0, 0.0, 6.0, 2.0, 0.0, 0.0]);
         assert!(row(&ks[14], x).abs() < 1e-15);
     }
 }

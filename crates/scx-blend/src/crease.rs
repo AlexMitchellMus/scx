@@ -232,6 +232,11 @@ struct Cut {
     /// The end face the region runs on through, past the body ([`line_cap`]'s run-on): the
     /// Boolean then trims the round at the creases beyond it.
     past: Option<FaceId>,
+    /// A face of the round a rail runs off across a cliff at this end (the pin's cliff
+    /// overflow, `fillet_cliff_overflow`, row `BL16-rest`): the face ends short of the rail
+    /// along the end face's edge, so the region runs on past it and the faces it changes are
+    /// checked after the Boolean ([`ran_past`]).
+    cliff: Option<FaceId>,
 }
 
 /// What [`crease`] answers: the body, its changes, the made faces and fills (none).
@@ -345,6 +350,8 @@ pub(crate) fn crease(
     let mut regions = Vec::with_capacity(rounds.len());
     // the end faces each region runs on through, by round
     let mut cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]> = Vec::with_capacity(rounds.len());
+    // the faces each region runs off across a cliff, by round (row BL16-rest)
+    let mut cliffs_of: Vec<[Option<FaceId>; 2]> = Vec::with_capacity(rounds.len());
     for r in &rounds {
         let mut cuts = [None; 2];
         // a whole circle's region is its section turned a whole turn: no ends to cut
@@ -411,6 +418,10 @@ pub(crate) fn crease(
             *slot = c.and_then(|c| c.past).map(|g| (g, v));
         }
         cuts_of.push(pasts);
+        // a region off a face across its cliff runs off both faces it rounds: the faces
+        // across either one's edges are its creases
+        let cliff = cuts.iter().flatten().any(|c| c.cliff.is_some());
+        cliffs_of.push(if cliff { r.faces.map(Some) } else { [None; 2] });
     }
     // the Booleans, in plan order, their changes composed into one edit of `body`
     // (step `i`'s region is the composed edit's operand `i + 1`)
@@ -461,9 +472,19 @@ pub(crate) fn crease(
         }
         // a run-on that changed a face farther off answers the refusal it had before
         if let Some(v) = ran_on
-            && ran_past(body, r, pasts.map(|p| p.map(|(g, _)| g)), &done.changes).is_some()
+            && ran_past(body, r, &pasts.map(|p| p.map(|(g, _)| g)), &done.changes).is_some()
         {
             return Err(refuse(RollWhy::Cap { vertex: v }));
+        }
+        // a region run off a face across its cliff that changed a face farther off: the
+        // roll's refusal (row BL16-rest)
+        if let Some(face) = ran_past(
+            body,
+            r,
+            &cliffs_of.get(i).copied().unwrap_or([None; 2]),
+            &done.changes,
+        ) {
+            return Err(refuse(RollWhy::Blocked { face }));
         }
         let k = u32::try_from(i + 1).unwrap_or(u32::MAX);
         let renumber = |o: Operand| {
@@ -887,6 +908,9 @@ fn end_cut(
                 _ => flats.get(*g),
             };
             let Some(p) = p else {
+                if r.turned.is_none() {
+                    return curved_cap(plan, r, &es, body, v, at, *g, tol);
+                }
                 return Err(RollWhy::NotPlane { face: *g });
             };
             let n: Vec3 = p.frame().z().into();
@@ -933,11 +957,18 @@ fn line_cap(
     }
     let dn = n.dot(r.dir);
     let mut runs_on = false;
+    let mut cliff = None;
     for (k, foot) in r.feet.into_iter().enumerate() {
         let o = r.start + foot;
         let q = o + r.dir * (n.dot(at - o) / dn);
-        if !on_end(body, r, es, q, tol) && !left(plan, r, k, o, at, d, tol) {
-            runs_on = true;
+        if on_end(body, r, es, q, tol) || left(plan, r, k, o, at, d, tol) {
+            continue;
+        }
+        match r.faces.get(k).copied() {
+            Some(f) if cliff.is_none() && off_cliff(body, r, es, (f, g), at, (o, q), tol) => {
+                cliff = Some(f);
+            }
+            _ => runs_on = true,
         }
     }
     if !runs_on {
@@ -945,13 +976,21 @@ fn line_cap(
             at,
             normal: if s > 0.0 { n } else { -n },
             past: None,
+            cliff,
         });
     }
     // run on: square to the edge, past every point of the body
-    let cap = RollWhy::Cap { vertex: v };
     if r.circle.is_some() {
-        return crease_end(r, es, body, at, (g, d, n), tol).ok_or(cap);
+        return crease_end(r, es, body, at, (g, d, n), tol).ok_or(RollWhy::Cap { vertex: v });
     }
+    run_on(r, body, v, at, g)
+}
+
+/// The run-on cut of `r` at `v`: square to the edge past every point of the body, the end
+/// face `g` the region runs through (checked after the Boolean, [`ran_past`]).
+fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<Cut> {
+    let cap = RollWhy::Cap { vertex: v };
+    let (d, _, _) = at_end(r, v);
     let Some(b) = body.bounding_box() else {
         return Err(cap);
     };
@@ -964,7 +1003,109 @@ fn line_cap(
         at: at - d * reach,
         normal: d,
         past: Some(g),
+        cliff: None,
     })
+}
+
+/// The curved end face `g` (no plane to cap on) of the straight round `r` at `v`: a rail
+/// that left its face before `v` (no plane past `g` to stop it) or does not end on `g` at
+/// an edge of its own face runs on, and then the region is carried on past the edge's end
+/// as far as the part goes, the pin's crease trim (`fillet_overflow`'s `TrimAtCreases`) as
+/// for a planar end face ([`line_cap`], row `BL16-rest`). Where every rail ends on `g`, the
+/// end needs a cap on `g` itself, which is not built: [`RollWhy::NotPlane`].
+#[allow(clippy::too_many_arguments)]
+fn curved_cap(
+    plan: &Plan,
+    r: &Round,
+    es: &[EdgeId],
+    body: &Brep,
+    v: VertexId,
+    at: Point3,
+    g: FaceId,
+    tol: f64,
+) -> Check<Cut> {
+    let (d, _, _) = at_end(r, v);
+    let mut runs_on = false;
+    for (k, foot) in r.feet.into_iter().enumerate() {
+        let o = r.start + foot;
+        if left(plan, r, k, o, at, d, tol) {
+            runs_on = true;
+            continue;
+        }
+        let Some(f) = r.faces.get(k).copied() else {
+            return Err(RollWhy::NotPlane { face: g });
+        };
+        match meets_end(body, r, es, (f, g), o, tol) {
+            Some(true) => {}
+            Some(false) => runs_on = true,
+            None => return Err(RollWhy::NotPlane { face: g }),
+        }
+    }
+    if !runs_on {
+        return Err(RollWhy::NotPlane { face: g });
+    }
+    run_on(r, body, v, at, g)
+}
+
+/// Whether the rail through `o` along `r`'s edge meets the edge at the vertex between its
+/// face `f` and the end face `g` (both in `f`'s plane): `None` when that edge is not a line
+/// or a circle.
+fn meets_end(
+    body: &Brep,
+    r: &Round,
+    es: &[EdgeId],
+    (f, g): (FaceId, FaceId),
+    o: Point3,
+    tol: f64,
+) -> Option<bool> {
+    let u = r.dir;
+    let uu = u.dot(u);
+    if uu.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    let mut seen = false;
+    for e in es.iter().filter(|e| **e != r.edge) {
+        let edge = body.edge(*e)?;
+        let mut faces = edge.fins().map(|x| x.face);
+        if !(faces.clone().any(|x| x == f) && faces.any(|x| x == g)) {
+            continue;
+        }
+        seen = true;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let ts: Vec<f64> = match curve {
+            Curve::Line(l) => {
+                let w = l.direction();
+                let (uw, ww) = (u.dot(w), w.dot(w));
+                let den = uu * ww - uw * uw;
+                if den.abs() <= 1e-12 * uu * ww {
+                    continue;
+                }
+                let c = l.origin() - o;
+                vec![(c.dot(u) * ww - c.dot(w) * uw) / den]
+            }
+            Curve::Circle(c) => {
+                let t0 = (c.frame().origin() - o).dot(u) / uu;
+                let h = (c.frame().origin() - (o + u * t0)).length();
+                let rad = c.radius().mm();
+                if h > rad + tol {
+                    continue;
+                }
+                let s = ((rad * rad - h * h).max(0.0) / uu).sqrt();
+                vec![t0 - s, t0 + s]
+            }
+            _ => return None,
+        };
+        let hit = ts.into_iter().any(|t| {
+            matches!(curve.invert(o + u * t, Some(interval)),
+                Ok(scx_curve::Inversion::Inside(foot)) if foot.distance <= tol)
+        });
+        if hit {
+            return Some(true);
+        }
+    }
+    seen.then_some(false)
 }
 
 /// The open end of the circular round `r` at a crease `v` (row `PT7b`): an edge `c` at `v`
@@ -1025,9 +1166,57 @@ fn crease_end(
             at,
             normal: m,
             past: None,
+            cliff: None,
         });
     }
     None
+}
+
+/// Whether the rail of `r` on face `f` runs off `f` across a cliff at the end vertex `at`
+/// of end face `g` (row `BL16-rest`; the pin's cliff overflow, `fillet_cliff_overflow`
+/// `cut_fillet_at_open_end`, whose open end is cut by a planar end face): the rail crosses
+/// `g`'s plane at `q` on the line of the edge between `f` and `g` at the vertex, and the
+/// rail (through `o`) lies past that edge's far end already at the vertex's station, so `f`
+/// ends short of the rail there. A rail on `f` at the vertex that only crosses `g`'s plane
+/// past the edge's end (a shallow crease, [`crease_end`]) is not off a cliff.
+fn off_cliff(
+    body: &Brep,
+    r: &Round,
+    es: &[EdgeId],
+    (f, g): (FaceId, FaceId),
+    at: Point3,
+    (o, q): (Point3, Point3),
+    tol: f64,
+) -> bool {
+    let uu = r.dir.dot(r.dir);
+    if uu.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return false;
+    }
+    let pv = o + r.dir * ((at - o).dot(r.dir) / uu);
+    es.iter().filter(|e| **e != r.edge).any(|e| {
+        let Some(edge) = body.edge(*e) else {
+            return false;
+        };
+        if !matches!(edge.shape(), EdgeShape::Curve { curve, .. } if matches!(curve, Curve::Line(_)))
+        {
+            return false;
+        }
+        let mut faces = edge.fins().map(|x| x.face);
+        if !(faces.clone().any(|x| x == f) && faces.any(|x| x == g)) {
+            return false;
+        }
+        let (a, b) = (edge.start().point(), edge.end().point());
+        let far = if (a - at).length() <= tol { b } else { a };
+        let c = far - at;
+        let len2 = c.dot(c);
+        if len2 <= tol * tol {
+            return false;
+        }
+        let t = (q - at).dot(c) / len2;
+        let off = q - (at + c * t);
+        let tv = (pv - at).dot(c) / len2;
+        t > 1.0 && off.dot(off) <= tol * tol && tv > 1.0 && (pv - far).length() > tol
+    })
 }
 
 /// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own.
@@ -1094,6 +1283,7 @@ fn turned_cap(
         at,
         normal: n,
         past: None,
+        cliff: None,
     })
 }
 
@@ -1142,7 +1332,7 @@ fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<Fac
 fn ran_past(
     body: &Brep,
     r: &Round,
-    pasts: [Option<FaceId>; 2],
+    pasts: &[Option<FaceId>; 2],
     changes: &Changes,
 ) -> Option<FaceId> {
     if pasts.iter().all(Option::is_none) {
@@ -1160,7 +1350,7 @@ fn ran_past(
             }
         }
     }
-    for g in pasts.into_iter().flatten() {
+    for &g in pasts.iter().flatten() {
         ok.push(g);
         if let Some(face) = body.face(g) {
             for u in face.uses() {
@@ -1303,6 +1493,7 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         at,
         normal: m,
         past: None,
+        cliff: None,
     })
 }
 
@@ -1576,7 +1767,7 @@ fn on_round(r: &Round, s: &Surface, tol: f64) -> bool {
 
 /// `rings` each turned to run counter-clockwise seen from outside the convex hull of
 /// `corners`.
-fn oriented(corners: &[Point3], rings: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
+pub(crate) fn oriented(corners: &[Point3], rings: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
     let n = corners.len().max(1) as f64;
     let centre = corners.iter().fold(Vec3::new(0.0, 0.0, 0.0), |acc, c| {
         acc + (*c - Point3::ORIGIN)

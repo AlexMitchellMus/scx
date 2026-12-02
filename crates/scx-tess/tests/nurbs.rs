@@ -4,8 +4,10 @@
 //! `knot_spans`), meshes at every chord into a mesh the T13 oracle passes (closed, manifold,
 //! outward, unfolded); every vertex of the NURBS face lies on its surface at the vertex's own
 //! `uv`; its stated bound is within the chord; the enclosed volume is within chord times area
-//! of the exact volume; the same body twice is the same mesh; and an angle bound, which the
-//! NURBS path does not hold, is refused by name.
+//! of the exact volume; the same body twice is the same mesh; and under an angle bound the
+//! surface's normal turns at most the angle along every side of the face's triangles (of a
+//! C1 top, and of a top creased along a C0 knot line on each side of it, the line kept as
+//! triangle sides).
 
 #![allow(
     missing_docs,
@@ -25,9 +27,9 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
-use scx_tess::{Mesh, TessError, TessSpec, TessUnsupported, tessellate};
+use scx_tess::{Mesh, TessError, TessSpec, tessellate};
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::mesh as oracle;
 
@@ -46,6 +48,11 @@ fn greville(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
 
 /// The seed-0 block with its top face bumped, and the top face's id.
 fn bumped() -> (Brep, FaceId) {
+    bumped_with(&V, &CV)
+}
+
+/// [`bumped`] over the `v` knots `v` with the bump's `v` profile `cv`.
+fn bumped_with(v_knots: &[f64], cv: &[f64]) -> (Brep, FaceId) {
     let doc = Document::default();
     let found = generate(Kind::Block, 0, 1).unwrap().draft;
     let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
@@ -69,17 +76,17 @@ fn bumped() -> (Brep, FaceId) {
         .unwrap()
         .into();
     let xu = greville(&U, uv.x_min(), uv.x_max());
-    let xv = greville(&V, uv.y_min(), uv.y_max());
+    let xv = greville(v_knots, uv.y_min(), uv.y_max());
     let mut pts = Vec::new();
     for (i, &u) in xu.iter().enumerate() {
         for (j, &v) in xv.iter().enumerate() {
-            let p = at(u, v) + n * (H * CU[i] * CV[j]);
+            let p = at(u, v) + n * (H * CU[i] * cv[j]);
             pts.push([p.x, p.y, p.z]);
         }
     }
     let scale = |k: &[f64], lo: f64, hi: f64| k.iter().map(|t| lo + t * (hi - lo)).collect();
     let ku = KnotVector::new(2, scale(&U, uv.x_min(), uv.x_max())).unwrap();
-    let kv = KnotVector::new(2, scale(&V, uv.y_min(), uv.y_max())).unwrap();
+    let kv = KnotVector::new(2, scale(v_knots, uv.y_min(), uv.y_max())).unwrap();
     let net = Net::new(xu.len(), xv.len(), pts).unwrap();
     rec.surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
     (d.finish(&doc).map_err(|u| u.cause).unwrap().0, id)
@@ -149,14 +156,236 @@ fn the_same_nurbs_body_gives_the_same_mesh() {
     assert_eq!(a, b);
 }
 
-#[test]
-fn an_angle_bound_on_a_nurbs_face_is_refused() {
-    let (body, top) = bumped();
-    let s = spec(0.01).with_angle(0.2).unwrap();
-    match mesh_of(&body, &s) {
-        Err(TessError::Unsupported(TessUnsupported::FaceKind { face, .. })) => {
-            assert_eq!(face, top);
+/// The distance between two normals once unit: `2 sin(θ/2)` for the angle `θ` between them.
+fn gap(a: Vec3, b: Vec3) -> f64 {
+    let c = a.normalized().unwrap().as_vec();
+    let d = b.normalized().unwrap().as_vec();
+    (c - d).length()
+}
+
+/// [`bumped`] with a simple `v` knot: C1 everywhere.
+const V1: [f64; 7] = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+const CV1: [f64; 4] = [0.0, 1.0, 0.8, 0.0];
+
+/// The `uv` of a point of the bumped top: its offset along the block top's plane axes.
+fn top_uv(top: FaceId) -> impl Fn(scx_num::vector3d::Point3) -> Point2 {
+    let doc = Document::default();
+    let found = generate(Kind::Block, 0, 1).unwrap().draft;
+    let flat = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let plane = flat.face(top).unwrap().surface().clone();
+    let at = |u: f64, v: f64| plane.point(Point2::new(u, v));
+    let p0 = at(0.0, 0.0);
+    let (ex, ey) = (at(1.0, 0.0) - p0, at(0.0, 1.0) - p0);
+    move |p| {
+        let d = p - p0;
+        Point2::new(d.dot(ex) / ex.dot(ex), d.dot(ey) / ey.dot(ey))
+    }
+}
+
+/// `mesh` passes the oracle and states its chord; returns the most the bumped `top`'s
+/// normal turns along a side of its triangles: the corners' normals, and the surface's at
+/// points along each side against both ends, each from the triangle's own side (a corner on
+/// a crease takes that side's limit). Checks each corner's normal is the surface's there.
+fn turn_on(body: &Brep, top: FaceId, mesh: &Mesh, chord: f64) -> f64 {
+    use scx_nurbs::Approach;
+    let m = oracle::Mesh {
+        vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+        triangles: mesh.triangles.clone(),
+    };
+    let v = oracle::violations(&m, oracle::Limits::default());
+    assert!(v.is_empty(), "{v:?}");
+    for (f, b) in &mesh.chord_bound {
+        assert!(b.mm() <= chord * (1.0 + 1e-9), "{f} bound {b:?}");
+    }
+    let surface = body.face(top).unwrap().surface();
+    let uv_of = top_uv(top);
+    let Surface::Nurbs(net) = surface else {
+        panic!("the top is NURBS");
+    };
+    let knots = |axis| -> Vec<f64> {
+        net.knot_vector(axis)
+            .breakpoints()
+            .map(|(k, _)| k)
+            .collect()
+    };
+    let mut worst = 0.0_f64;
+    let mut seen = std::collections::BTreeSet::new();
+    for (k, t) in mesh.triangles.iter().enumerate() {
+        if mesh.face_of[k] != top {
+            continue;
         }
-        other => panic!("{other:?}"),
+        // A corner within rounding of a knot line is on it (the mesher puts it there).
+        let snap = |x: f64, axis| {
+            knots(axis)
+                .into_iter()
+                .find(|k| (x - k).abs() <= 1e-12)
+                .unwrap_or(x)
+        };
+        let uv = t.map(|c| {
+            let p = uv_of(mesh.positions[c as usize]);
+            Point2::new(snap(p.x, ParamAxis::U), snap(p.y, ParamAxis::V))
+        });
+        let g = Point2::new(
+            (uv[0].x + uv[1].x + uv[2].x) / 3.0,
+            (uv[0].y + uv[1].y + uv[2].y) / 3.0,
+        );
+        let side = |p: Point2| {
+            let a = |x: f64, y: f64| {
+                if y < x {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                }
+            };
+            [a(p.x, g.x), a(p.y, g.y)]
+        };
+        let normal = |p: Point2, near: Vec3| {
+            let n: Vec3 = surface.normal(p, side(p)).unwrap().as_vec();
+            if n.dot(near) < 0.0 { -n } else { n }
+        };
+        for i in 0..3 {
+            let n = mesh.normals[k][i];
+            assert!(
+                gap(normal(uv[i], n), n) < 1e-9,
+                "corner normal {n:?} at {:?}",
+                uv[i]
+            );
+        }
+        for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+            let below = |p: Point2| side(p).map(|a| matches!(a, Approach::Below));
+            let key = (t[i].min(t[j]), t[i].max(t[j]), below(uv[i]), below(uv[j]));
+            if !seen.insert(key) {
+                continue;
+            }
+            let (np, nq) = (mesh.normals[k][i], mesh.normals[k][j]);
+            worst = worst.max(gap(np, nq));
+            let (up, uq) = (uv[i], uv[j]);
+            for s in 1..4 {
+                let f = f64::from(s) / 4.0;
+                let p = Point2::new(up.x + (uq.x - up.x) * f, up.y + (uq.y - up.y) * f);
+                let n = normal(p, np);
+                worst = worst.max(gap(n, np)).max(gap(n, nq));
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn an_angle_bound_holds_on_a_nurbs_face() {
+    let (body, top) = bumped_with(&V1, &CV1);
+    let unbounded = mesh_of(&body, &spec(0.01)).unwrap();
+    let on = |m: &Mesh| m.face_of.iter().filter(|f| **f == top).count();
+    for a in [0.3, 0.1] {
+        let mesh = mesh_of(&body, &spec(0.01).with_angle(a).unwrap()).unwrap();
+        let worst = turn_on(&body, top, &mesh, 0.01);
+        let most = 2.0 * scx_num::fmath::sin(0.5 * a);
+        assert!(
+            worst <= most * (1.0 + 1e-9),
+            "angle {a}: normals {worst} apart, past {most}"
+        );
+        // The bound binds: at the smaller angles the face needs more triangles than the
+        // chord alone asks for.
+        if a <= 0.1 {
+            assert!(on(&mesh) > on(&unbounded), "angle {a}");
+        }
+    }
+}
+
+/// A top creased along its C0 knot line meshes under an angle bound: the line is kept as
+/// triangle sides, no triangle crosses it, each side's normals turn within the bound, and a
+/// corner on the line takes its own triangle's side's normal (the crease shows).
+#[test]
+fn an_angle_bound_holds_on_both_sides_of_a_crease() {
+    let (body, top) = bumped();
+    let uv_box = body.face(top).unwrap().uv_box().unwrap();
+    let k = uv_box.y_min() + 0.5 * (uv_box.y_max() - uv_box.y_min());
+    let uv_of = top_uv(top);
+    for a in [0.3, 0.1] {
+        let mesh = mesh_of(&body, &spec(0.01).with_angle(a).unwrap()).unwrap();
+        let worst = turn_on(&body, top, &mesh, 0.01);
+        let most = 2.0 * scx_num::fmath::sin(0.5 * a);
+        assert!(
+            worst <= most * (1.0 + 1e-9),
+            "angle {a}: normals {worst} apart, past {most}"
+        );
+        let mut on_line = 0;
+        for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
+            if *f != top {
+                continue;
+            }
+            let v = t.map(|c| uv_of(mesh.positions[c as usize]).y - k);
+            let eps = 1e-9;
+            assert!(
+                v.iter().all(|y| *y <= eps) || v.iter().all(|y| *y >= -eps),
+                "angle {a}: a triangle crosses the crease: {v:?}"
+            );
+            on_line += v.iter().filter(|y| y.abs() <= eps).count();
+        }
+        assert!(on_line > 0, "angle {a}: no corner on the crease");
+    }
+}
+
+/// The seed-0 sphere of two lunes, each face its sphere's exact NURBS form in the same `uv`
+/// (rational, its two poles a row of one control point each); and its centre.
+fn nurbs_sphere() -> (Brep, scx_num::vector3d::Point3) {
+    let doc = Document::default();
+    let found = generate(Kind::Sphere, 0, 2).unwrap().draft;
+    let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let mut d = generate(Kind::Sphere, 0, 2).unwrap().draft;
+    let mut centre = None;
+    for f in found.faces() {
+        let uv = f.uv_box().unwrap();
+        let rec = d.face_mut(f.id()).unwrap();
+        let Surface::Sphere(sphere) = rec.surface.clone() else {
+            panic!("the sphere's faces are spherical");
+        };
+        centre = Some(sphere.frame().origin());
+        rec.surface = Surface::Nurbs(Arc::new(sphere.to_nurbs(&uv).unwrap()));
+    }
+    (
+        d.finish(&doc).map_err(|u| u.cause).unwrap().0,
+        centre.unwrap(),
+    )
+}
+
+#[test]
+fn an_angle_bound_holds_at_the_poles_of_a_nurbs_sphere() {
+    let (body, o) = nurbs_sphere();
+    let true_normal = |p: scx_num::vector3d::Point3| (p - o).normalized().unwrap().as_vec();
+    // One angle: the poles' rate is the same proof at any angle, and a finer one only costs.
+    for a in [0.3] {
+        let mesh = mesh_of(&body, &spec(0.01).with_angle(a).unwrap()).unwrap();
+        let m = oracle::Mesh {
+            vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+            triangles: mesh.triangles.clone(),
+        };
+        let v = oracle::violations(&m, oracle::Limits::default());
+        assert!(v.is_empty(), "angle {a}: {v:?}");
+        for (f, b) in &mesh.chord_bound {
+            assert!(b.mm() <= 0.01 * (1.0 + 1e-9), "angle {a}: {f} bound {b:?}");
+        }
+        // On a sphere the normal along a side turns at least the angle between its ends'
+        // true normals; every mesh normal is the true one, the poles' too (their limit).
+        let most = 2.0 * scx_num::fmath::sin(0.5 * a);
+        let mut worst = 0.0_f64;
+        for (k, t) in mesh.triangles.iter().enumerate() {
+            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                let (p, q) = (mesh.positions[t[i] as usize], mesh.positions[t[j] as usize]);
+                worst = worst.max(gap(true_normal(p), true_normal(q)));
+            }
+            for (i, &c) in t.iter().enumerate() {
+                let n = mesh.normals[k][i];
+                let truth = true_normal(mesh.positions[c as usize]);
+                assert!(
+                    gap(n, truth) < 1e-9,
+                    "angle {a}: corner normal {n:?}, true {truth:?}"
+                );
+            }
+        }
+        assert!(
+            worst <= most * (1.0 + 1e-9),
+            "angle {a}: normals {worst} apart, past {most}"
+        );
     }
 }

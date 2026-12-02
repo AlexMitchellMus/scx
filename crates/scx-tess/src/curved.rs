@@ -105,6 +105,8 @@ pub(crate) struct Rules {
     /// The resolution's zone: points closer are one.
     pub(crate) zone: f64,
     angle: Option<f64>,
+    /// The sag below which `angle` does not bind ([`TessSpec::angle_floor`]); `0.0` for none.
+    floor: f64,
     edge: Option<f64>,
 }
 
@@ -172,6 +174,7 @@ impl Rules {
             chord: spec.chord().mm(),
             zone: spec.resolution().zone().mm(),
             angle: spec.angle(),
+            floor: spec.angle_floor().map_or(0.0, Length::mm),
             edge: spec.edge_length().map(Length::mm),
         })
     }
@@ -186,7 +189,12 @@ impl Rules {
             FRAC_PI_2
         };
         let step = step.min(FRAC_PI_2);
-        self.angle.map_or(step, |a| step.min(a))
+        self.angle_at(rho).map_or(step, |a| step.min(a))
+    }
+
+    /// The turning bound at radius `rho`: none where a turn sags no more than the floor.
+    fn angle_at(&self, rho: f64) -> Option<f64> {
+        crate::spec::turn_at(self.angle, self.floor, rho)
     }
 
     /// A round surface's lattice side: [`SIDE`] of the equilateral side whose enclosing
@@ -196,7 +204,7 @@ impl Rules {
         let enclosing = sqrt(c * (2.0 * rho - c));
         let mut s = SIDE * 3f64.sqrt() * enclosing;
         s = s.min(rho * FRAC_PI_4);
-        if let Some(a) = self.angle {
+        if let Some(a) = self.angle_at(rho) {
             s = s.min(SIDE * a * rho);
         }
         if let Some(e) = self.edge {
@@ -254,7 +262,13 @@ impl Rules {
                 if span.is_nan() || span >= PI {
                     return None;
                 }
-                if let Some(a) = self.angle
+                // The widest corner's radius sags the most over the span (no floor: unread).
+                let widest = if self.floor > 0.0 {
+                    at.iter().map(|&(_, rho)| rho).fold(0.0, f64::max)
+                } else {
+                    0.0
+                };
+                if let Some(a) = self.angle_at(widest)
                     && span > a * (1.0 + SLACK)
                 {
                     return None;
@@ -279,7 +293,7 @@ impl Rules {
                 v,
                 pinch,
             } => {
-                if let Some(a) = self.angle
+                if let Some(a) = self.angle_at(rho)
                     && longest > (a * rho) * (a * rho) * (1.0 + SLACK)
                 {
                     return None;
@@ -363,6 +377,54 @@ pub(crate) fn middle(uv: [Point2; 3], pole: [bool; 3]) -> Point2 {
     if n > 0.0 { Point2::new(u / n, g.y) } else { g }
 }
 
+/// The mean of a triangle's corners off a pole, `None` when all are on one.
+fn off_pole(uv: [Point2; 3], pole: [bool; 3]) -> Option<Point2> {
+    let (mut x, mut y, mut n) = (0.0, 0.0, 0.0);
+    for (p, on) in uv.iter().zip(pole) {
+        if !on {
+            x += p.x;
+            y += p.y;
+            n += 1.0;
+        }
+    }
+    (n > 0.0).then(|| Point2::new(x / n, y / n))
+}
+
+/// The surface's limit normal at the pole corner `uv`, along the way a triangle whose corners
+/// off the pole average `off` comes in (the pin's `PoleRule::Limit`), or `None` where it has
+/// none. Along the pole's line one first partial is zero, say `s_u` at `v = v0`, so
+/// `s_u × s_v = (v - v0) (s_uv × s_v + ...)`: the limit is `s_uv × s_v` at the foot, the
+/// pole's point at the triangle's `u`, its sign that of the normal at the middle `g`.
+fn pole_normal(surface: &Surface, uv: Point2, off: Point2, g: Point2) -> Option<Vec3> {
+    let side = |from: f64, to: f64| {
+        if to >= from {
+            Approach::Above
+        } else {
+            Approach::Below
+        }
+    };
+    let here = surface.jet::<1>(uv, [side(uv.x, off.x), side(uv.y, off.y)]);
+    let (su, sv) = (here.get(1, 0)?, here.get(0, 1)?);
+    // The pole's line runs along the parameter whose partial vanishes on it.
+    let along_u = su.length_squared() <= sv.length_squared();
+    let foot = if along_u {
+        Point2::new(off.x, uv.y)
+    } else {
+        Point2::new(uv.x, off.y)
+    };
+    let j = surface.jet::<2>(foot, [side(foot.x, off.x), side(foot.y, off.y)]);
+    let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+    let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
+    let d = if along_u {
+        suv.cross(sv) + su.cross(svv)
+    } else {
+        suu.cross(sv) + su.cross(suv)
+    };
+    let n = d.normalized()?.as_vec();
+    let mid = surface.normal(g, [Approach::Above; 2])?.as_vec();
+    Some(if n.dot(mid) < 0.0 { -n } else { n })
+}
+
 fn centroid(uv: [Point2; 3]) -> Point2 {
     let [a, b, c] = uv;
     Point2::new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0)
@@ -381,13 +443,16 @@ pub(crate) struct Points {
     /// Each point's `uv`.
     pub(crate) uv: Vec<Point2>,
     /// Its place in space: the mesh's own for a boundary point.
-    at: Vec<Point3>,
+    pub(crate) at: Vec<Point3>,
     /// Its mesh index: a boundary point's from the start, an inner one's once a triangle
     /// uses it.
-    mesh: Vec<Option<u32>>,
+    pub(crate) mesh: Vec<Option<u32>>,
     /// On a pole's line.
-    pole: Vec<bool>,
+    pub(crate) pole: Vec<bool>,
     pub(crate) segments: Vec<[u32; 2]>,
+    /// The face has crease lines among its segments: a corner's normal is the surface's
+    /// limit from the triangle's side ([`crate::grid`]).
+    pub(crate) sided: bool,
     /// The points in the scaled `uv` the triangulation runs in.
     xy: Vec<Point2>,
     /// Ring boundaries in `uv`, `[from, to)` per loop.
@@ -404,6 +469,7 @@ impl Points {
         self.pole.clear();
         self.segments.clear();
         self.rings.clear();
+        self.sided = false;
     }
 
     pub(crate) fn push(&mut self, uv: Point2, at: Point3, mesh: Option<u32>, pole: bool) {
@@ -715,9 +781,9 @@ pub(crate) fn refine(
     for t in tris {
         let mut ids = [0u32; 3];
         let mut normals = [Vec3::ZERO; 3];
-        let g = corners(s, t)
-            .map(|c| middle(c.uv, c.pole))
-            .ok_or_else(lost)?;
+        let c = corners(s, t).ok_or_else(lost)?;
+        let g = middle(c.uv, c.pole);
+        let off = off_pole(c.uv, c.pole);
         for ((m, n), l) in ids.iter_mut().zip(normals.iter_mut()).zip(t) {
             let l = l as usize;
             let slot = s.mesh.get_mut(l).ok_or_else(lost)?;
@@ -736,17 +802,30 @@ pub(crate) fn refine(
             };
             let uv = *s.uv.get(l).ok_or_else(lost)?;
             // A pole's normal depends on the way it is approached (an apex has none, and a
-            // `v` a rounding past it is the other nappe's): there it is the surface's at the
-            // triangle's middle.
+            // `v` a rounding past it is the other nappe's): there it is the surface's limit
+            // along the triangle's way in, else the surface's at the triangle's middle.
             let on_pole = s.pole.get(l).copied().unwrap_or(false);
             let normal = if on_pole {
-                None
+                off.and_then(|o| pole_normal(surface, uv, o, g))
             } else {
-                surface.normal(uv, [Approach::Above; 2])
+                // On a crease the normal is the side's the triangle is on.
+                let side = |p: f64, q: f64| {
+                    if s.sided && q < p {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    }
+                };
+                surface
+                    .normal(uv, [side(uv.x, g.x), side(uv.y, g.y)])
+                    .map(scx_num::vector3d::UnitVec3::as_vec)
             }
-            .or_else(|| surface.normal(g, [Approach::Above; 2]))
-            .ok_or_else(lost)?
-            .as_vec();
+            .or_else(|| {
+                surface
+                    .normal(g, [Approach::Above; 2])
+                    .map(scx_num::vector3d::UnitVec3::as_vec)
+            })
+            .ok_or_else(lost)?;
             *n = if flip { -normal } else { normal };
         }
         let [a, b, c] = ids;

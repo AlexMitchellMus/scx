@@ -140,10 +140,10 @@ pub fn boolean(
         b: b.to_vec(),
     };
     let atoms = atoms(&sides);
-    let cuts = cut(&atoms, res, Touches::Crossings, budget, stop)?;
+    let cuts = cut(&atoms, res, Touches::Crossings, &|_, _| None, budget, stop)?;
     let arrangement = arrange(&atoms, &cuts, &sides, res)?;
     let kept = select(&arrangement, op);
-    let loops = trace(&kept, Touches::Crossings)?;
+    let loops = trace(&kept, Touches::Crossings, &|_, _| None)?;
     Ok(
         // A pinch here is a meet within the resolution the crossings found: undecided, as
         // before profiles learnt touches.
@@ -153,6 +153,7 @@ pub fn boolean(
             Unplaced::Refuse,
             Touches::Crossings,
             res,
+            &|segs, _| segs.to_vec(),
         )
         .map_err(|e| match e {
             RegionBooleanError::Pinched => RegionBooleanError::Undecided,
@@ -199,6 +200,29 @@ impl Atom {
     #[must_use]
     pub const fn bbox(&self) -> Bbox {
         self.bbox
+    }
+
+    /// Its two ends, in its direction.
+    pub(crate) const fn ends(&self) -> (Point2, Point2) {
+        (self.a, self.b)
+    }
+
+    /// The side of its carrier `q` is on, as a distance: from its line (positive on the
+    /// left; the distance from its start where it has no length), or from its circle less
+    /// the radius (positive outside). The pin's `side_of` (sketch `profiles.rs`).
+    pub(crate) fn side_of(&self, q: Point2) -> f64 {
+        match self.geo {
+            Geo::Line => {
+                let (dx, dy) = (self.b.x - self.a.x, self.b.y - self.a.y);
+                let len = (dx * dx + dy * dy).sqrt();
+                if len > 0.0 {
+                    (dx * (q.y - self.a.y) - dy * (q.x - self.a.x)) / len
+                } else {
+                    dist(q, self.a)
+                }
+            }
+            Geo::Arc { c, r, .. } => dist(q, c) - r,
+        }
     }
 
     /// The meet `at` of this atom and `q` moved onto both curves: the crossing nearest it,
@@ -460,6 +484,9 @@ fn split(seg: Segment, side: Which, face: usize, out: &mut Vec<Atom>) {
 /// Where each atom is cut, by atom: the points, from meets and shared stretches.
 pub(crate) struct Cuts {
     at: BTreeMap<usize, Vec<Point2>>,
+    /// The ends where a crossing was dropped or merged as sampling's (the `touch_at` test
+    /// of [`cut`]): a chord there leaves along the curve it stands for, not along itself.
+    pub(crate) touched: Vec<Point2>,
 }
 
 /// A conic's point at `t` (rational Bezier).
@@ -684,15 +711,21 @@ fn touch(p: &Atom, q: &Atom, zone: f64) -> Result<Option<Point2>, RegionBooleanE
     }
 }
 
+/// How near, in resolutions, a crossing must be to the end a sampled chord touches at to be
+/// kept (the pin's `tol * 100`, sketch `profiles.rs`).
+pub(crate) const SAMPLED_NEAR: f64 = 100.0;
+
 pub(crate) fn cut(
     atoms: &[Atom],
     res: Resolution,
     touches: Touches,
+    touch_at: &dyn Fn(&Atom, &Atom) -> Option<Point2>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cuts, RegionBooleanError> {
     let pad = res.zone().mm();
     let mut at: BTreeMap<usize, Vec<Point2>> = BTreeMap::new();
+    let mut touched = Vec::new();
     for (i, j) in near_pairs(atoms, pad) {
         let (Some(p), Some(q)) = (atoms.get(i), atoms.get(j)) else {
             continue;
@@ -720,21 +753,37 @@ pub(crate) fn cut(
             CrossError::Stopped(_) => RegionBooleanError::Stopped,
             _ => RegionBooleanError::Undecided,
         })?;
-        let meets = found
+        let mut meets: Vec<Point2> = found
             .meets
             .iter()
-            .map(|m| to_end(p, q, polish(p, q, m.at), pad));
+            .map(|m| to_end(p, q, polish(p, q, m.at), pad))
+            .collect();
+        if let Some(on) = touch_at(p, q) {
+            // Crossings away from the end only sampling put there are none; two left next
+            // to it are one touch.
+            let near = SAMPLED_NEAR * pad;
+            let found_n = meets.len();
+            meets.retain(|m| dist(*m, on) <= near);
+            if let [m, n] = meets[..]
+                && dist(m, n) < near
+            {
+                meets = vec![Point2::new(0.5 * (m.x + n.x), 0.5 * (m.y + n.y))];
+            }
+            if meets.len() < found_n {
+                touched.push(on);
+            }
+        }
         let ends = found
             .overlaps
             .iter()
             .flat_map(|o| o.a.map(|t| point_on(&p.conic, t)));
-        for pt in meets.chain(ends) {
+        for pt in meets.into_iter().chain(ends) {
             at.entry(i).or_default().push(pt);
             at.entry(j).or_default().push(pt);
         }
         ends_on(&mut at);
     }
-    Ok(Cuts { at })
+    Ok(Cuts { at, touched })
 }
 
 /// The pairs `i < j` of atoms whose boxes are not `pad` apart (`Bbox::apart`), ascending:
@@ -1160,11 +1209,21 @@ fn heading(k: &Kept, at_end: bool) -> (f64, f64) {
     }
 }
 
-/// The traced loops: each a list of kept pieces, in order.
-pub(crate) fn trace(
-    kept: &[Kept],
+/// A piece's exact heading at its start or end, where it has one.
+pub(crate) type HeadingAt<'a> = dyn Fn(&Kept, bool) -> Option<(f64, f64)> + 'a;
+
+/// A loop's segments with their exact curves restored.
+pub(crate) type ExactLoop<'a> = dyn Fn(&[Segment], &[usize]) -> Vec<Segment> + 'a;
+
+/// The traced loops: each a list of kept pieces, in order. `exact` gives a piece's heading
+/// at its start or end (as [`heading`]) where its own geometry does not stand for the curve
+/// (a chord at a sampled touch); `None` takes [`heading`].
+pub(crate) fn trace<'k>(
+    kept: &'k [Kept],
     touches: Touches,
-) -> Result<Vec<Vec<&Kept>>, RegionBooleanError> {
+    exact: &HeadingAt<'_>,
+) -> Result<Vec<Vec<&'k Kept>>, RegionBooleanError> {
+    let heading = |k: &Kept, at_end: bool| exact(k, at_end).unwrap_or_else(|| heading(k, at_end));
     let defect = || RegionBooleanError::Defect;
     let mut out_of: BTreeMap<usize, Vec<(usize, &Kept)>> = BTreeMap::new();
     for (i, k) in kept.iter().enumerate() {
@@ -1410,8 +1469,13 @@ pub(crate) fn ring(
 /// An outer loop, alone as a region, with the holes placed in it.
 struct Placed<'a> {
     ring: &'a Ring,
+    /// The ring with its exact curves put back.
+    segs: Vec<Segment>,
     alone: Region,
-    holes: Vec<&'a Ring>,
+    /// Whether `alone` is of `segs`, so a ring with no hole placed in it is built already.
+    alone_exact: bool,
+    /// The holes placed, each with its exact curves.
+    holes: Vec<(&'a Ring, Vec<Segment>)>,
 }
 
 /// What becomes of a clockwise loop that lies in no counter-clockwise one.
@@ -1445,12 +1509,16 @@ pub(crate) fn pinched_or_undecided(e: PlanarError) -> RegionBooleanError {
     }
 }
 
+/// The regions of the traced loops. `exact` puts back the curves a loop's flat pieces stand
+/// for (given its segments and the faces of the first operand on it), before any loop is
+/// made a region: chords at a sampled touch cross what the curve only touches.
 pub(crate) fn regions(
     loops: &[Vec<&Kept>],
     through: &BTreeSet<usize>,
     unplaced: Unplaced,
     touches: Touches,
     res: Resolution,
+    exact: &ExactLoop<'_>,
 ) -> Result<Vec<Built>, RegionBooleanError> {
     let undecided = || RegionBooleanError::Undecided;
     let zone = res.zone().mm();
@@ -1459,17 +1527,35 @@ pub(crate) fn regions(
         .map(|lp| ring(lp, through, touches, zone))
         .collect::<Result<Vec<_>, _>>()?;
     let (outers, holes): (Vec<&Ring>, Vec<&Ring>) = rings.iter().partition(|r| r.area > 0.0);
-    // Each outer loop alone, to place the holes in.
+    let has_holes = !holes.is_empty();
+    // Each outer loop alone, to place the holes in. Only a loop that becomes part of a region
+    // is restored to its exact curves: an outer always, a hole where it is placed.
     let mut placed = outers
         .into_iter()
         .map(|ring| {
-            Region::new(ring.segs.clone(), Vec::new(), res)
-                .map(|alone| Placed {
-                    ring,
-                    alone,
-                    holes: Vec::new(),
-                })
-                .map_err(pinched_or_undecided)
+            let segs = exact(&ring.segs, &ring.faces.a);
+            // With no hole to place, the exact ring is built once, here. With holes, the flat
+            // ring places them as it always did (the exact one is built at the end), and the
+            // exact one stands in where the flat one is undecided (a sampled touch).
+            let exact_alone = |segs: &Vec<Segment>| {
+                Region::new(segs.clone(), Vec::new(), res)
+                    .map(|alone| (alone, true))
+                    .map_err(pinched_or_undecided)
+            };
+            let built = if has_holes && segs != ring.segs {
+                Region::new(ring.segs.clone(), Vec::new(), res)
+                    .map(|alone| (alone, false))
+                    .or_else(|_| exact_alone(&segs))
+            } else {
+                exact_alone(&segs)
+            };
+            built.map(|(alone, alone_exact)| Placed {
+                ring,
+                segs,
+                alone,
+                alone_exact,
+                holes: Vec::new(),
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
     for h in holes {
@@ -1483,7 +1569,11 @@ pub(crate) fn regions(
             }
         }
         match (best, unplaced) {
-            (Some((i, _)), _) => placed.get_mut(i).ok_or_else(undecided)?.holes.push(h),
+            (Some((i, _)), _) => placed
+                .get_mut(i)
+                .ok_or_else(undecided)?
+                .holes
+                .push((h, exact(&h.segs, &h.faces.a))),
             (None, Unplaced::Drop) => {}
             (None, Unplaced::Refuse) => return Err(undecided()),
         }
@@ -1491,16 +1581,21 @@ pub(crate) fn regions(
     let mut out = Vec::new();
     for pl in placed {
         let mut faces = pl.ring.faces.clone();
-        for h in &pl.holes {
+        for (h, _) in &pl.holes {
             merge_faces(&mut faces, &h.faces);
         }
-        let hole_faces = pl.holes.iter().map(|h| h.faces.clone()).collect();
-        let region = Region::new(
-            pl.ring.segs.clone(),
-            pl.holes.iter().map(|h| h.segs.clone()).collect(),
-            res,
-        )
-        .map_err(pinched_or_undecided)?;
+        let hole_faces = pl.holes.iter().map(|(h, _)| h.faces.clone()).collect();
+        // With no hole placed, the exact ring alone is the region, already checked.
+        let region = if pl.holes.is_empty() && pl.alone_exact {
+            pl.alone
+        } else {
+            Region::new(
+                pl.segs,
+                pl.holes.into_iter().map(|(_, segs)| segs).collect(),
+                res,
+            )
+            .map_err(pinched_or_undecided)?
+        };
         out.push(Built {
             region,
             faces,

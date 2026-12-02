@@ -228,7 +228,7 @@ fn the_corner_of_two_end_faces_routes_to_the_built_end() {
     let cuts = ends
         .iter()
         .find_map(|e| match e {
-            FaceEnd::Cuts { edge, cuts, .. } => Some((*edge, cuts)),
+            FaceEnd::Cuts { edges, cuts, .. } => Some((edges[0], cuts)),
             _ => None,
         })
         .expect("a two-face end");

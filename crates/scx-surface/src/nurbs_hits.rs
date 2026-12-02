@@ -197,8 +197,26 @@ pub(crate) fn intersect(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
-    stop.check().map_err(|_| SurfaceError::Stopped)?;
     let tol = res.zone().mm();
+    intersect_fine(c, ce, s, n, se, tol, tol, budget, stop)
+}
+
+/// As [`intersect`] at the tolerance `tol`, with boxes and pieces cut down to `fine` (at most
+/// `tol`) before a box is undecided: a band far wider than the resolution (a ray's aperture,
+/// research 88 PT400) is searched as finely as the resolution, not only to the band's width.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn intersect_fine(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    tol: f64,
+    fine: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
+    stop.check().map_err(|_| SurfaceError::Stopped)?;
     let Some(clip) = se.intersect(n.domain()) else {
         return Ok(Vec::new());
     };
@@ -211,6 +229,7 @@ pub(crate) fn intersect(
     let Some(mut search) = Search::new(c, ce, n, &hulls, clip, tol, stop) else {
         return Ok(Vec::new());
     };
+    search.floor = FLOOR_TOLS * fine.min(tol);
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
     if !is_line(c) && search.coincident(budget)? {
@@ -693,6 +712,9 @@ struct Search<'a> {
     hulls: &'a Hulls,
     clip: [Ivl; 2],
     tol: f64,
+    /// The image size a box, and the curve length a piece, is cut to before it is undecided
+    /// or a possible turning point: [`FLOOR_TOLS`] tolerances, or finer ([`intersect_fine`]).
+    floor: f64,
     stop: &'a Stop,
     /// The units one step charges: the control points of one piece of the surface.
     step_cost: u64,
@@ -780,6 +802,7 @@ impl<'a> Search<'a> {
             hulls,
             clip: clip_ivl,
             tol,
+            floor: FLOOR_TOLS * tol,
             stop,
             step_cost: [ParamAxis::U, ParamAxis::V]
                 .map(|a| n.degree(a) as u64 + 1)
@@ -1189,7 +1212,7 @@ impl<'a> Search<'a> {
     fn search_range(&mut self, job: &Job, t0: Ivl, budget: &mut Budget) -> Result<(), Halt> {
         let [cu, cv] = job.clip;
         let start = [cu, cv, t0];
-        let floor = FLOOR_TOLS * self.tol;
+        let floor = self.floor;
         let mut proved: Vec<[Ivl; 3]> = Vec::new();
         let mut stack = vec![start];
         while let Some(x) = stack.pop() {
@@ -1300,7 +1323,7 @@ impl<'a> Search<'a> {
     /// Cuts `t0` until each piece is far, monotone or turning, with the feet in `y` (proved
     /// unique there for every `t` in `t0`).
     fn feet(&mut self, job: &Job, y: [Ivl; 2], t0: Ivl, budget: &mut Budget) -> Result<(), Halt> {
-        let floor = FLOOR_TOLS * self.tol;
+        let floor = self.floor;
         let mut stack = vec![(t0, y)];
         while let Some((t, y)) = stack.pop() {
             self.tick(budget)?;

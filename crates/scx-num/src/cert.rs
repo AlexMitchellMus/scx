@@ -353,11 +353,32 @@ pub enum Owed {
     /// marched between its two end feet, as the pin's rib is. Owed: a bound of the marched
     /// curve's distance from the true section between its stations.
     ThreeTwoRib,
+    /// A curve offset along a surface by the pin's geodesics (row `IN3`, the pin's
+    /// `curve::geodesic_offset`): each station's geodesic integrated by Runge-Kutta until two
+    /// step counts settle, the ends interpolated by a cubic, and the cubic measured against
+    /// shot geodesics at its span middles only. Owed: a certified bound of each geodesic's
+    /// end (an enclosure of the integration) and of the cubic between the stations.
+    GeodesicOffset,
+    /// The crease trim of a convex chain whose section changes along it (row `BL63c`; the
+    /// pin's `blend::fillet_executive::session::trim_at_creases` over the sheet traced past
+    /// the chain's face and across the smooth seams its feet cross): the sheet is lofted
+    /// through the ball's chords at sampled stations and its distance from the chords is
+    /// measured at the middles between them. Owed: a certified bound of the sheet from the
+    /// exact sections between stations, span by span.
+    CreaseTrim,
+    /// A chord of an ellipse arc or a cubic crossing a line or arc again, taken for a touch
+    /// at the chord's end (row `PT26d`, the pin's `chord_crossing_from_sampling`, sketch
+    /// `profiles.rs`, used by `scx_planar::find_profiles`): one end of the chord lies on the
+    /// line or circle, and the curve between the chord's ends is read at 15 points and found
+    /// nowhere beyond it on the far side by more than the resolution, so the crossings away
+    /// from that end are dropped. Owed: a bound of the curve's side of the line or circle
+    /// between the samples.
+    ChordTouch,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 30] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -385,6 +406,9 @@ impl Owed {
         Self::PathSkin,
         Self::SurfaceClosure,
         Self::ThreeTwoRib,
+        Self::GeodesicOffset,
+        Self::CreaseTrim,
+        Self::ChordTouch,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -418,6 +442,9 @@ impl Owed {
             Self::PathSkin => "PathSkin",
             Self::SurfaceClosure => "SurfaceClosure",
             Self::ThreeTwoRib => "ThreeTwoRib",
+            Self::GeodesicOffset => "GeodesicOffset",
+            Self::CreaseTrim => "CreaseTrim",
+            Self::ChordTouch => "ChordTouch",
         }
     }
 
@@ -460,6 +487,9 @@ impl Owed {
             }
             Self::SurfaceClosure => "surface::surface::base_is_closed",
             Self::ThreeTwoRib => "blend::fillet_corner::topology::mixed_3x2",
+            Self::GeodesicOffset => "curve::geodesic_offset",
+            Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
+            Self::ChordTouch => "sketch::profiles::chord_crossing_from_sampling",
         }
     }
 }
@@ -556,6 +586,7 @@ mod tests {
                     "geom::",
                     "sweep::",
                     "network::",
+                    "sketch::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

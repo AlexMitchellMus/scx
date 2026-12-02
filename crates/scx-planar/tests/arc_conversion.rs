@@ -683,3 +683,206 @@ fn admission_names_the_original_piece_and_the_style_has_no_floor() {
         scx_num::error::ErrorKind::Refused
     );
 }
+
+// ---- zero-length lines and slivers beside each other (the pin's #23467) -------------------
+
+fn milli(v: f64) -> Option<f64> {
+    Some((v * 1e3).round() / 1e3)
+}
+
+fn line(a: Point2, b: Point2) -> Seg2 {
+    Seg2::Line { a, b }
+}
+
+fn flat(at: Point2) -> Vertex {
+    Vertex { at, bulge: 0.0 }
+}
+
+/// What a writer can promise whatever the pieces: stored vertices that are not equal in
+/// storage never encode to one point, and a closed polyline repeats neither its first vertex
+/// in storage nor in the file.
+fn assert_no_encoded_collapse(shapes: &[PathShape]) {
+    let snap = |q: Point2| p(milli(q.x).unwrap(), milli(q.y).unwrap());
+    for shape in shapes {
+        if let PathShape::BulgedPolyline { vertices, closed } = shape {
+            for pair in vertices.windows(2) {
+                assert!(
+                    pair[0].at == pair[1].at || snap(pair[0].at) != snap(pair[1].at),
+                    "distinct stored vertices collapse under encoding: {vertices:?}"
+                );
+            }
+            if *closed && vertices.len() >= 2 {
+                let (first, last) = (vertices[0].at, vertices[vertices.len() - 1].at);
+                assert_ne!(first, last, "closed polyline repeats its end: {vertices:?}");
+                assert_ne!(
+                    snap(first),
+                    snap(last),
+                    "closed polyline ends collapse under encoding: {vertices:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zero_length_line_beside_a_sub_cell_sliver_never_writes_collapsing_vertices() {
+    let encoding = scalar_encoding(milli);
+    let (a, b, c) = (p(0.0, 0.0), p(1.0, 0.0), p(1.0002, 1.0));
+    let b2 = p(1.0002, 0.0);
+    let sliver = line(b, b2);
+    for open in [
+        vec![line(b, b), sliver, line(b2, c)],
+        vec![line(a, b), line(b, b), line(b, b), sliver, line(b2, c)],
+    ] {
+        let shapes = path_shapes(PlanarPath::Open(&open), PathStyle::Polyline, encoding).unwrap();
+        assert_no_encoded_collapse(&shapes);
+    }
+    let end_only = path_shapes(
+        PlanarPath::Open(&[line(b, b), sliver]),
+        PathStyle::Polyline,
+        encoding,
+    )
+    .unwrap();
+    assert_no_encoded_collapse(&end_only);
+    assert!(matches!(
+        end_only.as_slice(),
+        [PathShape::BulgedPolyline { vertices, closed: false }] if vertices.len() == 2
+    ));
+    // The sliver leads the loop, comes in the middle, or ends it: closed through `lead` where
+    // the first vertex is the end, with four vertices (an authored zero-length piece stays).
+    let at_start = Loop2 {
+        segs: vec![line(b, b), sliver, line(b2, c), line(c, a), line(a, b)],
+    };
+    let in_middle = Loop2 {
+        segs: vec![line(a, b), line(b, b), sliver, line(b2, c), line(c, a)],
+    };
+    let at_end = Loop2 {
+        segs: vec![line(b2, c), line(c, a), line(a, b), line(b, b), sliver],
+    };
+    for (i, lp) in [&at_start, &in_middle, &at_end].into_iter().enumerate() {
+        let shapes = path_shapes(PlanarPath::Closed(lp), PathStyle::Polyline, encoding).unwrap();
+        assert_no_encoded_collapse(&shapes);
+        if i == 0 {
+            assert!(matches!(
+                shapes.as_slice(),
+                [PathShape::BulgedPolyline { vertices, closed: true }] if vertices.len() == 4
+            ));
+        }
+    }
+}
+
+#[test]
+fn interleaved_zero_length_lines_and_slivers_keep_every_vertex_and_the_loop_closure() {
+    let encoding = scalar_encoding(milli);
+    let (p0, p1, p2, p3) = (p(1.0, 0.0), p(1.0001, 0.0), p(1.0002, 0.0), p(1.0003, 0.0));
+    let (q, r) = (p(1.0, 2.0), p(3.0, 2.0));
+    // Every authored zero-length line stays a vertex, at the place the path has reached by
+    // the next piece written as one point (the sliver run's end).
+    let open = [
+        line(p0, p0),
+        line(p0, p1),
+        line(p1, p1),
+        line(p1, p2),
+        line(p2, p2),
+        line(p2, p3),
+        line(p3, q),
+    ];
+    let shapes = path_shapes(PlanarPath::Open(&open), PathStyle::Polyline, encoding).unwrap();
+    assert_no_encoded_collapse(&shapes);
+    assert_eq!(
+        shapes,
+        vec![PathShape::BulgedPolyline {
+            vertices: vec![flat(p3), flat(p3), flat(p3), flat(p3), flat(q)],
+            closed: false,
+        }]
+    );
+    let end_only = [line(p0, p0), line(p0, p1), line(p1, p1), line(p1, p2)];
+    let shapes = path_shapes(PlanarPath::Open(&end_only), PathStyle::Polyline, encoding).unwrap();
+    assert_no_encoded_collapse(&shapes);
+    assert_eq!(
+        shapes,
+        vec![PathShape::BulgedPolyline {
+            vertices: vec![flat(p2), flat(p2), flat(p2)],
+            closed: false,
+        }]
+    );
+    // A loop that starts with them closes through the shifted first vertex.
+    let closed = Loop2 {
+        segs: vec![
+            line(p0, p0),
+            line(p0, p1),
+            line(p1, p1),
+            line(p1, p2),
+            line(p2, q),
+            line(q, r),
+            line(r, p0),
+        ],
+    };
+    let shapes = path_shapes(PlanarPath::Closed(&closed), PathStyle::Polyline, encoding).unwrap();
+    assert_no_encoded_collapse(&shapes);
+    assert_eq!(
+        shapes,
+        vec![PathShape::BulgedPolyline {
+            vertices: vec![flat(p2), flat(p2), flat(p2), flat(q), flat(r)],
+            closed: true,
+        }]
+    );
+}
+
+#[test]
+fn a_nonzero_edge_before_a_zero_length_suffix_is_never_shifted_and_a_loop_of_only_points_stays_open()
+ {
+    let encoding = scalar_encoding(milli);
+    let (a, b) = (p(0.0, 0.0), p(1.0, 0.0));
+    let b2 = p(1.0002, 0.0);
+    // The first edge keeps its own start; only the zero-length vertices after it track the end.
+    let path = [line(a, b), line(b, b), line(b, b2), line(b2, p(1.0, 3.0))];
+    let shapes = path_shapes(PlanarPath::Open(&path), PathStyle::Polyline, encoding).unwrap();
+    assert_no_encoded_collapse(&shapes);
+    let [PathShape::BulgedPolyline { vertices, .. }] = shapes.as_slice() else {
+        panic!("{shapes:?}")
+    };
+    assert_eq!(vertices[0], flat(a));
+    // A closed loop of only zero-length lines and slivers has no closing edge to give: open.
+    let only = Loop2 {
+        segs: vec![line(b, b), line(b, b2), line(b2, b2), line(b2, b)],
+    };
+    let shapes = path_shapes(PlanarPath::Closed(&only), PathStyle::Polyline, encoding).unwrap();
+    assert_no_encoded_collapse(&shapes);
+    assert!(
+        shapes
+            .iter()
+            .all(|s| !matches!(s, PathShape::BulgedPolyline { closed: true, .. })),
+        "{shapes:?}"
+    );
+}
+
+/// Many zero-length lines interleaved with slivers write in one pass: the shift of the
+/// trailing vertices is deferred, so the work is linear in the pieces.
+#[test]
+fn many_zero_length_lines_and_slivers_write_every_vertex_once() {
+    let encoding = scalar_encoding(milli);
+    let n = 4000;
+    let mut segs = Vec::new();
+    let mut at = p(1.0, 0.0);
+    for i in 0..n {
+        let next = p(1.0 + f64::from(i + 1) * 1e-7, 0.0);
+        segs.push(line(at, at));
+        segs.push(line(at, next));
+        at = next;
+    }
+    segs.push(line(at, p(5.0, 5.0)));
+    let shapes = path_shapes(PlanarPath::Open(&segs), PathStyle::Polyline, encoding).unwrap();
+    assert_no_encoded_collapse(&shapes);
+    let [
+        PathShape::BulgedPolyline {
+            vertices,
+            closed: false,
+        },
+    ] = shapes.as_slice()
+    else {
+        panic!("one polyline")
+    };
+    assert_eq!(vertices.len(), n as usize + 2);
+    assert!(vertices[..n as usize + 1].iter().all(|v| v.at == at));
+}

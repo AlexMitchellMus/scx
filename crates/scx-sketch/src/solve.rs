@@ -543,7 +543,7 @@ impl Lm<'_> {
             let Some(ents) = self.entries.get(k) else {
                 continue;
             };
-            for (r, d) in lin.r.iter().zip(&lin.d).take(lin.len) {
+            for (r, d) in lin.rows() {
                 // The row's derivative by column: `∂r/∂x_a` times `∂x_a/∂z_col`.
                 w.clear();
                 w.extend(
@@ -883,7 +883,7 @@ fn certify(system: &System, sel: &[bool], x: &[f64], zone: f64) -> Option<Length
             |v| Ivl::from(x.get(v.index()).copied().unwrap_or(f64::NAN)),
             Ivl::from(0.0),
         );
-        let rows = c.residual(xl).ok()?;
+        let rows = c.enclose(xl).ok()?;
         for r in rows.r.iter().take(rows.len) {
             if !r.is_finite() {
                 return None;
