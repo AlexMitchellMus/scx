@@ -1724,9 +1724,10 @@ fn refuse_corners(
                 ..
             } => return Err(InsertError::SplitApex { vertex: *vertex }),
             // a chamfered Mixed corner is built (row BL65; a chamfer's corner that cannot is
-            // refused the same, by `once_mixed`); a round's stays refused: its path is ported
-            // (row BL65b, `mixed::round`) but its volume misses the pin's past the Sampled
-            // rule, by the trimline's parametrization (research 80, BL65b as built)
+            // refused the same, by `once_mixed`); a round's stays refused as the pin refuses it
+            // (its convex and concave rounds meeting at the corner, recorded at aa961568e2):
+            // its path is ported (rows BL65b, BL65c, `mixed::round`) for when the pin builds it
+            // (research 80, BL65c as built)
             CornerRoute::RailsCross { edges } => {
                 let chamfer = |e: EdgeId| {
                     crate::runout::run_of(plan, e).is_some_and(|(run, _)| {

@@ -16778,3 +16778,49 @@ No Sampled math: every step is closed form (projection, circumcircle, sorting, c
 | BL7n-d | The tangent end on 1207: the rib's feet are 2.47 apart, not a cut but a run-out onto the boss | 1207-fillet-bar-top-edge-and-boss-arc-together#3 |
 
 No ledger rows: no Sampled math was added.
+
+
+## BL65c as built (12-02)
+
+**Ported, refusal kept: the pin's trimline tracer, and r5's miss is not the trimline.** `mixed::round::trace_pin` traces the round's trimline as the pin's two-point intersection does (`two_pnts_intersection` → `trace_curve_with` → `compute_next_point`, `test_span_accuracy`, `flush_curve`). It replaces BL65b's root-and-double tracer, so `round.rs` has one tracer.
+
+- **Step choice.** The first step is `100 tol`. A span that fails is shortened by 1.5 until it holds. An easy span is lengthened by 1.5 until a span fails, then steps back one: easy means not clipped, not shortened, its distance under `tol/8` and its turn under a quarter of 30°. The step carries over to the next point. The last step is clipped to the far rail.
+- **Point.** Each point is the guess `uv + rate·h`, refined onto the round and the wall in the plane through the guess across the previous tangent.
+- **Span test.** The turn must be within 30°, and at five inner stations the round's point of the uv Hermite must lie within `tol` of the 3D Hermite.
+- **Parameter.** Each point's parameter is the previous one's plus the 3D chord. The pieces are cubic Hermite in the round's `(u, v)` on that parameter, normalized to `[0, 1]`, and a last span under a tenth of the one before is merged where the merged span holds.
+
+**Departure: tracer location.** The tracer stays in `mixed::round` and is not built into `rib_march`. `rib_march::between` marches two `scx_surface::Surface`s in their own parameters and returns a chord polyline. The trimline is needed as Hermite pieces in the round patch's rational `(u, v)`, the parameters the composition, `c1` and the ribbon use. Folding it in would need either a `Pair` over a patch evaluator or a map from the cylinder's or torus's parameters to the patch's, and the masses below do not call for either.
+
+| row | pin V | BL65b (uniform `v`, chord) | BL65c (pin's tracer) |
+|---|---|---|---|
+| peg-front-and-concave-rounds-together-r2 (and the step peg's) | 9402.007488 | 9402.015515 (8.5e-7) | 9402.015475 (8.5e-7) |
+| peg-front-and-concave-rounds-together-r5 | 9328.445875 | 9328.132115 (3.4e-5) | 9328.132005 (3.4e-5) |
+
+With the pin's tracer at its own `tol` (5e-6), at `tol/100`, and with BL65b's dense tracer, r5 reads 9328.13200 to 9328.13213. The trimline's step choice therefore moves the volume by under 2e-8 of itself, and the remaining 0.31 comes from elsewhere. Local probes, none committed:
+
+- **The pin's round v-domain** (`[0, r]`, `rational_spine_parts`): the ribbon's field is scaled by `1/r`. r5 improves to 1.1e-5, but r2 worsens to 2.4e-6.
+- **The pin's section weights** (`2GL, GL, DaDbL`, `round_rows`): the arc is reparametrized as the pin's, from either end. Both directions move both rows further off.
+
+Both probes show that the round's own `v` parametrization reaches the volume. The pin's round for these corners may not be the exact rational one: `fillet_surface` of a traced geom, whose `v` is the tracer's. That is the next place to look. No property of the corner that we can name separates r2 from r5, so the refusal is not lifted row by row. All six round rows stay `blend_rails_cross`, and the two r2 rows would be `built sampled` once that property is found.
+
+**The pin now refuses these corners.** The pin answers re-recorded at aa961568e2 (PM1-3b, on main after this was built) refuse all six round rows, together with the drafted peg's: the call's corner is refused as a convex and a concave round running into each other at a point where their common face narrows to zero width (`fillet_corner` `MIXED_CORNER_OF_FOUR_EDGES` and its kin). The volumes in the table above are those of the earlier pin. scx's refusal (`blend_rails_cross`) now matches the pin's outcome, so there is no row to lift and no `v` parametrization to match: the pin builds no round there to read. `trace_pin` stays as the logic-level port of the pin's two-point surface intersection tracer, for the round Mixed corner when the pin builds it.
+
+**Open.**
+
+1. **The rounds' `v` parametrization**, should the pin build these corners again: match the patch to the pin's round `fillet_surface` (exact rational or traced, its `v` knots and weights) and lift the refusal for the rows within the rule.
+2. **The three `fillet-concave-arc-and-front-top-edge-together` rows** (r5, r7, and the default size) stop, with the refusal lifted, at the run's `Geom { chain: 0, cause: Crossing { edge: EdgeId(14), other: EdgeId(3) } }`. That is before the Mixed corner: the front top edge's round run crosses the concave arc's. The pin builds them. The run's crossing needs the pin's handling of a round crossing a neighbouring run at the shared vertex, which is not yet traced; it is a separate gap from the corner. Until then they stay `blend_rails_cross` at the corner refusal, which they reach first.
+3. **Fold `trace_pin` into `rib_march`:** a `Pair` over a patch evaluator, once a second caller wants Hermite output.
+
+**Tests.** None changed or removed.
+
+**Counts.** No line moved (`fillets_count.txt` unchanged, the full `t_fillets` passes). The six round rows refuse as the pin does.
+
+**Work.** `instructions:u` on one core, filtered `t_fillets`, main before and this branch after, two runs each:
+
+| filter | before | after |
+|---|---|---|
+| rounds-together | 67068821804 / 67068821155 | 67068407615 / 67068406678 (−6e-6) |
+| chamfers-together | 3363032754 / 3363032601 | 3362889220 / 3362889754 (−4e-5) |
+| front-top-edge-together | 3341501659 / 3341500669 | 3341399524 / 3341398934 (−3e-5) |
+
+No filter rises; every one drops by under 1e-4.
