@@ -180,3 +180,89 @@ pub fn iso_comb(
     }
     Ok(out)
 }
+
+/// Samples along each edge for the first, coarse look for the edge nearest a point.
+const PICK_SAMPLES: usize = 32;
+/// Edges (nearest by the coarse look) whose distance is then found exactly.
+const PICK_REFINED: usize = 8;
+/// How far an edge's nearest of [`PICK_SAMPLES`] + 1 even samples is from a point.
+struct Coarse {
+    far: f64,
+}
+
+/// Edge `e`'s nearest sample to `at`. `None` for a periodic face's own seam (an
+/// edge whose uses are all on one face, the face meeting itself), a collapsed edge (a pole), a
+/// cusp at its middle (no tangent there), or a curve that gives no finite sample.
+fn coarse_near(e: scx_brep::Edge<'_>, at: Point3) -> Option<Coarse> {
+    let first = e.uses().next().map(|u| u.face().id());
+    let seam = e.uses().len() >= 2 && e.uses().all(|u| Some(u.face().id()) == first);
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    let (t0, t1) = (interval.min(), interval.max());
+    let mid = curve.jet::<1>(0.5 * (t0 + t1), Approach::Above);
+    let [d1] = mid.d;
+    if seam || !(d1.dot(d1) > 0.0 && d1.is_finite()) {
+        return None;
+    }
+    let far = (0..=PICK_SAMPLES)
+        .map(|k| {
+            curve
+                .point(t0 + (t1 - t0) * (k as f64 / PICK_SAMPLES as f64))
+                .distance(at)
+        })
+        .filter(|d| d.is_finite())
+        .min_by(f64::total_cmp)?;
+    Some(Coarse { far })
+}
+
+/// The edge of `body` nearest `at` and its distance: the distance to the edge's own curve over
+/// its interval ([`edge_distance`](crate::edge_distance), exact), not to a tessellation. A periodic face's own seam and a collapsed
+/// edge (a pole) are not edges a comb is drawn on. `None` when the body has no such edge.
+///
+/// The edges are ranked by [`PICK_SAMPLES`] samples first and the nearest [`PICK_REFINED`] are
+/// then measured exactly (the pin's `comb_edge_near`). An edge whose curve the exact foot does
+/// not take (a NURBS curve the inversion refuses) keeps its sampled distance, an upper bound.
+///
+/// `budget` is charged as [`edge_distance`](crate::edge_distance) charges it.
+///
+/// # Errors
+///
+/// Refused for a point that is not finite ([`NotFinite`](BodyqRefusal::NotFinite)).
+pub fn comb_edge_near(
+    body: &Brep,
+    at: Point3,
+    budget: &mut Budget,
+) -> Result<Option<(f64, EdgeId)>, BodyqError> {
+    crate::reach::finite_point(at)?;
+    let mut coarse: Vec<(f64, EdgeId)> = body
+        .edges()
+        .filter_map(|e| coarse_near(e, at).map(|c| (c.far, e.id())))
+        .collect();
+    coarse.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut best: Option<(f64, EdgeId)> = None;
+    for &(far, id) in coarse.iter().take(PICK_REFINED) {
+        let d = match crate::edge_distance(body, id, at, budget) {
+            Ok(d) => d.mm(),
+            Err(BodyqError::Unsupported(_)) => far,
+            Err(e) => return Err(e),
+        };
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, id));
+        }
+    }
+    Ok(best)
+}
+
+/// The point of `edge` at the middle of its parameter interval, on the edge's own curve: on
+/// that edge alone, clear of the vertices it shares with the edges beside it. `None` for an
+/// edge the body does not have or one collapsed to a point.
+#[must_use]
+pub fn edge_middle(body: &Brep, edge: EdgeId) -> Option<Point3> {
+    let e = body.edge(edge)?;
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    let p = curve.point(0.5 * (interval.min() + interval.max()));
+    p.is_finite().then_some(p)
+}

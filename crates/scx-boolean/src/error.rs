@@ -200,6 +200,15 @@ pub enum BooleanUnsupported {
         /// The result's edge, or the operand's entity the classification met.
         at: Entity,
     },
+    /// A shell of an operand holds wire edges or lone vertices and also faces: the wires of
+    /// a Boolean's operand are taken out with their shell, which must hold nothing else
+    /// (PT60).
+    WireInFaceShell {
+        /// The operand.
+        operand: Operand,
+        /// The shell.
+        shell: scx_brep::ShellId,
+    },
     /// A face of a horn torus that the other operand cuts: its pole is one vertex with a
     /// collapsed edge at each end of the face's `v` range (two lobes meeting), and the cut
     /// face's trace keeps one collapsed edge per vertex. The trace would need the vertex's
@@ -405,6 +414,13 @@ pub enum BooleanDefect {
         /// The result's region.
         region: RegionId,
     },
+    /// The selection left no material, but a vertex of an operand shows some remains: a
+    /// vertex of `a` strictly outside `b` for a subtraction, one of either operand strictly
+    /// inside the other for an intersection (PT63).
+    EmptyRefuted {
+        /// The operand vertex, `a`'s for a subtraction.
+        at: VertexId,
+    },
     /// The result's draft did not finish, or an edge of it bounds one face only: the
     /// classification or selection left it open.
     Build,
@@ -438,6 +454,7 @@ impl BooleanError {
                 | BooleanUnsupported::Chain { operand, .. }
                 | BooleanUnsupported::Pcurve { operand, .. }
                 | BooleanUnsupported::HornPole { operand, .. }
+                | BooleanUnsupported::WireInFaceShell { operand, .. }
                 | BooleanUnsupported::PoleEdgeAlong { operand, .. }
                 | BooleanUnsupported::LoopSense { operand, .. }
                 | BooleanUnsupported::PlanarEdge { operand, .. },
@@ -516,6 +533,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
+            Self::Unsupported(BooleanUnsupported::WireInFaceShell { .. }) => "wire_in_face_shell",
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { .. }) => "pole_edge_along",
             Self::Unsupported(BooleanUnsupported::LoopSense { .. }) => "loop_sense",
             Self::Exhausted { .. } => "exhausted",
@@ -536,6 +554,7 @@ impl BooleanError {
             Self::Defect(BooleanDefect::Seeds { .. }) => "classify_seeds",
             Self::Defect(BooleanDefect::Classify { .. }) => "classify_point",
             Self::Defect(BooleanDefect::NoVolume { .. }) => "no_volume",
+            Self::Defect(BooleanDefect::EmptyRefuted { .. }) => "empty_refuted",
             Self::Defect(BooleanDefect::Build) => "build",
             Self::Defect(BooleanDefect::Query(_)) => "query",
             Self::Defect(BooleanDefect::Interference) => "interference",
@@ -796,6 +815,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::NonManifold { at }) => {
                 write!(f, "{at}: a non-manifold result is not built yet")
             }
+            Self::Unsupported(BooleanUnsupported::WireInFaceShell { operand, shell }) => write!(
+                f,
+                "{operand}: {shell} holds wires or lone vertices and faces"
+            ),
             Self::Unsupported(BooleanUnsupported::HornPole { operand, face }) => write!(
                 f,
                 "{operand}: {face}: a horn torus's face cut across its pole is not built yet"
@@ -888,6 +911,9 @@ impl fmt::Display for BooleanError {
             }
             Self::Defect(BooleanDefect::NoVolume { region }) => {
                 write!(f, "the result's {region} encloses no volume above the resolution's cube")
+            }
+            Self::Defect(BooleanDefect::EmptyRefuted { at }) => {
+                write!(f, "the result is empty but {at} shows material remains")
             }
             Self::Defect(BooleanDefect::Build) => f.write_str("the result's draft did not close"),
             Self::Defect(BooleanDefect::Query(e)) => write!(f, "a body query failed: {e}"),

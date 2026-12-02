@@ -41,6 +41,18 @@
 //! within [`G1_ANGLE`](scx_make::G1_ANGLE), otherwise [`Tangency::Unproven`] with the
 //! largest angle sampled (R10). The patch is kept either way, as 01's hole fill does. A
 //! plane fill records no joins.
+//!
+//! **One hole, G1 or G2** ([`patch_loop`], research 88 PT32). The holes above are each one
+//! loop of every open edge; [`patch_loop`] patches the one loop of the open edges picked,
+//! as the same placing, joining and closing (one path for both). Asked [`Continuity::G0`]
+//! it is the hole above. Asked [`Continuity::G1`] the loop is filled by
+//! [`scx_make::n_sided_tangent`] made tangent along each side to the face across it, a plane
+//! or a cylinder ([`PatchCause::Neighbour`] otherwise), with no plane or Coons shortcut
+//! ([`Fill::Tangent`]); [`Continuity::G2`] is that patch with the curvature jump across
+//! each side bounded by [`scx_make::n_sided_curvature`] ([`Hole::jumps`]): the construction
+//! makes the patch tangent only, so the jumps are what it has, bounded, never matched to
+//! zero (the pin's curvature-matching fill is Open, 88 PT32 as built). Either way the joins
+//! are then measured and proved on the result as above.
 
 mod tangency;
 
@@ -52,7 +64,10 @@ use scx_brep::{
     UseGeom, VertexId,
 };
 use scx_curve::Curve;
-use scx_make::{InnerJoin, PatchError, PatchSide, Tangency, coons, n_sided};
+use scx_make::{
+    CurvatureJump, InnerJoin, Neighbour, PatchError, PatchSide, Tangency, coons, n_sided,
+    n_sided_curvature, n_sided_tangent,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -92,6 +107,21 @@ pub struct Hole {
     /// The result's edges inside an n-sided patch, in the constructor's order, with the
     /// tangency it proved.
     pub inner: Vec<Join>,
+    /// Asked [`Continuity::G2`], the curvature jump to each side's neighbour, in loop order
+    /// (`edges`); empty otherwise.
+    pub jumps: Vec<CurvatureJump>,
+}
+
+/// How a patch meets the faces round its hole ([`patch_loop`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Continuity {
+    /// Position only: the hole as [`patch_holes`] fills it.
+    G0,
+    /// Tangent planes: the patch made tangent to each neighbour.
+    G1,
+    /// The tangent patch, with each side's curvature jump bounded and reported.
+    G2,
 }
 
 /// What filled a hole.
@@ -104,6 +134,9 @@ pub enum Fill {
     Coons,
     /// An n-sided patch of three or five to 64.
     NSided,
+    /// An n-sided patch of three to 64 made tangent to its neighbours ([`Continuity::G1`],
+    /// [`Continuity::G2`]).
+    Tangent,
 }
 
 /// An edge between two faces and their tangent planes across it.
@@ -148,6 +181,57 @@ pub fn patch_holes(
         });
     }
     let loops = loops(body, &open)?;
+    patch(body, &loops, Continuity::G0, on_failure, cx)
+}
+
+/// The one hole of `body` whose open edges are `edges` patched to meet the faces round it
+/// with `continuity` (see the [module](self)): the same placing, joining and closing as
+/// [`patch_holes`], on that loop only. The picks may come in any order, once or more each.
+///
+/// # Errors
+///
+/// [`RepairError::Cause`] with [`RepairCause::Patch`]: [`PatchCause::NoEdges`],
+/// [`PatchCause::NotOpen`], [`PatchCause::NotALoop`] and [`PatchCause::NotOneLoop`] for
+/// picks that are not one hole, [`PatchCause::Neighbour`] for a tangent patch beside a face
+/// that is neither plane nor cylinder, and the placing's causes; otherwise as
+/// [`patch_holes`].
+pub fn patch_loop(
+    body: &Brep,
+    edges: &[EdgeId],
+    continuity: Continuity,
+    cx: &mut Cx<'_>,
+) -> Result<Patched, RepairError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(RepairError::Cause(RepairCause::OtherDocument));
+    }
+    let refuse = |c| RepairError::Cause(RepairCause::Patch(c));
+    let mut picked: Vec<EdgeId> = edges.to_vec();
+    picked.sort_unstable();
+    picked.dedup();
+    if picked.is_empty() {
+        return Err(refuse(PatchCause::NoEdges));
+    }
+    for &edge in &picked {
+        if body.edge(edge).is_none_or(|e| e.fins().count() != 1) {
+            return Err(refuse(PatchCause::NotOpen { edge }));
+        }
+    }
+    let loops = loops(body, &picked)?;
+    if loops.len() != 1 {
+        return Err(refuse(PatchCause::NotOneLoop { edges: picked }));
+    }
+    patch(body, &loops, continuity, OnItemFailure::Stop, cx)
+}
+
+/// The holes `loops` patched with `continuity`: [`patch_holes`]'s and [`patch_loop`]'s one
+/// path.
+fn patch(
+    body: &Brep,
+    loops: &[Result<Vec<Run>, PatchCause>],
+    continuity: Continuity,
+    on_failure: OnItemFailure,
+    cx: &mut Cx<'_>,
+) -> Result<Patched, RepairError> {
     let stop_at_first = matches!(on_failure, OnItemFailure::Stop);
     let mut budget = cx.budget();
     let mut failed: Vec<Skipped<PatchCause>> = Vec::new();
@@ -158,7 +242,15 @@ pub fn patch_holes(
         // Each hole is tried on its own copy, kept only when the whole of it is placed.
         let mut trial = dr.clone();
         let made = match lp {
-            Ok(runs) => place(body, &mut trial, runs, *cx.doc, &mut budget, cx.stop),
+            Ok(runs) => place(
+                body,
+                &mut trial,
+                runs,
+                continuity,
+                *cx.doc,
+                &mut budget,
+                cx.stop,
+            ),
             Err(cause) => Err(Fail::Item(cause.clone())),
         };
         match made {
@@ -248,6 +340,7 @@ pub fn patch_holes(
             faces: p.faces,
             joins,
             inner: p.inner,
+            jumps: p.jumps,
         });
     }
     Ok(Patched {
@@ -300,6 +393,8 @@ struct Placed {
     faces: Vec<FaceId>,
     /// An n-sided patch's inner joins, the draft's ids.
     inner: Vec<Join>,
+    /// A G2 patch's jumps to its neighbours, in loop order.
+    jumps: Vec<CurvatureJump>,
 }
 
 /// Why one hole was not placed.
@@ -450,10 +545,12 @@ fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError)
 
 /// One hole filled in `t`: a plane face when the loop is certified on a plane, otherwise
 /// MK11's patch joined in place. On failure `t` is left part-edited, for the caller to drop.
+#[allow(clippy::too_many_arguments)]
 fn place(
     body: &Brep,
     t: &mut Draft,
     runs: &[Run],
+    continuity: Continuity,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -481,7 +578,8 @@ fn place(
         .face;
     let face_sides = body.face(round).ok_or_else(defect)?.record().sides;
     let zone = doc.resolution().zone();
-    if let Some(frame) = plane_of(&sides, zone.mm()) {
+    let plain = continuity == Continuity::G0;
+    if let Some(frame) = plane_of(&sides, zone.mm()).filter(|_| plain) {
         let uses = runs
             .iter()
             // A placeholder the writer replaces.
@@ -500,6 +598,7 @@ fn place(
             fill: Fill::Plane,
             faces: vec![face],
             inner: Vec::new(),
+            jumps: Vec::new(),
         });
     }
     let patch: Vec<PatchSide> = sides
@@ -508,13 +607,28 @@ fn place(
         .collect();
     let four = <&[PatchSide; 4]>::try_from(patch.as_slice())
         .ok()
-        .filter(|_| convex_corners(&sides));
+        .filter(|_| plain && convex_corners(&sides));
     let made = if let Some(four) = four {
-        coons(four, &doc, budget, stop).map(|m| (m.body, Fill::Coons, Vec::new()))
+        coons(four, &doc, budget, stop).map(|m| (m.body, Fill::Coons, Vec::new(), Vec::new()))
     } else {
-        n_sided(&patch, &doc, budget, stop).map(|m| (m.body, Fill::NSided, m.faces.joins))
+        match continuity {
+            Continuity::G0 => n_sided(&patch, &doc, budget, stop)
+                .map(|m| (m.body, Fill::NSided, m.faces.joins, Vec::new())),
+            Continuity::G1 => {
+                let nb = neighbours(body, runs, &edges)?;
+                n_sided_tangent(&patch, &nb, &doc, budget, stop)
+                    .map(|m| (m.body, Fill::Tangent, m.faces.fill.joins, Vec::new()))
+            }
+            Continuity::G2 => {
+                let nb = neighbours(body, runs, &edges)?;
+                n_sided_curvature(&patch, &nb, &doc, budget, stop).map(|m| {
+                    let f = m.faces;
+                    (m.body, Fill::Tangent, f.tangent.fill.joins, f.outer)
+                })
+            }
+        }
     };
-    let (sheet, fill, inner) = match made {
+    let (sheet, fill, inner, jumps) = match made {
         Ok(m) => m,
         Err(PatchError::Exhausted(_)) => {
             return Err(Fail::Error(RepairError::Exhausted { item: 0, work: 0 }));
@@ -544,7 +658,38 @@ fn place(
         fill,
         faces: faces.0,
         inner: faces.1,
+        jumps,
     })
+}
+
+/// Each run's neighbour, the face across it, as the tangent patch takes it: a plane by its
+/// normal, a cylinder by its axis.
+fn neighbours(body: &Brep, runs: &[Run], edges: &[EdgeId]) -> Result<Vec<Neighbour>, Fail> {
+    let mut out = Vec::with_capacity(runs.len());
+    for r in runs {
+        let face = body
+            .edge(r.edge)
+            .and_then(|e| e.fins().next())
+            .ok_or_else(defect)?
+            .face;
+        let nb = match body.face(face).ok_or_else(defect)?.surface() {
+            Surface::Plane(p) => Neighbour::Plane {
+                normal: p.frame().z().into(),
+            },
+            Surface::Cylinder(c) => Neighbour::Cylinder {
+                origin: c.frame().origin(),
+                axis: c.frame().z().into(),
+            },
+            _ => {
+                return Err(Fail::Item(PatchCause::Neighbour {
+                    edges: edges.to_vec(),
+                    face,
+                }));
+            }
+        };
+        out.push(nb);
+    }
+    Ok(out)
 }
 
 /// MK11's patch of one hole, before it is joined.
