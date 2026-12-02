@@ -57,20 +57,29 @@
 //!
 //! - [`Finding::TubeNotClear`]: a vertex ball or an edge tube at or past the ratio limit
 //!   reaches a face or an edge it does not bound.
+//!
+//! and by the health of each NURBS face's surface ([`crate::health`], PT35, the pin's
+//! `SmBSplineSurface::AssertValid`):
+//!
+//! - [`Finding::SurfaceFlaw`]: the surface is a point or a curve, has an internal pole or a
+//!   degenerate control row, or its net doubles back. These are the pin's sampled tests,
+//!   not proved bounds, and say so in their `basis`.
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, ShellId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_ssi::SsiError;
-use scx_surface::Bracket;
+use scx_surface::{Bracket, Flaw};
 
 use crate::clearance;
 use crate::cross;
 use crate::error::CheckError;
 use crate::gaps;
+use crate::health;
 use crate::radial;
 use crate::structure::{Class, classify, pinched};
 use crate::tube;
@@ -246,6 +255,20 @@ pub enum Finding {
         fins: Option<[Fin; 2]>,
         /// The bracket on the parameter where the order changes.
         at: Ivl,
+    },
+    /// The face's NURBS surface is unfit to carry a face (row `PT35`, the pin's
+    /// `SmBSplineSurface::AssertValid` run on each face's surface): a point, a curve, an
+    /// internal pole, a degenerate control row or a control net that doubles back
+    /// ([`scx_surface::nurbs_health`]). Unlike the gap findings this verdict is not a proved
+    /// bound: it is the pin's tolerance and turn-angle tests, so `basis` is
+    /// [`Basis::Sampled`], owed [`Owed::SurfaceHealth`](scx_num::cert::Owed::SurfaceHealth).
+    SurfaceFlaw {
+        /// The face.
+        face: FaceId,
+        /// What is wrong with its surface.
+        flaw: Flaw,
+        /// How far the verdict is proved.
+        basis: Basis,
     },
 }
 
@@ -547,10 +570,12 @@ pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Che
     let clear = clearance::run(body, &mut budget, cx.stop)?;
     let tubes = tube::run(body, scope, &mut budget, cx.stop)?;
     let order = radial::run(body, &mut budget, cx.stop)?;
+    let flaws = health::run(body, &mut budget, cx.stop)?;
     list.extend(found.list);
     list.extend(clear.list);
     list.extend(tubes.list);
     list.extend(order.list);
+    list.extend(flaws);
     let mut undecided = found.undecided;
     undecided.extend(clear.undecided);
     undecided.extend(tubes.undecided);
