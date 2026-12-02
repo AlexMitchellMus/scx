@@ -2108,3 +2108,70 @@ scx does not have (its curves are `scx_curve::Curve`). Its scx counterparts are 
 - *Rows still unsupported:* the near-copies row (the harness would need to pick a region by a point inside it) and the fit-spline bulge row (the periodic fit spline is not in the harness).
 
 **Sources.** In the pin: `crates/sketch/src/{profiles.rs (restore_exact, exact_part, refine_crossing, project_junction, local_param, exact_between, chord_crossing_from_sampling), curves.rs (SPAN_SAMPLES, ellipse_polyline), solver.rs (place_pierced_points, locked_points, residual), model.rs (Pierce check)}`.
+
+## PT64 as built (12-02)
+
+**Landed.** Rows PT64 and PT66 (NURBS part) in `scx-nurbs-surface`; PT65 and the rest of
+PT66 verified and mapped, not ported. No existing path changed (new functions only), so
+there are no before/after counts.
+
+- `NurbsSurface::collapsed`, `collapse`, `boundary_collapsed`, `pole_normal`
+  (`collapse.rs`, PT64): whether the iso-line along a direction through a point is one
+  point (decided on the control points with Higham's γ bounds; no sample, no absolute
+  threshold), both directions as a `Collapse`, the four sides of the domain, and the exact
+  limit normal along a direction out of a pole (interval sums of `N_k` over
+  `partials_over_piece`). Typed `CollapseCause` under `NurbsSurfaceError::Collapse`.
+- `NurbsSurface::certify_no_fold` (`fold.rs`, PT66): a continued surface does not fold past
+  its natural domain over a merge domain. It checks the pin's four conditions: no zero
+  normal outside, no reversal across a natural side, none across a `C0` knot line, and a
+  pole allowed on a touching piece. Bernstein pieces carry running error bounds
+  (`scx_algo::bernstein::Bounded`); typed `FoldCertificate` and `NotProvedReason`.
+
+**Pin fn → scx fn map** (`pin_fn_ledger.tsv`, rules PT64, PT65, PT66):
+
+| pin | scx | how |
+|---|---|---|
+| `eval/collapse.rs` `Collapse`, `collapsed(_on)`, `collapse`, `iso_line`, `decide`, de Boor rows | `NurbsSurface::collapsed`, `collapse`, `Collapse` | ported |
+| `eval/pole.rs` `limit_along`, `directional`, `zero_collapsed` | `NurbsSurface::pole_normal` | ported (interval sums) |
+| `certified_partials`, `derive`, `quotient` | `partials_over_piece` (NS4) | replaced |
+| p3 `find_singularities` (sampled sides, two tolerances) | `boundary_collapsed` | replaced, certified |
+| p5 `is_singularity(_with_poles)`, `evaluate_normal_at_singularity` (mean of 17 samples) | `collapse`, `pole_normal` | replaced, exact |
+| p1 `is_degenerate_*` | `scx_surface::health::nurbs_health` | replaced (Sampled, owed `SurfaceHealth`) |
+| `circle`, `radius`, `norms` (analytic poles) | the analytic surfaces' own poles | not needed |
+| `iso_within`, `collapse_near`, `onto_range`, `partial_bound`, `bezier_piece`, `rational_partial_bound`, `strip_shift_bound`, `pcurve_onto_knots` | none | Open: a pcurve end past the knot range |
+| p7 `find_degen_param_for_direction`, `degen_param_search`, `singular_param_solve` | none | Open: the iso-line at a NURBS pole that leaves along a given direction |
+| `fold_certificate` `certify_no_fold`, `certify_pieces`, `net_certificate`, `polynomial`, `normal_on`, `verdict`, `cuts`, `Rect::*` | `NurbsSurface::certify_no_fold` and its private prover | ported |
+| its `Net` arithmetic, twins, `restrict_1d/2d`, `span_of` | `Poly3`, `Bernstein2`, `Bounded`, `bernstein_over` | replaced |
+| `dispatch`, `analytic::certify`, `cos_extremes` | none | not needed: scx extend refuses past a pole, an apex or a period, so an analytic continuation has nothing to fold |
+| `swept`, `extruded_net` | none | Open: the fold certificate of a procedural extrusion or revolution (would need the net's own error carried into the prover) |
+| `exact_pieces` clipping (`common_trim_interval`, `Pair`, `Drops`, interval helpers) | `scx_ssi::analytic` clip | replaced (verified) |
+| `exact_pieces` lifting (`LiftCurve`, `LiftSurface`, `eval_*_part`, `certified_lift`) | `scx_surface::pcurve_of` | partial: planes and analytic kinds; Open: the certified lift onto a NURBS, offset or procedural surface |
+| `surf_of_extrusion/plane_patch.rs` (46 fns) | none | Open (verified missing): the analytic overlap takes planes only, and a procedural extrusion meets a plane through the general path |
+| p3/p5/p6/p8 cover and coincidence of two general surfaces | none | Open (verified missing): `scx_stitch::merge_faces` merges planes and equal surfaces only |
+
+**LOC.** PT64 (eval/collapse, pole, p1/p3/p5/p7 rows): ported 620, replaced 1,061, not needed
+48, Open 1,516. PT66 fold certificate: ported 595, replaced 177, not needed 133, Open 125.
+Written: `collapse.rs` 559 and `fold.rs` 494 lines, tests 543 and 143. PT65 (plane patch,
+general cover and coincidence) and the exact-pieces lift are verified and mapped, not ported.
+
+**Decisions.**
+
+1. *Decide a collapse on the control points, not on samples or derivative lengths.*
+   - For: a B-spline is constant on a span exactly when its control points there coincide;
+     the answer is scale-free and certified.
+   - Against: a near-pole whose control points differ by more than the reach is not a pole
+     here, where the pin's sampled p3/p5 paths might call it one.
+2. *The fold certificate works on the already continued surface.*
+   - For: scx continues with `NurbsSurface::extended` first, so every piece lies in the
+     domain and the pin's blossoming past the knot range is not needed.
+   - Against: the caller must extend before asking; a merge domain past the continuation
+     is refused (`restrict_box_outside_domain`).
+3. *No analytic fold certificate.*
+   - For: scx extend never continues an analytic surface past a pole, an apex or a period.
+   - Against: if extend ever does, this needs a closed-form branch.
+
+**Open.** PT65 entire (general cover and coincidence, extrusion in a plane); the exact-pieces
+lift onto NURBS, offset and procedural surfaces; the swept fold certificate; the pole
+iso-line search (p7); a pcurve end past the knot range. Follow-ups: the sampled pole helpers
+in `scx-make` (`face_nurbs.rs` `is_pole`) and `scx-bodyq` (`curvature.rs` `pole`) could call
+`collapse`.
