@@ -4604,3 +4604,54 @@ calls this function, so the change reaches real work.
 owed for the sampled fallback and `ProjectFit` for the fitter's trim; NURBS uv curves (the fitter's
 branches, NURBS faces' edges) to the crossings as Bézier pieces when `Pending` Bézier pairs land; a
 NURBS form for parabolas and hyperbolas.
+
+## IN4c as built (12-02)
+
+**Goal.** IN4b's Open: bring the wider circle (a circle image crossing a plate's rim) back to the old
+sampled route's time or below, on one certified route.
+
+**Correction to IN4b's Against.** A frame-pointer profile puts about three quarters of that case's
+time inside `scx_planar::crossings`, not outside it; the projection and its trigonometry were about
+an eighth. The cuts below are where the time was.
+
+**Changes.**
+1. *A point value is one de Casteljau evaluation.* `sign_at` took `F`'s value at a bracket's middle
+   through `blossoms`, which builds all `n` blossoms, twice; `value_at` runs the one triangle in plain
+   floating point (same steps, same `steps_error` bound).
+2. *The narrowing runs to the resolution.* `Job::narrow` stopped two levels (`MARGIN`) short and left
+   them to the halving, which halves seven polynomials per level. It now runs while the estimated
+   diameter exceeds the resolution; the halving still takes any level the estimate missed and settles
+   the root's place. Both decide a middle by its certified sign, so they pick the same side. `MARGIN`
+   is gone.
+3. *No cuts at the image's piece joints.* `exact_cuts` pushed each quarter piece's ends as cuts. The
+   pieces join on the image itself, so a joint cuts nothing; each one cost an `atan`/`tan` and a
+   `face_foot` placement for a window that `keep` merged back. Only the extent's ends and the
+   crossings are cuts now.
+
+**Counts** (main box, one P-core pinned, release; instructions per call from `perf stat` user
+instructions over 10 000 calls, two runs agreeing within 0.3% except the 15 k cases within 2.5%; µs is
+the best of 15 × 500 calls on a quiet box).
+
+| case | old sampled route: instr, µs | IN4b (main bc2c45ab): instr, µs | IN4c: instr, µs |
+|---|---|---|---|
+| holed plate, line | 9 428 000, 464 | 420 100, 21.0 | 417 300, 21.7 |
+| wider circle, plate cap | 472 400, 23.1 | 584 300, 28.9 | 372 300, 18.4 |
+| circle inside (all faces) | 112 400, 5.2 | 79 500, 4.3 | 48 900, 2.8 |
+| circle inside (one face) | 56 400, 2.7 | 39 800, 2.2 | 24 600, 1.5 |
+| line beside the plate | 47 600, 2.1 | 15 800, 0.9 | 14 200, 0.9 |
+| line onto a cylinder, rulings | 1 993 400, 107 | 101 700, 5.8 | 100 200, 6.3 |
+| circle onto a wall (fitter) | refused | 153 280 000, 9 435 | 153 283 000, 9 420 |
+
+No case does more work: every instruction count is at or below IN4b's (the fitter's +0.002% is
+noise). The holed plate's and rulings' µs differ by more than 1% in that pass, but interleaved
+repeats of both builds (5 each, a loaded box) overlap: holed plate 64.0 to 68.4 against 64.9 to 66.8,
+rulings 17.4 to 18.0 against 16.8 to 18.2. On a second machine the same ratios put the wider circle at about
+25 µs against the old route's 26.
+
+**Against.** The narrowing now carries the last levels by plain-float point values where the halving
+had carried them by halved interval polynomials; a middle whose sign is not certified still goes to
+the halving, so no decision rests on an uncertified sign.
+
+**Open.** The halving itself (seven interval polynomials per level) and `restrict`'s O(n³) blossoms
+remain the largest costs inside the crossings; a cheaper restrict (f's triangle once, then the `b`
+steps) is the next cut if a case needs it.
