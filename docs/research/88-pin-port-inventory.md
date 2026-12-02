@@ -5708,3 +5708,35 @@ Task PI-bodyq: the 1,495 `unmapped` rows of area `bodyq` (46k LOC) now have stat
 4. PT401 (263 LOC, 6 fns): rounded-offset tube fold refusal.
 
 **Open.** `heal/face_props.rs` (1,528 LOC) is `replaced` by typed repair items; whether healing no-area loops and mislabelled loops matters is unchecked. The pin-ledger check passes except one older row outside this area (`blend::fillet_corner::p1::face_by_two_edgeuses` names `scx_blend::geom::shared_edge`, which lives in `corner.rs`). Area `curve` was not reached.
+
+## PT400 as built (12-02)
+
+Row PT400: NURBS and procedural faces in body queries. Pin: `intersect/ray_tracer.rs` (voxel grid of leaves, `Lsi3LocalSolver` local Newton) and `query/brep.rs` `first_face_hit`, `face_hits`. Upstream PRs read in their newest form and taken in: #23181 (a shallow ray through a large cylinder's side is hit at its first crossing), #22030 (`first_face_hit`: hits grouped by distance, the faces of the vertex or edge at a hit all named, the shallow-ray sweep over radii and skews), #23763 (`face_hits` refuses a reach or hit distance that is not finite, skips faces the ray passes clear of, the box grown by the planar face's tolerance), and the newer upstream change for shallow and tangent sphere rays (a ray tangent to a sphere is one hit; inset by `i`, two at `20 -/+ sqrt(i (4 - i))`; just outside, picked only within its reach).
+
+### What was found already built
+
+Point-in-body through NURBS faces was already certified: `rays::cast` meets a NURBS face through `scx_surface::intersect_curve` (`nurbs_hits`, RY2: Krawczyk boxes over the Bezier patches), an undecided box makes the ray unclean and the next of the 13 fixed directions is tried (RY3, `tests/nurbs_cast.rs`); RY1 (NURBS curve against analytic) and RY4 (NURBS edge foot) were in. So PT304's and ST3's wait ("a NURBS ray in scx-bodyq") was already met for classification; the stitch docs that said nesting waits on the ray are corrected (`scx-stitch` lib, orient, error).
+
+### What was built
+
+- **`pick` dips on NURBS and procedural faces** (`pick.rs` `free_form_dips`). A ray that does not cross a free-form face but passes within the aperture is now picked at its nearest approach, where it was refused `Unsupported::Nurbs`. The certified search runs with the reach (plus a procedural net's gap) as its tolerance and reports every run of the ray within it: a crossing, a turning run's tangent contact, an overlap's ends. Each place brackets a golden-section least of the face's foot distance (the analytic kinds' method; the offset surface is replaced by the search). The search's own place is kept where the section does worse, so a dip the search proved is never lost.
+- **A finer floor for a wide band** (`scx_surface::curve_within_nurbs`, `nurbs_hits::intersect_fine`). The box search's floor was one tolerance, so at an aperture of 0.06 a box 0.06 wide near a graze was undecided. The new entry cuts boxes and turning pieces to the body's zone while testing against the reach. `intersect_curve` is unchanged (floor = tolerance).
+- **Typed refusal** `BodyqUnsupported::RayUndecided { at }` (code `ray_undecided`) where the search cannot prove a box at a face (crossings and dips) or NURBS edge; it was reported as `Nurbs` before. A procedural face with no net within the zone stays `Nurbs`.
+- **One dip per approach** (`one_per_dip`, analytic and free-form). Two dips of a face with no rise of the foot distance between them (at their middle not above the larger by more than the zone) are one; the nearer is kept. The analytic torus graze along x at y = 0.3, z = 0.65 gave four hits (pairs 7e-5 apart, from both brackets about two near crossings of the offset); now two.
+- **Tests**: `tests/nurbs_pick.rs` (6 tests) on NURBS twins (`common::nurbs_twin`, moved from `nurbs_cast.rs`) of the cylinder, sphere, torus and block: crossings at closed forms (1e-7); turned and far frames equal to the analytic body; grazing dips at closed-form distance (1e-9); #23181/#22030 shallow chords at `1.2 - e`, e from 2e-3 to 1e-4, depths `5 -/+ sqrt(e (2.4 - e))`; shallow and tangent sphere rays: tangent, inset 1e-4 and 1e-3, and 1e-4 outside the equator; #22030 rays up a corner and an edge pick the same faces at the same depth (1e-5). `tests/pick.rs`: `a_nurbs_face_is_refused_where_only_step_5_can_answer` is replaced on purpose by `a_nurbs_face_is_picked_where_the_ray_passes_within_the_aperture` (it proved the refusal this row removes; the new one checks the closed-form distance 0.5/sqrt 2 and the foot).
+
+### Decisions (truth over pin)
+
+- **Within the resolution of a tangent the NURBS search reports one touch.** The sphere ray inset 1e-5 (= the zone) gives one tangent contact on the twin and two crossings on the analytic sphere; the newer upstream sphere-ray change keeps two at 1e-7. Both are within the zone; scx's reading rule (a turning run is one contact) is kept. The depth of a tangent contact is placed within `sqrt(2 r zone)` of the tangent point (4e-3 for r = 1.3), not at it.
+- **A face lying along the ray starts within the zone of its edge.** On the twin block, the side faces along a ray up a corner start 4e-6 before the bottom's depth (the overlap run's end), so the tie order by id differs from the analytic block. The pin's #22030 groups hits by distance before ranking; scx keeps strict (depth, id) order. Grouping is an open choice, not built.
+- **Coincidence picks at aperture 0** are unchanged: a ray 2e-5 outside a sphere of radius 1.3 is picked at aperture 0 on both the analytic and NURBS bodies (scx's reach adds the coincidence); the newer upstream sphere-ray change gives none at 2e-5 for radius 2. Not changed here (analytic behaviour, not this row's).
+
+### Counts and checks
+
+instructions:u, best of 3, single-threaded test binaries, server build of main `d67a4a6f` against the branch: `pick` analytic tests (`--skip nurbs`) 262,232,057 to 262,237,942 (+0.002%); `classify` +0.006%; `classify_walls` +0.008%; `comb_pick` 1,851,475 to 1,854,525 (+0.165%); `pick_at` +0.001%; `nurbs_cast` +0.000%; scx-boolean `nurbs` 148.10G (+0.000%). `pick` has no callers outside scx-bodyq, `cast` and `intersect_curve` are untouched, so boolean corpus rays are unchanged. Nothing is Sampled: no Owed.
+
+### Open
+
+- **PT400b** (new row, 37 fns, 1,248 LOC): the tangent and G2 proofs over a NURBS net and its pcurves (`tangent_edge.rs` Use, margins, knot cells). `along.rs` `Field::of` has no NURBS field, so `tangent_all_along` still refuses a NURBS face.
+- **Grazes along a knot line.** A ray 0.05 over the NURBS torus's tube top (a knot line in v, and in the seam plane y = 0 also the patches' shared u edge) is `RayUndecided` at an aperture of 0.06: the box search does not prove the boxes whose feet lie on a patch edge. The test accepts the analytic answer or that refusal. Proving foot boxes across a patch edge (both patches' feet at once) is the fix.
+- Hit grouping by distance (#22030) and the coincidence at aperture 0 (newer upstream sphere-ray change), above.

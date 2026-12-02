@@ -29,8 +29,19 @@
 //! no crossing, is picked at its boundary edge's nearest approach (where it leaves the face),
 //! not where it first comes over it.
 //!
-//! **NURBS.** The ray's intersection with a NURBS surface or curve is step 5's; a NURBS face
-//! or edge within the ray's reach is [`BodyqUnsupported::Nurbs`] naming it, never a sample.
+//! **NURBS and procedural faces** (PT400). A crossing is the certified curve-surface search's
+//! (research 77 §6.3), a procedural face read through its net within the zone. Where the ray
+//! does not cross such a face, its dips are found by the same search run at the reach as its
+//! tolerance, which reports every run of the ray within the reach of the net, each placed at
+//! the least foot distance near it ([`free_form_dips`]). A box the search cannot prove is
+//! [`BodyqUnsupported::RayUndecided`] naming the face or edge, never a sample; a procedural
+//! face with no net within the zone, near the ray, is [`BodyqUnsupported::Nurbs`].
+//!
+//! **Edges and vertices of a face hit** (the pin's #22030, #23763). A ray through an edge or a
+//! vertex picks every face there at the same depth: each face's own crossing, or, where its uv
+//! test places the crossing just outside, the nearest approach of its boundary edge (distance
+//! zero within coincidence). A face whose box, grown by the reach, the ray passes clear of is
+//! skipped before any search, and an aperture that is not finite is refused.
 
 use core::f64::consts::PI;
 use std::collections::BTreeSet;
@@ -45,7 +56,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
-    Cone, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, Torus, intersect_curve, read_as,
+    Cone, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, Torus, curve_within_nurbs,
+    intersect_curve, read_as,
 };
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
@@ -116,9 +128,10 @@ impl Ray {
 ///   ([`NoDirection`](BodyqRefusal::NoDirection)); an aperture that is not finite or is
 ///   negative ([`Tolerance`](BodyqRefusal::Tolerance)); `want` a region or shell
 ///   ([`NotPickable`](BodyqRefusal::NotPickable)).
-/// - [`BodyqError::Unsupported`] ([`Nurbs`](BodyqUnsupported::Nurbs), naming the face or
-///   edge) when a NURBS face or edge lies within the ray's reach: step 5 builds the ray's
-///   intersection with it.
+/// - [`BodyqError::Unsupported`]: [`RayUndecided`](BodyqUnsupported::RayUndecided), naming
+///   the face or edge, where the certified search against a NURBS or procedural face or a
+///   NURBS edge within the ray's reach could not prove a box; [`Nurbs`](BodyqUnsupported::Nurbs)
+///   for a procedural face with no net within the zone that the ray comes within reach of.
 /// - [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`]; neither leaves anything behind.
 /// - [`BodyqError::Defect`] on a body whose faces the method should take and cannot.
 pub fn pick(
@@ -236,7 +249,7 @@ fn face_hits(
     // crossing is the net's, within its bound of the definition.
     let (target, _gap) = read_as(face.surface(), &se, body.resolution().zone().mm());
     let found = intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
-        .map_err(|e| BodyqError::of_surface(e, face.id()))?;
+        .map_err(|e| face_error(e, face))?;
     let before = out.len();
     for h in found {
         match h {
@@ -343,8 +356,7 @@ fn square_to(d: Vec3) -> Vec<Vec3> {
 /// the ray does not cross it, inside the face: each dip of the foot's distance where the ray
 /// meets the surface offset by `reach`. None for a plane (a ray not crossing a trimmed plane
 /// comes nearest on its boundary) or where a dip's foot is outside the face. A NURBS or
-/// procedural face has no offset to meet: it is refused, naming the face (its crossing was
-/// found, its dip is step 5's).
+/// procedural face is [`free_form_dips`]'.
 fn dip_toward_surface(
     body: &Brep,
     face: Face<'_>,
@@ -382,12 +394,10 @@ fn dip_toward_surface(
         )
         .map(Surface::Torus),
         Surface::Plane(_) => return Ok(Vec::new()),
-        // A procedural face has no offset surface to meet (`BO32f`). Its certified hulls
-        // hold the definition (the net's bound added): a ray that stays farther than `reach`
-        // from every one has no dip here, and the face goes on to its boundary; a ray that
-        // comes within `reach` of one is refused.
-        Surface::Procedural(_) if misses_hulls(face.surface(), ray, reach) => {
-            return Ok(Vec::new());
+        // A NURBS or procedural face has no offset surface of its kind to meet: its dips are
+        // found by the certified search at the reach (PT400).
+        Surface::Nurbs(_) | Surface::Procedural(_) => {
+            return free_form_dips(body, face, ray, reach, budget, stop);
         }
         _ => {
             return Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
@@ -430,6 +440,121 @@ fn dip_toward_surface(
         }
     }
     merge_equal(&mut out, |h| h.2);
+    one_per_dip(body, face, ray, &mut out, budget, stop)?;
+    Ok(out)
+}
+
+/// An intersection's error at `face`: a search that could not prove a box near the face is
+/// [`RayUndecided`](BodyqUnsupported::RayUndecided), never an empty answer.
+fn face_error(e: SurfaceError, face: Face<'_>) -> BodyqError {
+    match e {
+        SurfaceError::Undecided { .. } => BodyqError::Unsupported(BodyqUnsupported::RayUndecided {
+            at: Entity::Face(face.id()),
+        }),
+        e => BodyqError::of_surface(e, face.id()),
+    }
+}
+
+/// The ray's nearest approaches to a NURBS or procedural face's own surface, where the ray
+/// does not cross it, inside the face (PT400): the analytic kinds' method with the band
+/// found by search instead of an offset surface.
+///
+/// **Complete.** A procedural face is read through its net within the zone (`BO32f`,
+/// `read_as`), `gap` the net's bound; a NURBS face is its own net with `gap` 0. Every place
+/// where the ray comes within `reach` of the definition comes within `reach + gap` of the
+/// net. A ray that stays farther than that from every certified Bezier hull of the net has
+/// no dip here. Otherwise the certified curve-surface search at the tolerance `reach + gap`,
+/// its boxes cut to the body's zone (`scx_surface::curve_within_nurbs`, the search of
+/// research 77 §6.3) reports every run of the ray within
+/// that tolerance of the net: a crossing, a turning point (`Contact::Tangent`, at the run's
+/// least distance) or an overlap's two ends. A box it cannot prove is
+/// [`RayUndecided`](BodyqUnsupported::RayUndecided): the face is refused, never sampled.
+///
+/// **Placed.** Each reported place starts a bracket between the middles to its neighbours
+/// (as the offset crossings do for the analytic kinds), clipped to the ray's stretch through
+/// the face's box grown by `reach`, and the least of the face's foot distance there is found
+/// by golden section ([`minimize`]). The reported place's own foot is kept where it is
+/// nearer, so a dip the search proved within `reach` is never lost to the section's
+/// search. A dip is a hit where its foot is not outside the face and is within `reach`
+/// (`face_foot`, a certified inversion).
+///
+/// A procedural face whose net is not within the zone, and whose hulls the ray comes within
+/// `reach` of, is [`Nurbs`](BodyqUnsupported::Nurbs): no net bounds its definition.
+fn free_form_dips(
+    body: &Brep,
+    face: Face<'_>,
+    ray: &Ray,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, f64, Point3)>, BodyqError> {
+    let se = face
+        .uv_box()
+        .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
+    let (target, gap) = read_as(face.surface(), &se, body.resolution().zone().mm());
+    let band = reach + gap;
+    if misses_hulls(&target, ray, band) {
+        return Ok(Vec::new());
+    }
+    if !matches!(&*target, Surface::Nurbs(_)) {
+        return Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+            at: Entity::Face(face.id()),
+        }));
+    }
+    let ray_err = BodyqError::Defect(BodyqDefect::Ray);
+    let curve = Curve::Line(Line::new(ray.p, ray.d).map_err(|_| ray_err)?);
+    let ce = Extent1d::new(0.0, ray.len).ok_or(ray_err)?;
+    let found = curve_within_nurbs(
+        &curve,
+        &ce,
+        &target,
+        &se,
+        Length::from_mm(band),
+        body.resolution(),
+        budget,
+        stop,
+    )
+    .map_err(|e| face_error(e, face))?;
+    let mut ts: Vec<f64> = Vec::new();
+    for h in found {
+        match h {
+            CurveSurfaceHit::Point { t, .. } => ts.push(t),
+            CurveSurfaceHit::Overlap { t } => {
+                ts.push(t.min());
+                ts.push(t.max());
+            }
+        }
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.dedup();
+    let (lo, hi) = face
+        .bounding_box()
+        .and_then(|b| b.expanded(reach))
+        .and_then(|b| slab(&b, ray.p, ray.d, ray.len))
+        .unwrap_or((0.0, ray.len));
+    let mut out: Vec<(f64, f64, Point3)> = Vec::new();
+    for (&t0, (a, b, inner)) in ts.iter().zip(brackets(&ts, lo, hi)) {
+        stop.check()?;
+        let t0 = t0.clamp(lo, hi);
+        let (a, b) = (a.clamp(lo, t0), b.clamp(t0, hi));
+        let at_t0 = face_foot(face, ray.at(t0), budget, stop)?.distance;
+        let (t, d) = minimize(
+            a,
+            b,
+            |t| Ok(face_foot(face, ray.at(t), budget, stop)?.distance),
+            inner,
+        )?;
+        let t = match t {
+            Some(t) if d < at_t0 => t,
+            _ => t0,
+        };
+        let foot = face_foot(face, ray.at(t), budget, stop)?;
+        if foot.side != Some(UvSide::Outside) && foot.distance <= reach {
+            out.push((t, foot.distance, foot.point));
+        }
+    }
+    merge_equal(&mut out, |h| h.2);
+    one_per_dip(body, face, ray, &mut out, budget, stop)?;
     Ok(out)
 }
 
@@ -456,7 +581,12 @@ fn edge_approaches(
         .map_err(|e| match e {
             SurfaceError::Exhausted(x) => BodyqError::of_budget(x),
             SurfaceError::Stopped => BodyqError::Cancelled,
-            SurfaceError::NurbsIntersection | SurfaceError::Undecided { .. } => nurbs,
+            SurfaceError::Undecided { .. } => {
+                BodyqError::Unsupported(BodyqUnsupported::RayUndecided {
+                    at: Entity::Edge(edge.id()),
+                })
+            }
+            SurfaceError::NurbsIntersection => nurbs,
             _ => BodyqError::Defect(BodyqDefect::Ray),
         })?;
     let gap = |s: f64| ray.near(curve.point(s)).0;
@@ -563,6 +693,40 @@ where
 /// How close two places are to be one: a dip of a distance is flat at its least, so two
 /// searches of it agree only to about the square root of the rounding.
 const MERGE: f64 = 1e-6;
+
+/// Dips of one face that are one dip: two neighbours along the ray with no rise of the foot's
+/// distance between them (at their middle not above the larger by more than the zone) are
+/// the same approach, found from both brackets about a pair of near crossings of the band;
+/// the nearer is kept. Distinct dips have a rise between them, so none is lost.
+fn one_per_dip(
+    body: &Brep,
+    face: Face<'_>,
+    ray: &Ray,
+    out: &mut Vec<(f64, f64, Point3)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BodyqError> {
+    if out.len() < 2 {
+        return Ok(());
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let zone = body.resolution().zone().mm();
+    let mut kept: Vec<(f64, f64, Point3)> = Vec::with_capacity(out.len());
+    for h in out.drain(..) {
+        if let Some(last) = kept.last_mut() {
+            let mid = face_foot(face, ray.at(0.5 * (last.0 + h.0)), budget, stop)?.distance;
+            if mid <= last.1.max(h.1) + zone {
+                if h.1 < last.1 {
+                    *last = h;
+                }
+                continue;
+            }
+        }
+        kept.push(h);
+    }
+    *out = kept;
+    Ok(())
+}
 
 /// Drops each place that is the same point as the one before it (two brackets found one dip
 /// on their shared end).
