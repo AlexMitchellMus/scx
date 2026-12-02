@@ -1279,7 +1279,7 @@ pub(crate) fn turned_over(
             if !edges.is_empty() {
                 turn.push(BlendAsk {
                     edges,
-                    size: a.size,
+                    size: a.size.clone(),
                     section: a.section,
                 });
             }
