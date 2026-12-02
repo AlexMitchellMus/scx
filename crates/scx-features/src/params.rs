@@ -34,6 +34,8 @@ pub enum Feature {
     Gear,
     /// A spline body (`FE6c`).
     SplineBody,
+    /// A band of a rim face raised (`PT27`).
+    Lip,
     /// NURBS faces faired (PT31).
     Fair,
 }
@@ -52,11 +54,12 @@ impl Feature {
             Self::Pattern => "pattern",
             Self::Gear => "gear",
             Self::SplineBody => "spline_body",
+            Self::Lip => "lip",
             Self::Fair => "fair",
         }
     }
 
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::ToNext,
         Self::ShaftSpline,
         Self::Emboss,
@@ -66,6 +69,7 @@ impl Feature {
         Self::Pattern,
         Self::Gear,
         Self::SplineBody,
+        Self::Lip,
         Self::Fair,
     ];
 }
@@ -84,7 +88,8 @@ impl Tag for Feature {
             Self::Pattern => 6,
             Self::Gear => 7,
             Self::SplineBody => 8,
-            Self::Fair => 9,
+            Self::Lip => 9,
+            Self::Fair => 10,
         }
     }
 

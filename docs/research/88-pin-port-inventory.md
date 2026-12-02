@@ -1242,6 +1242,87 @@ The added work is the new check on vertices widened far past the limit: the clea
 
 **Open.** Wiring `centre_wide_vertices` after booleans (the pin's `update_tolerances_after_boolean`); wire bodies.
 
+## PT27 as built (12-02)
+
+Builder PT27, branch `pt27`. Rows PT27 (the lip) and PT41 (the small app helpers), ported to
+scx-features, with one planar function in scx-planar and two in scx-bodyq. All of it is app-layer
+code of the pin's `kernel` crate (88 §Flags 1; in scope by 04, 12-02).
+
+**What the pin does, and what was kept.**
+- `app/lip.rs` builds a lip directly on the body's record: the rim face's band along a loop is
+  pushed out along the normal, its walls continue the walls below (a union cannot join them, the
+  faces would coincide), and the far edge's place against the face's other loop is decided by the
+  solidcore kernel's `Loop2::placement`. Kept whole, in scx's draft: the rim face is removed and
+  the rest of it, the band's walls and its top are added in `body.edit()`, each wall's loop in the
+  orientation the pin's `right` flag gives, then `exit_since` runs the contract.
+- `Loop2::placement` (solidcore `prism/placement.rs`, which the lip alone calls) is ported whole to
+  `scx_planar::placement`.
+- `app/helix.rs`: `sweep_helix`, `sweep_helix_radial` and `loft_to_point` are entries over the
+  SMLib screw sweep and loft to a point. scx has both constructors (`scx_make::screw`, `loft_hull_to_point`,
+  `loft::loft_to_point`); the entries are the pin's frame handling and checks over them.
+- `app/point_path.rs` is mostly a data layer (a 3D sketch's spline as Catmull-Rom Bezier spans, a path
+  in `PathSeg`s with their own length and arc-length solve). scx has the sweep's path
+  (`scx_surface::frames::Path`: lines, arcs, helices, with `frames` at a fraction of the arc length), so the
+  port is the polyline and exact-piece path, `edge_path`/`curve_path` for lines and circles, and
+  `face_section_along`.
+- `curvature_comb.rs`: `edge_comb` and `iso_comb` were already `scx_bodyq`'s; `edge_distance` is `scx_bodyq::edge_distance`
+  (closed-form foot, better than the pin's sampled golden section). `comb_edge_near` and `edge_middle` are new.
+
+**Public API.**
+- `scx_features::{raise_band, rim_band, Lip, Rim, RimBand, LipCause}`; `Feature::Lip` (tag 9, name `lip`).
+- `scx_features::{sweep_helix, Helix, loft_to_point, ApexLoft, HelixCause}`.
+- `scx_features::{PointPath, PathPiece, PathCause, along_path, curve_path, edge_path, face_section_along, SectionCause}`.
+- `scx_planar::{placement, LoopPlacement, PlacementError, Segment::distance_to}`.
+- `scx_bodyq::{comb_edge_near, edge_middle}`.
+
+**Function map (the PI2 ledger reads these).**
+- pin `kernel/lip.rs::raise_band` -> `scx_features::raise_band` (whole; the pin's history entries are the draft's `derive` lineage: rest of the face `Face`, each wall `Edge` of the loop edge it rises from, top `Offset` of the face).
+- pin `lip.rs::rim_band` -> `scx_features::rim_band` (whole).
+- pin `lip.rs::{Piece, Arc, offset_loop, pieces, turn, rim_loops, profile, piece_edge, wall}` -> `lip.rs` of the same names (whole; `piece_edge` is `Writer::edge_of`, `rim_loops` and `pieces` are `read_rim`).
+- pin `lip.rs::face_at` -> `read_rim` (replaced: the planar face whose region holds the point's foot in uv, within a thousandth of the body's span, instead of the nearest display triangle).
+- pin `lip.rs::LipRefusal` and the `fail(..)` strings -> `LipCause` (typed: Size, NotOneShell, NoFace, NotARim, ZeroEdge, OffsetClosesArc, ParallelEdges, ArcAtCorner, ArcOffPlane, RimCurve, BandFillsRim, BandCrossesRim, Placement, Profile, Build, Finish).
+- solidcore `prism/placement.rs::{Loop2::placement, seg_distance, candidates, crossings, line_circle, span_on, covered, point_distance, Seg2::distance_to}` -> `scx_planar::placement` and `Segment::distance_to` (whole; `holds` is `scx_planar`'s `winding`, which decides an arc exactly as the pin's does).
+- pin `helix.rs::sweep_helix` and `sweep_helix_radial` -> `sweep_helix` (one function, `Helix::law` empty or not; `continuous_flanks` is `Walls::Joined`) (partial: an axis out of the profile's plane is refused `AxisOutOfPlane`; the screw turns a profile in a plane of its axis).
+- pin `helix.rs::helix_profile` -> `sweep_helix`'s checks and `scx_make::ScrewFault` (partial: the pin's unwound extent along the axis for a profile across the helix is not computed; the in-plane case is `ScrewFault::Coils`, whose message replaces the pin's "section slightly smaller than the pitch" text).
+- pin `helix.rs::rot` -> `scx_surface::frames::Rotation::about` (duplicate, not needed).
+- pin `helix.rs::sweep_helix_mesh` -> not built (Open 1).
+- pin `helix.rs::loft_to_point` -> `loft_to_point` (partial: a convex loop with a cone beside a flat wall, the rounded square, is refused `ApexUndecided`: Open 2).
+- pin `helix.rs::loft_to_point_with_rails` -> not built (Open 3).
+- pin `point_path.rs::{PathPiece, PointPath}` -> `PathPiece`, `PointPath` (partial: `Polyline` and `Exact`; a spline is `PathCause::Spline`, Open 4); `PointPath::{segs, points}` -> `PointPath::{pieces, path}` (the lines of a polyline between points more than 1e-9 apart, chained from the piece before; `points`, the polyline view, is not needed by anything in scx).
+- pin `point_path.rs::{PathPiece::spans, SpaceBezier, spline_spans}` -> not built (Open 4); `along_path` -> `along_path` (whole, over `frames`).
+- pin `point_path.rs::{edge_path, curve_path}` -> `edge_path`, `curve_path` (partial: lines and circles; an ellipse, a B-spline and the conics are `PathCause::Curve`, Open 4).
+- pin `point_path.rs::face_section_along` -> `face_section_along` (whole; the section is `scx_boolean::face_section`'s wire).
+- pin `point_path.rs::{project_onto_face, sketch_record_curve}` -> not built (Open 5; they call SMLib's projection).
+- pin `curvature_comb.rs::{CombTooth, edge_comb, iso_comb}` -> `scx_bodyq::{Tooth, edge_comb, iso_comb}` (duplicate, already built); `check_density`, `MIN_COMB_TEETH`, `MAX_COMB_TEETH` -> `scx_bodyq`'s count check (at least 2) and the budget (replaced: the 2000 cap).
+- pin `curvature_comb.rs::{comb_edge_near, coarse_near, nearest_on}` -> `scx_bodyq::comb_edge_near` (whole; the exact foot is `edge_distance`, so the golden-section search is not carried).
+- pin `curvature_comb.rs::edge_distance` -> `scx_bodyq::edge_distance` (duplicate); `edge_middle` -> `scx_bodyq::edge_middle` (whole).
+
+**Decisions (proposed coordinator rulings).**
+1. *Where the lip lives.* scx-features, a new `lip` module, with the loop placement in scx-planar. For: the placement is a planar loop relation with no body in it, and `winding` is crate-private there; the lip is a feature (a body in, a proved body out). Against: a separate crate. The lip alone uses `placement`; adversarial check: nothing in scx-features needs the placement but the lip, so it would sit in a second home only if another caller appears.
+2. *The lip is certified, not Sampled.* The band's walls, rest and top are exact lines, arcs and planes built from the rim's own edges; the only decision made on tolerance is `placement`, and the result goes through `exit_since`'s contract, so a wrong class gives a refused body, never an unproved one. No Owed is added, none is recorded on an entity. (The pin's `tol`, a scaled model size, is kept because the pin's behaviour on near-coincident loops depends on it.)
+3. *`sweep_helix` carries holes.* The pin sweeps the outer loop only (`Only the outer loop is swept`); `scx_make::screw` sweeps every loop, so a hollow profile gives a hollow coil. For: truth (the section is the region); the pin's drop is silent. Against: a different body from the pin for a hollow profile.
+4. *One entry for a loft to a point.* A convex loop is `loft_hull_to_point` (flat triangles and cones, exact), the rest `loft::loft_to_point`. For: the two scx constructors cover disjoint cases and the pin's one entry covered both; the first is the pin's pyramid and cone. Against: the walls of a rounded square are refused where the pin builds them (Open 2).
+5. *Pitch zero, axis not in the plane.* `scx_make::screw` refuses a zero pitch without offset (a revolve) and the pin allowed it; an axis out of the profile's plane is refused here and was built by SMLib in the pin. Both are named causes, not silent changes.
+
+**Tests (truth, never pin numbers).**
+- `crates/scx-features/tests/lip.rs`: a ring's band is the annulus of its width and height on both loops (volume = ring + pi(R^2 - (R-w)^2)h, inner likewise); a band wider than the ring overhangs the hole (the same formula, the face left is the underside); the exactly-wide band is `BandFillsRim`; a band whose far edge crosses an off-axis hole is `BandCrossesRim`; a rectangle's mitred band (volume and face count); an L with a reflex corner (volume from the inset L); a half disc is `ArcAtCorner`; sizes and places by cause; `rim_band` areas on both loops; every result the same twice and the input unchanged.
+- `crates/scx-planar/tests/placement.rs`: nested and disjoint circles, a loop along itself and its reversal, within and just outside the distance, crossing circles and rectangles, polygons in circles, arcs, the refusals, `distance_to`.
+- `crates/scx-features/tests/helix.rs`: a coil's volume by Pappus (A * 2 pi R * turns) for two axes, a radial law's integral, the refusals by cause, a pyramid and a cone from either side of the plane (volume positive), the rounded square and an L refused by name, a polyline path's length and stations by arc length, bad paths, a can's edges as paths (circle length 2 pi r, seam 7), a block's top cut along X and along Y (lengths 10 and 8) and the refusals.
+- `crates/scx-bodyq/tests/comb_pick.rs`: the nearest rim and its distance `sqrt(dz^2 + (rho - r)^2)`, the seam not picked, the refusals.
+- `crates/scx-features/tests/frame.rs`: the feature tag count 9 to 10 (a new tag, nothing weakened).
+
+**Work counts.** Added work on existing paths: none. scx-planar gains a file and an export; scx-bodyq two functions; scx-features
+modules and one `Feature` variant (the tag table). New code costs, from the tests: a ring lip, with the contract, takes about 0.1 s in debug.
+
+**Open.**
+1. `sweep_helix_mesh` (a faceted screw of a convex polygon, stations per turn, for faceted booleans): a pure function, not built.
+2. A convex loop with a cone beside a flat wall (a rounded square pyramid): `ApexUndecided` in `loft_hull_to_point` (the face-crossing check cannot decide a flat wall's plane holding the cone's apex). The pin builds it.
+3. `loft_to_point_with_rails` (one or two guide rails and a `RailFit`): not built; the loft has rails (`loft_rails`) but no apex entry over them.
+4. Spline paths (`PathPiece::Spline`, `SpaceBezier`, B-spline and ellipse `curve_path`): scx's path frames are closed forms of lines, arcs and helices (`frames` says a spline path needs a certified enclosure of its frame).
+5. `project_onto_face` and `sketch_record_curve` (the sketch's curves onto a face, a sketch segment as a record curve): need a curve-on-face projection; `scx_bodyq`'s `curve_on_face` reads may be the base.
+6. The lip with an arc meeting another edge at a corner, an ellipse or a spline rim edge: refused by name as in the pin; a rim with more than two loops or an inner loop of several faces is `NotARim`.
+7. An axis out of the profile's plane in `sweep_helix` (a profile across the helix).
+
 ## PT31 as built (12-02)
 
 **Landed.** Fairing of curves, nets and faces.
