@@ -293,11 +293,18 @@ pub enum InsertError {
     /// A wrap (row `BL32`) whose link vertex's seam leaves the convex chain's section plane
     /// there (row `PT67f`): the concave round's other boundary at the vertex, which the wrap's
     /// rib is cut against, curves out of the plane the rib lies in, so the rib's ends meet no
-    /// rail's end. The box less a cylinder's opening corners (`box_diff_cyl`) are such: the
-    /// round's seam on the end wall is a circle about the cylinder's axis. The pin rounds
-    /// those corners with its three-edge mixed corner patch, not a wrap.
+    /// rail's end. Where every Mixed corner is the pin's concave N x N corner the blend is
+    /// one pass instead ([`InsertError::ConcaveNxN`]); this is the rest.
     WrapSeam {
         /// The link vertex.
+        vertex: VertexId,
+    },
+    /// The pin's concave N x N corner ([`CornerRoute::ConcaveNxN`], row `PT67g'a`): every
+    /// edge at the vertex rounded, of both convexities, where the wrap cannot take it. The
+    /// box less a cylinder's opening corners (`box_diff_cyl`) are such. The pin fills it with
+    /// its default corner patch, not built here yet (row `PT67g'b`).
+    ConcaveNxN {
+        /// The vertex.
         vertex: VertexId,
     },
     /// A round ending on two end faces (row `BL14h`) is cut there, and the pass does not
@@ -485,6 +492,7 @@ impl InsertError {
             | Self::SplitApex { .. }
             | Self::ViaSetback { .. }
             | Self::WrapSeam { .. }
+            | Self::ConcaveNxN { .. }
             | Self::Consumed { .. }
             | Self::Ring { .. }
             | Self::OneCurve { .. }
@@ -529,6 +537,7 @@ impl InsertError {
             Self::SplitApex { .. } => "blend_split_apex",
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::WrapSeam { .. } => "blend_wrap_seam",
+            Self::ConcaveNxN { .. } => "blend_concave_nxn",
             Self::EndFaces { .. } => "blend_end_faces",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
@@ -636,6 +645,11 @@ impl fmt::Display for InsertError {
                 f,
                 "the wrap's link at {vertex:?} has a seam leaving the section plane, which the \
                  wrap does not take (row PT67f)"
+            ),
+            Self::ConcaveNxN { vertex } => write!(
+                f,
+                "the corner at {vertex:?} is the pin's concave N x N corner (every edge rounded, \
+                 both convexities), whose corner patch is not built yet (row PT67g'b)"
             ),
             Self::Fill { vertex, cause } => {
                 write!(f, "the setback corner at {vertex:?} is not filled: {cause}")
@@ -786,7 +800,9 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// - By name, with its row ([`InsertError::row`]): [`InsertError::Overflow`],
 ///   [`InsertError::Unrolled`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
 ///   [`InsertError::Crowded`], a wrap's link whose seam leaves its section plane
-///   ([`InsertError::WrapSeam`], row `PT67f`), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
+///   ([`InsertError::WrapSeam`], row `PT67f`) unless every Mixed corner is the pin's concave
+///   N x N corner, blended in one pass and refused as [`InsertError::ConcaveNxN`] (row
+///   `PT67g'a`), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
 ///   [`GeomError::RibNeedsGeneral`] or [`GeomError::RibTrace`]. A pass with a round ending
 ///   on two end faces (row `BL14h`) that cannot finish answers [`InsertError::EndFaces`],
 ///   the pass's own refusal its cause. A corner
@@ -1265,7 +1281,20 @@ fn blend_once(
         if !found.is_empty() {
             // row PT67f: a link the wrap's rib cannot take is refused before the pass is drawn
             if let Some(vertex) = off_section(&at, &part, &found, tolerance.mm()) {
-                return Err(InsertError::WrapSeam { vertex });
+                // the pin blends every round in one pass, each such corner its concave
+                // N x N corner (row PT67g'a); a Mixed corner of another kind stays refused
+                let routes =
+                    one_pass(&plan, asks, &routes).ok_or(InsertError::WrapSeam { vertex })?;
+                let (out, changes, made, fills) =
+                    once(body, &plan, asks, &routes, opts, &mut budget, cx)?;
+                return Ok(Blended {
+                    done: {
+                        let report = reported(&out, budget.used());
+                        Done::new(out, changes, report)
+                    },
+                    made,
+                    fills,
+                });
             }
             for &(ask, arc, asked) in &found {
                 if let Some(a) = part.get_mut(ask) {
@@ -1433,6 +1462,26 @@ fn off_section(
         }
     }
     None
+}
+
+/// `routes` with each Mixed corner of `plan` routed as the pin's concave N x N corner
+/// ([`CornerRoute::ConcaveNxN`]), for one pass of every round; `None` where a Mixed corner is
+/// not one.
+fn one_pass(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+) -> Option<Vec<(VertexId, CornerRoute)>> {
+    plan.corners()
+        .iter()
+        .zip(routes)
+        .map(|(c, (v, r))| match r {
+            CornerRoute::Built(CornerEvent::Mixed) => {
+                corner::concave_nxn(plan, asks, c).then_some((*v, CornerRoute::ConcaveNxN))
+            }
+            r => Some((*v, r.clone())),
+        })
+        .collect()
 }
 
 /// Each planned corner's route ([`classify`]).
@@ -1880,6 +1929,10 @@ fn refuse_corners(
         match route {
             // a 3x2 mixed corner is built (row PT11e)
             CornerRoute::Built(_) | CornerRoute::ThreeTwo { .. } => {}
+            // the pin's concave N x N corner, whose patch is not built yet (row PT67g'b)
+            CornerRoute::ConcaveNxN => {
+                return Err(InsertError::ConcaveNxN { vertex: *vertex });
+            }
             CornerRoute::TurnRefused(why) => {
                 return Err(InsertError::TurnRefused {
                     vertex: *vertex,

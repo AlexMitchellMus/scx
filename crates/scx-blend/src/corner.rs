@@ -235,6 +235,13 @@ pub enum CornerRoute {
         /// The two blended edges, as the plan lists them.
         edges: [EdgeId; 2],
     },
+    /// Every edge at the vertex rounded, of both convexities, where the wrap of the two-pass
+    /// blend (row `BL32`) cannot take the corner (row `PT67f`): the pin's concave N x N corner
+    /// (`FilletCornerKind::ConcaveNByN`; `fillet_corner::topology::concave_nxn` and the
+    /// default corner patch), blended in one pass with all the rounds (row `PT67g'a`).
+    /// Its corner face is not built yet (row `PT67g'b`): refused as
+    /// [`InsertError::ConcaveNxN`](crate::InsertError::ConcaveNxN).
+    ConcaveNxN,
     /// A swept turn asked ([`TurnChoice::Swept`]) where it is not built, by why (row
     /// `PT8b`): refused as [`InsertError::TurnRefused`](crate::InsertError::TurnRefused).
     TurnRefused(SweptRefusal),
@@ -547,6 +554,18 @@ pub fn classify(
             CornerRoute::Built(CornerEvent::Mixed)
         }
     }
+}
+
+/// Whether `corner` is the pin's concave N x N corner (`SmFilletCorner::Create`, its
+/// `FilletCornerKind::ConcaveNByN`): three or more edges at the vertex, every one blended,
+/// of both convexities, not all chamfers (the pin's chamfer corner is its convex one).
+pub(crate) fn concave_nxn(plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    matches!(
+        corner.kind(),
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+    ) && corner.others().is_empty()
+        && corner.blended().len() >= 3
+        && !all_chords(plan, asks, corner.blended())
 }
 
 /// Whether every edge at the corner is blended by a chord or a chamfer.
