@@ -5084,3 +5084,111 @@ a Sampled patch with an Owed tag. The choices:
 1. port the pin's K side and fill as an approximate-G1 Sampled patch, with an Owed tag;
 2. keep exact G1 and leave r1.0 refused;
 3. a non-NURBS exact patch.
+## PT15e as built (12-02)
+
+Builder PT15e, branch `pt15e`. Scope: the pin's roll along a whole chain, for PT15d's chained `Off` pair (4365 and 4369, `BL16 blend_unrolled Chain`).
+
+**What the pair needs.** Neither is a strip overflow, so generalising `overflow::roll` from one link to N is not the step. A link's trace starts at its edge's middle. There, one foot is off its face: on 4365 the top face's foot at the block's corner arc (edge 24) lies under the overhanging boss; on 4369 edge 27's foot lies past the outer wall (y 40.36 against 40). `march_run` refuses `StartsOutside`, plan reads it as `Overflow::Off`, and `At::roll` refuses `Chain` because the chain has more than one link.
+
+**Built: a link starts where its feet are on (`trace::trace_links`, `trace::starts`, `trace::split_at_join`).** A link of a longer chain whose middle station is `StartsOutside` is traced from a station a quarter of the edge in from each joined end, the start's join first (`run` takes the first station `first`, read there). The first that traces is kept for the link's later runs. A retry that fails for any other cause leaves the link at its first `StartsOutside`; only `Exhausted` and `Stopped` pass through.
+- **Not where the off face is split.** No retry where the face the foot is off meets a face of its own surface across an edge at one of the link's joins. A foot off its face there is on the face's split, which is the hand-off's case (`handoff::extend`), not a wall or the body's outline. Without this test, `16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20` traced (link 17 from a quarter in), was traced again for the geometry, and was refused by the hand-off proof (`geom_hand_off`) at 4x main's cost (merged main: 4.95G -> 21.6G). The test is topology and one surface compare; 16654 r4 is back at main's cause and cost.
+- **The quarter is scx's own choice, not the pin's.** The pin does not start at an edge's middle: `fillet_solver::p4::c3_trace_start` traces the offset surfaces' intersection from the chain's end section (its last intersection point, reversed at a tangent end) across the whole chain. scx starts each link at its middle and marches out (BL rows); PT15e only moves that start when the middle's feet are off. A quarter in is the station nearest a join that all three built cases trace from. An eighth in was tried and dropped: it built nothing, and on `round-slot-back-wall-across-a-rounded-groove-r0-9` it stalled the march (step 7.7e-12) at 333G instructions against main's 0.31G.
+- No overlap with BL16's `Partway` (PT67g'c): the change is in `trace.rs` only, not in `overflow.rs`.
+
+| case | main | branch | volume scx / pin |
+|---|---|---|---|
+| 12060-round-circular-shoulder-between-tangent-walls#0 | BL16 Concave | built sampled `RibTangentEnd` | 1681.609228 / 1681.609234 |
+| 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 | BL16 Concave | built sampled `RibTangentEnd` | 49687.360003 / 49687.360002 |
+| every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 | BL16 Concave | built sampled `RibTangentEnd` | 19091.962005 / 19091.962003 |
+| 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 | BL16 Chain | BL10 End(RunsOut) | |
+| 4365-fillet-top-outline-chain-ending-at-boss#3 | BL16 Chain | BL16 Chain (its link traces only from an eighth in) | |
+
+The Owed tag is the existing `RibTangentEnd`; no new tag. The count file's `every-fillet-after-fillet-curvature-front-then-side-r3#3` line changes in its refusal's last digits; main's own binary writes the same line, so it is a stale bless on main, not this change.
+
+**Open (PT15g): the cliff overflow for 4365 and 4369.** Both end at a crowded vertex of four edges: 4365 at (4,38), edges 24, 25, 26, 28; 4369 at (18,40), edges 21, 22, 27, 28. Face 10 is the boss's overhang underside. One rail leaves onto the boss or the wall; the other runs out on its own face past the vertex. `runout::end_face` takes exactly two other edges, so the end is refused. The pin builds both with its cliff overflow (`fillet_cliff_overflow.rs`, `close_removal_region`): it continues the end face's surface (the boss cylinder carried below its edge) and subtracts the removal region.
+
+**Cost** (`instructions:u`, one filtered `t_fillets` run each on one core, `RAYON_NUM_THREADS=1`, raw, each including the 0.235G empty-filter run; merged main d433be89 -> branch):
+- Built (refused -> built): 12060 0.250G -> 4.582G; 20421 1.127G -> 4.558G; every-block concave arc r2 0.976G -> 3.816G.
+- 16654 r4: 4.954G -> 4.954G (same cause as main).
+- Still refused, the retry's own short traces: 4365 0.2665G -> 0.2670G (+0.5M); 4369 1.636G -> 1.645G (+8.5M, cause moves to RunsOut); 18823 (both windows) 1.926G -> 1.932G (+6.0M); round-slot r0-9 0.3122G -> 0.3129G (+0.7M).
+- Blend replay: no case moves, count file unchanged.
+
+The pin's op-only cost was not measured. The pin runs only in `scx-pin-record`, which builds the pinned solidcore; no op-only knob exists in the difftest. The built cases' totals include the difftest's own volume check (`scx_mass`).
+
+## PT70b as built (12-02)
+
+Builder PT70b, branch `pt70b`: the one-implementation follow-up to PT67-70 Open 3. The three private closure checks are
+deleted, and their callers use `scx_nurbs_surface::closure`.
+
+**What landed.** `closure` now has three entry points:
+- `closes(s, axis, Tol) -> bool`: the sampled `base_is_closed` test. It reads the six lines' end points, and runs the
+  short-arc filter only where the mid point lies within 2t of the ends. One jet is taken per short line.
+- `closure(s, axis, Tol) -> Closure`: `closes`, plus the seam join from one-sided `jet::<2>` ends.
+- `ends_within(s, axis, tol) -> bool` (new, certified): the two end iso curves have the same weights and point counts, and
+  each pair of control points is within `tol`. With equal weights, the curves differ by an affine combination of the point
+  differences, so this check is a bound, not a sample.
+
+The callers:
+- `scx_surface::health` (`nurbs_health`, `crossing`, `base`) calls `closes(.., Tol::Within(NET_TOL))`.
+- `scx_blend::unroll::closes` calls `ends_within(.., 0.0)`.
+- `scx_make::face_nurbs::seamed` calls `ends_within(.., zone)`.
+
+`health::is_closed`, unroll's control-row compare and `face_nurbs::closed_across` are deleted.
+
+**Verdict changes, each decided against truth.**
+1. health, a tiny hairpin: it was closed and is now open. Truth: its iso line is an open arc whose ends meet; the arc has
+   no closed loop (curvature radius much larger than t). This is the short-arc filter that health's copy lacked
+   (`closure.rs` test `a_tiny_circle_closes_and_a_tiny_hairpin_does_not`, which now also checks `closes`).
+2. face_nurbs, equal end points with different weights: they were closed and are now open. Truth: at v = 1/2, the end
+   curves are at x = 0.5 and x = 0.75 (evaluated). Test: `equal_points_with_other_weights_are_not_one_curve`.
+3. face_nurbs, weights scaled by a constant across an end: these are now refused (open). The curves are then one curve,
+   so the old verdict was right. This loses nothing, because the face falls back to the generic (unseamed) path.
+4. unroll: no change at tol 0. Points and weights equal exactly whether read from the rows or the iso curves of a clamped
+   surface. An unclamped end now gives "open" (iso fails) where the rows were compared before.
+5. health end reads: the end points are now read one-sided along the axis. They differ from the old reads only at a C0
+   knot of the across direction, where the point is continuous.
+
+The difftest groups that reach this code saw none of these cases (see Checks).
+
+**Pin fn map.** `surface::surface::p7::{base_is_closed, Surface::is_closed} -> scx_nurbs_surface::closure::{closes, closure}`
+(whole). Their in-scx copies (`scx_surface::health::is_closed`, `scx_blend::unroll` row compare,
+`scx_make::face_nurbs::closed_across`) are deleted. The ledger rows carry a PT70b note.
+
+**Decisions.**
+1. unroll and face_nurbs use the certified `ends_within`, not the sampled `closes`. For: both build geometry across the
+   seam (a periodic unroll, a seamed face), so the closure has to hold along the whole edge, not at six lines; it also
+   costs no evaluation. Against: a closed surface whose end rows differ but whose curves agree (a degree-elevated or
+   reparametrised end) reads as open. The pin's sampled check would accept it.
+2. health keeps the sampled `closes`. For: health reports flaws, and needs the pin's answer on any closed surface,
+   including one with unequal rows. Against: it is Sampled (`Owed::SurfaceClosure`).
+3. `closes` skips the jet when the mid point is far from the ends. For: no curvature read on ordinary lines. Against: none,
+   since a line whose mid point is 2t away from its meeting ends is not a loop of radius at most t.
+
+**Work counts** (instructions:u, two runs on one pinned core, before e04a0656 / after):
+- scx-surface lib `health`: 10,200.14M / 10,200.18M (+0.0004%)
+- scx-blend `nurbs_support`: 62,390.33M / 62,389.5M (-0.001%)
+- scx-make `face_nurbs`: 1,090.26M / 1,090.43M (+0.016%)
+- scx-make `nurbs_sheet_stitch`: 7,760.99M / 7,760.85M (-0.002%)
+
+None of these is measurable. health reads 18 points plus a jet per short line where its copy read 18 points. unroll and
+face_nurbs now build two iso curves (a copy of the end rows) where they compared the rows in place.
+
+**Tests** (`scx-nurbs-surface/tests/closure.rs`, closed forms):
+- `a_cylinders_seam_is_one_curve_exactly`: the u ends are one circle. The v ends are 1 apart (within 1.0, not 0.5).
+  `closes` agrees.
+- `ends_moved_apart_are_within_their_distance_only`: within d(1+1e-12), not within d/2.
+- `equal_points_with_other_weights_are_not_one_curve`: verdict change 2.
+- The hairpin test asserts `closes` too.
+
+**Checks.**
+- fmt
+- clippy `-p` scx-nurbs-surface scx-surface scx-blend scx-make `--all-targets -D warnings`: clean
+- full nextest of those four crates: 1639 passed, 18 skipped
+- `xtask lint`: passed; `xtask sampled-ledger`: 32 sites, 55 cases
+- difftest groups t_blend_replay t_fillets t_step_replay t_cadir_replay t_defeature_replay t_offset_replay t_slice7
+  t_nurbs_surface* t_surface t_seam t_sheet: 47 passed, 1 ignored, no count file moved (the full difftest was skipped at the coordinator's word; the gate runs it)
+
+**Bugs.** None found.
+
+**Open.** (1) A certified `closes` for the rows-differ case (the certified check is exact only for identical rows).
+(2) Certify `SurfaceClosure` from the ledger (PT67-70 Open 4).

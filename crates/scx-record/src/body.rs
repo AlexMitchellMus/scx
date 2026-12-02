@@ -186,6 +186,7 @@ tags! {
         PathSkin = 37, "path_skin";
         SurfaceClosure = 40, "surface_closure";
         ThreeTwoRib = 27, "three_two_rib";
+        CreaseTrim = 33, "crease_trim";
     }
 }
 
@@ -371,6 +372,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::BoundaryContinuity => OwedKind::BoundaryContinuity,
                 Owed::SurfaceClosure => OwedKind::SurfaceClosure,
                 Owed::ThreeTwoRib => OwedKind::ThreeTwoRib,
+                Owed::CreaseTrim => OwedKind::CreaseTrim,
             });
         }
     }
@@ -613,6 +615,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::BoundaryContinuity => Owed::BoundaryContinuity,
                 OwedKind::SurfaceClosure => Owed::SurfaceClosure,
                 OwedKind::ThreeTwoRib => Owed::ThreeTwoRib,
+                OwedKind::CreaseTrim => Owed::CreaseTrim,
             },
         },
     };

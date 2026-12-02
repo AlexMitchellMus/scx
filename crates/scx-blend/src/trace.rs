@@ -39,10 +39,12 @@ use crate::unroll;
 mod neighbour;
 mod past_end;
 mod roll_on;
+mod sections;
 pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
     Crossing, chained as roll_on_chained, next_of as roll_on_next, piece as roll_on_piece,
 };
+pub(crate) use sections::{Chord, chords_at, span as station_span};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -570,11 +572,12 @@ fn trace_links(
         } else {
             [edge_of(next), edge_of(prev)]
         };
-        let go = |on: [Option<f64>; 2], budget: &mut Budget| {
+        let go = |on: [Option<f64>; 2], first: Option<f64>, budget: &mut Budget| {
             run(
                 body,
                 link.edge(),
                 m,
+                first,
                 joins,
                 beside,
                 size,
@@ -588,10 +591,40 @@ fn trace_links(
                 stop,
             )
         };
-        let mut r = go([None; 2], budget)?;
+        let (_, tv) = curve_of(body, link.edge())?;
+        // a link of a longer chain whose feet are off its faces at its middle (a wall standing
+        // over the chain's end, an end running out past the body's outline) starts where
+        // they are on (row `PT15e`): its first station is tried toward each join in turn,
+        // the march then reaching the end as from the middle
+        let mut first = None;
+        let mut r = match go([None; 2], None, budget) {
+            Err(outside @ TraceError::StartsOutside { face, .. })
+                if n > 1 && !split_at_join(body, face, joins) =>
+            {
+                let mut found = None;
+                for t in starts(tv, joins) {
+                    budget.charge(1)?;
+                    match go([None; 2], Some(t), budget) {
+                        Ok(r) => {
+                            found = Some((t, r));
+                            break;
+                        }
+                        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
+                            return Err(e);
+                        }
+                        // a station that does not trace from there is no start: the link
+                        // stays off its faces, as from its middle
+                        Err(_) => {}
+                    }
+                }
+                let (t, r) = found.ok_or(outside)?;
+                first = Some(t);
+                r
+            }
+            r => r?,
+        };
         // a rail that ran out at an open end short of its support's edge there runs on
         // until it crosses it (row `PT10b`, [`crate::runout::run_on`])
-        let (_, tv) = curve_of(body, link.edge())?;
         let mut on = [None; 2];
         for _ in 0..crate::runout::RUN_ON {
             let want =
@@ -607,12 +640,48 @@ fn trace_links(
                     *slot = w;
                 }
             }
-            r = go(on, budget)?;
+            r = go(on, first, budget)?;
         }
         *off |= !r.faces().iter().all(|f| edge.fins().any(|x| x.face == *f));
         runs.push(r);
     }
     Ok(Trace { runs })
+}
+
+/// Whether face `f` meets a face of its own surface across an edge at one of the link's
+/// joins: a foot off `f` there is on `f`'s split (the hand-off's case, `crate::handoff`),
+/// not past a wall or the body's outline, so the link is not started elsewhere (row `PT15e`).
+fn split_at_join(body: &Brep, f: FaceId, joins: [Option<VertexId>; 2]) -> bool {
+    let Some(own) = body.face(f).map(scx_brep::Face::surface) else {
+        return false;
+    };
+    joins.into_iter().flatten().any(|v| {
+        body.vertex(v).is_some_and(|vx| {
+            vx.edges().any(|x| {
+                let fs: Vec<FaceId> = x.fins().map(|g| g.face).collect();
+                fs.contains(&f)
+                    && fs
+                        .iter()
+                        .any(|&g| g != f && body.face(g).is_some_and(|h| h.surface() == own))
+            })
+        })
+    })
+}
+
+/// The first stations a link's run is tried from where its middle's feet are off its faces
+/// (row `PT15e`): a quarter of the edge in from each joined end, the start's join first.
+/// Nearer an end a station stalls the march for little gain: an eighth in cost
+/// `round-slot ... r0-9` 333G instructions against main's 0.31G, and built no case.
+fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2]) -> Vec<f64> {
+    let q = 0.25 * (tb - ta);
+    let mut out = Vec::with_capacity(2);
+    if joins[0].is_some() {
+        out.push(ta + q);
+    }
+    if joins[1].is_some() {
+        out.push(tb - q);
+    }
+    out
 }
 
 /// A law's certified range over the spine parameters `run`, refused unless above zero there
@@ -743,6 +812,7 @@ fn run(
     body: &Brep,
     e: EdgeId,
     m: crate::chain::Measured,
+    first: Option<f64>,
     joins: [Option<VertexId>; 2],
     beside: [Option<EdgeId>; 2],
     asked: Size,
@@ -756,8 +826,12 @@ fn run(
     stop: &Stop,
 ) -> Result<Run, TraceError> {
     let (curve, [ta, tb]) = curve_of(body, e)?;
-    let tm = 0.5 * (ta + tb);
-    let reading = m.reading?;
+    // the first station: the edge's middle, read once per chain, or a station `first` off
+    // it (row `PT15e`), read there
+    let (tm, reading) = match first {
+        Some(t) => (t, read(body, e, t, budget, stop)?),
+        None => (0.5 * (ta + tb), m.reading?),
+    };
     let (sides, cusp) = decide_sides(body, e, &reading, asked.scale().mm())?;
     // at a cusp the ball sits back from the edge where the faces part by its diameter
     let cusp = match cusp {

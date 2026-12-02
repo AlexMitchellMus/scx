@@ -29,7 +29,8 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
-use super::{Flaw, is_closed};
+use super::Flaw;
+use scx_nurbs_surface::closure::{Tol, closes};
 
 /// The deepest split of the domain each way (`2^MAX_DEPTH` boxes a side).
 const MAX_DEPTH: u8 = 6;
@@ -295,7 +296,7 @@ pub(super) fn self_crossing(s: &NurbsSurface<3>, reach: f64, tol: f64) -> Option
         Dir {
             lo,
             hi,
-            closed: is_closed(s, axis, tol),
+            closed: closes(s, axis, Tol::Within(tol)),
         }
     };
     let net = Net {

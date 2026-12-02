@@ -484,7 +484,10 @@ pub fn plan(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, false, false, None).0
+    plan_ends(
+        body, asks, tolerance, budget, stop, false, false, None, false,
+    )
+    .0
 }
 
 /// [`plan`], each run traced as `kept` says ([`Kept`], row `BB1b`).
@@ -496,7 +499,26 @@ pub(crate) fn plan_kept(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, false, false, kept).0
+    plan_ends(
+        body, asks, tolerance, budget, stop, false, false, kept, false,
+    )
+    .0
+}
+
+/// Row `BL63c`: [`plan`] with each chain off its face from the start ([`Overflow::Off`])
+/// traced with [`crate::trace_past`], its rails on that face marched on the face's support
+/// continued past it.
+pub(crate) fn plan_past(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body, asks, tolerance, budget, stop, false, false, None, true,
+    )
+    .0
 }
 
 /// Row `BL16u`: [`plan`] across smooth seams. Each chain is traced with
@@ -518,7 +540,10 @@ pub fn plan_across_seams(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, false, true, None).0
+    plan_ends(
+        body, asks, tolerance, budget, stop, false, true, None, false,
+    )
+    .0
 }
 
 /// [`plan_across_seams`], each run traced as `kept` says ([`Kept`], row `BB1b`).
@@ -530,7 +555,10 @@ pub(crate) fn plan_across_seams_kept(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, false, true, kept).0
+    plan_ends(
+        body, asks, tolerance, budget, stop, false, true, kept, false,
+    )
+    .0
 }
 
 /// Row `BL23`: [`plan`] with each leave past its planar end face ([`Plan::beyond`]) run out
@@ -544,7 +572,10 @@ pub(crate) fn plan_run_out(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, true, false, kept).0
+    plan_ends(
+        body, asks, tolerance, budget, stop, true, false, kept, false,
+    )
+    .0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -557,10 +588,11 @@ fn plan_ends(
     run_out: bool,
     neighbours: bool,
     kept: Kept<'_>,
+    past: bool,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
     let plan = plan_body(
-        body, asks, tolerance, budget, stop, run_out, neighbours, kept, &mut tried,
+        body, asks, tolerance, budget, stop, run_out, neighbours, kept, past, &mut tried,
     );
     (plan, tried)
 }
@@ -577,6 +609,7 @@ fn plan_body(
     run_out: bool,
     neighbours: bool,
     kept: Kept<'_>,
+    past: bool,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
     // The asked edges in first-appearance order, each with its ask and convexity.
@@ -719,6 +752,19 @@ fn plan_body(
             trace_kept(
                 body, &chain, a.size, a.section, tolerance, kept, budget, stop,
             )
+        };
+        let traced = match traced {
+            Err(TraceError::StartsOutside { face, .. }) if past => crate::trace_past(
+                body,
+                &chain,
+                a.size,
+                a.section,
+                tolerance,
+                &[face],
+                budget,
+                stop,
+            ),
+            t => t,
         };
         let (traced, left) = match traced {
             Ok(mut t) => {
