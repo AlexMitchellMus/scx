@@ -198,6 +198,11 @@ const PINNED: &[&str] = &[
     "solidcore-ops",
 ];
 
+/// The difftest crates that build without the pin (80 QK14): they read the pin's recorded
+/// answers, and only the recorder (`scx-pin-record`) links the pinned crates. A library
+/// never depends on a pinned crate either, so their whole build graph is pin-free.
+const PIN_FREE: &[&str] = &["scx-difftest"];
+
 fn layer_roles(root: &Path) -> Result<Layers, String> {
     parse_layers(&read(&root.join("layers.txt"))?)
 }
@@ -426,7 +431,7 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     _ => false,
                 }
             } else if PINNED.contains(&dep.as_str()) {
-                matches!(role, Role::Difftest | Role::Bench)
+                matches!(role, Role::Difftest | Role::Bench) && !PIN_FREE.contains(&name)
             } else if layers.external.iter().any(|e| e == dep) {
                 true
             } else if role == Role::Tool {
@@ -443,6 +448,8 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     " (a test kit is a dev-dependency of a library, difftest or bench crate only)"
                 } else if names.contains(&dep.as_str()) {
                     ""
+                } else if PINNED.contains(&dep.as_str()) && PIN_FREE.contains(&name) {
+                    " (it builds without the pin: only scx-pin-record links the pinned solidcore)"
                 } else if PINNED.contains(&dep.as_str()) {
                     " (only the difftest and bench crates may use the pinned solidcore)"
                 } else if layers.bench_external.iter().any(|e| e == dep) {
@@ -1409,6 +1416,23 @@ mod tests {
             ("t", &[]),
         ]);
         assert_eq!(check_layers(&l, &ok), "");
+    }
+
+    #[test]
+    fn the_difftest_crate_builds_without_the_pin() {
+        let l = parse_layers("[difftest]\nscx-difftest\nscx-pin-record\n[external]\n").unwrap();
+        let ok = crates(&[
+            ("scx-difftest", &[]),
+            ("scx-pin-record", &["dev:solidcore", "dev:solidcore-ops"]),
+        ]);
+        assert_eq!(check_layers(&l, &ok), "");
+        for dep in ["solidcore", "dev:solidcore-record", "dev:solidcore-step"] {
+            let bad = crates(&[("scx-difftest", &[dep]), ("scx-pin-record", &[])]);
+            assert!(
+                check_layers(&l, &bad).contains("only scx-pin-record links"),
+                "{dep}"
+            );
+        }
     }
 
     #[test]

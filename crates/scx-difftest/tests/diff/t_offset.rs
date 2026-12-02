@@ -123,6 +123,4 @@ fn scx_points(o: &Off) -> ([f64; 3], [f64; 3]) {
 // The pin's offset (its NURB's control points moved) was compared point for point here
 // until QK14; the definition is the truth it was checked against, so the pin's answers
 // are not recorded.
-crate::holds!(offset_point, offset_law, |o: Off| {
-    scx_points(&o)
-});
+crate::holds!(offset_point, offset_law, |o: Off| scx_points(&o));
