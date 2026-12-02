@@ -51,6 +51,17 @@ pub(super) const MAX_LEVEL: u32 = 48;
 /// The most vertices one arc of one square may need before the square is split instead.
 const MAX_VERTICES: usize = 4096;
 
+/// How many times an arc's `sigma` range is halved, at most, for its pieces' bends.
+const SPLIT_DEPTH: u32 = 10;
+
+/// The vertex count below which a piece of an arc is not halved: its halves' bends would
+/// save fewer vertices than their bounds cost.
+const SPLIT_LEAST: f64 = 16.0;
+
+/// The part of an arc's chord target that its pieces, each spaced by its own bend, are
+/// spaced to ([`Cell::arc`]).
+const PIECE_TARGET: f64 = 0.1;
+
 /// `2^MAX_LEVEL`, the grid's scale.
 #[allow(clippy::cast_precision_loss)]
 const SCALE: f64 = (1_u64 << MAX_LEVEL) as f64;
@@ -743,6 +754,21 @@ struct Crossing {
     st: [f64; 2],
 }
 
+/// What [`Cell::piece_bend`] reads of an arc's square: its polynomial with the graph's
+/// parameter first, the slope of its zero set over the square, its place among the cell's
+/// squares, and the uv scales of its sides.
+struct Fit<'a> {
+    p: &'a Bounded,
+    phi1: Ivl,
+    over_s: bool,
+    side: f64,
+    origin: [f64; 2],
+    /// The uv lengths of the square's sides along `sigma` and `tau`, times the cell's.
+    h: [f64; 2],
+    /// The surface's first-partial bound along `tau`.
+    j_tau: f64,
+}
+
 /// A traced arc: its vertices in the surface's uv with each one's distance bound to the
 /// zero set (3D), its ends' ports, and the bounds its chain's certificate needs.
 #[derive(Clone, Debug)]
@@ -751,8 +777,30 @@ pub(super) struct ArcOut {
     ports: [PortKey; 2],
     /// The chord sag bound.
     sag: f64,
+    /// A bound of each chord's sag from the surface along its uv chord: the arc's spacing
+    /// bounds the surface's bend along those chords as well as the zero set's.
+    net: f64,
     /// The surface's second-partial bound over its cell.
     d2: f64,
+}
+
+/// A bound of the sag from the surface of its uv chord from `a` to `b`, by `d2` the
+/// surface's second-partial bound over the chord.
+pub(super) fn chord_net(a: Point2, b: Point2, d2: f64) -> f64 {
+    let l1 = up((b.x - a.x).abs() + (b.y - a.y).abs());
+    up(0.125 * up(l1 * l1) * d2)
+}
+
+/// `net` raised by the chord that joins `verts` to the next arc's `vs` once its shared first
+/// vertex is skipped, when that vertex differs from the last one kept.
+fn joined_net(net: f64, verts: &[(Point2, f64)], vs: &[(Point2, f64)], d2: f64) -> f64 {
+    match (verts.last(), vs.first()) {
+        (Some(l), Some(f)) if l.0 != f.0 => {
+            let to = vs.get(1).unwrap_or(f);
+            net.max(chord_net(l.0, to.0, d2))
+        }
+        _ => net,
+    }
 }
 
 /// The fixed data of one cell's trace, with the caller's rules.
@@ -1370,6 +1418,7 @@ impl<R: Rules> Cell<'_, R> {
                     verts: vec![(uv, err), (at, err)],
                     ports: [c.key, key],
                     sag: 0.0,
+                    net: chord_net(uv, at, self.d2),
                     d2: self.d2,
                 });
             }
@@ -1524,18 +1573,22 @@ impl<R: Rules> Cell<'_, R> {
         };
         let k = own.map_or(cell_k, |b| cell_k.min(b));
         let target = 0.5 * self.bar;
-        let length = (sb - sa).abs();
-        let n = if k > 0.0 && length > 0.0 {
-            (length * (k / (8.0 * target)).sqrt()).ceil()
-        } else {
-            1.0
+        // The pieces' own target: a piece spaced by its own bend to the arc's whole target
+        // has chords that stray from the arc by nearly all of it, and a branch's cubic,
+        // certified as its chords' bound plus its distance from them, then passes the bar
+        // and falls back to chords at the bar's edge. A tenth of it keeps the cubic's
+        // distance from its chords near what the square's looser bend left it. No piece takes
+        // more vertices than the square's bend spaces at the whole target.
+        let fine = PIECE_TARGET * target;
+        let count_to = |len: f64, k: f64, target: f64| {
+            if k > 0.0 && len > 0.0 {
+                (len * (k / (8.0 * target)).sqrt()).ceil()
+            } else {
+                1.0
+            }
         };
-        if !n.is_finite() || n > MAX_VERTICES as f64 {
-            return None;
-        }
-        let n = (n as usize).max(1);
-        let step = length / n as f64;
-        let sag = up(k * step * step / 8.0);
+        let k_sq = k;
+        let count = |len: f64, k: f64| count_to(len, k, fine).min(count_to(len, k_sq, target));
         let (du, dv) = p.f.degrees();
         let eval_err = casteljau_err(p, du + dv);
         let wk_max = wk.map_or(0.0, |w| range(w).hi.max(0.0));
@@ -1545,28 +1598,193 @@ impl<R: Rules> Cell<'_, R> {
         // bounds both the 2D evaluation and the column's (research 74 §53c).
         let bound = |g: f64| up((g.abs() + eval_err + exact * wk_max) / m1 * h_tau * j_tau);
         let err_at = |sig: f64, tau: f64| bound(p.f.eval(sig, tau));
+        // The same distance in tau, to the zero set of the square's polynomial.
+        let off = |g: f64| up(up(g.abs() + eval_err) / m1);
         let to_st = |sig: f64, tau: f64| {
             let (x, y) = (o_sig + sig * side, o_tau + tau * side);
             if over_s { [x, y] } else { [y, x] }
         };
-        let mut verts = Vec::with_capacity(n + 1);
-        let mut cols = Columns::default();
         let (la, lb) = (local(&a), local(&b));
-        verts.push((self.uv_at(a.st), err_at(la.0, la.1)));
-        for i in 1..n {
-            let sig = sa + (sb - sa) * (i as f64 / n as f64);
+        // Where the arc's ends lie (`sigma` and `tau` enclosures): a crossing of the left or
+        // right edge at its `sigma`, off in `tau` by its field value; one of the bottom or
+        // top edge at its `tau`, off in `sigma` by its field value over the least slope
+        // along the edge (the whole edge where the slope may vanish).
+        let gs_mig = gs.mig();
+        let end_of = |c: &Crossing, (sig, tau): (f64, f64)| -> (Ivl, Ivl) {
+            let g = p.f.eval(sig, tau);
+            if c.key.horizontal == over_s {
+                let m = if gs_mig > 0.0 {
+                    up(up(g.abs() + eval_err) / gs_mig)
+                } else {
+                    1.0
+                };
+                (
+                    Ivl::new((sig - m).max(0.0), (sig + m).min(1.0)),
+                    Ivl::from(tau),
+                )
+            } else {
+                let d = off(g);
+                (Ivl::from(sig), Ivl::new(tau - d, tau + d))
+            }
+        };
+        let mut cols = Columns::default();
+        let mut root_at = |sig: f64| {
             let Columns { col, dc, w, wd } = &mut cols;
             at_first_in(&p.f, sig, col, w);
-            let (tau, g) = root1(col, dc, w, wd);
-            verts.push((self.uv_at(to_st(sig, tau)), bound(g)));
+            root1(col, dc, w, wd)
+        };
+        let fit = Fit {
+            p,
+            phi1,
+            over_s,
+            side,
+            origin,
+            h: [h_sig, h_tau],
+            j_tau,
+        };
+        // The arc in pieces along `sigma`, each spaced by its own bend (research 87 open
+        // question (a)): a piece is halved where its halves' bends, bounded over their own
+        // boxes, need fewer vertices than it does. A square whose arc needs too many by the
+        // square's bend is still refused, so the squares traced stay those the spacing by
+        // the square's bend took: a larger square's roots carry its larger bounds.
+        let whole = count_to((sb - sa).abs(), k, target);
+        if !whole.is_finite() || whole > MAX_VERTICES as f64 {
+            return None;
+        }
+        let mut pieces: Vec<(f64, f64, f64)> = Vec::new();
+        let mut stack = vec![(sa, sb, end_of(&a, la), end_of(&b, lb), k, SPLIT_DEPTH)];
+        while let Some((s0, s1, e0, e1, k, depth)) = stack.pop() {
+            let n = count((s1 - s0).abs(), k);
+            if depth == 0 || n <= SPLIT_LEAST {
+                pieces.push((s0, s1, k));
+                continue;
+            }
+            let sm = 0.5 * (s0 + s1);
+            let (tm, g) = root_at(sm);
+            let d = off(g);
+            let em = (Ivl::from(sm), Ivl::new(tm - d, tm + d));
+            let k0 = self.piece_bend(&fit, e0, em).map_or(k, |b| b.min(k));
+            let k1 = self.piece_bend(&fit, em, e1).map_or(k, |b| b.min(k));
+            let half = 0.5 * (s1 - s0).abs();
+            if count(half, k0) + count(half, k1) < n {
+                // Popped first to last.
+                stack.push((sm, s1, em, e1, k1, depth - 1));
+                stack.push((s0, sm, e0, em, k0, depth - 1));
+            } else {
+                pieces.push((s0, s1, k));
+            }
+        }
+        let mut total = 0.0;
+        let mut sag = 0.0_f64;
+        let mut plan = Vec::with_capacity(pieces.len());
+        for &(s0, s1, k) in &pieces {
+            let len = (s1 - s0).abs();
+            let n = count(len, k);
+            total += n;
+            if !total.is_finite() || total > MAX_VERTICES as f64 {
+                return None;
+            }
+            let n = (n as usize).max(1);
+            let step = len / n as f64;
+            sag = sag.max(up(k * step * step / 8.0));
+            plan.push((s0, s1, n));
+        }
+        let mut verts = Vec::with_capacity(total as usize + 1);
+        verts.push((self.uv_at(a.st), err_at(la.0, la.1)));
+        let last = plan.len().saturating_sub(1);
+        for (j, &(s0, s1, n)) in plan.iter().enumerate() {
+            // A piece's last vertex is the next one's first (a root at the same place).
+            let upto = if j == last { n } else { n + 1 };
+            for i in 1..upto {
+                let sig = if i == n {
+                    s1
+                } else {
+                    s0 + (s1 - s0) * (i as f64 / n as f64)
+                };
+                let (tau, g) = root_at(sig);
+                verts.push((self.uv_at(to_st(sig, tau)), bound(g)));
+            }
         }
         verts.push((self.uv_at(b.st), err_at(lb.0, lb.1)));
         Some(ArcOut {
             verts,
             ports: [a.key, b.key],
             sag,
+            net: sag,
             d2: self.d2,
         })
+    }
+
+    /// A bound of the bend of the arc of `f`'s square between two places it passes
+    /// through (each a `sigma` and a `tau` enclosure), over the box the arc lies in there:
+    /// from each end the arc runs at a slope in `f.phi1`, so its `tau` over the piece's
+    /// `sigma` lies in both ends' fans; the partials over that box bound its slope and
+    /// curvature again, and the arc's bend follows as over the square (research 87 open
+    /// question (a)). `None` where the box gives no bound.
+    fn piece_bend(&self, f: &Fit<'_>, (s0, t0): (Ivl, Ivl), (s1, t1): (Ivl, Ivl)) -> Option<f64> {
+        let sig = s0.hull(s1);
+        let fan = |s: Ivl, t: Ivl| t + f.phi1 * (sig - s);
+        let (fa, fb) = (fan(s0, t0), fan(s1, t1));
+        let (lo, hi) = (fa.lo.max(fb.lo).max(0.0), fa.hi.min(fb.hi).min(1.0));
+        if lo > hi {
+            return None;
+        }
+        // Widened past the rounding of the restriction's split places, inside the square.
+        let pad = |x: f64| 4.0 * f64::EPSILON * (1.0 + x.abs());
+        let (u0, u1) = (
+            (sig.lo - pad(sig.lo)).max(0.0),
+            (sig.hi + pad(sig.hi)).min(1.0),
+        );
+        let (v0, v1) = ((lo - pad(lo)).max(0.0), (hi + pad(hi)).min(1.0));
+        if !(u1 > u0 && v1 > v0) {
+            return None;
+        }
+        let (du, dv) = f.p.f.degrees();
+        let sub = Bounded {
+            f: f.p.f.restrict(u0, u1, v0, v1),
+            err: casteljau_err(f.p, 2 * (du + dv)),
+        };
+        // The box's sides, each held with its rounding: the restriction's derivatives are
+        // the square's times them.
+        let width = |w: f64| {
+            Ivl::new(
+                w * (1.0 - 4.0 * f64::EPSILON),
+                w * (1.0 + 4.0 * f64::EPSILON),
+            )
+        };
+        let (wu, wv) = (width(u1 - u0), width(v1 - v0));
+        let ps = sub.deriv_u();
+        let pt = sub.deriv_v();
+        let gt = range(&pt) / wv;
+        if !(gt.lo > 0.0 || gt.hi < 0.0) {
+            return None;
+        }
+        let gs = range(&ps) / wu;
+        let gss = range(&ps.deriv_u()) / (wu * wu);
+        let gst = range(&ps.deriv_v()) / (wu * wv);
+        let gtt = range(&pt.deriv_v()) / (wv * wv);
+        let zero = Ivl::from(0.0);
+        let phi1 = zero - gs / gt;
+        let phi2 = zero - (gss + Ivl::from(2.0) * gst * phi1 + gtt * phi1 * phi1) / gt;
+        let [h_sig, h_tau] = f.h;
+        let lead = h_sig + phi1.mag() * h_tau;
+        let cell_k = up(phi2.mag() * h_tau * f.j_tau + lead * lead * self.d2);
+        let [o_sig, o_tau] = f.origin;
+        let sig = [o_sig + u0 * f.side, o_sig + u1 * f.side];
+        let tau = [o_tau + v0 * f.side, o_tau + v1 * f.side];
+        let (vel, acc) = (
+            [Ivl::from(h_sig), phi1 * Ivl::from(h_tau)],
+            [zero, phi2 * Ivl::from(h_tau)],
+        );
+        let own = if f.over_s {
+            path_bend(&self.net, self.uv_box(sig, tau), vel, acc)
+        } else {
+            let [v0, v1] = vel;
+            let [a0, a1] = acc;
+            path_bend(&self.net, self.uv_box(tau, sig), [v1, v0], [a1, a0])
+        };
+        let k = own.map_or(cell_k, |b| cell_k.min(b));
+        k.is_finite().then_some(k)
     }
 }
 
@@ -1892,6 +2110,9 @@ pub(super) struct Chain {
     pub(super) verts: Vec<(Point2, f64)>,
     pub(super) ends: Option<[Open; 2]>,
     pub(super) sag: f64,
+    /// A bound of each chord's sag from the net surface along its uv chord, infinite when
+    /// none is known beyond `d2`'s.
+    pub(super) net: f64,
     pub(super) d2: f64,
 }
 
@@ -2057,7 +2278,7 @@ pub(super) fn link(
         }
         let mut verts: Vec<(Point2, f64)> = Vec::new();
         let (mut a, mut from_end) = (a0, e0);
-        let (mut sag, mut d2) = (0.0_f64, 0.0_f64);
+        let (mut sag, mut net, mut d2) = (0.0_f64, 0.0_f64, 0.0_f64);
         let last_root;
         loop {
             let Some(arc) = arcs.get(a) else {
@@ -2067,11 +2288,12 @@ pub(super) fn link(
                 *u = true;
             }
             sag = sag.max(arc.sag);
-            d2 = d2.max(arc.d2);
             let mut vs = arc.verts.clone();
             if from_end == 1 {
                 vs.reverse();
             }
+            net = joined_net(net.max(arc.net), &verts, &vs, d2.max(arc.d2));
+            d2 = d2.max(arc.d2);
             let skip = usize::from(!verts.is_empty());
             verts.extend(vs.into_iter().skip(skip));
             let other = arc.ports.get(1 - from_end).copied();
@@ -2106,6 +2328,7 @@ pub(super) fn link(
                 verts,
                 ends: Some([end_kind(r), end_kind(last_root)]),
                 sag,
+                net,
                 d2,
             });
         }
@@ -2116,17 +2339,18 @@ pub(super) fn link(
         }
         let mut verts: Vec<(Point2, f64)> = Vec::new();
         let (mut a, mut from_end) = (a0, 0_usize);
-        let (mut sag, mut d2) = (0.0_f64, 0.0_f64);
+        let (mut sag, mut net, mut d2) = (0.0_f64, 0.0_f64, 0.0_f64);
         while let Some(arc) = arcs.get(a) {
             if let Some(u) = used.get_mut(a) {
                 *u = true;
             }
             sag = sag.max(arc.sag);
-            d2 = d2.max(arc.d2);
             let mut vs = arc.verts.clone();
             if from_end == 1 {
                 vs.reverse();
             }
+            net = joined_net(net.max(arc.net), &verts, &vs, d2.max(arc.d2));
+            d2 = d2.max(arc.d2);
             let skip = usize::from(!verts.is_empty());
             verts.extend(vs.into_iter().skip(skip));
             let other = arc.ports.get(1 - from_end).copied();
@@ -2146,14 +2370,20 @@ pub(super) fn link(
                 _ => break,
             }
         }
-        // The loop's last vertex is its first.
-        if verts.len() > 1 {
-            verts.pop();
+        // The loop's last vertex is its first: where it is not quite, its chord to the first
+        // joins the loop.
+        if verts.len() > 1
+            && let Some((l, _)) = verts.pop()
+            && let (Some(&(f, _)), Some(&(p, _))) = (verts.first(), verts.last())
+            && l != f
+        {
+            net = net.max(chord_net(p, f, d2));
         }
         chains.push(Chain {
             verts,
             ends: None,
             sag,
+            net,
             d2,
         });
     }
