@@ -15946,3 +15946,38 @@ ch. IV); research 73 §4.8 for the span certificate still owed.
 | `peg-front-and-concave-rounds-together-r5` | 0.3134e9 | 0.3134e9 |
 
 The whole difference is the d2 row's new build (+0.665e9, the corner, the rest of Insert, the contract and the mass that a refusal skipped). A first draft called `mixed_edges` in `refuse_corners` to tell rounds from chamfers: +1.56e9 on `report-drafted-peg` and +3% on each round row; the section test replaced it and those rows are back to main's counts.
+
+## BL65b as built (12-02)
+
+**Wip, Open: the pin's round path is ported but the six round rows stay `blend_rails_cross`.** The rounds' volumes miss the pin's past the Sampled rule (|V−pin| ≤ 1e-6·pin), and a `MISSED` build is not allowed, so `refuse_corners` still refuses a round's Mixed corner. The path is in place behind that refusal, ready for the trimline below.
+
+**What is ported.** `crates/scx-blend/src/mixed/round.rs` follows `calc_mixed_edge_geom`'s round steps in the pin's order:
+
+- the trims, `out_sign`, and `A` and `B` moved to the trims' ends;
+- the walls' rails as pieces, made C1 and given unit weights, first point snapped;
+- `V–P` and `V–Q` as lines;
+- the conic `X–V`, and the circumferential and meridian fields;
+- the eight sides with their `t` fields, `m_a` and `m_b`, and the side ends;
+- `first_order`, the twists with `k_rate`, the shared direction, `coons`, the transpose and `srf_to_bspline`.
+
+`crates/scx-blend/src/mixed/algebra.rs` holds the part of the pin's `algebra.rs` that path uses. `mixed::corner` sends two rounds there and two chamfers to `coons_chamfer`, and both share one tail (`finish`). The rounds are scx's exact surfaces, each written as one rational Bézier patch: the front round is a Cylinder and the concave one a Torus, with `u` along the rail and `v` running from the `T` rail to the wall rail.
+
+**Where it departs from the pin: the trimline.** The pin intersects the round's B-spline with the other wall using `srf_srf_intersection`, its general marcher. scx instead roots the wall's signed distance in `u` at each `v`, using Illinois after 64 sign samples. It fits C1 cubic Hermite pieces in `(u, v)` and doubles them from 8 to 1024 until each piece's middle lies within the zone. The pieces are parametrized by chord length and normalized to `[0, 1]`. The ribbon's interior depends on that parametrization, because `T` is the round's `v` partial at `pc(s)`, so the volume depends on it too.
+
+| row | pin V | by `v` | by chord length |
+|---|---|---|---|
+| peg-front-and-concave-rounds-together-r2 (and the step peg's) | 9402.007488 | 9402.047764 (4.3e-6) | 9402.015515 (8.5e-7) |
+| peg-front-and-concave-rounds-together-r5 | 9328.445875 | 9328.255172 (2.0e-5) | 9328.132115 (3.4e-5) |
+
+Chord length brings r2 within the rule, but r5 stays off and moves the other way, so neither parametrization is the pin's. The three `fillet-concave-arc-and-front-top-edge-together` rows stop earlier, at the run's `Geom { Crossing { edge 14, other 3 } }`, before the corner. They are not reached by this path. drafted-peg r2 stays `setback Crowded`.
+
+**Open.**
+
+1. Port the pin's trimline: `srf_srf_intersection` on the round with its tracer's parameter, or the parameter that tracer gives, read from the pin's record. Then re-measure all three round rows and lift the refusal for the rows within the rule.
+2. The front-top-edge rows' earlier `Crossing` stop is a separate gap.
+
+**Tests.** None changed or removed. `rails_cross.rs` is as BL65 left it, and the round refusal test still holds.
+
+**Counts.** No line moved.
+
+**Work** (instructions:u, one pinned core, filtered `fillets_corpus_progress`, dd1c129e and the branch, twice each): `chamfers-together` 2.23424e9 → 2.23429e9; `rounds-together-r5` 0.313073e9 → 0.313070e9; `together` 47.9466e9 → 47.9459e9. The round rows are still refused before the corner, so they do no added work, and the chamfer row's path only gains the section test.
