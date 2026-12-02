@@ -1395,6 +1395,99 @@ path; tight-box and plane domain tests; iso-parametric curves; base tests 0, 1, 
 analytic, revolution and extrusion checks; wrapped (offset, surface in volume) checks; a
 `BSplineVolume` validity check.
 
+## PT44b as built (12-02)
+
+The follow-up to PT44: the cost of the Import health check, then the surface tests PT44 left
+Open. The pin's `SmSurface::AssertValid` base tests 1, 4, 5 and 6, revolution test 15 and
+extrusion tests 21 and 23 are now in `scx_surface::health`; the analytic and placement tests
+are mapped to the scx checks that replace them.
+
+**Built.**
+- `nurbs_health` runs base tests 1, 4, 5 and 6 (`health/base.rs`) after the point and curve
+  tests, with four new flaws: `Flaw::FlatCorner { u_max, v_max }`, `Flaw::Crease { axis, knot }`,
+  `Flaw::NearlySingular { axis, at_max }` and `Flaw::SidesOverlap { axis }`. The pole, row and
+  fold tests keep their gating, unchanged by the new flaws.
+- `scx_surface::procedural_health` (`health/procedural.rs`): `Flaw::DegenerateGenerator`
+  (revolution test 15: the generator is point sized within the section tolerance) and
+  `Flaw::TangentAlong { u }` (extrusion tests 21 and 23: a NURBS generator's tangent runs
+  along the extrusion, so the sweep is not one to one there). Sampled, owed `SurfaceHealth`.
+- scx-check's health pass now takes procedural faces too, charging the net's point count, the
+  same as for NURBS faces.
+
+**Pin functions** (`k` = `solidcore::surface`).
+- `k::surface::assert_valid::assert_test_surface1`, `k::surface::p1::is_flat_corner`, `k::surface::p7::flat_corners` -> `health::base::flat_corner` (whole: one-sided partials at each corner, both longer than `2 ZONE_DEFAULT`, parallel within 0.5 degrees)
+- `k::surface::assert_valid::assert_test_surface4`, `k::surface::p6::calculate_continuities_reached` (the G1 test of a surface) -> `health::base::{crease, crease_samples}` (whole: knots of multiplicity at least the degree, sampled at the pin's other-direction values; tangents past 0.5 degrees and normals past 1 degree)
+- `k::surface::assert_valid::{assert_test_surface5, surface_approx_tol}`, `k::surface::p3::find_singularities` (its side test) -> `health::base::{nearly_singular, mean_partials}` (whole: 5 samples a side, the approximate tolerance half the zone, the derivative tolerance from the mean partials)
+- `k::surface::assert_valid::assert_test_surface6` -> `health::base::{sides_overlap, boundary, polyline_distance, iso_distance}` (partial: the pin's distance between the two sides is a curve-curve minimum; here a box screen, a polyline screen with its sag, then a 129-point polyline polished by golden section; see decisions)
+- `k::surface::assert_valid::surface_assert_valid` (base test 0, the owner's type) -> replaced by: a surface has no owner pointer here, so there is nothing to test
+- `k::surface::assert_valid::surf_of_revolution_assert_valid` (test 15, `Bad GenCurve length`) -> `health::procedural::revolution` (whole: the control hull, a line's length over its range, a conic's semi-diameters)
+- `k::surface::assert_valid::surf_of_revolution_assert_valid` (tests 0 to 14: sweep interval, polar converter, generator and NURB compatibility, inside-out bits, domain) -> replaced by: one definition (`Revolution::new` refuses `NotFinite`, `ZeroDirection`, `OnAxis`), a net built once from it, no second representation to agree with
+- `k::surface::assert_valid::{surf_of_extrusion_assert_valid, no_tangent_along, parallel_angle, angle_or_zero}` (tests 21 and 23) -> `health::procedural::extrusion` (whole for NURBS generators: `|T x a| / |T|` sampled 8 a span, each local minimum polished; flagged within `EFF_ZERO_RAD`)
+- `k::surface::assert_valid::surf_of_extrusion_assert_valid` (tests 0 to 20: vector, domain, generator owner and parameterization, cached point and vector, line and planar generators) -> replaced by: `Extrusion::new` refuses `Range`, `NotFinite`, `ZeroDirection`, and `Flat` for a line or conic generator (the sweep of those is a plane); no cache to check
+- `k::surface::assert_valid::{has_same_parameterization, has_same_parameterization_curve, generator_has_same_parameterization, curve_b_spline, curve_step_interval, generator_scale_tolerance, curve_inside_out, surface_inside_out, extrusion_of, rev_of}` -> replaced by: one representation per surface (the procedural net is built from its definition with a certified bound), nothing to compare
+- `k::surface::assert_valid::{plane_assert_valid, cylinder_assert_valid, cone_assert_valid, sphere_assert_valid, torus_assert_valid, plane_of, cone_of, sphere_of, torus_of}` -> replaced by: the B-rep geometry check (`scx_brep` `check/geometry.rs`, `face_check` and `use_check`): `GeometryCause::OutsideDomain` for the sphere's poles (tests 2 to 5), the cylinder's and cone's v range (tests 1, 2, cone 6 at the apex) and the plane's domain (tests 0, 1); `GeometryCause::FaceWraps` for a span past one period; `Torus::new` refuses `SelfIntersecting` (minor at least major, torus tests 3 to 5)
+- `k::surface::assert_valid::{axis2_placement_assert_valid, placement_assert_valid}` -> replaced by: `scx_num::frame::Frame` is a right-handed orthonormal basis by construction; radii and scales are refused non-positive by each surface's `new`
+- `k::volume::assert_valid` (`SmBSplineVolume` tests 0 and 1) -> replaced by `BSplineVolume::new`: the pin's tests are stubs that always pass (it builds without `USE_VOLUMES`); the constructor's refusals (`Knots`, `LatticeSize`, `NotFinite`, `BadWeight`) are the validity here
+- `k::b_spline_volume::fixup_knots` -> Open (no `fixup_knot_vector` in scx yet; it belongs with the curve's, PT rows for knot editing)
+
+**Decisions.**
+1. *The check's Import cost stands, no cheaper form.* For: measured below, the check adds
+   at most 0.1% of `instructions:u` over the corpus import. Against: a body of many large NURBS
+   faces pays per face. Adversarial: the corpus has almost no NURBS faces after build (one
+   face across 85 built files; the NIST bodies with B-spline faces stay unbuilt), so the
+   corpus cannot show the per-face cost. The per-face cost is bounded by the budget, which is
+   charged the net size before each face, so a huge body stops under the budget rather than
+   running long.
+2. *Base tests run on every NURBS face, ungated.* For: the pin runs 1, 4, 5 and 6 after 2 and
+   3 for every surface; the pole, row and fold tests keep their gating on each other only.
+   Against: a creased surface also reports its folds, where the pin would report both too.
+   Adversarial: could a base flaw hide a pole? No: the pole test still runs.
+3. *Sides overlap by polylines, then polish.* For: the pin's curve-curve minimum distance
+   is a solver this crate does not carry; two samples of each side within `2 ZONE_DEFAULT`
+   is what test 6 asks. The coarse screen keeps the cost to the box and a 17-point polyline
+   with its sag bound on healthy surfaces. Against: a touch narrower than a 129th of a side
+   could be missed. Adversarial: the golden-section polish runs from the nearest polyline
+   pair, so a single touch is found to rounding when the polylines come within the sag.
+4. *Extrusion tangent by sampling, not `GlobalPropertyAnalysis`.* For: the pin's analysis
+   is a sampled search too (8 a span, minima polished); the threshold is the pin's
+   `SM_EFF_ZERO_RAD`. Against: two minima within one sample step could merge. Adversarial:
+   the polish keeps the smaller one, which is what decides the flaw.
+5. *Generator size by control hull.* For: a curve lies in its control hull, so a point-sized
+   hull is a point-sized curve, exactly, with no sampling. Against: a hull can be larger than
+   its curve, so a few curves the pin calls degenerate pass. Adversarial: such a curve has
+   control points apart by more than `2 ZONE_DEFAULT` but folds back to a point: no
+   constructor builds one.
+
+**Truth tests** (no pin numbers): a flat corner from a net whose corner rows are parallel;
+a crease across a knot of full multiplicity, and a herringbone net (equal normals, turned
+tangents) that is not one; a side of 1e-6 flagged nearly singular, a true pole (0) not; a
+square tube raised by half its side overlapping its open ends, a shut tube not; the arch
+(0,0,0) (1,0,1) (0,0,2) extruded along z flagged at u = 1/2 to 1e-6 and along y healthy;
+a generator of 1e-5 flagged point sized, a fair one not.
+
+**Counts.** `instructions:u` of one process that parses, imports (the Import-scope check
+included) and then runs `k` more Import checks, measured on main 9d411e26 (before PT44),
+c05a28a3 (PT44) and this branch, two runs each, side-channel probe only:
+
+| set | k | 9d411e26 | c05a28a3 | PT44b | PT44 adds | PT44b adds |
+|---|---|---|---|---|---|---|
+| the 7 largest NIST B-spline files | 0 | 1,251,979 M | 1,252,868 M | | +0.07% | |
+| the 7 largest NIST B-spline files | 3 | 1,251,763 M | 1,253,033 M | | +0.10% | |
+| the 85 corpus files that build | 0 | 1,903,756 M | 1,904,071 M | 1,904,612 M | +0.017% | +0.045% |
+| the 85 corpus files that build | 3 | 1,959,340 M | 1,959,353 M | 1,960,083 M | +0.001% | +0.038% |
+
+(means of the two runs, which agree within 0.003%). Both well under the 2% bar, so no
+cheaper form was built. The NIST files' B-spline bodies do not build (they are unbuilt
+by import), and across the 85 built files one face is NURBS, so these sets bound the cost
+on today's corpus, not on a body of many large NURBS faces.
+
+New code: 375 + 184 library lines in `health/base.rs` and `health/procedural.rs`, 143 test
+lines, 23 changed lines in scx-check.
+
+**Open.** `fixup_knots` for volumes and surfaces; the per-face cost on a body of many large
+NURBS faces (the corpus has none built); geometric continuity of volumes; wrapped (offset,
+surface in volume) checks.
+
 ## PT27 as built (12-02)
 
 Builder PT27, branch `pt27`. Rows PT27 (the lip) and PT41 (the small app helpers), ported to
