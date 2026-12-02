@@ -1,0 +1,534 @@
+// Written for solidcorex. Apache-2.0.
+//! One surface's shape across its own parameter lines (row `PT70`): whether it closes across
+//! the ends of a direction and how smoothly ([`closure`]), whether it is periodic there
+//! ([`periodic`]), and how smoothly it joins across each interior knot of a direction
+//! ([`knot_joins`]). A port of the pin's `surface::surface` queries `base_is_closed`
+//! (`SmSurface::IsClosed`), `Surface::is_periodic` (`IsPeriodic`) and
+//! `Surface::calculate_continuities` (`CalculateContinuities`), with the join of two curve
+//! ends they share ([`join`], the pin's `geom_utility::evaluate_curve_continuity` without
+//! its G3 test, which none of these asks for).
+//!
+//! Every answer is read at samples, as the pin's: six iso lines across the domain for the
+//! seam, one to five iso lines across a knot line. A seam that opens or a knot line that
+//! creases between the samples is not seen. Each answer's `basis` is [`Basis::Sampled`],
+//! owed [`Owed::SurfaceClosure`].
+//!
+//! | pin | here |
+//! |---|---|
+//! | `SmContinuityType`, ordered by its integer code (`G1G2` below `C1`) | [`Join`]: the geometric and the parametric order kept apart, each a chain, and the lesser of two joins taken on each |
+//! | `IsClosed(uv_domain, param, opt_tol, want_continuity)` | [`closure`] over the surface's whole domain (a caller wanting part of it restricts the surface first) for one direction, the seam's join always read |
+//! | `IsPeriodic(uv_domain, param)` | [`periodic`] |
+//! | `CalculateContinuities(param)`: the iso curves made and classified at their knots | [`knot_joins`]: the one-sided jets of the surface across each knot read directly, no curve made |
+//!
+//! Decisions where the pin's answer is not the true one (each in its function's doc): the
+//! short-iso-line filter of [`closure`] runs whether or not the seam's join is read (the pin
+//! runs it only when its continuity is not yet `Discontinuous`, so asking for the continuity
+//! changed whether a surface was closed); and in [`periodic`] a partial with no direction on
+//! one side of the seam is not periodic (the pin answered `true` when `Unitize` failed).
+
+use scx_num::cert::{Basis, Owed};
+use scx_num::consts::ZONE_DEFAULT;
+use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT, PI};
+use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_nurbs::Approach;
+
+use crate::{NurbsSurface, ParamAxis};
+
+/// The basis of every answer here: read at samples.
+pub const BASIS: Basis = Basis::Sampled {
+    owed: Owed::SurfaceClosure,
+};
+
+/// The iso lines across the seam [`closure`] reads (the pin's `NUM_TEST_POINTS + 1`).
+const SEAM_SAMPLES: usize = 6;
+/// The steps of [`periodic`]'s diagonal: samples at `1/7 .. 6/7` (its `NUM_TEST_POINTS`).
+const PERIODIC_STEPS: usize = 7;
+/// The largest angle between two tangents, or two curvature normals, of a join, degrees (the
+/// pin's `CONTINUITY_ANGLE`).
+pub const JOIN_ANGLE_DEG: f64 = 0.5;
+/// [`periodic`]'s angle between the tangents across the seam, radians (`ANG_TOL_RAD`, half a
+/// degree).
+const PERIODIC_ANGLE: f64 = 0.5 * PI / 180.0;
+/// The cosine of one degree: normals closer than this across a knot are one tangent plane.
+const COS_ONE_DEG: f64 = 0.999_847_695_156_391_3;
+/// The most iso lines [`knot_joins`] reads across a knot line.
+const MAX_KNOT_SAMPLES: usize = 5;
+/// Where [`knot_joins`] reads when the other direction has more breakpoints than that, as
+/// fractions of its domain.
+const KNOT_SAMPLE_AT: [f64; MAX_KNOT_SAMPLES] = [0.0, 0.345, 0.5, 0.845, 1.0];
+
+/// An order of smoothness, lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Order {
+    /// Only the positions meet.
+    Zero,
+    /// And the first derivatives: their directions (geometric) or the vectors (parametric).
+    One,
+    /// And the second: the curvature vectors (geometric) or the second derivatives
+    /// (parametric).
+    Two,
+}
+
+/// How two curve ends that meet in position join: geometrically (G0 to G2) and
+/// parametrically (C0 to C2). Parametric `Two` needs geometric `Two`, as the pin's grades
+/// (its `C1C2` follows `C1G2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Join {
+    /// The geometric order: positions, tangent directions, curvature vectors.
+    pub geometric: Order,
+    /// The parametric order: positions, first derivatives, second derivatives.
+    pub parametric: Order,
+}
+
+impl Join {
+    /// The smoothest join.
+    pub const TOP: Self = Self {
+        geometric: Order::Two,
+        parametric: Order::Two,
+    };
+
+    /// The lesser of two joins, order by order.
+    #[must_use]
+    pub fn min(self, other: Self) -> Self {
+        Self {
+            geometric: self.geometric.min(other.geometric),
+            parametric: self.parametric.min(other.parametric),
+        }
+    }
+}
+
+/// The lesser of two joins where `None` (a gap, or not read) is below every join.
+fn lesser(a: Option<Join>, b: Option<Join>) -> Option<Join> {
+    Some(a?.min(b?))
+}
+
+/// A curve's position and first two derivatives at one end of a join.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct End {
+    /// The position.
+    pub point: Vec3,
+    /// The first derivative.
+    pub d1: Vec3,
+    /// The second derivative.
+    pub d2: Vec3,
+}
+
+/// The largest absolute coordinate.
+fn max_abs(v: Vec3) -> f64 {
+    v.x.abs().max(v.y.abs()).max(v.z.abs())
+}
+
+/// The Frenet curvature vector `((d1 x d2) x d1) / |d1|^4` (length the curvature, along the
+/// principal normal); `None` for a first derivative of no length.
+fn curvature_vector(d1: Vec3, d2: Vec3) -> Option<Vec3> {
+    let l2 = d1.length_squared();
+    (l2 > 0.0 && l2.is_finite()).then(|| d1.cross(d2).cross(d1) * (1.0 / (l2 * l2)))
+}
+
+/// The angle between two vectors, degrees; `0` where one has no direction.
+fn angle_deg(a: Vec3, b: Vec3) -> f64 {
+    a.angle_between(b).unwrap_or(0.0) * 180.0 / PI
+}
+
+/// How the ends `a` and `b` join, `None` when their positions are apart (the pin's
+/// `evaluate_curve_continuity`, G3 left out).
+///
+/// G0: the positions within `EFF_ZERO (1 + |p|max)`. A first derivative shorter than
+/// `EFF_ZERO (1 + |d1|max)` leaves the join at G0. G1: the tangents within `angle_deg`. C1:
+/// the first derivatives within a tenth of the zone tolerance, scaled. G2 (geometric, WR-380
+/// of the pin): the Frenet curvature vectors; where both curvatures exceed
+/// `EFF_ZERO_SQRT / 10 (1 + max)` their lengths within that and their normals within
+/// `angle_deg`, otherwise the vectors within it of each other. C2: C1 and G2 and the second
+/// derivatives within a tenth of the zone tolerance, scaled. A length that is not finite
+/// stops the grading where it is.
+#[must_use]
+pub fn join(a: &End, b: &End, angle: f64) -> Option<Join> {
+    let param_zero = ZONE_DEFAULT / 10.0;
+    let pos_max = max_abs(a.point).max(max_abs(b.point));
+    if (a.point - b.point).length() > EFF_ZERO * (1.0 + pos_max) {
+        return None;
+    }
+    let mut out = Join {
+        geometric: Order::Zero,
+        parametric: Order::Zero,
+    };
+    let (l1, l2) = (a.d1.length(), b.d1.length());
+    let short = |l: f64, d: Vec3| l < EFF_ZERO * (1.0 + max_abs(d));
+    if short(l1, a.d1) || short(l2, b.d1) || !(l1.is_finite() && l2.is_finite()) {
+        return Some(out);
+    }
+    if angle_deg(a.d1, b.d1) > angle {
+        return Some(out);
+    }
+    out.geometric = Order::One;
+    let d1_max = max_abs(a.d1).max(max_abs(b.d1));
+    if (a.d1 - b.d1).length() < param_zero * (1.0 + d1_max) {
+        out.parametric = Order::One;
+    }
+    let (Some(k1), Some(k2)) = (curvature_vector(a.d1, a.d2), curvature_vector(b.d1, b.d2)) else {
+        return Some(out);
+    };
+    let (c1, c2) = (k1.length(), k2.length());
+    if !(c1.is_finite() && c2.is_finite()) {
+        return Some(out);
+    }
+    let gap = EFF_ZERO_SQRT / 10.0 * (1.0 + c1.max(c2));
+    let g2 = if c1 > gap && c2 > gap {
+        (c1 - c2).abs() <= gap && angle_deg(k1, k2) <= angle
+    } else {
+        (k1 - k2).length() <= gap
+    };
+    if !g2 {
+        return Some(out);
+    }
+    out.geometric = Order::Two;
+    let d2_max = max_abs(a.d2).max(max_abs(b.d2));
+    if out.parametric == Order::One && (a.d2 - b.d2).length() < param_zero * (1.0 + d2_max) {
+        out.parametric = Order::Two;
+    }
+    Some(out)
+}
+
+/// How far apart the two ends of an iso line may be for the surface to close.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tol {
+    /// `1000 EFF_ZERO (1 + |p|max)` of the far end `p` (the pin's default).
+    Scaled,
+    /// This distance, in model units.
+    Within(f64),
+}
+
+/// Whether a surface closes across the ends of a direction, and how smoothly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Closure {
+    /// Every sampled iso line along the direction ends where it starts, and none is a short
+    /// open arc.
+    pub closed: bool,
+    /// The lesser join of the iso lines' two ends across the seam; `None` when open, or when
+    /// some line's ends do not join even at G0 or its jets could not be read.
+    pub seam: Option<Join>,
+    /// [`BASIS`].
+    pub basis: Basis,
+}
+
+/// The other direction.
+const fn other(axis: ParamAxis) -> ParamAxis {
+    match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    }
+}
+
+/// `uv` with `axis`'s coordinate `along` and the other's `across`.
+const fn at(axis: ParamAxis, along: f64, across: f64) -> [f64; 2] {
+    match axis {
+        ParamAxis::U => [along, across],
+        ParamAxis::V => [across, along],
+    }
+}
+
+/// The approach of each coordinate: `along` for `axis`, `Above` for the other.
+const fn sides(axis: ParamAxis, along: Approach) -> [Approach; 2] {
+    match axis {
+        ParamAxis::U => [along, Approach::Above],
+        ParamAxis::V => [Approach::Above, along],
+    }
+}
+
+/// The point and the first two derivatives along `axis` at `uv`, from the side `along`.
+fn end_along(s: &NurbsSurface<3>, axis: ParamAxis, uv: [f64; 2], along: Approach) -> Option<End> {
+    let jet = s.jet::<2>(uv, sides(axis, along)).ok()?;
+    let (i1, i2) = match axis {
+        ParamAxis::U => ((1, 0), (2, 0)),
+        ParamAxis::V => ((0, 1), (0, 2)),
+    };
+    Some(End {
+        point: Vec3::from_array(jet.point()),
+        d1: Vec3::from_array(jet.get(i1.0, i1.1)?),
+        d2: Vec3::from_array(jet.get(i2.0, i2.1)?),
+    })
+}
+
+/// Whether `s` closes across the two ends of `axis`, and the seam's join (the pin's
+/// `base_is_closed`).
+///
+/// At six iso lines along `axis`, through the points `f = 1/7 .. 6/7` of the domain's
+/// diagonal, the line's two ends must be within `tol`. A line whose middle is within `2 tol`
+/// of both its ends is a short curve passing as closed unless it is a small circle: its
+/// curvature radius at the middle must be within `tol`, else the surface is open. The seam's
+/// join is the lesser of each line's two ends' [`join`] at [`JOIN_ANGLE_DEG`], the ends
+/// approached from inside the domain.
+///
+/// The short-line filter runs at every line, where the pin ran it only while its continuity
+/// was above `Discontinuous` (so the pin's answer could change with `want_continuity`).
+/// Where an end's jet cannot be read but its point can, the point decides closure and the seam
+/// is `None` (a pole), as the pin's; where neither can, the surface is not shown closed.
+#[must_use]
+pub fn closure(s: &NurbsSurface<3>, axis: ParamAxis, tol: Tol) -> Closure {
+    let open = Closure {
+        closed: false,
+        seam: None,
+        basis: BASIS,
+    };
+    let (a0, a1) = s.knot_vector(axis).ends();
+    let (b0, b1) = s.knot_vector(other(axis)).ends();
+    let mid = 0.5 * (a0 + a1);
+    let mut seam = Some(Join::TOP);
+    for j in 0..SEAM_SAMPLES {
+        #[allow(clippy::cast_precision_loss)]
+        let f = (j as f64 + 1.0) / (SEAM_SAMPLES as f64 + 1.0);
+        let across = b0 + f * (b1 - b0);
+        let (lo, hi) = (at(axis, a0, across), at(axis, a1, across));
+        let ends =
+            end_along(s, axis, lo, Approach::Above).zip(end_along(s, axis, hi, Approach::Below));
+        let (p_lo, p_hi) = if let Some((e_lo, e_hi)) = ends {
+            seam = lesser(seam, join(&e_lo, &e_hi, JOIN_ANGLE_DEG));
+            (e_lo.point, e_hi.point)
+        } else {
+            let p = |uv, along| s.point(uv, sides(axis, along)).ok().map(Vec3::from_array);
+            let (Some(p_lo), Some(p_hi)) = (p(lo, Approach::Above), p(hi, Approach::Below)) else {
+                return open;
+            };
+            seam = None;
+            (p_lo, p_hi)
+        };
+        let t = match tol {
+            Tol::Scaled => 1000.0 * EFF_ZERO * (1.0 + max_abs(p_hi)),
+            Tol::Within(t) => t,
+        };
+        if (p_lo - p_hi).length_squared() > t * t {
+            return open;
+        }
+        // A short line passing as closed: closed only if a small circle.
+        let Some(m) = end_along(s, axis, at(axis, mid, across), Approach::Above) else {
+            seam = None;
+            continue;
+        };
+        let gap = (m.point - p_lo)
+            .length_squared()
+            .max((m.point - p_hi).length_squared());
+        if gap < 4.0 * t * t {
+            let Some(k) = curvature_vector(m.d1, m.d2) else {
+                return open;
+            };
+            let k = k.length();
+            let radius = if k * k > EFF_ZERO * EFF_ZERO {
+                1.0 / k
+            } else {
+                f64::INFINITY
+            };
+            if radius > t {
+                return open;
+            }
+        }
+    }
+    Closure {
+        closed: true,
+        seam,
+        basis: BASIS,
+    }
+}
+
+/// Whether `s` is periodic across the ends of `axis` (the pin's `is_periodic`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Periodic {
+    /// The answer.
+    pub periodic: bool,
+    /// [`BASIS`].
+    pub basis: Basis,
+}
+
+/// Whether `s` is periodic across the two ends of `axis` (the pin's `is_periodic`): at six
+/// points `f = 1/7 .. 6/7` of the domain's diagonal, the two ends of the iso line along
+/// `axis` have a squared gap within the scaled zero `EFF_ZERO (1 + |p|max)`, and each first
+/// partial (across, then along) is the same on both sides: the vectors within
+/// [`PERIODIC_ANGLE`] or, failing that, their directions. A surface nowhere wider across the
+/// seam than that gap (its middle within it of the end at every sample), whose squared gap
+/// exceeds `EFF_ZERO`, is not periodic: its ends meet only because it lies far from the
+/// origin (the pin's #18634).
+///
+/// A partial with no direction on one side, where the other differs from it, is not
+/// periodic; the pin answered `true` there (its `Unitize` failing inside a boolean
+/// function). A side whose jet cannot be read is not periodic, as the pin's fork.
+#[must_use]
+pub fn periodic(s: &NurbsSurface<3>, axis: ParamAxis) -> Periodic {
+    let answer = |periodic| Periodic {
+        periodic,
+        basis: BASIS,
+    };
+    let (a0, a1) = s.knot_vector(axis).ends();
+    let (b0, b1) = s.knot_vector(other(axis)).ends();
+    let mid = 0.5 * (a0 + a1);
+    let (u_dir, v_dir) = ((1, 0), (0, 1));
+    let mut wide = false;
+    let mut gap_max = 0.0_f64;
+    for i in 1..PERIODIC_STEPS {
+        #[allow(clippy::cast_precision_loss)]
+        let f = i as f64 / PERIODIC_STEPS as f64;
+        let across = b0 + f * (b1 - b0);
+        let jet = |along, side| s.jet::<1>(at(axis, along, across), sides(axis, side)).ok();
+        let (Some(lo), Some(hi)) = (jet(a0, Approach::Above), jet(a1, Approach::Below)) else {
+            return answer(false);
+        };
+        let (p_lo, p_hi) = (Vec3::from_array(lo.point()), Vec3::from_array(hi.point()));
+        let zero = EFF_ZERO * (1.0 + max_abs(p_hi));
+        let gap = (p_lo - p_hi).length_squared();
+        if gap > zero {
+            return answer(false);
+        }
+        gap_max = gap_max.max(gap);
+        if !wide {
+            wide = s
+                .point(at(axis, mid, across), sides(axis, Approach::Above))
+                .map_or(true, |m| {
+                    (Vec3::from_array(m) - p_lo).length_squared() > zero
+                });
+        }
+        for (i, j) in [v_dir, u_dir] {
+            let (Some(d_lo), Some(d_hi)) = (lo.get(i, j), hi.get(i, j)) else {
+                return answer(false);
+            };
+            let (d_lo, d_hi) = (Vec3::from_array(d_lo), Vec3::from_array(d_hi));
+            if (d_lo - d_hi).length_squared() > PERIODIC_ANGLE * PERIODIC_ANGLE {
+                let (Some(a), Some(b)) = (d_lo.normalized(), d_hi.normalized()) else {
+                    return answer(false);
+                };
+                if (a.as_vec() - b.as_vec()).length_squared() > PERIODIC_ANGLE * PERIODIC_ANGLE {
+                    return answer(false);
+                }
+            }
+        }
+    }
+    answer(wide || gap_max <= EFF_ZERO)
+}
+
+/// How smoothly a surface joins across each interior knot of one direction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnotJoins {
+    /// Each interior breakpoint of the direction, in order, with the lesser join of the iso
+    /// lines across it; `None` where no iso line could be read across it.
+    pub at: Vec<(f64, Option<Join>)>,
+    /// The lesser of those; [`Join::TOP`] for a direction with no interior knot.
+    pub min: Option<Join>,
+    /// [`BASIS`].
+    pub basis: Basis,
+}
+
+/// The values of `axis`'s other direction the iso lines are read at: its breakpoints, the
+/// middle added to a single span, five fixed fractions of its domain where there are more
+/// than five.
+fn knot_samples(s: &NurbsSurface<3>, axis: ParamAxis) -> Vec<f64> {
+    let kv = s.knot_vector(other(axis));
+    let mut out: Vec<f64> = kv.breakpoints().map(|(k, _)| k).collect();
+    let (lo, hi) = kv.ends();
+    if out.len() == 2 {
+        out.push(0.5 * (lo + hi));
+    }
+    if out.len() > MAX_KNOT_SAMPLES {
+        out = KNOT_SAMPLE_AT.iter().map(|f| lo + f * (hi - lo)).collect();
+        if let Some(last) = out.last_mut() {
+            *last = hi;
+        }
+    }
+    out
+}
+
+/// Whether the iso line of `s` along `axis` at `across` is degenerate: its control points
+/// all within `EFF_ZERO` of the first, or it cannot be made.
+fn degenerate(s: &NurbsSurface<3>, axis: ParamAxis, across: f64) -> bool {
+    s.iso(other(axis), across).map_or(true, |c| {
+        let pts = c.points();
+        let first = pts.first().copied().map(Vec3::from_array);
+        first.is_none_or(|f| {
+            pts.iter()
+                .all(|p| (Vec3::from_array(*p) - f).length_squared() <= EFF_ZERO * EFF_ZERO)
+        })
+    })
+}
+
+/// The unit normal `Su x Sv` at `uv` from the side `side` in both coordinates.
+fn normal(s: &NurbsSurface<3>, uv: [f64; 2], side: Approach) -> Option<Vec3> {
+    let jet = s.jet::<1>(uv, [side; 2]).ok()?;
+    let (su, sv) = (
+        Vec3::from_array(jet.get(1, 0)?),
+        Vec3::from_array(jet.get(0, 1)?),
+    );
+    su.cross(sv).normalized().map(UnitVec3::as_vec)
+}
+
+/// How smoothly `s` joins across each interior knot of `axis` (the pin's
+/// `calculate_continuities`).
+///
+/// The iso lines along `axis` are read at the other direction's breakpoints (the middle too
+/// when it has one span; five fixed fractions, `0, 0.345, 0.5, 0.845, 1`, of its domain when
+/// it has more than five). A degenerate line (a pole row) is skipped; while no line has been
+/// read, the one halfway back to the previous sample is tried in its place. Across each
+/// interior knot the line's two one-sided jets give its [`join`] at [`JOIN_ANGLE_DEG`]; a
+/// line kinked there (below geometric G1) whose surface normals on the two sides are within
+/// one degree is a herringbone, not a crease, and joins at geometric G1. A knot's join is the
+/// lesser over the lines.
+///
+/// The pin made each iso curve and classified it at its own knots, then matched them to the
+/// surface's; the one-sided derivatives of the curve at a knot are the surface's partials
+/// along `axis` there, read here directly.
+#[must_use]
+pub fn knot_joins(s: &NurbsSurface<3>, axis: ParamAxis) -> KnotJoins {
+    let kv = s.knot_vector(axis);
+    let (lo, hi) = kv.ends();
+    let knots: Vec<f64> = kv
+        .breakpoints()
+        .map(|(k, _)| k)
+        .filter(|&k| k > lo && k < hi)
+        .collect();
+    let mut at_knots: Vec<(f64, Option<Join>)> = knots.iter().map(|&k| (k, None)).collect();
+    let mut seen = vec![false; at_knots.len()];
+    let samples = knot_samples(s, axis);
+    let mut read_any = false;
+    let mut prev: Option<f64> = None;
+    for &t in &samples {
+        let mut across = t;
+        if degenerate(s, axis, across) {
+            let retry = prev.filter(|_| !read_any).map(|p| 0.5 * (p + t));
+            prev = Some(t);
+            match retry {
+                Some(r) if !degenerate(s, axis, r) => across = r,
+                _ => continue,
+            }
+        } else {
+            prev = Some(t);
+        }
+        read_any = true;
+        for ((k, slot), seen) in at_knots.iter_mut().zip(&mut seen) {
+            let uv = at(axis, *k, across);
+            let ends = end_along(s, axis, uv, Approach::Below).zip(end_along(
+                s,
+                axis,
+                uv,
+                Approach::Above,
+            ));
+            let mut j = ends.and_then(|(b, a)| join(&b, &a, JOIN_ANGLE_DEG));
+            if j.is_none_or(|j| j.geometric < Order::One)
+                && let (Some(n1), Some(n2)) = (
+                    normal(s, uv, Approach::Above),
+                    normal(s, uv, Approach::Below),
+                )
+                && n1.dot(n2) > COS_ONE_DEG
+            {
+                j = Some(Join {
+                    geometric: Order::One,
+                    parametric: j.map_or(Order::Zero, |j| j.parametric),
+                });
+            }
+            *slot = if *seen { lesser(*slot, j) } else { j };
+            *seen = true;
+        }
+    }
+    let min = at_knots
+        .iter()
+        .try_fold(Join::TOP, |m, (_, j)| j.map(|j| m.min(j)));
+    KnotJoins {
+        at: at_knots,
+        min,
+        basis: BASIS,
+    }
+}

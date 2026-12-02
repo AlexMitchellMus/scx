@@ -52,6 +52,8 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod swept;
+
 use core::fmt;
 use std::sync::Arc;
 
@@ -71,6 +73,9 @@ use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{PcurveError, Plane, Sphere, Surface, SurfaceError, pcurve_of};
 
+pub use swept::SweptRefusal;
+pub(crate) use swept::swept_turn;
+
 use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
@@ -89,6 +94,24 @@ pub enum TurnKind {
     /// meeting on the one edge their supports share at the vertex: an opening in their
     /// shared floor starts at the vertex (row `BL38b`, the pin's separate ends).
     Apart,
+    /// Two equal rounds end on their sections through the sharp side edge, and the corner
+    /// is the end section revolved about that edge: a horn torus G1 to both rounds and to
+    /// their shared face (row `PT8b`, the pin's Swept turn; [`TurnChoice`]).
+    Swept,
+}
+
+/// How a turn of two rounds is asked to be built (the pin's `TurnChoice`, row `PT8b`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TurnChoice {
+    /// The mitre, or whatever closed form or fill the turn routes to without the choice.
+    #[default]
+    Mitre,
+    /// The swept turn ([`TurnKind::Swept`]); a turn it does not build is refused by why
+    /// ([`SweptRefusal`]).
+    Swept,
+    /// The swept turn where it is built, else as [`TurnChoice::Mitre`].
+    Auto,
 }
 
 /// How three or more chords or chamfers meeting at a corner are built (rows `BL15`,
@@ -180,7 +203,7 @@ pub enum Fallback {
 }
 
 /// Which builder takes a corner ([`classify`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CornerRoute {
     /// [`blend`](crate::blend) builds it, in closed form.
     Built(CornerEvent),
@@ -203,6 +226,9 @@ pub enum CornerRoute {
         /// The two blended edges, as the plan lists them.
         edges: [EdgeId; 2],
     },
+    /// A swept turn asked ([`TurnChoice::Swept`]) where it is not built, by why (row
+    /// `PT8b`): refused as [`InsertError::TurnRefused`](crate::InsertError::TurnRefused).
+    TurnRefused(SweptRefusal),
     /// Another row builds it, without a setback.
     Unsupported {
         /// The event.
@@ -240,6 +266,8 @@ pub struct BlendOptions {
     /// What a G2 corner does beside a curved face, where its fill can only be G1 (row
     /// `BL14c`; 04, 11-27 and 11-29).
     pub continuity: ContinuityDemand,
+    /// How a turn of two rounds is built (row `PT8b`).
+    pub turn: TurnChoice,
 }
 
 /// What a corner whose rounds ask G2 does where its fill cannot be: beside a face that is not
@@ -419,13 +447,14 @@ pub fn classify(
         ),
         CornerKind::Join(JoinKind::Cliff) => {
             let event = CornerEvent::Join(JoinKind::Cliff);
-            // two equal ball rounds between planes along lines, else the row's (no setback:
-            // a cliff is no corner of rounds)
+            // two equal ball rounds between planes along lines, a tangent cliff or square
+            // cliffs (crate::cliff), else the row's (no setback: a cliff is no corner of rounds)
             let rounds = blended
                 .iter()
                 .all(|&e| ball_round(plan, asks, e) && plane_round(body, e));
             if (rounds && equal_sizes(plan, asks, blended) && plane_cliff(body, plan, corner))
-                || closed_cliff(body, plan, corner)
+                || crate::cliff::tangent(body, plan, corner)
+                || crate::cliff::square(body, plan, corner)
             {
                 CornerRoute::Built(event)
             } else {
@@ -434,16 +463,25 @@ pub fn classify(
         }
         // two rounds that end apart, each on its own free cap (row BL38b): only where no
         // closed form takes the turn, as a crowded one
-        CornerKind::Turn => match closed(CornerEvent::Turn(TurnKind::Mitre), 1) {
-            CornerRoute::ViaSetback {
-                why: SetbackWhy::Crowded,
-                ..
-            } if blended.iter().all(|&e| ball_round(plan, asks, e))
-                && crate::free_cap::two_caps(body, plan, v).is_some() =>
-            {
-                CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
-            }
-            route => route,
+        // the swept turn where it is asked and built (row PT8b); refused by why where it is
+        // asked alone, else the turn's other routes (the pin's Auto)
+        CornerKind::Turn => match (
+            opts.turn,
+            (opts.turn != TurnChoice::Mitre).then(|| swept::classify(body, plan, asks, corner)),
+        ) {
+            (_, Some(Ok(()))) => CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)),
+            (TurnChoice::Swept, Some(Err(why))) => CornerRoute::TurnRefused(why),
+            _ => match closed(CornerEvent::Turn(TurnKind::Mitre), 1) {
+                CornerRoute::ViaSetback {
+                    why: SetbackWhy::Crowded,
+                    ..
+                } if blended.iter().all(|&e| ball_round(plan, asks, e))
+                    && crate::free_cap::two_caps(body, plan, v).is_some() =>
+                {
+                    CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
+                }
+                route => route,
+            },
         },
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
         CornerKind::Meet { bend: Some(_) } if all_chords(plan, asks, blended) => {
@@ -1575,88 +1613,6 @@ fn plane_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         .is_some_and(|d| Vec3::from(d).dot(n).abs() <= APEX)
 }
 
-/// Whether a cliff join is the closed shoulder this row builds (row `SE1g`): one concave
-/// closed edge between a plane `S` and a wall `L`, its vertex where the edge touches one
-/// plane cliff face `W` tangentially (the edge's direction there lies in `W`), the corner's
-/// other edges two lines between `S` and `W` and `L`'s seam. The blend runs once about the
-/// edge and is cut by `W` at both ends; the two cuts meet on `L`'s rail, at the touching
-/// point, and fill the one gap the trimmed lines leave in `W`.
-fn closed_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
-    let ([e], others @ [_, _, _]) = (corner.blended(), corner.others()) else {
-        return false;
-    };
-    if bend_of(plan, *e) != Some(Bend::Concave) {
-        return false;
-    }
-    let Some(edge) = body.edge(*e) else {
-        return false;
-    };
-    let ([a, b], EdgeShape::Curve { curve, interval }) = (edge.ends(), edge.shape()) else {
-        return false;
-    };
-    if a != b {
-        return false;
-    }
-    let Some(sides) = faces_on(body, *e) else {
-        return false;
-    };
-    let plane = |f: FaceId| {
-        body.face(f).and_then(|x| match x.surface() {
-            Surface::Plane(p) => Some(Vec3::from(p.normal(Point2::new(0.0, 0.0)))),
-            _ => None,
-        })
-    };
-    // the two lines on S, each between S and the one cliff W; the third edge L's seam
-    let mut cliff = None;
-    let mut lines = 0;
-    let mut seam = 0;
-    for &o in others {
-        let Some(f) = faces_on(body, o) else {
-            return false;
-        };
-        let line = matches!(
-            body.edge(o).map(scx_brep::Edge::shape),
-            Some(EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            })
-        );
-        match f[..] {
-            [only] if sides.contains(&only) => seam += 1,
-            [f0, f1] if line && (sides.contains(&f0) != sides.contains(&f1)) => {
-                let (s, w) = if sides.contains(&f0) {
-                    (f0, f1)
-                } else {
-                    (f1, f0)
-                };
-                if plane(s).is_none() || cliff.is_some_and(|c| c != w) {
-                    return false;
-                }
-                cliff = Some(w);
-                lines += 1;
-            }
-            _ => return false,
-        }
-    }
-    let (Some(w), 2, 1) = (cliff, lines, seam) else {
-        return false;
-    };
-    let Some(n) = plane(w) else {
-        return false;
-    };
-    // tangent to W at the vertex, from both sides of the closed edge
-    [
-        (interval.min(), Approach::Above),
-        (interval.max(), Approach::Below),
-    ]
-    .iter()
-    .all(|&(t, side)| {
-        curve
-            .tangent_dir(t, side)
-            .is_some_and(|d| Vec3::from(d).dot(n).abs() <= APEX)
-    })
-}
-
 /// At an end vertex whose other edges are `others`, for the round on `supports`: the two
 /// end faces the rails leave onto, where the corner is a path of three edges (support 0 to
 /// its end face `F`, `F` to `G`, `G` to support 1), with the edge `F` and `G` share (row
@@ -1847,17 +1803,18 @@ impl std::error::Error for SetbackError {
     }
 }
 
-/// The unit direction of line edge `e` away from its end `v`, and its faces.
+/// The unit direction of line edge `e` away from its end `v`, and its faces: a line, or a
+/// NURBS curve proved to lie on one ([`crate::flat::line_of`], row `PT12`).
 fn away(body: &Brep, e: EdgeId, v: VertexId) -> Result<(Vec3, [FaceId; 2]), SetbackError> {
     let bad = SetbackError::NotLine { edge: e };
     let edge = body.edge(e).ok_or(bad)?;
-    let EdgeShape::Curve {
-        curve: Curve::Line(_),
-        ..
-    } = edge.shape()
-    else {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Err(bad);
     };
+    let tol = body.resolution().approx().mm();
+    if crate::flat::line_of(curve, *interval, tol).is_none() {
+        return Err(bad);
+    }
     let [a, b] = edge.ends();
     let (from, to) = if a == v { (a, b) } else { (b, a) };
     let p = |x: VertexId| body.vertex(x).map(scx_brep::Vertex::point);
@@ -2227,6 +2184,9 @@ pub(crate) struct CornerFace {
     /// Ribs it shares with another face of the same corner (a split apex's sphere ends of
     /// its ridge round, row `BL29c`), by slot: made by the first face that names them.
     pub(crate) seams: Vec<Seam>,
+    /// Whether the loop passes its surface's pole where two of its ribs meet (a swept turn's
+    /// horn torus, row `PT8b`): a collapsed edge there, its use the pole's line in uv.
+    pub(crate) pole: bool,
 }
 
 /// Where a corner face reads its sides from: where its normal agrees with a neighbour's.
@@ -3152,6 +3112,7 @@ pub(crate) fn facet(
         sides: SidesFrom::Rib,
         contacts: Vec::new(),
         seams: Vec::new(),
+        pole: false,
     })
 }
 
@@ -3332,6 +3293,7 @@ pub(crate) fn ball(
         sides: SidesFrom::Rib,
         contacts: Vec::new(),
         seams: Vec::new(),
+        pole: false,
     }])
 }
 
@@ -3479,6 +3441,7 @@ fn ridge_ball(
             sides: SidesFrom::Rib,
             contacts: Vec::new(),
             seams: Vec::new(),
+            pole: false,
         });
     }
     // the ridge round: about the line through the centres, its seam opposite the patch
@@ -3519,6 +3482,7 @@ fn ridge_ball(
         sides: SidesFrom::Contact,
         contacts,
         seams,
+        pole: false,
     });
     Ok(faces)
 }
@@ -3745,6 +3709,7 @@ fn suitcase_ball(
         sides: SidesFrom::Rib,
         contacts: vec![contact],
         seams: Vec::new(),
+        pole: false,
     })
 }
 
@@ -3760,6 +3725,8 @@ pub(crate) fn setback(
     hole: &crate::SetbackHole,
     reach: f64,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<At>, CornerError> {
     let at = ends_at(all, v);
     if at.len() != hole.sections.len() {
@@ -3778,20 +3745,30 @@ pub(crate) fn setback(
         let (q, n) = section.plane();
         let f = face_at(all, x)?;
         let (surface, edge) = (f.surface.clone(), f.edge);
+        let net = f.exact.is_none();
         for r in &mut f.rails {
-            let p = trim_rail(body, &surface, r, x.2, q, n, res, edge)?;
             let want = section
                 .faces
                 .iter()
                 .zip(section.ends)
                 .find_map(|(g, e)| (*g == r.face).then_some(e))
                 .ok_or(CornerError::Faces)?;
+            // a net round's rail (a Gⁿ section's, row PT12) at its foot of the section's end
+            let p = if net {
+                crate::turn::trim_net_to(body, r, x.2, want, reach, res, edge, budget, stop)?
+            } else {
+                trim_rail(body, &surface, r, x.2, q, n, res, edge)?
+            };
             let gap = (p - want).length();
             if !(gap <= reach) {
                 return Err(CornerError::Apart { gap });
             }
         }
-        let rib = rib_on(f, &section.curve, section.over, res)?;
+        let rib = if net {
+            crate::turn::rib_on_net(f, &section.curve, section.over, res, budget, stop)?
+        } else {
+            rib_on(f, &section.curve, section.over, res)?
+        };
         if let Some(end) = f.ends.get_mut(x.2) {
             *end = FaceEnd::Rounded {
                 vertex: v,

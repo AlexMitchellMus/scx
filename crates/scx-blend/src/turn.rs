@@ -47,7 +47,10 @@ use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 use scx_ssi::SsiError;
 use scx_ssi::general::OnSurface;
 use scx_surface::blend::{ExactRound, Section};
-use scx_surface::{Cylinder, Definition, Plane, Surface, SurfaceError, Torus, pcurve_of};
+use scx_surface::{
+    CurveKind, Cylinder, Definition, PcurveAim, PcurveError, PcurveFitError, Plane, Surface,
+    SurfaceError, SurfaceKind, Torus, fit_pcurve, pcurve_of,
+};
 
 use crate::corner::{At, CornerError};
 use crate::rib_march::Miss;
@@ -270,6 +273,77 @@ fn trim(
     }
     rail.over = over;
     Ok(())
+}
+
+/// Trims rail end `k` of a net round's `rail` (no closed-form line, row `PT12`) to its foot
+/// of `want`, a setback section's end on it, within `reach`; rebuilds its pcurves there. The
+/// foot is the rail's own (a net's rail is its trace's), so the section's end and the rail's
+/// agree to `reach` as a line rail's plane cut does; its pcurve on the net, the `v` row by
+/// the same parameter, holds over the shorter run. Gives the rail's new end.
+///
+/// # Errors
+///
+/// [`CornerError::Apart`] where the foot is farther than `reach`; [`CornerError::Trim`],
+/// [`CornerError::Shape`], [`CornerError::Pcurve`], [`CornerError::Exhausted`] and
+/// [`CornerError::Stopped`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trim_net_to(
+    body: &Brep,
+    rail: &mut FaceRail,
+    k: usize,
+    want: Point3,
+    reach: f64,
+    res: Resolution,
+    edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Point3, CornerError> {
+    let (t, d) = rail_foot(rail, want, budget, stop)?;
+    if !(d <= reach) {
+        return Err(CornerError::Apart { gap: d });
+    }
+    // the pcurve on the net is its `v` row by the same parameter: the shorter run keeps it
+    trim(body, rail, k, t, res, edge)?;
+    Ok(rail.curve.point(t))
+}
+
+/// The rib of `curve` over `over` on net face `f` (row `PT12`): its pcurve on the net the
+/// face evaluates as ([`net_of`]), the same points at the same `uv`, fitted within the
+/// approximation tolerance and certified span by span where no closed form holds (a Gⁿ
+/// section on a Gⁿ round's net), as the insert fits a net rib's use.
+///
+/// # Errors
+///
+/// [`CornerError::NotNet`] for a face that is not a net; [`CornerError::Pcurve`] where the
+/// fit is refused; [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+pub(crate) fn rib_on_net(
+    f: &BlendFace,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Rib, CornerError> {
+    let (net, _) = net_of(f)?;
+    let aim = PcurveAim::within(res.approx().mm());
+    let on_blend = match fit_pcurve(curve, &net, over, aim, res, budget, stop) {
+        Ok(fit) => fit.curve(),
+        Err(PcurveFitError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+        Err(PcurveFitError::Stopped) => return Err(CornerError::Stopped),
+        Err(_) => {
+            return Err(CornerError::Pcurve(PcurveError::NoClosedForm {
+                curve: CurveKind::of(curve),
+                surface: SurfaceKind::of(&net),
+            }));
+        }
+    };
+    Ok(Rib {
+        curve: curve.clone(),
+        over,
+        on_blend,
+        on_face: None,
+        sampled: None,
+    })
 }
 
 /// Solves the turn mitre at `v` of two net faces `[a, b]` (the module docs): the nets'

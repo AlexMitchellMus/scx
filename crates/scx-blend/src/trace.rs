@@ -543,21 +543,45 @@ fn trace_links(
         } else {
             [edge_of(next), edge_of(prev)]
         };
-        let r = run(
-            body,
-            link.edge(),
-            m,
-            joins,
-            beside,
-            size,
-            section,
-            tolerance.mm(),
-            past,
-            neighbours,
-            kept,
-            budget,
-            stop,
-        )?;
+        let go = |on: [Option<f64>; 2], budget: &mut Budget| {
+            run(
+                body,
+                link.edge(),
+                m,
+                joins,
+                beside,
+                size,
+                section,
+                tolerance.mm(),
+                past,
+                neighbours,
+                kept,
+                on,
+                budget,
+                stop,
+            )
+        };
+        let mut r = go([None; 2], budget)?;
+        // a rail that ran out at an open end short of its support's edge there runs on
+        // until it crosses it (row `PT10b`, [`crate::runout::run_on`])
+        let (_, tv) = curve_of(body, link.edge())?;
+        let mut on = [None; 2];
+        for _ in 0..crate::runout::RUN_ON {
+            let want =
+                crate::runout::run_on(body, &r, joins, tv, budget, stop).map_err(|m| match m {
+                    crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
+                    _ => TraceError::Stopped,
+                })?;
+            if want == [None; 2] {
+                break;
+            }
+            for (slot, w) in on.iter_mut().zip(want) {
+                if w.is_some() {
+                    *slot = w;
+                }
+            }
+            r = go(on, budget)?;
+        }
         *off |= !r.faces().iter().all(|f| edge.fins().any(|x| x.face == *f));
         runs.push(r);
     }
@@ -700,6 +724,7 @@ fn run(
     past: &[FaceId],
     neighbours: bool,
     kept: Kept<'_>,
+    on: [Option<f64>; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Run, TraceError> {
@@ -864,6 +889,13 @@ fn run(
     };
     let [start_join, end_join] = joins;
     let mut lims = [limit(start_join, ta, -1.0), limit(end_join, tb, 1.0)];
+    // run on past an open end (row `PT10b`), no further than an arc's closing extension
+    for ((l, o), (t, dir)) in lims.iter_mut().zip(on).zip([(ta, -1.0), (tb, 1.0)]) {
+        if let Some(o) = o {
+            let most = t + dir * closing.unwrap_or(f64::INFINITY);
+            *l = if (o - most) * dir > 0.0 { most } else { o };
+        }
+    }
     if let Some(l) = law {
         // past an open end the polynomial runs on and may fall to zero within the reach: each
         // limit is drawn in to where the law stays, certified, above half its least value
