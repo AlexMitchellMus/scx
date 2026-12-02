@@ -16013,3 +16013,169 @@ The added work on rows that move is the stage after the touch (they now reach `s
 - 012, 4092, 4305: now `ssi_pair`, a surface-surface pair the SSI does not build (outside this row).
 - 4726: BO40b's traced refit. 968-90deg: `Defect(Loops)` at the rim after `imprint_loops`.
 - Certification of the touch: a tangency-order certificate at the touching point (the curve's second-order contact with the face proved within reach), then the imprint topology as for `NurbsEdgeFoot`.
+## BL63 as built (12-02)
+
+**Landed: a clean sub-step, no row moved.** `trace_past` could not carry a link whose other
+rail's first foot lies off its face: `trace::run`'s neighbour fallback (row `BL16u`,
+`trace/neighbour.rs`) was skipped whenever any rail was continued (`tracer.past != [false; 2]`),
+so a chain the pin traces with its faces continued refused `StartsOutside` there. The guard now
+skips only the continued rail: a rail on its support continued is never swapped, the rail on
+its face may be swapped onto a smooth neighbour as before, and the neighbour tracer keeps the
+other rail's `past` flag (it cleared both). On every existing production path `past` is
+`[false; 2]` (only `trace_past` sets it, and no production code calls it yet), so the guard
+reduces to main's `slots.is_empty()` test there: no count file line moves and no work is added.
+Test: `tests/trace_past.rs`
+`a_chamfer_past_a_low_riser_whose_top_rail_lies_on_a_tangent_arc_runs_on_the_arc` (a low step
+whose top is 0.2 wide before a tangent arc of radius 1 drops away; the past rail is the riser's,
+the other rail runs on the arc, not on one of the edge's own faces; rails against the closed
+forms, centre y = 0.2 + sqrt(0.32), riser foot (5, cy), arc foot (4.8 - 0.2/0.6, 0.2 + (cy -
+0.2)/0.6); the arc rail's ends are `Boundary` at z = 0 and z = 6). It fails on main (the trace
+refuses) and passes with the fix.
+
+**What the pin does.** The pin builds the 10 pin=built bands-apart rows, the chamfer-slot row
+and round-slot#25 by tracing the sheet with its faces continued and cutting it at the creases
+with the faces beyond (`fillet_executive/session/trim_at_creases.rs` `trim_sheet_into`;
+`fillet_overflow.rs` `creases`, `pieces_in_face`, `extend`): a sheet-into-target trim, imprint
+and sew of about 3,800 + 1,500 lines. scx inserts its rounds face by face (`insert`, corner
+routes), so the port is the trim's effect expressed as scx's plan and end routes, below.
+
+**Spike map (local probes, all reverted; `BL63_PLANPAST`, `BL63_PROBE`, `BL63_ACROSS`,
+`BL63_PASTN` were uncommitted env-var experiments, none committed).**
+
+- 18823 (all 15 rows): `trace` refuses `StartsOutside` (the overflow `Off { edge: 35, face:
+  16 }`), then the crease section refuses the ellipse link `NotLine`. With the fix and the plan
+  retrying an Off chain with `trace_past(&[face])`, all 15 rows trace (runs 35, 25, 29 on faces
+  [11, 16], [11, 16], [8, 16]) and move to `unsupported BL10: blend_corner End(RunsOut)`, the
+  same rank. Routes on chamfer-slot: vertex 26 (run 35's start, both rails run out onto back wall
+  E = face 17) `Built(End(RunsOut))`; joins 19, 18 built; vertex 22 (run 29's end)
+  `Unsupported BL10`. At 22 the run's rail 0 lies on neighbour face 8 (the round the wall edge
+  runs on into) over [0.5436, 0.7926] only, `Boundary` at both ends, and `leaves_in` refuses
+  `NoCrossing { edge: 29, face: 8 }` (`Overflow::Unsettled`); `runout::end_face` finds the end
+  face F = 12 from edges 30 [9, 12] and 40 [12, 16] but the run's support is 8, not 9. So that
+  rail runs 9 -> 8 -> 9 across two smooth seams: the pin's seam-crossing splice, which scx's
+  insert does not do yet (`trace_across_seams`: "the insert does not splice such a run yet").
+  The plan retry was not landed: it adds a trace on every Off chain and moves no row.
+- round-slot-back-wall-across-a-rounded-groove-r0-9#25: `trace_past` stalls on edge 23 (step
+  7e-12, too many spans); `plan_across_seams` refuses `RollOn { 23, 15, 7 }`.
+- 12342-round-wall-and-ledge-edges-r5-refused#0: truth refuses (the round does not fit), the pin
+  builds a wrong body, scx refuses `Interacts` (unsupported). Left as it is: building it would be
+  a wrong body.
+
+**Decisions.** (1) Land the trace fix alone. For: it is the first step of the pin's method
+(the sheet traced with its faces continued) that scx could not take, it is inert on every
+current path (no work added, no row moved), and it is truth-tested. Against: it moves no row by
+itself and `trace_past` still has no production caller. Adversarial check: could swapping the
+on-face rail while the other is continued pair a neighbour foot with a continued foot that the
+first station does not decide? The neighbour path re-traces the whole link from its first
+station and is kept only where its run starts on the neighbour and marches, as for `BL16u`; the
+continued rail keeps its support and its `past` flag, so `leaves_in` and the end routes read it
+as continued. (2) No Sampled path and no new Owed kind: nothing built, so nothing owed.
+
+**Counts.** No count file line moves (the fix is inert where `past` is `[false; 2]`). Work
+(instructions:u, filtered `SCX_FILLETS_ONLY=18823-chamfer-slot`, one pinned core, twice each,
+main e9aab29f against the branch): 18823-chamfer-slot 265,042,293 / 265,042,056 main, 265,042,973 / 265,041,953 branch; round-slot-back-wall-across-a-rounded-groove-r0-9 300,165,604 / 300,165,649 main, 300,169,369 / 300,168,502 branch (all within run-to-run noise). The whole t_fillets was not counted: the change is inert on every production path.
+
+**Checks.** fmt clean; clippy `-p scx-blend --all-targets -D warnings` clean; full unfiltered nextest scx-blend 332 passed, 1 skipped; `xtask lint` clean; the full scx-difftest after the final merge of main: 572 passed, 1 skipped. No shared geometry crate touched (scx-blend only), so no dependent suites beyond the difftest.
+
+**Sources.** Pin: `blend/fillet_executive/session/trim_at_creases.rs` (`trim_at_creases`,
+`trim_sheet_into`), `blend/fillet_overflow.rs` (`creases`, `pieces_in_face`, `extend`). scx:
+`trace.rs` (`run`, `trace_past`), `trace/neighbour.rs`, `plan.rs` (overflows, `leaves_in`),
+`corner.rs` (`End(RunsOut)` routing), `runout.rs` (`end_face`).
+
+**Open.** (a) The seam-crossing splice in the insert: a rail that crosses smooth seams of its
+support (18823's run 29, rail 0, face 9 -> 8 -> 9) spliced into one rail per face, then the plan
+retries an Off chain with `trace_past` and run 29's end at vertex 22 becomes `runout::end_face`'s
+cut by F = 12; port Sampled (`Owed::CreaseTrim`, pin source `trim_at_creases.rs`
+`trim_sheet_into`). (b) round-slot#25: `trace_past`'s stall on edge 23 at a step of 7e-12.
+(c) 12342 r5: a typed "the largest radius that fits" refusal through refit/TooLarge.
+
+## BL63b as built (12-02)
+
+**Landed: the seam-crossing leave at a knife edge, and the plan across seams in the insert
+where the first plan leaves a crossing unsettled. One row moves: 851 top-front-and-arc builds
+at the pin's mass.**
+
+- *What stopped the 851 seam rows.* BL64 found them stopped at plan time on
+  `Overflow::Unsettled(NoCrossing)`. The rail on the arc's cylinder (radius 21 about
+  (62.17, -21)) starts on the ruling x = 62.17, y = 0, where the cylinder meets the front plane
+  y = 0. The probe of the edge's reading at its middle (`chain::read`) shows the two faces'
+  normals equal (+y) and both faces running into -x from the edge: a cusp (a knife edge), not a
+  smooth seam. The front plane's form has a double root along the rail there (both sides of the
+  bracket read `false`), so the analytic leave finds no sign change. `leave`'s fence read
+  (`leave/fence.rs`, row `BL16u`) shows that crossing, the cylinder support's ruling fence
+  (the plane through the axis and the ruling), but it was tried only where `sides` reads the
+  edge `Smooth`; a cusp reads `Ok` (second-order sides) and was passed over.
+- *The leave.* `chain::tangent` says whether an edge's faces meet tangentially at its middle,
+  running on (smooth) or folding back (a cusp, `decide_sides`' gap) or osculating. The seams
+  fence read in `leave` takes any tangent edge, not only a smooth one. The fence is exact (it
+  meets the support in the ruling only, the opposite ruling a diameter away being off the
+  edge's span), and the crossing it gives is checked on the edge's span by step 4 as before; it
+  is read only where nothing else crossed, under `seams`, so no other crossing changes.
+- *The insert.* `insert::across_seams`: where `plan` leaves any run `Unsettled`, the insert
+  plans again with `plan_across_seams` and takes that plan where it settles every crossing and
+  has no neighbour trace or second roll-on (`!on_neighbours()`, the runs the insert does not
+  splice). Otherwise, or on any other error, the first plan stands; a spent budget or a stop is
+  answered. Only plans that leave a crossing unsettled pay the second plan; every other row runs
+  as before. The retry of `Off` chains with `trace_past` was not landed: it settles no row
+  (18823 still stops at vertex 22, below), and it would add a trace to every Off chain.
+- *Not a new Sampled kind.* The leave is certified as before; the row's sampled part is the
+  existing `RibTangentEnd` of its turn. No Owed kind added, so no ledger change.
+
+Test: `tests/knife_edge.rs`
+`a_rail_reaching_a_knife_edge_crosses_it_at_its_ruling` (a block 42 x 21 x 10 with a concave
+quarter cylinder of radius 21 about (42, -21) meeting the front y = 0 in a knife edge; the top
+arc rounded r = 1 and 2). `plan` leaves the run unsettled; `plan_across_seams` settles it with
+no neighbour run and its cylinder rail's leave at the closed-form point (42, 0, 10 - r) within
+the leave's bound; the blend is a checked solid, the same bytes twice. It fails without the
+change (the across plan stays unsettled). With the top's front edge asked too, the turn at the
+knife's top vertex refuses `Rib` (Open).
+
+**Rows.** `851-fillet-top-front-and-arc#3` from `setback NotPlanar` to `built sampled
+owed=RibTangentEnd`, V = 9531.310192 against the pin's 9531.310189 (no truth). The other two
+seam rows now plan with no overflow but stop at their corners:
+`851-fillet-arc-and-upright` at vertex 1, `ViaSetback { Turn(Mitre), NotPlanar }`, and
+`851-fillet-three-edges-at-knife-edge-arc-corner` at vertex 2, `ViaSetback { Ball, NotPlanar }`
+(the ball patch BL64 named). Both stay `setback NotPlanar`, no worse. No other count line moves
+(the count file was edited by hand on the one line; an unfiltered bless also rewrites 3779
+all-spline-spans to `owed=RibTangentEnd` and 851 arc-then-top-front's debug text, which main's
+binary gives too, so those were left).
+
+**Open.**
+- 851 arc-and-upright: the mitre turn at vertex 1 between the arc's round (cylinder support)
+  and the upright's round, refused `NotPlanar` by the classifier.
+- 851 three-edges: the ball corner at vertex 2 on the cylinder support (BL64's ball patch).
+- 18823 (15 rows): `plan_across_seams` still gives `Off { edge 35, face 16 }`; with a
+  `trace_past` retry the runs trace and vertex 22 stops `Unsupported BL10`, because run 29's
+  rail 0 runs 9 -> 8 -> 9 across two smooth seams of the round and `runout::end_face` needs the
+  rail on the edge's own face. That is the pin's seam-crossing splice (`trim_at_creases.rs`
+  `trim_sheet_into` cutting the sheet traced with its faces continued), still to port as
+  `Owed::CreaseTrim`.
+- round-slot#25: `trace_past` stalls on edge 23 (step 7e-12); `plan_across_seams` refuses
+  `RollOn { 23, 15, 7 }`.
+- 12342 r5: truth refuses, the pin builds a wrong body, scx refuses `Interacts`; left.
+
+**Decisions.** (1) Take a cusp's crossing across the ruling's fence. For: the fence is the
+exact transversal through the ruling, the crossing is certified as any form crossing is, and a
+cusp has the same double root as the smooth seam `BL16u` reads; truth-tested on a closed form
+and at the pin's mass on 851. Against: a rail crossing a cusp leaves onto a face folding back
+on its own, which the rows reach only at the spine's end, as here; elsewhere the overflow
+routes would meet a new kind of leave. Adversarial check: the full difftest moves only the one
+line. (2) The insert's second plan only on Unsettled. For: no row that settles pays. Against:
+an unsettled plan pays a whole second plan even where it then stays unsettled (the rows that
+refuse anyway).
+
+**Counts.** `instructions:u`, main (c668dabd merged) then branch, two runs each, equal to
+within 0.0001%: 851 top-front-and-arc 0.883e9 (refusing) to 2.861e9 (built; the second plan
+and the blend it now runs); 851 arc-and-upright 0.840e9 to 1.463e9 (+74%, still refusing: it
+pays the second plan, the Against of (2)); 3779 all-spline-spans 21.338e9 both;
+851 arc-then-top-front 0.553e9 both; 1008 tray-floor 0.522e9 both. Rows whose plan settles
+run no new work. Fillets count: one line, setback to built.
+
+**Checks.** fmt clean; clippy `-p scx-blend --all-targets -D warnings` clean; full unfiltered
+nextest scx-blend 333 passed (with the new test), 1 skipped; `xtask lint` passed; full
+scx-difftest after the final merge of main: 574 passed, 1 skipped. scx-blend only.
+
+**Sources.** scx: `leave.rs` (`leave`'s seams fence), `leave/fence.rs` (`ruling_fence`),
+`chain.rs` (`decide_sides`, `tangent`), `plan.rs` (`plan_across_seams`), `insert.rs`
+(`blend_once`, `across_seams`). Pin: `fillet_executive/session/trim_at_creases.rs`
+(`trim_sheet_into`, for the Open).

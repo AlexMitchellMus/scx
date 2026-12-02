@@ -172,6 +172,7 @@ tags! {
         SideFaceTurn = 10, "side_face_turn";
         MatchSeam = 11, "match_seam";
         MixedCorner = 12, "mixed_corner";
+        VertexGapCap = 13, "vertex_gap_cap";
     }
 }
 
@@ -342,6 +343,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::SideFaceTurn => OwedKind::SideFaceTurn,
                 Owed::MatchSeam => OwedKind::MatchSeam,
                 Owed::MixedCorner => OwedKind::MixedCorner,
+                Owed::VertexGapCap => OwedKind::VertexGapCap,
             });
         }
     }
@@ -569,6 +571,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::SideFaceTurn => Owed::SideFaceTurn,
                 OwedKind::MatchSeam => Owed::MatchSeam,
                 OwedKind::MixedCorner => Owed::MixedCorner,
+                OwedKind::VertexGapCap => Owed::VertexGapCap,
             },
         },
     };

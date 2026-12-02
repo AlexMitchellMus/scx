@@ -6,6 +6,9 @@
 //! ending where the top ends, the chamfer an exact plane. A disc 0.2 thick, its rim rounded
 //! 0.4: the wall's rail runs the whole circle on the wall's cylinder continued, at radius 5
 //! and height `-0.2`, the cap's at radius 4.6, the round an exact torus; as a chord, a cone.
+//! The low step again, its top only 0.2 wide before a tangent arc of radius 1 drops away
+//! (row `BL63`): the top's foot lies on the arc, a smooth neighbour of the top, so that rail
+//! runs on the arc while the riser's runs on the riser's plane continued.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -13,7 +16,7 @@ use scx_blend::{Chain, Chamfer, Run, Size, Trace, TraceEnd, TraceError, trace, t
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -256,4 +259,62 @@ fn trace_past_with_no_face_is_trace() {
     .unwrap();
     assert_eq!(a, b);
     assert_eq!(b0.remaining(), b1.remaining());
+}
+
+/// The low step of [`step`], its top `y = 1.2` only 0.2 wide (`x` in [4.8, 5]) before a
+/// tangent arc about `(4.8, 0.2)` of radius 1 drops away to `y = 0.7`.
+fn step_on_arc() -> (Brep, EdgeId) {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let (c, r) = (p(4.8, 0.2), 1.0);
+    let arc_end = p(c.x - r * 0.75_f64.sqrt(), c.y + 0.5 * r);
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 1.0)),
+        Segment::line(p(10.0, 1.0), p(5.0, 1.0)),
+        Segment::line(p(5.0, 1.0), p(5.0, 1.2)),
+        Segment::line(p(5.0, 1.2), p(4.8, 1.2)),
+        Segment::arc(c, p(4.8, 1.2), arc_end, Sense::Forward),
+        Segment::line(arc_end, p(0.0, arc_end.y)),
+        Segment::line(p(0.0, arc_end.y), p(0.0, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(6.0)), &doc)
+        .unwrap()
+        .body;
+    let e = edge_at(&body, Point3::new(5.0, 1.2, 3.0));
+    (body, e)
+}
+
+#[test]
+fn a_chamfer_past_a_low_riser_whose_top_rail_lies_on_a_tangent_arc_runs_on_the_arc() {
+    let (body, e) = step_on_arc();
+    let size = Size::Chamfer(Chamfer::Equal(mm(0.4)));
+    let riser = off_face(&body, e, size, Section::Chord);
+    let t = traced(&body, e, size, Section::Chord, &[riser]);
+    let run = &t.runs()[0];
+    let j = run.past().iter().position(|p| *p).unwrap();
+    assert_eq!(run.past(), [j == 0, j == 1]);
+    assert_eq!(run.faces()[j], riser);
+    // the other rail is on the arc's face, not the edge's own top
+    let own: Vec<FaceId> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
+    assert!(!own.contains(&run.faces()[1 - j]), "{:?}", run.faces());
+    // the centre lies 0.4 inside both: on x = 4.6 and 0.6 from the arc's axis, so at
+    // y = 0.2 + sqrt(0.32); the riser's foot is level with it on x = 5, the arc's on the
+    // ray from the axis through it at radius 1
+    let cy = 0.2 + 0.32_f64.sqrt();
+    let (ax, ay) = (4.8 + (-0.2 / 0.6), 0.2 + (cy - 0.2) / 0.6);
+    check_rails(run, |past, p| {
+        if past {
+            (p.x - 5.0).abs().max((p.y - cy).abs())
+        } else {
+            (p.x - ax).abs().max((p.y - ay).abs())
+        }
+    });
+    // the arc's rail leaves its face at the slab's ends, z = 0 and z = 6
+    for k in 0..2 {
+        assert!(matches!(run.ends()[1 - j][k], TraceEnd::Boundary { .. }));
+        let z = foot(run, 1 - j, run.rails()[1 - j][k]).z;
+        assert!((z - 6.0 * k as f64).abs() <= TOL + run.bound(), "z {z}");
+    }
 }

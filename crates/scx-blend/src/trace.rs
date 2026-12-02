@@ -377,7 +377,9 @@ pub(crate) fn trace_tried(
 /// never leaves: its first foot may lie off its face (where [`trace`] refuses
 /// [`TraceError::StartsOutside`], an [`crate::Overflow::Off`] link), and it runs on to the
 /// join or the march's limit ([`Run::past`]). A rail on any other face ends where it
-/// leaves, as in [`trace`]. Each span is certified as [`trace`]'s are, on the support's
+/// leaves, as in [`trace`], or, where its first foot lies off its face or the first station
+/// is not decided there, runs on a smooth neighbour of its face as in
+/// [`trace_across_seams`] (row `BL63`). Each span is certified as [`trace`]'s are, on the support's
 /// surface, so [`Run::bound`] holds for the continued rails too; a run with a continued
 /// rail is always marched, never the closed-form run (that one ends its rails on the
 /// face's boundary), and its [`Run::exact`] is the blend's own closed form where the
@@ -894,19 +896,16 @@ fn run(
         r => r,
     };
     // a foot off its face at the first station may lie on a smooth neighbour of that face
-    // the whole length of the link (row BL16u, [`neighbour`])
+    // the whole length of the link (row BL16u, [`neighbour`]); a rail on its support
+    // continued ([`trace_past`]) is never swapped, the other may be (row BL63)
     let slots: &[usize] = match &traced {
         Err(TraceError::StartsOutside { face, .. }) if reading.faces.first() == Some(face) => &[0],
         Err(TraceError::StartsOutside { .. }) => &[1],
         Err(TraceError::Station { .. }) => &[0, 1],
         _ => &[],
     };
-    if !neighbours
-        || slots.is_empty()
-        || true_feet.is_some()
-        || law.is_some()
-        || tracer.past != [false; 2]
-    {
+    let on_face = |k: usize| tracer.past.get(k) == Some(&false);
+    if !neighbours || !slots.iter().any(|&k| on_face(k)) || true_feet.is_some() || law.is_some() {
         return traced;
     }
     let start = neighbour::Start {
@@ -920,7 +919,7 @@ fn run(
         size,
         section,
     };
-    for &k in slots {
+    for &k in slots.iter().filter(|&&k| on_face(k)) {
         if let Some(run) = neighbour::on_neighbour(&tracer, &start, k, budget, stop)? {
             return Ok(run);
         }
