@@ -406,16 +406,17 @@ fn a_concave_rail_leaving_partway_is_refused_as_concave() {
 }
 
 #[test]
-fn a_round_ending_at_a_shallow_crease_is_refused_as_capless() {
+fn a_round_ending_at_a_shallow_crease_ends_on_the_plane_through_it() {
     // a block 8 deep whose bottom runs flat to x = 0.8 and then rises at 3 degrees, its top
     // drafted the other way, z = 10 - (x - 0.8) tan 3 (the corpus's 15437 crease case with y
     // and z swapped). The round R2.6 on the top's edge with the rising bottom ends at the
     // crease vertex (0.8, 0, 10), whose third face, the flat bottom, lies 3 degrees off the
-    // round's own face. Its plane bounds the round's region on the material's side only
-    // through the crease: the top's rail crosses it about 50 past the vertex, off the flat
-    // bottom's edges, and the region cut there takes the short edge's corner too (the truth
-    // stops on the plane through the crease, square to the edge). Only one rail ending on
-    // the end face is refused by name (row BL36c)
+    // round's own face: the top's rail crosses its plane about 50 past the vertex, off the
+    // flat bottom's edges. The round ends instead on the plane through the vertex that holds
+    // the crease and is otherwise square to the edge, where the rising bottom's rail reaches
+    // its face's end on the crease (row PT7b). Truth is the corpus case's closed form: the
+    // block 467.508936903, less the corner's spandrel between that plane and the far end
+    // face, 7.560028058.
     let doc = Document::default();
     let t = fmath::tan(3.0_f64.to_radians());
     let block = prism(
@@ -438,16 +439,17 @@ fn a_round_ending_at_a_shallow_crease_is_refused_as_capless() {
     let body = scx_boolean::boolean(&block, &cut, scx_boolean::BooleanOp::Subtract, &mut cx)
         .unwrap()
         .body;
+    close(vol(&body), 467.508_936_903);
     let e = edge_at(&body, p(3.4, 2.6 * t, 10.0 - 2.6 * t));
-    let err = run(&body, e, 2.6).unwrap_err();
-    let InsertError::Unrolled { overflow, why } = &err else {
-        panic!("{err:?}");
-    };
+    let got = run(&body, e, 2.6).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    close(vol(out), 467.508_936_903 - 7.560_028_058);
+    // the crease vertex stays, the round's cap through it
     assert!(
-        matches!(**overflow, Overflow::Leaves { .. }),
-        "{overflow:?}"
+        out.vertices()
+            .any(|v| (v.point() - p(0.8, 0.0, 10.0)).length() < 1e-9)
     );
-    assert!(matches!(why, RollWhy::Cap { .. }), "{why:?}");
 }
 
 /// A plate 60 x 40 x 10 with a pocket 30 x 20 x 5 in the middle of its top, and the four

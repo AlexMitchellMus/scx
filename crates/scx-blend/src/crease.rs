@@ -914,7 +914,7 @@ fn end_cut(
 /// sheet at the creases beyond the end face. Taken only where every edge at `v` is convex
 /// (the body lies behind the end face there, checked by [`crease`]); the faces the run-on
 /// changes are checked after the Boolean ([`ran_past`]). A circular round there (one at a
-/// shallow crease, which stops on a plane through the crease) stays refused by name.
+/// shallow crease) ends instead on the plane through the crease ([`crease_end`]).
 #[allow(clippy::too_many_arguments)]
 fn line_cap(
     plan: &Plan,
@@ -950,7 +950,7 @@ fn line_cap(
     // run on: square to the edge, past every point of the body
     let cap = RollWhy::Cap { vertex: v };
     if r.circle.is_some() {
-        return Err(cap);
+        return crease_end(r, es, body, at, (g, d, n), tol).ok_or(cap);
     }
     let Some(b) = body.bounding_box() else {
         return Err(cap);
@@ -965,6 +965,69 @@ fn line_cap(
         normal: d,
         past: Some(g),
     })
+}
+
+/// The open end of the circular round `r` at a crease `v` (row `PT7b`): an edge `c` at `v`
+/// between the end face `g` and one of the round's faces `F`, crossed there by `F`'s rail.
+/// The round ends on the plane through `v` that holds `c` and is otherwise square to the edge
+/// (normal `d` less its part along `c`, `d` the edge's direction into the round): `F`'s rail
+/// reaches its face's end on `c` there, the other rail is still on its face. `None` where no
+/// such edge is crossed by its rail on it, or where that plane is the end face's own (normal
+/// `n`; a rail running on there is not a shallow crease's).
+fn crease_end(
+    r: &Round,
+    es: &[EdgeId],
+    body: &Brep,
+    at: Point3,
+    (g, d, n): (FaceId, Vec3, Vec3),
+    tol: f64,
+) -> Option<Cut> {
+    let above = |x: f64, eps: f64| x.partial_cmp(&eps) == Some(std::cmp::Ordering::Greater);
+    for e in es.iter().filter(|e| **e != r.edge) {
+        let Some(edge) = body.edge(*e) else {
+            continue;
+        };
+        let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        if !faces.contains(&g) {
+            continue;
+        }
+        let Some(k) = r.faces.iter().position(|f| faces.contains(f)) else {
+            continue;
+        };
+        let (a, b) = (edge.start().point(), edge.end().point());
+        let c = b - a;
+        let len = c.length();
+        if !above(len, tol) {
+            continue;
+        }
+        let c = c * (1.0 / len);
+        let m = d - c * d.dot(c);
+        let ml = m.length();
+        if !above(ml, 1e-6) {
+            continue;
+        }
+        let m = m * (1.0 / ml);
+        // the plane through the crease is the end face's own: not a shallow crease
+        if !above(m.cross(n).length(), 1e-9) {
+            continue;
+        }
+        // F's rail, through its foot at v along the edge, meets the plane on c
+        let o = r.start + *r.feet.get(k)?;
+        let dm = d.dot(m);
+        if !above(dm.abs(), 1e-9) {
+            continue;
+        }
+        let q = o + d * ((at - o).dot(m) / dm);
+        if !near_segment(q, a, b, tol) {
+            continue;
+        }
+        return Some(Cut {
+            at,
+            normal: m,
+            past: None,
+        });
+    }
+    None
 }
 
 /// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own.

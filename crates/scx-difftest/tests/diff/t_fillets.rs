@@ -47,7 +47,8 @@ use serde_json::Value as Json;
 use super::pin_record::tree;
 use super::sampled;
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, edge_faces_along,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, TurnChoice,
+    edge_faces_along,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
@@ -456,12 +457,20 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
     let kind = p["kind"].as_str().unwrap_or("");
     match c.op.as_str() {
         "blend_dropping" => {
-            match p["turn"].as_str() {
-                None | Some("mitre" | "auto") => {}
-                Some(t) => return Err(Land::Unsupported(format!("BL15: turn {t}"))),
-            }
+            let turn = match p["turn"].as_str() {
+                None | Some("mitre") => TurnChoice::Mitre,
+                Some("swept") => TurnChoice::Swept,
+                Some("auto") => TurnChoice::Auto,
+                Some(t) => return Err(input(&format!("turn {t}"))),
+            };
             let sizes = numbers(&p["sizes"]).ok_or_else(|| input("sizes"))?;
-            Ok((grouped(kind, &sizes)?, BlendOptions::default()))
+            Ok((
+                grouped(kind, &sizes)?,
+                BlendOptions {
+                    turn,
+                    ..BlendOptions::default()
+                },
+            ))
         }
         "blend_setback" | "blend_setback_open" => {
             let sizes = numbers(&p["sizes"]).ok_or_else(|| input("sizes"))?;
@@ -608,6 +617,10 @@ fn scx_volume(b: &Brep) -> Result<f64, String> {
 
 fn landed(e: &InsertError) -> Land {
     use scx_blend::PlanError;
+    // a two-end-face pass's refusal (row BL14h) lands as its own cause
+    if let InsertError::EndFaces { cause, .. } = e {
+        return landed(cause);
+    }
     let detail = match e {
         InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
             format!(" {} ({cause})", cause.name())
