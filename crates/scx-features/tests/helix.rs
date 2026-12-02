@@ -17,7 +17,7 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_features::{
     Caused, Helix, HelixCause, PathCause, PathPiece, PathSeg, PointPath, SectionCause, SpaceBezier,
     along_path, along_segs, catmull_rom, curve_path, curve_segs, edge_path, edge_segs,
-    face_section_along, loft_to_point, sweep_helix,
+    face_section_along, loft_to_point, loft_to_point_with_rails, sweep_helix,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -814,4 +814,164 @@ fn edges_of_a_can_are_segments_too() {
             "{total}"
         );
     }
+}
+
+fn railed(
+    segs: &[Segment],
+    apex: (f64, f64, f64),
+    rails: &[Vec<Point3>],
+) -> Result<scx_make::Made<scx_features::ApexLoft>, HelixCause> {
+    let tol = scx_num::units::Accuracy::new(Length::from_mm(1e-3)).unwrap();
+    run(|cx| {
+        loft_to_point_with_rails(
+            segs,
+            &xy(),
+            Point3::new(apex.0, apex.1, apex.2),
+            rails,
+            scx_make::RailFit::Scale,
+            tol,
+            cx,
+            &mut Budget::unlimited(),
+        )
+    })
+}
+
+#[test]
+fn a_rail_along_a_generator_keeps_the_cone() {
+    // A circle of radius 10 to (0, 0, 30) with the generator through (10, 0, 0) as the rail: the
+    // stations shrink along it, so the body is the cone, volume pi r^2 h / 3.
+    let circle = [Segment::circle(Point2::new(0.0, 0.0), 10.0, Sense::Forward)];
+    let rail = vec![vec![
+        p3(10.0, 0.0, 0.0),
+        p3(5.0, 0.0, 15.0),
+        p3(0.0, 0.0, 30.0),
+    ]];
+    let m = railed(&circle, (0.0, 0.0, 30.0), &rail).unwrap();
+    near(
+        volume(&m.body).abs(),
+        PI * 100.0 * 10.0,
+        1e-3,
+        "railed cone",
+    );
+}
+
+#[test]
+fn rails_are_checked_by_cause() {
+    let circle = [Segment::circle(Point2::new(0.0, 0.0), 10.0, Sense::Forward)];
+    let three = vec![vec![p3(10.0, 0.0, 0.0), p3(0.0, 0.0, 30.0)]; 3];
+    assert_eq!(
+        railed(&circle, (0.0, 0.0, 30.0), &three).unwrap_err(),
+        HelixCause::Rails
+    );
+    let dup = vec![vec![p3(10.0, 0.0, 0.0), p3(10.0, 0.0, 0.0)]];
+    assert_eq!(
+        railed(&circle, (0.0, 0.0, 30.0), &dup).unwrap_err(),
+        HelixCause::Rails
+    );
+    assert_eq!(
+        railed(
+            &circle,
+            (0.0, 0.0, 0.0),
+            &[vec![p3(10.0, 0.0, 0.0), p3(0.0, 0.0, 30.0)]]
+        )
+        .unwrap_err(),
+        HelixCause::Apex
+    );
+    // No rails is the plain loft.
+    let plain = railed(&circle, (0.0, 0.0, 30.0), &[]).unwrap();
+    near(volume(&plain.body).abs(), PI * 100.0 * 10.0, 1e-9, "plain");
+}
+
+#[test]
+fn a_pyramid_on_a_rail_through_a_side_s_middle() {
+    // A square of side 20 to (0, 0, 30), the rail the line from the middle of its right side to
+    // the apex: the stations are the square scaled about the rail's point, the pyramid of volume
+    // 400 * 30 / 3.
+    let rail = vec![vec![p3(10.0, 0.0, 0.0), p3(0.0, 0.0, 30.0)]];
+    let m = railed(&square(10.0), (0.0, 0.0, 30.0), &rail).unwrap();
+    near(
+        volume(&m.body).abs(),
+        400.0 * 30.0 / 3.0,
+        1e-3,
+        "railed pyramid",
+    );
+}
+
+fn mesh_volume(m: &scx_mesh::TriMesh) -> f64 {
+    let p = m.positions();
+    m.triangles()
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| p[v.index()].to_vec());
+            a.dot(b.cross(c)) / 6.0
+        })
+        .sum()
+}
+
+#[test]
+fn a_helical_mesh_is_a_closed_outward_screw() {
+    // A 2 x 2 square section at radius 20 in the X-Z plane, 3 turns, pitch 8 (more than the
+    // section's height): Pappus gives 4 * 2 pi * 20 * 3; the faceted sweep is within its chord error.
+    let corners =
+        [(19.0, -1.0), (21.0, -1.0), (21.0, 1.0), (19.0, 1.0)].map(|(x, y)| Point2::new(x, y));
+    let m = scx_features::sweep_helix_mesh(
+        &meridian(),
+        &corners,
+        Point3::ORIGIN,
+        z(),
+        8.0,
+        3.0,
+        360,
+        &doc(),
+    )
+    .unwrap();
+    m.check_closed().unwrap();
+    near(
+        mesh_volume(&m),
+        4.0 * TAU * 20.0 * 3.0,
+        2e-3,
+        "faceted coil",
+    );
+    // The same section wound the other way gives the same outward mesh.
+    let rev: Vec<Point2> = corners.iter().rev().copied().collect();
+    let r = scx_features::sweep_helix_mesh(
+        &meridian(),
+        &rev,
+        Point3::ORIGIN,
+        z(),
+        8.0,
+        3.0,
+        360,
+        &doc(),
+    )
+    .unwrap();
+    assert!(mesh_volume(&r) > 0.0);
+    near(
+        mesh_volume(&r),
+        mesh_volume(&m),
+        1e-3,
+        "winding (the quads split the other way)",
+    );
+    // An axis out of the section's plane is just as good (the mesh is a rigid motion of points).
+    let tilted = scx_features::sweep_helix_mesh(
+        &xy(),
+        &corners,
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        8.0,
+        1.0,
+        64,
+        &doc(),
+    )
+    .unwrap();
+    tilted.check_closed().unwrap();
+    assert!(mesh_volume(&tilted) > 0.0);
+    // Ranges.
+    let e = |c: &[Point2], turns: f64, st: usize| {
+        scx_features::sweep_helix_mesh(&meridian(), c, Point3::ORIGIN, z(), 8.0, turns, st, &doc())
+            .unwrap_err()
+    };
+    assert_eq!(e(&corners, 3.0, 4), HelixCause::MeshRange);
+    assert_eq!(e(&corners[..2], 3.0, 64), HelixCause::MeshRange);
+    assert_eq!(e(&corners, 201.0, 64), HelixCause::Motion);
 }

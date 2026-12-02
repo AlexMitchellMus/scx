@@ -53,7 +53,7 @@ pub use extrude_cut::{Extent, ExtrudeCut, extrude_cut};
 pub use extrude_to_next::{UpTo, UpToCause, extrude_to_next};
 pub use helix::{
     ApexLoft, Helix, HelixCause, MAX_PITCH, MAX_TURNS, MESH_CORNERS, MESH_STATIONS, loft_to_point,
-    sweep_helix, sweep_helix_mesh,
+    loft_to_point_with_rails, sweep_helix, sweep_helix_mesh,
 };
 pub use hole::{Depth, Hole, Shape, hole};
 pub use lip::{Lip, LipCause, Rim, RimBand, raise_band, rim_band};

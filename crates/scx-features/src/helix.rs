@@ -76,6 +76,9 @@ pub enum HelixCause {
     /// The apex is not finite, the loop is empty or has over 10 000 segments, or the apex
     /// lies in the loop's plane.
     Apex,
+    /// A guide rail that is not a polyline of two or more distinct finite points, or more than
+    /// two rails.
+    Rails,
     /// A mesh sweep's polygon, stations or turns out of range (3 to 64 corners, 8 to 720
     /// stations a turn, turns in `(0, 200]`).
     MeshRange,
@@ -95,7 +98,7 @@ impl Caused for HelixCause {
             | Self::AxisOutOfPlane
             | Self::Apex => ErrorKind::Refused,
             Self::Segment => ErrorKind::Unsupported,
-            Self::MeshRange => ErrorKind::Refused,
+            Self::MeshRange | Self::Rails => ErrorKind::Refused,
             Self::Mesh(_) => ErrorKind::Defect,
             Self::Make(e) => e.kind(),
         }
@@ -110,6 +113,7 @@ impl Caused for HelixCause {
             Self::AxisOutOfPlane => "axis_out_of_plane",
             Self::Segment => "segment",
             Self::Apex => "apex",
+            Self::Rails => "rails",
             Self::MeshRange => "mesh_range",
             Self::Mesh(_) => "mesh",
             Self::Make(e) => e.name(),
@@ -417,4 +421,101 @@ pub fn sweep_helix_mesh(
         }
     }
     scx_mesh::weld(&soup, scx_mesh::Weld::Exact, doc).map_err(HelixCause::Mesh)
+}
+
+/// `Some(Sampled ApexCrossing)` where the crossing check cannot decide the walls of `body`.
+fn apex_basis(body: &scx_brep::Brep, cx: &mut Cx<'_>) -> Option<Basis> {
+    let decided =
+        scx_check::faces_cross(body, cx).is_ok_and(|f| f.list.is_empty() && f.undecided.is_empty());
+    (!decided).then_some(Basis::Sampled {
+        owed: Owed::ApexCrossing,
+    })
+}
+
+/// A polyline as a clamped degree-1 NURBS curve over its chord length.
+fn rail_curve(points: &[Point3]) -> Option<scx_nurbs::NurbsCurve<3>> {
+    if points.len() < 2 || !points.iter().all(|p| p.is_finite()) {
+        return None;
+    }
+    let mut t = vec![0.0];
+    for w in points.windows(2) {
+        let d = w[0].distance(w[1]);
+        if !(d > 0.0) {
+            return None;
+        }
+        t.push(t.last().copied().unwrap_or(0.0) + d);
+    }
+    let end = t.last().copied()?;
+    let mut knots = vec![0.0];
+    knots.extend(t);
+    knots.push(end);
+    let kv = scx_nurbs::KnotVector::new(1, knots).ok()?;
+    scx_nurbs::NurbsCurve::<3>::new(kv, points.iter().map(|p| [p.x, p.y, p.z]).collect(), None).ok()
+}
+
+/// [`loft_to_point`] following one or two guide `rails` (polylines from the loop to the apex),
+/// `fit` saying how they reshape the section on the way (the pin's `loft_to_point_with_rails`,
+/// #20985): the stations are `scx_make::loft::loft_rails_to_point`'s. Without rails, the plain
+/// [`loft_to_point`].
+///
+/// # Errors
+///
+/// [`HelixCause::Rails`] for a rail that is not a polyline of at least two distinct finite points,
+/// or more than two rails; those of [`loft_to_point`]; the loft's own refusals (a rail that does
+/// not cross a station's plane once, a station that shrinks to nothing) as
+/// [`HelixCause::Make`].
+#[allow(clippy::too_many_arguments)] // the loft's inputs, the rails' and the run's
+pub fn loft_to_point_with_rails(
+    segments: &[Segment],
+    plane: &Frame,
+    apex: Point3,
+    rails: &[Vec<Point3>],
+    fit: scx_make::RailFit,
+    tolerance: scx_num::units::Accuracy,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<ApexLoft>, HelixCause> {
+    if rails.is_empty() {
+        return loft_to_point(segments, plane, apex, cx, budget);
+    }
+    if rails.len() > 2 {
+        return Err(HelixCause::Rails);
+    }
+    if !apex.is_finite() || segments.is_empty() || segments.len() > 10_000 {
+        return Err(HelixCause::Apex);
+    }
+    if (apex.to_vec() - plane.origin().to_vec())
+        .dot(plane.z().as_vec())
+        .abs()
+        < 1e-9
+    {
+        return Err(HelixCause::Apex);
+    }
+    if segments.iter().any(|s| {
+        !matches!(
+            s,
+            Segment::Line { .. } | Segment::Arc { .. } | Segment::Circle { .. }
+        )
+    }) {
+        return Err(HelixCause::Segment);
+    }
+    let curves: Vec<scx_nurbs::NurbsCurve<3>> = rails
+        .iter()
+        .map(|r| rail_curve(r))
+        .collect::<Option<_>>()
+        .ok_or(HelixCause::Rails)?;
+    let (doc, stop) = (cx.doc, cx.stop);
+    let section = Section::new(*plane, segments.to_vec());
+    let Made { body, faces } = scx_make::loft::loft_rails_to_point(
+        &section, apex, &curves, fit, tolerance, doc, budget, stop,
+    )?;
+    let basis = apex_basis(&body, cx);
+    Ok(Made {
+        body,
+        faces: ApexLoft {
+            base: faces.start,
+            walls: faces.walls,
+            basis,
+        },
+    })
 }
