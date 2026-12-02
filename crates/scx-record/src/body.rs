@@ -167,6 +167,7 @@ tags! {
         FarNetSpan = 5, "far_net_span";
         RibTangentEnd = 6, "rib_tangent_end";
         NurbsEdgeFoot = 7, "nurbs_edge_foot";
+        MitreNet = 8, "mitre_net";
     }
 }
 
@@ -332,6 +333,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::FarNetSpan => OwedKind::FarNetSpan,
                 Owed::RibTangentEnd => OwedKind::RibTangentEnd,
                 Owed::NurbsEdgeFoot => OwedKind::NurbsEdgeFoot,
+                Owed::MitreNet => OwedKind::MitreNet,
             });
         }
     }
@@ -554,6 +556,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::FarNetSpan => Owed::FarNetSpan,
                 OwedKind::RibTangentEnd => Owed::RibTangentEnd,
                 OwedKind::NurbsEdgeFoot => Owed::NurbsEdgeFoot,
+                OwedKind::MitreNet => Owed::MitreNet,
             },
         },
     };

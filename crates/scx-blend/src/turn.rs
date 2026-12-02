@@ -2,11 +2,15 @@
 //! The turn mitre of two chamfers or chords on curved supports (row `BL9n`; research 80,
 //! `BL9n` as built): where neither face is a plane (so [`crate::corner`]'s line of two
 //! planes does not hold), the two faces are their certified nets, and the mitre is the
-//! curve the nets meet in, traced by the general intersector.
+//! curve the nets meet in, traced by the general intersector. Two net rounds turn the same
+//! way (row `BL61`): where the intersector declines (the rounds touch, tangent, where they
+//! meet the shared support, a region it cannot prove loop-free), the mitre is the pin's
+//! march of the two nets, sampled ([`Owed::RibTrace`], or [`Owed::RibTangentEnd`] at a
+//! tangent end).
 //!
 //! | pin (`fillet_geom/p4.rs`, `blend_corner`) | here |
 //! |---|---|
-//! | `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces marched (`srf_srf_intersection`), the `FilletXFillet` edge ending at the curve end nearer the vertex | [`net_mitre`]: [`scx_ssi::general::intersect`] of the two nets (each continued a little past its rims and ends, as its end pieces' polynomials), the branch's arc from the side point to where it crosses the shared support's rails, certified to the resolution's approximation tolerance |
+//! | `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces marched (`srf_srf_intersection`), the `FilletXFillet` edge ending at the curve end nearer the vertex | [`net_mitre`]: [`scx_ssi::general::intersect`] of the two nets (each continued a little past its rims and ends, as its end pieces' polynomials), the branch's arc from the side point to where it crosses the shared support's rails, certified to the resolution's approximation tolerance; where it declines, the march ([`crate::rib_march`]) from the side point to the shared rails' crossing, closing on it as a tangent end (row `BL7s`), sampled |
 //! | a turn whose side rails reach the sharp edge apart: the `FilletXSideFace` edge, one fillet cut by the other's side face | refused at the route ([`closes`]): row `BL22b`'s |
 //!
 //! **Why the nets.** A procedural blend face evaluates as its net (the face *is* the net, the
@@ -30,21 +34,24 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::trig::Trig;
-use scx_num::units::{Accuracy, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 use scx_ssi::SsiError;
 use scx_ssi::general::OnSurface;
-use scx_surface::blend::ExactRound;
-use scx_surface::{Cylinder, Definition, Plane, Surface, Torus, pcurve_of};
+use scx_surface::blend::{ExactRound, Section};
+use scx_surface::{Cylinder, Definition, Plane, Surface, SurfaceError, Torus, pcurve_of};
 
 use crate::corner::{At, CornerError};
-use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run};
+use crate::rib_march::Miss;
+use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run};
 
 /// The traced run of edge `e`.
 fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
@@ -57,7 +64,7 @@ fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
         .find(|r| r.edge() == e)
 }
 
-/// Whether the turn at `corner` of two chamfers or chords on curved supports is
+/// Whether the turn at `corner` of two chamfers, chords or rounds on curved supports is
 /// [`net_mitre`]'s: both runs are nets (no analytic round), and the two rails beside the
 /// sharp edge leave their supports at one point, within four tolerances and the runs'
 /// bound. Read at the route, off the plan's traces; the solve checks the same ends again.
@@ -102,6 +109,26 @@ pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         return false;
     };
     (*pa - *pb).length() <= reach
+}
+
+/// Whether the turn at `corner` is a mitre of two net rounds (row `BL61b`): a sharp-1 turn
+/// of two circle-section nets, not every blended edge a line, whose side rails leave at one
+/// point ([`closes`]). Both rounds touch the shared support along their shared rails, so
+/// where those rails cross the two rounds are tangent to each other: the intersector cannot
+/// prove that end and the rib is the march's, sampled ([`marched_mitre`]). The case is
+/// sampled already, and its nets are built the pin's way, by its sampled fit
+/// (`Blend::to_nurbs_sampled`, [`Owed::MitreNet`]).
+pub(crate) fn round_mitre(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let blended = corner.blended();
+    matches!(corner.kind(), CornerKind::Turn)
+        && corner.others().len() == 1
+        && blended.len() == 2
+        && blended.iter().all(|&e| {
+            run_of(plan, e)
+                .is_some_and(|r| r.exact().is_none() && r.blend().section() == Section::Circle)
+        })
+        && !crate::corner::all_lines(body, blended)
+        && closes(body, plan, corner)
 }
 
 /// The surface the general intersector reads for a net face (its net, which the face
@@ -254,8 +281,9 @@ fn trim(
 ///
 /// [`CornerError::NotNet`] for a face that is not a net; [`CornerError::Apart`] where the
 /// side rails end apart; [`CornerError::Trace`] where the intersector refuses or no branch
-/// joins the two ends certified to the resolution's approximation tolerance;
-/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+/// joins the two ends certified to the resolution's approximation tolerance, and the march
+/// finds no rib between them either ([`marched_mitre`]); [`CornerError::Exhausted`] and
+/// [`CornerError::Stopped`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn net_mitre(
     body: &Brep,
@@ -289,70 +317,24 @@ pub(crate) fn net_mitre(
     let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let sb = widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?;
     let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let within = res.approx();
-    let traced = scx_ssi::general::intersect(
-        &sa,
-        &da,
-        &sb,
-        &db,
-        [Accuracy::ZERO; 2],
-        res,
-        within,
-        budget,
-        stop,
-    )
-    .map_err(|cause| match cause {
-        SsiError::Budget(x) => CornerError::Exhausted(x),
-        SsiError::Stopped => CornerError::Stopped,
-        cause => CornerError::Trace(cause),
-    })?;
-    // the branch through the side point with an end on both shared rails: the rib is its
-    // arc between the two
-    let mut found = None;
-    for branch in traced.branches {
-        let curve = Curve::Nurbs(branch.curve.clone());
-        let ParamDomain::Bounded(dom) = curve.domain() else {
-            continue;
-        };
-        let (tx, dx) = curve_foot(&curve, x, budget, stop)?;
-        if !(dx <= reach) {
-            continue;
+    let nets = Nets {
+        s: [&sa, &sb],
+        d: [da, db],
+        rails: [[a0, a1], [b0, b1]],
+        row_a,
+        x,
+    };
+    let Mitre {
+        curve,
+        over,
+        on: [on_a, on_b],
+        ts: [ts_a, ts_b],
+        sampled,
+    } = match traced_mitre(&nets, reach, res, budget, stop) {
+        Err(CornerError::Trace(cause)) => {
+            marched_mitre(&nets, reach, res, budget, stop)?.ok_or(CornerError::Trace(cause))?
         }
-        let side = curve.point(tx);
-        // the crossing of the shared rails: where the branch reaches A's shared row, toward
-        // whichever end lies past it
-        let [on_a, _] = &branch.pcurves;
-        let Some(tc) = [dom.min(), dom.max()]
-            .into_iter()
-            .find_map(|end| reach_row(on_a, row_a, tx, end))
-        else {
-            continue;
-        };
-        let c = curve.point(tc);
-        let (ta, da) = rail_foot(a0, c, budget, stop)?;
-        let (tb, db) = rail_foot(b0, c, budget, stop)?;
-        if !(da <= reach && db <= reach) {
-            continue;
-        }
-        let Some(over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0) else {
-            continue;
-        };
-        let cert = &branch.certificate;
-        if !(cert.to_intersection <= within)
-            || cert
-                .on_surface
-                .iter()
-                .any(|o| matches!(o, OnSurface::Within(w) if !(*w <= within)))
-        {
-            return Err(CornerError::Trace(SsiError::Uncertified { at: c }));
-        }
-        let (sa_t, _) = rail_foot(a1, side, budget, stop)?;
-        let (sb_t, _) = rail_foot(b1, side, budget, stop)?;
-        found = Some((curve, over, branch.pcurves, [ta, sa_t], [tb, sb_t]));
-        break;
-    }
-    let Some((curve, over, [on_a, on_b], ts_a, ts_b)) = found else {
-        return Err(CornerError::Trace(SsiError::Untraced { at: x }));
+        found => found?,
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -379,12 +361,216 @@ pub(crate) fn net_mitre(
                     over,
                     on_blend,
                     on_face: None,
-                    sampled: None,
+                    sampled: sampled.clone(),
                 },
             };
         }
     }
     Ok(())
+}
+
+/// The two continued nets of a turn mitre, with each face's rails as (shared support,
+/// beside the sharp edge), the shared rail's row on the first net, and the side point.
+struct Nets<'a> {
+    s: [&'a Surface; 2],
+    d: [Extent2d; 2],
+    rails: [[&'a FaceRail; 2]; 2],
+    row_a: f64,
+    x: Point3,
+}
+
+/// A solved mitre: the rib, its pcurves on the two nets, each face's trims (shared rail,
+/// side rail), and its record where it is sampled.
+struct Mitre {
+    curve: Curve,
+    over: Extent1d,
+    on: [Curve2; 2],
+    ts: [[f64; 2]; 2],
+    sampled: Option<Arc<Recorded>>,
+}
+
+/// [`net_mitre`]'s rib by the general intersector, certified to the resolution's
+/// approximation tolerance.
+fn traced_mitre(
+    n: &Nets<'_>,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Mitre, CornerError> {
+    let within = res.approx();
+    let traced = scx_ssi::general::intersect(
+        n.s[0],
+        &n.d[0],
+        n.s[1],
+        &n.d[1],
+        [Accuracy::ZERO; 2],
+        res,
+        within,
+        budget,
+        stop,
+    )
+    .map_err(|cause| match cause {
+        SsiError::Budget(x) => CornerError::Exhausted(x),
+        SsiError::Stopped => CornerError::Stopped,
+        cause => CornerError::Trace(cause),
+    })?;
+    // the branch through the side point with an end on both shared rails: the rib is its
+    // arc between the two
+    let mut found = None;
+    for branch in traced.branches {
+        let curve = Curve::Nurbs(branch.curve.clone());
+        let ParamDomain::Bounded(dom) = curve.domain() else {
+            continue;
+        };
+        let (tx, dx) = curve_foot(&curve, n.x, budget, stop)?;
+        if !(dx <= reach) {
+            continue;
+        }
+        let side = curve.point(tx);
+        // the crossing of the shared rails: where the branch reaches A's shared row, toward
+        // whichever end lies past it
+        let [on_a, _] = &branch.pcurves;
+        let Some(tc) = [dom.min(), dom.max()]
+            .into_iter()
+            .find_map(|end| reach_row(on_a, n.row_a, tx, end))
+        else {
+            continue;
+        };
+        let c = curve.point(tc);
+        let (ta, da) = rail_foot(n.rails[0][0], c, budget, stop)?;
+        let (tb, db) = rail_foot(n.rails[1][0], c, budget, stop)?;
+        if !(da <= reach && db <= reach) {
+            continue;
+        }
+        let Some(over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0) else {
+            continue;
+        };
+        let cert = &branch.certificate;
+        if !(cert.to_intersection <= within)
+            || cert
+                .on_surface
+                .iter()
+                .any(|o| matches!(o, OnSurface::Within(w) if !(*w <= within)))
+        {
+            return Err(CornerError::Trace(SsiError::Uncertified { at: c }));
+        }
+        let (sa_t, _) = rail_foot(n.rails[0][1], side, budget, stop)?;
+        let (sb_t, _) = rail_foot(n.rails[1][1], side, budget, stop)?;
+        found = Some(Mitre {
+            curve,
+            over,
+            on: branch.pcurves,
+            ts: [[ta, sa_t], [tb, sb_t]],
+            sampled: None,
+        });
+        break;
+    }
+    found.ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))
+}
+
+/// The crossing of shared rails `a` and `b`, by alternating feet from `a`'s end nearer
+/// `near`; with the gap left between the last two feet.
+fn crossing(
+    a: &FaceRail,
+    b: &FaceRail,
+    near: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Point3, f64), CornerError> {
+    let ends = [a.over.min(), a.over.max()].map(|t| a.curve.point(t));
+    let mut p = if (ends[0] - near).length() <= (ends[1] - near).length() {
+        ends[0]
+    } else {
+        ends[1]
+    };
+    let mut gap = f64::INFINITY;
+    for _ in 0..64 {
+        let (ta, _) = rail_foot(a, p, budget, stop)?;
+        let pa = a.curve.point(ta);
+        let (tb, _) = rail_foot(b, pa, budget, stop)?;
+        let pb = b.curve.point(tb);
+        let g = (pa - pb).length();
+        p = pa + (pb - pa) * 0.5;
+        if !(g < gap) {
+            break;
+        }
+        gap = g;
+    }
+    Ok((p, gap))
+}
+
+/// [`net_mitre`]'s rib where the intersector declines: the pin's march of the two surfaces
+/// (`srf_srf_intersection`, [`crate::rib_march`]) from the side point to the shared rails'
+/// crossing, sampled and owed its certificate ([`Owed::RibTrace`], the pin's
+/// `fillet_geom`; [`Owed::RibTangentEnd`] where the crossing is a tangent end, as
+/// [`crate::rib_march`] closes on it). `None` where the rails do not cross within `reach` or the march finds
+/// no rib between the two.
+fn marched_mitre(
+    n: &Nets<'_>,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Mitre>, CornerError> {
+    let [[a0, a1], [b0, b1]] = n.rails;
+    let (c, gap) = crossing(a0, b0, n.x, budget, stop)?;
+    if !(gap <= reach) {
+        return Ok(None);
+    }
+    let origin = Point2::new(0.0, 0.0);
+    // from the side point to the crossing, where the rounds touch on the shared support (a
+    // tangent end, which the march closes on by a chord)
+    let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
+    for (q, uv) in &mut ends {
+        for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
+            *slot = match s.invert(*q, None, Some(&d), budget, stop) {
+                Ok(i) => i.into_foot().at,
+                Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(CornerError::Stopped),
+                Err(_) => return Ok(None),
+            };
+        }
+    }
+    let tol = res.approx().mm();
+    let m = match crate::rib_march::between(
+        n.s[0],
+        n.s[1],
+        n.d.map(Some),
+        ends,
+        tol,
+        reach,
+        budget,
+        stop,
+    ) {
+        Ok(m) => m,
+        Err(Miss::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+        Err(Miss::Stopped) => return Err(CornerError::Stopped),
+        Err(Miss::Declined) => return Ok(None),
+    };
+    let (ta, _) = rail_foot(a0, c, budget, stop)?;
+    let (tb, _) = rail_foot(b0, c, budget, stop)?;
+    let (sa, _) = rail_foot(a1, n.x, budget, stop)?;
+    let (sb, _) = rail_foot(b1, n.x, budget, stop)?;
+    let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
+    Ok(Some(Mitre {
+        curve: m.curve,
+        over: m.over,
+        on: m.on,
+        ts: [[ta, sa], [tb, sb]],
+        sampled: Some(Arc::new(Recorded {
+            acc,
+            basis: if m.tangent_end {
+                Basis::Sampled {
+                    owed: Owed::RibTangentEnd,
+                }
+            } else {
+                Basis::Sampled {
+                    owed: Owed::RibTrace,
+                }
+            },
+        })),
+    }))
 }
 
 /// The plane both spines of a cylinder and a torus round lie in, where they share a plane
