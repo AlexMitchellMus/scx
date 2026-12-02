@@ -264,6 +264,17 @@ pub enum InsertError {
         /// The two blended edges.
         edges: [EdgeId; 2],
     },
+    /// The pin's Mixed corner of rounds at `vertex` (row `PT15f`, pin #22151): a convex and
+    /// a concave blend leave the vertex along one tangent on a common plane face that
+    /// narrows to zero width there, with a straight tangent seam between their other faces.
+    /// The corner they need is not built, so neither round is made; it is refused before
+    /// either pass traces.
+    MixedRounds {
+        /// The vertex.
+        vertex: VertexId,
+        /// The two blended edges.
+        edges: [EdgeId; 2],
+    },
     /// A swept turn was asked ([`TurnChoice::Swept`](crate::TurnChoice::Swept)) at the turn
     /// at `vertex`, where it is not built: row `PT8b`, or refused where the side edge leaves
     /// the ball no room ([`SweptRefusal::NoRoom`](crate::SweptRefusal::NoRoom)).
@@ -480,6 +491,7 @@ impl InsertError {
             | Self::LoopSense { .. }
             | Self::Corner { .. }
             | Self::RailsCross { .. }
+            | Self::MixedRounds { .. }
             | Self::Crowded { .. }
             | Self::SplitApex { .. }
             | Self::ViaSetback { .. }
@@ -523,6 +535,7 @@ impl InsertError {
             Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
             Self::RailsCross { .. } => "blend_rails_cross",
+            Self::MixedRounds { .. } => "blend_mixed_rounds",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::Crowded { .. } => "blend_crowded",
             Self::SplitApex { .. } => "blend_split_apex",
@@ -621,6 +634,15 @@ impl fmt::Display for InsertError {
                 "the blends of {a:?} and {b:?} leave {vertex:?} along one tangent, one convex \
                  and one concave: their rails cross before the corner, which is not built \
                  (research 80, BL35j)"
+            ),
+            Self::MixedRounds {
+                vertex,
+                edges: [a, b],
+            } => write!(
+                f,
+                "the convex and concave rounds of {a:?} and {b:?} run into each other at \
+                 {vertex:?}, where their common face narrows to zero width: the corner they \
+                 need there is not built, so neither round is made (row PT15f)"
             ),
             Self::TurnRefused { vertex, why } => write!(f, "at {vertex:?}: {why}"),
             Self::Crowded { vertex } => write!(
@@ -1304,6 +1326,26 @@ fn blend_once(
             made,
             fills,
         });
+    }
+    // the pin's Mixed corner of rounds (row PT15f, pin #22151) is refused before either
+    // pass traces, as the pin refuses it before it builds either round
+    for corner in plan.corners() {
+        let at = corner.vertex();
+        if routes
+            .iter()
+            .any(|(v, r)| *v == at && *r == CornerRoute::Built(CornerEvent::Mixed))
+            && let Some(edges) = corner::mixed_rounds(
+                body,
+                &plan,
+                asks,
+                corner,
+                tolerance.mm(),
+                &mut budget,
+                cx.stop,
+            )?
+        {
+            return Err(InsertError::MixedRounds { vertex: at, edges });
+        }
     }
     // a mixed corner (row BL11): the concave rounds first, then the convex ones on that
     // body, so each pass's corners are of one convexity; the edges kept their ids
@@ -4103,7 +4145,12 @@ impl Insert<'_> {
             return Err(trim);
         };
         if !(d <= self.reach) {
-            return Err(trim);
+            // a straight bounded edge runs on as its line (row `PT15f`)
+            return if self.extend_straight(x, k, &geom, &on, key, budget)? {
+                Ok(())
+            } else {
+                Err(trim)
+            };
         }
         // the edge's other end at the same point: the edge collapses, and the face it
         // crossed between a rail and the edge across is consumed (row BL33)
@@ -4153,6 +4200,136 @@ impl Insert<'_> {
             });
         }
         Ok(())
+    }
+
+    /// The straight bounded edge `x` (a NURBS curve proved to lie on a line,
+    /// [`crate::flat::line_of`]) re-ended at its end `k` at a new vertex at `key` that lies
+    /// on the line past the curve's domain (row `PT15f`): the pin extends the edge, so its
+    /// curve becomes the line and its pcurve on each face the uv line through the kept end
+    /// and the new one, checked on the face's surface at three inner points to the
+    /// approximation tolerance. `false` (nothing changed) where `x` is not such an edge, no
+    /// new vertex lies on its line past that end, it has more than one use on a face, or a
+    /// pcurve does not hold.
+    fn extend_straight(
+        &mut self,
+        x: EdgeId,
+        k: usize,
+        geom: &EdgeGeom,
+        on: &[FaceId],
+        key: VertexId,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let EdgeShape::Curve { curve, interval } = &geom.shape else {
+            return Ok(false);
+        };
+        if !matches!(curve, Curve::Nurbs(_)) {
+            return Ok(false);
+        }
+        let tol = self.res.approx().mm();
+        let Some((a, dir)) = crate::flat::line_of(curve, *interval, tol) else {
+            return Ok(false);
+        };
+        let len = (curve.point(interval.max()) - a).dot(dir);
+        // the new vertex on the line past end `k`, nearest the line
+        let mut found: Option<(f64, f64, VertexId, Point3)> = None;
+        for n in self.verts.iter().filter(|n| n.at == key) {
+            if !n.faces.iter().any(|f| on.contains(f)) {
+                continue;
+            }
+            let w = n.point - a;
+            let t = w.dot(dir);
+            let off = (w - dir * t).length();
+            let past = if k == 0 { t < 0.0 } else { t > len };
+            if past && off <= self.reach && found.is_none_or(|b| off < b.0) {
+                found = Some((off, t, n.id, n.point));
+            }
+        }
+        let Some((_, t, id, to)) = found else {
+            return Ok(false);
+        };
+        let (Ok(line), Some(new)) = (
+            Line::new(a, dir),
+            if k == 0 {
+                Extent1d::new(t, len)
+            } else {
+                Extent1d::new(0.0, t)
+            },
+        ) else {
+            return Ok(false);
+        };
+        // the kept end: its parameter on the old curve and on the line
+        let (kept_old, kept) = if k == 0 {
+            (interval.max(), len)
+        } else {
+            (interval.min(), 0.0)
+        };
+        let mut pcurves = Vec::with_capacity(on.len());
+        for &f in on {
+            let Some(face) = self.draft.face(f) else {
+                return Ok(false);
+            };
+            let rec = face.record();
+            let mut uses = rec
+                .loops
+                .iter()
+                .flat_map(|l| &l.uses)
+                .filter(|u| u.edge == x)
+                .map(|u| &u.geom);
+            let (Some(UseGeom::Pcurve { curve: pc, .. }), None) = (uses.next(), uses.next()) else {
+                return Ok(false);
+            };
+            let surface = rec.surface.clone();
+            let from = pc.point(kept_old);
+            let mut far = match surface.invert(to, Some(from), None, budget, self.stop) {
+                Ok(i) => i.into_foot().at,
+                Err(scx_surface::SurfaceError::Exhausted(e)) => {
+                    return Err(InsertError::Exhausted(e));
+                }
+                Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => return Ok(false),
+            };
+            let dom = surface.domain();
+            if let Some(p) = dom.u.period() {
+                far.x += p * ((from.x - far.x) / p).round();
+            }
+            if let Some(p) = dom.v.period() {
+                far.y += p * ((from.y - far.y) / p).round();
+            }
+            let rate = (far - from) * (1.0 / (t - kept));
+            let Ok(uv) = Line2::new(from - rate * kept, rate) else {
+                return Ok(false);
+            };
+            for share in [0.25, 0.5, 0.75] {
+                let at = new.min() + share * new.length();
+                if !((surface.point(uv.point(at)) - line.point(at)).length() <= tol) {
+                    return Ok(false);
+                }
+            }
+            pcurves.push((f, Curve2::Line(uv)));
+        }
+        let Some(g) = self.draft.edge_mut(x) else {
+            return Ok(false);
+        };
+        if let Some(end) = g.ends.get_mut(k) {
+            *end = id;
+        }
+        g.shape = EdgeShape::Curve {
+            curve: Curve::Line(line),
+            interval: new,
+        };
+        for (f, pc) in pcurves {
+            self.draft.edit_face(f, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == x
+                        && let UseGeom::Pcurve { curve, interval } = &mut u.geom
+                    {
+                        *curve = pc.clone();
+                        *interval = new;
+                    }
+                }
+            });
+        }
+        Ok(true)
     }
 
     /// The side edge `x` at corner `v` continued past `v` to the rail's end beyond it (row
