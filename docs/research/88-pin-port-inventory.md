@@ -5440,3 +5440,60 @@ Builder BL16-cove, branch `bl16-cove` (on main e6c4fc15). Scope: the four cove-e
 - round-slot r0-9: 271.490G -> 271.484G.
 - Refused cases the new code reaches (probe: `end_chain`, `round_cuts`, `past_end_faces` hits per case): 14755 -74k, every-block-cylinder -4k, 1207, the wider-than-a-round pair and 1080 loop-4/r4-4 +0.6k to +9k, and 18823 windows (15), 1080 loop-2, 1080 r4-2 and the two 5835 refusals +23k to +30k (at most 0.0016%). Run-to-run noise is about 1k. Refused cases the new code never reaches move -18k to +2k between the two binaries. Disabling `past_end_faces` on 5835 4-mm recovers only 4k of its +27k, so the rest is not added work on that path. Its source is Open.
 - ALL t_fillets: 5285.575G -> 5308.394G (+0.43%). The four rows that now build add 23.04G. Everything else is -0.22G.
+
+## PI-brep as built (12-02)
+
+Task PI-brep: the 2,195 `unmapped` brep rows (66,366 LOC) of `88-data/pin_fn_ledger.tsv` now have logic-level states (rule `PI-brep`). Method as PI3: pair modules, read pin doc lines, map by cluster (one rule per file and name pattern, a scratch script, not committed), then override. The ledger checker prints the same lines as before this work (15 pin functions without a row and a few `duplicate` targets that name functions the moved pin no longer has: all from other rows); the PI-brep rows add none.
+
+**What the area is.** The pin's `topology` is SMLib's use-record graph ported as arenas: `SmBrep`, `SmFace`, `SmEdge`, `SmEdgeuse`, `SmVertexuse`, `SmLoopuse`, `SmShell` with list links, marks, notification keys, caches, attributes and a UV trim curve on every edge use. scx keeps a face as one `Arc` record with its loops of uses, an edge as geometry plus an adjacency part, a Draft for writes and `Changes` for identity (01 §2). So most of the pin's code is bookkeeping that scx does not have. The logic that matters is in three places: UV trim curves (scx writes exact pcurves), topological surgery (scx merges and joins through the Draft), and creation of faces from loops of curves.
+
+**Totals for the whole brep area (2,976 fns, 71,804 LOC); no row is `unmapped` now.**
+
+| state | fns | LOC | of which PI-brep fns / LOC |
+|---|---:|---:|---:|
+| ported | 181 | 7,328 | 127 / 6,081 |
+| partial | 395 | 19,142 | 395 / 19,142 |
+| not ported | 117 | 5,019 | 117 / 5,019 |
+| replaced | 2,132 | 38,446 | 1,555 / 36,117 |
+| not needed | 82 | 1,156 | 1 / 7 |
+| duplicate | 69 | 713 | 0 / 0 |
+
+`replaced` is 53.5% of the area LOC: the use-record plumbing (`SmTopology` base, list links, notifications, attributes, caches, rollback and write stamps, spatial tree upkeep, gap caches, `SmPolyBrep`, `SmBrepConstructor`). `partial` is 26.7% and is the verify-first bucket; `not-ported` is 7%.
+
+Where the 19.1k `partial` LOC sits: `brep/p9.rs` 2,163 and `brep/p5.rs`/`p9.rs` single-edit entries (PT308), `face/p2.rs` 1,702 and `face/p4.rs` 1,602 (curve classification against a face, seam tests, both done in scx by imprint and the seam hull), `face/p1.rs` 1,456 (seam moves), `brep/p3.rs` 1,357 (delete face, orientation), `edgeuse/p3.rs` 774 (UV trim upkeep), `local_operation.rs` 1,387.
+
+**Ported (127 fns, 6,081 LOC) and the ported targets.** Stage-level targets, as in PI3: `scx_brep::pcurve::Draft::write_pcurves` and its fitting and projecting writers (`CreateUVTrimCurve`, the plain-record pcurve routine), `scx_brep::draft::transform::Draft::transform` (mirror), `scx_local::dome::dome`, `scx_boolean::faceface::face_face` (`SmFace::Intersect`), `scx_check::gaps::edge_gaps` (edge and loop-end gaps), `scx_brep::check::radial::order`, `scx_brep::draft::reverse::Draft::reverse_sheet`, `scx_bodyq::project::project_curve_onto_body`.
+
+**Rate.** About 1.7 h from the first read to the last commit for 66.4k LOC: about 39k LOC per hour, 3.4 times PI3's boolean rate, because the area is mostly plumbing that one file-level rule decides. Reading cost went to 40 pin file headers, the docs of the 650 functions of 20 LOC or more (a script printing them), and the scx pcurve, transform, seam, orient, extend, remove, project, build, check and stitch module docs.
+
+**Precision (sample, MEASURED by reading the pin doc line and the target's module doc).** Two samples of 24 random PI-brep rows each, seeds 7 (all sizes) and 11 (8 LOC and above):
+
+- Sample 1: 21 sound, 3 wrong, all fixed after the sample: `set_face_tolerance` was mapped to `Draft::transform` (it is the accuracy setter: `replaced`), `get_loop_crossings` was `ported` to rays (it is a curve classification step: `partial`), `required_subdivision_iso_line` was `partial` for projection (an error helper: `replaced`).
+- Sample 2 (drawn after those fixes): 22 sound, 2 wrong, fixed: vertex `set_tolerance` was mapped to `join_edges`, and `pcurve::point_of` to the geometry check (a NURBS evaluation helper: `replaced`).
+- Together 43 of 48 sound before fixes (90%). The errors were rules too wide for a name pattern (a setter caught by a topological-vertex rule), so plan on 90% for `replaced` and `partial` rows. Both samples came from the full area, so the 5 fixes cover the rule, not only the row.
+
+Basis: 363 rows (13.5k LOC) are MEASURED (both sides read: mirror, dome, extend, vertex fans, primitive outward, local operation, `eval/pcurve.rs`, the stitch rows, the build rows); the rest are JUDGED by cluster. Nothing was run.
+
+**Not ported: new PT rows (PT300 to PT311).** The IDs were grepped across `docs/` and are unused. Absence in scx was grepped for each concept (fans, `.smb`, `to_nurbs`, loop ordering, lamina mate, self-intersection merge, single-edge edits). Ranked by pin LOC times pin tests under the same pin paths (81 inventory, an upper bound: some paths are whole files), plus measured corpus rows where a count file names the cause. No count file names the cause of any other row, so most of the product is 0; that does not mean the behaviour is unused.
+
+| rank | row | what | pin LOC | pin tests (corpus rows) | LOC x cases |
+|---:|---|---|---:|---:|---:|
+| 1 | PT302 | `.smb` database read and write | 2,906 | 38 (+16 defeature replay rows) | 156,924 |
+| 2 | PT303 | LocalOperation beyond analytic faces | 1,387 | 69 | 95,703 |
+| 3 | PT308 | single-edit entries: edge across a face, split an edge with a curve, loop redistribution | 1,992 | 43 | 85,656 |
+| 4 | PT301 | trim a surface with loose curves: loop ordering, outer or inner, uv gaps | 2,028 | 31 | 62,868 |
+| 5 | PT311 | DeleteFace on solids with region regrouping | 929 | 32 | 29,728 |
+| 6 | PT304 | orient and nest shells for any face kind (ray votes) | 2,690 | 7 | 18,830 |
+| 7 | PT310 | ProjectAndTrim remainder | 501 | 16 | 8,016 |
+| 8 | PT309 | extend a plane trim through a point | 503 | 11 | 5,533 |
+| 9 | PT306 | lamina edge mate | 413 | 3 | 1,239 |
+| 10 | PT305 | whole-body TurnToNurbs | 267 | 2 | 534 |
+| 11-12 | PT300, PT307 | vertex fans; self-intersection curve merge | 169; 116 | 0 | 0 |
+
+Reading the ranking: PT302 is mostly a test-fixture reader (the 16 measured rows are `defeature_replay` inputs that are `.smb` files; no app use was found), so its rank is the corpus, not the product. PT304 is the one that can change results: scx classifies a cavity by point for analytic faces only (stitch ST3), so a NURBS body with an inner shell is refused or unoriented where the pin votes with rays.
+
+**Open.**
+
+- The `partial` rows (395 fns, 19.1k LOC) are leads: 1,050 of those LOC are rows where scx is built but not run on the pin's cases (`local_operation`, seam moves, curve classification). A truth test per pin branch is the next level, as for boolean.
+- A decision for the owner: `replaced` rows for UV trim cover and raise (the `#18166` family, about 1.5k LOC in `edgeuse/p3.rs`) rest on scx carrying an accuracy per use from the pcurve certificate; no test compares the two.
+- Not touched: ops-layer callers of these functions (`Witnesses` and the rest stay with the ops mapper).
