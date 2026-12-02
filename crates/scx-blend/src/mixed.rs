@@ -28,17 +28,23 @@
 //! **What this step proves.** The vertices are exact up to the closed forms' rounding, and
 //! the corner has room: `X` lies strictly inside both rails' runs and off `V`, `A` and `B`
 //! off the seam (`A ≠ P`, `B ≠ Q`), `P` and `Q` on opposite sides of `V`. That is the third
-//! part of the corner's certificate ("room for the trimmed blends"). The corner's faces (the
-//! pin's Coons patches `L` and `U`) and their hull and G1 certificates are the row's next
-//! steps; until they land the corner stays refused as `blend_rails_cross`.
+//! part of the corner's certificate ("room for the trimmed blends").
+//!
+//! **The faces (row `BL65`; research 80 "`BL65` as built").** For two chamfers [`corner`]
+//! builds the pin's two Coons patches, `L` over `X, A, P, V` and `U` over `X, V, Q, B`,
+//! split along the line `X`-`V` in `T`, trims each blend's rails back to `X` and to `A` or
+//! `B`, and ends each blend at its rib there. The patches' interior hull bound is not proved,
+//! so the ribs are Sampled ([`Owed::MixedCorner`]), parity first. Rounds stay refused as
+//! `blend_rails_cross` ([`MixedError`]): their patches need G1 to the blends.
 
 use core::fmt;
 use std::sync::Arc;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::{Curve, Inversion, Line};
-use scx_make::PatchSide;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::{Curve, Curve2, Inversion, Line};
+use scx_make::{PatchError, PatchSide, coons_chamfer};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -50,10 +56,14 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::blend::Section;
-use scx_surface::{Closed, Cylinder, Plane, Surface};
+use scx_surface::certificate::SpanBound;
+use scx_surface::{
+    Closed, Cylinder, PcurveAim, PcurveFit, PcurveFitError, Plane, Surface, fit_pcurve, pcurve_of,
+};
 
+use crate::corner::{Contact, CornerError, CornerFace, Seam, SidesFrom, ends_at, face_at};
 use crate::plan::Bend;
-use crate::{CornerKind, Plan};
+use crate::{BlendFace, CornerKind, FaceEnd, FaceRail, Plan, Rib};
 
 /// One of the Mixed corner's vertices, as the module docs name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -807,4 +817,259 @@ fn inflection(
     let conic = NurbsCurve::new(knots, pts, Some(vec![1.0, w, 1.0])).map_err(|_| miss)?;
     let over = Extent1d::new(0.0, 1.0).ok_or(miss)?;
     Ok(PatchSide::new(Curve::Nurbs(Arc::new(conic)), over))
+}
+
+/// The Mixed corner's faces (row `BL65`, [`corner`]) and the vertices its contacts end at
+/// that no rail ends at.
+pub(crate) struct Solved {
+    /// `L` beside `B1`, then `U` beside `B2`.
+    pub(crate) faces: Vec<CornerFace>,
+    /// `P` on `F1` and `F2`, `V` on `T`, `Q` on `F2`: made before the faces' edges, so the
+    /// seam re-ends at `P` and the contacts find their ends.
+    pub(crate) points: Vec<(Point3, Vec<FaceId>)>,
+}
+
+/// Solves the chamfered Mixed corner at `v` (row `BL65`, research 80 "`BL65` as built"): the
+/// pin's `blend::blend_corner::mixed` (`create_mixed_patches`), ported Sampled
+/// ([`Owed::MixedCorner`]).
+///
+/// The corner's seven edges are [`mixed_edges`]' closed forms; its faces `L` (`X–A–P–V`) and
+/// `U` (`X–V–Q–B`) are the Coons patches on them ([`scx_make::coons`]), split along the
+/// inflection `X–V` in `T`. `B1` is trimmed to `X` on `T` and `A` on `F1` and ends on `X–A`
+/// (slot 0, on `L`); `B2` to `X` and `B` and ends on `X–B` (slot 1, on `U`); `X–V` is the
+/// seam between the faces (slot 2). `L` meets `F1` on `A–P` and `F2` on `P–V` (the seam's
+/// line, where `F1` and `F2` touch); `U` meets `F2` on `V–Q` and `Q–B`. `T` keeps no gap: its
+/// two rails end at `X`.
+///
+/// Work: [`mixed_edges`]; two Coons patches with their side certificates; four rail
+/// trims and their closed-form pcurves; the corner's eleven pcurves on the patches, each
+/// fitted and certified where it has no closed form.
+///
+/// # Errors
+///
+/// [`CornerError::Mixed`] for [`mixed_edges`]' causes (a round's corner among them);
+/// [`CornerError::Patch`] where a patch or a pcurve on one is not made within `tolerance`;
+/// [`CornerError::Faces`] where the blends' face ends are not the corner's two;
+/// [`CornerError::Trim`] where a rail does not reach its new end;
+/// [`CornerError::Pcurve`] for a rail's or a contact's pcurve on an analytic face;
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn corner(
+    body: &Brep,
+    plan: &Plan,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    tolerance: Length,
+    res: Resolution,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Solved, CornerError> {
+    let tol = tolerance.mm();
+    let e = mixed_edges(body, plan, v, tolerance).map_err(CornerError::Mixed)?;
+    let m = e.corner;
+    // the two patches, the pin's chamfer patches (`coons_chamfer`: L kept on X's side of
+    // the wall F1), each side within the zone of its curve
+    let mut patch = |sides: &[PatchSide; 4]| -> Result<(Surface, f64), CornerError> {
+        let made =
+            coons_chamfer(sides, tolerance, &doc, budget, stop).map_err(|cause| match cause {
+                PatchError::Exhausted(x) => CornerError::Exhausted(x),
+                PatchError::Stopped => CornerError::Stopped,
+                _ => CornerError::Patch,
+            })?;
+        let mut bound = 0.0_f64;
+        for side in &made.faces.sides {
+            match side {
+                SpanBound::Bounded(b) => bound = bound.max(b.mm()),
+                SpanBound::Unbounded => return Err(CornerError::Patch),
+            }
+        }
+        let face = made.body.face(made.faces.face).ok_or(CornerError::Patch)?;
+        Ok((face.surface().clone(), bound))
+    };
+    let (lower, b_lower) = patch(&e.lower())?;
+    let (upper, b_upper) = patch(&e.upper())?;
+    let mut fitted = b_lower.max(b_upper);
+    // the blends' face ends at the corner: B1's, then B2's
+    let at = ends_at(all, v);
+    let mut ends = [None, None];
+    for &x in &at {
+        let edge = face_at(all, x)?.edge;
+        if let Some(k) = m.blends.iter().position(|&b| b == edge)
+            && let Some(slot) = ends.get_mut(k)
+        {
+            if slot.is_some() {
+                return Err(CornerError::Faces);
+            }
+            *slot = Some(x);
+        }
+    }
+    let ([Some(x1), Some(x2)], 2) = (ends, at.len()) else {
+        return Err(CornerError::Faces);
+    };
+    // each blend's rails trimmed: on T to X, on its wall to A (B1) or B (B2)
+    for (x, wall, end) in [(x1, m.walls[0], m.a), (x2, m.walls[1], m.b)] {
+        let f = face_at(all, x)?;
+        let (surface, edge) = (f.surface.clone(), f.edge);
+        for rail in &mut f.rails {
+            let to = if rail.face == m.top {
+                m.x
+            } else if rail.face == wall {
+                end
+            } else {
+                return Err(CornerError::Faces);
+            };
+            trim_to(body, &surface, rail, x.2, to, res, tol, edge)?;
+        }
+    }
+    let mut on = |curve: &Curve, over: Extent1d, s: &Surface| -> Result<Curve2, CornerError> {
+        match fit_pcurve(curve, s, over, PcurveAim::within(tol), res, budget, stop) {
+            Ok(PcurveFit::Exact(pc)) => Ok(pc),
+            Ok(PcurveFit::Fitted(f)) => {
+                fitted = fitted.max(f.bound);
+                Ok(Curve2::Nurbs(f.pcurve))
+            }
+            Err(PcurveFitError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+            Err(PcurveFitError::Stopped) => Err(CornerError::Stopped),
+            Err(_) => Err(CornerError::Patch),
+        }
+    };
+    // each blend's rib, its pcurves on the blend and on its patch
+    let mut ribs = Vec::with_capacity(2);
+    for (slot, (x, side, s)) in [(x1, &e.trims[0], &lower), (x2, &e.trims[1], &upper)]
+        .into_iter()
+        .enumerate()
+    {
+        let blend = face_at(all, x)?.surface.clone();
+        let on_blend = on(&side.curve, side.interval, &blend)?;
+        let on_corner = on(&side.curve, side.interval, s)?;
+        ribs.push((x, slot, side, on_blend, on_corner));
+    }
+    // the seam X–V on both patches
+    let inflection = &e.inflection;
+    let seam_l = on(&inflection.curve, inflection.interval, &lower)?;
+    let seam_u = on(&inflection.curve, inflection.interval, &upper)?;
+    // the contacts: L on F1 (A–P) and F2 (P–V), U on F2 (V–Q, Q–B)
+    let [f1, f2] = m.walls;
+    let mut contact = |side: &PatchSide, face: FaceId, s: &Surface| {
+        let support = body.face(face).ok_or(CornerError::Faces)?.surface();
+        let on_face =
+            pcurve_of(&side.curve, support, side.interval, res).map_err(CornerError::Pcurve)?;
+        Ok::<_, CornerError>(Contact {
+            face,
+            curve: side.curve.clone(),
+            over: side.interval,
+            on_corner: on(&side.curve, side.interval, s)?,
+            on_face,
+        })
+    };
+    let lower_contacts = vec![
+        contact(&e.walls[0], f1, &lower)?,
+        contact(&e.seam[0], f2, &lower)?,
+    ];
+    let upper_contacts = vec![
+        contact(&e.seam[1], f2, &upper)?,
+        contact(&e.walls[1], f2, &upper)?,
+    ];
+    // the record every rib of the corner carries: sampled, owed the patches' hull and G1
+    // bounds, its accuracy the largest certified side and pcurve gap
+    let acc = Accuracy::new(Length::from_mm(fitted.max(f64::EPSILON))).ok_or(CornerError::Patch)?;
+    let record = Arc::new(Recorded {
+        acc,
+        basis: Basis::Sampled {
+            owed: Owed::MixedCorner,
+        },
+    });
+    let mut corner_ribs = [Vec::with_capacity(2), Vec::with_capacity(2)];
+    for (x, slot, side, on_blend, on_corner) in ribs {
+        let f = face_at(all, x)?;
+        if let Some(end) = f.ends.get_mut(x.2) {
+            *end = FaceEnd::Rounded {
+                vertex: v,
+                slot,
+                rib: Rib {
+                    curve: side.curve.clone(),
+                    over: side.interval,
+                    on_blend,
+                    on_face: None,
+                    sampled: Some(Arc::clone(&record)),
+                },
+            };
+        }
+        if let Some(r) = corner_ribs.get_mut(slot) {
+            r.push((slot, on_corner));
+        }
+    }
+    let [mut ribs_l, mut ribs_u] = corner_ribs;
+    ribs_l.push((2, seam_l));
+    ribs_u.push((2, seam_u));
+    let faces = vec![
+        CornerFace {
+            vertex: v,
+            surface: lower,
+            ribs: ribs_l,
+            like: x1,
+            sides: SidesFrom::Rib,
+            contacts: lower_contacts,
+            seams: vec![Seam {
+                slot: 2,
+                curve: inflection.curve.clone(),
+                over: inflection.interval,
+            }],
+        },
+        CornerFace {
+            vertex: v,
+            surface: upper,
+            ribs: ribs_u,
+            like: x2,
+            sides: SidesFrom::Rib,
+            contacts: upper_contacts,
+            seams: Vec::new(),
+        },
+    ];
+    Ok(Solved {
+        faces,
+        points: vec![(m.p, vec![f1, f2]), (m.v, vec![m.top]), (m.q, vec![f2])],
+    })
+}
+
+/// Moves end `k` of `rail` to its point nearest `p` (on it within `tol`), and rebuilds its
+/// closed-form pcurves on the blend's `surface` and its support there.
+#[allow(clippy::too_many_arguments)]
+fn trim_to(
+    body: &Brep,
+    surface: &Surface,
+    rail: &mut FaceRail,
+    k: usize,
+    p: Point3,
+    res: Resolution,
+    tol: f64,
+    edge: EdgeId,
+) -> Result<(), CornerError> {
+    let bad = CornerError::Trim { edge };
+    let foot = *rail.curve.invert(p, None).map_err(|_| bad)?.foot();
+    if foot.distance.is_nan() || foot.distance > tol {
+        return Err(bad);
+    }
+    let old = if k == 0 {
+        rail.over.min()
+    } else {
+        rail.over.max()
+    };
+    let mut t = foot.at;
+    if let Some(period) = rail.curve.domain().period() {
+        t += period * ((old - t) / period).round();
+    }
+    let over = if k == 0 {
+        Extent1d::new(t, rail.over.max())
+    } else {
+        Extent1d::new(rail.over.min(), t)
+    }
+    .filter(|x| x.length() > 0.0)
+    .ok_or(bad)?;
+    let support = body.face(rail.face).ok_or(bad)?.surface();
+    rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
+    rail.on_support = pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+    rail.over = over;
+    Ok(())
 }

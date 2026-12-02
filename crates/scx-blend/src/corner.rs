@@ -71,6 +71,7 @@ use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{PcurveError, Plane, Sphere, Surface, SurfaceError, pcurve_of};
 
+use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
@@ -2117,6 +2118,11 @@ pub enum CornerError {
         /// The bound, in mm.
         bound: f64,
     },
+    /// A Mixed corner (row `BL65`, [`CornerRoute::RailsCross`]) has no closed-form edges.
+    Mixed(MixedError),
+    /// A Mixed corner's Coons patch, or a pcurve fitted on it, is not made within the
+    /// resolution (row `BL65`).
+    Patch,
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The stop was set.
@@ -2145,6 +2151,8 @@ impl fmt::Display for CornerError {
                 f,
                 "the mitre of two rounds is fitted only within {bound:e} mm"
             ),
+            Self::Mixed(c) => write!(f, "the Mixed corner has no closed-form edges: {c}"),
+            Self::Patch => write!(f, "the Mixed corner's patch or a pcurve on it is not made"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
         }
@@ -2202,7 +2210,7 @@ pub(crate) struct Contact {
 pub(crate) type At = (usize, usize, usize);
 
 /// The face ends at vertex `v`, in chain and run order.
-fn ends_at(all: &[Vec<BlendFace>], v: VertexId) -> Vec<At> {
+pub(crate) fn ends_at(all: &[Vec<BlendFace>], v: VertexId) -> Vec<At> {
     let mut out = Vec::new();
     for (c, faces) in all.iter().enumerate() {
         for (r, f) in faces.iter().enumerate() {
@@ -2216,7 +2224,7 @@ fn ends_at(all: &[Vec<BlendFace>], v: VertexId) -> Vec<At> {
     out
 }
 
-fn face_at(all: &mut [Vec<BlendFace>], at: At) -> Result<&mut BlendFace, CornerError> {
+pub(crate) fn face_at(all: &mut [Vec<BlendFace>], at: At) -> Result<&mut BlendFace, CornerError> {
     all.get_mut(at.0)
         .and_then(|f| f.get_mut(at.1))
         .ok_or(CornerError::Faces)
