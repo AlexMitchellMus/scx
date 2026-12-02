@@ -54,7 +54,7 @@ pub fn tessellate(
 /// # Errors
 ///
 /// [`TessRefusal::NoFace`] for an id that is not a live face; [`TessUnsupported::FaceKind`]
-/// for a listed NURBS or procedural face with no bound (no net over it, an angle bound asked,
+/// for a listed NURBS or procedural face with no bound (no net over it, under an angle bound a C0 knot line or a pole,
 /// or second partials that cannot be enclosed); [`TessRefusal::FaceTooFine`] when a curved face would need more
 /// points than a mesh indexes; [`TessDefect::Crossing`] when two of a face's polyline
 /// segments cross (two edges closer than their chords allow); [`TessDefect::Duplicate`]

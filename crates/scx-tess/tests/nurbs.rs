@@ -4,8 +4,9 @@
 //! `knot_spans`), meshes at every chord into a mesh the T13 oracle passes (closed, manifold,
 //! outward, unfolded); every vertex of the NURBS face lies on its surface at the vertex's own
 //! `uv`; its stated bound is within the chord; the enclosed volume is within chord times area
-//! of the exact volume; the same body twice is the same mesh; and an angle bound, which the
-//! NURBS path does not hold, is refused by name.
+//! of the exact volume; the same body twice is the same mesh; and under an angle bound the
+//! surface's normal turns at most the angle along every side of the face's triangles (of a
+//! C1 top; a top creased along a C0 knot line is refused by name).
 
 #![allow(
     missing_docs,
@@ -46,6 +47,11 @@ fn greville(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
 
 /// The seed-0 block with its top face bumped, and the top face's id.
 fn bumped() -> (Brep, FaceId) {
+    bumped_with(&V, &CV)
+}
+
+/// [`bumped`] over the `v` knots `v` with the bump's `v` profile `cv`.
+fn bumped_with(v_knots: &[f64], cv: &[f64]) -> (Brep, FaceId) {
     let doc = Document::default();
     let found = generate(Kind::Block, 0, 1).unwrap().draft;
     let found = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
@@ -69,17 +75,17 @@ fn bumped() -> (Brep, FaceId) {
         .unwrap()
         .into();
     let xu = greville(&U, uv.x_min(), uv.x_max());
-    let xv = greville(&V, uv.y_min(), uv.y_max());
+    let xv = greville(v_knots, uv.y_min(), uv.y_max());
     let mut pts = Vec::new();
     for (i, &u) in xu.iter().enumerate() {
         for (j, &v) in xv.iter().enumerate() {
-            let p = at(u, v) + n * (H * CU[i] * CV[j]);
+            let p = at(u, v) + n * (H * CU[i] * cv[j]);
             pts.push([p.x, p.y, p.z]);
         }
     }
     let scale = |k: &[f64], lo: f64, hi: f64| k.iter().map(|t| lo + t * (hi - lo)).collect();
     let ku = KnotVector::new(2, scale(&U, uv.x_min(), uv.x_max())).unwrap();
-    let kv = KnotVector::new(2, scale(&V, uv.y_min(), uv.y_max())).unwrap();
+    let kv = KnotVector::new(2, scale(v_knots, uv.y_min(), uv.y_max())).unwrap();
     let net = Net::new(xu.len(), xv.len(), pts).unwrap();
     rec.surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
     (d.finish(&doc).map_err(|u| u.cause).unwrap().0, id)
@@ -149,8 +155,19 @@ fn the_same_nurbs_body_gives_the_same_mesh() {
     assert_eq!(a, b);
 }
 
+/// The angle between two unit normals, in radians.
+fn turn(a: Vec3, b: Vec3) -> f64 {
+    let c = a.normalized().unwrap().as_vec();
+    let d = b.normalized().unwrap().as_vec();
+    2.0 * scx_num::fmath::asin((c - d).length() * 0.5)
+}
+
+/// [`bumped`] with a simple `v` knot: C1 everywhere.
+const V1: [f64; 7] = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+const CV1: [f64; 4] = [0.0, 1.0, 0.8, 0.0];
+
 #[test]
-fn an_angle_bound_on_a_nurbs_face_is_refused() {
+fn an_angle_bound_on_a_creased_nurbs_face_is_refused() {
     let (body, top) = bumped();
     let s = spec(0.01).with_angle(0.2).unwrap();
     match mesh_of(&body, &s) {
@@ -158,5 +175,68 @@ fn an_angle_bound_on_a_nurbs_face_is_refused() {
             assert_eq!(face, top);
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_angle_bound_holds_on_a_nurbs_face() {
+    let (body, top) = bumped_with(&V1, &CV1);
+    let doc = Document::default();
+    let face = body.face(top).unwrap();
+    let surface = face.surface();
+    // The top's `uv` is its plane's: a vertex's `uv` is its offset along the plane's axes.
+    let found = generate(Kind::Block, 0, 1).unwrap().draft;
+    let flat = found.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let plane = flat.face(top).unwrap().surface().clone();
+    let at = |u: f64, v: f64| plane.point(Point2::new(u, v));
+    let p0 = at(0.0, 0.0);
+    let (ex, ey) = (at(1.0, 0.0) - p0, at(0.0, 1.0) - p0);
+    let uv_of = |p: scx_num::vector3d::Point3| {
+        let d = p - p0;
+        Point2::new(d.dot(ex) / ex.dot(ex), d.dot(ey) / ey.dot(ey))
+    };
+    let unbounded = mesh_of(&body, &spec(0.01)).unwrap();
+    for a in [0.3, 0.1] {
+        let mesh = mesh_of(&body, &spec(0.01).with_angle(a).unwrap()).unwrap();
+        let m = oracle::Mesh {
+            vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+            triangles: mesh.triangles.clone(),
+        };
+        let v = oracle::violations(&m, oracle::Limits::default());
+        assert!(v.is_empty(), "angle {a}: {v:?}");
+        for (f, b) in &mesh.chord_bound {
+            assert!(b.mm() <= 0.01 * (1.0 + 1e-9), "angle {a}: {f} bound {b:?}");
+        }
+        let mut worst = 0.0_f64;
+        for (k, t) in mesh.triangles.iter().enumerate() {
+            if mesh.face_of[k] != top {
+                continue;
+            }
+            // Along each side the surface's normal turns at most `a`: its corners' normals,
+            // and the normal at points along the side against both ends.
+            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                let (p, q) = (mesh.positions[t[i] as usize], mesh.positions[t[j] as usize]);
+                let (np, nq) = (mesh.normals[k][i], mesh.normals[k][j]);
+                worst = worst.max(turn(np, nq));
+                let (up, uq) = (uv_of(p), uv_of(q));
+                for s in 1..8 {
+                    let f = f64::from(s) / 8.0;
+                    let uv = Point2::new(up.x + (uq.x - up.x) * f, up.y + (uq.y - up.y) * f);
+                    let n: Vec3 = surface
+                        .normal(uv, [scx_nurbs::Approach::Above; 2])
+                        .unwrap()
+                        .as_vec();
+                    let n = if n.dot(np) < 0.0 { -n } else { n };
+                    worst = worst.max(turn(n, np)).max(turn(n, nq));
+                }
+            }
+        }
+        assert!(worst <= a * (1.0 + 1e-9), "angle {a}: a side turns {worst}");
+        let on = |m: &Mesh| m.face_of.iter().filter(|f| **f == top).count();
+        // The bound binds: at the smaller angles the face needs more triangles than the
+        // chord alone asks for.
+        if a <= 0.1 {
+            assert!(on(&mesh) > on(&unbounded), "angle {a}");
+        }
     }
 }
