@@ -1410,3 +1410,26 @@ anywhere, blend calls in `fillets/` top level); a test that starts reading more 
 list widened, and `--check` plus the tests failing on a missing file catch that.
 
 **Proof.** A fresh clone of the branch in a directory with no `sc-wt` beside it: see the hand-back for the counts.
+
+## QK17b as built (12-02)
+
+**The hang.** `scx_blend::crease::crease` cuts each round's region at its two end vertices
+(`end_cut`). When the end face at a vertex is not a plane, `end_cut` answers `NotPlane { face }`,
+and the caller read the face "as a plane" and tried again, once per face, guarded by
+`Flats::tried(face)`. `Flats::plane` records a face as read only for NURBS faces; for a cylinder
+or a cone (here the 5 mm cove and round the edge ends on) it returns `Ok(None)` without
+recording it, so `tried` stayed false and the loop asked again for ever. No budget was
+charged in the loop, so neither the budget nor the stop ever fired. Found by a gdb stack
+sample and a `perf` profile, both inside `crease`.
+
+**The fix.** After the read, a face still not `tried` was never readable as NURBS; its refusal
+stands (`RollWhy::NotPlane`, surfaced as `blend_unrolled NotPlane`, row BL16). No loop is left
+there: the retry now happens at most once per NURBS face.
+
+**Result.** Both calls end in under 0.2 s as `unsupported` (typed `NotPlane`), off `HANGS`
+(now empty). The pin builds both (volume 14428.0124, the analytic truth): porting its
+roll over a cylinder or cone end face is the open row (certification idea: the end cut
+for a curved end face is the section of the round with that face's own surface, a trace, not
+a plane). `fillets_count.txt` moves exactly those two lines. Checks: scx-blend 332 of 332,
+difftest t_fillets and t_booleans pass, fmt and clippy clean. Work added: none (one extra
+`tried` test on a path that previously never ended).
