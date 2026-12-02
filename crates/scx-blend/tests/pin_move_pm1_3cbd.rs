@@ -8,13 +8,17 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, CornerKind, InsertError, Size, blend};
+use core::f64::consts::PI;
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, CornerKind, InsertError, Size, TurnChoice, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -347,4 +351,55 @@ fn a_concave_and_two_convex_chamfers_at_a_corner_are_refused_for_bl22b() {
             ),
         }
     }
+}
+
+/// solidcore #22955 (`auto_turns_swept_at_a_notch_far_from_the_origin_pass_the_check`,
+/// SolidCraft #22795): a 100 x 200 x 1 plate with a 1 x 1 notch 0.5 deep centred on its
+/// top's `+y` edge (at `y = 100`), the top's outer loop rounded 0.2 with `Auto` turns, which
+/// sweep the two concave upright edges of the notch by horn tori 100 from the origin. The
+/// pin took the tori's axis from the side edge's line point, which can lie far along it, and
+/// tilted the torus; scx takes the balls' feet from the corner's vertex (`corner/swept.rs`),
+/// as the pin's fix does. The pin's closed form: the rounds take off the integral of
+/// `g(t) P(t)` over `0..r`, `g(t) = r - sqrt(r^2 - (r - t)^2)`, `P(t) = 601 - (12 - pi) t`
+/// (six mitred convex corners, two swept reflex ones), so
+/// `V = 19999.75 - 601 r^2 (1 - pi/4) + (12 - pi) r^3 (5/6 - pi/4)`.
+#[test]
+fn auto_turns_swept_at_a_notch_far_from_the_origin_meet_the_closed_form() {
+    let plate = block([-50.0, -100.0, 0.0], [100.0, 200.0, 1.0]);
+    let notch = block([-0.5, 99.5, 0.5], [1.0, 1.0, 0.5]);
+    let b = op(&plate, &notch, BooleanOp::Subtract);
+    let edges = [
+        [0.0, -100.0, 1.0],
+        [50.0, 0.0, 1.0],
+        [-50.0, 0.0, 1.0],
+        [-25.0, 100.0, 1.0],
+        [25.0, 100.0, 1.0],
+        [0.0, 99.5, 1.0],
+        [-0.5, 99.75, 1.0],
+        [0.5, 99.75, 1.0],
+    ]
+    .map(|p| edge_at(&b, p))
+    .to_vec();
+    let r: f64 = 0.2;
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        turn: TurnChoice::Auto,
+        ..BlendOptions::default()
+    };
+    let made = with_cx(|cx| blend_with(&b, &[ask], &opts, cx))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(class(&made), Class::Solid);
+    let want = 19_999.75 - 601.0 * r * r * (1.0 - PI / 4.0)
+        + (12.0 - PI) * fmath::powi(r, 3) * (5.0 / 6.0 - PI / 4.0);
+    assert!(
+        rel(vol(&made), want) < 1e-9,
+        "{} against {want}",
+        vol(&made)
+    );
 }
