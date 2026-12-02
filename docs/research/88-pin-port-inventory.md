@@ -4345,6 +4345,27 @@ untouched: the route is taken only past `off_section`.
 **Not in scope.** The concave pass still runs before `off_section` reads its seams. Moving the choice into `classify`
 would need the concave round's seam before the round is built; the check stays exact as it is.
 
+## PT67g'b as built (12-02)
+
+Builder PT67g'b, branch `pt67gb`: the concave N x N corner of three rounds (PT67g'a's route) is built. Five
+`box_diff_cyl` rows move from `unsupported blend_concave_nxn` to built truth, with volumes within 2e-5 relative of the
+pin (r0.1, step2 and source-file within 2e-7, r0.25 at 1.2e-6, r0.5 at 1.7e-5). r1.0 still refuses
+`BL16:_blend_unrolled_Partway`, as before. `InsertError::ConcaveNxN` is gone. No case is worse, no tolerance was
+raised, and nothing is Owed.
+
+**Roles.** `mixed::concave_nxn::corner` finds the three face ends at the vertex. K is the round whose bend is the odd
+one, and A and B are the two that share the top face T. Rail crossings cannot set the roles, because the T rails of A
+and B cross past the vertex. fa and fb are where K's rails cross A's and B's on their shared faces. ta and tb are
+their mates on the T rails. x is where the T rails' tangent lines meet.
+
+**Sides.** The sides are the rounds' own ribs (`SidesFrom::Rib`). A and B are cylinder sections. On T the side is the
+pin's `RailRailInterpolation` curve (`interpolate_endpts_and_tangents`), the parabola tb, x, ta. A straight line there
+left the twists incompatible and cost up to 1.3e-4 in volume at r0.5. The pin takes K's side as a plane section of the
+torus. Ours is a uv cubic on the torus whose end slopes make the second fundamental forms agree at fa and fb. This is
+the condition for the four corner twists to be compatible. With it, the twists agree to 1e-14 and the face is an
+exact-G1 Coons patch (`algebra::twists`, exact). No Sampled record or Owed 45 was needed. The interior is not the
+pin's, so the volumes differ at the 1e-5 level above.
+
 ## PT67f as built (12-02)
 
 Builder PT67f, branch `pt67f`: the six `box_diff_cyl` blend replay rows (PT67e) failed as a defect

@@ -444,7 +444,7 @@ fn roles(
 }
 
 /// The points of a line or circle `c` on the line through `o` along unit `d`, within `tol`.
-fn on_line(c: &Curve, o: Point3, d: Vec3, tol: f64) -> Vec<Point3> {
+pub(super) fn on_line(c: &Curve, o: Point3, d: Vec3, tol: f64) -> Vec<Point3> {
     match c {
         Curve::Line(l) => {
             let (q, w) = (l.origin(), l.direction());
