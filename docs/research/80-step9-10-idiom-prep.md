@@ -16626,3 +16626,32 @@ PM1-3c-d (Boolean, trims, coil):
 **Corpus.** The copy at the new pin takes #23259's two fillet cases (`22821-chamfer-concave-edge-ends-on-split-cove`, `22821-round-concave-edge-ends-on-split-cove`). Waiting (outside the copied shell subset, the QK17 re-sync): `shell/report-shell-drafted-box-r36-corners-r10-loop-1mm` (#23070).
 
 **Open.** PM1-3c-b, PM1-3c-c, PM1-3c-d, PM1-3c-e (measure #23028's component split and Morton order, #22972, #23021, #23162); port row #23124.
+
+## PM1-2d as built (12-02)
+
+**What.** Two parts: the `scx-local` delete bug found in PM1-2b, and PM1-3a's deferred -d fixes (STEP, revolve, drawings; 80 `PM1-3a as built`). Each fix was read in the pin and run in scx as a truth test first.
+
+- Delete's gap chain (#23071): `scx-local` `delete` chained each gap's rails about the face's own normal and ignored which side holds the material. scx faces are two-sided, so on a Boolean result a face can carry its material behind it, and a plain pocket round was refused as `Pinched`. The pin chains coedges about the outward normal. `delete::bounds` now reads each bound's use from the side out of the material (`out_reversed`, `bound_use`, `Bound::sense`) and `apply` reverses the runs of flipped faces. `deleting_a_pocket_round_inside_the_plate_extends_its_walls` now builds and is held to its closed form. `deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side` gets past the chain and is still Open: the grown walls' patch crosses the plate's side round (`PatchIntersectsFace`), which the pin heals by `heal_by_wedge`, not ported. The same fix makes the hub keyway build: `a_hub_keyway_deleted_is_refused_by_name` (main refused it `Unsupported`) is now `a_hub_keyway_deleted_gives_the_hub`, held to 4000 - 160 pi. PM1-3ac's pole skip in `bounds` filters edges only, before the senses are read, so the two agree; the dome and cone tests in `scx-offset` pass.
+- #18538 (a revolved profile whose circle comes in arcs): ported as `scx-planar` `join_circle_arcs`, which joins runs of arcs with one centre and sense whose ends meet exactly, into a whole circle when the loop closes or one arc otherwise. The pin's `join_profile_arcs` is an opt-in step before revolve, and so is this; `scx-make` revolve keeps one wall per segment. `a_circle_in_two_arcs_revolves_into_the_circles_one_wall` checks one face against the whole circle's, and the torus's volume and area to 1e-9.
+- #23109 (a rim's seam just off its fold): already right. `scx-hlr` `spans` merges cuts within the zone; `a_rim_whose_seam_is_just_off_its_fold_has_no_sub_nanometre_span`.
+- #22997 (a ring torus with no bounds read from STEP): Open. `scx-step` `seam_face` gives an unbounded torus no seams, so the body refuses `face_without_loop`. `a_ring_torus_with_no_bounds_is_its_closed_form` and `an_unbounded_inward_ring_torus_is_a_void` are ignored with that reason; the R == r refusal stays (`only_a_ring_torus_with_no_bounds_is_read_whole`).
+- #23038 (a coil wire bounded by two closed edges, no seam): Open. `a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire` (the pin generator's spline built in the test, against the wire's volume) is ignored: the closed spline surface's trims wait for the pcurve fit (`step_waits_pcurve_fit`). `band` already takes two winding loops.
+
+**Fix map.** `pin coedge orientation about the outward normal -> scx-local delete::bounds/apply (ported)`; `join_profile_arcs -> scx-planar join_circle_arcs (ported, opt-in)`; `#23109 -> scx-hlr spans (already right)`; `#22997 -> scx-step seam_face (Open)`; `#23038 -> scx-step pcurve fit (Open)`; `heal_by_wedge -> scx-local delete (Open)`.
+
+No Sampled math was added, and no new record kind.
+
+**Work counts.** Uncommitted side-channel counters over the full nextest of `scx-local` and `scx-offset`, on main and on the branch:
+
+| counter | main | branch |
+|---|---|---|
+| `delete::bounds` calls | 143 | 146 |
+| material-side lookups (`out_reversed`) | 0 | 677 |
+| faces found flipped | 0 | 34 |
+| tests passed | 452 (11 skipped) | 453 (10 skipped) |
+
+The three added `bounds` calls are the cases main refused early (the pocket inside the plate, the pocket corner, the keyway). Each lookup reads two shell sides of one face, constant work per bound; no case got slower.
+
+**Checks.** fmt, clippy `-D warnings` (`--all-targets`), nextest and `xtask lint` over `scx-local`, `scx-offset`, `scx-planar`, `scx-hlr`, `scx-make` and `scx-step`. The full `scx-difftest` was not run on this branch.
+
+**Open.** #23071's pocket corner (`heal_by_wedge`); #22997 (seams for an unbounded torus); #23038 (the closed spline's pcurve fit); callers that revolve arc profiles (the features layer) must call `join_circle_arcs` themselves.
