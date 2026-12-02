@@ -4350,3 +4350,84 @@ Free still takes the Boolean (its trim is a circular segment, not a polygon).
 **Sources.** The pin's `free.rs`/`exact.rs` (read only) for what the Boolean path does; Sutherland and
 Hodgman 1974; Ericson, *Real-Time Collision Detection* (2005), ch. 5 (segment-polygon distance).
 
+
+## IN3 as built (12-02)
+
+Row IN3 (the curve-on-surface and projection family). Per the owner's 12-02 rules the port takes
+the whole family, not only the parts that app-corpus code calls. It is a logic-level port in scx
+idiom and is truth-tested against closed forms. Six modules landed; the sketch-level spline and fit
+projection is Open.
+
+**Built.**
+- `scx_curve::plane_of` (the pin's `curve_plane`): the plane of a set of curve pieces.
+  - Method: the pin's control-hull points, then the far chord, then the largest cross.
+  - The deviation from the plane is bounded with γ factors. An overflowing bound is refused rather
+    than read as a plane.
+  - Returns `Option<PlaneOf>` with a typed `PlaneOfError`.
+- `scx_surface::geodesic_offset` (the pin's `curve::geodesic_offset`): the pin's marching and
+  fitting method. The result is `Basis::Sampled { owed: Owed::GeodesicOffset }`, because the pin's
+  stations are sampled and the bound is uncertified.
+  - New `Owed` kind and record tag `geodesic_offset` = 14 (above every tag on main at the merge).
+  - Typed `GeodesicOffsetError`.
+- `scx_surface::IsoCurve` (the pin's `iso_curve`): a surface's constant-parameter curve, with exact
+  jets.
+  - It joins `AnyCurve` as `OnSurface` with a line uv (`IsoCurve::on_surface`), not as a new arm.
+  - A NURBS iso curve is bit-identical to `NurbsSurface::iso`.
+- `scx_surface::TangentField` (the pin's `tangent_field`): the cosine-blended cross tangent taken
+  into the tangent plane, with `create`'s end checks.
+  - The derivative is the exact chain rule. The pin takes a 1e-8 forward difference.
+- `scx_curve::ProjectedCurve` and `Projection` (the pin's `projected_curve`): parallel, perspective
+  and "rotation" images, checked and made unit when they are built.
+  - Perspective derivatives are exact to any order (quotient-rule recurrence). The pin projects
+    each derivative from the already projected point, which is not the derivative (truth over pin).
+  - A point in the eye's plane has no image (`None`), where the pin divides by zero.
+- `scx_planar::sketch_projection` (the pin's `conic_projection` core): `plane_relation`,
+  `project_points`, `projection_scale`, `project_ellipse`, `line_or_point`, `coalesce_linear` and
+  `circle_plane`, using the pin's fixed sketch tolerances as named consts.
+
+**Pin function map.**
+
+| pin | scx | status |
+|---|---|---|
+| `curve_plane` (ops), `plane_of` | `scx_curve::plane_of` | ported |
+| `geodesic_offset` (whole module) | `scx_surface::geodesic_offset` | ported, Sampled |
+| `iso_curve::{new, evaluate, evaluate_point, natural_interval, knots}` | `IsoCurve::{new, jet, point, domain, knots}` | ported |
+| `iso_curve` as a curve kind | `IsoCurve::on_surface` (`AnyCurve::OnSurface`) | replaced: no arm |
+| `tangent_field::{new, create, end_tangents}` | `TangentField::{new, create}` | ported |
+| `tangent_field::{evaluate_point, field_point}` | `TangentField::value` | ported |
+| `tangent_field::{evaluate, field_evaluate}` | `TangentField::jet` | ported, exact derivative |
+| `TangentFieldCurve`, `TangentDirType`, equality, I/O | none | replaced: only `Interpolate` exists upstream; no curve kind or database in scx |
+| `projected_curve::{new, set_canonical, make_ortho_normal}` | `ProjectedCurve::new`, `Projection::{parallel, perspective, rotation}` | ported |
+| `projected_curve::{evaluate, evaluate_point}` | `ProjectedCurve::{jet, point}` | ported; perspective derivatives corrected |
+| `projected_curve` passed-along queries (interval, knots, trim, reverse, continuities) | the base curve's own (`ProjectedCurve::curve`) | replaced |
+| `projected_curve::{transform, approx_eq, copy, read_from_db}`, `OwnsCurve`, `Unknown` kind | none | Open (transform); replaced (rest) |
+| `conic_projection::{plane_relation, project_points, projection_scale, project_ellipse, line_or_point, coalesce_linear, circle_plane}` | `scx_planar::*` (same names) | ported |
+| `conic_projection::{classify_control, classify_control_at_plane, project_control_between, classify_pieces, one_arc_chain, project_arcs}` | none | Open |
+| `spline_projection` (whole module), `fit_projection` (whole module), ops `conic_projection` wrappers | none | Open |
+
+**Tests.**
+- scx-curve `plane_of` (6) and `projected` (4).
+- scx-surface `geodesic_offset` (4), `iso_curve` (3) and `tangent_field` (3).
+- scx-planar `sketch_projection` (4).
+- All are closed forms: lines, circles and their ellipses, latitudes, the cosine blend, eye rays,
+  finite differences for exact derivatives, and refusals.
+
+**Shared paths.** One shared path changed: `Owed` gained `GeodesicOffset` (`ALL` is now 15) and
+`scx-record` gained tag 14. This was checked across the workspace (counts in the hand-back) and by
+`cargo xtask sampled-ledger`. Everything else is new modules.
+
+**Against.**
+- Perspective derivatives and the tangent-field derivative now differ from the pin's values.
+  They are exact where the pin's are not.
+- Sketch projection keeps the pin's fixed tolerances in a crate that otherwise has none.
+- The pin's "rotation" projection is an orthogonal projection onto the axis's plane, not a rotation.
+  It is kept as the pin's formula and flagged.
+
+**Open.**
+- The control-spline classifier and arc chain from `conic_projection`.
+- `spline_projection` and `fit_projection`: about 1900 lines coupled to the pin's prism `PlanarSpline`
+  and `PlanarPiece`. They need `scx_planar::spline` pieces as their input.
+- `ProjectedCurve` transform.
+- Whether "rotation" should be a true rotation.
+- `TangentField` has no AnyCurve arm, because nothing in scx makes one yet (upstream makes it only
+  as a corner-blend temporary).

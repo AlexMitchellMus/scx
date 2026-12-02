@@ -250,11 +250,17 @@ pub enum Owed {
     /// straight side lies on its face's surface over its whole length (a ruling, or a
     /// plane's own line), and that the polygon's corners lie on the cap plane.
     VertexGapCap,
+    /// A curve offset along a surface by the pin's geodesics (row `IN3`, the pin's
+    /// `curve::geodesic_offset`): each station's geodesic integrated by Runge-Kutta until two
+    /// step counts settle, the ends interpolated by a cubic, and the cubic measured against
+    /// shot geodesics at its span middles only. Owed: a certified bound of each geodesic's
+    /// end (an enclosure of the integration) and of the cubic between the stations.
+    GeodesicOffset,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -269,6 +275,7 @@ impl Owed {
         Self::MatchSeam,
         Self::MixedCorner,
         Self::VertexGapCap,
+        Self::GeodesicOffset,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -289,6 +296,7 @@ impl Owed {
             Self::MatchSeam => "MatchSeam",
             Self::MixedCorner => "MixedCorner",
             Self::VertexGapCap => "VertexGapCap",
+            Self::GeodesicOffset => "GeodesicOffset",
         }
     }
 
@@ -315,6 +323,7 @@ impl Owed {
             Self::MatchSeam => "nurbs::srf_match::match_boundary",
             Self::MixedCorner => "blend::blend_corner::mixed",
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
+            Self::GeodesicOffset => "curve::geodesic_offset",
         }
     }
 }

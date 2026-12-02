@@ -52,6 +52,8 @@ mod invert;
 mod line;
 mod nurbs_invert;
 mod open_conic;
+mod plane_of;
+mod projected;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
@@ -63,6 +65,8 @@ pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
 pub use invert::{Closest, Foot, Inversion, POLISH_STEPS};
 pub use line::{Line, Line2};
 pub use open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
+pub use plane_of::{PlaneOf, PlaneOfError, plane_of};
+pub use projected::{ProjectedCurve, Projection, ProjectionError};
 
 /// `Result` with [`CurveError`].
 pub type Result<T> = core::result::Result<T, CurveError>;

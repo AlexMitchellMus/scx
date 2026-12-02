@@ -31,7 +31,10 @@
 //! - [`line_family`]: families of parallel dashed lines clipped to a polygon or circular
 //!   region with certified contacts, the geometry under a hatch pattern (research 88 PT23);
 //! - [`spline`]: sketch splines through fit points or over control points, open or closed,
-//!   as exact Bézier pieces (research 88 PT26).
+//!   as exact Bézier pieces (research 88 PT26);
+//! - [`plane_relation`], [`project_points`], [`project_ellipse`], [`coalesce_linear`] and
+//!   [`circle_plane`]: the plane-to-plane core of projecting sketch geometry onto another
+//!   sketch plane, with the pin's fixed sketch tolerances (research 86 IN3).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -58,6 +61,7 @@ mod profiles;
 mod recognition;
 mod region;
 mod segment;
+mod sketch_projection;
 pub mod spline;
 mod transform;
 mod winding;
@@ -97,6 +101,11 @@ pub use recognition::{
 pub use region::{Loop, Place, Region};
 pub use scx_num::frame::Sense;
 pub use segment::Segment;
+pub use sketch_projection::{
+    COLLAPSE, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage, SketchProjectionError,
+    circle_plane, coalesce_linear, line_or_point, plane_relation, project_ellipse, project_points,
+    projection_scale,
+};
 pub use transform::{
     chord_coordinates, scale_point, scale_value, scaled_axis, scaled_positive, transform_anchor,
     transformed_point,
