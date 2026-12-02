@@ -2866,3 +2866,71 @@ surfaces only (it could call `Surface::covers`).
 - *Tangent to freeform curves.* Spline residuals, which need the curve-operand design row from PT26b.
 
 **Sources.** In the pin: `crates/sketch/src/{solver.rs (residuals: PatternPoint, PatternRadius, OffsetDistance, PointAlong, Collinear, Concentric, LineAngle, ArcSweep, SlotOverallLength, Smooth, ArcLength, LinearDiameter; State::{along, arc_length, arc_sweep, slot_length}), model.rs (ConstraintKind, add_constraint checks for ArcSweep and PointAlong), curves.rs (point_along)}`.
+
+## PT64c as built (12-02)
+
+**Landed.** The pin's `surface::surf_of_extrusion::plane_patch` in scx's shape, and the
+one-surface growth of `scx-bodyq` onto the drop grid of PT64b.
+
+1. **An extrusion lying in a plane** (`scx-ssi/src/analytic/extruded.rs`, reached from
+   `section::section` before the analytic kinds). A procedural `Extrusion` over its extent
+   against a plane is answered in closed form when it lies in the plane: the generator's
+   distance from the plane is bounded on its own data (a line's ends; a conic's centre and
+   semi-diameters, `|n.(o - p)| + |n.a| + |n.b|`; a NURBS curve's control points of the
+   spans that meet the range, a rational one with positive weights in their hull), the
+   sweep's by `max |v| |n.E|`, and their sum with a relative rounding slack must be within
+   the pair's tolerance. This is the pin's `certify_in_plane` / `generator_in_plane`, with
+   the pair's tolerance as the bar where the pin's is the working precision (as scx's two
+   planes are), and certified, not sampled: no Owed kind was needed (record tag 35 not
+   taken).
+   - The answer is `Intersection::Coincident`: the generator range cut at its knots or
+     quarter arcs and halved until the plane uv at a quarter, the middle and three quarters
+     lies within half the tolerance of the chord (the rule of the general path's coincident
+     squares), each piece's parallelogram clipped to the plane's extent and carried back by
+     the inverse affine map, so the pieces are convex polygons in both uv, vertex for vertex.
+     Extents that do not meet are `Empty`. A pair not certified (lifted, tilted, a control
+     point off the plane, past 4096 pieces) is `General`, as before.
+   - *Not ported, by design.* The pin builds the region's boundary (`monotone_region`,
+     `slab_region`, `close_ring`, `merged_corner`, vertex merges, `push_edge`): scx's
+     boolean takes a coincident region's boundary from its lying edges (stage 4), so the
+     pieces are enough. The split-net rounding (`net_points`, `split`, `gen_eval_err`,
+     `functional_err`) is not needed: the bound reads the stored control points.
+   - *Open.* An extrusion only partly in the plane (`extended_ranges`, `past_end`,
+     `range_piece`, `roots`, `extreme`, `directrix`, the point solutions beside the
+     region): it meets the plane along curves (the directrices where it leaves) as well as
+     over a region, which `Intersection` cannot hold together. Such a pair stays General.
+   - **Ledger.** The 46 plane_patch rows: 2 ported or partial on `generator_bound`, 6
+     partial on `in_plane` / `pieces` / `section`, 12 replaced (no split net; boundary from
+     lying edges), 26 not-ported Open as above (were PT65 Open).
+   - **Counts** (the new branch logged on a scratch copy, nextest of scx-ssi and the ten
+     dependents, 1859 run, 1859 passed): before, every procedural extrusion against a plane
+     was `General` (no closed form); after, the branch is reached 8 times, all from the six
+     new unit tests (4 coincident, 1 empty, 3 general); no existing test meets an extrusion
+     lying in a plane, so no existing result changed.
+
+2. **One surface by the drop grid** (`scx_bodyq::face_covers`, used by
+   `faces_on_one_surface`). Two faces across an edge whose surfaces are not `==` and not
+   both planes were `NotOneSurface::Kind` without a test; they are now proved by
+   `Surface::covers` each way (the face's uv box dropped onto the other's surface, within
+   `Resolution::approx`), and a face is proved against its seed's surface the same way.
+   Sampled, owed `SurfaceCover` (PT64b's kind). A middle that misses is still `Kind` (a
+   cylinder and its cap); `NotOneSurface` gains `Outside` and `Undecided`. `scx-stitch`'s
+   `merge_faces` now calls the same `face_covers` (its own copy of the drop-grid mapping is
+   gone), one implementation.
+   - The test `a_cylinder_on_another_frame_is_not_proved` becomes
+     `a_cylinder_on_another_frame_is_proved_by_the_drop_grid`, on purpose: the wall on a
+     frame moved along its axis is the same cylinder in space, and is now reached (three
+     walls, not two; the six cap arcs stop it, as before).
+   - `OneSurface::sampled` names the faces reached on a drop-grid proof (Sampled, owed
+     `SurfaceCover`); the others are reached on a certified proof.
+   - **Counts** (the drop grid logged by caller on a scratch copy, nextest of scx-ssi,
+     scx-bodyq, scx-stitch and the ten dependents, 2327 run, 2327 passed): before, the 35
+     non-plane pairs `faces_on_one_surface` met were `Kind` with no test; after, 35 drop
+     grids, 30 missing at the middle (still `Kind`: the cylinder walls against their caps)
+     and 5 within (the moved wall, both ways across two edges, and once against its seed).
+     `merge_faces` ran the same 29 drop grids as before (26 apart, 3 within), its results
+     unchanged.
+
+3. **pin-ledger --check** was already clean on this branch's main (28,785 pin functions,
+   29,105 rows, all present; the `MovedTrimPair::bound_before` and `projected_residual::
+   cross` errors were fixed before it), and is clean after the rows above.

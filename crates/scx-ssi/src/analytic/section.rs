@@ -10,11 +10,11 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, Torus};
+use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
 use super::Contact::{Tangent, Transversal};
-use super::Intersection;
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, step_bounds};
+use super::{Intersection, extruded};
 
 /// A conic's semi-axis longer than this many units of its last place past the tolerance is
 /// beyond the precision of the closed form: [`Closed::General`]. `2^-50`, a few units of
@@ -74,6 +74,13 @@ pub(super) fn section(
     order: Order,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
+    if let Surface::Procedural(q) = s
+        && let Definition::Extrusion(e) = q.definition()
+        && let Some(answer) = extruded::in_plane(s, e, se, plane, pe, tol)
+    {
+        // The surface is first here; plane-first swaps it back.
+        return Closed::Solved(answer);
+    }
     let Some(part) = Part::of(s, se) else {
         return Closed::General;
     };
