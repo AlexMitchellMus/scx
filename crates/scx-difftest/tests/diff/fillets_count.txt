@@ -127,7 +127,7 @@
 3779-fillet-all-spline-spans#3 built sampled pin=built owed=RibTangentEnd
 3868-chamfer-concave-edge-adds-material#3 built truth pin=built -
 4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built -
-4101-chamfer-tapered-plug-corners#3 unsupported - pin=built BL9: blend_corner Turn
+4101-chamfer-tapered-plug-corners#3 built truth pin=built -
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 built - pin=built -
 4143-fillet-notch-rim-on-bspline-ramp#3 unsupported - pin=built BL7n: geom_rib_trace
 4174-fillet-cylinder-base-arc-ending-at-block-edge#3 built truth pin=built -
@@ -153,7 +153,7 @@
 5236-fillet-cylinder-end-with-its-own-radius#3 built truth pin=built -
 5300-fillet-tube-rim-as-wide-as-its-wall#3 built truth pin=built -
 556-fillet-edge-ending-on-curved-boss#3 built truth pin=built -
-5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 unsupported - pin=built BL9: blend_corner Turn
+5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 built truth pin=built -
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 unsupported - pin=built BL9: blend_corner Turn
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 unsupported - pin=built BL9: blend_corner Turn
 814-chamfer-hex-hole-corners#3 built truth pin=built -

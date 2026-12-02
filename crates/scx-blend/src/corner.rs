@@ -502,13 +502,14 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// Routes a corner where chords and chamfers alone meet (rows `BL15`, `BL22`). Each is a
 /// plane face between plane supports along a line edge, so the corner is a polyhedron's: two
 /// at a turn mitre on the line their planes meet in, where both rails beside the sharp edge
-/// reach it at one point ([`chord_turn_closes`]); three or more at a vertex of as many edges
+/// reach it ([`chord_turn_reaches`]: at one point, or apart, where the
+/// deeper is cut by the shallower one's side face, row `PT8`); three or more at a vertex of as many edges
 /// take the facet through their rails' crossings where those lie on one plane
 /// ([`ChamferCorner::Facet`]), or run on until their planes meet, each ending on its chain
 /// of ridges ([`ChamferCorner::Mitre`], [`apex_ends`]). On curved supports the faces are
 /// nets, and two at a turn whose side rails leave at one point ([`crate::turn::closes`])
-/// mitre on the curve the nets meet in (row `BL9n`). The rest (a turn whose rails reach the
-/// sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
+/// mitre on the curve the nets meet in (row `BL9n`). The rest (a turn on curved supports whose
+/// rails reach the sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
 /// vertex, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
 /// row `BL22b`'s, or the vertex blend's where a setback is asked.
 fn chord_corner(
@@ -544,13 +545,21 @@ fn chord_corner(
             why: SetbackWhy::AskedSetback,
             fallback: None,
         }
+    } else if corner.kind() == CornerKind::Turn
+        && corner.others().len() >= 2
+        && !law
+        && crate::free_cap::two_caps(body, plan, v).is_some()
+    {
+        // two chords or chamfers that end apart, each on its own free cap (row `BL38b`'s
+        // separate ends, for chords: row `PT8`)
+        CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
     } else if event == CornerEvent::Setback
         || law
         || corner.others().len() != sharp
         || (if curved() {
             sharp != 1 || !crate::turn::closes(body, plan, corner)
         } else {
-            sharp == 1 && !chord_turn_closes(body, plan, asks, corner)
+            sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
         })
         // a chamfer as deep as its neighbours together (the facet lies along it, or beyond),
         // or four whose crossings lie on no one plane
@@ -650,8 +659,10 @@ pub(crate) fn too_large(
 
 /// Whether two chords at a turn mitre: on each face beside the sharp edge, the chord's rail
 /// `d` back from its edge, at angle `θ` to the sharp edge, reaches it `d / sin θ` from the
-/// vertex; the mitre closes where both reach it at one point (to the body's resolution).
-fn chord_turn_closes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+/// vertex. The mitre closes where both reach it at one point; where they reach it apart,
+/// the deeper chord is cut by the shallower one's side face ([`chord_side_turn`], row
+/// `PT8`). `false` where a rail misses the sharp edge.
+fn chord_turn_reaches(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
     let v = corner.vertex();
     let ([a, b], [s]) = (corner.blended(), corner.others()) else {
         return false;
@@ -667,10 +678,7 @@ fn chord_turn_closes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corne
         let sin = ue.cross(us).length();
         (sin > 1e-9).then(|| d / sin)
     };
-    let (Some(ra), Some(rb)) = (reach(*a), reach(*b)) else {
-        return false;
-    };
-    (ra - rb).abs() <= body.resolution().approx().mm()
+    reach(*a).is_some() && reach(*b).is_some()
 }
 
 /// The points where the chords' rails at `corner` cross, one per support, where the facet
@@ -2894,11 +2902,31 @@ fn chord_mitre(
     let (Some(shared), [s0, s1]) = (shared, side.as_slice()) else {
         return Err(CornerError::Faces);
     };
-    for (p, q) in [shared, (*s0, *s1)] {
-        let gap = (p - q).length();
-        if !(gap <= reach) {
-            return Err(CornerError::Apart { gap });
-        }
+    let gap = (shared.0 - shared.1).length();
+    if !(gap <= reach) {
+        return Err(CornerError::Apart { gap });
+    }
+    // side rails that reach the sharp edge apart: the side-face turn (row PT8)
+    let side_gap = (*s0 - *s1).length();
+    if !(side_gap <= reach) {
+        let side_of = |ends: &[(FaceId, Point3); 2], other: &[(FaceId, Point3); 2]| {
+            ends.iter()
+                .position(|(f, _)| !other.iter().any(|(g, _)| g == f))
+        };
+        let (Some(ia), Some(ib)) = (side_of(&ends_a, &ends_b), side_of(&ends_b, &ends_a)) else {
+            return Err(CornerError::Faces);
+        };
+        return chord_side_turn(
+            body,
+            all,
+            v,
+            [a, b],
+            [ia, ib],
+            shared.0,
+            side_gap,
+            reach,
+            res,
+        );
     }
     let (curve, over) = segment(shared.0, *s0)?;
     for x in [a, b] {
@@ -2911,6 +2939,115 @@ fn chord_mitre(
                 rib,
             };
         }
+    }
+    Ok(())
+}
+
+/// Solves the side-face turn of two chords or chamfers at `v` whose side rails reach the
+/// sharp edge apart (row `PT8`; the pin's `FilletXSideFace` edge, the plane case of
+/// [`side_turn`]). Each face's rails are trimmed at the other's plane already, so both side
+/// ends lie on the mitre line from the shared support's crossing `crossing`; the shallower
+/// face's side end (`ia`/`ib` index each face's side rail) comes first along it. The
+/// shallower face ends on the mitre from the crossing to its side end; the deeper face's
+/// side rail runs on to the shallower one's side face (a plane), and the deeper face ends on
+/// the mitre and then the line its plane cuts that side face in, from the shallower side end
+/// to its own rail's new end ([`FaceEnd::SideCut`]). Plane meets plane in a line, so every
+/// rib is exact.
+///
+/// # Errors
+///
+/// [`CornerError::Apart`] (`gap`, the side ends' distance) where the side face is not a
+/// plane or the deeper rail misses it; [`CornerError::Shape`], [`CornerError::Trim`] and
+/// [`CornerError::Pcurve`].
+#[allow(clippy::too_many_arguments)]
+fn chord_side_turn(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    [a, b]: [At; 2],
+    [ia, ib]: [usize; 2],
+    crossing: Point3,
+    gap: f64,
+    reach: f64,
+    res: Resolution,
+) -> Result<(), CornerError> {
+    let apart = CornerError::Apart { gap };
+    let side_end =
+        |all: &mut [Vec<BlendFace>], x: At, i: usize| -> Result<(FaceId, Point3), CornerError> {
+            let f = face_at(all, x)?;
+            let rail = f.rails.get(i).ok_or(CornerError::Faces)?;
+            let t = if x.2 == 0 {
+                rail.over.min()
+            } else {
+                rail.over.max()
+            };
+            Ok((rail.face, rail.curve.point(t)))
+        };
+    let (fa, pa) = side_end(all, a, ia)?;
+    let (fb, pb) = side_end(all, b, ib)?;
+    let (deep, shallow, i_deep, face_s, adjust) =
+        if (pb - crossing).length() <= (pa - crossing).length() {
+            (a, b, ia, fb, pb)
+        } else {
+            (b, a, ib, fa, pa)
+        };
+    let side = body
+        .face(face_s)
+        .ok_or(CornerError::Faces)?
+        .surface()
+        .clone();
+    let Surface::Plane(side_plane) = &side else {
+        return Err(apart);
+    };
+    let (qs, ns) = (side_plane.frame().origin(), side_plane.frame().z().as_vec());
+    // the deeper face's side rail runs on to the shallower one's side face
+    let f = face_at(all, deep)?;
+    let (qd, nd) = plane_of(f).ok_or(CornerError::NotPlane { edge: f.edge })?;
+    let (surface, edge) = (f.surface.clone(), f.edge);
+    let rail = f.rails.get_mut(i_deep).ok_or(CornerError::Faces)?;
+    let t = rail_meets(rail, deep.2, &side).ok_or(apart)?;
+    let low = trim_rail_at(body, &surface, rail, deep.2, t, res, edge)?;
+    // the cut: the deeper plane on the side face, from the shallower side end to `low`
+    let (cut_curve, cut_over) = segment(adjust, low)?;
+    let on_blend = pcurve_of(&cut_curve, &surface, cut_over, res).map_err(CornerError::Pcurve)?;
+    let on_face = pcurve_of(&cut_curve, &side, cut_over, res).map_err(CornerError::Pcurve)?;
+    // the cut's ends on both planes: the shallower side end on the deeper plane, and the
+    // deeper rail's new end on the side face
+    for ((q, n), p) in [((qd, nd), adjust), ((qs, ns), low), ((qs, ns), adjust)] {
+        let off = n.dot(p - q).abs();
+        if !(off <= reach) {
+            return Err(CornerError::Apart { gap: off });
+        }
+    }
+    let (mitre, mitre_over) = segment(crossing, adjust)?;
+    let f = face_at(all, shallow)?;
+    let rib = rib_on(f, &mitre, mitre_over, res)?;
+    if let Some(end) = f.ends.get_mut(shallow.2) {
+        *end = FaceEnd::Rounded {
+            vertex: v,
+            slot: 0,
+            rib,
+        };
+    }
+    let f = face_at(all, deep)?;
+    let shared = rib_on(f, &mitre, mitre_over, res)?;
+    let cut = Rib {
+        curve: cut_curve,
+        over: cut_over,
+        on_blend,
+        on_face: Some(on_face),
+        sampled: None,
+    };
+    // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
+    let cut_first = i_deep == 0;
+    if let Some(end) = f.ends.get_mut(deep.2) {
+        *end = FaceEnd::SideCut {
+            vertex: v,
+            slot: 0,
+            face: face_s,
+            ribs: Box::new([shared, cut]),
+            cut_first,
+        };
     }
     Ok(())
 }
