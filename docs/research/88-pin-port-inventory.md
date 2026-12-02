@@ -485,6 +485,23 @@ Builder PT13, branch `pt13`. Scope as built: one method of the pin's, the march 
 
 **Open.** (1) Tangent node (4092, 012): the pin's crossing branches at a touch point. (2) Tangent touch and tangent along a rim (3897, 5037): the pin drops touches; scx must say so as a typed answer, not refuse. (3) The plans refusal of 4305 (a crossing at an extent corner, likely a defect of the extent test) and of curvature-three: answering them builds both rows (pin=built) and takes away the +1.8% and +1.2% they now pay. (4) Solve floors in the loops (3604, 1615) and curvature-three's branch closure in the field path. (5) The pin's drop of a coincident curve as a range (`drop_and_trim_curve_in_context` with `surface_drop_curve`, about 8k lines) for 4829: scx has closed-form drops only (`scx_surface::project::drop_curve`), so a NURBS drop is a row of its own (PT13b). (6) A pole met inside an extent (not on a seam) still ends a walk only by the step bounds; no case needs more.
 
+## PT13c findings (12-02, WIP)
+
+Builder PT13c, branch `pt13c`. Not built: no code is merged and no case moves. These are the probes at each refusal and the design they point to, for the next sitting.
+
+**Tangent node (4092, 012).** On main the node cell stalls `Unresolved` at level 20. The Hessian of `g` is proved indefinite there (g_ss about -2.3e-11, g_tt about 1.2e-10), so the cell is a proved saddle, but `split_into` stops at the rules' floor before the square's diagonal reaches half the tolerance, which a node square needs. When a proved saddle is let split past the floor (it has at most one critical point and no loop), the node group of 8 squares spans 1.049e-5 against the tolerance 1e-5, and `node_arcs` refuses it. This is research 73 section 26.2 decision 7: at a tangent node the rounding floor (about sqrt(rounding/lambda)) is wider than the coincidence. When the group is also let through, the field path answers, and the boolean then refuses `Uncertified` at (-5, 24.45, 36). The branch through the node is loose (to the intersection about 1.05e-5 against `Resolution::approx` 5e-6), and `sampled::refit` cannot certify it: its `onto` Newton is singular where the normals are parallel, and `sample_deviation` refuses at `SAMPLED_PARALLEL`. The march does not help either (it is gated off by the 5 deg guard and, without the gate, refuses `Unresolved` at the node in the survey).
+
+**Tangent touch (3897).** The stall is `Unresolved` at level 24, not a saddle. g_ss is about -2.5e-11 and g_st and g_tt are about 0, so the Hessian is degenerate along t: a tangent valley that runs out to the rim of the net side's extent (x -79.815, y about 0). `valley::piece` returns no valley there.
+
+**Tangent along a rim (5037).** The stall is `AlongRim` at level 0. The plane's NURBS partner piece lies in the plane z = 0 (every coefficient of `g` is about 0) over x -46..-44, y -25.12..-25.0. The screen finds it `within`, but `overlap()` gives no affine map onto the plane's uv (the piece is not affine there), so it falls to a band. `runs_along_the_rim` then fails, because `h` is not strictly signed on the rim, and the cell refuses `AlongRim`. This is a coincident patch, not a touch: dropping it as the pin does is right only if its faces then merge as coincident.
+
+**What answering them needs (the one design).** The pin's span test (`test_span_accuracy`, p1.rs) judges a traced span by its 3D tangent angle and the Hermite deviation, with no normal-angle test, so the pin keeps spans through a tangency that scx's sampled test refuses. One typed answer covers all three tangency classes:
+1. A tangent node or touch whose group lies within the rounding floor's span, but wider than the coincidence, is accepted as a located tangency (decision 2's wide touch, extended to nodes), carrying a named Owed tag from 35, 45 or 46 and a sampled-ledger row.
+2. `sampled::refit` takes near-tangent samples by the pin's rule (the surfaces' points within tolerance of each other and of the curve), instead of refusing parallel normals, under the same tag.
+3. A coincident rim patch (5037) needs a non-affine overlap (a sampled coincidence on the piece) before it can be dropped.
+
+Items 1 and 2 also cover tangent contact lines such as the cylinder/NURBS line of 4305 at (10, 35), z 9.5 to 10.5: the curve is within 3e-13 of both surfaces, and only the refit refuses (1.00000006e-5 against 5e-6). That row still waits on the corner settle (PT13d).
+
 ## PT20 as built (12-02)
 
 Covers PT20 (IGES export) and PT24 (IGES import), both in the new crate `scx-iges` (layer 8, after
