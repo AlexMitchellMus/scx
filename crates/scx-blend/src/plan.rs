@@ -45,7 +45,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeId, FaceId, FaceSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::units::Length;
 use scx_surface::blend::{Section, Side};
@@ -1023,6 +1024,14 @@ fn end_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CornerKind, PlanError> {
+    // A blend run on past this end into the part refuses before anything is built.
+    if let Some((vertex, fits)) = into_the_part(body, v, e, size, ctx, budget, stop)? {
+        return Err(PlanError::IntoThePart {
+            edge: e,
+            vertex,
+            fits,
+        });
+    }
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
     // past the open end), and the round meeting a tangent edge is what the end is.
@@ -1056,6 +1065,117 @@ fn end_at(
         return Ok(CornerKind::End(EndKind::RunsOut));
     }
     Ok(CornerKind::End(EndKind::OnEndFace))
+}
+
+/// How many of the edges' tolerances, on the ball, a blend run on into the part keeps
+/// short of its bound ([`into_the_part`]), as the pin's fit margin (#24528).
+const FIT_MARGIN: f64 = 1000.0;
+
+/// The pin's run on into the part (#24528), at the end `v` of convex asked edge `e`, a
+/// line between planes: a face `F` of `e` whose side runs on smoothly from `e` at `v`
+/// ([`runout::side_chain`]) to a corner `P`, not on `e`'s other face `G`, where `F`'s next
+/// edge is concave and leaves `P` deeper into `F`. The blend's contact line on `F` is `e`'s
+/// line moved its setback `s` into `F`; past `v` it runs on along `F` until it meets the
+/// side. Where the side is proved no deeper than `P` from `e`'s line
+/// ([`runout::no_deeper`], within the tolerance) and `s` reaches `P`'s depth `h`, the line
+/// misses the side and runs past `P` into the part behind the concave edge: no such blend.
+/// The largest that fits is the ask's size scaled to `h`; a setback short of `h` by less
+/// than [`FIT_MARGIN`] tolerances on the ball (`s` times its offset over its setback) is
+/// that open bound's, and names `h` less the margin. Returns `P` and that size, in mm.
+#[allow(clippy::too_many_arguments)]
+fn into_the_part(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    size: f64,
+    ctx: &Ctx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(VertexId, f64)>, PlanError> {
+    let read_err = |cause: TraceError| match cause {
+        TraceError::Exhausted(x) => PlanError::Exhausted(x),
+        TraceError::Stopped => PlanError::Stopped,
+        cause => PlanError::Read { edge: e, cause },
+    };
+    let ask = ctx.ask_of.get(&e).and_then(|&i| ctx.asks.get(i));
+    let (Some(ask), Some(Bend::Convex)) = (ask, ctx.bend_of.get(&e).copied()) else {
+        return Ok(None);
+    };
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Line(_),
+        ..
+    } = edge.shape()
+    else {
+        return Ok(None);
+    };
+    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let plane = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+    };
+    let &[f0, f1] = faces.as_slice() else {
+        return Ok(None);
+    };
+    if f0 == f1 || !plane(f0) || !plane(f1) {
+        return Ok(None);
+    }
+    let zone = body.resolution().zone().mm();
+    let tolerance = |x: EdgeId| {
+        body.edge(x)
+            .and_then(|y| y.accuracy())
+            .map_or(zone, |r| r.acc.length().mm().max(zone))
+    };
+    for (f, g) in [(f0, f1), (f1, f0)] {
+        let Some(side) = crate::runout::side_chain(body, v, e, f).map_err(read_err)? else {
+            continue;
+        };
+        let Some(corner) = body.vertex(side.corner) else {
+            continue;
+        };
+        let on_g = corner.edges().any(|x| x.fins().any(|fin| fin.face == g));
+        if on_g
+            || character(body, side.next, size, budget, stop)? != Character::Sharp(Bend::Concave)
+        {
+            continue;
+        }
+        let (_, [t0, t1]) = curve_of(body, e).map_err(read_err)?;
+        let at_v = if edge.start().id() == v { t0 } else { t1 };
+        let reading = read(body, e, at_v, budget, stop).map_err(read_err)?;
+        let Some(k) = reading.faces.iter().position(|&x| x == f) else {
+            continue;
+        };
+        let (o, m) = (reading.p, reading.into[k]);
+        let wedge = reading.into[0].dot(reading.into[1]).clamp(-1.0, 1.0).acos();
+        let Ok(at) = ask.size.at_wedge(e, reading.faces, wedge, ask.section) else {
+            continue;
+        };
+        let (s, ball) = (at.setbacks[k], at.offsets[k]);
+        let depth = (corner.point() - o).dot(m);
+        let tol = side
+            .edges
+            .iter()
+            .copied()
+            .map(tolerance)
+            .fold(tolerance(e), f64::max);
+        let margin = FIT_MARGIN * tol * s / ball;
+        if !(depth > margin && s > depth - margin) {
+            continue;
+        }
+        let deeper =
+            crate::runout::leaving(body, side.next, side.corner).is_some_and(|d| d.dot(m) > 0.0);
+        if !deeper
+            || !crate::runout::no_deeper(body, &side.edges, o, m, depth + tol, budget)
+                .map_err(read_err)?
+        {
+            continue;
+        }
+        let bound = if s >= depth { depth } else { depth - margin };
+        return Ok(Some((side.corner, ask.size.scale().mm() * bound / s)));
+    }
+    Ok(None)
 }
 
 /// Whether edge `e` is a convex sharp edge ([`character`]); a smooth one is not.
@@ -1326,7 +1446,7 @@ fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> bo
     let Some(edge) = body.edge(run.edge()) else {
         return false;
     };
-    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return false;
     };
     // past the vertex along the spine

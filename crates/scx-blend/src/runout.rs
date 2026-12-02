@@ -37,12 +37,13 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::blend::Support;
 
-use crate::{Leave, Plan, Run, TraceEnd};
+use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 
 /// The samples of the scan for the crossing's sign change.
 const SCAN: usize = 32;
@@ -885,4 +886,119 @@ pub(crate) fn clear(
         x.bounding_box()
             .is_some_and(|b| b.are_disjoint(&grown, 0.0))
     })
+}
+
+/// The most edges [`side_chain`] walks along a face's side past a blend's end.
+const SIDE_EDGES: usize = 16;
+
+/// The most pieces [`no_deeper`] splits a side edge into. A piece's enclosure narrows in
+/// proportion to its length, so a bound not met by then is not proved.
+const DEPTH_PIECES: usize = 1 << 12;
+
+/// The side of face `f` past the end `v` of a blend along its edge `e` (#24528's run on
+/// into the part): `f`'s edges running on smoothly from `e` at `v`, each from the last, in
+/// order, to the vertex `corner` where `f`'s next edge `next` turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SideChain {
+    /// The side edges, from `v` on.
+    pub(crate) edges: Vec<EdgeId>,
+    /// Where the side turns.
+    pub(crate) corner: VertexId,
+    /// `f`'s edge on from `corner`.
+    pub(crate) next: EdgeId,
+}
+
+/// [`SideChain`] of face `f` past `v` along `e`; `None` where no edge of `f` runs on from `e`
+/// at `v`, where `f` meets a vertex of the walk at other than one edge besides the one
+/// walked in on, or where the walk closes or passes [`SIDE_EDGES`] edges.
+///
+/// # Errors
+///
+/// [`TraceError`] where an edge is not read.
+pub(crate) fn side_chain(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    f: FaceId,
+) -> Result<Option<SideChain>, TraceError> {
+    // the one edge of `f` at `w` other than `x`
+    let beside = |w: VertexId, x: EdgeId| -> Option<EdgeId> {
+        let mut on_f = body.vertex(w)?.edges().map(|y| y.id()).filter(|&y| {
+            y != x
+                && body
+                    .edge(y)
+                    .is_some_and(|ey| ey.fins().any(|fin| fin.face == f))
+        });
+        let first = on_f.next()?;
+        on_f.all(|y| y == first).then_some(first)
+    };
+    let mut edges = Vec::new();
+    let (mut x, mut w) = (e, v);
+    for _ in 0..SIDE_EDGES {
+        let Some(y) = beside(w, x) else {
+            return Ok(None);
+        };
+        if !crate::chain::runs_on(body, x, y, w)? {
+            return Ok((!edges.is_empty()).then_some(SideChain {
+                edges,
+                corner: w,
+                next: y,
+            }));
+        }
+        let edge = body.edge(y).ok_or(TraceError::NoEdge { edge: y })?;
+        let (s, t) = (edge.start().id(), edge.end().id());
+        let far = if s == w { t } else { s };
+        if s == t || far == v {
+            return Ok(None);
+        }
+        edges.push(y);
+        (x, w) = (y, far);
+    }
+    Ok(None)
+}
+
+/// Whether every point of `edges` lies within `limit` of `o` along unit `m`,
+/// `(p - o) · m <= limit`, proved on enclosures of the curves' pieces
+/// ([`Curve::enclose_over`]), split in halves until each piece's bound holds; `false` where
+/// a bound is not proved within [`DEPTH_PIECES`] pieces of an edge.
+///
+/// # Errors
+///
+/// [`TraceError`] where an edge is not read; the budget's.
+pub(crate) fn no_deeper(
+    body: &Brep,
+    edges: &[EdgeId],
+    o: Point3,
+    m: Vec3,
+    limit: f64,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    // the largest of a linear function over a box, rounded up by a few ulps of its terms
+    let top = |b: Point3<Ivl>| {
+        let along = |i: Ivl, c: f64, k: f64| {
+            let (a, z) = ((i.lo - c) * k, (i.hi - c) * k);
+            a.max(z) + 4.0 * f64::EPSILON * (a.abs() + z.abs() + c.abs() * k.abs())
+        };
+        along(b.x, o.x, m.x) + along(b.y, o.y, m.y) + along(b.z, o.z, m.z)
+    };
+    for &x in edges {
+        let (curve, [a, b]) = crate::chain::curve_of(body, x)?;
+        let mut pieces = vec![(a, b)];
+        let mut split = 0;
+        while let Some((a, b)) = pieces.pop() {
+            budget.charge(1)?;
+            let bound = top(curve.enclose_over(a, b));
+            if bound <= limit {
+                continue;
+            }
+            let mid = 0.5 * (a + b);
+            split += 1;
+            if !(bound.is_finite() && a < mid && mid < b) || split >= DEPTH_PIECES {
+                return Ok(false);
+            }
+            pieces.push((a, mid));
+            pieces.push((mid, b));
+        }
+    }
+    Ok(true)
 }
