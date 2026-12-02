@@ -17252,3 +17252,45 @@ PM1-4-f (DXF, sheet metal, welds):
 **Corpus.** The copy takes the #23442 inputs (`22151`, the `report-peg`, `report-peg-step`, `report-drafted-peg` and three `report-fillet-concave-arc` cases), #18648's `1390` input, `fillets/19684` (#23429), `fillets/23648` (#23799) and four `sweeps/23057` cases (#23481).
 
 **Open.** PM1-4-b, PM1-4-c, PM1-4-d, PM1-4-f, PM1-4-e (measure), the (b) port rows. The #23442 parity port carries the eight flipped cases.
+## PF8/PF10 as built (12-02)
+
+**What.** Two `scx-local` delete closures the pin has and scx refused, each held by an existing truth test now un-ignored.
+
+- PF10, #23071 (`heal_by_wedge`): a pocket round whose sharp corner lies past the plate's rounded side. The planar closure grows the walls to the corner and runs them through the side round, so `plan` refuses `PatchIntersectsFace`. The pin then heals by the gap's wedge, and so does scx now. The new `scx-local` `wedge` module ports `gap_wedge::wedge` and `heal_by_wedge` step for step:
+  - It takes one deleted face (a plane or a cylinder) with exactly two straight edges, whose neighbours are all planes.
+  - The wedge is the neighbours' half-spaces on the side of the face's middle, plus the plane through the two straight edges on the side of the sharp corner.
+  - It confirms that the middle lies on the body and that the segment point is material for a union or air for a cut, as the pin does.
+  - It then runs `scx_boolean::boolean` with the convex polyhedron (`scx_make::polyhedron`). Each wedge face's lineage is remapped to the neighbour whose plane it lies on, in the same way as `scx_blend::crease::own`.
+
+  `delete_faces_within` tries the wedge only on `PatchIntersectsFace`, for one face and no reach. Any other shape, or a Boolean that does not answer, keeps the refusal. Cancellation stays `Stopped`. The pin also runs its local check on the Boolean's result; scx does not repeat it, since `scx_boolean` builds its result exactly under its own contract.
+
+  `deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side` holds to its Simpson closed form within 1e-6. The wedge's corners come from three-plane meets of stored planes, and ring order uses `fmath::atan2`; nothing is sampled. Two unit tests cover the wedge itself: the pin's chamfer on a block edge (6 corners, the gap exactly) and edges that are not parallel (no wedge).
+- PF8, #22985 (the slanted rim's round): the round's rail on the cylinder is cut in two by the cylinder's seam end, and its rail on the plane is one edge. `close` knew rings only as 1+1 rails, or as `chain_of` with equal rail counts and cross edges, so it refused `MixedLoops`. The pin's `RingFilletRemoval` closes each rail to one new edge, and carries the side edges (the cylinder's seam) to the new vertex. scx now does the same through the existing `ring`.
+  - The new `rail_of` takes a cycle on one neighbour loop in which no more than one vertex is met by anything off the gap. That vertex, if there is one, carries the spoke.
+  - `ring` takes the rest of each rail's bounds. It drops their uses and merges their vertices into the ring's one vertex.
+  - The rail's direction at its vertex is now read from the edge's own interval end, not by inverting the point. The inversion is unsupported on a round's spline rail, and the interval end is exact.
+  - This check runs after the 1+1 ring and `chain_of`, so their cases do not change. A coincident section with a multi-edge rail is not fused (`ring_fuse` keeps 1+1).
+
+  `a_round_on_a_slanted_rim_shells` now builds and holds to the moved construction within 1e-8. A duplicated assert in it was removed; no test was removed.
+
+**Cost.** `instructions:u` on one pinned core. Main is d67a4a6f, the branch base.
+
+| What | Main | Branch | Change |
+|---|---|---|---|
+| `scx-local` `delete` tests, without the newly run PF10 test | 1.0429e9 | 1.0395e9 | −0.3% |
+| `scx-local` `delete_reach` tests | 0.3966e9 | 0.3935e9 | −0.8% |
+| Defeature replay corpus | 4.63864e9 | 4.63930e9 | +0.014%; count file unchanged |
+| Blend replay corpus | 185.837e9 | 185.833e9 | −0.002% |
+
+No refused case gets slower beyond noise.
+
+The two built cases, against the pin's release test binaries (`solidcraft-kernel` and `solidcore-ops` unit tests, each run alone):
+
+| Case | Pin | scx | Ratio |
+|---|---|---|---|
+| PF10 | 1.036e9 | 0.169e9 | 0.16× |
+| PF8, the whole shell, two bodies built | 168.3e9 | about 208e9 | 1.24× |
+
+**Fix map.** `gap_wedge::wedge`, `heal_by_wedge` -> `scx-local` `wedge` (ported). `RingFilletRemoval` rails with seam continuation -> `scx-local` `delete::rail_of` + `ring` (ported in scx's ring).
+
+**Open.** None of these needs an Owed. The pin also tries the wedge where its planar heal's local check fails for other reasons; scx tries it only on `PatchIntersectsFace`. Other refusals that the pin would heal by the wedge have not been surveyed.

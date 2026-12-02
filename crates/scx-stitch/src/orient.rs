@@ -23,8 +23,10 @@
 //!    unit is classified ([`classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
 //!    even depth bound solids; at odd depth, cavities (a void region, its outer side a
-//!    shell of the parent's solid). Near a NURBS face this waits on step 5's ray
-//!    ([`NestingPending::Nurbs`]).
+//!    shell of the parent's solid). The ray is certified against NURBS faces (88
+//!    PT400); near a procedural face with no net within the zone it is refused
+//!    ([`NestingPending::Nurbs`]), and a box the search cannot prove is
+//!    [`NestingPending::Unclear`].
 //!
 //! The trial body is the answer when no sign is negative and nothing nests, so the common
 //! case finishes once; otherwise the stitched draft is labelled again and finished.

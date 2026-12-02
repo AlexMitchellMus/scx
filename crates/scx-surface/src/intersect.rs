@@ -75,7 +75,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Resolution;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -188,6 +188,38 @@ pub fn intersect_curve(
             .collect(),
         OnSurface::Leaves(hits) => hits,
     })
+}
+
+/// Every run where `c` over `ce` comes within `reach` of the NURBS surface `s` in `se`, as
+/// [`intersect_curve`] at the tolerance `reach` reports them (crossings, a turning run's
+/// [`Contact::Tangent`] at its least distance, an overlap's range), with the search's boxes cut
+/// down to `res`'s zone, not only to `reach`, before one is undecided: a band much wider than
+/// the resolution (a ray's aperture about a face, research 88 PT400) is decided as finely as
+/// the resolution decides a crossing.
+///
+/// # Errors
+///
+/// [`SurfaceError::NurbsIntersection`] where `s` is not a NURBS surface or `reach` is not
+/// finite and positive; otherwise as [`intersect_curve`] on a NURBS surface.
+#[allow(clippy::too_many_arguments)]
+pub fn curve_within_nurbs(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    reach: Length,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
+    let Surface::Nurbs(n) = s else {
+        return Err(SurfaceError::NurbsIntersection);
+    };
+    let tol = reach.mm();
+    if !(tol.is_finite() && tol > 0.0) {
+        return Err(SurfaceError::NurbsIntersection);
+    }
+    crate::nurbs_hits::intersect_fine(c, ce, s, n, se, tol, res.zone().mm(), budget, stop)
 }
 
 /// What [`curve_on_surface`] found of a curve stated to lie on a surface.

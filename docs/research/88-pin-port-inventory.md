@@ -5586,6 +5586,9 @@ The chord check rests on samples, so it is Sampled, with the new `Owed::ChordTou
 - *The curvature at a touch is a central difference* (h = 1e-6) of the derivative. An exact second derivative on `Segment` would remove that, but it is still covered by `ChordTouch`.
 - *Item 4 (the spline curve-operand Constraint)*: built later from the design above. Smooth with spline ends, PointAlong on curves and freeform Tangent wait on it.
 - *Fit splines in the harness* come from `scx_planar::spline`'s fit. A pin test over other spline kinds (control, NURBS) still names its piece as unsupported.
+- *Star row cost, `decompose_tests.rs::work_is_bounded_on_a_star_of_oriented_pairs` (a work-bound test of 40,000 constraints, not a corpus case): +7.2% instructions over 891fb4de, accepted.* `size_of::<Constraint>()` grew from 56 to 136 bytes; shrinking it (the directions boxed in a `PatternPointAlong` variant, branch `pt26f` on the build server, not merged) cost an API change and recovered only 1.8 points (+5.4%). The rest is spread over `solve_selected` and the 16-wide locals; no single hotspot was found (perf sampling was unreliable on the loaded host).
+- *Probe numbers* (23 old kinds, linearize plus value, instructions:u): 891fb4de 5,010.5 M; PT26d as merged 5,112.4 M (+2.0%); the boxed-variant branch 5,356.0 M (+6.9%, 4.8% worse than merged), so the boxed variant is not taken.
+- Re-measure both on a quiet host before spending more on it.
 
 **Sources.** In the pin: `crates/sketch/src/{profiles.rs (chord_crossing_from_sampling, CHORD_SIDE_SAMPLES, restore_exact, the tests a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop, a_spline_ending_on_a_spline_between_its_samples_closes_a_region, tangent_touches_of_a_chorded_curve_leave_no_slivers), solver.rs (residuals: PatternPoint directions, ArcLength, PointAlong, Smooth; State::arc_length), model.rs (add_constraint Smooth and PointAlong checks), curves.rs (point_along)}`.
 ## PI-blend as built (12-02)
@@ -6006,6 +6009,77 @@ By area, not ported: `record` 88 fns / 1,423 LOC (PT302, the `.smb` database rea
 
 **Checker.** `cargo xtask pin-ledger --check` against the ledger's pin `4b559ca428` is clean (29,681 fns, 29,710 rows, 29 stale). The ledger stays on that pin until the pin move reconciles it.
 
+## PT400 as built (12-02)
+
+Row PT400: NURBS and procedural faces in body queries. Pin: `intersect/ray_tracer.rs` (voxel grid of leaves, `Lsi3LocalSolver` local Newton) and `query/brep.rs` `first_face_hit`, `face_hits`. Upstream PRs read in their newest form and taken in: #23181 (a shallow ray through a large cylinder's side is hit at its first crossing), #22030 (`first_face_hit`: hits grouped by distance, the faces of the vertex or edge at a hit all named, the shallow-ray sweep over radii and skews), #23763 (`face_hits` refuses a reach or hit distance that is not finite, skips faces the ray passes clear of, the box grown by the planar face's tolerance), and the newer upstream change for shallow and tangent sphere rays (a ray tangent to a sphere is one hit; inset by `i`, two at `20 -/+ sqrt(i (4 - i))`; just outside, picked only within its reach).
+
+### What was found already built
+
+Point-in-body through NURBS faces was already certified: `rays::cast` meets a NURBS face through `scx_surface::intersect_curve` (`nurbs_hits`, RY2: Krawczyk boxes over the Bezier patches), an undecided box makes the ray unclean and the next of the 13 fixed directions is tried (RY3, `tests/nurbs_cast.rs`); RY1 (NURBS curve against analytic) and RY4 (NURBS edge foot) were in. So PT304's and ST3's wait ("a NURBS ray in scx-bodyq") was already met for classification; the stitch docs that said nesting waits on the ray are corrected (`scx-stitch` lib, orient, error).
+
+### What was built
+
+- **`pick` dips on NURBS and procedural faces** (`pick.rs` `free_form_dips`). A ray that does not cross a free-form face but passes within the aperture is now picked at its nearest approach, where it was refused `Unsupported::Nurbs`. The certified search runs with the reach (plus a procedural net's gap) as its tolerance and reports every run of the ray within it: a crossing, a turning run's tangent contact, an overlap's ends. Each place brackets a golden-section least of the face's foot distance (the analytic kinds' method; the offset surface is replaced by the search). The search's own place is kept where the section does worse, so a dip the search proved is never lost.
+- **A finer floor for a wide band** (`scx_surface::curve_within_nurbs`, `nurbs_hits::intersect_fine`). The box search's floor was one tolerance, so at an aperture of 0.06 a box 0.06 wide near a graze was undecided. The new entry cuts boxes and turning pieces to the body's zone while testing against the reach. `intersect_curve` is unchanged (floor = tolerance).
+- **Typed refusal** `BodyqUnsupported::RayUndecided { at }` (code `ray_undecided`) where the search cannot prove a box at a face (crossings and dips) or NURBS edge; it was reported as `Nurbs` before. A procedural face with no net within the zone stays `Nurbs`.
+- **One dip per approach** (`one_per_dip`, analytic and free-form). Two dips of a face with no rise of the foot distance between them (at their middle not above the larger by more than the zone) are one; the nearer is kept. The analytic torus graze along x at y = 0.3, z = 0.65 gave four hits (pairs 7e-5 apart, from both brackets about two near crossings of the offset); now two.
+- **Tests**: `tests/nurbs_pick.rs` (6 tests) on NURBS twins (`common::nurbs_twin`, moved from `nurbs_cast.rs`) of the cylinder, sphere, torus and block: crossings at closed forms (1e-7); turned and far frames equal to the analytic body; grazing dips at closed-form distance (1e-9); #23181/#22030 shallow chords at `1.2 - e`, e from 2e-3 to 1e-4, depths `5 -/+ sqrt(e (2.4 - e))`; shallow and tangent sphere rays: tangent, inset 1e-4 and 1e-3, and 1e-4 outside the equator; #22030 rays up a corner and an edge pick the same faces at the same depth (1e-5). `tests/pick.rs`: `a_nurbs_face_is_refused_where_only_step_5_can_answer` is replaced on purpose by `a_nurbs_face_is_picked_where_the_ray_passes_within_the_aperture` (it proved the refusal this row removes; the new one checks the closed-form distance 0.5/sqrt 2 and the foot).
+
+### Decisions (truth over pin)
+
+- **Within the resolution of a tangent the NURBS search reports one touch.** The sphere ray inset 1e-5 (= the zone) gives one tangent contact on the twin and two crossings on the analytic sphere; the newer upstream sphere-ray change keeps two at 1e-7. Both are within the zone; scx's reading rule (a turning run is one contact) is kept. The depth of a tangent contact is placed within `sqrt(2 r zone)` of the tangent point (4e-3 for r = 1.3), not at it.
+- **A face lying along the ray starts within the zone of its edge.** On the twin block, the side faces along a ray up a corner start 4e-6 before the bottom's depth (the overlap run's end), so the tie order by id differs from the analytic block. The pin's #22030 groups hits by distance before ranking; scx keeps strict (depth, id) order. Grouping is an open choice, not built.
+- **Coincidence picks at aperture 0** are unchanged: a ray 2e-5 outside a sphere of radius 1.3 is picked at aperture 0 on both the analytic and NURBS bodies (scx's reach adds the coincidence); the newer upstream sphere-ray change gives none at 2e-5 for radius 2. Not changed here (analytic behaviour, not this row's).
+
+### Counts and checks
+
+instructions:u, best of 3, single-threaded test binaries, server build of main `d67a4a6f` against the branch: `pick` analytic tests (`--skip nurbs`) 262,232,057 to 262,237,942 (+0.002%); `classify` +0.006%; `classify_walls` +0.008%; `comb_pick` 1,851,475 to 1,854,525 (+0.165%); `pick_at` +0.001%; `nurbs_cast` +0.000%; scx-boolean `nurbs` 148.10G (+0.000%). `pick` has no callers outside scx-bodyq, `cast` and `intersect_curve` are untouched, so boolean corpus rays are unchanged. Nothing is Sampled: no Owed.
+
+### Open
+
+- **PT400b** (new row, 37 fns, 1,248 LOC): the tangent and G2 proofs over a NURBS net and its pcurves (`tangent_edge.rs` Use, margins, knot cells). `along.rs` `Field::of` has no NURBS field, so `tangent_all_along` still refuses a NURBS face.
+- **Grazes along a knot line.** A ray 0.05 over the NURBS torus's tube top (a knot line in v, and in the seam plane y = 0 also the patches' shared u edge) is `RayUndecided` at an aperture of 0.06: the box search does not prove the boxes whose feet lie on a patch edge. The test accepts the analytic answer or that refusal. Proving foot boxes across a patch edge (both patches' feet at once) is the fix.
+- Hit grouping by distance (#22030) and the coincidence at aperture 0 (newer upstream sphere-ray change), above.
+## PF14 as built (12-02)
+
+Builder PF14, branch `pf14` (on main cc11fdff). Scope: upstream #22066, "the direction faces run along, and into a face from its edge" (80 PM1-2(b)). It is kernel work, not an app feature: the pin adds new queries (`prism/measure.rs` `face_straying`, `wall_error`, `FaceRun`, `face_run`, `straight_candidates`, `inside`; `solidcore-ops` `measure.rs` `Straight` and `straight_direction`; `query/api_queries.rs` `edge_inward`), not a composition of existing ones. PM1-4 does not touch these functions.
+
+**Built** (`scx-bodyq/src/straight/`, re-exported from `scx_bodyq`):
+- `search.rs`: the pin's candidate search as it is. `FaceRun` (plane normal and slope, axis and slope, other), `straight_candidates` (plane-pair crosses, axes, then band directions by the pin's 2x2 solves, disc and strip tests and Farkas certificate), `inside`, `lean`, `Rows`. All 9 pin `straight_tests` ported (`search_tests.rs`); in `bands_that_meet...` the witness is taken 1e-12 inside its band because making it unit rounded it past the edge.
+- `mod.rs`: `Straight` (`Along { direction, by }`, `Undetermined`, `NotStraight { face }`, `Unproved { face }`, `Undecided`); `straight_direction(&[(&Brep, FaceId)], cx)` over one budget; `face_straying(body, face, d, cx)` (None when no bound: a sphere, a general NURBS); `face_run(body, face, zone, cx)`; `edge_inward(body, edge, face, cx)` (the natural normal crossed with the fin's run). Each face is read once (`Facts`: wall kind, size from the charged tight box, definition). The zone is the document's resolution zone. `wall_error` is ported only in its `reach = false` form; prism's section has its own wall test.
+- New refusals `NotOnFace` and `Seam` (`edge_inward`); `scx-num` `Frame::toward_y` and `FRAME_LEAN` (16 eps), with tests.
+
+**Tests** (`scx-bodyq/tests/straight.rs`, 7, closed forms): block sides along z in any order and sense, faces of two bodies along the cross of their normals, parallel faces and an empty list `Undetermined`; a cylinder wall along its axis and wall with cap `NotStraight`; a sphere `Unproved` and no straying bound; a plane's straying its normal's share of twice its diagonal; three plates tilted inside their bands run along a direction each strays from by no more than the zone, and tilted past them `NotStraight`; `edge_inward` on block and cylinder rims, refused off the face and on a seam.
+
+**Cost.** No existing path changes (new module, two new refusal variants, one new `Frame` constructor), so main's paths cost the same. The new queries have no main baseline; whole-test `instructions:u` on one core, body construction included: block sides 1.48M, cylinder 1.32M, sphere (refused/unproved) 1.38M, tilted plates 3.61M, `edge_inward` 1.47M. A face whose surface is not covered reads no tight box, so the unproved sphere costs no more than a plane.
+
+## PT5c as built (12-02)
+
+Builder PT5, branch `pt5c`, after PT5b. Scope: the pin's `MeshSpec`, `MESH_MIN_ANGLE` (25°, at most 30°) and its Ruppert-style shaping of triangles below that angle.
+
+**One path.** `TessSpec::with_min_angle(radians)` turns shaping on. An angle not above zero, or above `MAX_MESH_MIN_ANGLE`, is refused as `TessRefusal::MinAngle`. There is no second spec type. Shaping runs inside `curved::refine` (module `shape`) after every triangle holds the chord. Each triangle sharper than the angle in space gets a point at its circumcentre in space. The point is carried to the scaled `uv` by the triangle's own affine map. When that lands outside the triangle's circle in `uv`, the circle's centre is used instead, so the point always removes the triangle from the Delaunay triangulation. Without the affine map, the NURBS test face diverged: its `uv` is not isometric near steep rims. With the map alone, points repeated and were refused as duplicates. Exempt triangles: one with a pole corner, one whose sides are all within the zone, and one whose sharpest corner lies between two boundary segments (a boundary corner keeps its angle, as in the pin). A point that crowds a boundary segment (inside its diametral circle) or crosses it asks for that edge to be cut at the segment's middle parameter. The face keeps shaping and gathers every cut it asks for. `face::rounds` then cuts the gathered edges in the wireframe and meshes every face again from a clone. Planar faces are meshed through `refine` with inner points only when shaping is on.
+
+**Ending.** At most 24 shaping rounds per face and 16 rounds of edge cuts per body. A segment no longer than 4 zones is not cut. Faces left sharper are named in `PlanStats::unshaped` with their angle, and their triangles still hold the chord. The chord bound survives a cut because every curve's bound grows with its step.
+
+**Shaping off.** One run on the wire, with no clone. The shaping round and the final check are out of line (`#[cold]`), outside `refine`'s chord loop, so the unshaped loop compiles as before.
+
+**Tests (truth, `tests/shape.rs`).**
+- A 20×1×1.5 box at 25° and 30°, a cylinder (r 5, h 20) and the NURBS bump block, each at two chords: every triangle not exempt holds the angle in space, `unshaped` is empty, and the mesh is closed and outward (T13 oracle) with crack-free polylines. Each bound is within the chord. Sample points are within the bound in closed form (plane, cylinder), or the volume gap is within chord × area (NURBS). `plan` gives the same mesh as `tessellate`.
+- A prism over a 2° wedge: shaping ends, the mesh is closed and within the chord, the faces left short are named with their true sharpest angle, and a second run gives the same mesh. The fold check is off only for the body's own 178° edge.
+- Out-of-range angles are refused, and unshaped specs mesh as before.
+
+**Costs** (instructions:u, core 7, measured locally because both servers were loaded; ee599f83 → pt5c, shaping off).
+
+| binary | before | after | change |
+|---|---|---|---|
+| plan | 2,042,562,357 | 2,041,716,679 | −0.04% |
+| truth | 14,236,751,568 | 14,235,290,868 | −0.01% |
+| curved | 46,112,052,261 | 46,094,789,273 | −0.04% |
+| nurbs | 73,963,705,045 | 73,965,191,250 | +0.002% |
+
+face and wire are within run-to-run noise (about ±0.5% from hash seeds). Difftest `t_mesh` was +0.0003% on the first build. A first build was +0.54% (plan) and +0.66% (truth): `corners` had stopped inlining and the shaping branch sat inside the chord loop. Both are fixed.
+
+**Not built.** The pin's `size_at` field, and an edge length on planes. Shaping on does several meshings per body by design; its cost is not gated.
 ## PT1004 to PT1006 as built (12-02)
 
 Task: the three STEP gaps PT1001 step 1 named (a revolved Bezier profile, two vertices at one point, an edge written twice). Branch `pt1004`.

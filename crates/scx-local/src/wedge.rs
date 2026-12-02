@@ -1,0 +1,468 @@
+// Written for solidcorex. Apache-2.0.
+//! The wedge a deleted round or chamfer leaves between two planar walls, closed by a
+//! Boolean (the pin's `heal_by_wedge`, `crates/kernel/src/delete_face.rs`, over
+//! `solidcore/src/gap_wedge.rs`, #23071).
+//!
+//! The planar closure grows the walls to the sharp corner they meet at, looking at the gap
+//! alone. Where that corner lies past another face of the part (a pocket's rounded corner
+//! beside the part's rounded side), the grown walls run through that face, and
+//! [`delete_faces`](crate::delete_faces) refuses the patch
+//! ([`DeleteRefusal::PatchIntersectsFace`](crate::DeleteRefusal::PatchIntersectsFace)). The
+//! wedge closes the gap instead: the convex solid bounded by the planes of the face's
+//! neighbours (each on the side of the face's middle) and by the plane through its two
+//! straight edges (on the corner's side) is taken away from the body where the face's
+//! outward side looks away from the corner (a pocket's round: the wedge is material), or
+//! added where it looks at it (a round on a block's edge: the wedge is air). The Boolean
+//! trims the wedge against every face of the body, so the walls stop at the part's side.
+//!
+//! For a chamfer the wedge is the gap exactly. For a round it also holds the segment
+//! between the round and the plane through its straight edges, on the round's other side;
+//! a point of it is confirmed already as the Boolean leaves it (air for a cut, material for
+//! a union), and the face's middle is confirmed on the body's boundary, so the wedge differs
+//! from the gap only where the Boolean changes nothing.
+//!
+//! Every step decides exactly what the pin decides, in the same order; a shape that is not
+//! this one is `None` and the caller keeps its refusal. The wedge's planes are the
+//! neighbours' stored planes, its corners their three-plane meets.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_bodyq::PointClass;
+use scx_boolean::{BooleanError, BooleanOp};
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, Origin, Origins};
+use scx_curve::Curve;
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+use crate::delete::Deleted;
+use crate::error::LocalError;
+
+/// The face the gap is: a plane (a chamfer) or a cylinder along its straight edges (a round).
+#[derive(Clone, Copy, Debug)]
+enum GapFace {
+    /// A plane, with its outward normal.
+    Plane { n: Vec3 },
+    /// A cylinder: a point on its axis, the axis's unit direction, its radius, and whether
+    /// its outward normal points away from the axis.
+    Cylinder {
+        o: Point3,
+        a: Vec3,
+        r: f64,
+        convex: bool,
+    },
+}
+
+/// A neighbour's plane `n . p = d`.
+#[derive(Clone, Copy, Debug)]
+struct FacePlane {
+    face: FaceId,
+    n: Vec3,
+    d: f64,
+}
+
+/// The wedge of a gap: the half-spaces `n . p <= d` whose intersection it is, each with the
+/// neighbour whose plane it is (`None` for the plane through the straight edges).
+#[derive(Clone, Debug)]
+struct Wedge {
+    sides: Vec<(Vec3, f64, Option<FaceId>)>,
+    /// Air to be added (the corner on the face's outward side), not material taken away.
+    add: bool,
+    /// The face's middle: a point on the body's boundary.
+    middle: Point3,
+    /// For a round, the middle of the segment between it and the plane through its
+    /// straight edges, already as the Boolean leaves it.
+    segment: Option<Point3>,
+}
+
+/// The pin's `gap_wedge::wedge`: the wedge for the face `face` with straight edges `edges`
+/// (two, parallel, apart) between two walls among `planes` (each holding one edge alone,
+/// the two distinct), the other planes those the gap's ends lie on. `None` for any other
+/// shape.
+fn wedge(
+    edges: [(Point3, Point3); 2],
+    face: GapFace,
+    planes: &[FacePlane],
+    tol: f64,
+) -> Option<Wedge> {
+    let [(a0, a1), (b0, b1)] = edges;
+    let u = (a1 - a0).normalized()?.as_vec();
+    if (b1 - b0).cross(u).length() > tol || (b0 - a0).cross(u).length() <= tol {
+        return None;
+    }
+    let on = |pl: &FacePlane, p: Point3| (pl.n.dot(p.to_vec()) - pl.d).abs() <= tol;
+    let wall = |a: Point3, b: Point3| {
+        let mut found = planes.iter().filter(|pl| on(pl, a) && on(pl, b));
+        match (found.next(), found.next()) {
+            (Some(w), None) => Some(*w),
+            _ => None,
+        }
+    };
+    let (pa, pb) = (wall(a0, a1)?, wall(b0, b1)?);
+    if pa.face == pb.face {
+        return None;
+    }
+    let c = Point3::affine_combination(&[(a0, 0.25), (a1, 0.25), (b0, 0.25), (b1, 0.25)]);
+    let (m, normal, segment) = match face {
+        GapFace::Plane { n } => (c, n, None),
+        GapFace::Cylinder { o, a, r, convex } => {
+            if a.cross(u).length() > 1e-9 || !r.is_finite() {
+                return None;
+            }
+            let q = o + a * (c - o).dot(a);
+            let out = (c - q).normalized()?.as_vec();
+            let m = q + out * r;
+            (m, if convex { out } else { -out }, Some(m.midpoint(c)))
+        }
+    };
+    // The sharp corner where the walls meet, level with the middle.
+    let den = pa.n.dot(pb.n.cross(u));
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let x = (pb.n.cross(u) * pa.d + u.cross(pa.n) * pb.d + pa.n.cross(pb.n) * u.dot(m.to_vec()))
+        * (1.0 / den);
+    let toward = normal.dot(x - m.to_vec());
+    if !x.is_finite() || toward.abs() <= tol {
+        return None;
+    }
+    let mut sides = Vec::with_capacity(planes.len() + 1);
+    for pl in planes {
+        let s = pl.n.dot(m.to_vec()) - pl.d;
+        if s.abs() <= tol {
+            return None;
+        }
+        sides.push(if s < 0.0 {
+            (pl.n, pl.d, Some(pl.face))
+        } else {
+            (-pl.n, -pl.d, Some(pl.face))
+        });
+    }
+    let k = u.cross(b0 - a0).normalized()?.as_vec();
+    let kd = k.dot(a0.to_vec());
+    let s = k.dot(x) - kd;
+    if s.abs() <= tol {
+        return None;
+    }
+    sides.push(if s < 0.0 {
+        (k, kd, None)
+    } else {
+        (-k, -kd, None)
+    });
+    Some(Wedge {
+        sides,
+        add: toward > 0.0,
+        middle: m,
+        segment,
+    })
+}
+
+/// The convex polyhedron `n . p <= d` over `sides`: its corners (every three planes' meet
+/// inside the rest, those within `tol` taken as one) and, for each side that bounds it with
+/// an area, the ring of its corners counter-clockwise seen from outside, with the side's
+/// index. `None` where it has no volume.
+#[allow(clippy::type_complexity)]
+fn corners(
+    sides: &[(Vec3, f64, Option<FaceId>)],
+    tol: f64,
+) -> Option<(Vec<Point3>, Vec<(usize, Vec<usize>)>)> {
+    let mut pts: Vec<Point3> = Vec::new();
+    let n = sides.len();
+    for i in 0..n {
+        for j in i + 1..n {
+            for k in j + 1..n {
+                let (a, b, c) = (sides.get(i)?, sides.get(j)?, sides.get(k)?);
+                let den = a.0.dot(b.0.cross(c.0));
+                if den.abs() < 1e-9 {
+                    continue;
+                }
+                let x = (b.0.cross(c.0) * a.1 + c.0.cross(a.0) * b.1 + a.0.cross(b.0) * c.1)
+                    * (1.0 / den);
+                if !x.is_finite() || sides.iter().any(|s| s.0.dot(x) - s.1 > tol) {
+                    continue;
+                }
+                let p = x.to_point();
+                if pts.iter().all(|q| q.distance(p) > tol) {
+                    pts.push(p);
+                }
+            }
+        }
+    }
+    let mut rings = Vec::new();
+    for (i, s) in sides.iter().enumerate() {
+        let on: Vec<usize> = (0..pts.len())
+            .filter(|&k| {
+                pts.get(k)
+                    .is_some_and(|p| (s.0.dot(p.to_vec()) - s.1).abs() <= tol)
+            })
+            .collect();
+        if on.len() < 3 {
+            continue;
+        }
+        let at = |k: usize| pts.get(k).copied().unwrap_or(Point3::ORIGIN);
+        let w = 1.0 / on.len() as f64;
+        let mid = Point3::affine_combination(&on.iter().map(|&k| (at(k), w)).collect::<Vec<_>>());
+        let e1 = (at(*on.first()?) - mid).normalized()?.as_vec();
+        let e2 = s.0.cross(e1);
+        let mut ring: Vec<(f64, usize)> = on
+            .iter()
+            .map(|&k| {
+                let d = at(k) - mid;
+                (fmath::atan2(d.dot(e2), d.dot(e1)), k)
+            })
+            .collect();
+        ring.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+        rings.push((i, ring.into_iter().map(|(_, k)| k).collect()));
+    }
+    (pts.len() >= 4 && rings.len() >= 4).then_some((pts, rings))
+}
+
+/// The gap face's two straight edges, as their end points: `None` unless exactly two of
+/// its edges are lines.
+fn straight_edges(body: &Brep, face: FaceId) -> Option<[(Point3, Point3); 2]> {
+    let f = body.face(face)?;
+    let mut lines = Vec::new();
+    let mut seen = BTreeSet::new();
+    for u in f.uses() {
+        let e = u.record().edge;
+        if !seen.insert(e) {
+            continue;
+        }
+        let edge = body.edge(e)?;
+        if let EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        } = edge.shape()
+        {
+            let [s, t] = edge.geometry().ends;
+            lines.push((body.vertex(s)?.point(), body.vertex(t)?.point()));
+        }
+    }
+    match lines[..] {
+        [a, b] => Some([a, b]),
+        _ => None,
+    }
+}
+
+/// The deletion of the one face `face` closed by its wedge, or `None` where the gap is not
+/// one face between two walls, its wedge does not confirm against the body, or the Boolean
+/// does not answer (the caller keeps its refusal). Every neighbour must be a plane, as the
+/// pin's planar heal that this one stands behind asks.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`] when the stop flag was set; nothing else.
+pub(crate) fn heal_by_wedge(
+    body: &Brep,
+    face: FaceId,
+    flipped: impl Fn(FaceId) -> Result<bool, LocalError>,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Deleted>>, LocalError> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let Some(edges) = straight_edges(body, face) else {
+        return Ok(None);
+    };
+    let gap = match f.surface() {
+        Surface::Plane(pl) => {
+            let n = pl.frame().z().as_vec();
+            GapFace::Plane {
+                n: if flipped(face)? { -n } else { n },
+            }
+        }
+        Surface::Cylinder(q) => GapFace::Cylinder {
+            o: q.frame().origin(),
+            a: q.frame().z().as_vec(),
+            r: q.radius().mm(),
+            convex: (q.sense() == Sense::Forward) != flipped(face)?,
+        },
+        _ => return Ok(None),
+    };
+    // The neighbours' planes, by face, so the wedge is the same on every run.
+    let mut planes: BTreeMap<FaceId, FacePlane> = BTreeMap::new();
+    for u in f.uses() {
+        let Some(edge) = body.edge(u.record().edge) else {
+            return Ok(None);
+        };
+        for n in edge.fins().map(|x| x.face).filter(|&x| x != face) {
+            let Some(Surface::Plane(pl)) = body.face(n).map(scx_brep::Face::surface) else {
+                return Ok(None);
+            };
+            let z = pl.frame().z().as_vec();
+            planes.insert(
+                n,
+                FacePlane {
+                    face: n,
+                    n: z,
+                    d: z.dot(pl.frame().origin().to_vec()),
+                },
+            );
+        }
+    }
+    let planes: Vec<FacePlane> = planes.into_values().collect();
+    let Some(w) = wedge(edges, gap, &planes, tol) else {
+        return Ok(None);
+    };
+    let mut budget = cx.budget();
+    let class = |p: Point3, budget: &mut _| {
+        scx_bodyq::classify_point(body, p, budget, cx.stop).map_err(|e| match e {
+            scx_bodyq::BodyqError::Cancelled => Some(LocalError::Stopped),
+            _ => None,
+        })
+    };
+    match class(w.middle, &mut budget) {
+        Ok(PointClass::On(_)) => {}
+        Ok(_) | Err(None) => return Ok(None),
+        Err(Some(e)) => return Err(e),
+    }
+    if let Some(p) = w.segment {
+        let solid = match class(p, &mut budget) {
+            Ok(PointClass::In(r)) => body.region(r).is_some_and(scx_brep::Region::is_solid),
+            Ok(_) | Err(None) => return Ok(None),
+            Err(Some(e)) => return Err(e),
+        };
+        // between a round and its chord: material where the wedge is added, air where it is
+        // taken away
+        if solid != w.add {
+            return Ok(None);
+        }
+    }
+    let Some((pts, rings)) = corners(&w.sides, tol) else {
+        return Ok(None);
+    };
+    let ring_list: Vec<&Vec<usize>> = rings.iter().map(|(_, r)| r).collect();
+    let Ok(made) = scx_make::polyhedron(&pts, &ring_list, cx.doc) else {
+        return Ok(None);
+    };
+    // The wedge's faces lie on the neighbours' planes: their pieces are those neighbours.
+    let side_face: BTreeMap<FaceId, Option<FaceId>> = made
+        .faces
+        .faces
+        .iter()
+        .zip(&rings)
+        .map(|(&g, (i, _))| (g, w.sides.get(*i).and_then(|s| s.2)))
+        .collect();
+    let op = if w.add {
+        BooleanOp::Union
+    } else {
+        BooleanOp::Subtract
+    };
+    let done = match scx_boolean::boolean(body, &made.body, op, cx) {
+        Ok(done) => done,
+        Err(BooleanError::Cancelled) => return Err(LocalError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let mut changes = done.changes;
+    let tool = scx_brep::Operand::from_raw(1);
+    let map = |o: &Origin| match *o {
+        Origin::Operand(op, Entity::Face(g)) if op == tool => side_face
+            .get(&g)
+            .copied()
+            .flatten()
+            .map_or(Origin::Free, Origin::Face),
+        Origin::Operand(..) => Origin::Free,
+        o => o,
+    };
+    let fix = |os: &mut Origins| *os = Origins::new(os.iter().map(map).collect());
+    let taken = |t: &mut Vec<Origin>| {
+        let mut out: Vec<Origin> = t.iter().map(map).collect();
+        out.sort_unstable();
+        out.dedup();
+        *t = out;
+    };
+    changes.faces.created.iter_mut().for_each(|(_, os)| fix(os));
+    changes.edges.created.iter_mut().for_each(|(_, os)| fix(os));
+    changes
+        .vertices
+        .created
+        .iter_mut()
+        .for_each(|(_, os)| fix(os));
+    changes
+        .faces
+        .merged
+        .iter_mut()
+        .for_each(|m| taken(&mut m.taken));
+    changes
+        .edges
+        .merged
+        .iter_mut()
+        .for_each(|m| taken(&mut m.taken));
+    changes
+        .vertices
+        .merged
+        .iter_mut()
+        .for_each(|m| taken(&mut m.taken));
+    changes.faces.coincident.clear();
+    changes.edges.coincident.clear();
+    changes.vertices.coincident.clear();
+    Ok(Some(Done::new(
+        done.body,
+        changes,
+        Report::empty(done.report.work),
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plane(face: u32, n: [f64; 3], d: f64) -> FacePlane {
+        FacePlane {
+            face: FaceId::from_raw(face),
+            n: Vec3::new(n[0], n[1], n[2]),
+            d,
+        }
+    }
+
+    /// The pin's own case: a chamfer along the top front edge of a 10-unit cube, 1 unit each
+    /// way. The corner is the cube's edge, on the chamfer's outward side, so the wedge is
+    /// added and is the gap.
+    #[test]
+    fn a_chamfer_on_a_block_edge_is_a_wedge_added() {
+        let p = Point3::new;
+        let edges = [
+            (p(0.0, 0.0, 9.0), p(10.0, 0.0, 9.0)),
+            (p(0.0, 1.0, 10.0), p(10.0, 1.0, 10.0)),
+        ];
+        let n = Vec3::new(0.0, -1.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+        let planes = [
+            plane(0, [0.0, -1.0, 0.0], 0.0),
+            plane(1, [0.0, 0.0, 1.0], 10.0),
+            plane(2, [-1.0, 0.0, 0.0], 0.0),
+            plane(3, [1.0, 0.0, 0.0], 10.0),
+        ];
+        let w = wedge(edges, GapFace::Plane { n }, &planes, 1e-9).unwrap();
+        assert!(w.add);
+        assert_eq!(w.segment, None);
+        let inside = |q: Point3| {
+            w.sides
+                .iter()
+                .all(|(n, d, _)| n.dot(q.to_vec()) <= d + 1e-12)
+        };
+        assert!(inside(p(5.0, 0.0, 10.0)));
+        assert!(inside(p(5.0, 0.25, 9.75)));
+        assert!(!inside(p(5.0, 1.0, 9.0)));
+        let (pts, rings) = corners(&w.sides, 1e-9).unwrap();
+        // a triangular prism: six corners, two triangles and three quadrilaterals
+        assert_eq!(pts.len(), 6);
+        let mut sizes: Vec<usize> = rings.iter().map(|(_, r)| r.len()).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [3, 3, 4, 4, 4]);
+    }
+
+    /// Two straight edges that are not parallel are no gap between walls.
+    #[test]
+    fn edges_not_parallel_are_no_wedge() {
+        let p = Point3::new;
+        let edges = [
+            (p(0.0, 0.0, 9.0), p(10.0, 0.0, 9.0)),
+            (p(0.0, 1.0, 10.0), p(10.0, 2.0, 10.0)),
+        ];
+        let n = Vec3::new(0.0, -1.0, 1.0);
+        assert!(wedge(edges, GapFace::Plane { n }, &[], 1e-9).is_none());
+    }
+}

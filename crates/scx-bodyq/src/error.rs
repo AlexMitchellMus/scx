@@ -132,15 +132,39 @@ pub enum BodyqRefusal {
         /// The other.
         second: usize,
     },
+    /// An edge that does not bound the face asked about (PF14).
+    NotOnFace {
+        /// The edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+    },
+    /// A seam of the face: the face lies on both sides of the edge, so no one direction
+    /// leads into it (PF14).
+    Seam {
+        /// The edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+    },
 }
 
 /// What this method does not answer yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BodyqUnsupported {
-    /// A NURBS face or edge the point or a ray came near: step 5 builds their
-    /// intersections and inversions.
+    /// A NURBS or procedural face or edge a query came near that it does not read: a
+    /// procedural face with no net within the zone, or a free-form face where a query has no
+    /// certified form yet (the tangent and G2 fields of
+    /// [`tangent_all_along`](crate::tangent_all_along), 88 PT400 open).
     Nurbs {
+        /// The face or edge.
+        at: Entity,
+    },
+    /// The certified search of a ray against a NURBS or procedural face, or a NURBS edge,
+    /// could not prove a box near `at` (a ray through a pole of a degenerate patch, or one
+    /// running along a patch's edge within tolerance): no hit is guessed (PT400).
+    RayUndecided {
         /// The face or edge.
         at: Entity,
     },
@@ -292,8 +316,11 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::OutOfRange) => "out_of_range",
             Self::Refused(BodyqRefusal::NotParallel { .. }) => "not_parallel",
             Self::Refused(BodyqRefusal::SharedCentre { .. }) => "shared_centre",
+            Self::Refused(BodyqRefusal::NotOnFace { .. }) => "not_on_face",
+            Self::Refused(BodyqRefusal::Seam { .. }) => "seam",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
+            Self::Unsupported(BodyqUnsupported::RayUndecided { .. }) => "ray_undecided",
             Self::Unsupported(BodyqUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BodyqUnsupported::NoClearSide { .. }) => "no_clear_side",
             Self::Unsupported(BodyqUnsupported::Probe) => "probe",
@@ -416,6 +443,12 @@ impl fmt::Display for BodyqError {
                     "items {first} and {second} share one centre across the axis"
                 )
             }
+            Self::Refused(BodyqRefusal::NotOnFace { edge, face }) => {
+                write!(f, "{edge} does not bound {face}")
+            }
+            Self::Refused(BodyqRefusal::Seam { edge, face }) => {
+                write!(f, "{edge} is a seam of {face}: the face lies on both sides")
+            }
             Self::Refused(BodyqRefusal::Singular { face }) => {
                 write!(
                     f,
@@ -433,6 +466,9 @@ impl fmt::Display for BodyqError {
             }
             Self::Unsupported(BodyqUnsupported::Nurbs { at }) => {
                 write!(f, "{at}: NURBS geometry is not queried yet")
+            }
+            Self::Unsupported(BodyqUnsupported::RayUndecided { at }) => {
+                write!(f, "{at}: the ray's meeting with it could not be proved")
             }
             Self::Unsupported(BodyqUnsupported::NonManifold { at }) => {
                 write!(f, "{at}: the normal cone names no one region")
