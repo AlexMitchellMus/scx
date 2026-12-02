@@ -168,6 +168,7 @@ tags! {
         RibTangentEnd = 6, "rib_tangent_end";
         NurbsEdgeFoot = 7, "nurbs_edge_foot";
         MitreNet = 8, "mitre_net";
+        TracedSpan = 9, "traced_span";
         SideFaceTurn = 10, "side_face_turn";
     }
 }
@@ -335,6 +336,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::RibTangentEnd => OwedKind::RibTangentEnd,
                 Owed::NurbsEdgeFoot => OwedKind::NurbsEdgeFoot,
                 Owed::MitreNet => OwedKind::MitreNet,
+                Owed::TracedSpan => OwedKind::TracedSpan,
                 Owed::SideFaceTurn => OwedKind::SideFaceTurn,
             });
         }
@@ -559,6 +561,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::RibTangentEnd => Owed::RibTangentEnd,
                 OwedKind::NurbsEdgeFoot => Owed::NurbsEdgeFoot,
                 OwedKind::MitreNet => Owed::MitreNet,
+                OwedKind::TracedSpan => Owed::TracedSpan,
                 OwedKind::SideFaceTurn => Owed::SideFaceTurn,
             },
         },
