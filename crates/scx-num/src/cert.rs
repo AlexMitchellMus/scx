@@ -221,11 +221,18 @@ pub enum Owed {
     /// march's Krawczyk test and residual enclosures closed on the spans that stop short
     /// today, beside a node or on a long rational span).
     TracedSpan,
+    /// A round cut by the side face of a turn whose side rails reach the sharp edge apart
+    /// (row `BL64a`, the pin's `FilletXSideFace`), where that face is curved: the cut is the
+    /// pin's march of the round and the face (`blend::fillet_geom`'s
+    /// `calc_fillet_int_side_face`), each step's chord kept within the tolerance of both at
+    /// its middle. Owed: a certified bound of the marched cut from the two exact surfaces
+    /// (a Krawczyk box per station and a span bound between them, as [`Owed::RibTrace`]).
+    SideFaceTurn,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -236,6 +243,7 @@ impl Owed {
         Self::NurbsEdgeFoot,
         Self::MitreNet,
         Self::TracedSpan,
+        Self::SideFaceTurn,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -252,6 +260,7 @@ impl Owed {
             Self::NurbsEdgeFoot => "NurbsEdgeFoot",
             Self::MitreNet => "MitreNet",
             Self::TracedSpan => "TracedSpan",
+            Self::SideFaceTurn => "SideFaceTurn",
         }
     }
 
@@ -274,6 +283,7 @@ impl Owed {
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",
             Self::TracedSpan => "intersect::surface_intersector::test_span_accuracy",
+            Self::SideFaceTurn => "blend::fillet_geom::calc_fillet_int_side_face",
         }
     }
 }

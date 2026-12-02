@@ -375,6 +375,24 @@ pub enum FaceEnd {
         /// The rib.
         rib: Rib,
     },
+    /// A turn whose side rails reach the sharp edge apart (row `BL64a`, the pin's
+    /// `FilletXSideFace`): the deeper round ends on the mitre it shares with the shallower
+    /// one by `slot`, then on its cut by the shallower one's side face `face`, which takes
+    /// that rib in its loop. `ribs` is the mitre, then the cut (boxed: two ribs make the end
+    /// larger than the others); the chain from rail 0's end runs the cut first where
+    /// `cut_first`.
+    SideCut {
+        /// The vertex.
+        vertex: VertexId,
+        /// The mitre's slot.
+        slot: usize,
+        /// The shallower round's side face, cut.
+        face: FaceId,
+        /// The mitre, then the cut.
+        ribs: Box<[Rib; 2]>,
+        /// Whether rail 0's end is the cut's.
+        cut_first: bool,
+    },
     /// A chamfer mitred at a corner of three or more chamfers (row `BL22`): the face ends
     /// on a chain of straight ribs, from its rail 0's end to its rail 1's end, each shared
     /// with the chamfer across it (by `slot`, as for [`FaceEnd::Rounded`]); the chain's
