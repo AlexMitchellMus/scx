@@ -1311,7 +1311,7 @@ fn build(
         return ctx.on_round(round, curves, overs, ends, budget);
     }
     let refused = match ctx.on_net(along, overs, ends, budget, stop) {
-        Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })) => refused,
+        Err(refused @ GeomError::RibNeedsGeneral { .. }) => refused,
         built => return built,
     };
     on_net_past(&ctx, along, overs, ends, past, refused, budget, stop)
@@ -1324,6 +1324,12 @@ fn build(
 /// rails keep their runs; only the net's span and the cut's piece of it grow. `refused`
 /// stands where no such end is refused, the trace does not run on, or the wider net does
 /// not land the cut either.
+///
+/// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried. A
+/// [`GeomError::RibTrace`] is the cut's trace left unresolved inside the net, which a
+/// wider net does not answer by itself: on the corpus that retry built no case and cost
+/// one refused case (`4143-fillet-notch-rim-on-bspline-ramp#3`) a second, larger net,
+/// several times the pin's whole run.
 #[allow(clippy::too_many_arguments)]
 fn on_net_past(
     ctx: &Ctx<'_>,
@@ -1335,8 +1341,7 @@ fn on_net_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
-    let (GeomError::RibNeedsGeneral { face, .. } | GeomError::RibTrace { face, .. }) = refused
-    else {
+    let GeomError::RibNeedsGeneral { face, .. } = refused else {
         return Err(refused);
     };
     let at = |end: usize| {

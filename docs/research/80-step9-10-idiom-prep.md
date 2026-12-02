@@ -16754,7 +16754,7 @@ No Sampled math: every step is closed form (projection, circumcircle, sorting, c
 **Built (second sitting).** The design below is built. The ports:
 
 - `Ready::past` holds the pin's extend flag for each end: an `End` corner (not blending, not degenerate) whose end is an end face's `Cut`.
-- `geom::build` keeps the net over the rails. Only where that net's cut refuses (`RibNeedsGeneral` or `RibTrace` on an end face that `past` allows) does `geom::on_net_past` run the trace on past that end, using `trace::past_end` (new module `trace/past_end.rs`). It then builds the net once more over the wider span.
+- `geom::build` keeps the net over the rails. Only where that net's cut refuses with `RibNeedsGeneral` (the rib needs more of the round than the net reaches) on an end face that `past` allows does `geom::on_net_past` run the trace on past that end, using `trace::past_end` (new module `trace/past_end.rs`). It then builds the net once more over the wider span.
 - `past_end` marches from the run's last span on, seeded from that span's end controls with both rails on their supports continued (`past = [true; 2]`). It goes 0.5 of the spans' run of the spine parameter (the pin's `surface_extension_factor`) and stops at the run's own limit, `Run::lims` (the WR-609 reach `2 d_hi + r_hi`, an arc's closing extension, or a law's held span; a roll-on piece has none past its ends).
 - The rails, their ends and the rest of the run are unchanged; only the spans and the blend's rail curves grow.
 - If the wider net's cut refuses too, the rails' net's refusal stands, so a case that stays refused keeps its cause. The cut on the wider net is the existing Sampled `Owed::RibTrace`. There is no new Owed tag; 27 and 35 stay free.
@@ -16767,23 +16767,22 @@ The `SignUndecided` defect is fixed in `scx-mass` (`enclose.rs`, `merge_close` i
   - It is listed in t_fillets `KNOWN` with its reason, pending a truth or a ruling.
   - The case's own record refuses the pin's method: every edge takes the first edge's equal-area weight, while edge 6 meets at 93.8 deg and edges 2 and 3 at 105 deg. scx proves the weight per section (`section/area.rs`, `equal_area_weight`).
   - No hand-derived volume is given. The corner patch and the two oblique end cuts have no closed form, and the 1e-3 band (4.7 mm^3) is smaller than what they would leave uncertain.
-- `4143-fillet-notch-rim-on-bspline-ramp#3` stays `unsupported (geom_rib_trace)`. Its wider net (u from -8.19, the full 0.5 extension) still refuses, now with `RibNeedsGeneral` on face 12, which is its next blocker after the extension.
+- `4143-fillet-notch-rim-on-bspline-ramp#3` stays `unsupported (geom_rib_trace)` and is not retried. Its rails' net refuses with `RibTrace` (face 10's cut trace unresolved inside the net, then the march declines). A wider net (u from -8.19, the full 0.5 extension) does land face 10's cut, but face 12's cut at the other end then refuses (`RibNeedsGeneral`, march declined). Running on past both ends at once refuses too, after about 2.5 times the work. So the retry is gated to `RibNeedsGeneral` (below).
 - The five closed-form cases (862 box-edge, cov section-curvature box-edge r3, pipe-on-plate r2, l-bracket inside-bend r3, blend_replay `rounds_and_chamfers_take_their_closed_forms#curvature`) are unchanged. The retry runs only after a refusal.
 
-**Cost.** Measured with temporary instrumentation, not committed. Over t_fillets and blend_replay, 5 calls reach the retry:
+**Cost.** Counted with `perf stat -e instructions:u`, one core pinned, on one case per run of `fillets_corpus_progress` (the whole test process: corpus read, build, mass, verdict). The pin is the recorder's prebuilt binary over the same case, also the whole process. Wall time is noisy under load; the instruction counts repeat to 0.01%.
 
-| Case | Added budget | Before (rails' net) | Wall time |
-|---|---|---|---|
-| Three calls with no end to run on | 0 | | |
-| g2-oblique | 10,273 units | refused | about 0.1 s for the retry; its mass then encloses in about 7 s |
-| 4143 | 91,981 units | 55,651 units for the rails' net | 5 to 11 s by load |
+| Case | Pin | scx main | bl7na, first cut (retry on `RibTrace` too) | bl7na as merged (retry on `RibNeedsGeneral` only) |
+|---|---|---|---|---|
+| 4143 (refused in scx) | 23.0 G, 3.5 s | 103.1 G, 6.8 s | 271.1 G, 18.6 to 20.2 s | 103.1 G (same as main) |
+| g2-oblique (refused on main, built here) | 71.6 G, 4.4 s | 3.4 G, 0.2 s (refuses) | 114.8 G | 114.8 G, about 10 s under load |
 
-4143's added work is spent on a net that still refuses. Like the pin, scx builds and certifies the whole wider net. The 1.5x span accounts for the units: about 0.1 ms per unit in `scx_surface::blend::net` series arithmetic, about the same per unit as the rails' net.
+The first cut retried 4143 on its `RibTrace` refusal and built a second, 1.6 times wider net that still refused: 168 G more, 11.8 times the pin's instructions. A refused case may not cost more than the pin pays (coordinator, 12-02), and the `RibTrace` retry built no case in the corpus, so the retry now runs only on the reach refusal. 4143's count is main's to the instruction. Its main cost is already 4.5 times the pin's; that is outside this row. g2-oblique now builds at 1.6 times the pin's instructions; most of it is the mass enclosure of the extended round. Over t_fillets and blend_replay, the other three calls that reach the retry have no end to run on and add nothing.
 
 **Open.**
 
 - g2-oblique's truth, or a ruling that the pin's volume is wrong here, then off `KNOWN`.
-- 4143's added work. Ideas: reuse the rails' net's certified pieces in the wider net, or extend only as far as the rib needs.
+- 4143 (the pin builds it): its face 10 cut needs the wider net and its face 12 cut then refuses. Building it needs the face 12 cut found on the wider net, and the wider net made cheaper (reuse the rails' net's certified pieces, or run on only as far as the rib needs) before the `RibTrace` retry comes back.
 
 **What (first sitting, findings).** BL7n was split four ways (coordinator, 12-02). Slice a is the net end cut that PT12 left Open on g2-oblique. The first sitting found the cause and the pin's method and ran the method in scx as an experiment. No code lands: the experiment lifts nothing and moves five closed-form cases to Sampled, so the branch carries this section only. The temporary instrumentation is not committed.
 
