@@ -148,15 +148,13 @@ pub use cylinder::Cylinder;
 pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
-pub use extend::{
-    Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_STATIONS, extend, extend_by_margin,
-};
+pub use extend::{Continuity, Extended, Joint, extend};
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
 };
 pub use gap::{
     Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
-    point_curve_gap, vertex_curve_gap,
+    point_curve_gap, seam_angle, vertex_curve_gap,
 };
 pub use geodesic_offset::{
     GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,

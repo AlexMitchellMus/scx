@@ -339,6 +339,20 @@ pub enum Owed {
     /// rotation-minimising frame, and of the skin's distance from the swept surface between
     /// the stations.
     PathSkin,
+    /// A surface's closure, periodicity and continuity across its own knot lines (row `PT70`,
+    /// the pin's `surface::surface` `base_is_closed`, `is_periodic` and
+    /// `calculate_continuities`, `scx_nurbs_surface::closure`): read at six iso lines across
+    /// the seam and up to five across each knot line, so a gap or crease between them is not
+    /// seen. Owed: a certified bound on the gap and the normal angle across the whole seam or
+    /// knot line.
+    SurfaceClosure,
+    /// A rib of a 3x2 mixed-convexity corner on a torus or another surface whose section
+    /// by the corner's plane has no closed form (row `PT11e`, the pin's
+    /// `blend::fillet_corner::topology::mixed_3x2::make_3x2_mixed_corner_topology`): the
+    /// blend's cut by the plane through the unblended edge and the rails' crossing is
+    /// marched between its two end feet, as the pin's rib is. Owed: a bound of the marched
+    /// curve's distance from the true section between its stations.
+    ThreeTwoRib,
     /// A curve offset along a surface by the pin's geodesics (row `IN3`, the pin's
     /// `curve::geodesic_offset`): each station's geodesic integrated by Runge-Kutta until two
     /// step counts settle, the ends interpolated by a cubic, and the cubic measured against
@@ -349,7 +363,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -375,6 +389,8 @@ impl Owed {
         Self::HelixTilt,
         Self::BoundaryContinuity,
         Self::PathSkin,
+        Self::SurfaceClosure,
+        Self::ThreeTwoRib,
         Self::GeodesicOffset,
     ];
 
@@ -407,6 +423,8 @@ impl Owed {
             Self::HelixTilt => "HelixTilt",
             Self::BoundaryContinuity => "BoundaryContinuity",
             Self::PathSkin => "PathSkin",
+            Self::SurfaceClosure => "SurfaceClosure",
+            Self::ThreeTwoRib => "ThreeTwoRib",
             Self::GeodesicOffset => "GeodesicOffset",
         }
     }
@@ -448,6 +466,8 @@ impl Owed {
             Self::PathSkin => {
                 "nurbs::srf_adv::create_sweep_scale (kernel point_path::sweep_point_path_with)"
             }
+            Self::SurfaceClosure => "surface::surface::base_is_closed",
+            Self::ThreeTwoRib => "blend::fillet_corner::topology::mixed_3x2",
             Self::GeodesicOffset => "curve::geodesic_offset",
         }
     }

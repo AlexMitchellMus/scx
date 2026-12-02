@@ -818,7 +818,6 @@ fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join() {
 }
 
 #[test]
-#[ignore = "BO-defect: the grazing arc (bow 2.6e-7) ends in Defect(LooseSpan)"]
 fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_whole() {
     arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_cases(true);
 }

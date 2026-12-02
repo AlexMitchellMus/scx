@@ -184,6 +184,8 @@ tags! {
         HelixTilt = 30, "helix_tilt";
         BoundaryContinuity = 32, "boundary_continuity";
         PathSkin = 37, "path_skin";
+        SurfaceClosure = 40, "surface_closure";
+        ThreeTwoRib = 27, "three_two_rib";
         GeodesicOffset = 44, "geodesic_offset";
     }
 }
@@ -368,6 +370,8 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::TraceContraction => OwedKind::TraceContraction,
                 Owed::ProjectFit => OwedKind::ProjectFit,
                 Owed::BoundaryContinuity => OwedKind::BoundaryContinuity,
+                Owed::SurfaceClosure => OwedKind::SurfaceClosure,
+                Owed::ThreeTwoRib => OwedKind::ThreeTwoRib,
                 Owed::GeodesicOffset => OwedKind::GeodesicOffset,
             });
         }
@@ -609,6 +613,8 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::TraceContraction => Owed::TraceContraction,
                 OwedKind::ProjectFit => Owed::ProjectFit,
                 OwedKind::BoundaryContinuity => Owed::BoundaryContinuity,
+                OwedKind::SurfaceClosure => Owed::SurfaceClosure,
+                OwedKind::ThreeTwoRib => Owed::ThreeTwoRib,
                 OwedKind::GeodesicOffset => Owed::GeodesicOffset,
             },
         },

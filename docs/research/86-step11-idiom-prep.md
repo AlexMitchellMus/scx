@@ -4717,7 +4717,7 @@ projection is Open.
 - All are closed forms: lines, circles and their ellipses, latitudes, the cosine blend, eye rays,
   finite differences for exact derivatives, and refusals.
 
-**Shared paths.** One shared path changed: `Owed` gained `GeodesicOffset` (`ALL` is now 26) and
+**Shared paths.** One shared path changed: `Owed` gained `GeodesicOffset` (`ALL` is now 28) and
 `scx-record` gained tag 44. This was checked across the workspace (counts in the hand-back) and by
 `cargo xtask sampled-ledger`. Everything else is new modules.
 

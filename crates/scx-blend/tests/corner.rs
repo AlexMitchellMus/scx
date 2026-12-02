@@ -500,9 +500,9 @@ fn twice(body: &Brep, asks: &[BlendAsk]) -> Blended {
 }
 
 #[test]
-fn a_mixed_corner_is_built_concave_first() {
-    // the old 3x2 (the L notch): the concave inside edge and one convex top edge meet at
-    // (5, 5, h), the third edge convex and not asked
+fn a_three_two_mixed_corner_is_one_plane_through_the_unblended_edge() {
+    // the 3x2 (the L notch, row PT11e): the concave inside edge and one convex top edge
+    // meet at (5, 5, h), the third edge (the top edge along y at x = 5) convex and not asked
     let h = 4.0;
     let body = l_prism(h);
     let before = vol(&body);
@@ -523,37 +523,44 @@ fn a_mixed_corner_is_built_concave_first() {
             corner,
             &BlendOptions::default()
         ),
-        CornerRoute::Built(CornerEvent::Mixed)
+        CornerRoute::ThreeTwo {
+            edges: [inside, top]
+        }
     );
     for r in [0.5, 1.0, 2.0] {
         let got = twice(&body, &[ask(vec![inside, top], r)]);
         let b = &got.done.body;
-        // the fillet adds its section along the full height; the round, ending on the
-        // fillet's tangent line on the top face, takes its section off its 5 - r
-        close(vol(b), before + section(r) * h - section(r) * (5.0 - r));
-        // the fillet's tangent lines on the top face; the round's rails end square to its
-        // edge where it meets the first, on the cap plane x = 5 + r
+        // the fillet adds its section along the full height and the round takes its
+        // section off past x = 5 + r; the plane x + z = 5 + h then cuts the round's wedge
+        // before x = 5 + r and the fillet's above its top: their moments sum to r · section
+        close(vol(b), before + section(r) * (h - 5.0));
+        // the fillet's rail on the wall x = 5 meets the unblended edge (fv0), the rails
+        // cross on the wall y = 5 (fv1), the round's top rail meets the edge's line past
+        // the vertex (fv2); the round's far end stays
         for q in [
             p(5.0, 5.0 + r, h),
             p(5.0 + r, 5.0, h - r),
-            p(5.0 + r, 5.0 - r, h),
+            p(5.0, 5.0 - r, h),
             p(10.0, 5.0, h - r),
             p(10.0, 5.0 - r, h),
         ] {
             assert!(vertex_at(b, q), "r {r}: no vertex at {q:?}");
         }
-        let caps = b
+        assert!(!vertex_at(b, p(5.0, 5.0, h)), "r {r}: the vertex stays");
+        // one corner face, the plane x + z = 5 + h
+        let corners = b
             .faces()
             .filter(|f| match f.surface() {
                 Surface::Plane(pl) => {
                     let fr = pl.frame();
-                    Vec3::from(fr.z()).cross(Vec3::new(1.0, 0.0, 0.0)).length() < 1e-12
-                        && (fr.origin().x - (5.0 + r)).abs() < 1e-12
+                    let n = Vec3::from(fr.z());
+                    n.cross(Vec3::new(1.0, 0.0, 1.0)).length() < 1e-9
+                        && (fr.origin().x + fr.origin().z - (5.0 + h)).abs() < 1e-9
                 }
                 _ => false,
             })
             .count();
-        assert_eq!(caps, 1, "r {r}");
+        assert_eq!(corners, 1, "r {r}");
         // one face per asked edge, named by the asked plan's chain and ask
         assert_eq!(got.made.len(), 2);
         assert!(got.made.iter().all(|m| m.ask() == 0));

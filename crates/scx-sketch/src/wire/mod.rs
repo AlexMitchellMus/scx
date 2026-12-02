@@ -12,7 +12,12 @@
 //! cut-offs ([`num`]): a residual at a point where its derivative does not exist (two lines
 //! exactly parallel that must make an angle) gives a zero gradient there, which the solve
 //! detects as a stall and nudges off.
+//!
+//! [`fillet_lines`] is the pin's Sketch Fillet on two drawn 3-D lines (research 88 PT40,
+//! `wire_fillet`): the round arc added, the lines shortened to it and held tangent, and what
+//! held the corner moved to a point kept there.
 
+mod fillet;
 mod kind;
 mod num;
 mod solve;
@@ -20,8 +25,12 @@ mod solve;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod fillet_tests;
+
 use scx_num::vector3d::Point3;
 
+pub use fillet::{DrawnFillet, FilletRefusal, fillet_lines};
 pub use kind::{WireKind, WirePlane, axis_unit};
 pub use solve::{ACCEPT, MAX_COORD, MAX_WIRE_ROWS, MAX_WIRE_VARS, WIRE_WORK, solve_wires};
 
