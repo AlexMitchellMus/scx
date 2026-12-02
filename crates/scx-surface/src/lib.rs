@@ -179,7 +179,7 @@ pub use volume_map::{
     BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,
     NotExact, Polar, Twist, Uv, VolumeMap,
 };
-pub use volume_map::{KnotJoin, VolumeAxis, VolumeError};
+pub use volume_map::{CurveInVolume, InVolumeError, KnotJoin, VolumeAxis, VolumeError};
 
 use scx_num::vector3d::Point3;
 

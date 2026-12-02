@@ -24,6 +24,8 @@ use scx_num::math::{Affine, EFF_ZERO};
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsError};
 
+use super::taylor::{Series, TERMS};
+
 /// The three parameter directions of a [`BSplineVolume`], in lattice order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VolumeAxis {
@@ -321,6 +323,85 @@ impl BSplineVolume {
             Ok(q)
         } else {
             Err(VolumeError::Overflow { uvw })
+        }
+    }
+
+    /// The volume along a parameter path given as three series (the path's value and first
+    /// three derivatives in each direction): the series of `V` along it, by each basis
+    /// function's Taylor expansion about the path's point, `sum_k N^(k)(u0) du^k / k!`. Each
+    /// direction's basis is read from `sides` at a knot (the side the path moves to).
+    ///
+    /// # Errors
+    ///
+    /// As [`BSplineVolume::map`].
+    pub(crate) fn map_series(
+        &self,
+        uvw: [Series; 3],
+        sides: [Approach; 3],
+    ) -> Result<[Series; 3], VolumeError> {
+        let at0 = uvw.map(|s| s.0[0]);
+        let outside = || VolumeError::OutsideDomain { uvw: at0 };
+        // each non-vanishing basis function of one direction as a series along the path
+        let along = |kv: &KnotVector, s: Series, side: Approach| {
+            let t = s.0[0];
+            let (lo, hi) = kv.ends();
+            if !(lo..=hi).contains(&t) {
+                return Err(outside());
+            }
+            let jet = kv.basis_jet::<3>(t, side).map_err(|_| outside())?;
+            let mut step = s;
+            step.0[0] = 0.0;
+            let powers = [Series::constant(1.0), step, step * step, step * step * step];
+            let factorial = [1.0, 1.0, 2.0, 6.0];
+            let count = jet.row(0).map_or(0, <[f64]>::len);
+            let series = (0..count)
+                .map(|j| {
+                    (0..TERMS).fold(Series::constant(0.0), |acc, k| {
+                        let d = jet.row(k).and_then(|r| r.get(j)).copied().unwrap_or(0.0);
+                        let f = factorial.get(k).copied().unwrap_or(1.0);
+                        let p = powers.get(k).copied().unwrap_or(Series::constant(0.0));
+                        acc + p * Series::constant(d / f)
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok((jet.first(), series))
+        };
+        let [ku, kv, kw] = &self.knots;
+        let [u, v, w] = uvw;
+        let [su, sv, sw] = sides;
+        let (fu, bu) = along(ku, u, su)?;
+        let (fv, bv) = along(kv, v, sv)?;
+        let (fw, bw) = along(kw, w, sw)?;
+        let (nv, nw) = (kv.point_count(), kw.point_count());
+        let zero = Series::constant(0.0);
+        let (mut sum, mut weight) = ([zero; 3], zero);
+        for (a, nu_) in bu.iter().enumerate() {
+            for (b, nv_) in bv.iter().enumerate() {
+                let uv = *nu_ * *nv_;
+                for (c, nw_) in bw.iter().enumerate() {
+                    let index = ((fu + a) * nv + fv + b) * nw + fw + c;
+                    let p = *self.points.get(index).ok_or_else(outside)?;
+                    let w = match &self.weights {
+                        None => 1.0,
+                        Some(ws) => *ws.get(index).ok_or_else(outside)?,
+                    };
+                    let f = uv * *nw_ * Series::constant(w);
+                    for (s, x) in sum.iter_mut().zip([p.x, p.y, p.z]) {
+                        *s = *s + f * Series::constant(x);
+                    }
+                    weight = weight + f;
+                }
+            }
+        }
+        let q = if self.weights.is_some() {
+            sum.map(|s| s / weight)
+        } else {
+            sum
+        };
+        if q.iter().all(|s| s.0.iter().all(|x| x.is_finite())) {
+            Ok(q)
+        } else {
+            Err(VolumeError::Overflow { uvw: at0 })
         }
     }
 
