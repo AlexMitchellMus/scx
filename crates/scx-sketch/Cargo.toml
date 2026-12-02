@@ -13,6 +13,8 @@ publish.workspace = true
 # crate.
 [dependencies]
 scx-num = { path = "../scx-num" }
+# The 3-D wire fillet (PT40) takes its corner geometry from `scx_planar::wire3d`.
+scx-planar = { path = "../scx-planar" }
 
 [lints]
 workspace = true

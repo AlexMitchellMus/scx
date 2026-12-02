@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! [`boolean_all`]: one Boolean over many operands, as a balanced fold in operand order, with
-//! box-disjoint tools composed into one cut (BO28).
+//! box-disjoint tools composed into one cut (BO28): tools whose boxes meet are grouped and
+//! each group united on its own (the pin's `union_all` overlap components).
 
 use std::collections::BTreeMap;
 
@@ -133,17 +134,19 @@ const fn build_defect() -> BooleanError {
     BooleanError::Defect(crate::error::BooleanDefect::Build)
 }
 
-/// The tools split by their boxes: those meeting no other tool's box, and the rest.
+/// The tools grouped by their boxes: two tools are in one group when their boxes meet, or
+/// through a chain of tools whose boxes meet (the pin's overlap components).
 pub(crate) struct Split<'a> {
     /// The tools whose box meets no other's, in the order of their boxes ([`corner`]).
     pub(crate) apart: Vec<&'a Brep>,
-    /// The others: those with no box first, then in the same order.
-    pub(crate) overlapping: Vec<&'a Brep>,
+    /// The groups of two or more tools, each with its boxes and in their order, the
+    /// groups in the order of their first boxes.
+    pub(crate) groups: Vec<Vec<(Extent3d, &'a Brep)>>,
 }
 
 /// A total order of boxes: the low corner, then the high, each by `total_cmp`. Two boxes
 /// that do not meet differ in their low corners (a shared corner is a shared point).
-fn corner(a: &Extent3d, b: &Extent3d) -> core::cmp::Ordering {
+pub(crate) fn corner(a: &Extent3d, b: &Extent3d) -> core::cmp::Ordering {
     let key = |e: &Extent3d| {
         [
             e.min().x,
@@ -163,107 +166,136 @@ fn corner(a: &Extent3d, b: &Extent3d) -> core::cmp::Ordering {
 }
 
 impl<'a> Split<'a> {
-    /// `tools` split by their boxes, or `None` when no tool's box is apart from every
-    /// other's. A tool with no box (empty, or reaching infinity) counts as overlapping.
+    /// `tools` grouped by their boxes, or `None` when no tool is apart. A tool with no box
+    /// (empty, or reaching infinity) meets every other: `None`. With none apart the fold
+    /// is kept: groups alone composed and joined to `first` in one step cost more than the
+    /// fold (research 80, PM1-3c-e as built).
     ///
     /// The boxes are swept along `x` in the order of their low `x`: each box is tested
     /// against the later boxes whose low `x` is within its own `x` span, so the tests are
     /// the pairs overlapping in `x`, after an `n log n` sort.
     pub(crate) fn of(tools: &[&'a Brep]) -> Option<Self> {
-        let mut boxed: Vec<(Extent3d, &'a Brep)> = Vec::with_capacity(tools.len());
-        let mut overlapping: Vec<(Option<Extent3d>, &'a Brep)> = Vec::new();
+        let mut boxed = Vec::with_capacity(tools.len());
         for &t in tools {
-            match t.bounding_box() {
-                Some(b) => boxed.push((b, t)),
-                None => overlapping.push((None, t)),
-            }
+            boxed.push((t.bounding_box()?, t));
         }
         boxed.sort_by(|(a, _), (b, _)| corner(a, b));
-        let mut meets = vec![!overlapping.is_empty(); boxed.len()];
-        for i in 0..boxed.len() {
-            let Some(&(bi, _)) = boxed.get(i) else { break };
-            for j in (i + 1)..boxed.len() {
-                let Some(&(bj, _)) = boxed.get(j) else { break };
+        let mut parent: Vec<usize> = (0..boxed.len()).collect();
+        let mut meets = vec![false; boxed.len()];
+        for (i, (bi, _)) in boxed.iter().enumerate() {
+            for (j, (bj, _)) in boxed.iter().enumerate().skip(i + 1) {
                 if bj.min().x > bi.max().x {
                     break;
                 }
-                if !bi.are_disjoint(&bj, 0.0) {
+                if !bi.are_disjoint(bj, 0.0) {
                     for k in [i, j] {
                         if let Some(m) = meets.get_mut(k) {
                             *m = true;
                         }
                     }
+                    link(&mut parent, i, j);
                 }
             }
         }
-        let mut apart = Vec::new();
-        for (&(b, t), &m) in boxed.iter().zip(&meets) {
-            if m {
-                overlapping.push((Some(b), t));
-            } else {
-                apart.push(t);
-            }
-        }
-        if apart.is_empty() {
+        if meets.iter().all(|&m| m) {
             return None;
         }
-        // Boxless tools first, then by box: a fixed order whatever the call's.
-        overlapping.sort_by(|(a, _), (b, _)| match (a, b) {
-            (Some(a), Some(b)) => corner(a, b),
-            (a, b) => a.is_some().cmp(&b.is_some()),
-        });
+        let mut apart = Vec::new();
+        let mut groups: BTreeMap<usize, Vec<(Extent3d, &'a Brep)>> = BTreeMap::new();
+        for (i, (item, m)) in boxed.into_iter().zip(meets).enumerate() {
+            if m {
+                groups.entry(root(&mut parent, i)).or_default().push(item);
+            } else {
+                apart.push(item.1);
+            }
+        }
         Some(Self {
             apart,
-            overlapping: overlapping.into_iter().map(|(_, t)| t).collect(),
+            groups: groups.into_values().collect(),
         })
     }
 }
 
-/// `first` op the tools of `split`: the overlapping tools unioned by the fold, composed
+/// The root of `x`'s set: the least place in it, the path halved on the way.
+fn root(parent: &mut [usize], mut x: usize) -> usize {
+    while let Some(&p) = parent.get(x) {
+        if p == x {
+            break;
+        }
+        let up = parent.get(p).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(x) {
+            *slot = up;
+        }
+        x = p;
+    }
+    x
+}
+
+/// `i`'s and `j`'s sets made one, under the lesser root.
+fn link(parent: &mut [usize], i: usize, j: usize) {
+    let (a, b) = (root(parent, i), root(parent, j));
+    if let Some(slot) = parent.get_mut(a.max(b)) {
+        *slot = a.min(b);
+    }
+}
+
+/// `first` op the tools of `split`: each group of tools folded by union, composed
 /// with the tools apart into one body, and that body taken from or added to `first` in one
 /// step.
-fn composed(
+pub(crate) fn composed(
     first: &Brep,
     split: &Split<'_>,
     op: BooleanOp,
     limit: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    let mut work = 0;
-    let union = match split.overlapping.as_slice() {
-        [] => None,
-        [one, more @ ..] => {
-            let done = folded(one, more, BooleanOp::Union, limit, cx)?;
-            work = done.report.work;
-            Some(done.body)
-        }
-    };
+    let mut work = 0_u64;
+    let mut unions = Vec::with_capacity(split.groups.len());
+    for group in &split.groups {
+        let tools: Vec<&Brep> = group.iter().map(|&(_, t)| t).collect();
+        let done = fold(&tools, BooleanOp::Union, limit.saturating_sub(work), cx)
+            .map_err(|e| relimit(e, limit))?;
+        work = work.saturating_add(done.work);
+        unions.push(done.body);
+    }
     let mut parts = split.apart.clone();
-    if let Some(u) = &union {
-        parts.push(u);
-    }
-    // One unit per face copied into the composed body.
-    let copied: u64 = parts
-        .iter()
-        .skip(1)
-        .map(|p| u64::try_from(p.faces().len()).unwrap_or(u64::MAX))
-        .sum();
-    work = work.saturating_add(copied);
-    if work > limit {
-        return Err(BooleanError::Exhausted { limit });
-    }
-    let tools = compose(&parts, cx)?;
+    parts.extend(unions.iter().map(Held::body));
+    let built;
+    let tools = if let [one] = parts.as_slice() {
+        *one
+    } else {
+        work = work.saturating_add(copied(&parts));
+        if work > limit {
+            return Err(BooleanError::Exhausted { limit });
+        }
+        built = compose(&parts, cx)?;
+        &built
+    };
     let settings = cx.settings.with_budget(limit.saturating_sub(work));
     let done = {
         let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
-        boolean(first, &tools, op, &mut step)
+        boolean(first, tools, op, &mut step)
     };
-    let done = done.map_err(|e| match e {
-        BooleanError::Exhausted { .. } => BooleanError::Exhausted { limit },
-        other => other,
-    })?;
+    let done = done.map_err(|e| relimit(e, limit))?;
     let work = work.saturating_add(done.report.work);
     Ok(Done::new(done.body, done.changes, Report::empty(work)))
+}
+
+/// An exhausted step's error carrying the whole fold's `limit`.
+fn relimit(e: BooleanError, limit: u64) -> BooleanError {
+    match e {
+        BooleanError::Exhausted { .. } => BooleanError::Exhausted { limit },
+        other => other,
+    }
+}
+
+/// The work of composing `parts`: one unit per face copied into the composed body.
+fn copied(parts: &[&Brep]) -> u64 {
+    parts
+        .iter()
+        .skip(1)
+        .map(|p| u64::try_from(p.faces().len()).unwrap_or(u64::MAX))
+        .sum()
 }
 
 /// The bodies of `parts` as one body, with no Boolean: `parts[0]`'s edit, and every region
