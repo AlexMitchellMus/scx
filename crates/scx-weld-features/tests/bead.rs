@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `scx_weld::bead` (research 86 WE1) against closed-form truth. The corner is an arm
+//! `scx_weld_features::bead` (research 86 WE1) against closed-form truth. The corner is an arm
 //! profile extruded along z, its inside edge on the z axis between a floor along +x and a
 //! wall at the wedge `α` (both reaching `REACH`).
 //!
@@ -39,7 +39,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_weld::{Bead, BeadError, BeadRefusal, BeadUnsupported, Crown, Joint, Legs, bead};
+use scx_weld_features::{Bead, BeadError, BeadRefusal, BeadUnsupported, Crown, Joint, Legs, bead};
 
 const LENGTH: f64 = 30.0;
 const REACH: f64 = 40.0;
