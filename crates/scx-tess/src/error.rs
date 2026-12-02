@@ -139,6 +139,13 @@ pub enum TessDefect {
         /// The face.
         face: FaceId,
     },
+    /// An edge's polyline segment is not a triangle side once on each of its two faces, the
+    /// two the opposite way round: the faces' triangles do not meet along it (a face
+    /// triangulated past its boundary). Checked once every face is meshed.
+    Crack {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 impl TessError {
@@ -176,6 +183,7 @@ impl TessError {
             Self::Defect(TessDefect::Duplicate { .. }) => "duplicate",
             Self::Defect(TessDefect::Triangulation { .. }) => "triangulation",
             Self::Defect(TessDefect::Refinement { .. }) => "refinement",
+            Self::Defect(TessDefect::Crack { .. }) => "crack",
         }
     }
 }
@@ -239,6 +247,9 @@ impl fmt::Display for TessError {
                     f,
                     "{face}: a triangle still misses its bound after the most rounds"
                 )
+            }
+            Self::Defect(TessDefect::Crack { edge }) => {
+                write!(f, "{edge}: its faces' triangles do not meet along it")
             }
         }
     }
