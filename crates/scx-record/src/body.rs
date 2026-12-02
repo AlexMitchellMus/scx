@@ -175,6 +175,7 @@ tags! {
         VertexGapCap = 13, "vertex_gap_cap";
         ChannelFill = 15, "channel_fill";
         ApexCrossing = 16, "apex_crossing";
+        ProjectionTrim = 17, "projection_trim";
     }
 }
 
@@ -347,6 +348,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::MixedCorner => OwedKind::MixedCorner,
                 Owed::VertexGapCap => OwedKind::VertexGapCap,
                 Owed::ChannelFill => OwedKind::ChannelFill,
+                Owed::ProjectionTrim => OwedKind::ProjectionTrim,
                 Owed::ApexCrossing => OwedKind::ApexCrossing,
             });
         }
@@ -577,6 +579,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::MixedCorner => Owed::MixedCorner,
                 OwedKind::VertexGapCap => Owed::VertexGapCap,
                 OwedKind::ChannelFill => Owed::ChannelFill,
+                OwedKind::ProjectionTrim => Owed::ProjectionTrim,
                 OwedKind::ApexCrossing => Owed::ApexCrossing,
             },
         },

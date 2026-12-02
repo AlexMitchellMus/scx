@@ -264,11 +264,18 @@ pub enum Owed {
     /// undecided. Owed: a decision of the walls' contact at the apex and along the tangent
     /// generators (that they meet there and nowhere else).
     ApexCrossing,
+    /// A curve projected onto a face and cut to it by sampling (row `PT41`, the pin's
+    /// `project_curves`, SMLib's parallel projection onto one record face): the image is the closed
+    /// form of `scx_surface::project_curve` (a plane's affine image, a cylinder's or cone's rulings), but
+    /// where it enters and leaves the face is found by bisecting the face's inside test between samples
+    /// of the image, so an excursion shorter than a sample step is missed. Owed: the image's crossings
+    /// with the face's boundary pcurves, proved (curve against curve), and the pieces between them.
+    ProjectionTrim,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -285,6 +292,7 @@ impl Owed {
         Self::VertexGapCap,
         Self::ChannelFill,
         Self::ApexCrossing,
+        Self::ProjectionTrim,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -307,6 +315,7 @@ impl Owed {
             Self::VertexGapCap => "VertexGapCap",
             Self::ChannelFill => "ChannelFill",
             Self::ApexCrossing => "ApexCrossing",
+            Self::ProjectionTrim => "ProjectionTrim",
         }
     }
 
@@ -335,6 +344,7 @@ impl Owed {
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
             Self::ChannelFill => "prism::fill::arc_clearance",
             Self::ApexCrossing => "loft::to_point (Brep::loft_to_point)",
+            Self::ProjectionTrim => "prism::project_curves (SmBrep::CreateParallelProjectionCurves)",
         }
     }
 }

@@ -38,6 +38,7 @@ mod params;
 mod pattern;
 mod pocket;
 mod point_path;
+mod project;
 mod shaft_spline;
 mod side;
 mod space_path;
@@ -65,6 +66,7 @@ pub use point_path::{
     PathCause, PathPiece, PointPath, SectionCause, along_path, along_segs, curve_path, curve_segs,
     edge_path, edge_segs, face_section_along,
 };
+pub use project::{OnFace, ProjectCause, Projection, project_onto_face};
 pub use shaft_spline::{
     Fit, Place, Seat, SplineBody, SplineCause, Unbuilt, shaft_spline, spline_body,
 };
