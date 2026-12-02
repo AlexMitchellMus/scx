@@ -96,7 +96,8 @@ pub enum TessRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TessUnsupported {
-    /// An edge on a curve kind with no sampling rule (a parabola, a hyperbola).
+    /// An edge on a curve kind with no sampling rule: none of today's kinds (every one has
+    /// a rule), a kind added after this sampler.
     EdgeKind {
         /// The edge.
         edge: EdgeId,
