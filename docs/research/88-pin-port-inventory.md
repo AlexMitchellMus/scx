@@ -5802,3 +5802,32 @@ Reading the ranking: PT700 is the one the corpus asks for: 7 of the 11 `step_rep
 
 - The pin moved after the ledger was built, so line-level reading is unreliable for a share of rows; the ledger pin reconciliation (another builder) is the fix.
 - `replaced` rows in ops hide one real change in behaviour: errors. The pin's ops errors are variants the app words; scx's are typed causes per crate. No row checks that every pin error has a scx cause.
+
+## PI-io and PI-stitch as built (12-02)
+
+Task PI-io and PI-stitch: map the `unmapped` rows of areas `io` (933 fns, 22,043 LOC) and `stitch` (280 fns, 8,810 LOC) by the PI3 method. Notes carry rules `PI-io` and `PI-stitch`. Docs and ledger only.
+
+**Pairing.** Io: the scx-step, scx-p21, scx-cadir, scx-import-sc, scx-record and scx-iges module docs, 86 (the finishing step every boundary reader shares) and `step_replay_count.txt`. The pin's `solidcore-step` assembles loose faces into a body in its own stages (`assembly`, `seams`, `wound`); scx has one shared finishing step (`scx_step::assemble`) fed by the STEP build or by scx-cadir. The pin's `solidcore-record` and `solidcore-convert` are the SolidCraft body record in both directions; scx-import-sc reads it and scx-record writes scx's own. Stitch: `heal/stitch` is `scx_stitch` (74 §4.3, ST1 to ST6) and `heal/heal_data` is the certified heal of `scx_repair`.
+
+**Totals (fns / LOC).**
+
+| state | io | stitch |
+|---|---:|---:|
+| ported | 325 / 8,395 | 85 / 3,935 |
+| replaced | 277 / 5,236 | 136 / 2,994 |
+| partial | 315 / 7,811 | 59 / 1,881 |
+| not ported (PT) | 16 / 601 | 0 |
+| unmapped | 0 | 0 |
+
+Rows of 70 LOC or more are MEASURED, the rest JUDGED by cluster.
+
+**Precision.** One sample of 24 random rows of 12 LOC and up: 21 sound, 3 weak. The weak ones were record-writer helpers (`record_piece`, `renumbered`, `record_definition`) mapped to the reader; 88 rows of the record and convert crates with writer-side names are now `replaced`. The `partial` rows of `assembly/seams.rs` (about 2.4k LOC) are unverified: scx completes sphere and cone poles, and the dome-through-pole, ball-as-cap and two-turn cases match truth in `step_replay`, but torus slits and horn reductions have no case.
+
+**Corpus first.** `step_replay_count.txt` has 154 lines: 60 match truth, 94 `unsupported`, and 92 of those are `not-replayed` for want of an input path, not for a kernel refusal. Two are real: `write_NonManifold` (the pin writes a body scx refuses). Ranked by cases:
+
+1. PT1001 (tier 3): a harness gap, not a kernel gap. 53 cases cannot be replayed for want of an input path in the scx test harness; no pin LOC. The rest of the 92 are by design (11 trim rounding, 7 session and threading) or name features scx_step has since built (6 heal options, 3 style and layers), so those reasons are stale.
+2. PT1002 (tier 2): STEP export of a non-manifold body, 2 cases, 487 LOC (the `write/topology.rs` rows are `partial`).
+3. PT1000 (tier 3): assembly shapes with no scx twin (`extend`, `reseam`, `touching`, `frames`), 16 fns, 601 LOC, cases 0 until PT1001 lands.
+4. PT1003 and PT1100 are not ports of ledger rows: they hold the place for upstream changes after the comparison pin, to be read from the next pin-move batch.
+
+Stitch has no `not-ported` rows: `scx_stitch` takes the whole driver. Its `partial` rows (`bounds.rs`, the sheet and tolerance parts of `heal_data`) are leads for the next pin move.
