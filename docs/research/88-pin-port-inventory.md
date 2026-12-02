@@ -1272,7 +1272,13 @@ sits beside existing scx-surface paths: no existing path changed, so no dependen
 - `k::b_spline_volume_n_lib::BSplineVolume::has_discontinuities_simple` -> `BSplineVolume::has_breaks` (whole)
 - `k::b_spline_volume_n_lib::BSplineVolume::is_curve_in_param_domain_simple` -> `BSplineVolume::domain_holds` (partial: box test only; tight box and plane tests Open)
 - `k::b_spline_volume::fixup_knots`, `BSplineVolume::evaluate_iso_parametric_curve_simple` -> Open
-- `solidcore::curve::crv_in_volume::*` (37 fns, 737 LOC: `CrvInVolume`, exact out-curves, breaks, trim) -> Open (a curve through a volume map; `volume_map::curve` holds the closed-form maps' version)
+- `solidcore::curve::crv_in_volume::CrvInVolume::{new, copy, clone_for_evaluation, clone_exact_bounded}` -> `scx_surface::CurveInVolume::{in_space, in_parameters}`, `Clone` (replaced by; no ownership flags, `Arc` shares)
+- `solidcore::curve::crv_in_volume::CrvInVolume::{volume_derivs, evaluate_point}`, `<CrvInVolume as CurveEvaluate>::evaluate*`, `volume_evaluate_point` -> `CurveInVolume::{jet, point}` with `BSplineVolume::map_series` (whole to third derivative; see decisions)
+- `solidcore::curve::crv_in_volume::{make_exact_b_spline_1st_out_curve, make_exact_b_spline_out_curve_from_in_space, make_exact_b_spline_out_curve_from_param_space}`, `CrvInVolume::is_analytic` -> `CurveInVolume::exact` (partial: exact where the map has a rule via `VolumeMap::exact_image_curve`; the B-spline lattice gives none, as the pin's does without `USE_VOLUMES`)
+- `solidcore::curve::crv_in_volume::CrvInVolume::{compute_breaks, conts_of, cull, fill_mults, knots*, number_natural_knots*, calculate_continuities_ref, set_breaks_cache, cached_knots}`, `continuity_from_code` -> `CurveInVolume::breaks` (partial: base-curve knots and a line's lattice-knot crossings; other curves' crossings refused as `InVolumeError::Crossing`)
+- `solidcore::curve::crv_in_volume::classify_against_volume` -> `CurveInVolume::breaks` cut test (partial: refuses `OnCut` where the curve's box meets an unbend's cut, no classification)
+- `solidcore::curve::crv_in_volume::CrvInVolume::{edit_parameterization, reverse_parameterization, trim, trim_with_zone_tol, transform, transform_at_depth, create_mirror_curve}` -> `CurveInVolume::{reparametrized, reversed, trimmed, transformed}` (whole; a mirror is an `Affine`, no zone tolerance)
+- `solidcore::curve::crv_in_volume::CrvInVolume::{owns_curve, owns_volume, type_code, approx_eq}` -> accessors, derived `PartialEq` (replaced by)
 - `k::surface::assert_valid::b_spline_surface_assert_valid` -> `scx_surface::nurbs_health` (whole for the NURBS tests)
 - `k::surface::assert_valid::has_knot_multiplicity_greater_than_degree` -> `NurbsSurface::new` refusal (replaced by)
 - `k::surface::assert_valid::{has_internal_pole, fails_internal_pole_test}` -> `health::internal_pole` (whole)
@@ -1283,16 +1289,19 @@ sits beside existing scx-surface paths: no existing path changed, so no dependen
 - `k::surface::assert_valid::{net_point, count, has_nurb, make_nurb}` -> `health::net_points`, `NurbsSurface` accessors (duplicate of)
 - `k::surface::assert_valid::surface_assert_valid` (base tests 2 and 3) -> `health::{is_point, is_curve, is_closed}` (partial: base tests 0, 1, 4, 5, 6 Open)
 - `k::surface::assert_valid::{assert_test_surface4, assert_test_surface5, assert_test_surface6, surface_approx_tol}` -> Open
-- `k::surface::assert_valid::{Reporter::*, ContainedChecks::key, Surface::assert_valid*, curve_bounded_*}` -> Open (scx-check wiring; reporting is `Health::flaws`)
+- `k::surface::assert_valid::{Reporter::*, ContainedChecks::key, Surface::assert_valid*}` -> `scx_check` health pass, `Finding::SurfaceFlaw` (partial: NURBS faces only, under Import and Full scope)
+- `k::surface::assert_valid::curve_bounded_*` -> Open
 - `k::surface::assert_valid::{surf_of_revolution_assert_valid, surf_of_extrusion_assert_valid, placement_assert_valid, has_same_parameterization*, curve_b_spline, *_of, generator_*, surface_inside_out, angle_or_zero, parallel_angle, no_tangent_along}` -> Open (analytic, revolution, extrusion checks)
 - `k::volume::assert_valid::*` -> unchanged (ledger: replaced by the closed-form `VolumeMap`s); a `BSplineVolume` check is Open
 
 **Decisions.**
-1. *Health is a scx-surface query, not a scx-check kind yet.* For: the tests read only the
-   surface; a query is usable from scx-check, STEP import and builders alike. Against: the
-   pin runs it inside every `assert_valid`, so until scx-check calls it, results are not
-   checked. Adversarial: is a query with no caller dead code? It is tested on truth nets, and
-   the wiring is one call; recorded Open.
+1. *Health is a scx-surface query that scx-check calls.* For: the tests read only the
+   surface; a query is usable from scx-check, STEP import and builders alike. scx-check runs
+   it once per NURBS face and reports each flaw as `Finding::SurfaceFlaw` with the Sampled
+   basis (gap key 16), charging the net's point count to the budget. Against: the pin runs
+   it inside every `assert_valid`, including the analytic kinds not yet ported. Adversarial:
+   can a new finding break a caller that wants clean bodies? Two existing test bodies with
+   deliberately bent faces now carry flaws; their tests filter by finding kind and pass.
 2. *Sampled, owed `SurfaceHealth`.* For: the verdict is tolerance and turn-angle tests on the
    net and 13 samples, never a proof of self-intersection. Against: the fold test with
    refinement certifies monotone nets exactly when it passes. Adversarial: could a passing
@@ -1327,5 +1336,62 @@ New code: 494 + 417 library lines, 143 + 209 test lines; 12 new tests. Owed tag 
 **Open.** Pseudo-box bound; `fixup_knots`; geometric continuity path; tight-box and plane
 domain tests; iso-parametric curves; `CrvInVolume` (737 LOC); base tests 0, 1, 4, 5, 6;
 analytic, revolution and extrusion checks; wrapped (offset, surface in volume) checks; a
-`BSplineVolume` validity check; scx-check wiring of `nurbs_health`.
+`BSplineVolume` validity check.
+
+### Follow-up on the same branch (12-02)
+
+**scx-check wiring.** `crates/scx-check/src/health.rs` runs `nurbs_health` on every NURBS
+face under Import and Full scope. Truth tests (`tests/surface_health.rs`): a block whose
+faces are their planes' NURBS images is clean; one face given a u knot vector that doubles
+back (`S(a + 3w/4, v) = S(b + w/2, v)` asserted first) gives exactly one `Folds` finding,
+Sampled, owed `SurfaceHealth`. Counts over the full scx-check and scx-repair suites
+(211 tests, side-channel print, removed before commit): 490 NURBS faces checked, 5,068 net
+points in all, largest net 169 points, 6 flaws (all on the radial-order tests' bumped faces
+and one 6-point test net); no test changed outcome. Added work per check: one pass over the
+net plus 13 samples per NURBS face, charged to the budget.
+
+**`CurveInVolume`** (`volume_map/carried.rs`, `volume_map/taylor.rs`): a curve carried
+through an optional B-spline lattice (parameter space), then an optional `VolumeMap`, then
+an affine map, over a span of its own parameter. `point`, `jet` (to the third derivative),
+`reparametrized`, `reversed`, `trimmed`, `transformed`, `exact`, `breaks`; refusals named
+(`InVolumeError`).
+
+*Decisions.*
+6. *A truncated Taylor ring carries the derivatives.* For: the pin lifts first to third
+   derivatives by hand through each map; a four-term series ring (`Series`, implementing
+   `Ring`, `Ranged`, `Trig`) runs the existing generic `VolumeMap::map` unchanged, so the
+   chain rule is one implementation for every map and the lattice. Against: a new ring type
+   and a series form of the lattice evaluation (`map_series`). Adversarial: are `Ranged`'s
+   bounds meaningful on a series? It is point-like (`ends` the value); the maps only clip
+   and join, which hold for a point.
+7. *A lattice knot's crossing keeps the lattice's join.* For: a line crossing a u knot of
+   multiplicity m at degree p is C(p - m) there, capped at C2 for the cubic-carrying jet;
+   the pin calls every crossing C1 (truth over pin). Against: different breaks from the pin
+   on smooth lattices. Adversarial: is C2 at a simple cubic knot true? The image is the
+   lattice's polynomial pieces along a line, C(p - m) by the knot rule.
+8. *Exact image for any affine.* For: `Curve::transformed` takes any affine, so the exact
+   image composes with it; the pin keeps rigid maps only. Against: none found; a scaling
+   carries a line or circle to a line or ellipse, which `transformed` already returns.
+9. *Crossings of non-line curves refused.* For: no closed form; a refusal is named
+   (`Crossing { axis, knot }`) instead of the pin's sampled search. Against: lattices with
+   interior knots carry only lines today. Recorded Open.
+
+*Truth tests* (6 + 2): a bent line is the circle of radius u0 with its first three
+derivatives to 1e-14; a line through the lattice x = u^2 gives (s^2, .., ..) and its
+derivatives exactly at dyadic s; an affine lattice carries a cubic's jet linearly; the edits
+by their definitions (reparametrised derivatives scale by 2, 4, 8); the exact circle runs
+through the same points; breaks of a cubic with knots of multiplicity 1 and 2 are C2 and C1;
+a line across a degree-2 lattice knot is C1 there and moves with reparametrisation; a cubic
+across it is refused; a line meeting an unbend's cut is refused. The series ring: t^3/(1+t^2)
+and the transcendentals against their closed-form derivatives.
+
+*Counts.* No existing path changed (new type, new crate-private ring and `map_series`;
+`CurveParam::then` widened to `pub(super)`). New code: 530 + 258 + 81 library lines, 369
+test lines.
+
+**Open (after the follow-up).** Crossings of non-line curves with lattice knots; the pin's
+classification against a volume; pseudo-box bound; `fixup_knots`; geometric continuity
+path; tight-box and plane domain tests; iso-parametric curves; base tests 0, 1, 4, 5, 6;
+analytic, revolution and extrusion checks; wrapped (offset, surface in volume) checks; a
+`BSplineVolume` validity check.
 
