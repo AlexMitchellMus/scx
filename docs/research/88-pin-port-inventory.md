@@ -5831,3 +5831,23 @@ Task: the 1,209 `unmapped` curve rows (45.5k LOC) and the 583 nurbs rows (17.5k 
 5. PT412 (1,564 LOC, 13 fns); PT901 (606 LOC, 7 fns).
 
 **Open.** The curve/curve intersector is the large item, but the pin's callers (Boolean edge/edge, rotational sweep, offset crossing loops) are replaced by stages in scx; a count of corpus cases that reach it decides whether PT410 is staffed. `pin-ledger --check` against 4b559ca428 reports only the older blend row and the rows pi-2 is reconciling.
+
+## PI-corpus and PI-algo, check, local, planar, teeth as built (12-02)
+
+**Corpus counts for PT410 and PT900** (from the committed count files: booleans, fillets, blend replay, offset replay, defeature, cadir, step and sketch replay; 1,994 rows). No refusal name reaches general curve/curve intersection (PT410) or the missing NURBS form of a conic (PT900): 0 cases each. The nearest are 24 booleans cases that owe `NurbsEdgeFoot` (the closest-point half of PT410's `partial` rows, not intersection), 9 `unsupported nurbs` and 9 `unsupported ssi_pair` (surface intersections), and 18 cadmpeg carrier-form cases that are not replayed for another reason. So PT410 and PT900 stay unstaffed until a case reaches them. The counts are in the two rows.
+
+**Areas mapped** (rules `PI-algo`, `PI-check`, `PI-local`, `PI-planar`, `PI-teeth`; pin 4b559ca428). All 1,191 rows have states. The 110 rows of 70 LOC or more are MEASURED (pin doc line, scx target's module doc and signature); the rest are JUDGED by file cluster. Targets are functions that exist in scx, checked by the script.
+
+| area | ported | replaced | partial | not ported | not needed | duplicate |
+|---|---|---|---|---|---|---|
+| algo | 207 / 5,818 | 336 / 4,136 | 1 / 155 | 0 | 25 / 452 | 8 / 53 |
+| check | 19 / 1,012 | 195 / 6,313 | 0 | 0 | 2 / 57 | 3 / 56 |
+| local | 14 / 487 | 68 / 809 | 101 / 3,896 | 29 / 1,993 | 14 / 129 | 7 / 74 |
+| planar | 171 / 3,574 | 307 / 6,236 | 0 | 48 / 2,002 | 1 / 4 | 0 |
+| teeth | 251 / 4,868 | 134 / 2,684 | 0 | 0 | 22 / 104 | 4 / 25 |
+
+(fns / LOC for the whole area.) Algo, planar and teeth are ports already built in scx's own shape (the solvers, the cell planner, the tooth modules). Check is `replaced` by scx's typed findings and `finish`. Local is mostly `partial`: scx removes chains of analytic rounds and the pin also does STEP-import repairs (PT14) and defeature by patches (new PT1700, 1,824 LOC, 29 fns).
+
+**Precision.** A sample of 24 rows of 12 to 69 LOC: 15 sound, 9 loose (utility helpers pointed at a neighbouring function, e.g. `is_dog_leg` at `line_line_closest_point`), 0 wrong. No PT1500, PT1600 or PT1800 to PT1900 rows were needed: no behaviour of those areas was found absent beyond rows already held (PT14, PT23, PT32, PT33, PT47, PT803).
+
+**Open.** `pin-ledger --check` against 4b559ca428 now passes clean.
