@@ -1058,7 +1058,7 @@ fn a_turn_just_short_of_whole_stays_open() {
 #[test]
 fn a_circle_in_two_arcs_revolves_into_the_circles_one_wall() {
     let (c, r, big) = ([20.0, 0.0], 5.0, 20.0);
-    let halves = vec![
+    let halves = [
         arc(c, [25.0, 0.0], [15.0, 0.0], true),
         arc(c, [15.0, 0.0], [25.0, 0.0], true),
     ];
