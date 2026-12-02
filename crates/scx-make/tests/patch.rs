@@ -13,6 +13,9 @@
 //! - non-planar boundaries of four to seven sides have every inner join proved tangent; a
 //!   side with a corner at its middle leaves its join unproven; middles on one line are
 //!   unsupported.
+//! - a chamfer's patch (`coons_chamfer`) whose two far sides lie in a wall `W` has its
+//!   distance from `W` the product of its near sides' (the pin's blend, in closed form), and
+//!   is the plain patch where they do not.
 
 #![allow(
     clippy::unwrap_used,
@@ -31,7 +34,7 @@ use scx_curve::{Circle, Curve, Line};
 use scx_make::G1_ANGLE;
 use scx_make::{
     MAX_SIDES, NSidedFaces, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency, coons,
-    n_sided,
+    coons_chamfer, n_sided,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -199,6 +202,82 @@ fn four_lines_are_the_bilinear_patch() {
         assert!(bounded(b) < 1e-12, "{b:?}");
     }
     is_sheet(&m.body);
+}
+
+/// The chamfer's patch over `X, A, P, V` with `A–P` and `P–V` in the wall `z = 0` and `X`
+/// off it: at `(u, v)` its height is `X–A`'s at `u` (a cubic bulging up) times `phi(v)`, `X–V`'s height over
+/// `X`'s (all polynomial, so the homogeneous distance is the height). Its sides are the
+/// curves. With `X` in the wall it is [`coons`]'s patch.
+#[test]
+fn a_chamfer_patch_is_blended_by_its_height_over_the_wall() {
+    let (x, a, pp, v) = (
+        p(0.0, 0.0, 1.0),
+        p(1.0, 0.0, 0.0),
+        p(1.0, 1.0, 0.0),
+        p(0.0, 1.0, 0.0),
+    );
+    let up = Vec3::new(-1.0, 0.0, 1.0);
+    let sides = [
+        bulge(x, a, Vec3::new(0.0, 0.0, 1.0), 0.2),
+        line(a, pp),
+        line(pp, v),
+        bulge(v, x, up, 0.3),
+    ];
+    let doc = doc();
+    let m = coons_chamfer(
+        &sides,
+        Length::from_mm(1e-9),
+        &doc,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let s = nurbs_of(&m.body, m.faces.face);
+    // X–V at v: the cubic from V to X at 1 - v, its height the Bernstein sum
+    let height = |v: f64| {
+        let t = 1.0 - v;
+        let s = 1.0 - t;
+        let b = [s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t];
+        let z = [0.0, 1.0 / 3.0 + 0.3, 2.0 / 3.0 + 0.3, 1.0];
+        b.iter().zip(z).map(|(b, z)| b * z).sum::<f64>()
+    };
+    let plain = nurbs_of(&make_coons(&sides).unwrap().body, m.faces.face);
+    let mut apart = 0.0_f64;
+    for i in 0..=10 {
+        for j in 0..=10 {
+            let (u, w) = (f64::from(i) / 10.0, f64::from(j) / 10.0);
+            let q = at(&s, u, w);
+            assert!(
+                (q.z - (1.0 - u + 0.6 * u * (1.0 - u)) * height(w)).abs() < 1e-12,
+                "{u} {w}: {q:?}"
+            );
+            apart = apart.max(q.distance(at(&plain, u, w)));
+        }
+    }
+    assert!(apart > 1e-3, "the blend is not the plain patch's");
+    for b in m.faces.sides {
+        assert!(bounded(b) < 1e-12, "{b:?}");
+    }
+    // X in the wall: the plain patch
+    let flat = [
+        line(p(0.0, 0.0, 0.0), a),
+        line(a, pp),
+        line(pp, v),
+        bulge(v, p(0.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), 0.3),
+    ];
+    let c = coons_chamfer(
+        &flat,
+        Length::from_mm(1e-9),
+        &doc,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let d = make_coons(&flat).unwrap();
+    assert_eq!(
+        nurbs_of(&c.body, c.faces.face),
+        nurbs_of(&d.body, d.faces.face)
+    );
 }
 
 /// The sides may be given in any direction; a planar quadrilateral's area is the closed

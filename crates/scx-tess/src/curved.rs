@@ -58,13 +58,13 @@ const ROUNDS: usize = 32;
 
 /// The relative room a triangle's bound has over the chord: the rounding of the bound's own
 /// arithmetic, so a triangle on an edge sampled exactly at the chord passes.
-const SLACK: f64 = 1e-12;
+pub(crate) const SLACK: f64 = 1e-12;
 
 /// A lattice side as a share of the largest the chord allows for an equilateral triangle.
 pub(crate) const SIDE: f64 = 0.8;
 
 /// A lattice point's least distance from the boundary, as a share of its row's step.
-const CLEAR: f64 = 0.4;
+pub(crate) const CLEAR: f64 = 0.4;
 
 /// The largest ratio of radii between a cone face's rows (or its rims) with none between.
 const RATIO: f64 = 1.25;
@@ -74,7 +74,7 @@ const RATIO: f64 = 1.25;
 const WIDE: f64 = 1.5;
 
 /// `sqrt(3) / 2`: an equilateral lattice's row spacing per side.
-const ROW: f64 = 0.866_025_403_784_438_6;
+pub(crate) const ROW: f64 = 0.866_025_403_784_438_6;
 
 /// How a face's sag is bounded and its rows laid.
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +102,8 @@ pub(crate) struct Rules {
     kind: Kind,
     u: Arcs,
     chord: f64,
+    /// The resolution's zone: points closer are one.
+    pub(crate) zone: f64,
     angle: Option<f64>,
     edge: Option<f64>,
 }
@@ -168,6 +170,7 @@ impl Rules {
             kind,
             u,
             chord: spec.chord().mm(),
+            zone: spec.resolution().zone().mm(),
             angle: spec.angle(),
             edge: spec.edge_length().map(Length::mm),
         })
@@ -337,7 +340,7 @@ fn pinched_sag(
 /// The squared radius of the smallest circle enclosing a triangle of squared sides `sides`
 /// and squared doubled area `area2`: half the longest side for a right or obtuse triangle,
 /// the circumradius `abc / (2 |n|)` otherwise.
-fn enclosing_squared(sides: [f64; 3], area2: f64) -> f64 {
+pub(crate) fn enclosing_squared(sides: [f64; 3], area2: f64) -> f64 {
     let [a, b, c] = sides;
     let longest = a.max(b).max(c);
     if 2.0 * longest >= a + b + c || area2 <= 0.0 {
@@ -348,7 +351,7 @@ fn enclosing_squared(sides: [f64; 3], area2: f64) -> f64 {
 
 /// Where a triangle's surface normal is read: its centroid, but in `u` the mean of its
 /// corners off a pole, since a pole corner's `u` says nothing of where it is.
-fn middle(uv: [Point2; 3], pole: [bool; 3]) -> Point2 {
+pub(crate) fn middle(uv: [Point2; 3], pole: [bool; 3]) -> Point2 {
     let (mut u, mut n) = (0.0, 0.0);
     for (p, on) in uv.iter().zip(pole) {
         if !on {
@@ -366,17 +369,17 @@ fn centroid(uv: [Point2; 3]) -> Point2 {
 }
 
 /// One triangle's corners.
-struct Corners {
-    uv: [Point2; 3],
-    at: [Point3; 3],
-    pole: [bool; 3],
+pub(crate) struct Corners {
+    pub(crate) uv: [Point2; 3],
+    pub(crate) at: [Point3; 3],
+    pub(crate) pole: [bool; 3],
 }
 
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
     /// Each point's `uv`.
-    uv: Vec<Point2>,
+    pub(crate) uv: Vec<Point2>,
     /// Its place in space: the mesh's own for a boundary point.
     at: Vec<Point3>,
     /// Its mesh index: a boundary point's from the start, an inner one's once a triangle
@@ -384,13 +387,13 @@ pub(crate) struct Points {
     mesh: Vec<Option<u32>>,
     /// On a pole's line.
     pole: Vec<bool>,
-    segments: Vec<[u32; 2]>,
+    pub(crate) segments: Vec<[u32; 2]>,
     /// The points in the scaled `uv` the triangulation runs in.
     xy: Vec<Point2>,
     /// Ring boundaries in `uv`, `[from, to)` per loop.
     rings: Vec<(usize, usize)>,
     /// One row's crossings.
-    cross: [Vec<f64>; 3],
+    pub(crate) cross: [Vec<f64>; 3],
 }
 
 impl Points {
@@ -403,7 +406,7 @@ impl Points {
         self.rings.clear();
     }
 
-    fn push(&mut self, uv: Point2, at: Point3, mesh: Option<u32>, pole: bool) {
+    pub(crate) fn push(&mut self, uv: Point2, at: Point3, mesh: Option<u32>, pole: bool) {
         self.uv.push(uv);
         self.at.push(at);
         self.mesh.push(mesh);
@@ -433,7 +436,6 @@ pub(crate) struct Lines<'m> {
 }
 
 /// Triangulates the curved `face` onto `mesh` under `rules`.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn curved_face(
     mesh: &mut Mesh,
     lines: &Lines<'_>,
@@ -444,11 +446,8 @@ pub(crate) fn curved_face(
     stop: &Stop,
 ) -> Result<(), TessError> {
     let id = face.id();
-    let defect = |d: TessDefect| TessError::Defect(d);
-    let lost = || defect(TessDefect::Triangulation { face: id });
+    let lost = || TessError::Defect(TessDefect::Triangulation { face: id });
     let surface = face.surface();
-    s.clear();
-    let mut chord = Length::ZERO;
 
     // The face's widest circumference radius, from its pcurves' `v` range, for the pole
     // step: read from the loops' sample points before the poles are cut.
@@ -463,6 +462,57 @@ pub(crate) fn curved_face(
     }
     let rho_max = widest(rules, v_range);
     let pole_step = rules.pole_step(rho_max);
+    let pole_steps =
+        |a: Point2, b: Point2| (rules.u.angle(b.x) - rules.u.angle(a.x)).abs() / pole_step;
+    let chord = gather(mesh, lines, face, s, &pole_steps)?;
+
+    // The box, and the scale that makes `uv` about isometric at its centre.
+    let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
+    let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in &s.uv {
+        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    let scale = scale(rules, lo, hi).ok_or_else(lost)?;
+
+    lattice(rules, surface, lo, hi, scale, s);
+    // A cylinder needs no inner points where its boundary bounds its triangles' angle spans
+    // (a strip between two rims): elsewhere (a slanted rim, a cut) its rows, if the first
+    // triangulation fails.
+    let rows = |s: &mut Points| cylinder_rows(rules, surface, lo, hi, scale, s);
+    let fallback: Option<&dyn Fn(&mut Points)> = match rules.kind {
+        Kind::Ruled { slope, .. } if slope == 0.0 && rules.edge.is_none() => Some(&rows),
+        _ => None,
+    };
+    refine(
+        mesh,
+        face,
+        s,
+        scale,
+        chord,
+        &|c| rules.bound(surface, c),
+        rules.zone,
+        fallback,
+        budget,
+        stop,
+    )
+}
+
+/// Gathers `face`'s boundary into `s`: each loop's ring of points (a pole's line cut into
+/// `pole_steps(from, to)` steps, rounded up), its segments, and the poles marked. Returns the
+/// largest chord of the edges' polylines.
+pub(crate) fn gather(
+    mesh: &Mesh,
+    lines: &Lines<'_>,
+    face: Face<'_>,
+    s: &mut Points,
+    pole_steps: &dyn Fn(Point2, Point2) -> f64,
+) -> Result<Length, TessError> {
+    let id = face.id();
+    let defect = |d: TessDefect| TessError::Defect(d);
+    let lost = || defect(TessDefect::Triangulation { face: id });
+    s.clear();
+    let mut chord = Length::ZERO;
 
     for lp in face.loops() {
         let from = s.uv.len();
@@ -490,9 +540,7 @@ pub(crate) fn curved_face(
                     let (lo, hi) = (interval.min(), interval.max());
                     if matches!(edge.shape(), EdgeShape::Collapsed) {
                         // A pole's line: every point the pole's vertex.
-                        let (a, b) = (curve.point(lo), curve.point(hi));
-                        let span = (rules.u.angle(b.x) - rules.u.angle(a.x)).abs();
-                        let n = steps(span / pole_step, id)?;
+                        let n = steps(pole_steps(curve.point(lo), curve.point(hi)), id)?;
                         let at = at_of(first).ok_or_else(lost)?;
                         for k in 0..n {
                             let f = f64::from(k) / f64::from(n);
@@ -569,16 +617,29 @@ pub(crate) fn curved_face(
         }
     }
 
-    // The box, and the scale that makes `uv` about isometric at its centre.
-    let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
-    let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for p in &s.uv {
-        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
-    }
-    let scale = scale(rules, lo, hi).ok_or_else(lost)?;
+    Ok(chord)
+}
 
-    lattice(rules, surface, lo, hi, scale, s);
+/// Triangulates the gathered points `s` in the `uv` scaled by `scale`, adding the centroid
+/// of every triangle `bound` fails until all pass, then writes the triangles onto `mesh`.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn refine(
+    mesh: &mut Mesh,
+    face: Face<'_>,
+    s: &mut Points,
+    scale: (f64, f64),
+    chord: Length,
+    bound: &dyn Fn(&Corners) -> Option<f64>,
+    zone: f64,
+    fallback: Option<&dyn Fn(&mut Points)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    let id = face.id();
+    let mut fallback = fallback;
+    let defect = |d: TessDefect| TessError::Defect(d);
+    let lost = || defect(TessDefect::Triangulation { face: id });
+    let surface = face.surface();
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
@@ -612,13 +673,32 @@ pub(crate) fn curved_face(
         tris.retain(|t| !pole_pair(s, *t));
         for t in &tris {
             let c = corners(s, *t).ok_or_else(lost)?;
-            match rules.bound(surface, &c) {
+            // A triangle whose sides are all within the resolution is a point to the body:
+            // it lies within its longest side of its corners, which are on the surface, and
+            // its normal says nothing (slivers where edges meet closer than the zone).
+            let [a, b, cc] = c.at;
+            let longest = (b - a)
+                .length()
+                .max((cc - b).length())
+                .max((a - cc).length());
+            if longest <= zone {
+                worst = worst.max(longest);
+                continue;
+            }
+            match bound(&c) {
                 Some(b) => worst = worst.max(b),
                 None => added.push(centroid(c.uv)),
             }
         }
         if added.is_empty() {
             break;
+        }
+        // The first triangulation failing where a lattice was left out: lay it, once,
+        // in place of the centroids.
+        if let Some(lay) = fallback.take() {
+            lay(s);
+            round += 1;
+            continue;
         }
         round += 1;
         if round > ROUNDS {
@@ -840,6 +920,43 @@ fn lattice(
     place(rules, surface, &rows, phi0, phi1, du_per_rad, s);
 }
 
+/// A cylinder face's rows: about isometric, each row's step the angle the chord allows (a
+/// triangle between staggered rows spans at most that), one row spacing the same length.
+fn cylinder_rows(
+    rules: &Rules,
+    surface: &Surface,
+    lo: Point2,
+    hi: Point2,
+    scale: (f64, f64),
+    s: &mut Points,
+) {
+    let Kind::Ruled { r0, slant, .. } = rules.kind else {
+        return;
+    };
+    let (phi0, phi1) = (rules.u.angle(lo.x), rules.u.angle(hi.x));
+    let span_u = phi1 - phi0;
+    if span_u.is_nan() || span_u <= 0.0 {
+        return;
+    }
+    let du_per_rad = (hi.x - lo.x) / span_u;
+    let rho = r0.abs();
+    let dphi = SIDE * rules.ruled_step(rho);
+    let dv = ROW * dphi * rho / slant;
+    let n = ((hi.y - lo.y) / dv).ceil();
+    if !(n.is_finite() && n >= 2.0 && n < f64::from(u32::MAX / 4)) {
+        return;
+    }
+    let step = (hi.y - lo.y) / n;
+    let wide = dphi.min(WIDE * step * scale.1 / (du_per_rad * scale.0));
+    let mut rows = Vec::new();
+    let mut k = 1.0;
+    while k < n {
+        rows.push((lo.y + k * step, step, wide));
+        k += 1.0;
+    }
+    place(rules, surface, &rows, phi0, phi1, du_per_rad, s);
+}
+
 /// A cone face's rows when no edge length is asked: between rims whose radii differ by more
 /// than [`RATIO`], rows at radii in even ratio between them, each spaced at the step its
 /// next wider row allows, so a triangle between two rows passes at its larger radius. A
@@ -920,7 +1037,7 @@ fn place(
 }
 
 /// The `x` where the rings cross the line at `y`, ascending, into `s.cross[c]`.
-fn crossings(s: &mut Points, y: f64, c: usize) {
+pub(crate) fn crossings(s: &mut Points, y: f64, c: usize) {
     let Some(buf) = s.cross.get_mut(c) else {
         return;
     };
@@ -936,7 +1053,7 @@ fn crossings(s: &mut Points, y: f64, c: usize) {
 }
 
 /// Whether `x` lies inside the crossings' intervals by at least `clear`.
-fn inside(xs: &[f64], x: f64, clear: f64) -> bool {
+pub(crate) fn inside(xs: &[f64], x: f64, clear: f64) -> bool {
     xs.as_chunks::<2>()
         .0
         .iter()

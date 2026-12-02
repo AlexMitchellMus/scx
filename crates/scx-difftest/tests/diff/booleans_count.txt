@@ -122,7 +122,7 @@ crashes/2243-step-export-flanged-enclosure#6 built truth+pin pin=built
 crashes/2357-join-ring-of-90-cylinder-segments#270 built truth+pin pin=built
 crashes/2992-join-disk-and-36-twisted-loft-blades#111 built pin pin=built
 crashes/3540-cut-with-coincident-cylinder-face#6 built truth+pin pin=built
-crashes/4092-loft-ribs-rounded-pad-union-panics#6 unsupported nurbs pin=built
+crashes/4092-loft-ribs-rounded-pad-union-panics#6 unsupported ssi_pair pin=built
 crashes/4542-join-fluted-wall-on-revolved-base#6 built sampled owed=NurbsEdgeFoot pin=built
 fillets/15437-fillet-round-ends-at-crease-beside-drafted-side#9 built pin pin=built
 fillets/16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#8 built pin pin=built
@@ -144,10 +144,14 @@ fillets/cov-fillet-turn-mitre-boss-base-r1#8 built pin pin=built
 fillets/cov-fillet-turn-mitre-pocket-floor-corners-r1#8 built pin pin=built
 fillets/cov-fillet-turn-swept-boss-base-r1#8 built pin pin=built
 fillets/cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#8 built pin pin=built
+fillets/report-chamfer-inside-corner-ending-on-coves#9 built pin pin=built
+fillets/report-chamfer-slanted-side-front-upright-corner#13 built pin pin=built
+fillets/report-chamfer-slanted-side-into-upright-corner#13 built pin pin=built
 fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6 unsupported ssi_pair pin=built
 fillets/report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback#6 unsupported ssi_pair pin=built
 fillets/report-round-branch-tube-under-flange-ledge#8 built pin pin=built
 fillets/report-round-branch-tube-under-flange-ledge#16 built pin pin=built
+fillets/report-round-inside-corner-ending-on-coves#9 built pin pin=built
 fillets/round-slot-back-wall-across-a-rounded-groove-r0-9#9 built pin pin=built
 fillets/round-slot-back-wall-across-a-rounded-groove-r0-9#21 built pin pin=built
 frames/11673-mitre-split-of-a-rounded-rect-tube#8 built pin pin=built
@@ -186,8 +190,8 @@ ladder/02-booleans/024-wall-halves-merged-into-a-flange#6 built truth+pin pin=bu
 ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin pin=built
 ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin pin=built
 ladder/04-spline-profiles/010-part-bezier-window#6 built sampled owed=NurbsEdgeFoot pin=built
-ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported ssi_pair pin=built
-ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6 unsupported nurbs pin=built
+ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported nurbs pin=built
+ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6 unsupported ssi_pair pin=built
 ladder/05-holes-and-taps/001-simple-through#6 built truth+pin pin=built
 ladder/05-holes-and-taps/002-simple-blind-flat#6 built truth+pin pin=built
 ladder/05-holes-and-taps/003-drilled-blind-118#6 built truth+pin pin=built
@@ -221,18 +225,18 @@ ladder/06-threads/013-external-s20x4#6 built truth+pin pin=built
 ladder/06-threads/014-external-buttress-asme-1.5-8#6 built truth+pin pin=built
 ladder/06-threads/015-internal-tr20x4-nut#6 built truth+pin pin=built
 ladder/06-threads/016-external-m10-left-hand#6 built truth+pin pin=built
-ladder/06-threads/017-external-m10-chamfered-tip#6 unsupported nurbs pin=built
+ladder/06-threads/017-external-m10-chamfered-tip#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/018-external-m10-both-hands#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/019-external-tr40x14-p7-two-start#6 built truth+pin pin=built
 ladder/06-threads/020-external-g-1-2#6 built truth+pin pin=built
 ladder/06-threads/021-internal-rp-1-2#6 built truth+pin pin=built
 ladder/06-threads/022-external-r-1-2-taper#6 built truth+pin pin=built
-ladder/06-threads/023-external-1-2-npt#6 unsupported nurbs pin=built
+ladder/06-threads/023-external-1-2-npt#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/024-internal-rc-1-2-taper#6 built truth+pin pin=built
 ladder/06-threads/025-external-s20x4-steep-flank-end-to-shoulder#6 built truth+pin pin=built
 ladder/06-threads/026-external-s20x4-steep-flank-start-to-shoulder#6 built truth+pin pin=built
-ladder/06-threads/027-external-m10-chamfered-start#6 unsupported nurbs pin=built
-ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6 unsupported nurbs pin=built
+ladder/06-threads/027-external-m10-chamfered-start#6 built sampled owed=NurbsEdgeFoot pin=built
+ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/09-shells-and-offsets/009-shell-outside-t2#6 built truth+pin pin=built
 ladder/09-shells-and-offsets/015-shelled-dome-ring-joined-back#6 built truth+pin pin=built
 ladder/10-patterns-and-mirrors/001-rect-pattern-holes#6 built truth+pin pin=built
@@ -285,7 +289,7 @@ sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6 unsupported nurbs pin=
 sweeps/396-loft-join-standing-on-a-box-face#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin pin=built
 sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub#6 built truth+pin pin=built
-sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 unsupported nurbs pin=built
+sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 unsupported ssi_pair pin=built
 sweeps/443-loft-intersect-cone-meets-wall-below-top#6 built truth+pin pin=built
 sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 built pin pin=built
 sweeps/4708-revolve-cut-slot-through-shelled-cup-wall#6 built truth+pin pin=built
@@ -313,7 +317,7 @@ sweeps/5324-sweep-square-round-closed-path-from-mid-edge#24 built truth pin=unsu
 sweeps/5325-sweep-cut-along-quarter-arc-from-face#6 built truth+pin pin=built
 sweeps/561-extrude-the-end-face-of-a-loft#6 built truth+pin pin=built
 sweeps/561-extrude-the-end-face-of-a-sweep#6 built truth+pin pin=built
-sweeps/561-extrude-the-start-face-of-a-coil#6 unsupported nurbs pin=built
+sweeps/561-extrude-the-start-face-of-a-coil#6 built truth+pin pin=built
 sweeps/793-coil-cut-by-a-box-above-a-plane#6 built truth+pin pin=built
 sweeps/793-coil-split-by-a-plane-across-its-axis#6 built pin pin=built
 sweeps/793-coil-split-by-a-plane-across-its-axis#13 built pin pin=built
@@ -330,7 +334,7 @@ sweeps/cov-web-two-gussets-in-a-channel#9 built truth+pin pin=built
 tessellation/1263-concave-arc-knife-edge-plate#6 built truth+pin pin=built
 tessellation/1615-crossed-lofted-tubes#6 unsupported ssi_pair pin=built
 tessellation/1648-sphere-touches-box-edge-union#6 built truth+pin pin=built
-tessellation/1753-bowl-rim-cut-by-cylinder#6 unsupported ssi_pair pin=built
+tessellation/1753-bowl-rim-cut-by-cylinder#6 built truth+pin pin=built
 tessellation/1813-sphere-lens-thinner-than-tolerance#6 built truth+pin pin=built
 tessellation/2528-stadium-joined-with-overlapping-cylinder#12 built truth+pin pin=built
 tessellation/311-ramp-cut-cylinder-blank#6 built truth+pin pin=built

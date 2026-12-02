@@ -14,8 +14,10 @@ use scx_brep::{Absent, EdgeId, FaceId, FinishCause, PcurveWriteError, TableFull}
 use scx_curve::CurveError;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
+use scx_nurbs_surface::net_edit::NetEditError;
 use scx_surface::{OffsetError, SurfaceError};
 
+use crate::cvs::{NetRefusal, NetUnsupported};
 use crate::delete::{DeleteRefusal, DeleteUnsupported};
 use crate::dome::{DomeDefect, DomeRefusal, DomeUnsupported};
 use crate::draft::{DraftRefusal, DraftUnsupported};
@@ -73,6 +75,8 @@ pub enum LocalRefusal {
     Draft(DraftRefusal),
     /// A motion or faces a move cannot take.
     Move(MoveRefusal),
+    /// A control-net edit's ([`crate::move_face_net`]).
+    Net(NetRefusal),
 }
 
 /// Valid input this build cannot do.
@@ -107,6 +111,8 @@ pub enum LocalCause {
     Draft(DraftUnsupported),
     /// A move this build does not make.
     Move(MoveUnsupported),
+    /// A control-net edit's ([`crate::move_face_net`]).
+    Net(NetUnsupported),
 }
 
 /// A fault of the operation itself, detected.
@@ -137,6 +143,8 @@ pub enum LocalDefect {
     Tangency(BodyqError),
     /// An offset of an analytic surface failed in a way its distance cannot cause.
     Offset(OffsetError),
+    /// A control-net edit the net refused for its own reason.
+    NetEdit(NetEditError),
 }
 
 impl LocalError {
@@ -222,6 +230,12 @@ impl From<MoveRefusal> for LocalError {
 impl From<MoveUnsupported> for LocalError {
     fn from(u: MoveUnsupported) -> Self {
         Self::Unsupported(LocalCause::Move(u))
+    }
+}
+
+impl From<NetUnsupported> for LocalError {
+    fn from(u: NetUnsupported) -> Self {
+        Self::Unsupported(LocalCause::Net(u))
     }
 }
 
@@ -318,6 +332,9 @@ impl fmt::Display for LocalError {
                 )
             }
             Self::Refused(LocalRefusal::Move(r)) => write!(f, "move refused: {r:?}"),
+            Self::Refused(LocalRefusal::Net(NetRefusal::Edit(e))) => {
+                write!(f, "net edit refused: {e}")
+            }
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
                 write!(
                     f,
@@ -329,6 +346,7 @@ impl fmt::Display for LocalError {
                 write!(f, "replace not supported: {u:?}")
             }
             Self::Unsupported(LocalCause::Move(u)) => write!(f, "move not supported: {u:?}"),
+            Self::Unsupported(LocalCause::Net(u)) => write!(f, "net edit not supported: {u}"),
             Self::Unsupported(LocalCause::Draft(u)) => write!(f, "draft not supported: {u:?}"),
             Self::Unsupported(LocalCause::Delete(u)) => write!(f, "delete not supported: {u:?}"),
             Self::Unsupported(LocalCause::Extend(u)) => write!(f, "extend not supported: {u:?}"),

@@ -38,7 +38,7 @@
 //! `QUARTER_TURN`); a NURBS segment's turn is bounded only when the spec asks for an angle,
 //! since its enclosure of the turn is too loose to be a free floor (research 72 §14.15).
 
-use scx_brep::{Edge, EdgeId, EdgeShape};
+use scx_brep::{Edge, EdgeId, EdgeShape, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{asin, sin};
@@ -50,6 +50,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{CurveKind, Surface, SurfaceKind};
 
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
+use crate::grid::{self, Grid};
 use crate::spec::TessSpec;
 
 /// The most segments one edge may have: what a mesh's `u32` indices leave room for, with
@@ -139,13 +140,25 @@ pub fn sample_edge(
     };
     let id = edge.id();
     let mut face_len = f64::INFINITY;
+    let mut param_step = f64::INFINITY;
     for u in edge.uses() {
-        face_len = face_len.min(face_need(u.face().surface(), spec).map_err(|kind| {
-            TessError::Unsupported(TessUnsupported::FaceKind {
-                face: u.face().id(),
-                kind,
-            })
-        })?);
+        match face_need(u.face().surface(), spec) {
+            Ok(len) => face_len = face_len.min(len),
+            Err(kind) => {
+                // A NURBS face: its segments short enough in its scaled `uv` for a triangle
+                // on them to pass (crate::grid).
+                let grid = Grid::of(u.face(), spec).ok_or_else(|| {
+                    TessError::Unsupported(TessUnsupported::FaceKind {
+                        face: u.face().id(),
+                        kind,
+                    })
+                })?;
+                if let UseGeom::Pcurve { curve, interval } = u.geom() {
+                    param_step =
+                        param_step.min(grid::step(&grid, curve, interval.min(), interval.max()));
+                }
+            }
+        }
     }
     let [start, end] = edge.ends();
     let need = Need {
@@ -153,6 +166,7 @@ pub fn sample_edge(
         angle: spec.angle(),
         edge_length: spec.edge_length().map(Length::mm),
         face_len,
+        param_step,
         least: if start == end { 3 } else { 2 },
     };
     samples(id, curve, interval.min(), interval.max(), &need, budget)
@@ -183,6 +197,14 @@ fn samples(
             }));
         }
     };
+    let mut plan = plan;
+    if need.param_step.is_finite() {
+        // More segments than the curve's own need: its chord bound still holds.
+        for p in &mut plan.pieces {
+            let n = whole(id, (p.hi - p.lo) / need.param_step)?;
+            p.count = p.count.max(n);
+        }
+    }
     let segments = plan.pieces.iter().map(|p| p.count).sum::<u64>();
     budget.charge(segments)?;
     let mut params = Vec::with_capacity(usize::try_from(segments).unwrap_or(0));
@@ -236,6 +258,8 @@ struct Need {
     angle: Option<f64>,
     edge_length: Option<f64>,
     face_len: f64,
+    /// The longest parameter step a NURBS face's `uv` allows ([`grid::step`]).
+    param_step: f64,
     least: u64,
 }
 
@@ -538,6 +562,7 @@ mod tests {
             angle: None,
             edge_length: None,
             face_len: f64::INFINITY,
+            param_step: f64::INFINITY,
             least,
         }
     }

@@ -76,8 +76,8 @@ pub use nurbs_solid::{NurbsSolidFaces, NurbsSolidFault, nurbs_solid};
 pub use patch::{
     CoonsFaces, CurvatureJump, CurvedFaces, G1_ANGLE, GordonFaces, GordonFit, InnerJoin,
     MAX_CURVES, MAX_SIDES, MIN_CURVES, MIN_SIDES, NSidedFaces, Neighbour, OuterJoin, PatchError,
-    PatchRefusal, PatchSide, PatchUnsupported, Tangency, TangentFaces, coons, gordon, n_sided,
-    n_sided_curvature, n_sided_tangent,
+    PatchRefusal, PatchSide, PatchUnsupported, Tangency, TangentFaces, coons, coons_chamfer,
+    gordon, n_sided, n_sided_curvature, n_sided_tangent,
 };
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};

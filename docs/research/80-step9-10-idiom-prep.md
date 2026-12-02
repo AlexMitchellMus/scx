@@ -15554,6 +15554,631 @@ Every other record changed its header only. No pin answer got worse against trut
 
 **Open.** Port the pin's `trim_at_creases` for `12342-round-wall-and-ledge-edges-r5-refused#0` (Sampled, parity first). Measure the cylinder-along-box join (#22437) and the `union_all` pruning (#22471/#23028) in scx. Batches PM1-2 to PM1-7 (private triage).
 
+## BO40a as built (12-01)
+
+Target: land `bo40-wip`'s refit of loose traced branches (cubic spans, then the pin's sampled
+span test) by clearing its three blockers, at no added work beyond the rows it builds.
+Outcome: the blockers are cleared and the full difftest passes, but the work bar is not met.
+The branch is pushed for review and should not be merged as it stands.
+
+**Blocker 1, ops_cases `a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut`.** The roll's
+sweep crosses the ball's seam 1e-4 from a pole. Section pieces 38 and 39 then have no given
+sphere pcurve, because the trace's pcurve jumps at the seam. The writer's chart fit refuses
+with `WideBand`, a band half a period wide or more. `FitCause::kind` classed that as
+`Refused`, which boolean `loops_error` turns into `Defect(Loops)`.
+
+- Fix: `WideBand` is now `Unsupported`, alongside `ProceduralFace` and `Missed`. This matches
+  scx-surface's `PcurveFitError::WideBand`: the limit is the fitter's, not a fault in the
+  caller's topology. It surfaces as `BooleanUnsupported::Pcurve` (`no_exact_pcurve`).
+- Full 120-case sweep: no defects and no wrong bodies.
+  - At +1e-4, turns 0 and 1e-8 now build valid bodies (8 cases). The other turns refuse
+    `loop_sense`.
+  - At -1e-4, turns 1e-3 to 0.03 refuse `no_exact_pcurve`. The rest stay `ssi_pair`.
+  - `roll_refusal` and the sample (two cases added) read these outcomes.
+- The same class change turns scx-offset `ec1_probe`'s 1e-3 bore crossing from
+  `Defect(Loops)` into `Unsupported(Pcurve)`. The test now expects that.
+
+**Blocker 2, algebra `associativity_of_intersection::part_0` (3e-9 against 1e-9).** Ruling:
+each body is asserted at its own stated accuracy. A body with no Sampled record
+(`op::sampled_warnings` is empty) stays at the shared 1e-9. A Sampled body gains
+`sampled_allowance`, with no hand-set constant:
+
+- Each Sampled edge's recorded bound `a` (on the edge or on a use) lets each adjacent face's
+  trim sit up to `a` off the edge. That is a strip of area `a·L` per face, `L` being the
+  edge's polyline length over 256 samples.
+- The volume flux error of a face is at most a third of its strip area times the body's
+  box diagonal.
+- So the allowance is `2/3·Σ a·L·D` on volume and `2·Σ a·L` on area. All
+  `associativity_of_intersection` parts pass.
+- BO23k's two `tracegap` bodies (boxC/cone/torus area 2.6e-9; sphere/cone/torus volume 3e-9)
+  are not covered. Their Sampled record is `NurbsEdgeFoot`, a topology claim that carries no
+  distance, and their 6e-8 edge is certified. They stay KNOWN.
+
+**Blocker 3, nurbs `nurbs_faces_reach_their_stage`.** Kept wip's `now` update; it passes.
+
+**Merge.** main 1d4ff84e (BO23k, QK13) is merged. `Owed::TracedSpan` was wire tag 8,
+after `NurbsEdgeFoot` at 7 (BO40b renumbered it to 9, after BL61b's `MitreNet` at 8).
+For `booleans_count.txt` main's side was taken. The full difftest then passes (566/566) with two rows moved:
+
+- 4683#6 `ssi_pair` to `built sampled owed=TracedSpan`;
+- fillets three-edges#6 `ssi_pair` to `unsupported nurbs`.
+
+011#6 stays `ssi_pair` after BO23k, as on main.
+
+**Work (instructions:u, pinned core).** Main 1d4ff84e against the branch:
+
+| | main | branch | branch with blossom fix |
+|---|---|---|---|
+| t_booleans total | 7.112e12 | 12.090e12 | 10.006e12 |
+| 4683#6 (newly built) | 1.007e9 | 53.34e9 | |
+| 011#6 | 16.44e9 | 19.79e9 | |
+| three-edges#6 | 2.956e9 | 40.93e9 | |
+
+- Each row is the same to 7 digits over two runs.
+- The three rows explain about 0.09e12 of the 5e12 added. The rest is spread over the corpus:
+  the refit runs on every loose branch, including those in rows whose outcome does not move.
+- Profiled, the extra cost is `scx_nurbs::deviation::Net::blossom` and allocator traffic.
+- Blossom fix: de Boor's recurrence is now done in place in one buffer, with the same
+  products in the same order. scx-nurbs's 163 tests pass. It brings the total to 10.006e12.
+  That is still +2.9e12 (41%) over main, so the bar fails.
+
+**Decision.**
+
+For pushing now:
+- The blockers' fixes and the stated-accuracy law are done and tested.
+- The full difftest passes.
+
+Against merging:
+- The branch costs 41% more on `t_booleans` than main, and almost all of that is in rows
+  that do not move.
+
+Ruling: pushed for review only, not for merge.
+
+**Open.**
+- Find which rows pay for the refit (a per-row count of `fit_within` calls) and gate the
+  refit to branches the span test can pass, or cap its budget share. This links to the
+  2992#111 and 1753#6 budget-share question, which was not reached.
+- Take the remaining allocations out of the deviation path: `piece`/`point_at` argument
+  vectors and the `Vec<Vec<f64>>` rows.
+- Find a certified path for the 1e-4 pole cases: carry the march's pcurve across the seam,
+  or split near the pole.
+- `non_manifold`, as BO40 left it.
+
+**Tests changed.**
+- ops_cases: `roll_refusal` outcomes and two sample cases.
+- algebra: `judge` adds `sampled_allowance`.
+- ec1_probe: the 1e-3 refusal kind.
+- nurbs: wip's `now` update.
+- No test was removed.
+
+## BO40b as built (12-02)
+
+Target: BO40a's refit of loose traced branches without its cost. The bar is t_booleans within
+about 2% of main's instructions:u, BO40a's moved rows kept, no row worse, no tolerance raised.
+Outcome: met after the second round (below). The refit is the pin's own Hermite
+approximation with its span ends solved onto the intersection, every `ops_cases` roll case
+gives main's outcome, and t_booleans moves one row (011, same rank).
+
+**Which rows paid.** A per-row side-channel count (a `perf_event_open` instructions:u counter
+per thread around each row's `scx_run`, uncommitted) over the full t_booleans, main fd582bdf
+against BO40a (with its blossom fix):
+
+| row | main | BO40a | BO40b |
+|---|---|---|---|
+| total | 6.979e12 | 9.880e12 | 7.274e12 |
+| crashes/2992#111 | 2.16e9 | 2712e9 (refused) | 275.6e9 (built) |
+| tessellation/1753#6 | 0.24e9 | 102.3e9 | 0.26e9 |
+| sweeps/4683#6 | 0.18e9 | 33.3e9 | 7.1e9 |
+| fillets three-edges#6 | 1.78e9 | 26.1e9 | 5.5e9 |
+| booleans/3604#6 | 18.2e9 | 33.8e9 | 19.0e9 |
+| fillets g2-corner#6 | 31.6e9 | 43.9e9 | 37.9e9 |
+| ladder 011#6 | 15.0e9 | 18.3e9 | 18.3e9 |
+
+- BO40a's cost was `fit_within`. Each round of its knot search certifies the fit against the
+  whole source with `distance_by_span`, so a refit costs rounds × source size. The traced
+  sources are large: 2992's branches have 40,645 and 65,983 points. 2992 alone spent 2.7e12
+  and was refused anyway (the fit ran out of its budget share), as were 1753 and 3604.
+- The pin does not fit the march's chords at all. Its intersector marches Hermite cubics and
+  `Curve::approximate_curve` (pin `solidcore/src/curve/curve/p1.rs`, sm `ApproximateCurve`) builds the
+  output: a stack of span ends, each span the Hermite cubic of its end points and first
+  derivatives, tested by `test_span_accuracy` at a few matched parameters and halved at its
+  middle while it fails. Its cost is spans × samples, independent of the source's size.
+
+**Built.** `refit` (crates/scx-boolean/src/faceface.rs) is now that method on the branch and
+its two pcurves together:
+
+- `onto`: a span end is a point of the intersection, as the pin's
+  `SurfaceLocalSurfaceIntersect` solves each traced point. Newton on both pcurves' points
+  (four unknowns): `S_A(u, v) = S_B(s, t)`, and their middle on the plane through the
+  branch's point across its tangent (`solve4`, at most 16 steps, stopping when a step does
+  not halve after the first two). The end is that middle; its derivative is along
+  `n_A x n_B`, on the branch's side and of its speed; each pcurve's derivative is the uv
+  velocity that gives it. Where Newton does not settle within a sixteenth of the bar (beside
+  a pole, where a surface's chart is singular) the end is not solved and the branch stays
+  refused, as the pin's step fails there.
+- `hermite_spans`: the pin's stack. Each span is the Hermite cubic of its two solved ends, in
+  space and in each pcurve on the same parameter. It is tested at five interior points as the
+  pin's `test_span_accuracy` does: the two surfaces' points at the pcurves' points and the
+  space curve's point, all three within the bar of each other. A pass is kept; a failure
+  pushes its solved middle. One budget unit and one stop check per span. The branch only
+  guides: nothing of its own points is kept.
+- `chain`: the spans as one cubic NURBS each (knots of multiplicity 3 at every span end, C1
+  across them as the pin's are), on the branch's own parameter.
+- The whole is judged as before by `sampled_deviation` (the pin's span test against both
+  surfaces), so what is kept is still `Basis::Sampled { owed: Owed::TracedSpan }`.
+- Running out of the refit's budget share leaves the branch refused, as in BO40a.
+- `fit_within` and the `fitted` wrapper are no longer called from scx-boolean.
+
+**Deviation path allocations (scx-nurbs `deviation.rs`).** `Net` now keeps its rows in one flat
+buffer (`as_chunks`) instead of `Vec<Vec<f64>>`; `piece`, `raised` and `least_weight` take and
+return flat rows, and the blossom runs in one reused buffer (`blossom_into`) with no argument
+or difference vectors. Same products in the same order; scx-nurbs's tests pass unchanged. On
+BO40a's path it cut 2992 from 2.71e12 to 1.16e12. The Hermite refit no longer calls it, but
+every other `distance_by_span` caller keeps the cut.
+
+**Decisions.**
+
+1. Port the pin's Hermite approximation, rather than gate `fit_within`.
+   - For: it is the pin's trigger and method (the pin approximates every traced branch this
+     way, so there is no outcome-only trigger to copy); its cost does not grow with the source;
+     it needs no cache, purse or lazy step; one implementation per case.
+   - Against: a lazy refit (only when a branch's certificate is first needed) or a tighter
+     budget purse would keep `fit_within`'s fewer, longer spans. Checked: every loose branch is
+     needed at once (the pair is refused without it), so lazy saves nothing; a purse leaves
+     2992's 2.7e12 bounded but still spent on rows that then refuse.
+   - Adversarial: the Hermite chain has more spans than a least-squares fit (4683: 161; 2992:
+     367 to 798 per branch). These are cubic NURBS that later stages read; the corpus total
+     shows no cost from them downstream.
+2. No shortest-span floor. The pin passes any span shorter than 1/1500 of the interval
+   untested. With that floor and refusal in place of the pass, 4683 went back to `ssi_pair`:
+   its pcurve on one face turns sharply near t ≈ 33.35 and needs spans far shorter. Passing
+   untested would keep a span no test has seen, so the refit tests every span and is bounded by
+   `MAX_HERMITE_SPANS` (`MAX_CONTROL_POINTS / 3`) and its budget share instead.
+   - For: nothing is kept untested; the bound is a work bound, not a tolerance.
+   - Against: a pathological branch may halve many times before the span cap. Its budget share
+     stops it, and the refit then refuses as before.
+3. Five test points a span (`SPAN_SAMPLES`, the count `sampled_deviation` uses), not the
+   pin's three (seven when it force-passes). For: one sample count for both tests, and the
+   test also covers the pcurves. Against: about two-thirds more evaluations per span; at
+   about 1 ms per refit that is not measurable in the totals. Not tried at three.
+
+**Outcomes against main 491b8726** (first round, unfiltered bless of `booleans_count.txt`):
+4683#6 and 2992#111 `ssi_pair` to `built sampled owed=TracedSpan`, ladder 011#6 `ssi_pair` to
+`unsupported nurbs` (same rank), no row worse. Work: the whole t_booleans, unpinned, main
+7.1113e12 against the branch 7.4065e12 (twice each, to 6 digits), all but 0.31% of it 2992#111,
+which then built. Main 491b8726 was merged then: BL61b's `Owed::MitreNet` took wire tag 8, so
+`TracedSpan` is tag 9 and `Owed::ALL` has 10 entries.
+
+**Second round (12-02, coordinator ruling: no case worse than main).** The first round's
+spans followed the traced branch, so three `ops_cases` roll cases fell back from BO40a's
+outcomes. Main 42043b81 (QK3c) and e9aab29f (QK3d, PM1-1) are merged in, the span ends are
+now solved onto the intersection (`onto`, above), and the outcomes are against main:
+
+- The pin (`surface_intersector/p1.rs`, `test_span_accuracy` and
+  `surface_local_surface_intersect`) never keeps the march's own points: each span end is a
+  point solved by Newton onto both surfaces, a failing span gets a shorter step and a new
+  solved point. `onto` ports that, so the refit is one path, not a second fit beside BO40a's.
+- 2992#111 and 4683#6 now take QK3c's certified path (`built pin`, as on main): with its
+  Kronrod and `crossed` fixes their branches are no longer loose, so the refit is not reached.
+  The edge's accuracy and use bounds come from the certificate's `Stated` (QK3c's
+  `stated_record` and `stated_allowance`); a refit edge writes its `Sampled` record in place
+  of `stated` and gives no use bounds, as BO40a did. One path per case.
+- Roll cases (`every_case_of_a_ball_with_its_poles_near_a_rolls_face_is_cut`, all 120): each
+  gives main's outcome (1e-4 either side `ssi_pair`; 1e-6 inside at the small turns
+  `pole_edge_along`; the rest build), and the test now holds main's `roll_refusal` unchanged.
+  BO40a's gains there (1e-4 outside at turns 0 and 1e-8 built, `loop_sense`,
+  `no_exact_pcurve`) are not kept. Beside the pole Newton does not settle (the ball's chart is
+  singular, the uv steps stall with a gap of 1.2e-4), so the end is not solved and the branch
+  stays refused, as the pin's step fails there.
+- Tried and not kept: a fallback that solves such an end in space (each surface's foot, then
+  the meeting of the two tangent planes and the plane across the branch). It built 1e-4
+  outside at turn 0 and kept `loop_sense` at 0.01, but gave 8 imprint `Trace` defects at 1e-4
+  inside, turns 0 and 1e-8 (main refuses those by name), with or without keeping the
+  branch's own two ends as given. A defect is worse than a named refusal, and the pin has no
+  such step: dropped.
+- Cone (`a_ball_with_its_poles_on_a_plane_or_a_cone_is_cut`): main already expects it to
+  build (`expect(&[], true)`); it builds here too and `cut_is_valid_solid` passes (one valid
+  solid, contract clean, volume within 1e-8 of the closed form). No expectation changed.
+- t_booleans after the merges (unfiltered bless): one row moves, ladder 011#6 `ssi_pair` to
+  `unsupported nurbs` (same rank). Five other lines differ from main's committed file, but
+  main's own binary at e9aab29f moves them the same way (threads 017, 023, 027, 028 to
+  `built sampled owed=NurbsEdgeFoot`; tessellation 1753#6 to `built truth+pin`): main's file
+  lags, the branch does not move them.
+
+**Work (second round, instructions:u, one core).** Each row alone (`SCX_BOOLEANS_ONLY`), the
+debug test binary pinned to one core with `taskset`, main e9aab29f and the branch back to
+back, twice each:
+
+| rows (filter) | main | branch | change |
+|---|---|---|---|
+| crashes/2992 (all its rows) | 4.41615e12 | 4.41610e12 | -0.001% |
+| sweeps/4683 | 18.6551e9 | 18.6542e9 | -0.005% |
+| booleans/3604 | 20.3283e9 | 20.3273e9 | -0.005% |
+| fillets three-edges | 17.6847e9 | 17.6876e9 | +0.017% |
+| fillets g2-corner | 52.4168e9 | 52.3895e9 | -0.05% |
+| booleans/1195 | 5.16973e9 | 5.16351e9 | -0.12% |
+
+Each pair repeats to 6 digits or better. None of these rows moves outcome, and none costs
+more than main beyond 0.02%. Where a branch is loose, the refit costs its span tests, not the
+size of the traced source.
+
+**Tests.** `sampled_span`: `a_refit_out_of_budget_leaves_the_branch_refused` gives the refit a
+budget of 3 (a share of 0), so it stops before its first span and the branch stays refused.
+Its unlimited-budget half (a 1e-5 spike refused by the span test) is replaced by
+`a_refit_solves_its_spans_onto_the_intersection`: the same spike, refused by
+`sampled_deviation` as traced, refits to within 1e-12 of the intersection on the same domain,
+since the span ends are now solved, not read off the branch. That is a change of what the test
+expects, on purpose: the refit now corrects a loose branch instead of copying it. No test
+removed; `ops_cases`'s roll expectations are main's again (BO40a's changes reverted).
+
+**Checks** (after merging main fb8a8716). fmt, clippy `-D warnings` on the touched crates,
+`xtask lint` and `sampled-ledger` pass (the ledger now lists `TracedSpan` with no corpus case,
+and four more `NurbsEdgeFoot` cases from main's own moves); the full unfiltered nextest of
+scx-boolean, scx-offset, scx-ssi, scx-brep, scx-nurbs, scx-make and scx-blend passes (1999 of
+1999, 31 skipped), and the ignored 120-case roll sweep passes; the full scx-difftest passes
+(572 of 572, 1 skipped). wasm32-wasip1 of scx-num, scx-algo and scx-nurbs passed in the first
+round (162, 246, 96); this round changes none of the three.
+
+**Sources.** The pin's `Curve::approximate_curve` and `test_span_accuracy`
+(pin `solidcore/src/curve/curve/p1.rs`); Piegl and Tiller, *The NURBS Book*, ch. 9 (global approximation, the
+fit BO40a used) against cubic Hermite interpolation (de Boor, *A Practical Guide to Splines*,
+ch. IV); research 73 §4.8 for the span certificate still owed.
+
+**Open.**
+- The roll cases at 1e-4: the pin refuses them too as ported here. Building them needs a
+  pole-aware solve (a chart that is regular at the pole), not a second fit path.
+- Certify `TracedSpan`: the Hermite spans have closed-form end data, so a span's bound against
+  the march's enclosures is the remaining step (as BO40a's Open).
+- fillets three-edges#6: find which main change re-refuses pair (8,1).
+
+## BL64 as built (12-02)
+
+**What.** BL64 took the eight `setback - pin=built NotPlanar` rows of the fillets count (1080 equal-slope basin loop-4; 1080 sloped basin r0-5-4-edges, r4-2-edges and r4-4-edges; 851 arc-and-upright, three-edges-at-knife-edge-arc-corner, top-front-and-arc and top-front-and-upright). The spike found that `NotPlanar` is only the setback fallback's label on all eight. The real stops lie past the corner classifier, and none of them is a turn the classifier could admit as planar. No code landed. Every row stays refused with its named cause (`setback NotPlanar`), and no count line moves. This section records the per-row stops and the port each one needs.
+
+**Method of the spike.** The `NotPlanar` route in `corner::classify` was switched off, and the flat pass (`insert::blend_once`), the BL54d remap (`insert::once`) and `leave::leaves` printed their errors. This was an uncommitted local measurement and was reverted before the commit. The single-row difftest filter was run on each target (main e9aab29f).
+
+**What stops each row.**
+- 851 arc-and-upright, top-front-and-arc and three-edges-at-knife-edge-arc-corner stop at plan time, before any corner. The run stops at `Overflow::Unsettled(NoCrossing)` (edge 1 / face 5; three-edges: edge 2 / face 4), which the harness reports as `blend_overflow`.
+  - The wall rail at the arc's end, foot (62.1667, 0, 8), crosses edge 4 onto face 1, the plane x = 62.1667. That plane is tangent to the arc's cylinder (r 21 about (41.17, 0)), so the edge is a G1 seam: the leave function is 0 +- 1e-12 across the whole bracket, and the uncertified leave finds no sign change.
+  - Only the seam-aware leave (`plan_across_seams`, BL16u) reads the double root, and the insert does not splice a seam crossing. That splice is BL16u's Open (the seam-crossing trace and `trim_at_creases`), which is BL63's area. The single-edge arc rows of the same part (`851-fillet-arc-top-edge-*`) are already refused as `blend_crease` for the same reason.
+  - The knife-edge row also needs the pin's ball patch once the trace passes.
+- 851 top-front-and-upright reaches the corner and fails `CornerSolve { vertex 1, Apart { gap 0.1742 } }`: the two rounds' side rails reach the sharp edge at different heights.
+- 1080 r0-5-4-edges: the BL60 flat pass fails the same way, `CornerSolve { vertex 6, Apart { gap 0.1701 } }`, at `corner::mitre`'s side-rail check. Then the setback answers `NotPlanar`. The truth's method describes exactly the missing shape: "the deeper round runs on past the corner edge and is cut by the plane of the other's wall, a crease (G0) there, the gap below the shallower round filled on that plane".
+- 1080 loop-4 and r4-4-edges: the flat pass fails `Unrolled { Off { chain 0, edge 5, face 0 }, Interacts { chain 1 } }`, two chains that interact past their faces (BL16).
+- 1080 r4-2-edges: `replace_faces` refuses the flat pass (Unsupported), and the setback then refuses vertex 4 `NotPlanar`.
+
+**What the pin does.** The pin builds all eight.
+- For the `Apart` pair (851 top-front-and-upright, 1080 r0-5-4-edges) it uses the corner edge type `FilletXSideFace` (`blend/fillet_corner/p2.rs` around lines 400-520, `topology/end_smooth.rs:396`, geometry in `fillet_geom/p3.rs` `calc_fillet_int_side_face_with_error_info`):
+  - it extends the side surface by ten times the gap;
+  - it adds vertices L and S where each round's rail meets the sharp side edge;
+  - it adds the edges FilletXSideFace (adjust vertex to L: the deeper round cut by the extended side face), OnEdge (L to S) and RailExtension (S to the adjust vertex: the shallower round's rail on the side face);
+  - the two rounds meet along FilletXFillet from the top crossing to the adjust vertex.
+- The 851 seam rows go through its seam-crossing trace and `trim_at_creases`.
+
+**Decision (proposed ruling): no partial port on this branch.** The FilletXSideFace turn is new topology: a split sharp edge, a new face piece on the extended side surface, and two new rib kinds through `insert`'s face assembly. Its rows also need the other corners of the same parts to close; r0-5-4-edges has four such corners.
+- For: a port that sits halfway through `insert` cannot be gated in the time left. A Sampled path that builds the corner but leaves the body open would be worse than the named refusal. The three seam rows belong to BL63's files.
+- Against: two rows that the pin builds stay refused one more round.
+- Adversarial check: is the side-rail gap a tolerance artefact that a looser reach would close? No. The gaps are 0.170 and 0.174 mm against 1e-6-level reaches, and they match the truth's closed form, contacts 0.155625 and 0.276393 below the top for r 0.5 (rule: no tolerance raised).
+
+**Work counts.** No code path changed, so there are no before/after counts. The spike ran single-row filtered difftests only.
+
+**Checks.** Docs only. The debug patch was reverted; `git diff main --stat` shows only this file and 05.
+
+**Open.**
+- BL64a: port FilletXSideFace as a Sampled turn (`Owed::SideFaceTurn`, pin source above) for `corner::mitre` and `turn::plane_mitre` / `net_mitre` when the side rails end apart. Truth: 1080 r0-5-4-edges' closed volume; the pin's mass for 851 top-front-and-upright. Certify it later: the cut of a cylinder by a plane is an exact ellipse, so the mitre rows' certificate carries over.
+- After BL63's seam-crossing splice lands, re-run the 851 seam rows (arc-and-upright, top-front-and-arc, three-edges). Three-edges then needs the ball patch.
+- 1080 loop-4 and r4-4-edges: the BL16 `Interacts` pair of chains.
+- 1080 r4-2-edges: find why `replace_faces` refuses its flat pass.
+
+## BL64a as built (12-02)
+
+**What.** BL64a ports the pin's `FilletXSideFace` turn for the two `Apart` rows that BL64 found: 1080 sloped basin r0-5-4-edges and 851 top-front-and-upright. Both now build, and no count line gets worse. This follows the coordinator's ruling to port rather than stop at docs, and the owner's 12-02 goal in 04 §1.
+
+**How.**
+- `corner::mitre` used to refuse `Apart` whenever the two side rails reached the mitre plane apart. It now hands such a turn to the new `corner::side_turn`.
+- `side_turn` takes as the shallower round the one whose side end comes first along the mitre ellipse from the shared crossing.
+  - The two rounds meet in the mitre from the crossing to that end (the adjust vertex).
+  - The deeper round's side rail runs on to the shallower round's side face. `rail_meets` finds that point in closed form for a plane or a cylinder; `trim_rail_at` holds the rebuild shared with `trim_rail`.
+  - The deeper round is cut by that side face, from the adjust vertex to the rail's new end L. On a plane the cut is the exact ellipse, certified as the mitre is (1080). On a cylinder it is the pin's surface-surface march (`rib_march::between`), marked `Basis::Sampled { owed: Owed::SideFaceTurn }` (851). The new Owed kind names the pin source `blend::fillet_geom::calc_fillet_int_side_face`, and its wire tag is 10, since 9 is taken by BO40b's TracedSpan.
+- The new end `FaceEnd::SideCut` carries the mitre and the cut. `Insert::all` chains the two on the deeper face, and the side face takes the cut in its gap as a `FaceEnd::Cut` does, splitting the sharp edge at L.
+- The route: `corner::classify` admits the turn as planar through `turn::side_face_turn`. That predicate requires two cylinder rounds off one plane support, side faces that are planes or cylinders, and rail ends beside the sharp edge that lie apart beyond four tolerances and the runs' bound. 1080 reaches the mitre through the BL60 flat pass. 851 now reaches it through the routed path, where it was `NotPlanar` before.
+
+**Results.**
+- 1080 r0-5-4-edges: `built truth`, from `setback NotPlanar`.
+- 851 top-front-and-upright: `built sampled owed=SideFaceTurn`, meeting the pin's mass, from `setback NotPlanar`.
+- In a full t_fillets run every other line is unchanged.
+- The count file was edited by hand on these two lines only. Main has two unrelated drifted lines that an unfiltered bless also rewrites, the same on main's binary, and they were left alone: 3779 all-spline-spans `owed` RibTrace to RibTangentEnd, and 851 arc-then-top-front's `Unfinished` dump.
+
+**Work counts** (instructions:u, filtered to the row, one pinned core, twice each; main is e9aab29f):
+- 851 top-front-and-upright: main 236.65M and 236.65M; branch 285.11M and 285.11M (+20%). Main refused the row; the branch builds it, and the added work is the march.
+- 1080 r0-5-4-edges: main 1059.4M and 1063.4M; branch 1094.8M and 1095.2M (+3%). Main refused the row; the branch builds it.
+
+**Decision (proposed ruling).** Port `FilletXSideFace` as the pin does it: the deeper round cut by the shallower round's side face, a plane cut exact and a curved cut Sampled.
+- For: two pin=built rows build, at truth and at the pin's mass, at about the pin's cost. The route is a narrow predicate, so no other row moves.
+- Against: a new `FaceEnd` kind. The pin's extension of the side surface (ten times the gap) is not ported: the side face here is an unbounded plane or cylinder, so the cut reaches it without one. A trimmed or NURBS side face is not taken.
+- Adversarial check: are the "deep" and "shallow" rounds chosen right? The along-mitre rule picks the round whose side end the mitre reaches first. The rule "whichever rail runs on past the other's side plane" fails 1080, where both do (`NotMirror`), so it was rejected.
+
+**Open.**
+- Certify `Owed::SideFaceTurn`: a Krawczyk box per marched station of the cylinder-cylinder cut and a span bound between them, as `RibTrace`.
+- Side faces other than a plane or a cylinder, and the turn for `turn::plane_mitre` / `net_mitre` (torus and net rounds), where the pin uses the same corner edge.
+- The other six BL64 rows, as BL64 lists them: the seam rows wait on BL63, then `Interacts` and `replace_faces`.
+
+## BL65 as built (12-02)
+
+**Task.** The 7 t_fillets calls the pin builds and scx refuses as `blend_rails_cross` (80 BL35j, BL35m as built): parity first, port the pin's Mixed corner Sampled where needed.
+
+**What the pin does.** `blend::blend_corner::mixed` (`calc_mixed_vert_geom`, `calc_mixed_edge_geom`, `create_mixed_patches`): six vertices `X, A, P, V, Q, B`, seven edges (two trimlines, two wall rail pieces, the seam's two lines, the inflection `X–V` in `T`), two four-sided faces `L (X, A, P, V)` and `U (X, V, Q, B)`. For chamfers (`FilletSurfaceGeneratorType::Linear`) each face is `algebra::coons_chamfer` of its sides; for rounds `algebra::coons` with cross-boundary fields, twists and a tangent-plane rate (`k_rate`), on trimlines that are surface-surface intersection fits composed on the round's B-spline surface.
+
+**What landed (chamfers).** The d2 chamfer row builds, `built sampled owed=MixedCorner`, at the pin's mass (scx 9383.365118, pin 9383.373306: 8.7e-7 relative, inside `PIN_REL` 1e-6).
+
+- `scx_blend::mixed::corner` (new, crate-private): from `mixed_edges` (BL35m) it builds the two patches, trims each blend's rails back to `X` on `T` and to `A` or `B` on its wall (`trim_to`: invert, keep the period of the old end, recompute both pcurves), ends each blend at its rib there (`FaceEnd::Rounded`, the rib's record Sampled), adds the seam `X–V` (slot 2) and the contacts `A–P`, `P–V` (on `F1`, `F2`) and `V–Q`, `Q–B` (on `F2`), with pcurves by `fit_pcurve` on the patches. It returns `P`, `V` and `Q`, which `once_routed` makes with `vertex_at` before `Insert::all`.
+- `Insert::all` now makes every extra face's contacts first, one `close_gap_with` per support face, then adds the corner faces (`fn contacts` folded in). On paths without a Mixed corner the order of work is the same: contacts were already per face and only grouped differently.
+- `refuse_corners` refuses `RailsCross` unless both blends are chamfers (`Section::Chord`), so rounds keep `blend_rails_cross` at the same point as on main; `refuse_ends` lets an end at a `RailsCross` corner past the plan's `Unsettled` overflow, since the rails that overflow there run past their crossing and the corner trims them back first. `once_mixed` maps any `Unsupported` refusal from a routed Mixed corner back to `InsertError::RailsCross`, so a corner that cannot build stays named as before.
+- `Owed::MixedCorner` (new, `scx-num` `cert`; `OwedKind::MixedCorner = 9`, `"mixed_corner"`, in `scx-record`): owed the patches' interior bound (each patch's hull inside the walls' half-spaces), the first part of BL35m's certificate. Pin source `blend::blend_corner::mixed`.
+- `scx_make::coons_chamfer` (new): the pin's `coons_chamfer` in scx-make's net form. Where `sides[1]` and `sides[2]` lie in one plane `W` within the wall tolerance and the corner `(0, 0)` is off it, the patch is blended across `v` by `phi(v)`, `sides[3]`'s homogeneous distance from `W` over the corner's (last coefficient 0 exactly), in place of `1 - v`; otherwise it is `coons` exactly. `phi` is linear in `sides[3]`'s homogeneous points, so its coefficients on the shared basis are `phi` of the compatible points. On the peg `L` (walls `A–P`, `P–V` in `y = 0`) takes the blend and `U` (its `B–Q` on the cylinder) does not, as in the pin.
+
+**Decision (proposed coordinator ruling): `coons_chamfer`, the pin's patch, replaces BL35m's choice of the bilinear Coons for chamfered corners.**
+
+- For: it is the pin's method (parity first, owner goal 12-02); with the bilinear patch the d2 row built at 9383.470818, 1.04e-5 off the pin's mass and a `MISSED` verdict; with `coons_chamfer` it is 8.7e-7 off. The blend keeps `L` on `X`'s side of `F1` where its near sides are, which the bilinear patch does not promise.
+- Against: a second patch constructor in scx-make; it is selected by a plane test on control points within a tolerance (the pin's), so a side a hair off `W` falls back to the bilinear patch.
+- Adversarial: the mass match is 8.7e-7 against a 1e-6 gate, close to the edge. The remaining gap is the pin's `U` and its sides' parametrization (BL35m's trims are exact conics where the pin fits them), not the method, so it is a property of the build, stable across runs (bytes equal twice in the test). If a later re-record of the pin moves it past the gate, the row drops to `MISSED`, which the gate names.
+
+**Not built (Open).**
+
+1. Rounds (6 rows: `report-fillet-concave-arc-and-front-top-edge-together{,-r5,-r7}-solver-residues#3`, `report-peg-front-and-concave-rounds-together-r2#3`, `-r5#3`, `report-peg-step-front-and-concave-rounds-together-r2#3`) stay `blend_rails_cross` (`mixed_edges` gives `NotChamfer`). The pin's round path is the rest of `calc_mixed_edge_geom` and `algebra.rs` (about 1,700 lines of rational Bézier algebra): trimlines as surface-surface intersection fits composed on the round's surface with the cross partial along them, made C1 together; the asymptotic direction for `X–V`; Hermite Coons with twists and `k_rate`. It is a port of its own (proposed row BL65b), Sampled under the same `Owed::MixedCorner` or a G1 kind.
+2. Certificate: the patches' hull inside the walls' half-spaces and the box (what `MixedCorner` owes), then G1 for rounds.
+
+**Tests.**
+
+- `crates/scx-blend/tests/rails_cross.rs`: changed on purpose. `the_peg_s_front_edge_and_concave_arc_together_are_refused_as_crossing_rails` is renamed `..._rounded_together_are_refused_as_crossing_rails` and keeps r2 and r5; its chamfer d2 case, which proved the refusal, moves to the new `the_peg_s_front_edge_and_concave_arc_chamfered_together_are_built_as_a_mixed_corner` (d2 and d5): built twice to the same record bytes, `Class::Solid`, the contract with contacts refused, the six corner vertices at their closed forms, every Sampled warning `Owed::MixedCorner`, and the volume within the corner box's volume of the closed form outside it (prism and Pappus).
+- `crates/scx-make/tests/patch.rs`: `a_chamfer_patch_is_blended_by_its_height_over_the_wall` (the patch's height over the wall is the product of its near sides' heights, at 121 stations to 1e-12; it differs from the plain patch; with `X` in the wall it equals `coons`).
+- No test removed or weakened.
+
+**Counts.** fillets_count.txt: one line, `report-peg-front-and-concave-chamfers-together-d2#3` `unsupported - blend_rails_cross` → `built sampled owed=MixedCorner` (hand-edited; nothing else moved).
+
+**Work** (instructions:u on the cpu_core PMU, one pinned core, `SCX_FILLETS_ONLY` filtered runs of `fillets_corpus_progress`, main e9aab29f and the branch back to back, twice each):
+
+| filter | main | branch |
+|---|---|---|
+| `together` (the 7 rows and 2 neighbours) | 47.2819e9, 47.2819e9 | 47.9471e9, 47.9471e9 |
+| `chamfers-together` (the d2 row) | 1.5692e9 | 2.2341e9 |
+| `report-drafted-peg` (a `together` neighbour) | 41.7090e9 | 41.7092e9 |
+| `peg-front-and-concave-rounds-together-r5` | 0.3134e9 | 0.3134e9 |
+
+The whole difference is the d2 row's new build (+0.665e9, the corner, the rest of Insert, the contract and the mass that a refusal skipped). A first draft called `mixed_edges` in `refuse_corners` to tell rounds from chamfers: +1.56e9 on `report-drafted-peg` and +3% on each round row; the section test replaced it and those rows are back to main's counts.
+
+## BO41 as built (12-02)
+
+**What.** The 16 t_booleans rows the pin builds and scx refused at the `nurbs` stage (main e9aab29f, `awk '$2!~/^built/ && /pin=built/ && $3=="nurbs"' booleans_count.txt`). A 30-minute spike classified each row by the typed cause it stops on, with uncommitted side-channel probes (eprintln tags at every `BooleanUnsupported::Nurbs` site, `of_surface` caller and nurbs_hits `Undecided` site; none committed). One of the pin's methods is ported as `Basis::Sampled { owed: Owed::NurbsEdgeFoot }` in `scx-boolean/src/contact.rs`:
+- `contact::ef`, tangent touch: a curved NURBS edge (degree > 1) touching a face is built as the pin builds any curve's tangent hit, a touching contact (`tangent` set), owing `NurbsEdgeFoot` on the touching edge, instead of the BO23h refusal at the edge.
+`Contact::sampled` becomes one slot per side (`[Option<EdgeId>; 2]`), since a tangent edge-face contact can owe on one side while its rim foot owes on the other; `Contact::feet` lists them for `FaceFace::feet`.
+- `contact::ve` (a vertex on a curved NURBS edge read through the edge's foot, the pin's `drop_point`) was ported too, then taken back out: it moved no row (13462#16, 1391 and 3936 each stop at the next site instead), and it made 3936 61 times the work on the way to the same refusal. It is still refused at `EdgeFoot::certified`. The rest of BO23k's carry (imprint's `record_sampled`, `FaceFace::after_feet`) is unchanged, so a stage 5-7 defect after such a contact is still refused `Unsupported::Nurbs` at the edge.
+
+**Spike: what stops the 16 rows (main e9aab29f, each row alone).**
+
+| Cause | Rows | After BO41 |
+|---|---|---|
+| none: already builds alone (stale count rows) | 06-threads 017, 023, 027, 028 | already built on main by the time of the merge; unchanged |
+| `contact::ef` tangent touch | 561, 04/012, 4092, 4305, 4829 | 561 `built truth+pin` (V 6111.857894892, the pin's); 012, 4092, 4305 `unsupported ssi_pair` (the next site, a named refusal); 4829 next site nurbs_hits, refused at the pin's coincidence check (stays `nurbs`, below) |
+| `contact::ve` foot | 13462#16, 1391, 3936 | unchanged (refused at `ve`); with the port measured, each reached the next site, a nurbs_hits `Undecided` or `ALONG_PIECES`, and stayed `nurbs` |
+| nurbs_hits `Undecided`, box at the floor (`search_range`) | 1140 ×2, (13462#16, 1391 past `ve`) | unchanged, see the floor finding below |
+| nurbs_hits `ALONG_PIECES` (`feet`) | (3936 past `ve`), (4829 after the touch) | 4829: refused before the search, where the pin stops searching (below) |
+| imprint error path | 4726 (`Defect(Trace)` on a traced cut), 968-90deg (`Defect(Loops)` at the rim) | unchanged; 4726 is the loose traced refit BO40b is changing |
+
+**The floor finding (not landed).** At each of the four floor boxes, a side-channel probe read the box: `g = (S_u x S_v) . C'` holds 0 (graze or a degenerate patch corner); the box sits at the curve's end and the patch's edge (u = 1.0, v = 0.25, u near 0, t = 0); the Newton foot exists, at 1e-11 to 1e-14 from the curve against a tolerance of 1e-5; foot boxes were found but neither proved unique nor tight. So the curve truly ends on the surface at a patch edge. The pin's `CsiGlobalSolver::local_solve_branch` (surface p9.rs) never refuses as undecided: it takes a local Newton solve from the leaf's middle and keeps it when within `tolerance_3d`. A port of that reading (a `Floor::Sample` mode of `nurbs_hits::intersect`, a new `Owed::CurveEndOnPatch` with record tag 9, carried through `FaceFace::feet` into `record_sampled` with its kind) was built and measured, then removed:
+- reading every floor box: 13462#16 and 1391 turned `failed exhausted` (worse than `unsupported`). After the end box, the search went on down a grazing stretch, reading it floor box by floor box.
+- reading only a box at an end of an open curve's range, with its whole `(u, v)` slice marked decided: no row moved (all four still `unsupported nurbs`, at a later box inside the range).
+Neither builds a row, so nothing lands ("no infrastructure nothing calls"). The patch is kept off-repo for the next builder. What the rows need is the pin's reading of a grazing interior stretch: the leaf-pair Newton plus `nearby_intersection`'s at most six extra guesses, read as a tangent run in `answer`, not point by point.
+
+**4829: where the pin stops.** With the touch built, 4829's next site is a closed circle (range 0..2 pi) lying on the v = 1 edge of a fillet patch. scx's patch search cut it into pieces at the floor along that edge and walked them to `ALONG_PIECES` (1<<15), 26 times main's work. The pin never searches there: `Surface::global_curve_intersect` (surface p8.rs), after its line case, asks `simple_coincidence_checker` with partial coincidence allowed. That check reads the curve as lying on the surface, and the pin drops it to the surface as a range (`drop_and_trim_curve_in_context`) with no tree solve. That check is ported as `nurbs_hits::Search::coincident`, asked once per call after the cull and before the search, as the pin asks it:
+- the middle of the range dropped by the global foot (`nurbs_invert::invert` over the clip);
+- then `degree + 5` pairs stepping out to both ends (the last pair the range's ends), each dropped by Newton (`local_foot`) from the last foot on its side;
+- a point is coincident at foot distance within `tol` and `|t . n| < 0.017` (the curve's tangent within about one degree of the surface);
+- a fourth hit ends the sampling; coincident when the hits span a parameter range and are not only the ends.
+The drop the pin does next is not ported (a range answer through imprint is a new owed path), so a coincident call is `Undecided` there, at the point where the pin stops searching. The cap is not lowered and stays as the guard for walks that are not coincident. 4829 is refused 112k search steps earlier and costs main's work (below).
+
+**Decision (proposed ruling): the tangent touch reuses `Owed::NurbsEdgeFoot`.**
+- For: the proof owed is the same one BO23k named, that imprint's topology at a point read on a curved NURBS edge is right. The touch is such a point (the pin's touching contact), and one kind keeps the ledger's queue by proof, not by caller.
+- Against: the touch's point comes from the patch search (`nurbs_hits` tangent), not `edge_foot`, so the kind's name says "foot" where no foot search ran.
+- Adversarial check: the ledger counts each kind's sites. A certifier for `NurbsEdgeFoot` must prove the contact's topology, which covers the touch whatever placed the point, so no certification is missed. If the touch's certificate turns out different (a tangency order rather than a topology), split it then.
+
+**Decision: degree > 1 only, as BO23h's refusal was.** A degree-1 NURBS edge is a polyline, whose tangent hits the main path already builds; the refusal it replaces never covered it.
+
+**Work counts (instructions:u, filtered t_booleans, taskset one core, main 12ae3335 vs bo41 merged onto it).**
+
+| Row | main | bo41 | Change | Outcome |
+|---|---|---|---|---|
+| 561 | 1.142e9 | 1.994e9 | +75% | unsupported nurbs → built truth+pin |
+| 012 | 3.886e9 | 4.686e9 | +21% | nurbs → ssi_pair |
+| 4092 | 3.972e9 | 4.828e9 | +22% | nurbs → ssi_pair |
+| 4305 | 1.827e9 | 1.996e9 | +9% | nurbs → ssi_pair |
+| 4829 | 3.077e9 | 3.095e9 | +0.6% | nurbs → nurbs (coincidence check; 80.0e9 before it) |
+| 13462 | 1.820e9 | 1.875e9 | +3% | built sampled, unchanged |
+| 1391 | 0.817e9 | 0.816e9 | 0% | unchanged |
+| 3936 | 0.793e9 | 0.792e9 | 0% | unchanged (61 times with the `ve` port, hence its removal) |
+| 1753 | 13.593e9 | 13.592e9 | 0% | built, unchanged |
+| 06-threads 017 / 023 / 027 / 028 | 16.41 / 33.62 / 16.60 / 14.64 e9 | 16.47 / 33.71 / 16.64 / 14.69 e9 | +0.3% | built, unchanged |
+
+The added work on rows that move is the stage after the touch (they now reach `ssi_pair` or build). The +3% on 13462 and +0.3% on the threads rows is the coincidence check, one global foot and up to 2(degree + 5) Newton feet per NURBS curve-surface call, which the pin also pays.
+
+**Checks.** `cargo fmt`; clippy `-D warnings` on scx-boolean and scx-offset (all targets); clippy `-D warnings` on scx-surface; full unfiltered nextest of scx-boolean, scx-offset and scx-difftest: 1294 run, 1294 passed, 19 skipped; unfiltered t_booleans bless on the merge with main (561, 012, 4092, 4305 move as above, nothing worse); `cargo xtask sampled-ledger` and `xtask lint` clean.
+
+**Tests.** One test changed, on purpose: `scx-offset` `ec1_probe::coiled_wire_cut_from_a_shaft_end` pinned the refusal of the coil tangent to the shaft's end face. That cut now builds, and the test checks it against the closed form `160 pi - 9 pi^2` (shaft less wire) to 1e-9, valid solid. No test removed. The count rows that moved are the blessed outcomes above.
+
+**Open.**
+- 13462#16, 1391, 3936: the `ve` foot, once the sites past it are ported (it was measured above: it moves no row alone).
+- 4829: port the pin's drop of a coincident curve (`drop_and_trim_curve_in_context`) as a range answer owed through imprint; then 4829 goes on past the check.
+- 1140 ×2, 13462#16, 1391: the floor port above, done as the pin reads a graze (a tangent run from the leaf Newton and `nearby_intersection`, `Owed::CurveEndOnPatch` or a graze kind). The end-only version is not enough.
+- 3936: `ALONG_PIECES` in `feet` past the `ve` foot (measured only with the `ve` port). Check whether the pin's coincidence check reads that curve too.
+- 012, 4092, 4305: now `ssi_pair`, a surface-surface pair the SSI does not build (outside this row).
+- 4726: BO40b's traced refit. 968-90deg: `Defect(Loops)` at the rim after `imprint_loops`.
+- Certification of the touch: a tangency-order certificate at the touching point (the curve's second-order contact with the face proved within reach), then the imprint topology as for `NurbsEdgeFoot`.
+## BL63 as built (12-02)
+
+**Landed: a clean sub-step, no row moved.** `trace_past` could not carry a link whose other
+rail's first foot lies off its face: `trace::run`'s neighbour fallback (row `BL16u`,
+`trace/neighbour.rs`) was skipped whenever any rail was continued (`tracer.past != [false; 2]`),
+so a chain the pin traces with its faces continued refused `StartsOutside` there. The guard now
+skips only the continued rail: a rail on its support continued is never swapped, the rail on
+its face may be swapped onto a smooth neighbour as before, and the neighbour tracer keeps the
+other rail's `past` flag (it cleared both). On every existing production path `past` is
+`[false; 2]` (only `trace_past` sets it, and no production code calls it yet), so the guard
+reduces to main's `slots.is_empty()` test there: no count file line moves and no work is added.
+Test: `tests/trace_past.rs`
+`a_chamfer_past_a_low_riser_whose_top_rail_lies_on_a_tangent_arc_runs_on_the_arc` (a low step
+whose top is 0.2 wide before a tangent arc of radius 1 drops away; the past rail is the riser's,
+the other rail runs on the arc, not on one of the edge's own faces; rails against the closed
+forms, centre y = 0.2 + sqrt(0.32), riser foot (5, cy), arc foot (4.8 - 0.2/0.6, 0.2 + (cy -
+0.2)/0.6); the arc rail's ends are `Boundary` at z = 0 and z = 6). It fails on main (the trace
+refuses) and passes with the fix.
+
+**What the pin does.** The pin builds the 10 pin=built bands-apart rows, the chamfer-slot row
+and round-slot#25 by tracing the sheet with its faces continued and cutting it at the creases
+with the faces beyond (`fillet_executive/session/trim_at_creases.rs` `trim_sheet_into`;
+`fillet_overflow.rs` `creases`, `pieces_in_face`, `extend`): a sheet-into-target trim, imprint
+and sew of about 3,800 + 1,500 lines. scx inserts its rounds face by face (`insert`, corner
+routes), so the port is the trim's effect expressed as scx's plan and end routes, below.
+
+**Spike map (local probes, all reverted; `BL63_PLANPAST`, `BL63_PROBE`, `BL63_ACROSS`,
+`BL63_PASTN` were uncommitted env-var experiments, none committed).**
+
+- 18823 (all 15 rows): `trace` refuses `StartsOutside` (the overflow `Off { edge: 35, face:
+  16 }`), then the crease section refuses the ellipse link `NotLine`. With the fix and the plan
+  retrying an Off chain with `trace_past(&[face])`, all 15 rows trace (runs 35, 25, 29 on faces
+  [11, 16], [11, 16], [8, 16]) and move to `unsupported BL10: blend_corner End(RunsOut)`, the
+  same rank. Routes on chamfer-slot: vertex 26 (run 35's start, both rails run out onto back wall
+  E = face 17) `Built(End(RunsOut))`; joins 19, 18 built; vertex 22 (run 29's end)
+  `Unsupported BL10`. At 22 the run's rail 0 lies on neighbour face 8 (the round the wall edge
+  runs on into) over [0.5436, 0.7926] only, `Boundary` at both ends, and `leaves_in` refuses
+  `NoCrossing { edge: 29, face: 8 }` (`Overflow::Unsettled`); `runout::end_face` finds the end
+  face F = 12 from edges 30 [9, 12] and 40 [12, 16] but the run's support is 8, not 9. So that
+  rail runs 9 -> 8 -> 9 across two smooth seams: the pin's seam-crossing splice, which scx's
+  insert does not do yet (`trace_across_seams`: "the insert does not splice such a run yet").
+  The plan retry was not landed: it adds a trace on every Off chain and moves no row.
+- round-slot-back-wall-across-a-rounded-groove-r0-9#25: `trace_past` stalls on edge 23 (step
+  7e-12, too many spans); `plan_across_seams` refuses `RollOn { 23, 15, 7 }`.
+- 12342-round-wall-and-ledge-edges-r5-refused#0: truth refuses (the round does not fit), the pin
+  builds a wrong body, scx refuses `Interacts` (unsupported). Left as it is: building it would be
+  a wrong body.
+
+**Decisions.** (1) Land the trace fix alone. For: it is the first step of the pin's method
+(the sheet traced with its faces continued) that scx could not take, it is inert on every
+current path (no work added, no row moved), and it is truth-tested. Against: it moves no row by
+itself and `trace_past` still has no production caller. Adversarial check: could swapping the
+on-face rail while the other is continued pair a neighbour foot with a continued foot that the
+first station does not decide? The neighbour path re-traces the whole link from its first
+station and is kept only where its run starts on the neighbour and marches, as for `BL16u`; the
+continued rail keeps its support and its `past` flag, so `leaves_in` and the end routes read it
+as continued. (2) No Sampled path and no new Owed kind: nothing built, so nothing owed.
+
+**Counts.** No count file line moves (the fix is inert where `past` is `[false; 2]`). Work
+(instructions:u, filtered `SCX_FILLETS_ONLY=18823-chamfer-slot`, one pinned core, twice each,
+main e9aab29f against the branch): 18823-chamfer-slot 265,042,293 / 265,042,056 main, 265,042,973 / 265,041,953 branch; round-slot-back-wall-across-a-rounded-groove-r0-9 300,165,604 / 300,165,649 main, 300,169,369 / 300,168,502 branch (all within run-to-run noise). The whole t_fillets was not counted: the change is inert on every production path.
+
+**Checks.** fmt clean; clippy `-p scx-blend --all-targets -D warnings` clean; full unfiltered nextest scx-blend 332 passed, 1 skipped; `xtask lint` clean; the full scx-difftest after the final merge of main: 572 passed, 1 skipped. No shared geometry crate touched (scx-blend only), so no dependent suites beyond the difftest.
+
+**Sources.** Pin: `blend/fillet_executive/session/trim_at_creases.rs` (`trim_at_creases`,
+`trim_sheet_into`), `blend/fillet_overflow.rs` (`creases`, `pieces_in_face`, `extend`). scx:
+`trace.rs` (`run`, `trace_past`), `trace/neighbour.rs`, `plan.rs` (overflows, `leaves_in`),
+`corner.rs` (`End(RunsOut)` routing), `runout.rs` (`end_face`).
+
+**Open.** (a) The seam-crossing splice in the insert: a rail that crosses smooth seams of its
+support (18823's run 29, rail 0, face 9 -> 8 -> 9) spliced into one rail per face, then the plan
+retries an Off chain with `trace_past` and run 29's end at vertex 22 becomes `runout::end_face`'s
+cut by F = 12; port Sampled (`Owed::CreaseTrim`, pin source `trim_at_creases.rs`
+`trim_sheet_into`). (b) round-slot#25: `trace_past`'s stall on edge 23 at a step of 7e-12.
+(c) 12342 r5: a typed "the largest radius that fits" refusal through refit/TooLarge.
+
+## BL63b as built (12-02)
+
+**Landed: the seam-crossing leave at a knife edge, and the plan across seams in the insert
+where the first plan leaves a crossing unsettled. One row moves: 851 top-front-and-arc builds
+at the pin's mass.**
+
+- *What stopped the 851 seam rows.* BL64 found them stopped at plan time on
+  `Overflow::Unsettled(NoCrossing)`. The rail on the arc's cylinder (radius 21 about
+  (62.17, -21)) starts on the ruling x = 62.17, y = 0, where the cylinder meets the front plane
+  y = 0. The probe of the edge's reading at its middle (`chain::read`) shows the two faces'
+  normals equal (+y) and both faces running into -x from the edge: a cusp (a knife edge), not a
+  smooth seam. The front plane's form has a double root along the rail there (both sides of the
+  bracket read `false`), so the analytic leave finds no sign change. `leave`'s fence read
+  (`leave/fence.rs`, row `BL16u`) shows that crossing, the cylinder support's ruling fence
+  (the plane through the axis and the ruling), but it was tried only where `sides` reads the
+  edge `Smooth`; a cusp reads `Ok` (second-order sides) and was passed over.
+- *The leave.* `chain::tangent` says whether an edge's faces meet tangentially at its middle,
+  running on (smooth) or folding back (a cusp, `decide_sides`' gap) or osculating. The seams
+  fence read in `leave` takes any tangent edge, not only a smooth one. The fence is exact (it
+  meets the support in the ruling only, the opposite ruling a diameter away being off the
+  edge's span), and the crossing it gives is checked on the edge's span by step 4 as before; it
+  is read only where nothing else crossed, under `seams`, so no other crossing changes.
+- *The insert.* `insert::across_seams`: where `plan` leaves any run `Unsettled`, the insert
+  plans again with `plan_across_seams` and takes that plan where it settles every crossing and
+  has no neighbour trace or second roll-on (`!on_neighbours()`, the runs the insert does not
+  splice). Otherwise, or on any other error, the first plan stands; a spent budget or a stop is
+  answered. Only plans that leave a crossing unsettled pay the second plan; every other row runs
+  as before. The retry of `Off` chains with `trace_past` was not landed: it settles no row
+  (18823 still stops at vertex 22, below), and it would add a trace to every Off chain.
+- *Not a new Sampled kind.* The leave is certified as before; the row's sampled part is the
+  existing `RibTangentEnd` of its turn. No Owed kind added, so no ledger change.
+
+Test: `tests/knife_edge.rs`
+`a_rail_reaching_a_knife_edge_crosses_it_at_its_ruling` (a block 42 x 21 x 10 with a concave
+quarter cylinder of radius 21 about (42, -21) meeting the front y = 0 in a knife edge; the top
+arc rounded r = 1 and 2). `plan` leaves the run unsettled; `plan_across_seams` settles it with
+no neighbour run and its cylinder rail's leave at the closed-form point (42, 0, 10 - r) within
+the leave's bound; the blend is a checked solid, the same bytes twice. It fails without the
+change (the across plan stays unsettled). With the top's front edge asked too, the turn at the
+knife's top vertex refuses `Rib` (Open).
+
+**Rows.** `851-fillet-top-front-and-arc#3` from `setback NotPlanar` to `built sampled
+owed=RibTangentEnd`, V = 9531.310192 against the pin's 9531.310189 (no truth). The other two
+seam rows now plan with no overflow but stop at their corners:
+`851-fillet-arc-and-upright` at vertex 1, `ViaSetback { Turn(Mitre), NotPlanar }`, and
+`851-fillet-three-edges-at-knife-edge-arc-corner` at vertex 2, `ViaSetback { Ball, NotPlanar }`
+(the ball patch BL64 named). Both stay `setback NotPlanar`, no worse. No other count line moves
+(the count file was edited by hand on the one line; an unfiltered bless also rewrites 3779
+all-spline-spans to `owed=RibTangentEnd` and 851 arc-then-top-front's debug text, which main's
+binary gives too, so those were left).
+
+**Open.**
+- 851 arc-and-upright: the mitre turn at vertex 1 between the arc's round (cylinder support)
+  and the upright's round, refused `NotPlanar` by the classifier.
+- 851 three-edges: the ball corner at vertex 2 on the cylinder support (BL64's ball patch).
+- 18823 (15 rows): `plan_across_seams` still gives `Off { edge 35, face 16 }`; with a
+  `trace_past` retry the runs trace and vertex 22 stops `Unsupported BL10`, because run 29's
+  rail 0 runs 9 -> 8 -> 9 across two smooth seams of the round and `runout::end_face` needs the
+  rail on the edge's own face. That is the pin's seam-crossing splice (`trim_at_creases.rs`
+  `trim_sheet_into` cutting the sheet traced with its faces continued), still to port as
+  `Owed::CreaseTrim`.
+- round-slot#25: `trace_past` stalls on edge 23 (step 7e-12); `plan_across_seams` refuses
+  `RollOn { 23, 15, 7 }`.
+- 12342 r5: truth refuses, the pin builds a wrong body, scx refuses `Interacts`; left.
+
+**Decisions.** (1) Take a cusp's crossing across the ruling's fence. For: the fence is the
+exact transversal through the ruling, the crossing is certified as any form crossing is, and a
+cusp has the same double root as the smooth seam `BL16u` reads; truth-tested on a closed form
+and at the pin's mass on 851. Against: a rail crossing a cusp leaves onto a face folding back
+on its own, which the rows reach only at the spine's end, as here; elsewhere the overflow
+routes would meet a new kind of leave. Adversarial check: the full difftest moves only the one
+line. (2) The insert's second plan only on Unsettled. For: no row that settles pays. Against:
+an unsettled plan pays a whole second plan even where it then stays unsettled (the rows that
+refuse anyway).
+
+**Counts.** `instructions:u`, main (c668dabd merged) then branch, two runs each, equal to
+within 0.0001%: 851 top-front-and-arc 0.883e9 (refusing) to 2.861e9 (built; the second plan
+and the blend it now runs); 851 arc-and-upright 0.840e9 to 1.463e9 (+74%, still refusing: it
+pays the second plan, the Against of (2)); 3779 all-spline-spans 21.338e9 both;
+851 arc-then-top-front 0.553e9 both; 1008 tray-floor 0.522e9 both. Rows whose plan settles
+run no new work. Fillets count: one line, setback to built.
+
+**Checks.** fmt clean; clippy `-p scx-blend --all-targets -D warnings` clean; full unfiltered
+nextest scx-blend 333 passed (with the new test), 1 skipped; `xtask lint` passed; full
+scx-difftest after the final merge of main: 574 passed, 1 skipped. scx-blend only.
+
+**Sources.** scx: `leave.rs` (`leave`'s seams fence), `leave/fence.rs` (`ruling_fence`),
+`chain.rs` (`decide_sides`, `tangent`), `plan.rs` (`plan_across_seams`), `insert.rs`
+(`blend_once`, `across_seams`). Pin: `fillet_executive/session/trim_at_creases.rs`
+(`trim_sheet_into`, for the Open).
 ## PM1-2 as built (12-02)
 
 **What.** The comparison pin moves from solidcore 0cd414fdb7 to 3f041184c1 (`solidcore/` tree 003d517269, public mirror commit 2d12a03a74), the same edits as PM1-1: the recorder's and the bench's path dependencies and build scripts, the difftest's `PIN`, and the CI pin script now name the read-only worktree `<parent>/sc-wt/scx-pin-3f041184c1`. Case inputs stay where main reads them until QK17's re-sync. Every record was re-recorded with `--all`; none was edited by hand.

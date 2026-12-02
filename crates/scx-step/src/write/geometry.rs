@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The kernel's curves and surfaces as ISO 10303-42 data, ready for `scx_p21::part42::write`.
+//! Public: `scx-iges` writes the same data as IGES entities, so both formats share one mapping.
 //!
 //! A kind's STEP form states the same points at the same parameter, so a curve keeps its
 //! parameter and `EDGE_CURVE.same_sense` is always true. A [`Sense::Reversed`] conic or surface
@@ -83,7 +84,7 @@ fn closed_flag(full: &[f64], degree: usize, points: &[[f64; 3]]) -> Logical {
 }
 
 /// The STEP curve of an edge's curve, over the same parameter.
-pub(crate) fn curve(c: &Curve) -> Result<g::Curve, Unwritable> {
+pub fn curve(c: &Curve) -> Result<g::Curve, Unwritable> {
     Ok(match c {
         Curve::Line(l) => {
             let d = l.direction();
@@ -139,7 +140,7 @@ pub(crate) fn curve(c: &Curve) -> Result<g::Curve, Unwritable> {
 /// The STEP surface of a face's surface, the geometric set of points (the face's `same_sense`
 /// carries the normal, [`surface_normal_agrees`]). A cone that narrows along its axis is the
 /// cone that widens along the opposite axis, which STEP's positive semi-angle needs.
-pub(crate) fn surface(s: &Surface) -> Result<g::Surface, Unwritable> {
+pub fn surface(s: &Surface) -> Result<g::Surface, Unwritable> {
     Ok(match s {
         Surface::Plane(p) => g::Surface::Plane {
             position: placement(p.frame(), 1.0),
@@ -203,7 +204,7 @@ pub(crate) fn surface(s: &Surface) -> Result<g::Surface, Unwritable> {
 /// (`∂S/∂u × ∂S/∂v` of STEP's parameters). A plane and a B-spline surface have the same
 /// normal in both; every other kind's STEP normal points away from its axis, which is the
 /// natural normal of a [`Sense::Forward`] surface only.
-pub(crate) fn surface_normal_agrees(s: &Surface) -> bool {
+pub fn surface_normal_agrees(s: &Surface) -> bool {
     match s {
         Surface::Cylinder(c) => c.sense() == Sense::Forward,
         Surface::Sphere(c) => c.sense() == Sense::Forward,
