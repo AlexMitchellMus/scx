@@ -25,12 +25,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/pin # headers compares the derivation records with the pin's files (no build needs it, 80 QK14)
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo xtask lint # conflicts, fmt --check, clippy -D warnings, layers, headers
+      - run: cargo xtask lint # conflicts, fmt --check, clippy -D warnings, layers, headers (no pin: the derivation records are compared in bench-compile)
       - run: cargo clippy --workspace --all-targets -- -D warnings # every member, difftest too
 
   tests:
@@ -90,7 +89,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/pin # the tests read the pin's case files (the build needs no pin, 80 QK14)
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: difftest
@@ -126,3 +124,7 @@ jobs:
         run: cargo test --manifest-path crates/scx-bench/Cargo.toml --lib # the bench crate's own tests, once in `xtask fast`
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
+      - if: steps.has.outputs.yes == 'true'
+        run: cargo xtask headers # compares the derivation records with the pin's files (lint has no pin)
+      - if: steps.has.outputs.yes == 'true'
+        run: cargo xtask sync-pin-cases --check # the copied test inputs still match the pin

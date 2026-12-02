@@ -3,6 +3,7 @@
 
 use scx_brep::Document;
 use scx_num::budget::{Budget, Stop};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
@@ -33,18 +34,58 @@ pub fn coons(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<CoonsFaces>, PatchError> {
+    patch(sides, None, *doc, budget, stop)
+}
+
+/// A chamfer's Coons patch of the four `sides` (the pin's `coons_chamfer`, its Mixed
+/// corner's faces): [`coons`], except where `sides[1]` and `sides[2]` lie in one plane `W`
+/// (every homogeneous control point within `wall` of it), the wall the corner's face runs
+/// into, and the patch's corner `(0, 0)` is off `W` by more than `wall`. There the patch is
+/// blended across `v` by `phi(v)`, `sides[3]`'s homogeneous distance from `W` over the
+/// corner's, in place of `1 - v`, so its homogeneous distance from `W` is `phi(v)` times
+/// `sides[0]`'s (to the sides' distance from `W`): the patch stays on the corner's side of
+/// `W` where `sides[0]` and `sides[3]` do, read off their control points.
+///
+/// # Errors
+///
+/// As [`coons`].
+pub fn coons_chamfer(
+    sides: &[PatchSide; 4],
+    wall: Length,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<CoonsFaces>, PatchError> {
+    patch(sides, Some(wall.mm()), *doc, budget, stop)
+}
+
+/// [`coons`], or [`coons_chamfer`] with its wall's tolerance.
+fn patch(
+    sides: &[PatchSide; 4],
+    wall: Option<f64>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<CoonsFaces>, PatchError> {
     let zone = doc.resolution().zone().mm();
     let work = looped(sides, zone)?;
     let [s0, s1, s2, s3] = work.as_slice() else {
         return Err(defect("four sides"));
     };
-    let surface = net(
-        &s0.work,
-        &s1.work,
-        &super::unit(&s2.work.reversed())?,
-        &super::unit(&s3.work.reversed())?,
-    )?;
-    let accuracy = target(*doc)?;
+    let (b, r) = (&s0.work, &s1.work);
+    let (t, l) = (
+        super::unit(&s2.work.reversed())?,
+        super::unit(&s3.work.reversed())?,
+    );
+    let w = match wall {
+        Some(tol) => plane_of(b, r, &t, &l, tol)?,
+        None => None,
+    };
+    let surface = match w {
+        Some(w) => net_toward(b, r, &t, &l, &w)?,
+        None => net(b, r, &t, &l)?,
+    };
+    let accuracy = target(doc)?;
     let corners = [
         Point2::new(0.0, 0.0),
         Point2::new(1.0, 0.0),
@@ -68,7 +109,7 @@ pub fn coons(
     }
     let sides: [_; 4] = bounds.try_into().map_err(|_| defect("four certificates"))?;
     let domain = surface.domain();
-    let made = face(&held(surface), &Bound::Box(domain), doc)?;
+    let made = face(&held(surface), &Bound::Box(domain), &doc)?;
     Ok(Made {
         body: made.body,
         faces: CoonsFaces {
@@ -122,6 +163,89 @@ fn pair(a: &NurbsCurve<4>, b: &NurbsCurve<4>) -> Result<(KnotVector, [Vec<H>; 2]
     }
     let second = points.split_off(n);
     Ok((kv, [points, second]))
+}
+
+/// The wall `W` of [`coons_chamfer`] as the homogeneous distance from it over the corner
+/// `(0, 0)`'s, where `t` and `r` lie in it within `tol` and that corner is off it by more:
+/// the plane through `t`'s ends and `b`'s end.
+fn plane_of(
+    b: &NurbsCurve<4>,
+    r: &NurbsCurve<4>,
+    t: &NurbsCurve<4>,
+    l: &NurbsCurve<4>,
+    tol: f64,
+) -> Result<Option<impl Fn(H) -> f64>, PatchError> {
+    let first = |c: &NurbsCurve<4>| c.points().first().copied();
+    let last = |c: &NurbsCurve<4>| c.points().last().copied();
+    let (Some(a), Some(v), Some(p), Some(x)) = (last(b), first(t), last(t), first(l)) else {
+        return Err(defect("the sides' ends"));
+    };
+    let o = super::project(p);
+    let n = (super::project(v) - o).cross(super::project(a) - o);
+    let len = n.length();
+    let h = move |q: H| {
+        (n.x * (q[0] - q[3] * o.x) + n.y * (q[1] - q[3] * o.y) + n.z * (q[2] - q[3] * o.z)) / len
+    };
+    let on = |c: &NurbsCurve<4>| {
+        c.points()
+            .iter()
+            .all(|q| q[3] > 0.0 && (h(*q) / q[3]).abs() <= tol)
+    };
+    let hx = h(x);
+    if !(len > 0.0 && on(t) && on(r) && (hx / x[3]).abs() > tol) {
+        return Ok(None);
+    }
+    Ok(Some(move |q: H| h(q) / hx))
+}
+
+/// [`net`] blended across `v` by `phi`, `l`'s homogeneous distance from the wall over the
+/// corner's (`phi` of a homogeneous point; [`coons_chamfer`]): `phi (b - its chord) +
+/// (1 - phi) (t - its chord) + (1 - u) l + u r`. `phi` is linear in `l`'s homogeneous points,
+/// so its coefficients on the shared basis are `phi` of `l`'s points there; its last is 0
+/// exactly, so the patch keeps `t`.
+fn net_toward(
+    b: &NurbsCurve<4>,
+    r: &NurbsCurve<4>,
+    t: &NurbsCurve<4>,
+    l: &NurbsCurve<4>,
+    phi: &impl Fn(H) -> f64,
+) -> Result<NurbsSurface<3>, PatchError> {
+    let (ku, [bp, tp]) = pair(b, t)?;
+    let (kv, [lp, rp]) = pair(l, r)?;
+    let eta = greville(&ku)?;
+    let (Some(&b0), Some(&b1), Some(&t0), Some(&t1)) =
+        (bp.first(), bp.last(), tp.first(), tp.last())
+    else {
+        return Err(defect("the sides' ends"));
+    };
+    let mut f: Vec<f64> = lp.iter().map(|&q| phi(q)).collect();
+    if let Some(e) = f.last_mut() {
+        *e = 0.0;
+    }
+    let (nu, nv) = (eta.len(), lp.len());
+    let mut homogeneous = Vec::with_capacity(nu * nv);
+    for ((&bi, &ti), &e) in bp.iter().zip(&tp).zip(&eta) {
+        let (cb, ct) = (lerp(b0, b1, e), lerp(t0, t1, e));
+        for ((&lj, &rj), &fj) in lp.iter().zip(&rp).zip(&f) {
+            let mut h = [0.0; 4];
+            for k in 0..4 {
+                let (Some(o), Some(bk), Some(cbk), Some(tk), Some(ctk), Some(lk), Some(rk)) = (
+                    h.get_mut(k),
+                    bi.get(k),
+                    cb.get(k),
+                    ti.get(k),
+                    ct.get(k),
+                    lj.get(k),
+                    rj.get(k),
+                ) else {
+                    return Err(defect("a homogeneous coordinate"));
+                };
+                *o = fj * (bk - cbk) + (1.0 - fj) * (tk - ctk) + (1.0 - e) * lk + e * rk;
+            }
+            homogeneous.push(h);
+        }
+    }
+    super::from_net(ku, kv, nu, nv, &homogeneous)
 }
 
 /// The Coons patch of the homogeneous curves on `[0, 1]`: `b` its `v = 0` side and `t` its

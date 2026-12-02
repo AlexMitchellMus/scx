@@ -2346,12 +2346,8 @@ fn cases_20408() -> Vec<Case7> {
         },
         pin: Ok(pin_call!({
             fixes();
-            let dir = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../sc-wt/scx-pin/solidcore/crates/solidcore-ops/tests/data/"
-            );
             let read = |n: &str| {
-                std::fs::read(format!("{dir}{n}"))
+                std::fs::read(crate::pin_cases::ops_data().join(n))
                     .map_err(|e| e.to_string())
                     .and_then(|b| ops::Body::from_smb(b, false).map_err(pin_err))
             };

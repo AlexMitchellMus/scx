@@ -71,6 +71,7 @@ mod api;
 mod corpus;
 mod json;
 mod ledger;
+mod pin_cases;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -93,6 +94,7 @@ fn main() -> ExitCode {
         Some("layers") => layers(&root),
         Some("headers") => headers(&root),
         Some("pin") => pin(&root),
+        Some("sync-pin-cases") => sync_pin_cases(&root, args.get(1..).unwrap_or(&[])),
         Some("bodydiff") => bodydiff(&root),
         Some("cov") => cov(&root, args.get(1..).unwrap_or(&[])),
         Some("movecheck") => movecheck(&root, args.get(1..).unwrap_or(&[])),
@@ -105,7 +107,7 @@ fn main() -> ExitCode {
         Some("corpus") => corpus::run(&root, args.get(1..).unwrap_or(&[])),
         Some("api") => api::run(&root, args.get(1..).unwrap_or(&[])),
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check]>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check]>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -743,6 +745,24 @@ fn pin(root: &Path) -> Result<String, String> {
         return Err(format!("pin: {} has changes:\n{dirty}", dir.display()));
     }
     Ok(format!("pin: {} at {PIN}, clean", dir.display()))
+}
+
+/// Copies the pin's test inputs into the repository (`pin_cases.rs`): the one step that needs
+/// the pin, run on a pin move.
+fn sync_pin_cases(root: &Path, args: &[String]) -> Result<String, String> {
+    // `--pin DIR` names a checkout other than `../sc-wt/scx-pin` (a pin move keeps each pin in a
+    // directory of its own); it must be clean.
+    let (dir, rest) = match args {
+        [flag, dir, rest @ ..] if flag == "--pin" => (PathBuf::from(dir), rest),
+        _ => (pin_dir(root), args),
+    };
+    let status = git_in(&dir, &["status", "--porcelain"])?;
+    if !status.trim().is_empty() {
+        return Err(format!("{} has changes", dir.display()));
+    }
+    let head = git_in(&dir, &["rev-parse", "HEAD"])?;
+    println!("pin checkout {} at {}", dir.display(), head.trim());
+    pin_cases::run(root, &dir, rest)
 }
 
 /// `git show PIN:<path>` in the pinned checkout.

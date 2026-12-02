@@ -518,7 +518,7 @@ const fn defect(why: &'static str) -> PatchError {
     PatchError::Defect { why }
 }
 
-pub use coons::coons;
+pub use coons::{coons, coons_chamfer};
 pub use gordon::{GordonFaces, GordonFit, MAX_CURVES, MIN_CURVES, gordon};
 pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
 

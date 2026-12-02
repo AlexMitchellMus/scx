@@ -84,9 +84,10 @@ pub(crate) struct Contact {
     pub(crate) reach: f64,
     /// Whether an edge touches a surface here without crossing it.
     pub(crate) tangent: bool,
-    /// The curved NURBS edge a member was placed on through its foot, by side, where one
-    /// was: what the contact builds owes [`Owed::NurbsEdgeFoot`] (80 `BO23k` as built).
-    pub(crate) sampled: Option<(Side, EdgeId)>,
+    /// `a`'s, then `b`'s curved NURBS edge a member was placed on through its foot, or
+    /// that touches the other side's face here, where one was: what the contact builds
+    /// owes [`Owed::NurbsEdgeFoot`] (80 `BO23k` and `BO41` as built).
+    pub(crate) sampled: [Option<EdgeId>; 2],
 }
 
 impl Contact {
@@ -100,7 +101,7 @@ impl Contact {
             members,
             reach,
             tangent,
-            sampled: None,
+            sampled: [None, None],
         }
     }
 
@@ -108,9 +109,21 @@ impl Contact {
     /// `owed` (none leaves it as it is).
     const fn owing(mut self, owed: Option<Owed>, side: Side, edge: EdgeId) -> Self {
         if owed.is_some() {
-            self.sampled = Some((side, edge));
+            let [a, b] = &mut self.sampled;
+            *match side {
+                Side::A => a,
+                Side::B => b,
+            } = Some(edge);
         }
         self
+    }
+
+    /// The curved NURBS edges the contact's members owe [`Owed::NurbsEdgeFoot`] on, by side.
+    pub(crate) fn feet(&self) -> impl Iterator<Item = (Side, EdgeId)> + '_ {
+        [Side::A, Side::B]
+            .into_iter()
+            .zip(self.sampled)
+            .filter_map(|(side, e)| Some((side, e?)))
     }
 
     /// The midpoint of the two members' points.
@@ -423,7 +436,8 @@ fn ve(
         return Ok(None);
     }
     // A point on a curved NURBS edge read from a vertex is not ported yet: refused at the
-    // edge, as before (80 `BO23j` as built, the `ve` bucket).
+    // edge, as before (80 `BO23j` as built, the `ve` bucket; `BO41` as built measured the
+    // port: no row builds past it yet, at up to 61 times the work).
     let Some(EdgeFoot {
         t,
         point: foot,
@@ -593,15 +607,11 @@ fn ef(
                     continue;
                 }
                 let tangent = contact == HitContact::Tangent;
-                // A curved NURBS edge touching the face (a lofted or swept rim grazing it) meets it
-                // in a point whose topology imprint does not yet make: refused at the edge,
-                // as before `edge_foot`'s search (80 `BO23h` as built).
-                if tangent && matches!(curve, Curve::Nurbs(n) if n.degree() > 1) {
-                    return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                        operand: side.operand(),
-                        at: Entity::Edge(e),
-                    }));
-                }
+                // A curved NURBS edge touching the face (a lofted or swept rim grazing it) is
+                // built as the pin builds any curve's tangent hit: a touching contact, which
+                // owes the proof that imprint's topology there is right (80 `BO41` as built).
+                let touch = (tangent && matches!(curve, Curve::Nurbs(n) if n.degree() > 1))
+                    .then_some(Owed::NurbsEdgeFoot);
                 let mine = Member {
                     on: On::Edge { edge: e, t },
                     point,
@@ -621,18 +631,22 @@ fn ef(
                                 tangent,
                             )
                             .owing(owed, fside, edge)
+                            .owing(touch, side, e)
                         }));
                     }
-                    Near::Clear if s == UvSide::Inside => contacts.push(Contact::of(
-                        side,
-                        mine,
-                        Member {
-                            on: On::Face { face: f, uv },
-                            point: fc.surface().point(uv),
-                        },
-                        reach,
-                        tangent,
-                    )),
+                    Near::Clear if s == UvSide::Inside => contacts.push(
+                        Contact::of(
+                            side,
+                            mine,
+                            Member {
+                                on: On::Face { face: f, uv },
+                                point: fc.surface().point(uv),
+                            },
+                            reach,
+                            tangent,
+                        )
+                        .owing(touch, side, e),
+                    ),
                     Near::Clear => return Err(near_without(fside, f)),
                 }
             }

@@ -27,7 +27,9 @@
 //! - [`find_profiles`]: the closed regions a drawing's lines and arcs bound, built on the
 //!   Boolean's arrangement and [`join`] (research 79 `SK3d`);
 //! - [`walls_apart`] and [`smooth_joint`]: the certificate a taper of general segments
-//!   needs that no two moved segments meet (research 78 `TA3b`).
+//!   needs that no two moved segments meet (research 78 `TA3b`);
+//! - [`line_family`]: families of parallel dashed lines clipped to a polygon or circular
+//!   region with certified contacts, the geometry under a hatch pattern (research 88 PT23).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -45,6 +47,7 @@ pub mod error;
 mod fit;
 mod general;
 mod join;
+pub mod line_family;
 mod offset;
 pub mod point_identity;
 mod polyline;
