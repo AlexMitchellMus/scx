@@ -246,11 +246,11 @@ impl Model {
             .collect()
     }
 
-    fn blend(&mut self, i: usize, pts: &[Pt], size: Size, section: Section, what: &str) -> R<()> {
+    fn blend(&mut self, i: usize, pts: &[Pt], size: &Size, section: Section, what: &str) -> R<()> {
         let edges = self.edges_at(i, pts)?;
         let ask = BlendAsk {
             edges,
-            size,
+            size: *size,
             section,
         };
         let b = self
@@ -264,14 +264,14 @@ impl Model {
     }
 
     fn round(&mut self, i: usize, pts: &[Pt], r: f64) -> R<()> {
-        self.blend(i, pts, Size::Radius(mm(r)), Section::Circle, "round")
+        self.blend(i, pts, &Size::Radius(mm(r)), Section::Circle, "round")
     }
 
     fn chamfer(&mut self, i: usize, pts: &[Pt], d: f64) -> R<()> {
         self.blend(
             i,
             pts,
-            Size::Chamfer(Chamfer::Equal(mm(d))),
+            &Size::Chamfer(Chamfer::Equal(mm(d))),
             Section::Chord,
             "chamfer",
         )
