@@ -830,3 +830,119 @@ CPU time (user, one thread, the test binary):
 | t_surface | 0.04 s | 0.01 s |
 | t_curve_surface | 1.79 s | 0.52 s |
 | t_pcurve | 3.10 s | 0.01 s |
+
+## QK3c as built (12-02): each trim states its accuracy, and the checks read it
+
+**What.** QK3a left 23 dependent tests failing. QK3c makes the branch mergeable without
+tightening the spacing: each traced trim now carries what its certificate states, and the
+checks that assumed main's slack read that statement instead. Each real loss is fixed at its cause in code (4 to 6
+below). No bar or tolerance moved.
+
+**Carried (code).**
+
+1. *The edge records its certificate* (`scx-boolean` `faceface.rs`, `imprint.rs`). A
+   traced section keeps the intersector's `Certificate` (`Stated`: `to_intersection` and
+   each side's `on_surface`, `Exact` as 0) through the join of arcs (the larger of the two).
+   The edge is written with `accuracy` = a `Certified` record (`CurveToIntersection`,
+   Krawczyk) of `to_intersection`. Each given pcurve's use is bound by its `on_surface`, or
+   by the chart's gap where larger. Before, a traced edge carried no record, so every
+   reader took it as exact.
+2. *The exact pcurve records the gap it leaves* (`scx-brep` `pcurve.rs`, new
+   `chart_gap`). An exact form's pcurve is the chart of the edge's curve. For a plane,
+   cylinder, sphere or torus that chart is a nearest-point projection, so a curve within `d`
+   of the true intersection has a pcurve within `d` of it. For a cone it is within
+   `d hypot(1, slope)`. Others have no rule (`None`), and the use stays without a bound. The
+   writer now records that bound on the edge's basis (`Certified` or `Unproven` become a
+   `PcurveOnSurface` claim with no reads).
+3. *Bounds are no longer dropped.* `Draft::write_pcurves`, its projecting twin and
+   `build.rs`'s `apply_join` each set `u.bound = None` after writing. That dropped the
+   records above on every joined traced edge, so scx-mass closed no strip and the trim
+   gaps leaked into the volume. Each keeps the written bound now.
+4. *A rim clip keeps its chord's bound* (`scx-ssi` `field.rs`, `Out::clip`). A branch
+   clipped at the field side's extent took the clip point's bound as the ends' plus the sag,
+   and the span then added the sag again. With QK3a's spacing the sag reaches half the bar,
+   so the certificate passed the bar by 3e-11 (`tilt_area`, plane by torus, refused
+   `Uncertified`). The clip now keeps the ends' bound plus its own distance from the chord,
+   as the seam cut already did. `to_intersection` there fell from 5.00003e-6 to 3.16e-6.
+5. *A closed section cut within rounding of a knot is cut at the knot*
+   (`faceface.rs`, `turned`). In one roll case (delta -1e-6, frame 1, turn 0.1) the first
+   cut lay 4.3e-15 past a knot at 8e-11. Moved on by the domain's length, the two knots
+   rounded together, the joined knot vector passed the degree, and the Boolean failed
+   `LooseSection`.
+
+6. *A branch's free end takes the intersection's own direction* (`scx-ssi` `field.rs`,
+   `end_tangent`). A free end's slope was the one-sided Bessel parabola's, `O(h^2)` from
+   the curve's. `hole_rim`'s round and chamfer failed `Undecided`: the rim's quarters,
+   traced on either side of the ellipse wall's smooth seams, met there in directions
+   3.8e-9 apart at QK3a's spacing (4.1e-10 on main). That is past the chain test's
+   rounding (1e-9), so the blend split the rim into runs. Each run then left across a
+   seam whose crossing is a double root the square system cannot prove. Now a free end
+   takes the cross product of the two sides' normals there, turned along the Bessel
+   slope. It falls back to that slope where the normals are within 1e-3 of parallel or
+   the two directions differ by more. Both quarters then read the same direction, the
+   chain holds and the rim is one run, as on main. The certificate holds for any slopes
+   (field.rs module docs), so no bound moves. The added work is two first-order jets per
+   free end.
+
+7. *A loop's joint is read by each direction's own speed away from a pole* (`scx-brep`
+   `check/geometry.rs` `joint_off_pole`, used by `pcurve.rs`'s writer and `finish`'s
+   closure check). A joint's uv gap was taken to 3-D by the surface's larger speed. On a
+   cone that is the turn (379 per radian on difftest `1753-bowl-rim-cut-by-cylinder#6`),
+   while the gap lay along the slant (speed 1.25): a 3-D gap of 2.3e-7 against a budget
+   of 6e-5 was refused `LoopOpen`. Away from any pole the joint now also holds when each
+   direction's gap times its own speed, summed, and the lifted points' distance both fall
+   within the budget. Within the budget of a pole the larger-speed rule stays, so a pole's
+   line is still crossed only by a pcurve along it. The budget is the same two ends'
+   budgets; nothing is widened. The case, refused `Uncertified` on main and failing
+   `imprint_loops` once QK3a's spacing certified it, now builds within truth and the pin.
+   Added work: one surface point, on joints the old rule refused only.
+
+**Checks that now read the stated accuracy (tests).**
+
+| test | asserted before | what it proved | asserts now | what it proves |
+|---|---|---|---|---|
+| `algebra` (every law's `same`) | area to 1e-9 relative plus the Estimates' errors | two builds of one expression bound the same area | the same, plus `trim_area`: the sum over uses with a bound of (use bound + edge accuracy) x the use's length | the same, to the width the trims state; exact bodies unchanged (no bound, no term) |
+| `traced_mass` (`judge`) | enclosure refined to width 1e-6 x volume, settles `Reached` | the enclosure narrows to 1e-6 and holds the estimate | width 1e-6 x volume plus `stated`: the sum of (use bound + edge accuracy) x length x the body's size | the enclosure reaches what the trims state and holds the estimate |
+| `field::a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar` | every truth sample within 1e-3 of a vertex | no piece is missed, through vertex density | every truth sample within 2 x bar of the curve itself (16 chords per knot span) | no piece is missed, by distance to the curve, whatever the spacing |
+| `ops_cases::a_ball_with_its_poles_on_a_plane_or_a_cone_is_cut` | `cone Subtract` refused `ssi_pair` | the refusal was named | no refusal; the cone case builds one valid solid within 1e-8 of the closed form | the case gained support |
+
+The volume laws needed no change: with the bounds kept (3 above), scx-mass closes the
+strips and the cylinder-by-cone volumes agree to rounding (139.37374743697757 against
+139.37374743697737 on commutativity part 4).
+
+**Sources.** A transversal intersection's tangent is the cross product of the two
+surfaces' normals (Patrikalakis-Maekawa, *Shape Interrogation*, ch. 5); the march already
+orients branches by it. The chart-gap rule is the nearest-point property of the four kinds' charts
+(Hoschek-Lasser on offsets and projections; the closed forms in `scx-surface`). The double
+count of a clip's sag mirrors the seam cut's fix already in `field.rs`. No other kernel's
+code was read. The pin keeps no certificate on traced edges (SMLib fits to a tolerance), so
+there is no pin method to port.
+
+**Measurements** (`perf stat -e instructions:u`, one core, twice each, identical to 5
+digits; main 510d5e12, branch at the merge of main before item 7, which runs only on a
+refused joint).
+
+| test | main | branch | note |
+|---|---|---|---|
+| `move_faces` cone seam widened | 551.64e9 | 58.31e9 | keeps 99.8% of QK3a's gain (57.4e9) |
+| `move_faces` holes overlap on a drum | 539.85e9 | 33.03e9 | 99.7% (QK3a 31.4e9) |
+| `seam_step` hole turned across a seam | 495.41e9 | 29.25e9 | 99.8% (QK3a 28.5e9) |
+| `shell_seam` drum drilled short of seam | 394.93e9 | 18.78e9 | 100% (QK3a 18.9e9) |
+| `api_cases` box face beside the poles | 25.4306e9 | 25.4307e9 | same |
+| `ops_cases` ball's poles on a plane or cone | 5.32e9 | 32.41e9 | main refuses the cone case; the branch builds it |
+| `ec3_matrix` pole on a cut rim | 243.90e9 | 67.05e9 | 3.6x fewer |
+| `hole_rim` round on a traced rim | 1072.98e9 | 491.55e9 | passes on both; 2.2x fewer |
+
+**Difftest.** 565 of 566 pass. `booleans_corpus_progress` lands two cases worse than
+`booleans_count.txt` records, both refused `Uncertified` on main and on QK3a, and certified
+now that the rim clip keeps its chord's bound (4 above): `crashes/2992-join-disk-and-36-twisted-loft-blades#111`
+(cylinder by NURBS) builds, but its area's step control gives up on face 10 and the volume
+differs from the pin by 7e-4 (`differs pin`); `sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6`
+(NURBS by plane) fails `classify_seeds`. A third, `tessellation/1753-bowl-rim-cut-by-cylinder#6`,
+failed `imprint_loops` on QK3a and builds now (7 above).
+
+**Open.** The two difftest cases above: why a certified section on a twisted loft leaves
+a face whose area does not converge, and why the tilted loft's cut leaves one component
+seeded both inside and outside (its face 0: the cut does not separate it). Both are downstream of a correct certificate, so
+neither is fixed by refusing it again.
+
