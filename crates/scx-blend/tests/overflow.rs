@@ -206,19 +206,21 @@ fn a_concave_round_taller_than_its_wall_runs_the_top_on() {
 }
 
 #[test]
-fn a_round_too_wide_for_both_its_faces_is_refused_by_name() {
-    // a 12 mm round on a 10 mm block runs off both faces it rolls on
+fn a_round_too_wide_for_both_its_faces_runs_off_their_cliffs() {
+    // a 12 mm round on a 10 mm block runs off both faces it rolls on, across their cliffs
+    // (row BL16-rest, the pin's cliff overflow): the section is the square less what lies
+    // outside the circle of radius 12 about (12, 12), which crosses the far faces at
+    // 12 - sqrt(140); the square keeps the integral of sqrt(144 - u^2) - 2 over u in
+    // [-sqrt(140), -2] of its 100, times the 10 of the edge
     let body = cuboid([10.0; 3]);
     let e = edge_at(&body, p(5.0, 0.0, 10.0));
-    let err = run(&body, e, 12.0).unwrap_err();
-    let InsertError::Unrolled { overflow, why } = &err else {
-        panic!("{err:?}");
-    };
-    assert!(matches!(**overflow, Overflow::Off { .. }), "{overflow:?}");
-    assert!(matches!(why, RollWhy::Blocked { .. }), "{why:?}");
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
-    assert_eq!(err.row(), Some("BL16"));
-    assert_eq!(err.name(), "blend_unrolled");
+    let got = run(&body, e, 12.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let f = |u: f64| 0.5 * (u * (144.0 - u * u).sqrt() + 144.0 * fmath::asin(u / 12.0));
+    let (a, b) = (-(140.0_f64.sqrt()), -2.0);
+    let kept = f(b) - f(a) - 2.0 * (b - a);
+    close(vol(out), 1000.0 - (100.0 - kept) * 10.0);
 }
 
 #[test]

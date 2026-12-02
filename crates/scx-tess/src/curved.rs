@@ -454,11 +454,18 @@ pub(crate) struct Points {
     /// limit from the triangle's side ([`crate::grid`]).
     pub(crate) sided: bool,
     /// The points in the scaled `uv` the triangulation runs in.
-    xy: Vec<Point2>,
+    pub(crate) xy: Vec<Point2>,
     /// Ring boundaries in `uv`, `[from, to)` per loop.
     rings: Vec<(usize, usize)>,
     /// One row's crossings.
     pub(crate) cross: [Vec<f64>; 3],
+    /// The smallest angle to shape the face to ([`crate::shape`]), none to leave it.
+    pub(crate) shape: Option<f64>,
+    /// The boundary segments shaping asked to cut, as mesh index pairs, kept across faces
+    /// until the edges are cut.
+    pub(crate) splits: Vec<[u32; 2]>,
+    /// The face's sharpest triangle where it is left sharper than [`Points::shape`].
+    pub(crate) unshaped: Option<f64>,
 }
 
 impl Points {
@@ -470,6 +477,23 @@ impl Points {
         self.segments.clear();
         self.rings.clear();
         self.sided = false;
+        self.unshaped = None;
+    }
+
+    /// Loads a planar face's points (`uv`, places and mesh indices) and boundary segments,
+    /// for [`refine`] when the face is shaped.
+    pub(crate) fn load(
+        &mut self,
+        uv: &[Point2],
+        at: &[Point3],
+        mesh: &[u32],
+        segments: &[[u32; 2]],
+    ) {
+        self.clear();
+        for ((p, a), m) in uv.iter().zip(at).zip(mesh) {
+            self.push(*p, *a, Some(*m), false);
+        }
+        self.segments.extend_from_slice(segments);
     }
 
     pub(crate) fn push(&mut self, uv: Point2, at: Point3, mesh: Option<u32>, pole: bool) {
@@ -687,7 +711,9 @@ pub(crate) fn gather(
 }
 
 /// Triangulates the gathered points `s` in the `uv` scaled by `scale`, adding the centroid
-/// of every triangle `bound` fails until all pass, then writes the triangles onto `mesh`.
+/// of every triangle `bound` fails until all pass, then, when `s` is shaped, the points of
+/// [`crate::shape`] until every triangle holds the angle or its rounds end, and writes the
+/// triangles onto `mesh`.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn refine(
     mesh: &mut Mesh,
@@ -709,72 +735,89 @@ pub(crate) fn refine(
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
+    let mut shaped = 0;
+    // Every triangle held to the chord, then, when shaped, a round of shaping points and the
+    // chord again, until a round adds none.
     loop {
-        stop.check()?;
-        s.xy.clear();
-        s.xy.extend(
-            s.uv.iter()
-                .map(|p| Point2::new(p.x * scale.0, p.y * scale.1)),
-        );
-        if u32::try_from(s.xy.len()).is_err() {
-            return Err(TessError::Refused(TessRefusal::FaceTooFine {
-                face: id,
-                needed: s.xy.len() as f64,
-            }));
-        }
-        tris = triangulate(&s.xy, &s.segments, budget).map_err(|f| match f {
-            CdtError::Duplicate { .. } => defect(TessDefect::Duplicate { face: id }),
-            CdtError::Crossing => defect(TessDefect::Crossing { face: id }),
-            // The mesher's own points and segments are finite and in range: as before the
-            // entry was public, any of these is the triangulation's fault.
-            CdtError::Lost
-            | CdtError::Parity
-            | CdtError::NotFinite { .. }
-            | CdtError::TooLarge { .. }
-            | CdtError::NoSuchPoint { .. } => lost(),
-            CdtError::Exhausted(e) => e.into(),
-        })?;
-        let mut added = Vec::new();
-        worst = 0.0;
-        tris.retain(|t| !pole_pair(s, *t));
-        for t in &tris {
-            let c = corners(s, *t).ok_or_else(lost)?;
-            // A triangle whose sides are all within the resolution is a point to the body:
-            // it lies within its longest side of its corners, which are on the surface, and
-            // its normal says nothing (slivers where edges meet closer than the zone).
-            let [a, b, cc] = c.at;
-            let longest = (b - a)
-                .length()
-                .max((cc - b).length())
-                .max((a - cc).length());
-            if longest <= zone {
-                worst = worst.max(longest);
+        loop {
+            stop.check()?;
+            s.xy.clear();
+            s.xy.extend(
+                s.uv.iter()
+                    .map(|p| Point2::new(p.x * scale.0, p.y * scale.1)),
+            );
+            if u32::try_from(s.xy.len()).is_err() {
+                return Err(TessError::Refused(TessRefusal::FaceTooFine {
+                    face: id,
+                    needed: s.xy.len() as f64,
+                }));
+            }
+            tris = triangulate(&s.xy, &s.segments, budget).map_err(|f| match f {
+                CdtError::Duplicate { .. } => defect(TessDefect::Duplicate { face: id }),
+                CdtError::Crossing => defect(TessDefect::Crossing { face: id }),
+                // The mesher's own points and segments are finite and in range: as before the
+                // entry was public, any of these is the triangulation's fault.
+                CdtError::Lost
+                | CdtError::Parity
+                | CdtError::NotFinite { .. }
+                | CdtError::TooLarge { .. }
+                | CdtError::NoSuchPoint { .. } => lost(),
+                CdtError::Exhausted(e) => e.into(),
+            })?;
+            let mut added = Vec::new();
+            worst = 0.0;
+            tris.retain(|t| !pole_pair(s, *t));
+            for t in &tris {
+                let c = corners(s, *t).ok_or_else(lost)?;
+                // A triangle whose sides are all within the resolution is a point to the body:
+                // it lies within its longest side of its corners, which are on the surface, and
+                // its normal says nothing (slivers where edges meet closer than the zone).
+                let [a, b, cc] = c.at;
+                let longest = (b - a)
+                    .length()
+                    .max((cc - b).length())
+                    .max((a - cc).length());
+                if longest <= zone {
+                    worst = worst.max(longest);
+                    continue;
+                }
+                match bound(&c) {
+                    Some(b) => worst = worst.max(b),
+                    None => added.push(centroid(c.uv)),
+                }
+            }
+            if added.is_empty() {
+                break;
+            }
+            // The first triangulation failing where a lattice was left out: lay it, once,
+            // in place of the centroids.
+            if let Some(lay) = fallback.take() {
+                lay(s);
+                round += 1;
                 continue;
             }
-            match bound(&c) {
-                Some(b) => worst = worst.max(b),
-                None => added.push(centroid(c.uv)),
+            round += 1;
+            if round > ROUNDS {
+                return Err(defect(TessDefect::Refinement { face: id }));
+            }
+            for g in added {
+                s.push(g, surface.point(g), None, false);
             }
         }
-        if added.is_empty() {
-            break;
-        }
-        // The first triangulation failing where a lattice was left out: lay it, once,
-        // in place of the centroids.
-        if let Some(lay) = fallback.take() {
-            lay(s);
-            round += 1;
-            continue;
-        }
-        round += 1;
-        if round > ROUNDS {
-            return Err(defect(TessDefect::Refinement { face: id }));
-        }
-        for g in added {
-            s.push(g, surface.point(g), None, false);
+        match s.shape {
+            Some(min) if shaped < crate::shape::ROUNDS => {
+                if !shape_round(s, &tris, min, scale, zone, surface).ok_or_else(lost)? {
+                    break;
+                }
+                shaped += 1;
+            }
+            _ => break,
         }
     }
 
+    if let Some(min) = s.shape {
+        unshaped(s, &tris, min, zone).ok_or_else(lost)?;
+    }
     let solid = |side| face.shell(side).region().is_solid();
     let flip = solid(FaceSide::Front) && !solid(FaceSide::Back);
     mesh.triangles.reserve(tris.len());
@@ -845,6 +888,36 @@ pub(crate) fn refine(
 }
 
 /// Whether two of `t`'s corners are on one pole's line: the pole itself, no triangle.
+/// One shaping round of [`refine`]: adds to `s` the points [`crate::shape::points`] takes,
+/// on `surface`. Returns whether it added any; `None` for an index out of range. Kept out of
+/// line, so unshaped meshing's loop is compiled as before.
+#[cold]
+#[inline(never)]
+fn shape_round(
+    s: &mut Points,
+    tris: &[[u32; 3]],
+    min: f64,
+    scale: (f64, f64),
+    zone: f64,
+    surface: &Surface,
+) -> Option<bool> {
+    let mut added = Vec::new();
+    crate::shape::points(s, tris, min, scale, zone, &mut added)?;
+    for &g in &added {
+        s.push(g, surface.point(g), None, false);
+    }
+    Some(!added.is_empty())
+}
+
+/// Names in `s.unshaped` the sharpest triangle of `tris` where it is sharper than `min`.
+#[cold]
+#[inline(never)]
+fn unshaped(s: &mut Points, tris: &[[u32; 3]], min: f64, zone: f64) -> Option<()> {
+    let sharpest = crate::shape::sharpest(s, tris, zone)?;
+    s.unshaped = (sharpest < min).then_some(sharpest);
+    Some(())
+}
+
 fn pole_pair(s: &Points, t: [u32; 3]) -> bool {
     let at = |k: u32| {
         let k = k as usize;
@@ -858,7 +931,8 @@ fn pole_pair(s: &Points, t: [u32; 3]) -> bool {
     same(a, b) || same(b, c) || same(c, a)
 }
 
-fn corners(s: &Points, t: [u32; 3]) -> Option<Corners> {
+#[inline]
+pub(crate) fn corners(s: &Points, t: [u32; 3]) -> Option<Corners> {
     let [a, b, c] = t.map(|k| k as usize);
     Some(Corners {
         uv: [*s.uv.get(a)?, *s.uv.get(b)?, *s.uv.get(c)?],

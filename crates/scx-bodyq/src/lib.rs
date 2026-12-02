@@ -126,6 +126,7 @@ mod sheet_seam;
 mod side;
 mod spacing;
 mod still;
+mod straight;
 mod tangent;
 mod thin;
 mod tight;
@@ -185,6 +186,10 @@ pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
 pub use still::{Standing, Step, Stored, still_names};
+pub use straight::{
+    FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,
+    inside, straight_candidates, straight_direction,
+};
 pub use tangent::{Tangency, tangent_all_along};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{tight_body_box, tight_box, tight_box_charged};
