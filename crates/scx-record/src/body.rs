@@ -176,6 +176,7 @@ tags! {
         ProjectTrim = 14, "project_trim";
         ChannelFill = 15, "channel_fill";
         ApexCrossing = 16, "apex_crossing";
+        SurfaceHealth = 17, "surface_health";
     }
 }
 
@@ -348,6 +349,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::MixedCorner => OwedKind::MixedCorner,
                 Owed::VertexGapCap => OwedKind::VertexGapCap,
                 Owed::ProjectTrim => OwedKind::ProjectTrim,
+                Owed::SurfaceHealth => OwedKind::SurfaceHealth,
                 Owed::ChannelFill => OwedKind::ChannelFill,
                 Owed::ApexCrossing => OwedKind::ApexCrossing,
             });
@@ -579,6 +581,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::MixedCorner => Owed::MixedCorner,
                 OwedKind::VertexGapCap => Owed::VertexGapCap,
                 OwedKind::ProjectTrim => Owed::ProjectTrim,
+                OwedKind::SurfaceHealth => Owed::SurfaceHealth,
                 OwedKind::ChannelFill => Owed::ChannelFill,
                 OwedKind::ApexCrossing => Owed::ApexCrossing,
             },

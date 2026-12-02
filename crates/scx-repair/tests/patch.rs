@@ -12,6 +12,9 @@
 //!   walls tangent (proved within G1) and the caps square (`Unproven`, about pi/2).
 //! - Two boxes less a face each, touching at one corner: their holes meet at a vertex, so
 //!   they are not a loop, by mode beside a third box's hole that is.
+//! - One hole picked (research 88 PT32): picks that are not one open loop are refused by
+//!   name, and the box's top picked is patched as `patch_holes` patches it. The G1 and G2
+//!   truths are scx-features' (`tests/fill.rs`), on a block rounded by scx-blend.
 
 #![allow(
     missing_docs,
@@ -35,7 +38,8 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_repair::{
-    Fill, OnItemFailure, PatchCause, Patched, RepairCause, RepairError, Step, patch_holes, repair,
+    Continuity, Fill, OnItemFailure, PatchCause, Patched, RepairCause, RepairError, Step,
+    patch_holes, patch_loop, repair,
 };
 use scx_stitch::{Want, open_edges, stitch};
 use scx_testkit::bodies::made::{self, Region, Segment, Span, extrude};
@@ -359,4 +363,53 @@ fn a_patch_step_is_the_entry_run_by_hand() {
         err,
         Err(RepairError::Cause(RepairCause::NothingToRepair))
     ));
+}
+
+fn picked(b: &Brep, edges: &[EdgeId], c: Continuity) -> Result<Patched, RepairError> {
+    let d = Document::with_resolution(b.resolution());
+    with_cx(&d, |cx| patch_loop(b, edges, c, cx))
+}
+
+#[test]
+fn picks_that_are_not_one_open_loop_are_refused() {
+    let d = doc();
+    let b = open_box(&d);
+    let open = open_edges(&b);
+    let cause = |r: Result<Patched, RepairError>| match r.unwrap_err() {
+        RepairError::Cause(RepairCause::Patch(c)) => c,
+        e => panic!("{e:?}"),
+    };
+    assert_eq!(cause(picked(&b, &[], Continuity::G0)), PatchCause::NoEdges);
+    let closed = b
+        .edges()
+        .map(scx_brep::Edge::id)
+        .find(|e| !open.contains(e))
+        .unwrap();
+    assert_eq!(
+        cause(picked(&b, &[open[0], closed], Continuity::G0)),
+        PatchCause::NotOpen { edge: closed }
+    );
+    assert!(matches!(
+        cause(picked(&b, &open[..2], Continuity::G0)),
+        PatchCause::NotALoop { .. }
+    ));
+    let two = bow_tie(&d);
+    let all = open_edges(&two);
+    assert!(matches!(
+        cause(picked(&two, &all, Continuity::G0)),
+        PatchCause::NotOneLoop { .. }
+    ));
+    // The box's top picked is patched back as patch_holes patches it.
+    let p = picked(&b, &open, Continuity::G0).unwrap();
+    assert_eq!(p.holes, run(&b, OnItemFailure::Stop).unwrap().holes);
+    assert_eq!(
+        with_cx(&Document::default(), |cx| patch_loop(
+            &b,
+            &open,
+            Continuity::G0,
+            cx
+        ))
+        .unwrap_err(),
+        RepairError::Cause(RepairCause::OtherDocument)
+    );
 }
