@@ -6,7 +6,8 @@
 //! extension where they first meet other bodies; [`hole`], [`pocket`] and [`extrude_cut`]
 //! (`FE6a`) subtract a revolved or extruded tool in one Boolean; [`extrude_to_next`] (`FE6a`) extrudes
 //! a profile up to the first solid in its way; [`pattern`] (`FE6b`) lays out copies of a cut
-//! or boss and makes them in one n-ary Boolean; [`gear`] (`FE6c`) extrudes a wheel's outline.
+//! or boss and makes them in one n-ary Boolean; [`gear`] (`FE6c`) extrudes a wheel's outline;
+//! [`fair::fair_faces`] (PT31) fairs NURBS faces under their edges.
 //!
 //! - [`Featured`] is what a feature returns: the body as [`scx_check::Proved`], what changed,
 //!   and the report. A feature builds one only through [`exit`], which runs
@@ -31,6 +32,7 @@ mod error;
 mod exit;
 mod extrude_cut;
 mod extrude_to_next;
+pub mod fair;
 mod hole;
 mod params;
 mod pattern;

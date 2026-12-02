@@ -197,7 +197,7 @@ fn feature_tags_agree_both_ways() {
             seen.push(Tag::name(f));
         }
     }
-    assert_eq!(seen.len(), 9);
+    assert_eq!(seen.len(), 10);
 }
 
 fn finished(kind: Kind, seed: u64) -> Brep {

@@ -12,8 +12,11 @@ publish.workspace = true
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
+# Fairing edits faces through scx-local's control-net edit (PT31).
+scx-local = { path = "../scx-local" }
 scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 scx-teeth = { path = "../scx-teeth" }
@@ -21,6 +24,7 @@ scx-teeth = { path = "../scx-teeth" }
 [dev-dependencies]
 scx-curve = { path = "../scx-curve" }
 scx-mass = { path = "../scx-mass" }
+scx-nurbs = { path = "../scx-nurbs" }
 scx-surface = { path = "../scx-surface" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
