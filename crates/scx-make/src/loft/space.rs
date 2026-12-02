@@ -1,7 +1,13 @@
-// Derived from solidcore `solidcore/crates/solidcore/src/sweep/loft_rails.rs`
-// (`SpaceRailSection`, `loft_rails_space`, `anchor_rail_to_curves` and the space branch of
-// `anchor_rails`) at commit d0ca331962, from tangency-labs/solidcore#23617.
-// Upstream record: Upstream: none (not in SMLib).
+// Derived from solidcore `solidcore/crates/solidcore/src/sweep/loft_rails.rs` at commit
+// 03e16c9ee766de5b9b1ced845e5149d62ff493b8, with tangency-labs/solidcore#23617 (pin
+// d0ca331962: `SpaceRailSection`, `loft_rails_space`, `anchor_rail_to_curves`,
+// `closest_on_section` and the space branch of `anchor_rails`; and solidcore-ops'
+// `segment_segment_closest`).
+// Upstream record (verbatim from that file): Upstream: none (not in SMLib). The station
+// maps are SolidCraft's (`crates/kernel/src/ loft_rails.rs` at 52afe21: `railed`,
+// `station_map`, `rail`, `centroid`), moved into the kernel so no application builds them;
+// the certificate and the placement of the stations are new (tangency-labs/solidcore#3140,
+// its hull case).
 // Changes: a section is one open curve (a caller joins its pieces first, as for
 // `sweep_two_rails`), so the result is the sheet the pin's application makes of 3D sections
 // (`cap` off); the sections' parameters are the loft's chord lengths, not the mean distance
