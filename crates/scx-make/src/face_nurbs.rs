@@ -176,11 +176,10 @@ fn seamed(
             Point2::new(s, t)
         }
     };
-    if [across.min(), across.max()]
-        .iter()
-        .any(|&s| is_pole(n, uv(around.min(), s), uv(around.max(), s), zone))
-    {
-        return Ok(None);
+    for s in [across.min(), across.max()] {
+        if is_pole(n, uv(around.min(), s), uv(around.max(), s), zone)? {
+            return Ok(None);
+        }
     }
     let other = if u_closed { ParamAxis::V } else { ParamAxis::U };
     let mut draft = Draft::new();
