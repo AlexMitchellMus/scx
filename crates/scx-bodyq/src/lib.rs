@@ -124,6 +124,7 @@ mod reads;
 mod recognize;
 mod round_face;
 mod sheet_seam;
+mod shell_side;
 mod side;
 mod spacing;
 mod still;
@@ -187,6 +188,7 @@ pub use round_face::{
     stands_over, whole_band,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
+pub use shell_side::{ShellSide, shell_box, shell_side};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
 pub use still::{Standing, Step, Stored, still_names};

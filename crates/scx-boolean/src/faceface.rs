@@ -47,7 +47,7 @@ use scx_algo::geom::line::segment_point_distance;
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -60,7 +60,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
-use scx_ssi::general::{self, Certificate, End, Ends, NodeKind, OnSurface, Traced, refit};
+use scx_ssi::general::{self, Certificate, End, Ends, NodeKind, OnSurface, Taken, Traced, refit};
 use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
 
 use crate::boolean::Interference;
@@ -105,19 +105,19 @@ pub(crate) struct Section {
     /// closed forms' curves, which are exact.
     pub(crate) stated: Option<Stated>,
     /// The record of a curve taken by the pin's sampled span test (BO40): its sampled
-    /// deviation, [`Basis::Sampled`] owing `Owed::TracedSpan`; `None` for a certified or
+    /// deviation, [`Basis::Sampled`] owing what the test names (`Owed::TracedSpan`, or
+    /// `Owed::TangentContact` where the surfaces touch on it, `PT13f`); `None` for a certified or
     /// closed-form curve. Stage 5 writes it as the section's edge's accuracy, in place of what
     /// `stated` would give.
     pub(crate) sampled: Option<Arc<Recorded>>,
 }
 
-/// The record of a branch taken by the sampled span test with deviation `dev`.
-fn sampled_record(dev: f64) -> Arc<Recorded> {
+/// The record of a branch the sampled span test took.
+fn sampled_record(t: Taken) -> Arc<Recorded> {
+    let Taken { dev, owed } = t;
     Arc::new(Recorded {
         acc: Accuracy::new(Length::from_mm(dev)).unwrap_or(Accuracy::ZERO),
-        basis: Basis::Sampled {
-            owed: Owed::TracedSpan,
-        },
+        basis: Basis::Sampled { owed },
     })
 }
 
@@ -1251,7 +1251,7 @@ struct Found {
     /// Each curve's sampled deviation where its branch was taken by the pin's sampled span
     /// test ([`general::sampled_deviation`], `Owed::TracedSpan`), in `curves`' order; `None` where
     /// its certificate holds.
-    sampled: Vec<Option<f64>>,
+    sampled: Vec<Option<Taken>>,
     /// Each curve's [`Stated`] bounds, in `curves`' order; `None` for a closed form.
     stated: Vec<Option<Stated>>,
     points: Vec<Point3>,
@@ -1387,7 +1387,7 @@ impl Found {
                 // edge and its uses are written), a certified one its certificate.
                 stated: sampled.map_or_else(
                     || Stated::of(&b.certificate),
-                    |dev| Stated {
+                    |Taken { dev, .. }| Stated {
                         to_intersection: dev,
                         on_surface: [dev, dev],
                     },
@@ -1576,13 +1576,17 @@ struct Arc3 {
     rims: [bool; 2],
     closed: bool,
     /// Its sampled deviation where it was taken by the sampled span test (`Found::sampled`).
-    sampled: Option<f64>,
+    sampled: Option<Taken>,
 }
 
-/// The larger of two sampled deviations, where either is one.
-fn worse(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+/// The larger of two sampled deviations, where either is one, owing the lesser kind of
+/// the two (as [`Basis::join`] picks, for determinism).
+fn worse(a: Option<Taken>, b: Option<Taken>) -> Option<Taken> {
     match (a, b) {
-        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), Some(y)) => Some(Taken {
+            dev: x.dev.max(y.dev),
+            owed: x.owed.min(y.owed),
+        }),
         (x, y) => x.or(y),
     }
 }
@@ -2202,7 +2206,7 @@ fn sections(
     near: &[usize],
     of: &[Of<'_>; 2],
     c: &IntersectionCurve,
-    (given, sampled): (&[Option<NurbsCurve<2>>; 2], Option<f64>),
+    (given, sampled): (&[Option<NurbsCurve<2>>; 2], Option<Taken>),
     stated: Option<Stated>,
     closed: bool,
     reach: f64,

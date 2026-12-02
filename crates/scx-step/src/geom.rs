@@ -421,6 +421,8 @@ mod tests {
     // ---- SP2b: quadrics written as other kinds (74 §38)
 
     use scx_num::extent2d::Extent2d;
+    use scx_num::fmath::hypot;
+    use scx_nurbs::Approach;
     use scx_p21::part42::geom::{KnotSpec, Logical, SurfaceForm};
 
     fn accuracy(mm: f64) -> Accuracy {
@@ -721,6 +723,110 @@ mod tests {
         };
         assert_eq!(surface(&cone, &mut rec).unwrap().1, None);
         assert_eq!(surface(&torus(5.0), &mut rec).unwrap().1, None);
+    }
+
+    /// Pin #23509: a torus read back from a form is kept only where the form proves it. Over
+    /// tubes that show from 60 down to 0.02 degrees (a tube of radius 13.7 about a major circle
+    /// of 26, at and away from the origin), a B-spline of the torus is either the torus, within
+    /// the allowance of the written net, or the written net unchanged; never a torus the net
+    /// does not lie on. A torus the file writes with sizes its kind accepts is kept to the
+    /// last bit, with no deviation.
+    #[test]
+    fn a_torus_read_from_its_net_is_kept_only_where_the_net_proves_it() {
+        let acc = 1e-6;
+        let mut kept = 0;
+        for origin in [[0.0, 0.0, 0.0], [80.0, -12.0, 40.0]] {
+            let f = Frame::new(
+                Point3::new(origin[0], origin[1], origin[2]),
+                Vec3::new(0.3, -0.4, 0.86),
+                Vec3::new(1.0, 0.2, 0.0),
+            )
+            .unwrap();
+            let truth = Surface::Torus(
+                Torus::new(
+                    f,
+                    Length::from_mm(26.0),
+                    Length::from_mm(13.7),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            );
+            for arc in [60.0, 10.0, 1.2, 0.3, 0.1, 0.02] {
+                let turns = arc / 360.0;
+                let over = (0.0, 0.25, 0.1, 0.1 + turns);
+                let at = format!("origin {origin:?}, {arc} degrees");
+                let ext = Extent2d::from_bounds(over.0, over.2, over.1, over.3).unwrap();
+                let written = nurbs(&written_bspline(&truth.to_nurbs(&ext).unwrap())).unwrap();
+                let (got, dev) = through(&truth, over, acc, None).unwrap();
+                match (&got, dev) {
+                    (Surface::Torus(t), Some(dev)) => {
+                        kept += 1;
+                        assert!(dev.mm() <= acc, "{at}: deviation {dev:?}");
+                        // the net lies within the allowance of the torus kept
+                        let d = written.domain();
+                        for (a, b) in [(0.0, 0.0), (0.3, 0.8), (0.5, 0.5), (1.0, 1.0), (0.9, 0.1)] {
+                            let uv = [
+                                d.min().x + a * (d.max().x - d.min().x),
+                                d.min().y + b * (d.max().y - d.min().y),
+                            ];
+                            let p = written.point(uv, [Approach::Below; 2]).unwrap();
+                            let q = Point3::new(p[0], p[1], p[2]) - t.frame().origin();
+                            let (x, y, z) = (
+                                q.dot(t.frame().x().as_vec()),
+                                q.dot(t.frame().y().as_vec()),
+                                q.dot(t.frame().z().as_vec()),
+                            );
+                            let off =
+                                (hypot(hypot(x, y) - t.major().mm(), z) - t.minor().mm()).abs();
+                            assert!(off <= acc, "{at}: net {off} off the torus kept");
+                        }
+                    }
+                    // a tube too short to fix its circle is proved as the sphere it lies on
+                    (Surface::Sphere(sp), Some(dev)) => {
+                        assert!(dev.mm() <= acc && arc < 1.0, "{at}: deviation {dev:?}");
+                        let d = written.domain();
+                        for (a, b) in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)] {
+                            let uv = [
+                                d.min().x + a * (d.max().x - d.min().x),
+                                d.min().y + b * (d.max().y - d.min().y),
+                            ];
+                            let p = written.point(uv, [Approach::Below; 2]).unwrap();
+                            let q = Point3::new(p[0], p[1], p[2]) - sp.frame().origin();
+                            let off = (q.length() - sp.radius().mm()).abs();
+                            assert!(off <= acc, "{at}: net {off} off the sphere");
+                        }
+                    }
+                    (Surface::Nurbs(n), None) => {
+                        assert_eq!(**n, written, "{at}: the net as written");
+                    }
+                    _ => panic!("{at}: {got:?} with {dev:?}"),
+                }
+            }
+        }
+        assert!(kept > 0, "the long tubes are recognised");
+        // the file's own torus, to the last bit
+        let position = Placement {
+            origin: [80.0, -12.0, 40.0],
+            axis: Some([0.3, -0.4, 0.86]),
+            ref_direction: Some([1.0, 0.2, 0.0]),
+        };
+        let mut rec = Recognize {
+            accuracy: accuracy(acc),
+            budget: &mut Budget::unlimited(),
+            stop: &Stop::new(),
+        };
+        let written = geom::Surface::Torus {
+            position,
+            major_radius: 26.0,
+            minor_radius: 13.7,
+        };
+        let (s, dev) = surface(&written, &mut rec).unwrap();
+        let Surface::Torus(t) = s else {
+            panic!("{s:?}")
+        };
+        assert_eq!(t.major().mm().to_bits(), 26.0f64.to_bits());
+        assert_eq!(t.minor().mm().to_bits(), 13.7f64.to_bits());
+        assert_eq!(dev, None);
     }
 
     /// An `OFFSET_SURFACE` on an analytic basis is the closed-form offset at no budget; a

@@ -566,6 +566,45 @@ fn one_join_by_name() {
 }
 
 #[test]
+fn a_split_edge_is_two_edges_and_joins_back() {
+    // A cube edge cut at a quarter (`Draft::split_edge`, row PT200): one more edge and
+    // vertex, the faces' area and volume unchanged, and the cut joined back is the edge.
+    let l = lattice([1.0; 3], [1, 1, 1]);
+    let mut d = l.draft;
+    let a = l.edges[&(0, [0, 0, 0])];
+    let before = (counts(&d), totals(&d));
+    let EdgeShape::Curve { curve, interval } = d.edge(a).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let t = interval.min() + 0.25 * (interval.max() - interval.min());
+    let [start, end] = d.edge(a).unwrap().ends();
+    let (v, b) = d.split_edge(a, t).unwrap();
+    assert_eq!(d.edge(a).unwrap().ends(), [start, v]);
+    assert_eq!(d.edge(b).unwrap().ends(), [v, end]);
+    assert!((d.vertex(v).unwrap().point() - curve.point(t)).length() < 1e-15);
+    let (f, e, n) = before.0;
+    assert_eq!(counts(&d), (f, e + 1, n + 1));
+    near(totals(&d).area, before.1.area);
+    near(totals(&d).volume, before.1.volume);
+    checked(&d);
+    // a parameter not inside the edge is refused, the draft unchanged
+    for t in [interval.min(), t, f64::NAN] {
+        let err = d.split_edge(a, t).unwrap_err();
+        assert_eq!(err.name(), "split_edge_not_inside");
+    }
+    assert_eq!(
+        d.split_edge(EdgeId::from_raw(99_999), t)
+            .unwrap_err()
+            .name(),
+        "split_edge_absent"
+    );
+    let j = d.join_edges_at(v, &none()).unwrap();
+    assert_eq!((j.survivor, j.absorbed), (a, b));
+    assert_eq!(counts(&d), before.0);
+    checked(&d);
+}
+
+#[test]
 fn faces_on_other_shells_are_left_and_listed() {
     // Two faces on one surface whose sides are not the same shells are not one face.
     let mut d = lattice([2.0, 1.0, 1.0], [2, 1, 1]).draft;

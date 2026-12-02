@@ -5,6 +5,7 @@
 
 use core::fmt;
 
+use scx_bodyq::BodyqError;
 use scx_brep::{EdgeId, FaceId, ShellId, VertexId};
 use scx_mass::MassError;
 use scx_num::error::ErrorKind;
@@ -35,6 +36,17 @@ pub enum ContractError {
         /// Why.
         why: Why,
     },
+    /// Test 6 could not tell which side of `other` the shell lies on: no ray from any of
+    /// its sample points decides (each within coincidence of `other`, or every ray grazing
+    /// it or meeting an edge).
+    NestUndecided {
+        /// The shell sampled.
+        shell: ShellId,
+        /// The shell it is tested against.
+        other: ShellId,
+    },
+    /// Test 6's query of a side failed (the budget, the stop flag, a face it cannot read).
+    Nest(BodyqError),
 }
 
 /// The test a body fails.
@@ -89,6 +101,15 @@ pub enum Breach {
         /// The shell.
         shell: ShellId,
     },
+    /// The shell does not lie on its region's side of `other`, a shell of the same region:
+    /// a cavity outside its solid's skin, a shell of the outside inside another (the pin's
+    /// `find_infinite_region` and `is_inner_shell_of` tests), or a region of two skins.
+    NotNested {
+        /// The shell.
+        shell: ShellId,
+        /// The shell of its region it lies on the wrong side of.
+        other: ShellId,
+    },
 }
 
 impl ContractError {
@@ -101,8 +122,11 @@ impl ContractError {
                 why: Why::Exhausted,
                 ..
             } => ErrorKind::Exhausted,
-            Self::Undecided { .. } | Self::EdgeUndecided { .. } => ErrorKind::Unsupported,
+            Self::Undecided { .. } | Self::EdgeUndecided { .. } | Self::NestUndecided { .. } => {
+                ErrorKind::Unsupported
+            }
             Self::Mass(e) => e.kind(),
+            Self::Nest(e) => e.kind(),
         }
     }
 
@@ -114,6 +138,8 @@ impl ContractError {
             Self::Undecided { .. } => "region_undecided",
             Self::Mass(e) => e.name(),
             Self::EdgeUndecided { .. } => "edge_order_undecided",
+            Self::NestUndecided { .. } => "nest_undecided",
+            Self::Nest(e) => e.name(),
         }
     }
 }
@@ -131,6 +157,7 @@ impl Breach {
             Self::FaceUnbounded { .. } => "face_unbounded",
             Self::VertexNotManifold { .. } => "vertex_not_manifold",
             Self::NotOutward { .. } => "not_outward",
+            Self::NotNested { .. } => "not_nested",
         }
     }
 }
@@ -158,6 +185,9 @@ impl fmt::Display for Breach {
             Self::NotOutward { shell } => {
                 write!(f, "{shell}: its faces do not face out of its region")
             }
+            Self::NotNested { shell, other } => {
+                write!(f, "{shell}: it lies outside its region's side of {other}")
+            }
         }
     }
 }
@@ -179,6 +209,10 @@ impl fmt::Display for ContractError {
                     "{edge}: its radial order along the edge is undecided ({why:?})"
                 )
             }
+            Self::NestUndecided { shell, other } => {
+                write!(f, "{shell}: its side of {other} is undecided")
+            }
+            Self::Nest(e) => e.fmt(f),
         }
     }
 }
@@ -187,7 +221,11 @@ impl std::error::Error for ContractError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Mass(e) => Some(e),
-            Self::Broken(_) | Self::Undecided { .. } | Self::EdgeUndecided { .. } => None,
+            Self::Nest(e) => Some(e),
+            Self::Broken(_)
+            | Self::Undecided { .. }
+            | Self::EdgeUndecided { .. }
+            | Self::NestUndecided { .. } => None,
         }
     }
 }
