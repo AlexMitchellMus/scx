@@ -29121,33 +29121,33 @@ solidcore::kernel::WorkCounters::add_volume_sign_decision	solidcore	kernel.rs	85
 solidcore::kernel::WorkCounters::add_keep_feature_crease	solidcore	kernel.rs	923	4	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::math::Transform::frame_axes	solidcore	math.rs	573	13	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::math::on_line_2d	solidcore	math.rs	1235	3	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::local_operation::rims_by_end	solidcore	topology/brep/local_operation.rs	221	24	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::destroy_face_unlisted	solidcore	topology/brep/p3.rs	599	31	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::delete_faces_batch	solidcore	topology/brep/p3.rs	3488	14	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::resolve_merged_shell	solidcore	topology/brep/p3.rs	3503	14	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::delete_faces_batch_in	solidcore	topology/brep/p3.rs	3519	445	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::faceuse_all_vertices	solidcore	topology/brep/p3.rs	3966	21	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::VertexDsu::find	solidcore	topology/brep/p3.rs	3999	17	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::VertexDsu::union	solidcore	topology/brep/p3.rs	4017	26	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::compute_wire_split_seeds	solidcore	topology/brep/p3.rs	4048	108	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::faceuse_seed_vertex	solidcore	topology/brep/p3.rs	4158	18	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p3::reconcile_shells_after_batch	solidcore	topology/brep/p3.rs	4181	319	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p4::move_loopuse_to_front	solidcore	topology/brep/p4.rs	687	16	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p4::stitch_faces_splitting_candidates_with_context	solidcore	topology/brep/p4.rs	1970	23	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::brep::p6::fire_at_inner_target	solidcore	topology/brep/p6.rs	1996	27	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::local_operation::rims_by_end	solidcore	topology/brep/local_operation.rs	221	24	brep	partial	scx_local::replace::replace_faces	JUDGED	PI-6	rims of a complete cone-slab wall: replace_faces covers analytic cones; PT303
+solidcore::topology::brep::p3::destroy_face_unlisted	solidcore	topology/brep/p3.rs	599	31	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::brep::p3::delete_faces_batch	solidcore	topology/brep/p3.rs	3488	14	brep	partial	scx_local::remove::remove_faces	JUDGED	PI-6	batch face deletion with shell reconciliation (wire split seeds, merged shell, connectivity by union-find): scx remove_faces regroups pieces into sheets; solid region split and regrouping is PT311
+solidcore::topology::brep::p3::resolve_merged_shell	solidcore	topology/brep/p3.rs	3503	14	brep	partial	scx_local::remove::remove_faces	JUDGED	PI-6	batch face deletion with shell reconciliation (wire split seeds, merged shell, connectivity by union-find): scx remove_faces regroups pieces into sheets; solid region split and regrouping is PT311
+solidcore::topology::brep::p3::delete_faces_batch_in	solidcore	topology/brep/p3.rs	3519	445	brep	partial	scx_local::remove::remove_faces	JUDGED	PI-6	batch face deletion with shell reconciliation (wire split seeds, merged shell, connectivity by union-find): scx remove_faces regroups pieces into sheets; solid region split and regrouping is PT311
+solidcore::topology::brep::p3::faceuse_all_vertices	solidcore	topology/brep/p3.rs	3966	21	brep	partial	scx_local::remove::remove_faces	JUDGED	PI-6	batch face deletion with shell reconciliation (wire split seeds, merged shell, connectivity by union-find): scx remove_faces regroups pieces into sheets; solid region split and regrouping is PT311
+solidcore::topology::brep::p3::VertexDsu::find	solidcore	topology/brep/p3.rs	3999	17	brep	partial	scx_local::remove::remove_faces	JUDGED	PI-6	batch face deletion with shell reconciliation (wire split seeds, merged shell, connectivity by union-find): scx remove_faces regroups pieces into sheets; solid region split and regrouping is PT311
+solidcore::topology::brep::p3::VertexDsu::union	solidcore	topology/brep/p3.rs	4017	26	brep	partial	scx_local::remove::remove_faces	JUDGED	PI-6	batch face deletion with shell reconciliation (wire split seeds, merged shell, connectivity by union-find): scx remove_faces regroups pieces into sheets; solid region split and regrouping is PT311
+solidcore::topology::brep::p3::compute_wire_split_seeds	solidcore	topology/brep/p3.rs	4048	108	brep	partial	scx_local::remove::remove_faces	JUDGED	PI-6	batch face deletion with shell reconciliation (wire split seeds, merged shell, connectivity by union-find): scx remove_faces regroups pieces into sheets; solid region split and regrouping is PT311
+solidcore::topology::brep::p3::faceuse_seed_vertex	solidcore	topology/brep/p3.rs	4158	18	brep	partial	scx_local::remove::remove_faces	JUDGED	PI-6	batch face deletion with shell reconciliation (wire split seeds, merged shell, connectivity by union-find): scx remove_faces regroups pieces into sheets; solid region split and regrouping is PT311
+solidcore::topology::brep::p3::reconcile_shells_after_batch	solidcore	topology/brep/p3.rs	4181	319	brep	partial	scx_local::remove::remove_faces	JUDGED	PI-6	batch face deletion with shell reconciliation (wire split seeds, merged shell, connectivity by union-find): scx remove_faces regroups pieces into sheets; solid region split and regrouping is PT311
+solidcore::topology::brep::p4::move_loopuse_to_front	solidcore	topology/brep/p4.rs	687	16	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	loop use order in a face use: a scx loop record lists the outer loop first
+solidcore::topology::brep::p4::stitch_faces_splitting_candidates_with_context	solidcore	topology/brep/p4.rs	1970	23	brep	partial	scx_stitch::stitch::stitch	JUDGED	PI-6	stitch with per-entity candidate splitting: scx-stitch edge stage cuts edges at other sheets' vertices; pairs it cannot decide are left open
+solidcore::topology::brep::p6::fire_at_inner_target	solidcore	topology/brep/p6.rs	1996	27	brep	partial	scx_bodyq::classify::classify_point	JUDGED	PI-6	ray fired at an inner shell target for nesting: PT304 (analytic classification only)
 solidcore::topology::brep::validation::assert_valid::brep::edge_tolerances	solidcore	topology/brep/validation/assert_valid/brep.rs	266	10	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::topology::brep::validation::assert_valid::edge::ensure_curve_nurb	solidcore	topology/brep/validation/assert_valid/edge.rs	93	15	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::topology::brep::validation::assert_valid::edge::curve_readonly	solidcore	topology/brep/validation/assert_valid/edge.rs	140	23	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::topology::brep::validation::assert_valid::edge::curve_readonly_in_walk	solidcore	topology/brep/validation/assert_valid/edge.rs	165	74	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::topology::brep::validation::assert_valid::check_brep_local	solidcore	topology/brep/validation/assert_valid.rs	426	110	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::edge::destroy_unlisted	solidcore	topology/edge.rs	2856	8	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::edge::destroy_in	solidcore	topology/edge.rs	2865	36	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::edgeuse::p3::CachedFitGap::from_option	solidcore	topology/edgeuse/p3.rs	424	6	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::edgeuse::p3::CachedFitGap::into_option	solidcore	topology/edgeuse/p3.rs	431	6	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::edgeuse::p3::FitGapMemo::get	solidcore	topology/edgeuse/p3.rs	453	3	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::edgeuse::p3::FitGapMemo::insert	solidcore	topology/edgeuse/p3.rs	458	16	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::edgeuse::p3::fit_gap_edge_digest	solidcore	topology/edgeuse/p3.rs	484	23	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::edgeuse::p3::fit_gap_surface_key	solidcore	topology/edgeuse/p3.rs	511	19	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::edge::destroy_unlisted	solidcore	topology/edge.rs	2856	8	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::edge::destroy_in	solidcore	topology/edge.rs	2865	36	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::edgeuse::p3::CachedFitGap::from_option	solidcore	topology/edgeuse/p3.rs	424	6	brep	replaced	scx_brep::op Memo	JUDGED	PI-6	fit-gap memo (cache of fitted gaps by kernel state, interval, curve and surface key): scx Memo in operation scratch
+solidcore::topology::edgeuse::p3::CachedFitGap::into_option	solidcore	topology/edgeuse/p3.rs	431	6	brep	replaced	scx_brep::op Memo	JUDGED	PI-6	fit-gap memo (cache of fitted gaps by kernel state, interval, curve and surface key): scx Memo in operation scratch
+solidcore::topology::edgeuse::p3::FitGapMemo::get	solidcore	topology/edgeuse/p3.rs	453	3	brep	replaced	scx_brep::op Memo	JUDGED	PI-6	fit-gap memo (cache of fitted gaps by kernel state, interval, curve and surface key): scx Memo in operation scratch
+solidcore::topology::edgeuse::p3::FitGapMemo::insert	solidcore	topology/edgeuse/p3.rs	458	16	brep	replaced	scx_brep::op Memo	JUDGED	PI-6	fit-gap memo (cache of fitted gaps by kernel state, interval, curve and surface key): scx Memo in operation scratch
+solidcore::topology::edgeuse::p3::fit_gap_edge_digest	solidcore	topology/edgeuse/p3.rs	484	23	brep	replaced	scx_brep::op Memo	JUDGED	PI-6	fit-gap memo (cache of fitted gaps by kernel state, interval, curve and surface key): scx Memo in operation scratch
+solidcore::topology::edgeuse::p3::fit_gap_surface_key	solidcore	topology/edgeuse/p3.rs	511	19	brep	replaced	scx_brep::op Memo	JUDGED	PI-6	fit-gap memo (cache of fitted gaps by kernel state, interval, curve and surface key): scx Memo in operation scratch
 solidcore::topology::proto_topology::p3::curve_conservative_box	solidcore	topology/proto_topology/p3.rs	281	11	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::topology::proto_topology::p3::ProtoTopologyManager::proto_edge_bounding_box	solidcore	topology/proto_topology/p3.rs	1284	19	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::topology::proto_topology::p3::ProtoTopologyManager::split_intersecting_proto_edges_with_boxes	solidcore	topology/proto_topology/p3.rs	1328	253	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
@@ -29157,22 +29157,22 @@ solidcore::topology::proto_topology::p3::ProtoTopologyManager::folded_copy_combi
 solidcore::topology::proto_topology::p3::ProtoTopologyManager::overlap_is_whole_edge	solidcore	topology/proto_topology/p3.rs	1799	19	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::topology::proto_topology::p3::meeting_beside	solidcore	topology/proto_topology/p3.rs	3567	62	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::topology::proto_topology::p3::stretch_within_circle	solidcore	topology/proto_topology/p3.rs	3639	45	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::shell::shell_retain_faceuses	solidcore	topology/shell.rs	692	27	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::shell::shell_set_faceuses	solidcore	topology/shell.rs	722	15	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::shell::shell_move_faceuses	solidcore	topology/shell.rs	741	22	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::shell::move_faceuses_to_shell	solidcore	topology/shell.rs	945	76	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::shell::ShellRayTarget::new	solidcore	topology/shell.rs	1384	55	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::shell::ShellRayTarget::may_contain	solidcore	topology/shell.rs	1444	12	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::shell::ShellRayTarget::ray_fire	solidcore	topology/shell.rs	1459	21	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::shell::ray_faces	solidcore	topology/shell.rs	1483	47	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::shell::ray_fire_inner	solidcore	topology/shell.rs	1549	164	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::trimming_tools::iso_curve_seam	solidcore	topology/trimming_tools.rs	2897	28	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::Brep::remove_face_record_unlisted	solidcore	topology.rs	2179	9	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::Brep::retain_face_list	solidcore	topology.rs	2190	5	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::Brep::remove_edge_record_unlisted	solidcore	topology.rs	2214	9	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::Brep::retain_edge_list	solidcore	topology.rs	2225	5	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::Brep::remove_vertex_record_unlisted	solidcore	topology.rs	2241	6	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::topology::Brep::retain_vertex_list	solidcore	topology.rs	2249	5	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::shell_retain_faceuses	solidcore	topology/shell.rs	692	27	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::shell::shell_set_faceuses	solidcore	topology/shell.rs	722	15	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::shell::shell_move_faceuses	solidcore	topology/shell.rs	741	22	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::shell::move_faceuses_to_shell	solidcore	topology/shell.rs	945	76	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::shell::ShellRayTarget::new	solidcore	topology/shell.rs	1384	55	brep	partial	scx_bodyq::reads::face_line_hits	JUDGED	PI-6	prepared shell for repeated rays (bounding box, lazily built shape, boundary faces): scx rays cast over face boxes; NURBS ray is PT304
+solidcore::topology::shell::ShellRayTarget::may_contain	solidcore	topology/shell.rs	1444	12	brep	partial	scx_bodyq::reads::face_line_hits	JUDGED	PI-6	prepared shell for repeated rays (bounding box, lazily built shape, boundary faces): scx rays cast over face boxes; NURBS ray is PT304
+solidcore::topology::shell::ShellRayTarget::ray_fire	solidcore	topology/shell.rs	1459	21	brep	partial	scx_bodyq::reads::face_line_hits	JUDGED	PI-6	prepared shell for repeated rays (bounding box, lazily built shape, boundary faces): scx rays cast over face boxes; NURBS ray is PT304
+solidcore::topology::shell::ray_faces	solidcore	topology/shell.rs	1483	47	brep	partial	scx_bodyq::reads::face_line_hits	JUDGED	PI-6	prepared shell for repeated rays (bounding box, lazily built shape, boundary faces): scx rays cast over face boxes; NURBS ray is PT304
+solidcore::topology::shell::ray_fire_inner	solidcore	topology/shell.rs	1549	164	brep	partial	scx_bodyq::reads::face_line_hits	JUDGED	PI-6	prepared shell for repeated rays (bounding box, lazily built shape, boundary faces): scx rays cast over face boxes; NURBS ray is PT304
+solidcore::topology::trimming_tools::iso_curve_seam	solidcore	topology/trimming_tools.rs	2897	28	brep	not-ported		JUDGED	PI-6	iso curve on a seam (#21421): part of the loose-curve trim front end, PT301
+solidcore::topology::Brep::remove_face_record_unlisted	solidcore	topology.rs	2179	9	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::Brep::retain_face_list	solidcore	topology.rs	2190	5	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::Brep::remove_edge_record_unlisted	solidcore	topology.rs	2214	9	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::Brep::retain_edge_list	solidcore	topology.rs	2225	5	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::Brep::remove_vertex_record_unlisted	solidcore	topology.rs	2241	6	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
+solidcore::topology::Brep::retain_vertex_list	solidcore	topology.rs	2249	5	brep	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-6	list upkeep of the pin arenas (compacting face, edge and vertex lists once, moving face uses between shells): scx tables by id
 solidcore::blend::blend_corner::chamfer::before	solidcore	blend/blend_corner/chamfer.rs	463	3	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
 solidcore::blend::blend_corner::chamfer::after	solidcore	blend/blend_corner/chamfer.rs	468	7	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
 solidcore::blend::blend_corner::chamfer::chamfer_planes_at	solidcore	blend/blend_corner/chamfer.rs	502	56	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
@@ -29401,28 +29401,28 @@ solidcore::geom::footprint::to_segment	solidcore	geom/footprint.rs	158	10	num	un
 solidcore::hlr::PlacementIndex::new	solidcore	hlr.rs	3036	49	hlr	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::hlr::PlacementIndex::cell_of	solidcore	hlr.rs	3086	10	hlr	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::hlr::PlacementIndex::candidates	solidcore	hlr.rs	3098	8	hlr	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::curve_class::p3::CircleNurbSegments::prepare	solidcore	intersect/curve_class/p3.rs	3381	67	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::curve_class::p3::CircleNurbSegments::compute_segment_bounds	solidcore	intersect/curve_class/p3.rs	3449	68	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::curve_class::p3::CircleNurbSegments::radial_deviation	solidcore	intersect/curve_class/p3.rs	3521	81	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::curve_class::p3::CoplanarCircles::prepare	solidcore	intersect/curve_class/p3.rs	3699	43	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::curve_class::p3::CoplanarCircles::arcs_within	solidcore	intersect/curve_class/p3.rs	3743	116	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::curve_class::p7::onto_seam	solidcore	intersect/curve_class/p7.rs	2603	85	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::v3	solidcore	intersect/patch.rs	146	3	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::unit_cross	solidcore	intersect/patch.rs	151	5	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::unique_knots	solidcore	intersect/patch.rs	158	13	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::clamped	solidcore	intersect/patch.rs	173	11	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::Patch::new	solidcore	intersect/patch.rs	194	188	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::Patch::uv_box	solidcore	intersect/patch.rs	385	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::Patch::point	solidcore	intersect/patch.rs	394	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::CartesianNurbs::is_polynomial	solidcore	intersect/patch.rs	425	3	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::CartesianNurbs::points3	solidcore	intersect/patch.rs	431	6	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::CartesianNurbs::points2	solidcore	intersect/patch.rs	440	6	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::CartesianNurbs::homogeneous3	solidcore	intersect/patch.rs	450	7	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::CartesianNurbs::homogeneous2	solidcore	intersect/patch.rs	460	7	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::cartesian	solidcore	intersect/patch.rs	509	20	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::start	solidcore	intersect/patch.rs	531	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::read	solidcore	intersect/patch.rs	542	35	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::intersect::patch::intersect	solidcore	intersect/patch.rs	584	17	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::curve_class::p3::CircleNurbSegments::prepare	solidcore	intersect/curve_class/p3.rs	3381	67	bodyq	partial	scx_boolean::imprint::imprint	JUDGED	PI-6	circle-curve classification: radial deviation bounds per Bernstein segment and arcs within tolerance; scx imprint classifies contact curves by certified crossings, circle-on-circle cases analytic
+solidcore::intersect::curve_class::p3::CircleNurbSegments::compute_segment_bounds	solidcore	intersect/curve_class/p3.rs	3449	68	bodyq	partial	scx_boolean::imprint::imprint	JUDGED	PI-6	circle-curve classification: radial deviation bounds per Bernstein segment and arcs within tolerance; scx imprint classifies contact curves by certified crossings, circle-on-circle cases analytic
+solidcore::intersect::curve_class::p3::CircleNurbSegments::radial_deviation	solidcore	intersect/curve_class/p3.rs	3521	81	bodyq	partial	scx_boolean::imprint::imprint	JUDGED	PI-6	circle-curve classification: radial deviation bounds per Bernstein segment and arcs within tolerance; scx imprint classifies contact curves by certified crossings, circle-on-circle cases analytic
+solidcore::intersect::curve_class::p3::CoplanarCircles::prepare	solidcore	intersect/curve_class/p3.rs	3699	43	bodyq	partial	scx_boolean::imprint::imprint	JUDGED	PI-6	circle-curve classification: radial deviation bounds per Bernstein segment and arcs within tolerance; scx imprint classifies contact curves by certified crossings, circle-on-circle cases analytic
+solidcore::intersect::curve_class::p3::CoplanarCircles::arcs_within	solidcore	intersect/curve_class/p3.rs	3743	116	bodyq	partial	scx_boolean::imprint::imprint	JUDGED	PI-6	circle-curve classification: radial deviation bounds per Bernstein segment and arcs within tolerance; scx imprint classifies contact curves by certified crossings, circle-on-circle cases analytic
+solidcore::intersect::curve_class::p7::onto_seam	solidcore	intersect/curve_class/p7.rs	2603	85	bodyq	partial	scx_blend::insert::blend	JUDGED	PI-6	fillet vertex position projected onto the seam (#21421): scx-blend seam rails are the PT9 refusal rail_at_seam
+solidcore::intersect::patch::v3	solidcore	intersect/patch.rs	146	3	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::unit_cross	solidcore	intersect/patch.rs	151	5	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::unique_knots	solidcore	intersect/patch.rs	158	13	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::clamped	solidcore	intersect/patch.rs	173	11	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::Patch::new	solidcore	intersect/patch.rs	194	188	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::Patch::uv_box	solidcore	intersect/patch.rs	385	4	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::Patch::point	solidcore	intersect/patch.rs	394	4	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::CartesianNurbs::is_polynomial	solidcore	intersect/patch.rs	425	3	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::CartesianNurbs::points3	solidcore	intersect/patch.rs	431	6	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::CartesianNurbs::points2	solidcore	intersect/patch.rs	440	6	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::CartesianNurbs::homogeneous3	solidcore	intersect/patch.rs	450	7	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::CartesianNurbs::homogeneous2	solidcore	intersect/patch.rs	460	7	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::cartesian	solidcore	intersect/patch.rs	509	20	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::start	solidcore	intersect/patch.rs	531	4	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::read	solidcore	intersect/patch.rs	542	35	bodyq	replaced	scx-ssi typed surfaces and curves	JUDGED	PI-6	C API surface patch constructors and curve readers: scx-ssi takes typed Surface values
+solidcore::intersect::patch::intersect	solidcore	intersect/patch.rs	584	17	bodyq	ported	scx_ssi::general::intersect	JUDGED	PI-6	smlib_ssi intersection of two patches within domains by method: scx-ssi general intersect
 solidcore::intersect::surface_drop_lib::knot_lines::derivative_jumps	solidcore	intersect/surface_drop_lib/knot_lines.rs	76	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::nurbs::b_spline_curve::p3::linear_bspline_min_speed	solidcore	nurbs/b_spline_curve/p3.rs	442	63	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::offset::offset_executive::cancel::defect	solidcore	offset/offset_executive/cancel.rs	37	8	offset	replaced		JUDGED	PI-offset	coincident opposite planar patches cancelled: the planar offset resolves overlaps by winding number (`planar::wind`, OF3b)
@@ -29509,32 +29509,32 @@ solidcore::offset::offset_faces::OffsetFacesExecutive::move_marked_onto	solidcor
 solidcore::offset::offset_faces::OffsetFacesExecutive::follow	solidcore	offset/offset_faces.rs	1688	25	offset	ported	scx_offset::blends::follow	JUDGED	PI-offset	faces moved along their normals with their blends following (WR-615): OF6 `blends`, `offset_faces_by`
 solidcore::offset::offset_geometry_creation::OffsetGeometryCreation::smooth_vertex	solidcore	offset/offset_geometry_creation.rs	5932	60	offset	replaced		JUDGED	PI-offset	offset edge and vertex caps, mating, extension and trimming of offset edges: `replace_faces` re-meets the kept edges by certified section (scx-ssi), `cap::build` caps vertices
 solidcore::offset::thin_features::remove_cap_rims	solidcore	offset/thin_features.rs	234	18	offset	ported	scx_offset::thin::thin_pins	JUDGED	PI-offset	inward shell with a feature narrower than twice the wall: OF13 `thin`
-solidcore::primitive::primitive_creation::p3::construct::straight_segment	solidcore	primitive/primitive_creation/p3/construct.rs	1078	15	make	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::primitive::primitive_creation::p3::construct::joints_on_line	solidcore	primitive/primitive_creation/p3/construct.rs	1097	12	make	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::primitive::primitive_creation::p3::construct::join_collinear_lines	solidcore	primitive/primitive_creation/p3/construct.rs	1125	53	make	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::primitive::primitive_creation::p3::construct::straight_segment	solidcore	primitive/primitive_creation/p3/construct.rs	1078	15	make	partial	scx_make::arc_runs::join_circle_arcs	JUDGED	PI-6	join runs of collinear straight segments of a composite (T-2272): scx arc_runs joins arcs on one circle; straight runs are not joined
+solidcore::primitive::primitive_creation::p3::construct::joints_on_line	solidcore	primitive/primitive_creation/p3/construct.rs	1097	12	make	partial	scx_make::arc_runs::join_circle_arcs	JUDGED	PI-6	join runs of collinear straight segments of a composite (T-2272): scx arc_runs joins arcs on one circle; straight runs are not joined
+solidcore::primitive::primitive_creation::p3::construct::join_collinear_lines	solidcore	primitive/primitive_creation/p3/construct.rs	1125	53	make	partial	scx_make::arc_runs::join_circle_arcs	JUDGED	PI-6	join runs of collinear straight segments of a composite (T-2272): scx arc_runs joins arcs on one circle; straight runs are not joined
 solidcore::prism::arc_conversion::Polylines::point	solidcore	prism/arc_conversion.rs	716	21	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::prism::arc_conversion::written_as_one_point	solidcore	prism/arc_conversion.rs	745	32	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::straying_scale	solidcore	prism/measure.rs	930	14	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::face_run	solidcore	prism/measure.rs	986	19	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::straight_candidates	solidcore	prism/measure.rs	1062	86	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::inside	solidcore	prism/measure.rs	1151	7	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::accepted	solidcore	prism/measure.rs	1173	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::lean	solidcore	prism/measure.rs	1202	79	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::Rows::chart	solidcore	prism/measure.rs	1303	11	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::Rows::band	solidcore	prism/measure.rs	1316	9	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::Rows::half_planes	solidcore	prism/measure.rs	1328	10	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::Rows::holds	solidcore	prism/measure.rs	1341	15	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::Rows::centre	solidcore	prism/measure.rs	1365	80	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::solve2	solidcore	prism/measure.rs	1449	7	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::disc_pair	solidcore	prism/measure.rs	1458	5	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::on_disc	solidcore	prism/measure.rs	1466	23	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::on_strip	solidcore	prism/measure.rs	1495	24	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::no_point	solidcore	prism/measure.rs	1527	23	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::farkas	solidcore	prism/measure.rs	1554	10	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::square_pair	solidcore	prism/measure.rs	1566	10	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::prism::measure::canonical	solidcore	prism/measure.rs	1579	10	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::straying_scale	solidcore	prism/measure.rs	930	14	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::face_run	solidcore	prism/measure.rs	986	19	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::straight_candidates	solidcore	prism/measure.rs	1062	86	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::inside	solidcore	prism/measure.rs	1151	7	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::accepted	solidcore	prism/measure.rs	1173	4	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::lean	solidcore	prism/measure.rs	1202	79	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::Rows::chart	solidcore	prism/measure.rs	1303	11	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::Rows::band	solidcore	prism/measure.rs	1316	9	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::Rows::half_planes	solidcore	prism/measure.rs	1328	10	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::Rows::holds	solidcore	prism/measure.rs	1341	15	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::Rows::centre	solidcore	prism/measure.rs	1365	80	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::solve2	solidcore	prism/measure.rs	1449	7	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::disc_pair	solidcore	prism/measure.rs	1458	5	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::on_disc	solidcore	prism/measure.rs	1466	23	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::on_strip	solidcore	prism/measure.rs	1495	24	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::no_point	solidcore	prism/measure.rs	1527	23	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::farkas	solidcore	prism/measure.rs	1554	10	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::square_pair	solidcore	prism/measure.rs	1566	10	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
+solidcore::prism::measure::canonical	solidcore	prism/measure.rs	1579	10	bodyq	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	directions faces may run straight along and the largest circle inside the bands (extrusion direction of a body): scx recognize prism_section; the candidate search with band constraints is not mapped function by function
 solidcore::prism::read::is_rational	solidcore	prism/read.rs	706	10	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::query::api_queries::edge_inward	solidcore	query/api_queries.rs	2372	24	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::api_queries::edge_inward	solidcore	query/api_queries.rs	2372	24	bodyq	ported	scx_bodyq::near::edge_side	JUDGED	PI-6	unit direction into a face from an edge: scx bodyq near edge_side
 solidcore::query::curve_surface_gap::cone_residual::gamma	solidcore	query/curve_surface_gap/cone_residual.rs	94	4	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::query::curve_surface_gap::cone_residual::pi	solidcore	query/curve_surface_gap/cone_residual.rs	100	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::query::curve_surface_gap::cone_residual::ivl3	solidcore	query/curve_surface_gap/cone_residual.rs	105	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
@@ -29574,14 +29574,14 @@ solidcore::query::curve_surface_gap::net_to_surface_bound_within	solidcore	query
 solidcore::query::curve_surface_gap::plane_net_to_surface_bound	solidcore	query/curve_surface_gap.rs	2315	47	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::query::curve_surface_gap::iso_ruling_gap_bound	solidcore	query/curve_surface_gap.rs	2910	144	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::query::curve_surface_gap::MovedTrimPair::bound_before	solidcore	query/curve_surface_gap.rs	5089	30	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::query::edge_turn::directions_aligned	solidcore	query/edge_turn.rs	297	5	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::query::edge_turn::frame_z_deviation	solidcore	query/edge_turn.rs	306	9	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::query::edge_turn::rigid_pose_delta	solidcore	query/edge_turn.rs	318	23	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::query::face::p3::adds_nothing_to_brep_box	solidcore	query/face/p3.rs	508	9	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::query::face::p3::cone_tight_box_complete	solidcore	query/face/p3.rs	741	159	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::query::face::p3::other_sector_uvs	solidcore	query/face/p3.rs	3024	20	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::query::section_corners::reach_through_rounds	solidcore	query/section_corners.rs	176	94	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore::query::section_corners::square_axes	solidcore	query/section_corners.rs	276	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::edge_turn::directions_aligned	solidcore	query/edge_turn.rs	297	5	bodyq	replaced	scx-num Affine comparisons	JUDGED	PI-6	rigid pose difference of two transforms: scx compares Affine values
+solidcore::query::edge_turn::frame_z_deviation	solidcore	query/edge_turn.rs	306	9	bodyq	replaced	scx-num Affine comparisons	JUDGED	PI-6	rigid pose difference of two transforms: scx compares Affine values
+solidcore::query::edge_turn::rigid_pose_delta	solidcore	query/edge_turn.rs	318	23	bodyq	replaced	scx-num Affine comparisons	JUDGED	PI-6	rigid pose difference of two transforms: scx compares Affine values
+solidcore::query::face::p3::adds_nothing_to_brep_box	solidcore	query/face/p3.rs	508	9	bodyq	replaced	scx-brep face boundary (uv sectors derived)	JUDGED	PI-6	sector uvs at a vertex and box tests of a face
+solidcore::query::face::p3::cone_tight_box_complete	solidcore	query/face/p3.rs	741	159	bodyq	ported	scx_bodyq::tight::tight_box	JUDGED	PI-6	tight box of a cone or cylinder face with tight edge boxes: scx bodyq tight_box
+solidcore::query::face::p3::other_sector_uvs	solidcore	query/face/p3.rs	3024	20	bodyq	replaced	scx-brep face boundary (uv sectors derived)	JUDGED	PI-6	sector uvs at a vertex and box tests of a face
+solidcore::query::section_corners::reach_through_rounds	solidcore	query/section_corners.rs	176	94	bodyq	partial	scx_frames::cut::section_box	JUDGED	PI-6	reach of a member end past round bars: scx-frames section_box; round bars case is not mapped
+solidcore::query::section_corners::square_axes	solidcore	query/section_corners.rs	276	4	bodyq	partial	scx_frames::cut::section_box	JUDGED	PI-6	reach of a member end past round bars: scx-frames section_box; round bars case is not mapped
 solidcore::surface::implicit::AnalyticSupport::reads_about_axis	solidcore	surface/implicit.rs	2149	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::surface::implicit::own_converter	solidcore	surface/implicit.rs	2412	11	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::surface::implicit::sweep_about	solidcore	surface/implicit.rs	2445	51	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
@@ -29591,99 +29591,99 @@ solidcore::surface::procedural_blend::chamfer::ChamferDefinition::content	solidc
 solidcore::surface::procedural_blend::ProceduralBlend::eval_content_head	solidcore	surface/procedural_blend.rs	325	52	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::surface::surf_of_extrusion::p1::<SurfOfExtrusion as Content>::content	solidcore	surface/surf_of_extrusion/p1.rs	2403	23	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore::surface::surface::p2::Surface::eval_content	solidcore	surface/surface/p2.rs	7986	64	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::affine::frame_axes	solidcore-ops	affine.rs	109	4	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::axial_section::line_plane_deviation	solidcore-ops	axial_section.rs	142	15	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::axial_section::screw_speed_range	solidcore-ops	axial_section.rs	165	18	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::blend::crossing_end_passes	solidcore-ops	blend.rs	1347	37	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::blend::blend_impl_in	solidcore-ops	blend.rs	1917	120	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::blend::crossing_in_turns	solidcore-ops	blend.rs	2080	73	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::blend::in_turns	solidcore-ops	blend.rs	2170	99	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::blend::moved_faces_fill	solidcore-ops	blend.rs	3541	21	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::blend::section_fill	solidcore-ops	blend.rs	3582	58	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::board_drill::side_on_hole_wall	solidcore-ops	board_drill.rs	29	9	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::body::finish_closed	solidcore-ops	body.rs	808	7	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::cell_grid::plan_sketch_cell_grid	solidcore-ops	cell_grid.rs	48	12	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::cell_grid::sketch_cell_center	solidcore-ops	cell_grid.rs	66	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::check::Body::check_local	solidcore-ops	check.rs	147	45	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::check::kernel_level	solidcore-ops	check.rs	195	7	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::check::answer	solidcore-ops	check.rs	205	19	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::check::report	solidcore-ops	check.rs	226	30	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::constraint::corner_round	solidcore-ops	constraint.rs	35	9	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::curve_gap::Body::curve_face_gap_bound	solidcore-ops	curve_gap.rs	94	23	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::develop::set_back_past	solidcore-ops	develop.rs	38	20	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::develop::retarget_corner_tail	solidcore-ops	develop.rs	65	20	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::plan	solidcore-ops	dogbone.rs	109	63	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::faces_at	solidcore-ops	dogbone.rs	181	27	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::relieve	solidcore-ops	dogbone.rs	211	66	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::vec3	solidcore-ops	dogbone.rs	279	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::record_vec3	solidcore-ops	dogbone.rs	284	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::ends	solidcore-ops	dogbone.rs	289	8	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::wall	solidcore-ops	dogbone.rs	300	16	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::face_outward	solidcore-ops	dogbone.rs	318	15	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::shell_sense	solidcore-ops	dogbone.rs	336	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::loop_sense	solidcore-ops	dogbone.rs	353	15	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::wall_sides	solidcore-ops	dogbone.rs	371	22	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::end_faces	solidcore-ops	dogbone.rs	397	9	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::faces_at_vertex	solidcore-ops	dogbone.rs	408	17	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::face_corners	solidcore-ops	dogbone.rs	428	37	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::dogbone::face_point	solidcore-ops	dogbone.rs	467	17	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::<Failure as Display>::fmt	solidcore-ops	finger_joint.rs	19	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::<Failure as From>::from	solidcore-ops	finger_joint.rs	27	6	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::at_stage	solidcore-ops	finger_joint.rs	35	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::plate_axis	solidcore-ops	finger_joint.rs	46	7	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::joint_line	solidcore-ops	finger_joint.rs	56	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::frame	solidcore-ops	finger_joint.rs	62	4	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::bounds_center	solidcore-ops	finger_joint.rs	69	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::pair_tools	solidcore-ops	finger_joint.rs	83	163	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::pattern_in_frame	solidcore-ops	finger_joint.rs	248	16	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::pair_intersects	solidcore-ops	finger_joint.rs	269	26	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::cutters_in_frame	solidcore-ops	finger_joint.rs	297	59	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::finger_joint::compound_tools	solidcore-ops	finger_joint.rs	358	7	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::footprint::path_runs_inside	solidcore-ops	footprint.rs	9	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::gap_wedge::v	solidcore-ops	gap_wedge.rs	49	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::gap_wedge::a	solidcore-ops	gap_wedge.rs	53	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::gap_wedge::wedge	solidcore-ops	gap_wedge.rs	62	29	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::measure::directions_aligned	solidcore-ops	measure.rs	734	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::measure::frame_z_deviation	solidcore-ops	measure.rs	741	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::measure::rigid_pose_delta	solidcore-ops	measure.rs	747	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::measure::Body::planar_face_areas	solidcore-ops	measure.rs	2118	11	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::measure::Body::face_run	solidcore-ops	measure.rs	2203	8	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::measure::Body::edge_inward	solidcore-ops	measure.rs	2225	10	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::measure::Body::face_internal_point	solidcore-ops	measure.rs	2319	10	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::measure::Body::face_internal_points	solidcore-ops	measure.rs	2338	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::measure::straight_direction	solidcore-ops	measure.rs	3016	46	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::offset::faces_move_refused	solidcore-ops	offset.rs	561	23	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::pick::edges_of	solidcore-ops	pick.rs	138	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::prism::loop_crosses_itself	solidcore-ops	prism.rs	554	5	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::section_corners::reach_through_rounds	solidcore-ops	section_corners.rs	54	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::section_corners::reach_past	solidcore-ops	section_corners.rs	77	5	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::session::run_parallel	solidcore-ops	session.rs	284	156	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::session::run_parallel::<WorkerDepth as Drop>::drop	solidcore-ops	session.rs	304	4	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::session::measure_body_mapped	solidcore-ops	session.rs	1082	16	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::sketch_arc::on_line	solidcore-ops	sketch_arc.rs	86	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::stitch::fill_closed_shell	solidcore-ops	stitch.rs	203	17	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::stitch::merge_faces_with	solidcore-ops	stitch.rs	475	73	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::stitch::native_edges	solidcore-ops	stitch.rs	551	15	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::surface_intersection::finite	solidcore-ops	surface_intersection.rs	60	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::surface_intersection::checked	solidcore-ops	surface_intersection.rs	67	94	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::surface_intersection::Patch::new	solidcore-ops	surface_intersection.rs	170	9	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::surface_intersection::Patch::domain	solidcore-ops	surface_intersection.rs	182	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::surface_intersection::Patch::point	solidcore-ops	surface_intersection.rs	191	16	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::surface_intersection::curve_type	solidcore-ops	surface_intersection.rs	228	11	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::surface_intersection::curve3	solidcore-ops	surface_intersection.rs	271	13	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::surface_intersection::curve2	solidcore-ops	surface_intersection.rs	286	13	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::surface_intersection::intersect	solidcore-ops	surface_intersection.rs	308	38	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::sweep::making_held	solidcore-ops	sweep.rs	572	6	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::sweep::join_profile_arcs	solidcore-ops	sweep.rs	834	85	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::sweep::join_profile_arcs::same_circle	solidcore-ops	sweep.rs	835	6	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::sweep::one_bspline	solidcore-ops	sweep.rs	1030	13	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::sweep::curve_swept	solidcore-ops	sweep.rs	1225	45	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::sweep::subtracted	solidcore-ops	sweep.rs	1275	5	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::sweep::curve_sweep	solidcore-ops	sweep.rs	1340	27	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::sweep::curve_sweep_in	solidcore-ops	sweep.rs	1375	32	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::trim::sheet_regions	solidcore-ops	trim.rs	279	72	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::trim::sheet_regions::root	solidcore-ops	trim.rs	285	10	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
-solidcore_ops::trim::split_sheet	solidcore-ops	trim.rs	448	17	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::affine::frame_axes	solidcore-ops	affine.rs	109	4	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
+solidcore_ops::axial_section::line_plane_deviation	solidcore-ops	axial_section.rs	142	15	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
+solidcore_ops::axial_section::screw_speed_range	solidcore-ops	axial_section.rs	165	18	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
+solidcore_ops::blend::crossing_end_passes	solidcore-ops	blend.rs	1347	37	ops	partial	scx_blend::insert::blend	JUDGED	PI-6	crossing end passes in turns, running-out fill sections (#22821): PT805 verify-first bucket, PT6 corner end cases
+solidcore_ops::blend::blend_impl_in	solidcore-ops	blend.rs	1917	120	ops	partial	scx_blend::insert::blend	JUDGED	PI-6	crossing end passes in turns, running-out fill sections (#22821): PT805 verify-first bucket, PT6 corner end cases
+solidcore_ops::blend::crossing_in_turns	solidcore-ops	blend.rs	2080	73	ops	partial	scx_blend::insert::blend	JUDGED	PI-6	crossing end passes in turns, running-out fill sections (#22821): PT805 verify-first bucket, PT6 corner end cases
+solidcore_ops::blend::in_turns	solidcore-ops	blend.rs	2170	99	ops	partial	scx_blend::insert::blend	JUDGED	PI-6	crossing end passes in turns, running-out fill sections (#22821): PT805 verify-first bucket, PT6 corner end cases
+solidcore_ops::blend::moved_faces_fill	solidcore-ops	blend.rs	3541	21	ops	partial	scx_blend::insert::blend	JUDGED	PI-6	crossing end passes in turns, running-out fill sections (#22821): PT805 verify-first bucket, PT6 corner end cases
+solidcore_ops::blend::section_fill	solidcore-ops	blend.rs	3582	58	ops	partial	scx_blend::insert::blend	JUDGED	PI-6	crossing end passes in turns, running-out fill sections (#22821): PT805 verify-first bucket, PT6 corner end cases
+solidcore_ops::board_drill::side_on_hole_wall	solidcore-ops	board_drill.rs	29	9	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
+solidcore_ops::body::finish_closed	solidcore-ops	body.rs	808	7	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
+solidcore_ops::cell_grid::plan_sketch_cell_grid	solidcore-ops	cell_grid.rs	48	12	ops	ported	scx_planar::cell_grid::regular_polygon	JUDGED	PI-6	sketched cell lattice: scx-planar cell_grid
+solidcore_ops::cell_grid::sketch_cell_center	solidcore-ops	cell_grid.rs	66	14	ops	ported	scx_planar::cell_grid::regular_polygon	JUDGED	PI-6	sketched cell lattice: scx-planar cell_grid
+solidcore_ops::check::Body::check_local	solidcore-ops	check.rs	147	45	ops	ported	scx_check::findings::check	JUDGED	PI-6	local checks of some entities and the check report: scx-check findings
+solidcore_ops::check::kernel_level	solidcore-ops	check.rs	195	7	ops	ported	scx_check::findings::check	JUDGED	PI-6	local checks of some entities and the check report: scx-check findings
+solidcore_ops::check::answer	solidcore-ops	check.rs	205	19	ops	ported	scx_check::findings::check	JUDGED	PI-6	local checks of some entities and the check report: scx-check findings
+solidcore_ops::check::report	solidcore-ops	check.rs	226	30	ops	ported	scx_check::findings::check	JUDGED	PI-6	local checks of some entities and the check report: scx-check findings
+solidcore_ops::constraint::corner_round	solidcore-ops	constraint.rs	35	9	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
+solidcore_ops::curve_gap::Body::curve_face_gap_bound	solidcore-ops	curve_gap.rs	94	23	ops	ported	scx_check::gaps::edge_gaps	JUDGED	PI-6	proved bound of a curve's distance to a face: scx-check gaps
+solidcore_ops::develop::set_back_past	solidcore-ops	develop.rs	38	20	ops	ported	scx_sheetmetal::relief::torn	JUDGED	PI-6	corner setback and retarget of a flange contour: scx-sheetmetal relief
+solidcore_ops::develop::retarget_corner_tail	solidcore-ops	develop.rs	65	20	ops	ported	scx_sheetmetal::relief::torn	JUDGED	PI-6	corner setback and retarget of a flange contour: scx-sheetmetal relief
+solidcore_ops::dogbone::plan	solidcore-ops	dogbone.rs	109	63	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::faces_at	solidcore-ops	dogbone.rs	181	27	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::relieve	solidcore-ops	dogbone.rs	211	66	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::vec3	solidcore-ops	dogbone.rs	279	3	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::record_vec3	solidcore-ops	dogbone.rs	284	3	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::ends	solidcore-ops	dogbone.rs	289	8	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::wall	solidcore-ops	dogbone.rs	300	16	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::face_outward	solidcore-ops	dogbone.rs	318	15	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::shell_sense	solidcore-ops	dogbone.rs	336	14	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::loop_sense	solidcore-ops	dogbone.rs	353	15	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::wall_sides	solidcore-ops	dogbone.rs	371	22	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::end_faces	solidcore-ops	dogbone.rs	397	9	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::faces_at_vertex	solidcore-ops	dogbone.rs	408	17	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::face_corners	solidcore-ops	dogbone.rs	428	37	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::dogbone::face_point	solidcore-ops	dogbone.rs	467	17	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
+solidcore_ops::finger_joint::<Failure as Display>::fmt	solidcore-ops	finger_joint.rs	19	3	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::<Failure as From>::from	solidcore-ops	finger_joint.rs	27	6	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::at_stage	solidcore-ops	finger_joint.rs	35	3	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::plate_axis	solidcore-ops	finger_joint.rs	46	7	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::joint_line	solidcore-ops	finger_joint.rs	56	3	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::frame	solidcore-ops	finger_joint.rs	62	4	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::bounds_center	solidcore-ops	finger_joint.rs	69	3	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::pair_tools	solidcore-ops	finger_joint.rs	83	163	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::pattern_in_frame	solidcore-ops	finger_joint.rs	248	16	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::pair_intersects	solidcore-ops	finger_joint.rs	269	26	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::cutters_in_frame	solidcore-ops	finger_joint.rs	297	59	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::finger_joint::compound_tools	solidcore-ops	finger_joint.rs	358	7	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::footprint::path_runs_inside	solidcore-ops	footprint.rs	9	3	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
+solidcore_ops::gap_wedge::v	solidcore-ops	gap_wedge.rs	49	3	ops	partial	scx_blend::wedge::unfold	JUDGED	PI-6	wedge a gap face leaves between faces: scx-blend wedge
+solidcore_ops::gap_wedge::a	solidcore-ops	gap_wedge.rs	53	3	ops	partial	scx_blend::wedge::unfold	JUDGED	PI-6	wedge a gap face leaves between faces: scx-blend wedge
+solidcore_ops::gap_wedge::wedge	solidcore-ops	gap_wedge.rs	62	29	ops	partial	scx_blend::wedge::unfold	JUDGED	PI-6	wedge a gap face leaves between faces: scx-blend wedge
+solidcore_ops::measure::directions_aligned	solidcore-ops	measure.rs	734	3	ops	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	straight direction of faces, rigid pose delta, planar areas, internal points: scx-bodyq recognize and reads
+solidcore_ops::measure::frame_z_deviation	solidcore-ops	measure.rs	741	3	ops	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	straight direction of faces, rigid pose delta, planar areas, internal points: scx-bodyq recognize and reads
+solidcore_ops::measure::rigid_pose_delta	solidcore-ops	measure.rs	747	3	ops	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	straight direction of faces, rigid pose delta, planar areas, internal points: scx-bodyq recognize and reads
+solidcore_ops::measure::Body::planar_face_areas	solidcore-ops	measure.rs	2118	11	ops	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	straight direction of faces, rigid pose delta, planar areas, internal points: scx-bodyq recognize and reads
+solidcore_ops::measure::Body::face_run	solidcore-ops	measure.rs	2203	8	ops	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	straight direction of faces, rigid pose delta, planar areas, internal points: scx-bodyq recognize and reads
+solidcore_ops::measure::Body::edge_inward	solidcore-ops	measure.rs	2225	10	ops	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	straight direction of faces, rigid pose delta, planar areas, internal points: scx-bodyq recognize and reads
+solidcore_ops::measure::Body::face_internal_point	solidcore-ops	measure.rs	2319	10	ops	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	straight direction of faces, rigid pose delta, planar areas, internal points: scx-bodyq recognize and reads
+solidcore_ops::measure::Body::face_internal_points	solidcore-ops	measure.rs	2338	14	ops	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	straight direction of faces, rigid pose delta, planar areas, internal points: scx-bodyq recognize and reads
+solidcore_ops::measure::straight_direction	solidcore-ops	measure.rs	3016	46	ops	partial	scx_bodyq::recognize::prism::prism_section	JUDGED	PI-6	straight direction of faces, rigid pose delta, planar areas, internal points: scx-bodyq recognize and reads
+solidcore_ops::offset::faces_move_refused	solidcore-ops	offset.rs	561	23	ops	partial	scx_offset::join::offset_faces	JUDGED	PI-6	why a face move with blends following is refused: scx-offset blends refusals
+solidcore_ops::pick::edges_of	solidcore-ops	pick.rs	138	14	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-6	edges of a body in hand by checked points: scx bodyq pick
+solidcore_ops::prism::loop_crosses_itself	solidcore-ops	prism.rs	554	5	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
+solidcore_ops::section_corners::reach_through_rounds	solidcore-ops	section_corners.rs	54	14	ops	partial	scx_frames::cut::section_box	JUDGED	PI-6	reach through round bars
+solidcore_ops::section_corners::reach_past	solidcore-ops	section_corners.rs	77	5	ops	partial	scx_frames::cut::section_box	JUDGED	PI-6	reach through round bars
+solidcore_ops::session::run_parallel	solidcore-ops	session.rs	284	156	ops	replaced	scx operations are pure functions of a Document; no pooled kernels	JUDGED	PI-6	parallel run over pooled kernels and mapped measure on a copy
+solidcore_ops::session::run_parallel::<WorkerDepth as Drop>::drop	solidcore-ops	session.rs	304	4	ops	replaced	scx operations are pure functions of a Document; no pooled kernels	JUDGED	PI-6	parallel run over pooled kernels and mapped measure on a copy
+solidcore_ops::session::measure_body_mapped	solidcore-ops	session.rs	1082	16	ops	replaced	scx operations are pure functions of a Document; no pooled kernels	JUDGED	PI-6	parallel run over pooled kernels and mapped measure on a copy
+solidcore_ops::sketch_arc::on_line	solidcore-ops	sketch_arc.rs	86	3	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
+solidcore_ops::stitch::fill_closed_shell	solidcore-ops	stitch.rs	203	17	ops	partial	scx_repair::sew::sew	JUDGED	PI-6	fill a closed shell with material, merge faces within tolerance, native edges by index: scx-repair sew and Draft merge_faces
+solidcore_ops::stitch::merge_faces_with	solidcore-ops	stitch.rs	475	73	ops	partial	scx_repair::sew::sew	JUDGED	PI-6	fill a closed shell with material, merge faces within tolerance, native edges by index: scx-repair sew and Draft merge_faces
+solidcore_ops::stitch::native_edges	solidcore-ops	stitch.rs	551	15	ops	partial	scx_repair::sew::sew	JUDGED	PI-6	fill a closed shell with material, merge faces within tolerance, native edges by index: scx-repair sew and Draft merge_faces
+solidcore_ops::surface_intersection::finite	solidcore-ops	surface_intersection.rs	60	3	ops	ported	scx_ssi::general::intersect	JUDGED	PI-6	surface/surface intersection entry with checks of the description: scx-ssi general intersect
+solidcore_ops::surface_intersection::checked	solidcore-ops	surface_intersection.rs	67	94	ops	ported	scx_ssi::general::intersect	JUDGED	PI-6	surface/surface intersection entry with checks of the description: scx-ssi general intersect
+solidcore_ops::surface_intersection::Patch::new	solidcore-ops	surface_intersection.rs	170	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-6	description types of the intersection entry
+solidcore_ops::surface_intersection::Patch::domain	solidcore-ops	surface_intersection.rs	182	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-6	description types of the intersection entry
+solidcore_ops::surface_intersection::Patch::point	solidcore-ops	surface_intersection.rs	191	16	ops	ported	scx_ssi::general::intersect	JUDGED	PI-6	surface/surface intersection entry with checks of the description: scx-ssi general intersect
+solidcore_ops::surface_intersection::curve_type	solidcore-ops	surface_intersection.rs	228	11	ops	ported	scx_ssi::general::intersect	JUDGED	PI-6	surface/surface intersection entry with checks of the description: scx-ssi general intersect
+solidcore_ops::surface_intersection::curve3	solidcore-ops	surface_intersection.rs	271	13	ops	ported	scx_ssi::general::intersect	JUDGED	PI-6	surface/surface intersection entry with checks of the description: scx-ssi general intersect
+solidcore_ops::surface_intersection::curve2	solidcore-ops	surface_intersection.rs	286	13	ops	ported	scx_ssi::general::intersect	JUDGED	PI-6	surface/surface intersection entry with checks of the description: scx-ssi general intersect
+solidcore_ops::surface_intersection::intersect	solidcore-ops	surface_intersection.rs	308	38	ops	ported	scx_ssi::general::intersect	JUDGED	PI-6	surface/surface intersection entry with checks of the description: scx-ssi general intersect
+solidcore_ops::sweep::making_held	solidcore-ops	sweep.rs	572	6	ops	ported	scx_make::sweep::sweep	JUDGED	PI-6	curve sweep of a profile along a path of one B-spline: scx sweep
+solidcore_ops::sweep::join_profile_arcs	solidcore-ops	sweep.rs	834	85	ops	ported	scx_make::arc_runs::join_circle_arcs	MEASURED	PI-6	join contiguous arc pieces of one circle (#18538): scx arc_runs
+solidcore_ops::sweep::join_profile_arcs::same_circle	solidcore-ops	sweep.rs	835	6	ops	ported	scx_make::arc_runs::join_circle_arcs	MEASURED	PI-6	join contiguous arc pieces of one circle (#18538): scx arc_runs
+solidcore_ops::sweep::one_bspline	solidcore-ops	sweep.rs	1030	13	ops	ported	scx_make::sweep::sweep	JUDGED	PI-6	curve sweep of a profile along a path of one B-spline: scx sweep
+solidcore_ops::sweep::curve_swept	solidcore-ops	sweep.rs	1225	45	ops	ported	scx_make::sweep::sweep	JUDGED	PI-6	curve sweep of a profile along a path of one B-spline: scx sweep
+solidcore_ops::sweep::subtracted	solidcore-ops	sweep.rs	1275	5	ops	ported	scx_make::sweep::sweep	JUDGED	PI-6	curve sweep of a profile along a path of one B-spline: scx sweep
+solidcore_ops::sweep::curve_sweep	solidcore-ops	sweep.rs	1340	27	ops	ported	scx_make::sweep::sweep	JUDGED	PI-6	curve sweep of a profile along a path of one B-spline: scx sweep
+solidcore_ops::sweep::curve_sweep_in	solidcore-ops	sweep.rs	1375	32	ops	ported	scx_make::sweep::sweep	JUDGED	PI-6	curve sweep of a profile along a path of one B-spline: scx sweep
+solidcore_ops::trim::sheet_regions	solidcore-ops	trim.rs	279	72	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-6	imprint a sheet with a bounded cutting sheet and split into regions: PT800
+solidcore_ops::trim::sheet_regions::root	solidcore-ops	trim.rs	285	10	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-6	imprint a sheet with a bounded cutting sheet and split into regions: PT800
+solidcore_ops::trim::split_sheet	solidcore-ops	trim.rs	448	17	ops	partial	scx_boolean::boolean::boolean	JUDGED	PI-6	imprint a sheet with a bounded cutting sheet and split into regions: PT800
 solidcore_tess::mesher::cdt::poly_bbox	solidcore-tess	mesher/cdt.rs	391	17	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore_tess::mesher::cdt::bbox_contains	solidcore-tess	mesher/cdt.rs	409	3	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
 solidcore_tess::mesher::cdt::BoxGrid::new	solidcore-tess	mesher/cdt.rs	422	73	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
