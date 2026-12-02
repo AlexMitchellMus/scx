@@ -94,22 +94,10 @@ const HANGS: [(&str, &str); 0] = [];
 /// says the pin gives every edge the first edge's equal-area weight, and its edges meet at
 /// 105 and 93.8 deg, while scx proves the weight per section. scx encloses 4725.954, the pin
 /// 4731.954. It stays here until the case has a truth or a ruling on the pin's volume.
-const KNOWN: [(&str, &str); 3] = [
-    (
-        "cov-fillet-g2-oblique-three-edge-corner#3",
-        "pin volume off by its own record (first edge's weight for every edge); no truth yet",
-    ),
-    (
-        "24060-chamfer-slot-rim-running-into-post-foot#5",
-        "scx builds the concave bevel uncut by the convex one (16234.14 against the closed form \
-         16230.653924441); the convex-first corner is row PM1-5-b #24186",
-    ),
-    (
-        "report-peg-front-and-concave-chamfers-together-d2#3",
-        "scx builds the concave bevel uncut by the convex one (9383.37 against 9374.14, the \
-         convex-first rule integrated); the convex-first corner is row PM1-5-b #24186",
-    ),
-];
+const KNOWN: [(&str, &str); 1] = [(
+    "cov-fillet-g2-oblique-three-edge-corner#3",
+    "pin volume off by its own record (first edge's weight for every edge); no truth yet",
+)];
 const OPS: [&str; 5] = [
     "blend_dropping",
     "chamfer_sides",
