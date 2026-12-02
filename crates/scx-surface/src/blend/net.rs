@@ -1773,8 +1773,10 @@ fn decide(
                 || {
                     let parts = parts_for(bound / allow, p.depth);
                     (parts > 2
-                        && divide(blend, layout, &p.lo, &p.hi, parts, p.depth, &mut stack, memo)
-                            .is_some())
+                        && divide(
+                            blend, layout, &p.lo, &p.hi, parts, p.depth, &mut stack, memo,
+                        )
+                        .is_some())
                     .then_some(None)
                     .or_else(|| {
                         bisect(
@@ -1845,7 +1847,9 @@ fn parts_for(ratio: f64, depth: usize) -> usize {
     if !ratio.is_finite() || !(ratio > 1.0) {
         return 2;
     }
-    let left = MAX_DEPTH.saturating_sub(depth).min(usize::BITS as usize - 1);
+    let left = MAX_DEPTH
+        .saturating_sub(depth)
+        .min(usize::BITS as usize - 1);
     let most = SPLIT_MOST.min(1 << left).max(2);
     (2..most)
         .find(|&n| scx_num::fmath::powi(n as f64, SPLIT_RATE) >= ratio)
