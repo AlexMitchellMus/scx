@@ -39,6 +39,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_DEG};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::closure::{Tol, closes};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 /// The pin's tolerance for the net tests, `SM_ZONE_TOL_3D / 10` (upstream: "need a real
@@ -165,8 +166,8 @@ pub fn nurbs_health(s: &NurbsSurface<3>) -> Health {
         flaws.push(row);
     }
     if flaws.len() == base_flaws {
-        let closed_u = is_closed(s, ParamAxis::U, NET_TOL);
-        let closed_v = is_closed(s, ParamAxis::V, NET_TOL);
+        let closed_u = closes(s, ParamAxis::U, Tol::Within(NET_TOL));
+        let closed_v = closes(s, ParamAxis::V, Tol::Within(NET_TOL));
         let folds = grid_folds(&net, closed_v, closed_u)
             && (closed_u || closed_v || !certify_monotone(s, &net));
         if folds {
@@ -286,31 +287,6 @@ fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
                 || (speed_sq <= scaled_zero * scaled_zero
                     && speed_sq * side * side <= scaled_zero * scaled_zero)
         })
-    })
-}
-
-/// `SmSurface::IsClosed` (base body): at six points along the domain's diagonal, the two ends
-/// of the iso line along `axis` are within `tol`.
-fn is_closed(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
-    const SAMPLES: usize = 6;
-    let (u0, u1) = s.knot_vector(ParamAxis::U).ends();
-    let (v0, v1) = s.knot_vector(ParamAxis::V).ends();
-    (0..SAMPLES).all(|j| {
-        #[allow(clippy::cast_precision_loss)]
-        let f = (j as f64 + 1.0) / (SAMPLES as f64 + 1.0);
-        let (u, v) = (u0 + f * (u1 - u0), v0 + f * (v1 - v0));
-        let (a, b) = match axis {
-            ParamAxis::U => ([u0, v], [u1, v]),
-            ParamAxis::V => ([u, v0], [u, v1]),
-        };
-        let pa = s.point(a, [Approach::Above; 2]);
-        let pb = s.point(b, [Approach::Below; 2]);
-        match (pa, pb) {
-            (Ok(pa), Ok(pb)) => {
-                Point3::from_array(pa).distance_squared(Point3::from_array(pb)) <= tol * tol
-            }
-            _ => false,
-        }
     })
 }
 
