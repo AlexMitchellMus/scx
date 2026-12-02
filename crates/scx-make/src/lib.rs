@@ -75,10 +75,10 @@ pub use frames::{
 pub use nurbs_solid::{NurbsSolidFaces, NurbsSolidFault, nurbs_solid};
 pub use patch::{
     AcrossFace, CoonsFaces, CurvatureJump, CurvedFaces, G1_ANGLE, GordonFaces, GordonFit,
-    HeldLoftFaces, InnerJoin, LoftCurvesFaces, MAX_CURVES, MAX_SIDES, MIN_CURVES, MIN_SIDES,
-    NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported,
-    Tangency, TangentFaces, chain_side, coons, coons_chamfer, gordon, loft_curves,
-    loft_curves_across, n_sided, n_sided_curvature, n_sided_tangent,
+    HeldGordonFaces, HeldLoftFaces, InnerJoin, LoftCurvesFaces, MAX_CURVES, MAX_SIDES, MIN_CURVES,
+    MIN_SIDES, NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide,
+    PatchUnsupported, Tangency, TangentFaces, chain_side, coons, coons_chamfer, gordon,
+    gordon_across, loft_curves, loft_curves_across, n_sided, n_sided_curvature, n_sided_tangent,
 };
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
@@ -96,7 +96,7 @@ pub use sheet_blend::{
 pub use sphere::{SphereFaces, sphere};
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
-    Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placements, sweep,
+    Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placement_at, placements, sweep,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_solid::{

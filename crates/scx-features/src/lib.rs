@@ -41,6 +41,7 @@ mod helix;
 mod hole;
 mod lip;
 mod params;
+mod path_sweep;
 mod pattern;
 mod pocket;
 mod point_path;
@@ -64,6 +65,7 @@ pub use helix::{
 pub use hole::{Depth, Hole, Shape, hole};
 pub use lip::{Lip, LipCause, Rim, RimBand, raise_band, rim_band};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
+pub use path_sweep::{MAX_PATH_SEGMENTS, PathSweepCause, PathSwept, SUBSTEPS, sweep_point_path};
 pub use pattern::{
     Layout, Leg, LegFault, Op, Orient, Pattern, PatternCause, Seed, Skip, Spacing, pattern,
 };

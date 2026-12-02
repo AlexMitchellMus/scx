@@ -36,6 +36,13 @@
 //! crossing points), and interpolated at its own degree as a polynomial curve; the points
 //! double up to `64` a span until every given curve is proved within the zone.
 //!
+//! **Held** ([`gordon_across`], row `PT37d`). The first and last u-curve may be held G1 or
+//! G2 against the face beside them (the pin's `network_surface` with an `EndCondition`, through
+//! the cross curves: `across`). On the exact path `L1` skins the u-curves with the held
+//! derivatives and `T` interpolates the rows of crossings across `u` with those derivatives'
+//! values at the crossings held across `v`; `L2` is unchanged. The refit path holds them the
+//! same way. The face is [`Basis::Sampled`] owing [`Owed::BoundaryContinuity`].
+//!
 //! **Certified.** Every given curve is bounded against the surface by
 //! [`span_bound`](scx_surface::certificate::span_bound) (one shared
 //! [`SpanCertificate`] a curve): between its crossings on the exact
@@ -57,12 +64,15 @@ use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate, interpolate_row
 use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 
+use super::across::{AcrossFace, held_edges, network_holds};
 use super::{
-    H, PatchError, PatchRefusal, PatchSide, defect, form_of, from_net, held, homogeneous, lift,
-    project, target, unit, worse,
+    H, PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect, form_of, from_net, held,
+    homogeneous, lift, project, target, unit, worse,
 };
 use crate::Made;
+use crate::blend::EndOrder;
 use crate::face::{Bound, face};
+use scx_num::cert::{Basis, Owed};
 
 /// The fewest curves of a Gordon family.
 pub const MIN_CURVES: usize = 2;
@@ -79,6 +89,8 @@ const REFIT_MOST: usize = 64;
 const MAX_LEAVES: usize = 4096;
 /// The relative agreement of the weights' ratios on the exact path.
 const WEIGHT_AGREEMENT: f64 = 1e-10;
+/// The samples a curve's points are taken at for the network's size, less one.
+const SIZE_SAMPLES: usize = 16;
 /// The most Gauss-Newton steps of a closest pair.
 const CLOSEST_STEPS: usize = 64;
 /// The most halvings of one Gauss-Newton step.
@@ -138,13 +150,103 @@ pub fn gordon(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<GordonFaces>, PatchError> {
+    let (net, accuracy) = network_of(us, vs, *doc, budget, stop)?;
+    let (made, fit) = surface_face(&net, accuracy, None, *doc, budget, stop)?;
+    Ok(Made {
+        body: made.body,
+        faces: GordonFaces {
+            face: made.faces.0,
+            us: made.faces.1,
+            vs: made.faces.2,
+            fit,
+        },
+    })
+}
+
+/// A Gordon surface held against the faces beside its first and last u-curve: the face, each
+/// curve's proved bound, how it was built and what the continuity rests on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldGordonFaces {
+    /// The face.
+    pub face: scx_brep::FaceId,
+    /// For each u-curve in the order given, the proved bound of its distance from the
+    /// surface's iso-curve.
+    pub us: Vec<SpanBound>,
+    /// For each v-curve, likewise.
+    pub vs: Vec<SpanBound>,
+    /// How the surface was built.
+    pub fit: GordonFit,
+    /// `Some(Basis::Sampled { owed: Owed::BoundaryContinuity })` where a curve is held G1 or
+    /// G2 (the fit's continuity); `None` for a network holding nothing.
+    pub basis: Option<Basis>,
+}
+
+/// The Gordon surface through the network of `us` and `vs` ([`gordon`]), its first u-curve
+/// held G1 or G2 against the faces of `across[0]` and its last against `across[1]` (row
+/// `PT37d`, the pin's `network_surface` with an `EndCondition` on a u-curve and cross curves).
+/// See the module docs ("Held"). Hold the v-curves by swapping the families; the pin holds
+/// one family only.
+///
+/// # Errors
+///
+/// [`gordon`]'s; [`super::loft_curves_across`]'s for the held curves; where a v-curve meets a
+/// held curve, [`PatchRefusal::CrossNotTangent`], [`PatchRefusal::TurnsBack`] and
+/// [`PatchRefusal::CrossCurvature`] (the v-curve counted after the u-curves).
+pub fn gordon_across(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    across: [Option<AcrossFace<'_>>; 2],
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<HeldGordonFaces>, PatchError> {
+    let across = across.map(|a| a.filter(|a| a.order != EndOrder::G0));
+    if across.iter().flatten().any(|a| a.order == EndOrder::G3) {
+        return Err(PatchError::Unsupported(PatchUnsupported::AcrossOrder));
+    }
+    let held = across.iter().any(Option::is_some);
+    let (net, accuracy) = network_of(us, vs, *doc, budget, stop)?;
+    let holds = Holds {
+        across,
+        size: net.size()?,
+    };
+    let (made, fit) = surface_face(&net, accuracy, held.then_some(&holds), *doc, budget, stop)?;
+    Ok(Made {
+        body: made.body,
+        faces: HeldGordonFaces {
+            face: made.faces.0,
+            us: made.faces.1,
+            vs: made.faces.2,
+            fit,
+            basis: held.then_some(Basis::Sampled {
+                owed: Owed::BoundaryContinuity,
+            }),
+        },
+    })
+}
+
+/// What a held network holds: the faces beside its first and last u-curve and its size.
+struct Holds<'a> {
+    across: [Option<AcrossFace<'a>>; 2],
+    size: f64,
+}
+
+/// The network of `us` and `vs` (sizes checked, forms taken, crossings found) and the accuracy
+/// its curves are certified to.
+fn network_of(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Network, Accuracy), PatchError> {
     let (m, n) = (us.len(), vs.len());
     let sizes = MIN_CURVES..=MAX_CURVES;
     if !(sizes.contains(&m) && sizes.contains(&n)) {
         return Err(PatchError::Refused(PatchRefusal::Curves { us: m, vs: n }));
     }
     let zone = doc.resolution().zone().mm();
-    let accuracy = target(*doc)?;
+    let accuracy = target(doc)?;
     let mut cu = Vec::with_capacity(m);
     for (k, s) in us.iter().enumerate() {
         cu.push(form_of(k, s, zone, false)?);
@@ -153,17 +255,45 @@ pub fn gordon(
     for (l, s) in vs.iter().enumerate() {
         dv.push(form_of(m + l, s, zone, false)?);
     }
-    let net = network(cu, dv, zone, budget, stop)?;
-    let (surface, bounds, fit) = match exact(&net, zone)? {
+    Ok((network(cu, dv, zone, budget, stop)?, accuracy))
+}
+
+/// The face of the network's surface, exact where the crossings allow and refitted otherwise,
+/// held where `holds` says: the body, the face with the u-curves' and v-curves' bounds, and the
+/// fit.
+#[allow(clippy::type_complexity)]
+fn surface_face(
+    net: &Network,
+    accuracy: Accuracy,
+    holds: Option<&Holds<'_>>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<
+    (
+        Made<(scx_brep::FaceId, Vec<SpanBound>, Vec<SpanBound>)>,
+        GordonFit,
+    ),
+    PatchError,
+> {
+    let m = net.us.len();
+    let zone = accuracy.length().mm();
+    let exact_surface = match exact(net, zone)? {
+        Some((us, vs, grid)) => Some(blend(
+            &us, &vs, &grid, &net.u_at, &net.v_at, holds, budget, stop,
+        )?),
+        None => None,
+    };
+    let (surface, bounds, fit) = match exact_surface {
         Some(surface) => {
             let bounds = net.certify_exact(&surface, accuracy, budget, stop)?;
             if within(&bounds, zone) {
                 (surface, bounds, GordonFit::Exact)
             } else {
-                refit(&net, accuracy, budget, stop)?
+                refit(net, accuracy, holds, budget, stop)?
             }
         }
-        None => refit(&net, accuracy, budget, stop)?,
+        None => refit(net, accuracy, holds, budget, stop)?,
     };
     let vs_bounds = bounds
         .get(m..)
@@ -174,16 +304,14 @@ pub fn gordon(
         .ok_or(defect("the u-curves' bounds"))?
         .to_vec();
     let domain = surface.domain();
-    let made = face(&held(surface), &Bound::Box(domain), doc)?;
-    Ok(Made {
-        body: made.body,
-        faces: GordonFaces {
-            face: made.faces,
-            us: us_bounds,
-            vs: vs_bounds,
-            fit,
+    let made = face(&held(surface), &Bound::Box(domain), &doc)?;
+    Ok((
+        Made {
+            body: made.body,
+            faces: (made.faces, us_bounds, vs_bounds),
         },
-    })
+        fit,
+    ))
 }
 
 /// A skin through curves in one direction and the proved bound of each curve's distance from it.
@@ -836,8 +964,13 @@ fn at4(c: &NurbsCurve<4>, s: f64) -> Result<H, PatchError> {
     c.point(s, Approach::Above).map_err(PatchError::Compatible)
 }
 
-/// The exact surface where the crossings allow it (module docs), or `None`.
-fn exact(net: &Network, zone: f64) -> Result<Option<NurbsSurface<3>>, PatchError> {
+/// The curves of the exact surface where the crossings allow it (module docs): the u-curves
+/// and v-curves scaled to agree in weight and the grid of crossings; `None` where they do not.
+#[allow(clippy::type_complexity)]
+fn exact(
+    net: &Network,
+    zone: f64,
+) -> Result<Option<(Vec<NurbsCurve<4>>, Vec<NurbsCurve<4>>, Vec<H>)>, PatchError> {
     let (m, n) = (net.us.len(), net.vs.len());
     // wc[k][l], wd[k][l]: the weights at the common parameters.
     let mut wc = vec![vec![0.0; n]; m];
@@ -898,42 +1031,52 @@ fn exact(net: &Network, zone: f64) -> Result<Option<NurbsSurface<3>>, PatchError
     for (d, &bl) in net.vs.iter().zip(&b) {
         vs.push(scaled(&d.work, bl)?);
     }
-    blend(&us, &vs, &grid, &net.u_at, &net.v_at).map(Some)
+    Ok(Some((us, vs, grid)))
 }
 
 /// `S = L1 + L2 - T` of the homogeneous u-curves `us` and v-curves `vs` on `[0, 1]`, crossing
 /// at `grid` (`grid[k n + l]` u-curve `k`'s crossing with v-curve `l`) at the common
-/// parameters `u_at` and `v_at` (module docs).
+/// parameters `u_at` and `v_at` (module docs), held where `holds` says ("Held").
+#[allow(clippy::too_many_arguments)]
 fn blend(
     us: &[NurbsCurve<4>],
     vs: &[NurbsCurve<4>],
     grid: &[H],
     u_at: &[f64],
     v_at: &[f64],
+    holds: Option<&Holds<'_>>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<NurbsSurface<3>, PatchError> {
     let (m, n) = (us.len(), vs.len());
-    let q = CROSS_DEGREE.min(m - 1);
     let p = CROSS_DEGREE.min(n - 1);
-    let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
-    let l1 =
-        interpolate_rows(&rows, v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
     let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
     let l2 = interpolate_rows(&cols, u_at, p, &Edge::Point, &Edge::Point)
         .map_err(PatchError::Fit)?
         .swapped();
-    // The tensor grid: row l along u, column k along v.
-    let mut tensor = Vec::with_capacity(m * n);
-    for l in 0..n {
-        for k in 0..m {
-            tensor.push(
-                *grid
-                    .get(k * n + l)
-                    .ok_or(defect("a crossing of the grid"))?,
-            );
+    let (l1, t) = if let Some(h) = holds {
+        let fits = network_holds(us, vs, u_at, v_at, &h.across, h.size, budget, stop)?;
+        held_skins(us, grid, &fits, u_at, v_at, p)?
+    } else {
+        let q = CROSS_DEGREE.min(m - 1);
+        let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
+        let l1 = interpolate_rows(&rows, v_at, q, &Edge::Point, &Edge::Point)
+            .map_err(PatchError::Fit)?;
+        // The tensor grid: row l along u, column k along v.
+        let mut tensor = Vec::with_capacity(m * n);
+        for l in 0..n {
+            for k in 0..m {
+                tensor.push(
+                    *grid
+                        .get(k * n + l)
+                        .ok_or(defect("a crossing of the grid"))?,
+                );
+            }
         }
-    }
-    let tensor = Net::new(n, m, tensor).map_err(PatchError::Surface)?;
-    let t = interpolate(&tensor, u_at, v_at, (p, q)).map_err(PatchError::Fit)?;
+        let tensor = Net::new(n, m, tensor).map_err(PatchError::Surface)?;
+        let t = interpolate(&tensor, u_at, v_at, (p, q)).map_err(PatchError::Fit)?;
+        (l1, t)
+    };
     let all = CompatibleSurfaces::from_surfaces(ParamAxis::U, &[l1, l2, t])
         .map_err(PatchError::Surface)?
         .into_surfaces();
@@ -976,6 +1119,88 @@ fn blend(
     )
 }
 
+/// The held `L1` and `T` ("Held" in the module docs): `L1` the u-curves skinned across `v`
+/// with the derivative fits `fits` held at its first and last edge, `T` the rows `Pi_u` of the
+/// grid skinned likewise with `Pi_u` of the fits' values at the crossings held, `Pi_u` the
+/// interpolant across `u` of degree `p` that `L2` is made with. `T` is then the tensor
+/// interpolant of `L1`'s data, so `L1 - T` vanishes on every v-curve.
+fn held_skins(
+    us: &[NurbsCurve<4>],
+    grid: &[H],
+    fits: &[Option<Vec<NurbsCurve<4>>>; 2],
+    u_at: &[f64],
+    v_at: &[f64],
+    p: usize,
+) -> Result<(NurbsSurface<4>, NurbsSurface<4>), PatchError> {
+    let (m, n) = (us.len(), u_at.len());
+    let extra: usize = fits.iter().flatten().map(Vec::len).sum();
+    let q = CROSS_DEGREE.min(m - 1 + extra);
+    // L1: the u-curves and the fits made compatible; held[end] = (orders, first fit's index).
+    let mut curves = us.to_vec();
+    let mut held = [None, None];
+    for (f, slot) in fits.iter().zip(&mut held) {
+        if let Some(f) = f {
+            *slot = Some((f.len(), curves.len()));
+            curves.extend(f.iter().cloned());
+        }
+    }
+    let all = CompatibleCurves::from_curves(&curves).map_err(PatchError::Compatible)?;
+    let (knots, points, _) = all.into_parts();
+    let count = knots.point_count();
+    let rows = CompatibleCurves::new(
+        knots,
+        m,
+        points.get(..m * count).ok_or(defect("the rows"))?.to_vec(),
+        None,
+    )
+    .map_err(PatchError::Compatible)?;
+    let (edges, _) = held_edges(&points, count, held)?;
+    let [start, end] = &edges;
+    let l1 = interpolate_rows(&rows, v_at, q, start, end).map_err(PatchError::Fit)?;
+    // T: Pi_u of each grid row and of each fit's values at the crossings.
+    let ku = fit::averaging(u_at, p, 0, 0).map_err(|cause| {
+        PatchError::Fit(SurfaceFitError::Fit {
+            axis: ParamAxis::U,
+            cause,
+        })
+    })?;
+    let pi_u = |data: &[H]| {
+        fit::interpolate_on(&ku, data, u_at, &End::Point, &End::Point)
+            .map(|s| s.points().to_vec())
+            .map_err(|cause| {
+                PatchError::Fit(SurfaceFitError::Fit {
+                    axis: ParamAxis::U,
+                    cause,
+                })
+            })
+    };
+    let mut points = Vec::with_capacity((m + extra) * n);
+    for k in 0..m {
+        points.extend(pi_u(
+            grid.get(k * n..(k + 1) * n).ok_or(defect("a grid row"))?,
+        )?);
+    }
+    for f in fits.iter().flatten().flatten() {
+        let at: Vec<H> = u_at.iter().map(|&u| at4(f, u)).collect::<Result<_, _>>()?;
+        points.extend(pi_u(&at)?);
+    }
+    let count = ku.point_count();
+    let t_rows = CompatibleCurves::new(
+        ku,
+        m,
+        points
+            .get(..m * count)
+            .ok_or(defect("the rows of T"))?
+            .to_vec(),
+        None,
+    )
+    .map_err(PatchError::Compatible)?;
+    let (t_edges, _) = held_edges(&points, count, held)?;
+    let [start, end] = &t_edges;
+    let t = interpolate_rows(&t_rows, v_at, q, start, end).map_err(PatchError::Fit)?;
+    Ok((l1, t))
+}
+
 /// Whether every bound is within the zone.
 fn within(bounds: &[SpanBound], zone: f64) -> bool {
     bounds
@@ -984,6 +1209,28 @@ fn within(bounds: &[SpanBound], zone: f64) -> bool {
 }
 
 impl Network {
+    /// The network's size: the diagonal of the box of its curves' points at 17 samples each
+    /// (the pin's `size`, which `CURVATURE_TOL` is a share of for flat faces).
+    fn size(&self) -> Result<f64, PatchError> {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for s in self.us.iter().chain(&self.vs) {
+            for i in 0..=SIZE_SAMPLES {
+                let p = s.point(i as f64 / SIZE_SAMPLES as f64)?.to_array();
+                for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(p) {
+                    *l = l.min(x);
+                    *h = h.max(x);
+                }
+            }
+        }
+        Ok(lo
+            .iter()
+            .zip(&hi)
+            .map(|(l, h)| (h - l) * (h - l))
+            .sum::<f64>()
+            .sqrt())
+    }
+
     /// Each curve's bound on the exact surface, between its crossings: u-curves first.
     fn certify_exact(
         &self,
@@ -1059,6 +1306,7 @@ fn bound(
 fn refit(
     net: &Network,
     accuracy: Accuracy,
+    holds: Option<&Holds<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit), PatchError> {
@@ -1097,7 +1345,7 @@ fn refit(
         for row in &net.cross {
             grid.extend(row.iter().map(|&p| lift(p, 1.0)));
         }
-        let surface = blend(&us, &vs, &grid, &net.u_at, &net.v_at)?;
+        let surface = blend(&us, &vs, &grid, &net.u_at, &net.v_at, holds, budget, stop)?;
         let mut bounds = Vec::with_capacity(us.len() + vs.len());
         let mut ok = true;
         for (c, &v) in net.us.iter().zip(&net.v_at) {

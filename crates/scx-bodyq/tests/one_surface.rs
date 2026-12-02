@@ -173,9 +173,10 @@ fn a_cylinder_split_into_faces_grows_to_its_wall() {
 }
 
 /// The same cylinder on another frame (moved along its axis): the same surface in space,
-/// not `==`, and not proved here: typed `Kind`, the cylinder wall splits in two.
+/// not `==`, proved one surface by the drop grid (`face_covers`, Sampled), so the wall is
+/// reached whole; only the cap arcs stop it.
 #[test]
-fn a_cylinder_on_another_frame_is_not_proved() {
+fn a_cylinder_on_another_frame_is_proved_by_the_drop_grid() {
     let b = solid(Kind::Cylinder, 0, 3);
     let walls: Vec<FaceId> = b
         .faces()
@@ -197,16 +198,19 @@ fn a_cylinder_on_another_frame_is_not_proved() {
     let (r, _) = grow(&b2, &[walls[0]], &[]);
     assert_eq!(
         r.faces.iter().collect::<BTreeSet<_>>(),
-        BTreeSet::from([&walls[0], &walls[2]]),
-        "walls 0 and 2 are `==`; wall 1 is on another frame"
+        walls.iter().collect::<BTreeSet<_>>(),
+        "wall 1 is on another frame, on the same cylinder in space"
     );
     let kind = r
         .stopped
         .iter()
         .filter(|s| s.why == NotCrossed::Surface(NotOneSurface::Kind))
         .count();
-    // Two cap arcs on each of the two walls reached, and the two edges into wall 1.
+    // Wall 1 is reached on the drop grid: Sampled.
+    assert_eq!(r.sampled, vec![walls[1]]);
+    // Two cap arcs on each of the three walls, and nothing else.
     assert_eq!(kind, 6, "{:?}", r.stopped);
+    assert_eq!(r.stopped.len(), 6, "{:?}", r.stopped);
 }
 
 /// A plane of face `f` of `b` moved along its normal by `d` and tilted by `tilt` about the

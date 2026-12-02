@@ -330,6 +330,15 @@ pub enum Owed {
     /// between the surface's and the face's normals (and on their normal curvatures across)
     /// along the whole edge.
     BoundaryContinuity,
+    /// A profile swept along a free-form path (row `PT41c`, the pin's
+    /// `nurbs::srf_adv::create_sweep_scale` under `sweep_point_path_with`): the path's
+    /// rotation-minimising frame is integrated by double reflection between samples (the
+    /// pin's frame chain), the profile is placed at stations, and the walls are the loft's
+    /// skin through the placed sections (`scx_make::loft::loft`, its own certificate the
+    /// distance to each section). Owed: a bound of the frame's drift from the exact
+    /// rotation-minimising frame, and of the skin's distance from the swept surface between
+    /// the stations.
+    PathSkin,
     /// A surface's closure, periodicity and continuity across its own knot lines (row `PT70`,
     /// the pin's `surface::surface` `base_is_closed`, `is_periodic` and
     /// `calculate_continuities`, `scx_nurbs_surface::closure`): read at six iso lines across
@@ -341,7 +350,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -366,6 +375,7 @@ impl Owed {
         Self::SurfaceCover,
         Self::HelixTilt,
         Self::BoundaryContinuity,
+        Self::PathSkin,
         Self::SurfaceClosure,
     ];
 
@@ -397,6 +407,7 @@ impl Owed {
             Self::SurfaceCover => "SurfaceCover",
             Self::HelixTilt => "HelixTilt",
             Self::BoundaryContinuity => "BoundaryContinuity",
+            Self::PathSkin => "PathSkin",
             Self::SurfaceClosure => "SurfaceClosure",
         }
     }
@@ -435,6 +446,9 @@ impl Owed {
             Self::SurfaceCover => "surface::surface::p3::Surface::cover_coincident_surface_inner",
             Self::HelixTilt => "sweep::screw::screw_sweep_with (kernel helix::helix_profile)",
             Self::BoundaryContinuity => "network::network_surface",
+            Self::PathSkin => {
+                "nurbs::srf_adv::create_sweep_scale (kernel point_path::sweep_point_path_with)"
+            }
             Self::SurfaceClosure => "surface::surface::base_is_closed",
         }
     }
