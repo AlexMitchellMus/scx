@@ -41,6 +41,25 @@ const RECORDERS: &[(&str, fn())] = &[
     ("t_interval", t_interval::record),
     ("t_tol", t_tol::record),
     ("t_pbox", t_pbox::record),
+    // 80 QK12b.
+    ("math", t_math::record),
+    ("rest", t_rest::record),
+    ("curve", t_curve::record),
+    ("gutil", t_gutil::record),
+    ("bern", t_bern::record),
+    ("nurbs", t_nurbs::record),
+    ("kraw", t_kraw::record),
+    ("solve", t_solve::record),
+    ("open_conic", t_open_conic::record),
+    ("nurbs_surface_edit", t_nurbs_surface_edit::record),
+    ("nurbs_surface_eval", t_nurbs_surface_eval::record),
+    ("curve_query", t_curve_query::record),
+    ("pset", t_pset::record),
+    ("ode", t_ode::record),
+    ("nurbs_surface_enclose", t_nurbs_surface_enclose::record),
+    ("nurbs_surface", t_nurbs_surface::record),
+    ("hash", t_hash::record),
+    ("nurbs_surface_iges", t_nurbs_surface_iges::record),
 ];
 
 fn main() {

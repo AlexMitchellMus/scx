@@ -1329,13 +1329,27 @@ fn once_routed(
         Some(rolls) => rolls,
         None => plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?,
     };
+    // the runs at a mitre of two net rounds, whose rib is sampled (row `BL61b`): their nets
+    // are the pin's sampled fit
+    let mitred: Vec<EdgeId> = plan
+        .corners()
+        .iter()
+        .zip(routes)
+        .filter(|(c, (_, r))| {
+            *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
+                && crate::turn::round_mitre(body, plan, c)
+        })
+        .flat_map(|(c, _)| c.blended().iter().copied())
+        .collect();
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
         let (got, blends) = match rolls.roll(chain) {
             Some(roll) => (vec![roll.face().clone()], vec![roll.blend().clone()]),
-            None => chain_faces(body, plan, chain, tolerance, opts.fit, budget, cx.stop)
-                .map_err(|cause| InsertError::Geom { chain, cause })?,
+            None => chain_faces(
+                body, plan, chain, tolerance, opts.fit, &mitred, budget, cx.stop,
+            )
+            .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
         refuse_ends(plan, routes, &fills, chain, &got)?;
         all.push(got);

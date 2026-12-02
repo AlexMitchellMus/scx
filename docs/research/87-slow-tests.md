@@ -684,3 +684,221 @@ CPU time (user, one thread, the test binary):
 | t_surface | 0.04 s | 0.01 s |
 | t_curve_surface | 1.79 s | 0.52 s |
 | t_pcurve | 3.10 s | 0.01 s |
+
+## QK16 as built (12-02)
+
+QK16 fixes a red gate. Three recorded checks failed on the gate and passed for the recorder and
+every builder: t_extent `pe_queries` (inputs 128-191), and t_vector `v3_normal_in_plane` (inputs
+2432-2495) and `v3_derivative_of_cross_product`.
+
+**Cause.** Rust leaves unspecified the sign and payload of a NaN that arithmetic makes, and
+they move with codegen. The gate's build is incremental, which splits codegen units differently
+from the recorder's non-incremental build. LLVM then propagates the other NaN operand in some
+operations, so some NaN results flip sign. The harness's fingerprint (`Bits for f64`) hashed raw
+bits, so each 64-input chunk holding such a NaN hashed differently. Three things ruled out other
+causes:
+- the host, libm and the input generator: every host passes with the recorder's build;
+- an incremental build on a builder host reproduces the gate's mismatch counts exactly (64, 1280
+  and 64 inputs, in the same chunks);
+- the scx functions involved (`normal_in_plane`, `derivative_of_cross_product`, the periodic
+  extent's `mid`) are plain arithmetic, with no libm and no data-dependent order.
+
+**Fix (test harness only, no scx path changed).**
+- Every NaN now fingerprints as one NaN (`f64::NAN`'s bits). A NaN's sign and payload are no part
+  of any answer. `Tol::floats_agree` already treated any two NaNs as agreeing.
+- Every other float stays bit-exact, `-0.0` included.
+- The fingerprint lives in the pin-driver region, so the six harness-driven records are
+  re-recorded: controls, t_extent, t_vector, t_interval, t_tol and t_pbox. The records hold no
+  negative or payload NaN any more.
+- No tolerance moved. No input was dropped. No check was loosened beyond NaN sign and payload.
+
+Changed on purpose: the control `the_fingerprint_is_bit_exact` asserted that `NaN` and `-NaN`
+fingerprint differently. It now asserts that they, and a payload NaN, fingerprint alike, as the
+bits of `f64::NAN`, and it still asserts that `0.0` and `-0.0` differ. It guards the fix.
+
+Checks:
+- re-recorded on both builder hosts, and in an incremental build: the records are
+  byte-identical every time;
+- full scx-difftest, both builds, on both builder hosts: see the table;
+- fmt, clippy (-p scx-difftest, all targets, -D warnings) and xtask lint are clean;
+- scx-num is unchanged, so no wasm32 check or dependents' nextest was needed.
+
+A cross-host, cross-build check outside the repo runs the full scx-difftest in both builds on
+any host.
+
+| Run | Build | Result |
+|---|---|---|
+| Builder host A | non-incremental (recorder) | records re-recorded; 566 run, 566 passed, 1 skipped |
+| Builder host A | incremental | records byte-identical; 566 passed |
+| Builder host B | non-incremental | records byte-identical; 566 passed |
+| Builder host B | incremental | records byte-identical; 566 passed |
+| Gate host | incremental (as the gate builds) | 566 passed (before the fix: 3 failed) |
+
+For: one rule, in one place, makes every record independent of codegen. A NaN's bits were
+never an answer. Against: a change in scx that only flips a NaN's sign goes unseen. Adversarial
+check: no scx API documents a NaN's sign, Rust gives no guarantee to honour one, and a
+NaN-versus-number change still fails.
+
+Open:
+- scx returns NaN from these APIs in degenerate cases (a zero normal, an empty extent's `mid`).
+  Typed errors there would be more idiomatic (04 §1). That is a separate scx change with its own
+  work counts.
+- The gate's target builds incrementally and builders' targets don't. Building the gate
+  non-incremental would match the recorder, but the fix above makes the records hold in both.
+
+## QK12b as built (12-02)
+
+**What changed.** These 19 difftest modules no longer call the pin in their regular build:
+t_math, t_rest, t_curve, t_gutil, t_bern, t_nurbs, t_kraw, t_solve, t_open_conic,
+t_nurbs_surface_edit, t_nurbs_surface_eval, t_curve_query, t_pset, t_ode,
+t_nurbs_surface_enclose, t_nurbs_surface, t_hash, t_nurbs_surface_iges and t_rng. main.rs's
+control `a_different_function_is_caught` also no longer calls the pin: its other function
+is `f64::min` now, not the pin's `min2`. Every pin call is now in one of
+two places:
+- a `diff!` pin body;
+- an item gated by `cfg(scx_pin_recorder)`.
+
+Of the 265 tests (258 before; the surface elevate test is now 8 shards), 201 are recorded `diff!`. The other 64 are `holds!` laws, or plain tests
+that need no pin.
+
+**Truths used.**
+- The rng (`rng_sequence`, `rng_default_seed`, `mix_one_word`): SplitMix64's published
+  constants.
+- Binomials and Bernstein values (`bern_binomial*`, `nurbs_binomial`, `nurbs_bernstein`):
+  exact rationals, to A1.2's bound.
+- `max2..min4` and `rad_to_deg`: the documented forms, to the bit.
+- `unit_and_gamma` and `gamma_large`: Higham's gamma.
+- `curve_circle_invert`: the distance from a circle in closed form.
+- `nurbs_elevate_0..7`: the exact elevation of `scx_testkit::nurbs`, on every input. This
+  was a pin defect (`nurbs_elevate`) that judged only the inputs where scx and the pin
+  disagreed; the law (`pin_defects::nurbs_elevate_exact`) keeps its tolerance.
+- `nurbs_surface_elevate_0..7` (one test before, now 8 shards of the same pool; the exact
+  elevation costs about 49 s on one thread): the exact surface elevation, within the old defect's tolerance
+  (`1e-12`, or `1e-11` from degree 9). scx's documented refusals are allowed: unclamped
+  knots along the axis, and a degree past `MAX_DEGREE`.
+- `nurbs_surface_transformed`: the exact affine image of the net, in rationals, rounded
+  once, within `Tol::DEFAULT`.
+- `ode1/2_clean`, `ode1/2_fail`, the quadrature runs and `ode_step`: `odes::pinf`, within
+  `Tol::DEFAULT`. `odes::pinf` is the pin's own integrator source, read by the build
+  script, with `fmath::powf` in its two step factors. It was the truth before only where
+  the platform's `powf` moved the pin's steps; it is now the truth on every input, so
+  `pin_truths::ode_powf` was removed. pinf's errors are a local enum (`pin_err.rs`, below).
+
+**Tried and kept recorded: `nurbs_derivs`.** On every input, the exact-derivative law fails
+on 8 of 4,464 inputs. On those 8, scx agrees with the pin within `Tol::DEFAULT`, but sits
+past `1e-12·10^k` of the exact derivatives. One example: a degree-1 rational curve with
+three knots within 2 ulps, weights near `1e-9`, and `u` among those knots. There, order 1
+is 0.23 from the truth. So `nurbs_derivs` stays a recorded `diff!` with its pin defect.
+Open: whether both kernels pick the wrong span there, or the truth's side convention
+differs.
+
+**The pin's error, locally.** `pin_err.rs` holds a pin-free `PinError`. It carries the
+class, operation and text that the pin's `SolidError` would have; `Display`, `Debug` and the
+facade's `Bits` form match the pin's strings. The pin's error and the mapping onto it are
+gated by `cfg(scx_pin_recorder)`:
+- `From<PinError> for SolidError`;
+- `PinError::to_pin`;
+- `odes::s`, `solvers::s`, and the `Fp::Pin` / `SErr::Pin` arms.
+
+The rest of the change:
+- The injected errors in t_ode, t_solve and t_kraw use `PinError`. t_kraw's two sides name
+  their error type through a `Side` trait.
+- Empty `odes::s` and `solvers::s` stubs, used outside the recorder, keep `facade.rs` (part
+  of the driver hash) unedited.
+- The re-recorded ode and solve records came out byte-identical; kraw's moved only in its
+  rows' spec hashes.
+
+**Tests changed on purpose.**
+- `pin_defects::nurbs_point` and `nurbs_derivs` lose "and no further than the pin's". With
+  no live pin there is nothing to compare; the bound against the truth is the test.
+- `pin_defects::nurbs_surface_elevate`: a refusal on a disagreeing input is now an `Err`.
+  The pin's answer, which once excused it, is no longer called.
+- `t_nurbs_surface_enclose`: the pool is now every generated surface that scx builds.
+  Before, it was those that both kernels built. Where the pin's `is_valid` refuses, the
+  record holds `None` and the truth judges alone. This costs CPU: the module is about 15 s, up from 9.7 s.
+- `ht_voxels` is recorded hash-only (coordinator ruling): there is no independent truth for
+  the voxel order.
+- The bodies that were mapped to the pin's shape (`pin_arc`, `TolR`, the kraw and solver
+  logs) are unchanged; only their pin halves moved behind the cfg.
+
+**Removed on purpose:**
+- `pin_truths::ode_powf`, the TruthDefect wrapper: its truth now judges every input.
+- `pin_defects::nurbs_elevate`: it became the law `nurbs_elevate_exact`.
+
+No test was removed and no tolerance raised.
+
+**Hash-only rows.** A row a Defect or Truth judge accepts stores only a 64-bit hash of the
+pin's answer, and that costs twice:
+- On such a row, an answer within tolerance of the pin's and an answer that differs cannot
+  be told apart: any change of scx's answer reads as differing, and then the judge decides.
+- A hash-only row must be re-recorded whenever scx's answer changes. That is a cost beyond
+  the pin-move rule, which re-records only when the pin moves.
+
+**Cost.** Test CPU in user seconds, test profile, load about 3 on 32 cores, live pin before. The summed wall time went from 119.9 s to 80.2 s. Slower than before: t_nurbs_surface_edit (57.5 s, its exact elevation law, though its wall time fell from 41.6 s to 24.5 s) and t_nurbs_surface_enclose (the widened pool).
+
+| Module | Before | After |
+|---|---|---|
+| t_math | 1.03 | 1.26 |
+| t_rest | 0.52 | 0.87 |
+| t_curve | 0.06 | 0.09 |
+| t_gutil | 0.31 | 0.63 |
+| t_bern | 8.19 | 2.93 |
+| t_nurbs | 276.44 | 211.09 |
+| t_kraw | 0.76 | 0.49 |
+| t_solve | 3.30 | 1.54 |
+| t_open_conic | 0.01 | 0.02 |
+| t_nurbs_surface_edit | 42.28 | 57.47 |
+| t_nurbs_surface_eval | 2.40 | 1.41 |
+| t_curve_query | 0.12 | 0.14 |
+| t_pset | 0.66 | 0.35 |
+| t_ode | 25.80 | 7.35 |
+| t_nurbs_surface_enclose | 9.69 | 15.17 |
+| t_rng | 0.00 | 0.00 |
+| t_nurbs_surface | 0.18 | 0.16 |
+| t_hash | 7.57 | 6.20 |
+| t_nurbs_surface_iges | 0.06 | 0.07 |
+| controls | 0.03 | 0.04 |
+| **total** | **379.41** | **307.28** |
+
+**Records.** Record bytes, 18 files, 6,497,336 in all, re-recorded once after QK16's
+one-NaN fingerprint (driver `27e72b65a5993034`). That re-record shrank t_rest from
+197,547 bytes, t_gutil from 538,985 and t_math from 1,466,620: rows that differed from
+the pin only in a NaN's sign no longer store the full answer.
+
+| Module | Bytes | Module | Bytes |
+|---|---|---|---|
+| t_math | 1,459,854 | t_pset | 277,198 |
+| t_nurbs | 1,077,763 | t_open_conic | 109,814 |
+| t_curve_query | 735,178 | t_rest | 58,523 |
+| t_kraw | 676,235 | t_nurbs_surface | 27,510 |
+| t_nurbs_surface_eval | 616,419 | t_nurbs_surface_edit | 25,369 |
+| t_nurbs_surface_enclose | 480,955 | t_hash | 24,432 |
+| t_gutil | 467,316 | t_bern | 15,735 |
+| t_curve | 427,400 | t_nurbs_surface_iges | 15,288 |
+| | | t_solve | 2,157 |
+| | | t_ode | 190 |
+
+The first draft was 10.5 MB. The laws above took 3.8 MB out:
+- `nurbs_elevate`: 1.6 MB;
+- `nurbs_surface_transformed`: 0.96 MB;
+- `nurbs_surface_elevate`: 0.69 MB;
+- `ode_step`: 0.61 MB.
+
+The total is still over the 5 MB budget, and two files are over 1 MB:
+- t_math 1.46 MB: `offset_quad` 0.43 MB, `frame_new` 0.21 MB, `tr_into_plane_frame`
+  0.16 MB;
+- t_nurbs 1.08 MB: `nurbs_derivs` 1.05 MB, whose truth fails as above.
+
+Open, in order:
+1. A truth for `curve_nurbs_jet`, 0.56 MB: the exact derivatives, which first needs the
+   `nurbs_derivs` question answered.
+2. Truths for `kz_krawczyk1..3`, 0.67 MB together.
+3. A truth for `offset_quad`.
+4. Failing those, store only the fields the comparison reads, which is a harness change
+   (QK14).
+
+**Flags.**
+- `odes::pinf` is the pin's integrator source, which the build script reads from the pin
+  checkout. The regular build still needs the pin's source tree for it, though not the
+  pin crate.
+- `berns::s` is pin source copied for the Bernstein root tests.

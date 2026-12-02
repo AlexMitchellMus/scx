@@ -8,15 +8,18 @@
 //! Each result is the edited surface read back as in `t_nurbs_surface` (degrees, knots, the
 //! homogeneous net row-major), or `None` where it is refused. Where the two disagree, the
 //! pin defects `nurbs_surface_*` in `pin_defects.rs` judge scx against the exact edit of
-//! `scx_testkit::nurbs`.
+//! `scx_testkit::nurbs`. Elevation and transformation are judged against the exact edit on
+//! every input instead, with no pin (80 QK12b).
 
-use crate::diff;
-use crate::harness::{Gen, SplitMix64};
+use crate::harness::{Gen, Law, SplitMix64, Tol, want};
 use crate::pin_defects;
 use crate::t_nurbs_surface::Raw;
+use crate::t_nurbs_surface::Read;
+use crate::{diff, holds};
 
 use scx_num::hash::Rng;
 use scx_nurbs_surface::ParamAxis;
+use scx_testkit::Rat;
 use scx_testkit::sample::{self, Knots, Spec, Weights};
 
 /// A valid surface (one scx builds), clamped or not.
@@ -297,13 +300,14 @@ pub mod x {
 }
 
 /// The pin's side: `Surface::new` from the homogeneous points, then the edit.
+#[cfg(scx_pin_recorder)]
 pub mod s {
-    use super::{Edit, Mapped};
+    use super::Edit;
     use crate::t_nurbs_surface::{Raw, Read};
     use scx_nurbs_surface::ParamAxis;
-    use solidcore::nurbs::math::{CPoint, MatrixType, NOW, RealMatrix};
+    use solidcore::nurbs::math::{CPoint, NOW};
     use solidcore::nurbs::srf_basic::{Direction, Surface};
-    use solidcore::nurbs::srf_tool::{p1, p2};
+    use solidcore::nurbs::srf_tool::p1;
 
     pub fn build(r: &Raw) -> Option<Surface> {
         let cpts: Vec<CPoint> = match &r.weights {
@@ -355,11 +359,6 @@ pub mod s {
         Some((read(&l), read(&r)))
     }
 
-    pub fn elevate(e: &Edit) -> Option<Read> {
-        let s = build(&e.r)?;
-        Some(read(&p2::elevate_degree(&s, e.times, dir(e.axis)).ok()?))
-    }
-
     pub fn reverse(e: &Edit) -> Option<Read> {
         Some(read(&build(&e.r)?.reversed(dir(e.axis)).ok()?))
     }
@@ -369,47 +368,142 @@ pub mod s {
         s.swap_uv();
         Some(read(&s))
     }
-
-    /// The pin's 4x4 matrix of the map: column-vector form, row `i` `[X_i, Y_i, Z_i,
-    /// shift_i]`, row 3 `[0, 0, 0, 1]`.
-    pub fn transform(m: &Mapped) -> Option<Read> {
-        let a = &m.map;
-        let mut rows: Vec<Vec<f64>> = (0..3)
-            .map(|i| vec![a[0][i], a[1][i], a[2][i], a[3][i]])
-            .collect();
-        rows.push(vec![0.0, 0.0, 0.0, 1.0]);
-        let rma = RealMatrix::from_rows(3, 3, rows, MatrixType::Full, 3).ok()?;
-        let mut s = build(&m.r)?;
-        s.transform(&rma).ok()?;
-        Some(read(&s))
-    }
 }
 
 diff!(
     nurbs_surface_insert_knot,
+    recorded,
     |e: Edit| x::insert(&e),
     s::insert(&e)
 );
-diff!(nurbs_surface_split, |a: At| x::split(&a.0), s::split(&a.0));
 diff!(
-    nurbs_surface_elevate,
-    pin_defect = pin_defects::nurbs_surface_elevate,
-    |a: Raise| x::elevate(&a.0),
-    s::elevate(&a.0)
+    nurbs_surface_split,
+    recorded,
+    |a: At| x::split(&a.0),
+    s::split(&a.0)
 );
+// Against the exact elevation on every input (80 QK12b: was against the pin, with this
+// check where the two disagreed; its record 0.69 MB of rounding differences). The exact
+// elevation costs about 49 s on one thread, so the one pool is judged in 8 shards.
+macro_rules! surface_elevate_shard {
+    ($name:ident, $i:expr) => {
+        holds!(
+            $name,
+            elevate_exact,
+            shard = ($i, 8, "nurbs_surface_elevate"),
+            |a: Raise| x::elevate(&a.0)
+        );
+    };
+}
+surface_elevate_shard!(nurbs_surface_elevate_0, 0);
+surface_elevate_shard!(nurbs_surface_elevate_1, 1);
+surface_elevate_shard!(nurbs_surface_elevate_2, 2);
+surface_elevate_shard!(nurbs_surface_elevate_3, 3);
+surface_elevate_shard!(nurbs_surface_elevate_4, 4);
+surface_elevate_shard!(nurbs_surface_elevate_5, 5);
+surface_elevate_shard!(nurbs_surface_elevate_6, 6);
+surface_elevate_shard!(nurbs_surface_elevate_7, 7);
 diff!(
     nurbs_surface_reversed,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_reversed,
     |a: Along| x::reverse(&a.0),
     s::reverse(&a.0)
 );
 diff!(
     nurbs_surface_swapped,
+    recorded,
     |r: Surf| x::swap(&r.0),
     s::swap(&r.0)
 );
-diff!(
-    nurbs_surface_transformed,
-    |m: Mapped| x::transform(&m),
-    s::transform(&m)
+// Against the exact image on every input (80 QK12b: was against the pin; its record
+// 0.96 MB of rounding differences).
+holds!(nurbs_surface_transformed, transformed_exact, |m: Mapped| {
+    x::transform(&m)
+});
+
+/// `NurbsSurface::elevate` against the exact elevation of `scx_testkit::nurbs`. scx
+/// refuses, as documented, knots of `axis` that are not clamped and a degree past
+/// `scx_nurbs::MAX_DEGREE`; it refuses no other input (its third refusal, a rounding bound
+/// past `ELEVATION_ERROR`, is not met here), and where the exact elevation is refused scx
+/// refuses. Elsewhere [`pin_defects::nurbs_surface_elevate`]'s check: within `1e-12` of
+/// the net's scale (`1e-11` from degree 9).
+fn elevate_exact() -> Law<(Raise,), Option<Read>> {
+    Law::new(
+        "the exact elevation (rational arithmetic), to rounding",
+        |args, r| {
+            let e = &args.0.0;
+            let (p, knots) = match e.axis {
+                ParamAxis::U => (e.r.degrees.0, &e.r.knots_u),
+                ParamAxis::V => (e.r.degrees.1, &e.r.knots_v),
+            };
+            let n = knots.len();
+            let clamped = n > 2 * p + 1
+                && knots[..=p].iter().all(|&k| k == knots[0])
+                && knots[n - 1 - p..].iter().all(|&k| k == knots[n - 1]);
+            if r.is_none() && (!clamped || p + e.times > scx_nurbs::MAX_DEGREE) {
+                return Ok(());
+            }
+            let exact = pin_defects::stored(&e.r).and_then(|t| {
+                match e.axis {
+                    ParamAxis::U => t.elevate_u(e.times),
+                    ParamAxis::V => t.elevate_v(e.times),
+                }
+                .map_err(|err| format!("{err:?}"))
+            });
+            match (exact, r) {
+                (Err(_), None) => Ok(()),
+                (Err(w), Some(_)) => Err(format!(
+                    "scx answers where the exact elevation is refused: {w}"
+                )),
+                (Ok(_), _) => (pin_defects::nurbs_surface_elevate().check)(args, r),
+            }
+        },
+    )
+}
+
+/// `NurbsSurface::transformed` against the exact image of the net: the knots and degrees
+/// kept, each point `p` of weight `w` mapped to `w (A p + o)` (homogeneous; `w` 1 for a
+/// non-rational surface) in rationals and rounded once, within `Tol::DEFAULT`. The maps are
+/// finite and small, so scx does not refuse.
+fn transformed_exact() -> Law<(Mapped,), Option<Read>> {
+    Law::new(
+        "the exact affine image of the net, within Tol::DEFAULT",
+        |(m,), r| {
+            let got = r.as_ref().ok_or("scx refused a finite map")?;
+            let rat = |v: f64| Rat::from_f64(v).ok_or_else(|| format!("{v} is not finite"));
+            let mut pts = Vec::with_capacity(m.r.points.len());
+            for (k, p) in m.r.points.iter().enumerate() {
+                let w = m.r.weights.as_ref().map_or(1.0, |w| w[k]);
+                let mut q = [w; 4];
+                for (i, qi) in q.iter_mut().take(3).enumerate() {
+                    let mut sum = rat(m.map[3][i])?;
+                    for (j, &pj) in p.iter().enumerate() {
+                        sum = &sum + &(&rat(pj)? * &rat(m.map[j][i])?);
+                    }
+                    *qi = (&sum * &rat(w)?).to_f64();
+                }
+                pts.push(q);
+            }
+            let truth: Read = (
+                m.r.degrees.0,
+                m.r.degrees.1,
+                m.r.knots_u.clone(),
+                m.r.knots_v.clone(),
+                pts,
+            );
+            if Tol::DEFAULT.agree(&want(got.clone()), &want(truth.clone())) {
+                Ok(())
+            } else {
+                Err(format!("the exact image is {truth:?}"))
+            }
+        },
+    )
+}
+
+crate::diff_recorder!(
+    nurbs_surface_insert_knot,
+    nurbs_surface_split,
+    nurbs_surface_reversed,
+    nurbs_surface_swapped,
 );

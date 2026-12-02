@@ -206,6 +206,13 @@ pub enum Owed {
     /// proof. Owed: the certificate that the contact's topology (on the edge versus
     /// crossing it) is what imprint builds.
     NurbsEdgeFoot,
+    /// A round's net beside a turn mitre of two net rounds, whose rib the pin's march
+    /// already builds sampled (rows `BL61`, `BL61b`): fitted by the pin's sampled fit
+    /// (`blend::fillet_solver`), each span's distance from the exact sections read at its
+    /// sample points and the span halved while over. Owed: each span's certificate (the
+    /// Hermite bound of the certified net), which on NURBS supports takes about seventy
+    /// times the spans the sampled fit needs.
+    MitreNet,
     /// A Boolean's traced intersection branch whose span certificate (research 73 §4.8)
     /// stays over half the zone, taken by the pin's sampled span test (row `BO40`; the pin's
     /// `intersect::surface_intersector::test_span_accuracy`, five points a span against the
@@ -218,7 +225,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -227,6 +234,7 @@ impl Owed {
         Self::FarNetSpan,
         Self::RibTangentEnd,
         Self::NurbsEdgeFoot,
+        Self::MitreNet,
         Self::TracedSpan,
     ];
 
@@ -242,6 +250,7 @@ impl Owed {
             Self::FarNetSpan => "FarNetSpan",
             Self::RibTangentEnd => "RibTangentEnd",
             Self::NurbsEdgeFoot => "NurbsEdgeFoot",
+            Self::MitreNet => "MitreNet",
             Self::TracedSpan => "TracedSpan",
         }
     }
@@ -260,7 +269,7 @@ impl Owed {
             Self::RibTrace => "blend::fillet_geom",
             Self::OverflowNotLine => "blend::fillet_overflow",
             Self::SetbackNotPlanar => "blend::blend_setback",
-            Self::TraceAtSeam | Self::RailsCross => "blend::fillet_solver",
+            Self::TraceAtSeam | Self::RailsCross | Self::MitreNet => "blend::fillet_solver",
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",

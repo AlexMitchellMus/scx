@@ -322,6 +322,7 @@ pub mod x {
 }
 
 /// The pin's side: `Surface::new`, then `is_valid`.
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::{Raw, Read};
     use solidcore::nurbs::math::{CPoint, NOW};
@@ -361,13 +362,17 @@ pub mod s {
 
 diff!(
     nurbs_surface_new,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_new,
     |r: Raw| x::new(&r),
     s::new(&r)
 );
 diff!(
     nurbs_surface_from_homogeneous,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_from_homogeneous,
     |h: Homog| x::from_homogeneous(&h.0),
     s::new(&h.0)
 );
+
+crate::diff_recorder!(nurbs_surface_new, nurbs_surface_from_homogeneous,);
