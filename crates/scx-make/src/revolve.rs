@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The revolve: a planar region turned about an axis in its plane, one wall face per
 //! segment of each loop (two where a segment touches the axis inside itself), and a planar
-//! cap at each end of a partial turn (research 75 §3.6, Q3, Q10; task MK4).
+//! cap at each end of a partial turn (research 75 §3.6, Q3, Q10; task MK4). A run of arcs
+//! of one circle that meet end to end is one segment here, so it turns to one wall (the
+//! pin's `join_profile_arcs`, #18538; `arc_runs`).
 //!
 //! The region is in the frame's `x, y` plane and the axis is the frame's y axis through its
 //! origin. A point `(x, y)` of the region is at radius `rho = |x|` and height `h = y`; the
@@ -53,6 +55,7 @@ use scx_surface::{
 use std::sync::Arc;
 
 use crate::Made;
+use crate::arc_runs;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 
@@ -98,7 +101,7 @@ pub struct RevolveFaces {
     pub end: Option<FaceId>,
     /// The wall of each segment, `[loop][segment]`: loop 0 is the outer loop and loop
     /// `1 + k` hole `k`, each segment at its index as given to [`Region::new`], whichever way
-    /// the region turned the loop.
+    /// the region turned the loop. The arcs of one run of a circle name the run's one wall.
     pub walls: Vec<Vec<Wall>>,
 }
 
@@ -335,6 +338,9 @@ struct Plan {
     loops: Vec<Vec<Piece>>,
     /// Each loop's segment count and whether the region turned it.
     given: Vec<(usize, bool)>,
+    /// Each loop's segments, as given, turned in a run with another, and that segment: the
+    /// run's wall is the wall of both.
+    shared: Vec<Vec<(usize, usize)>>,
 }
 
 impl Plan {
@@ -419,13 +425,35 @@ impl Plan {
         } else {
             start
         };
+        // Each run of arcs of one circle turns as that circle's one wall (the pin's
+        // `join_profile_arcs`, #18538); a run whose joined arc would split at an axis touch,
+        // or not revolve, turns as its arcs.
         let mut pieces = Vec::with_capacity(loops.len());
+        let mut shared = Vec::with_capacity(loops.len());
         for (l, lp) in loops.iter().enumerate() {
             let mut out = Vec::with_capacity(lp.segments().len());
-            for (i, s) in lp.segments().iter().enumerate() {
-                pieces_of(s, refs(l, i), side, zone, &mut out)?;
+            let mut same = Vec::new();
+            for run in arc_runs::join_circle_arcs(lp.segments()) {
+                if let [first, rest @ ..] = run.members.as_slice()
+                    && !rest.is_empty()
+                {
+                    let at = refs(l, *first);
+                    let mut joined = Vec::with_capacity(2);
+                    if pieces_of(&run.segment, at, side, zone, &mut joined).is_ok()
+                        && joined.iter().all(|p| p.part == Part::Whole)
+                    {
+                        out.extend(joined);
+                        same.extend(rest.iter().map(|&i| (refs(l, i).segment, at.segment)));
+                        continue;
+                    }
+                }
+                for &i in &run.members {
+                    let s = lp.segments().get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+                    pieces_of(s, refs(l, i), side, zone, &mut out)?;
+                }
             }
             pieces.push(out);
+            shared.push(same);
         }
         let given = loops
             .iter()
@@ -442,6 +470,7 @@ impl Plan {
             cavity,
             loops: pieces,
             given,
+            shared,
         })
     }
 
@@ -1105,6 +1134,12 @@ impl<'p, 'd> Build<'p, 'd> {
                         *slot = Wall::Split { before, after };
                     }
                 }
+            }
+        }
+        for (w, same) in walls.iter_mut().zip(&self.plan.shared) {
+            for &(i, of) in same {
+                let wall = *w.get(of).ok_or(MakeError::Defect(Defect::Interval))?;
+                *w.get_mut(i).ok_or(MakeError::Defect(Defect::Interval))? = wall;
             }
         }
         Ok(walls)
