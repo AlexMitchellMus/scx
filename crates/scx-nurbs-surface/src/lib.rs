@@ -33,12 +33,18 @@
 //!   ([`NurbsSurface::net_ties`]) and across a seam ([`net_edit::seam_twins`]), points moved
 //!   to places and soft moves with a falloff;
 //! - [`NurbsSurface::bernstein_over`]: the Bernstein form of one polynomial piece, for the
-//!   certificates.
+//!   certificates;
+//! - [`NurbsSurface::collapse`], [`NurbsSurface::collapsed`]: the directions an iso-line is
+//!   one point along (poles), certified on the control points, and
+//!   [`NurbsSurface::pole_normal`], the normal approached at one (PT64);
+//! - [`NurbsSurface::certify_no_fold`]: a continued surface proved not to fold past its
+//!   natural domain (PT66).
 //!
 //! The by-value edits (insertion, elevation, splitting, reversal, swapping, transformation)
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
 
 mod bernstein;
+mod collapse;
 mod compatible;
 #[cfg(test)]
 mod construct_tests;
@@ -53,6 +59,7 @@ mod fair_tests;
 pub mod fit;
 #[cfg(test)]
 mod fit_tests;
+mod fold;
 pub mod iges;
 mod iso;
 mod jets;
@@ -65,9 +72,13 @@ mod skin_tests;
 mod surface;
 
 pub use bernstein::BernsteinForm;
+pub use collapse::{Collapse, PoleNormal};
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};
-pub use error::{EnclosureCause, NetCause, NurbsSurfaceError, RestrictCause, WeightCause};
+pub use error::{
+    CollapseCause, EnclosureCause, NetCause, NurbsSurfaceError, RestrictCause, WeightCause,
+};
+pub use fold::{FoldCertificate, NotProvedReason};
 pub use jets::Jets;
 pub use net::Net;
 pub use surface::{Boundary, NurbsSurface, ParamAxis};

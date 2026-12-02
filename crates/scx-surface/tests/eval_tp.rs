@@ -346,3 +346,42 @@ fn a_rational_curve_far_from_the_origin_has_narrow_enclosures() {
         );
     }
 }
+
+/// A revolved surface read through `jets()` keeps its profile's jet per `v`: every jet is
+/// bit for bit the one `Surface::jet` gives, whatever the order the parameters come in, on
+/// both sides of a knot, and when a second `u` reads the same `v` again.
+#[test]
+fn a_revolved_surfaces_jets_are_its_jet_bit_for_bit() {
+    let s = revolved(
+        &quarter_circle(2.0),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::new(0.5, -0.25, 0.0),
+        Vec3::new(0.1, 0.2, 1.0),
+    );
+    let mut jets = s.jets::<2>();
+    let sides = [Approach::Above, Approach::Below];
+    for round in 0..3 {
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let uv = Point2::new(
+                    f64::from(i) / 8.0 + 0.01 * f64::from(round),
+                    f64::from(j) / 8.0,
+                );
+                for a in sides {
+                    for b in sides {
+                        let want = s.jet::<2>(uv, [a, b]);
+                        let got = jets.jet(uv, [a, b]);
+                        for (p, q) in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (0, 2)] {
+                            let (w, g) = (want.get(p, q).unwrap(), got.get(p, q).unwrap());
+                            assert_eq!(
+                                [w.x.to_bits(), w.y.to_bits(), w.z.to_bits()],
+                                [g.x.to_bits(), g.y.to_bits(), g.z.to_bits()],
+                                "{uv:?} {a:?} {b:?} d({p},{q})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
