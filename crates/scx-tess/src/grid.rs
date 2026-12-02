@@ -34,10 +34,23 @@
 //! `|D n| <= M (|s_u| + |s_v|)|d|`, so `|dN| / |d| <= τ = M tr^{3/2} / det` with
 //! `tr = |s_u|² + |s_v|²` and `det = |n|²` taken as interval lower bounds. A triangle passes
 //! when `τ` times its longest scaled side is at most `a`: along each side the normal turns at
-//! most `a`. The lattice side is cut to `SIDE·a/τ`. The bound needs a C1 normal, so a face
-//! with a C0 knot line inside its box (multiplicity at least the degree) is refused, as is a
-//! box where `det` cannot be proved positive (a pole). On a procedural face with `delta > 0`
+//! most `a`. The lattice side is cut to `SIDE·a/τ`. On a procedural face with `delta > 0`
 //! the turn is the net's, not the exact surface's.
+//!
+//! **Poles.** Where `det` vanishes along a side of the domain whose row of control points is
+//! one point, the box's rate is the pole's own ([`pole_turn`]): the first partial along the
+//! pole is `(v - v0)` times a mean of `s_uv`, so the normal is that mean crossed with `s_v`,
+//! whose divisor stays away from zero. A box where neither rate is proved is quartered, and
+//! a face with one left is refused (`FaceKind`). The corners on a pole take the surface's
+//! limit normal along the triangle's way in ([`crate::curved`]).
+//!
+//! **Creases.** A knot line of multiplicity at least the degree is only C0: the normal may
+//! jump across it, and neither bound reaches across. Each such line inside the box is kept
+//! as triangle sides ([`Grid::constrain`]): the edges are sampled where their pcurves cross
+//! it, and its stretches inside the face go in as constraint segments, so every triangle lies
+//! on one side and its box holds that side's partials. A corner on a crease takes the normal
+//! of its triangle's side. A crease the boundary crosses between samples (away from a pole)
+//! is refused under an angle bound, and read as before under the chord alone.
 
 use scx_brep::{Face, UseGeom};
 use scx_num::extent2d::Extent2d;
@@ -64,6 +77,13 @@ const MAX_PARTS: usize = 64;
 /// The most cells one face's grid may hold.
 const MAX_CELLS: usize = 1 << 20;
 
+/// The even steps a pcurve is read at for its crossings of a crease.
+const CROSS_STEPS: u32 = 64;
+
+/// How near a crease, in parts of the box's span across it, a boundary point is moved onto
+/// it: a pcurve's crossing bisected to its last bit lands within rounding of the line.
+const SNAP: f64 = 1e-9;
+
 /// The most lattice points one face may be given before it is too fine.
 const MAX_POINTS: f64 = 4.0e6;
 
@@ -77,6 +97,10 @@ pub(crate) struct Grid {
     edge: Option<f64>,
     /// The turning bound, radians.
     angle: Option<f64>,
+    /// The face's poles, read under an angle bound on a NURBS face only.
+    poles: Vec<Pole>,
+    /// The net's C0 knot lines inside the box, which the triangulation keeps as edges.
+    pub(crate) creases: Vec<Crease>,
     /// The per-axis scale of `uv` that makes it about isometric at the box's centre.
     pub(crate) scale: (f64, f64),
     /// The face's `uv` box.
@@ -152,6 +176,162 @@ struct Bend {
     turn: f64,
 }
 
+impl Bend {
+    const NONE: Self = Self {
+        m: f64::INFINITY,
+        turn: f64::INFINITY,
+    };
+    const ZERO: Self = Self { m: 0.0, turn: 0.0 };
+
+    fn max(self, o: Self) -> Self {
+        Self {
+            m: self.m.max(o.m),
+            turn: self.turn.max(o.turn),
+        }
+    }
+}
+
+/// A side of a NURBS face's box along which its net is one point, so the surface is (a
+/// pole): `axis` the parameter constant along it, at `at`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pole {
+    axis: ParamAxis,
+    at: f64,
+}
+
+impl Pole {
+    /// The box `[lo, hi]` grown to reach the pole's line.
+    fn reach(self, lo: Point2, hi: Point2) -> (Point2, Point2) {
+        match self.axis {
+            ParamAxis::U => (
+                Point2::new(lo.x.min(self.at), lo.y),
+                Point2::new(hi.x.max(self.at), hi.y),
+            ),
+            ParamAxis::V => (
+                Point2::new(lo.x, lo.y.min(self.at)),
+                Point2::new(hi.x, hi.y.max(self.at)),
+            ),
+        }
+    }
+}
+
+/// The poles of `net` on the sides of the box `[lo, hi]`: a side on the domain's edge whose
+/// row of control points is one point, its knots clamped there, so the surface is that point
+/// along the whole side and the first partial along it is zero.
+fn poles_of(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Vec<Pole> {
+    fn one<'a>(mut it: impl Iterator<Item = &'a [f64; 3]>) -> bool {
+        let first = it.next().copied();
+        first.is_some_and(|f| it.all(|p| *p == f))
+    }
+    let d = net.domain();
+    let (dl, dh) = (d.min(), d.max());
+    let pts = net.points();
+    let clamped = |axis: ParamAxis| {
+        let deg = net.degree(axis);
+        let kv = net.knot_vector(axis);
+        let mut b = kv.breakpoints();
+        let first = b.next();
+        let last = b.last();
+        first.is_some_and(|(_, m)| m > deg) && last.is_some_and(|(_, m)| m > deg)
+    };
+    let mut out = Vec::new();
+    if clamped(ParamAxis::U) {
+        // Row `i` is the control points at the `i`th `u`: row 0 is the side `u = u_min`.
+        let last = pts.nrows().saturating_sub(1);
+        for (row, at, on) in [(0, lo.x, lo.x <= dl.x), (last, hi.x, hi.x >= dh.x)] {
+            if on && pts.row(row).is_some_and(|r| one(r.iter())) {
+                out.push(Pole {
+                    axis: ParamAxis::U,
+                    at,
+                });
+            }
+        }
+    }
+    if clamped(ParamAxis::V) {
+        let last = pts.ncols().saturating_sub(1);
+        for (col, at, on) in [(0, lo.y, lo.y <= dl.y), (last, hi.y, hi.y >= dh.y)] {
+            if on && pts.column(col).is_some_and(one) {
+                out.push(Pole {
+                    axis: ParamAxis::V,
+                    at,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// A bound on the rate the unit normal of `net` turns over the box `[lo, hi]` in the `uv`
+/// scaled by `scale`, near the pole `pole`, whose box partials are `j`; `None` when the
+/// enclosures fail or the bound's divisor is not proved positive.
+///
+/// **Why.** Say the pole is at `v = v0` (`u` alike, the roles swapped). The net is one point
+/// along it, so `s_u(u, v0) = 0` and `s_u = (v - v0) h`, `h(u, v) = ∫₀¹ s_uv(u, v0 + t (v -
+/// v0)) dt`: `n = s_u × s_v = (v - v0) n'` with `n' = h × s_v`, and `v - v0` has one sign over
+/// the box, so the unit normal is `n' / |n'|`, one sign. `h` lies in the enclosure `H` of
+/// `s_uv` over the box grown to the pole (a mean of it), `∂_u h` in that of `s_uuv` and `∂_v h`
+/// in half that of `s_uvv` (`∫ t dt = 1/2`); so `|∂_u n'| <= |s_uuv| |s_v| + |H| |s_uv|`,
+/// `|∂_v n'| <= |s_uvv| |s_v| / 2 + |H| |s_vv|`, and `|dN| / |d| <= |D n'| / |n'|`, `|n'|`
+/// from below by `H × s_v`'s enclosure. The crude bound's `det` vanishes at the pole like
+/// `(v - v0)²`; this one's divisor does not.
+fn pole_turn(
+    net: &NurbsSurface<3>,
+    lo: Point2,
+    hi: Point2,
+    pole: Pole,
+    scale: (f64, f64),
+    j: &scx_num::jet::SurfaceJet<[Ivl; 3], 2>,
+) -> Option<f64> {
+    let (glo, ghi) = pole.reach(lo, hi);
+    let g = net
+        .partials_over::<3>(
+            [Ivl::new(glo.x, ghi.x), Ivl::new(glo.y, ghi.y)],
+            0,
+            About::Middle,
+        )
+        .ok()?;
+    let (a, b) = scale;
+    let times = |v: [Ivl; 3], k: f64| v.map(|c| c.times_point(k));
+    let h = times(g.get(1, 1)?, 1.0 / (a * b));
+    let (suuv, suvv) = (
+        norm(g.get(2, 1)?) / (a * a * b),
+        norm(g.get(1, 2)?) / (a * b * b),
+    );
+    let (su, sv) = (times(j.get(1, 0)?, 1.0 / a), times(j.get(0, 1)?, 1.0 / b));
+    let (suu, suv, svv) = (
+        norm(j.get(2, 0)?) / (a * a),
+        norm(j.get(1, 1)?) / (a * b),
+        norm(j.get(0, 2)?) / (b * b),
+    );
+    let nh = norm(h);
+    let (n, dx, dy) = match pole.axis {
+        // `s_u = (v - v0) h`.
+        ParamAxis::V => (
+            cross(h, sv),
+            suuv * norm(sv) + nh * suv,
+            0.5 * suvv * norm(sv) + nh * svv,
+        ),
+        // `s_v = (u - u0) h`: `n' = s_u × h`, `∂_u h` in half `s_uuv`'s, `∂_v h` in `s_uvv`'s.
+        ParamAxis::U => (
+            cross(su, h),
+            suu * nh + norm(su) * 0.5 * suuv,
+            suv * nh + norm(su) * suvv,
+        ),
+    };
+    let det: f64 = n.iter().map(|c| c.mig() * c.mig()).sum();
+    let t = hypot(dx, dy) / sqrt(det) * (1.0 + 16.0 * f64::EPSILON);
+    (det > 0.0 && t.is_finite()).then_some(t)
+}
+
+/// The interval cross product.
+fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 /// The bounds over the box `[lo, hi]` in the scaled `uv` (see [`Bend`]), or `None` where the
 /// enclosure fails, or, with `turn` asked, where the normal's rate has no bound (the first
 /// partials may be parallel over the box).
@@ -166,6 +346,7 @@ fn bend_over(
     hi: Point2,
     scale: (f64, f64),
     turn: bool,
+    poles: &[Pole],
 ) -> Option<Bend> {
     // A box past the domain by a pcurve's rounding is read at the domain's edge: the
     // partials there are the edge span's, continued.
@@ -195,16 +376,23 @@ fn bend_over(
     }
     let su = j.get(1, 0)?.map(|c| c.times_point(1.0 / a));
     let sv = j.get(0, 1)?.map(|c| c.times_point(1.0 / b));
-    let n = [
-        su[1] * sv[2] - su[2] * sv[1],
-        su[2] * sv[0] - su[0] * sv[2],
-        su[0] * sv[1] - su[1] * sv[0],
-    ];
+    let n = cross(su, sv);
     let det: f64 = n.iter().map(|c| c.mig() * c.mig()).sum();
     let (nu, nv) = (norm(su), norm(sv));
     let tr = nu * nu + nv * nv;
     let t = m * tr * sqrt(tr) / det * (1.0 + 16.0 * f64::EPSILON);
-    (det > 0.0 && t.is_finite()).then_some(Bend { m, turn: t })
+    let mut turn = if det > 0.0 && t.is_finite() {
+        t
+    } else {
+        f64::INFINITY
+    };
+    // Near a pole the crude rate grows without bound: the pole's own, where it is less.
+    for &p in poles {
+        if let Some(t) = pole_turn(net, lo, hi, p, scale, &j) {
+            turn = turn.min(t);
+        }
+    }
+    turn.is_finite().then_some(Bend { m, turn })
 }
 
 /// [`bend_over`], the box quartered up to [`DEPTH`] times where it fails: the largest.
@@ -214,38 +402,75 @@ fn bend_split(
     hi: Point2,
     scale: (f64, f64),
     turn: bool,
+    poles: &[Pole],
     depth: u32,
 ) -> Option<Bend> {
-    if let Some(b) = bend_over(net, lo, hi, scale, turn) {
+    if let Some(b) = bend_over(net, lo, hi, scale, turn, poles) {
         return Some(b);
     }
     if depth == 0 {
         return None;
     }
     let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-    let mut out = Bend { m: 0.0, turn: 0.0 };
+    let mut out = Bend::ZERO;
     for (a, b) in [
         (lo, mid),
         (Point2::new(mid.x, lo.y), Point2::new(hi.x, mid.y)),
         (Point2::new(lo.x, mid.y), Point2::new(mid.x, hi.y)),
         (mid, hi),
     ] {
-        let q = bend_split(net, a, b, scale, turn, depth - 1)?;
-        out = Bend {
-            m: out.m.max(q.m),
-            turn: out.turn.max(q.turn),
-        };
+        out = out.max(bend_split(net, a, b, scale, turn, poles, depth - 1)?);
     }
     Some(out)
 }
 
-/// Whether a knot line strictly inside `(lo, hi)` along `axis` is only C0 (its multiplicity
-/// at least the degree): the normal may jump across it.
-fn creased(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> bool {
-    let degree = net.degree(axis);
-    net.knot_vector(axis)
-        .breakpoints()
-        .any(|(k, mult)| k > lo && k < hi && mult >= degree)
+/// A knot line of the net strictly inside the face's box where the surface is only C0 (its
+/// multiplicity at least the degree): the line `axis = at`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Crease {
+    axis: ParamAxis,
+    at: f64,
+}
+
+impl Crease {
+    /// A point's coordinate across the line (along its axis).
+    fn across(self, p: Point2) -> f64 {
+        match self.axis {
+            ParamAxis::U => p.x,
+            ParamAxis::V => p.y,
+        }
+    }
+
+    /// A point's coordinate along the line.
+    fn along(self, p: Point2) -> f64 {
+        match self.axis {
+            ParamAxis::U => p.y,
+            ParamAxis::V => p.x,
+        }
+    }
+
+    /// The point on the line at `along`.
+    fn point(self, along: f64) -> Point2 {
+        match self.axis {
+            ParamAxis::U => Point2::new(self.at, along),
+            ParamAxis::V => Point2::new(along, self.at),
+        }
+    }
+}
+
+/// The C0 knot lines of `net` strictly inside the box `(lo, hi)`, `u` lines first.
+fn creases_of(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Vec<Crease> {
+    let mut out = Vec::new();
+    for (axis, a, b) in [(ParamAxis::U, lo.x, hi.x), (ParamAxis::V, lo.y, hi.y)] {
+        let degree = net.degree(axis);
+        out.extend(
+            net.knot_vector(axis)
+                .breakpoints()
+                .filter(|&(k, mult)| k > a && k < b && mult >= degree)
+                .map(|(at, _)| Crease { axis, at }),
+        );
+    }
+    out
 }
 
 /// The breaks of `knots` strictly inside `(lo, hi)`, with `lo` and `hi`.
@@ -273,18 +498,17 @@ impl Grid {
         if 2.0 * delta >= 0.5 * chord {
             return None;
         }
-        // A normal that jumps across a knot line has no turning bound there.
-        if spec.angle().is_some()
-            && (creased(net, ParamAxis::U, lo.x, hi.x) || creased(net, ParamAxis::V, lo.y, hi.y))
-        {
-            return None;
-        }
         let scale = scale(surface, lo, hi)?;
         let mut grid = Self {
             chord,
             zone: spec.resolution().zone().mm(),
             edge: spec.edge_length().map(scx_num::units::Length::mm),
             angle: spec.angle(),
+            poles: match (spec.angle(), surface) {
+                (Some(_), Surface::Nurbs(n)) => poles_of(n, lo, hi),
+                _ => Vec::new(),
+            },
+            creases: creases_of(net, lo, hi),
             scale,
             lo,
             hi,
@@ -312,6 +536,7 @@ impl Grid {
                     Point2::new(*u1, *v1),
                     scale,
                     turn,
+                    &grid.poles,
                     DEPTH,
                 )?;
                 let side = grid.side(m);
@@ -359,6 +584,7 @@ impl Grid {
                     Point2::new(*u1, *v1),
                     scale,
                     turn,
+                    &grid.poles,
                     DEPTH,
                 )?;
                 grid.m.push(m);
@@ -389,17 +615,10 @@ impl Grid {
         let nv = self.vs.len().saturating_sub(1);
         let (i0, i1) = (i0.saturating_sub(grow), (i1 + grow).min(nu));
         let (j0, j1) = (j0.saturating_sub(grow), (j1 + grow).min(nv));
-        let mut out = Bend { m: 0.0, turn: 0.0 };
+        let mut out = Bend::ZERO;
         for j in j0..j1 {
             for i in i0..i1 {
-                let b = self.m.get(j * nu + i).copied().unwrap_or(Bend {
-                    m: f64::INFINITY,
-                    turn: f64::INFINITY,
-                });
-                out = Bend {
-                    m: out.m.max(b.m),
-                    turn: out.turn.max(b.turn),
-                };
+                out = out.max(self.m.get(j * nu + i).copied().unwrap_or(Bend::NONE));
             }
         }
         out
@@ -482,30 +701,35 @@ impl Grid {
         }
         let r2 = self.enclosing(t.uv);
         let long2 = self.longest_squared(t.uv);
-        if let Some(out) = self.within(self.bend_at(lo, hi, 0), self.delta, r2, long2) {
-            return Ok(out);
+        let cells = self.bend_at(lo, hi, 0);
+        if let Some(sag) = self.sag(cells, self.delta, r2)
+            && self.turns(cells, long2)
+        {
+            return Ok(sag);
         }
         // The cells' bounds are too loose for this triangle: its own box's.
         let (net, delta) = net_of(surface, lo, hi).ok_or("net")?;
-        let bend = bend_over(net, lo, hi, self.scale, self.angle.is_some()).ok_or("bend")?;
-        self.within(bend, delta, r2, long2).ok_or("sag")
+        let turn = self.angle.is_some();
+        let bend = bend_over(net, lo, hi, self.scale, turn, &self.poles).ok_or("bend")?;
+        let sag = self.sag(bend, delta, r2).ok_or("sag")?;
+        if self.turns(bend, long2) {
+            return Ok(sag);
+        }
+        Err("turn")
     }
 
-    /// The sag of a triangle of squared enclosing radius `r2` and squared longest side
-    /// `long2` (scaled `uv`) under `bend`, when it holds the chord and the normal turns at most
-    /// the angle bound along each side.
-    fn within(&self, bend: Bend, delta: f64, r2: f64, long2: f64) -> Option<f64> {
+    /// The sag of a triangle of squared enclosing radius `r2` (scaled `uv`) under `bend`,
+    /// when it holds the chord.
+    fn sag(&self, bend: Bend, delta: f64, r2: f64) -> Option<f64> {
         let sag = 0.5 * bend.m * r2 + 2.0 * delta;
-        if !(sag.is_finite() && sag <= self.chord * (1.0 + SLACK)) {
-            return None;
-        }
-        if let Some(a) = self.angle {
-            let turn = bend.turn * sqrt(long2);
-            if turn.is_nan() || turn > a * (1.0 + SLACK) {
-                return None;
-            }
-        }
-        Some(sag)
+        (sag.is_finite() && sag <= self.chord * (1.0 + SLACK)).then_some(sag)
+    }
+
+    /// Whether the normal turns at most the angle bound along each side of a triangle of
+    /// squared longest side `long2` (scaled `uv`) under `bend`; true with no angle bound.
+    fn turns(&self, bend: Bend, long2: f64) -> bool {
+        self.angle
+            .is_none_or(|a| bend.turn * sqrt(long2) <= a * (1.0 + SLACK))
     }
 
     /// The squared longest side of the `uv` triangle, scaled.
@@ -525,6 +749,230 @@ impl Grid {
         let (u, v) = (xy[1] - xy[0], xy[2] - xy[0]);
         let cr = u.x * v.y - u.y * v.x;
         enclosing_squared(sides, cr * cr)
+    }
+
+    /// Whether the face is meshed under an angle bound.
+    pub(crate) fn angled(&self) -> bool {
+        self.angle.is_some()
+    }
+
+    /// The parameters in `(lo, hi)` where the pcurve `curve` crosses a crease, ascending:
+    /// each sign change of its distance across a crease over [`CROSS_STEPS`] even steps,
+    /// bisected to the last bit. The edge is sampled there, so the crease's ends are
+    /// boundary points ([`Grid::constrain`]).
+    pub(crate) fn crease_params(&self, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> Vec<f64> {
+        let mut out = Vec::new();
+        if self.creases.is_empty() || lo.partial_cmp(&hi) != Some(core::cmp::Ordering::Less) {
+            return out;
+        }
+        for &c in &self.creases {
+            let f = |t: f64| c.across(curve.point(t)) - c.at;
+            let (mut a, mut fa) = (lo, f(lo));
+            for k in 1..=CROSS_STEPS {
+                let b = if k == CROSS_STEPS {
+                    hi
+                } else {
+                    lo + (hi - lo) * f64::from(k) / f64::from(CROSS_STEPS)
+                };
+                let fb = f(b);
+                if fb == 0.0 && b < hi {
+                    out.push(b);
+                } else if (fa < 0.0 && fb > 0.0) || (fa > 0.0 && fb < 0.0) {
+                    let (mut x, mut y, mut fx, mut fy) = (a, b, fa, fb);
+                    loop {
+                        let m = 0.5 * (x + y);
+                        if m <= x || m >= y {
+                            break;
+                        }
+                        let fm = f(m);
+                        if fm == 0.0 {
+                            (x, fx) = (m, fm);
+                            break;
+                        }
+                        if (fm < 0.0) == (fx < 0.0) {
+                            (x, fx) = (m, fm);
+                        } else {
+                            (y, fy) = (m, fm);
+                        }
+                    }
+                    let t = if fx.abs() <= fy.abs() { x } else { y };
+                    if t > lo && t < hi {
+                        out.push(t);
+                    }
+                }
+                (a, fa) = (b, fb);
+            }
+        }
+        out.sort_unstable_by(f64::total_cmp);
+        out.dedup();
+        out
+    }
+
+    /// Keeps each crease as edges of the triangulation, so no triangle crosses one and each
+    /// triangle's box holds one side's partials: the boundary points within [`SNAP`] of the
+    /// box's span across a crease moved onto it (the edges are sampled at the crossings), a
+    /// pole's line cut where a crease meets it, then each stretch of the crease inside the
+    /// face cut at the cells' lines and the lattice side, its pieces given as segments twice
+    /// (a slit: the region's parity does not see it). Marks the face's normals sided.
+    ///
+    /// Errors when a crease crosses a boundary segment between its points away from a pole:
+    /// the edge was not sampled there.
+    pub(crate) fn constrain(&self, surface: &Surface, s: &mut Points) -> Result<(), ()> {
+        if self.creases.is_empty() {
+            return Ok(());
+        }
+        let uv_at = |s: &Points, i: u32| s.uv.get(i as usize).copied().ok_or(());
+        for &c in &self.creases {
+            let span = match c.axis {
+                ParamAxis::U => self.hi.x - self.lo.x,
+                ParamAxis::V => self.hi.y - self.lo.y,
+            };
+            let tol = SNAP * span;
+            for p in &mut s.uv {
+                if (c.across(*p) - c.at).abs() <= tol {
+                    *p = c.point(c.along(*p));
+                }
+            }
+        }
+        // A pole's line crossed: one more point on it, the pole's.
+        for &c in &self.creases {
+            let mut k = 0;
+            while let Some(&[a, b]) = s.segments.get(k) {
+                let (p, q) = (uv_at(s, a)?, uv_at(s, b)?);
+                let (x, y) = (c.across(p) - c.at, c.across(q) - c.at);
+                if (x < 0.0 && y > 0.0) || (x > 0.0 && y < 0.0) {
+                    let pole = |i: u32| s.pole.get(i as usize).copied().unwrap_or(false);
+                    if !(pole(a) && pole(b)) {
+                        return Err(());
+                    }
+                    let f = x / (x - y);
+                    let along = c.along(p) + (c.along(q) - c.along(p)) * f;
+                    let n = s.uv.len() as u32;
+                    let at = *s.at.get(a as usize).ok_or(())?;
+                    let mesh = *s.mesh.get(a as usize).ok_or(())?;
+                    s.push(c.point(along), at, mesh, true);
+                    if let Some(seg) = s.segments.get_mut(k) {
+                        *seg = [a, n];
+                    }
+                    s.segments.push([n, b]);
+                }
+                k += 1;
+            }
+        }
+        let boundary = s.segments.len();
+        // Points already on a crease (lattice points, edge samples) are reused, never doubled.
+        let mut placed: std::collections::BTreeMap<(u64, u64), u32> = (0..)
+            .zip(&s.uv)
+            .filter(|&(_, p)| self.creases.iter().any(|c| c.across(*p) == c.at))
+            .map(|(i, p)| (key_of(*p), i))
+            .collect();
+        let mut slits = Vec::new();
+        for &c in &self.creases {
+            // The boundary's points on the crease, along it.
+            let mut ends: Vec<(f64, u32)> = Vec::new();
+            for &[a, b] in s.segments.get(..boundary).unwrap_or(&[]) {
+                for i in [a, b] {
+                    let p = uv_at(s, i)?;
+                    if c.across(p) == c.at {
+                        ends.push((c.along(p), i));
+                    }
+                }
+            }
+            ends.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            ends.dedup_by_key(|e| e.1);
+            for w in ends.windows(2) {
+                let [(y0, i0), (y1, i1)] = *w else { continue };
+                if y0.partial_cmp(&y1) != Some(core::cmp::Ordering::Less) {
+                    continue;
+                }
+                let along_boundary = s
+                    .segments
+                    .get(..boundary)
+                    .unwrap_or(&[])
+                    .iter()
+                    .any(|&[a, b]| (a, b) == (i0, i1) || (a, b) == (i1, i0));
+                if along_boundary || !Self::inside_at(s, boundary, c, 0.5 * (y0 + y1)) {
+                    continue;
+                }
+                // The stretch cut at the cells' lines across it, then at the lattice side.
+                let (cuts, sc) = match c.axis {
+                    ParamAxis::U => (&self.vs, self.scale.1),
+                    ParamAxis::V => (&self.us, self.scale.0),
+                };
+                // Points already on the stretch (the lattice's) are stops too, so no slit
+                // passes through a point.
+                let mut stops = vec![y0];
+                stops.extend(cuts.iter().copied().filter(|&v| v > y0 && v < y1));
+                stops.extend(
+                    s.uv.iter()
+                        .filter(|p| c.across(**p) == c.at)
+                        .map(|p| c.along(*p))
+                        .filter(|&v| v > y0 && v < y1),
+                );
+                stops.sort_by(f64::total_cmp);
+                stops.dedup();
+                stops.push(y1);
+                let mut chain = vec![i0];
+                for (k, w) in stops.windows(2).enumerate() {
+                    let [a, b] = *w else { continue };
+                    let (p, q) = (c.point(a), c.point(b));
+                    let lo = Point2::new(p.x.min(q.x), p.y.min(q.y));
+                    let hi = Point2::new(p.x.max(q.x), p.y.max(q.y));
+                    let side = self.side_or_span(self.bend_at(lo, hi, 1));
+                    let n = ((b - a) * sc / side).ceil();
+                    let n = if n.is_finite() && n >= 1.0 {
+                        (n as u32).min(MAX_PARTS as u32 * CELL as u32)
+                    } else {
+                        1
+                    };
+                    // The stretch's first point is its end; each later stop is a point.
+                    let first = u32::from(k == 0);
+                    for j in first..n {
+                        let along = a + (b - a) * f64::from(j) / f64::from(n);
+                        let uv = c.point(along);
+                        let key = key_of(uv);
+                        let i = *placed.entry(key).or_insert_with(|| {
+                            let i = s.uv.len() as u32;
+                            s.push(uv, surface.point(uv), None, false);
+                            i
+                        });
+                        if chain.last() != Some(&i) {
+                            chain.push(i);
+                        }
+                    }
+                }
+                chain.push(i1);
+                for w in chain.windows(2) {
+                    if let [a, b] = *w {
+                        slits.push([a, b]);
+                        slits.push([a, b]);
+                    }
+                }
+            }
+        }
+        s.segments.extend(slits);
+        s.sided = true;
+        Ok(())
+    }
+
+    /// Whether the point of crease `c` at `along` lies inside the face: an odd count of the
+    /// first `boundary` segments crossing the ray from it across the crease, upward.
+    fn inside_at(s: &Points, boundary: usize, c: Crease, along: f64) -> bool {
+        let uv_at = |s: &Points, i: u32| s.uv.get(i as usize).copied();
+        let mut odd = false;
+        for &[a, b] in s.segments.get(..boundary).unwrap_or(&[]) {
+            let (Some(p), Some(q)) = (uv_at(s, a), uv_at(s, b)) else {
+                continue;
+            };
+            let (pa, qa) = (c.along(p), c.along(q));
+            if (pa > along) != (qa > along) {
+                let x = c.across(p) + (along - pa) * (c.across(q) - c.across(p)) / (qa - pa);
+                if x > c.at {
+                    odd = !odd;
+                }
+            }
+        }
+        odd
     }
 
     /// The face's inner points: a staggered lattice in each knot span of its box, at the
@@ -667,4 +1115,10 @@ fn crossings_of(s: &mut Points, near: &[[u32; 2]], y: f64, c: usize) {
         }
     }
     buf.sort_unstable_by(f64::total_cmp);
+}
+
+/// A point's exact place as a map key; `+ 0.0` makes `-0.0` and `0.0` one key, as they
+/// are one point.
+fn key_of(p: Point2) -> (u64, u64) {
+    ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits())
 }

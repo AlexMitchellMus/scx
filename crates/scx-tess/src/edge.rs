@@ -141,6 +141,7 @@ pub fn sample_edge(
     let id = edge.id();
     let mut face_len = f64::INFINITY;
     let mut param_step = f64::INFINITY;
+    let mut breaks = Vec::new();
     for u in edge.uses() {
         match face_need(u.face().surface(), spec) {
             Ok(len) => face_len = face_len.min(len),
@@ -154,14 +155,18 @@ pub fn sample_edge(
                     })
                 })?;
                 if let UseGeom::Pcurve { curve, interval } = u.geom() {
-                    param_step =
-                        param_step.min(grid::step(&grid, curve, interval.min(), interval.max()));
+                    let (lo, hi) = (interval.min(), interval.max());
+                    param_step = param_step.min(grid::step(&grid, curve, lo, hi));
+                    breaks.extend(grid.crease_params(curve, lo, hi));
                 }
             }
         }
     }
     let [start, end] = edge.ends();
+    breaks.sort_unstable_by(f64::total_cmp);
+    breaks.dedup();
     let need = Need {
+        breaks,
         chord: spec.chord().mm(),
         angle: spec.angle(),
         edge_length: spec.edge_length().map(Length::mm),
@@ -169,6 +174,7 @@ pub fn sample_edge(
         param_step,
         least: if start == end { 3 } else { 2 },
     };
+
     samples(id, curve, interval.min(), interval.max(), &need, budget)
 }
 
@@ -203,6 +209,42 @@ fn samples(
         for p in &mut plan.pieces {
             let n = whole(id, (p.hi - p.lo) / need.param_step)?;
             p.count = p.count.max(n);
+        }
+    }
+    // Each break a sample: its piece cut there, each part's count its share, rounded up. A
+    // break within a billionth of the curve's span of a cut already made (another face's
+    // crossing, a piece's end) is that cut: two samples there would be one point in `uv`.
+    let span = match (plan.pieces.first(), plan.pieces.last()) {
+        (Some(a), Some(b)) => b.hi - a.lo,
+        _ => 0.0,
+    };
+    let near = 1e-9 * span;
+    let mut cut = f64::NEG_INFINITY;
+    for &t in &need.breaks {
+        if t - cut <= near {
+            continue;
+        }
+        let at = plan
+            .pieces
+            .iter()
+            .position(|p| p.lo + near < t && t < p.hi - near);
+        if let Some(k) = at
+            && let Some(p) = plan.pieces.get(k).copied()
+        {
+            let f = (t - p.lo) / (p.hi - p.lo);
+            let n = p.count as f64;
+            let a = Piece {
+                hi: t,
+                count: whole(id, n * f)?,
+                ..p
+            };
+            let b = Piece {
+                lo: t,
+                count: whole(id, n * (1.0 - f))?,
+                ..p
+            };
+            plan.pieces.splice(k..=k, [a, b]);
+            cut = t;
         }
     }
     let segments = plan.pieces.iter().map(|p| p.count).sum::<u64>();
@@ -260,6 +302,9 @@ struct Need {
     face_len: f64,
     /// The longest parameter step a NURBS face's `uv` allows ([`grid::step`]).
     param_step: f64,
+    /// Parameters that must be samples, ascending: where a pcurve crosses a NURBS face's
+    /// crease ([`Grid::crease_params`]).
+    breaks: Vec<f64>,
     least: u64,
 }
 
@@ -563,6 +608,7 @@ mod tests {
             edge_length: None,
             face_len: f64::INFINITY,
             param_step: f64::INFINITY,
+            breaks: Vec::new(),
             least,
         }
     }
