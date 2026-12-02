@@ -5500,7 +5500,7 @@ fn against_rib(
     let span = rib.over();
     let [p0, p1] = [rib.curve().point(span.min()), rib.curve().point(span.max())];
     if (start - p1).length() >= (start - p0).length() {
-        return None;
+        return with_rib(f, rib, curve, over, res, tol, budget, stop);
     }
     // the edge's pcurve is taken as the reversed edge's (which runs from this face's rib's
     // start, as its own pcurve does: from a pole it is the meridian leaving it) run back
@@ -5555,6 +5555,64 @@ fn against_rib(
             .unwrap_or(Err(side)),
         (Err(_), _) => Err(side),
     })
+}
+
+/// A seam's rib where the shared edge runs with this face's rib but over another
+/// interval (row `PT11d`): the edge was made first by the face across a roll-on's seam
+/// (row `BL47b`), an exact round whose section is its circle over its angle, and this
+/// face is the piece's net, whose section runs over the net's own `v`. The rib's pcurve
+/// over the edge's interval would leave the section, so the pcurve is the edge's own on
+/// this face, fitted on the net within `tol` where it has no closed form, as
+/// [`against_rib`] does for an edge that runs against the rib. `None` where the edge is
+/// the rib's own: its interval, or one the rib's curve meets the edge over at its ends and
+/// middle within the resolution (an interval off the rib's by rounding).
+#[allow(clippy::too_many_arguments)]
+fn with_rib(
+    f: &BlendFace,
+    rib: &Rib,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Result<Placed, InsertError>> {
+    // the rib's own parameters where the rib's curve meets the edge at its interval's ends
+    // and middle within the resolution: an interval the rib's equal to rounding is its own
+    let near = res.approx().mm();
+    let own = [over.min(), 0.5 * (over.min() + over.max()), over.max()]
+        .iter()
+        .all(|&t| (rib.curve().point(t) - curve.point(t)).length() <= near);
+    if over == rib.over() || own {
+        return None;
+    }
+    let side = InsertError::Side { edge: f.edge() };
+    Some(
+        match (pcurve_of(curve, f.surface(), over, res), f.surface()) {
+            (Ok(pc), _) => Ok((
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval: over,
+                },
+                None,
+            )),
+            (Err(PcurveError::NoClosedForm { .. }), Surface::Procedural(p)) => p
+                .exact_net()
+                .and_then(|n| {
+                    on_net(
+                        &Surface::Nurbs(Arc::new(n.clone())),
+                        curve,
+                        over,
+                        res,
+                        tol,
+                        budget,
+                        stop,
+                    )
+                })
+                .unwrap_or(Err(side)),
+            (Err(_), _) => Err(side),
+        },
+    )
 }
 
 /// The pcurve of `curve` over `over` on `net` fitted within `tol`, with its recorded bound;
