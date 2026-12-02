@@ -425,41 +425,50 @@ impl<'a> Net<'a> {
         let first = k.checked_sub(p).ok_or(defect(
             "a span of a curve has its degree of points before it",
         ))?;
-        let mut cur: Vec<Vec<f64>> = self
+        let rows = self
             .rows
             .get(first..=k)
-            .ok_or(defect("a span's points are inside the net"))?
-            .to_vec();
+            .ok_or(defect("a span's points are inside the net"))?;
+        let dim = rows.first().map_or(0, Vec::len);
         let knot = |i: usize| {
             self.knots
                 .get(i)
                 .copied()
                 .ok_or(defect("a span's knots are inside the knot vector"))
         };
+        // The rows in one buffer, mixed in place: level `r` overwrites row `t` with the mix of
+        // rows `t` and `t + 1`, which this level has not touched yet. The same products in the
+        // same order as a fresh row per level, without the allocations (`BO40a`: they were
+        // most of a long refit's cost).
+        let mut buf: Vec<f64> = rows.iter().flatten().copied().collect();
+        if buf.len() != rows.len() * dim {
+            return Err(defect("a net's rows have one length"));
+        }
+        let mut live = rows.len();
         for (r, &x) in (1..).zip(args) {
-            let mut next = Vec::with_capacity(cur.len().saturating_sub(1));
-            for (t, pair) in cur.windows(2).enumerate() {
+            live = live.saturating_sub(1);
+            for t in 0..live {
                 let j = first + r + t;
                 let (lo, hi) = (knot(j)?, knot(j + p + 1 - r)?);
                 if hi <= lo {
                     return Err(defect("a span of non-zero length has distinct end knots"));
                 }
                 let alpha = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
-                let (Some(u), Some(v)) = (pair.first(), pair.get(1)) else {
+                let mid = ((t + 1) * dim).min(buf.len());
+                let (lower, upper) = buf.split_at_mut(mid);
+                let (Some(head), Some(next)) = (lower.get_mut(t * dim..), upper.get(..dim)) else {
                     return Err(defect("a window holds two points"));
                 };
-                next.push(
-                    u.iter()
-                        .zip(v)
-                        .map(|(&a, &b)| (1.0 - alpha) * a + alpha * b)
-                        .collect(),
-                );
+                for (a, &b) in head.iter_mut().zip(next) {
+                    *a = (1.0 - alpha) * *a + alpha * b;
+                }
             }
-            cur = next;
         }
-        cur.into_iter()
-            .next()
-            .ok_or(defect("the recurrence leaves a point"))
+        if live == 0 {
+            return Err(defect("the recurrence leaves a point"));
+        }
+        buf.truncate(dim);
+        Ok(buf)
     }
 }
 
