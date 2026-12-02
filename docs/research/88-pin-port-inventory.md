@@ -3505,3 +3505,21 @@ blend_replay_progress 128,729,768,413 / 128,729,761,613 to 128,777,597,710 / 128
 
 **For / against.** For: the pin's side-face turn for planes, exact, one solve shared by plane faces and flattened NURBS planes; the chord caps reuse BL38b/BL38c whole.
 Against: the flattening is now tried at every refused turn with NURBS line edges (cost on refusals only); 4 of 9 BL9 Turn cases and both BL15 cases stay refused.
+
+## PT19 spike (12-02)
+
+Spike only; no code. PT19 was sized for 2 refused Boolean calls (`no_exact_pcurve`), but 3011#11 was already built by PT18 (`fitted_loops` in `build::spliced`), so 1 call is left: `booleans/21687-insert-intersect-chamfered-block-corner#7`. Status: Open, blocked on PT13 and PT18b (the remaining fix is in scx-boolean).
+
+**The case.** The block is a hexagonal prism, 7 high, with its bottom edges chamfered 0.3 (mitre). The insert is the quad (-1, 0.075), (0.00015, -1.125e-5), (2, 0), (0.5, 2), extruded 0.8. The call is intersect, with A the insert and B the block. Insert side S1 lies exactly on block wall 1 (y = -0.075x), and its corner is 1.5e-4 past the block corner. Insert side S2 lies 0 to 1.125e-5 outside wall 2 (y = 0), at 5.6e-6 rad. The block's faces carry accuracy 4e-5, so the coincidence reach is 4e-5.
+
+**Truth.** V = 2.28657966, 8 faces. B's y = 0 facet is kept and S2 is out. The pin builds it: V = 2.286579660105402, A = 11.726311215189492. In effect the pin treats S2 and wall 2 as transversal, not coincident.
+
+**Why scx refuses.** There are three layers; each shows only after the one before it is bypassed (temporary hacks, none kept).
+
+1. **pcurve writer** (`scx-brep` `pcurve.rs`, `let re = reach(view.accuracy())`). The reach uses only the edge's accuracy, which is None for draft edge 12 (the insert's vertical corner line). That edge is 1.125e-5 off B face 11 (y = 0), so the writer refuses with `no_exact_pcurve`. The pin's `eval/pcurve.rs` `pcurves_within` accepts within the tolerance or the use's edge tolerance, whichever is larger, and the face tolerance counts. Widening `re` to the face accuracy moves the call to `failed classify_seeds`.
+2. **classify** (`scx-boolean` `classify.rs`, the met/join loop). Draft edge 14, from (0, 0, 0.8) to (0.00015, -1.1e-5, 0.8), lies on wall 2 within reach. It is neither a cut nor next to an On piece, so it is not marked met. Seeds then reach one component as both In (the top) and Out (the S1 sliver). Marking an edge met when its midpoint classifies On to the other operand moves the call to `failed build`.
+3. **build** (`build.rs` `edges()`, an edge with one fin). scx keeps A's near-coincident S2 piece instead of B's facet, so the sliver that closes the shell is dropped.
+
+Making face-face coincidence resolution-only (`faceface.rs`, the pair's `reach`) changes nothing alone, and with layer 1 it still reaches `classify_seeds`. The On pieces come from point and edge-on-face tests that use the face accuracy, not from the face-pair overlap.
+
+**Next.** After PT13 and PT18b land, port the pin's near-coincidence decision for planes (angle and gap, not reach alone) in faceface and classify, together with the layer 1 pcurve rule. Add a truth test against the closed-form volume above.
