@@ -16180,6 +16180,54 @@ scx-difftest after the final merge of main: 574 passed, 1 skipped. scx-blend onl
 (`blend_once`, `across_seams`). Pin: `fillet_executive/session/trim_at_creases.rs`
 (`trim_sheet_into`, for the Open).
 
+
+## MA8 as built (12-02)
+
+**What 12-01 closed, and what it missed.** MA8 was closed 12-01 after a re-measure on
+booleans/4505 (mass was 7.9% self, NURBS evaluation under it 1-2%). That case does not integrate
+a revolved NURBS profile. A face whose surface is a revolution of a NURBS generator (a dome, a
+spheroid, any lathe body) does: a profile at 2.5 s of `an_ellipse_about_its_own_axis_sweeps_a_spheroid`
+(scx-make, 4.4 s) was 65% NURBS curve evaluation (`NurbsCurve::jet_over` 22%, `blend_about` 16%,
+`Arcs::piece` 11%, `jet` 9%, `derivs_over` 7%), found by `perf record`.
+
+**Cause.** `scx_mass::face` integrates each face as an outer integral over `u` of an inner
+Kronrod integral over `v`, and reads the surface through `SurfaceJets`. For a NURBS surface
+`SurfaceJets` already keeps each direction's basis. For every other kind it calls
+`Surface::jet`, and a revolution's jet at `(u, v)` is the profile's jet at `v` turned by `u`
+(a screw sweep's likewise): the inner nodes in `v` are the same for each `u`, so the profile
+(a NURBS curve) was evaluated again for every node of every `u`.
+
+**What the pin does.** Cash-Karp steps on the same general evaluator; nothing to take (scx's
+Kronrod pieces are already fewer evaluations).
+
+**Built.** `Procedural::profile_jet` and `Procedural::jet_from_profile` split the revolution's
+and the screw's jet into "profile at `v`" and "turn by `u`" (the arms of `Procedural::jet` now
+call the same two free functions, so the values are bit for bit the old ones);
+`SurfaceJets` keeps a memo of profile jets by the bits of `v` and the side, at most 4096 entries
+(then it starts over: every entry is a pure function of its key, never iterated, so the
+results do not depend on the memo). One scx-surface test checks `jets().jet` against
+`Surface::jet` bit for bit, both sides, repeated `u`.
+
+**Instruction counts** (user instructions, one pinned core, two runs each, main 4964d705 against
+the branch; runs agree within 0.01%):
+
+| case | main | branch |
+|---|---|---|
+| scx-make `an_ellipse_about_its_own_axis_sweeps_a_spheroid` | 42.02 G | 27.99 G (-33%) |
+| scx-make `an_ellipse_off_the_axis_sweeps_a_surface_of_revolution` | 21.01 G | 15.01 G (-29%) |
+| t_booleans, cases named `dome` | 1.1906 G | 1.1912 G (+0.05%: the hash lookups) |
+| t_booleans, cases named `revolve` | 139.21 G | 138.24 G (-0.7%) |
+| `nextest run -p scx-mass` (whole process tree) | 172.15 G | 171.46 G (-0.4%) |
+
+The remaining cost of the spheroid is the integrand itself (`Inner::at`, `Set::rounding`,
+`kronrod::integrate`). Results are identical bit for bit, so no count file moved and no
+tolerance was touched.
+
+**Not done.** A cached span lookup inside `NurbsCurve::jet_over` would speed the first
+evaluation at each `v` (and every non-revolution NURBS curve user); the profile no longer
+shows it under mass. The booleans' dome cases are 0.25 s: the "3.3 s dome" figure does not
+come from mass.
+
 ## XT13 (12-02): mass face integration on spheres (slow-down)
 
 On `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, profiling main after XT12f puts 33% of the time in sphere jets (`SurfaceJet::from_fn` and `Sphere::jet`) and 23% in `kronrod::integrate` with `Inner::at`, both in scx-mass face integration. Row: start from the pin's point counts and closed-form jets for this integral. Results stay identical or within each mass test's existing tolerance, with truth met and no tolerance raised. Give before/after instruction counts.
@@ -16250,6 +16298,186 @@ PM1-2c (blend, offset, shell, sweep and sheet-metal):
 **Fix map (12-02 port rule).** `pin fix -> scx place (status)`: #22653 `Seg::area_term` -> `scx-sheetmetal` `Seg::area_term` (already right: the arc is read about its centre, so it never had the far-origin bound); #22619 screw turn bound -> `scx-make` `screw` (already right: no turn bound); #22634 -> not applicable (application). The other 28 fixes (the tables above) map when PM1-2b and PM1-2c port them, each as-is in scx's module for that logic, Sampled where the math is uncertified.
 
 **Open.** PM1-2b and PM1-2c above; the port rows for #22066 and #18650.
+
+## PM1-3a as built (12-02)
+
+**What.** The first of three sub-steps of PM1-3 (3f041184c1 -> 4b559ca428, 248 commits, split at about 80 first-parent commits each): the comparison pin moves from solidcore 3f041184c1 to ee4540a4a1 with the same edits as PM1-2 (recorder and bench path dependencies and build scripts, the difftest's `PIN`, the CI pin script, the copied cases' NOTICE). `sync-pin-cases` at the new pin copies no change. Every record was re-recorded with `--all`; none was edited by hand.
+
+**What the pin's answers did.** None moved: every record changed its header only, so there is nothing to trace and the count files are unchanged.
+
+**Upstream fixes in this range and what scx does.** 19 kernel PRs: 14 (a), 2 (e), 3 not applicable.
+- #23172 (an arc just short of a full turn stays open): already better. scx circles are analytic with exact parameter intervals, and `scx-make` revolve keeps the sweep exact, so a turn short by more than the zone never closes. New truth test `a_turn_just_short_of_whole_stays_open` in `scx-make/tests/closed_form.rs` (revolve short by 1e-6 rad at radius 100, Pappus).
+- #23001 (issue #22807: a drafted cone that closes inside its face is refused): already right in outcome. scx refuses the R 10, height 100 cylinder drafted 6 degrees at its replace step (`ReplaceRefusal::ConePastApex`, the top's vertices past the new apex) where the pin refuses `ConeCloses` from the face's control points; 5 degrees builds the frustum in both. New truth test `a_cylinder_that_closes_before_its_top_is_refused` in `scx-local/tests/draft.rs`. Open: scx tests vertices, the pin control points, so a face whose edge passes the apex between its vertices is not caught by scx's check (no case known).
+- #22434 (a coil profile on a plane that misses the axis): already better by type; scx's screw profile is 2D in the axial frame, so it cannot miss the axis.
+- #22407 (vertex gaps not measured from tangent-field curves): not applicable; scx has no tangent-field curves.
+- #23173 (the local body check measures the gaps of its entity subset): not applicable; scx-check's `contract_since` scopes the structure checks and `findings::check` runs whole.
+- Deferred, pin files under `solidcore/crates/` (tests and goldens left out), scx place for the builder to confirm:
+
+PM1-3a-b (blend):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #23000 | 6f278efff8 | round on a sphere's rim | `solidcore/src/blend/fillet_corner/p3.rs`, `solidcore/src/blend/fillet_corner/topology/join.rs`, `solidcore/src/blend/fillet_geom/p2.rs`, `solidcore/src/blend/fillet_solver/p1.rs`, `solidcore/src/blend/fillet_solver/p4.rs` | `scx-blend` `corner.rs`, `chain.rs` |
+| #19092 | aefbcde46b | 2 mm round on four edges, corner | `solidcore/src/blend/blend_corner.rs`, `solidcore/src/blend/blend_corner/support_ball.rs`, `solidcore/src/blend/definition_check.rs`, `solidcore/src/blend/fillet_corner/p3.rs`, `solidcore/src/blend/fillet_executive/session.rs` | `scx-blend` `corner.rs`, `plan.rs` |
+| #23064 | f54d542d8a | round past a short notch edge | `solidcore-ops/src/blend.rs` | `scx-blend` `plan.rs` |
+| #22979 | 2bd06e9f7d | chamfer wider than half the slot | (test only) | case for `scx-blend` |
+
+PM1-3a-c (shell, offset, thicken):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #23005 | 1cc3eed7bf | pad exactly twice the wall wide | `solidcore/src/offset/offset_executive/extinct_branches.rs`, `solidcore/src/offset/offset_executive/extinct_branches/cell.rs`, `solidcore/src/offset/offset_executive/p2.rs` | `scx-offset` `shell.rs` |
+| #23036 | ebe2f6486e | dome on a flat face | `solidcore/src/offset/thin_features.rs` | `scx-offset` `thin.rs` |
+| #23084 | 8746f4151e | cut across a thickened closed loft | `solidcore/src/offset/offset_executive/p1.rs`, `solidcore/src/surface/surface/p11.rs` | `scx-offset` `thicken.rs` |
+| #23017 | ee4540a4a1 | drafted part with rounded edges | (test only) | case for `scx-offset` `shell.rs` |
+
+PM1-3a-d (STEP, revolve, drawings):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #22997 | f2d928cd2e | whole rings open as solids | `solidcore-step/src/assembly.rs`, `solidcore-step/src/assembly/seams.rs`, `solidcore-step/src/topology.rs` | `scx-step` `assemble.rs`, `assemble/seam.rs` |
+| #23038 | 850dad0cd7 | coil wires bounded by two closed loops | `solidcore-step/src/assembly.rs`, `solidcore-step/src/assembly/seams.rs`, `solidcore-step/src/kernel.rs` | `scx-step` `assemble/seam.rs` |
+| #18538 | fc8e77ff7d | split arcs of one circle joined before revolve | `solidcore-ops/src/sweep.rs` (`join_profile_arcs`) | `scx-make` `revolve.rs` |
+| #23109 | db18cad628 | a circle seen edge on leaves no sub-tolerance run | `solidcore/src/hlr.rs` (`classify_track`) | `scx-hlr` `visibility.rs` |
+
+- (e) items: #23041 (zero-eliminating expansion ops; a radial-deviation hoist): the expansion half is already better (`scx-num` `expansion.rs` drops zeros and has an unbounded exponent); the hoist is not applicable (scx has no rational circle NURBS segments). #22958 (memoized gap checks in fit): not applicable, scx's fit has no repeated gap check.
+- (b) features: none in kernel areas.
+
+**Fix map.** `#23172 Ellipse::arc -> scx-make revolve (already better: exact interval)`; `#23001 draft_surface -> scx-local replace ConePastApex (already right in outcome)`; `#22434 -> scx-make screw (already better: 2D profile)`; `#22407, #23173 -> not applicable`; `#23041 expansion -> scx-num expansion (already better)`; the 12 above map when PM1-3a-b, -c and -d port them.
+
+**Corpus.** Nothing waits; the copy at the new pin does not change.
+
+**Open.** PM1-3a-b, PM1-3a-c, PM1-3a-d; the draft span gap under #23001.
+## BL65b as built (12-02)
+
+**Wip, Open: the pin's round path is ported but the six round rows stay `blend_rails_cross`.** The rounds' volumes miss the pin's past the Sampled rule (|V−pin| ≤ 1e-6·pin), and a `MISSED` build is not allowed, so `refuse_corners` still refuses a round's Mixed corner. The path is in place behind that refusal, ready for the trimline below.
+
+**What is ported.** `crates/scx-blend/src/mixed/round.rs` follows `calc_mixed_edge_geom`'s round steps in the pin's order:
+
+- the trims, `out_sign`, and `A` and `B` moved to the trims' ends;
+- the walls' rails as pieces, made C1 and given unit weights, first point snapped;
+- `V–P` and `V–Q` as lines;
+- the conic `X–V`, and the circumferential and meridian fields;
+- the eight sides with their `t` fields, `m_a` and `m_b`, and the side ends;
+- `first_order`, the twists with `k_rate`, the shared direction, `coons`, the transpose and `srf_to_bspline`.
+
+`crates/scx-blend/src/mixed/algebra.rs` holds the part of the pin's `algebra.rs` that path uses. `mixed::corner` sends two rounds there and two chamfers to `coons_chamfer`, and both share one tail (`finish`). The rounds are scx's exact surfaces, each written as one rational Bézier patch: the front round is a Cylinder and the concave one a Torus, with `u` along the rail and `v` running from the `T` rail to the wall rail.
+
+**Where it departs from the pin: the trimline.** The pin intersects the round's B-spline with the other wall using `srf_srf_intersection`, its general marcher. scx instead roots the wall's signed distance in `u` at each `v`, using Illinois after 64 sign samples. It fits C1 cubic Hermite pieces in `(u, v)` and doubles them from 8 to 1024 until each piece's middle lies within the zone. The pieces are parametrized by chord length and normalized to `[0, 1]`. The ribbon's interior depends on that parametrization, because `T` is the round's `v` partial at `pc(s)`, so the volume depends on it too.
+
+| row | pin V | by `v` | by chord length |
+|---|---|---|---|
+| peg-front-and-concave-rounds-together-r2 (and the step peg's) | 9402.007488 | 9402.047764 (4.3e-6) | 9402.015515 (8.5e-7) |
+| peg-front-and-concave-rounds-together-r5 | 9328.445875 | 9328.255172 (2.0e-5) | 9328.132115 (3.4e-5) |
+
+Chord length brings r2 within the rule, but r5 stays off and moves the other way, so neither parametrization is the pin's. The three `fillet-concave-arc-and-front-top-edge-together` rows stop earlier, at the run's `Geom { Crossing { edge 14, other 3 } }`, before the corner. They are not reached by this path. drafted-peg r2 stays `setback Crowded`.
+
+**Open.**
+
+1. Port the pin's trimline: `srf_srf_intersection` on the round with its tracer's parameter, or the parameter that tracer gives, read from the pin's record. Then re-measure all three round rows and lift the refusal for the rows within the rule.
+2. The front-top-edge rows' earlier `Crossing` stop is a separate gap.
+
+**Tests.** None changed or removed. `rails_cross.rs` is as BL65 left it, and the round refusal test still holds.
+
+**Counts.** No line moved.
+
+**Work** (instructions:u, one pinned core, filtered `fillets_corpus_progress`, dd1c129e and the branch, twice each): `chamfers-together` 2.23424e9 → 2.23429e9; `rounds-together-r5` 0.313073e9 → 0.313070e9; `together` 47.9466e9 → 47.9459e9. The round rows are still refused before the corner, so they do no added work, and the chamfer row's path only gains the section test.
+
+## XT13 as built (12-02)
+
+**Landed: the inner integral of a face's mass runs along one iso-`u` line, and a turned
+surface (cylinder, cone, sphere, torus) builds its axes and its turn at that `u` once, not at
+every node. Results are the same to the bit. The sphere-pole case takes 34% fewer
+instructions, the scx-mass suites 3% fewer.**
+
+- *Where the time went.* On the sphere-pole case (`scx-boolean` `api_cases`,
+  `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`) the inner integral `Inner::at`
+  evaluates `Sphere::jet` at each of K15's nodes. Each call rebuilt the sphere's `Axes`
+  (including `Frame::y`, a cross product), took the turn's trig at `u` (`Arcs::piece`,
+  `floor`), and, inside `SurfaceJet::from_fn`, recomputed `D^(i)(u) = c X + s Y` for every
+  partial `(i, j)`. But `u` is fixed through an inner integral.
+- *What the pin does.* The pin's iso-`u` integral (`kronrod15_integrate` over an ODE
+  evaluator) also uses the 15-point rule, split at the surface's knots, so the point counts
+  match scx's K15 windows. The pin evaluates a sphere through its rational NURBS form
+  (`analytic_base_with_nurb`), not a closed form. scx already evaluates the closed form with
+  rational trig (no transcendental calls). So the pin offers nothing faster to port; the saving
+  is in not repeating per-`u` work.
+- *The change.* `Axes::at_u` gives an `AxesAt<D>`: `O`, `Z`, `D(u)` and its `D` derivatives,
+  computed once. `AxesAt::jet` is the old `Axes::jet` body reading those. Each turned kind's
+  `jet` is now `jet_on(&axes.at_u(&trig(u)), uv, ..)`. `SurfaceJets::iso_u(u, side)` gives an
+  `IsoU`. It builds the `AxesAt` once for a turned kind, and `IsoU::jet(v, side)` calls
+  `jet_on`; every other kind (plane, NURBS, procedural) passes through to `SurfaceJets::jet`.
+  `Inner::at` takes one `IsoU` per call. The arithmetic is the same operations in the same
+  order, so every jet is the same to the bit. The test
+  `jets_along_an_iso_u_line_are_the_surfaces_jets_bit_for_bit` (`scx-surface` `eval_tp`)
+  checks this for every turned kind, both senses, both sides of a `u` break and of a `v`
+  break, with partials to order 2. No tolerance changed.
+- *Counts.* These are `instructions:u` from `perf stat` (the hybrid CPU's two counters added
+  together). Each command ran under `taskset -c 2` with `RAYON_NUM_THREADS=1` and
+  `--test-threads 1`. Both columns are the same build profile: `base` is main 548e17b5 and
+  `new` is this branch. Each was run twice, and both runs are shown.
+
+  | case | base | new | change |
+  |---|---|---|---|
+  | sphere-pole case | 26.50G / 26.66G | 18.05G / 16.91G | -34% |
+  | scx-mass suites, all 16 binaries | 171.56G / 171.37G | 166.68G / 166.69G | -2.8% |
+  | `faces` | 3.27G / 3.27G | 2.13G / 2.22G | -33% |
+  | `memo` | 2.71G / 2.64G | 2.22G / 2.25G | -17% |
+  | `behaviour` | 1.16G / 1.15G | 0.96G / 0.96G | -17% |
+  | `truth` | 15.15G / 15.19G | 13.97G / 13.93G | -8% |
+
+  The suite total is dominated by `far` (76G) and `enclosure` (56G). Their time is in the
+  certified enclosure, not in jets, so they move by 0-2%.
+- *Left.* After the change, the sphere-pole profile is 25% `from_fn` for the jet's three
+  partials, 11% `Sphere::jet_on` (`V.trig` per node), 11% the K15 loop, 12% the `Inner::at`
+  closure and 6% `sample_rounding`. These are per-node work that a node needs. Going further
+  would mean a fixed-`D = 1` jet that skips `from_fn`'s generic indexing; that is not taken
+  here.
+
+## PM1-3b as built (12-02)
+
+**What.** The second sub-step of PM1-3: the comparison pin moves from solidcore ee4540a4a1 to aa961568e2 (39 first-parent commits), with the same edits as PM1-3a; `sync-pin-cases` copies the cases below. Every record was re-recorded with `--all`; none was edited by hand.
+
+**What the pin's answers did.** Ten answers moved, each traced to its PR by the case or the message it changed:
+- fillets, #23182 (a convex and a concave round meeting where their common face narrows to zero width are refused, naming it): the pin re-captured seven cases (`report-peg-front-and-concave-rounds-together` r2 and r5, `report-peg-step-front-and-concave-rounds-together-r2`, `report-drafted-peg-front-and-concave-rounds-together-r2`, and the three `report-fillet-concave-arc-and-front-top-edge-together` solver-residue cases), whose fillet is now call 5, not 3, and the pin refuses each where it built before; it adds `22151-fillet-wing-cusps-tangent-chain-r2`, also refused. scx refused the old captures (`unsupported`: `blend_rails_cross` or `Crowded`), so the new answer agrees with scx on whether a body comes back.
+- fillets, #22996 (the failing picked edge named): `cov-fillet-g2-corner-beside-a-cylinder#3` stays `unsupported`; only the message gains `, at the edge at (0.000, 10.000, 10.000)`.
+- offset, #23121 (a round boss whose side touches the outer edge of its face stays solid in a closed shell): `boss-touching-rim-r70-on-r600-shell-in-72-closed` moves from refused to built, so the pin now lands `differs` against this row's `Truth::Refuse`. scx still refuses it (`WallTooThin`). The pin is probably right: with a 72 wall the r70 boss is solid and the cavity stops below it. So the row's truth is the open question, not the pin. It goes to PM1-3b-b with #23121.
+The fillet and offset count files are re-blessed from an unfiltered run (fillets: the seven re-captured rows move from call 3 to call 5, and one row is added).
+
+**Upstream fixes in this range and what scx does.** 13 kernel PRs: 8 (a), 3 (e), 1 (b), 1 not applicable.
+- Scenarios run in scx through the corpus: #23182's eight cases and #22996's message case (fillets replay), #23121's boss row (offset replay); see above.
+- #22824 (smlib routes curve/face gap, interior points, volume and counts through solidcore-ops): not applicable, an interface change in the ops layer.
+- Deferred, pin files under `solidcore/crates/` (tests left out), scx place for the builder to confirm:
+
+PM1-3b-b (blend, offset, shell):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #16395 | 56f9ef2c08 | a body with blends shells from its faces | `solidcore/src/offset/offset_executive.rs`, `solidcore/src/offset/offset_executive/cancel.rs`, `solidcore/src/offset/offset_executive/clip.rs`, `solidcore/src/offset/offset_executive/consumed.rs`, `solidcore/src/offset/offset_executive/empty.rs`, `solidcore/src/offset/offset_executive/isolated.rs`, `solidcore/src/offset/offset_executive/p1.rs`, `solidcore/src/offset/offset_executive/p2.rs`, `solidcore/src/offset/offset_executive/spurs.rs` | `scx-offset` `shell.rs`, `regions.rs` |
+| #23003 | d62ac9e975 | offset face skips extending untouched kept faces | `solidcore/src/offset/offset_executive/crossing_loops.rs`, `solidcore/src/offset/offset_executive/p1.rs`, `solidcore/src/offset/offset_executive/p2.rs` | `scx-offset` `faces.rs` |
+| #23121 | 05892863d5 | round boss touching its face edge stays solid in a closed shell | `solidcore/src/offset/thin_features.rs` | `scx-offset` `thin.rs` |
+| #23182 | eda9f15264 | a round through a cusp where its face narrows to zero is refused, named | `solidcore/src/blend/blend_corner/mixed.rs`, `solidcore/src/blend/fillet_executive/session.rs` | `scx-blend` `corner.rs`, `plan.rs` |
+| #22996 | df55a19075 | per-entity crease-trim stitch split; the failing picked edge named | `solidcore-ops/src/blend.rs`, `solidcore/src/blend/fillet_executive/session/trim_at_creases.rs`, `solidcore/src/heal/stitch/p1.rs`, `solidcore/src/heal/stitch/p2.rs`, `solidcore/src/topology/brep/p4.rs` | `scx-blend` `crease.rs`; stitch in `scx-stitch` |
+
+PM1-3b-c (draft walls, STEP, measure):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #23074 | 2be9ed9e9c | copied faces and draft walls keep their exact trims | `solidcore/src/primitive/primitive_creation/p2/access.rs`, `solidcore/src/primitive/primitive_creation/p2/taper_walls.rs`, `solidcore/src/topology/brep/p7.rs` | `scx-taper`; `scx-local` `draft.rs` |
+| #22812 | 483d7621a8 | a sphere face holding its frame pole reads with the pole outside | `solidcore-step/src/assembly/seams.rs`, `solidcore-step/src/kernel.rs` | `scx-step` `assemble/seam.rs` |
+| #22977 | c5ab91db25 | edge turn: joint face deviations reported | `solidcore-ops/src/measure.rs`, `solidcore/src/query/edge_turn.rs` | `scx-bodyq` `face_pair.rs` |
+
+- (e) items:
+  - #22668 (a cone face's tight box analytic, from its edges and apex): already better. `scx-bodyq` `tight.rs` `interior` takes a cone face's peak at its apex and its sides from the boundary, analytically, as #22668 now does; no surface solve to remove.
+  - #23126 (B-rep curve validation: borrow surfaces, share edge ends, a compact memo): already like it. `scx-check` reads curves and surfaces by reference from the body and keeps no per-edge-end memo, so the clones and memo the pin trims are not there.
+  - #23142 (a ruling bound for trim gaps, early stop over the cutoff, proto-edge box culling): the early stop is already in scx (`scx-surface` `gap.rs` ends its search when the `Aim` is met). The ruling bound and the box culling are to measure on scx's boolean and gap counts; row PM1-3b-e.
+- (b) features, port rows: #22494 (a 3D sketch fillet's corner arc from the kernel, ends fixed apart) in scx's constraint evaluation.
+
+**Fix map.** `#22668 calculate_tight_bounding_box_into -> scx-bodyq tight::interior (already better: analytic cone peak)`; `#23126 assert_valid edge -> scx-check gaps (already like it: borrows)`; `#23142 early stop -> scx-surface gap search Aim (already there)`; `#22824 -> not applicable`; the 8 above map when PM1-3b-b and -c port them.
+
+**Corpus.** The copy at the new pin takes #23182's eight fillet cases (seven re-captured, `22151-fillet-wing-cusps-tangent-chain-r2` new); nothing waits.
+
+**Open.** PM1-3b-b, PM1-3b-c, PM1-3b-e (measure #23142's ruling bound and box culling); port row #22494.
 
 ## PM1-2c as built (12-02)
 

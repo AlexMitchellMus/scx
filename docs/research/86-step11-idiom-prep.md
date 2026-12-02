@@ -4464,3 +4464,143 @@ before is answered differently but the two now `Along`).
 **Open.** The trim's `ProjectTrim` proof (an exact cut on planes by `scx_planar::crossings` when a
 shared region builder exists outside `scx-boolean`); `project_curve`'s NURBS and slanted cases (step
 5's fitter); a caller (ops `sweep::project_curves`).
+
+
+## IN1 as built (12-02)
+
+IN1 decided each `geom` leftover as needed (built) or replaced (named, and mapped in
+`88-data/pin_fn_ledger.tsv`, 35 rows moved). Sources: the pin only. One item was needed: **`paper_gaps`**, now
+`scx_planar::paper_gaps`. No item needed a new algorithm.
+
+| Item | Decision | By what |
+|---|---|---|
+| `paper_gaps` (`cut`, `extend`, `centre_cross`, `projected_endpoints_are_distinct`, `straight_length`) | **Needed**: the app's drawing centre marks (`drawing_centre_mark`), break lines (`drawing_break`, `cut`), centre lines and the scene's stroke length call the ops wrappers | `scx_planar::paper_gaps::{cut, extend, centre_cross, projected_ends_apart}`; `straight_length` is `Point2::distance` |
+| `SmGrid` / `geom::grid` | **Replaced** (rows already mapped by PI4: `Grid::new` ported to `scx_check::clearance::Grid::new`, the voxel grid of surface and hierarchy elements to the spatial indices) | `scx_check::clearance::Grid`, `scx_num` indices |
+| `SmTools` (`geom::tools`) | **Replaced**: `find_edge`, `find_face` (pin caller `query::api_queries`) by `scx_bodyq::pick_at`, which returns every entity within an aperture and does not stop at a tie; `find_first_point_within_tol_to_pnt`, `find_first_vertex_within_tol_to_pnt` (callers `trimming_tools`, `brep` p7) by point identification on certified incidence; `find_coincident_edge`, `find_edge_proved_along` (callers boolean merge, blend insertion, brep p7) by the certified edge identification of the stitch's edge stage; the private curve helpers by `scx_curve` and `scx_surface::gap` | `scx_bodyq::pick_at`, `scx_stitch::points::identify`, `scx_stitch` edge stage (`curve_curve_gap`), `scx_boolean::imprint_curves` |
+| `SmRelation` (`geom::tol::Relation`) | **Replaced**: a skip-pairs container of three pin callers (boolean merge p3, offset merge, sweep store); each scx caller holds its pairs in a `BTreeSet` of typed ids (`scx_boolean::classify`'s coincident faces) | std `BTreeSet`/`BTreeMap` |
+| `plane_departures` and `plane_height` | **Replaced** (rows already `ported` by PI4) | `scx_surface::axial::axial_section` |
+
+### `paper_gaps`
+
+The cut of a paper stroke around crossing lines and convex text boxes by the parameter-interval method (Liang and Barsky;
+Cyrus and Beck: the pin's own citation), the stroke extension, the centre-mark strokes and the projected-ends test,
+whole, with typed errors (`PaperError`, in the order the pin checks) in place of `InvalidInput`, `Point2`/`Point3` in
+place of arrays, and `Option` of `centre_cross` as an error. The decisions use the pin's absolute and angular
+tolerances (`EPS = 1e-9`, `ANGLE_EPS = 16 EPSILON`): a `Cut` carries `Basis::Sampled { owed: Owed::PaperGaps }`.
+**New Owed `PaperGaps`: record tag 23** (the coordinator's number; main's highest at this branch was 17, the tags 18 to
+22 are other builders'). Owed: the cuts' parameters as certified intervals. Pin source `geom::paper_gaps::cut`.
+
+Tests (`tests/paper_gaps.rs`, 9, closed forms): a crossing line cuts `2 margin` (pieces `[0, 3.5]` and `[4.5, 10]` with
+their distances); a box cuts its interval widened by the margin, either way round, and a stroke inside a box has nothing
+left; a diamond and an oblique chord (cut where the stroke meets `|x - 5| + |y| = 2`); a collinear line cuts its overlap
+and a parallel one apart nothing; overlapping cuts merge and the pieces add up to the length less the cuts; the errors by
+cause (coordinates, margin, degenerate strokes and lines, a bow tie and a flat box); an extension reaches `overshoot` past
+both ends along the stroke (`(0,0)-(3,4)` by 5 gives `(-3,-4)` and `(6,8)`); the centre mark's strokes; a line along the
+view direction projects to a point.
+
+### Pin function map
+
+- `geom::paper_gaps::{cut, extend, centre_cross, projected_endpoints_are_distinct, cross, valid}` -> `paper_gaps::{cut, extend, centre_cross, projected_ends_apart}` (whole)
+- `geom::paper_gaps::{straight_length, bad}` -> `Point2::distance`, `PaperError` (replaced)
+- `solidcore_ops::paper_gaps::*` -> the same (the wrappers over the geom functions)
+- `geom::tools::*` -> replaced or not needed per the table; the ledger rows name each
+- `geom::tol::Relation::*`, `Cardinality::code` -> std sets and maps held by the caller (replaced)
+
+### Open
+
+- Certify `PaperGaps`: decide each crossing and box entry on intervals.
+- The pin's `Cardinality::from_code` row (a duplicate of another from_code) is left as the PI2 scan has it.
+
+## IN4b as built (12-02)
+
+**What landed.** `scx_bodyq::project_curve_onto_body` now picks one path per face and image piece:
+
+- *Exact cut* (new). When the image's uv curve on the face (`scx_surface::pcurve_of`) is a line,
+  circle or ellipse, and every boundary pcurve of the face is a line, circle, ellipse or an angle line
+  at one height (a rim of a surface of revolution, straight in the NURBS-compatible uv), the cuts are
+  the certified crossings (`scx_planar::crossings`) of the image with each boundary curve in uv.
+  Conics go in as rational quadratic pieces of at most a quarter turn, `apex = C + (P(m) - C)/cos h`
+  and middle weight `cos h`; a piece's own parameter maps back to the angle by
+  `m + 2 atan((2s - 1) tan(h/2))`. Each meet is cut at the middle of its proved bracket; overlaps are
+  cut at both ends. Between two cuts the image does not cross the boundary, so one point in each run's
+  middle (`face_foot`, as before) says whether it is on the face. Boundary pieces whose control-point
+  box is more than the zone from the image piece's are skipped. The runs are Certified under the new
+  `Claim::CutAtBoundary` (record `ClaimKind` tag 7, `cut_at_boundary`; brep content word 7), method
+  Bernstein, bounded by the widest bracket's chord in mm. This covers planes with line and arc edges
+  and cylinder (or cone, sphere, torus) faces whose image is a ruling or a parallel and whose edges are
+  rulings, seams and rims.
+- *Sampled trim* (IN4's, unchanged logic, split into `sampled_cuts` and `keep`). Taken when either
+  side has no closed form in uv (a NURBS image or edge, an angle line that climbs, an `OnChart` or
+  `AngleWave` pcurve), or when the crossings refuse a pair (`Undecided`, `Pending`, `Degenerate`).
+  Still owes `ProjectTrim`.
+- *Fitter* (new, in place of the `NeedsFitter` refusal). The pin's
+  `create_parallel_projection_curves` fallback: the curve as a NURBS curve over its extent (a line as
+  degree 1, a circle or ellipse as quarter-turn rational pieces knotted at their angles, a NURBS curve
+  as is), swept both ways along the direction by `scx_ssi::views::both_ways` (now public) to
+  `2 * max_distance(curve box, face box)`, the pin's `4 * max_distance` moved back by half; met with
+  the face's surface over its uv extent by `scx_ssi::general::intersect`; each branch cut by the
+  sampled trim. `from` comes from the branch's pcurve on the sweep (u is the source parameter, through
+  the quarter-turn map for a conic). New Owed `ProjectFit` (record tag 25, pin method
+  `surface::surface::create_parallel_projection_curves`; `surface::` added to the prefix test).
+  Touch points and coincident regions of sweep and surface give no run. A parabola or hyperbola still
+  refuses as `NeedsFitter` (no NURBS form here yet); the intersector's refusals surface as the new
+  `BodyqUnsupported::Fitter { face, cause }`.
+
+**Pin fn -> scx fn.** `surface::Surface::create_parallel_projection_curves_in` (p7.rs) ->
+`project.rs::fit`; `BSplineSurface::create_linear_sweep` + translate -> `scx_ssi::views::both_ways`;
+`do_intersection` -> `scx_ssi::general::intersect`; `face2::create_curves_by_trimming` ->
+`exact_cuts` (closed forms) or `sampled_cuts` + `keep`; the curve's NURBS copy -> `nurbs_of`.
+
+**Decisions** (each with its adversarial check).
+1. *Crossings against each boundary pcurve, not a region builder.* For: `scx_planar::crossings` is
+   public and certified; the side of each run is still read by `face_foot`, so no second
+   classification path exists. Against: IN4's note expected a shared region builder. Check: the
+   region builder decides containment, which `face_foot` already does; only the cut places were
+   uncertified, and those are what the crossings give.
+2. *Undecided crossings fall back to sampling, per piece.* For: the answer stays total; the basis says
+   which path ran. Against: two paths for one face kind. Check: the choice is fixed by the inputs
+   (kinds, then the crossings' own verdict), and the fallback's basis is Sampled, so no Certified run
+   rests on samples.
+3. *The fitter's branches are trimmed by sampling.* For: a traced NURBS branch has no closed-form uv
+   image to cross. Against: a NURBS uv pcurve could go to the crossings as Bézier pieces once `Pending`
+   Bézier pairs land. Open.
+
+**Tests.** `scx-bodyq/tests/project_onto_body.rs` (6): `a_circle_onto_a_wall_needs_the_fitter`
+replaced on purpose by `a_circle_onto_a_wall_lands_on_both_sides_by_the_fitter` (it proved the
+refusal, which is gone): a radius-1 circle projected along `-x` onto a radius-3 wall lands on the near
+and far sides, every point with `x² + y² = 9` and `(y, z)` on the circle to 1e-3, each run's start at
+the source point of its `from`, and the runs' `from` totalling `2π` on each side.
+`a_line_over_a_holed_plate_lands_in_two_runs_on_each_cap` now asserts the Certified
+`CutAtBoundary` basis (was Sampled `ProjectTrim`); `a_line_along_a_cylinder_lands_in_two_rulings_cut_to_its_height`
+asserts it too. Other expectations unchanged. No test removed.
+
+**Work counts** (side-channel counters, not committed: points placed against a face by `face_foot`,
+and certified crossing calls; time per call in release over 500 calls on one build server, before
+and after in one session).
+
+| test | before: placed | after: placed + crossings | before µs/call | after µs/call |
+|---|---|---|---|---|
+| holed plate, line | 188 | 10 + 12 | 506 | 31 |
+| wider circle, plate cap | 174 | 12 + 8 | 26 | 38 to 41 |
+| circle inside the cap (all faces; one face) | 44; 22 | 8 + 0; 4 + 0 | 6.2; 2.9 | 6.4; 3.1 |
+| line beside the plate | 44 | 2 + 0 | 2.4 | 1.3 |
+| line onto a cylinder, rulings | 112 | 6 + 4 | 118 | 8.8 |
+| circle onto a wall | refused | 88 placed (fitter, sampled trim) | refused | 10 177 |
+
+The crossings' refinement first narrows a root by `F`'s sign at each bracket's middle (the
+coefficient bounds' de Casteljau value in plain floating point, widened by a rounding bound, so a
+sign is taken only when certified), builds the piece on the bracket reached once by blossoms, and
+leaves the last two levels and the settling of the root's place to the halving as before; the
+polynomials are fixed-size arrays, so halving allocates nothing. The wider circle's halvings went
+from about 160 to 32 per projection (8 crossing calls), 184 to about 40 µs.
+
+**Against.** The wider circle (a circle image crossing a plate's rim) is about 1.5 times the old
+sampled route's time (38 to 41 µs against 26). Accepted: a certified cut replaces a sampled one, and
+the other cases are 2 to 16 times faster. About two thirds of the remaining time is outside the
+crossings (the projection itself and its trigonometry). `scx_features::project_onto_face` (PT41)
+calls this function, so the change reaches real work.
+
+**Open.** Cut the projection and trigonometry part of a circle image's time; `ProjectTrim` stays
+owed for the sampled fallback and `ProjectFit` for the fitter's trim; NURBS uv curves (the fitter's
+branches, NURBS faces' edges) to the crossings as Bézier pieces when `Pending` Bézier pairs land; a
+NURBS form for parabolas and hyperbolas.

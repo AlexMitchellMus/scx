@@ -177,6 +177,10 @@ tags! {
         ChannelFill = 15, "channel_fill";
         ApexCrossing = 16, "apex_crossing";
         SurfaceHealth = 17, "surface_health";
+        TraceContraction = 22, "trace_contraction";
+        PaperGaps = 23, "paper_gaps";
+        ProjectFit = 25, "project_fit";
+        SurfaceCover = 26, "surface_cover";
     }
 }
 
@@ -190,6 +194,7 @@ tags! {
         EndsAtEnd = 4, "ends_at_end";
         Outward = 5, "outward";
         BackwardTangent = 6, "backward_tangent";
+        CutAtBoundary = 7, "cut_at_boundary";
     }
 }
 
@@ -350,8 +355,12 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::VertexGapCap => OwedKind::VertexGapCap,
                 Owed::ProjectTrim => OwedKind::ProjectTrim,
                 Owed::SurfaceHealth => OwedKind::SurfaceHealth,
+                Owed::PaperGaps => OwedKind::PaperGaps,
+                Owed::SurfaceCover => OwedKind::SurfaceCover,
                 Owed::ChannelFill => OwedKind::ChannelFill,
                 Owed::ApexCrossing => OwedKind::ApexCrossing,
+                Owed::TraceContraction => OwedKind::TraceContraction,
+                Owed::ProjectFit => OwedKind::ProjectFit,
             });
         }
     }
@@ -367,6 +376,7 @@ fn put_cert<S: Sink>(w: &mut S, c: &Cert) -> Result<(), WriteError> {
         Claim::EndsAtVertex(EdgeEnd::End) => ClaimKind::EndsAtEnd,
         Claim::Outward => ClaimKind::Outward,
         Claim::BackwardTangent => ClaimKind::BackwardTangent,
+        Claim::CutAtBoundary => ClaimKind::CutAtBoundary,
     });
     w.f64(c.bound.mm())?;
     w.tag(match c.method {
@@ -582,8 +592,12 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::VertexGapCap => Owed::VertexGapCap,
                 OwedKind::ProjectTrim => Owed::ProjectTrim,
                 OwedKind::SurfaceHealth => Owed::SurfaceHealth,
+                OwedKind::PaperGaps => Owed::PaperGaps,
+                OwedKind::SurfaceCover => Owed::SurfaceCover,
                 OwedKind::ChannelFill => Owed::ChannelFill,
                 OwedKind::ApexCrossing => Owed::ApexCrossing,
+                OwedKind::TraceContraction => Owed::TraceContraction,
+                OwedKind::ProjectFit => Owed::ProjectFit,
             },
         },
     };
@@ -599,6 +613,7 @@ fn take_cert<R: Source>(r: &mut R) -> Result<Cert, ReadError> {
         ClaimKind::EndsAtEnd => Claim::EndsAtVertex(EdgeEnd::End),
         ClaimKind::Outward => Claim::Outward,
         ClaimKind::BackwardTangent => Claim::BackwardTangent,
+        ClaimKind::CutAtBoundary => Claim::CutAtBoundary,
     };
     let bound = Length::from_mm(r.f64()?);
     let method = match r.tag()? {

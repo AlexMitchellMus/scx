@@ -56,7 +56,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::chain::{curve_of, read, runs_on};
-use crate::trace::{Crossing, roll_on_chained, roll_on_next, trace_tried};
+use crate::trace::{Crossing, Kept, roll_on_chained, roll_on_next, trace_kept, trace_tried};
 use crate::{Chain, Leave, Run, Size, Trace, TraceEnd, TraceError, sides};
 
 use crate::error::PlanError;
@@ -484,7 +484,19 @@ pub fn plan(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, false, false).0
+    plan_ends(body, asks, tolerance, budget, stop, false, false, None).0
+}
+
+/// [`plan`], each run traced as `kept` says ([`Kept`], row `BB1b`).
+pub(crate) fn plan_kept(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    kept: Kept<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, PlanError> {
+    plan_ends(body, asks, tolerance, budget, stop, false, false, kept).0
 }
 
 /// Row `BL16u`: [`plan`] across smooth seams. Each chain is traced with
@@ -506,7 +518,19 @@ pub fn plan_across_seams(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, false, true).0
+    plan_ends(body, asks, tolerance, budget, stop, false, true, None).0
+}
+
+/// [`plan_across_seams`], each run traced as `kept` says ([`Kept`], row `BB1b`).
+pub(crate) fn plan_across_seams_kept(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    kept: Kept<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, PlanError> {
+    plan_ends(body, asks, tolerance, budget, stop, false, true, kept).0
 }
 
 /// Row `BL23`: [`plan`] with each leave past its planar end face ([`Plan::beyond`]) run out
@@ -516,12 +540,14 @@ pub(crate) fn plan_run_out(
     body: &Brep,
     asks: &[BlendAsk],
     tolerance: Length,
+    kept: Kept<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, true, false).0
+    plan_ends(body, asks, tolerance, budget, stop, true, false, kept).0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_ends(
     body: &Brep,
     asks: &[BlendAsk],
@@ -530,10 +556,11 @@ fn plan_ends(
     stop: &Stop,
     run_out: bool,
     neighbours: bool,
+    kept: Kept<'_>,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
     let plan = plan_body(
-        body, asks, tolerance, budget, stop, run_out, neighbours, &mut tried,
+        body, asks, tolerance, budget, stop, run_out, neighbours, kept, &mut tried,
     );
     (plan, tried)
 }
@@ -549,6 +576,7 @@ fn plan_body(
     stop: &Stop,
     run_out: bool,
     neighbours: bool,
+    kept: Kept<'_>,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
     // The asked edges in first-appearance order, each with its ask and convexity.
@@ -682,11 +710,15 @@ fn plan_body(
         let mut seams = Vec::new();
         let mut rolled = Vec::new();
         let traced = if neighbours {
-            let (t, off) = trace_tried(body, &chain, a.size, a.section, tolerance, budget, stop);
+            let (t, off) = trace_tried(
+                body, &chain, a.size, a.section, tolerance, kept, budget, stop,
+            );
             *tried |= off;
             t
         } else {
-            crate::trace(body, &chain, a.size, a.section, tolerance, budget, stop)
+            trace_kept(
+                body, &chain, a.size, a.section, tolerance, kept, budget, stop,
+            )
         };
         let (traced, left) = match traced {
             Ok(mut t) => {
