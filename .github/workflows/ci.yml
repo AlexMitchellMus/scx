@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/pin # lint checks scx-difftest, which links the pin
+      - uses: ./.github/actions/pin # headers compares the derivation records with the pin's files (no build needs it, 80 QK14)
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: lint
@@ -43,11 +43,10 @@ jobs:
           - { name: surface, crates: scx-surface }
           - { name: mass, crates: scx-mass }
           - { name: ssi-record, crates: scx-ssi scx-record }
-          # Every other library and test kit, the bench crate's tests and xtask's.
+          # Every other library and test kit, and xtask's tests.
           - { name: rest, crates: --except scx-surface scx-mass scx-ssi scx-record }
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/pin # the pin check and scx-bench's tests link it
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: tests-${{ matrix.name }}
@@ -68,7 +67,6 @@ jobs:
           - { name: aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/pin # cargo loads every member's manifest, scx-difftest's too
       - run: rustup target add ${{ matrix.target }}
       - if: matrix.target == 'wasm32-wasip1'
         uses: bytecodealliance/actions/wasmtime/setup@v1
@@ -92,7 +90,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/pin
+      - uses: ./.github/actions/pin # the tests read the pin's case files (the build needs no pin, 80 QK14)
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: difftest
@@ -113,10 +111,18 @@ jobs:
       - id: has
         run: test -d crates/scx-bench && echo "yes=true" >> "$GITHUB_OUTPUT" || echo "yes=false" >> "$GITHUB_OUTPUT"
       - if: steps.has.outputs.yes == 'true'
-        uses: ./.github/actions/pin # scx-bench links the pin, as scx-difftest does
+        uses: ./.github/actions/pin # the bench crate and the recorder link the pin, their own workspaces (80 QK14)
       - if: steps.has.outputs.yes == 'true'
         uses: Swatinem/rust-cache@v2
         with:
+          # Their own workspaces, each with its own target directory.
+          workspaces: |
+            crates/scx-bench -> target
+            crates/scx-pin-record -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: steps.has.outputs.yes == 'true'
-        run: cargo check --benches -p scx-bench
+        run: cargo clippy --manifest-path crates/scx-bench/Cargo.toml --all-targets -- -D warnings
+      - if: steps.has.outputs.yes == 'true'
+        run: cargo test --manifest-path crates/scx-bench/Cargo.toml --lib # the bench crate's own tests, once in `xtask fast`
+      - if: steps.has.outputs.yes == 'true'
+        run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings

@@ -902,3 +902,168 @@ Open, in order:
   checkout. The regular build still needs the pin's source tree for it, though not the
   pin crate.
 - `berns::s` is pin source copied for the Bernstein root tests.
+
+## QK14 as built (12-02)
+
+QK14 is the last step of the slow-test work: scx-difftest builds and runs with no solidcore
+crate in its dependencies, so the gate never compiles the pin, and no build of the workspace
+needs the pin checkout at all. Only `scx-pin-record` and `scx-bench` link the pin, and both are
+now their own workspaces. The recorder builds the difftest's sources with
+`cfg(scx_pin_recorder)` and writes the records they read.
+
+The branch merges QK12b, which was not on main when QK14 was built: QK12b moved the last
+modules that called the pin, and QK14 removes what they left.
+
+**The split.**
+- `facade.rs`: scx's error fingerprint (`num_kind`, `num_text` and `Bits` for `NumError`) no
+  longer goes through the pin's error type. Each time the recorder runs,
+  `facade::check_err_encoding` checks the pin-free encoding against the pin's on every cause,
+  so a record cannot drift from it silently. The pin side (`facade::s`, the pin types' `Bits`
+  impls) builds only in the recorder.
+- `harness.rs`: the pin's end-marker constants are plain numbers, checked against the pin's
+  at compile time in the recorder (`PIN_INFINITE_PARAMETER_SQRT` was added). The live `diff!`
+  forms (every arm without `recorded`) had no callers left after QK12b and were deleted, with
+  the three runners only they called (`run_better`, `run_truth`, `run_defect_shard`).
+- `berns.rs`: the pin's `bernstein_roots` (plain `f64` code) is now `berns::pinr`, built
+  without the pin's crates from a derived copy, `tests/diff/pin_bernstein_roots.rs`. The root defects' checks
+  (`pin_defects::bern_roots`, `bern_roots_known`, `bern_roots_shapes`) and t_bern's band test
+  run it on the inputs where scx and the pin disagree; QK12b's `odes::pinf` does the same for
+  the integrator, now from `tests/diff/pin_integrator.rs` (a one-line include change in
+  odes.rs). The rest of `berns::s` is recorder-only.
+- The two oracles' sources are derived copies (decision 1). Each names its pin file and
+  commit, quotes the file's upstream record (which `cargo xtask headers` compares with the
+  pin's) and lists its changes, which are the build script's old transformations exactly:
+  the integrator without its docs, `use` lines, submodule and tests, with
+  `scx_num::fmath::powf` in its two step factors and its two error constructors renamed; the
+  Bernstein roots with their two helpers made public.
+- `build.rs`: only names the pin (`SCX_PIN_COMMIT`) and declares the recorder's cfg. It runs
+  no git and reads no pin file. The checkout's check (commit and clean tree) and the
+  krawczyk source the recorder's facade includes move to `scx-pin-record/build.rs`. It no
+  longer sets `cfg(scx_pin)` (the transitional name) or writes `pin_spatial` (no difftest
+  source read it; the bench keeps its own copy).
+- `scx-bench` and `scx-pin-record` leave the workspace (decision 4): the root manifest's
+  `exclude`, each with its own `[workspace]`, lockfile (seeded from the root's, so every
+  shared crate resolves to the same version), copies of the workspace's lints and dev
+  profile. They build by `--manifest-path crates/scx-bench/Cargo.toml` (and the recorder's);
+  the run lines in the docs, the bench and recorder comments and `pin_cache`'s re-record
+  hint say so. `cargo xtask lint` keeps them in view without building them: `rustfmt --check`
+  over their files, `layers` reads their manifests too (and now refuses a workspace member
+  that depends on a pinned crate), a new check that their lints are the workspace's entry for
+  entry (`own_workspace_lints`, with a unit test), and `headers` as before. CI's
+  `bench-compile` job, which checks the pin out, runs clippy `-D warnings` on every target of
+  both crates and the bench crate's lib tests (moved from `xtask fast`, which no longer
+  builds the pin for them). The `tests` and `xplat` jobs no longer check the pin out; `lint`
+  (the header records) and `difftest` (the tests read the pin's case files at run time:
+  t_booleans, t_fillets, t_p21, t_slice7) still do. Without a checkout `headers` counts the
+  derived files and skips the record comparison, saying so.
+- The difftest's manifest loses solidcore, solidcore-ops, solidcore-convert, solidcore-step
+  and solidcore-record. xtask's layer check now refuses a pinned crate in `scx-difftest`
+  (`PIN_FREE`), with a unit test.
+
+**Modules moved** (each test keeps its name and its inputs unless listed below):
+
+| Module | Was | Now |
+|---|---|---|
+| t_ssi_coaxial | live pin comparison | recorded (`t_ssi_coaxial_pin.txt`, 25.6 KB) |
+| t_cell_grid | live pin grid, counts and spec | recorded (`cell_grid_pin.txt`, 240 rows, 24.5 KB: the name, a hash of the field and the counts); keeps the `Polygon(5)` excuse and the determinism check |
+| t_ssi | `s` built in the test binary | `s` is recorder-only; it already read `ssi_pin.txt` |
+| t_offset | scx's point against the pin's | the offset's definition, `p + d n`, as a law (`holds!`) |
+| t_pcurve_write | the pin's `exact_pcurves`, with a lift fallback | the lift check, within the zone, on every use; plus determinism and more than 1,000 inputs |
+| t_transform | the pin's primitives under its `transform_matrix` and mirror | the moved block's corners against their images under the matrix |
+| t_line_touch, t_mesh | scx's numbers next to the pin's | scx's numbers, against their own truths |
+| t_extent `pe_values`, `pe_pair` | the pin's extent at period 0 as the NaN-period truth | scx's own period-0 extent; the period-0 answers are still compared with the pin's on their own rows |
+| t_open_corpus | in the difftest | `scx-pin-record/tests/open_corpus.rs` (it writes the corpus record) |
+| heal_count, open_count examples | in the difftest | `scx-pin-record/examples` |
+
+**Removed on purpose.** Each of these compared scx with the pin and never judged scx beyond
+the truth check that stays:
+- t_offset's pin point comparison;
+- t_line_touch's and t_mesh's pin columns (they were printed and never failed);
+- t_pcurve_write's comparison with `exact_pcurves`;
+- t_transform's pin primitives;
+- t_surface's `s` module (QK15's residue);
+- the dead `pin_defects` copies `curve_surface`, `oblique_pcurve` and `surface_jet`, with
+  their truth helpers.
+
+Not removed: the bench crate's three lib tests run in CI's `bench-compile` job instead of
+`xtask fast`.
+
+No tolerance was raised.
+
+**Measurements.** Cold target directory, no compiler cache, one machine; "before" is main at
+`fd582bdf` with the pin checkout, "after" is this branch with no pin directory beside the
+worktree (the build ran and passed without it).
+
+| Build | Before | After |
+|---|---|---|
+| `cargo clippy --workspace --all-targets -- -D warnings` | 61 s, 139 units, 5 solidcore | 16 s, 69 units, 0 solidcore |
+| `cargo xtask fast` | 1,293 s, 15 solidcore | 985 s, 0 solidcore (it runs the tests too, so most of its time is theirs) |
+| difftest test build (`cargo test -p scx-difftest --no-run`) | 285.5 s wall, 487.7 unit-s (pin 276.6) | 50.7 s wall, 220.4 unit-s (pin 0) |
+
+"solidcore" counts the `Compiling`/`Checking solidcore*` lines in the build output. The
+difftest build before was taken on main after QK12b, so the drop is QK14's alone. Without
+the checkout `cargo xtask lint` also passes (headers skip the record comparison and say so).
+
+**Decisions.**
+1. **The two pin sources the tests run as oracles are derived copies in the repository.**
+   - For: the integrator and the Bernstein roots are plain code whose answers the checks need
+     typed, on inputs found at test time (where scx disagrees); a record holds only the
+     fingerprint. As copies, the difftest builds with no pin checkout and no git, and the
+     gate's build reads nothing outside the repository. Each copy is a derived file like any
+     other port: its header names the pin file and commit, and `headers` checks the quoted
+     record against the pin's.
+   - Against: 974 lines of pin source now live in the repository, and a copy can drift from
+     its file only if the pin moves, which it does not (the pin is fixed).
+   - Adversarial check: gating the two oracles behind the recorder cfg would keep the source
+     out, but the checks run them on inputs found at test time (where scx and the pin
+     disagree), so records would hold verdicts that go stale whenever scx moves. Reading the
+     checkout at build time, as before, fails the build without it.
+2. **One cfg, `scx_pin_recorder`.** The transitional `scx_pin` (the pin linked into the test
+   binary) is gone. Every pin-side item is behind the recorder's cfg.
+   - For: there is one build with the pin and one without, so one name.
+   - Against: an item that only the live harness needed, and which no recorder reads, is now
+     dead in both builds. Such items were deleted, not gated.
+3. **The error fingerprint is built without the pin, and checked against it at record time.**
+   - For: scx's side of every comparison needs it, so the split needs it.
+   - Against: two copies of the cause table could drift. `check_err_encoding` compares them on
+     every cause each time the recorder runs, and fails the run on any difference.
+4. **The bench and the recorder are their own workspaces.** Three ways were weighed to keep
+   them out of `cargo clippy --workspace --all-targets` and `cargo xtask fast`.
+   - Chosen, out of the workspace (`exclude`, each its own `[workspace]` and lockfile). For:
+     no cargo command on the workspace can reach the pin, `--all-features` included, and no
+     build needs the checkout. Against: about 80 lines of copied lints and profile in each
+     manifest (the lints checked equal by `cargo xtask lint`; the profile is not checked); two
+     more lockfiles, which can resolve a shared external crate to another version than the
+     root's (seeded equal; `cargo update` in the root does not move them); their own
+     `target/` directories; fmt runs as plain `rustfmt`, since `cargo fmt` loads the
+     dependency graph; and the pin-side code is now type-checked only by CI's
+     `bench-compile` job and on request, so a library change that breaks a bench or the
+     recorder surfaces after the push, not in the gate (before QK14 the gate's lint covered
+     the recorder).
+   - An optional `pin` feature on both crates. Built first, and it kept the pin out of the
+     compile (`clippy --workspace` 1 m 00 s to 20.5 s cold, zero solidcore crates). Against,
+     and why it was replaced: cargo loads every member's path-dependency manifests, optional
+     ones included, so every workspace build still fails without the checkout (shown on a
+     two-crate workspace: `failed to read .../Cargo.toml`); `--all-features` would compile
+     the pin; every pinned target needs `required-features`.
+   - An xtask exclude (`--workspace --exclude ...`). Against: a plain `cargo clippy
+     --workspace`, which CI's lint job runs, still compiles the pin, and the checkout is still
+     needed. Rejected.
+   - Adversarial check: a nested workspace for both (`crates/Cargo.toml`) would share one
+     lockfile, but every other crate under `crates/` would find it as its root. A runtime
+     check of the record against the pin is in the recorder already
+     (`check_err_encoding`), so the gate loses no check of the pin's answers, only of the
+     recorder's and the bench's code.
+
+**Checks.** fmt; clippy `-D warnings` on the workspace and on both own-workspace crates (by
+manifest, with the pin); `cargo xtask lint` with and without the checkout; the recorder
+(`--all`) rerun on the merged tree, which changed only each record's driver hash and wrote
+`t_ssi_coaxial_pin.txt`; scx-pin-record nextest 15/15; scx-difftest nextest 572 passed, 1 skipped (152 s), with the re-recorded records.
+
+**Flags.**
+- `odes.rs` (QK12b's) has a one-line change: its `include!` now names the derived copy.
+- QK12b's t_ode and t_bern docs still say the build script reads the pin's source; they are
+  QK12b's files and were left as they are.
+- The difftest still reads the pin's case files at run time, so CI's difftest job keeps the
+  pin checkout. Only the build is free of it.
+- The recorder's and the bench's code is not type-checked by the gate any more (decision 4).

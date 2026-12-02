@@ -5,9 +5,9 @@
 //! stage with scx and scored as the site scores it: the stages passed before the first failure.
 //!
 //! ```text
-//! cargo run --release -p scx-bench --example acid -- [test ...]
-//! cargo run --release -p scx-bench --example acid -- --pin-input DIR
-//! cargo run --release -p scx-bench --example acid -- --pin-score DIR
+//! cargo run --release --manifest-path crates/scx-bench/Cargo.toml --example acid -- [test ...]
+//! cargo run --release --manifest-path crates/scx-bench/Cargo.toml --example acid -- --pin-input DIR
+//! cargo run --release --manifest-path crates/scx-bench/Cargo.toml --example acid -- --pin-score DIR
 //! ```
 //!
 //! `--pin-input` writes, for each test, `DIR/<test>.json`: the input the repository's own

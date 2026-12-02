@@ -42,12 +42,14 @@ members = [
     "crates/scx-weld",
     "crates/scx-testkit",
     "crates/scx-difftest",
-    "crates/scx-pin-record",
-    "crates/scx-bench",
     "xtask",
 ]
-# scx-difftest and scx-bench link the pinned solidcore and are built only when asked for
-# (`-p scx-difftest`, `-p scx-bench`).
+# The two crates that link the pinned solidcore, the recorder of its answers and the
+# benchmarks, are their own workspaces (80 QK14): no build of this one compiles, or needs, the
+# pin checkout. Build them by their manifests (`--manifest-path crates/scx-bench/Cargo.toml`);
+# their lints are copies of this workspace's (`cargo xtask lint` checks the copies).
+exclude = ["crates/scx-pin-record", "crates/scx-bench"]
+# scx-difftest is built only when asked for (`-p scx-difftest`).
 default-members = [
     "crates/scx-num",
     "crates/scx-nurbs",
@@ -156,12 +158,6 @@ opt-level = 0
 [profile.dev.package.scx-difftest]
 opt-level = 0
 
-[profile.dev.package.scx-pin-record]
-opt-level = 0
-
-[profile.dev.package.scx-bench]
-opt-level = 0
-
 # The truth references do exact big-integer arithmetic: unoptimised, their tests take
 # minutes; optimised, seconds.
 [profile.dev.package.scx-testkit]
@@ -171,11 +167,3 @@ opt-level = 3
 # in an unoptimised build; optimising changes no result.
 [profile.dev.package.scx-mass]
 opt-level = 3
-
-# The pin, built optimised in dev and test builds too: the difftest's time is in its
-# intersectors. Rust never reassociates floats, so optimising changes no result.
-[profile.dev.package.solidcore]
-opt-level = 2
-
-[profile.dev.package.solidcore-record]
-opt-level = 2

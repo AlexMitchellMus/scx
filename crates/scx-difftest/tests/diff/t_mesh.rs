@@ -1,25 +1,22 @@
 // Written for solidcorex. Apache-2.0.
 //! The mesh family's outcome difftest (research 78 ME10): every constructor recipe of T12
 //! that builds (`recipe::all`, no Boolean step) is made in scx, tessellated at a chord of 1%
-//! of `cbrt(V)`, welded and reconstructed (`scx_mesh::reconstruct`), and the same mesh is
-//! given to the pin's `reconstruct_mesh`. Each side is judged against truth, never against
-//! the other: the reconstructed body's volume is the recipe's closed form within
-//! `2 A (deviation + chord)` (A the closed-form boundary area, the deviation the side's
-//! own certificate for scx and the requested fit for the pin).
+//! of `cbrt(V)`, welded and reconstructed (`scx_mesh::reconstruct`), and judged against
+//! truth: the reconstructed body's volume is the recipe's closed form within
+//! `2 A (deviation + chord)` (A the closed-form boundary area, the deviation scx's own
+//! certificate).
 //!
 //! scx also writes the mesh as ASCII STL and reads it back (the soup bit-equal), and runs
 //! the reconstruction twice (the form, the faces' triangles, the proof's bounds and the
-//! volume equal by bits). Every check scx runs must pass. The pin's contradictions of truth
-//! are printed with the recipe, never failed: its volume test (research 78 R13) is the very
-//! thing the proof replaces, and the entry exists to count them.
+//! volume equal by bits). Every check scx runs must pass. The pin's `reconstruct_mesh` on the
+//! same mesh, judged against the same truth and printed (never failed), ran beside it until
+//! QK14: its count is not a check of scx.
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_mesh::{Fit, Proof, Weld, reconstruct, stl, weld};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
 use scx_testkit::recipe::{self, Outcome, Recipe, Shape};
-
-use solidcore_ops as ops;
 
 use crate::t_slice::{RES, mm, scx_build, scx_frame};
 
@@ -143,39 +140,6 @@ fn scx_case(r: &Recipe) -> Result<String, String> {
     Ok(format!("v {v:.6} truth {:.6} dev {dev:.3e}", t.volume))
 }
 
-/// The pin's volume of its reconstruction of the same mesh, judged as scx is at the
-/// requested fit.
-fn pin_case(r: &Recipe) -> Result<String, String> {
-    let t = r.truth.ok_or("no truth")?;
-    let (m, _) = make_mesh(r)?;
-    let fit = (1.5 * m.chord).max(1e-3);
-    let mut positions: Vec<solidcore_record::Vec3> = Vec::new();
-    let mut triangles: Vec<[u32; 3]> = Vec::new();
-    for tri in &m.soup {
-        let base = positions.len() as u32;
-        positions.extend(
-            tri.iter()
-                .map(|p| solidcore_record::Vec3::new(p.x, p.y, p.z)),
-        );
-        triangles.push([base, base + 1, base + 2]);
-    }
-    ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
-        .map_err(|e| format!("{e:?}"))?;
-    let made = ops::mesh::reconstruct_mesh(&positions, &triangles, fit)
-        .map_err(|e| format!("pin refuses: {e:?}"))?;
-    let (body, _) =
-        ops::Body::from_record(&made.body, true).map_err(|e| format!("pin record: {e:?}"))?;
-    let v = body
-        .volume(1e-8)
-        .map_err(|e| format!("pin volume: {e:?}"))?;
-    let area = t.area.ok_or("no area")?;
-    let bound = 2.0 * area * (fit + m.chord) + t.slack + 1e-9 * t.volume;
-    if (v - t.volume).abs() > bound {
-        return Err(format!("volume {v} against closed form {}", t.volume));
-    }
-    Ok(format!("{:?}", made.kind))
-}
-
 fn judged(r: &Recipe) -> bool {
     r.is_constructor()
         && matches!(r.outcome, Outcome::Built(_))
@@ -185,30 +149,19 @@ fn judged(r: &Recipe) -> bool {
 #[test]
 fn t_mesh() {
     let recipes: Vec<Recipe> = recipe::all(RES).into_iter().filter(judged).collect();
-    let outs: Vec<(Result<String, String>, Result<String, String>)> = std::thread::scope(|s| {
-        let hs: Vec<_> = recipes
-            .iter()
-            .map(|r| s.spawn(|| (scx_case(r), pin_case(r))))
-            .collect();
+    let outs: Vec<Result<String, String>> = std::thread::scope(|s| {
+        let hs: Vec<_> = recipes.iter().map(|r| s.spawn(|| scx_case(r))).collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
     let mut failures = Vec::new();
-    let (mut pin_ok, mut pin_not) = (0, 0);
-    for (r, (scx, pin)) in recipes.iter().zip(&outs) {
+    for (r, scx) in recipes.iter().zip(&outs) {
         match scx {
             Ok(s) => println!("  scx {}: {s}", r.name),
             Err(e) => failures.push(format!("{}: {e}", r.name)),
         }
-        match pin {
-            Ok(_) => pin_ok += 1,
-            Err(e) => {
-                pin_not += 1;
-                println!("  pin {}: {e}", r.name);
-            }
-        }
     }
     println!(
-        "difftest t_mesh: {} constructor recipes; scx {} pass; pin {pin_ok} within truth, {pin_not} not (printed)",
+        "difftest t_mesh: {} constructor recipes; scx {} pass",
         recipes.len(),
         recipes.len() - failures.len()
     );

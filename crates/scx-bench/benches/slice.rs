@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The step-4 slice against the pin, timed: `cargo bench -p scx-bench --bench slice`. The
+//! The step-4 slice against the pin, timed: `cargo bench --manifest-path crates/scx-bench/Cargo.toml --bench slice`. The
 //! cases are `slice_cases`'; each is a group `slice/<phase>/<recipe>` holding the
 //! functions `scx` and `pin`. Each case is a whole body operation, so far fewer samples than
 //! the per-input targets take.

@@ -31,16 +31,18 @@
 //!   `bodydiff`, `cov`.
 //! - `conflicts`: fails when a tracked file holds a merge-conflict marker line (`<<<<<<<`,
 //!   `=======` or `>>>>>>>` at the start of a line, then a space or the line's end).
-//! - `fast`: the `conflicts` check, then `cargo fmt --check` of every member, clippy with warnings denied (the default
-//!   members, then the difftest and bench crates, the benchmarks included), `layers`,
+//! - `fast`: the `conflicts` check, then `cargo fmt --check` of every member and `rustfmt
+//!   --check` of the crates outside the workspace, clippy with warnings denied (the default
+//!   members, then the difftest crate), `layers`, the lints of the crates outside the workspace,
 //!   `headers`, the tier-1 tests (each crate's test targets as `cargo test -p <crate>` selects
-//!   them, for each crate named, default every library and test kit), the bench crate's own
-//!   tests and xtask's. The tests run under `cargo nextest run`, every test of every crate in one
+//!   them, for each crate named, default every library and test kit) and xtask's. Nothing in
+//!   it compiles or needs the pin: the recorder and the bench crate, which link it, are their
+//!   own workspaces (80 QK14), built by CI's bench-compile job. The tests run under `cargo nextest run`, every test of every crate in one
 //!   pool over all cores, then the doctests under `cargo test --doc`; without nextest, they fall
 //!   back to `cargo test` with a warning.
 //! - `lint` and `tests [crate ... | --except crate ...]`: the two halves of `fast`, which CI runs
-//!   as separate jobs (`tests` shards by crate; `--except` takes the rest, with the bench crate's
-//!   tests and xtask's, so named shards and one `--except` shard together run all of `fast`).
+//!   as separate jobs (`tests` shards by crate; `--except` takes the rest, with xtask's
+//!   tests, so named shards and one `--except` shard together run all of `fast`).
 //! - `diff [--changed-since REV]`: the differential suite (`cargo nextest run -p scx-difftest`,
 //!   or `cargo test` with a warning when nextest is missing). With
 //!   `--changed-since`, the three slow tests (`SLOW_DIFF`, minutes each) run only when a file
@@ -52,7 +54,7 @@
 //!   `corpus/manifest.tsv`, checked by SHA-256 and size, under the directory `SCX_CORPUS_CACHE`
 //!   names. Never committed. Details in `xtask/src/corpus.rs`.
 //! - `bench`: build the benchmarks in the bench profile without running them (`cargo bench
-//!   -p scx-bench --no-run`); docs/02-testing.md says how to run them.
+//!   --manifest-path crates/scx-bench/Cargo.toml --no-run`, with the pin checked out); docs/02-testing.md says how to run them.
 //!
 //! - `api [--check | --snippets]`: the public API reference, `docs/api/` and the index in
 //!   `docs/11-api.md`, generated between markers from the library sources (`api.rs`).
@@ -182,7 +184,15 @@ struct Layers {
 
 /// `cargo xtask bench`: every benchmark target built in the bench profile, none run.
 fn bench(root: &Path) -> Result<String, String> {
-    cargo(root, &["bench", "-p", "scx-bench", "--no-run"])?;
+    cargo(
+        root,
+        &[
+            "bench",
+            "--manifest-path",
+            "crates/scx-bench/Cargo.toml",
+            "--no-run",
+        ],
+    )?;
     Ok("bench: built".to_string())
 }
 
@@ -197,6 +207,11 @@ const PINNED: &[&str] = &[
     "solidcore-step",
     "solidcore-ops",
 ];
+
+/// The difftest crates that build without the pin (80 QK14): they read the pin's recorded
+/// answers, and only the recorder (`scx-pin-record`) links the pinned crates. A library
+/// never depends on a pinned crate either, so their whole build graph is pin-free.
+const PIN_FREE: &[&str] = &["scx-difftest"];
 
 fn layer_roles(root: &Path) -> Result<Layers, String> {
     parse_layers(&read(&root.join("layers.txt"))?)
@@ -280,13 +295,27 @@ fn strip_comment(line: &str) -> &str {
 
 /// The `members = [...]` of the workspace manifest.
 fn workspace_members(root: &Path) -> Result<Vec<String>, String> {
-    let text = read(&root.join("Cargo.toml"))?;
-    let start = text
-        .find("\nmembers")
-        .ok_or("Cargo.toml has no workspace members")?;
+    manifest_list(&read(&root.join("Cargo.toml"))?, "members")?
+        .ok_or_else(|| "Cargo.toml has no workspace members".to_string())
+}
+
+/// The `exclude = [...]` of the workspace manifest: the crates that are their own workspaces
+/// because they link the pinned solidcore (80 QK14), so that no build of the workspace
+/// compiles or needs the pin checkout.
+fn own_workspaces(root: &Path) -> Result<Vec<String>, String> {
+    Ok(manifest_list(&read(&root.join("Cargo.toml"))?, "exclude")?.unwrap_or_default())
+}
+
+/// The list a top-level `key = [...]` of a manifest holds, or `None` without one.
+fn manifest_list(text: &str, key: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(start) = text.find(&format!("\n{key}")) else {
+        return Ok(None);
+    };
     let rest = text.get(start..).unwrap_or("");
-    let open = rest.find('[').ok_or("members has no list")?;
-    let close = rest.find(']').ok_or("members list is not closed")?;
+    let open = rest.find('[').ok_or_else(|| format!("{key} has no list"))?;
+    let close = rest
+        .find(']')
+        .ok_or_else(|| format!("{key} list is not closed"))?;
     let list = rest.get(open + 1..close).unwrap_or("");
     let members: Vec<String> = list
         .lines()
@@ -299,10 +328,60 @@ fn workspace_members(root: &Path) -> Result<Vec<String>, String> {
         .collect();
     if let Some(glob) = members.iter().find(|m| m.contains(['*', '?', '['])) {
         return Err(format!(
-            "Cargo.toml: workspace member `{glob}` is a glob; xtask reads members literally, so list each crate"
+            "Cargo.toml: workspace {key} entry `{glob}` is a glob; xtask reads the list literally, so list each crate"
         ));
     }
-    Ok(members)
+    Ok(Some(members))
+}
+
+/// The lint tables of a manifest whose header starts with `prefix` (`workspace.lints.` in the
+/// root, `lints.` in a crate), each entry as `table: line` with the prefix dropped and
+/// comments and blank lines skipped.
+fn lint_entries(text: &str, prefix: &str) -> Vec<String> {
+    let mut table: Option<String> = None;
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(h) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            table = h.strip_prefix(prefix).map(str::to_string);
+            continue;
+        }
+        if let Some(tab) = &table {
+            out.push(format!("{tab}: {line}"));
+        }
+    }
+    out
+}
+
+/// Each crate outside the workspace (`exclude`) is its own workspace and lints with copies
+/// of the workspace's lints, entry for entry.
+fn own_workspace_lints(root: &Path) -> Result<String, String> {
+    let want = lint_entries(&read(&root.join("Cargo.toml"))?, "workspace.lints.");
+    let mut bad = String::new();
+    let own = own_workspaces(root)?;
+    for dir in &own {
+        let text = read(&root.join(dir).join("Cargo.toml"))?;
+        if !text.lines().any(|l| l.trim() == "[workspace]") {
+            let _ = writeln!(bad, "{dir}/Cargo.toml has no `[workspace]` table");
+        }
+        if lint_entries(&text, "lints.") != want {
+            let _ = writeln!(
+                bad,
+                "{dir}/Cargo.toml: its `[lints.*]` are not the workspace's `[workspace.lints.*]`"
+            );
+        }
+    }
+    if bad.is_empty() {
+        Ok(format!(
+            "own workspaces: {} crates, the workspace's lints",
+            own.len()
+        ))
+    } else {
+        Err(format!("own workspaces:\n{bad}"))
+    }
 }
 
 /// A member's package name, the crate names it depends on (every dependency table) and
@@ -365,15 +444,30 @@ fn manifest_deps(manifest: &str) -> Manifest {
 fn layers(root: &Path) -> Result<String, String> {
     let layers = layer_roles(root)?;
     let mut crates = Vec::new();
-    for member in workspace_members(root)? {
-        let text = read(&root.join(&member).join("Cargo.toml"))?;
+    let mut errors = String::new();
+    let members = workspace_members(root)?;
+    for member in members.iter().chain(&own_workspaces(root)?) {
+        let text = read(&root.join(member).join("Cargo.toml"))?;
         let manifest = manifest_deps(&text);
-        if manifest.name.is_none() {
+        let Some(name) = manifest.name.as_deref() else {
             return Err(format!("{member}/Cargo.toml has no package name"));
+        };
+        // A workspace member never links the pin (80 QK14): only the crates outside the
+        // workspace do, so no build of the workspace needs the pin checkout.
+        if members.contains(member) {
+            for (dep, _) in &manifest.deps {
+                if PINNED.contains(&dep.as_str()) {
+                    let _ = writeln!(
+                        errors,
+                        "{name} may not depend on {dep} (a workspace member builds without \
+                         the pin; the crates that link it are their own workspaces, `exclude`)"
+                    );
+                }
+            }
         }
         crates.push(manifest);
     }
-    let errors = check_layers(&layers, &crates);
+    errors.push_str(&check_layers(&layers, &crates));
     if errors.is_empty() {
         Ok(format!("layers: {} crates in order", crates.len()))
     } else {
@@ -426,7 +520,7 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     _ => false,
                 }
             } else if PINNED.contains(&dep.as_str()) {
-                matches!(role, Role::Difftest | Role::Bench)
+                matches!(role, Role::Difftest | Role::Bench) && !PIN_FREE.contains(&name)
             } else if layers.external.iter().any(|e| e == dep) {
                 true
             } else if role == Role::Tool {
@@ -443,6 +537,8 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     " (a test kit is a dev-dependency of a library, difftest or bench crate only)"
                 } else if names.contains(&dep.as_str()) {
                     ""
+                } else if PINNED.contains(&dep.as_str()) && PIN_FREE.contains(&name) {
+                    " (it builds without the pin: only scx-pin-record links the pinned solidcore)"
                 } else if PINNED.contains(&dep.as_str()) {
                     " (only the difftest and bench crates may use the pinned solidcore)"
                 } else if layers.bench_external.iter().any(|e| e == dep) {
@@ -594,8 +690,8 @@ fn pin_first_paragraph(pin_file: &str) -> Option<String> {
     (!rec.is_empty()).then(|| squash(&rec.join(" ")))
 }
 
-/// The pinned checkout, `../sc-wt/scx-pin` beside the repository (the difftest crate's
-/// path dependency).
+/// The pinned checkout, `../sc-wt/scx-pin` beside the repository (the recorder's and the
+/// bench crate's path dependency).
 fn pin_dir(root: &Path) -> PathBuf {
     root.parent().unwrap_or(root).join("sc-wt").join("scx-pin")
 }
@@ -692,6 +788,9 @@ fn headers(root: &Path) -> Result<String, String> {
     }
     let mut bad = String::new();
     let mut derived = 0;
+    // Without the pin checkout (a build that never needs it, 80 QK14), the derivation records
+    // are not compared; CI's lint job checks the pin out and compares them.
+    let compare = pin_dir(root).is_dir();
     for f in &files {
         let text = read(f)?;
         let shown = f.strip_prefix(root).unwrap_or(f).display().to_string();
@@ -702,14 +801,22 @@ fn headers(root: &Path) -> Result<String, String> {
         let head = opening_comment(&text);
         if is_derived(&head) {
             derived += 1;
+            if !compare {
+                continue;
+            }
             for e in derivation_against_pin(root, &head) {
                 let _ = writeln!(bad, "{shown}: {e}");
             }
         }
     }
     if bad.is_empty() {
+        let records = if compare {
+            "records match the pin"
+        } else {
+            "no pin checkout: records not compared"
+        };
         Ok(format!(
-            "headers: {} files ({derived} derived, records match the pin)",
+            "headers: {} files ({derived} derived, {records})",
             files.len()
         ))
     } else {
@@ -975,6 +1082,28 @@ fn fast(root: &Path, crates: &[String]) -> Result<String, String> {
     tests(root, crates, true)
 }
 
+/// `rustfmt --check` over every Rust file of the crates outside the workspace: `cargo fmt`
+/// loads their dependency graph, which needs the pin checkout, and rustfmt alone does not.
+fn fmt_own_workspaces(root: &Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    for dir in own_workspaces(root)? {
+        rust_files(&root.join(dir), &mut files)?;
+    }
+    files.sort();
+    println!("xtask: rustfmt --check ({} files)", files.len());
+    let status = Command::new("rustfmt")
+        .args(["--check", "--edition", "2024"])
+        .args(&files)
+        .current_dir(root)
+        .status()
+        .map_err(|e| format!("rustfmt: {e}"))?;
+    if status.success() {
+        Ok(format!("fmt: {} files outside the workspace", files.len()))
+    } else {
+        Err("rustfmt --check failed on the crates outside the workspace".to_string())
+    }
+}
+
 /// The static checks of `fast`: conflict markers, fmt, clippy with warnings denied, layers and
 /// headers. CI runs them as a job of their own, beside the test shards.
 fn lint(root: &Path) -> Result<String, String> {
@@ -988,30 +1117,16 @@ fn lint(root: &Path) -> Result<String, String> {
         }
     }
     cargo(root, &fmt.iter().map(String::as_str).collect::<Vec<_>>())?;
+    println!("{}", fmt_own_workspaces(root)?);
     cargo(root, &["clippy", "--all-targets", "--", "-D", "warnings"])?;
-    // The difftest crate and its recorder are not default members (they link solidcore):
-    // lint them by name.
+    // The difftest crate is not a default member: lint it by name. The crates that link the
+    // pin are their own workspaces, linted by CI's bench-compile job with the pin checked out.
     cargo(
         root,
         &[
             "clippy",
             "-p",
             "scx-difftest",
-            "-p",
-            "scx-pin-record",
-            "--all-targets",
-            "--",
-            "-D",
-            "warnings",
-        ],
-    )?;
-    // The bench crate is not a default member either; `--all-targets` checks the benchmarks.
-    cargo(
-        root,
-        &[
-            "clippy",
-            "-p",
-            "scx-bench",
             "--all-targets",
             "--",
             "-D",
@@ -1019,14 +1134,15 @@ fn lint(root: &Path) -> Result<String, String> {
         ],
     )?;
     println!("{}", layers(root)?);
+    println!("{}", own_workspace_lints(root)?);
     println!("{}", headers(root)?);
     Ok("lint: passed".to_string())
 }
 
 /// The tier-1 tests of `fast`. `crates` names the crates to test (default every library and test
-/// kit); `--except a b` takes every one but those named. `extras` adds the bench crate's own tests
-/// and xtask's; `tests` (the CI shards) adds them only when `crates` is `--except ...`, so the
-/// shards together run exactly what `fast` runs.
+/// kit); `--except a b` takes every one but those named. `extras` adds xtask's tests; `tests`
+/// (the CI shards) adds them only when `crates` is `--except ...`, so the shards together run
+/// exactly what `fast` runs.
 fn tests(root: &Path, crates: &[String], extras: bool) -> Result<String, String> {
     let all = || -> Result<Vec<String>, String> {
         Ok(layer_roles(root)?
@@ -1114,7 +1230,7 @@ struct Build {
     targets: Vec<&'static str>,
 }
 
-/// The tests of `libs` (and, with `extras`, the bench crate's lib tests and xtask's) under
+/// The tests of `libs` (and, with `extras`, xtask's) under
 /// `cargo nextest`. The crates are split into builds by [`feature_lines`], so each crate keeps the
 /// features `cargo test -p <crate>` gives it and nothing is rebuilt; each build's test binaries
 /// are listed (which builds them), the lists are merged, and one `cargo nextest run
@@ -1150,12 +1266,6 @@ fn tests_nextest(root: &Path, libs: &[String], extras: bool) -> Result<(), Strin
                 targets: vec!["--tests"],
             }),
         }
-        // The bench crate's own lib tests only, as before; its `tests/` target links the slice
-        // cases and is not part of the fast tier.
-        builds.push(Build {
-            packages: vec!["scx-bench".to_string()],
-            targets: vec!["--lib"],
-        });
     }
     let cargo_bin = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut merged: Option<json::Value> = None;
@@ -1289,11 +1399,6 @@ fn tests_cargo(root: &Path, libs: &[String], extras: bool) -> Result<(), String>
     let mut jobs = long;
     jobs.extend(short);
     if extras {
-        jobs.push(
-            ["test", "-p", "scx-bench", "--lib"]
-                .map(String::from)
-                .to_vec(),
-        );
         jobs.push(["test", "-p", "xtask"].map(String::from).to_vec());
     }
     cargo_parallel(root, jobs)
@@ -1302,6 +1407,29 @@ fn tests_cargo(root: &Path, libs: &[String], extras: bool) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_workspaces_and_their_lints_read_from_the_manifests() {
+        let root = "[workspace]\nmembers = [\n    \"a\", # one\n    \"b\",\n]\nexclude = [\"c\"]\n\
+                    [workspace.lints.rust]\nx = \"warn\" # why\n\n[workspace.lints.clippy]\ny = \"deny\"\n\
+                    [profile.dev]\nopt-level = 2\n";
+        assert_eq!(
+            manifest_list(root, "members").unwrap(),
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(
+            manifest_list(root, "exclude").unwrap(),
+            Some(vec!["c".to_string()])
+        );
+        assert_eq!(manifest_list("[workspace]\n", "exclude").unwrap(), None);
+        let want = lint_entries(root, "workspace.lints.");
+        assert_eq!(want, ["rust: x = \"warn\"", "clippy: y = \"deny\""]);
+        let copy = "[package]\nname = \"c\"\n[workspace]\n# copied\n[lints.rust]\nx = \"warn\"\n\
+                    [lints.clippy]\ny = \"deny\"\n";
+        assert_eq!(lint_entries(copy, "lints."), want);
+        let drifted = copy.replace("deny", "warn");
+        assert_ne!(lint_entries(&drifted, "lints."), want);
+    }
 
     #[test]
     fn diff_skips_the_slow_tests_by_name_under_either_runner() {
@@ -1409,6 +1537,23 @@ mod tests {
             ("t", &[]),
         ]);
         assert_eq!(check_layers(&l, &ok), "");
+    }
+
+    #[test]
+    fn the_difftest_crate_builds_without_the_pin() {
+        let l = parse_layers("[difftest]\nscx-difftest\nscx-pin-record\n[external]\n").unwrap();
+        let ok = crates(&[
+            ("scx-difftest", &[]),
+            ("scx-pin-record", &["dev:solidcore", "dev:solidcore-ops"]),
+        ]);
+        assert_eq!(check_layers(&l, &ok), "");
+        for dep in ["solidcore", "dev:solidcore-record", "dev:solidcore-step"] {
+            let bad = crates(&[("scx-difftest", &[dep]), ("scx-pin-record", &[])]);
+            assert!(
+                check_layers(&l, &bad).contains("only scx-pin-record links"),
+                "{dep}"
+            );
+        }
     }
 
     #[test]
