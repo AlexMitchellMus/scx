@@ -6732,3 +6732,59 @@ Branch `sd2` (on main 4b428a14). Scope: interval enclosure of a long NURBS curve
 Every case of every corpus, as its own process with mass properties on (case-cost, one case per pinned core): fillets 4173.3 G → 4063.9 G (0.974), booleans 7340.0 G → 6134.2 G (0.836), blend_replay 191.3 G → 189.8 G (0.993). No case's verdict changed. The worst rise is 1.02x (booleans report-fillet-g2-corner-of-bar-running-into-cylinder-outside 15.97 → 16.29 G and 4879-cut-through-thickened-spline-revolve 41.01 → 41.75 G; neither runs SD2 code hot, so this is codegen). Every scx-nurbs and scx-curve test binary, one thread, without the new tests: 147.224 G → 147.275 G (+0.03%, noise); each small test is within 1%.
 
 Open: 17167's remaining curve work is `hull::piece` blossoms and was not re-profiled. Why `Net::transposed` is called so often in the crease fillet (about 13% of that case) was not looked at.
+
+## PF32 as built (12-02)
+
+Builder PF32, branch `pf32`. Task: the rim-round cost that PF21 measured for #23496 (e2) grows about n^2.3 over a rim's edges. At 1704 edges, `leave::candidates` was 34% and the general intersector's implicit forms were 21%. The pin's fix for #23496 is a box prune of the pairs it tests; this is the same shape for scx's closed-form runs.
+
+**What was built (scx-blend; one helper in scx-brep).**
+- **A face's edges, listed once (`closed::Rims`).** Each closed-form run read its support face's boundary-edge candidates afresh, and so did each of its chords. A rim of n edges rounds every one on the same cap, so that was n lists of n edges, each with an implicit form built per candidate. Now `plan_body` keeps one `Rims` for the body. It lists each face's candidates once (`leave::candidates_of`, lazily, under a `OnceLock` per face) and shares them across all the chains planned on it. Each run passes over its own edge in the shared list. `trace`, `trace_across_seams` and `trace_past` make their own `Rims`, so their signatures are unchanged.
+- **A box tree over the surfaces across (`Rim::near`).** On a face of more than `FEW_EDGES` (16) edges, the surfaces across get a `BoxTree<Extent3d>`, each surface boxed over its padded uv box (the same `se` that `crossings` passes to `intersect_curve`). A rail is cut only with the surfaces whose box comes within `FAR_ZONES` (16) zones of the rail's box over its reach. `intersect_curve` returns only hits inside the surface over `se`, so a surface boxed farther away than that has no hit, and dropping it changes nothing. A surface without a box (no uv box, or a box that cannot be enclosed) is always cut. If the rail has no box, or any face across has no box, every edge is cut. Below 16 edges the tree costs more than it saves (the `leave` tests rose 1.5% with it on every face), so a face of few edges cuts every one, unboxed, in face order as before.
+- **Implicit forms made where they are read.** `leave::Across::Form(Implicit)` became `Across::Analytic(&Surface)`, and `leave()` builds the forms of the candidates it reads by sign. The closed-form runs never read a form, so the shared list no longer builds n of them per run.
+- **Dedupe only where it can repeat.** `candidates_of` looks for an edge already listed only when the face uses that edge twice (two fins on it). That removes the n^2 scan of the list.
+- **`Draft::edit_face` trims the shared head and tail.** Before it sorts the old and new fin keys to find the uses removed and added, it drops the run the two lists share at each end. That gives the same removed and added uses in the same order, and an edit of a few uses of a face of many sorts only those few. This was the next n log n to n^2 term in the profile once the candidates were shared (each round's insert edits the cap face).
+
+**No result changed.**
+- The scaling series is a regular n-gon prism with its top rim rounded 0.3: n = 200, 400, 852 and 1704. Faces, class (Solid) and volume are bit-identical, main against the branch. At 1704 that is 3410 faces, V = 3.14146426150093379e5, and the closed form 3.14146418018074823e5.
+- Fillets difftest: every outcome row is identical to main's, w included. No corpus face has more than 16 edges, so the box tree never prunes there. Before the 16-edge cutoff, w fell in 141 rows and rose in none, with the same outcomes.
+- Departures, all on faces of more than 16 edges:
+  - fewer budget charges (one per candidate cut);
+  - an intersect error on a surface out of reach is no longer reached;
+  - a corrupt analytic frame across the face is refused as `Procedural` when `leave()` reads it, not when the list is made.
+
+**Cost (`instructions:u`, one pinned core, `RAYON_NUM_THREADS=1`).**
+
+Scaling series, release, the whole test process including the prism's build, main (old base) against the branch:
+
+| n | main | branch | ratio |
+|---|---|---|---|
+| 200 | 513,760,649 | 239,701,015 | 0.47 |
+| 400 | 1,697,470,760 | 512,646,919 | 0.30 |
+| 852 | 7,506,255,172 | 1,281,221,856 | 0.17 |
+| 1704 | 34,438,502,590 | 3,260,845,697 | 0.095 |
+
+Growth goes from about n^2.2 to about n^1.3. At 1704 the wall time goes from 1.97 s to 0.20 s. The profile at 1704 is now flat. Its largest terms are face accuracy (4%), the prism's own build, `corner::classify`, the inserts' rails, `vanishes_at` and the draft's fin keys.
+
+The same tree, main `50534a9b3` against the branch tip, test profile:
+
+| what | main | branch | change |
+|---|---|---|---|
+| fillets difftest (`fillets_corpus_progress`) | 3,424,097,699,093 | 3,424,164,923,045 | +0.002% (noise) |
+| scx-blend tests, 62 binaries | 4,479,664,055,610 | 4,477,620,408,610 | −0.046% |
+| scx-brep tests, 19 binaries | 25,793,571,407 | 25,781,279,547 | −0.048% |
+| `pf21_e2_long_rim` (#23496's 426-gon) | 6,086,767,898 | 4,468,331,779 | −26.6% |
+
+No other test binary moved by more than 0.3%, except three others that fell: `setback` −0.66%, `full_round` −0.39%, and `heal` −0.91% from the draft's trim. The fillets outcome table is byte-identical, w included.
+
+**Checks.**
+- fmt;
+- clippy `-p scx-blend -p scx-brep --all-targets -D warnings`;
+- nextest scx-blend and scx-brep (575 passed, 7 skipped);
+- difftest `t_fillets` (rc 0, outcomes as main);
+- xtask lint: clean for the branch's files. On main at `50534a9b3` it reports the layers rule for `scx-bench` and `scx-pin-record` depending on `cad-values` (from PM1-7), which this branch does not touch.
+
+No Sampled code, no Owed, no tolerance raised. No pin function was ported, so the ledger is unchanged.
+
+**Open.**
+1. The remaining growth of about n^1.3 is outside the leave path: face accuracy, corner classification, the inserts and the draft's fin keys over a cap of n uses.
+2. `FEW_EDGES` and `FAR_ZONES` were set from the `leave` tests and the scaling series. The boxes are already over the padded `se`, so the margin is slack: a smaller `FAR_ZONES` would prune a little more, and a larger one only less.

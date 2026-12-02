@@ -372,6 +372,20 @@ impl Draft {
             face.cells = FaceCells::seeded(&old, face);
         }
         let mut now = fin_keys(face);
+        // The uses both lists share at their starts and ends are fins kept as they are:
+        // dropping them from both leaves the same uses removed and added, in the same
+        // order, and an edit of a few uses of a face of many sorts only those.
+        let head = was.iter().zip(&now).take_while(|(a, b)| a == b).count();
+        let tail = was
+            .iter()
+            .skip(head)
+            .rev()
+            .zip(now.iter().skip(head).rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        was.truncate(was.len().saturating_sub(tail));
+        now.truncate(now.len().saturating_sub(tail));
+        let (mut was, mut now) = (was.split_off(head), now.split_off(head));
         was.sort_unstable();
         now.sort_unstable();
         let (mut i, mut j) = (0, 0);
