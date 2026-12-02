@@ -1,4 +1,4 @@
-# pin 03e16c9ee766de5b9b1ced845e5149d62ff493b8 driver 254b094018d60e14
+# pin 03e16c9ee766de5b9b1ced845e5149d62ff493b8 driver e2e9ded1fc9b0497
 all-intersect-3-cubes 0a65e72ab1203708 2 volume ok 4000000000000000 area ok 4024000000000000
 all-subtract-2-cubes bfc89f7044e953e5 2 volume ok 4000000000000000 area ok 4024000000000000
 all-union-3-cubes b03dd52c69cdb4bc 2 volume ok 4030000000000000 area ok 4044000000000000
@@ -6,7 +6,7 @@ all-union-chain-3-spheres 026e10b6e13ca9a6 2 volume ok 4027b15e4370452c area ok 
 all-union-chain-5-boxes 7f484c799df43661 2 volume ok 4016000000000000 area ok 4038000000000000
 blend-box-edge-solid d588035c9b6d51f1 1 volume ok 407d76a7a2955384
 boolean-union-3-spheres-folded c041ccae968d8a03 2 volume ok 4027b15e4370452c area ok 403f6a7a3a5cae7e
-collars-20408-records 4fad3b051c6c5caf 3 volume-lost ok 40253cb6eee28f20 solids ok 3ff0000000000000 inputs-changed ok 0000000000000000
+collars-20408-records 07f154f92be0dfb6 3 volume-lost ok 40253cb6eee28f20 solids ok 3ff0000000000000 inputs-changed ok 0000000000000000
 imprint-crossing-boxes c11b7a65df897dc2 3 volume ok 4020000000000000 area ok 4038000000000000 faces ok 4020000000000000
 imprint-resting-box-faces 08c83c8cc64c2ba9 3 volume ok 4010000000000000 area ok 4030000000000000 faces ok 401c000000000000
 planar-discs-subtract 74af6e9fa5e4424c 1 area ok 3ffe9c8fac5999bc

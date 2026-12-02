@@ -1067,3 +1067,61 @@ manifest, with the pin); `cargo xtask lint` with and without the checkout; the r
 - The difftest still reads the pin's case files at run time, so CI's difftest job keeps the
   pin checkout. Only the build is free of it.
 - The recorder's and the bench's code is not type-checked by the gate any more (decision 4).
+
+## QK17 as built (12-02)
+
+**Goal.** A fresh clone of the scx repository, with no solidcore checkout anywhere, builds and
+passes every test of the main workspace. QK14 removed the build-time dependency; what was left
+were the tests' run-time reads of the pin's input files.
+
+**Every reach found** (grep of `sc-wt`, `scx-pin`, `kernel_cases`, `include_str`/`include_bytes`,
+`build.rs`, xtask, `.github`):
+- `t_booleans.rs` (`corpus()`), `t_fillets.rs` (`corpus()`), `t_p21.rs` (`fixtures()`): real
+  run-time reads in the main workspace. Now read the copy.
+- `t_slice7.rs` (the `.smb` files): inside `pin_call!`, which runs only in the recorder, but its
+  text is the record's key. The path is now a helper call, so the key changed and the one
+  record was re-recorded.
+- `xtask`: `pin`, `bodydiff`, `cov` and `movecheck` are pin tools and stay. `headers`
+  compares the derivation records with the pin only when the checkout exists. `fast` and `lint`
+  never call `pin()` (only `headers`, which skips cleanly without the pin), so they need no change.
+- CI: the pin action served the lint job (derivation compare) and the difftest job (case files).
+  Both dropped it. `bench-compile` keeps it (the bench crate and the recorder link the pin) and
+  now also runs `cargo xtask headers` (the derivation compare moved there) and
+  `cargo xtask sync-pin-cases --check`. Jobs with the pin action after QK17: bench-compile only.
+- Outside the main workspace (own workspaces, they link the pin): `scx-pin-record`'s `build.rs`,
+  `tests/open_corpus.rs`, `tests/tree.rs`, `examples/open_count.rs`, `examples/heal_count.rs`
+  (these read the whole `kernel_cases`, not the copied subset), and `scx-bench`'s `build.rs`,
+  `Cargo.toml` and `examples/step7_work.rs`. Unchanged.
+- No other `include_str!`/`include_bytes!` reaches the pin.
+
+**What was copied** (25,860,074 bytes, 1,237 files; the whole 38 MB `kernel_cases` is not).
+Only what a test reads: the case files holding a `boolean` or `union_all` call (read by
+`t_booleans`, which walks all 19 areas) or, directly in `fillets/`, a blend call (`t_fillets`),
+and the `.bodies.json.gz` each names; no renders, manifest or READMEs. Per area, bytes: threads
+8.65M, ladder 7.63M, booleans 4.10M, fillets 3.38M, sweeps 1.05M, crashes 0.43M, the
+other eight 0.25M together. Also the 5 STEP fixtures `t_p21` reads (Discord-origin file left
+out, 0.23 MB) and the 2 `.smb` bodies of the recorder's `t_slice7` call (0.17 MB). Layout under
+`crates/scx-difftest/tests/data/pin-cases/`: `kernel_cases/<area>/...` (the pin's relative
+paths), `step-fixtures/`, `ops-data/`, and `NOTICE`.
+
+**Licence.** The files are solidcore kernel test data. solidcore/LICENSE is Apache-2.0 and the
+repository root offers MIT OR Apache-2.0; LICENSE-BRAND names only the look crate, the icons
+and the branding assets, and no directory of the copy has a licence of its own. `NOTICE` names
+the source, the pin commit and the licence. Provenance: none of the copied case files is named
+`issue_*`; the one group the owner may want out is `kernel_cases/ladder/` (82 cases from the
+SolidCraft rig's generated ladder), kept in its own directory and named in the `NOTICE` for
+one-step removal (delete it and take "ladder" out of `AREAS` in `t_booleans.rs`).
+
+**One shared place.** `tests/diff/pin_cases.rs` (`dir`, `kernel_cases`, `step_fixtures`,
+`ops_data`) is the only path to the data. The difftest and the recorder (which builds the same
+`tests/diff/main.rs`) read the same copy, so a record and its inputs cannot differ. A pin move
+changes this directory (and `PIN` in `build.rs` and xtask), nothing else.
+
+**Pin-move step: `cargo xtask sync-pin-cases [--check]` (chosen) against a recorder example.**
+For: it needs no solidcore build (the recorder compiles the whole pin), xtask already has the
+pin checks (`pin_rev`) and a JSON reader, and CI can run `--check` cheaply. Against: xtask gains
+the knowledge of which cases the tests use (a copy of the tests' rules: `boolean`/`union_all`
+anywhere, blend calls in `fillets/` top level); a test that starts reading more would need this
+list widened, and `--check` plus the tests failing on a missing file catch that.
+
+**Proof.** A fresh clone of the branch in a directory with no `sc-wt` beside it: see the hand-back for the counts.
