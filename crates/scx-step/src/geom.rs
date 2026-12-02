@@ -780,6 +780,21 @@ mod tests {
                             assert!(off <= acc, "{at}: net {off} off the torus kept");
                         }
                     }
+                    // a tube too short to fix its circle is proved as the sphere it lies on
+                    (Surface::Sphere(sp), Some(dev)) => {
+                        assert!(dev.mm() <= acc && arc < 1.0, "{at}: deviation {dev:?}");
+                        let d = written.domain();
+                        for (a, b) in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)] {
+                            let uv = [
+                                d.min().x + a * (d.max().x - d.min().x),
+                                d.min().y + b * (d.max().y - d.min().y),
+                            ];
+                            let p = written.point(uv, [Approach::Below; 2]).unwrap();
+                            let q = Point3::new(p[0], p[1], p[2]) - sp.frame().origin();
+                            let off = (q.length() - sp.radius().mm()).abs();
+                            assert!(off <= acc, "{at}: net {off} off the sphere");
+                        }
+                    }
                     (Surface::Nurbs(n), None) => {
                         assert_eq!(**n, written, "{at}: the net as written");
                     }
