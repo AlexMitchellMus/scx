@@ -13,6 +13,7 @@ mod nurbs;
 mod pair;
 mod rails;
 mod section;
+mod space;
 mod spiral;
 mod two_rails;
 mod warp;
@@ -27,5 +28,6 @@ pub use pair::{
 };
 pub use rails::{MAX_RAILS, loft_rails, loft_rails_to_point};
 pub use section::Section;
+pub use space::{CurveSection, loft_rails_space};
 pub use spiral::{Spiral, loft_spirals};
 pub use two_rails::{RailSheet, sweep_two_rails};

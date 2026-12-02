@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use scx_curve::CurveError;
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_nurbs::NurbsError;
@@ -181,6 +182,22 @@ pub enum LoftRefusal {
     },
     /// A two-rail sweep's profile ends where it starts.
     ProfileClosed,
+    /// A section of a loft through curves ends where it starts: it takes open curves.
+    SectionClosed {
+        /// Which section.
+        section: usize,
+    },
+    /// A section of a loft through curves lies on the one before it.
+    SectionsTogether {
+        /// The later section.
+        section: usize,
+    },
+    /// A rail's parameters at the sections of a loft with a section in space do not run one
+    /// way: it turns back between sections.
+    RailTurnsBack {
+        /// Which rail.
+        rail: usize,
+    },
     /// A two-rail sweep's profile does not start on one rail's start and end on the other's.
     ProfileOffRails,
     /// A two-rail sweep's rails start the opposite ways.
@@ -214,6 +231,8 @@ pub enum LoftDefect {
     Certificate(SurfaceError),
     /// The matched sections came out with different counts of segments.
     Matching,
+    /// A rail point could not be inverted onto a section in space.
+    Inversion(CurveError),
 }
 
 /// Why no loft was made.
@@ -288,6 +307,9 @@ impl LoftError {
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
             Self::Refused(LoftRefusal::SpiralFit { .. }) => "loft_spiral_fit",
             Self::Refused(LoftRefusal::ProfileClosed) => "birail_profile_closed",
+            Self::Refused(LoftRefusal::SectionClosed { .. }) => "loft_section_closed",
+            Self::Refused(LoftRefusal::SectionsTogether { .. }) => "loft_sections_together",
+            Self::Refused(LoftRefusal::RailTurnsBack { .. }) => "loft_rail_turns_back",
             Self::Refused(LoftRefusal::ProfileOffRails) => "birail_profile_off_rails",
             Self::Refused(LoftRefusal::RailsOpposite) => "birail_rails_opposite",
             Self::Refused(LoftRefusal::ChordShrinks { .. }) => "birail_chord_shrinks",
@@ -302,6 +324,7 @@ impl LoftError {
             Self::Defect(LoftDefect::Fit(_)) => "loft_parameters",
             Self::Defect(LoftDefect::Certificate(_)) => "loft_certificate",
             Self::Defect(LoftDefect::Matching) => "loft_matching",
+            Self::Defect(LoftDefect::Inversion(_)) => "loft_inversion",
         }
     }
 }
@@ -411,6 +434,19 @@ impl fmt::Display for LoftError {
                 f,
                 "the walls of a loft to a point meet at the apex where the crossing check cannot decide them"
             ),
+            Self::Refused(LoftRefusal::SectionClosed { section }) => write!(
+                f,
+                "section {section} is closed: a loft through curves takes open ones"
+            ),
+            Self::Refused(LoftRefusal::SectionsTogether { section }) => write!(
+                f,
+                "section {section} lies on section {}",
+                section.saturating_sub(1)
+            ),
+            Self::Refused(LoftRefusal::RailTurnsBack { rail }) => write!(
+                f,
+                "rail {rail} turns back between sections: it has to run on from one section to the next"
+            ),
             Self::Refused(LoftRefusal::ProfileClosed) => {
                 write!(
                     f,
@@ -445,6 +481,9 @@ impl fmt::Display for LoftError {
             Self::Defect(LoftDefect::Skin(e)) => write!(f, "skinning the loft: {e}"),
             Self::Defect(LoftDefect::Fit(e)) => write!(f, "the loft's parameters: {e}"),
             Self::Defect(LoftDefect::Certificate(e)) => write!(f, "the loft's certificate: {e}"),
+            Self::Defect(LoftDefect::Inversion(e)) => {
+                write!(f, "a rail point's nearest point on a section: {e}")
+            }
             Self::Defect(LoftDefect::Matching) => {
                 write!(f, "the matched sections have different segment counts")
             }
@@ -463,6 +502,7 @@ impl core::error::Error for LoftError {
             Self::Defect(LoftDefect::Skin(e)) => Some(e),
             Self::Defect(LoftDefect::Fit(e)) => Some(e),
             Self::Defect(LoftDefect::Certificate(e)) => Some(e),
+            Self::Defect(LoftDefect::Inversion(e)) => Some(e),
             Self::Refused(_) | Self::Unbounded { .. } | Self::Defect(LoftDefect::Matching) => None,
         }
     }
