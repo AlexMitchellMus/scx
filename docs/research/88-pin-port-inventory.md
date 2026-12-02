@@ -1640,6 +1640,123 @@ found). The duplicate row `MovedTrimPair::bound_before` named a pin function tha
 longer exists and is removed; `projected_residual::cross`, whose clone target is gone, is
 re-stated Open.
 
+## PT41b as built (12-02)
+
+Builder PT41b, branch `pt41b`: Open 2 of 88 PT41 as built (item 5), `sweep_helix` with the
+axis out of the profile's plane. `AxisOutOfPlane` is removed.
+
+**Built.** One screw, not a second sweep. `scx_make::screw` takes the axis as an argument,
+`ScrewAxis { origin, direction }`. `ScrewAxis::of(plane)` is the old meridian placement,
+and every existing caller passes it.
+
+- **The axis is the plane's y through its origin.** This is the old path, unchanged.
+- **The axis lies in the plane.** The region is moved rigidly into the meridian frame. Its
+  faults and walls are mapped back to the caller's segments.
+- **The axis is out of the plane.** The same `Plan` and `Build` run with the profile across
+  the helix. The walls are the same `scx_surface::Sweep` of each segment placed in space,
+  under the same `scx_surface::Screw`. The caps are the profile's plane carried by the
+  motion to each end. A line within the resolution of parallel to the axis sweeps its
+  cylinder; that cylinder's radius is the mean of the line's ends.
+
+The pin does the same in one place: `helix::helix_profile` checks the profile, and
+`sweep::screw::screw_sweep_with` sweeps profile curves in any plane. The checks on a tilted
+profile are as follows.
+
+- **The motion crosses the plane one way.** This is exact. The velocity across the plane,
+  `t(p) . n = (p - o) . (n x k) + lambda (k . n)`, is affine in the plane. Its range is
+  therefore read from each segment's reach along its gradient (`reach_along`, the general
+  form of `reach`). It must keep one sign, more than the resolution from zero. Otherwise
+  the profile is refused `Along`. The sign decides which way the generators run and which
+  way the caps face.
+- **The sampled checks.** The pin reads 8 points a segment; this port reads 32. The checks
+  are:
+  - clearance from the axis (`Axis`);
+  - the span round the axis, which must be under half a turn (`Around`, new);
+  - the extent along the axis once each point is carried back to the first point's
+    half-plane, `h - lambda theta` (the pin's `along`), against the pitch. Coils that
+    could meet are refused `Coils`: total + span >= 2 pi and extent >= |pitch| - resolution.
+
+  The faces report `basis: Some(Sampled { owed: HelixTilt })`. **`Owed::HelixTilt` is new,
+  record tag 30.**
+- **A radial law across the helix is refused `LawAcross` (new).** The pin refuses it too
+  ("not within one half-plane of the axis").
+- **A zero axis direction is refused `AxisLine` (new).**
+
+**Pin functions.**
+- pin `kernel helix::sweep_helix` -> `scx_features::sweep_helix`, then `scx_make::screw`
+  (whole).
+- pin `kernel helix::helix_profile` -> `scx_make::screw::screw`'s `across` (partial). The lean is
+  exact; span, clearance and coils are Sampled. The pin's eight samples a segment become
+  32. Left: certified bounds.
+- pin `sweep::screw::axial_radius` -> the `axial` test in `scx_make::screw` (whole).
+- pin `sweep::screw::sweep` -> `scx_make::screw` (partial). Left: the entry that takes a
+  list of any 3-D curves has no scx caller.
+
+The kernel crate (`helix.rs`) is outside `pin_fn_ledger.tsv`. The two `sweep/screw.rs`
+rows are mapped under rule `PT41b`.
+
+**Decisions.**
+1. *One `screw`, the axis as an argument.* This is one signature for one operation.
+   - For: the brief, and the pin, whose screw takes any plane. The meridian case is now
+     one placement among many.
+   - Against: every caller changes, 12 call sites.
+   - Adversarial: "a second entry would keep the old signature." That gives two
+     signatures for one operation, which 04 rules out.
+2. *An in-plane axis is moved into the meridian frame, not swept as tilted.*
+   - For: the old exact checks (radius, height) apply.
+   - Against: a remap of segment indices back to the caller's order, `turned_loops`, for
+     loops that `Region::new` reversed. It moved here from `scx_features::helix`, which
+     held the in-plane code before. The shifted-axis coil test exercises it.
+   - Adversarial: "the tilted path would handle it." It would: there `t . n` is the signed
+     distance from the axis. But its checks are Sampled, while the meridian path's are
+     exact and owe nothing. An in-plane axis keeps the exact path.
+3. *Sampled, not certified, for span, clearance and coils.*
+   - For: parity first. The pin samples, and the lean (the one check the motion's
+     direction rests on) is exact.
+   - Against: a thin profile feature between samples could pass the clearance check.
+   - Adversarial: "32 samples beats the pin's 8, so call it certified." No. Owed is the
+     honest label until the bounds are proved.
+4. *A law is refused across the helix.*
+   - For: the pin refuses it.
+   - Against: `scx_surface::Screw`'s law translates every point along one turning radial
+     direction. That is well defined for a tilted profile, so scx could build it.
+   - Adversarial: "build it, the surface is exact." No truth test exists for that case,
+     and nothing in the pin or the app asks for it. It stays a named refusal.
+
+**Truth tests** (`scx-features/tests/helix.rs`). Pappus for a screw is
+`V = Theta * A * |t(c) . n|` at the centroid `c`. Each case checks the volume to 1e-3,
+and the body passes `scx_check::check` at Import (a clean `Solid`) and
+`scx_check::contract`.
+- A disc across the axis: `48 pi = turns * pitch * A`.
+- A disc and a square on a plane leaning 45 degrees: `Theta A (20 sin a - lambda cos a)`.
+- A square beside the axis on the plane x = 5: `Theta A 11`, with exactly two cylinder
+  walls of radius `sqrt(125)` and `sqrt(169)`.
+- Two whole turns of a square on a plane leaning 60 degrees: each corner and the same
+  corner risen `2 * pitch` along the axis are body vertices, within approx. This is the
+  closed-form pitch.
+- Refusals by cause: `along` (the plane leans so that `t . n` vanishes at the disc's
+  centre), `coils`, `around` (the axis through the profile), `law_across`.
+
+The old `AxisOutOfPlane` assertion is now `around`: an axis across the plane and through
+the disc.
+
+**Counts.** These are `instructions:u` for the existing screw test binaries on main and on
+this branch, one test at a time, twice each (the runs agree).
+
+| binary | main | pt41b |
+|---|---|---|
+| `scx-make` `screw` | 72,565.4 M | 72,565.2 M |
+| `scx-make` `screw_boolean` | 33,630.0 M | 33,629.9 M |
+
+The meridian path is unchanged; the axis comparison costs nothing measurable.
+
+**Open.**
+1. `HelixTilt`:
+   - certified bounds for the clearance, span and along-extent over each segment;
+   - a proof that the profile's image in the first point's half-plane does not overlap
+     itself (each helix meets the profile once). Neither the pin nor this port checks it.
+2. A radial law across the helix (`LawAcross`), if a caller ever needs it.
+
 ## PT27 as built (12-02)
 
 Builder PT27, branch `pt27`. Rows PT27 (the lip) and PT41 (the small app helpers), ported to

@@ -778,7 +778,10 @@ fn m6_thread() -> R<Brep> {
         law: vec![],
         walls: Walls::Pieces,
     };
-    made(screw(&region, &f, &motion, &doc), "thread")
+    made(
+        screw(&region, &f, scx_make::ScrewAxis::of(&f), &motion, &doc),
+        "thread",
+    )
 }
 
 fn acid3() -> Vec<Stage> {

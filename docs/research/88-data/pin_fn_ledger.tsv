@@ -25045,7 +25045,7 @@ solidcore::sweep::screw::bspline_of	solidcore	sweep/screw.rs	342	13	make	unmappe
 solidcore::sweep::screw::profile_step_failed	solidcore	sweep/screw.rs	357	5	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
 solidcore::sweep::screw::nurbs_of	solidcore	sweep/screw.rs	363	24	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
 solidcore::sweep::screw::path_curve	solidcore	sweep/screw.rs	390	17	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
-solidcore::sweep::screw::axial_radius	solidcore	sweep/screw.rs	411	27	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
+solidcore::sweep::screw::axial_radius	solidcore	sweep/screw.rs	411	27	make	ported	scx_make::screw::screw	JUDGED	PT41b	a profile line within the resolution of parallel to the axis sweeps its cylinder (mean radius), in the meridian plane and across it
 solidcore::sweep::screw::with_face_env	solidcore	sweep/screw.rs	441	16	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
 solidcore::sweep::screw::cylinder_piece	solidcore	sweep/screw.rs	463	74	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
 solidcore::sweep::screw::screw_wall	solidcore	sweep/screw.rs	546	39	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
@@ -25058,7 +25058,7 @@ solidcore::sweep::screw::screw_sweep_radial	solidcore	sweep/screw.rs	724	14	make
 solidcore::sweep::screw::screw_sweep_radial_body	solidcore	sweep/screw.rs	744	22	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
 solidcore::sweep::screw::screw_sweep_with	solidcore	sweep/screw.rs	790	15	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
 solidcore::sweep::screw::screw_sweep_with_body	solidcore	sweep/screw.rs	812	37	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
-solidcore::sweep::screw::sweep	solidcore	sweep/screw.rs	852	190	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
+solidcore::sweep::screw::sweep	solidcore	sweep/screw.rs	852	190	make	partial	scx_make::screw::screw	JUDGED	PT41b	a plane region in any plane about any axis (exact lean, Sampled HelixTilt checks); a radial law needs the meridian half-plane (LawAcross), as here. Left: the curve-list entry (any 3-D profile curves) has no scx caller
 solidcore::sweep::screw::solid	solidcore	sweep/screw.rs	1045	11	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::procedural::screw::Screw; this fn not found there
 solidcore::sweep::section_blend::EndOrder::conditions	solidcore	sweep/section_blend.rs	135	8	make	ported	scx_make::blend::EndOrder::conditions	JUDGED	R8	owner and name match
 solidcore::sweep::section_blend::invalid	solidcore	sweep/section_blend.rs	145	3	make	replaced	direct call of `invalid_input` (forwarder: no logic of its own)	JUDGED	R5	
