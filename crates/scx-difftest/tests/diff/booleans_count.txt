@@ -186,7 +186,7 @@ ladder/02-booleans/024-wall-halves-merged-into-a-flange#6 built truth+pin pin=bu
 ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin pin=built
 ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin pin=built
 ladder/04-spline-profiles/010-part-bezier-window#6 built sampled owed=NurbsEdgeFoot pin=built
-ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported ssi_pair pin=built
+ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported nurbs pin=built
 ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6 unsupported ssi_pair pin=built
 ladder/05-holes-and-taps/001-simple-through#6 built truth+pin pin=built
 ladder/05-holes-and-taps/002-simple-blind-flat#6 built truth+pin pin=built

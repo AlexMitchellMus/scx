@@ -737,6 +737,69 @@ fn plane_pair(
     }
 }
 
+/// Whether the turn at `corner` is a side-face turn (row `BL64a`, the pin's
+/// `FilletXSideFace`): two cylinder rounds off one plane support whose rails beside the
+/// sharp edge leave their side faces (a plane and a plane or a cylinder) apart, beyond four
+/// tolerances and the runs' bound. Read at the route, off the plan's traces; the solve
+/// (`corner::side_turn`) checks the same ends again.
+pub(crate) fn side_face_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let v = corner.vertex();
+    let ([a, b], [s]) = (corner.blended(), corner.others()) else {
+        return false;
+    };
+    let (Some(at), Some(sharp)) = (body.vertex(v).map(scx_brep::Vertex::point), body.edge(*s))
+    else {
+        return false;
+    };
+    let beside: Vec<_> = sharp.fins().map(|f| f.face).collect();
+    let mut bound = 0.0_f64;
+    let mut ends = Vec::with_capacity(2);
+    let mut shared = Vec::with_capacity(2);
+    for e in [*a, *b] {
+        let Some(run) = run_of(plan, e) else {
+            return false;
+        };
+        if !matches!(run.exact(), Some(ExactRound::Cylinder(_))) {
+            return false;
+        }
+        bound = bound.max(run.bound());
+        let Some(j) = run.faces().iter().position(|f| beside.contains(f)) else {
+            return false;
+        };
+        let (Some(&side), Some(&other)) = (run.faces().get(j), run.faces().get(1 - j)) else {
+            return false;
+        };
+        let curved = body
+            .face(side)
+            .is_none_or(|f| !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)));
+        if curved {
+            return false;
+        }
+        let (Some(support), Some(t)) = (run.blend().supports().get(j), run.rails().get(j).copied())
+        else {
+            return false;
+        };
+        shared.push(other);
+        let foot = |t: f64| support.surface().point(support.rail().point(t));
+        let [p0, p1] = [foot(t[0]), foot(t[1])];
+        ends.push(if (p0 - at).length() <= (p1 - at).length() {
+            p0
+        } else {
+            p1
+        });
+    }
+    let tol = body.resolution().approx().mm();
+    let reach = 4.0 * tol + bound;
+    let ([fa, fb], [pa, pb]) = (shared.as_slice(), ends.as_slice()) else {
+        return false;
+    };
+    fa == fb
+        && body
+            .face(*fa)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        && (*pa - *pb).length() > reach
+}
+
 /// Whether the turn at `corner` is [`plane_mitre`]'s (row `BL54d`): a cylinder and a torus
 /// round of one radius whose spines lie in one plane off a shared plane support, crossing
 /// there, and whose two rails beside the sharp edge leave their supports at one point on

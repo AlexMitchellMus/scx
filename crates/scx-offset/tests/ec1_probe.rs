@@ -257,7 +257,9 @@ fn equal_bore_cross(offset: f64) -> Result<Brep, String> {
 fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_refused_by_name() {
     let want = 8000.0 - 2.0 * PI * 9.0 * 20.0 + 16.0 * 27.0 / 3.0;
     refused(&equal_bore_cross(1e-5), "Unresolved");
-    refused(&equal_bore_cross(1e-3), "Loops");
+    // At 1e-3 a section piece's chart band on a bore spans half a period or more: the pcurve
+    // fitter's limit, a typed refusal (`BO40a`), no longer `Defect(Loops)`.
+    refused(&equal_bore_cross(1e-3), "Unsupported(Pcurve");
     // exactly crossing, and a miss far inside the tolerance, both build
     truth(&equal_bore_cross(0.0), want, 1e-9);
     truth(&equal_bore_cross(1e-7), want, 1e-9);
