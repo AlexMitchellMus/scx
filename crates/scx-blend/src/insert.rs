@@ -264,6 +264,17 @@ pub enum InsertError {
         /// The two blended edges.
         edges: [EdgeId; 2],
     },
+    /// The pin's Mixed corner of rounds at `vertex` (row `PT15f`, pin #22151): a convex and
+    /// a concave blend leave the vertex along one tangent on a common plane face that
+    /// narrows to zero width there, with a straight tangent seam between their other faces.
+    /// The corner they need is not built, so neither round is made; it is refused before
+    /// either pass traces.
+    MixedRounds {
+        /// The vertex.
+        vertex: VertexId,
+        /// The two blended edges.
+        edges: [EdgeId; 2],
+    },
     /// A swept turn was asked ([`TurnChoice::Swept`](crate::TurnChoice::Swept)) at the turn
     /// at `vertex`, where it is not built: row `PT8b`, or refused where the side edge leaves
     /// the ball no room ([`SweptRefusal::NoRoom`](crate::SweptRefusal::NoRoom)).
@@ -293,9 +304,8 @@ pub enum InsertError {
     /// A wrap (row `BL32`) whose link vertex's seam leaves the convex chain's section plane
     /// there (row `PT67f`): the concave round's other boundary at the vertex, which the wrap's
     /// rib is cut against, curves out of the plane the rib lies in, so the rib's ends meet no
-    /// rail's end. The box less a cylinder's opening corners (`box_diff_cyl`) are such: the
-    /// round's seam on the end wall is a circle about the cylinder's axis. The pin rounds
-    /// those corners with its three-edge mixed corner patch, not a wrap.
+    /// rail's end. Where every Mixed corner is the pin's concave N x N corner the blend is
+    /// one pass instead ([`CornerRoute::ConcaveNxN`]); this is the rest.
     WrapSeam {
         /// The link vertex.
         vertex: VertexId,
@@ -481,6 +491,7 @@ impl InsertError {
             | Self::LoopSense { .. }
             | Self::Corner { .. }
             | Self::RailsCross { .. }
+            | Self::MixedRounds { .. }
             | Self::Crowded { .. }
             | Self::SplitApex { .. }
             | Self::ViaSetback { .. }
@@ -524,6 +535,7 @@ impl InsertError {
             Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
             Self::RailsCross { .. } => "blend_rails_cross",
+            Self::MixedRounds { .. } => "blend_mixed_rounds",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::Crowded { .. } => "blend_crowded",
             Self::SplitApex { .. } => "blend_split_apex",
@@ -622,6 +634,15 @@ impl fmt::Display for InsertError {
                 "the blends of {a:?} and {b:?} leave {vertex:?} along one tangent, one convex \
                  and one concave: their rails cross before the corner, which is not built \
                  (research 80, BL35j)"
+            ),
+            Self::MixedRounds {
+                vertex,
+                edges: [a, b],
+            } => write!(
+                f,
+                "the convex and concave rounds of {a:?} and {b:?} run into each other at \
+                 {vertex:?}, where their common face narrows to zero width: the corner they \
+                 need there is not built, so neither round is made (row PT15f)"
             ),
             Self::TurnRefused { vertex, why } => write!(f, "at {vertex:?}: {why}"),
             Self::Crowded { vertex } => write!(
@@ -786,7 +807,9 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// - By name, with its row ([`InsertError::row`]): [`InsertError::Overflow`],
 ///   [`InsertError::Unrolled`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
 ///   [`InsertError::Crowded`], a wrap's link whose seam leaves its section plane
-///   ([`InsertError::WrapSeam`], row `PT67f`), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
+///   ([`InsertError::WrapSeam`], row `PT67f`) unless every Mixed corner is the pin's concave
+///   N x N corner, blended in one pass (row `PT67g'a`) and built by its corner
+///   ([`CornerRoute::ConcaveNxN`], rows `PT67g'b1`, `PT67g'b2`), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
 ///   [`GeomError::RibNeedsGeneral`] or [`GeomError::RibTrace`]. A pass with a round ending
 ///   on two end faces (row `BL14h`) that cannot finish answers [`InsertError::EndFaces`],
 ///   the pass's own refusal its cause. A corner
@@ -1077,6 +1100,52 @@ fn past_end_face(plan: &Plan, e: &InsertError) -> bool {
     }
 }
 
+/// Whether `e` is the crease's refusal of a round off its face whose links are not lines
+/// between planes, on a plan of one convex chain (row `BL63c`).
+fn off_not_line(plan: &Plan, e: &InsertError) -> bool {
+    // the trim takes one convex chain only (the chains are the asks', not the trace's, so
+    // the plan past the face has the same ones): any other plan declines before it is made
+    let [one] = plan.chains() else {
+        return false;
+    };
+    one.bend() == Bend::Convex
+        && matches!(
+            e,
+            InsertError::Unrolled {
+                why: RollWhy::NotLine { .. },
+                ..
+            }
+        )
+        && plan
+            .overflows()
+            .iter()
+            .any(|o| matches!(o, Overflow::Off { .. }))
+}
+
+/// Row `BL63c`: the chain traced past its face ([`crate::plan::plan_past`]) and cut at the
+/// creases on sampled sections ([`crate::crease_trim`]); `None` where the plan or the trim
+/// does not take it.
+fn trimmed(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
+    let past = match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop) {
+        Ok(p) => p,
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+            return Err(InsertError::Plan(e));
+        }
+        Err(_) => return Ok(None),
+    };
+    let Some(made) = crate::crease_trim::crease_trim(body, &past, budget, cx)? else {
+        return Ok(None);
+    };
+    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+    Ok(Some(made))
+}
+
 /// Row `BL63b`: a plan with a rail whose crossing does not settle
 /// ([`Overflow::Unsettled`]: a double root, as across a tangent seam or cusp) is planned again
 /// with the leaves read across the seams' fences ([`crate::plan_across_seams`]), and that plan
@@ -1210,33 +1279,45 @@ fn blend_once(
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
     {
-        let (out, changes, made, fills) =
-            match once(body, &plan, asks, &routes, opts, &mut budget, cx) {
-                // row BL23: a rail leaving past its planar end face whose roll or crease is
-                // refused runs out at the end face instead (row BL35's end); a blend the roll
-                // builds keeps its route
-                Err(e) if past_end_face(&plan, &e) => {
-                    let plan = crate::plan::plan_run_out(
-                        body,
-                        asks,
-                        tolerance,
-                        choice.kept(),
-                        &mut budget,
-                        cx.stop,
-                    )
-                    .map_err(InsertError::Plan)?;
-                    choice.note(&plan);
-                    let routes = route(body, &plan, asks, opts);
-                    if routes
-                        .iter()
-                        .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
-                    {
-                        return Err(e);
-                    }
-                    once(body, &plan, asks, &routes, opts, &mut budget, cx)?
+        let tried = match once(body, &plan, asks, &routes, opts, &mut budget, cx) {
+            // row BL23: a rail leaving past its planar end face whose roll or crease is
+            // refused runs out at the end face instead (row BL35's end); a blend the roll
+            // builds keeps its route
+            Err(e) if past_end_face(&plan, &e) => {
+                let plan = crate::plan::plan_run_out(
+                    body,
+                    asks,
+                    tolerance,
+                    choice.kept(),
+                    &mut budget,
+                    cx.stop,
+                )
+                .map_err(InsertError::Plan)?;
+                choice.note(&plan);
+                let routes = route(body, &plan, asks, opts);
+                if routes
+                    .iter()
+                    .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
+                {
+                    Err(e)
+                } else {
+                    once(body, &plan, asks, &routes, opts, &mut budget, cx)
                 }
-                made => made?,
-            };
+            }
+            made => made,
+        };
+        let (out, changes, made, fills) = match tried {
+            // row BL63c: a round off its face from the start whose links are not lines
+            // between planes is traced past its face and cut at the creases on sampled
+            // sections; a plan the trim does not take keeps the refusal
+            Err(e) if off_not_line(&plan, &e) => {
+                match trimmed(body, asks, tolerance, &mut budget, cx)? {
+                    Some(made) => made,
+                    None => return Err(e),
+                }
+            }
+            made => made?,
+        };
         return Ok(Blended {
             done: {
                 let report = reported(&out, budget.used());
@@ -1245,6 +1326,26 @@ fn blend_once(
             made,
             fills,
         });
+    }
+    // the pin's Mixed corner of rounds (row PT15f, pin #22151) is refused before either
+    // pass traces, as the pin refuses it before it builds either round
+    for corner in plan.corners() {
+        let at = corner.vertex();
+        if routes
+            .iter()
+            .any(|(v, r)| *v == at && *r == CornerRoute::Built(CornerEvent::Mixed))
+            && let Some(edges) = corner::mixed_rounds(
+                body,
+                &plan,
+                asks,
+                corner,
+                tolerance.mm(),
+                &mut budget,
+                cx.stop,
+            )?
+        {
+            return Err(InsertError::MixedRounds { vertex: at, edges });
+        }
     }
     // a mixed corner (row BL11): the concave rounds first, then the convex ones on that
     // body, so each pass's corners are of one convexity; the edges kept their ids
@@ -1265,7 +1366,20 @@ fn blend_once(
         if !found.is_empty() {
             // row PT67f: a link the wrap's rib cannot take is refused before the pass is drawn
             if let Some(vertex) = off_section(&at, &part, &found, tolerance.mm()) {
-                return Err(InsertError::WrapSeam { vertex });
+                // the pin blends every round in one pass, each such corner its concave
+                // N x N corner (row PT67g'a); a Mixed corner of another kind stays refused
+                let routes =
+                    one_pass(&plan, asks, &routes).ok_or(InsertError::WrapSeam { vertex })?;
+                let (out, changes, made, fills) =
+                    once(body, &plan, asks, &routes, opts, &mut budget, cx)?;
+                return Ok(Blended {
+                    done: {
+                        let report = reported(&out, budget.used());
+                        Done::new(out, changes, report)
+                    },
+                    made,
+                    fills,
+                });
             }
             for &(ask, arc, asked) in &found {
                 if let Some(a) = part.get_mut(ask) {
@@ -1435,6 +1549,26 @@ fn off_section(
     None
 }
 
+/// `routes` with each Mixed corner of `plan` routed as the pin's concave N x N corner
+/// ([`CornerRoute::ConcaveNxN`]), for one pass of every round; `None` where a Mixed corner is
+/// not one.
+fn one_pass(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+) -> Option<Vec<(VertexId, CornerRoute)>> {
+    plan.corners()
+        .iter()
+        .zip(routes)
+        .map(|(c, (v, r))| match r {
+            CornerRoute::Built(CornerEvent::Mixed) => {
+                corner::concave_nxn(plan, asks, c).then_some((*v, CornerRoute::ConcaveNxN))
+            }
+            r => Some((*v, r.clone())),
+        })
+        .collect()
+}
+
 /// Each planned corner's route ([`classify`]).
 fn route(
     body: &Brep,
@@ -1500,7 +1634,7 @@ fn once(
         .any(|(_, r)| matches!(r, CornerRoute::Unsupported { .. }))
         && let Some(made) = crate::rollover::concave(body, plan, asks, budget, cx)?
     {
-        crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
         return Ok(made);
     }
     refuse_corners(body, plan, asks, opts, routes)?;
@@ -1523,7 +1657,7 @@ fn once(
         let rolls = rolls(body, plan, asks, budget, cx)?;
         if rolls.is_none() {
             let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
-            crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
             return Ok(made);
         }
         rolled = rolls;
@@ -1552,7 +1686,7 @@ fn once(
                 _ => e,
             }
         })?;
-    crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)
 }
 
@@ -1678,17 +1812,41 @@ fn once_routed(
             )
             .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
-        refuse_ends(plan, routes, &fills, chain, &got)?;
+        refuse_ends(
+            plan,
+            routes,
+            &fills,
+            &crowded_ends(body, plan, routes),
+            chain,
+            &got,
+        )?;
         all.push(got);
         blends_of.push(blends);
     }
     // corners after every chain's rails (04, BL8c Q3): each solved from all its rounds
     let tol = tolerance.mm();
     let mut bound = 0.0_f64;
-    for c in plan.chains() {
+    for (c, faces) in plan.chains().iter().zip(&all) {
         if let Some(trace) = c.trace() {
             for run in trace.runs() {
-                bound = bound.max(run.bound());
+                // over the rails as built (row TB16): a run-out's rail trimmed short of its
+                // trace leaves out the spans past its end
+                let mut over: Option<[[f64; 2]; 2]> = None;
+                for f in faces.iter().filter(|f| f.edge() == run.edge()) {
+                    let [a, b] = f
+                        .rails()
+                        .each_ref()
+                        .map(|r| [r.over().min(), r.over().max()]);
+                    over = Some(match over {
+                        None => [a, b],
+                        Some([x, y]) => [
+                            [x[0].min(a[0]), x[1].max(a[1])],
+                            [y[0].min(b[0]), y[1].max(b[1])],
+                        ],
+                    });
+                }
+                let used = over.map_or_else(|| run.bound(), |o| run.bound_over(o));
+                bound = bound.max(used);
             }
         }
     }
@@ -1748,6 +1906,15 @@ fn once_routed(
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
+            // the pin's concave N x N corner (rows PT67g'b1, PT67g'b2): one tangent Coons face
+            CornerRoute::ConcaveNxN => {
+                budget.charge(1)?;
+                let solved =
+                    crate::mixed::concave_nxn::corner(body, plan, &mut all, *v, tolerance, res)
+                        .map_err(solve)?;
+                extra.extend(solved.faces);
+                points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
+            }
             _ => {}
         }
     }
@@ -1799,6 +1966,7 @@ fn once_routed(
             _ => {}
         }
     }
+    let crowded = crowded_ends(body, plan, routes);
     let mut draft = body.edit();
     let mut made = Vec::new();
     let mut filled = Vec::with_capacity(setbacks.len());
@@ -1817,6 +1985,7 @@ fn once_routed(
         rings: Vec::new(),
         handed: Vec::new(),
         past: Vec::new(),
+        crowded,
         stop: cx.stop,
     };
     ins.whole_spokes()?;
@@ -1878,8 +2047,8 @@ fn refuse_corners(
             return Err(InsertError::TooLarge { edge, fits });
         }
         match route {
-            // a 3x2 mixed corner is built (row PT11e)
-            CornerRoute::Built(_) | CornerRoute::ThreeTwo { .. } => {}
+            // a 3x2 mixed corner (row PT11e) and the concave N x N corner (rows PT67g'b1, PT67g'b2) are built
+            CornerRoute::Built(_) | CornerRoute::ThreeTwo { .. } | CornerRoute::ConcaveNxN => {}
             CornerRoute::TurnRefused(why) => {
                 return Err(InsertError::TurnRefused {
                     vertex: *vertex,
@@ -1977,6 +2146,37 @@ fn apart_fit(
     (fits > body.resolution().approx().mm()).then_some((edge, fits))
 }
 
+/// A crowded run-out end (row `PT15g`, [`crate::runout::end_shape`]): its vertex, the end
+/// face `F`, the support `S_o` whose rail runs out past the vertex, and the face `G` across
+/// from `F` there.
+#[derive(Debug, Clone, Copy)]
+struct Crowded {
+    vertex: VertexId,
+    end_face: FaceId,
+    ran_out: FaceId,
+    across: FaceId,
+}
+
+/// Each run-out end at a crowded vertex of four edges ([`Crowded`]).
+fn crowded_ends(body: &Brep, plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> Vec<Crowded> {
+    let mut out = Vec::new();
+    for (c, (v, route)) in plan.corners().iter().zip(routes) {
+        let (CornerRoute::Built(CornerEvent::End(EndKind::RunsOut)), [e]) = (route, c.blended())
+        else {
+            continue;
+        };
+        if let Some((f, Some([ran_out, across]))) = crate::runout::end_shape(body, plan, *v, *e) {
+            out.push(Crowded {
+                vertex: *v,
+                end_face: f,
+                ran_out,
+                across,
+            });
+        }
+    }
+    out
+}
+
 /// Refuses a face end left to the corner step where no corner solve takes it (an unsettled
 /// overflow's run is the overflow's; an end face that does not cut both rails needs a cap),
 /// and a cut at a vertex of more than three edges.
@@ -1984,6 +2184,7 @@ fn refuse_ends(
     plan: &Plan,
     routes: &[(VertexId, CornerRoute)],
     fills: &[(VertexId, SetbackFill)],
+    crowded: &[Crowded],
     chain: usize,
     got: &[BlendFace],
 ) -> Result<(), InsertError> {
@@ -1999,7 +2200,11 @@ fn refuse_ends(
                     // (row BL65): the leave there is the corner's
                     let mixed = matches!(
                         route(*vertex),
-                        Some(CornerRoute::RailsCross { .. } | CornerRoute::ThreeTwo { .. })
+                        Some(
+                            CornerRoute::RailsCross { .. }
+                                | CornerRoute::ThreeTwo { .. }
+                                | CornerRoute::ConcaveNxN
+                        )
                     );
                     if let Some(&o) = unsettled
                         && !mixed
@@ -2010,6 +2215,7 @@ fn refuse_ends(
                         Some(
                             CornerRoute::RailsCross { .. }
                             | CornerRoute::ThreeTwo { .. }
+                            | CornerRoute::ConcaveNxN
                             | CornerRoute::Built(
                                 CornerEvent::Turn(TurnKind::Mitre | TurnKind::Swept)
                                 | CornerEvent::Ball
@@ -2044,7 +2250,9 @@ fn refuse_ends(
                     // BL12, crate::cliff), any number
                     let cliff = plan.corner(*vertex).map(crate::Corner::kind)
                         == Some(CornerKind::Join(JoinKind::Cliff));
-                    if !cliff && plan.corner(*vertex).map_or(0, |c| c.others().len()) != 2 {
+                    let crowd = crowded.iter().any(|c| c.vertex == *vertex);
+                    if !cliff && !crowd && plan.corner(*vertex).map_or(0, |c| c.others().len()) != 2
+                    {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
@@ -2097,6 +2305,20 @@ fn spoke_piece(s: &crate::Spoke) -> usize {
 /// the cut beyond the end face's edge and its pcurve on that face's surface.
 type SpokeEnd = (VertexId, FaceId, crate::Spoke, EdgeId, Curve2);
 
+/// A side edge continued past its corner to a rail's end ([`Insert::extend_past`], row
+/// `TB16`): the new edge from the kept `vertex`, its pcurves on the rail's support and on
+/// the end face across.
+struct Extension {
+    edge: EdgeId,
+    vertex: VertexId,
+    over: Extent1d,
+    support: (FaceId, Curve2),
+    across: (FaceId, Curve2),
+    /// The rail's vertex lies on both faces of the side edge (row `PT11h`): whichever face
+    /// takes a rib there closes its gap with the edge, the other alone.
+    both: bool,
+}
+
 /// A vertex made at an old vertex's corner, and the supports of the rails that end at it.
 struct NewVertex {
     at: VertexId,
@@ -2145,6 +2367,8 @@ struct Insert<'a> {
     /// Each end face whose rib was cut past the face, on its continued surface (row
     /// `PT10c`).
     past: Vec<FaceId>,
+    /// Each crowded run-out end (row `PT15g`, [`crowded_ends`]).
+    crowded: Vec<Crowded>,
     stop: &'a Stop,
 }
 
@@ -2344,7 +2568,9 @@ impl Insert<'_> {
             }
             ribs.push(chain_ribs);
         }
-        // the other edges at the corners, back to the rails' ends, once each
+        // the other edges at the corners, back to the rails' ends, once each; a bounded side
+        // edge a rail ran past is continued to it instead (row TB16)
+        let mut extended: Vec<Extension> = Vec::new();
         let is_capped = |v: VertexId| capped.iter().any(|c: &(VertexId, _, _, _)| c.0 == v);
         for &v in &corners {
             if is_capped(v) {
@@ -2356,8 +2582,19 @@ impl Insert<'_> {
             }
             let others = self.plan.corner(v).map(|c| c.others().to_vec());
             let shared = past.iter().find(|p| p.0 == v).map(|p| p.1);
+            // a crowded end's edges on the face across from the end face keep ending at the
+            // vertex; the run-out rail's support meets the end face from it (row PT15g)
+            let crowd = self.crowded.iter().find(|c| c.vertex == v).copied();
             for x in others.unwrap_or_default() {
                 if self.rolls.removes(x) || spokes.iter().any(|s| s.2.0.edge == x) {
+                    continue;
+                }
+                if let Some(c) = crowd
+                    && self
+                        .draft
+                        .edge(x)
+                        .is_some_and(|g| g.fins().any(|f| f.face == c.across))
+                {
                     continue;
                 }
                 if let Some(shared) = shared
@@ -2365,7 +2602,18 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                self.reend(x, v, v, budget)?;
+                match self.reend(x, v, v, budget) {
+                    Err(e @ InsertError::Trim { .. }) => {
+                        extended.push(self.extend_past(x, v, budget)?.ok_or(e)?);
+                    }
+                    done => done?,
+                }
+            }
+            if let Some(c) = crowd {
+                extended.push(
+                    self.extend_crowded(v, c.ran_out, c.end_face, budget)?
+                        .ok_or(InsertError::Rib { vertex: v })?,
+                );
             }
         }
         for (x, w, v) in self.rolls.reends() {
@@ -2389,7 +2637,34 @@ impl Insert<'_> {
         // two cuts of one closed round by one cliff (row SE1g) meet at the running rail's
         // vertex and fill one gap together
         let mut paired: Vec<(FaceId, Vec<OnFace>)> = Vec::new();
+        let mut taken: Vec<(EdgeId, FaceId)> = Vec::new();
         for (face, id, on_face, over) in cuts {
+            // a cut beside a continued side edge closes its face's gap with it (row TB16)
+            let rib_ends = self.draft.edge(id).map(scx_brep::Edge::ends);
+            let meets = |x: &&Extension| {
+                let ends = self.draft.edge(x.edge).map(scx_brep::Edge::ends);
+                matches!((rib_ends, ends), (Some(r), Some(e)) if e.iter().any(|v| r.contains(v)))
+            };
+            let with: Vec<OnFace> = extended
+                .iter()
+                .filter(meets)
+                .filter_map(|x| {
+                    if x.across.0 == face {
+                        Some((x.edge, x.across.1.clone(), x.over))
+                    } else if x.both && x.support.0 == face {
+                        Some((x.edge, x.support.1.clone(), x.over))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            taken.extend(with.iter().map(|w| (w.0, face)));
+            if !with.is_empty() {
+                let mut pieces = vec![(id, on_face, over)];
+                pieces.extend(with);
+                self.close_gap_with(face, &pieces)?;
+                continue;
+            }
             if let Err(e) = self.close_gap(face, id, on_face.clone(), over) {
                 if !matches!(e, InsertError::Loop { .. }) {
                     return Err(e);
@@ -2402,6 +2677,15 @@ impl Insert<'_> {
         }
         for (face, pieces) in paired {
             self.close_gap_with(face, &pieces)?;
+        }
+        // and on the rail's support, between the side edge's end and the rail's
+        for x in &extended {
+            let (face, on) = if x.both && taken.contains(&(x.edge, x.support.0)) {
+                &x.across
+            } else {
+                &x.support
+            };
+            self.close_gap_with(*face, &[(x.edge, on.clone(), x.over)])?;
         }
         // each cap on its rib and spokes, the spokes put in their faces' gaps
         let mut cap_edges = Vec::new();
@@ -2519,6 +2803,7 @@ impl Insert<'_> {
         }
         touched.extend(cap_faces);
         touched.extend(spoke_faces);
+        touched.extend(extended.iter().flat_map(|x| [x.support.0, x.across.0]));
         touched.sort_unstable();
         touched.dedup();
         let mut new_edges: Vec<EdgeId> = rails
@@ -2534,6 +2819,7 @@ impl Insert<'_> {
         new_edges.extend(spoke_edges);
         new_edges.extend(contact_edges);
         new_edges.extend(fill_edges);
+        new_edges.extend(extended.iter().map(|x| x.edge));
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
         self.rings(&corners, &mut touched, &mut new_edges, budget)?;
         touched.retain(|f| !self.gone.contains(f));
@@ -2544,7 +2830,8 @@ impl Insert<'_> {
             self.draft.remove_edge(f.edge());
         }
         for v in corners {
-            if !is_capped(v) {
+            // a continued side edge keeps its corner, between it and its continuation
+            if !is_capped(v) && !extended.iter().any(|x| x.vertex == v) {
                 self.draft.remove_vertex(v);
             }
         }
@@ -3925,6 +4212,304 @@ impl Insert<'_> {
             });
         }
         Ok(())
+    }
+
+    /// The side edge `x` at corner `v` continued past `v` to the rail's end beyond it (row
+    /// `TB16`; the pin's `OnExtendEdge`, `fillet_corner/topology/nx1_end.rs`, its curve the
+    /// intersection of the side face and the extended end face,
+    /// `fillet_geom/p5.rs` `calc_edge_on_extended_edge_with_surfaces`). Where a rail ran past
+    /// a bounded (NURBS) side edge's end at `v` onto the end face's surface beyond it
+    /// (`runout::crossing`), `x` keeps ending at `v` and a new edge from `v` to the rail's
+    /// vertex runs where the support and the end face's surface meet, marched as a rib is
+    /// and Sampled with the rib's owed proof ([`Owed::RibTrace`]). `None` (nothing done)
+    /// where no new vertex at `v` lies off `x`'s end on one of its faces, or the march
+    /// finds no edge.
+    fn extend_past(
+        &mut self,
+        x: EdgeId,
+        v: VertexId,
+        budget: &mut Budget,
+    ) -> Result<Option<Extension>, InsertError> {
+        let Some(edge) = self.draft.edge(x) else {
+            return Ok(None);
+        };
+        let geom = edge.geometry().clone();
+        let EdgeShape::Curve { curve, interval } = &geom.shape else {
+            return Ok(None);
+        };
+        if !matches!(curve, Curve::Nurbs(_)) {
+            return Ok(None);
+        }
+        let end = match geom.ends {
+            [a, b] if a == v && b != v => interval.min(),
+            [a, b] if b == v && a != v => interval.max(),
+            _ => return Ok(None),
+        };
+        let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        on.sort_unstable();
+        on.dedup();
+        let [fa, fb] = on[..] else {
+            return Ok(None);
+        };
+        let Some(at) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
+            return Ok(None);
+        };
+        // the rail vertices past `x`'s end at `v`: on a face of `x`, its foot on `x` the
+        // vertex end, off the curve past the reach; one on both faces is a rail's end where
+        // `x` runs on to the round (row `PT11h`)
+        let mut found = Vec::new();
+        for n in self.verts.iter().filter(|n| n.at == v) {
+            let (support, both) = match (n.faces.contains(&fa), n.faces.contains(&fb)) {
+                (true, both) => (fa, both),
+                (false, true) => (fb, false),
+                _ => continue,
+            };
+            let foot = match curve.invert_within(n.point, Some(interval), budget, self.stop) {
+                Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f,
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => continue,
+            };
+            if foot.at != end || foot.distance <= self.reach {
+                continue;
+            }
+            let across = if support == fa { fb } else { fa };
+            found.push((n.id, n.point, support, across, both));
+        }
+        let surface = |b: &Draft, f: FaceId| b.face(f).map(|x| x.record().surface.clone());
+        // `x` itself continued, to the vertex it runs on to
+        for &(id, to, support, across, both) in &found {
+            let (Some(ss), Some(fs)) = (
+                surface(&*self.draft, support),
+                surface(&*self.draft, across),
+            ) else {
+                continue;
+            };
+            if let Some((edge, [on_support, on_across], over)) =
+                self.continued(x, v, id, curve, interval, end, to, [&ss, &fs], budget)?
+            {
+                return Ok(Some(Extension {
+                    edge,
+                    vertex: v,
+                    over,
+                    support: (support, on_support),
+                    across: (across, on_across),
+                    both,
+                }));
+            }
+        }
+        // else where the support and the end face's surface meet, marched, to the one
+        // vertex on the support only
+        let mut single = found.iter().filter(|c| !c.4);
+        let (Some(&(id, to, support, across, _)), None) = (single.next(), single.next()) else {
+            return Ok(None);
+        };
+        self.continuation(
+            (v, at),
+            (id, to),
+            [support, across],
+            Origin::Edge(x),
+            budget,
+        )
+    }
+
+    /// Row `PT15g`: at a crowded run-out end `v` ([`crate::runout::end_shape`]), the new edge
+    /// from `v` to the run-out rail's vertex on `support`, where `support` and the end face
+    /// `across`'s surface continued past its face meet (the pin's cliff overflow continues
+    /// the end face's surface there). `None` where no one new vertex at `v` lies on
+    /// `support` off `v`, or the march finds no edge.
+    fn extend_crowded(
+        &mut self,
+        v: VertexId,
+        support: FaceId,
+        across: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<Extension>, InsertError> {
+        let Some(at) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
+            return Ok(None);
+        };
+        let mut found = None;
+        for n in self.verts.iter().filter(|n| n.at == v) {
+            if !n.faces.contains(&support) || (n.point - at).length() <= self.reach {
+                continue;
+            }
+            if found.replace((n.id, n.point)).is_some() {
+                return Ok(None);
+            }
+        }
+        let Some(to) = found else {
+            return Ok(None);
+        };
+        self.continuation((v, at), to, [support, across], Origin::Vertex(v), budget)
+    }
+
+    /// The marched edge from the kept vertex `v` (at `at`) to the rail's vertex `id` (at
+    /// `to`) where `support` and `across`'s surface meet ([`Insert::extend_past`],
+    /// [`Insert::extend_crowded`]), Sampled with the rib's owed proof.
+    fn continuation(
+        &mut self,
+        (v, at): (VertexId, Point3),
+        (id, to): (VertexId, Point3),
+        [support, across]: [FaceId; 2],
+        origin: Origin,
+        budget: &mut Budget,
+    ) -> Result<Option<Extension>, InsertError> {
+        let surface = |f: FaceId| self.draft.face(f).map(|x| x.record().surface.clone());
+        let (Some(ss), Some(fs)) = (surface(support), surface(across)) else {
+            return Ok(None);
+        };
+        let bounded = |s: &Surface| match s {
+            Surface::Nurbs(n) => Some(n.domain()),
+            _ => None,
+        };
+        let dom = [bounded(&ss), bounded(&fs)];
+        let mut ends = [(at, [Point2::new(0.0, 0.0); 2]); 2];
+        for (e, q) in ends.iter_mut().zip([at, to]) {
+            e.0 = q;
+            for (k, s) in [&ss, &fs].into_iter().enumerate() {
+                let foot = match s.invert(
+                    q,
+                    None,
+                    dom.get(k).copied().flatten().as_ref(),
+                    budget,
+                    self.stop,
+                ) {
+                    Ok(i) => i.into_foot(),
+                    Err(scx_surface::SurfaceError::Exhausted(x)) => {
+                        return Err(InsertError::Exhausted(x));
+                    }
+                    Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(None),
+                };
+                if let Some(slot) = e.1.get_mut(k) {
+                    *slot = foot.at;
+                }
+            }
+        }
+        let tol = self.res.approx().mm();
+        let m = match crate::rib_march::between(
+            &ss,
+            &fs,
+            dom,
+            ends,
+            tol,
+            self.reach.max(tol),
+            budget,
+            self.stop,
+        ) {
+            Ok(m) => m,
+            Err(crate::rib_march::Miss::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(crate::rib_march::Miss::Stopped) => return Err(InsertError::Stopped),
+            Err(crate::rib_march::Miss::Declined) => return Ok(None),
+        };
+        let ext = self.draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: m.curve,
+                interval: m.over,
+            },
+            [v, id],
+        ))?;
+        self.draft.derive(ext, origin)?;
+        if let (Some(acc), Some(g)) = (
+            Accuracy::new(Length::from_mm(m.gap.max(f64::EPSILON))),
+            self.draft.edge_mut(ext),
+        ) {
+            g.accuracy = Some(Arc::new(Recorded {
+                acc,
+                basis: Basis::Sampled {
+                    owed: Owed::RibTrace,
+                },
+            }));
+        }
+        let [on_support, on_across] = m.on;
+        Ok(Some(Extension {
+            edge: ext,
+            vertex: v,
+            over: m.over,
+            support: (support, on_support),
+            across: (across, on_across),
+            both: false,
+        }))
+    }
+
+    /// `x`'s own curve continued as itself from its end `end` at `v` to the rail's vertex
+    /// `id` at `to`, where the continuation lies on both its faces' `surfaces` (row
+    /// `PT11h`): the pin's cap edge on a tangent seam (`fillet_geom/p5.rs`
+    /// `calc_edge_on_tangent_seam`, the seam's curve continued `SM_CT_CINFINITY` by twice
+    /// the vertex's distance from its end). A NURBS curve continues as its end piece; both
+    /// pcurves are closed forms ([`scx_surface::pcurve_of`]), which also check that the
+    /// continuation lies on each surface. The new edge, its pcurves and its interval;
+    /// `None` where `to` is off the continuation or a pcurve has no closed form.
+    #[allow(clippy::too_many_arguments)]
+    fn continued(
+        &mut self,
+        x: EdgeId,
+        v: VertexId,
+        id: VertexId,
+        curve: &Curve,
+        interval: &Extent1d,
+        end: f64,
+        to: Point3,
+        surfaces: [&Surface; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<(EdgeId, [Curve2; 2], Extent1d)>, InsertError> {
+        let Curve::Nurbs(n) = curve else {
+            return Ok(None);
+        };
+        let at = curve.point(end);
+        let chord = (curve.point(interval.min()) - curve.point(interval.max())).length();
+        if !(chord > 0.0) {
+            return Ok(None);
+        }
+        let span = interval.length() * 2.0 * (to - at).length() / chord;
+        let wide = if end == interval.max() {
+            Extent1d::new(interval.min(), end + span)
+        } else {
+            Extent1d::new(end - span, interval.max())
+        };
+        let Some(wide) = wide else {
+            return Ok(None);
+        };
+        let Ok(longer) = n.extended(wide) else {
+            return Ok(None);
+        };
+        let longer = Curve::Nurbs(Arc::new(longer));
+        let foot = match longer.invert_within(to, Some(&wide), budget, self.stop) {
+            Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f,
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        if !(foot.distance <= self.reach) {
+            return Ok(None);
+        }
+        let (over, ends) = if foot.at > end {
+            (Extent1d::new(end, foot.at), [v, id])
+        } else {
+            (Extent1d::new(foot.at, end), [id, v])
+        };
+        let Some(over) = over.filter(|o| o.length() > 0.0) else {
+            return Ok(None);
+        };
+        let mut on = Vec::with_capacity(2);
+        for s in surfaces {
+            match pcurve_of(&longer, s, over, self.res) {
+                Ok(pc) => on.push(pc),
+                Err(_) => return Ok(None),
+            }
+        }
+        let Ok(on) = <[Curve2; 2]>::try_from(on) else {
+            return Ok(None);
+        };
+        let ext = self.draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: longer,
+                interval: over,
+            },
+            ends,
+        ))?;
+        self.draft.derive(ext, Origin::Edge(x))?;
+        Ok(Some((ext, on, over)))
     }
 
     /// Orders `face`'s loops once the seams are re-ended, where `pieces` (the rails split
@@ -5447,7 +6032,7 @@ fn against_rib(
     let span = rib.over();
     let [p0, p1] = [rib.curve().point(span.min()), rib.curve().point(span.max())];
     if (start - p1).length() >= (start - p0).length() {
-        return None;
+        return with_rib(f, rib, curve, over, res, tol, budget, stop);
     }
     // the edge's pcurve is taken as the reversed edge's (which runs from this face's rib's
     // start, as its own pcurve does: from a pole it is the meridian leaving it) run back
@@ -5502,6 +6087,64 @@ fn against_rib(
             .unwrap_or(Err(side)),
         (Err(_), _) => Err(side),
     })
+}
+
+/// A seam's rib where the shared edge runs with this face's rib but over another
+/// interval (row `PT11d`): the edge was made first by the face across a roll-on's seam
+/// (row `BL47b`), an exact round whose section is its circle over its angle, and this
+/// face is the piece's net, whose section runs over the net's own `v`. The rib's pcurve
+/// over the edge's interval would leave the section, so the pcurve is the edge's own on
+/// this face, fitted on the net within `tol` where it has no closed form, as
+/// [`against_rib`] does for an edge that runs against the rib. `None` where the edge is
+/// the rib's own: its interval, or one the rib's curve meets the edge over at its ends and
+/// middle within the resolution (an interval off the rib's by rounding).
+#[allow(clippy::too_many_arguments)]
+fn with_rib(
+    f: &BlendFace,
+    rib: &Rib,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Result<Placed, InsertError>> {
+    // the rib's own parameters where the rib's curve meets the edge at its interval's ends
+    // and middle within the resolution: an interval the rib's equal to rounding is its own
+    let near = res.approx().mm();
+    let own = [over.min(), 0.5 * (over.min() + over.max()), over.max()]
+        .iter()
+        .all(|&t| (rib.curve().point(t) - curve.point(t)).length() <= near);
+    if over == rib.over() || own {
+        return None;
+    }
+    let side = InsertError::Side { edge: f.edge() };
+    Some(
+        match (pcurve_of(curve, f.surface(), over, res), f.surface()) {
+            (Ok(pc), _) => Ok((
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval: over,
+                },
+                None,
+            )),
+            (Err(PcurveError::NoClosedForm { .. }), Surface::Procedural(p)) => p
+                .exact_net()
+                .and_then(|n| {
+                    on_net(
+                        &Surface::Nurbs(Arc::new(n.clone())),
+                        curve,
+                        over,
+                        res,
+                        tol,
+                        budget,
+                        stop,
+                    )
+                })
+                .unwrap_or(Err(side)),
+            (Err(_), _) => Err(side),
+        },
+    )
 }
 
 /// The pcurve of `curve` over `over` on `net` fitted within `tol`, with its recorded bound;

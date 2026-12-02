@@ -359,11 +359,18 @@ pub enum Owed {
     /// shot geodesics at its span middles only. Owed: a certified bound of each geodesic's
     /// end (an enclosure of the integration) and of the cubic between the stations.
     GeodesicOffset,
+    /// The crease trim of a convex chain whose section changes along it (row `BL63c`; the
+    /// pin's `blend::fillet_executive::session::trim_at_creases` over the sheet traced past
+    /// the chain's face and across the smooth seams its feet cross): the sheet is lofted
+    /// through the ball's chords at sampled stations and its distance from the chords is
+    /// measured at the middles between them. Owed: a certified bound of the sheet from the
+    /// exact sections between stations, span by span.
+    CreaseTrim,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -392,6 +399,7 @@ impl Owed {
         Self::SurfaceClosure,
         Self::ThreeTwoRib,
         Self::GeodesicOffset,
+        Self::CreaseTrim,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -426,6 +434,7 @@ impl Owed {
             Self::SurfaceClosure => "SurfaceClosure",
             Self::ThreeTwoRib => "ThreeTwoRib",
             Self::GeodesicOffset => "GeodesicOffset",
+            Self::CreaseTrim => "CreaseTrim",
         }
     }
 
@@ -469,6 +478,7 @@ impl Owed {
             Self::SurfaceClosure => "surface::surface::base_is_closed",
             Self::ThreeTwoRib => "blend::fillet_corner::topology::mixed_3x2",
             Self::GeodesicOffset => "curve::geodesic_offset",
+            Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
         }
     }
 }

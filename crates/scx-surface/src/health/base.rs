@@ -10,7 +10,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{Flaw, NET_TOL, is_closed};
+use super::{Flaw, NET_TOL};
+use scx_nurbs_surface::closure::{Tol, closes};
 
 /// `SM_ANG_TOL_DEG`: the angle under which `Su` and `Sv` at a corner are parallel (test 1).
 const FLAT_CORNER_DEG: f64 = 0.5;
@@ -339,7 +340,7 @@ pub(super) fn sides_overlap(s: &NurbsSurface<3>) -> Option<Flaw> {
     // the pin's section tolerance of two boundaries of the default zone: their zones summed
     let x_tol = 2.0 * ZONE_DEFAULT;
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
-        if is_closed(s, axis, NET_TOL) {
+        if closes(s, axis, Tol::Within(NET_TOL)) {
             return None;
         }
         let (c0, c1) = ends(s, axis);

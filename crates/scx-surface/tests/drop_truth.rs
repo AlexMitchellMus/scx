@@ -276,6 +276,71 @@ fn a_line_across_a_c0_knot_line_turns_its_corner_there() {
     );
 }
 
+/// solidcore #22226: a curve that slows down at a knot inside the domain. The polyline
+/// `(0, 0.5, 0)`, `(1, 0.5, 0)`, `(2, 0.5, 0)` with knots `0`, `0.2`, `1.2` runs at speed 5,
+/// then at speed 1: one straight line whose parameterisation is not `C1` at `t = 0.2`. On the
+/// plane `(u, v, 0)` over `[0, 3] x [0, 1]` as a bilinear NURBS patch its exact uv is `u = 5 t`,
+/// then `u = 0.8 + t`, with `v = 0.5`. The pin's span walk started the span after the knot with
+/// the tangent the span before arrived with (`u' = 5` against `1`), and its Hermite folded back
+/// inside itself. Here the fit is by least squares at the edge's own parameters and certified
+/// in 3-D, with no span tangents to carry: the uv is within the aim of the truth everywhere and
+/// runs one way (no fold).
+#[test]
+fn a_curve_slowing_down_at_a_knot_fits_without_folding_back() {
+    let u = KnotVector::new(1, vec![0.0, 0.0, 3.0, 3.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [3.0, 0.0, 0.0],
+        [3.0, 1.0, 0.0],
+    ];
+    let net = NurbsSurface::new(u, v, Net::new(2, 2, points).unwrap(), None).unwrap();
+    let face = Surface::Nurbs(Arc::new(net));
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 0.2, 1.2, 1.2]).unwrap();
+    let edge: Curve = scx_nurbs::NurbsCurve::new(
+        knots,
+        vec![[0.0, 0.5, 0.0], [1.0, 0.5, 0.0], [2.0, 0.5, 0.0]],
+        None,
+    )
+    .unwrap()
+    .into();
+    let over = span(0.0, 1.2);
+    let aim = PcurveAim::within(1e-6);
+    let fit = fit_pcurve(
+        &edge,
+        &face,
+        over,
+        aim,
+        res(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let PcurveFit::Fitted(fit) = &fit else {
+        panic!("a NURBS face has no exact pcurve: {fit:?}");
+    };
+    assert!(fit.bound <= 1e-6, "{}", fit.bound);
+    let pc = fit.curve();
+    assert!(edge_gap(&face, &pc, &edge, over, 2400) <= 1e-6);
+    let truth = |t: f64| if t <= 0.2 { 5.0 * t } else { 0.8 + t };
+    let mut last = f64::NEG_INFINITY;
+    for i in 0..=2400 {
+        let t = 1.2 * f64::from(i) / 2400.0;
+        let got = pc.point(t);
+        assert!(
+            (got.x - truth(t)).abs() <= 1e-6 && (got.y - 0.5).abs() <= 1e-6,
+            "{t}: {got:?}"
+        );
+        assert!(
+            got.x >= last - 1e-9,
+            "folds back at {t}: {} after {last}",
+            got.x
+        );
+        last = got.x;
+    }
+}
+
 /// The pin polls its cancel token once per step of the span walk (#20575) and refuses where it
 /// polls. Here a fit is stopped by the caller's `Stop` (`Stopped`) or the budget
 /// (`Exhausted`), never answered with a part of a pcurve; a budget of the unlimited run's own
