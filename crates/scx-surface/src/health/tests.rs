@@ -79,15 +79,28 @@ fn net_that_folds_is_flagged() {
 }
 
 #[test]
-fn zigzag_net_of_monotone_surface_passes() {
-    // controls 0, 2, 1.5, 3 turn back, but x'(t) = 3 (2 - 5 t + 4.5 t^2) has no real root:
-    // the surface is monotone and refinement shows it
-    let s = cubic_in_u([0.0, 2.0, 1.5, 3.0]);
+fn zigzag_boundary_line_of_monotone_surface_passes() {
+    // linear in v between two cubic boundary lines along u: x = 0, 1, 2, 3 at v = 0 and
+    // x = 0, 2, 1.5, 3 at v = 1. The second turns back, but x'(t) = 3 (2 - 5 t + 4.5 t^2)
+    // has no real root, so every v line is monotone in u and refinement shows it. Only a
+    // boundary line may zigzag: an interior one keeps the rejection (the pin's rule)
+    let x1 = [0.0, 2.0, 1.5, 3.0];
+    let s = surface(clamped(3, &[]), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let (x0, y) = (i as f64, j as f64);
+        [if j == 0 { x0 } else { x1[i] }, y, 0.0]
+    });
     for k in 0..=20 {
-        assert!(dx_du(&s, f64::from(k) / 20.0) > 0.0);
+        let u = f64::from(k) / 20.0;
+        for v in [0.0, 0.5, 1.0] {
+            let d = s.jet::<1>([u, v], [Approach::Above; 2]).unwrap();
+            assert!(d.get(1, 0).unwrap()[0] > 0.0);
+        }
     }
     let h = nurbs_health(&s);
     assert!(h.is_healthy(), "{h:?}");
+    // the same zigzag on interior lines is flagged
+    assert_eq!(nurbs_health(&cubic_in_u(x1)).flaws, vec![Flaw::Folds]);
 }
 
 #[test]

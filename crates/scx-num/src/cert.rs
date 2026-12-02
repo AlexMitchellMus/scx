@@ -409,9 +409,16 @@ mod tests {
             assert_eq!(Owed::from_name(o.name()), Some(o));
             assert_eq!(o.to_string(), o.name());
             assert!(
-                ["blend::", "curve::", "intersect::", "nurbs::", "offset::"]
-                    .iter()
-                    .any(|m| o.pin_method().starts_with(m))
+                [
+                    "blend::",
+                    "curve::",
+                    "intersect::",
+                    "nurbs::",
+                    "offset::",
+                    "surface::",
+                ]
+                .iter()
+                .any(|m| o.pin_method().starts_with(m))
             );
         }
         assert_eq!(Owed::from_name("ribtrace"), None);

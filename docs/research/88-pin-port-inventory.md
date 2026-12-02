@@ -1019,3 +1019,91 @@ The owner: "prioritize all the port work we already know about, and then we can 
 3. **Coverage,** in rounds.
 
 PI4 (surface) stops at a clean sub-step.
+
+## PT44 as built (12-02)
+
+Rows PT44 (B-spline volume map) and PT35 (NURBS surface health, the NURBS half). Both new code
+sits beside existing scx-surface paths: no existing path changed, so no dependent-crate check.
+
+**Built.**
+- `scx_surface::BSplineVolume` (`volume_map/b_spline.rs`): a trivariate tensor-product
+  B-spline or NURBS volume map, lattice `(i nv + j) nw + k`, with `map`, `bound` (control
+  hull), `guess` (Greville point of the nearest control point), `joins`/`has_breaks` (knot
+  continuity), `domain_holds` and `transformed` (affine). Refusals are named (`VolumeError`).
+  It stands beside the `VolumeMap` enum, not as a variant.
+- `scx_surface::nurbs_health` (`health.rs`): the pin's NURBS `assert_valid` tests in the
+  pin's order and gating, each flaw named (`Flaw::{Point, Curve, InternalPole,
+  DegenerateRow, Folds}`). Its `Health::basis` is `Sampled`, owed the new
+  `Owed::SurfaceHealth` (record tag 14, `surface_health`).
+
+**Pin functions** (`k` = `solidcore::surface`).
+- `k::b_spline_volume::BSplineVolume::new`, `::copy`, `::read_from_db`, `load_nlib_transform` -> `scx_surface::BSplineVolume::new` (replaced by; no db, `Clone` for copy)
+- `k::b_spline_volume::VolumeParam::from_code` -> `scx_surface::VolumeAxis` (replaced by)
+- `k::b_spline_volume::BSplineVolume::degree`, `::knots` -> `BSplineVolume::{degree, max_degree, knot_vector, breakpoints}` (whole)
+- `k::b_spline_volume::BSplineVolume::evaluate_simple` -> `BSplineVolume::map` (whole; the pin builds without `USE_VOLUMES`, so its evaluation is a stub and this one is new)
+- `k::b_spline_volume::BSplineVolume::evaluate_bounding_box_simple` -> `BSplineVolume::bound` (partial: control hull of the whole lattice, not the pin's pseudo box of the sub-box)
+- `k::b_spline_volume::BSplineVolume::inv_evaluate_guess_point_simple` -> `BSplineVolume::guess` (whole, Greville abscissa; see decisions)
+- `k::b_spline_volume::BSplineVolume::is_bounded_simple` -> `BSplineVolume::domain` (replaced by: always bounded)
+- `k::b_spline_volume::BSplineVolume::transform_simple`, `::mirror_simple` -> `BSplineVolume::transformed` (whole; a mirror is an `Affine`)
+- `k::b_spline_volume::are_equal_nurb_volumes`, `BSplineVolume::approx_eq` -> derived `PartialEq` (partial: exact, no tolerance)
+- `k::b_spline_volume_n_lib::{lower, knot, knot_continuity, sample_knots}`, `BSplineVolume::calculate_continuities_simple` -> `BSplineVolume::joins` (partial: parametric continuity from multiplicity; the geometric continuity path is Open)
+- `k::b_spline_volume_n_lib::BSplineVolume::has_discontinuities_simple` -> `BSplineVolume::has_breaks` (whole)
+- `k::b_spline_volume_n_lib::BSplineVolume::is_curve_in_param_domain_simple` -> `BSplineVolume::domain_holds` (partial: box test only; tight box and plane tests Open)
+- `k::b_spline_volume::fixup_knots`, `BSplineVolume::evaluate_iso_parametric_curve_simple` -> Open
+- `solidcore::curve::crv_in_volume::*` (37 fns, 737 LOC: `CrvInVolume`, exact out-curves, breaks, trim) -> Open (a curve through a volume map; `volume_map::curve` holds the closed-form maps' version)
+- `k::surface::assert_valid::b_spline_surface_assert_valid` -> `scx_surface::nurbs_health` (whole for the NURBS tests)
+- `k::surface::assert_valid::has_knot_multiplicity_greater_than_degree` -> `NurbsSurface::new` refusal (replaced by)
+- `k::surface::assert_valid::{has_internal_pole, fails_internal_pole_test}` -> `health::internal_pole` (whole)
+- `k::surface::assert_valid::has_degenerate_control_point_row` -> `health::degenerate_row` (whole; see decisions)
+- `k::surface::assert_valid::{grid_has_non_monotonic_points, grid_has_non_monotonic_points_to_rounding, grid_non_monotonic, Zero::is_zero, Zero::carries_forward}` -> `health::{grid_folds, line_folds}` (whole)
+- `k::surface::assert_valid::{step_within_rounding, turns_back}` -> `health::{step_within_rounding, turns_back}` (whole)
+- `k::surface::assert_valid::{advancing_control_lines, certify_monotone_net, insert_refinement_knots}` -> `health::{advancing_lines, certify_monotone}` with `NurbsSurface::insert_knot` (whole)
+- `k::surface::assert_valid::{net_point, count, has_nurb, make_nurb}` -> `health::net_points`, `NurbsSurface` accessors (duplicate of)
+- `k::surface::assert_valid::surface_assert_valid` (base tests 2 and 3) -> `health::{is_point, is_curve, is_closed}` (partial: base tests 0, 1, 4, 5, 6 Open)
+- `k::surface::assert_valid::{assert_test_surface4, assert_test_surface5, assert_test_surface6, surface_approx_tol}` -> Open
+- `k::surface::assert_valid::{Reporter::*, ContainedChecks::key, Surface::assert_valid*, curve_bounded_*}` -> Open (scx-check wiring; reporting is `Health::flaws`)
+- `k::surface::assert_valid::{surf_of_revolution_assert_valid, surf_of_extrusion_assert_valid, placement_assert_valid, has_same_parameterization*, curve_b_spline, *_of, generator_*, surface_inside_out, angle_or_zero, parallel_angle, no_tangent_along}` -> Open (analytic, revolution, extrusion checks)
+- `k::volume::assert_valid::*` -> unchanged (ledger: replaced by the closed-form `VolumeMap`s); a `BSplineVolume` check is Open
+
+**Decisions.**
+1. *Health is a scx-surface query, not a scx-check kind yet.* For: the tests read only the
+   surface; a query is usable from scx-check, STEP import and builders alike. Against: the
+   pin runs it inside every `assert_valid`, so until scx-check calls it, results are not
+   checked. Adversarial: is a query with no caller dead code? It is tested on truth nets, and
+   the wiring is one call; recorded Open.
+2. *Sampled, owed `SurfaceHealth`.* For: the verdict is tolerance and turn-angle tests on the
+   net and 13 samples, never a proof of self-intersection. Against: the fold test with
+   refinement certifies monotone nets exactly when it passes. Adversarial: could a passing
+   net still cross itself? Yes (a non-planar net whose lines all advance), so Sampled stands.
+3. *Degenerate row by the row's own extent.* For: the pin's `GetMaxDimension` compares the
+   largest absolute coordinate, which flags any small row near the origin and none far from
+   it; the extent is the intended test (truth over pin). Against: results differ from the
+   pin on rows near the origin. Adversarial: could the pin's form be on purpose? Its comment
+   says "degenerate row", and a row at the origin of size 1 is not degenerate.
+4. *Greville guess.* For: `(t_{i+1} + .. + t_{i+p}) / p` is the parameter where control
+   point `i` acts; the pin averages `p + 1` knots, which at degree 1 is off by half a span.
+   Against: a different start point for inversion than the pin. Adversarial: the guess only
+   seeds Newton; both converge where the pin's does, and the identity test pins the Greville
+   form exactly.
+5. *`BSplineVolume` beside `VolumeMap`, not a variant.* For: no existing path changes, no
+   dependent-crate fallout, the closed-form maps keep their exact arms. Against: callers that
+   take `VolumeMap` cannot take it yet. Adversarial: a later variant is additive.
+
+**Truth tests** (no pin numbers): the trilinear identity is exact at dyadic samples
+(`assert_eq`); a degree 2/3/2 identity to 64 eps; an affine lattice is the affine map, and
+`transformed` of the identity matches it; rational weights: equal ones cancel exactly, one
+weight 4 gives the centre x = 7/11; bound, guess, joins, refusals. Health: a clean bicubic
+passes; a net folding back (x controls 0, 2, -1, 1, with dx/du checked changing sign) is
+flagged `Folds`; a monotone surface whose boundary
+line zigzags (0, 2, 1.5, 3, dx/du checked positive) passes after refinement, while the
+same zigzag on interior lines is flagged (the pin's rule); a pole, a collapsed interior row, a point and a curve are each
+flagged alone.
+
+**Counts.** Added work: none on existing paths (both are new entry points with no callers).
+New code: 494 + 417 library lines, 143 + 209 test lines; 12 new tests. Owed tag 14.
+
+**Open.** Pseudo-box bound; `fixup_knots`; geometric continuity path; tight-box and plane
+domain tests; iso-parametric curves; `CrvInVolume` (737 LOC); base tests 0, 1, 4, 5, 6;
+analytic, revolution and extrusion checks; wrapped (offset, surface in volume) checks; a
+`BSplineVolume` validity check; scx-check wiring of `nurbs_health`.
+
