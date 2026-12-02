@@ -25,6 +25,16 @@
 //! `pin geom <name>: <n> inputs, <e> exact, <w> within tolerance, <p> pin defects, <m>
 //! mismatches`, then each defect: the input, the pin's answer, the truth and the error.
 
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::needless_range_loop,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::expect_used
+)]
+
 use scx_num::hash::Rng;
 use scx_testkit::analytic::{Cone, Cylinder, Frame, Line, Plane, Sphere, Torus};
 use scx_testkit::curve_surface::{self as cs, CurveKind, Meeting, SurfaceKind};

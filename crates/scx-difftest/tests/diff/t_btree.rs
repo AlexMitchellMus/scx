@@ -1,43 +1,24 @@
 // Written for solidcorex. Apache-2.0.
-//! `scx-algo`: `box_tree.rs`, against the pin's `SpatialIndex`
-//! (`topology/brep/validation/spatial.rs`, made public by the build script: `pin_spatial`).
+//! `scx-algo`: `box_tree.rs`, against the brute force (80 QK13: no pin).
 //!
-//! `BoxTree::overlapping` is compared with `SpatialIndex::boxes_in_box`, `self_pairs` with
-//! `boxes_in_box` run on each item's own box keeping the later items (how the pin's callers
-//! find pairs), and `pairs` with `boxes_in_box` on one index run for each box of the other
-//! set. The two answer slightly different questions, and where they differ scx's answer
-//! must be the brute-force one: every item (or pair) whose boxes are not disjoint within
-//! `tol`, each pair tested in scx's documented orientation. The pin returns every item for
-//! a negative or non-finite `tol` (its index finds candidates, and returns all of them when
-//! it cannot cull), and tests the query box against the item's (`q.are_disjoint(b)`) where
-//! scx tests the item's against the query (`b.are_disjoint(q)`); the two differ by a
-//! rounding when a gap is within an ulp of `tol`.
+//! `BoxTree::overlapping`, `self_pairs` and `pairs` must give the brute-force answer on every
+//! input: every item (or pair) whose boxes are not disjoint within `tol`, each pair tested in
+//! scx's documented orientation. This was checked against the pin's `SpatialIndex`
+//! (`boxes_in_box`) too, which agrees except where it returns every item for a negative or
+//! non-finite `tol` (its index finds candidates, and returns all of them when it cannot
+//! cull) and where it tests the query box against the item's where scx tests the item's
+//! against the query (a rounding apart when a gap is within an ulp of `tol`). Those were the
+//! only inputs the old check held to the brute force; the brute force is now held on all of
+//! them, so the comparison with the pin adds nothing the truth does not already say.
 //!
 //! The sets: random boxes, boxes on an integer grid (ties and touching faces), boxes on a
 //! grid of tenths (gaps within an ulp of a decimal `tol`), signed zeros, one box repeated,
 //! points, and boxes near the largest finite `f64`; each at sizes 0 to 130.
 
-use crate::harness::{Applies, Gen, PinDefect, SplitMix64, run_defect};
+use crate::harness::{Args, Gen, SplitMix64, seed_of};
 use scx_algo::box_tree::BoxTree;
 use scx_num::extent3d::Extent3d as XE;
 use scx_num::vector3d::Point3 as XP;
-
-#[allow(
-    clippy::all,
-    clippy::pedantic,
-    dead_code,
-    missing_docs,
-    unreachable_pub,
-    unused_imports
-)]
-mod pin {
-    use solidcore::geom::extent3d::Extent3d;
-    use solidcore::math::Point3;
-    include!(concat!(env!("OUT_DIR"), "/pin_spatial.rs"));
-}
-use pin::SpatialIndex;
-use solidcore::geom::extent3d::Extent3d as SE;
-use solidcore::math::Point3 as SP;
 
 /// A box as `[x_min, y_min, z_min, x_max, y_max, z_max]`, `min <= max` and finite.
 type B6 = [f64; 6];
@@ -176,16 +157,8 @@ fn xbox(b: &B6) -> XE {
         .unwrap()
 }
 
-fn sbox(b: &B6) -> SE {
-    SE::from_points(SP::new(b[0], b[1], b[2]), SP::new(b[3], b[4], b[5]))
-}
-
 fn xboxes(s: &Set) -> Vec<XE> {
     s.0.iter().map(xbox).collect()
-}
-
-fn index(s: &Set) -> SpatialIndex {
-    SpatialIndex::new(s.0.iter().map(|b| Some(sbox(b))))
 }
 
 /// The brute force: the items whose box is not disjoint from `q` within `tol`.
@@ -211,86 +184,59 @@ fn true_pairs(a: &[XE], b: &[XE], tol: f64, later_only: bool) -> Vec<(usize, usi
     out
 }
 
-fn same<R: PartialEq + std::fmt::Debug>(got: &R, truth: R) -> Result<(), String> {
-    if *got == truth {
-        Ok(())
-    } else {
-        Err(format!("the brute force gives {truth:?}"))
+/// Runs `scx` twice on every input of the pool `name` draws, and holds each answer to
+/// `truth`: the answer must be deterministic and the brute force's.
+fn holds<A: Args, R: PartialEq + std::fmt::Debug>(
+    name: &str,
+    scx: impl Fn(&A) -> R,
+    truth: impl Fn(&A) -> R,
+) {
+    let cases = A::cases(&mut SplitMix64(seed_of(name)));
+    let mut bad = Vec::new();
+    for c in &cases {
+        let (got, again, want) = (scx(c), scx(c), truth(c));
+        if got != again {
+            bad.push(format!("{c:?}\n    run 1 {got:?}\n    run 2 {again:?}"));
+        } else if got != want {
+            bad.push(format!(
+                "{c:?}\n    scx {got:?}\n    the brute force gives {want:?}"
+            ));
+        }
     }
-}
-
-fn overlapping_truth() -> PinDefect<(Set, Query, T), Vec<usize>> {
-    PinDefect {
-        reason: "the pin returns every item for a negative or non-finite tol, and tests the \
-                 query against the box (a rounding apart when a gap is within an ulp of tol)",
-        applies: Applies::Disagreeing,
-        check: |(s, q, t), got| same(got, true_overlapping(s, &q.0, t.0)),
-    }
+    println!(
+        "difftest {name}: {} inputs, {} not the brute force's",
+        cases.len(),
+        bad.len()
+    );
+    assert!(bad.is_empty(), "{name}: {:#?}", &bad[..bad.len().min(10)]);
 }
 
 #[test]
 fn overlapping() {
-    run_defect::<(Set, Query, T), _, _>(
+    holds::<(Set, Query, T), _>(
         "t_btree::overlapping",
-        &overlapping_truth(),
-        |(s, q, t)| BoxTree::new(&xboxes(&s)).overlapping(&xbox(&q.0), t.0),
-        |(s, q, t)| index(&s).boxes_in_box(&sbox(&q.0), t.0),
+        |(s, q, t)| BoxTree::new(&xboxes(s)).overlapping(&xbox(&q.0), t.0),
+        |(s, q, t)| true_overlapping(s, &q.0, t.0),
     );
-}
-
-fn self_pairs_truth() -> PinDefect<(Set, T), Vec<(usize, usize)>> {
-    PinDefect {
-        reason: "the pin returns every pair for a negative tol",
-        applies: Applies::Disagreeing,
-        check: |(s, t), got| {
-            let b = xboxes(s);
-            same(got, true_pairs(&b, &b, t.0, true))
-        },
-    }
 }
 
 #[test]
 fn self_pairs() {
-    run_defect::<(Set, T), _, _>(
+    holds::<(Set, T), _>(
         "t_btree::self_pairs",
-        &self_pairs_truth(),
-        |(s, t)| BoxTree::new(&xboxes(&s)).self_pairs(t.0),
+        |(s, t)| BoxTree::new(&xboxes(s)).self_pairs(t.0),
         |(s, t)| {
-            let idx = index(&s);
-            let mut out = Vec::new();
-            for (i, b) in s.0.iter().enumerate() {
-                for j in idx.boxes_in_box(&sbox(b), t.0) {
-                    if j > i {
-                        out.push((i, j));
-                    }
-                }
-            }
-            out
+            let b = xboxes(s);
+            true_pairs(&b, &b, t.0, true)
         },
     );
 }
 
-fn pairs_truth() -> PinDefect<(Set, Set, T), Vec<(usize, usize)>> {
-    PinDefect {
-        reason: "the pin returns every pair for a negative tol",
-        applies: Applies::Disagreeing,
-        check: |(a, b, t), got| same(got, true_pairs(&xboxes(a), &xboxes(b), t.0, false)),
-    }
-}
-
 #[test]
 fn pairs() {
-    run_defect::<(Set, Set, T), _, _>(
+    holds::<(Set, Set, T), _>(
         "t_btree::pairs",
-        &pairs_truth(),
-        |(a, b, t)| BoxTree::new(&xboxes(&a)).pairs(&BoxTree::new(&xboxes(&b)), t.0),
-        |(a, b, t)| {
-            let idx = index(&b);
-            let mut out = Vec::new();
-            for (i, p) in a.0.iter().enumerate() {
-                out.extend(idx.boxes_in_box(&sbox(p), t.0).into_iter().map(|j| (i, j)));
-            }
-            out
-        },
+        |(a, b, t)| BoxTree::new(&xboxes(a)).pairs(&BoxTree::new(&xboxes(b)), t.0),
+        |(a, b, t)| true_pairs(&xboxes(a), &xboxes(b), t.0, false),
     );
 }

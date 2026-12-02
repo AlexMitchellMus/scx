@@ -198,11 +198,19 @@ pub enum Owed {
     /// bound of the closing piece `[0, t*]` next to the end, where no Krawczyk box
     /// exists (the surfaces' normals agree there).
     RibTangentEnd,
+    /// A point placed on a curved NURBS edge (degree 2 or more: a traced intersection, a
+    /// lofted or swept rim) through its certified foot within coincidence (row `BO23k`): the
+    /// foot is found by the certified search (`Curve::invert_within`), but what the
+    /// Boolean then builds from it (a section piece running along the edge, a contact on
+    /// it) follows the pin, which drops a point on any curve and reads the result without a
+    /// proof. Owed: the certificate that the contact's topology (on the edge versus
+    /// crossing it) is what imprint builds.
+    NurbsEdgeFoot,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -210,6 +218,7 @@ impl Owed {
         Self::RailsCross,
         Self::FarNetSpan,
         Self::RibTangentEnd,
+        Self::NurbsEdgeFoot,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -223,6 +232,7 @@ impl Owed {
             Self::RailsCross => "RailsCross",
             Self::FarNetSpan => "FarNetSpan",
             Self::RibTangentEnd => "RibTangentEnd",
+            Self::NurbsEdgeFoot => "NurbsEdgeFoot",
         }
     }
 
@@ -232,8 +242,8 @@ impl Owed {
         Self::ALL.into_iter().find(|o| o.name() == name)
     }
 
-    /// The pin method a port owing this proof follows (a module of solidcore's `blend`),
-    /// for the result warning.
+    /// The pin method a port owing this proof follows (a module of solidcore's `blend` or
+    /// `curve`), for the result warning.
     #[must_use]
     pub const fn pin_method(self) -> &'static str {
         match self {
@@ -243,6 +253,7 @@ impl Owed {
             Self::TraceAtSeam | Self::RailsCross => "blend::fillet_solver",
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
+            Self::NurbsEdgeFoot => "curve::Curve::drop_point",
         }
     }
 }
@@ -326,7 +337,11 @@ mod tests {
         for o in Owed::ALL {
             assert_eq!(Owed::from_name(o.name()), Some(o));
             assert_eq!(o.to_string(), o.name());
-            assert!(o.pin_method().starts_with("blend::"));
+            assert!(
+                ["blend::", "curve::"]
+                    .iter()
+                    .any(|m| o.pin_method().starts_with(m))
+            );
         }
         assert_eq!(Owed::from_name("ribtrace"), None);
     }

@@ -1823,31 +1823,6 @@ pub fn gsolve_rayfire() -> PinDefect<(u64, u64), crate::t_gsolve::Res> {
     }
 }
 
-/// `Solution::object_for_parameter` on objects of mixed kinds
-/// (`t_gsolve::sol_object_for_parameter`).
-///
-/// The pin's `GetObjectIndexForParameterIndex` reads the kind of object 0 on every pass of
-/// its loop (it indexes by `object_index`, set only on the way out, not by the loop's `ii`),
-/// so past a first object of another kind it counts the wrong parameters; and when no object
-/// holds the parameter (vertices only) it falls out of the loop answering object 0, axis 0.
-/// The truth is the object reached by counting each object's own parameters; scx counts them.
-pub fn object_for_parameter() -> PinDefect<(usize, usize, usize), Option<(usize, usize)>> {
-    use crate::t_gsolve::{object_for_parameter_case, object_for_parameter_truth};
-    PinDefect {
-        reason: "the pin reads object 0's kind for every object",
-        applies: Applies::Disagreeing,
-        check: |&a, r| {
-            let (counts, index) = object_for_parameter_case(a);
-            let want = object_for_parameter_truth(&counts, index);
-            if *r == want {
-                Ok(())
-            } else {
-                Err(format!("{r:?}, the truth is {want:?}"))
-            }
-        },
-    }
-}
-
 // ---- scx-algo's pseudo box against solidcore's `SmPseudoBox` (`t_pbox`) --------------------
 
 use crate::t_pbox::{BoxR, ProjR};
