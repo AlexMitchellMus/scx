@@ -26025,30 +26025,30 @@ solidcore_ops::body::make_cylinder	solidcore-ops	body.rs	939	19	ops	unmapped		JU
 solidcore_ops::body::make_sphere	solidcore-ops	body.rs	963	8	ops	unmapped		JUDGED	R0	
 solidcore_ops::body::make_cone	solidcore-ops	body.rs	977	15	ops	unmapped		JUDGED	R0	
 solidcore_ops::body::make_torus	solidcore-ops	body.rs	997	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::<Done as Answer>::refusal	solidcore-ops	boolean.rs	58	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::finished	solidcore-ops	boolean.rs	69	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::after_boolean	solidcore-ops	boolean.rs	84	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::expect_of	solidcore-ops	boolean.rs	91	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::operands	solidcore-ops	boolean.rs	106	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::usable	solidcore-ops	boolean.rs	115	8	ops	unmapped		JUDGED	R0	
+solidcore_ops::boolean::<Done as Answer>::refusal	solidcore-ops	boolean.rs	58	6	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::finished	solidcore-ops	boolean.rs	69	7	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::after_boolean	solidcore-ops	boolean.rs	84	3	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::expect_of	solidcore-ops	boolean.rs	91	11	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::operands	solidcore-ops	boolean.rs	106	7	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::usable	solidcore-ops	boolean.rs	115	8	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
 solidcore_ops::boolean::take	solidcore-ops	boolean.rs	125	3	ops	replaced	direct call of `take_held` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::boolean::operation	solidcore-ops	boolean.rs	129	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::result	solidcore-ops	boolean.rs	137	7	ops	unmapped		JUDGED	R0	
+solidcore_ops::boolean::operation	solidcore-ops	boolean.rs	129	7	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::result	solidcore-ops	boolean.rs	137	7	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
 solidcore_ops::boolean::boolean	solidcore-ops	boolean.rs	152	3	ops	replaced	direct call of `boolean_with` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::boolean::boolean_with	solidcore-ops	boolean.rs	161	19	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::union_copies	solidcore-ops	boolean.rs	184	47	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::radial_sector_failure	solidcore-ops	boolean.rs	232	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::union_pair	solidcore-ops	boolean.rs	248	12	ops	unmapped		JUDGED	R0	
+solidcore_ops::boolean::boolean_with	solidcore-ops	boolean.rs	161	19	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::union_copies	solidcore-ops	boolean.rs	184	47	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::radial_sector_failure	solidcore-ops	boolean.rs	232	15	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::union_pair	solidcore-ops	boolean.rs	248	12	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
 solidcore_ops::boolean::Witnesses::of	solidcore-ops	boolean.rs	266	15	ops	ported	scx_boolean::witness::refute_empty	MEASURED	PT60	PT63
 solidcore_ops::boolean::Witnesses::refute	solidcore-ops	boolean.rs	282	10	ops	ported	scx_boolean::witness::refute_empty	MEASURED	PT60	PT63
-solidcore_ops::boolean::vertices	solidcore-ops	boolean.rs	294	6	ops	unmapped		JUDGED	R0	
+solidcore_ops::boolean::vertices	solidcore-ops	boolean.rs	294	6	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
 solidcore_ops::boolean::union_all	solidcore-ops	boolean.rs	314	3	ops	replaced	direct call of `union_all_with` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::boolean::union_all_with	solidcore-ops	boolean.rs	326	27	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::union_step	solidcore-ops	boolean.rs	360	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::boolean2d	solidcore-ops	boolean.rs	375	21	ops	unmapped		JUDGED	R0	
-solidcore_ops::boolean::counts	solidcore-ops	boolean.rs	398	7	ops	unmapped		JUDGED	R0	
+solidcore_ops::boolean::union_all_with	solidcore-ops	boolean.rs	326	27	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::union_step	solidcore-ops	boolean.rs	360	9	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::boolean2d	solidcore-ops	boolean.rs	375	21	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
+solidcore_ops::boolean::counts	solidcore-ops	boolean.rs	398	7	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
 solidcore_ops::boolean::imprint	solidcore-ops	boolean.rs	414	3	ops	replaced	direct call of `imprint_with` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::boolean::imprint_with	solidcore-ops	boolean.rs	425	31	ops	unmapped		JUDGED	R0	
+solidcore_ops::boolean::imprint_with	solidcore-ops	boolean.rs	425	31	ops	ported	scx_boolean::boolean::boolean	JUDGED	PI-ops	booleans of two bodies, union of a list level by level, planar sheets on one plane: scx boolean, boolean_all, cells
 solidcore_ops::cancel::within	solidcore-ops	cancel.rs	31	7	ops	unmapped		JUDGED	R0	
 solidcore_ops::cancel::current	solidcore-ops	cancel.rs	41	3	ops	unmapped		JUDGED	R0	
 solidcore_ops::cancel::is_cancelled	solidcore-ops	cancel.rs	47	3	ops	unmapped		JUDGED	R0	
@@ -26058,8 +26058,8 @@ solidcore_ops::cap::vec	solidcore-ops	cap.rs	20	3	ops	replaced	direct call of `n
 solidcore_ops::cap::is_square_plane_at_height	solidcore-ops	cap.rs	28	17	ops	ported	scx_bodyq::cap::is_square_plane_at_height	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::cap::is_point_on_plane	solidcore-ops	cap.rs	49	3	ops	ported	scx_bodyq::cap::is_point_on_plane	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::cap::is_face_on_plane	solidcore-ops	cap.rs	57	10	ops	ported	scx_bodyq::cap::is_face_on_plane	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::cap::edges_lie_on_face	solidcore-ops	cap.rs	117	38	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::cap; this fn not found there
-solidcore_ops::cap::prism_part	solidcore-ops	cap.rs	165	41	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::cap; this fn not found there
+solidcore_ops::cap::edges_lie_on_face	solidcore-ops	cap.rs	117	38	ops	ported	scx_bodyq::cap::prism_part	JUDGED	PI-ops	is a face a prism cap: scx bodyq cap
+solidcore_ops::cap::prism_part	solidcore-ops	cap.rs	165	41	ops	ported	scx_bodyq::cap::prism_part	JUDGED	PI-ops	is a face a prism cap: scx bodyq cap
 solidcore_ops::cell_grid::default_spec	solidcore-ops	cell_grid.rs	20	3	ops	unmapped		JUDGED	R0	
 solidcore_ops::cell_grid::plan_cell_grid	solidcore-ops	cell_grid.rs	31	7	ops	unmapped		JUDGED	R0	
 solidcore_ops::cell_grid::cell_regions	solidcore-ops	cell_grid.rs	45	4	ops	unmapped		JUDGED	R0	
@@ -26091,65 +26091,65 @@ solidcore_ops::constraint::arc_circle_points	solidcore-ops	constraint.rs	33	4	op
 solidcore_ops::constraint::same_plane	solidcore-ops	constraint.rs	39	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sketch::residual; this fn not found there
 solidcore_ops::constraint::plane_normal	solidcore-ops	constraint.rs	44	4	ops	ported	scx_blend::fill::plane_normal	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::constraint::plane_point	solidcore-ops	constraint.rs	50	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sketch::residual; this fn not found there
-solidcore_ops::contact::array	solidcore-ops	contact.rs	36	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::contact::copy_of	solidcore-ops	contact.rs	43	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::contact::decided	solidcore-ops	contact.rs	50	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::contact::poisoned	solidcore-ops	contact.rs	62	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::contact::Body::meets	solidcore-ops	contact.rs	80	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::contact::Body::meets_each	solidcore-ops	contact.rs	97	21	ops	unmapped		JUDGED	R0	
+solidcore_ops::contact::array	solidcore-ops	contact.rs	36	3	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
+solidcore_ops::contact::copy_of	solidcore-ops	contact.rs	43	4	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
+solidcore_ops::contact::decided	solidcore-ops	contact.rs	50	11	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
+solidcore_ops::contact::poisoned	solidcore-ops	contact.rs	62	8	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
+solidcore_ops::contact::Body::meets	solidcore-ops	contact.rs	80	9	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
+solidcore_ops::contact::Body::meets_each	solidcore-ops	contact.rs	97	21	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
 solidcore_ops::contact::Body::boundary_distance	solidcore-ops	contact.rs	127	18	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::contact::Body::interiors_disjoint	solidcore-ops	contact.rs	153	17	ops	unmapped		JUDGED	R0	
-solidcore_ops::contact::flush_contact_points	solidcore-ops	contact.rs	178	13	ops	unmapped		JUDGED	R0	
-solidcore_ops::continuity::ContinuityTolerances::by_order	solidcore-ops	continuity.rs	65	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::SeamStation::by_order	solidcore-ops	continuity.rs	99	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::array	solidcore-ops	continuity.rs	160	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
+solidcore_ops::contact::Body::interiors_disjoint	solidcore-ops	contact.rs	153	17	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
+solidcore_ops::contact::flush_contact_points	solidcore-ops	contact.rs	178	13	ops	ported	scx_bodyq::contact::faces_contact	JUDGED	PI-ops	whether two bodies meet and the distance of their boundaries: scx bodyq contact
+solidcore_ops::continuity::ContinuityTolerances::by_order	solidcore-ops	continuity.rs	65	9	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::SeamStation::by_order	solidcore-ops	continuity.rs	99	9	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::array	solidcore-ops	continuity.rs	160	3	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
 solidcore_ops::continuity::tooth	solidcore-ops	continuity.rs	165	6	ops	replaced	direct call of `array` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::continuity::two_faces	solidcore-ops	continuity.rs	174	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::highest_met	solidcore-ops	continuity.rs	185	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::seam	solidcore-ops	continuity.rs	195	21	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::report	solidcore-ops	continuity.rs	219	48	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::Body::continuity_report	solidcore-ops	continuity.rs	281	57	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::Body::edge_comb	solidcore-ops	continuity.rs	347	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::Body::iso_comb	solidcore-ops	continuity.rs	369	21	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::boundary	solidcore-ops	continuity.rs	438	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
-solidcore_ops::continuity::runs_forward	solidcore-ops	continuity.rs	457	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
+solidcore_ops::continuity::two_faces	solidcore-ops	continuity.rs	174	9	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::highest_met	solidcore-ops	continuity.rs	185	8	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::seam	solidcore-ops	continuity.rs	195	21	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::report	solidcore-ops	continuity.rs	219	48	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::Body::continuity_report	solidcore-ops	continuity.rs	281	57	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::Body::edge_comb	solidcore-ops	continuity.rs	347	12	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::Body::iso_comb	solidcore-ops	continuity.rs	369	21	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::boundary	solidcore-ops	continuity.rs	438	16	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
+solidcore_ops::continuity::runs_forward	solidcore-ops	continuity.rs	457	12	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
 solidcore_ops::continuity::sheet_seams	solidcore-ops	continuity.rs	485	109	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::continuity::b_face	solidcore-ops	continuity.rs	596	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::curvature; this fn not found there
+solidcore_ops::continuity::b_face	solidcore-ops	continuity.rs	596	5	ops	ported	scx_bodyq::continuity::continuity	JUDGED	PI-ops	edge continuity and curvature combs: scx bodyq continuity and comb
 solidcore_ops::continuity::principal_curvatures	solidcore-ops	continuity.rs	632	53	ops	ported	scx_bodyq::curvature::principal_curvatures	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::curve::classify_cubic	solidcore-ops	curve.rs	65	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::cubic_pieces	solidcore-ops	curve.rs	86	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::curve::classify_cubic	solidcore-ops	curve.rs	65	9	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::cubic_pieces	solidcore-ops	curve.rs	86	15	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
 solidcore_ops::curve::cv_curve	solidcore-ops	curve.rs	112	14	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::curve::move_cv	solidcore-ops	curve.rs	136	18	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::curve::periodic_twin	solidcore-ops	curve.rs	158	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::transform	solidcore-ops	curve.rs	198	61	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::curve::periodic_twin	solidcore-ops	curve.rs	158	17	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::transform	solidcore-ops	curve.rs	198	61	ops	ported	scx_curve::edit::transform_nurbs	JUDGED	PI-ops	curve under an affine map: scx curve edit transform
 solidcore_ops::curve::two_view	solidcore-ops	curve.rs	272	25	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::curve::curve_comb	solidcore-ops	curve.rs	305	25	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::blend_input	solidcore-ops	curve.rs	334	27	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::blend_curve	solidcore-ops	curve.rs	379	44	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::circle	solidcore-ops	curve.rs	438	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::arc_about	solidcore-ops	curve.rs	468	28	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::curve::curve_comb	solidcore-ops	curve.rs	305	25	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::blend_input	solidcore-ops	curve.rs	334	27	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::blend_curve	solidcore-ops	curve.rs	379	44	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::circle	solidcore-ops	curve.rs	438	19	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::arc_about	solidcore-ops	curve.rs	468	28	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
 solidcore_ops::curve::circle_through	solidcore-ops	curve.rs	507	3	ops	replaced	direct call of `through` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::curve::arc_through	solidcore-ops	curve.rs	517	3	ops	replaced	direct call of `through` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::curve::through	solidcore-ops	curve.rs	522	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::curve::through	solidcore-ops	curve.rs	522	17	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
 solidcore_ops::curve::point	solidcore-ops	curve.rs	541	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::curve::exact_record	solidcore-ops	curve.rs	548	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::on_unit	solidcore-ops	curve.rs	560	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::curve::exact_record	solidcore-ops	curve.rs	548	9	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::on_unit	solidcore-ops	curve.rs	560	7	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
 solidcore_ops::curve::extend_curve	solidcore-ops	curve.rs	612	44	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::curve::join_curves	solidcore-ops	curve.rs	672	27	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::deviation_of	solidcore-ops	curve.rs	717	10	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::curve_deviation	solidcore-ops	curve.rs	736	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::curve::join_curves	solidcore-ops	curve.rs	672	27	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::deviation_of	solidcore-ops	curve.rs	717	10	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::curve_deviation	solidcore-ops	curve.rs	736	19	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
 solidcore_ops::curve::curve_surface_deviation	solidcore-ops	curve.rs	763	33	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::curve::own_range	solidcore-ops	curve.rs	800	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::curve::own_range	solidcore-ops	curve.rs	800	7	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
 solidcore_ops::curve::closest_point	solidcore-ops	curve.rs	821	39	ops	ported	scx_bodyq::face_surface::FaceSurface::closest_point	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::curve::checked_interval	solidcore-ops	curve.rs	875	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::arc_length	solidcore-ops	curve.rs	892	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::point_at_arc_length	solidcore-ops	curve.rs	914	36	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::curve::checked_interval	solidcore-ops	curve.rs	875	11	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::arc_length	solidcore-ops	curve.rs	892	15	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::point_at_arc_length	solidcore-ops	curve.rs	914	36	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
 solidcore_ops::curve::samples_at_fractions	solidcore-ops	curve.rs	956	38	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::curve::crossings	solidcore-ops	curve.rs	1008	59	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::closest_to_ray	solidcore-ops	curve.rs	1081	40	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::plane_crossings	solidcore-ops	curve.rs	1128	10	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::plane_section	solidcore-ops	curve.rs	1149	56	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::curve::piece_plane_crossings	solidcore-ops	curve.rs	1213	29	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::curve::crossings	solidcore-ops	curve.rs	1008	59	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::closest_to_ray	solidcore-ops	curve.rs	1081	40	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::plane_crossings	solidcore-ops	curve.rs	1128	10	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::plane_section	solidcore-ops	curve.rs	1149	56	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
+solidcore_ops::curve::piece_plane_crossings	solidcore-ops	curve.rs	1213	29	ops	replaced	scx-curve and scx-nurbs typed curve operations (join arcs, edit, closest point)	JUDGED	PI-ops	free curve construction and queries (blend curve, join, comb, crossings, plane section, arc length): scx-curve and scx-nurbs; comb by scx-bodyq comb
 solidcore_ops::curve::stretch_cvs	solidcore-ops	curve.rs	1260	65	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::curve::tube_on_surface	solidcore-ops	curve.rs	2660	87	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::curve::offset_planar	solidcore-ops	curve.rs	2792	83	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
@@ -26164,22 +26164,22 @@ solidcore_ops::curve_fit::fit_spline_bounds	solidcore-ops	curve_fit.rs	390	64	op
 solidcore_ops::curve_fit::edge_as_curve	solidcore-ops	curve_fit.rs	478	71	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::curve_fit::as_itself	solidcore-ops	curve_fit.rs	553	19	ops	not-ported	PT49	JUDGED	R10	
 solidcore_ops::curve_fit::kernel_curve	solidcore-ops	curve_fit.rs	575	7	ops	not-ported	PT49	JUDGED	R10	
-solidcore_ops::curve_gap::GapCurve::new	solidcore-ops	curve_gap.rs	25	22	ops	unmapped		JUDGED	R0	
-solidcore_ops::curve_gap::GapCurve::of_conic	solidcore-ops	curve_gap.rs	56	24	ops	unmapped		JUDGED	R0	
-solidcore_ops::curve_gap::curve_face_gap_bound	solidcore-ops	curve_gap.rs	88	12	ops	unmapped		JUDGED	R0	
+solidcore_ops::curve_gap::GapCurve::new	solidcore-ops	curve_gap.rs	25	22	ops	replaced	scx_check::gaps (certified gaps), scx-curve plane fit	JUDGED	PI-ops	plane of free curves and curve-to-surface gap: scx certified gaps
+solidcore_ops::curve_gap::GapCurve::of_conic	solidcore-ops	curve_gap.rs	56	24	ops	replaced	scx_check::gaps (certified gaps), scx-curve plane fit	JUDGED	PI-ops	plane of free curves and curve-to-surface gap: scx certified gaps
+solidcore_ops::curve_gap::curve_face_gap_bound	solidcore-ops	curve_gap.rs	88	12	ops	replaced	scx_check::gaps (certified gaps), scx-curve plane fit	JUDGED	PI-ops	plane of free curves and curve-to-surface gap: scx certified gaps
 solidcore_ops::curve_knots::turn_about_axis	solidcore-ops	curve_knots.rs	32	26	ops	ported	scx_surface::certificate::circle::turn_about_axis	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::curve_knots::insert_knot	solidcore-ops	curve_knots.rs	65	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::remove_knot	solidcore-ops	curve_knots.rs	85	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::set_degree	solidcore-ops	curve_knots.rs	119	34	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::split_at	solidcore-ops	curve_knots.rs	164	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::joints	solidcore-ops	curve_knots.rs	188	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::within	solidcore-ops	curve_knots.rs	200	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::nurb_of	solidcore-ops	curve_knots.rs	218	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::net_of	solidcore-ops	curve_knots.rs	236	25	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::record_of	solidcore-ops	curve_knots.rs	268	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::interior	solidcore-ops	curve_knots.rs	289	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_knots::multiplicity	solidcore-ops	curve_knots.rs	294	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::certificate::circle; this fn not found there
-solidcore_ops::curve_plane::plane_of	solidcore-ops	curve_plane.rs	30	20	ops	unmapped		JUDGED	R0	
+solidcore_ops::curve_knots::insert_knot	solidcore-ops	curve_knots.rs	65	9	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_knots::remove_knot	solidcore-ops	curve_knots.rs	85	19	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_knots::set_degree	solidcore-ops	curve_knots.rs	119	34	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_knots::split_at	solidcore-ops	curve_knots.rs	164	16	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_knots::joints	solidcore-ops	curve_knots.rs	188	9	ops	replaced	scx-nurbs knot vector queries	JUDGED	PI-ops	knot and joint reads of a spline: scx-nurbs knot vectors
+solidcore_ops::curve_knots::within	solidcore-ops	curve_knots.rs	200	12	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_knots::nurb_of	solidcore-ops	curve_knots.rs	218	11	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_knots::net_of	solidcore-ops	curve_knots.rs	236	25	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_knots::record_of	solidcore-ops	curve_knots.rs	268	19	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_knots::interior	solidcore-ops	curve_knots.rs	289	3	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_knots::multiplicity	solidcore-ops	curve_knots.rs	294	3	ops	ported	scx_nurbs::curve::NurbsCurve::insert_knot	JUDGED	PI-ops	knot insertion, removal, degree change and split of a free curve: scx-nurbs curve edits
+solidcore_ops::curve_plane::plane_of	solidcore-ops	curve_plane.rs	30	20	ops	replaced	scx_check::gaps (certified gaps), scx-curve plane fit	JUDGED	PI-ops	plane of free curves and curve-to-surface gap: scx certified gaps
 solidcore_ops::cylinder_wall::wall_frame	solidcore-ops	cylinder_wall.rs	11	10	ops	unmapped		JUDGED	R0	
 solidcore_ops::develop::develop	solidcore-ops	develop.rs	40	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
 solidcore_ops::develop::fold	solidcore-ops	develop.rs	52	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_sheetmetal::fold::Bent; this fn not found there
@@ -26302,14 +26302,14 @@ solidcore_ops::face_pair::vec	solidcore-ops	face_pair.rs	121	3	ops	replaced	dire
 solidcore_ops::face_pair::material_toward_axis	solidcore-ops	face_pair.rs	132	10	ops	ported	scx_bodyq::face_pair::material_toward_axis	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::face_pair::round_directions	solidcore-ops	face_pair.rs	150	8	ops	ported	scx_bodyq::face_pair::round_directions	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::face_pair::axial_range_in	solidcore-ops	face_pair.rs	165	5	ops	ported	scx_bodyq::face_pair::axial_range_in	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::face_surface::triple	solidcore-ops	face_surface.rs	65	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
-solidcore_ops::face_surface::FaceSurface::of	solidcore-ops	face_surface.rs	79	67	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::face_surface::triple	solidcore-ops	face_surface.rs	65	3	ops	ported	scx_bodyq::face_surface::face_surface	JUDGED	PI-ops	a face's exact surface for the app: scx bodyq face_surface
+solidcore_ops::face_surface::FaceSurface::of	solidcore-ops	face_surface.rs	79	67	ops	ported	scx_bodyq::face_surface::face_surface	JUDGED	PI-ops	a face's exact surface for the app: scx bodyq face_surface
 solidcore_ops::face_surface::FaceSurface::exact	solidcore-ops	face_surface.rs	149	3	ops	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore_ops::face_surface::FaceSurface::domain	solidcore-ops	face_surface.rs	155	3	ops	replaced	direct call of `face_domain` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::face_surface::FaceSurface::point	solidcore-ops	face_surface.rs	164	5	ops	ported	scx_bodyq::face_surface::FaceSurface::point	JUDGED	R8	owner and name match
 solidcore_ops::face_surface::FaceSurface::normal	solidcore-ops	face_surface.rs	176	5	ops	ported	scx_bodyq::face_surface::FaceSurface::normal	JUDGED	R8	owner and name match
 solidcore_ops::face_surface::FaceSurface::closest_point	solidcore-ops	face_surface.rs	190	10	ops	ported	scx_bodyq::face_surface::FaceSurface::closest_point	JUDGED	R8	owner and name match
-solidcore_ops::face_surface::Analytic::kernel	solidcore-ops	face_surface.rs	255	43	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::face_surface::FaceSurface; this fn not found there
+solidcore_ops::face_surface::Analytic::kernel	solidcore-ops	face_surface.rs	255	43	ops	ported	scx_bodyq::face_surface::face_surface	JUDGED	PI-ops	a face's exact surface for the app: scx bodyq face_surface
 solidcore_ops::face_surface::same_surface	solidcore-ops	face_surface.rs	311	13	ops	ported	scx_bodyq::tight::same_surface	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::faceted::faceted_volume	solidcore-ops	faceted.rs	32	77	ops	ported	scx_mass::faceted::faceted_volume	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::faceted::faceted_faces	solidcore-ops	faceted.rs	112	53	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_mass::faceted; this fn not found there
@@ -26404,8 +26404,8 @@ solidcore_ops::hlr::prepare_cancellable	solidcore-ops	hlr.rs	251	8	ops	unmapped	
 solidcore_ops::hlr::hidden_lines	solidcore-ops	hlr.rs	265	9	ops	ported	scx_hlr::visibility::Scene::hidden_lines	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::hlr::hidden_lines_on	solidcore-ops	hlr.rs	279	34	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
 solidcore_ops::hlr::silhouettes	solidcore-ops	hlr.rs	319	18	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::visibility::Scene; this fn not found there
-solidcore_ops::hole_stacks::hole_stacks	solidcore-ops	hole_stacks.rs	30	51	ops	unmapped		JUDGED	R0	
-solidcore_ops::hole_stacks::one_stack	solidcore-ops	hole_stacks.rs	83	22	ops	unmapped		JUDGED	R0	
+solidcore_ops::hole_stacks::hole_stacks	solidcore-ops	hole_stacks.rs	30	51	ops	ported	scx_bodyq::recognize::stacks::hole_stacks	JUDGED	PI-ops	hole stacks through touching bodies: scx bodyq recognize stacks
+solidcore_ops::hole_stacks::one_stack	solidcore-ops	hole_stacks.rs	83	22	ops	ported	scx_bodyq::recognize::stacks::hole_stacks	JUDGED	PI-ops	hole stacks through touching bodies: scx bodyq recognize stacks
 solidcore_ops::hole_stacks::slot	solidcore-ops	hole_stacks.rs	107	6	ops	replaced	direct call of `record_vec3` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::joint_turn::joint_turn	solidcore-ops	joint_turn.rs	14	3	ops	unmapped		JUDGED	R0	
 solidcore_ops::label::natural	solidcore-ops	label.rs	10	6	ops	unmapped		JUDGED	R0	
@@ -26413,105 +26413,105 @@ solidcore_ops::label::surface_natural	solidcore-ops	label.rs	21	6	ops	unmapped		
 solidcore_ops::label::edge_curve_interval	solidcore-ops	label.rs	31	3	ops	unmapped		JUDGED	R0	
 solidcore_ops::label::curve_interval	solidcore-ops	label.rs	38	9	ops	unmapped		JUDGED	R0	
 solidcore_ops::label::form_turns	solidcore-ops	label.rs	53	14	ops	unmapped		JUDGED	R0	
-solidcore_ops::measure::read_else_make	solidcore-ops	measure.rs	75	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::centroidal_properties	solidcore-ops	measure.rs	94	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::array	solidcore-ops	measure.rs	113	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::read_else_make	solidcore-ops	measure.rs	75	16	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::centroidal_properties	solidcore-ops	measure.rs	94	9	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::array	solidcore-ops	measure.rs	113	3	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::point	solidcore-ops	measure.rs	117	6	ops	duplicate	pin:solidcore_ops::body::point	JUDGED	R3	renamed clone
-solidcore_ops::measure::point2	solidcore-ops	measure.rs	124	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::point2	solidcore-ops	measure.rs	124	6	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::MassPropertiesEstimate::inertia_tensor	solidcore-ops	measure.rs	163	3	ops	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
-solidcore_ops::measure::locate_points	solidcore-ops	measure.rs	269	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::locate	solidcore-ops	measure.rs	283	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::located	solidcore-ops	measure.rs	297	24	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::one	solidcore-ops	measure.rs	323	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::locate_points	solidcore-ops	measure.rs	269	12	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::locate	solidcore-ops	measure.rs	283	12	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::located	solidcore-ops	measure.rs	297	24	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::one	solidcore-ops	measure.rs	323	5	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::point_location	solidcore-ops	measure.rs	330	23	ops	duplicate	pin:solidcore_ops::measure::point_class	JUDGED	R3	near clone (shape Jaccard >= 0.85)
-solidcore_ops::measure::point_class	solidcore-ops	measure.rs	356	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::point_class	solidcore-ops	measure.rs	356	23	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::<Distance as From>::from	solidcore-ops	measure.rs	391	6	ops	replaced	scx types' own derives and impls (std trait `From`)	JUDGED	R2	
-solidcore_ops::measure::point_distance	solidcore-ops	measure.rs	548	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::point_distance	solidcore-ops	measure.rs	548	4	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::centroid_and_mean_radius	solidcore-ops	measure.rs	563	12	ops	ported	scx_num::math::centroid_and_mean_radius	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::measure::point_displacement	solidcore-ops	measure.rs	577	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::point_displacement	solidcore-ops	measure.rs	577	6	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::polyline_2d_bounds	solidcore-ops	measure.rs	585	10	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::measure::polyline_2d_closest_point	solidcore-ops	measure.rs	597	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::polyline_2d_closest_point	solidcore-ops	measure.rs	597	14	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::segment_2d_intersection	solidcore-ops	measure.rs	613	13	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::measure::polyline_2d_crossings	solidcore-ops	measure.rs	628	9	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::measure::tangent_contact_line_circle_2d	solidcore-ops	measure.rs	639	13	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::measure::tangent_contact_circle_circle_2d	solidcore-ops	measure.rs	654	13	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::measure::box_max_distance_to_point	solidcore-ops	measure.rs	673	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::box_max_distance_to_point	solidcore-ops	measure.rs	673	3	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::points_meet	solidcore-ops	measure.rs	682	3	ops	replaced	direct call of `point_distance` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::measure::turn_to_parallel	solidcore-ops	measure.rs	709	19	ops	ported	scx_bodyq::reads::turn_to_parallel	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::measure::line_meets_box	solidcore-ops	measure.rs	735	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::mass_properties	solidcore-ops	measure.rs	763	32	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::area	solidcore-ops	measure.rs	805	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::bounds	solidcore-ops	measure.rs	825	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::levels_along	solidcore-ops	measure.rs	846	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::line_meets_box	solidcore-ops	measure.rs	735	13	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::mass_properties	solidcore-ops	measure.rs	763	32	ops	ported	scx_mass::body::mass	MEASURED	PI-ops	mass properties: scx-mass mass, volume, area
+solidcore_ops::measure::Body::area	solidcore-ops	measure.rs	805	13	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::bounds	solidcore-ops	measure.rs	825	9	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::levels_along	solidcore-ops	measure.rs	846	14	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::Body::edge_face_gap_samples	solidcore-ops	measure.rs	869	22	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::measure::Body::edge_face_largest_gap	solidcore-ops	measure.rs	902	28	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::classify_point	solidcore-ops	measure.rs	941	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::locate_points	solidcore-ops	measure.rs	958	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::classify_points	solidcore-ops	measure.rs	975	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::is_manifold_solid	solidcore-ops	measure.rs	991	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::Body::edge_face_largest_gap	solidcore-ops	measure.rs	902	28	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::classify_point	solidcore-ops	measure.rs	941	6	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::locate_points	solidcore-ops	measure.rs	958	8	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::classify_points	solidcore-ops	measure.rs	975	11	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::is_manifold_solid	solidcore-ops	measure.rs	991	3	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::Body::check_solid	solidcore-ops	measure.rs	1003	8	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::measure::Body::solid_count	solidcore-ops	measure.rs	1016	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::Body::solid_count	solidcore-ops	measure.rs	1016	5	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::Body::edge_closest_point	solidcore-ops	measure.rs	1028	16	ops	ported	scx_bodyq::reads::edge_closest_point	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::measure::Body::edge_closest_to_ray	solidcore-ops	measure.rs	1054	18	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::measure::Body::face_hit_by_ray	solidcore-ops	measure.rs	1083	25	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::face_hits_by_ray	solidcore-ops	measure.rs	1122	29	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::Body::face_hit_by_ray	solidcore-ops	measure.rs	1083	25	ops	ported	scx_bodyq::reads::face_line_hits	MEASURED	PI-ops	ray hits on faces and the normal at the hit: scx bodyq reads face_line_hits
+solidcore_ops::measure::Body::face_hits_by_ray	solidcore-ops	measure.rs	1122	29	ops	ported	scx_bodyq::reads::face_line_hits	MEASURED	PI-ops	ray hits on faces and the normal at the hit: scx bodyq reads face_line_hits
 solidcore_ops::measure::Body::face_line_hits	solidcore-ops	measure.rs	1164	23	ops	ported	scx_bodyq::reads::face_line_hits	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::measure::Body::face_line_nearest	solidcore-ops	measure.rs	1196	16	ops	ported	scx_bodyq::reads::face_line_nearest	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::measure::Body::edge_curve	solidcore-ops	measure.rs	1219	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::closest_to_curve	solidcore-ops	measure.rs	1235	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::Body::edge_curve	solidcore-ops	measure.rs	1219	7	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::closest_to_curve	solidcore-ops	measure.rs	1235	13	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::Body::closest_to_point	solidcore-ops	measure.rs	1255	10	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::measure::Body::closest_to_segment	solidcore-ops	measure.rs	1272	21	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::closest_faces	solidcore-ops	measure.rs	1301	85	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::closest_to	solidcore-ops	measure.rs	1387	32	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::fire_ray	solidcore-ops	measure.rs	1436	42	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::fire_ray::at	solidcore-ops	measure.rs	1443	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::face_distances	solidcore-ops	measure.rs	1489	34	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::Body::closest_to_segment	solidcore-ops	measure.rs	1272	21	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::closest_faces	solidcore-ops	measure.rs	1301	85	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::closest_to	solidcore-ops	measure.rs	1387	32	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::fire_ray	solidcore-ops	measure.rs	1436	42	ops	ported	scx_bodyq::reads::face_line_hits	MEASURED	PI-ops	ray hits on faces and the normal at the hit: scx bodyq reads face_line_hits
+solidcore_ops::measure::Body::fire_ray::at	solidcore-ops	measure.rs	1443	3	ops	ported	scx_bodyq::reads::face_line_hits	MEASURED	PI-ops	ray hits on faces and the normal at the hit: scx bodyq reads face_line_hits
+solidcore_ops::measure::Body::face_distances	solidcore-ops	measure.rs	1489	34	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::Body::face_surface_gaps	solidcore-ops	measure.rs	1536	16	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::measure::Body::face_distances_within	solidcore-ops	measure.rs	1567	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::rim_edges	solidcore-ops	measure.rs	1593	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::adjacency	solidcore-ops	measure.rs	1617	53	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::edge_samples	solidcore-ops	measure.rs	1680	31	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::face_loops	solidcore-ops	measure.rs	1722	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::outline_cuts	solidcore-ops	measure.rs	1764	79	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::vertex_distance	solidcore-ops	measure.rs	1849	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::face_normal_at_edge	solidcore-ops	measure.rs	1870	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::face_normal_at_point	solidcore-ops	measure.rs	1896	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::classify_points_with_normals	solidcore-ops	measure.rs	1923	22	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::material_sides_at	solidcore-ops	measure.rs	1959	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::face_area	solidcore-ops	measure.rs	1980	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::point_on_face	solidcore-ops	measure.rs	2003	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::face_centroid	solidcore-ops	measure.rs	2029	22	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::face_plane_normal	solidcore-ops	measure.rs	2064	25	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::face_square_level	solidcore-ops	measure.rs	2104	29	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::Body::face_distances_within	solidcore-ops	measure.rs	1567	17	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::rim_edges	solidcore-ops	measure.rs	1593	15	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::adjacency	solidcore-ops	measure.rs	1617	53	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::edge_samples	solidcore-ops	measure.rs	1680	31	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::face_loops	solidcore-ops	measure.rs	1722	17	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::outline_cuts	solidcore-ops	measure.rs	1764	79	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::vertex_distance	solidcore-ops	measure.rs	1849	6	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::face_normal_at_edge	solidcore-ops	measure.rs	1870	17	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::face_normal_at_point	solidcore-ops	measure.rs	1896	12	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::classify_points_with_normals	solidcore-ops	measure.rs	1923	22	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::material_sides_at	solidcore-ops	measure.rs	1959	12	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::face_area	solidcore-ops	measure.rs	1980	13	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::point_on_face	solidcore-ops	measure.rs	2003	16	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::face_centroid	solidcore-ops	measure.rs	2029	22	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::face_plane_normal	solidcore-ops	measure.rs	2064	25	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::face_square_level	solidcore-ops	measure.rs	2104	29	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::Body::face_straying	solidcore-ops	measure.rs	2143	12	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::measure::Body::edge_length	solidcore-ops	measure.rs	2163	10	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::edge_middle	solidcore-ops	measure.rs	2181	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::Body::edge_points	solidcore-ops	measure.rs	2208	20	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::along	solidcore-ops	measure.rs	2250	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::Body::edge_length	solidcore-ops	measure.rs	2163	10	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::edge_middle	solidcore-ops	measure.rs	2181	15	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::Body::edge_points	solidcore-ops	measure.rs	2208	20	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::along	solidcore-ops	measure.rs	2250	3	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::inside	solidcore-ops	measure.rs	2263	3	ops	replaced	direct call of `from` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::measure::rim_edges	solidcore-ops	measure.rs	2286	28	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::outer_faceuse	solidcore-ops	measure.rs	2315	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::face_point_tol	solidcore-ops	measure.rs	2339	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::face_normal_in_body	solidcore-ops	measure.rs	2352	18	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::find_point_normal	solidcore-ops	measure.rs	2376	18	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::rim_edges	solidcore-ops	measure.rs	2286	28	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::outer_faceuse	solidcore-ops	measure.rs	2315	19	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::face_point_tol	solidcore-ops	measure.rs	2339	9	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::face_normal_in_body	solidcore-ops	measure.rs	2352	18	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::find_point_normal	solidcore-ops	measure.rs	2376	18	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::Deferred::start	solidcore-ops	measure.rs	2405	6	ops	replaced	direct call of `note` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::measure::Deferred::keep	solidcore-ops	measure.rs	2413	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::Deferred::keep	solidcore-ops	measure.rs	2413	5	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::Deferred::resolved	solidcore-ops	measure.rs	2420	4	ops	replaced	direct call of `note_back` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::measure::Deferred::finish	solidcore-ops	measure.rs	2426	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::boundary_hit	solidcore-ops	measure.rs	2454	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::normal_from_boundary_hit	solidcore-ops	measure.rs	2475	28	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::normal_at_hit	solidcore-ops	measure.rs	2510	35	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::resolve_point_normal	solidcore-ops	measure.rs	2558	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::classify_with_normals	solidcore-ops	measure.rs	2583	66	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::solid_outer_faceuse	solidcore-ops	measure.rs	2652	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::solid_face_normal_in_body	solidcore-ops	measure.rs	2671	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::material_sides_in_body	solidcore-ops	measure.rs	2697	108	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::across	solidcore-ops	measure.rs	2812	18	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::unit_direction	solidcore-ops	measure.rs	2834	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::Deferred::finish	solidcore-ops	measure.rs	2426	9	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::boundary_hit	solidcore-ops	measure.rs	2454	14	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::normal_from_boundary_hit	solidcore-ops	measure.rs	2475	28	ops	ported	scx_bodyq::reads::face_line_hits	MEASURED	PI-ops	ray hits on faces and the normal at the hit: scx bodyq reads face_line_hits
+solidcore_ops::measure::normal_at_hit	solidcore-ops	measure.rs	2510	35	ops	ported	scx_bodyq::reads::face_line_hits	MEASURED	PI-ops	ray hits on faces and the normal at the hit: scx bodyq reads face_line_hits
+solidcore_ops::measure::resolve_point_normal	solidcore-ops	measure.rs	2558	23	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::classify_with_normals	solidcore-ops	measure.rs	2583	66	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::solid_outer_faceuse	solidcore-ops	measure.rs	2652	15	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::solid_face_normal_in_body	solidcore-ops	measure.rs	2671	23	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::material_sides_in_body	solidcore-ops	measure.rs	2697	108	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::across	solidcore-ops	measure.rs	2812	18	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::unit_direction	solidcore-ops	measure.rs	2834	4	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::measure::nearer_line_meeting	solidcore-ops	measure.rs	2843	3	ops	replaced	direct call of `nearer_line_meeting` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::measure::point_along_line	solidcore-ops	measure.rs	2850	10	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::distance_across_surface	solidcore-ops	measure.rs	2865	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::measure::first_places	solidcore-ops	measure.rs	2872	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::measure::point_along_line	solidcore-ops	measure.rs	2850	10	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::distance_across_surface	solidcore-ops	measure.rs	2865	4	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
+solidcore_ops::measure::first_places	solidcore-ops	measure.rs	2872	7	ops	partial	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	measures and queries (closest faces, distances, edge samples, adjacency, outline cuts, point classification): scx-bodyq reads, near and pick cover the closest and classify; outline cuts and edge samples are by their callers (scx-hlr, features)
 solidcore_ops::mesh::reconstruct_mesh	solidcore-ops	mesh.rs	28	38	ops	unmapped		JUDGED	R0	
 solidcore_ops::mid_joint::vec	solidcore-ops	mid_joint.rs	24	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::mid_joint::array	solidcore-ops	mid_joint.rs	28	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::mid_joint; this fn not found there
@@ -26519,14 +26519,14 @@ solidcore_ops::mid_joint::plane	solidcore-ops	mid_joint.rs	32	6	ops	replaced	dir
 solidcore_ops::mid_joint::planes_meeting	solidcore-ops	mid_joint.rs	45	10	ops	ported	scx_bodyq::mid_joint::planes_meeting	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::mid_joint::move_edge_onto_line	solidcore-ops	mid_joint.rs	65	15	ops	ported	scx_bodyq::mid_joint::move_edge_onto_line	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::mid_sheet::vec	solidcore-ops	mid_sheet.rs	55	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::mid_sheet::array	solidcore-ops	mid_sheet.rs	59	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_algo::geom::polygon; this fn not found there
+solidcore_ops::mid_sheet::array	solidcore-ops	mid_sheet.rs	59	3	ops	ported	scx_bodyq::mid_sheet::wall_holds	JUDGED	PI-ops	mid-sheet plane geometry: scx bodyq mid_sheet
 solidcore_ops::mid_sheet::plane	solidcore-ops	mid_sheet.rs	63	6	ops	replaced	direct call of `vec` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::mid_sheet::frame	solidcore-ops	mid_sheet.rs	70	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_algo::geom::polygon; this fn not found there
-solidcore_ops::mid_sheet::wall_holds	solidcore-ops	mid_sheet.rs	84	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_algo::geom::polygon; this fn not found there
+solidcore_ops::mid_sheet::frame	solidcore-ops	mid_sheet.rs	70	7	ops	ported	scx_bodyq::mid_sheet::wall_holds	JUDGED	PI-ops	mid-sheet plane geometry: scx bodyq mid_sheet
+solidcore_ops::mid_sheet::wall_holds	solidcore-ops	mid_sheet.rs	84	23	ops	ported	scx_bodyq::mid_sheet::wall_holds	JUDGED	PI-ops	mid-sheet plane geometry: scx bodyq mid_sheet
 solidcore_ops::mid_sheet::polygon_area	solidcore-ops	mid_sheet.rs	112	4	ops	ported	scx_algo::geom::polygon::polygon_area	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::mid_sheet::onto_plane	solidcore-ops	mid_sheet.rs	122	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_algo::geom::polygon; this fn not found there
-solidcore_ops::mid_sheet::in_frame	solidcore-ops	mid_sheet.rs	132	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_algo::geom::polygon; this fn not found there
-solidcore_ops::mid_sheet::from_frame	solidcore-ops	mid_sheet.rs	142	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_algo::geom::polygon; this fn not found there
+solidcore_ops::mid_sheet::onto_plane	solidcore-ops	mid_sheet.rs	122	5	ops	ported	scx_bodyq::mid_sheet::wall_holds	JUDGED	PI-ops	mid-sheet plane geometry: scx bodyq mid_sheet
+solidcore_ops::mid_sheet::in_frame	solidcore-ops	mid_sheet.rs	132	5	ops	ported	scx_bodyq::mid_sheet::wall_holds	JUDGED	PI-ops	mid-sheet plane geometry: scx bodyq mid_sheet
+solidcore_ops::mid_sheet::from_frame	solidcore-ops	mid_sheet.rs	142	5	ops	ported	scx_bodyq::mid_sheet::wall_holds	JUDGED	PI-ops	mid-sheet plane geometry: scx bodyq mid_sheet
 solidcore_ops::network::refused	solidcore-ops	network.rs	15	9	ops	unmapped		JUDGED	R0	
 solidcore_ops::network::gordon	solidcore-ops	network.rs	47	27	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::offset::status	solidcore-ops	offset.rs	54	6	ops	ported	scx_offset::faces::offset_surfaces	JUDGED	PI-ops	offset surfaces of faces copied out at a signed distance: scx-offset offset_surfaces
@@ -26583,67 +26583,67 @@ solidcore_ops::path_plane::plane_normal	solidcore-ops	path_plane.rs	14	3	ops	rep
 solidcore_ops::pcurve::<PeriodicSeamError as Display>::fmt	solidcore-ops	pcurve.rs	36	9	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
 solidcore_ops::pcurve::<PeriodicSeamError as Error>::source	solidcore-ops	pcurve.rs	48	8	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
 solidcore_ops::pcurve::complete_periodic_seams	solidcore-ops	pcurve.rs	66	5	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::pcurve::complete_periodic_seams_noted	solidcore-ops	pcurve.rs	80	111	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::snap_trim_ends	solidcore-ops	pcurve.rs	197	18	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::import_check_failure	solidcore-ops	pcurve.rs	218	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::pcurves	solidcore-ops	pcurve.rs	322	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::pcurves_within	solidcore-ops	pcurve.rs	335	17	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::exact_pcurves	solidcore-ops	pcurve.rs	358	17	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::boundary_covers	solidcore-ops	pcurve.rs	387	14	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::folded_pcurve	solidcore-ops	pcurve.rs	407	18	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::monotone_breaks	solidcore-ops	pcurve.rs	427	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::eval	solidcore-ops	pcurve.rs	438	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::surface_points	solidcore-ops	pcurve.rs	445	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::eval_d1	solidcore-ops	pcurve.rs	456	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::flux_pieces	solidcore-ops	pcurve.rs	464	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::Converted::new	solidcore-ops	pcurve.rs	487	38	ops	unmapped		JUDGED	R0	
-solidcore_ops::pcurve::Converted::loops	solidcore-ops	pcurve.rs	527	17	ops	unmapped		JUDGED	R0	
-solidcore_ops::pick::checked	solidcore-ops	pick.rs	65	11	ops	unmapped		JUDGED	R0	
-solidcore_ops::pick::nearest	solidcore-ops	pick.rs	79	33	ops	unmapped		JUDGED	R0	
-solidcore_ops::pick::apart	solidcore-ops	pick.rs	118	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::pick::edges	solidcore-ops	pick.rs	129	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::pick::vertices	solidcore-ops	pick.rs	149	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::pick::faces	solidcore-ops	pick.rs	172	36	ops	unmapped		JUDGED	R0	
-solidcore_ops::pick::Body::face_at	solidcore-ops	pick.rs	221	19	ops	unmapped		JUDGED	R0	
+solidcore_ops::pcurve::complete_periodic_seams_noted	solidcore-ops	pcurve.rs	80	111	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::snap_trim_ends	solidcore-ops	pcurve.rs	197	18	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::import_check_failure	solidcore-ops	pcurve.rs	218	11	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::pcurves	solidcore-ops	pcurve.rs	322	7	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::pcurves_within	solidcore-ops	pcurve.rs	335	17	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::exact_pcurves	solidcore-ops	pcurve.rs	358	17	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::boundary_covers	solidcore-ops	pcurve.rs	387	14	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::folded_pcurve	solidcore-ops	pcurve.rs	407	18	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::monotone_breaks	solidcore-ops	pcurve.rs	427	7	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::eval	solidcore-ops	pcurve.rs	438	3	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::surface_points	solidcore-ops	pcurve.rs	445	7	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::eval_d1	solidcore-ops	pcurve.rs	456	3	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::flux_pieces	solidcore-ops	pcurve.rs	464	3	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::Converted::new	solidcore-ops	pcurve.rs	487	38	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pcurve::Converted::loops	solidcore-ops	pcurve.rs	527	17	ops	ported	scx_brep::pcurve::Draft::write_pcurves	JUDGED	PI-ops	pcurves of a record face from its 3D edges and surface: scx exact pcurve writer
+solidcore_ops::pick::checked	solidcore-ops	pick.rs	65	11	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
+solidcore_ops::pick::nearest	solidcore-ops	pick.rs	79	33	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
+solidcore_ops::pick::apart	solidcore-ops	pick.rs	118	3	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
+solidcore_ops::pick::edges	solidcore-ops	pick.rs	129	12	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
+solidcore_ops::pick::vertices	solidcore-ops	pick.rs	149	12	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
+solidcore_ops::pick::faces	solidcore-ops	pick.rs	172	36	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
+solidcore_ops::pick::Body::face_at	solidcore-ops	pick.rs	221	19	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
 solidcore_ops::pick::Body::faces_on_one_surface	solidcore-ops	pick.rs	250	51	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::pick::stored_tolerance	solidcore-ops	pick.rs	310	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::pick::stored_face	solidcore-ops	pick.rs	331	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::pick::stored_edge	solidcore-ops	pick.rs	350	7	ops	unmapped		JUDGED	R0	
+solidcore_ops::pick::stored_tolerance	solidcore-ops	pick.rs	310	9	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
+solidcore_ops::pick::stored_face	solidcore-ops	pick.rs	331	7	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
+solidcore_ops::pick::stored_edge	solidcore-ops	pick.rs	350	7	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
 solidcore_ops::point_identity::ordered_nearby_points	solidcore-ops	point_identity.rs	13	6	ops	ported	scx_planar::point_identity::ordered_nearby_points	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::prism::cubic_contains	solidcore-ops	prism.rs	46	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::<Out as Answer>::refusal	solidcore-ops	prism.rs	61	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
+solidcore_ops::prism::cubic_contains	solidcore-ops	prism.rs	46	3	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::<Out as Answer>::refusal	solidcore-ops	prism.rs	61	3	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::regions_frame	solidcore-ops	prism.rs	67	3	ops	replaced	direct call of `plane` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::prism::op2	solidcore-ops	prism.rs	71	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::combine	solidcore-ops	prism.rs	81	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::united	solidcore-ops	prism.rs	90	20	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::faces	solidcore-ops	prism.rs	113	14	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::sheet_of	solidcore-ops	prism.rs	132	31	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::checked	solidcore-ops	prism.rs	167	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::planar_regions_boolean	solidcore-ops	prism.rs	184	37	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::extrude_planar_regions	solidcore-ops	prism.rs	231	41	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
+solidcore_ops::prism::op2	solidcore-ops	prism.rs	71	7	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::combine	solidcore-ops	prism.rs	81	6	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::united	solidcore-ops	prism.rs	90	20	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::faces	solidcore-ops	prism.rs	113	14	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::sheet_of	solidcore-ops	prism.rs	132	31	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::checked	solidcore-ops	prism.rs	167	6	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::planar_regions_boolean	solidcore-ops	prism.rs	184	37	ops	partial	scx_planar::boolean::boolean	JUDGED	PI-ops	booleans of planar regions into prisms: scx-planar boolean
+solidcore_ops::prism::extrude_planar_regions	solidcore-ops	prism.rs	231	41	ops	partial	scx_planar::boolean::boolean	JUDGED	PI-ops	booleans of planar regions into prisms: scx-planar boolean
 solidcore_ops::prism::prism_section	solidcore-ops	prism.rs	295	11	ops	ported	scx_bodyq::recognize::prism::prism_section	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::prism::prism_equivalent	solidcore-ops	prism.rs	312	11	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::prism::planar_edges	solidcore-ops	prism.rs	343	36	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
+solidcore_ops::prism::planar_edges	solidcore-ops	prism.rs	343	36	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::region_area	solidcore-ops	prism.rs	385	5	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::prism::fitted_loop	solidcore-ops	prism.rs	398	18	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::prism::loop_holds	solidcore-ops	prism.rs	420	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
+solidcore_ops::prism::loop_holds	solidcore-ops	prism.rs	420	3	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::segment_distance	solidcore-ops	prism.rs	428	3	ops	ported	scx_bodyq::geom::segment_distance	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::prism::same_circle	solidcore-ops	prism.rs	435	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::note_beside	solidcore-ops	prism.rs	443	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::counterclockwise_sweep	solidcore-ops	prism.rs	453	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
+solidcore_ops::prism::same_circle	solidcore-ops	prism.rs	435	3	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::note_beside	solidcore-ops	prism.rs	443	6	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::counterclockwise_sweep	solidcore-ops	prism.rs	453	7	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::conic_ellipse	solidcore-ops	prism.rs	477	15	ops	ported	scx_planar::recognition::conic_ellipse	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::prism::arc_before_line	solidcore-ops	prism.rs	498	3	ops	replaced	direct call of `arc_before_line` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::prism::loop_circle	solidcore-ops	prism.rs	503	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
+solidcore_ops::prism::loop_circle	solidcore-ops	prism.rs	503	7	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::loop_ellipse	solidcore-ops	prism.rs	512	11	ops	ported	scx_planar::recognition::loop_ellipse	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::prism::certified_round_wall_turn	solidcore-ops	prism.rs	525	13	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::prism::loop_placement	solidcore-ops	prism.rs	544	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
+solidcore_ops::prism::loop_placement	solidcore-ops	prism.rs	544	3	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::symmetric_offset_intervals	solidcore-ops	prism.rs	550	3	ops	replaced	direct call of `symmetric_offset_intervals` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::prism::symmetric_offset_probe_points	solidcore-ops	prism.rs	556	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::level_on_plane	solidcore-ops	prism.rs	580	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::plane_rise	solidcore-ops	prism.rs	597	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::plane_gap	solidcore-ops	prism.rs	610	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::plane_raised	solidcore-ops	prism.rs	632	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
-solidcore_ops::prism::slab_sides	solidcore-ops	prism.rs	645	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::recognition; this fn not found there
+solidcore_ops::prism::symmetric_offset_probe_points	solidcore-ops	prism.rs	556	16	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::level_on_plane	solidcore-ops	prism.rs	580	8	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::plane_rise	solidcore-ops	prism.rs	597	5	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::plane_gap	solidcore-ops	prism.rs	610	15	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::plane_raised	solidcore-ops	prism.rs	632	5	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::slab_sides	solidcore-ops	prism.rs	645	8	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::fill_channel	solidcore-ops	prism.rs	692	29	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::profile::clip_line_family	solidcore-ops	profile.rs	19	33	ops	unmapped		JUDGED	R10	PT23 built 12-02 (88 PT23 as built); fn-level target not yet recorded
 solidcore_ops::profile::admit_region	solidcore-ops	profile.rs	56	23	ops	unmapped		JUDGED	R10	PT23 built 12-02 (88 PT23 as built); fn-level target not yet recorded
@@ -26660,21 +26660,21 @@ solidcore_ops::provenance::put	solidcore-ops	provenance.rs	216	16	ops	unmapped		
 solidcore_ops::provenance::read	solidcore-ops	provenance.rs	235	7	ops	unmapped		JUDGED	R0	
 solidcore_ops::provenance::Body::attach	solidcore-ops	provenance.rs	273	25	ops	unmapped		JUDGED	R0	
 solidcore_ops::provenance::Body::carried	solidcore-ops	provenance.rs	304	20	ops	unmapped		JUDGED	R0	
-solidcore_ops::query::kernel_record	solidcore-ops	query.rs	36	52	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::query::Query::new	solidcore-ops	query.rs	93	4	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::query::kernel_record	solidcore-ops	query.rs	36	52	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
+solidcore_ops::query::Query::new	solidcore-ops	query.rs	93	4	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
 solidcore_ops::query::Query::record	solidcore-ops	query.rs	100	3	ops	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
-solidcore_ops::query::Query::edge_at	solidcore-ops	query.rs	107	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::query::Query::edge_at	solidcore-ops	query.rs	107	5	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
 solidcore_ops::query::Query::edge_interval	solidcore-ops	query.rs	115	3	ops	replaced	direct call of `edge_interval` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::query::Query::edge_faces	solidcore-ops	query.rs	121	3	ops	replaced	direct call of `edge_faces` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::query::Query::edge_points	solidcore-ops	query.rs	128	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::query::Query::outline_stretches	solidcore-ops	query.rs	144	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::query::Query::edge_points	solidcore-ops	query.rs	128	5	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
+solidcore_ops::query::Query::outline_stretches	solidcore-ops	query.rs	144	15	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
 solidcore_ops::query::Query::edge_distance	solidcore-ops	query.rs	162	3	ops	ported	scx_bodyq::pick_at::edge_distance	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::query::Query::face_uv	solidcore-ops	query.rs	168	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
-solidcore_ops::query::Query::face_normal	solidcore-ops	query.rs	174	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::query::Query::face_uv	solidcore-ops	query.rs	168	3	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
+solidcore_ops::query::Query::face_normal	solidcore-ops	query.rs	174	3	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
 solidcore_ops::query::Query::face_contains	solidcore-ops	query.rs	181	3	ops	ported	scx_bodyq::reads::face_contains	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::query::Query::faces_at	solidcore-ops	query.rs	187	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::query::Query::faces_at	solidcore-ops	query.rs	187	3	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
 solidcore_ops::query::Query::faces_against	solidcore-ops	query.rs	195	4	ops	ported	scx_bodyq::reads::faces_against	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::query::Query::ray	solidcore-ops	query.rs	205	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_bodyq::reads; this fn not found there
+solidcore_ops::query::Query::ray	solidcore-ops	query.rs	205	7	ops	ported	scx_bodyq::reads::closest_to_point	JUDGED	PI-ops	exact queries on a record (points along edges, distances, points on faces): scx bodyq reads
 solidcore_ops::record_check::validate	solidcore-ops	record_check.rs	13	4	ops	unmapped		JUDGED	R0	
 solidcore_ops::record_check::validate_built	solidcore-ops	record_check.rs	22	4	ops	unmapped		JUDGED	R0	
 solidcore_ops::record_check::geometry	solidcore-ops	record_check.rs	32	19	ops	unmapped		JUDGED	R0	
@@ -26785,17 +26785,17 @@ solidcore_ops::sketch_arc::is_square_to_radius	solidcore-ops	sketch_arc.rs	79	3	
 solidcore_ops::sketch_arc::circumcentre	solidcore-ops	sketch_arc.rs	85	3	ops	replaced	direct call of `circumcentre_2d` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::sketch_arc::three_point_circle	solidcore-ops	sketch_arc.rs	92	3	ops	replaced	direct call of `three_point_circle_2d` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::sketch_arc::arc_third_point	solidcore-ops	sketch_arc.rs	100	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::spline_projection::kernel_spline	solidcore-ops	spline_projection.rs	17	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
-solidcore_ops::spline_projection::record_spline	solidcore-ops	spline_projection.rs	26	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
-solidcore_ops::spline_projection::record_pieces	solidcore-ops	spline_projection.rs	35	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
+solidcore_ops::spline_projection::kernel_spline	solidcore-ops	spline_projection.rs	17	8	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
+solidcore_ops::spline_projection::record_spline	solidcore-ops	spline_projection.rs	26	8	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
+solidcore_ops::spline_projection::record_pieces	solidcore-ops	spline_projection.rs	35	11	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
 solidcore_ops::spline_projection::split_spline	solidcore-ops	spline_projection.rs	51	5	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::spline_projection::project_curve	solidcore-ops	spline_projection.rs	59	21	ops	ported	scx_surface::project::project_curve	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::spline_projection::cylinder_edge_projection	solidcore-ops	spline_projection.rs	84	53	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
-solidcore_ops::spline_projection::project_edges	solidcore-ops	spline_projection.rs	140	29	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
-solidcore_ops::spline_projection::projected_part	solidcore-ops	spline_projection.rs	177	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
-solidcore_ops::spline_projection::has_parallel_projection	solidcore-ops	spline_projection.rs	195	30	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
-solidcore_ops::spline_projection::circle_edge	solidcore-ops	spline_projection.rs	230	36	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
-solidcore_ops::spline_projection::projected_edge	solidcore-ops	spline_projection.rs	272	60	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_surface::project; this fn not found there
+solidcore_ops::spline_projection::cylinder_edge_projection	solidcore-ops	spline_projection.rs	84	53	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
+solidcore_ops::spline_projection::project_edges	solidcore-ops	spline_projection.rs	140	29	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
+solidcore_ops::spline_projection::projected_part	solidcore-ops	spline_projection.rs	177	15	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
+solidcore_ops::spline_projection::has_parallel_projection	solidcore-ops	spline_projection.rs	195	30	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
+solidcore_ops::spline_projection::circle_edge	solidcore-ops	spline_projection.rs	230	36	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
+solidcore_ops::spline_projection::projected_edge	solidcore-ops	spline_projection.rs	272	60	ops	partial	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	exact native-curve projection and spline control budget: scx bodyq project projects exactly where closed-form; the control-budget refit is the Sampled fitter
 solidcore_ops::split::made	solidcore-ops	split.rs	78	14	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
 solidcore_ops::split::made_all	solidcore-ops	split.rs	94	11	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
 solidcore_ops::split::copies_of	solidcore-ops	split.rs	108	10	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
@@ -26850,152 +26850,152 @@ solidcore_ops::stop::runs_away	solidcore-ops	stop.rs	545	33	ops	ported	scx_featu
 solidcore_ops::stop::runs_on_past	solidcore-ops	stop.rs	584	38	ops	ported	scx_features::extrude_to_next::extrude_to_next	JUDGED	PI-ops	walls stopped where they first meet bodies (extrude To Next): scx-features extrude_to_next
 solidcore_ops::stroke_runs::runs	solidcore-ops	stroke_runs.rs	11	3	ops	replaced	direct call of `runs` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::surface::point	solidcore-ops	surface.rs	47	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::surface::argument_or_status	solidcore-ops	surface.rs	52	6	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::spline	solidcore-ops	surface.rs	62	36	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::splines	solidcore-ops	surface.rs	100	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::apart	solidcore-ops	surface.rs	109	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::end_at	solidcore-ops	surface.rs	119	12	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::reverse	solidcore-ops	surface.rs	133	4	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::looped	solidcore-ops	surface.rs	142	46	ops	unmapped		JUDGED	R0	
+solidcore_ops::surface::argument_or_status	solidcore-ops	surface.rs	52	6	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::spline	solidcore-ops	surface.rs	62	36	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::splines	solidcore-ops	surface.rs	100	7	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::apart	solidcore-ops	surface.rs	109	7	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::end_at	solidcore-ops	surface.rs	119	12	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::reverse	solidcore-ops	surface.rs	133	4	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::looped	solidcore-ops	surface.rs	142	46	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
 solidcore_ops::surface::sheet	solidcore-ops	surface.rs	190	3	ops	replaced	direct call of `sheet_starting` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::surface::sheet_starting	solidcore-ops	surface.rs	197	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::record	solidcore-ops	surface.rs	214	3	ops	unmapped		JUDGED	R0	
+solidcore_ops::surface::sheet_starting	solidcore-ops	surface.rs	197	15	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::record	solidcore-ops	surface.rs	214	3	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
 solidcore_ops::surface::compatible	solidcore-ops	surface.rs	222	5	ops	replaced	direct call of `make_curves_compatible` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::surface::boundary	solidcore-ops	surface.rs	251	21	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::n_sided	solidcore-ops	surface.rs	285	29	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::sheet_of	solidcore-ops	surface.rs	317	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::surface::ruled	solidcore-ops	surface.rs	340	14	ops	unmapped		JUDGED	R0	
+solidcore_ops::surface::boundary	solidcore-ops	surface.rs	251	21	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::n_sided	solidcore-ops	surface.rs	285	29	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::sheet_of	solidcore-ops	surface.rs	317	15	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
+solidcore_ops::surface::ruled	solidcore-ops	surface.rs	340	14	ops	ported	scx_make::patch::coons::coons	MEASURED	PI-ops	Coons patch of four (or three) curves and n-sided patches: scx patch coons, n_sided
 solidcore_ops::surface::reverse_sheet	solidcore-ops	surface.rs	366	5	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::surface_cvs::editable	solidcore-ops	surface_cvs.rs	77	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::first_side	solidcore-ops	surface_cvs.rs	107	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::control_net	solidcore-ops	surface_cvs.rs	127	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::net_of	solidcore-ops	surface_cvs.rs	134	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::tied	solidcore-ops	surface_cvs.rs	151	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::move_cvs	solidcore-ops	surface_cvs.rs	167	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::face_sheet	solidcore-ops	surface_cvs.rs	197	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::face_net	solidcore-ops	surface_cvs.rs	222	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::side_in	solidcore-ops	surface_cvs.rs	229	18	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::sided_loop	solidcore-ops	surface_cvs.rs	252	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::sheet_sided_loop	solidcore-ops	surface_cvs.rs	276	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::on_side	solidcore-ops	surface_cvs.rs	298	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::NetFace::dims	solidcore-ops	surface_cvs.rs	342	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::NetFace::side	solidcore-ops	surface_cvs.rs	350	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::edge_sides	solidcore-ops	surface_cvs.rs	363	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::spline_face	solidcore-ops	surface_cvs.rs	376	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::net_faces	solidcore-ops	surface_cvs.rs	400	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::seam_edges	solidcore-ops	surface_cvs.rs	424	27	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
+solidcore_ops::surface_cvs::editable	solidcore-ops	surface_cvs.rs	77	23	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::first_side	solidcore-ops	surface_cvs.rs	107	12	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::control_net	solidcore-ops	surface_cvs.rs	127	5	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::net_of	solidcore-ops	surface_cvs.rs	134	15	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::tied	solidcore-ops	surface_cvs.rs	151	6	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::move_cvs	solidcore-ops	surface_cvs.rs	167	19	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::face_sheet	solidcore-ops	surface_cvs.rs	197	19	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::face_net	solidcore-ops	surface_cvs.rs	222	3	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::side_in	solidcore-ops	surface_cvs.rs	229	18	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::sided_loop	solidcore-ops	surface_cvs.rs	252	13	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::sheet_sided_loop	solidcore-ops	surface_cvs.rs	276	19	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::on_side	solidcore-ops	surface_cvs.rs	298	8	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::NetFace::dims	solidcore-ops	surface_cvs.rs	342	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::NetFace::side	solidcore-ops	surface_cvs.rs	350	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::edge_sides	solidcore-ops	surface_cvs.rs	363	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::spline_face	solidcore-ops	surface_cvs.rs	376	19	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::net_faces	solidcore-ops	surface_cvs.rs	400	9	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::seam_edges	solidcore-ops	surface_cvs.rs	424	27	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
 solidcore_ops::surface_cvs::tied_points	solidcore-ops	surface_cvs.rs	463	21	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::surface_cvs::follow	solidcore-ops	surface_cvs.rs	496	73	ops	ported	scx_local::cvs::follow	JUDGED	R9	body shape Jaccard 0.71
-solidcore_ops::surface_cvs::sides_holding	solidcore-ops	surface_cvs.rs	571	11	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
+solidcore_ops::surface_cvs::sides_holding	solidcore-ops	surface_cvs.rs	571	11	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
 solidcore_ops::surface_cvs::move_face_cvs	solidcore-ops	surface_cvs.rs	609	14	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::surface_cvs::move_face_net	solidcore-ops	surface_cvs.rs	636	25	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::surface_cvs::Edit::changed	solidcore-ops	surface_cvs.rs	673	4	ops	ported	scx_local::cvs::Edit::changed	JUDGED	R8	owner and name match
-solidcore_ops::surface_cvs::Edit::corner_moved	solidcore-ops	surface_cvs.rs	680	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
+solidcore_ops::surface_cvs::Edit::corner_moved	solidcore-ops	surface_cvs.rs	680	16	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
 solidcore_ops::surface_cvs::follow_and_splice	solidcore-ops	surface_cvs.rs	701	65	ops	ported	scx_local::cvs::follow_and_splice	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::surface_cvs::planar	solidcore-ops	surface_cvs.rs	768	6	ops	replaced	direct call of `is_none` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::surface_cvs::splice	solidcore-ops	surface_cvs.rs	779	227	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::use_mut	solidcore-ops	surface_cvs.rs	1008	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::face_pcurves	solidcore-ops	surface_cvs.rs	1021	43	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
+solidcore_ops::surface_cvs::splice	solidcore-ops	surface_cvs.rs	779	227	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::use_mut	solidcore-ops	surface_cvs.rs	1008	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::face_pcurves	solidcore-ops	surface_cvs.rs	1021	43	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
 solidcore_ops::surface_cvs::falloff_weight	solidcore-ops	surface_cvs.rs	1100	13	ops	ported	scx_nurbs_surface::net_edit::falloff_weight	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::surface_cvs::net_weights	solidcore-ops	surface_cvs.rs	1122	40	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::move_net	solidcore-ops	surface_cvs.rs	1173	46	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::rebuild	solidcore-ops	surface_cvs.rs	1237	99	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
+solidcore_ops::surface_cvs::net_weights	solidcore-ops	surface_cvs.rs	1122	40	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::move_net	solidcore-ops	surface_cvs.rs	1173	46	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
+solidcore_ops::surface_cvs::rebuild	solidcore-ops	surface_cvs.rs	1237	99	ops	partial	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	refit the surface to new degree and spans with a certified bound: scx-local moves points; degree and span change is not an entry (PT22 scope)
 solidcore_ops::surface_cvs::match_edge	solidcore-ops	surface_cvs.rs	1353	51	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::surface_cvs::match_plane	solidcore-ops	surface_cvs.rs	1432	56	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::surface_cvs::side_of	solidcore-ops	surface_cvs.rs	1495	31	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
+solidcore_ops::surface_cvs::side_of	solidcore-ops	surface_cvs.rs	1495	31	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
 solidcore_ops::surface_cvs::clamped	solidcore-ops	surface_cvs.rs	1528	6	ops	duplicate	pin:solidcore::nurbs::srf_deviation::clamped	JUDGED	R3	renamed clone
-solidcore_ops::surface_cvs::RecordNet::rows	solidcore-ops	surface_cvs.rs	1546	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::RecordNet::cols	solidcore-ops	surface_cvs.rs	1553	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
+solidcore_ops::surface_cvs::RecordNet::rows	solidcore-ops	surface_cvs.rs	1546	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::RecordNet::cols	solidcore-ops	surface_cvs.rs	1553	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
 solidcore_ops::surface_cvs::RecordNet::is_rational	solidcore-ops	surface_cvs.rs	1560	3	ops	replaced	direct call of `Rational` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::surface_cvs::kernel_surface	solidcore-ops	surface_cvs.rs	1569	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::untrimmed	solidcore-ops	surface_cvs.rs	1608	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
-solidcore_ops::surface_cvs::untrimmed_face	solidcore-ops	surface_cvs.rs	1621	44	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_local::cvs; this fn not found there; PT22 built 12-02 (88 PT22 as built); fn-level target not yet recorded
+solidcore_ops::surface_cvs::kernel_surface	solidcore-ops	surface_cvs.rs	1569	23	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::untrimmed	solidcore-ops	surface_cvs.rs	1608	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::untrimmed_face	solidcore-ops	surface_cvs.rs	1621	44	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
 solidcore_ops::sweep::birail::sweep_two_rails	solidcore-ops	sweep/birail.rs	27	36	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::sweep::controlled::<ControlledSweep as Default>::default	solidcore-ops	sweep/controlled.rs	117	9	ops	replaced	scx types' own derives and impls (std trait `Default`)	JUDGED	R2	
 solidcore_ops::sweep::controlled::v3	solidcore-ops	sweep/controlled.rs	141	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::sweep::controlled::p3	solidcore-ops	sweep/controlled.rs	145	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::controlled::kernel_piece	solidcore-ops	sweep/controlled.rs	149	29	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::controlled::indices	solidcore-ops	sweep/controlled.rs	180	5	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::controlled::sweep_controlled	solidcore-ops	sweep/controlled.rs	200	32	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::controlled::build	solidcore-ops	sweep/controlled.rs	240	119	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::controlled::not_traced	solidcore-ops	sweep/controlled.rs	361	29	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::railed::RailLoft::new	solidcore-ops	sweep/railed.rs	62	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::frames; this fn not found there
-solidcore_ops::sweep::railed::RailLoft::relative	solidcore-ops	sweep/railed.rs	73	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::frames; this fn not found there
-solidcore_ops::sweep::railed::loft_rails	solidcore-ops	sweep/railed.rs	90	59	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::frames; this fn not found there
-solidcore_ops::sweep::railed::polyline_rail	solidcore-ops	sweep/railed.rs	155	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::frames; this fn not found there
-solidcore_ops::sweep::railed::loft_blend	solidcore-ops	sweep/railed.rs	216	41	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::frames; this fn not found there
-solidcore_ops::sweep::railed::refused	solidcore-ops	sweep/railed.rs	259	19	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::sheet_blend::frames; this fn not found there
+solidcore_ops::sweep::controlled::p3	solidcore-ops	sweep/controlled.rs	145	3	ops	ported	scx_make::sweep::sweep	JUDGED	PI-ops	controlled sweep of a profile along lines, arcs and helices by laws with up to two rails: scx sweep with placements and rail_map
+solidcore_ops::sweep::controlled::kernel_piece	solidcore-ops	sweep/controlled.rs	149	29	ops	ported	scx_make::sweep::sweep	JUDGED	PI-ops	controlled sweep of a profile along lines, arcs and helices by laws with up to two rails: scx sweep with placements and rail_map
+solidcore_ops::sweep::controlled::indices	solidcore-ops	sweep/controlled.rs	180	5	ops	ported	scx_make::sweep::sweep	JUDGED	PI-ops	controlled sweep of a profile along lines, arcs and helices by laws with up to two rails: scx sweep with placements and rail_map
+solidcore_ops::sweep::controlled::sweep_controlled	solidcore-ops	sweep/controlled.rs	200	32	ops	ported	scx_make::sweep::sweep	JUDGED	PI-ops	controlled sweep of a profile along lines, arcs and helices by laws with up to two rails: scx sweep with placements and rail_map
+solidcore_ops::sweep::controlled::build	solidcore-ops	sweep/controlled.rs	240	119	ops	ported	scx_make::sweep::sweep	JUDGED	PI-ops	controlled sweep of a profile along lines, arcs and helices by laws with up to two rails: scx sweep with placements and rail_map
+solidcore_ops::sweep::controlled::not_traced	solidcore-ops	sweep/controlled.rs	361	29	ops	ported	scx_make::sweep::sweep	JUDGED	PI-ops	controlled sweep of a profile along lines, arcs and helices by laws with up to two rails: scx sweep with placements and rail_map
+solidcore_ops::sweep::railed::RailLoft::new	solidcore-ops	sweep/railed.rs	62	8	ops	ported	scx_make::loft::rails::loft_rails	JUDGED	PI-ops	loft guided by rails and blend through ordered sections: scx loft_rails and section_blend
+solidcore_ops::sweep::railed::RailLoft::relative	solidcore-ops	sweep/railed.rs	73	6	ops	ported	scx_make::loft::rails::loft_rails	JUDGED	PI-ops	loft guided by rails and blend through ordered sections: scx loft_rails and section_blend
+solidcore_ops::sweep::railed::loft_rails	solidcore-ops	sweep/railed.rs	90	59	ops	ported	scx_make::loft::rails::loft_rails	JUDGED	PI-ops	loft guided by rails and blend through ordered sections: scx loft_rails and section_blend
+solidcore_ops::sweep::railed::polyline_rail	solidcore-ops	sweep/railed.rs	155	23	ops	ported	scx_make::loft::rails::loft_rails	JUDGED	PI-ops	loft guided by rails and blend through ordered sections: scx loft_rails and section_blend
+solidcore_ops::sweep::railed::loft_blend	solidcore-ops	sweep/railed.rs	216	41	ops	ported	scx_make::loft::rails::loft_rails	JUDGED	PI-ops	loft guided by rails and blend through ordered sections: scx loft_rails and section_blend
+solidcore_ops::sweep::railed::refused	solidcore-ops	sweep/railed.rs	259	19	ops	ported	scx_make::loft::rails::loft_rails	JUDGED	PI-ops	loft guided by rails and blend through ordered sections: scx loft_rails and section_blend
 solidcore_ops::sweep::railed::section_frames	solidcore-ops	sweep/railed.rs	288	38	ops	ported	scx_make::sheet_blend::frames::section_frames	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::sweep::railed::point_frames	solidcore-ops	sweep/railed.rs	335	22	ops	ported	scx_make::sheet_blend::frames::point_frames	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::sweep::railed::open_section_turns	solidcore-ops	sweep/railed.rs	366	11	ops	ported	scx_make::sheet_blend::frames::open_section_turns	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::sweep::record::coords	solidcore-ops	sweep/record.rs	23	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::record::made	solidcore-ops	sweep/record.rs	29	7	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::record::point	solidcore-ops	sweep/record.rs	38	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::record::nurbs	solidcore-ops	sweep/record.rs	44	31	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::record::Curve::from_record	solidcore-ops	sweep/record.rs	89	65	ops	unmapped		JUDGED	R0	
-solidcore_ops::sweep::Curve::from_seg2	solidcore-ops	sweep.rs	203	40	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::degrees	solidcore-ops	sweep.rs	250	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::Affine::of	solidcore-ops	sweep.rs	324	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::Affine::transform	solidcore-ops	sweep.rs	332	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::coord_ok	solidcore-ops	sweep.rs	342	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
+solidcore_ops::sweep::record::coords	solidcore-ops	sweep/record.rs	23	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record curves as sweep curves: scx curves are typed values
+solidcore_ops::sweep::record::made	solidcore-ops	sweep/record.rs	29	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record curves as sweep curves: scx curves are typed values
+solidcore_ops::sweep::record::point	solidcore-ops	sweep/record.rs	38	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record curves as sweep curves: scx curves are typed values
+solidcore_ops::sweep::record::nurbs	solidcore-ops	sweep/record.rs	44	31	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record curves as sweep curves: scx curves are typed values
+solidcore_ops::sweep::record::Curve::from_record	solidcore-ops	sweep/record.rs	89	65	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record curves as sweep curves: scx curves are typed values
+solidcore_ops::sweep::Curve::from_seg2	solidcore-ops	sweep.rs	203	40	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::degrees	solidcore-ops	sweep.rs	250	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::Affine::of	solidcore-ops	sweep.rs	324	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::Affine::transform	solidcore-ops	sweep.rs	332	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::coord_ok	solidcore-ops	sweep.rs	342	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
 solidcore_ops::sweep::v3	solidcore-ops	sweep.rs	346	3	ops	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::sweep::called	solidcore-ops	sweep.rs	350	3	ops	replaced	direct call of `map_err` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::sweep::directed_or_status	solidcore-ops	sweep.rs	356	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
+solidcore_ops::sweep::directed_or_status	solidcore-ops	sweep.rs	356	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
 solidcore_ops::sweep::argument_or_status	solidcore-ops	sweep.rs	364	6	ops	duplicate	pin:solidcore_ops::surface::argument_or_status	JUDGED	R3	exact clone
-solidcore_ops::sweep::line	solidcore-ops	sweep.rs	371	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::definition	solidcore-ops	sweep.rs	381	17	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::arc	solidcore-ops	sweep.rs	401	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::nurbs	solidcore-ops	sweep.rs	409	64	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::Made::refs	solidcore-ops	sweep.rs	481	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::parse	solidcore-ops	sweep.rs	488	55	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::kernel_curves	solidcore-ops	sweep.rs	546	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::making	solidcore-ops	sweep.rs	554	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::planar_faces	solidcore-ops	sweep.rs	575	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::zone_tolerance	solidcore-ops	sweep.rs	597	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::arcs_on_one_circle	solidcore-ops	sweep.rs	608	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::curves_meet	solidcore-ops	sweep.rs	621	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::join_arcs	solidcore-ops	sweep.rs	636	16	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::join_circle_runs	solidcore-ops	sweep.rs	668	120	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::arc_definition	solidcore-ops	sweep.rs	789	15	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::extrude	solidcore-ops	sweep.rs	815	44	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::refused	solidcore-ops	sweep.rs	862	7	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::revolve	solidcore-ops	sweep.rs	876	20	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
+solidcore_ops::sweep::line	solidcore-ops	sweep.rs	371	8	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::definition	solidcore-ops	sweep.rs	381	17	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::arc	solidcore-ops	sweep.rs	401	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::nurbs	solidcore-ops	sweep.rs	409	64	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::Made::refs	solidcore-ops	sweep.rs	481	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::parse	solidcore-ops	sweep.rs	488	55	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::kernel_curves	solidcore-ops	sweep.rs	546	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::making	solidcore-ops	sweep.rs	554	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::planar_faces	solidcore-ops	sweep.rs	575	16	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::zone_tolerance	solidcore-ops	sweep.rs	597	5	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::arcs_on_one_circle	solidcore-ops	sweep.rs	608	8	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::curves_meet	solidcore-ops	sweep.rs	621	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::join_arcs	solidcore-ops	sweep.rs	636	16	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::join_circle_runs	solidcore-ops	sweep.rs	668	120	ops	ported	scx_make::arc_runs::join_circle_arcs	MEASURED	PI-ops	runs of arcs on one circle made one arc (#18538): scx arc_runs
+solidcore_ops::sweep::arc_definition	solidcore-ops	sweep.rs	789	15	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::extrude	solidcore-ops	sweep.rs	815	44	ops	ported	scx_make::extrude::extrude	MEASURED	PI-ops	extrude of a planar profile along a direction: scx extrude
+solidcore_ops::sweep::refused	solidcore-ops	sweep.rs	862	7	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::revolve	solidcore-ops	sweep.rs	876	20	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
 solidcore_ops::sweep::bspline	solidcore-ops	sweep.rs	898	8	ops	duplicate	pin:solidcore::offset::offset_geometry_creation::b_spline_part	JUDGED	R3	near clone (shape Jaccard >= 0.85)
 solidcore_ops::sweep::joined	solidcore-ops	sweep.rs	908	13	ops	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	the path is walked span by span by arc length, not joined into one B-spline; joins proved G1 or refused Corner
 solidcore_ops::sweep::unplaced	solidcore-ops	sweep.rs	923	3	ops	replaced	direct call of `of` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::sweep::sweep_placed	solidcore-ops	sweep.rs	952	146	ops	partial	scx_features::path_sweep::sweep_point_path	JUDGED	PT41c	lines and arcs to the exact scx_make::sweep, free-form spans to the loft skin. Left: mitred free-form runs at corners, closed free-form paths
-solidcore_ops::sweep::loft_section_closed	solidcore-ops	sweep.rs	1102	9	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::match_loft_sections	solidcore-ops	sweep.rs	1146	28	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::loft_one_curve_runs	solidcore-ops	sweep.rs	1185	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::loft	solidcore-ops	sweep.rs	1199	23	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::planar_sides	solidcore-ops	sweep.rs	1232	97	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::loft_section_faces_back	solidcore-ops	sweep.rs	1335	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::polyline_plane_departures	solidcore-ops	sweep.rs	1354	12	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::loft_sheet	solidcore-ops	sweep.rs	1388	54	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::loft_sheet_planar_g1	solidcore-ops	sweep.rs	1450	35	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::nurbs_line	solidcore-ops	sweep.rs	1487	13	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
+solidcore_ops::sweep::loft_section_closed	solidcore-ops	sweep.rs	1102	9	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::match_loft_sections	solidcore-ops	sweep.rs	1146	28	ops	ported	scx_make::loft::build::loft	JUDGED	PI-ops	loft through sections, to a point, G1 planar sheets: scx loft build, pair, hull
+solidcore_ops::sweep::loft_one_curve_runs	solidcore-ops	sweep.rs	1185	8	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::loft	solidcore-ops	sweep.rs	1199	23	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::planar_sides	solidcore-ops	sweep.rs	1232	97	ops	ported	scx_make::loft::build::loft	JUDGED	PI-ops	loft through sections, to a point, G1 planar sheets: scx loft build, pair, hull
+solidcore_ops::sweep::loft_section_faces_back	solidcore-ops	sweep.rs	1335	13	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::polyline_plane_departures	solidcore-ops	sweep.rs	1354	12	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::loft_sheet	solidcore-ops	sweep.rs	1388	54	ops	ported	scx_make::loft::build::loft	JUDGED	PI-ops	loft through sections, to a point, G1 planar sheets: scx loft build, pair, hull
+solidcore_ops::sweep::loft_sheet_planar_g1	solidcore-ops	sweep.rs	1450	35	ops	ported	scx_make::loft::build::loft	JUDGED	PI-ops	loft through sections, to a point, G1 planar sheets: scx loft build, pair, hull
+solidcore_ops::sweep::nurbs_line	solidcore-ops	sweep.rs	1487	13	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
 solidcore_ops::sweep::loft_with_ends	solidcore-ops	sweep.rs	1526	21	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::sweep::skin_with_ends	solidcore-ops	sweep.rs	1556	21	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
+solidcore_ops::sweep::skin_with_ends	solidcore-ops	sweep.rs	1556	21	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
 solidcore_ops::sweep::loft_to_point	solidcore-ops	sweep.rs	1587	94	ops	ported	scx_make::loft::build::loft_to_point	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::sweep::loft_to_point_through	solidcore-ops	sweep.rs	1700	109	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::maps_ok	solidcore-ops	sweep.rs	1812	6	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::sweep_stations	solidcore-ops	sweep.rs	1826	51	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::screw_sweep	solidcore-ops	sweep.rs	1887	22	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::screw_sweep_with	solidcore-ops	sweep.rs	1959	66	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::put_curve	solidcore-ops	sweep.rs	2028	39	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::face_of	solidcore-ops	sweep.rs	2071	8	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::tolerance_ok	solidcore-ops	sweep.rs	2082	3	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::project_curves	solidcore-ops	sweep.rs	2095	48	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
+solidcore_ops::sweep::loft_to_point_through	solidcore-ops	sweep.rs	1700	109	ops	ported	scx_make::loft::build::loft	JUDGED	PI-ops	loft through sections, to a point, G1 planar sheets: scx loft build, pair, hull
+solidcore_ops::sweep::maps_ok	solidcore-ops	sweep.rs	1812	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::sweep_stations	solidcore-ops	sweep.rs	1826	51	ops	ported	scx_make::sweep::sweep	JUDGED	PI-ops	sweep of a profile placed at stations: scx sweep placements
+solidcore_ops::sweep::screw_sweep	solidcore-ops	sweep.rs	1887	22	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::screw_sweep_with	solidcore-ops	sweep.rs	1959	66	ops	ported	scx_make::screw::screw	JUDGED	PI-ops	screw sweep with a radial law: scx screw
+solidcore_ops::sweep::put_curve	solidcore-ops	sweep.rs	2028	39	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::face_of	solidcore-ops	sweep.rs	2071	8	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::tolerance_ok	solidcore-ops	sweep.rs	2082	3	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::sweep::project_curves	solidcore-ops	sweep.rs	2095	48	ops	ported	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	curves projected or dropped onto faces: scx bodyq project
 solidcore_ops::sweep::face_section	solidcore-ops	sweep.rs	2153	58	ops	ported	scx_boolean::section::face_section	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::sweep::drop_curves	solidcore-ops	sweep.rs	2223	28	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::dropped_on	solidcore-ops	sweep.rs	2256	41	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::sweep::Curve::to_record	solidcore-ops	sweep.rs	2319	18	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_make::loft::build; this fn not found there
-solidcore_ops::tangent::Smooth::of	solidcore-ops	tangent.rs	60	15	ops	unmapped		JUDGED	R0	
-solidcore_ops::tangent::give_trims	solidcore-ops	tangent.rs	85	8	ops	unmapped		JUDGED	R0	
-solidcore_ops::tangent::angle_ok	solidcore-ops	tangent.rs	95	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::tangent::index_of	solidcore-ops	tangent.rs	99	3	ops	unmapped		JUDGED	R0	
-solidcore_ops::tangent::edge_walk	solidcore-ops	tangent.rs	104	83	ops	unmapped		JUDGED	R0	
-solidcore_ops::tangent::curve_chain_ordered	solidcore-ops	tangent.rs	199	60	ops	unmapped		JUDGED	R0	
+solidcore_ops::sweep::drop_curves	solidcore-ops	sweep.rs	2223	28	ops	ported	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	curves projected or dropped onto faces: scx bodyq project
+solidcore_ops::sweep::dropped_on	solidcore-ops	sweep.rs	2256	41	ops	ported	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-ops	curves projected or dropped onto faces: scx bodyq project
+solidcore_ops::sweep::Curve::to_record	solidcore-ops	sweep.rs	2319	18	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	conversion of app curve lists and profile segments to sweep inputs: scx-make takes typed regions
+solidcore_ops::tangent::Smooth::of	solidcore-ops	tangent.rs	60	15	ops	ported	scx_bodyq::tangent::tangent_all_along	JUDGED	PI-ops	tangent chains of edges and faces across smooth edges: scx bodyq tangent_all_along
+solidcore_ops::tangent::give_trims	solidcore-ops	tangent.rs	85	8	ops	ported	scx_bodyq::tangent::tangent_all_along	JUDGED	PI-ops	tangent chains of edges and faces across smooth edges: scx bodyq tangent_all_along
+solidcore_ops::tangent::angle_ok	solidcore-ops	tangent.rs	95	3	ops	ported	scx_bodyq::tangent::tangent_all_along	JUDGED	PI-ops	tangent chains of edges and faces across smooth edges: scx bodyq tangent_all_along
+solidcore_ops::tangent::index_of	solidcore-ops	tangent.rs	99	3	ops	ported	scx_bodyq::tangent::tangent_all_along	JUDGED	PI-ops	tangent chains of edges and faces across smooth edges: scx bodyq tangent_all_along
+solidcore_ops::tangent::edge_walk	solidcore-ops	tangent.rs	104	83	ops	ported	scx_bodyq::tangent::tangent_all_along	JUDGED	PI-ops	tangent chains of edges and faces across smooth edges: scx bodyq tangent_all_along
+solidcore_ops::tangent::curve_chain_ordered	solidcore-ops	tangent.rs	199	60	ops	ported	scx_bodyq::tangent::tangent_all_along	JUDGED	PI-ops	tangent chains of edges and faces across smooth edges: scx bodyq tangent_all_along
 solidcore_ops::tangent::tangent_face_chain_ordered	solidcore-ops	tangent.rs	267	65	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore_ops::trim::face_copies	solidcore-ops	trim.rs	91	6	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
 solidcore_ops::trim::hangs	solidcore-ops	trim.rs	101	18	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	copy-map and region helpers of trim and split: scx Changes name each result entity
