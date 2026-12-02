@@ -5110,7 +5110,7 @@ solidcore::blend::fillet_corner::p1::evaluate_binormal	solidcore	blend/fillet_co
 solidcore::blend::fillet_corner::p1::radial	solidcore	blend/fillet_corner/p1.rs	262	3	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::hub::HubForm; this fn not found there
 solidcore::blend::fillet_corner::p1::edge_of	solidcore	blend/fillet_corner/p1.rs	267	3	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::hub::HubForm; this fn not found there
 solidcore::blend::fillet_corner::p1::test_g1_continuity	solidcore	blend/fillet_corner/p1.rs	286	56	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::hub::HubForm; this fn not found there
-solidcore::blend::fillet_corner::p1::face_by_two_edgeuses	solidcore	blend/fillet_corner/p1.rs	351	33	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::hub::HubForm; this fn not found there
+solidcore::blend::fillet_corner::p1::face_by_two_edgeuses	solidcore	blend/fillet_corner/p1.rs	351	33	blend	ported	scx_blend::geom::shared_edge	JUDGED	BL7n-b	the face two edge uses share, read as the edge two faces share: what an uncertified rail end crosses onto
 solidcore::blend::fillet_corner::p1::check_tangential_edgeuse	solidcore	blend/fillet_corner/p1.rs	393	16	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::hub::HubForm; this fn not found there
 solidcore::blend::fillet_corner::p1::corner_binormal	solidcore	blend/fillet_corner/p1.rs	412	31	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::hub::HubForm; this fn not found there
 solidcore::blend::fillet_corner::p1::check_face_complimentary_corner_concavity	solidcore	blend/fillet_corner/p1.rs	458	50	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_teeth::hub::HubForm; this fn not found there
@@ -5377,7 +5377,7 @@ solidcore::blend::fillet_corner::topology::is_tangent_seam_at_vertex	solidcore	b
 solidcore::blend::fillet_corner::topology::same_convexity_edges_round_vertex	solidcore	blend/fillet_corner/topology.rs	562	35	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_corner::topology::is_fillet_side_face	solidcore	blend/fillet_corner/topology.rs	598	6	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_corner::topology::new_corner_vertex	solidcore	blend/fillet_corner/topology.rs	605	13	blend	unmapped		JUDGED	R0	
-solidcore::blend::fillet_corner::topology::FilletCorner::make_nx1_corner_topology	solidcore	blend/fillet_corner/topology.rs	631	351	blend	unmapped		JUDGED	R0	
+solidcore::blend::fillet_corner::topology::FilletCorner::make_nx1_corner_topology	solidcore	blend/fillet_corner/topology.rs	631	351	blend	partial	scx_blend::insert::Insert::run_past	JUDGED	BL7n-b	only the RailXExtendedEdgeuse branch: a rail run past the end face onto a neighbour drops the gone edge and far vertex. Left: the rest of the nx1 corner topology
 solidcore::blend::fillet_corner::topology::FilletCorner::make_nx2_corner_topology	solidcore	blend/fillet_corner/topology.rs	1001	328	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_corner::topology::FilletCorner::make_nx2_corner_topology::lookup	solidcore	blend/fillet_corner/topology.rs	1002	6	blend	duplicate	pin:solidcore::blend::blend_corner::setback::lookup	JUDGED	R3	exact clone
 solidcore::blend::fillet_corner::topology::FilletCorner::make_convex_nxn_corner_topology	solidcore	blend/fillet_corner/topology.rs	1355	228	blend	unmapped		JUDGED	R0	
@@ -8379,7 +8379,7 @@ solidcore::blend::fillet_solver::p2::FilletSolver::sphere_fillet_geom_parts	soli
 solidcore::blend::fillet_solver::p2::FilletSolver::calc_ball_triangle_fillet_geom	solidcore	blend/fillet_solver/p2.rs	2095	11	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_solver::p2::FilletSolver::ball_triangle_fillet_geom_parts	solidcore	blend/fillet_solver/p2.rs	2127	111	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_solver::p2::FilletSolver::point_on_plane_solve	solidcore	blend/fillet_solver/p2.rs	2252	114	blend	unmapped		JUDGED	R0	
-solidcore::blend::fillet_solver::p2::FilletSolver::rail_edgeuse_intersect	solidcore	blend/fillet_solver/p2.rs	2385	170	blend	unmapped		JUDGED	R0	
+solidcore::blend::fillet_solver::p2::FilletSolver::rail_edgeuse_intersect	solidcore	blend/fillet_solver/p2.rs	2385	170	blend	partial	scx_blend::geom::uncertified_end + scx_blend::geom::crossed_onto	JUDGED	BL7n-b	a rail end placed on the side edge use: scx ends an uncertified rail where it crosses the end face onto its neighbour and cuts there (truth over pin: the pin solves on the edge use trim curve, extended only for straight edges on planes). Left: the rail solved against a NURBS side edge (16654 tube#16, end off a clamped edge)
 solidcore::blend::fillet_solver::p2::FilletSolver::rail_rail_intersect	solidcore	blend/fillet_solver/p2.rs	2576	216	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_solver::p2::FilletSolver::create_cliff_roll_over_side_fg	solidcore	blend/fillet_solver/p2.rs	2819	332	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_solver::p2::FilletSolver::record_fillet_error	solidcore	blend/fillet_solver/p2.rs	3161	11	blend	unmapped		JUDGED	R0	
