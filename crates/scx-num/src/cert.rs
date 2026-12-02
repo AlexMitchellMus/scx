@@ -278,11 +278,19 @@ pub enum Owed {
     /// proof that a flagged surface is degenerate or crosses itself, and that a passing one
     /// does not (an embedding certificate of the patch).
     SurfaceHealth,
+    /// A face proved to lie on another face's surface by the pin's drop grid (row `PT65b`,
+    /// the pin's `surface::surface::p3::Surface::cover_coincident_surface_inner`, used by
+    /// `scx_stitch::merge_faces` for faces that are not both planes): the region's middle,
+    /// its corners and a 6 x 6 grid of its points are each dropped onto the surface by the
+    /// certified nearest-point search and found within the tolerance. Owed: a bound of the
+    /// distance between the two surfaces over the whole region (between the samples), so
+    /// the face is proved to move by at most the tolerance.
+    SurfaceCover,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -301,6 +309,7 @@ impl Owed {
         Self::ChannelFill,
         Self::ApexCrossing,
         Self::SurfaceHealth,
+        Self::SurfaceCover,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -325,6 +334,7 @@ impl Owed {
             Self::ChannelFill => "ChannelFill",
             Self::ApexCrossing => "ApexCrossing",
             Self::SurfaceHealth => "SurfaceHealth",
+            Self::SurfaceCover => "SurfaceCover",
         }
     }
 
@@ -355,6 +365,7 @@ impl Owed {
             Self::ChannelFill => "prism::fill::arc_clearance",
             Self::ApexCrossing => "topology::loft_to_point (Brep::loft_to_point)",
             Self::SurfaceHealth => "surface::surface::assert_valid",
+            Self::SurfaceCover => "surface::surface::p3::Surface::cover_coincident_surface_inner",
         }
     }
 }

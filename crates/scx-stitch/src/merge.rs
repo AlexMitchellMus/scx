@@ -16,13 +16,26 @@
 //!    sense and `|f(q)| + sin(angle) * R` is at most `Resolution::approx` (half the
 //!    zone): `q` the face's box centre moved onto its own plane, `f` its signed distance
 //!    from `b`'s plane, `R` the box's half diagonal. That bounds the distance of every
-//!    point of `a`'s box from `b`'s plane. Other kinds are merged only when `==` (the
-//!    draft's own test).
+//!    point of `a`'s box from `b`'s plane.
+//!
+//!    **Proof (other kinds, row `PT65b`).** A pair that is not two planes is proved by the
+//!    pin's drop grid ([`Surface::covers`], `cover_coincident_surface_inner`) each way: the
+//!    middle, the corners and a 6 x 6 grid of the face's uv box dropped onto the other's
+//!    surface, every foot within `Resolution::approx`, inside the surface's domain, and the
+//!    normals agreeing in sense at the middle. It is [`Basis::Sampled`], owed
+//!    [`Owed::SurfaceCover`](scx_num::cert::Owed::SurfaceCover): the samples are proved, the
+//!    surface between them is not. A pair whose middle already misses (a crease) is not
+//!    reported, as for planes. A face whose drops land outside the other's domain is left
+//!    ([`NotOneSurface::Outside`]): growing that surface to cover it is Open.
 //! 3. **Groups.** Pairs that pass are joined in a union-find, and the lowest face of each
 //!    group is its root. Each member is then proved against the root alone, so a chain of
 //!    small differences never adds up. A member that passes gets the root's surface and
 //!    its pcurves written afresh (all or nothing; a face the writer refuses keeps its
-//!    surface and is left).
+//!    surface and is left). A group of planes takes its least plane by geometry; a group
+//!    with no plane takes its first analytic surface, else its first face's, by face id,
+//!    and a member moved onto it has its pcurves projected
+//!    ([`Draft::write_pcurves_projecting`], each gap certified) and is reported
+//!    [`MergeReport::covered`].
 //! 4. **Merge.** The draft merges every pair of `==` faces whose edges are not protected;
 //!    an edge with a fin on a face that was not asked for is protected, so such a face is
 //!    never touched.
@@ -45,11 +58,12 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
-use scx_surface::{NotNear, Plane, Surface, plane_bound};
+use scx_surface::{Cover, NotNear, Plane, Surface, SurfaceError, plane_bound};
 
 use crate::error::{StitchDefect, StitchError, StitchRefusal};
 use crate::report::NoItems;
@@ -79,6 +93,22 @@ pub struct MergeReport {
     pub edges: Vec<EdgeJoin>,
     /// The candidates left as they are, with why, in edge order.
     pub left: Vec<MergeLeft>,
+    /// The faces moved onto a group's surface that is not a plane, in the order made.
+    pub covered: Vec<Covered>,
+}
+
+/// A face [`merge_faces`] moved onto another face's surface that is not a plane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Covered {
+    /// The face moved.
+    pub face: FaceId,
+    /// The face whose surface it took.
+    pub onto: FaceId,
+    /// The largest distance found between the face's samples and that surface.
+    pub max: Length,
+    /// [`Basis::Sampled`], owed [`Owed::SurfaceCover`](scx_num::cert::Owed::SurfaceCover).
+    pub basis: Basis,
 }
 
 /// A candidate [`merge_faces`] left as it is.
@@ -113,8 +143,8 @@ pub enum MergeLeft {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum NotOneSurface {
-    /// The surfaces are not equal and not both planes: only planes are compared within the
-    /// resolution.
+    /// Two planes that meet at a crease, or two surfaces whose middles already lie apart:
+    /// no near miss, not reported.
     Kind,
     /// Two planes whose normals point against each other: they would merge only by turning
     /// one face over.
@@ -126,6 +156,11 @@ pub enum NotOneSurface {
     NoBox,
     /// The face's pcurves could not be written on the other's surface.
     Pcurves(PcurveWriteError),
+    /// A drop from the face lands outside the other surface's domain: that surface would
+    /// have to grow to cover it (Open, the pin's domain growth and fold rule).
+    Outside,
+    /// The nearest-point search of a drop failed inside.
+    Undecided,
 }
 
 /// Why two lines that meet are not made one curve.
@@ -210,7 +245,13 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
     for (&(a, b), &edge) in &pairs {
         budget.charge(UNIT)?;
         cx.stop.check()?;
-        match plane_pair(body, a, b, approx, &mut boxes) {
+        let proved = match plane_pair(body, a, b, approx, &mut boxes) {
+            Err(NotOneSurface::Kind) if !both_planes(body, a, b) => {
+                cover_pair(body, a, b, approx, &mut budget, cx.stop)?.map(|_| ())
+            }
+            r => r,
+        };
+        match proved {
             Ok(()) => {
                 let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
                 if ra != rb {
@@ -235,6 +276,20 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
             if let Some(Surface::Plane(p)) = body.face(m).map(|f| f.surface().clone()) {
                 planes.push((m, p));
             }
+        }
+        if planes.is_empty() {
+            cover_group(
+                &mut draft,
+                body,
+                members,
+                &pairs,
+                approx,
+                doc,
+                &mut budget,
+                cx.stop,
+                &mut report,
+            )?;
+            continue;
         }
         let Some((rep_id, rep)) = planes
             .iter()
@@ -408,6 +463,147 @@ fn plane_against(
     } else {
         Err(NotOneSurface::Apart(Length::from_mm(dev)))
     }
+}
+
+/// Whether both faces lie on planes.
+fn both_planes(body: &Brep, a: FaceId, b: FaceId) -> bool {
+    [a, b].iter().all(|&f| {
+        body.face(f)
+            .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+    })
+}
+
+/// Whether faces `a` and `b` lie on one surface by the drop grid, each against the other's
+/// (step 2, other kinds): the larger distance found.
+fn cover_pair(
+    body: &Brep,
+    a: FaceId,
+    b: FaceId,
+    approx: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<f64, NotOneSurface>, StitchError> {
+    let sb = body
+        .face(b)
+        .map(|f| f.surface().clone())
+        .ok_or(NotOneSurface::NoBox);
+    let sa = body
+        .face(a)
+        .map(|f| f.surface().clone())
+        .ok_or(NotOneSurface::NoBox);
+    let (sa, sb) = match (sa, sb) {
+        (Ok(sa), Ok(sb)) => (sa, sb),
+        (Err(e), _) | (_, Err(e)) => return Ok(Err(e)),
+    };
+    let ab = match cover_against(body, a, &sb, approx, budget, stop)? {
+        Ok(d) => d,
+        Err(e) => return Ok(Err(e)),
+    };
+    Ok(cover_against(body, b, &sa, approx, budget, stop)?.map(|d| d.max(ab)))
+}
+
+/// Whether face `f`'s uv box lies on `onto` within `approx` by the drop grid
+/// ([`Surface::covers`]): the largest distance found.
+fn cover_against(
+    body: &Brep,
+    f: FaceId,
+    onto: &Surface,
+    approx: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<f64, NotOneSurface>, StitchError> {
+    let Some(face) = body.face(f) else {
+        return Ok(Err(NotOneSurface::NoBox));
+    };
+    let Some(region) = face.uv_box() else {
+        return Ok(Err(NotOneSurface::NoBox));
+    };
+    let own = face.surface();
+    match onto.covers(own, &region, approx, budget, stop) {
+        Ok(Cover::Within { max, .. }) => Ok(Ok(max)),
+        // The middle missing is a crease, not a near miss.
+        Ok(Cover::Apart { at, .. } | Cover::Outside { at }) if at == region.evaluate(0.5, 0.5) => {
+            Ok(Err(NotOneSurface::Kind))
+        }
+        Ok(Cover::Apart { distance, .. }) => {
+            Ok(Err(NotOneSurface::Apart(Length::from_mm(distance))))
+        }
+        Ok(Cover::Outside { .. }) => Ok(Err(NotOneSurface::Outside)),
+        Ok(Cover::Opposite) => Ok(Err(NotOneSurface::Opposite)),
+        Err(SurfaceError::Exhausted(e)) => Err(e.into()),
+        Err(SurfaceError::Stopped) => Err(StitchError::Cancelled),
+        Ok(_) | Err(_) => Ok(Err(NotOneSurface::Undecided)),
+    }
+}
+
+/// Step 3 for a group with no plane: each member proved against the group's surface (its
+/// first analytic surface, else its first face's, by face id) and moved onto it, its
+/// pcurves projected. All or nothing a member; one that fails is left.
+#[allow(clippy::too_many_arguments)]
+fn cover_group(
+    draft: &mut Draft,
+    body: &Brep,
+    members: &[FaceId],
+    pairs: &BTreeMap<(FaceId, FaceId), EdgeId>,
+    approx: f64,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+    report: &mut MergeReport,
+) -> Result<(), StitchError> {
+    let surface = |m: FaceId| body.face(m).map(|f| f.surface().clone());
+    let analytic = |m: &FaceId| {
+        surface(*m).is_some_and(|s| !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)))
+    };
+    let Some(rep_id) = members
+        .iter()
+        .find(|m| analytic(m))
+        .or_else(|| members.first())
+        .copied()
+    else {
+        return Ok(());
+    };
+    let Some(rep_surface) = surface(rep_id) else {
+        return Ok(());
+    };
+    for &m in members {
+        budget.charge(UNIT)?;
+        if m == rep_id || surface(m).as_ref() == Some(&rep_surface) {
+            continue;
+        }
+        let edge = pairs
+            .iter()
+            .find(|((a, b), _)| *a == m || *b == m)
+            .map_or(EdgeId::from_raw(0), |(_, &e)| e);
+        let max = match cover_against(body, m, &rep_surface, approx, budget, stop)? {
+            Ok(d) => d,
+            Err(why) => {
+                report.left.push(MergeLeft::Surfaces { edge, why });
+                continue;
+            }
+        };
+        let old = draft.face(m).ok_or_else(defect)?.surface().clone();
+        draft.edit_face(m, |rec| rec.surface = rep_surface.clone());
+        if let Err(e) =
+            draft.write_pcurves_projecting(m, &doc, Length::from_mm(approx), budget, stop)
+        {
+            draft.edit_face(m, |rec| rec.surface = old);
+            report.left.push(MergeLeft::Surfaces {
+                edge,
+                why: NotOneSurface::Pcurves(e),
+            });
+            continue;
+        }
+        report.covered.push(Covered {
+            face: m,
+            onto: rep_id,
+            max: Length::from_mm(max),
+            basis: Basis::Sampled {
+                owed: scx_num::cert::Owed::SurfaceCover,
+            },
+        });
+    }
+    Ok(())
 }
 
 /// A key that orders planes by their frame.
