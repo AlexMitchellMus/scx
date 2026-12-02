@@ -338,8 +338,25 @@ fn selected(
         if s.contact != analytic::Contact::Tangent || !keeps(s.faces) {
             continue;
         }
-        for (side, of) in [Side::A, Side::B].into_iter().zip(s.faces) {
+        for (k, (side, of)) in [Side::A, Side::B].into_iter().zip(s.faces).enumerate() {
             if let Some(p) = loses(&m, e, side, of, budget, stop)? {
+                // The contact is in the result only where a kept piece of the other face
+                // runs along the line: where every piece beside it was dropped (the line
+                // lies under the other solid), the face passes over it and nothing is lost.
+                let (other, other_of) = if k == 0 {
+                    (Side::B, s.faces[1])
+                } else {
+                    (Side::A, s.faces[0])
+                };
+                let uses = kept.iter().any(|(f, kp)| {
+                    (kp.side, kp.of) == (other, other_of)
+                        && m.draft
+                            .face(*f)
+                            .is_some_and(|fc| fc.uses().any(|u| u.record().edge == e))
+                });
+                if !uses {
+                    continue;
+                }
                 if !slit(&mut m, e, p, doc, budget, stop)? {
                     return lost(of);
                 }
@@ -358,6 +375,18 @@ fn selected(
         });
         let face_kept = kept.values().any(|k| (k.side, k.of) == (other, l.face));
         if !(edge_kept && face_kept) {
+            continue;
+        }
+        // The edge is a contact in the result only where a kept piece of its own operand
+        // runs along it; where the pieces beside it were all dropped, the other face
+        // passes over it and nothing is lost.
+        let along = kept.iter().any(|(f, kp)| {
+            kp.side == l.side
+                && m.draft
+                    .face(*f)
+                    .is_some_and(|fc| fc.uses().any(|u| u.record().edge == e))
+        });
+        if !along {
             continue;
         }
         if let Some(p) = loses(&m, e, other, l.face, budget, stop)? {
@@ -576,7 +605,7 @@ fn merge(
             .find(|f| kept.get(f).is_some_and(|k| k.side == Side::A))
             .or_else(|| faces.first().copied())
             .ok_or_else(defect)?;
-        let loops = splice(m, &faces, survivor, kept, doc, budget)?;
+        let loops = splice(m, &faces, survivor, kept, doc, budget, stop)?;
         for &f in &faces {
             if f != survivor {
                 m.draft.merge_face(f, survivor).ok_or_else(defect)?;
@@ -648,11 +677,14 @@ fn splice(
     kept: &BTreeMap<FaceId, Kept>,
     doc: Document,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<LoopRecord>, BooleanError> {
     let side = kept.get(&survivor).map_or(Side::A, |k| k.side);
     let refused = |e: PcurveWriteError| loops_error(&e, side.operand(), survivor);
-    let r = match spliced(m, faces, survivor, kept, doc, false, &[])? {
-        Err(PcurveWriteError::Winds { .. }) => spliced(m, faces, survivor, kept, doc, true, &[])?,
+    let r = match spliced(m, faces, survivor, kept, doc, false, &[], budget, stop)? {
+        Err(PcurveWriteError::Winds { .. }) => {
+            spliced(m, faces, survivor, kept, doc, true, &[], budget, stop)?
+        }
         r => r,
     };
     let Err(PcurveWriteError::Winds { .. }) = r else {
@@ -667,7 +699,7 @@ fn splice(
         .flat_map(|(i, &e)| edges.iter().skip(i + 1).map(move |&d| vec![e, d]));
     for slits in singles.chain(pairs) {
         budget.charge(1)?;
-        match spliced(m, faces, survivor, kept, doc, true, &slits)? {
+        match spliced(m, faces, survivor, kept, doc, true, &slits, budget, stop)? {
             Err(PcurveWriteError::Winds { .. }) => {}
             r => return r.map_err(refused),
         }
@@ -701,6 +733,7 @@ fn inside(m: &Imprint, faces: &[FaceId]) -> Vec<EdgeId> {
 /// [`splice`] to read.
 /// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
 #[expect(clippy::too_many_lines, reason = "one walk over the group's loops")]
+#[allow(clippy::too_many_arguments)]
 fn spliced(
     m: &mut Imprint,
     faces: &[FaceId],
@@ -709,6 +742,8 @@ fn spliced(
     doc: Document,
     seams: bool,
     slits: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Result<Vec<LoopRecord>, PcurveWriteError>, BooleanError> {
     let members: BTreeSet<FaceId> = faces.iter().copied().collect();
     let one_face = {
@@ -890,6 +925,41 @@ fn spliced(
     let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
     let loops = match m.draft.exact_loops(&surface, &seqs, &doc) {
         Ok(loops) => loops,
+        // An edge with no exact pcurve on the survivor's surface (a section of two curved
+        // surfaces) where faces of the two operands are joined: fitted, each span accepted
+        // by its certified gap as imprint's are (BO24); the pin fits it as it fits any loop's
+        // edge. What the fit does not prove is refused as before. Pieces of one operand
+        // face stay refused: rejoining the two sides of a cut is not a fit's question, and
+        // the cylinders overlapping by the tolerance (`ops_cases`, scx-offset's `ec1_probe`)
+        // build a body that fails its contract through it.
+        Err(PcurveWriteError::NeedsFit { .. }) if !one_face => {
+            let mut given: Vec<scx_brep::Given> = Vec::new();
+            for &f in faces.iter().filter(|&&f| one_face || f == survivor) {
+                let view = m.draft.face(f).ok_or_else(defect)?;
+                for u in view.record().loops.iter().flat_map(|l| &l.uses) {
+                    if let UseGeom::Pcurve { curve, interval } = &u.geom {
+                        given.push(scx_brep::Given {
+                            edge: u.edge,
+                            sense: u.sense,
+                            pcurve: curve.clone(),
+                            interval: *interval,
+                            bound: u.bound.clone(),
+                        });
+                    }
+                }
+            }
+            let operand = kept.get(&survivor).map_or(Side::A, |k| k.side).operand();
+            return match m
+                .draft
+                .fitted_loops(&surface, &seqs, &given, &doc, budget, stop)
+            {
+                Ok((loops, fitted)) => {
+                    crate::imprint::certified(&fitted, operand, survivor)?;
+                    Ok(Ok(loops))
+                }
+                Err(e) => Ok(Err(e)),
+            };
+        }
         Err(e) => return Ok(Err(e)),
     };
     // The walk finds the loops in the order of the uses it starts from, so where the
