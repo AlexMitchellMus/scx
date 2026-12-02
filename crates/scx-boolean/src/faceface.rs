@@ -214,6 +214,10 @@ pub(crate) struct FaceFace {
     /// side: what builds from them owes
     /// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot) (80 `BO23k` as built).
     pub(crate) feet: BTreeSet<(Side, EdgeId)>,
+    /// The curved NURBS edges of [`FaceFace::feet`] a stretch of which lies on a face of the
+    /// other side by the pin's coincident drop, sampled: what builds from them owes
+    /// [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange) (80 `BO23m`).
+    pub(crate) ranged: BTreeSet<(Side, EdgeId)>,
 }
 
 impl FaceFace {
@@ -1714,6 +1718,8 @@ pub(crate) fn face_face(
     let mut out = pairs(ops, found, &mut added, budget, stop)?;
     found.points.extend(added);
     out.feet.extend(found.feet.iter().copied());
+    out.ranged.extend(found.ranged.iter().copied());
+    out.feet.extend(found.ranged.iter().copied());
     Ok(out)
 }
 
@@ -2381,13 +2387,11 @@ fn spread_end(
                 let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
                     continue;
                 };
-                // A point on a curved NURBS edge is not read here yet: refused at the edge,
-                // as before (80 `BO23k` as built).
+                // The foot only judges whether the dip runs unbroken (a yes is refused as
+                // `TouchSpread`, never built), so it owes nothing here (80 `BO23m`).
                 let Some(EdgeFoot {
                     t: tp, distance: d, ..
                 }) = edge_foot(ed, side, p, reach, budget, stop)?
-                    .map(|f| f.certified(edge, side))
-                    .transpose()?
                 else {
                     continue;
                 };

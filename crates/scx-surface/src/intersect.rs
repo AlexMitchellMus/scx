@@ -190,6 +190,32 @@ pub fn intersect_curve(
     })
 }
 
+/// [`intersect_curve`] on a NURBS surface, answering a curve the pin's coincidence check
+/// reads as lying on the surface by the stretches of it that do, as the pin's
+/// `coincident_drop` does, where [`intersect_curve`] leaves it [`SurfaceError::Undecided`]. The
+/// flag is true where the answer is such stretches: Sampled (a short stretch off the surface
+/// between stations is not seen), owing
+/// [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange) (80 `BO23m`). Any other
+/// surface is [`intersect_curve`]'s, flag false.
+///
+/// # Errors
+///
+/// As [`intersect_curve`].
+pub fn intersect_curve_ranged(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
+    if let Surface::Nurbs(n) = s {
+        return crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, budget, stop);
+    }
+    intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))
+}
+
 /// Every run where `c` over `ce` comes within `reach` of the NURBS surface `s` in `se`, as
 /// [`intersect_curve`] at the tolerance `reach` reports them (crossings, a turning run's
 /// [`Contact::Tangent`] at its least distance, an overlap's range), with the search's boxes cut

@@ -374,11 +374,19 @@ pub enum Owed {
     /// from that end are dropped. Owed: a bound of the curve's side of the line or circle
     /// between the samples.
     ChordTouch,
+    /// A curve lying on a NURBS surface over a stretch, the stretch found as the pin's
+    /// `coincident_drop` finds it (row `BO23m`): the curve dropped to the surface at
+    /// stations, a station on where its foot clamped into the patch is within the
+    /// resolution, the stretch's ends by bisection on that test. A short stretch off the
+    /// surface between two stations is not seen. Owed: a certified bound of the curve's
+    /// distance from the surface over each stretch (`scx_nurbs::deviation` over the
+    /// patch's iso curves or a certified foot), and none off it between the stations.
+    CoincidentRange,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -409,6 +417,7 @@ impl Owed {
         Self::GeodesicOffset,
         Self::CreaseTrim,
         Self::ChordTouch,
+        Self::CoincidentRange,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -445,6 +454,7 @@ impl Owed {
             Self::GeodesicOffset => "GeodesicOffset",
             Self::CreaseTrim => "CreaseTrim",
             Self::ChordTouch => "ChordTouch",
+            Self::CoincidentRange => "CoincidentRange",
         }
     }
 
@@ -490,6 +500,7 @@ impl Owed {
             Self::GeodesicOffset => "curve::geodesic_offset",
             Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
             Self::ChordTouch => "sketch::profiles::chord_crossing_from_sampling",
+            Self::CoincidentRange => "surface::surface::coincident_drop",
         }
     }
 }

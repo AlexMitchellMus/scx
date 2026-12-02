@@ -272,6 +272,7 @@ pub fn imprint_curves(
         spans: Vec::new(),
         touched: crate::contact::Touched::default(),
         feet: std::collections::BTreeSet::new(),
+        ranged: std::collections::BTreeSet::new(),
     };
     let ff = FaceFace {
         sections: kept

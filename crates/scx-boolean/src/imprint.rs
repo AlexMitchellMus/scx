@@ -96,7 +96,7 @@ pub(crate) struct Imprint {
     /// The draft edges that are pieces of a curved NURBS operand edge a sample or contact
     /// was placed on through its foot ([`FaceFace::feet`]), ascending: the result records
     /// them [`Basis::Sampled`] ([`Imprint::record_sampled`]).
-    pub(crate) sampled: Vec<EdgeId>,
+    pub(crate) sampled: Vec<(EdgeId, bool)>,
 }
 
 impl Imprint {
@@ -106,12 +106,18 @@ impl Imprint {
     /// builds it (80 `BO23k` as built). Run last, just before the draft is finished, so no
     /// test of the operation reads the records.
     pub(crate) fn record_sampled(&mut self) {
-        for &id in &self.sampled {
+        for &(id, ranged) in &self.sampled {
             let Some(e) = self.draft.edge_mut(id) else {
                 continue;
             };
-            let sampled = Basis::Sampled {
-                owed: Owed::NurbsEdgeFoot,
+            let sampled = if ranged {
+                Basis::Sampled {
+                    owed: Owed::CoincidentRange,
+                }
+            } else {
+                Basis::Sampled {
+                    owed: Owed::NurbsEdgeFoot,
+                }
             };
             e.accuracy = Some(Arc::new(match e.accuracy.as_deref() {
                 Some(r) => Recorded {
@@ -190,12 +196,16 @@ pub(crate) fn imprint(
     let mut cuts = b.cuts;
     cuts.sort_unstable();
     cuts.dedup();
-    let mut sampled: Vec<EdgeId> = ff
+    // An edge a stretch of which lies on a face by a sampled range owes that; any other
+    // point placed on a curved NURBS edge owes its foot.
+    let mut sampled: Vec<(EdgeId, bool)> = ff
         .feet
         .iter()
-        .filter_map(|k| b.edges.get(k))
+        .filter_map(|k| {
+            let ranged = ff.ranged.contains(k);
+            Some(b.edges.get(k)?.iter().map(move |p| (p.edge, ranged)))
+        })
         .flatten()
-        .map(|p| p.edge)
         .collect();
     sampled.sort_unstable();
     sampled.dedup();

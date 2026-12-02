@@ -36,6 +36,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
     Contact, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, intersect_curve,
+    intersect_curve_ranged,
 };
 
 const TOL: f64 = 1e-6;
@@ -373,4 +374,64 @@ fn a_cubic_spline_crosses_a_plane_patch_where_its_height_changes_sign() {
             "{t} vs {w}"
         );
     }
+}
+
+/// A cubic curve lying in the plane patch `flat()` over part of its length (80 `BO23m`): the
+/// pin's coincidence check reads it as lying on the surface, [`intersect_curve`] leaves that
+/// undecided, and [`intersect_curve_ranged`] gives the stretch inside the patch, the pin's
+/// `coincident_drop`, flagged sampled. `x = -1 + 5 t` runs through `[0, 3]` for `t` in
+/// `[0.2, 0.8]`, and `y` stays inside `[0, 3]` there.
+#[test]
+fn a_cubic_lying_in_a_plane_patch_is_answered_by_the_stretch_inside_it() {
+    let s = Surface::from(flat());
+    let se = Extent2d::from_bounds(0.0, 0.0, 3.0, 3.0).unwrap();
+    let c = nurbs(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![
+            [-1.0, 1.0, 0.0],
+            [-1.0 + 5.0 / 3.0, 2.0, 0.0],
+            [-1.0 + 10.0 / 3.0, 2.0, 0.0],
+            [4.0, 1.0, 0.0],
+        ],
+        None,
+    );
+    assert!(
+        matches!(hits(&c, &s, &se), Err(SurfaceError::Undecided { .. })),
+        "undecided where the pin's check reads it coincident"
+    );
+    let (got, sampled) = intersect_curve_ranged(
+        &c,
+        &domain(&c),
+        &s,
+        &se,
+        zone(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(sampled);
+    let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+        panic!("{got:?}");
+    };
+    // the stretch ends where the curve leaves the patch, within the tolerance beyond it
+    assert!((t.min() - 0.2).abs() <= 2.0 * TOL, "{t:?}");
+    assert!((t.max() - 0.8).abs() <= 2.0 * TOL, "{t:?}");
+    // a curve crossing the plane, not lying in it, is the search's answer, not sampled
+    let up = nurbs_segment([1.0, 1.0, -1.0], [1.0, 1.0, 1.0], 1);
+    let (got, sampled) = intersect_curve_ranged(
+        &up,
+        &domain(&up),
+        &s,
+        &se,
+        zone(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(!sampled);
+    assert!(
+        matches!(got.as_slice(), [CurveSurfaceHit::Point { .. }]),
+        "{got:?}"
+    );
 }

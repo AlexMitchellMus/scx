@@ -27,7 +27,8 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve, read_as,
+    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve_ranged,
+    read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
@@ -146,6 +147,9 @@ pub(crate) struct Span {
     pub(crate) face: FaceId,
     /// The edge's parameters.
     pub(crate) t: Extent1d,
+    /// Whether the span is a stretch the pin's coincident drop reads, sampled
+    /// ([`Owed::CoincidentRange`], 80 `BO23m`).
+    pub(crate) ranged: bool,
 }
 
 /// What stage 2 found: contacts and spans, each in candidate order.
@@ -519,17 +523,14 @@ fn ve(
     {
         return Ok(None);
     }
-    // A point on a curved NURBS edge read from a vertex is not ported yet: refused at the
-    // edge, as before (80 `BO23j` as built, the `ve` bucket; `BO41` as built measured the
-    // port: no row builds past it yet, at up to 61 times the work).
+    // A vertex on a curved NURBS edge is placed through the edge's foot, as the pin's
+    // `drop_point` does, and owes `NurbsEdgeFoot` for it (80 `BO23m`).
     let Some(EdgeFoot {
         t,
         point: foot,
         distance: d,
-        ..
+        owed,
     }) = edge_foot(ed, side.other(), p, reach, budget, stop)?
-        .map(|f| f.certified(e, side.other()))
-        .transpose()?
     else {
         return Ok(None);
     };
@@ -547,6 +548,7 @@ fn ve(
             reach,
             false,
         )
+        .owing(owed, side.other(), e)
     }))
 }
 
@@ -655,9 +657,15 @@ fn ef(
     let (surface, gap) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
+    let mut ranged = false;
     let hits = match given.edge(side, e, f) {
-        None => intersect_curve(curve, interval, &surface, &uv_box, res, budget, stop)
-            .map_err(on_surface)?,
+        None => {
+            let (hits, r) =
+                intersect_curve_ranged(curve, interval, &surface, &uv_box, res, budget, stop)
+                    .map_err(on_surface)?;
+            ranged = r;
+            hits
+        }
         Some(lies) => {
             match curve_on_surface(curve, interval, &surface, &uv_box, res, budget, stop)
                 .map_err(on_surface)?
@@ -739,6 +747,7 @@ fn ef(
                 edge: e,
                 face: f,
                 t,
+                ranged,
             }),
         }
     }

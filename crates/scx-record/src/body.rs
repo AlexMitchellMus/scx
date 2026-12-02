@@ -189,6 +189,7 @@ tags! {
         GeodesicOffset = 44, "geodesic_offset";
         CreaseTrim = 33, "crease_trim";
         ChordTouch = 36, "chord_touch";
+        CoincidentRange = 47, "coincident_range";
     }
 }
 
@@ -368,6 +369,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::HelixTilt => OwedKind::HelixTilt,
                 Owed::PathSkin => OwedKind::PathSkin,
                 Owed::ChordTouch => OwedKind::ChordTouch,
+                Owed::CoincidentRange => OwedKind::CoincidentRange,
                 Owed::ChannelFill => OwedKind::ChannelFill,
                 Owed::ApexCrossing => OwedKind::ApexCrossing,
                 Owed::TraceContraction => OwedKind::TraceContraction,
@@ -613,6 +615,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::HelixTilt => Owed::HelixTilt,
                 OwedKind::PathSkin => Owed::PathSkin,
                 OwedKind::ChordTouch => Owed::ChordTouch,
+                OwedKind::CoincidentRange => Owed::CoincidentRange,
                 OwedKind::ChannelFill => Owed::ChannelFill,
                 OwedKind::ApexCrossing => Owed::ApexCrossing,
                 OwedKind::TraceContraction => Owed::TraceContraction,
