@@ -114,6 +114,7 @@ mod intersect;
 mod invert;
 mod iso;
 mod meet;
+mod normal_angle;
 mod nurbs_hits;
 mod nurbs_invert;
 mod offset;
@@ -172,6 +173,7 @@ pub use intersect::{
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;
 pub use meet::{Meet, MeetError, points_meet};
+pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{

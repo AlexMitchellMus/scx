@@ -386,11 +386,18 @@ pub enum Owed {
     /// from that end are dropped. Owed: a bound of the curve's side of the line or circle
     /// between the samples.
     ChordTouch,
+    /// A body moved by a surface-to-surface morph (row `PF26`, the pin's `deform_brep`,
+    /// `scx_deform::morph`): each face's surface and each edge's curve is a cubic fit to the
+    /// map's images on a grid refined until the fit is within a quarter of the aim at every
+    /// cell's and span's midpoints, and each pcurve's gap is read at samples. Owed: the
+    /// pin's interval certificates of the fits (mean-value forms over every cell and span)
+    /// and of the map's projection onto the base surface.
+    MorphFit,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -422,6 +429,7 @@ impl Owed {
         Self::CreaseTrim,
         Self::TangentContact,
         Self::ChordTouch,
+        Self::MorphFit,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -459,6 +467,7 @@ impl Owed {
             Self::CreaseTrim => "CreaseTrim",
             Self::TangentContact => "TangentContact",
             Self::ChordTouch => "ChordTouch",
+            Self::MorphFit => "MorphFit",
         }
     }
 
@@ -506,6 +515,7 @@ impl Owed {
             Self::GeodesicOffset => "curve::geodesic_offset",
             Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
             Self::ChordTouch => "sketch::profiles::chord_crossing_from_sampling",
+            Self::MorphFit => "deform::brep::deform_brep",
         }
     }
 }
@@ -603,6 +613,7 @@ mod tests {
                     "sweep::",
                     "network::",
                     "sketch::",
+                    "deform::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

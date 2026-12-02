@@ -67,6 +67,7 @@ mod jets;
 pub mod matching;
 mod net;
 pub mod net_edit;
+pub mod patch_tree;
 pub mod skin;
 #[cfg(test)]
 mod skin_tests;

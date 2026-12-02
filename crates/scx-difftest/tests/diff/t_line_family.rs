@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The line-family difftest (research 88 PT23): `scx_planar::line_family::clip` and the pin's
+//! The line-family difftest (research 88 PT23): `scx_drawing::line_family::clip` and the pin's
 //! `line_family::clip` on the same regions and families, compared by whether each refuses,
 //! by line and dot counts, and by total stroke length and endpoint sums.
 //!
@@ -12,11 +12,11 @@
 
 #![allow(clippy::disallowed_methods, clippy::expect_used)]
 
+use scx_drawing::line_family::{self as lf, Caps, Dash, LineFamily, Mark};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::line_family::{self as lf, Caps, Dash, LineFamily, Mark};
 use scx_planar::{Region, Segment};
 
 use crate::pin_cache::{self, Dec, Pins};

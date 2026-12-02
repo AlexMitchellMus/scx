@@ -81,56 +81,76 @@ pub(crate) fn thin_pins(body: &Brep, opened: &BTreeSet<FaceId>, t: Length) -> Ve
             continue;
         };
         for lp in face.loops() {
-            if let Some(feature) = feature(body, face.id(), lp, (o, n), opened, t) {
-                out.extend(feature);
+            // Each set of faces joined across edges off the base is a feature of its own: a
+            // boss whose footprint touches the base's rim (the pin's #23121) shares its loop
+            // with the body's sides.
+            let mut seen: BTreeSet<FaceId> = BTreeSet::new();
+            for u in lp.uses() {
+                for seed in u.edge().fins().map(|f| f.face) {
+                    if seed == face.id() || seen.contains(&seed) {
+                        continue;
+                    }
+                    let (reached, thin) = feature(body, face.id(), lp, seed, (o, n), opened, t);
+                    seen.extend(reached);
+                    out.extend(thin.unwrap_or_default());
+                }
             }
         }
     }
     out.into_iter().collect()
 }
 
-/// The feature standing on `base` over the loop `footprint`, when it is one (module docs) and
-/// thin for the wall `t`.
+/// The faces joined to `seed` across edges off `base`, and the feature they make standing on
+/// `base` over its edges in the loop `footprint`, when it is one (module docs) and thin for
+/// the wall `t`.
 fn feature(
     body: &Brep,
     base: FaceId,
     footprint: scx_brep::Loop<'_>,
-    (o, n): (Point3, Vec3),
+    seed: FaceId,
+    on: (Point3, Vec3),
     opened: &BTreeSet<FaceId>,
     t: Length,
-) -> Option<Vec<FaceId>> {
-    let tol = body.resolution().xsect().mm();
+) -> (BTreeSet<FaceId>, Option<Vec<FaceId>>) {
     let rim: BTreeSet<EdgeId> = footprint.uses().map(|u| u.edge().id()).collect();
-    let mut found: BTreeSet<FaceId> = BTreeSet::new();
-    let mut todo: Vec<FaceId> = Vec::new();
-    for u in footprint.uses() {
-        for f in u.edge().fins().map(|f| f.face).filter(|&f| f != base) {
-            if found.insert(f) {
-                todo.push(f);
-            }
-        }
-    }
+    let mut found: BTreeSet<FaceId> = BTreeSet::from([seed]);
+    let mut todo: Vec<FaceId> = vec![seed];
+    let mut whole = true;
     while let Some(f) = todo.pop() {
-        if opened.contains(&f) {
-            return None;
-        }
-        for u in body.face(f)?.uses() {
+        whole &= !opened.contains(&f);
+        let Some(face) = body.face(f) else {
+            return (found, None);
+        };
+        for u in face.uses() {
             let e = u.edge();
             for g in e.fins().map(|x| x.face) {
                 if g == base {
                     // The feature meets the base only round its footprint.
-                    if !rim.contains(&e.id()) {
-                        return None;
-                    }
+                    whole &= rim.contains(&e.id());
                 } else if found.insert(g) {
                     todo.push(g);
                 }
             }
         }
     }
-    if found.is_empty() {
-        return None;
-    }
+    let thin = if whole {
+        thin_feature(body, base, &found, on, t)
+    } else {
+        None
+    };
+    (found, thin)
+}
+
+/// The faces `found`, a feature standing on `base` (module docs), when it is thin for the
+/// wall `t`.
+fn thin_feature(
+    body: &Brep,
+    base: FaceId,
+    found: &BTreeSet<FaceId>,
+    (o, n): (Point3, Vec3),
+    t: Length,
+) -> Option<Vec<FaceId>> {
+    let tol = body.resolution().xsect().mm();
     // The directions across the feature, in the base plane.
     let fr = body.face(base)?;
     let Surface::Plane(bp) = fr.surface() else {
@@ -151,7 +171,7 @@ fn feature(
     // A dome's radius: the feature one sphere face holding its material inside, its centre
     // on the base's inner side.
     let mut dome: Option<f64> = None;
-    for &f in &found {
+    for &f in found {
         let face = body.face(f)?;
         match face.surface() {
             Surface::Plane(pl) => across(pl.frame().z().as_vec()),
@@ -171,7 +191,7 @@ fn feature(
     // A dome is thin by its radius alone (module docs); its edges' extents are not read (its
     // seam's circle reaches below the base).
     if let Some(r) = dome {
-        return (r <= -t.mm() + tol).then(|| found.into_iter().collect());
+        return (r <= -t.mm() + tol).then(|| found.iter().copied().collect());
     }
     // Every edge's extent along each direction, and on the base's outer side.
     let mut lo = vec![f64::INFINITY; dirs.len()];
@@ -218,7 +238,7 @@ fn feature(
     }
     let wall = 2.0 * -t.mm() + tol;
     let thin = lo.iter().zip(&hi).any(|(l, h)| h - l <= wall);
-    thin.then(|| found.into_iter().collect())
+    thin.then(|| found.iter().copied().collect())
 }
 
 /// The inward shell of `body` by the wall `thickness` with `opened` open, its thin pins

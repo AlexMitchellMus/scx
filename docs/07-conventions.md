@@ -568,6 +568,27 @@ Duplicated tolerance constants (determinism audit, 11-26):
    prefixes. `is_` / `has_` for booleans. Units appear in names only at the boundary
    (`angle_deg` in `step` and `ops` parameters, never inside).
 
+## 10. Feature crates
+
+Added 12-02 (FS1, research 89). A feature is a composition of core operations that an app offers
+as one command: a hole, a gear, an emboss, a fill, a hatch.
+
+1. **A feature family is its own crate.** It depends on core crates only (layers 0 to 11 of 01
+   §1.1), never on another family crate, so a user takes one family without the others.
+   `layers.txt` lists the families under `[family]`, and `cargo xtask layers` refuses an edge
+   between two of them.
+2. **Results are proved.** A public function of a family crate that returns a solid returns a type
+   holding `scx_check::Proved`, or is named and documented as returning an unproved draft.
+3. **Parameters are records.** Parameter types implement `scx_record::Record`. Each crate owns its
+   header (`Magic`) and its tags; `cargo xtask layers` refuses a header owned by two crates.
+4. **Errors are typed per crate.** Each implements `Display` and maps to
+   `scx_num::error::ErrorKind`. There is no shared frame crate: each family carries the frame it
+   needs (stage, cause, step name).
+5. **No new geometry kind.** A feature composes core operations, as R18 says. Plain-value maths the
+   family owns (outlines, layouts, flat patterns) is allowed in its crate.
+6. **Named for the family.** `scx-gears`, `scx-plastic`, `scx-drawing`; never a generic word such as
+   "features", "helpers" or "utils".
+
 ---
 
 ## Questions for the owner

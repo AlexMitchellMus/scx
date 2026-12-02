@@ -93,6 +93,9 @@
 20531-round-cone-end-meets-start-plane-of-10-degree-ring#3 unsupported - pin=built BL7n: geom_rib_trace
 20531-round-cone-end-meets-start-plane-of-30-degree-ring#3 unsupported - pin=built BL7n: geom_rib_trace
 219-pattern-of-filleted-pockets#3 built truth pin=built -
+21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076#2 unsupported - pin=refused BL10: blend_corner End(RunsOut)
+21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4#2 unsupported - pin=refused BL16: blend_unrolled Rollover
+21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 unsupported - pin=refused BL16: blend_unrolled NotLine
 22151-fillet-wing-cusps-tangent-chain-r2#5 unsupported - pin=built blend_rails_cross
 22186-free-caps-on-a-through-opening#0 built truth pin=built -
 22186-inside-edge-at-rounded-pocket-opening#0 built truth pin=built -
@@ -102,10 +105,17 @@
 22821-round-concave-edge-ends-on-split-cove#2 built sampled pin=built owed=RibTrace
 2341-pattern-of-chamfered-bosses#3 built truth pin=built -
 237-fillet-concave-edge-between-two-cylinders#3 built truth pin=built -
+23831-chamfer-chain-folds-onto-a-step-over-a-cove#6 built - pin=built -
+23831-chamfer-chain-folds-onto-a-step-over-a-cove#9 unsupported - pin=built BL9: blend_corner Turn
+23831-round-boss-meets-1-deg-drafted-pocket-wall#7 built truth pin=built -
+23831-round-boss-meets-vertical-pocket-wall#7 built truth pin=built -
+23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5 built - pin=built -
+23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#8 unsupported - pin=built plan_trace trace_undecided (the rail along edge EdgeId(32) crosses the NURBS face across boundary edge EdgeId(34), but the crossing is not certified)
 23835-boss-round-touches-floor-round-at-its-rail-middle#7 built truth pin=built -
 23835-cylinder-boss-round-touches-floor-round#7 built truth pin=built -
 23835-two-boss-rounds-touch-at-a-seam#9 built truth pin=built -
-24060-chamfer-slot-rim-running-into-post-foot#5 built MISSED pin=built owed=MixedCorner
+24060-chamfer-slot-rim-running-into-post-foot#5 built truth pin=built -
+24294-round-corners-of-closed-over-pocket#5 built truth pin=built -
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
 2672-chamfer-one-pick-large-plate#3 built truth pin=built -
 2708-fillet-curvature-continuous-angled-ends#3 built sampled pin=built owed=RibTrace
@@ -311,7 +321,7 @@ report-fillet-edge-tangent-at-one-end-into-cylinder#3 unsupported - pin=built BL
 report-peg-concave-chamfer-d2#3 built truth pin=built -
 report-peg-concave-round-r3-then-front-round-r1-5#3 unsupported - pin=built plan_trace trace_roll_on (the rail along edge EdgeId(9) crosses smooth seam EdgeId(0) and rolls on onto face FaceId(0): the roll-on piece is not built)
 report-peg-concave-round-then-front-round-r2#3 unsupported - pin=built plan_trace trace_roll_on (the rail along edge EdgeId(9) crosses smooth seam EdgeId(0) and rolls on onto face FaceId(0): the roll-on piece is not built)
-report-peg-front-and-concave-chamfers-together-d2#3 built MISSED pin=built owed=MixedCorner
+report-peg-front-and-concave-chamfers-together-d2#3 built - pin=built -
 report-peg-front-and-concave-rounds-together-r2#5 unsupported - pin=built blend_rails_cross
 report-peg-front-and-concave-rounds-together-r5#5 unsupported - pin=built blend_rails_cross
 report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 unsupported - pin=built geom_run_out

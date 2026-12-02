@@ -184,6 +184,9 @@ struct Layers {
     /// `[tool-external]`: crates outside the workspace a tool crate alone may use, as a normal
     /// dependency (the source parser of `cargo xtask api`).
     tool_external: Vec<String>,
+    /// `[family]`: the feature-family libraries (07 "Feature crates", research 89). Each is
+    /// also listed in the library order; none may depend on another in this list.
+    family: Vec<String>,
 }
 
 /// `cargo xtask bench`: every benchmark target built in the bench profile, none run.
@@ -228,6 +231,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
     let mut bench_external = Vec::new();
     let mut difftest_external = Vec::new();
     let mut tool_external = Vec::new();
+    let mut family: Vec<String> = Vec::new();
     let mut libs = 0;
     for line in text.lines() {
         let line = strip_comment(line).trim();
@@ -262,6 +266,13 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
                 }
                 continue;
             }
+            "family" => {
+                if family.iter().any(|f| f == line) {
+                    return Err(format!("layers.txt [family] lists {line} twice"));
+                }
+                family.push(line.to_string());
+                continue;
+            }
             other => return Err(format!("layers.txt: unknown section [{other}]")),
         };
         if out.iter().any(|(n, _)| n == line) {
@@ -275,6 +286,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
         bench_external,
         difftest_external,
         tool_external,
+        family,
     })
 }
 
@@ -472,8 +484,27 @@ fn layers(root: &Path) -> Result<String, String> {
         crates.push(manifest);
     }
     errors.push_str(&check_layers(&layers, &crates));
+    let mut magics: Vec<(String, String)> = Vec::new();
+    for member in &members {
+        let src = root.join(member).join("src");
+        if !src.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        rust_files(&src, &mut files)?;
+        for file in files {
+            for m in magics_in(&read(&file)?) {
+                magics.push((m, format!("{member}/src")));
+            }
+        }
+    }
+    errors.push_str(&check_magics(&magics));
     if errors.is_empty() {
-        Ok(format!("layers: {} crates in order", crates.len()))
+        Ok(format!(
+            "layers: {} crates in order, {} record headers each owned once",
+            crates.len(),
+            magics.len()
+        ))
     } else {
         Err(format!("layers:\n{errors}"))
     }
@@ -487,7 +518,9 @@ fn layers(root: &Path) -> Result<String, String> {
 /// test kit on the libraries; a tool on no workspace crate and only on `[external]` and
 /// (as normal dependencies) `[tool-external]` crates.
 /// A test kit is a dev-dependency only (of a library, difftest or bench crate); nothing
-/// depends on a bench crate. Neither is ever published.
+/// depends on a bench crate. Neither is ever published. A `[family]` crate is a library and
+/// depends (in any table) on no other `[family]` crate: a user takes one feature family
+/// without the others (research 89, R2).
 fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
     let role_of = |n: &str| layers.roles.iter().find(|(m, _)| m == n).map(|(_, r)| *r);
     let names: Vec<&str> = crates.iter().filter_map(|m| m.name.as_deref()).collect();
@@ -513,7 +546,16 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                 "{name} is {what}: its manifest must say `publish = false`"
             );
         }
+        let is_family = |n: &str| layers.family.iter().any(|f| f == n);
         for (dep, kind) in &manifest.deps {
+            if is_family(name) && is_family(dep) {
+                let _ = writeln!(
+                    errors,
+                    "{name} may not depend on {dep} (both are feature families: a family \
+                     depends on core crates only)"
+                );
+                continue;
+            }
             let ok = if names.contains(&dep.as_str()) {
                 match (role, role_of(dep)) {
                     (Role::Library(me), Some(Role::Library(it))) => it < me,
@@ -561,6 +603,41 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
     for (listed, _) in &layers.roles {
         if !names.contains(&listed.as_str()) {
             let _ = writeln!(errors, "layers.txt lists {listed}, not a workspace crate");
+        }
+    }
+    for f in &layers.family {
+        if !matches!(role_of(f), Some(Role::Library(_))) {
+            let _ = writeln!(errors, "layers.txt [family] lists {f}, not a library");
+        }
+    }
+    errors
+}
+
+/// The record headers a source file declares: each `Magic::new(*b"....")`'s four letters, on a
+/// line that is not a comment.
+fn magics_in(text: &str) -> Vec<String> {
+    const OPEN: &str = "Magic::new(*b\"";
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| {
+            line.match_indices(OPEN)
+                .filter_map(|(i, _)| line.get(i + OPEN.len()..i + OPEN.len() + 4))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Each record header is declared by one crate source only, once (07 "Feature crates": every
+/// crate owns its header, and no two crates share one), so a record names the crate that
+/// reads it. `magics` are (header, where) pairs.
+fn check_magics(magics: &[(String, String)]) -> String {
+    let mut errors = String::new();
+    for (i, (m, at)) in magics.iter().enumerate() {
+        if let Some((_, first)) = magics.iter().take(i).find(|(n, _)| n == m) {
+            let _ = writeln!(
+                errors,
+                "record header {m} is declared in {first} and in {at}"
+            );
         }
     }
     errors
@@ -1684,6 +1761,49 @@ mod tests {
         assert_eq!(e, "");
         assert!(parse_layers(&format!("{LAYERS}solidcore\n")).is_err());
         assert!(parse_layers(&format!("{LAYERS}solidcore-record\n")).is_err());
+    }
+
+    #[test]
+    fn a_family_may_not_depend_on_another() {
+        let with_c = LAYERS.replacen("b # above a\n", "b # above a\nc\n", 1);
+        let l = parse_layers(&format!("{with_c}[family]\nb\nc\n")).unwrap();
+        let base = |c_deps: &'static [&'static str]| {
+            crates(&[
+                ("a", &[]),
+                ("b", &["a"]),
+                ("c", c_deps),
+                ("d", &[]),
+                ("m", &[]),
+                ("k", &[]),
+                ("t", &[]),
+            ])
+        };
+        // c sits above b in the order, so only the family rule refuses it.
+        assert_eq!(check_layers(&l, &base(&["a"])), "");
+        let e = check_layers(&l, &base(&["a", "b"]));
+        assert!(
+            e.contains("c may not depend on b (both are feature families"),
+            "{e}"
+        );
+        let e = check_layers(&l, &base(&["dev:b"]));
+        assert!(
+            e.contains("c may not depend on b (both are feature families"),
+            "{e}"
+        );
+        let l = parse_layers(&format!("{LAYERS}[family]\nd\n")).unwrap();
+        let e = check_layers(&l, &base(&[]));
+        assert!(e.contains("[family] lists d, not a library"), "{e}");
+        assert!(parse_layers(&format!("{LAYERS}[family]\nb\nb\n")).is_err());
+    }
+
+    #[test]
+    fn record_headers_are_owned_once() {
+        let text = "const A: Magic = Magic::new(*b\"SCXF\").unwrap();\n/// `Magic::new(*b\"NOPE\")`\nMagic::new(*b\"SCXG\")";
+        assert_eq!(magics_in(text), ["SCXF", "SCXG"]);
+        let pair = |m: &str, at: &str| (m.to_string(), at.to_string());
+        assert_eq!(check_magics(&[pair("SCXF", "a"), pair("SCXG", "b")]), "");
+        let e = check_magics(&[pair("SCXF", "a"), pair("SCXG", "b"), pair("SCXF", "c")]);
+        assert_eq!(e, "record header SCXF is declared in a and in c\n");
     }
 
     #[test]

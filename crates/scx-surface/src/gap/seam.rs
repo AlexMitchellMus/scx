@@ -68,7 +68,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::nurbs::{linear_gap, partials, point_over, short};
 use super::{Bracket, Field, Short, ivl3, jets3};
-use crate::nurbs_invert::{self, Patch};
+use crate::nurbs_invert;
 
 /// The most boxes a foot bound tries, each regrown to twice the last foot bound where that
 /// overran it.
@@ -260,11 +260,10 @@ fn apexes(n: &NurbsSurface<3>) -> Vec<Apex> {
     out
 }
 
-/// One side prepared: its surface, domain, nearest-point patches and collapsed sides.
+/// One side prepared: its surface, domain and collapsed sides.
 struct Side<'a> {
     n: &'a NurbsSurface<3>,
     dom: Box2,
-    patches: Vec<Patch>,
     apexes: Vec<Apex>,
 }
 
@@ -275,7 +274,6 @@ impl<'a> Side<'a> {
         Self {
             n,
             dom: [Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y)],
-            patches: nurbs_invert::patches(n),
             apexes: apexes(n),
         }
     }
@@ -884,8 +882,7 @@ impl Field for Seam<'_> {
         let mut uv = [Point2::new(f64::NAN, f64::NAN); 2];
         let mut g = [Ivl::whole(); 2];
         for (k, side) in self.sides.iter().enumerate() {
-            let inv = nurbs_invert::invert_in(side.n, &side.patches, q, None, None, budget, stop)
-                .map_err(short)?;
+            let inv = nurbs_invert::invert(side.n, q, None, None, budget, stop).map_err(short)?;
             let at = inv.foot().at;
             // any point of the domain is a correspondence; the foot is one near the nearest
             let at = Point2::new(
