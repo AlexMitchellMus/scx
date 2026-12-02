@@ -1,0 +1,20 @@
+# pin 03e16c9ee766de5b9b1ced845e5149d62ff493b8 driver 28d090773eb72600
+bracket-120-r0.5-away 6188365b09847a4a 0
+bracket-120-r0.5-toward 8ddd01cc6be39294 0
+bracket-120-r2-away b9e1748aa1a7c88e 0
+bracket-120-r2-toward 3c1801c0e009fa98 0
+bracket-60-r0.5-away 85aea4ecf1999f69 0
+bracket-60-r0.5-toward aaa15d487b2c5a2d 0
+bracket-60-r2-away 7a87d7569896acd5 0
+bracket-60-r2-toward 16349f72a27145f9 0
+bracket-90-r0.5-away 330cf09377edef6b 0
+bracket-90-r0.5-toward 8ac04372f3069ab7 0
+bracket-90-r2-away 62c2de0965eece8f 0
+bracket-90-r2-toward bc673a7c789c7e9b 0
+bracket-torn-end 512efb7bdad96f9f 0
+cone-inside 6de7a2fda07e2937 0
+cone-outside 89886e5cb8c7af57 0
+ring 725d5e0358c2c0bc 0
+roll-helical-strip b827a40eda2c9941 0
+roll-inside 87961786eef3994f 0
+roll-outside fd7cd1810ffdd80f 0

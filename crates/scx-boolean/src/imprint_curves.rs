@@ -271,6 +271,7 @@ pub fn imprint_curves(
         points,
         spans: Vec::new(),
         touched: crate::contact::Touched::default(),
+        feet: std::collections::BTreeSet::new(),
     };
     let ff = FaceFace {
         sections: kept
@@ -687,10 +688,17 @@ fn merged(
         let mut on = Vec::new();
         for e in &edges {
             let reach = ops.coincidence(recorded(e.accuracy()), None);
-            if let Some((t, _, d)) = edge_foot(*e, Side::A, at, reach, budget, stop)?
-                && d <= reach
+            // A point on a curved NURBS edge is not read here yet: refused at the edge, as
+            // before (80 `BO23k` as built).
+            if let Some(f) = edge_foot(*e, Side::A, at, reach, budget, stop)?
+                .map(|f| f.certified(e.id(), Side::A))
+                .transpose()?
+                && f.distance <= reach
             {
-                on.push(On::Edge { edge: e.id(), t });
+                on.push(On::Edge {
+                    edge: e.id(),
+                    t: f.t,
+                });
             }
         }
         if on.is_empty() {

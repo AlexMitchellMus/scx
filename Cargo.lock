@@ -1082,6 +1082,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-pin-record"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "scx-algo",
+ "scx-blend",
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-cadir",
+ "scx-check",
+ "scx-curve",
+ "scx-import-sc",
+ "scx-local",
+ "scx-make",
+ "scx-mass",
+ "scx-mesh",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-offset",
+ "scx-p21",
+ "scx-planar",
+ "scx-record",
+ "scx-sheetmetal",
+ "scx-sketch",
+ "scx-ssi",
+ "scx-step",
+ "scx-surface",
+ "scx-taper",
+ "scx-tess",
+ "scx-testkit",
+ "serde_json",
+ "solidcore",
+ "solidcore-convert",
+ "solidcore-ops",
+ "solidcore-record",
+ "solidcore-step",
+]
+
+[[package]]
 name = "scx-planar"
 version = "0.1.0"
 dependencies = [

@@ -12,9 +12,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::solid;
-use solidcore::Kernel;
-use solidcore::mass::integrator::properties as pin;
-use solidcore::primitive::api_primitives as ap;
+
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache;
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self as pc, Pins};
 
 const ACCURACIES: [f64; 3] = [1e-6, 1e-9, 1e-11];
 
@@ -28,26 +31,93 @@ fn cases() -> [(Kind, solid::Solid); 5] {
     ]
 }
 
-fn pin_body(kind: Kind, k: &mut Kernel) -> solidcore::Brep {
-    let o = solidcore::Point3::new(0.0, 0.0, 0.0);
-    match kind {
-        Kind::Block => ap::create_box(k, o, 1.0, 1.0, 1.0),
-        Kind::Cylinder => ap::create_cylinder(k, o, 1.0, 2.0),
-        Kind::Cone => ap::create_cone(k, o, 1.0, 0.0, 1.0),
-        Kind::Sphere => ap::create_sphere(k, o, 1.0),
-        _ => ap::create_torus(k, o, 2.0, 1.0),
+// The pin's side: built by the recorder only (`cfg(scx_pin_recorder)`, 80 QK10, QK13). The
+// recorded answer is the pin's volume, area and centroid at an accuracy on a body.
+
+// pin driver: begin
+#[cfg(scx_pin_recorder)]
+mod pin_side {
+    use scx_testkit::bodies::Kind;
+    use solidcore::Kernel;
+    use solidcore::mass::integrator::properties as pin;
+    use solidcore::primitive::api_primitives as ap;
+
+    fn pin_body(kind: Kind, k: &mut Kernel) -> solidcore::Brep {
+        let o = solidcore::Point3::new(0.0, 0.0, 0.0);
+        match kind {
+            Kind::Block => ap::create_box(k, o, 1.0, 1.0, 1.0),
+            Kind::Cylinder => ap::create_cylinder(k, o, 1.0, 2.0),
+            Kind::Cone => ap::create_cone(k, o, 1.0, 0.0, 1.0),
+            Kind::Sphere => ap::create_sphere(k, o, 1.0),
+            _ => ap::create_torus(k, o, 2.0, 1.0),
+        }
+        .unwrap()
     }
-    .unwrap()
+
+    /// The pin's `(volume, area, centroid)` of the body `kind` at accuracy `acc`.
+    pub fn pin_answer(kind: Kind, acc: f64) -> (f64, f64, [f64; 3]) {
+        let mut k = Kernel::default();
+        let mut p = pin_body(kind, &mut k);
+        let v = pin::brep_volume_default(&k, &mut p, acc).unwrap();
+        let a = pin::brep_area(&k, &mut p, acc).unwrap();
+        let pm = pin::brep_mass_properties_default(
+            &k,
+            &mut p,
+            acc,
+            1.0,
+            solidcore::Point3::new(0.0, 0.0, 0.0),
+        )
+        .unwrap();
+        (v, a, [pm.centroid.x, pm.centroid.y, pm.centroid.z])
+    }
 }
 
+const PIN_RECORD: &str = "mass_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_mass.rs"];
+
+/// What the pin is given: the body and the accuracy.
+fn case_name(kind: Kind, acc: f64) -> String {
+    format!("{}-{acc:e}", kind.name())
+}
+
+/// Records the pin's answer on every body and accuracy (the recorder's `mass`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let pins = Pins::open("mass", PIN_RECORD, &PIN_DRIVERS);
+    let jobs: Vec<(Kind, f64)> = cases()
+        .iter()
+        .flat_map(|(kind, _)| ACCURACIES.map(|acc| (*kind, acc)))
+        .collect();
+    pin_cache::par(
+        &jobs,
+        || {},
+        |&(kind, acc)| {
+            pins.record(
+                &case_name(kind, acc),
+                pc::hash(&case_name(kind, acc)),
+                || pin_side::pin_answer(kind, acc),
+                |&(v, a, c)| {
+                    let mut e = Enc::default();
+                    for x in [v, a, c[0], c[1], c[2]] {
+                        e.f(x);
+                    }
+                    e.0
+                },
+            );
+        },
+    );
+    pins.finish();
+}
+// pin driver: end
+
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn mass_against_pin_and_truth() {
     let doc = Document::default();
     for (kind, want) in cases() {
         let b = generate(kind, 0, 1).unwrap().draft;
         let b = b.finish(&doc).map_err(|u| u.cause).unwrap().0;
-        let mut k = Kernel::default();
-        let mut p = pin_body(kind, &mut k);
+        let pins = Pins::open("mass", PIN_RECORD, &PIN_DRIVERS);
         let (wv, wa) = (want.volume(), want.area);
         let wc = want.moments.centroid();
         for acc in ACCURACIES {
@@ -80,17 +150,11 @@ fn mass_against_pin_and_truth() {
             )
             .unwrap();
             let ours_c = m.centroid().unwrap();
-            let pin_v = pin::brep_volume_default(&k, &mut p, acc).unwrap();
-            let pin_a = pin::brep_area(&k, &mut p, acc).unwrap();
-            let pm = pin::brep_mass_properties_default(
-                &k,
-                &mut p,
-                acc,
-                1.0,
-                solidcore::Point3::new(0.0, 0.0, 0.0),
-            )
-            .unwrap();
-            let pin_c = [pm.centroid.x, pm.centroid.y, pm.centroid.z];
+            let (pin_v, pin_a, pin_c) = pins.answer(
+                &case_name(kind, acc),
+                pc::hash(&case_name(kind, acc)),
+                |d| Ok((d.f()?, d.f()?, [d.f()?, d.f()?, d.f()?])),
+            );
             let ours_c = [ours_c.x, ours_c.y, ours_c.z];
             let miss_c = |c: [f64; 3]| (0..3).map(|i| (c[i] - wc[i]).abs()).fold(0.0, f64::max);
             let name = kind.name();

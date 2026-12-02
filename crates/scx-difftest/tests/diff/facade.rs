@@ -656,7 +656,7 @@ pub mod s {
         pub use crate::pin_extent::{E1, E2, E3, interval};
     }
     pub use solidcore::geom::{
-        certified, matrix, periodic_extent1d, polynomial, tol, transform, vector2d, vector3d,
+        certified, matrix, periodic_extent1d, tol, transform, vector2d, vector3d,
     };
     pub use solidcore::kernel::Tolerances;
     pub use solidcore::{limits, math};

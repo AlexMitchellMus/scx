@@ -1,10 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The operands as sides, coincidence, and the two feet every test uses.
 
-use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, Operand, UvSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, Operand, UvSide};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector2d::Point2;
@@ -120,9 +120,43 @@ pub(crate) fn face_foot(
     })
 }
 
-/// The foot of `p` on `edge` of `side` inside its interval: its parameter, point and
-/// distance; `None` for a collapsed edge or a foot outside the interval (the nearest point
-/// is then an end, which the vertex tests cover). One unit, and a NURBS edge's search.
+/// A point's foot on an edge, inside its interval ([`edge_foot`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EdgeFoot {
+    /// The edge curve's parameter.
+    pub(crate) t: f64,
+    /// The point.
+    pub(crate) point: Point3,
+    /// The distance from the point it is the foot of.
+    pub(crate) distance: f64,
+    /// [`Owed::NurbsEdgeFoot`] for a foot within reach on a curved NURBS edge (degree 2 or
+    /// more): the foot is certified, but what the Boolean builds from a point on such an
+    /// edge follows the pin unproven (80 `BO23k` as built). `None` otherwise.
+    pub(crate) owed: Option<Owed>,
+}
+
+impl EdgeFoot {
+    /// The foot, refused as [`BooleanUnsupported::Nurbs`] at `edge` of `side` where it owes a
+    /// proof: for a caller whose reading of a point on a curved NURBS edge is not ported yet.
+    pub(crate) const fn certified(self, edge: EdgeId, side: Side) -> Result<Self, BooleanError> {
+        match self.owed {
+            None => Ok(self),
+            Some(_) => Err(nurbs_at(edge, side)),
+        }
+    }
+}
+
+/// [`BooleanUnsupported::Nurbs`] at `edge` of `side`.
+pub(crate) const fn nurbs_at(edge: EdgeId, side: Side) -> BooleanError {
+    BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+        operand: side.operand(),
+        at: Entity::Edge(edge),
+    })
+}
+
+/// The foot of `p` on `edge` of `side` inside its interval; `None` for a collapsed edge or
+/// a foot outside the interval (the nearest point is then an end, which the vertex tests
+/// cover). One unit, and a NURBS edge's search.
 ///
 /// A NURBS edge (a traced intersection, a lofted or swept rim) is `None` without a search
 /// when its control hull over the interval lies farther than `reach` from `p`: the curve
@@ -130,18 +164,19 @@ pub(crate) fn face_foot(
 /// search over its Bézier pieces ([`Curve::invert_within`], research 77 RY4), charged to
 /// `budget` and polled against `stop`: a foot farther than `reach` is `None`, so `p` is
 /// proved clear of the edge (80 `BO23h` as built). A foot within `reach` of a curved one
-/// (degree 2 or more) is refused, as before the search: what a point on such an edge feeds
-/// (a contact, a boundary sample) is not yet read by imprint. A foot at an end of the edge,
-/// within `reach` of `p`, is that end vertex's own coincidence, which the vertex tests cover:
-/// `None`, as a foot outside the interval (research 80 `BL15t`: a traced edge of a cut
-/// ending on the other body's vertex). A polyline's foot (degree 1, a closed form) is
-/// answered as any other curve's.
+/// (degree 2 or more) is returned owing [`Owed::NurbsEdgeFoot`]: the pin drops the point on
+/// the curve and builds on it, and what that builds (a contact, a boundary sample) is not
+/// proved yet (80 `BO23k` as built). A foot at an end of the edge, within `reach` of `p`, is
+/// that end vertex's own coincidence, which the vertex tests cover: `None`, as a foot
+/// outside the interval (research 80 `BL15t`: a traced edge of a cut ending on the other
+/// body's vertex). A polyline's foot (degree 1, a closed form) is answered as any other
+/// curve's.
 ///
 /// # Errors
 ///
 /// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`] from the search;
-/// [`BooleanUnsupported::Nurbs`] at the edge for a NURBS edge of degree 2 or more whose
-/// foot is within `reach` of `p`, or whose weights are not all positive.
+/// [`BooleanUnsupported::Nurbs`] at the edge for a NURBS edge whose weights are not all
+/// positive.
 pub(crate) fn edge_foot(
     edge: Edge<'_>,
     side: Side,
@@ -149,17 +184,11 @@ pub(crate) fn edge_foot(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, Point3, f64)>, BooleanError> {
+) -> Result<Option<EdgeFoot>, BooleanError> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
     budget.charge(1)?;
-    let nurbs = || {
-        BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-            operand: side.operand(),
-            at: Entity::Edge(edge.id()),
-        })
-    };
     if let Curve::Nurbs(n) = curve
         && hull_beyond(n, *interval, p, reach)
     {
@@ -170,12 +199,13 @@ pub(crate) fn edge_foot(
         .map_err(|e| match e {
             CurveError::Exhausted(x) => BooleanError::of_budget(x),
             CurveError::Stopped => BooleanError::Cancelled,
-            _ => nurbs(),
+            _ => nurbs_at(edge.id(), side),
         })?;
     if !inv.is_inside() {
         return Ok(None);
     }
     let f = inv.foot();
+    let mut owed = None;
     if let Curve::Nurbs(n) = curve
         && n.degree() > 1
     {
@@ -185,16 +215,17 @@ pub(crate) fn edge_foot(
             let q = curve.point(t);
             (q - p).length() <= reach && (q - f.point).length() <= reach
         });
-        if at_end {
+        if at_end || f.distance > reach {
             return Ok(None);
         }
-        return if f.distance > reach {
-            Ok(None)
-        } else {
-            Err(nurbs())
-        };
+        owed = Some(Owed::NurbsEdgeFoot);
     }
-    Ok(Some((f.at, f.point, f.distance)))
+    Ok(Some(EdgeFoot {
+        t: f.at,
+        point: f.point,
+        distance: f.distance,
+        owed,
+    }))
 }
 
 /// Whether every span of `n` over `interval` has its control points' box farther than

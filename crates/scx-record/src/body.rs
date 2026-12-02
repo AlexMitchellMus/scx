@@ -166,7 +166,8 @@ tags! {
         RailsCross = 4, "rails_cross";
         FarNetSpan = 5, "far_net_span";
         RibTangentEnd = 6, "rib_tangent_end";
-        TracedSpan = 7, "traced_span";
+        NurbsEdgeFoot = 7, "nurbs_edge_foot";
+        TracedSpan = 8, "traced_span";
     }
 }
 
@@ -331,6 +332,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::RailsCross => OwedKind::RailsCross,
                 Owed::FarNetSpan => OwedKind::FarNetSpan,
                 Owed::RibTangentEnd => OwedKind::RibTangentEnd,
+                Owed::NurbsEdgeFoot => OwedKind::NurbsEdgeFoot,
                 Owed::TracedSpan => OwedKind::TracedSpan,
             });
         }
@@ -553,6 +555,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::RailsCross => Owed::RailsCross,
                 OwedKind::FarNetSpan => Owed::FarNetSpan,
                 OwedKind::RibTangentEnd => Owed::RibTangentEnd,
+                OwedKind::NurbsEdgeFoot => Owed::NurbsEdgeFoot,
                 OwedKind::TracedSpan => Owed::TracedSpan,
             },
         },

@@ -198,6 +198,14 @@ pub enum Owed {
     /// bound of the closing piece `[0, t*]` next to the end, where no Krawczyk box
     /// exists (the surfaces' normals agree there).
     RibTangentEnd,
+    /// A point placed on a curved NURBS edge (degree 2 or more: a traced intersection, a
+    /// lofted or swept rim) through its certified foot within coincidence (row `BO23k`): the
+    /// foot is found by the certified search (`Curve::invert_within`), but what the
+    /// Boolean then builds from it (a section piece running along the edge, a contact on
+    /// it) follows the pin, which drops a point on any curve and reads the result without a
+    /// proof. Owed: the certificate that the contact's topology (on the edge versus
+    /// crossing it) is what imprint builds.
+    NurbsEdgeFoot,
     /// A Boolean's traced intersection branch whose span certificate (research 73 §4.8)
     /// stays over half the zone, taken by the pin's sampled span test (row `BO40`; the pin's
     /// `intersect::surface_intersector::test_span_accuracy`, five points a span against the
@@ -210,7 +218,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -218,6 +226,7 @@ impl Owed {
         Self::RailsCross,
         Self::FarNetSpan,
         Self::RibTangentEnd,
+        Self::NurbsEdgeFoot,
         Self::TracedSpan,
     ];
 
@@ -232,6 +241,7 @@ impl Owed {
             Self::RailsCross => "RailsCross",
             Self::FarNetSpan => "FarNetSpan",
             Self::RibTangentEnd => "RibTangentEnd",
+            Self::NurbsEdgeFoot => "NurbsEdgeFoot",
             Self::TracedSpan => "TracedSpan",
         }
     }
@@ -243,7 +253,7 @@ impl Owed {
     }
 
     /// The pin method a port owing this proof follows (a module of solidcore's `blend` or
-    /// `intersect`), for the result warning.
+    /// `curve` or `intersect`), for the result warning.
     #[must_use]
     pub const fn pin_method(self) -> &'static str {
         match self {
@@ -253,6 +263,7 @@ impl Owed {
             Self::TraceAtSeam | Self::RailsCross => "blend::fillet_solver",
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
+            Self::NurbsEdgeFoot => "curve::Curve::drop_point",
             Self::TracedSpan => "intersect::surface_intersector::test_span_accuracy",
         }
     }
@@ -338,7 +349,9 @@ mod tests {
             assert_eq!(Owed::from_name(o.name()), Some(o));
             assert_eq!(o.to_string(), o.name());
             assert!(
-                o.pin_method().starts_with("blend::") || o.pin_method().starts_with("intersect::")
+                ["blend::", "curve::", "intersect::"]
+                    .iter()
+                    .any(|m| o.pin_method().starts_with(m))
             );
         }
         assert_eq!(Owed::from_name("ribtrace"), None);
