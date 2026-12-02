@@ -847,6 +847,12 @@ impl Out<'_> {
 
     /// The last inside point on the chord from `a` (inside) to `b` (outside), by
     /// bisection; its field uv clamped to the extent.
+    ///
+    /// The point keeps the chord's ends' bound plus its own distance from the chord (`QK3c`):
+    /// the span from `a` to it lies within that distance of a part of the chord, which is
+    /// within the ends' bound plus the sag, as the chord was. Its bound as the ends' plus the
+    /// sag counted the sag twice once its span added the sag again (as the seam cut's did),
+    /// which passed the bar by a rounding once the arcs were spaced to it (`QK3a`).
     fn clip(
         &self,
         a: &Placed,
@@ -869,7 +875,16 @@ impl Out<'_> {
                 hi = mid;
             }
         }
-        best.err = err;
+        let d = b.p - a.p;
+        let dd = d.dot(d);
+        let t = if dd > 0.0 {
+            ((best.p - a.p).dot(d) / dd).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let off = (best.p - (a.p + d * t)).length();
+        let reach = a.p.max_dimension().max(b.p.max_dimension());
+        best.err = up(a.err.max(b.err) + up(off + gamma(16) * reach)).min(err);
         Ok(best)
     }
 }

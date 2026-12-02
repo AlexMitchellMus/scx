@@ -755,7 +755,7 @@ fn a_ball_with_its_poles_on_a_plane_or_a_cone_is_cut() {
         "cone",
     ));
     assert!(failed.is_empty(), "{failed:#?}");
-    log.expect(&["cone Subtract: ssi_pair"], true);
+    log.expect(&[], true);
 }
 
 /// The ball's poles on a cylinder's seam: a solid cylinder r 50, z 0..40, its seam on +x, less

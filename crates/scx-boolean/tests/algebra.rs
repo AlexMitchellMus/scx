@@ -6,7 +6,8 @@
 //! [`boolean`], and as a membership oracle (`scx_testkit::csg`). Two expressions are
 //! equivalent ([`equiv`]) when, for each, the body
 //! - passes `scx_check::contract` (an empty body excepted),
-//! - has the same volume and area (`scx_mass`, to 1e-9 relative plus the Estimates' errors),
+//! - has the same volume and area (`scx_mass`, to 1e-9 relative plus the Estimates' errors;
+//!   the area's also carries the width its trims state, [`trim_area`]),
 //! - has the same count of solid regions and of shells, and
 //! - classifies [`POINTS`] seeded points as the oracle of its own expression does wherever
 //!   the oracle is certain (outside the band, `2 C` from every boundary).
@@ -286,7 +287,7 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
             volume: v.value,
             volume_err: v.error,
             area: a.value,
-            area_err: a.error,
+            area_err: a.error + trim_area(body)?,
             regions,
             shells,
         }
@@ -336,6 +337,31 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
         }
     }
     Ok(m)
+}
+
+/// The area the body's trims leave open (`QK3c`), read from its records: a use recorded within
+/// `b` of its edge's curve, which is recorded within `e` of the true intersection, bounds
+/// its face along a curve within `b + e` of the face's true boundary, so the face's area is
+/// the true one's to that width times the use's length (to first order in the width; the
+/// widths are below the zone). The volume needs none: the estimate closes such a use onto its
+/// edge and states the tube it cannot count. Zero for a body of exact trims.
+fn trim_area(body: &Brep) -> Result<f64, Verdict> {
+    let accuracy = scx_mass::RelAccuracy::new(1e-6).unwrap();
+    let mut open = 0.0;
+    for f in body.faces() {
+        for l in f.loops() {
+            for u in l.uses() {
+                let Some(b) = u.bound() else { continue };
+                let e = u.edge();
+                let w = b.acc.length().mm() + e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                let len =
+                    scx_mass::edge_length(e, accuracy, &mut Budget::unlimited(), &Stop::new())
+                        .map_err(|e| Verdict::Fail(format!("edge length: {e:?}")))?;
+                open += w * (len.value + len.error);
+            }
+        }
+    }
+    Ok(open)
 }
 
 fn agree(a: f64, ea: f64, b: f64, eb: f64) -> bool {

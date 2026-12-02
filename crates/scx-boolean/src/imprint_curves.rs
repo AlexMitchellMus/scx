@@ -282,6 +282,7 @@ pub fn imprint_curves(
                 contact: scx_ssi::analytic::Contact::Transversal,
                 ends: k.ends,
                 pcurves: [None, None],
+                stated: None,
             })
             .collect(),
         ..FaceFace::default()

@@ -5,10 +5,13 @@
 //! pole's segment in uv. Where no closed form exists the writer refuses by name,
 //! [`PcurveWriteError::NeedsFit`]: fitting is the fitted writer's (BR9), not this one's.
 //!
-//! What it writes is exact, so every use's `bound` is `None` (63 §6.2: exact kinds carry
-//! no record and no proof). The one exception is [`Draft::write_pcurves_projecting`]'s
+//! What it writes is exact, so a use's `bound` is `None` (63 §6.2: exact kinds carry
+//! no record and no proof), with two exceptions. [`Draft::write_pcurves_projecting`]'s
 //! (research 74 §40): a use whose curve stands near the surface but not on it gets its
-//! projection's pcurve, and its bound records the certified gap that leaves. Exact here means within the body's resolution: `pcurve_of`'s
+//! projection's pcurve, and its bound records the certified gap that leaves. And an edge
+//! that records its own accuracy (a traced section's distance from the true intersection,
+//! `QK3c`): its exact form is the chart's of a curve that far off, so the use records that
+//! distance through [`chart_gap`], on the edge's basis. Exact here means within the body's resolution: `pcurve_of`'s
 //! lifting check runs at the approximation tolerance, half the zone, so the check's
 //! sampling (9 parameters; a sinusoidal miss between two of them is at most
 //! `1 / cos(pi / 8)` of the larger sampled one) still leaves the pcurve within the zone
@@ -272,7 +275,8 @@ impl From<Absent> for PcurveWriteError {
 impl Draft {
     /// The loop records of a face on `surface` whose loops run through `loops`' edges in
     /// their senses (the first loop the outer one), every use given its exact pcurve as
-    /// the [module](self) says, every `bound` `None`. For [`Draft::add_face`].
+    /// the [module](self) says, every `bound` `None` but a recorded edge's ([`chart_gap`]).
+    /// For [`Draft::add_face`].
     ///
     /// # Errors
     ///
@@ -364,7 +368,7 @@ impl Draft {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
                     u.geom = w.geom;
-                    u.bound = None;
+                    u.bound = w.bound;
                 }
             }
         })
@@ -381,7 +385,8 @@ impl Draft {
     /// pcurve's image leaves from the curve, `|S(p(t)) - C(t)|` (the claim
     /// [`Claim::PcurveOnSurface`], by interval search, to a width of `1/64` of the zone).
     /// The face's geometry is not moved. Each such use is returned with its gap, in loop
-    /// order; every other use is exact, its bound `None`, except one written again to the
+    /// order; every other use is exact, its bound `None` (a recorded edge's as the
+    /// [module](self) says), except one written again to the
     /// same bits, of an edge whose curve is the same bits, which keeps its certified bound
     /// and is not searched or returned again. A caller that proved the curve
     /// within `within` of the face (a stitch's coincidence) names that distance; whether a
@@ -480,7 +485,7 @@ impl Draft {
                     },
                 ) = (projected, &u.geom)
                 else {
-                    lb.push(None);
+                    lb.push(u.bound.clone());
                     continue;
                 };
                 let edge = u.edge;
@@ -711,7 +716,12 @@ impl Draft {
                 let interval = *interval;
                 let exact = pcurve_of(curve, surface, interval, res);
                 let (pc, projected, bound) = match (exact, mode) {
-                    (Ok(pc), _) => (pc, false, None),
+                    // An exact form of a curve recorded off the true intersection: its gap
+                    // is the chart's of the curve's distance from the surface (QK3c).
+                    (Ok(pc), _) => {
+                        let bound = view.accuracy().and_then(|r| on_chart_of(surface, r));
+                        (pc, false, bound)
+                    }
                     (
                         Err(
                             PcurveError::NoClosedForm { .. }
@@ -843,6 +853,45 @@ fn certified_gap(
         }) if reached.upper().is_finite() => Ok(reached),
         r => r,
     }
+}
+
+/// The largest gap `|S(p(t)) - C(t)|` that [`pcurve_of`]'s pcurve leaves on `surface` for a
+/// curve standing at most `off` from it (`QK3c`), or `None` for a surface with no such rule.
+/// Its forms are the surface's nearest-point projection (a plane's orthogonal one, a
+/// cylinder's, sphere's or torus's radial one), whose gap is the curve's distance from the
+/// surface, except a cone's, whose ruling and chart keep the height and so miss along the
+/// parallel, `off / cos` of the half-angle (`pcurve_of_projection` gives the same account).
+#[must_use]
+pub fn chart_gap(surface: &Surface, off: Length) -> Option<Length> {
+    let factor = match surface {
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) => 1.0,
+        Surface::Cone(c) => scx_num::fmath::hypot(1.0, c.slope()),
+        _ => return None,
+    };
+    Some(Length::from_mm(off.mm() * factor))
+}
+
+/// The bound of an exact form's pcurve of an edge recorded as `edge` (`QK3c`): the edge's
+/// accuracy through [`chart_gap`], on the edge's own basis (a certified curve gives a
+/// certified [`Claim::PcurveOnSurface`] by the same method, reading the whole body); `None` where the
+/// surface has no rule.
+fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
+    let bound = chart_gap(surface, edge.acc.length())?;
+    let with = |c: Cert| Cert {
+        claim: Claim::PcurveOnSurface,
+        bound: chart_gap(surface, c.bound).unwrap_or(bound),
+        method: c.method,
+        reads: Reads::NONE,
+    };
+    let basis = match edge.basis {
+        Basis::Certified(c) => Basis::Certified(with(c)),
+        Basis::Unproven(c) => Basis::Unproven(with(c)),
+        b => b,
+    };
+    Some(Arc::new(Recorded {
+        acc: Accuracy::new(bound)?,
+        basis,
+    }))
 }
 
 /// A use's edge, the edge's curve, the use's geometry and its certified bound, as a face

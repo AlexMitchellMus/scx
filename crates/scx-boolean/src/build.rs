@@ -1361,7 +1361,7 @@ fn apply_join(m: &mut Imprint, v: VertexId, j: &Join, doc: Document) -> Result<b
                     lp.uses.retain(|u| u.edge != j.gone);
                     for (u, w) in lp.uses.iter_mut().zip(w.uses) {
                         u.geom = w.geom;
-                        u.bound = None;
+                        u.bound = w.bound;
                     }
                 }
             })
