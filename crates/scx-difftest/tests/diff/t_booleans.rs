@@ -1129,7 +1129,7 @@ fn wedge_operands() -> (Brep, Vec<Brep>) {
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         scx_import_sc::open(&r, scx_import_sc::Trust::Heal, &mut cx)
-            .unwrap_or_else(|e| panic!("{key}: {e:?}"))
+            .unwrap()
             .body
     };
     let target = healed("target");
