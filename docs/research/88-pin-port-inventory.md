@@ -1608,6 +1608,37 @@ lines, 23 changed lines in scx-check.
 NURBS faces (the corpus has none built); geometric continuity of volumes; wrapped (offset,
 surface in volume) checks.
 
+## PT44c as built (12-02)
+
+**The health check on a NURBS-heavy body.** A loft of a 64-gon through 4 and through 12
+turned, wobbling sections (64 B-spline walls and 2 planar caps; nets of 8 and 24 points a
+face), written by the STEP writer and imported. `instructions:u` on one process, two runs
+each (they agree within 0.01%), side-channel probe only: an import's cost is the difference
+of 3 imports and 1, and the check's is the difference of 10 health passes over the imported
+faces and none.
+
+| sections | import (with the check) | health pass, 64 faces | per face | share of import |
+|---|---|---|---|---|
+| 4 | 10,127 M | 127.2 M | 2.0 M | 1.26% |
+| 12 | 102,154 M | 129.3 M | 2.0 M | 0.13% |
+
+Under the 2% bar, so no cheaper form was built. The pass costs about 2 M instructions a
+face whatever the net size here: the sampled base tests (corners, side samples, the
+boundary polylines) dominate, not the net. Import grows with the sections much faster
+than the check does, so the share is highest on light nets; a body of many faces with
+nets of a handful of points is where the share would approach the bar.
+
+**Ledger.** `pin-ledger --check` against the pin ends clean (28,785 pin functions, 29,105
+rows, 320 stale rows kept as the checker allows). The 10 pin functions without a row are
+mapped (rule `PT44c`): `squeeze_edge` (a forwarder under `tracked_edit`),
+`proved_bounding_box::probe` (typed errors) and `offset_continues_as_itself` (a forwarder;
+the fix flags have no scx counterpart) are replaced; `constant_group`, `try_separate_ends`,
+`closed_rail_touches_rim`, `rim_is_smooth_at`, `edgeuse_binormal_along`, `ends_within` and
+`moved_pair_room` are Open (unmapped, each with its caller named; no scx counterpart was
+found). The duplicate row `MovedTrimPair::bound_before` named a pin function that no
+longer exists and is removed; `projected_residual::cross`, whose clone target is gone, is
+re-stated Open.
+
 ## PT27 as built (12-02)
 
 Builder PT27, branch `pt27`. Rows PT27 (the lip) and PT41 (the small app helpers), ported to
@@ -2344,6 +2375,29 @@ iso-line search (p7); a pcurve end past the knot range. Follow-ups: the sampled 
 in `scx-make` (`face_nurbs.rs` `is_pole`) and `scx-bodyq` (`curvature.rs` `pole`) could call
 `collapse`.
 
+## BB1b as built (12-02)
+
+Task: the vane timeout (`fillet/vane-on-a-spherical-crown`, BB1 item 4), a slow-down: cut the 49 s per attempt spent certifying, and the futile refits, by the pin's method; no tolerance raised, no case worse.
+
+**Cause, measured.** The certified march's step is the least of the rails' own step (Hermite fourth coefficient, turn) and the box test's contraction step `CONTRACTION / rate`. On the vane's foot the box test's interval evaluation on the crown (a sphere of radius 800 whose centre lies about 790 below) overestimates by the far centre, so at the first knot the contraction step is 505 to 829 times shorter than the rails' own (flat sides 6.9e-6 in t, ends 2.9e-4 to 4.2e-4): about 66,000 knots per attempt (16,000 on each flat side), then the certified net over them. The pin traces the same edges with its sampled solver (`blend::fillet_solver`) in 7 to 17 knots a leg.
+
+**What landed.** Where the first knot's box-test step is over `CONTRACTED = 480` times shorter than the rails' own step (capped at the edge's length, so a rail on a plane never counts), the run is traced by the pin's sampled solver, the port scx already has for runs across a seam (`SE1j`), and its net is the sampled one; the run records the new `Owed::TraceContraction` (record tag 22, `trace_contraction`), so the ledger owes its certification. The decision is per run, made once at the first knot; a roll-on across a crossing and a neighbour retrace carry the run's choice. The fillets corpus's first knots read at most 544 (one trace, on an edge 87 long), every other under 460, so no corpus trace changes method.
+
+- Vane: first attempt 49.3 s certified → about 7 s sampled, refused by name as on main (`InsertError::Finish`, now a use end 1.3 mm off its vertex where main's was the same family). Pin: builds in 1.6 s (14 faces).
+- Test: `scx-blend/tests/far_crown.rs` builds the crowned disc and vane by revolve, extrude and union, rounds the 6 foot edges r = 2 under a budget of 50,000 units, below the certified first attempt alone, and asserts it ends built or refused by name, never out of budget.
+
+**Pin functions touched.**
+
+- `pin blend::fillet_solver -> scx scx-blend trace::Tracer::contracted (choice) + scx-surface blend::rail::Blend::rail_knot_sampled / rail_span_sampled (already ported, SE1j)`
+- `pin blend::fillet_solver net -> scx scx-surface blend::net::Blend::to_nurbs_sampled (already ported; now also for TraceContraction runs, scx-blend geom::closing_net)`
+
+**Refits carry the first attempt's choice.** `refit` (scx's own `BL42`; the pin has none) tries scales 0.5, 0.25 and 0.125 after a refusal. At those sizes the flat sides' first-knot ratio falls to 505, 470 and 454, under the threshold for the last two, and the corpus has a trace at 454, so no threshold separates them. So the choice is one per blend: the first attempt chooses at each run's first knot and notes the runs it traced sampled (`insert::Choice`); the trials are given that set through `plan_kept`, `plan_across_seams_kept`, `plan_run_out`, `trace_kept` and `trace_tried` (`trace::Kept`), and trace exactly those runs sampled and the rest certified. A flattened body (row `BL60`) chooses afresh, its edges being its own.
+
+- Vane, whole run on the gate host: main about 160 to 195 s (timed out under brep-bench's limit); branch before the carry 44.3 s (trials 3.9, 17.3 and 15.6 s); with the carry 15.9 s, the same refusal.
+
+**Open.**
+
+- The vane is still refused (the draft's use end 1.3 mm off its vertex) where the pin builds it: a blend-finish cause, not a slow-down; for a later row.
 ## PT37b as built (12-02)
 
 Builder PT37b, branch `pt37b`: the Open list of "88 PT37 as built", in `scx_features::bridge` and the `scx-make` pieces under it. Built:
