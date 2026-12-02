@@ -161,7 +161,7 @@ fn an_extruded_rectangle_on_a_tilted_plane_round_trips() {
 /// and back, however short the arc (pin `a_short_arcs_wall_is_a_cylinder_in_the_record`,
 /// solidcore#23236, from solidcraft#3383: the pin recognised the wall from a circle fitted
 /// through three of its points, whose centre a short arc throws off the axis, and recorded
-/// the wall as a rational spline). The radius and the axis are the arc's, exactly.
+/// the wall as a rational spline). The radius is the arc's to rounding and the axis passes through its centre.
 #[test]
 fn a_short_arcs_wall_is_a_cylinder_in_the_record() {
     for (radius, deg) in [
@@ -208,7 +208,12 @@ fn a_short_arcs_wall_is_a_cylinder_in_the_record() {
             })
             .collect();
         assert_eq!(cylinders.len(), 1, "{what}: one cylinder wall");
-        assert_eq!(cylinders[0].radius().mm(), radius, "{what}: radius");
+        // The radius is the mean of the arc's ends' distances from its centre, to rounding.
+        let r = cylinders[0].radius().mm();
+        assert!(
+            (r - radius).abs() <= 4.0 * f64::EPSILON * radius,
+            "{what}: radius {r}"
+        );
         let o = cylinders[0].frame().origin();
         assert!(
             o.x.abs() <= 1e-12 * radius && o.y.abs() <= 1e-12 * radius,
