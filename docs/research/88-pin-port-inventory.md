@@ -2108,3 +2108,72 @@ scx does not have (its curves are `scx_curve::Curve`). Its scx counterparts are 
 - *Rows still unsupported:* the near-copies row (the harness would need to pick a region by a point inside it) and the fit-spline bulge row (the periodic fit spline is not in the harness).
 
 **Sources.** In the pin: `crates/sketch/src/{profiles.rs (restore_exact, exact_part, refine_crossing, project_junction, local_param, exact_between, chord_crossing_from_sampling), curves.rs (SPAN_SAMPLES, ellipse_polyline), solver.rs (place_pierced_points, locked_points, residual), model.rs (Pierce check)}`.
+
+## PT37b as built (12-02)
+
+Builder PT37b, branch `pt37b`: the Open list of "88 PT37 as built", in `scx_features::bridge` and the `scx-make` pieces under it. Built:
+items 1 (chains and point sides), 2, 3 and 5. **Item 4 (G1/G2 against an edge's face) is not built: it needs a new algorithm** (below).
+No new Owed kind (every new surface is exact or certified), so no record tag.
+
+**1. Boundary sides.**
+- *An edge chain of several edges* is one curve: `scx_make::chain_side(&[PatchSide], doc)` takes each side's exact NURBS form,
+  turns each to run on from the one before (the first into the second), and joins them with `NurbsCurve::joined` (lower degree
+  raised, a knot of multiplicity p at the joint, C0 there, rational weights matched). `CurveSource::Chain` of any number of edges is that
+  curve; every network that took a curve takes a chain.
+- *A point side* is the apex of a three-sided patch: `CurveSource::Point` is a degree-1 curve of two equal points, and `scx_make::coons`
+  accepts a side that is one point (`form_of(.., point_ok)`; Gordon still refuses it as `Closed`). The surface has a collapsed
+  edge at the apex (`face_nurbs` already takes a pole side). The sector of a quarter disc (arc, the centre, the two radii) has area 25 pi / 4.
+  A point side in a Gordon network (three or more curves a way) is not built (Open 2).
+
+**2. A loft through curves in one direction**: `scx_make::loft_curves(&[PatchSide], doc, budget, stop)`, the pin's `network_surface`
+with curves one way (`S = P_u`). Each curve takes its exact form on [0, 1], turned to run with the one before (ends nearer the other way
+round: the pin's `network` has no such step; its curves are given running one way); the parameters across are the running mean distance between
+neighbours over 17 unit samples (chord length across, NURBS Book 9.2.1), the skin is `interpolate_rows` in homogeneous coordinates (degree
+min(3, count - 1)), so every curve is on the surface exactly; each curve's proved bound is the certificate `bound` Gordon uses. `boundary_surface`
+with no v curves calls it. Closed curves are refused as in the pin ("Closed curves are not supported yet").
+
+**3. A support face for each chain edge.** `scx_make::section_frames` (and so `blend_between`) takes, for a chain no one face bounds
+(a tube's rim along the halves of its wall, or the top-front edge, an upright and the bottom edge of a block), the face of each edge's own that keeps most of
+`leave` at that edge's middle (the pin's `support_faces`: the score is the length of `leave` projected into the tangent plane, at least `min_in_plane`),
+each station reading its edge's face. Where one face bounds every edge the old rule stands (one case, one implementation).
+`section_frames_outward` still wants one face bounding every edge (the outward direction across the chain is one face's).
+
+**5. A sheet on a closed blend**: `nurbs_sheet` (and `face` on a NURBS surface) now makes the whole domain of a surface closed in exactly one parameter
+(a tube: the iso-curves at the ends of that parameter are one curve): the seam is one edge used twice, the two ends of the other parameter each one closed edge,
+as a cylinder's face is. Sound: it passes `scx_check::check` as a sheet and has the closed-form area (a NURBS cylinder 2 pi r h; the blend of two square rims
+20 along and 5 down, 20 * 5 + 20 * sqrt(425) within 4%, the cubic through the stations overshooting at the corners). A surface closed in both parameters (a torus), or with a pole
+side, is still `Unsupported::NurbsFace`. `Bridged::made` is now `Ok` for a blend between two closed chains.
+
+**4. G1/G2 against an edge's face: not built, a new algorithm.** The pin's `network` (1,881 lines) fits the cross-boundary derivative
+*functions* of a face along a curve: the first derivative lies in the face's tangent plane, square to the curve, pointing away, with a magnitude
+and a correction from the crossing curves; the second has the normal component II(T, T) of the face's second fundamental form; each is fitted in one common
+cubic spline space with every crossing a break, and enters the across operator of all three of Gordon's operators (`P_u`, `P_v`, `P_uv`) as Hermite end conditions, with
+the check that the crossing curves already leave the face tangent. scx's `scx_nurbs_surface::fit::Edge::Held` takes per-control-point derivative conditions and `scx_make::section_blend`
+does the one-edge two-section case from `SectionFrame`s, but a network with conditions on its outer curves needs the derivative functions fitted and the
+Gordon sum rebuilt with them (`exact` and `refit` assume Point ends and a surface with the curves as iso-curves). That is the algorithm to design (Open 1). `BoundaryCurve::order` other than G0 stays `EdgeContinuity`.
+
+**Pin function map.**
+- `boundary_network::boundary_surface` -> `bridge::boundary_surface` (partial: G0 sides; a G1/G2 side is `EdgeContinuity`; a point side in a Gordon network)
+- `network::network_surface` with curves one way (`S = P_u`) -> `scx_make::loft_curves` (whole for open curves; the pin's chord parameters kept)
+- `boundary_network::{EdgeChain, as_spline}` for several edges -> `scx_make::chain_side` (replaced: the exact joined NURBS, not a fitted spline)
+- `network::PointCurve`, `boundary_network::CurveSource::Point` -> `CurveSource::Point` + `coons` point side (partial: Coons only)
+- `network::{CrossFace, FaceFrame, Continuity, end_frame, derivatives_framed, scale}` -> not ported (Open 1)
+- `bridge::support_faces` -> `section_frames`'s per-edge face (whole)
+- `bridge::blend_between` closed chains' body -> `Bridged::made` (the seamed sheet)
+
+**Decisions (proposed rulings).**
+1. *A seamed NURBS face is the same construction as a cylinder's.* For: one edge used twice is what the record needs and what `nurbs_solid` does for its seam; the area and class are checked. Against: a surface that closes by coincidence of control points within the zone is taken as closed (the iso-curves' control points each within the zone), which a surface that merely passes through its start again does not satisfy.
+2. *The loft turns curves.* For: a loft of curves drawn opposite ways is a twisted sheet nobody wants; the pin's loft-blend sections have `turn`. Against: the pin's `network` takes curves as given.
+3. *A point side only in Coons.* For: the three-sided patch is what the pin's tests build; one construction. Against: a Gordon network with an apex (the pin allows it) needs the crossing search to cross a point.
+
+**Tests.** `tests/face_nurbs.rs` (the whole-turn cylinder now builds: 3 edges, the seam used twice, sheet class, area 2 pi r h); `sheet_blend::tests::a_chain_along_several_faces_...`;
+`tests/bridge.rs`: the closed rims have a sheet (area), a blend between chains along three faces (boundaries at the chains' ends, area `10*16 + 6*sqrt(656) + 8*20`), curves in one direction are skinned (a plane's area, the chord parameter, a curve run backwards,
+a quarter cylinder from two arcs), a side of two edges is one curve (an L of two edges lofted to its copy: area 200, the joint at the middle), a point side makes a quarter disc.
+
+**Cost.** New code and two guarded additions to existing paths: `section_frames` picks the face as before when one bounds every edge; `Walk::new` no longer refuses an empty intersection (it refuses an edge with no face); `nurbs_face` calls `seamed` once, which returns `None` unless the bound is the whole box and one parameter closes (two `iso` calls and a control-point compare).
+
+**Open.**
+1. G1/G2 of a boundary surface against an edge's face (item 4): the cross-boundary derivative fit into Gordon.
+2. A point side in a Gordon network (three or more curves a way); a closed curve in a loft (a tube skin).
+3. A sheet on a surface closed in both parameters (a torus) or closed in one with a pole.
+4. `section_frames_outward` along several faces.
