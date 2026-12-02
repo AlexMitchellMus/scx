@@ -5718,13 +5718,13 @@ Task PI-offset and PI-ssi: map the `unmapped` rows of areas `offset` (756 fns, 2
 | state | offset | ssi |
 |---|---:|---:|
 | ported | 143 / 5,903 | 136 / 4,855 |
-| replaced | 468 / 13,361 | 412 / 11,632 |
+| replaced | 462 / 13,091 | 412 / 11,632 |
 | partial | 77 / 4,225 | 58 / 3,341 |
 | not ported (PT) | 74 / 3,275 | 15 / 401 |
 | not needed | 0 | 0 |
 | unmapped | 0 | 0 |
 
-Whole areas after this pass: offset ported 167 / 6,630, replaced 674 / 16,217 (1 row fewer ported than the table above because 6 rows moved to `replaced` after the sample), partial 81 / 4,836, not ported 74 / 3,275, not needed 18, duplicate 17; ssi ported 153 / 5,140, replaced 495 / 11,916, partial 60 / 3,713, not ported 15 / 401, not needed 11, duplicate 21. Rows of 70 LOC or more are MEASURED (pin doc line read, scx module doc read); the rest are JUDGED by cluster.
+Whole areas after this pass: offset ported 167 / 6,630, replaced 674 / 16,217, partial 81 / 4,836, not ported 74 / 3,275, not needed 18, duplicate 17; ssi ported 153 / 5,140, replaced 495 / 11,916, partial 60 / 3,713, not ported 15 / 401, not needed 11, duplicate 21. Rows of 70 LOC or more are MEASURED (pin doc line read, scx module doc read); the rest are JUDGED by cluster.
 
 **Precision.** One sample of 24 random rows of 12 LOC and up (12 offset, 12 ssi), pin doc line against target: 21 sound, 3 weak. One real error: the executive's edge squeeze `squeeze_collapsed_end_edge_in` and five like it were mapped to `faces::offset_surfaces` by a name pattern; all six are now `replaced`. Two unverified: a NURBS-net affine-reparameterization check (`ported` to `offset_surface`) and the sampled `quadric::clip` (`ported` to `analytic::intersect`).
 
