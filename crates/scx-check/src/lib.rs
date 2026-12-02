@@ -98,6 +98,7 @@ mod findings;
 mod gaps;
 mod radial;
 mod structure;
+mod tube;
 
 use std::collections::BTreeMap;
 
