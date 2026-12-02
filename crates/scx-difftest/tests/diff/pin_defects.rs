@@ -5253,7 +5253,6 @@ pub fn e2_point_map_to_domain() -> PinDefect<E2MapIn, E2Map> {
 }
 
 type PbQ = Option<(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>;
-type PbQs = Option<(bool, [solidcore::geom::extent1d::ExtentPointType; 3], f64)>;
 
 /// The distance from `p` to the box `r` by projected coordinate descent on its basis
 /// coordinates (an upper bound: every iterate is a point of the box), and the largest
@@ -5307,16 +5306,31 @@ fn pb_distance_bounds(r: &BoxR, p: V) -> Option<(f64, f64)> {
 /// distance. The check: containment and classification agree with the pin, and scx's
 /// distance lies between the face-plane lower bound and the descent's upper bound, and
 /// agrees with the descent.
-pub fn pb_point_queries() -> crate::harness::Better<(BoxR, V, f64), PbQ, PbQs> {
-    crate::harness::Better {
+pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
+    crate::harness::RecBetter {
         reason: "the pin's distance to a skew box intersects face planes as if square",
-        check: |(r, p, _), x, s| {
-            use crate::harness::{Verdict, want};
-            let (Some(x), Some(s)) = (x, s) else {
-                return Err("both or neither take this box".into());
+        check: |(r, p, _), x, pin| {
+            use crate::harness::{Item, Verdict, want};
+            // The pin's answer is its fingerprint: the same shape as scx's, the distance last.
+            let Some(x) = x else {
+                return if *pin == want(None::<(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>)
+                {
+                    Err("neither takes this box, so nothing differs".into())
+                } else {
+                    Err("both or neither take this box".into())
+                };
             };
-            if want((x.0, x.1)) != want((s.0, s.1)) {
-                return Err("containment or classification differs".into());
+            let ox = want(Some((x.0, x.1, 0.0_f64)));
+            let n = ox.bits.len();
+            if pin.text != ox.text
+                || pin.bits.len() != n
+                || n == 0
+                || ox.bits[..n - 1] != pin.bits[..n - 1]
+                || !matches!(pin.bits[n - 1], Item::F(_))
+            {
+                return Err(
+                    "containment or classification differs, or only one takes the box".into(),
+                );
             }
             if !finite(p) {
                 return if x.2.is_nan() {
@@ -5460,22 +5474,27 @@ pub type E3Pair = Option<((f64, f64), Option<([f64; 3], f64)>)>;
 /// under `1e-6 sqrt(scale)` reads as none and the axis is `+z`. The check: the distances
 /// agree with the pin; both half angles are `PI`; the pin's axis is `+z`; scx's is the unit
 /// vector from `a`'s centre to `b`'s.
-pub fn e3_pair() -> crate::harness::Better<([f64; 6], [f64; 6]), E3Pair, E3Pair> {
-    crate::harness::Better {
+pub fn e3_pair() -> crate::harness::RecBetter<([f64; 6], [f64; 6]), E3Pair> {
+    crate::harness::RecBetter {
         reason: "the pin reads a small centre offset of overlapping boxes as none",
-        check: |(a, b), x, s| {
+        check: |(a, b), x, pin| {
             use crate::harness::{Verdict, want};
-            let (Some(x), Some(s)) = (x, s) else {
+            let Some(x) = x else {
                 return Err("both or neither take these boxes".into());
             };
-            if want(x.0) != want(s.0) {
-                return Err("the distances differ".into());
-            }
-            let (Some((xa, xt)), Some((sa, st))) = (x.1, s.1) else {
+            let Some((xa, xt)) = x.1 else {
                 return Err("both or neither give a cone".into());
             };
-            if xt != std::f64::consts::PI || st != std::f64::consts::PI || sa != [0.0, 0.0, 1.0] {
-                return Err(format!("not the overlap case: scx {xt}, pin {st} {sa:?}"));
+            // The pin: the same distances, and the overlap cone with the axis `+z`.
+            let pin_is = want(Some((
+                x.0,
+                Some(([0.0_f64, 0.0, 1.0], std::f64::consts::PI)),
+            )));
+            if *pin != pin_is {
+                return Err(format!("not the overlap case: scx {xt}, pin {pin:?}"));
+            }
+            if xt != std::f64::consts::PI {
+                return Err(format!("not the overlap case: scx {xt}"));
             }
             let d: [f64; 3] =
                 std::array::from_fn(|i| (b[i] + b[i + 3]) / 2.0 - (a[i] + a[i + 3]) / 2.0);
