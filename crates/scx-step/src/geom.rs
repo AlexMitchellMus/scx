@@ -765,8 +765,8 @@ mod tests {
                         let d = written.domain();
                         for (a, b) in [(0.0, 0.0), (0.3, 0.8), (0.5, 0.5), (1.0, 1.0), (0.9, 0.1)] {
                             let uv = [
-                                d.min.x + a * (d.max.x - d.min.x),
-                                d.min.y + b * (d.max.y - d.min.y),
+                                d.min().x + a * (d.max().x - d.min().x),
+                                d.min().y + b * (d.max().y - d.min().y),
                             ];
                             let p = written.point(uv, [Approach::Below; 2]).unwrap();
                             let q = Point3::new(p[0], p[1], p[2]) - t.frame().origin();
