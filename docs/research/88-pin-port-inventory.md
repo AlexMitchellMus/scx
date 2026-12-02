@@ -749,3 +749,25 @@ Rows for functions the pin no longer has are counted but do not fail the check. 
 - *App-level spline edits.* Inserting or removing a fit point, links and knots.
 
 **Sources.** In the pin: `solidcore/src/curve/fit_projection.rs` (natural_spans, cyclic_beziers, check_periodic, uniform_knots, fit_beziers) and `crates/sketch/src/{curves.rs, spline_points.rs, nurbs.rs, pierce.rs, solver.rs}`.
+
+## Older plan rows folded in (12-02)
+
+These rows from the step plans (78, 80, 86) were open when PI1 made 88 the port list. They are staffed from 88's queue by these rules, with no change to their plan text or IDs:
+
+- **Slow-downs, staffed first:**
+  - MA8: NURBS face quadrature per patch;
+  - XT12f: `Ser` by reference, sized to its degree.
+- **Pin behaviour not yet ported, in order with the PT rows of the same area:**
+  - blend: BL24 (separated ends), BL27 (`move_faces` with reblend), BL45g (the unroll's rail joints);
+  - planar: IN1 (`geom` leftovers), IN3 (curve on surface and projection);
+  - bodyq: IN4 (body-query reads), IN5 (`face_props`).
+  Each one also takes its pin functions in the PI2 ledger.
+- **Design cleanups, after parity:**
+  - SE1e: the Boolean hook behind the footprint test;
+  - SE1f: one seam test;
+  - XT12d: one certified volume.
+- **Decision only:** IN6 (`find_profiles` on the arrangement), taken with PT26b.
+- **Step gate, unchanged:** ST11 and ST11a, the 01 §1.3 inventory. ST11a's scx half now reads the PI2 ledger.
+- **Retired or deferred:**
+  - BL38: retired by PI1;
+  - ME9: 3MF, deferred by ruling G.
