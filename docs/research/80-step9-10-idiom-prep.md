@@ -15553,3 +15553,29 @@ Every other record changed its header only. No pin answer got worse against trut
 **QK14/QK17 coupling.** After QK14 only the recorder (`scx-pin-record`) and the bench link the pin, so the dependency and `PIN` moves sit in those two manifests, their build scripts and the difftest's `PIN`. The four difftest files that read case inputs at run time (`t_booleans`, `t_fillets`, `t_slice7`, `t_p21`) and the recorder's corpus tests keep main's paths: QK17 copies those inputs into scx behind one shared path constant with a re-sync step, and later batches run that re-sync before re-recording, so inputs and records come from one pin.
 
 **Open.** Port the pin's `trim_at_creases` for `12342-round-wall-and-ledge-edges-r5-refused#0` (Sampled, parity first). Measure the cylinder-along-box join (#22437) and the `union_all` pruning (#22471/#23028) in scx. Batches PM1-2 to PM1-7 (private triage).
+
+## PM1-2 as built (12-02)
+
+**What.** The comparison pin moves from solidcore 0cd414fdb7 to 3f041184c1 (`solidcore/` tree 003d517269, public mirror commit 2d12a03a74), the same edits as PM1-1: the recorder's and the bench's path dependencies and build scripts, the difftest's `PIN`, and the CI pin script now name the read-only worktree `<parent>/sc-wt/scx-pin-3f041184c1`. Case inputs stay where main reads them until QK17's re-sync. Every record was re-recorded with `--all`; none was edited by hand.
+
+**What the pin's answers did (records, 0cd414fdb7 -> 3f041184c1).** Twenty answers moved, each in one volume or area, all within the comparison tolerance; no outcome or category moved, so the count files are unchanged.
+Each cause was found by recording the moved modules at intermediate pin commits:
+- booleans (ten rows: the thread cuts and joins `threads/2038` x3, `20691`, `2193`, `2209`, `ladder/06-threads` 012 and 016, `sweeps/3156`, `crashes/2357`) and fillets `1080-fillet-notched-block-top-outline-r8#3`: the area (`crashes/2357` and `1080`: the volume) moves 1-4 ulps, and the area of `threads/2038-cut-threaded-stud-from-bored-block` 3843 ulps (relative 9e-13), at #21512 (certified trim gap bounds for cone and cylinder nets), which changes by rounding the trims the pin builds on cylinders and cones.
+- fillets (eight rows: `14755`, `16654`, `2893`, the two `rounded-groove` slot rows, `cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar`, `cov-fillet-exact-oblique-plane-cone-rim-r1-5`, `cov-junction-boss-tilt-40-root-round`): the volume moves 1-13 ulps at #19082 (a plane's section of a cone read in the plane's own frame, in the exact fillet's rational rail).
+- taper `half-disc-tangent-out-3`: the volume moves 1 ulp at #22122 (a circle trim touching its patch's sides gets a gap bound below the tolerance); the only other kernel change in the bisected span is offset-only (#22039).
+Neither side is more correct at this size; no scx change.
+Every other record changed its header only. No pin answer got worse against truth.
+
+**Upstream fixes in this range and what scx does (rule of 12-02: run each fix's regression scenario in scx).** The batch has 31 (a) items, 3 (e) items and 5 (b) items in the triage.
+- #22653 (an arc's area term keeps the tighter of its two bounds): already right in scx. `Seg::area_term` reads the arc about its centre, so a unit circle about (1e8, 1e8) has a bound near 1e-8 and keeps its sign; new truth test `scx-sheetmetal/tests/pin_move_truth.rs` (area pi).
+- #22619 (a screw sweep of more than 200 turns builds): already right in scx. `screw` has no turn bound of its own; new truth test `a_thread_of_202_turns_builds` in `scx-make/tests/screw.rs` (the upstream rod thread, Pappus to 1e-9).
+- #22634 (a sheet-metal return between acute corners): the fix is in the application; the pin only adds a point-on-line helper. Not an scx area.
+- The remaining (a) items in scx areas are deferred to two rows, because their scenarios are whole booleans, rounds and shells on traced or built parts: PM1-2b (booleans and trim gaps: #22622 right-handed coil cut on a rod, #22878 wedge less grooved target, #22569 cusp cut seeds, #22122 circle trim gap bound, #23012 sphere equator rows, #21512 cone/cylinder net gap bounds, #23153 horn tori, #23071 delete-face heal) and PM1-2c (blend, offset, shell, sweep and sheet-metal: #22727, #22961, #22927, #23007, #22957, #22859, #22743, #22039, #18619, #16942, #19065, #23069, #22603, #19082, #23020, #22985, #22993, #22510, #21655, #21514).
+- (e) items: #22623 (batch face deletion) is n/a: scx removes a face from its arena with its fins in time proportional to its edges, with no list kept per shell to compact. #22832 (a keep-feature crease skipped) and #22969 (the Gn section certificate's incremental truncation) have no counterpart in scx-blend (no keep-feature pass, no series certificate). #23051 (parallel level-by-level union) is n/a: scx has no many-body union.
+- (b) features, port rows to staff: #22066 (the direction faces run along, and into a face from its edge), #18650 (sheet-metal corner: butt, partial or full overlap). #15947 (dogbone), #12261 (finger joint) and #21723 (cell grid) are application features over existing kernel calls.
+
+**Corpus waiting for the re-sync (QK17).** #22957 adds `shell/22784-shell-closed-square-pad-turned-45-off-centre` and `shell/22784-shell-closed-square-pad-turned-a-quarter-turn` (a `.json` and a `.bodies.json.gz` each).
+
+**Checks.** fmt clean; clippy `-D warnings` on scx-make and scx-sheetmetal (tests) clean; nextest of the two new tests and scx-make `screw` (13 passed); the recorder's nextest 15 passed; `xtask lint` passed; the full scx-difftest after the merge of main: 572 passed, 1 skipped (the ignored `wide_fillets_corpus_transformed`).
+
+**Open.** PM1-2b and PM1-2c above; the port rows for #22066 and #18650.
