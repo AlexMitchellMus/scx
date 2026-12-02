@@ -15892,7 +15892,7 @@ as continued. (2) No Sampled path and no new Owed kind: nothing built, so nothin
 (instructions:u, filtered `SCX_FILLETS_ONLY=18823-chamfer-slot`, one pinned core, twice each,
 main e9aab29f against the branch): 18823-chamfer-slot 265,042,293 / 265,042,056 main, 265,042,973 / 265,041,953 branch; round-slot-back-wall-across-a-rounded-groove-r0-9 300,165,604 / 300,165,649 main, 300,169,369 / 300,168,502 branch (all within run-to-run noise). The whole t_fillets was not counted: the change is inert on every production path.
 
-**Checks.** fmt clean; clippy `-p scx-blend --all-targets -D warnings` clean; full unfiltered nextest scx-blend 332 passed, 1 skipped; `xtask lint` clean; the full scx-difftest after the final merge of main: DIFFTEST. No shared geometry crate touched (scx-blend only), so no dependent suites beyond the difftest.
+**Checks.** fmt clean; clippy `-p scx-blend --all-targets -D warnings` clean; full unfiltered nextest scx-blend 332 passed, 1 skipped; `xtask lint` clean; the full scx-difftest after the final merge of main: 572 passed, 1 skipped. No shared geometry crate touched (scx-blend only), so no dependent suites beyond the difftest.
 
 **Sources.** Pin: `blend/fillet_executive/session/trim_at_creases.rs` (`trim_at_creases`,
 `trim_sheet_into`), `blend/fillet_overflow.rs` (`creases`, `pieces_in_face`, `extend`). scx:
