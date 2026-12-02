@@ -914,6 +914,35 @@ fn past_end_face(plan: &Plan, e: &InsertError) -> bool {
     }
 }
 
+/// Row `BL63b`: a plan with a rail whose crossing does not settle
+/// ([`Overflow::Unsettled`]: a double root, as across a tangent seam or cusp) is planned again
+/// with the leaves read across the seams' fences ([`crate::plan_across_seams`]), and that plan
+/// is taken where it settles every crossing on the chains' own faces (no neighbour trace, no
+/// second roll-on, which the insert does not splice). Any other plan, and a retry that does
+/// not settle, keeps `plan`: only a plan the first pass leaves unsettled pays the second.
+fn across_seams(
+    body: &Brep,
+    asks: &[BlendAsk],
+    plan: Plan,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, InsertError> {
+    let unsettled = |p: &Plan| {
+        p.overflows()
+            .iter()
+            .any(|o| matches!(o, Overflow::Unsettled { .. }))
+    };
+    if !unsettled(&plan) {
+        return Ok(plan);
+    }
+    match crate::plan_across_seams(body, asks, tolerance, budget, stop) {
+        Ok(p) if !p.on_neighbours() && !unsettled(&p) => Ok(p),
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
+        _ => Ok(plan),
+    }
+}
+
 fn blend_once(
     body: &Brep,
     asks: &[BlendAsk],
@@ -926,6 +955,7 @@ fn blend_once(
     let tolerance = cx.doc.resolution().approx();
     let mut budget = cx.budget();
     let plan = plan(body, asks, tolerance, &mut budget, cx.stop).map_err(InsertError::Plan)?;
+    let plan = across_seams(body, asks, plan, tolerance, &mut budget, cx.stop)?;
     let routes = route(body, &plan, asks, opts);
     // row BL60: corners refused NotPlanar only because their supports are NURBS planes along
     // NURBS lines are blended on the body with those faces put on their planes; the faces
