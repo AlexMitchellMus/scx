@@ -15497,8 +15497,8 @@ each body is asserted at its own stated accuracy. A body with no Sampled record
 **Blocker 3, nurbs `nurbs_faces_reach_their_stage`.** Kept wip's `now` update; it passes.
 
 **Merge.** main 1d4ff84e (BO23k, QK13) is merged. `Owed::TracedSpan` was wire tag 8,
-after `NurbsEdgeFoot` at 7 (BO40b renumbered it to 9, after BL61b's `MitreNet` at 8). For `booleans_count.txt` main's side was
-taken. The full difftest then passes (566/566) with two rows moved:
+after `NurbsEdgeFoot` at 7 (BO40b renumbered it to 9, after BL61b's `MitreNet` at 8).
+For `booleans_count.txt` main's side was taken. The full difftest then passes (566/566) with two rows moved:
 
 - 4683#6 `ssi_pair` to `built sampled owed=TracedSpan`;
 - fillets three-edges#6 `ssi_pair` to `unsupported nurbs`.
@@ -15688,3 +15688,158 @@ full scx-difftest once (t_fillets in it, count file unchanged); xtask lint; samp
   from 80 BL61 as built): 851 ×3, BL16's leave at a grazing crossing (`NoCrossing` at the
   knife vertex); 851 `top-front-and-upright`, the pin's `FilletXSideFace` mitre (rails
   0.174 mm apart); 1080 ×4, BL16 `Interacts` plus the runout `NoCrossing` (BL35).
+
+## BO40b as built (12-02)
+
+Target: BO40a's refit of loose traced branches without its cost. The bar is t_booleans within
+about 2% of main's instructions:u, BO40a's moved rows kept, no row worse, no tolerance raised.
+Outcome: the work bar is met on t_booleans (within 0.3% of main on every row whose outcome
+does not move), but the branch is not ready to merge: three roll cases of scx-boolean
+`ops_cases` get worse (below), and the two ball tests there fail as committed.
+
+**Which rows paid.** A per-row side-channel count (a `perf_event_open` instructions:u counter
+per thread around each row's `scx_run`, uncommitted) over the full t_booleans, main fd582bdf
+against BO40a (with its blossom fix):
+
+| row | main | BO40a | BO40b |
+|---|---|---|---|
+| total | 6.979e12 | 9.880e12 | 7.274e12 |
+| crashes/2992#111 | 2.16e9 | 2712e9 (refused) | 275.6e9 (built) |
+| tessellation/1753#6 | 0.24e9 | 102.3e9 | 0.26e9 |
+| sweeps/4683#6 | 0.18e9 | 33.3e9 | 7.1e9 |
+| fillets three-edges#6 | 1.78e9 | 26.1e9 | 5.5e9 |
+| booleans/3604#6 | 18.2e9 | 33.8e9 | 19.0e9 |
+| fillets g2-corner#6 | 31.6e9 | 43.9e9 | 37.9e9 |
+| ladder 011#6 | 15.0e9 | 18.3e9 | 18.3e9 |
+
+- BO40a's cost was `fit_within`. Each round of its knot search certifies the fit against the
+  whole source with `distance_by_span`, so a refit costs rounds × source size. The traced
+  sources are large: 2992's branches have 40,645 and 65,983 points. 2992 alone spent 2.7e12
+  and was refused anyway (the fit ran out of its budget share), as were 1753 and 3604.
+- The pin does not fit the march's chords at all. Its intersector marches Hermite cubics and
+  `Curve::approximate_curve` (pin `solidcore/src/curve/curve/p1.rs`, sm `ApproximateCurve`) builds the
+  output: a stack of span ends, each span the Hermite cubic of its end points and first
+  derivatives, tested by `test_span_accuracy` at a few matched parameters and halved at its
+  middle while it fails. Its cost is spans × samples, independent of the source's size.
+
+**Built.** `refit` (crates/scx-boolean/src/faceface.rs) is now that method on the branch and
+its two pcurves together:
+
+- `hermite_spans`: the pin's stack. Each span is the Hermite cubic of the branch's point and
+  first derivative at its ends (`derivs::<2>`, from above at the start, below at the end), and
+  likewise for each pcurve on the same parameter. It is tested at five interior points against
+  the branch and each pcurve. The aims are the 3D aim (a quarter of the bar, as BO40a) and that
+  aim over the most the branch moves in space per unit of uv (`space_per_uv`, as BO40a). A pass
+  is kept; a failure pushes the middle. One budget unit and one stop check per span.
+- `chain`: the spans as one cubic NURBS each (knots of multiplicity 3 at every span end, C1
+  across them as the pin's are), on the branch's own parameter and through its ends.
+- The whole is judged as before by `sampled_deviation` (the pin's span test against both
+  surfaces), so what is kept is still `Basis::Sampled { owed: Owed::TracedSpan }`.
+- Running out of the refit's budget share leaves the branch refused, as in BO40a.
+- `fit_within` and the `fitted` wrapper are no longer called from scx-boolean.
+
+**Deviation path allocations (scx-nurbs `deviation.rs`).** `Net` now keeps its rows in one flat
+buffer (`as_chunks`) instead of `Vec<Vec<f64>>`; `piece`, `raised` and `least_weight` take and
+return flat rows, and the blossom runs in one reused buffer (`blossom_into`) with no argument
+or difference vectors. Same products in the same order; scx-nurbs's tests pass unchanged. On
+BO40a's path it cut 2992 from 2.71e12 to 1.16e12. The Hermite refit no longer calls it, but
+every other `distance_by_span` caller keeps the cut.
+
+**Decisions.**
+
+1. Port the pin's Hermite approximation, rather than gate `fit_within`.
+   - For: it is the pin's trigger and method (the pin approximates every traced branch this
+     way, so there is no outcome-only trigger to copy); its cost does not grow with the source;
+     it needs no cache, purse or lazy step; one implementation per case.
+   - Against: a lazy refit (only when a branch's certificate is first needed) or a tighter
+     budget purse would keep `fit_within`'s fewer, longer spans. Checked: every loose branch is
+     needed at once (the pair is refused without it), so lazy saves nothing; a purse leaves
+     2992's 2.7e12 bounded but still spent on rows that then refuse.
+   - Adversarial: the Hermite chain has more spans than a least-squares fit (4683: 161; 2992:
+     367 to 798 per branch). These are cubic NURBS that later stages read; the corpus total
+     shows no cost from them downstream.
+2. No shortest-span floor. The pin passes any span shorter than 1/1500 of the interval
+   untested. With that floor and refusal in place of the pass, 4683 went back to `ssi_pair`:
+   its pcurve on one face turns sharply near t ≈ 33.35 and needs spans far shorter. Passing
+   untested would keep a span no test has seen, so the refit tests every span and is bounded by
+   `MAX_HERMITE_SPANS` (`MAX_CONTROL_POINTS / 3`) and its budget share instead.
+   - For: nothing is kept untested; the bound is a work bound, not a tolerance.
+   - Against: a pathological branch may halve many times before the span cap. Its budget share
+     stops it, and the refit then refuses as before.
+3. Five test points a span (`SPAN_SAMPLES`, the count `sampled_deviation` uses), not the
+   pin's three (seven when it force-passes). For: one sample count for both tests, and the
+   test also covers the pcurves. Against: about two-thirds more evaluations per span; at
+   about 1 ms per refit that is not measurable in the totals. Not tried at three.
+
+**Outcomes against main 491b8726** (unfiltered bless of `booleans_count.txt`):
+
+- sweeps/4683#6 `ssi_pair` to `built sampled owed=TracedSpan` (kept from BO40a);
+- crashes/2992#111 `ssi_pair` to `built sampled owed=TracedSpan` (new: BO40a's fit ran out of
+  budget on it; the pin builds it);
+- ladder 011#6 `ssi_pair` to `unsupported nurbs` (same rank);
+- fillets three-edges#6 stays `ssi_pair`. BO40a moved it to `nurbs`, but after this merge of
+  main BO40a's own code also lands it `ssi_pair` (pair (8,1) `Unresolved` in the general
+  intersector, before any refit), so the change comes from main, not from this refit.
+- No t_booleans row ranks worse; `booleans` totals: built sampled 22, ssi_pair 8.
+
+**Work (instructions:u, whole t_booleans, debug test binary).** After the final merge, main
+491b8726 and the branch alternately, twice each, back to back in one exclusive lane:
+
+| | run 1 | run 2 |
+|---|---|---|
+| main | 7.11132e12 | 7.11129e12 |
+| branch | 7.40647e12 | 7.40644e12 |
+
+That is +4.15%, all but 0.3% of it 2992#111, which now builds. Without that row the branch is
+within 0.31% of main, both in these runs and in the per-row counts above (6.9985e12 against
+6.9768e12). The runs were not pinned to one core: the test spreads rows over threads, and a
+single-core run of the whole test would take about 40 minutes a side; instruction counts do
+not depend on the core count, and each side repeats to 6 digits. 2992's 2.7e11 is the build after the intersection (36 blades imprinted and
+classified); each of its 100 refits takes about 1 ms (debug).
+
+**Merge.** main 491b8726 merged. BL61b's `Owed::MitreNet` took wire tag 8, so `TracedSpan`
+is now tag 9 and `Owed::ALL` has 10 entries. 05: both clauses kept.
+
+**ops_cases (full unfiltered scx-boolean nextest).** 2491 of 2493 pass; the two failures:
+
+- `a_ball_with_its_poles_on_a_plane_or_a_cone_is_cut`: the cone case now builds a valid solid
+  of the right volume (`cut_is_valid_solid` passes) where main refuses `ssi_pair`. A gain; the
+  expectation was left as it is for review.
+- `a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut`: three cases get worse against
+  BO40a's expectations. 1e-4 outside, frame 0, turn 0 built and now refuses `ssi_pair`; 1e-4
+  outside, turn 0.01 goes from `loop_sense` to `ssi_pair`; 1e-4 inside, turn 0.03 from
+  `no_exact_pcurve` to `ssi_pair`. Cause, instrumented: beside the pole the traced branch is
+  itself off the surfaces by 5.46e-6 (bar 5e-6) at t = 3.5095. The Hermite spans follow the
+  branch, so the span test refuses them however short they get. BO40a's least-squares fit
+  smoothed through that point and passed.
+- Tried and not kept: judging the pcurves in space through their surfaces instead of by a uv
+  aim; and moving each span end onto the intersection (three Newton steps on both pcurves,
+  the end's derivatives kept). Neither changed the roll cases, so the refusal there has a
+  cause not yet found (two of the roll refits stop before the span loop, at the pcurve form
+  check).
+
+**Tests.** `sampled_span`: `a_refit_out_of_budget_leaves_the_branch_refused` now refits a
+branch with a 1e-5 spike at its middle knot, since a straight branch now passes as one span
+inside one budget unit; with an unlimited budget the same branch is refused by the span test
+(twice the bar off each plane). No test removed.
+
+**Checks.** fmt, clippy `-D warnings` on the touched crates, `xtask lint` and
+`sampled-ledger` pass; wasm32-wasip1 tests of scx-num, scx-algo and scx-nurbs pass (162, 246,
+96); the full unfiltered nextest of scx-boolean, scx-offset, scx-ssi, scx-brep, scx-nurbs,
+scx-make and scx-blend runs 2493, 2491 pass, the two `ops_cases` failures above; the full
+scx-difftest passes (573 of 573).
+
+**Sources.** The pin's `Curve::approximate_curve` and `test_span_accuracy`
+(pin `solidcore/src/curve/curve/p1.rs`); Piegl and Tiller, *The NURBS Book*, ch. 9 (global approximation, the
+fit BO40a used) against cubic Hermite interpolation (de Boor, *A Practical Guide to Splines*,
+ch. IV); research 73 §4.8 for the span certificate still owed.
+
+**Open.**
+- The roll regressions above, before merge: find why the refit refuses there (the source off
+  the surfaces beside the pole, and the two early stops), and either refit those branches
+  onto the intersection or keep their outcomes as on BO40a.
+- Certify `TracedSpan`: the Hermite spans have closed-form end data, so a span's bound against
+  the march's enclosures is the remaining step (as BO40a's Open).
+- fillets three-edges#6: find which main change re-refuses pair (8,1).
+- The algebra judge's `sampled_allowance` and QK3c's `trim_area` allowance: QK3c is to make
+  them one rule; this branch did not touch the judge.
