@@ -77,25 +77,19 @@ periodic.rs::periodic_c2_unequal_chords_and_legacy_natural_are_distinct|skipped-
 periodic.rs::periodic_link_projection_keeps_mode_and_break_geometry|unsupported|curve kind missing: Spline
 periodic.rs::periodic_rejects_two_samples_and_hostile_geometry|unsupported|feature missing: spline curves
 periodic.rs::periodic_solver_closes_shared_roles_and_refuses_immutable_or_collapsed_nodes|unsupported|curve kind missing: Spline
-profiles.rs::a_line_crossing_a_spline_at_a_shallow_angle_keeps_the_exact_curve|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
 profiles.rs::a_lobe_of_no_area_is_left_out_and_a_loop_with_no_revisited_node_keeps_all|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
 profiles.rs::a_loops_weight_counts_the_alternates_of_its_pieces|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::a_spline_crossing_a_circle_keeps_its_exact_curve_to_the_crossings|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve|unsupported|curve kind missing: Ellipse (find_profiles refuses ellipse arcs by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::cubic_boundaries_with_the_same_ends_keep_their_distinct_regions|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::duplicate_cubic_outlines_keep_the_profile_and_source_curves|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
-profiles.rs::exact_between_ends_a_conic_part_at_its_given_point|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop|unsupported|harness: picks the region by a point inside it among slivers between the copies; find_profiles takes cubics since PT26b
+profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region|unsupported|curve kind missing: periodic fit spline (the pin's exact_pieces and polyline samples place the bulge); find_profiles takes cubics since PT26b
+profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve|unsupported|curve kind missing: Ellipse in the harness (find_profiles takes ellipse arcs since PT26b, but a touch within the chords' sagitta is judged by the chords: PT26b Open)
+profiles.rs::exact_between_ends_a_conic_part_at_its_given_point|skipped-D|pin internals (exact_between, a private helper, on the pin's rational conic Seg2 kind); no solve
 profiles.rs::grid_cells_refuse_infinite_and_huge_boxes|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::moving_a_duplicate_cubic_outline_updates_cached_profiles|unsupported|curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
 profiles.rs::outline_and_hull_box_answer_as_the_polylines|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::profile_at_point_from_the_sampled_loops_matches_the_regions|unsupported|feature missing: text outlines (scx-sketch has no text curves)
 profiles.rs::profile_limit_holds_per_island_and_says_when_it_cuts_the_search_short|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::profiles_found_island_by_island_match_one_whole_search|unsupported|feature missing: text outlines (scx-sketch has no text curves)
 profiles.rs::profiles_from_the_island_cache_follow_a_moved_point|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers|unsupported|curve kind missing: Ellipse (find_profiles refuses ellipse arcs by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers|unsupported|curve kind missing: Ellipse in the harness (find_profiles takes ellipse arcs since PT26b, but a touch within the chords' sagitta is judged by the chords: PT26b Open)
 profiles.rs::whole_boundary_coverage_requires_every_piece_once_in_one_direction|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_records_holes_but_refuses_intersection_fragments|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_refuses_globally_truncated_graph_context|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
@@ -139,10 +133,7 @@ tests.rs::a_loose_spline_tangent_to_an_arc_at_a_corner_leaves_the_loop_whole|uns
 tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_corner_mirrors|unsupported|feature missing: sketch fillets and patterns (curves rebuilt from their corners)
 tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Arc
 tests.rs::a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Arc
-tests.rs::a_pierce_constraint_holds_its_point_where_the_other_sketches_curve_crosses_this_plane|unsupported|constraint kind missing: Pierce
-tests.rs::a_pierce_constraint_remaps_its_point|unsupported|constraint kind missing: Pierce
-tests.rs::a_pierce_constraint_whose_curve_never_crosses_the_plane_is_refused|unsupported|constraint kind missing: Pierce
-tests.rs::a_pierced_point_follows_the_curve_of_the_other_sketch|unsupported|constraint kind missing: Pierce
+tests.rs::a_pierce_constraint_remaps_its_point|skipped-D|pin internals (ConstraintKind::remap, the document model's renumbering); no solve
 tests.rs::a_point_removed_from_a_spline_goes_and_the_curve_keeps_the_others|unsupported|curve kind missing: Spline
 tests.rs::a_point_the_duplicate_fold_could_hide_is_kept|skipped-D|pin internals (crate::) or seed statistics
 tests.rs::a_side_on_a_projected_line_still_closes_its_rectangle|unsupported|feature missing: links to outside geometry

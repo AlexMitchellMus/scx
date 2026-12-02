@@ -25,7 +25,7 @@ pub use pair::{
     Alignment, Event, MAX_CELLS, Optimality, PairError, PairRefusal, Pairing, align, align_banded,
     pair,
 };
-pub use rails::{MAX_RAILS, loft_rails};
+pub use rails::{MAX_RAILS, loft_rails, loft_rails_to_point};
 pub use section::Section;
 pub use spiral::{Spiral, loft_spirals};
 pub use two_rails::{RailSheet, sweep_two_rails};

@@ -4,8 +4,9 @@
 //! geometry (a circle in a rectangle gives the rectangle with a hole and the disc; an outline
 //! of thousands of short segments is one profile; ends that miss are joined; a stray end that
 //! joins nothing cuts nothing; many islands are all found) are ported as closed forms. The
-//! pin's tests of its island cache, its edge limit, splines, text and ellipses test machinery
-//! this module does not have and are not ported.
+//! pin's tests of its island cache, its edge limit and text test machinery this module does
+//! not have and are not ported; its cubics and ellipses are cut as chords and put back exact,
+//! and the areas they bound are checked against closed forms.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -463,10 +464,128 @@ fn refusals_are_typed() {
     )
     .unwrap_err();
     assert!(matches!(e, ProfilesError::Join(_)));
-    let cubic = Segment::cubic(p(0.0, 0.0), p(1.0, 2.0), p(2.0, 2.0), p(3.0, 0.0));
-    let e = find_profiles(&[cubic], res(1e-7), &mut Budget::unlimited(), &Stop::new()).unwrap_err();
-    assert_eq!(
-        e,
-        ProfilesError::Arrangement(RegionBooleanError::GeneralCurve)
+}
+
+/// The bump `(0,0) (0,h) (w,h) (w,0)` lifted by `base`, upside down when `h < 0`: `x(t) =
+/// w (3t^2 - 2t^3)`, `y(t) = base + 3h t(1-t)`.
+fn bump(w: f64, h: f64, base: f64) -> Segment {
+    Segment::cubic(p(0.0, base), p(0.0, base + h), p(w, base + h), p(w, base))
+}
+
+/// The area between the bump of height `h` and the level `k` above its base, where the
+/// bump is above it: `x' = 6w u` and `y - base = 3h u` with `u = t(1-t)`, integrated in
+/// closed form between the roots of `3h u = k`.
+fn cap(w: f64, h: f64, k: f64) -> f64 {
+    let disc = (1.0 - 4.0 * k / (3.0 * h)).sqrt();
+    let (t1, t2) = (0.5 * (1.0 - disc), 0.5 * (1.0 + disc));
+    // ∫ u dt and ∫ u^2 dt.
+    let iu = |t: f64| t * t / 2.0 - t * t * t / 3.0;
+    let iu2 = |t: f64| t * t * t / 3.0 - t * t * t * t / 2.0 + t * t * t * t * t / 5.0;
+    18.0 * h * w * (iu2(t2) - iu2(t1)) - 6.0 * w * k * (iu(t2) - iu(t1))
+}
+
+#[test]
+fn a_cubic_closed_by_its_chord_is_three_fifths_of_its_box() {
+    let (w, h) = (10.0, 4.0);
+    let pieces = [bump(w, h, 0.0), line((w, 0.0), (0.0, 0.0))];
+    let found = find(&pieces);
+    assert_eq!(found.len(), 1);
+    // ∫ y dx = ∫ 3h u 6w u dt = 18 h w / 30.
+    let want = 0.6 * w * h;
+    assert!(
+        (found[0].region.area() - want).abs() < 1e-9,
+        "{}",
+        found[0].region.area()
     );
+    assert_eq!(found[0].outer_pieces, vec![0, 1]);
+    assert!(
+        found[0]
+            .region
+            .outer()
+            .segments()
+            .iter()
+            .any(|s| matches!(s, Segment::Cubic { .. })),
+        "the cubic is put back exact"
+    );
+}
+
+#[test]
+fn an_open_cubic_bounds_nothing() {
+    let cubic = Segment::cubic(p(0.0, 0.0), p(1.0, 2.0), p(2.0, 2.0), p(3.0, 0.0));
+    assert!(find(&[cubic]).is_empty());
+}
+
+#[test]
+fn a_line_across_a_cubic_cuts_it_where_they_cross_exactly() {
+    let (w, h, k) = (10.0, 4.0, 1.7);
+    let pieces = [
+        bump(w, h, 0.0),
+        line((w, 0.0), (0.0, 0.0)),
+        line((-1.0, k), (w + 1.0, k)),
+    ];
+    let found = find(&pieces);
+    assert_eq!(found.len(), 2);
+    let mut areas: Vec<f64> = found.iter().map(|f| f.region.area()).collect();
+    areas.sort_by(f64::total_cmp);
+    let top = cap(w, h, k);
+    let mut want = [top, 0.6 * w * h - top];
+    want.sort_by(f64::total_cmp);
+    for (a, b) in areas.iter().zip(&want) {
+        assert!((a - b).abs() < 1e-9, "{a} vs {b}");
+    }
+    // The crossing is on the line: the cap's corners are at height `k`.
+    let capped = found
+        .iter()
+        .find(|f| (f.region.area() - top).abs() < 1e-9)
+        .unwrap();
+    for s in capped.region.outer().segments() {
+        if let Segment::Line { start, end } = *s {
+            assert!((start.y - k).abs() < 1e-12 && (end.y - k).abs() < 1e-12);
+        }
+    }
+    assert_eq!(capped.outer_pieces, vec![0, 2]);
+}
+
+#[test]
+fn two_cubics_crossing_bound_their_lens() {
+    // Same `x(t)`, so they cross where `3h u = k - 3h' u`: the lens is a cap of height
+    // `h + h'` over the level `k`.
+    let (w, h, h2, k) = (10.0, 4.0, 3.0, 2.5);
+    let pieces = [bump(w, h, 0.0), bump(w, -h2, k)];
+    let found = find(&pieces);
+    assert_eq!(found.len(), 1);
+    let want = cap(w, h + h2, k);
+    assert!(
+        (found[0].region.area() - want).abs() < 1e-9,
+        "{} vs {want}",
+        found[0].region.area()
+    );
+    assert_eq!(found[0].outer_pieces, vec![0, 1]);
+}
+
+#[test]
+fn an_ellipse_in_two_arcs_cut_by_a_line_gives_its_segments() {
+    let (a, b, c) = (10.0, 5.0, 3.0);
+    let o = p(0.0, 0.0);
+    let major = scx_num::vector2d::Vec2::new(a, 0.0);
+    let pieces = [
+        Segment::ellipse(o, major, b / a, [p(a, 0.0), p(-a, 0.0)], Sense::Forward),
+        Segment::ellipse(o, major, b / a, [p(-a, 0.0), p(a, 0.0)], Sense::Forward),
+        line((c, -2.0 * b), (c, 2.0 * b)),
+    ];
+    let found = find(&pieces);
+    assert_eq!(found.len(), 2);
+    // The part beyond `x = c`: a b (acos(c/a) - (c/a) sqrt(1 - (c/a)^2)).
+    let r = c / a;
+    let right = a * b * (fmath::acos(r) - r * (1.0 - r * r).sqrt());
+    let mut areas: Vec<f64> = found.iter().map(|f| f.region.area()).collect();
+    areas.sort_by(f64::total_cmp);
+    let mut want = [right, PI * a * b - right];
+    want.sort_by(f64::total_cmp);
+    for (x, y) in areas.iter().zip(&want) {
+        assert!((x - y).abs() < 1e-9, "{x} vs {y}");
+    }
+    for f in &found {
+        assert_eq!(f.outer_pieces, vec![0, 1, 2]);
+    }
 }

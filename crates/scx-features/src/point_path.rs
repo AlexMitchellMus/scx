@@ -32,6 +32,7 @@ use scx_surface::frames::{FrameError, Path, Piece, Station, Stop, frames};
 use scx_surface::{Inversion, Plane, Surface};
 
 use crate::error::Caused;
+use crate::space_path::{PathSeg, SpaceBezier, catmull_rom};
 
 /// One piece of a [`PointPath`], in the path's direction of travel.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,9 +41,17 @@ pub enum PathPiece {
     Polyline(Vec<Point3>),
     /// Pieces held exactly (lines, arcs, helices), end to end.
     Exact(Vec<Piece>),
-    /// A drawn 3D spline through fit points: refused ([`PathCause::Spline`]), as the pin's
-    /// Catmull-Rom spans need a free-form path frame scx does not have.
-    Spline(Vec<Point3>),
+    /// Segments held exactly end to end: a body edge's curve ([`edge_segs`]), arcs and free-form
+    /// spans included.
+    Segs(Vec<PathSeg>),
+    /// A drawn 3D spline: the centripetal Catmull-Rom spline through `fit`
+    /// ([`catmull_rom`]), from its last fit point back to its first when `reversed`.
+    Spline {
+        /// The fit points.
+        fit: Vec<Point3>,
+        /// Whether it runs from the last fit point to the first.
+        reversed: bool,
+    },
 }
 
 /// A sweep path through 3D sketch curves: its pieces end to end.
@@ -58,8 +67,11 @@ pub struct PointPath {
 pub enum PathCause {
     /// A point that is not finite (the pin's `the sweep path has a bad point`).
     BadPoint,
-    /// A spline piece: not built.
+    /// A free-form piece (a spline, a span) as a sweep path: `scx_surface::frames` has closed
+    /// forms of lines, arcs and helices only (a free-form path needs a certified frame).
     Spline,
+    /// A drawn spline whose fit points do not give a finite curve.
+    SplineNotFinite,
     /// An edge or curve of a kind the path has no piece for (an ellipse, a NURBS curve, a
     /// parabola or hyperbola); the name says which.
     Curve(&'static str),
@@ -78,6 +90,7 @@ impl Caused for PathCause {
                 ErrorKind::Refused
             }
             Self::Spline | Self::Curve(_) => ErrorKind::Unsupported,
+            Self::SplineNotFinite => ErrorKind::Refused,
         }
     }
 
@@ -85,6 +98,7 @@ impl Caused for PathCause {
         match self {
             Self::BadPoint => "bad_point",
             Self::Spline => "spline",
+            Self::SplineNotFinite => "spline_not_finite",
             Self::Curve(_) => "curve",
             Self::Interval => "interval",
             Self::NoEdge(_) => "no_edge",
@@ -122,7 +136,37 @@ impl PointPath {
         for piece in &self.pieces {
             match piece {
                 PathPiece::Exact(ps) => out.extend(ps.iter().copied()),
-                PathPiece::Spline(_) => return Err(PathCause::Spline),
+                PathPiece::Spline { .. } => return Err(PathCause::Spline),
+                PathPiece::Segs(segs) => {
+                    for seg in segs {
+                        out.push(match *seg {
+                            PathSeg::Line { a, b } => Piece::Line { from: a, to: b },
+                            PathSeg::Arc {
+                                a,
+                                centre,
+                                axis,
+                                angle,
+                            } if angle > 0.0 => Piece::Arc {
+                                centre,
+                                axis: axis.normalized().ok_or(PathCause::Interval)?,
+                                start: a,
+                                angle,
+                            },
+                            PathSeg::Arc {
+                                a,
+                                centre,
+                                axis,
+                                angle,
+                            } => Piece::Arc {
+                                centre,
+                                axis: (axis * -1.0).normalized().ok_or(PathCause::Interval)?,
+                                start: a,
+                                angle: -angle,
+                            },
+                            PathSeg::Bezier(_) => return Err(PathCause::Spline),
+                        });
+                    }
+                }
                 PathPiece::Polyline(pts) => {
                     if !pts.iter().all(|p| p.is_finite()) {
                         return Err(PathCause::BadPoint);
@@ -339,4 +383,319 @@ pub fn face_section_along(
         .ok_or(SectionCause::AlongNormal)?;
     let frame = Frame::new(at, z.as_vec(), along).ok_or(SectionCause::AlongNormal)?;
     face_section(body, face, &Surface::Plane(Plane::new(frame)), cx).map_err(SectionCause::Section)
+}
+
+impl PathPiece {
+    /// The piece's points in its direction of travel: the polyline, the spline's samples
+    /// ([`catmull_rom::samples`]), or the segments' points to within a hundredth of a mm.
+    #[must_use]
+    pub fn points(&self) -> Vec<Point3> {
+        match self {
+            Self::Polyline(pts) => pts.clone(),
+            Self::Exact(ps) => seg_points(&ps.iter().filter_map(exact_seg).collect::<Vec<_>>()),
+            Self::Spline { fit, reversed } => {
+                let mut pts = catmull_rom::samples(fit);
+                if *reversed {
+                    pts.reverse();
+                }
+                pts
+            }
+            Self::Segs(segs) => seg_points(segs),
+        }
+    }
+
+    /// The piece the other way round.
+    #[must_use]
+    pub fn reversed(self) -> Self {
+        match self {
+            Self::Polyline(mut pts) => {
+                pts.reverse();
+                Self::Polyline(pts)
+            }
+            Self::Exact(ps) => Self::Segs(
+                ps.iter()
+                    .rev()
+                    .filter_map(exact_seg)
+                    .map(|s| s.reversed())
+                    .collect(),
+            ),
+            Self::Spline { fit, reversed } => Self::Spline {
+                fit,
+                reversed: !reversed,
+            },
+            Self::Segs(segs) => Self::Segs(segs.iter().rev().map(PathSeg::reversed).collect()),
+        }
+    }
+
+    /// The piece's exact segments in the direction of travel: a spline of three or more fit
+    /// points as its spans, a piece held exactly as its segments; `None` for a polyline (and a
+    /// spline of one or two points, a point or a line).
+    ///
+    /// # Errors
+    ///
+    /// [`PathCause::SplineNotFinite`] for a spline whose spans are not finite.
+    pub fn spans(&self) -> Result<Option<Vec<PathSeg>>, PathCause> {
+        let (fit, reversed) = match self {
+            Self::Spline { fit, reversed } => (fit, reversed),
+            Self::Segs(segs) => return Ok(Some(segs.clone())),
+            Self::Exact(ps) => return Ok(Some(ps.iter().filter_map(exact_seg).collect())),
+            Self::Polyline(_) => return Ok(None),
+        };
+        let spans = catmull_rom::beziers(fit).ok_or(PathCause::SplineNotFinite)?;
+        if spans.is_empty() {
+            return Ok(None);
+        }
+        let seg = |p: [Point3; 4]| {
+            SpaceBezier::cubic(p)
+                .map(PathSeg::Bezier)
+                .ok_or(PathCause::SplineNotFinite)
+        };
+        if *reversed {
+            spans
+                .into_iter()
+                .rev()
+                .map(|[a, b, c, d]| seg([d, c, b, a]))
+                .collect::<Result<_, _>>()
+                .map(Some)
+        } else {
+            spans
+                .into_iter()
+                .map(seg)
+                .collect::<Result<_, _>>()
+                .map(Some)
+        }
+    }
+}
+
+/// The points of segments end to end: the first start, then each segment's points after its
+/// start to within a hundredth of a mm.
+fn seg_points(segs: &[PathSeg]) -> Vec<Point3> {
+    let mut pts: Vec<Point3> = segs.first().map(PathSeg::start).into_iter().collect();
+    for s in segs {
+        pts.extend(s.points_after_start(1e-2));
+    }
+    pts
+}
+
+/// A frames piece as a path segment (a helix is not a [`PathSeg`]: `None`).
+fn exact_seg(p: &Piece) -> Option<PathSeg> {
+    match *p {
+        Piece::Line { from, to } => Some(PathSeg::Line { a: from, b: to }),
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => Some(PathSeg::Arc {
+            a: start,
+            centre,
+            axis: axis.as_vec(),
+            angle,
+        }),
+        Piece::Helix { .. } => None,
+    }
+}
+
+impl PointPath {
+    /// The path as one polyline: the first piece's points, then each next piece's after its first
+    /// (where the one before ended).
+    #[must_use]
+    pub fn points(&self) -> Vec<Point3> {
+        let mut chain: Vec<Point3> = Vec::new();
+        for p in &self.pieces {
+            let pts = p.points();
+            if chain.is_empty() {
+                chain = pts;
+            } else {
+                chain.extend(pts.into_iter().skip(1));
+            }
+        }
+        chain
+    }
+
+    /// The path as segments: each spline span exactly ([`PathSeg::Bezier`]), each polyline as the
+    /// lines between its points (more than 1e-9 apart), starting where the piece before it ended
+    /// (as [`PointPath::points`] chains them).
+    ///
+    /// # Errors
+    ///
+    /// [`PathCause::BadPoint`] for a point not finite (the length test would drop the lines
+    /// beside it and leave a shorter path), [`PathCause::SplineNotFinite`].
+    pub fn segs(&self) -> Result<Vec<PathSeg>, PathCause> {
+        let mut out: Vec<PathSeg> = Vec::new();
+        for piece in &self.pieces {
+            if let Some(spans) = piece.spans()? {
+                out.extend(spans);
+                continue;
+            }
+            let mut pts = piece.points();
+            if !pts.iter().all(|p| p.is_finite()) {
+                return Err(PathCause::BadPoint);
+            }
+            if let (Some(end), Some(first)) = (out.last().map(PathSeg::end), pts.first_mut()) {
+                *first = end;
+            }
+            out.extend(pts.windows(2).filter_map(|w| match w {
+                [a, b] if a.distance(*b) > MIN_LINE => Some(PathSeg::Line { a: *a, b: *b }),
+                _ => None,
+            }));
+        }
+        Ok(out)
+    }
+}
+
+/// The point a fraction `t` of the way along the segments `path` end to end by arc length, and
+/// the unit direction of travel there: 0 is where the path starts, 1 where it ends. Each
+/// segment's length and its point at a length ([`PathSeg::length`], [`PathSeg::along`]) are
+/// closed forms for lines and arcs and the arc-length parameter of a span.
+///
+/// # Errors
+///
+/// [`PathCause::Interval`] for a `t` outside 0 to 1 (the path does not go on past its ends), a
+/// segment that does not evaluate, or a path with no length.
+pub fn along_segs(path: &[PathSeg], t: f64) -> Result<(Point3, Vec3), PathCause> {
+    if !(0.0..=1.0).contains(&t) {
+        return Err(PathCause::Interval);
+    }
+    let lengths: Vec<f64> = path
+        .iter()
+        .map(|s| s.length().ok_or(PathCause::Interval))
+        .collect::<Result<_, _>>()?;
+    let total: f64 = lengths.iter().sum();
+    if !(total > 0.0 && total.is_finite()) {
+        return Err(PathCause::Interval);
+    }
+    let mut left = t * total;
+    let live: Vec<(&PathSeg, f64)> = path
+        .iter()
+        .zip(lengths.iter().copied())
+        .filter(|(_, l)| *l > 0.0)
+        .collect();
+    let n = live.len();
+    for (i, (seg, l)) in live.into_iter().enumerate() {
+        if left <= l || i + 1 == n {
+            return seg.along((left / l).min(1.0)).ok_or(PathCause::Interval);
+        }
+        left -= l;
+    }
+    Err(PathCause::Interval)
+}
+
+/// Most segments one edge's curve may give a path.
+const MAX_EDGE_SEGS: usize = 1000;
+/// Most points one NURBS curve may have.
+const MAX_CURVE_POINTS: usize = 100_000;
+
+/// The curve `curve` on `[t0, t1]` as the path segments that are it exactly: a line, an arc, the
+/// rational quadratic spans of an ellipse (each of at most a quarter turn, the middle point at
+/// the tangents' meeting, weight the cosine of half the span), the Bezier spans of a NURBS curve
+/// between its knots.
+///
+/// # Errors
+///
+/// [`PathCause::Interval`] for an interval not finite and ordered or beyond 1e9;
+/// [`PathCause::Curve`] for a conic the record has no kind for, a NURBS of degree above 9 or
+/// of over 1000 spans, or a curve that does not evaluate.
+pub fn curve_segs(curve: &Curve, [t0, t1]: [f64; 2]) -> Result<Vec<PathSeg>, PathCause> {
+    use scx_curve::Curve as C;
+    if !(t0.is_finite() && t1.is_finite() && t0 < t1 && t0.abs() < 1e9 && t1.abs() < 1e9) {
+        return Err(PathCause::Interval);
+    }
+    match curve {
+        C::Line(_) | C::Circle(_) => Ok(curve_path(curve, [t0, t1])?
+            .iter()
+            .filter_map(exact_seg)
+            .collect()),
+        C::Ellipse(e) => {
+            let m = (((t1 - t0) / core::f64::consts::FRAC_PI_2 - 1e-9)
+                .ceil()
+                .max(1.0)) as usize;
+            if m > MAX_EDGE_SEGS {
+                return Err(PathCause::Curve("an ellipse"));
+            }
+            let d = (t1 - t0) / m as f64;
+            let at = |t: f64, r: f64| {
+                let p = e.point(t);
+                let o = e.frame().origin();
+                (o + (p - o) * r).to_vec().to_point()
+            };
+            (0..m)
+                .map(|i| {
+                    let a = t0 + d * i as f64;
+                    let w = scx_num::fmath::cos(d / 2.0);
+                    SpaceBezier::weighted(&[
+                        (at(a, 1.0), 1.0),
+                        (at(a + d / 2.0, 1.0 / w), w),
+                        (at(a + d, 1.0), 1.0),
+                    ])
+                    .map(PathSeg::Bezier)
+                    .ok_or(PathCause::Curve("an ellipse"))
+                })
+                .collect()
+        }
+        C::Nurbs(n) => {
+            let p = n.degree();
+            if !(1..=crate::space_path::MAX_BEZIER_DEGREE).contains(&p) {
+                return Err(PathCause::Curve("a B-spline of degree above 9"));
+            }
+            if n.points().len() > MAX_CURVE_POINTS {
+                return Err(PathCause::Curve("a B-spline of too many points"));
+            }
+            let mut cuts = vec![t0];
+            cuts.extend(n.knots().iter().copied().filter(|k| *k > t0 && *k < t1));
+            cuts.push(t1);
+            cuts.dedup();
+            if cuts.len() > MAX_EDGE_SEGS {
+                return Err(PathCause::Curve("a B-spline of more than 1000 spans"));
+            }
+            let bad = PathCause::Curve("a B-spline that does not evaluate");
+            cuts.windows(2)
+                .map(|w| {
+                    let &[w0, w1] = w else {
+                        return Err(bad.clone());
+                    };
+                    // The span over [w0, w1]: the piece of the curve between the two cuts, which
+                    // has no interior knot, so its control points are the Bezier's.
+                    let dom = n.domain();
+                    let right = if w0 > dom.min() {
+                        n.split(w0).map_err(|_| bad.clone())?.1
+                    } else {
+                        (**n).clone()
+                    };
+                    let piece = if w1 < dom.max() {
+                        right.split(w1).map_err(|_| bad.clone())?.0
+                    } else {
+                        right
+                    };
+                    let ctrl: Vec<(Point3, f64)> = piece
+                        .points()
+                        .iter()
+                        .zip(
+                            piece
+                                .weights()
+                                .map_or_else(|| vec![1.0; piece.points().len()], <[f64]>::to_vec),
+                        )
+                        .map(|(q, w)| (Point3::new(q[0], q[1], q[2]), w))
+                        .collect();
+                    SpaceBezier::weighted(&ctrl)
+                        .map(PathSeg::Bezier)
+                        .ok_or_else(|| bad.clone())
+                })
+                .collect()
+        }
+        _ => Err(PathCause::Curve("a conic")),
+    }
+}
+
+/// Edge `edge` of `body` as the path segments that are its curve exactly ([`curve_segs`]).
+///
+/// # Errors
+///
+/// [`PathCause::NoEdge`], and [`curve_segs`]'s.
+pub fn edge_segs(body: &Brep, edge: EdgeId) -> Result<Vec<PathSeg>, PathCause> {
+    let e = body.edge(edge).ok_or(PathCause::NoEdge(edge))?;
+    match e.shape() {
+        EdgeShape::Curve { curve, interval } => curve_segs(curve, [interval.min(), interval.max()]),
+        EdgeShape::Collapsed => Err(PathCause::Curve("a collapsed edge")),
+    }
 }
