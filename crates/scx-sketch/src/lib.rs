@@ -52,5 +52,6 @@ pub use solve::{
     Stationarity, Unmet, solve, solve_for, solve_from, solve_part, solve_part_for, solve_with,
 };
 pub use system::{
-    CircleVar, Constraint, ConstraintId, Contact, Part, PointVar, Side, System, SystemError, Var,
+    CircleVar, Constraint, ConstraintId, Contact, Part, PatternDirection, PointVar, Side,
+    SmoothEnd, System, SystemError, Var,
 };

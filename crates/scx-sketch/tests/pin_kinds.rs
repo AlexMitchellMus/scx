@@ -212,6 +212,7 @@ fn a_pattern_point_is_the_turned_and_moved_source() {
             centre: c,
             angle,
             offset,
+            directions: [None, None],
         })
         .unwrap();
         let mut x = vec![0.0; s.len_vars()];
@@ -296,7 +297,8 @@ fn bad_values_are_refused() {
             q: b,
             centre: None,
             angle: 0.0,
-            offset: [0.0, f64::NAN]
+            offset: [0.0, f64::NAN],
+            directions: [None, None],
         }),
         Err(SystemError::BadDistance { .. })
     ));
