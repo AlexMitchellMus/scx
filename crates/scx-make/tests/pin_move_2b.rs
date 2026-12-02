@@ -73,9 +73,14 @@ fn valid(what: &str, body: &Brep) {
 
 fn rod(o: [f64; 3], r: f64, h: f64) -> Brep {
     let f = frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    cylinder(&f, Length::from_mm(r), Length::from_mm(h), &Document::default())
-        .unwrap()
-        .body
+    cylinder(
+        &f,
+        Length::from_mm(r),
+        Length::from_mm(h),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
 }
 
 /// #23012 (pin `end_row`, `pure_nurbs_flags`): a cylinder r600 h2400 on the z axis joined
@@ -101,13 +106,21 @@ fn a_domed_cylinder_cut_by_two_rods_keeps_its_closed_form() {
     let widest = widest_edge(&joined);
     let mut cut = joined;
     for (i, y) in [0.0, 150.0].into_iter().enumerate() {
-        cut = run(&cut, &rod([350.0, y, -50.0], 40.0, 2500.0), BooleanOp::Subtract);
+        cut = run(
+            &cut,
+            &rod([350.0, y, -50.0], 40.0, 2500.0),
+            BooleanOp::Subtract,
+        );
         want -= PI * 40.0 * 40.0 * 2400.0;
         valid(&format!("cut {i}"), &cut);
         assert_eq!(solids(&cut), 1, "cut {i}");
         let v = volume(&cut);
         assert!((v - want).abs() <= 1e-6 * want, "cut {i}: {v} vs {want}");
-        assert!(widest_edge(&cut) <= widest.max(1e-6), "cut {i}: {} past {widest}", widest_edge(&cut));
+        assert!(
+            widest_edge(&cut) <= widest.max(1e-6),
+            "cut {i}: {} past {widest}",
+            widest_edge(&cut)
+        );
     }
 }
 
@@ -147,11 +160,19 @@ fn coil_cut(arc: bool, twin: bool) -> (f64, (usize, usize, usize)) {
         frame([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
     };
     let n = ROD.len();
-    let segs = (0..n).map(|i| Segment::line(p(ROD[i]), p(ROD[(i + 1) % n]))).collect();
+    let segs = (0..n)
+        .map(|i| Segment::line(p(ROD[i]), p(ROD[(i + 1) % n])))
+        .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
     let stock = revolve(&region, &f, Turn::Full, &doc).unwrap().body;
-    let (a, b) = ([3.425, -1.336_602_540_378_443_4], [3.425, -1.163_397_459_621_557]);
-    let (c, d) = ([4.0, -0.831_421_054_837_520_5], [4.0, -1.668_578_945_162_48]);
+    let (a, b) = (
+        [3.425, -1.336_602_540_378_443_4],
+        [3.425, -1.163_397_459_621_557],
+    );
+    let (c, d) = (
+        [4.0, -0.831_421_054_837_520_5],
+        [4.0, -1.668_578_945_162_48],
+    );
     let centre = [3.474_999_999_999_999_6, -1.250_000_000_000_000_2];
     let root = if arc {
         Segment::arc(p(centre), p(a), p(b), Sense::Reversed)
@@ -192,8 +213,14 @@ fn coil_cut(arc: bool, twin: bool) -> (f64, (usize, usize, usize)) {
         })
         .collect();
     assert_eq!(discs.len(), 2, "twin {twin}: {discs:?}");
-    assert!(discs.iter().all(|a| (a - disc).abs() <= 1e-9 * disc), "twin {twin}: {discs:?}");
-    (volume(&r), (r.faces().len(), r.edges().len(), r.vertices().len()))
+    assert!(
+        discs.iter().all(|a| (a - disc).abs() <= 1e-9 * disc),
+        "twin {twin}: {discs:?}"
+    );
+    (
+        volume(&r),
+        (r.faces().len(), r.edges().len(), r.vertices().len()),
+    )
 }
 
 /// The rod's volume, Pappus over its polygon: `2 pi` times the sum over its edges of
@@ -237,7 +264,11 @@ fn a_right_handed_flat_root_coil_cut_on_a_rod_builds_like_its_twin() {
         .abs();
     let whole = 21.25 * 2.0 * PI * moment;
     let rod = rod_volume();
-    assert!(v < rod && v > rod - whole, "{v} outside ({}, {rod})", rod - whole);
+    assert!(
+        v < rod && v > rod - whole,
+        "{v} outside ({}, {rod})",
+        rod - whole
+    );
 }
 
 /// #22622 as the pin poses it, the V's root an arc: the volume within 1e-7 of the pin test's

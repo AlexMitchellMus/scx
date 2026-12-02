@@ -518,13 +518,8 @@ pub fn near_form(
                     v,
                 )
             };
-            parallel(c, &axes, over, ua, u, tube, near).or_else(|| {
-                let horn = s.pole().is_some();
-                if horn && horn_pole_crossing(c, &axes, over).is_some() {
-                    return None;
-                }
-                tube_circle(c, &axes, major, over, (ua, u), (va, v), near)
-            })
+            parallel(c, &axes, over, ua, u, tube, near)
+                .or_else(|| tube_circle(c, &axes, major, over, (ua, u), (va, v), near))
         }
         Surface::Plane(_) | Surface::Nurbs(_) | Surface::Procedural(_) => None,
     }
@@ -704,21 +699,8 @@ fn closed_form(
                     v,
                 )
             };
-            match parallel(c, &axes, over, ua, u, tube, NEAR) {
-                Some(pc) => Some(pc),
-                None => {
-                    let pc = tube_circle(c, &axes, major, over, (ua, u), (va, v), NEAR);
-                    // A horn torus's tube circle runs through the pole on the axis: split
-                    // there, as a sphere's meridian is.
-                    if pc.is_some()
-                        && s.pole().is_some()
-                        && let Some(at) = horn_pole_crossing(c, &axes, over)
-                    {
-                        return Err(PcurveError::CrossesPole { at });
-                    }
-                    pc
-                }
-            }
+            parallel(c, &axes, over, ua, u, tube, NEAR)
+                .or_else(|| tube_circle(c, &axes, major, over, (ua, u), (va, v), NEAR))
         }
         Surface::Nurbs(_) | Surface::Procedural(_) => None,
     })
@@ -1160,21 +1142,6 @@ fn tube_circle(
     let start = place(alpha, s, over.min(), va, v);
     let line = AngleLine2::new(va, AngleAxis::V, start, s, azimuth(axes, d, ua, u), 0.0).ok()?;
     Some(Curve2::AngleLine(line))
-}
-
-/// Where a tube circle of a horn torus passes the pole (tube angle `pi`, the point on the
-/// axis) strictly inside `over`: the first such parameter, or `None`. The circle's parameter
-/// is its angle, so the crossings are `t = s (pi - alpha) + 2 pi k`.
-fn horn_pole_crossing(c: &Circle, axes: &Axes, over: Extent1d) -> Option<f64> {
-    let to_centre = c.frame().origin() - axes.o;
-    let h = to_centre.dot(axes.z);
-    let (_, d) = (to_centre - axes.z * h).length_and_unit()?;
-    let (alpha, s) = in_plane(c, *d, axes.z);
-    let (t0, t1) = (over.min(), over.max());
-    let eps = 1e-9 * (1.0 + t0.abs().max(t1.abs()));
-    let first = s.sign() * (PI - alpha);
-    let t = first + ((t0 + eps - first) / TAU).ceil() * TAU;
-    (t < t1 - eps).then_some(t)
 }
 
 /// A curve on a plane through the plane's affine uv, `((p - O) . X, (p - O) . Y)`: exact
