@@ -1158,13 +1158,14 @@ impl<'a> Search<'a> {
         let [a, b, c] = [t.lo, t.mid(), t.hi].map(|at| self.newton_foot(job, at, hint));
         let (a, b, c) = (a?, b?, c?);
         let [pu, pv] = grow(&[u, v]);
-        let side = |k: usize, i: Ivl, g: Ivl| {
-            let lo = a[k].min(b[k]).min(c[k]);
-            let hi = a[k].max(b[k]).max(c[k]);
+        let side = |[fa, fb, fc]: [f64; 3], i: Ivl, g: Ivl| {
+            let lo = fa.min(fb).min(fc);
+            let hi = fa.max(fb).max(fc);
             let pad = 0.5 * (hi - lo) + width(i);
             Ivl::new(lo - pad, hi + pad).hull(g)
         };
-        Some([side(0, u, pu), side(1, v, pv)]).filter(finite)
+        let [[au, av], [bu, bv], [cu, cv]] = [a, b, c];
+        Some([side([au, bu, cu], u, pu), side([av, bv, cv], v, pv)]).filter(finite)
     }
 
     /// The unit normal's components over `k`, about `o`, with `S - o`.
