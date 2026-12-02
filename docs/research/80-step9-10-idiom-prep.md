@@ -16179,3 +16179,54 @@ scx-difftest after the final merge of main: 574 passed, 1 skipped. scx-blend onl
 `chain.rs` (`decide_sides`, `tangent`), `plan.rs` (`plan_across_seams`), `insert.rs`
 (`blend_once`, `across_seams`). Pin: `fillet_executive/session/trim_at_creases.rs`
 (`trim_sheet_into`, for the Open).
+
+## XT13 as built (12-02)
+
+**Landed: the inner integral of a face's mass runs along one iso-`u` line, and a turned
+surface (cylinder, cone, sphere, torus) builds its axes and its turn at that `u` once, not at
+every node. Results are the same to the bit. The sphere-pole case takes 34% fewer
+instructions, the scx-mass suites 3% fewer.**
+
+- *Where the time went.* On the sphere-pole case (`scx-boolean` `api_cases`,
+  `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`) the inner integral `Inner::at`
+  evaluates `Sphere::jet` at each of K15's nodes. Each call rebuilt the sphere's `Axes`
+  (including `Frame::y`, a cross product), took the turn's trig at `u` (`Arcs::piece`,
+  `floor`), and, inside `SurfaceJet::from_fn`, recomputed `D^(i)(u) = c X + s Y` for every
+  partial `(i, j)`. But `u` is fixed through an inner integral.
+- *What the pin does.* The pin's iso-`u` integral (`kronrod15_integrate` over an ODE
+  evaluator) also uses the 15-point rule, split at the surface's knots, so the point counts
+  match scx's K15 windows. The pin evaluates a sphere through its rational NURBS form
+  (`analytic_base_with_nurb`), not a closed form. scx already evaluates the closed form with
+  rational trig (no transcendental calls). So the pin offers nothing faster to port; the saving
+  is in not repeating per-`u` work.
+- *The change.* `Axes::at_u` gives an `AxesAt<D>`: `O`, `Z`, `D(u)` and its `D` derivatives,
+  computed once. `AxesAt::jet` is the old `Axes::jet` body reading those. Each turned kind's
+  `jet` is now `jet_on(&axes.at_u(&trig(u)), uv, ..)`. `SurfaceJets::iso_u(u, side)` gives an
+  `IsoU`. It builds the `AxesAt` once for a turned kind, and `IsoU::jet(v, side)` calls
+  `jet_on`; every other kind (plane, NURBS, procedural) passes through to `SurfaceJets::jet`.
+  `Inner::at` takes one `IsoU` per call. The arithmetic is the same operations in the same
+  order, so every jet is the same to the bit. The test
+  `jets_along_an_iso_u_line_are_the_surfaces_jets_bit_for_bit` (`scx-surface` `eval_tp`)
+  checks this for every turned kind, both senses, both sides of a `u` break and of a `v`
+  break, with partials to order 2. No tolerance changed.
+- *Counts.* These are `instructions:u` from `perf stat` (the hybrid CPU's two counters added
+  together). Each command ran under `taskset -c 2` with `RAYON_NUM_THREADS=1` and
+  `--test-threads 1`. Both columns are the same build profile: `base` is main 548e17b5 and
+  `new` is this branch. Each was run twice, and both runs are shown.
+
+  | case | base | new | change |
+  |---|---|---|---|
+  | sphere-pole case | 26.50G / 26.66G | 18.05G / 16.91G | -34% |
+  | scx-mass suites, all 16 binaries | 171.56G / 171.37G | 166.68G / 166.69G | -2.8% |
+  | `faces` | 3.27G / 3.27G | 2.13G / 2.22G | -33% |
+  | `memo` | 2.71G / 2.64G | 2.22G / 2.25G | -17% |
+  | `behaviour` | 1.16G / 1.15G | 0.96G / 0.96G | -17% |
+  | `truth` | 15.15G / 15.19G | 13.97G / 13.93G | -8% |
+
+  The suite total is dominated by `far` (76G) and `enclosure` (56G). Their time is in the
+  certified enclosure, not in jets, so they move by 0-2%.
+- *Left.* After the change, the sphere-pole profile is 25% `from_fn` for the jet's three
+  partials, 11% `Sphere::jet_on` (`V.trig` per node), 11% the K15 loop, 12% the `Inner::at`
+  closure and 6% `sample_rounding`. These are per-node work that a node needs. Going further
+  would mean a fixed-`D = 1` jet that skips `from_fn`'s generic indexing; that is not taken
+  here.

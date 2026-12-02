@@ -16,7 +16,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::Pole;
-use crate::common::{Axes, check_lengths, unit};
+use crate::common::{Axes, AxesAt, check_lengths, unit};
 use crate::error::{Size, SurfaceError, positive};
 use crate::invert::{self, Closest, Inversion, Periods};
 use crate::to_nurbs::{Dir, Reach, build};
@@ -167,10 +167,19 @@ impl Torus {
     /// direction.
     #[must_use]
     pub fn jet<const D: usize>(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
-        let u = TURN.trig::<D>(uv.x, side[0]);
+        self.jet_on(&self.axes().at_u(&TURN.trig::<D>(uv.x, side[0])), uv, side)
+    }
+
+    /// [`Self::jet`] on the torus's axes at `uv.x` (XT13).
+    pub(crate) fn jet_on<const D: usize>(
+        &self,
+        axes: &AxesAt<D>,
+        uv: Point2,
+        side: [Approach; 2],
+    ) -> SurfaceJet<Vec3, D> {
         let w = TURN.trig::<D>(uv.y, side[1]);
         let (big, r) = (self.major, self.minor);
-        self.axes().jet(&u, |j| {
+        axes.jet(|j| {
             let (c, s) = w.nth(j);
             (if j == 0 { big + r * c } else { r * c }, r * s)
         })

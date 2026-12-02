@@ -63,20 +63,46 @@ impl Axes {
         )
     }
 
+    /// The axes at one `u`: `D(u)` and its derivatives from the trig `u` there.
+    pub(crate) fn at_u<const D: usize>(&self, u: &ArcTrig<D>) -> AxesAt<D> {
+        AxesAt {
+            o: self.o.to_vec(),
+            z: self.z,
+            radial: self.radial(u.value),
+            derivs: std::array::from_fn(|i| self.radial(u.nth(i + 1))),
+        }
+    }
+}
+
+/// [`Axes`] at one `u`: `O`, `Z` and `D(u) = c X + s Y` with its first `D` derivatives,
+/// built once for every `v` sampled there (XT13).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AxesAt<const D: usize> {
+    o: Vec3,
+    z: Vec3,
+    radial: Vec3,
+    derivs: [Vec3; D],
+}
+
+impl<const D: usize> AxesAt<D> {
+    /// `D^(i)(u)`, zero past `D`.
+    fn radial(&self, i: usize) -> Vec3 {
+        match i.checked_sub(1) {
+            None => self.radial,
+            Some(k) => self.derivs.get(k).copied().unwrap_or(Vec3::splat(0.0)),
+        }
+    }
+
     /// The jet of `O + f(v) D(u) + g(v) Z`, with `fg(j) = (f^(j)(v), g^(j)(v))`.
-    pub(crate) fn jet<const D: usize>(
-        &self,
-        u: &ArcTrig<D>,
-        fg: impl Fn(usize) -> (f64, f64),
-    ) -> SurfaceJet<Vec3, D> {
+    pub(crate) fn jet(&self, fg: impl Fn(usize) -> (f64, f64)) -> SurfaceJet<Vec3, D> {
         SurfaceJet::from_fn(|i, j| {
             let (f, g) = fg(j);
-            let mut d = self.radial(u.nth(i)) * f;
+            let mut d = self.radial(i) * f;
             if i == 0 {
                 d += self.z * g;
             }
             if i == 0 && j == 0 {
-                d += self.o.to_vec();
+                d += self.o;
             }
             d
         })

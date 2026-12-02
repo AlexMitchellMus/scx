@@ -20,7 +20,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::Pole;
-use crate::common::{Axes, check_lengths, linear, unit};
+use crate::common::{Axes, AxesAt, check_lengths, linear, unit};
 use crate::error::{Size, SurfaceError, at_least_zero};
 use crate::invert::{self, Closest, Inversion, Periods};
 use crate::to_nurbs::{Dir, Reach, build};
@@ -178,9 +178,17 @@ impl Cone {
     /// The partials up to total order `D`; at a break of `u`, `side[0]` picks the arc.
     #[must_use]
     pub fn jet<const D: usize>(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
-        let u = U.trig::<D>(uv.x, side[0]);
+        self.jet_on(&self.axes().at_u(&U.trig::<D>(uv.x, side[0])), uv)
+    }
+
+    /// [`Self::jet`] on the cone's axes at `uv.x` (XT13).
+    pub(crate) fn jet_on<const D: usize>(
+        &self,
+        axes: &AxesAt<D>,
+        uv: Point2,
+    ) -> SurfaceJet<Vec3, D> {
         let (r, k) = (self.radius, self.slope);
-        self.axes().jet(&u, |j| {
+        axes.jet(|j| {
             let f = match j {
                 0 => r + k * uv.y,
                 1 => k,

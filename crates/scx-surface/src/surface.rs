@@ -39,12 +39,13 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{Jets, NurbsSurface};
 
-use crate::common::check_lengths;
+use crate::common::{AxesAt, check_lengths};
 use crate::error::SurfaceError;
 use crate::invert::Inversion;
 use crate::nurbs_invert;
 use crate::to_nurbs::restrict;
 use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
+use crate::{cone, sphere, torus};
 
 /// A surface in space: one of the kinds.
 #[derive(Debug, Clone, PartialEq)]
@@ -139,7 +140,7 @@ enum JetsOf<'a, const D: usize> {
     Other(&'a Surface),
 }
 
-impl<const D: usize> SurfaceJets<'_, D> {
+impl<'a, const D: usize> SurfaceJets<'a, D> {
     /// `S(u, v)` and its partials to total order `D`: [`Surface::jet`]`::<D>(uv, side)` bit
     /// for bit, NaN where it errs.
     pub fn jet(&mut self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
@@ -149,6 +150,56 @@ impl<const D: usize> SurfaceJets<'_, D> {
                 Err(_) => SurfaceJet::from_fn(|_, _| Vec3::splat(f64::NAN)),
             },
             JetsOf::Other(s) => s.jet(uv, side),
+        }
+    }
+
+    /// The jets along the iso-`u` line at `u`, on the arc `side` picks there: for a run of
+    /// samples at one `u` (a quadrature's inner integral). A turned kind (cylinder, cone,
+    /// sphere, torus) builds its axes and the trig at `u` once here, not per sample;
+    /// [`IsoU::jet`] is [`Self::jet`] bit for bit.
+    pub fn iso_u(&mut self, u: f64, side: Approach) -> IsoU<'_, 'a, D> {
+        let turn = match &self.0 {
+            JetsOf::Other(Surface::Cylinder(k)) => {
+                Some(k.axes().at_u(&k.arcs().trig::<D>(u, side)))
+            }
+            JetsOf::Other(Surface::Cone(k)) => Some(k.axes().at_u(&cone::U.trig::<D>(u, side))),
+            JetsOf::Other(Surface::Sphere(k)) => Some(k.axes().at_u(&sphere::U.trig::<D>(u, side))),
+            JetsOf::Other(Surface::Torus(k)) => {
+                Some(k.axes().at_u(&torus::TURN.trig::<D>(u, side)))
+            }
+            _ => None,
+        };
+        IsoU {
+            jets: self,
+            u,
+            side,
+            turn,
+        }
+    }
+}
+
+/// [`SurfaceJets`] along one iso-`u` line, built by [`SurfaceJets::iso_u`].
+#[derive(Debug)]
+pub struct IsoU<'j, 'a, const D: usize> {
+    jets: &'j mut SurfaceJets<'a, D>,
+    u: f64,
+    side: Approach,
+    /// A turned kind's axes at `u`.
+    turn: Option<AxesAt<D>>,
+}
+
+impl<const D: usize> IsoU<'_, '_, D> {
+    /// `S(u, v)` and its partials to total order `D`, `side` picking the piece in `v`:
+    /// [`SurfaceJets::jet`] at `(u, v)` bit for bit.
+    pub fn jet(&mut self, v: f64, side: Approach) -> SurfaceJet<Vec3, D> {
+        let uv = Point2::new(self.u, v);
+        let sides = [self.side, side];
+        match (&self.jets.0, &self.turn) {
+            (JetsOf::Other(Surface::Cylinder(k)), Some(a)) => k.jet_on(a, uv),
+            (JetsOf::Other(Surface::Cone(k)), Some(a)) => k.jet_on(a, uv),
+            (JetsOf::Other(Surface::Sphere(k)), Some(a)) => k.jet_on(a, uv, sides),
+            (JetsOf::Other(Surface::Torus(k)), Some(a)) => k.jet_on(a, uv, sides),
+            _ => self.jets.jet(uv, sides),
         }
     }
 }

@@ -18,7 +18,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::Pole;
-use crate::common::{Axes, check_lengths, unit};
+use crate::common::{Axes, AxesAt, check_lengths, unit};
 use crate::error::{Size, SurfaceError, positive};
 use crate::invert::{self, Closest, Inversion, Periods};
 use crate::to_nurbs::{Dir, Reach, build};
@@ -121,10 +121,20 @@ impl Sphere {
     /// direction.
     #[must_use]
     pub fn jet<const D: usize>(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
-        let u = U.trig::<D>(uv.x, side[0]);
+        self.jet_on(&self.axes().at_u(&U.trig::<D>(uv.x, side[0])), uv, side)
+    }
+
+    /// [`Self::jet`] on the sphere's axes at `uv.x` (XT13: what a run of samples at one `u`
+    /// shares).
+    pub(crate) fn jet_on<const D: usize>(
+        &self,
+        axes: &AxesAt<D>,
+        uv: Point2,
+        side: [Approach; 2],
+    ) -> SurfaceJet<Vec3, D> {
         let lat = V.trig::<D>(uv.y, side[1]);
         let r = self.radius;
-        self.axes().jet(&u, |j| {
+        axes.jet(|j| {
             let (c, s) = lat.nth(j);
             (r * c, r * s)
         })

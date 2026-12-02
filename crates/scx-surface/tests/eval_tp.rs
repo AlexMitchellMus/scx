@@ -346,3 +346,41 @@ fn a_rational_curve_far_from_the_origin_has_narrow_enclosures() {
         );
     }
 }
+
+/// Jets along an iso-`u` line (the axes and the trig at `u` built once, XT13) are the
+/// surface's jets to the bit, for every turned kind and either sense, on either side of a
+/// break in `u` and of one in `v`.
+#[test]
+fn jets_along_an_iso_u_line_are_the_surfaces_jets_bit_for_bit() {
+    let sides = [Approach::Below, Approach::Above];
+    let mut checked = 0;
+    for sense in [Sense::Forward, Sense::Reversed] {
+        for (s, mut uvs) in quadrics(sense) {
+            // a break of every kind's arcs in u (a quarter turn) and the sphere's in v
+            uvs.push(Point2::new(std::f64::consts::FRAC_PI_2, 0.5));
+            uvs.push(Point2::new(0.25, 0.25));
+            for p in &uvs {
+                for su in sides {
+                    let mut jets = s.jets::<2>();
+                    let mut line = jets.iso_u(p.x, su);
+                    for sv in sides {
+                        let got = line.jet(p.y, sv);
+                        let want = s.jet::<2>(*p, [su, sv]);
+                        for i in 0..=2 {
+                            for j in 0..=2 - i {
+                                let (g, w) = (got.get(i, j).unwrap(), want.get(i, j).unwrap());
+                                assert_eq!(
+                                    (g.x.to_bits(), g.y.to_bits(), g.z.to_bits()),
+                                    (w.x.to_bits(), w.y.to_bits(), w.z.to_bits()),
+                                    "{s:?} at {p:?} sides {su:?} {sv:?}, partial ({i}, {j})"
+                                );
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 2 * 4 * 11 * 4 * 6);
+}
