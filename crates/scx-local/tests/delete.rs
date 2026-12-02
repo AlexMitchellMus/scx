@@ -693,7 +693,6 @@ fn pocket_round(b: &Brep, cx: f64, cy: f64) -> FaceId {
 /// 17 + sqrt(4 - (x-3)^2), up to the lower of the wall y = 19 and the plate's round,
 /// 15 + sqrt(25 - (x-5)^2), 1 deep: Simpson's rule over a million steps.
 #[test]
-#[ignore = "Open: delete chains the neighbours' uses about each face's natural normal; the pocket's walls (the tool's faces, material in front) run against the top's, so the gap is refused as Pinched"]
 fn deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side() {
     let pocketed = plate_with_a_pocket();
     close(vol(&pocketed), pocket_plate_volume());
@@ -731,7 +730,6 @@ fn deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side() {
 /// Pin #23071: the pocket's corner at (1, 1) made sharp stays inside the plate: the walls
 /// extend to it, and the plate loses the wedge, 2^2 - pi 2^2 / 4 over 1 deep.
 #[test]
-#[ignore = "Open: delete chains the neighbours' uses about each face's natural normal; the pocket's walls (the tool's faces, material in front) run against the top's, so the gap is refused as Pinched"]
 fn deleting_a_pocket_round_inside_the_plate_extends_its_walls() {
     let pocketed = plate_with_a_pocket();
     let round = pocket_round(&pocketed, 3.0, 3.0);
