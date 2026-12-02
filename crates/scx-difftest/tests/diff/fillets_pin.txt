@@ -1,4 +1,4 @@
-# pin ee4540a4a1a75567005d9f3fe74fecdbef30cd72 driver 3a6b6baa61b2dbdc
+# pin aa961568e283cfa949e1d3fef616ce85d1356a10 driver 3a6b6baa61b2dbdc
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a275 ok
@@ -91,6 +91,7 @@
 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane%2312 79029cbe3a259b75 built ok 40e842eb8522b5ad ok
 20450-two-chamfers-that-exactly-use-up-the-face-between-them%2336 48a663a5359de2ce built ok 40a3400000000001 ok
 219-pattern-of-filleted-pockets%233 f42740076edf8686 built ok 411d24bd994b5aac ok
+22151-fillet-wing-cusps-tangent-chain-r2%235 f121101f866ea965 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%285.400%2c%2023.694%2c%2020.000%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
 22186-free-caps-on-a-through-opening%230 92d8ac6bd75dcf8b built ok 40ee2f31cc15b487 ok
 22186-inside-edge-at-rounded-pocket-opening%230 a5d71c61191015c8 built ok 410169a546882559 ok
 22186-inside-round-in-a-hexagonal-socket%230 2830032240ad116e built ok 40ea3ddef8a9c56b ok
@@ -191,7 +192,7 @@ cov-fillet-exact-oblique-plane-cone-rim-r1-5%233 493b012e09378acd built ok 40abb
 cov-fillet-exact-oblique-plane-cylinder-rim-r2%233 ee81f9367577f4d1 built ok 40b84669071419d0 ok
 cov-fillet-exact-sphere-coaxial-cone-r3%233 a8cafc7ee9a9f824 built ok 40b1ff8ab51dbacb ok
 cov-fillet-exact-sphere-plane-rim-r2%233 55e97b681f5b13fa built ok 40a97b099b3dbc8c ok
-cov-fillet-g2-corner-beside-a-cylinder%233 258ecacca4094256 unsupported the%20blend%20failed%20%28status%201001%29:%20unsupported:%20a%20blend%20past%20its%20faces%20lies%20on%20the%20body%27s%20boundary%20away%20from%20its%20creases:%20a%20blend%20past%20its%20faces%20lies%20on%20the%20body%27s%20boundary%20away%20from%20its%20creases
+cov-fillet-g2-corner-beside-a-cylinder%233 258ecacca4094256 unsupported the%20blend%20failed%20%28status%201001%29:%20unsupported:%20a%20blend%20past%20its%20faces%20lies%20on%20the%20body%27s%20boundary%20away%20from%20its%20creases:%20a%20blend%20past%20its%20faces%20lies%20on%20the%20body%27s%20boundary%20away%20from%20its%20creases%2c%20at%20the%20edge%20at%20%280.000%2c%2010.000%2c%2010.000%29
 cov-fillet-g2-mixed-corner%230 47fb73d4616be2e7 built ok 40c192a73a46f388 ok
 cov-fillet-g2-oblique-three-edge-corner%233 e34af60693327bb1 built ok 40b27bf450855d80 ok
 cov-fillet-pocket-floor-round-corners-r3-chain-r1%233 5c40abbd7b16338c built ok 40c5950c89f7fccc ok
@@ -285,12 +286,12 @@ report-chamfer-slanted-side-front-upright-corner%235 e30187a15f8991b3 built ok 4
 report-chamfer-slanted-side-into-upright-corner%2317 80c3c39a950552b8 built ok 40dfd817b28ef8fe ok
 report-chamfer-slanted-side-into-upright-corner%235 e30187a15f8991b3 built ok 40cb699999999999 ok
 report-chamfer-wider-than-a-round-the-edge-ends-on%235 d4164497fe14b6b4 built ok 40cc20b72b020c56 ok
-report-drafted-peg-front-and-concave-rounds-together-r2%233 9757190650332ca1 built ok 40c02b7e4152e3d6 ok
+report-drafted-peg-front-and-concave-rounds-together-r2%235 3185022b5fedcb19 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%2840.000%2c%200.875%2c%2010.000%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
 report-drafted-peg-front-round-r2%233 709a80ebac56e101 built ok 40c024e0263d1e52 ok
 report-fillet-bar-top-edge-running-tangent-into-cylinder%233 74e459ca816fab50 built ok 40c253cfad2cf952 ok
-report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues%233 bdb030974ff5c749 built ok 40c291f189e8ca72 ok
-report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues%233 731e3973ef897541 built ok 40c26524f90bb55c ok
-report-fillet-concave-arc-and-front-top-edge-together-solver-residues%233 211aa14d73c03465 built ok 40c2b956cfd793f7 ok
+report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues%235 d48a1462a5b01eca refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%2841.650%2c%200.058%2c%2010.000%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
+report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues%235 eca4756e3be77132 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%2841.650%2c%200.058%2c%2010.000%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
+report-fillet-concave-arc-and-front-top-edge-together-solver-residues%235 28fab2ef090c5816 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%2841.650%2c%200.058%2c%2010.000%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
 report-fillet-concave-arc-bar-top-into-cylinder%233 8f8920e104a6d408 built ok 40c26d31311643e0 ok
 report-fillet-concave-arc-bar-top-into-cylinder-solver-residues%233 6e7ef9d5cc204d83 built ok 40c2ca068c1f16e6 ok
 report-fillet-corner-after-round-running-into-cylinder%233 4c323821ee507f88 built ok 40c24952519d543a ok
@@ -300,14 +301,14 @@ report-peg-concave-chamfer-d2%233 221bb794e1f67612 built ok 40c278caf9419559 ok
 report-peg-concave-round-r3-then-front-round-r1-5%233 e4946b6835894b90 built ok 40c2700451827138 ok
 report-peg-concave-round-then-front-round-r2%233 a53b5b5dab4c0718 built ok 40c25e65194bf7f0 ok
 report-peg-front-and-concave-chamfers-together-d2%233 8fed3950f75951e5 built ok 40c253afc87f990f ok
-report-peg-front-and-concave-rounds-together-r2%233 7cd3939b612dde1f built ok 40c25d00f56081f5 ok
-report-peg-front-and-concave-rounds-together-r5%233 c0341b828b7eec03 built ok 40c23839126ef6e9 ok
+report-peg-front-and-concave-rounds-together-r2%235 5fabe8c2e583769b refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%2840.000%2c%200.000%2c%2010.000%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
+report-peg-front-and-concave-rounds-together-r5%235 45df347e1a5ae29f refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%2840.000%2c%200.000%2c%2010.000%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
 report-peg-front-chamfer-d1-then-concave-chamfer-d2%233 13c8c00b60a78449 built ok 40c26c08748f5f98 ok
 report-peg-front-chamfer-d2%233 d9cc0616c8f1d5fa built ok 40c23ee631369b28 ok
 report-peg-front-curvature-round-r2%233 58b77716dd70947d built ok 40c253d04983fb0c ok
 report-peg-front-round-r1-5-then-concave-round-r3%233 ab9dd873e49f2212 built ok 40c26c6e578fe5d1 ok
 report-peg-front-round-then-concave-round-r2%233 72faffabe4c8ca1f built ok 40c25bb10c11204a ok
-report-peg-step-front-and-concave-rounds-together-r2%233 12f655e5da417123 built ok 40c25d00f56081cd ok
+report-peg-step-front-and-concave-rounds-together-r2%235 6cebc47195ad3d78 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%2840.000%2c%200.000%2c%2010.000%29:%20a%20convex%20and%20a%20concave%20round%20run%20into%20each%20other%20at%20a%20point%20where%20their%20common%20face%20narrows%20to%20zero%20width%3b%20the%20corner%20they%20need%20there%20is%20not%20built%20yet%2c%20so%20neither%20round%20is%20made
 report-peg-step-front-round-r2%233 92e888ceecd49d54 built ok 40c253cfad2cf953 ok
 report-round-branch-tube-under-flange-ledge%2320 164044bb3d3856e9 built ok 41102576bd7ad370 ok
 report-round-inside-corner-ending-on-coves%2313 9aaa5b62f5b1da0d built ok 40d3a86259bdd0b2 ok

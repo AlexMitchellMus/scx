@@ -16433,3 +16433,48 @@ instructions, the scx-mass suites 3% fewer.**
   closure and 6% `sample_rounding`. These are per-node work that a node needs. Going further
   would mean a fixed-`D = 1` jet that skips `from_fn`'s generic indexing; that is not taken
   here.
+
+## PM1-3b as built (12-02)
+
+**What.** The second sub-step of PM1-3: the comparison pin moves from solidcore ee4540a4a1 to aa961568e2 (39 first-parent commits), with the same edits as PM1-3a; `sync-pin-cases` copies the cases below. Every record was re-recorded with `--all`; none was edited by hand.
+
+**What the pin's answers did.** Ten answers moved, each traced to its PR by the case or the message it changed:
+- fillets, #23182 (a convex and a concave round meeting where their common face narrows to zero width are refused, naming it): the pin re-captured seven cases (`report-peg-front-and-concave-rounds-together` r2 and r5, `report-peg-step-front-and-concave-rounds-together-r2`, `report-drafted-peg-front-and-concave-rounds-together-r2`, and the three `report-fillet-concave-arc-and-front-top-edge-together` solver-residue cases), whose fillet is now call 5, not 3, and the pin refuses each where it built before; it adds `22151-fillet-wing-cusps-tangent-chain-r2`, also refused. scx refused the old captures (`unsupported`: `blend_rails_cross` or `Crowded`), so the new answer agrees with scx on whether a body comes back.
+- fillets, #22996 (the failing picked edge named): `cov-fillet-g2-corner-beside-a-cylinder#3` stays `unsupported`; only the message gains `, at the edge at (0.000, 10.000, 10.000)`.
+- offset, #23121 (a round boss whose side touches the outer edge of its face stays solid in a closed shell): `boss-touching-rim-r70-on-r600-shell-in-72-closed` moves from refused to built, so the pin now lands `differs` against this row's `Truth::Refuse`. scx still refuses it (`WallTooThin`). The pin is probably right: with a 72 wall the r70 boss is solid and the cavity stops below it. So the row's truth is the open question, not the pin. It goes to PM1-3b-b with #23121.
+The fillet and offset count files are re-blessed from an unfiltered run (fillets: the seven re-captured rows move from call 3 to call 5, and one row is added).
+
+**Upstream fixes in this range and what scx does.** 13 kernel PRs: 8 (a), 3 (e), 1 (b), 1 not applicable.
+- Scenarios run in scx through the corpus: #23182's eight cases and #22996's message case (fillets replay), #23121's boss row (offset replay); see above.
+- #22824 (smlib routes curve/face gap, interior points, volume and counts through solidcore-ops): not applicable, an interface change in the ops layer.
+- Deferred, pin files under `solidcore/crates/` (tests left out), scx place for the builder to confirm:
+
+PM1-3b-b (blend, offset, shell):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #16395 | 56f9ef2c08 | a body with blends shells from its faces | `solidcore/src/offset/offset_executive.rs`, `solidcore/src/offset/offset_executive/cancel.rs`, `solidcore/src/offset/offset_executive/clip.rs`, `solidcore/src/offset/offset_executive/consumed.rs`, `solidcore/src/offset/offset_executive/empty.rs`, `solidcore/src/offset/offset_executive/isolated.rs`, `solidcore/src/offset/offset_executive/p1.rs`, `solidcore/src/offset/offset_executive/p2.rs`, `solidcore/src/offset/offset_executive/spurs.rs` | `scx-offset` `shell.rs`, `regions.rs` |
+| #23003 | d62ac9e975 | offset face skips extending untouched kept faces | `solidcore/src/offset/offset_executive/crossing_loops.rs`, `solidcore/src/offset/offset_executive/p1.rs`, `solidcore/src/offset/offset_executive/p2.rs` | `scx-offset` `faces.rs` |
+| #23121 | 05892863d5 | round boss touching its face edge stays solid in a closed shell | `solidcore/src/offset/thin_features.rs` | `scx-offset` `thin.rs` |
+| #23182 | eda9f15264 | a round through a cusp where its face narrows to zero is refused, named | `solidcore/src/blend/blend_corner/mixed.rs`, `solidcore/src/blend/fillet_executive/session.rs` | `scx-blend` `corner.rs`, `plan.rs` |
+| #22996 | df55a19075 | per-entity crease-trim stitch split; the failing picked edge named | `solidcore-ops/src/blend.rs`, `solidcore/src/blend/fillet_executive/session/trim_at_creases.rs`, `solidcore/src/heal/stitch/p1.rs`, `solidcore/src/heal/stitch/p2.rs`, `solidcore/src/topology/brep/p4.rs` | `scx-blend` `crease.rs`; stitch in `scx-stitch` |
+
+PM1-3b-c (draft walls, STEP, measure):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #23074 | 2be9ed9e9c | copied faces and draft walls keep their exact trims | `solidcore/src/primitive/primitive_creation/p2/access.rs`, `solidcore/src/primitive/primitive_creation/p2/taper_walls.rs`, `solidcore/src/topology/brep/p7.rs` | `scx-taper`; `scx-local` `draft.rs` |
+| #22812 | 483d7621a8 | a sphere face holding its frame pole reads with the pole outside | `solidcore-step/src/assembly/seams.rs`, `solidcore-step/src/kernel.rs` | `scx-step` `assemble/seam.rs` |
+| #22977 | c5ab91db25 | edge turn: joint face deviations reported | `solidcore-ops/src/measure.rs`, `solidcore/src/query/edge_turn.rs` | `scx-bodyq` `face_pair.rs` |
+
+- (e) items:
+  - #22668 (a cone face's tight box analytic, from its edges and apex): already better. `scx-bodyq` `tight.rs` `interior` takes a cone face's peak at its apex and its sides from the boundary, analytically, as #22668 now does; no surface solve to remove.
+  - #23126 (B-rep curve validation: borrow surfaces, share edge ends, a compact memo): already like it. `scx-check` reads curves and surfaces by reference from the body and keeps no per-edge-end memo, so the clones and memo the pin trims are not there.
+  - #23142 (a ruling bound for trim gaps, early stop over the cutoff, proto-edge box culling): the early stop is already in scx (`scx-surface` `gap.rs` ends its search when the `Aim` is met). The ruling bound and the box culling are to measure on scx's boolean and gap counts; row PM1-3b-e.
+- (b) features, port rows: #22494 (a 3D sketch fillet's corner arc from the kernel, ends fixed apart) in scx's constraint evaluation.
+
+**Fix map.** `#22668 calculate_tight_bounding_box_into -> scx-bodyq tight::interior (already better: analytic cone peak)`; `#23126 assert_valid edge -> scx-check gaps (already like it: borrows)`; `#23142 early stop -> scx-surface gap search Aim (already there)`; `#22824 -> not applicable`; the 8 above map when PM1-3b-b and -c port them.
+
+**Corpus.** The copy at the new pin takes #23182's eight fillet cases (seven re-captured, `22151-fillet-wing-cusps-tangent-chain-r2` new); nothing waits.
+
+**Open.** PM1-3b-b, PM1-3b-c, PM1-3b-e (measure #23142's ruling bound and box culling); port row #22494.

@@ -1,7 +1,7 @@
-# pin differs 8
+# pin differs 9
 # pin input 3
 # pin refused 6
-# pin refused-as-truth 17
+# pin refused-as-truth 16
 # pin truth 64
 # scx refused-as-truth 17
 # scx truth 80
@@ -18,7 +18,7 @@ pin-on-cylinder-shell-in-0.18-closed truth=vol scx=truth pin=truth
 boss-on-block-shell-in-1.2-closed truth=vol scx=truth pin=truth
 three-pins-on-block-shell-in-0.5-closed truth=vol scx=truth pin=truth
 pin-on-cut-ball-cap-shell-in-3-closed truth=vol scx=truth pin=truth
-boss-touching-rim-r70-on-r600-shell-in-72-closed truth=refuse scx=refused:WallTooThin pin=refused:OffsetRefused
+boss-touching-rim-r70-on-r600-shell-in-72-closed truth=refuse scx=refused:WallTooThin pin=differs:1.0e0
 cut-ball-cap-moves-out-10 truth=vol scx=truth pin=truth
 cut-ball-cap-moves-out-25-past-the-sphere truth=refuse scx=refused:PastSide pin=refused:OffsetRefused
 cone-side-broken-by-a-hole-shell-in-2-open-bottom truth=vol scx=truth pin=truth built sampled owed=TracedSpan

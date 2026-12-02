@@ -19,11 +19,14 @@
 
 use scx_brep::{Brep, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::above;
 use scx_num::fmath::{atan2, hypot, sin_cos};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::error::{BodyqError, BodyqRefusal};
+use scx_nurbs_surface::Collapse;
+
+use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::ABOVE;
 use crate::reads::face_uv;
 
@@ -51,16 +54,6 @@ pub struct Principal {
     pub d2: Vec3,
 }
 
-/// Whether the partials `su` and `sv` fail to span a tangent plane to a rounding of the
-/// surface's own: one is not finite, or one is shorter than the other by more than `1e-12`
-/// (a sphere's pole, whose `cos(pi / 2)` is not 0, a cone's apex) or they are parallel.
-pub(crate) fn pole(su: Vec3, sv: Vec3) -> bool {
-    let (e, g, f) = (su.dot(su), sv.dot(sv), su.dot(sv));
-    !(e.is_finite() && g.is_finite() && f.is_finite())
-        || e.min(g) <= 1e-24 * e.max(g)
-        || e * g - f * f <= 1e-24 * (e * g)
-}
-
 /// The principal curvatures of `face` where `p` drops on its surface (the surface's natural
 /// domain, untrimmed: the foot need not lie in the face, and its `uv` is reported).
 ///
@@ -74,8 +67,10 @@ pub(crate) fn pole(su: Vec3, sv: Vec3) -> bool {
 /// Refused for a face the body does not have, a point that is not finite, a face with
 /// material on both sides ([`NoMaterialSide`](BodyqRefusal::NoMaterialSide)) and a foot where
 /// the surface has no normal or its partials are parallel ([`Singular`](BodyqRefusal::Singular):
-/// a pole, an apex). Exhausted or cancelled by `budget` and `stop`; Unsupported for a NURBS
-/// surface whose inversion is pending.
+/// a pole or an apex within the body's resolution, as `Surface::collapse` decides it).
+/// Exhausted or cancelled by `budget` and `stop`; Unsupported for a NURBS surface whose
+/// inversion is pending; [`Defect::Surface`](crate::BodyqDefect::Surface) when the pole test
+/// refuses the foot.
 pub fn principal_curvatures(
     body: &Brep,
     face: FaceId,
@@ -104,7 +99,14 @@ pub fn principal_curvatures(
     let (suu, suv, svv) = (at(2, 0)?, at(1, 1)?, at(0, 2)?);
     let (e, g, ff) = (su.dot(su), sv.dot(sv), su.dot(sv));
     let det = e * g - ff * ff;
-    if pole(su, sv) || det <= 1e-24 * (e * g) {
+    // a pole within the resolution (certified on a NURBS net, closed form on the
+    // analytic kinds), or partials parallel to their rounding
+    let zone = body.resolution().zone().mm();
+    let collapsed = f
+        .surface()
+        .collapse(foot.uv, zone)
+        .map_err(|_| BodyqError::Defect(BodyqDefect::Surface { face }))?;
+    if collapsed != Collapse::Neither || !above(det, 1e-24 * (e * g)) {
         return Err(singular);
     }
     let n = su.cross(sv).normalized().ok_or(singular)?.as_vec() * sign;

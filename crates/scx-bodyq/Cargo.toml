@@ -13,6 +13,8 @@ scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-num = { path = "../scx-num" }
+# `Collapse`, the answer of `Surface::collapse` (the pole test, research 88 PT64b).
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 # The region Boolean that overlays two flush faces (research 74 §6, 01 layers).
 scx-planar = { path = "../scx-planar" }
 scx-ssi = { path = "../scx-ssi" }
@@ -21,7 +23,6 @@ scx-surface = { path = "../scx-surface" }
 scx-teeth = { path = "../scx-teeth" }
 
 [dev-dependencies]
-scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]
