@@ -433,16 +433,22 @@ fn closed_shell_of_a_plate_with_a_pad_as_wide_as_two_walls() {
     truth(&shelled(&pad, 1.0), 9000.0 + 36.0 - core - 4.0, 1e-9);
 }
 
-/// A hemispherical dome on a thick plate: a wall as thick as the dome's radius is refused with its
-/// room, a thinner one by name as a change of topology.
+/// A hemispherical dome on a thick plate: a wall as thick as the dome's radius leaves it solid
+/// over the plate's cavity (research 80 `PM1-3ac as built`, the pin's #23036); a thinner one is
+/// refused by name as a change of topology.
 #[test]
-fn closed_shell_of_a_plate_with_a_dome_is_refused_by_name() {
+fn closed_shell_of_a_plate_with_a_dome_keeps_it_solid_at_its_radius() {
     let plate = blk([-15.0, -15.0, 0.0], [30.0, 30.0, 14.0]);
     let ball = scx_make::sphere(&at([0.0, 0.0, 14.0]), mm(5.0), &doc())
         .unwrap()
         .body;
     let body = union(&plate, &ball);
-    refused(&shelled(&body, 5.0), "WallTooThin");
+    let dome = 2.0 / 3.0 * PI * 125.0;
+    truth(
+        &shelled(&body, 5.0),
+        12_600.0 + dome - 20.0 * 20.0 * 4.0,
+        1e-9,
+    );
     refused(&shelled(&body, 4.9), "TopologyChanges");
     refused(&shelled(&body, 4.0), "TopologyChanges");
 }
