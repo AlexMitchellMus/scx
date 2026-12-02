@@ -360,7 +360,7 @@ fn set_back(body: &Brep, edges: &[EdgeId], v: VertexId, d: f64) -> Vec<SetBack> 
 fn law(radii: &[f64], from: VertexId) -> Result<Size, Out> {
     let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
     EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &values, from)
-        .map(Size::Law)
+        .map(Size::law)
         .map_err(|w| Out::Refused(format!("law {w}")))
 }
 

@@ -687,7 +687,7 @@ impl At<'_> {
         let ask = asks
             .get(planned.ask())
             .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
-        let (crate::Size::Radius(r), Section::Circle) = (ask.size, ask.section) else {
+        let (Some(r), Section::Circle) = (ask.size.radius(), ask.section) else {
             return Ok(Err(RollWhy::Section));
         };
         let rr = r.mm();
@@ -1040,7 +1040,7 @@ impl At<'_> {
         let ask = asks
             .get(planned.ask())
             .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
-        let (crate::Size::Radius(r), Section::Circle) = (ask.size, ask.section) else {
+        let (Some(r), Section::Circle) = (ask.size.radius(), ask.section) else {
             return Ok(Err(RollWhy::Section));
         };
         let rr = r.mm();

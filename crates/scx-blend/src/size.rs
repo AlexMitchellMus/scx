@@ -52,6 +52,7 @@
 
 use core::f64::consts::PI;
 use core::fmt;
+use std::sync::Arc;
 
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_num::error::ErrorKind;
@@ -60,12 +61,11 @@ use scx_num::units::Length;
 use scx_surface::blend::{LAW_VALUES, Law, LawError, LawRound, Measure, Section, Size as DefSize};
 
 /// The size an ask names (module docs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// A law is shared (`Arc`), so a constant size carries no law storage and cloning a size
+/// never copies the pieces.
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "a law's pieces are held inline so a size stays Copy; crate code takes it by reference"
-)]
 pub enum Size {
     /// A ball of this radius: the round's size, or with [`Section::Chord`] the chord across
     /// the ball's feet.
@@ -76,7 +76,7 @@ pub enum Size {
     /// A chamfer's distances back from the edge (a [`Section::Chord`] only).
     Chamfer(Chamfer),
     /// A radius or chord width varying along the edge (module docs).
-    Law(EdgeLaw),
+    Law(Arc<EdgeLaw>),
 }
 
 /// The most pieces an [`EdgeLaw`] holds: a B-spline law of up to this many polynomial
@@ -469,9 +469,9 @@ impl Size {
     /// The largest length the size names: the scale the edge reads (smooth or sharp, the
     /// knife-edge rule) are judged at.
     #[must_use]
-    pub fn scale(self) -> Length {
-        match self {
-            Self::Law(law) => Length::from_mm(law.largest()),
+    pub fn scale(&self) -> Length {
+        match *self {
+            Self::Law(ref law) => Length::from_mm(law.largest()),
             Self::Radius(l) | Self::ChordWidth(l) | Self::Chamfer(Chamfer::Equal(l)) => l,
             Self::Chamfer(Chamfer::Distances { first, second, .. }) => {
                 if first.mm() >= second.mm() {
@@ -484,10 +484,16 @@ impl Size {
         }
     }
 
+    /// The size a law makes.
+    #[must_use]
+    pub fn law(law: EdgeLaw) -> Self {
+        Self::Law(Arc::new(law))
+    }
+
     /// The ball's radius where the size is one, else `None`.
     #[must_use]
-    pub const fn radius(self) -> Option<Length> {
-        match self {
+    pub const fn radius(&self) -> Option<Length> {
+        match *self {
             Self::Radius(r) => Some(r),
             _ => None,
         }
@@ -501,7 +507,7 @@ impl Size {
     ///
     /// [`SizeError::NotPositive`] for a setback not finite and above zero,
     /// [`SizeError::NotAlong`] for `along` not one of `faces`.
-    pub fn held(self, edge: EdgeId, faces: [FaceId; 2]) -> Result<Option<[Length; 2]>, SizeError> {
+    pub fn held(&self, edge: EdgeId, faces: [FaceId; 2]) -> Result<Option<[Length; 2]>, SizeError> {
         let positive = |l: Length| {
             if l.mm().is_finite() && l.mm() > 0.0 {
                 Ok(l)
@@ -509,7 +515,7 @@ impl Size {
                 Err(SizeError::NotPositive { size: l })
             }
         };
-        match self {
+        match *self {
             Self::Chamfer(Chamfer::Equal(d)) => {
                 let d = positive(d)?;
                 Ok(Some([d, d]))
@@ -537,7 +543,7 @@ impl Size {
     ///
     /// The [`SizeError`] causes.
     pub fn at_wedge(
-        self,
+        &self,
         edge: EdgeId,
         faces: [FaceId; 2],
         wedge: f64,
@@ -561,7 +567,7 @@ impl Size {
             offsets: [r; 2],
             setbacks: [r / half_tan; 2],
         };
-        let chamfer = match self {
+        let chamfer = match *self {
             Self::Radius(r) => {
                 let r = positive(r)?;
                 return Ok(ball(r, DefSize::Constant(Length::from_mm(r))));

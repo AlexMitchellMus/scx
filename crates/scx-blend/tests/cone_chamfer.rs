@@ -118,7 +118,7 @@ fn closed_run(body: &Brep, e: EdgeId, size: &Size) -> ExactRound {
     let t = trace(
         body,
         &chain,
-        *size,
+        size,
         Section::Chord,
         mm(TOL),
         &mut Budget::new(1_000_000),
@@ -135,7 +135,7 @@ fn closed_run(body: &Brep, e: EdgeId, size: &Size) -> ExactRound {
 fn built(body: &Brep, e: EdgeId, size: &Size) -> Brep {
     let asks = [BlendAsk {
         edges: vec![e],
-        size: *size,
+        size: size.clone(),
         section: Section::Chord,
     }];
     let doc = Document::default();

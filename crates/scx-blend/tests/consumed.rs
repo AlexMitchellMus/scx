@@ -138,7 +138,7 @@ fn rims(body: &Brep, r: f64, zs: &[f64]) -> Vec<EdgeId> {
 fn ask(edges: Vec<EdgeId>, size: &Size, section: Section) -> BlendAsk {
     BlendAsk {
         edges,
-        size: *size,
+        size: size.clone(),
         section,
     }
 }
