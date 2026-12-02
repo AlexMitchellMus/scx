@@ -5831,3 +5831,16 @@ Task: the 1,209 `unmapped` curve rows (45.5k LOC) and the 583 nurbs rows (17.5k 
 5. PT412 (1,564 LOC, 13 fns); PT901 (606 LOC, 7 fns).
 
 **Open.** The curve/curve intersector is the large item, but the pin's callers (Boolean edge/edge, rotational sweep, offset crossing loops) are replaced by stages in scx; a count of corpus cases that reach it decides whether PT410 is staffed. `pin-ledger --check` against 4b559ca428 reports only the older blend row and the rows pi-2 is reconciling.
+
+## PT5b as built (12-02)
+
+Builder PT5, branch `pt5b`, after PT5. Scope: a test where `plan` leaves faces out, and the parabola and hyperbola edge sampler.
+
+**Leaving out, tested.** `tests/plan.rs` `a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest`: a 5 mm disc, 2 mm thick, with a square hole whose corners come within 1 µm of its rim. At a 0.01 mm chord the rim's chords sag across the corners, so `tessellate` refuses with `Crossing`. `plan` leaves out exactly the two disc faces, each named with that `Crossing`, and meshes the rim's side and the four walls (planar 4, curved 1). The two left out have no triangles, bounds or `face_of` entries. At 5e-4 mm, finer than the gap, the same body is meshed whole and closed, identical to `tessellate`'s mesh. No hook was added to the library.
+
+**Parabola and hyperbola edges (`edge.rs` `open_conic`).** Closed form, in pieces: cut at zero and at `±2^k` for a parabola, at every whole `±k` for a hyperbola, so each piece's bounds stay within about 2× (parabola) or `e` (hyperbola) of their least. Each piece is stepped evenly. The chord is held by `M2 s² / 8` with `M2` bounding `C''` across any chord on the piece: a chord's normal `ν` is normal to `C'(τ)` at some `τ` on it. For a parabola, `C'' · ν = 2F / sqrt(1 + τ²)`. For a hyperbola, `C''(t) · ν = a b cosh(t − τ) / |C'(τ)|`. This is the curve-to-chord-line distance, each way, because a segment turning at most a quarter is a graph over its chord. It is much tighter than `|C''|` far out on a hyperbola, where `C''` runs nearly along the chord. The turn per unit `t` (`1/(1+t²)`, `a b / |C'|²`), speed and bluntest radius are closed forms too. They give the quarter-turn cap, the angle where it sags above the floor, and the length bounds. Bounds read through `sinh_cosh` are raised by 4 ε. A hyperbola past `|t| ~ 710` (its points overflow) is refused as `TooFine`. `TessUnsupported::EdgeKind` stays for a curve kind added later: `Curve` is non-exhaustive, and none of today's kinds reaches it.
+
+**Tests (truth).** `edge.rs`:
+- `open_conics_hold_the_chord`: two parabolas and two hyperbolas over three spans each (across the vertex, far out, short), at chords 1e-3, 0.01 and 10. The sampled gap (64 points per segment, distance to the segment) is within the stated bound; the bound is within the chord; no segment turns more than a quarter (closed-form tangents); and the bound is within 5× of the sampled gap where the chord binds.
+- `open_conics_hold_an_angle_and_a_length`: turn ≤ 0.2 under an angle of 0.2, and segments ≤ 0.5 under an edge length of 0.5.
+- `a_hyperbola_past_overflow_is_too_fine`.
