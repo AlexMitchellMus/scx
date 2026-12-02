@@ -175,7 +175,7 @@ tags! {
         VertexGapCap = 13, "vertex_gap_cap";
         ProjectTrim = 14, "project_trim";
         ChannelFill = 15, "channel_fill";
-        TraceContraction = 16, "trace_contraction";
+        TraceContraction = 22, "trace_contraction";
     }
 }
 
