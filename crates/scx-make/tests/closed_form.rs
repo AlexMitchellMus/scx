@@ -47,7 +47,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Region, Segment, join_circle_arcs};
 use scx_surface::Surface;
 use scx_testkit::analytic::Frame as TruthFrame;
 use scx_testkit::bodies::check::{Tolerance, violations};
@@ -1047,4 +1047,42 @@ fn a_turn_just_short_of_whole_stays_open() {
         ),
         "revolve_just_short_of_whole",
     );
+}
+
+/// Pin #18538 (#18537): a profile circle drawn as two half arcs, joined by
+/// [`join_circle_arcs`] as the pin's `join_profile_arcs` joins a profile before its
+/// revolve, revolves into the same one wall as the circle drawn whole, so later rounds see
+/// one face; unjoined, each half keeps its own wall (`revolve` gives one wall per segment).
+/// Truth: the torus of radii 20 and 5 by Pappus, `2 pi^2 R r^2` and `4 pi^2 R r`, either
+/// way.
+#[test]
+fn a_circle_in_two_arcs_revolves_into_the_circles_one_wall() {
+    let (c, r, big) = ([20.0, 0.0], 5.0, 20.0);
+    let halves = vec![
+        arc(c, [25.0, 0.0], [15.0, 0.0], true),
+        arc(c, [15.0, 0.0], [25.0, 0.0], true),
+    ];
+    let whole = revolved(&[vec![circle(c, r)]], &plain(), Turn::Full);
+    let halves: Vec<Segment> = halves.iter().map(segment).collect();
+    let joined = Region::new(join_circle_arcs(&halves, true), vec![], doc().resolution()).unwrap();
+    let joined = revolve(&joined, &plain(), Turn::Full, &doc()).unwrap();
+    let apart = Region::new(halves, vec![], doc().resolution()).unwrap();
+    let apart = revolve(&apart, &plain(), Turn::Full, &doc()).unwrap();
+    let (v, a) = (2.0 * PI * PI * big * r * r, 4.0 * PI * PI * big * r);
+    for (m, name) in [(&whole, "whole"), (&joined, "joined"), (&apart, "apart")] {
+        let got = measure(&m.body, Point3::ORIGIN);
+        assert!(
+            (got.volume - v).abs() < 1e-9 * v,
+            "{name}: {} vs {v}",
+            got.volume
+        );
+        assert!(
+            (got.area - a).abs() < 1e-9 * a,
+            "{name}: {} vs {a}",
+            got.area
+        );
+    }
+    assert_eq!(whole.body.faces().len(), 1);
+    assert_eq!(joined.body.faces().len(), 1);
+    assert_eq!(apart.body.faces().len(), 2);
 }

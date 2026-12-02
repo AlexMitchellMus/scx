@@ -1159,7 +1159,7 @@ fn ring(
         if !is_analytic(s) {
             return Err(DeleteUnsupported::Surface { face: x.face }.into());
         }
-        rails.push(bound_use(body, x)?);
+        rails.push(bound_use(body, &x)?);
     }
     // The spokes: edges off the gap at either cycle's vertex, at most one each.
     let mut spokes: Vec<(EdgeId, Curve, VertexId, usize)> = Vec::new();
