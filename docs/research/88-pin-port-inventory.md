@@ -5844,3 +5844,31 @@ Builder PT5, branch `pt5b`, after PT5. Scope: a test where `plan` leaves faces o
 - `open_conics_hold_the_chord`: two parabolas and two hyperbolas over three spans each (across the vertex, far out, short), at chords 1e-3, 0.01 and 10. The sampled gap (64 points per segment, distance to the segment) is within the stated bound; the bound is within the chord; no segment turns more than a quarter (closed-form tangents); and the bound is within 5× of the sampled gap where the chord binds.
 - `open_conics_hold_an_angle_and_a_length`: turn ≤ 0.2 under an angle of 0.2, and segments ≤ 0.5 under an edge length of 0.5.
 - `a_hyperbola_past_overflow_is_too_fine`.
+
+## PT5c as built (12-02)
+
+Builder PT5, branch `pt5c`, after PT5b. Scope: the pin's `MeshSpec`, `MESH_MIN_ANGLE` (25°, at most 30°) and its Ruppert-style shaping of triangles below that angle.
+
+**One path.** `TessSpec::with_min_angle(radians)` turns shaping on. An angle not above zero, or above `MAX_MESH_MIN_ANGLE`, is refused as `TessRefusal::MinAngle`. There is no second spec type. Shaping runs inside `curved::refine` (module `shape`) after every triangle holds the chord. Each triangle sharper than the angle in space gets a point at its circumcentre in space. The point is carried to the scaled `uv` by the triangle's own affine map. When that lands outside the triangle's circle in `uv`, the circle's centre is used instead, so the point always removes the triangle from the Delaunay triangulation. Without the affine map, the NURBS test face diverged: its `uv` is not isometric near steep rims. With the map alone, points repeated and were refused as duplicates. Exempt triangles: one with a pole corner, one whose sides are all within the zone, and one whose sharpest corner lies between two boundary segments (a boundary corner keeps its angle, as in the pin). A point that crowds a boundary segment (inside its diametral circle) or crosses it asks for that edge to be cut at the segment's middle parameter. The face keeps shaping and gathers every cut it asks for. `face::rounds` then cuts the gathered edges in the wireframe and meshes every face again from a clone. Planar faces are meshed through `refine` with inner points only when shaping is on.
+
+**Ending.** At most 24 shaping rounds per face and 16 rounds of edge cuts per body. A segment no longer than 4 zones is not cut. Faces left sharper are named in `PlanStats::unshaped` with their angle, and their triangles still hold the chord. The chord bound survives a cut because every curve's bound grows with its step.
+
+**Shaping off.** One run on the wire, with no clone. The shaping round and the final check are out of line (`#[cold]`), outside `refine`'s chord loop, so the unshaped loop compiles as before.
+
+**Tests (truth, `tests/shape.rs`).**
+- A 20×1×1.5 box at 25° and 30°, a cylinder (r 5, h 20) and the NURBS bump block, each at two chords: every triangle not exempt holds the angle in space, `unshaped` is empty, and the mesh is closed and outward (T13 oracle) with crack-free polylines. Each bound is within the chord. Sample points are within the bound in closed form (plane, cylinder), or the volume gap is within chord × area (NURBS). `plan` gives the same mesh as `tessellate`.
+- A prism over a 2° wedge: shaping ends, the mesh is closed and within the chord, the faces left short are named with their true sharpest angle, and a second run gives the same mesh. The fold check is off only for the body's own 178° edge.
+- Out-of-range angles are refused, and unshaped specs mesh as before.
+
+**Costs** (instructions:u, core 7, measured locally because both servers were loaded; ee599f83 → pt5c, shaping off).
+
+| binary | before | after | change |
+|---|---|---|---|
+| plan | 2,042,562,357 | 2,041,716,679 | −0.04% |
+| truth | 14,236,751,568 | 14,235,290,868 | −0.01% |
+| curved | 46,112,052,261 | 46,094,789,273 | −0.04% |
+| nurbs | 73,963,705,045 | 73,965,191,250 | +0.002% |
+
+face and wire are within run-to-run noise (about ±0.5% from hash seeds). Difftest `t_mesh` was +0.0003% on the first build. A first build was +0.54% (plan) and +0.66% (truth): `corners` had stopped inlining and the shaping branch sat inside the chord loop. Both are fixed.
+
+**Not built.** The pin's `size_at` field, and an edge length on planes. Shaping on does several meshings per body by design; its cost is not gated.
