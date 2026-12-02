@@ -28,7 +28,7 @@
 1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused - pin=refused plan_trace trace_continues_tangentially (the rail along edge EdgeId(7) rolls on across smooth seam EdgeId(11) where the edge continues tangentially into edge EdgeId(8), which is not asked)
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 unsupported - pin=built geom_tangent_end
 1207-fillet-bar-top-edge-after-boss-arc-round#3 unsupported - pin=built geom_tangent_end
-1207-fillet-bar-top-edge-and-boss-arc-together#3 unsupported - pin=built BL7n: geom_rib_needs_general
+1207-fillet-bar-top-edge-and-boss-arc-together#3 built sampled pin=built owed=RibTrace
 1207-fillet-box-end-edge-into-unblended-round-partial-chain#3 built truth pin=built -
 1207-fillet-box-end-edge-into-unblended-round#3 built truth pin=built -
 1207-fillet-concave-arc-at-boss#3 built sampled pin=built owed=RibTrace

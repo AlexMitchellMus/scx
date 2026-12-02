@@ -1531,6 +1531,16 @@ fn once_routed(
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
+            // a 3x2 mixed corner (row PT11e): one plane face through the unblended edge
+            CornerRoute::ThreeTwo { edges } => {
+                budget.charge(1)?;
+                let solved = crate::mixed::three_two::corner(
+                    body, plan, &mut all, *v, *edges, tolerance, res, budget, cx.stop,
+                )
+                .map_err(solve)?;
+                extra.extend(solved.faces);
+                points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
+            }
             _ => {}
         }
     }
@@ -1653,7 +1663,8 @@ fn refuse_corners(
             return Err(InsertError::TooLarge { edge, fits });
         }
         match route {
-            CornerRoute::Built(_) => {}
+            // a 3x2 mixed corner is built (row PT11e)
+            CornerRoute::Built(_) | CornerRoute::ThreeTwo { .. } => {}
             CornerRoute::ViaSetback { .. }
                 if matches!(
                     c.kind(),
@@ -1764,7 +1775,10 @@ fn refuse_ends(
                     });
                     // a Mixed corner's rails run past their crossing, which ends them
                     // (row BL65): the leave there is the corner's
-                    let mixed = matches!(route(*vertex), Some(CornerRoute::RailsCross { .. }));
+                    let mixed = matches!(
+                        route(*vertex),
+                        Some(CornerRoute::RailsCross { .. } | CornerRoute::ThreeTwo { .. })
+                    );
                     if let Some(&o) = unsettled
                         && !mixed
                     {
@@ -1773,6 +1787,7 @@ fn refuse_ends(
                     match route(*vertex) {
                         Some(
                             CornerRoute::RailsCross { .. }
+                            | CornerRoute::ThreeTwo { .. }
                             | CornerRoute::Built(
                                 CornerEvent::Turn(TurnKind::Mitre)
                                 | CornerEvent::Ball
