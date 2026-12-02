@@ -154,3 +154,146 @@ fn point_and_curve_are_flagged() {
     });
     assert_eq!(nurbs_health(&curve).flaws, vec![Flaw::Curve]);
 }
+
+/// The unit normal of `s` at `uv` from the side `side`.
+fn normal(s: &NurbsSurface<3>, uv: [f64; 2], side: Approach) -> [f64; 3] {
+    let j = s.jet::<1>(uv, [side; 2]).unwrap();
+    let (a, b) = (j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
+    let n = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    [n[0] / l, n[1] / l, n[2] / l]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[test]
+fn flat_corner_is_flagged() {
+    // a biquadratic sheet whose first control row and column leave the corner along x both:
+    // there Su = Sv = (2, 0, 0), parallel and not zero, so the corner has no normal
+    let s = surface(clamped(2, &[]), clamped(2, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (i as f64 + j as f64, j as f64);
+        if (i, j) == (0, 1) {
+            [1.0, 0.0, 0.0]
+        } else {
+            [x, y, 0.0]
+        }
+    });
+    let j = s.jet::<1>([0.0, 0.0], [Approach::Above; 2]).unwrap();
+    assert_eq!(j.get(1, 0).unwrap(), [2.0, 0.0, 0.0]);
+    assert_eq!(j.get(0, 1).unwrap(), [2.0, 0.0, 0.0]);
+    let flaws = nurbs_health(&s).flaws;
+    assert_eq!(
+        flaws.first(),
+        Some(&Flaw::FlatCorner {
+            u_max: false,
+            v_max: false
+        }),
+        "{flaws:?}"
+    );
+}
+
+/// A sheet linear in u over `x` (with heights `z`), one knot doubled at 1/2, and v along y.
+fn bent(x: [f64; 3], y: [f64; 3], z: [f64; 3]) -> NurbsSurface<3> {
+    surface(clamped(1, &[0.5]), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let w = j as f64;
+        [x[i], y[i] + w, z[i]]
+    })
+}
+
+#[test]
+fn crease_across_a_knot_is_flagged_and_herringbone_is_not() {
+    // a sheet folded up by 45 degrees at u = 1/2: the normals of the two halves differ
+    let s = bent([0.0, 1.0, 2.0], [0.0; 3], [0.0, 0.0, 1.0]);
+    let (nb, na) = (
+        normal(&s, [0.5, 0.5], Approach::Below),
+        normal(&s, [0.5, 0.5], Approach::Above),
+    );
+    assert!(dot(nb, na) < 0.75, "{nb:?} {na:?}");
+    assert!(nurbs_health(&s).flaws.contains(&Flaw::Crease {
+        axis: ParamAxis::U,
+        knot: 0.5
+    }));
+    // the iso line turns in the plane at u = 1/2, but the sheet is flat: one normal
+    let flat = bent([0.0, 1.0, 2.0], [0.0, 0.0, 1.0], [0.0; 3]);
+    assert_eq!(
+        normal(&flat, [0.5, 0.5], Approach::Below),
+        normal(&flat, [0.5, 0.5], Approach::Above)
+    );
+    let flaws = nurbs_health(&flat).flaws;
+    assert!(
+        !flaws.iter().any(|f| matches!(f, Flaw::Crease { .. })),
+        "{flaws:?}"
+    );
+    // and a straight sheet whose speed alone changes at the knot is smooth
+    let straight = bent([0.0, 1.0, 3.0], [0.0; 3], [0.0; 3]);
+    assert!(nurbs_health(&straight).is_healthy());
+}
+
+#[test]
+fn nearly_singular_side_is_flagged_and_a_pole_is_not() {
+    // the side u = 0 is 1e-6 long: within the approximation tolerance (half the default
+    // zone, 5e-6) of a point, yet far from a pole
+    let side = |gap: f64| {
+        surface(clamped(2, &[]), clamped(2, &[]), move |i, j| {
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (i as f64, j as f64);
+            [x, y * if i == 0 { gap } else { 1.0 }, 0.0]
+        })
+    };
+    let near = side(0.5e-6);
+    let a = near.point([0.0, 0.0], [Approach::Above; 2]).unwrap();
+    let b = near.point([0.0, 1.0], [Approach::Above; 2]).unwrap();
+    assert!((b[1] - a[1] - 1e-6).abs() < 1e-18);
+    assert!(nurbs_health(&near).flaws.contains(&Flaw::NearlySingular {
+        axis: ParamAxis::U,
+        at_max: false
+    }));
+    let pole = nurbs_health(&side(0.0)).flaws;
+    assert!(
+        !pole
+            .iter()
+            .any(|f| matches!(f, Flaw::NearlySingular { .. })),
+        "{pole:?}"
+    );
+}
+
+#[test]
+fn open_sides_that_overlap_are_flagged() {
+    // a square tube, linear in u around its four walls, whose last wall comes back to the
+    // first edge raised by 1/2: u is open (the ends are 1/2 apart) yet the sides u = 0 and
+    // u = 1 share z in [1/2, 1] on the line x = y = 0
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+    let s = surface(clamped(1, &[0.25, 0.5, 0.75]), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let z = j as f64 + if i == 4 { 0.5 } else { 0.0 };
+        [corners[i][0], corners[i][1], z]
+    });
+    let p0 = s.point([0.0, 1.0], [Approach::Above; 2]).unwrap();
+    let p1 = s.point([1.0, 0.5], [Approach::Below; 2]).unwrap();
+    assert_eq!(p0, [0.0, 0.0, 1.0]);
+    assert_eq!(p1, [0.0, 0.0, 1.0]);
+    assert!(
+        nurbs_health(&s)
+            .flaws
+            .contains(&Flaw::SidesOverlap { axis: ParamAxis::U })
+    );
+    // the same tube closing with no rise is closed, and two sides apart are no overlap
+    let shut = surface(clamped(1, &[0.25, 0.5, 0.75]), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let z = j as f64;
+        [corners[i][0], corners[i][1], z]
+    });
+    let flaws = nurbs_health(&shut).flaws;
+    assert!(
+        !flaws.iter().any(|f| matches!(f, Flaw::SidesOverlap { .. })),
+        "{flaws:?}"
+    );
+}

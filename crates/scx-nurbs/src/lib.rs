@@ -46,6 +46,7 @@ mod extend;
 pub mod fit;
 mod knots;
 mod point;
+pub mod proportion;
 mod removal;
 mod reverse;
 pub mod span_tree;

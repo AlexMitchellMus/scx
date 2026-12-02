@@ -116,7 +116,9 @@ pub use fill::{
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
-pub use mixed::{MixedEdges, MixedError, MixedPoint, MixedVertices, mixed_edges, mixed_vertices};
+pub use mixed::{
+    MixedEdges, MixedError, MixedPoint, MixedStep, MixedVertices, mixed_edges, mixed_vertices,
+};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
