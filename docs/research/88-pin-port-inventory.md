@@ -4974,6 +4974,48 @@ and fill, keeping G1; then accept the leave past the corner (the probe above) fo
 **Checks.** fmt, clippy `-p scx-blend --all-targets -D warnings`, nextest `-p scx-blend`, difftest `t_fillets`
 and `blend_replay_progress` (unchanged counts).
 
+## PT67g'd findings (stopped for a decision)
+
+**Correction to PT67g'c above.** The pin's concave N x N corner does not use `calc_nx2_vert_fillet_x_fillet`.
+That function serves the Nx2 FilletXFillet vertices (NP1's 851 mitre turn). The concave N x N topology
+(`fillet_corner/topology/concave_nxn.rs`) has RailXRail vertices fa and fb, Mate vertices ta and tb,
+CrossSection edges on B, K and A, and a RailRailInterpolation edge on T. So there is nothing to share with
+NP1's `exact_side_turn` / `corner::cylinder_cut`.
+
+**What already matches the pin.**
+- The A and B sides: cross sections, the same as ours.
+- The T side: `interpolate_endpts_and_tangents` gives a parabola when the tangent lengths differ and a circular
+  arc only when they are equal. At every box_diff_cyl corner they differ (for example 1.0215 against 1.0 at
+  r1.0), so the pin's T side is our parabola. Checked with an arc-weight experiment: no volume change.
+
+**What differs.**
+- The K side. The pin cuts its B-spline round with a plane, or uses a straight uv line (`create_uv_curve_on_face`,
+  `fillet_geom/p4.rs`). Ours is a uv cubic with G1-compatible end slopes.
+- The fill. The pin uses `corner_blend_4`: a bicubic Coons with Hermite cross tangents and mean twist, then
+  `make_coons_patch_tangent_to_sides` (WR-547) and `face_sided_or_bar` (WR-613). That patch is tangent only at
+  stations, so its G1 is approximate. None of it is ported.
+
+**Experiment.** The K side was made a straight uv line on our round, the twist check was relaxed, and the leave
+probe was on (box_diff_cyl, relative volume against the pin):
+
+| row | main | straight K side |
+|---|---|---|
+| r0.1 | 5.6e-8 | 5.2e-8 |
+| r0.25 | 1.21e-6 | 1.03e-6 |
+| r0.5 | 1.70e-5 | 1.26e-5 |
+| r1.0 (probe) | 6.6e-4 | 2.4e-4 |
+
+The K side accounts for about 60% of the r1.0 miss. The rest is the fill, and r1.0 is still beyond the 1e-4
+tolerance.
+
+**Why this needs a decision.** With a straight K side, the patch cannot be exactly G1 to both K and B. A patch
+that is C2 at fb needs II_K(dK, dB) = II_B(dK, dB). Our `slope()` chooses dK to make that hold, and a straight
+side breaks it: the twists then disagree (`TwistsIncompatible`). Exact G1 with the pin's K side would need a
+singular-twist (Gregory) patch, which is not NURBS. The pin's own fill is approximate G1, so porting it means
+a Sampled patch with an Owed tag. The choices:
+1. port the pin's K side and fill as an approximate-G1 Sampled patch, with an Owed tag;
+2. keep exact G1 and leave r1.0 refused;
+3. a non-NURBS exact patch.
 ## PT15e as built (12-02)
 
 Builder PT15e, branch `pt15e`. Scope: the pin's roll along a whole chain, for PT15d's chained `Off` pair (4365 and 4369, `BL16 blend_unrolled Chain`).
