@@ -2259,9 +2259,6 @@ fn collapse(
         return Err(DeleteUnsupported::Junction { vertex: j }.into());
     }
     let corners = work.work_box(&BTreeSet::new())?;
-    let point = |v: VertexId| -> Result<Point3, LocalError> {
-        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
-    };
     let refuse = || -> LocalError {
         DeleteRefusal::GapDoesNotClose {
             faces: faces.to_vec(),
@@ -2270,14 +2267,6 @@ fn collapse(
         .into()
     };
     let prior = placed(plan);
-    let junctions: Vec<VertexId> = runs.iter().map(|r| r.junction).collect();
-    let mut centroid = Point3::new(0.0, 0.0, 0.0);
-    for &j in &junctions {
-        let p = point(j)?;
-        centroid = Point3::new(centroid.x + p.x, centroid.y + p.y, centroid.z + p.z);
-    }
-    let w = 1.0 / junctions.len() as f64;
-    let centroid = Point3::new(centroid.x * w, centroid.y * w, centroid.z * w);
 
     // The candidates: one point for three runs, each opposite pair for four.
     let mut found: Vec<Candidate> = Vec::new();
@@ -2289,7 +2278,7 @@ fn collapse(
         }
     } else {
         for t in 0..2 {
-            if let Some(cand) = meet_edge(work, &runs, &spokes, &corners, t, centroid, &prior)? {
+            if let Some(cand) = meet_edge(work, &runs, &spokes, &corners, t, &prior)? {
                 found.push(cand);
             }
         }
@@ -3458,7 +3447,6 @@ fn meet_edge(
     spokes: &[(EdgeId, Curve)],
     corners: &[Point3; 8],
     t: usize,
-    centroid: Point3,
     prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Candidate>, LocalError> {
     let body = work.body;
@@ -3523,7 +3511,12 @@ fn meet_edge(
     if pc.contact == Contact::Tangent {
         return Err(DeleteUnsupported::TangentMeet { edge: gap_edge }.into());
     }
-    let Some((curve, ivl)) = arc(&pc.curve, pb, pa, centroid)? else {
+    // The new edge stands for run t, so it is the arc on the deleted strip's side: the one
+    // whose middle is nearest the middle of run t's gap edge. The junctions' centroid is not
+    // that side when the strip turns more than half way round (a round of three quarters of a
+    // post's rim, the pin's #17650): its ends' centroid lies off the short arc's middle.
+    let near = edge_middle(body, gap_edge)?;
+    let Some((curve, ivl)) = arc(&pc.curve, pb, pa, near)? else {
         return Ok(None);
     };
     let mut survivor = BTreeMap::new();
@@ -3578,6 +3571,15 @@ fn extend(
         }
     }
     Ok(Some(out))
+}
+
+/// The middle of edge `e`'s curve.
+fn edge_middle(body: &Brep, e: EdgeId) -> Result<Point3, LocalError> {
+    let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+    match &edge.geometry().shape {
+        EdgeShape::Curve { curve, interval } => Ok(curve.point(interval.mid())),
+        EdgeShape::Collapsed => Err(LocalDefect::Boundary.into()),
+    }
 }
 
 /// The arc of `c` from `from` to `to` (either sense of `c`) whose middle is nearest `near`.

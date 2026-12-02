@@ -71,6 +71,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_surface::{Definition, Surface};
 
 use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
@@ -315,23 +316,28 @@ enum Rim {
 type Rims = BTreeMap<FaceId, Rim>;
 
 /// Which open faces the direct writer takes, and how; `None` when the shell is the Boolean
-/// ([`by_boolean`]). It takes them when no two share an edge, the offset kept the body's faces,
-/// and each lies on the same surface as its offset's face with both plain (one loop, no seam
-/// or pole: [`Rim::Hole`]), or both caps of one seam and pole, the inner inside the outer
-/// ([`Rim::Band`], research 74 §94, `CO14b`).
+/// ([`by_boolean`]). It takes them when no two share an edge, the offset kept the body's faces
+/// (or carried its rounds), and each lies on the same surface as its offset's face with both
+/// plain (one loop, no seam or pole: [`Rim::Hole`]), or both caps of one seam and pole, the
+/// inner inside the outer ([`Rim::Band`], research 74 §94, `CO14b`).
 fn direct(
     body: &Brep,
     other: &Done<Offset>,
     opened: &BTreeSet<FaceId>,
     inward: bool,
 ) -> Option<Rims> {
-    let kept = |f: FaceId| {
-        let ch = &other.changes.faces;
-        ch.split_of(f).is_none() && ch.removed.binary_search(&f).is_err()
+    let ch = &other.changes.faces;
+    let kept = |f: FaceId| ch.split_of(f).is_none() && ch.removed.binary_search(&f).is_err();
+    // A round the offset carried (taken off, the rest moved, made again: `blends`) is gone
+    // from the offset by its id and its new face is copied in like any other.
+    let carried = |f: &scx_brep::Face<'_>| {
+        ch.split_of(f.id()).is_none()
+            && matches!(f.surface(), Surface::Procedural(p)
+                if matches!(p.definition(), Definition::Blend(_)))
     };
-    // The writer copies the offset in by the body's ids: every face kept (a body of planes
-    // offset by winding number is built afresh).
-    if !body.faces().all(|f| kept(f.id())) {
+    // The writer copies the offset in by the body's ids: every face kept or carried (a body
+    // of planes offset by winding number is built afresh).
+    if !body.faces().all(|f| kept(f.id()) || carried(&f)) {
         return None;
     }
     let other = &other.body;
