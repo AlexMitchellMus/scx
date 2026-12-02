@@ -9,12 +9,16 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
 scx-check = { path = "../scx-check" }
+# Fairing edits faces through scx-local's control-net edit (PT31).
+scx-local = { path = "../scx-local" }
 scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 scx-mesh = { path = "../scx-mesh" }

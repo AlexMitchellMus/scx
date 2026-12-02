@@ -250,6 +250,13 @@ pub enum Owed {
     /// straight side lies on its face's surface over its whole length (a ruling, or a
     /// plane's own line), and that the polygon's corners lie on the cap plane.
     VertexGapCap,
+    /// A projected curve's pieces on a face (row `IN4`, the pin's
+    /// `topology::face::create_curves_by_trimming` under `project_curve_onto_brep`): the
+    /// image on the face's surface is exact, and where it enters and leaves the face is found
+    /// by classifying points of it against the face's loops at sample steps and bisecting each
+    /// change of side to the coincidence. Owed: a bound that no run of the image shorter than
+    /// a step enters or leaves the face between two samples on the same side.
+    ProjectTrim,
     /// A channel fill whose concave face is sized by the pin's closed-form arc clearance
     /// (row `PT34`, `prism::fill::arc_clearance`): each side of the section is grown towards
     /// the arcs by twice the near-miss tolerance and the first touch of the pencil of arcs
@@ -264,13 +271,6 @@ pub enum Owed {
     /// undecided. Owed: a decision of the walls' contact at the apex and along the tangent
     /// generators (that they meet there and nowhere else).
     ApexCrossing,
-    /// A curve projected onto a face and cut to it by sampling (row `PT41`, the pin's
-    /// `project_curves`, SMLib's parallel projection onto one record face): the image is the closed
-    /// form of `scx_surface::project_curve` (a plane's affine image, a cylinder's or cone's rulings), but
-    /// where it enters and leaves the face is found by bisecting the face's inside test between samples
-    /// of the image, so an excursion shorter than a sample step is missed. Owed: the image's crossings
-    /// with the face's boundary pcurves, proved (curve against curve), and the pieces between them.
-    ProjectionTrim,
 }
 
 impl Owed {
@@ -290,9 +290,9 @@ impl Owed {
         Self::MatchSeam,
         Self::MixedCorner,
         Self::VertexGapCap,
+        Self::ProjectTrim,
         Self::ChannelFill,
         Self::ApexCrossing,
-        Self::ProjectionTrim,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -313,9 +313,9 @@ impl Owed {
             Self::MatchSeam => "MatchSeam",
             Self::MixedCorner => "MixedCorner",
             Self::VertexGapCap => "VertexGapCap",
+            Self::ProjectTrim => "ProjectTrim",
             Self::ChannelFill => "ChannelFill",
             Self::ApexCrossing => "ApexCrossing",
-            Self::ProjectionTrim => "ProjectionTrim",
         }
     }
 
@@ -342,9 +342,9 @@ impl Owed {
             Self::MatchSeam => "nurbs::srf_match::match_boundary",
             Self::MixedCorner => "blend::blend_corner::mixed",
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
+            Self::ProjectTrim => "topology::face::create_curves_by_trimming",
             Self::ChannelFill => "prism::fill::arc_clearance",
             Self::ApexCrossing => "loft::to_point (Brep::loft_to_point)",
-            Self::ProjectionTrim => "prism::project_curves (SmBrep::CreateParallelProjectionCurves)",
         }
     }
 }
@@ -435,6 +435,7 @@ mod tests {
                     "intersect::",
                     "nurbs::",
                     "offset::",
+                    "topology::",
                     "prism::"
                 ]
                 .iter()

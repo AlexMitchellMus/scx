@@ -4,6 +4,7 @@
 //! of a cylinder are at the radius.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use scx_bodyq::OnFace;
 use scx_brep::Document;
 use scx_curve::Curve;
 use scx_features::{ProjectCause, project_onto_face};
@@ -28,8 +29,8 @@ fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     .unwrap()
 }
 
-fn length(p: &scx_features::OnFace) -> f64 {
-    let (a, b) = (p.interval.min(), p.interval.max());
+fn length(p: &OnFace) -> f64 {
+    let (a, b) = (p.extent.min(), p.extent.max());
     match &p.curve {
         Curve::Line(l) => l.point(b).distance(l.point(a)),
         Curve::Circle(c) => c.radius().mm() * (b - a),
@@ -59,7 +60,6 @@ fn a_line_over_the_top_is_cut_where_the_face_ends() {
         &sketch,
         &segs,
         Vec3::new(0.0, 0.0, -1.0),
-        doc().resolution(),
     )
     .unwrap();
     assert_eq!(r.pieces.len(), 1);
@@ -68,13 +68,13 @@ fn a_line_over_the_top_is_cut_where_the_face_ends() {
         "{}",
         length(&r.pieces[0])
     );
-    assert_eq!(r.basis.and_then(|b| b.owed()), Some(Owed::ProjectionTrim));
+    assert_eq!(r.pieces[0].basis.owed(), Some(Owed::ProjectTrim));
     let Curve::Line(l) = &r.pieces[0].curve else {
         panic!("a line")
     };
     let (p, q) = (
-        l.point(r.pieces[0].interval.min()),
-        l.point(r.pieces[0].interval.max()),
+        l.point(r.pieces[0].extent.min()),
+        l.point(r.pieces[0].extent.max()),
     );
     assert!((p.z - 10.0).abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9);
     assert!(
@@ -92,23 +92,21 @@ fn a_line_that_misses_the_face_is_empty_and_the_rest_are_named() {
     )];
     let down = Vec3::new(0.0, 0.0, -1.0);
     let at = Point3::new(5.0, 5.0, 10.0);
-    let r = doc().resolution();
     assert_eq!(
-        project_onto_face(&cube(), at, &sketch, &off, down, r).unwrap_err(),
+        project_onto_face(&cube(), at, &sketch, &off, down).unwrap_err(),
         ProjectCause::Empty
     );
     let on = [Segment::line(Point2::new(1.0, 5.0), Point2::new(2.0, 5.0))];
     assert_eq!(
-        project_onto_face(&cube(), at, &sketch, &on, Vec3::new(0.0, 0.0, 0.0), r).unwrap_err(),
+        project_onto_face(&cube(), at, &sketch, &on, Vec3::new(0.0, 0.0, 0.0)).unwrap_err(),
         ProjectCause::Input
     );
     assert_eq!(
-        project_onto_face(&cube(), at, &sketch, &[], down, r).unwrap_err(),
+        project_onto_face(&cube(), at, &sketch, &[], down).unwrap_err(),
         ProjectCause::Input
     );
     assert_eq!(
-        project_onto_face(&cube(), Point3::new(50.0, 5.0, 10.0), &sketch, &on, down, r)
-            .unwrap_err(),
+        project_onto_face(&cube(), Point3::new(50.0, 5.0, 10.0), &sketch, &on, down).unwrap_err(),
         ProjectCause::NoFace
     );
     let ell = [Segment::ellipse(
@@ -119,7 +117,7 @@ fn a_line_that_misses_the_face_is_empty_and_the_rest_are_named() {
         Sense::Forward,
     )];
     assert_eq!(
-        project_onto_face(&cube(), at, &sketch, &ell, down, r).unwrap_err(),
+        project_onto_face(&cube(), at, &sketch, &ell, down).unwrap_err(),
         ProjectCause::Segment
     );
 }
@@ -139,7 +137,6 @@ fn a_circle_projected_along_the_normal_is_itself() {
         &sketch,
         &segs,
         Vec3::new(0.0, 0.0, -1.0),
-        doc().resolution(),
     )
     .unwrap();
     let total: f64 = r.pieces.iter().map(length).sum();
@@ -155,7 +152,6 @@ fn a_circle_projected_along_the_normal_is_itself() {
         &sketch,
         &segs,
         Vec3::new(0.0, 0.0, -1.0),
-        doc().resolution(),
     )
     .unwrap();
     // The chord x = 10 cuts the circle at an angle t with cos t = 1/3: the arc inside is 2 pi - 2 acos(1/3)... of radius 3.
@@ -185,7 +181,6 @@ fn a_line_parallel_to_a_cylinder_s_axis_lands_on_its_rulings() {
         &sketch,
         &segs,
         Vec3::new(-1.0, 0.0, 0.0),
-        doc().resolution(),
     )
     .unwrap();
     for p in &r.pieces {
@@ -193,7 +188,7 @@ fn a_line_parallel_to_a_cylinder_s_axis_lands_on_its_rulings() {
         let Curve::Line(l) = &p.curve else {
             panic!("a line")
         };
-        for t in [p.interval.min(), p.interval.max()] {
+        for t in [p.extent.min(), p.extent.max()] {
             let q = l.point(t);
             assert!(
                 ((q.x * q.x + q.y * q.y).sqrt() - 3.0).abs() < 1e-9

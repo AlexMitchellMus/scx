@@ -1323,6 +1323,92 @@ modules and one `Feature` variant (the tag table). New code costs, from the test
 6. The lip with an arc meeting another edge at a corner, an ellipse or a spline rim edge: refused by name as in the pin; a rim with more than two loops or an inner loop of several faces is `NotARim`.
 7. An axis out of the profile's plane in `sweep_helix` (a profile across the helix).
 
+## PT31 as built (12-02)
+
+**Landed.** Fairing of curves, nets and faces.
+
+- `scx_nurbs_surface::fair` (new): the thin-plate energy `∫∫ ‖S_uu‖² + 2‖S_uv‖² + ‖S_vv‖²`
+  (curves `∫ ‖C''‖²`) as `PᵀGP`, `G` a tensor product of banded Gram matrices integrated
+  exactly per span by Gauss-Legendre. The fairing takes a Newton step on the free points
+  (banded Cholesky, factorised once). The step is scaled by `strength`, clamped to the
+  tolerance ball and halved until the energy does not rise, as the pin's loop does. The
+  boundary row is held (`Hold::Boundary`), or the boundary row and the row next to it
+  (`Hold::Tangent`). Typed `FairError` (`kind`, `name`, Display, `source`) replaces the
+  pin's string refusals. `FairOptions::new` validates its inputs, so there is no failing
+  default and no setter.
+- `scx_features::fair::fair_faces` (new, `Feature::Fair`, code 9): for each picked face,
+  `scx_local::face_net`, then `fair_surface`, then `scx_local::move_face_cvs` with the
+  inner points that moved. The faces' edits are chained with `Changes::then` and the body
+  is proved at `exit_since`. A face whose every point is held gets an unmoved report at
+  its energy, as the pin's `held_face` does. The reports are combined by the pin's rules.
+
+**Pin fn → scx fn map** (logic level):
+
+| pin | scx | how |
+|---|---|---|
+| `fair_curve`, `fair_bspline_curve`, `fair_nurbs_curve` | `fair::fair_points`, `fair::fair_curve` | whole; the three are one path over the points (weights kept), duplicates collapsed |
+| `fair_net`, `fair_bspline_surface`, `fair_nurbs_surface`, `fair_surface` | `fair::fair_net`, `fair::fair_surface` | whole; one path, duplicates collapsed |
+| `Gram`, `Net::energy_gradient`, `Net::system`, `Interior`, `Band`, `free_span` | private `Gram`, `Problem`, `Free`, `Band`; public `fair::fairness_energy`, `fair::bending_energy` | whole |
+| `record_net`, `positions`, `reweighted`, `degree_of` | replaced by `NurbsSurface`/`NurbsCurve` accessors and `with_points` | replaced by |
+| `held_face` | `FairError::AllHeld` + `fairness_energy` in `fair_faces` | replaced by a typed refusal handled at the caller |
+| `fair_faces` | `scx_features::fair::fair_faces` | partial: whole NURBS boxes only (below) |
+| `patch_edges_with`, `patch_edges_report`, `general_fill`, `matched_patch`, `picked_loop`, `nearest_edge` | none | PT32 Open |
+
+**Decisions.**
+
+1. *No Owed is carried.*
+   - For: the result is a valid spline by construction. Movement is bounded by the
+     tolerance ball, a proved bound under the convex hull. The energy is the method's own
+     objective and is checked exactly (the trace never rises). The edges are held bit for bit.
+   - Against: "fair" has no outside truth to certify against beyond the energy.
+2. *Trimmed faces, and faces with holes, are refused* (`FairCause::Net` with
+   `NetUnsupported`).
+   - For: the held border is the net's border, and that is the face's boundary only on an
+     untrimmed face. The pin swaps the surface under fixed edges, so on a trimmed face the
+     faired surface leaves its edges. That would be a wrong body, which porting policy
+     allows us to depart from.
+   - Against: the pin fairs trimmed faces. Open: fair them with the trim's pcurves held,
+     or re-fit the edges.
+
+**Tests (truth).**
+
+- scx-nurbs-surface (11 tests):
+  - the energy matches an independent Simpson integral (1e-9 relative)
+  - an affine net has zero energy and does not move
+  - the trace never rises; the held layers stay bit for bit; movement stays within the
+    tolerance
+  - one full step reaches the minimum
+  - a curve keeps its ends and its weights
+  - `fair_net` equals `fair_surface`
+  - typed refusals
+- scx-features (2 tests), on a block whose top is a bumpy 7x7 bicubic:
+  - the energy goes down and is the body surface's own (`fairness_energy` before and after)
+  - the edges and other faces are unchanged
+  - the volume equals the faired net's closed form `100 Σ z_ij a_i a_j` within 1e-9
+  - a duplicate pick changes nothing
+  - refusals by name
+
+**Costs.** No existing path changed: the work is two new modules, one new `Feature`
+variant, and new dependencies of scx-features (scx-local, scx-nurbs-surface). Before/after
+counts are not applicable. The existing test `feature_tags_agree_both_ways` now counts 10
+tags, up from 9, for the new variant. One fairing step costs one banded factorisation, O(n·b²) for n
+free points and band b, then O(n·b) per back-substitution and energy evaluation.
+
+**Open.**
+
+- PT32 (hole fill at body level) is not built. The plan:
+  - Add a selected-loop public entry in scx-repair beside `patch_holes`. It would share
+    `loops`/`chain`/`join_in`, and take each side's neighbour as a
+    `scx_make::patch::Neighbour` (Plane or Cylinder read from the face across the edge).
+    G1 would go through `n_sided_tangent` and G2 through `n_sided_curvature` (a
+    `CurvatureJump` bound, or Sampled where it is `Unbounded`).
+  - Add `scx_features::fill::patch_edges` over it, with the pin's pick validation
+    (`picked_loop` reach `size·0.05 + 1e-6`, `nearest_edge`, caps).
+  - Truth test: the G1 angle across a cylinder cap's rim.
+  - Changing that existing shared path needs before/after counts.
+  - The pin's pass-through points, crown and G3/G4 `fill_iso` orders follow.
+- `fair_faces` on trimmed faces (decision 2).
+
 ## PT41 as built (12-02)
 
 Builder PT41, branch `pt41`, after the first half (88 PT27 as built). The Open items of that section, in the
@@ -1344,14 +1430,12 @@ pin's `sweep_point_path_with` goes to SMLib): `PointPath::path` of a spline is `
 - Tests: a rational quarter circle (length pi r / 2, midpoint by length at 45 degrees, polyline on the circle), cubic of collinear steps, Catmull-Rom through its fit points with one tangent direction at each, mirrored end tangent, closed wrap, a spline piece's spans and reversal, the ellipse's perimeter 15.865439589290598 for semi-axes 3 and 2 (1e-10), a two-span quadratic B-spline's knot and span middles, a can's edge lengths.
 
 **2. `project_onto_face`** (`scx_features::project`). The pin hands each sketch curve to SMLib's parallel projection on one record face.
-scx's closed forms are `scx_surface::project_curve` (a plane's affine image; a line's rulings on a cylinder or cone); what the face adds is the cut,
-done here by sampling the image's inside test (256 samples a piece) and bisecting each change to the extent's 2^-60, so the result
-is the image curve on the interval that lies on the face. That is **Sampled, new Owed `ProjectionTrim`, record tag 17** (16 is `ApexCrossing`; 15
-is the highest on main at branch time; clash check at merge): owed the image's crossings with the face's boundary pcurves, proved. A pair with
-no closed form (a circle on a cylinder, anything on a sphere or NURBS face) is `ProjectError::NeedsFitter`, named: the pin's answer is a fitted
-B-spline and scx's fitter is a later step (Open 1).
-- pin `point_path::project_onto_face`, `smlib_sweeps::project_onto_face`, `sweep::project_curves`, `directed::project_along` -> `project_onto_face` (partial: the closed-form pairs; the fitted pairs Open).
-- Tests: a line over a block's top cut at the face's edge (length 5, ends at x = 0 and 5), a circle projected along the normal is its circle (2 pi r) and cut by the face's edge to the closed form `3 (2 pi - 2 acos(1/3))`, a line parallel to a cylinder's axis lands on its two rulings at the radius cut to the face's height, empty, no-face, input and segment refusals.
+Main already has the body-level port (`scx_bodyq::project_curve_onto_body`, row `IN4`: the closed-form image of `scx_surface::project_curve` cut to each face by sampling and
+bisection, Sampled `Owed::ProjectTrim`, tag 14). A first draft here wrote the same cut with a new Owed `ProjectionTrim`; at the merge it was dropped for main's (one implementation per case).
+What the entry adds is the pin's app side: the face is the one holding `face_at` (the foot on its surface inside its loops), the curves are sketch segments of a plane (line, arc, circle, cubic as NURBS), a direction of some length, 1 to 4096 curves,
+and an empty answer is an error. A pair with no closed form is `ProjectError::NeedsFitter` through `BodyqError`, named (Open 1).
+- pin `point_path::project_onto_face` -> `project_onto_face` (partial: the closed-form pairs); `smlib_sweeps::project_onto_face`, `sweep::project_curves`, `directed::project_along` -> `scx_bodyq::project_curve_onto_body` (duplicate).
+- Tests: a line over a block's top cut at the face's edge (length 5, ends at x = 0 and 5, Sampled `ProjectTrim`), a circle projected along the normal is its circle (2 pi r) and cut by the face's edge to the closed form `3 (2 pi - 2 acos(1/3))`, a line parallel to a cylinder's axis lands on its two rulings at the radius cut to the face's height, empty, no-face, input and segment refusals.
 
 **3. `loft_to_point_with_rails`** (`scx_make::loft::loft_rails_to_point`, entry `scx_features::loft_to_point_with_rails`). The pin shrinks the base onto the apex as a last section and
 runs its rail stations to it (`railed_to_point`, then `Brep::loft_to_point_through`). scx's `loft_rails` already has the stations and their certificate; the
@@ -1381,8 +1465,7 @@ scx does not have (its curves are `scx_curve::Curve`). Its scx counterparts are 
 
 **Decisions (proposed coordinator rulings).**
 1. *Remove the hull guard, owe the proof.* For: the pin builds the rounded square; the body is exact and its mass the closed form; `Sampled` says what is not proved. Against: a body whose `faces_cross` is undecided leaves the constructor (the guard was a refusal that kept it out); the entry reports it, a caller running `contract` still gets the undecided. Adversarial check: the half-disc case (a flat wall cutting a cone at the apex) builds and measures right, so the guard only ever withheld a proof.
-2. *`ProjectionTrim` samples.* For: the pin's SMLib is a tolerance-fit too; scx has no curve-against-pcurve intersection for a face boundary of arbitrary pcurves outside `scx-ssi`; the closed-form image is exact. Against: a sliver of the image on the face shorter than 1/256 of the piece is missed. Certify with the face's pcurves against the image by `scx_ssi`.
-3. *Rails to a point share `Railed`.* For: one implementation of the stations and certificate. Against: the apex anchor is a special case in `Railed::new` (three lines, active only with an apex).
+2. *Rails to a point share `Railed`.* For: one implementation of the stations and certificate. Against: the apex anchor is a special case in `Railed::new` (three lines, active only with an apex).
 
 **Work counts.** Existing paths: `Railed::new` gains one `if let` that is false without an apex; `Plan::build` and `Plan.apex` are `pub(super)`; the hull loses a guard (no work). No instruction counts taken (none of the touched loops runs differently without an apex).
 
@@ -1390,5 +1473,5 @@ scx does not have (its curves are `scx_curve::Curve`). Its scx counterparts are 
 1. The fitter: `project_onto_face` pairs with no closed form (circle on cylinder, any curve on a sphere or NURBS face), and projection of NURBS and ellipse curves on curved faces.
 2. A profile across the helix (axis out of the plane), `scx_make::screw` generalised.
 3. Sweeping along a free-form path (`PathPiece::Spline`, a NURBS edge): `scx_surface::frames` for a spline path with a certified frame.
-4. Certify `ApexCrossing` (contact of the walls at the apex and along generators) and `ProjectionTrim`.
+4. Certify `ApexCrossing` (contact of the walls at the apex and along generators); `ProjectTrim` is main's.
 5. Three or more rails to a point (the pin takes two).

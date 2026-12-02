@@ -3,69 +3,54 @@
 //! each image cut to the face (research 88 PT41; the pin's `app/point_path.rs::project_onto_face`,
 //! SMLib's parallel projection `CreateParallelProjectionCurves` on one record face).
 //!
-//! The pin hands each curve to SMLib, which projects it within `1e-6` of the body's size and
-//! gives the pieces that stay on the face, each a B-spline on its interval. Here the image is
-//! the closed form `scx_surface::project_curve` gives (a plane's affine image; a line's rulings
-//! on a cylinder or cone), as the curve itself with the part of it on the face as an interval:
+//! The pin hands each curve to SMLib, which projects it and gives the pieces that stay on the
+//! face. The projection and the cut are `scx_bodyq::project_curve_onto_body` (the pin's
+//! `project_curve_onto_brep`, row `IN4`: the closed-form image of
+//! `scx_surface::project_curve`, cut to the face by sampling, Sampled
+//! [`Owed::ProjectTrim`](scx_num::cert::Owed::ProjectTrim)). What this entry adds is the pin's
+//! app side: the face is the one holding `face_at`, the curves are sketch segments of a plane
+//! (a line, an arc, a circle, a cubic), and the caps of the pin (a direction of some length, 1 to
+//! 4096 curves, nothing landing is an error).
 //!
-//! - **The face** is the one holding `face_at` (the foot of the point on its surface inside its
-//!   loops), as in the pin.
-//! - **The image** is cut to the face by sampling its inside test ([`SAMPLES`] a piece) and
-//!   bisecting each change to `1e-12` of the piece's extent. That is Sampled, owing
-//!   [`Owed::ProjectionTrim`]: a stretch of the image shorter than a sample step that leaves and
-//!   re-enters the face is not seen.
-//! - **No fitter.** A pair with no closed form (a circle on a cylinder, any curve on a sphere or a
-//!   NURBS face) is `scx_surface::ProjectError::NeedsFitter`, named: the pin's answer is a
-//!   fitted B-spline and scx's fitter is a later step.
+//! A pair with no closed form (a circle on a cylinder, anything on a sphere or NURBS face) is
+//! `scx_surface::ProjectError::NeedsFitter`, named: the pin's answer is a fitted B-spline.
 //!
 //! | pin | here |
 //! |---|---|
 //! | `point_path::project_onto_face` | [`project_onto_face`] |
-//! | `smlib_sweeps::project_onto_face`, `project_curves`, `directed::project_along` | `scx_surface::project_curve` and the face cut above |
+//! | `smlib_sweeps::project_onto_face`, `project_curves`, `directed::project_along` | `scx_bodyq::project_curve_onto_body` (duplicate) |
 //! | `Error::Argument` for a direction of no length, > 4096 curves, none | [`ProjectCause::Input`] |
 //! | `Error::Empty` when nothing lands | [`ProjectCause::Empty`] |
 
 use std::sync::Arc;
 
+use scx_bodyq::{BodyqError, OnFace, project_curve_onto_body};
 use scx_brep::{Brep, FaceId, UvSide};
 use scx_curve::{Circle, Curve, Line};
-use scx_num::cert::{Basis, Owed};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::{Length, Resolution};
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
-use scx_surface::{Inversion, ProjectError};
+use scx_surface::Inversion;
 
 use crate::error::Caused;
 
-/// Samples of an image's inside test per piece.
-pub const SAMPLES: usize = 256;
 /// Most curves one projection takes (the pin's).
 pub const MAX_CURVES: usize = 4096;
 
-/// One piece of an image on the face: the curve and the interval of it on the face.
-#[derive(Debug, Clone, PartialEq)]
-pub struct OnFace {
-    /// The curve.
-    pub curve: Curve,
-    /// The interval of it that lies on the face.
-    pub interval: Extent1d,
-}
-
-/// The pieces of the projection that lie on the face.
+/// The pieces of the projection that lie on the face, each as `scx_bodyq` gives it (the curve,
+/// its extent on the face and its basis: exact image, Sampled cut).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Projection {
     /// The face the point picked.
     pub face: FaceId,
     /// The pieces, in the order of the curves and along each.
     pub pieces: Vec<OnFace>,
-    /// `Some(Sampled ProjectionTrim)`: where the image meets the face's boundary was found by
-    /// sampling.
-    pub basis: Option<Basis>,
 }
 
 /// Why a projection was refused.
@@ -80,8 +65,8 @@ pub enum ProjectCause {
     Segment,
     /// The curve of a segment could not be made.
     Curve,
-    /// The closed-form projection refused (including the named missing fitter).
-    Project(ProjectError),
+    /// The projection or its cut refused (the named missing fitter among them).
+    Body(BodyqError),
     /// Nothing of the image lands on the face.
     Empty,
 }
@@ -91,7 +76,7 @@ impl Caused for ProjectCause {
         match self {
             Self::Input | Self::NoFace | Self::Empty | Self::Curve => ErrorKind::Refused,
             Self::Segment => ErrorKind::Unsupported,
-            Self::Project(e) => e.kind(),
+            Self::Body(e) => e.kind(),
         }
     }
 
@@ -101,7 +86,7 @@ impl Caused for ProjectCause {
             Self::NoFace => "no_face",
             Self::Segment => "segment",
             Self::Curve => "curve",
-            Self::Project(e) => e.name(),
+            Self::Body(e) => e.name(),
             Self::Empty => "empty",
         }
     }
@@ -183,15 +168,14 @@ fn curve_of(frame: &Frame, s: &Segment) -> Result<(Curve, Extent1d), ProjectCaus
 /// # Errors
 ///
 /// [`ProjectCause`]: input out of range, no face at the point, a segment kind that is not
-/// taken, the projection's refusals (a pair with no closed form among them) and
-/// [`Empty`](ProjectCause::Empty) when nothing lands on the face.
+/// taken, the projection's refusals and [`Empty`](ProjectCause::Empty) when nothing lands on the
+/// face.
 pub fn project_onto_face(
     body: &Brep,
     face_at: Point3,
     frame: &Frame,
     segs: &[Segment],
     direction: Vec3,
-    res: Resolution,
 ) -> Result<Projection, ProjectCause> {
     let along = direction
         .normalized()
@@ -205,19 +189,16 @@ pub fn project_onto_face(
         .bounding_box()
         .map_or(0.0, |b| (b.max() - b.min()).length())
         .max(1e-9);
-    let mut budget = scx_num::budget::Budget::unlimited();
-    let stop = scx_num::budget::Stop::new();
-    let uv_of = |f: &scx_brep::Face<'_>, p: Point3, budget: &mut scx_num::budget::Budget| {
-        let domain = f.uv_box();
-        match f.surface().invert(p, None, domain.as_ref(), budget, &stop) {
-            Ok(Inversion::Inside(foot) | Inversion::Outside(foot)) => Some(foot),
-            Err(_) => None,
-        }
-    };
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
     // The face the point is on: the nearest whose region holds the foot.
     let mut best: Option<(f64, FaceId)> = None;
     for f in body.faces() {
-        let Some(foot) = uv_of(&f, face_at, &mut budget) else {
+        let domain = f.uv_box();
+        let Ok(Inversion::Inside(foot) | Inversion::Outside(foot)) =
+            f.surface()
+                .invert(face_at, None, domain.as_ref(), &mut budget, &stop)
+        else {
             continue;
         };
         let d = foot.point.distance(face_at);
@@ -228,74 +209,25 @@ pub fn project_onto_face(
             best = Some((d, f.id()));
         }
     }
-    let (_, face_id) = best.ok_or(ProjectCause::NoFace)?;
-    let face = body.face(face_id).ok_or(ProjectCause::NoFace)?;
-    let surface = face.surface().clone();
+    let (_, face) = best.ok_or(ProjectCause::NoFace)?;
     let mut pieces = Vec::new();
     for s in segs {
         let (curve, extent) = curve_of(frame, s)?;
-        for img in scx_surface::project_curve(&curve, extent, &surface, along, res)
-            .map_err(ProjectCause::Project)?
-        {
-            let on_face = |t: f64, budget: &mut scx_num::budget::Budget| {
-                let p = img.curve.point(t);
-                uv_of(&face, p, budget)
-                    .is_some_and(|foot| face.contains_uv(foot.at) != Some(UvSide::Outside))
-            };
-            let (a, b) = (img.extent.min(), img.extent.max());
-            let at = |i: usize| a + (b - a) * (i as f64 / SAMPLES as f64);
-            let flags: Vec<bool> = (0..=SAMPLES).map(|i| on_face(at(i), &mut budget)).collect();
-            // The runs of inside samples, each end moved to the change between its sample and the
-            // outside one beside it.
-            let mut i = 0;
-            while i <= SAMPLES {
-                if !flags[i] {
-                    i += 1;
-                    continue;
-                }
-                let mut j = i;
-                while j < SAMPLES && flags[j + 1] {
-                    j += 1;
-                }
-                let bisect = |mut yes: f64, mut no: f64, budget: &mut scx_num::budget::Budget| {
-                    for _ in 0..60 {
-                        let m = 0.5 * (yes + no);
-                        if on_face(m, budget) {
-                            yes = m;
-                        } else {
-                            no = m;
-                        }
-                    }
-                    yes
-                };
-                let lo = if i == 0 {
-                    a
-                } else {
-                    bisect(at(i), at(i - 1), &mut budget)
-                };
-                let hi = if j == SAMPLES {
-                    b
-                } else {
-                    bisect(at(j), at(j + 1), &mut budget)
-                };
-                if let Some(interval) = Extent1d::new(lo, hi).filter(|e| e.max() - e.min() > 0.0) {
-                    pieces.push(OnFace {
-                        curve: img.curve.clone(),
-                        interval,
-                    });
-                }
-                i = j + 1;
-            }
-        }
+        pieces.extend(
+            project_curve_onto_body(
+                body,
+                Some(&[face]),
+                &curve,
+                extent,
+                along,
+                &mut budget,
+                &stop,
+            )
+            .map_err(ProjectCause::Body)?,
+        );
     }
     if pieces.is_empty() {
         return Err(ProjectCause::Empty);
     }
-    Ok(Projection {
-        face: face_id,
-        pieces,
-        basis: Some(Basis::Sampled {
-            owed: Owed::ProjectionTrim,
-        }),
-    })
+    Ok(Projection { face, pieces })
 }
