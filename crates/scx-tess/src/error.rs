@@ -42,6 +42,23 @@ pub enum TessRefusal {
         /// The value asked for, in radians.
         value: f64,
     },
+    /// An angle floor that is not finite or is negative.
+    AngleFloor {
+        /// The value asked for, in mm.
+        value: f64,
+    },
+    /// A motion that is not a rotation and a translation.
+    Motion,
+    /// A mesh charged to a preview with a point that is not finite.
+    NotFinite,
+    /// A preview that needs more triangles than its budget has left: one per face before
+    /// meshing, its triangles after.
+    Preview {
+        /// The triangles it needs.
+        needed: usize,
+        /// The triangles left.
+        remaining: usize,
+    },
     /// A longest segment that is not finite or not above the resolution's zone.
     EdgeLength {
         /// The value asked for, in mm.
@@ -162,6 +179,13 @@ impl TessError {
         }
     }
 
+    /// Whether it ends a whole run, not one face or edge of it: the budget ran out or the
+    /// stop flag was set.
+    #[must_use]
+    pub const fn ends_run(&self) -> bool {
+        matches!(self, Self::Exhausted { .. } | Self::Cancelled)
+    }
+
     /// A stable name.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -169,6 +193,10 @@ impl TessError {
             Self::Refused(TessRefusal::Chord { .. }) => "chord",
             Self::Refused(TessRefusal::Angle { .. }) => "angle",
             Self::Refused(TessRefusal::EdgeLength { .. }) => "edge_length",
+            Self::Refused(TessRefusal::AngleFloor { .. }) => "angle_floor",
+            Self::Refused(TessRefusal::Motion) => "motion",
+            Self::Refused(TessRefusal::Preview { .. }) => "preview",
+            Self::Refused(TessRefusal::NotFinite) => "not_finite",
             Self::Refused(TessRefusal::Resolution { .. }) => "resolution",
             Self::Refused(TessRefusal::TooFine { .. }) => "too_fine",
             Self::Refused(TessRefusal::FaceTooFine { .. }) => "face_too_fine",
@@ -202,6 +230,19 @@ impl fmt::Display for TessError {
                 write!(
                     f,
                     "edge length {value} mm is not finite and above the resolution"
+                )
+            }
+            Self::Refused(TessRefusal::AngleFloor { value }) => {
+                write!(f, "angle floor {value} mm is not finite and at least zero")
+            }
+            Self::Refused(TessRefusal::Motion) => {
+                f.write_str("the motion is not a rotation and a translation")
+            }
+            Self::Refused(TessRefusal::NotFinite) => f.write_str("a point is not finite"),
+            Self::Refused(TessRefusal::Preview { needed, remaining }) => {
+                write!(
+                    f,
+                    "the preview needs {needed} triangles and {remaining} are left"
                 )
             }
             Self::Refused(TessRefusal::Resolution { spec, body }) => {

@@ -5441,6 +5441,153 @@ Builder BL16-cove, branch `bl16-cove` (on main e6c4fc15). Scope: the four cove-e
 - Refused cases the new code reaches (probe: `end_chain`, `round_cuts`, `past_end_faces` hits per case): 14755 -74k, every-block-cylinder -4k, 1207, the wider-than-a-round pair and 1080 loop-4/r4-4 +0.6k to +9k, and 18823 windows (15), 1080 loop-2, 1080 r4-2 and the two 5835 refusals +23k to +30k (at most 0.0016%). Run-to-run noise is about 1k. Refused cases the new code never reaches move -18k to +2k between the two binaries. Disabling `past_end_faces` on 5835 4-mm recovers only 4k of its +27k, so the rest is not added work on that path. Its source is Open.
 - ALL t_fillets: 5285.575G -> 5308.394G (+0.43%). The four rows that now build add 23.04G. Everything else is -0.22G.
 
+## PT5 as built (12-02)
+
+Builder PT5, branch `pt5`, after PT-tess2. Scope as built: the pin's mesh options (`MeshTolerance`), the display plan (`plan`, `TessPlan`'s methods) and its stats (`PlanStats`), and the preview budget, in scx-tess's design. Not built: `MeshSpec`, `MESH_MIN_ANGLE` and the Ruppert-style shaping of pin `spec.rs` `mesh()` (left for its own row).
+
+**Options (`tolerance.rs`).** `MeshTolerance { chord, angle }` with the pin's `chord`, `display`, `display_of` (1/1000 of the body, at least 1 µm, 20°), `export_of` (1/5000, chord only), `preview(size, detail)` (1/100 over `detail` clamped to 1..8) and `key`; `DISPLAY_ANGLE` (π/9), `DISPLAY_ANGLE_FLOOR` (1e-3) and `MIN_DISPLAY_ANGLE` (1°) are public. `spec(size, resolution)` makes the pin's rules: the chord raised to a millionth of `size`, the angle raised to one degree, and a new `TessSpec::with_angle_floor(chord × 1e-3)`. `extent(body)` is the pin's size: twice the largest distance from the centroid of the vertices and each edge's quarter, half and three-quarter points, so it does not change when the body is turned. Two differences from the pin, on purpose: a chord that is not finite and positive is refused (`TessRefusal::Chord`) where the pin meshes at 0.05 mm, and an angle that is not finite and positive is refused (`TessRefusal::Angle`) where the pin drops it.
+
+**Angle floor (`spec.rs` `turn_at`).** The pin's angle binds only where its turn sags above the floor: `r (1 - cos(a/2)) > floor`, with `r` the smallest radius in play. Honored at conic edges (the bluntest radius, `a/ratio`), at the face need of an edge's faces (`1/κ`), and on the four curved kinds' rules (`ruled_step`, `round_side`, `bound`: a ruled face reads its widest corner radius, a round its own). NURBS and procedural faces and NURBS edges keep the angle everywhere: they have no single radius to read, so they stay stricter than the pin. With no floor (every spec made by `TessSpec::new`) nothing changes.
+
+**Plan (`face.rs` `plan`).** `plan(body, spec, budget, stop) -> (Mesh, PlanStats)`. There is no `TessPlan` split: the pin's plan holds `uv` points that `evaluate` lifts, while scx-tess evaluates as it meshes, so `plan` returns the mesh and the pin's plan methods live on `Mesh`. A face with no bound, a face on an edge that could not be sampled, or a face whose own meshing is refused or found defective is left out whole (its triangles, points, normals and bound rolled back) and named with its typed cause; the rest is meshed. Budget and stop still end the run. On a body it meshes whole, `plan` gives `tessellate`'s mesh bit for bit. `PlanStats { planar, curved, grid, unmeshed, unsampled_edges }`: the pin's `planar`, `delaunay` and `structured` counts, and its refused lists with causes. The pin's `lenient`, `over_tolerance`, `kept_strict`, `edges_capped`, `averaged_poles` and `unshaped` are not built: each counts a mesh that does not hold its bound, and here such a face or edge is refused instead.
+
+**Mesh methods (`mesh.rs`).** `faces_with_triangles(slots)`. `transformed(motion)`: a proper or improper rigid motion only (`TessRefusal::Motion` otherwise, at `is_rigid(1e-9)`); a reflection reverses each triangle's winding and its corner normals so the mesh stays outward; each chord bound grows by the motion's allowed stretch and the rounding of the moved points (`6 ε (|t|∞ + 3 (1 + s) max |p|∞)`). The pin's `vertex_count` is `positions.len()`.
+
+**Preview (`preview.rs`).** `PreviewBudget`: `admit(faces)` (one triangle per face at least) and `charge(mesh)`, refusing with `TessRefusal::Preview` past the budget and `TessRefusal::NotFinite` for a point that is not finite, charging nothing on refusal.
+
+**Wire (`wire.rs`, `edge.rs`).** `wire_for` and `sample_edge_for` take the faces being meshed, so an edge's need is read only from the faces kept; in a plan an edge that cannot be sampled is recorded and the loop goes on. `TessError::ends_run` tells budget and stop apart from a refusal.
+
+**Tests (truth, no pin numbers).** `tests/plan.rs`: the spec's rules, refusals and key; `extent` bounds a sphere and does not change when a block is turned; the angle floor drops facets only where the turn sags below it (a 0.05 mm pin and bead: fewer triangles, closed, within the chord; a floor below the sag and every body at its own scale give the same mesh bit for bit); `plan` equals `tessellate` on five bodies at two chords with counts summing to the faces; budget and stop end a plan; turned and mirrored meshes stay closed and outward with bounds widened only by rounding, and a scaling is refused; the preview budget. No test body is left out by a plan: the leaving-out path has no fixture yet (open).
+
+**Meshes.** No existing mesh changes: every existing scx-tess test passes unchanged and `t_mesh` passes. The only results the pin's defaults would set differently are the two refusals above (bad chord, bad angle) and the angle kept on NURBS without a floor.
+
+**Cost (instructions:u, one core, test profile, base 0d2a65c4 → branch).** scx-tess `curved` 46.903G → 46.892G (-0.02%), `face` 505.08M → 505.22M (+0.03%), `nurbs` 72.797G → 72.796G, `scx_tess` 272.90M → 272.91M, `tp_src_e` 1.308M → 1.311M, `truth` 14.342G → 14.345G (+0.02%), `wire` 59.36M → 59.56M (+0.34%: the kept-faces filter per edge use). New `plan` 2.016G. Difftest `t_mesh` 110.693G → 110.698G (+0.005%), passing.
+
+**Gap table update.** PT5 options, plan, stats, preview: built. Open: `MeshSpec`/`MESH_MIN_ANGLE` shaping; a fixture a plan leaves a face out of; the angle floor on NURBS faces and edges.
+
+## PT26d as built (12-02)
+
+**Scope landed.** PT26b's Open items, as the PT26d brief lists them:
+- the pin's `chord_crossing_from_sampling`, with what it needs to close a region at a sampled tangent touch;
+- the near-copies and periodic-fit profile rows in the harness (the tangent-touch row was tried and stays unsupported, Open);
+- the solver kinds that needed a new shape: Smooth, PatternPoint with directions, and ArcLength and PointAlong on arcs, with atan2, sin and cos through scx's existing `Scalar`;
+- item 4, the spline curve-operand Constraint: designed below, not built.
+
+The chord check rests on samples, so it is Sampled, with the new `Owed::ChordTouch` (record tag 36, `chord_touch`). The solver kinds are closed-form algebra and are not Sampled.
+
+**Built.**
+- *Chord touches* (`scx-planar`):
+  - `profiles.rs::chord_crossing_from_sampling` takes a chord of an ellipse arc or a cubic and an input line, arc or circle. It applies when one end of the chord lies on the other curve's carrier (within the zone) and the other end lies off it. If the curve between the chord's ends, read at 15 inner points (`CHORD_SIDE_SAMPLES = 16`), is nowhere more than the zone to the far side, it gives the end on the carrier.
+  - The arrangement's `cut` takes this as its decided touch. It keeps only meets within `SAMPLED_NEAR` (100) zones of that end, merges two such meets to their midpoint, and records the touch point in `Cuts::touched`.
+  - At a recorded touch, the trace's heading comes from the exact curve (its tangent, and its bend by a central difference of the derivative) rather than from the chord. The chord dips inside the circle it touches, so its own heading turns the wrong way.
+  - `regions` now takes an `exact` map. Each traced ring gets its exact curves back (`exact_loop`) before `Region::new` checks it. Chord rings cross the touched arc, so a check on chords is undecided. `boolean` passes the identity.
+  - `Profiles::basis` is `Sampled { owed: ChordTouch }` when any touch was taken, and `None` otherwise.
+- *Solver kinds* (`scx-sketch`, `Constraint`):
+  - `PatternPoint` gains `directions: [Option<PatternDirection>; 2]`. Each direction moves the copy `distance[0]` along the line's unit and `distance[1]` across it, after the turn. That is 4 locals per line, so up to 14. A direction line of no length is `Degenerate::CoincidentLinePoints`.
+  - `ArcLength { centre, start, end, length }`, 6 locals, 1 row: `|s - c| theta - length`. `theta` is the counter-clockwise turn from `c -> s` to `c -> e` in `(0, 2 pi]`.
+  - `PointAlongArc { p, centre, start, end, t }`, 8 locals, 2 rows: `p - c - R(t theta) (s - c)`.
+  - Both arc kinds share one `ccw_turn` body: `pi + atan2(-cross, -dot)`, whose cut is at no turn, lifted by a full turn when at most `FULL_TURN_ZONE` (1e-12, the pin's lift). An interval across the cut is `[0, 2 pi]`, which holds the full turn.
+  - `Smooth { at, a, b }` with `SmoothEnd::{Line, Arc}`. Two lines give 1 row; with an arc end there are 3, and 10 locals at most.
+    - The tangent row is the cross of the ends' tangents times their mean length over their product. A line's tangent is `b - a`; an arc's is `at - centre` turned a quarter.
+    - Two arcs add the bend rows `(c_a - at) r_b / r_a - (c_b - at) r_a / r_b`. These are the curvature vectors' difference, scaled by `r_a r_b` to a length.
+    - A line and an arc add the arc's `(c - at) / r` times the line's length. This is never zero, so the pair is inconsistent, as the truth is.
+- *Shape.* `MAX_LOCAL` rises from 8 to 16 and `MAX_ROWS` from 2 to 3. `residual` is generic over the length of its local array and over its row count, reads locals past it as zero, and is `#[inline(always)]`, so each width's `linearize_n` has it inline, as when it was small. `Linearized` is a `Narrow(Lin<8, 2>)` or a `Wide(Lin<16, 3>)`: every kind that fits 8 locals and 2 rows (all but `Smooth` and a `PatternPoint` with a direction) keeps main's size, and `Rows`, `value` and `enclose` follow it. `linearize` keeps per-width `Grad`s at 2, 4, 6 and 8 locals over an 8-long array, as before, and 10, 12 and 16 over the full one. The existing kinds keep their widths.
+- *`System::add` refusals:*
+  - new `NotAnEnd`: a Smooth point that is not an end of each of its lines, or is an arc's centre;
+  - a non-finite or negative ArcLength is `BadDistance`;
+  - a PointAlongArc share outside 0 to 1 is `BadFraction`, and the point being one of the arc's own points is `OwnPoint`;
+  - a non-finite direction distance is `BadDistance`.
+- *Harness* (`t_sketch_replay.rs`):
+  - new piece `Piece::Fit`: open or closed spline through points, as cubics by the global C2 interpolation (`fit_cubics`, de Casteljau `split_cubic`);
+  - `ProfileWant::at` checks that exactly one region holds a point, and that its area is within a tolerance;
+  - `pin_touch_profile_cases` adds two pin tests: the near copies (region about (30, 0), area by Green's theorem over the bisected sub-cubic, within the pin's bound 6e-3) and the periodic fit (lens and inside, 1e-9).
+
+**Decisions** (proposed rulings).
+- *Exact parameters, not the pin's closest point.* The pin finds the chord's parameters at its ends by a closest-point search. scx's chords carry `s0`/`s1`, so the samples lie at exact parameters. The Owed is the same: the samples bound nothing between them.
+- *Exact curves before the region check, for every general profile.* `regions` restores exact curves before `Region::new`, not after. This is the pin's order ("sample, cut, restore exact"). It changes which curves the check reads for every `find_profiles` region, including ones with no touch. The areas and containment that come out are those of the exact curves, which were already reported, so no row's result moved for that reason. Only a loop that becomes part of a region is restored: every outer loop, and a hole where it is placed. A first build restored every traced ring, and the exact work (the Ivl products of `exact_loop` and of the check on exact curves) doubled on `a_line_crossing_a_spline_at_a_shallow_angle_keeps_the_exact_curve`, which has two dropped rings (see Work counts). Where holes are to be placed, an outer loop is placed against its flat ring (as before) and its exact ring is built once, at the end; the exact ring stands in where the flat one is undecided (a sampled touch). With no hole to place, the exact ring is built once and kept.
+- *Exact headings only at recorded touches.* Elsewhere the chord's heading decides the turn, as before, so the work is unchanged away from touches.
+- *Smooth between a line and an arc is a contradiction, not a refusal.* The pin's rows have no root there, and scx's do not either. The earlier draft row `c - at` had a false root as the radius shrank to zero, and the solve found it. The length-scaled unit row has none. `analyze` reports the system as inconsistent.
+- *Signed ArcLength, counter-clockwise in `(0, 2 pi]`.* This is the pin's convention, with its lift. A caller with a reversed arc swaps the ends, as for ArcSweep.
+- *Trig on unknowns through `Scalar`.* `Scalar::atan2` and `sin_cos` already carry `f64`, `Ivl` and `Grad` in one body. Nothing new is added to `scx-num`'s Scalar.
+- *Item 4, the spline curve-operand Constraint (design, not built).*
+  - *What the pin does.* PointAlong on a spline holds `p = spline.point_at(t)` with the spline's points as unknowns. Tangent to a freeform curve finds the curve's closest parameter inside the residual on every evaluation and rows the line's direction against the curve's derivative there. Both read the whole spline: a control spline through its B-spline basis, a fit spline through the global interpolation solve, so one row can depend on every point of the curve.
+  - *Proposed shape: span-level rows plus derived controls.* scx keeps `Constraint` `Copy` with at most `MAX_LOCAL = 16` locals. A cubic span has 4 Bézier controls (8 locals). Two new variants:
+    - `SpanPoint { p, span: [PointVar; 4], t: f64 }`, 10 locals, 2 rows: `p - B(t)`. The Bernstein weights are constants, so the row is linear.
+    - `SpanTangent { span: [PointVar; 4], t: Var, a, b }`, 13 locals, 2 rows: `cross(b - a, B(t) - a)` and `cross(b - a, B'(t))`, length-scaled as the other line rows. The touch parameter is an unknown of the solve, started at the closest parameter when added, not a closest-point search inside the residual: polynomial in `t` and the controls, so `f64`, `Ivl` and `Grad` share one body with no trig and no branch on the unknowns.
+  - *Splines map to spans when added.* A `System::spline` builder gives each span its Bézier controls:
+    - control splines (uniform cubic B-spline, open or closed): each Bézier control is a fixed combination of at most 3 B-spline points, so the builder adds derived control variables and one linear row each (at most 8 locals);
+    - fit splines: the derived controls are tied to the fit points by the interpolation equations, which are banded (each row reads 3 or 4 neighbours; the closed fit's wrap is the same band, cyclic), not a dense solve.
+    The derived variables and their rows come in equal numbers, so the dof count is unchanged; `analyze` reports them as determined.
+  - *Refusals.* NURBS weights, degrees other than 3 and handle splines are refused by name until ported (`SystemError::Unsupported` naming the pin's `CurveKind::Spline` field). A parameter outside the span is refused when added.
+  - *For.* One generic residual per row and no new Scalar capability; exact algebra, so no Sampled tier and no Owed; spans reuse `scx_planar::spline`'s Bézier conversion. *Against.* Derived controls add columns (8 per span) to every system with a spline operand; the touch parameter as an unknown can slide past a span end, which the solve must refuse (a bound row or a typed `Degenerate`) rather than clamp; the pin's whole-curve closest search is replaced by a per-span touch picked when added. *Open.* Whether a touch that leaves its span re-picks the span (a system change between solves, the pin's behaviour) or is refused.
+
+**Pin fn map.**
+- `sketch/src/profiles.rs::chord_crossing_from_sampling` + `CHORD_SIDE_SAMPLES` -> `scx_planar::profiles::chord_crossing_from_sampling` (whole; exact chord parameters, as decided; Sampled, `Owed::ChordTouch`)
+- `sketch/src/profiles.rs` the arrangement's use of it (drop the far crossing) -> `boolean::cut` `touch_at` branch + `SAMPLED_NEAR` (whole)
+- `sketch/src/profiles.rs` heading at a touch from the exact curve -> `profiles::chord_heading` + `trace`'s `exact` map (whole; bend by central difference)
+- `sketch/src/profiles.rs::restore_exact` before the region checks -> `regions`'s `exact` map over `exact_loop` (whole)
+- `sketch/src/solver.rs::residuals` `PatternPoint` `directions` -> `Constraint::PatternPoint { directions }` + `PatternDirection` (whole; the pin's `normalized().unwrap_or(ZERO)` is the typed `CoincidentLinePoints`)
+- `sketch/src/solver.rs::residuals` `ArcLength` + `State::arc_length` -> `Constraint::ArcLength` + `ccw_turn` (whole)
+- `sketch/src/solver.rs::residuals` `PointAlong` on an arc + `curves.rs::point_along` (arc piece) -> `Constraint::PointAlongArc` + `ccw_turn` (whole)
+- `sketch/src/solver.rs::residuals` `Smooth` -> `Constraint::Smooth` + `SmoothEnd` (lines and arcs whole; spline ends Open with item 4)
+- `sketch/src/model.rs` add_constraint Smooth shared-end check -> `SystemError::NotAnEnd` (whole)
+
+**Work counts.** Counted with local eprintln instrumentation over the whole unfiltered `sketch_replay` run (all profile cases), then removed.
+- *Chord check.* Before PT26d there was no chord check: 0 calls. After it, `cut`'s touch hook runs 13,884 times. Each is two origin lookups, and the side of a chord's two ends against the other curve only when one is a chord and the other plain. Only 36 of those calls reach the sampling, each reading the curve at 15 points (540 point-side evaluations).
+- *Trace.* An exact heading is computed only at a recorded touch. Elsewhere the chord's heading is used, as before.
+- *Region check.* `exact_loop` runs on each outer loop and each placed hole before `Region::new`, where `exact_region` ran on each built region after. Over the whole `sketch_replay` run: main, 13 calls, all on loops with chords (648 segments in). First build: 57 calls. As built: 35 calls, 16 on loops with chords (the 3 beyond main are in scenes of the two rows that went to match-truth, not attributed per row) and 19 on loops with no chord, which return a copy of their segments at once (3,962 segments in over the 35, mostly those copies).
+- *Solver.* A release probe (an ignored test, removed) ran linearize plus value per constraint over the 23 pre-PT26d kinds of `kinds()`, 200,000 times each, pinned to one core, `perf stat -e instructions:u`, run twice with identical counts:
+  - main: 5,010.5 M instructions (1,089 per constraint);
+  - first build (every kind on 16 locals and 3 rows): 5,557.0 M (+10.9%; 82 ns became 136 ns);
+  - `residual` generic over the local count and `#[inline(always)]`: 5,247.8 M (+4.7%);
+  - then `Rows<T, R>` and `Lin<W, R>` generic over their size, with `Linearized` an enum of the 8-by-2 and the 16-by-3 size (the narrow kinds are all but `Smooth` and `PatternPoint` with a direction), `value` and a new `enclose` (the interval rows `certify` takes) at the narrow size, and `linearize_n` inlined so the result is built in place: 5,322.0 M (+6.2%);
+  - then `value` and `narrow` inlined, and literal-array `vars()` arms for a `PatternPoint` with no direction (the general arm builds them through an iterator chain, `spread`): 5,112.4 M (+2.0%). The probe is a micro-loop of nothing but this call, so it bounds what a sketch pays. Tried and dropped: `linearize` inlined (5,484 M), `vars` inlined (no change).
+  - `size_of::<Constraint>()` grew from 56 to 136 bytes (a `PatternPoint` with two directions). Instruction counts do not follow the size (the kinds are matched by field, not copied), so it was not the cause; shrinking it needs the directions out of the `Copy` enum (a table, or a `Box`), which changes the public type, and is Open.
+- *Solver rows of `sketch_replay`* (the real measure; one row at a time, key chosen by an environment variable in a local patch, minus the run with every row skipped, one core, release; the 171 rows run by `run_case` and `run_profile_case`). First round, before the inline and `vars()` change: solver rows +0.63% in all, `profiles.rs` rows other than the two new ones -4.5%. After it, the refused rows that were above 0.5% are `a_failed_pinned_solve_is_retried_once` +0.41% (6.78 M), `a_tie_that_misses_floats_its_cluster` +0.26% (1.41 M) and `conflicting_dimensions_beside_the_tangent_joint_still_fail` -7.2% (0.32 M, inside the method's noise); `long_connected_chain_solves` +0.02%. `work_is_bounded_on_a_star_of_oriented_pairs` (match-truth, 294 M) is +7.9%, not chased (Open).
+  - The two rows that went to match-truth cost 224 M and 15.7 M instructions on the branch (they were refused before, so main's cost is the refusal, about 1 k).
+- *Interval products* (`Ivl::mul_ulp` calls, local counter, removed): main 5.31 M; first build 12.34 M; the `exact_loop` calls were 11.6 M of the 12.34 M.
+
+**Tests.**
+- `scx-planar/tests/pin_chord_touch.rs` (new, 3 tests). With the chord check disabled, the first two fail as undecided.
+  - A circle under a cubic "hood" tangent to it at both ends gives the disc (`pi r^2`) and the cap (`3/5 (2 r) k` less the half disc). This holds both ways round and for several hoods, with the touch reported Sampled.
+  - The cap's pieces are the hood and the circle's upper half; the disc's are the whole circle.
+  - Lines and arcs alone, and a cubic crossing a line away from its ends, report no Sampled basis.
+- `scx-sketch/tests/pin_arc_kinds.rs` (new, 6 tests, closed forms):
+  - an arc length turns the end by `length / r` in each quadrant, past a half turn and nearly a full one;
+  - an arc length sets the start radius for a fixed turn;
+  - an end on the start ray is a full turn;
+  - a point along an arc is at the share of its turn;
+  - a point along an arc moves the arc;
+  - the refusals.
+- `scx-sketch/tests/pin_pattern_smooth.rs` (new, 8 tests):
+  - a copy moves along and across a direction line;
+  - two directions about a centre add;
+  - a held copy turns its direction line;
+  - a direction of no length and bad distances are refused;
+  - lines meeting smoothly run on;
+  - arcs meeting smoothly share their circle;
+  - a line and an arc cannot meet smoothly;
+  - a Smooth point off the ends is refused.
+- `system.rs`'s internal `kinds()` list gains PatternPoint with one and two directions, ArcLength, PointAlongArc, and Smooth (line-line, arc-arc, line-arc). Each is checked at 50 random points for its exact gradient against central differences, and its value bit for bit.
+
+**Rows moved** (`sketch_replay_count.txt`, re-blessed unfiltered).
+- Totals were 420, differs 1, match-pin 73, match-truth 125, refused-by-name 12, skipped-D 72, unsupported 137. They are now 420, differs 1, match-pin 73, match-truth 127, refused-by-name 12, skipped-D 72, unsupported 135. No row got worse, and no other row changed.
+- To match-truth:
+  - `profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop`: 1 profile, area 60.131933, right of the copy within the pin's bound;
+  - `profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region`: 2 profiles, the lens and the inside, by Green's theorem.
+- `profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers` stays unsupported, with its reason updated (Open).
+
+**Check tails.** On main 891fb4de, after the final change: fmt clean; `clippy -p scx-sketch -p scx-planar -p scx-num -p scx-record --all-targets -D warnings` clean; `nextest` of those four crates passes; `nextest -p scx-difftest sketch` passes (`sketch_replay` against the committed count files, unchanged); wasm32-wasip1 `scx-num` and `scx-algo` (`fmath_pin`, `xplat_pin`, and `--lib`) exit 0; `xtask lint` passes; `xtask sampled-ledger` regenerated (37 sites, 69 cases, `ChordTouch` added), `--check` current. `Owed::ALL` is `[Self; 30]`; tag 36 is `chord_touch` beside IN3's `GeodesicOffset = 44`.
+
+**Open.**
+- *`profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers` stays unsupported.* Replayed with the ellipse in two halves, `find_profiles` refuses it as `Arrangement(Undecided)`. The ellipse touches the circle mid-arc, where a chord vertex lies on the circle (48 chords a half). The cubic hood case, whose touches are at the curve's own ends, is decided. Where the mid-arc touch stays undecided (the cut, the trace or the exact region check) was not found inside the time box. The row's reason names this.
+- *`profiles.rs::an_ellipse_hugged_*`* stays unsupported. Its touches are between two sampled curves. `chord_crossing_from_sampling` applies only against a plain line or arc, as the pin's does, so a chord-chord touch needs the pin's general root merge.
+- *General merging of near roots for unsampled pairs.* Only the decided-touch branch merges. Elsewhere two meets within the zone stay two, as before.
+- *The curvature at a touch is a central difference* (h = 1e-6) of the derivative. An exact second derivative on `Segment` would remove that, but it is still covered by `ChordTouch`.
+- *Item 4 (the spline curve-operand Constraint)*: built later from the design above. Smooth with spline ends, PointAlong on curves and freeform Tangent wait on it.
+- *Fit splines in the harness* come from `scx_planar::spline`'s fit. A pin test over other spline kinds (control, NURBS) still names its piece as unsupported.
+
+**Sources.** In the pin: `crates/sketch/src/{profiles.rs (chord_crossing_from_sampling, CHORD_SIDE_SAMPLES, restore_exact, the tests a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop, a_spline_ending_on_a_spline_between_its_samples_closes_a_region, tangent_touches_of_a_chorded_curve_leave_no_slivers), solver.rs (residuals: PatternPoint directions, ArcLength, PointAlong, Smooth; State::arc_length), model.rs (add_constraint Smooth and PointAlong checks), curves.rs (point_along)}`.
 ## PI-blend as built (12-02)
 
 Task PI-blend: map the `unmapped` rows of area `blend` in `88-data/pin_fn_ledger.tsv` to their logic-level state, by the PI3 method. All 3,216 rows (113,265 LOC) now have a state (note rule `PI-blend`). Docs and ledger only; nothing was built or run except the ledger checker.
