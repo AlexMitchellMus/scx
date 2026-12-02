@@ -2,7 +2,7 @@ Test inputs copied from solidcore
 
 These files are inputs the difftest and the recorder (scx-pin-record) read, copied unchanged
 from the pinned solidcore, https://github.com/tangency-labs/solidcraft, directory solidcore/,
-at commit aa961568e283cfa949e1d3fef616ce85d1356a10 (the pin, "aa961568e2"). They are solidcore's
+at commit 4b559ca4285d8baad076f1414902ec86b4c7851f (the pin, "4b559ca428"). They are solidcore's
 kernel test data: Copyright (c) 2026 The solidcore contributors, licensed under the Apache
 License, Version 2.0 (solidcore/LICENSE; the repository root offers MIT OR Apache-2.0). They
 are not material of the SolidCraft brand and interface licence (LICENSE-BRAND names only the
@@ -24,7 +24,8 @@ What is here, and where it comes from at the pin:
                    crates/step-export/src/tetra_disk.stp and
                    crates/solidcore-ops/tests/data/assembly_extract.stp: read by t_p21.
   ops-data/        crates/solidcore-ops/tests/data/issue_20408_*.smb: read by the recorder's
-                   t_slice7 call only.
+                   t_slice7 call only; issue_17118_wedge_cut_over_groove_rounds.bodies.json.gz:
+                   read by t_booleans' wedge-over-groove truth test.
 
 Do not edit these files. On a pin move, check the new pin out beside this repository
 (for example ../sc-wt/scx-pin-<commit>), run `cargo xtask sync-pin-cases --pin <dir>`, update the commit above, PIN in

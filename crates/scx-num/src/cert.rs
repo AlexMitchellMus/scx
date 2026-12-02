@@ -322,11 +322,28 @@ pub enum Owed {
     /// the profile's image in that half-plane does not overlap itself (each helix meets the
     /// profile once).
     HelixTilt,
+    /// A loft's G1 or G2 against the faces beside its first and last curve (row `PT37c`, the
+    /// pin's `network::network_surface` with an `EndCondition`, `scx_make::loft_curves_across`):
+    /// the curves are exact, but the derivatives across (the face's frame and second form at
+    /// each point) are fitted by cubics checked at quarter points within `1e-4` of their size,
+    /// so the continuity holds at those samples, not everywhere. Owed: a bound on the angle
+    /// between the surface's and the face's normals (and on their normal curvatures across)
+    /// along the whole edge.
+    BoundaryContinuity,
+    /// A profile swept along a free-form path (row `PT41c`, the pin's
+    /// `nurbs::srf_adv::create_sweep_scale` under `sweep_point_path_with`): the path's
+    /// rotation-minimising frame is integrated by double reflection between samples (the
+    /// pin's frame chain), the profile is placed at stations, and the walls are the loft's
+    /// skin through the placed sections (`scx_make::loft::loft`, its own certificate the
+    /// distance to each section). Owed: a bound of the frame's drift from the exact
+    /// rotation-minimising frame, and of the skin's distance from the swept surface between
+    /// the stations.
+    PathSkin,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -350,6 +367,8 @@ impl Owed {
         Self::ProjectFit,
         Self::SurfaceCover,
         Self::HelixTilt,
+        Self::BoundaryContinuity,
+        Self::PathSkin,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -379,6 +398,8 @@ impl Owed {
             Self::ProjectFit => "ProjectFit",
             Self::SurfaceCover => "SurfaceCover",
             Self::HelixTilt => "HelixTilt",
+            Self::BoundaryContinuity => "BoundaryContinuity",
+            Self::PathSkin => "PathSkin",
         }
     }
 
@@ -415,6 +436,10 @@ impl Owed {
             Self::ProjectFit => "surface::surface::create_parallel_projection_curves",
             Self::SurfaceCover => "surface::surface::p3::Surface::cover_coincident_surface_inner",
             Self::HelixTilt => "sweep::screw::screw_sweep_with (kernel helix::helix_profile)",
+            Self::BoundaryContinuity => "network::network_surface",
+            Self::PathSkin => {
+                "nurbs::srf_adv::create_sweep_scale (kernel point_path::sweep_point_path_with)"
+            }
         }
     }
 }
@@ -510,6 +535,7 @@ mod tests {
                     "prism::",
                     "geom::",
                     "sweep::",
+                    "network::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

@@ -182,6 +182,8 @@ tags! {
         ProjectFit = 25, "project_fit";
         SurfaceCover = 26, "surface_cover";
         HelixTilt = 30, "helix_tilt";
+        BoundaryContinuity = 32, "boundary_continuity";
+        PathSkin = 37, "path_skin";
     }
 }
 
@@ -359,10 +361,12 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::PaperGaps => OwedKind::PaperGaps,
                 Owed::SurfaceCover => OwedKind::SurfaceCover,
                 Owed::HelixTilt => OwedKind::HelixTilt,
+                Owed::PathSkin => OwedKind::PathSkin,
                 Owed::ChannelFill => OwedKind::ChannelFill,
                 Owed::ApexCrossing => OwedKind::ApexCrossing,
                 Owed::TraceContraction => OwedKind::TraceContraction,
                 Owed::ProjectFit => OwedKind::ProjectFit,
+                Owed::BoundaryContinuity => OwedKind::BoundaryContinuity,
             });
         }
     }
@@ -597,10 +601,12 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::PaperGaps => Owed::PaperGaps,
                 OwedKind::SurfaceCover => Owed::SurfaceCover,
                 OwedKind::HelixTilt => Owed::HelixTilt,
+                OwedKind::PathSkin => Owed::PathSkin,
                 OwedKind::ChannelFill => Owed::ChannelFill,
                 OwedKind::ApexCrossing => Owed::ApexCrossing,
                 OwedKind::TraceContraction => Owed::TraceContraction,
                 OwedKind::ProjectFit => Owed::ProjectFit,
+                OwedKind::BoundaryContinuity => Owed::BoundaryContinuity,
             },
         },
     };
