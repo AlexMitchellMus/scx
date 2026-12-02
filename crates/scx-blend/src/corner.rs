@@ -1805,17 +1805,18 @@ impl std::error::Error for SetbackError {
     }
 }
 
-/// The unit direction of line edge `e` away from its end `v`, and its faces.
+/// The unit direction of line edge `e` away from its end `v`, and its faces: a line, or a
+/// NURBS curve proved to lie on one ([`crate::flat::line_of`], row `PT12`).
 fn away(body: &Brep, e: EdgeId, v: VertexId) -> Result<(Vec3, [FaceId; 2]), SetbackError> {
     let bad = SetbackError::NotLine { edge: e };
     let edge = body.edge(e).ok_or(bad)?;
-    let EdgeShape::Curve {
-        curve: Curve::Line(_),
-        ..
-    } = edge.shape()
-    else {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Err(bad);
     };
+    let tol = body.resolution().approx().mm();
+    if crate::flat::line_of(curve, *interval, tol).is_none() {
+        return Err(bad);
+    }
     let [a, b] = edge.ends();
     let (from, to) = if a == v { (a, b) } else { (b, a) };
     let p = |x: VertexId| body.vertex(x).map(scx_brep::Vertex::point);
@@ -3718,6 +3719,8 @@ pub(crate) fn setback(
     hole: &crate::SetbackHole,
     reach: f64,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<At>, CornerError> {
     let at = ends_at(all, v);
     if at.len() != hole.sections.len() {
@@ -3736,20 +3739,30 @@ pub(crate) fn setback(
         let (q, n) = section.plane();
         let f = face_at(all, x)?;
         let (surface, edge) = (f.surface.clone(), f.edge);
+        let net = f.exact.is_none();
         for r in &mut f.rails {
-            let p = trim_rail(body, &surface, r, x.2, q, n, res, edge)?;
             let want = section
                 .faces
                 .iter()
                 .zip(section.ends)
                 .find_map(|(g, e)| (*g == r.face).then_some(e))
                 .ok_or(CornerError::Faces)?;
+            // a net round's rail (a Gⁿ section's, row PT12) at its foot of the section's end
+            let p = if net {
+                crate::turn::trim_net_to(body, r, x.2, want, reach, res, edge, budget, stop)?
+            } else {
+                trim_rail(body, &surface, r, x.2, q, n, res, edge)?
+            };
             let gap = (p - want).length();
             if !(gap <= reach) {
                 return Err(CornerError::Apart { gap });
             }
         }
-        let rib = rib_on(f, &section.curve, section.over, res)?;
+        let rib = if net {
+            crate::turn::rib_on_net(f, &section.curve, section.over, res, budget, stop)?
+        } else {
+            rib_on(f, &section.curve, section.over, res)?
+        };
         if let Some(end) = f.ends.get_mut(x.2) {
             *end = FaceEnd::Rounded {
                 vertex: v,
