@@ -1019,3 +1019,69 @@ The owner: "prioritize all the port work we already know about, and then we can 
 3. **Coverage,** in rounds.
 
 PI4 (surface) stops at a clean sub-step.
+
+## PT39 as built (12-02)
+
+**What landed.** `scx_local::delete_faces_within(body, faces, reach, cx)` takes a reach for
+each support face (`BTreeMap<FaceId, Length>`). A support with no reach grows without bound,
+which is what `delete_faces` does: truth over the pin's default of twice the loop's box.
+On a ring closure (two coaxial cylinders or cones), a reach that cannot close the gap is
+refused with `DeleteRefusal::InsufficientReach { faces, supports: [SupportReach; 2] }`.
+Each `SupportReach` reports the reach given (`available`) and a reach that is enough
+(`sufficient`), both measured along the meridian from the rim.
+- **One surface:** the pin's split. Each support keeps its reach and adds half the axial
+  shortfall. The upper one is rounded up with `sub_ulp`/`mul_ulp`, so the sum covers the gap.
+- **Two surfaces:** the meridians' meet is bounded in interval arithmetic. Each side reports
+  the far end of the bound.
+
+A reach on a support whose closure does not measure its extension (any non-ring closure) is
+`DeleteUnsupported::Reach`. A negative, NaN or infinite reach is `DeleteRefusal::BadReach`.
+
+**Pin mapping.**
+- `blend/feature_executive/annular.rs::Closure::of` (the reach check of the annular ring) -> `scx_local::reach::ring` (whole for rings; other closures `DeleteUnsupported::Reach`)
+- `error/defeature.rs::DefeatureFailure::InsufficientAnnularReach` -> `scx_local::DeleteRefusal::InsufficientReach` + `SupportReach` (whole; keyed by face, not loop order)
+- `Feature::set_base_ext_dists` -> `scx_local::delete_faces_within`'s `reach` argument (replaced: an argument, not a setter)
+- `offset/offset_executive/reach.rs::{extension_reach, extended_by_margin, shortest_across}` (the row's pin file; 5,988 lines) -> `scx_offset::meets::grown` (replaced by scx's own extension policy, not ported). This is the offset's margin for extending surfaces, not the defeature reach. It is **Open** as its own row (see Open).
+
+Not Sampled: the ring formulas are closed form and the far ends are interval bounds.
+
+**Truth tests.**
+- `crates/scx-local/tests/delete_reach.rs`:
+  - square groove: `(0.25, 0.25) -> (2, 2)` and `(0.25, 1.25) -> (1.5, 2.5)`; the retry builds `500π`;
+  - taper: each side is within 1e-12 of the closed-form split, and the axial sum is at least the gap; the retry builds `π·20/3·(25+35+49)`;
+  - cylinder and cone: at least `(2, 2·hypot(0.25, 1))` and within 1e-12 of it; the retry builds the closed-form frustum volume;
+  - parallel supports: `NoMeet`;
+  - bad reaches;
+  - a reach on a chamfer collapse is `Unsupported`.
+- Difftest `t_defeature_replay`: the 3 rows `supports_that_cannot_reach_each_other_leave_the_groove_unchanged#reach_*` go from not-replayed to `match-truth`. Each holds the sufficient reach to its closed form, then retries with it.
+
+**Counts.** `delete_faces` and the default path add no solver work (`report.work` unchanged; the existing work asserts in tests/delete.rs pass). Per ring closure there are two map lookups on an empty map. With a reach: `one_surface` plus a few exact signs and interval ops per ring.
+
+**For.** The pin's sufficient report is ported with the bound made exact (an interval far end, not a sampled value), keyed by face so a caller can retry directly.
+**Against.** `DeleteRefusal` loses `Eq` (it now carries `Length`).
+
+**Open.**
+- Reach on non-ring closures (planes, bands, patches).
+- The offset extension margin (`offset_executive/reach.rs`), as its own row.
+
+## PT33 as built (12-02)
+
+`move_faces` with reblend (= BL27) was already ported as `OF6`: `scx_offset::blends::with_blends` (research 80 §6g). Nothing new was built. scx-local cannot call scx-blend (layer order), so it stays in scx-offset rather than scx-local as the row said. `scx_local::move_faces` keeps ruling F (no reblend; `MoveRefusal::TouchesBlend` points callers to the offset).
+
+**Pin mapping** (`offset/offset_faces.rs::OffsetFacesExecutive`):
+- `offset_faces` -> `scx_offset::offset_faces` (whole)
+- `collect` -> `scx_offset::blends` scan (stored `Definition::Blend` or `scx_local::blend::identify`) (partial: chains and torus rings refused `BlendWhy::Chain`/`Supports`)
+- `keep_and_mark`, `restore`, `FollowedBlendMark::*` -> replaced (the recorded `Size`/`Section` are values, not attribute marks)
+- `take_off` -> `scx_local::delete_faces` inside `with_blends` (replaced)
+- `move_faces` -> `scx_offset::join::extend_resolved` (replaced)
+- `reblend` -> `scx_blend::blend` at the recorded size and section (whole for a single blend); both supports moved is the exact offset of the circle (better)
+- `join_across_closed_walls` -> not mapped (Open)
+
+**Truth test.** The moved filleted box: `tests/offset_blends.rs::a_circular_round_with_one_support_moved_is_reblended_at_its_radius` and `..._both_supports_moved_is_its_exact_offset` (closed-form `r²(1 - π/4)` volumes).
+
+**Open.**
+- Mitred groups and chains (the pin's tests `issue_1060`, `issue_2020`, four rounds on a box top).
+- Torus rings (`the_boss_foot_round_follows_the_boss_wall`).
+- `join_across_closed_walls`.
+
+Each is a follow-up row on scx-offset.
