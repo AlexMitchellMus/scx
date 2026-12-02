@@ -923,12 +923,16 @@ pub(crate) fn side_chain(
 ) -> Result<Option<SideChain>, TraceError> {
     // the one edge of `f` at `w` other than `x`
     let beside = |w: VertexId, x: EdgeId| -> Option<EdgeId> {
-        let mut on_f = body.vertex(w)?.edges().map(|y| y.id()).filter(|&y| {
-            y != x
-                && body
-                    .edge(y)
-                    .is_some_and(|ey| ey.fins().any(|fin| fin.face == f))
-        });
+        let mut on_f = body
+            .vertex(w)?
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&y| {
+                y != x
+                    && body
+                        .edge(y)
+                        .is_some_and(|ey| ey.fins().any(|fin| fin.face == f))
+            });
         let first = on_f.next()?;
         on_f.all(|y| y == first).then_some(first)
     };

@@ -48,6 +48,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::fmath;
 use scx_num::units::Length;
 use scx_surface::blend::{Section, Side};
 
@@ -1125,7 +1126,7 @@ fn into_the_part(
     let zone = body.resolution().zone().mm();
     let tolerance = |x: EdgeId| {
         body.edge(x)
-            .and_then(|y| y.accuracy())
+            .and_then(scx_brep::Edge::accuracy)
             .map_or(zone, |r| r.acc.length().mm().max(zone))
     };
     for (f, g) in [(f0, f1), (f1, f0)] {
@@ -1144,15 +1145,20 @@ fn into_the_part(
         let (_, [t0, t1]) = curve_of(body, e).map_err(read_err)?;
         let at_v = if edge.start().id() == v { t0 } else { t1 };
         let reading = read(body, e, at_v, budget, stop).map_err(read_err)?;
-        let Some(k) = reading.faces.iter().position(|&x| x == f) else {
-            continue;
+        // whether `f` is the reading's first face
+        let first = match reading.faces {
+            [a, _] if a == f => true,
+            [_, b] if b == f => false,
+            _ => continue,
         };
-        let (o, m) = (reading.p, reading.into[k]);
-        let wedge = reading.into[0].dot(reading.into[1]).clamp(-1.0, 1.0).acos();
+        let [ia, ib] = reading.into;
+        let (o, m) = (reading.p, if first { ia } else { ib });
+        let wedge = fmath::acos(ia.dot(ib).clamp(-1.0, 1.0));
         let Ok(at) = ask.size.at_wedge(e, reading.faces, wedge, ask.section) else {
             continue;
         };
-        let (s, ball) = (at.setbacks[k], at.offsets[k]);
+        let ([sa, sb], [ba, bb]) = (at.setbacks, at.offsets);
+        let (s, ball) = if first { (sa, ba) } else { (sb, bb) };
         let depth = (corner.point() - o).dot(m);
         let tol = side
             .edges
