@@ -1533,6 +1533,37 @@ lines, 23 changed lines in scx-check.
 NURBS faces (the corpus has none built); geometric continuity of volumes; wrapped (offset,
 surface in volume) checks.
 
+## PT44c as built (12-02)
+
+**The health check on a NURBS-heavy body.** A loft of a 64-gon through 4 and through 12
+turned, wobbling sections (64 B-spline walls and 2 planar caps; nets of 8 and 24 points a
+face), written by the STEP writer and imported. `instructions:u` on one process, two runs
+each (they agree within 0.01%), side-channel probe only: an import's cost is the difference
+of 3 imports and 1, and the check's is the difference of 10 health passes over the imported
+faces and none.
+
+| sections | import (with the check) | health pass, 64 faces | per face | share of import |
+|---|---|---|---|---|
+| 4 | 10,127 M | 127.2 M | 2.0 M | 1.26% |
+| 12 | 102,154 M | 129.3 M | 2.0 M | 0.13% |
+
+Under the 2% bar, so no cheaper form was built. The pass costs about 2 M instructions a
+face whatever the net size here: the sampled base tests (corners, side samples, the
+boundary polylines) dominate, not the net. Import grows with the sections much faster
+than the check does, so the share is highest on light nets; a body of many faces with
+nets of a handful of points is where the share would approach the bar.
+
+**Ledger.** `pin-ledger --check` against the pin ends clean (28,785 pin functions, 29,105
+rows, 320 stale rows kept as the checker allows). The 10 pin functions without a row are
+mapped (rule `PT44c`): `squeeze_edge` (a forwarder under `tracked_edit`),
+`proved_bounding_box::probe` (typed errors) and `offset_continues_as_itself` (a forwarder;
+the fix flags have no scx counterpart) are replaced; `constant_group`, `try_separate_ends`,
+`closed_rail_touches_rim`, `rim_is_smooth_at`, `edgeuse_binormal_along`, `ends_within` and
+`moved_pair_room` are Open (unmapped, each with its caller named; no scx counterpart was
+found). The duplicate row `MovedTrimPair::bound_before` named a pin function that no
+longer exists and is removed; `projected_residual::cross`, whose clone target is gone, is
+re-stated Open.
+
 ## PT27 as built (12-02)
 
 Builder PT27, branch `pt27`. Rows PT27 (the lip) and PT41 (the small app helpers), ported to
