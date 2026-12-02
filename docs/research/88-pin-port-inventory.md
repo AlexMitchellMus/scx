@@ -538,3 +538,54 @@ data).
   the pin.
 - No difftest entry: the pin's IGES functions are app-layer, and no comparable difftest function
   exists.
+
+## PT29 as built (12-02)
+
+**Seam pcurves on a closed B-spline (bench gap first).** scx wrote a turned-ellipse spheroid as
+one ADVANCED_FACE on a rational B_SPLINE_SURFACE (u closed, both v sides collapsed to one
+point) bounded by a single seam edge used twice. The reader added pole edges only on a sphere,
+cone or torus, so the face's uv loop stayed open by the domain's width (the bench's LoopOpen
+gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
+- `net_poles` finds a clamped side of the net whose control points all lie at one point
+  (within the zone) while some parallel line is wider than ten zones (the pin's
+  `poles_within` test in `solidcore-step` topology.rs);
+- `pole_segments` gives each collapsed use a Line2 pcurve along that side, from the previous
+  use's end to the next use's start, as scx-make's revolve does.
+- Owed (Sampled): the pin also snaps near-collapsed sides to an exact pole; scx accepts only
+  sides already collapsed within the zone.
+- Truth test (tests/nurbs.rs): the spheroid written then read back has volume 4/3·π·a²·b
+  within 1e-8 and its centroid at the origin.
+- Instruction counts (callgrind, one thread), two existing B-spline round trips:
+  `a_loft_of_shifted...` 406,451,890 to 406,460,082 (+8.2k, +0.002%);
+  `a_square_to_circle...` 1,494,305,130 to 1,494,320,681 (+15.6k, +0.001%). The spheroid has
+  no before count: main refused it.
+
+**Import extras (the row).**
+- `scx_step::tessellated`: each TRIANGULATED_SURFACE_SET a representation lists, as a
+  `scx_mesh::TriMesh` in millimetres (the representation's length unit), welded exactly. The
+  pin's caps (1e6 points, 2e6 triangles, coordinates below 1e9 mm) are kept; every count and
+  index is checked against the file's own counts (typed `Malformed` causes). Other tessellated
+  kinds are `Unsupported`, as in the pin.
+- `scx_step::presentation`: styled items' surface colour (COLOUR_RGB with its name, or
+  DRAUGHTING_PRE_DEFINED_COLOUR), opacity from SURFACE_STYLE_TRANSPARENT, presentation layers
+  with their items, and INVISIBILITY resolved through styled items, layers and linked
+  representations. The style search is breadth-first in file order, bounded at 64 entities
+  as in the pin, and skips curve, point, text and the surface style's line styles.
+- `ReadOptions::healing()`: in `import`, a built body with findings goes through
+  `scx_repair::heal` (failing items skipped) and is checked again; the healed body is kept
+  only with fewer findings and no more undecided checks, and the face, edge and vertex lists
+  follow the heal's merges, splits and removals (`Note::Healed`).
+- Truth tests (tests/extras.rs): an octahedron in metres reads as its closed, outward mesh at
+  the corners times 1000, also through a pnindex list; bad indices, counts and a
+  TRIANGULATED_FACE are refused by name; a hand-written style, layer and invisibility file
+  reads as written; healing a clean block changes nothing.
+- Counts: `import` gains one branch on the option; the default path is otherwise unchanged.
+
+**Open.**
+- Tessellated kinds other than TRIANGULATED_SURFACE_SET (TRIANGULATED_FACE, complex sets,
+  TESSELLATED_SHELL/SOLID), and putting meshes into `Import` or the product tree.
+- An end-to-end heal test on a faulted file (a hip roof with a sub-accuracy ridge written by
+  hand); the heal itself is tested in scx-repair.
+- Styles are not carried onto the built Brep (scx's Brep holds no paint); callers join them
+  by entity id.
+
