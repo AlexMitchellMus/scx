@@ -6111,3 +6111,39 @@ Builder PF19-a, branch `pf19a` (on main 221763da). Scope: the surface, sweep and
 **Deferred elsewhere:** #23509 (torus label kept only where its form proves it) is on the import path, scx-step (PT1004–1006's area). #23277 (cone p3) and #23439 (tests only) belong to scx-ssi. Boolean: #18494, #22970, #23099, #23419, #23465, #23481, #23576 are PF19-b.
 
 **Cost.** Tests only; no existing path changes, so main's paths cost the same.
+
+## PT304 as built (12-02)
+
+Row PT304: orient a body and nest its closed shells for faces of any kind. Pin (02ff0aab6e): `topology/shell.rs` (`is_inner_shell_of`, `ray_fire`, `ShellRayTarget`), `topology_traverser.rs` (`is_inner_shell`), `brep/p9.rs` (`find_infinite_region`), `brep/p6.rs` (`shell_point`, `fire_at_inner_target`, `nest_*`, `split_closed`), `brep/p3.rs` (`orient_body`, `orient_ray_votes`), and `AssertValid` tests 8 and 12.
+
+### Count first
+
+No corpus case refuses for want of it. Across every count file (`crates/scx-difftest/tests/diff/*_count.txt`), the cases the pin builds and scx does not are 21 Boolean (9 `nurbs`, 9 `ssi_pair`, one each `no_exact_pcurve`, `imprint_trace`, `classify_seeds`) and the fillets' blend causes. The 11 non-SSI Boolean cases were traced to their refusal site with local, uncommitted instrumentation: 3 at the edge-face contact (`contact::ef`, a surface error), 3 at the vertex-edge foot (`contact::ve`), 2 in the imprint's loop records, 1 in face classification (`classify` from `meet`), and the `classify_seeds` and `imprint_trace` cases at their stages. None is at the pinch's nesting (`BooleanUnsupported::Nesting`) or the stitch's orientation (`NestingPending`). The stitch (ST3) and the Boolean pinch already nest NURBS shells through `classify_point` (PT400 found the NURBS ray built), so the ST3 wait was already met.
+
+### What was missing, and what was built
+
+The pin's validity tests 8 (the infinite region is the one `find_infinite_region` finds) and 12 (each inner shell `is_inner_shell_of` its region's outer shell) had no scx counterpart: test 5 signs each shell, but a cavity recorded outside its solid's skin, or a lump's skin recorded in the outside while it lies inside another lump, passed the contract.
+
+- **`scx_bodyq::shell_side`** (new, `shell_side.rs`): which side of one closed shell a point lies on, `ShellSide::Of(region)` or `Unbounded`, `None` when no ray decides. It is `classify_point`'s ray step against that shell's faces alone (`rays::cast_in`, the cast with a shell filter; `cast` is `cast_in` with none). A point outside the shell's box (`shell_box`, the faces' boxes' union) is `Unbounded` without a ray; a ray that meets nothing of the closed shell is `Unbounded`. Every answer is a clean nearest hit, so certified, on analytic and NURBS faces (RY2/RY3).
+- **Contract test 6, nested** (`scx-check` `nest.rs`, run after test 5 in `contract` and `contract_since`): each shell of a region lies on that region's side of every other shell of the region. One rule covers test 12 (cavities inside the one skin), test 8 (the outside's shells each outside the rest), a cavity inside another cavity of one region, and a region of two skins. `Unbounded` is the region's side exactly when the other shell is negative (test 5's certified sign). New errors: `Breach::NotNested { shell, other }` (`not_nested`), `ContractError::NestUndecided { shell, other }` (`nest_undecided`, Unsupported: no ray from any sample point decides) and `ContractError::Nest(BodyqError)`.
+- **Cost guards.** A region of one shell is not read, so a body of one solid and no cavity costs only the region walk. Two shells whose boxes do not meet are decided by the boxes. `contract_since` tests only pairs with a shell an edit touched (the shells of test 4's scoped faces) unless the shells or regions changed.
+
+### Newest pin forms (PM1-4-d and later, to 02ff0aab6e)
+
+- The limit-root skip (part of #23131: a crossing that is a limit root decides nothing in `is_inner_shell`, `orient_ray_votes`, `is_inner_shell_of`): scx's cast already makes such a ray unclean (an undecided box is `Undecided`, and the next ray is tried), so it is the same rule.
+- The nearest hit by distance (a038483605, 9cec0d8be8): the cast sorts hits by distance along the ray, and a second hit within coincidence makes the ray unclean.
+- The PM1-4-d rows in 80: the only candidate near these sources is #23576 (the multi-turn coil enclosure in `mass/enclosure.rs`), which is the volume enclosure, not nesting; nothing to port here.
+
+### Decisions
+
+- **One rule, not the pin's two searches.** The pin finds the infinite region and each shell's parent by ray stacks; scx records the outside and each shell's region, so the contract checks the records instead of searching. The answer is the same on every body the pin calls valid, and certified.
+- **Points of a shell: vertices, then edge middles, then face points.** A point within coincidence of the other shell (shells touching at a point, CF1) gives no clean ray and the next is tried. The full difftest found two such bodies, `seam-box-minus-sphere` and `seam-vertex-torus-box` (t_slice, Boolean point contacts), where every vertex of the cavity is the contact point; the edges' middles decide them. At most 8 of each kind, so a side no ray decides is `NestUndecided` after at most 24 points.
+- **Not built (still `partial` in the ledger):** the sweep's cavity nesting (`nest_closed_shells_as_cavities`, `split_closed`), which scx-make does not need yet; region connectivity (`shell_connectivity`, `AssertValid` 18 and 19); `orient_body`'s ray votes, which scx replaces by the certified volume sign.
+
+### Tests
+
+`crates/scx-check/tests/nest.rs` (4 tests), each on the generated cavity block and on its NURBS twin (every face the NURBS image of its surface, degree raised by one): the cavity in place is proved (the boxes meet, so the rays decide); the lining moved 20 out is refused as `NotNested { lining, skin }` by `contract` and by `contract_since` from the proved base; the cavity relabelled a lump in the outside (lining in the outside, void made solid: every face bounds, every sign right) is refused as `NotNested { lining, outside's skin }`; `shell_side` against the lining and the skin from the cavity's middle (the void, the solid), past the block (`Unbounded`) and at a lining corner (`None`). The existing contract tests (cavities, stacks, checkers) pass unchanged.
+
+### Counts and checks
+
+instructions:u, best of 3, single-threaded test binaries, server build of main `1695779c5` against the branch: `scx-bodyq` unit tests 1,172,170,525 to 1,173,274,946 (+0.09%, the shell filter's branch per face); `scx-check` contract tests 11,250,904,392 to 11,256,201,131 (+0.05%, the cavity bodies now nested); `scx-check` since tests 198,818,087 to 199,677,296 (+0.43%, the same in the scoped contract).
