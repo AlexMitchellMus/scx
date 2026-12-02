@@ -36,6 +36,7 @@ use crate::cells::{Faces, Labels, Membership, Rule};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::geom::Operands;
 use crate::given::Incidences;
+use crate::wires::Wires;
 
 /// A body the merge holds: an operand, or one it made.
 #[derive(Debug)]
@@ -61,6 +62,9 @@ pub struct Merged<'a> {
     /// Stages 1 to 6 of the fold's body against the last operand.
     meet: Meet,
     fold: Fold<'a>,
+    /// The operands' wires and lone vertices, taken out for the stages and written back by
+    /// each selection (PT60).
+    wires: Option<Box<Wires>>,
 }
 
 /// What the merge holds beside its last stages.
@@ -134,9 +138,9 @@ fn number(i: usize) -> Operand {
 ///   the merge of the operands before it (operand 0 itself when `k` is 1).
 pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, BooleanError> {
     let count = operands.len();
-    let (&first, rest) = operands
-        .split_first()
-        .ok_or(BooleanError::Refused(BooleanRefusal::NoOperands))?;
+    if operands.is_empty() {
+        return Err(BooleanError::Refused(BooleanRefusal::NoOperands));
+    }
     let bit = Membership::of(count.max(2) - 1).ok_or(BooleanError::Refused(
         BooleanRefusal::TooManyOperands { count },
     ))?;
@@ -145,15 +149,27 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
     }
     let mut budget = cx.budget();
     let doc = *cx.doc;
-    let (middle, tool) = if let Some((&tool, middle)) = rest.split_last() {
-        (middle, Held::Operand(tool))
+    let wires = Wires::of(operands, doc)?.map(Box::new);
+    let used: Vec<&Brep> = wires
+        .as_ref()
+        .map_or_else(|| operands.to_vec(), |w| w.stripped().collect());
+    // A stripped operand is a copy the merge holds, not the operand the caller lent.
+    let held = |i: usize| -> Result<Held<'a>, BooleanError> {
+        match (&wires, operands.get(i), used.get(i)) {
+            (None, Some(&b), _) => Ok(Held::Operand(b)),
+            (_, _, Some(&b)) => Ok(Held::Made(b.clone())),
+            _ => Err(build_defect()),
+        }
+    };
+    let (middle, tool) = if let Some((_, middle)) = used.get(1..).and_then(<[_]>::split_last) {
+        (middle, held(count - 1)?)
     } else {
         let (empty, _) = Draft::new()
             .finish(&doc)
             .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
-        (rest, Held::Made(empty))
+        (used.get(1..).unwrap_or_default(), Held::Made(empty))
     };
-    let mut left = Held::Operand(first);
+    let mut left = held(0)?;
     let mut cells: Option<BTreeMap<RegionId, Membership>> = None;
     let mut fold: Option<Changes> = None;
     for (i, &b) in middle.iter().enumerate() {
@@ -194,6 +210,7 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
     let (met, _) = meet(ops, &Incidences::NONE, doc, &mut budget, cx.stop)
         .map_err(|e| if count > 2 { e.at_step(last) } else { e })?;
     Ok(Merged {
+        wires,
         meet: met,
         fold: Fold {
             left,
@@ -246,9 +263,8 @@ impl Merged<'_> {
     /// [`BooleanError::Exhausted`] when `cx`'s budget, charged the merge's work first, runs
     /// out; otherwise as [`boolean`](crate::boolean)'s stage 6.
     pub fn select(&self, rule: &Rule<'_>, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError> {
-        self.fold
-            .built(self.meet.clone(), rule, false, cx)
-            .map(|(done, _)| done)
+        let (done, _) = self.fold.built(self.meet.clone(), rule, false, cx)?;
+        self.with_wires(rule, done, cx)
     }
 
     /// [`select`](Self::select) taking the merge, so its stages are not copied.
@@ -257,9 +273,24 @@ impl Merged<'_> {
         rule: &Rule<'_>,
         cx: &mut Cx<'_>,
     ) -> Result<Done<NoItems>, BooleanError> {
-        self.fold
-            .built(self.meet, rule, false, cx)
-            .map(|(done, _)| done)
+        let (done, _) = self.fold.built(self.meet, rule, false, cx)?;
+        match self.wires {
+            Some(w) => w.apply(rule, done, cx),
+            None => Ok(done),
+        }
+    }
+
+    /// `done` with the operands' wires the selection `rule` keeps written into it.
+    fn with_wires(
+        &self,
+        rule: &Rule<'_>,
+        done: Done<NoItems>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<NoItems>, BooleanError> {
+        match &self.wires {
+            Some(w) => w.apply(rule, done, cx),
+            None => Ok(done),
+        }
     }
 
     /// The merge's cells as a body ([`Cells`]): every cell in an operand its own region,
@@ -270,6 +301,7 @@ impl Merged<'_> {
     /// As [`select`](Self::select).
     pub fn cells(&self, cx: &mut Cx<'_>) -> Result<Cells, BooleanError> {
         let (done, regions) = self.fold.built(self.meet.clone(), &WALLS, true, cx)?;
+        let done = self.with_wires(&WALLS, done, cx)?;
         Ok(Cells {
             done,
             regions: regions.ok_or_else(build_defect)?,

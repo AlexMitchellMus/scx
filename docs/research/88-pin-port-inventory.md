@@ -1033,6 +1033,51 @@ The owner: "prioritize all the port work we already know about, and then we can 
 
 PI4 (surface) stops at a clean sub-step.
 
+## PT60 as built (12-02)
+
+Task: port the boolean rows PI3 found (PT63, PT60, PT62, PT61 in that order). PT63 and PT60 landed; PT62 stays the typed `Chain` refusal (ruled by the coordinator) and PT61 needs a case list (below). Branch `pt60`. Revised after review: the witness skips boundary vertices, and the wire handling runs through `combine`, `merge`, `boolean_all` and `boolean`.
+
+**PT63: an empty result is refuted by a witness.** `scx_boolean::witness::refute_empty` (pin `solidcore_ops::boolean::Witnesses::of` and `refute`). When `boolean` returns a body with no faces, each vertex of an operand that bounds a face is classified against the other operand (`scx_bodyq::classify_point`). For a subtraction a vertex of `a` strictly in a void region of `b` proves `a - b` is not empty; for an intersection a vertex of either operand strictly in a solid region of the other does. A union is not asked. A hit is `BooleanDefect::EmptyRefuted { at }`; a vertex on the boundary decides nothing; a failure other than the budget or the stop flag passes the vertex over, as the pin does. The check runs on an empty result only, so every Boolean with a result adds nothing. A vertex within coincidence of a vertex of the other operand is on its boundary (a stage 2 vertex-vertex contact) and decides nothing, so it is not classified: a body less its copy classifies none. The first witness ends the scan.
+
+**PT60: wire edges and lone vertices of the operands.** Before this, a wire operand was silently dropped (`b` a wire body gave `a`) and a solid with a wire in it failed with `Defect(Build)` (measured with a scratch test before the port). Now `scx_boolean::wires`:
+
+- `Wires::of` (`strip` per operand) takes each shell of wires and lone vertices and no face out of a copy of the operand; the six stages run on the copies. A shell with faces and wires is `BooleanUnsupported::WireInFaceShell`, as the stages cannot carry it.
+- `contact::wire_cuts` cuts each wire where it meets the other operand: the stage 2 tests (`ef`, `ve`) of a wire edge against the faces within its box, and the ends of each stretch lying on a face. A stretch between cuts crosses no face, so one point (its middle) places it with `classify_point`.
+- `Wires::keeps` is one rule for every selection: a stretch of operand `i` at a place where the other operands make the cell `m` stays when adding `i` to `m` changes whether the cell is solid in the result, `rule.solid(m + i) != rule.solid(m)`. For two operands it is the pin's rule. `a`'s wires are removed by a union or a subtraction in `b`'s material and by an intersection in `b`'s void; `b`'s are kept by a union in `a`'s void and by a subtraction or an intersection in `a`'s material (the pin keeps a tool's wires inside the target). On a face of another operand: operand 0's take the region in front of the face, the others' are dropped. On an edge or vertex of another operand: operand 0's stay; another's stay where the selection keeps its material alone or in common with operand 0 (a union or an intersection, not a subtraction), unless the result already has the edge there, so a `b` wire along an `a` edge the operation removes is kept as a wire, as the pin keeps its mate (`keep_as_wires`). Lone vertices follow the same rule.
+- The rule runs where a selection is made: `merge::Merged::select`, `into_select` and `cells` (so `combine` and `boolean`), and `boolean_all`, which folds through `boolean` and skips its disjoint-tools shortcut when an operand has wires.
+- `wires::write` puts each kept stretch into the result in the region the class of its middle against the result gives, stretches that touch in one region in one shell, neighbours kept in one region one edge. New entities derive from the operand's wire edge (`Origin::Operand`), and the changes compose onto the result's with `Changes::then`.
+
+No Sampled basis or Owed: every stretch is cut at every contact the stage 2 tests find, so no sampled point decides a stretch that crosses a face. The cuts are as certified as an edge of a face pair is.
+
+**Decisions (For / Against; recorded for review).**
+
+1. Post-stage on the result, not wires through the imprint. For: the imprint and classify stages are 1,600 and 850 lines of face tracing that never see a wire; a wire needs no tracing, only cutting and a point class, and the operands without wires pay one scan of their shells. Against: a wire whose entity the imprint would have shared (a wire along an operand edge) is not merged with it. Chosen because the pin's marked-edge cases (a wire coincident with an edge of the other) need only a stretch that is dropped or kept as itself.
+2. A kept stretch is placed by classifying against the result, not by the operand's old region. For: the result's regions are the truth after the selection, and no old region id survives. Against: one more point class per kept stretch (only kept ones).
+3. One rule for every selection, not the pin's three cases. For: it gives the pin's answer for the three operations (checked case by case on two operands) and carries wires through `merge` and any `Rule`. Against: for more than two operands the pin has nothing to compare it to, and the on-edge case is a stated choice.
+
+**Tests.** `src/tests/witness.rs` (6) and `src/tests/wire_operands.rs` (11), all closed-form cases on unit blocks: wires apart from, inside and through `a` for a union, subtraction and intersection, with lengths of the kept stretches (1.0, 0.6, 1.0 + 1.0) and the region they lie in; `a`'s wire cut by `b` at its face; a wire along an edge of `b`; the solid part equal to the Boolean of the operands without wires; lone vertices; the refusal of a shell with faces and wires; `combine`, `merge` and `boolean_all` with a wire among the operands (a wire across two blocks keeps the 2.0 gap for a union); a `b` wire along the removed edge of two joined blocks kept by a union and dropped by a subtraction; the witness on an overlapping pair, a cover, apart blocks and touching blocks, and the right empty results (a block less its copy, apart intersection, subtraction by a cover, touching intersection) still building.
+
+**Map of the pin functions touched** (also in the ledger, rule `PT60`):
+
+- `merge/p5.rs::collect_wires_and_shell_vertices -> scx_boolean::wires::Wires::apply (whole; partial: a b wire along an a edge that the operation removes is not kept as a wire)`
+- `merge/p5.rs::process_wires_and_shell_vertices_with_kernels -> scx_boolean::wires::Wires::apply (whole)`
+- `merge/p5.rs::classify_region -> scx_boolean::wires::lies (whole)`
+- `merge/p5.rs::remove_in_region`, `keep_other -> scx_boolean::wires::Wires::keeps (whole)`
+- `merge/p5.rs::midpoint`, `removes_primary`, `delete_env`, `delete_edge`, `delete_vertex`, the two `StageKernels` impls -> replaced by the stripped copy and `wires::write`
+- `topology_intersector/p1.rs::intersect_wire_lamina_edges -> scx_boolean::contact::wire_cuts (partial: lamina edges are faces of laminas in scx cells, not wires)`
+- `topology_intersector/p1.rs::intersect_shell_vertices -> scx_boolean::wires::lies (whole)`
+- `topology_intersector/p1.rs::set_edge_class -> replaced by the cuts of wire_cuts and the class of each stretch's middle`
+- `solidcore-ops::boolean::Witnesses::of`, `Witnesses::refute -> scx_boolean::witness::refute_empty (whole)`
+
+**PT62 (chain of contacts): the typed refusal stays (ruled by the coordinator).** The pin's rows (`find_proto_vertex_holding`, `proto_vertex_incidence_conflicts`) do not merge a chain into one vertex; they keep each fixed native vertex on every opposite defining face, which anchors each contact at its nearest vertex. In scx that would split a stage 3 component into one point per vertex, and a point of the other operand's edge that touches both would be cut twice within coincidence of itself: a sliver the build would refuse anyway. No corpus case reaches `Chain` (the only `Chain` in the count files is an unrelated `IncompleteChain`); the unit test that asserts it is the only evidence. Design question for review: anchor each contact at its nearest vertex and refuse the sliver by name, or keep `BooleanUnsupported::Chain`; kept until a case needs it.
+
+**PT61 (near-tangent faces): needs a case list.** The pin cases for #15718, #18166 and WR-647 are not named in the difftest case data. A search of the coordinator directory for "18166", "uvtrim" and "15718" finds `uvtrim-18166-classes.txt` and `-rows.jsonl`, which are per-unit diff tables of the uv-trim keep work (blend executives, mirror, stitch), not Boolean cases, and numeric coincidences elsewhere. Nothing was run. The pin file headers (`coincident_strip.rs`, `curved_strip.rs`, `duplicate_edge_run.rs`) describe the three cases in prose and could be built as truth cases: two planes crossing at a small angle, a G2 round tangent to its body, and a curve running twice along one edge.
+
+**Open.**
+
+- PT62's design question and PT61's case list, as above.
+- More than two operands with wires on an edge: the pin has no case to compare to.
+
 
 ## PT34 as built (12-02)
 

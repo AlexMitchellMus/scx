@@ -36,6 +36,8 @@ mod stage6;
 mod support;
 mod tangent;
 mod whole;
+mod wire_operands;
+mod witness;
 
 fn pt(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
