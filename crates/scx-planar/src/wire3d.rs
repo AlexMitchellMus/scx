@@ -24,7 +24,7 @@
 //! | `find_profiles` result `centroid` | [`Profile3D::centroid`], the polygon centroid of the region |
 //! | `Plane::from_normal` | [`Plane3::from_normal`] |
 //! | `wire_fillet::round` | [`round_corner`] (whole) |
-//! | `wire_fillet::Sketch::fillet_drawn_lines`, its radius and setback refusals and the arc test | [`fillet_corner`] and [`arc_from_3_points`]: the geometry and its typed refusals ([`CornerRefusal`]); partial: moving the corner's constraints (`own_points`, Tangent, `PointOnLine`) is the 3-D wire constraint model, PT25, Open |
+//! | `wire_fillet::Sketch::fillet_drawn_lines`, its radius and setback refusals and the arc test | [`fillet_corner`] and [`arc_from_3_points`]: the geometry and its typed refusals ([`CornerRefusal`]); the corner's constraints (`own_points`, the kept point, Tangent, `PointOnLine`) are moved over the 3-D wire constraint model by `scx_sketch::wire::fillet_lines` |
 //! | `wire::arc_from_3_points` | [`arc_from_3_points`] (whole) |
 //! | `SketchError::Invalid(String)` | [`CornerRefusal`] |
 //!

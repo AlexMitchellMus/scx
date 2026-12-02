@@ -330,18 +330,14 @@ impl From<SetbackError> for HoleError {
     }
 }
 
-/// The unit direction of line edge `e` away from its end `v`.
+/// The unit direction of line edge `e` away from its end `v`: a line, or a NURBS curve
+/// proved to lie on one ([`crate::flat::line_of`], row `PT12`).
 fn away(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3> {
     let edge = body.edge(e)?;
-    if !matches!(
-        edge.shape(),
-        EdgeShape::Curve {
-            curve: Curve::Line(_),
-            ..
-        }
-    ) {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
-    }
+    };
+    crate::flat::line_of(curve, *interval, body.resolution().approx().mm())?;
     let [a, b] = edge.ends();
     let to = if a == v { b } else { a };
     let p0 = body.vertex(v)?.point();
