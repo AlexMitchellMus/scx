@@ -1664,11 +1664,25 @@ fn solids(cs: &mut Vec<Case>) {
             })
         },
     );
-    // the swept turn: scx has no turn option, its corner is the mitre (BL15)
+    // the swept turn (row PT8b): four horn tori about the boss's upright edges, 2 pi M
     case(
         cs,
         format!("{f}::auto_turns_are_swept_where_built_and_mitred_where_not#boss_swept"),
-        || Out::Unsupported("BL15:_turn_option_missing_the_corner_is_the_mitre".to_owned()),
+        move || {
+            go(|| {
+                let b = boss();
+                let es = edges_at(&b, &base_loop)?;
+                Ok(blend(
+                    &b,
+                    &[round(&es, 1.0)],
+                    &BlendOptions {
+                        turn: scx_blend::TurnChoice::Swept,
+                        ..BlendOptions::default()
+                    },
+                    &Want::Volume(12500.0 + 40.0 * a + 2.0 * PI * m, 1e-9),
+                ))
+            })
+        },
     );
 }
 

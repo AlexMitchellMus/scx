@@ -23,11 +23,14 @@
 //! (vertex clustering); a tangent direction tie at a vertex falls to curvature.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::hash::FixedState;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -690,50 +693,99 @@ pub(crate) fn cut(
 ) -> Result<Cuts, RegionBooleanError> {
     let pad = res.zone().mm();
     let mut at: BTreeMap<usize, Vec<Point2>> = BTreeMap::new();
-    for (i, p) in atoms.iter().enumerate() {
-        for (j, q) in atoms.iter().enumerate().skip(i + 1) {
-            if p.bbox.apart(&q.bbox, pad) {
-                continue;
-            }
-            let ends_on = |at: &mut BTreeMap<usize, Vec<Point2>>| {
-                for (on, atom, end) in [(j, q, p.a), (j, q, p.b), (i, p, q.a), (i, p, q.b)] {
-                    if lies_on(atom, end, pad) {
-                        at.entry(on).or_default().push(end);
-                    }
+    for (i, j) in near_pairs(atoms, pad) {
+        let (Some(p), Some(q)) = (atoms.get(i), atoms.get(j)) else {
+            continue;
+        };
+        let ends_on = |at: &mut BTreeMap<usize, Vec<Point2>>| {
+            for (on, atom, end) in [(j, q, p.a), (j, q, p.b), (i, p, q.a), (i, p, q.b)] {
+                if lies_on(atom, end, pad) {
+                    at.entry(on).or_default().push(end);
                 }
-            };
-            if touches == Touches::Decided
-                && let Some(pt) = touch(p, q, pad)?
-            {
-                // The crossings, if any, are within the sliver: the touch stands for them.
-                if lies_on(p, pt, pad) && lies_on(q, pt, pad) {
-                    at.entry(i).or_default().push(pt);
-                    at.entry(j).or_default().push(pt);
-                }
-                ends_on(&mut at);
-                continue;
             }
-            let found = crossings(&p.conic, &q.conic, res, budget, stop).map_err(|e| match e {
-                CrossError::Exhausted(x) => RegionBooleanError::Exhausted(x),
-                CrossError::Stopped(_) => RegionBooleanError::Stopped,
-                _ => RegionBooleanError::Undecided,
-            })?;
-            let meets = found
-                .meets
-                .iter()
-                .map(|m| to_end(p, q, polish(p, q, m.at), pad));
-            let ends = found
-                .overlaps
-                .iter()
-                .flat_map(|o| o.a.map(|t| point_on(&p.conic, t)));
-            for pt in meets.chain(ends) {
+        };
+        if touches == Touches::Decided
+            && let Some(pt) = touch(p, q, pad)?
+        {
+            // The crossings, if any, are within the sliver: the touch stands for them.
+            if lies_on(p, pt, pad) && lies_on(q, pt, pad) {
                 at.entry(i).or_default().push(pt);
                 at.entry(j).or_default().push(pt);
             }
             ends_on(&mut at);
+            continue;
         }
+        let found = crossings(&p.conic, &q.conic, res, budget, stop).map_err(|e| match e {
+            CrossError::Exhausted(x) => RegionBooleanError::Exhausted(x),
+            CrossError::Stopped(_) => RegionBooleanError::Stopped,
+            _ => RegionBooleanError::Undecided,
+        })?;
+        let meets = found
+            .meets
+            .iter()
+            .map(|m| to_end(p, q, polish(p, q, m.at), pad));
+        let ends = found
+            .overlaps
+            .iter()
+            .flat_map(|o| o.a.map(|t| point_on(&p.conic, t)));
+        for pt in meets.chain(ends) {
+            at.entry(i).or_default().push(pt);
+            at.entry(j).or_default().push(pt);
+        }
+        ends_on(&mut at);
     }
     Ok(Cuts { at })
+}
+
+/// The pairs `i < j` of atoms whose boxes are not `pad` apart (`Bbox::apart`), ascending:
+/// the order the cuts are listed in, which numbers the vertices.
+///
+/// A box tree (`scx-algo`) finds them, as the pin's uniform grid did, instead of testing
+/// every pair (a loop of n pieces was n^2 box tests). The tree's own test rounds otherwise,
+/// so it is asked with `pad` grown by more than the rounding of any coordinate plus `pad`,
+/// which can only add pairs, and each pair it gives is kept only if `apart` keeps it. Up to
+/// `PAIR_SCAN_LIMIT` atoms, or with a box or pad that is not finite, every pair is tested,
+/// as before.
+fn near_pairs(atoms: &[Atom], pad: f64) -> Vec<(usize, usize)> {
+    if atoms.len() <= PAIR_SCAN_LIMIT {
+        return all_pairs(atoms.len())
+            .filter(|&(i, j)| near(atoms, i, j, pad))
+            .collect();
+    }
+    let reach = atoms
+        .iter()
+        .flat_map(|a| [a.bbox.lo.x, a.bbox.lo.y, a.bbox.hi.x, a.bbox.hi.y])
+        .fold(pad.abs(), |m, v| m.max(v.abs()));
+    let extents: Option<Vec<Extent2d>> = atoms
+        .iter()
+        .map(|a| Extent2d::from_bounds(a.bbox.lo.x, a.bbox.lo.y, a.bbox.hi.x, a.bbox.hi.y))
+        .collect();
+    let grown = pad + 8.0 * f64::EPSILON * (reach + f64::MIN_POSITIVE);
+    let keep = |&(i, j): &(usize, usize)| near(atoms, i, j, pad);
+    match extents {
+        Some(e) if grown.is_finite() && reach.is_finite() => BoxTree::new(&e)
+            .self_pairs(grown)
+            .into_iter()
+            .filter(keep)
+            .collect(),
+        _ => all_pairs(atoms.len()).filter(keep).collect(),
+    }
+}
+
+/// Up to this many atoms testing every pair is cheaper than building the tree.
+const PAIR_SCAN_LIMIT: usize = 64;
+
+/// The pairs `i < j` below `n`, ascending.
+fn all_pairs(n: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..n).flat_map(move |i| (i + 1..n).map(move |j| (i, j)))
+}
+
+/// Whether atoms `i` and `j` have boxes not `pad` apart.
+fn near(atoms: &[Atom], i: usize, j: usize, pad: f64) -> bool {
+    match (atoms.get(i), atoms.get(j)) {
+        (Some(p), Some(q)) => !p.bbox.apart(&q.bbox, pad),
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -761,7 +813,8 @@ struct Vertices {
     reps: Vec<Point2>,
     tol: f64,
     /// The vertices of each cell, filed once there are more than `SCAN_LIMIT` vertices.
-    grid: BTreeMap<(i64, i64), Vec<usize>>,
+    /// Only looked up, never walked, so a hash map (the fixed hash) holds them.
+    grid: HashMap<(i64, i64), Vec<usize>, FixedState>,
     apart: Vec<usize>,
 }
 
@@ -777,7 +830,7 @@ impl Vertices {
         Self {
             reps: Vec::new(),
             tol,
-            grid: BTreeMap::new(),
+            grid: HashMap::with_hasher(FixedState),
             apart: Vec::new(),
         }
     }

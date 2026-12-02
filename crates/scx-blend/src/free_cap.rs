@@ -37,6 +37,7 @@
 //! then row `BL14h`'s test, the cap, one box query and one closed-form test per face found.
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
@@ -147,15 +148,17 @@ fn triangle(body: &Brep, e: EdgeId, cap: &Cap) -> Option<Triangle> {
 ///   up to its cap, so it lies on its own side of its cap's plane; the two caps' triangles
 ///   and the two rounds' regions are then apart, meeting on the shared spoke only.
 ///
-/// A face proved inside either round's sweep ([`Sweep::Obstructed`], the pin's corridor)
-/// refuses it too: the caps alone do not see a face the round passes wholly over.
+/// Each round's sweep must be proved clear of every other face ([`Sweep::Clear`], the
+/// pin's corridor): the caps alone do not see a face the round passes wholly over. A sweep
+/// a face reaches, or one not proved either way, refuses it, as the pin's unproven
+/// corridor is not a separated end.
 pub(crate) fn two_caps(body: &Brep, plan: &Plan, v: VertexId) -> Option<[Cap; 2]> {
     let (edges, caps) = turn_caps(body, plan, v)?;
     (apart(body, plan, edges, &caps)
         && edges
             .iter()
             .zip(&caps)
-            .all(|(&e, c)| sweep(body, e, c) != Sweep::Obstructed))
+            .all(|(&e, c)| sweep(body, e, c) == Sweep::Clear))
     .then_some(caps)
 }
 
@@ -217,8 +220,11 @@ pub(crate) fn two_caps_room(body: &Brep, plan: &Plan, v: VertexId) -> Option<(Ed
     .then_some((edge, k))
 }
 
-/// Whether the line edge `next` from `v` runs on in a straight line past its far vertex:
-/// another line edge there leads on in its direction.
+/// Whether the support edge `next` from `v` runs on past its far vertex, so that vertex
+/// is no bound on the room (the pin's `support_stops`): another edge there is no line (the
+/// pin proves only line continuations off), or is a line whose far end departs sideways
+/// from `next`'s line by no more than twice the tolerance (the pin's zones at both ends).
+/// `true` where `next` or its ends are missing.
 fn runs_on(body: &Brep, v: VertexId, next: EdgeId) -> bool {
     let Some(g) = body.edge(next) else {
         return true;
@@ -231,42 +237,167 @@ fn runs_on(body: &Brep, v: VertexId, next: EdgeId) -> bool {
     let dir = at.point() - from.point();
     let tol = body.resolution().approx().mm();
     at.edges().filter(|o| o.id() != next).any(|o| {
+        let line = matches!(
+            o.shape(),
+            scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(_),
+                ..
+            }
+        );
         let [a, z] = o.ends();
         let q = if a == far { z } else { a };
-        body.vertex(q).is_some_and(|q| {
-            let on = q.point() - at.point();
-            matches!(
-                o.shape(),
-                scx_brep::EdgeShape::Curve {
-                    curve: scx_curve::Curve::Line(_),
-                    ..
-                }
-            ) && on.dot(dir) > 0.0
-                && on.cross(dir).length() <= tol * dir.length()
-        })
+        !line
+            || body.vertex(q).is_none_or(|q| {
+                (q.point() - at.point()).cross(dir).length() <= 2.0 * tol * dir.length()
+            })
     })
 }
 
 /// What the box holding a round's sweep meets ([`sweep`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sweep {
-    /// No face but the round's own reaches it.
+    /// No face but the round's own reaches it: every other face is proved off it.
     Clear,
-    /// A planar polygon of lines reaches into it.
+    /// A point of another face is proved inside it.
     Obstructed,
-    /// A face near it is no planar polygon of lines, or the frame does not span: not proved
-    /// either way.
+    /// Neither proved within the budget (a face touching its boundary, a region the
+    /// enclosures cannot side), or the frame does not span.
     Unproven,
 }
 
+/// The uv cells one face is given in [`Frame::face`] before it is left unproven.
+const CELLS: usize = 1024;
+
+/// The affine frame of a round's sweep ([`sweep`]): the cap's vertex `o`, the edge `a` to
+/// the far vertex and the cap's sides `u`, `w`, with the tolerance along each in frame
+/// units.
+struct Frame {
+    o: Point3,
+    a: Vec3,
+    u: Vec3,
+    w: Vec3,
+    det: f64,
+    eps: [f64; 3],
+}
+
+impl Frame {
+    /// The coordinates of `q` in `(a, u, w)`, by Cramer's rule.
+    fn coords(&self, q: Point3) -> [f64; 3] {
+        let (a, u, w) = (self.a, self.u, self.w);
+        let d = q - self.o;
+        [
+            d.dot(u.cross(w)) / self.det,
+            a.dot(d.cross(w)) / self.det,
+            a.dot(u.cross(d)) / self.det,
+        ]
+    }
+
+    /// The extent in frame coordinates of the hull of `points`; `None` if not finite.
+    fn extent(&self, points: impl IntoIterator<Item = Point3>) -> Option<[[f64; 2]; 3]> {
+        let mut x = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+        for p in points {
+            for (c, [l, h]) in self.coords(p).into_iter().zip(x.iter_mut()) {
+                *l = l.min(c);
+                *h = h.max(c);
+            }
+        }
+        x.iter().flatten().all(|v| v.is_finite()).then_some(x)
+    }
+
+    /// Whether an extent may reach the box: open along the edge and closed across, or
+    /// closed along and touching neither support plane only (the pin's span rules; a touch
+    /// at `0` across is the support's own plane).
+    fn crosses(&self, [[la, ha], [lu, hu], [lw, hw]]: [[f64; 2]; 3]) -> bool {
+        let [ea, eu, ew] = self.eps;
+        let closed = |l: f64, h: f64, e: f64| l <= 1.0 + e && h >= -e;
+        let open = |l: f64, h: f64, e: f64| l < 1.0 - e && h > e;
+        let from = |l: f64, h: f64, e: f64| l <= 1.0 + e && h > e;
+        (open(la, ha, ea) && closed(lu, hu, eu) && closed(lw, hw, ew))
+            || (closed(la, ha, ea) && from(lu, hu, eu) && from(lw, hw, ew))
+    }
+
+    /// Whether `q` lies inside the open box by more than the tolerance on every side.
+    fn holds(&self, q: Point3) -> bool {
+        self.coords(q)
+            .into_iter()
+            .zip(self.eps)
+            .all(|(c, e)| c > e && c < 1.0 - e)
+    }
+
+    /// Whether face `f` reaches the box, decided over cells of its uv box: a cell the
+    /// face's region is proved off ([`scx_brep::Face::side_of_cell`]), or whose certified
+    /// surface box ([`Surface::box_over`], grown by `grow`) misses the box, holds none of
+    /// it; a cell whose middle is proved inside the region and whose point lies inside the
+    /// open box is a witness. Other cells are halved across their longer side, at most
+    /// [`CELLS`] in all.
+    fn face(&self, f: scx_brep::Face<'_>, grow: f64) -> Sweep {
+        let Some(uv) = f.uv_box() else {
+            return Sweep::Unproven;
+        };
+        let s = f.surface();
+        let mut cells = vec![uv];
+        let mut left = CELLS;
+        while let Some(cell) = cells.pop() {
+            if left == 0 {
+                return Sweep::Unproven;
+            }
+            left -= 1;
+            if f.side_of_cell(cell) == Some(scx_brep::UvSide::Outside) {
+                continue;
+            }
+            let Some(over) = s.box_over(cell).and_then(|b| b.expanded(grow)) else {
+                return Sweep::Unproven;
+            };
+            match self.extent(over.corners()) {
+                Some(x) if !self.crosses(x) => continue,
+                Some(_) => {}
+                None => return Sweep::Unproven,
+            }
+            let m = cell.mid();
+            if f.contains_uv(m) == Some(scx_brep::UvSide::Inside) && self.holds(s.point(m)) {
+                return Sweep::Obstructed;
+            }
+            let (lo, hi) = (cell.min(), cell.max());
+            let halves = if hi.x - lo.x >= hi.y - lo.y {
+                let c = lo.x.midpoint(hi.x);
+                (lo.x < c && c < hi.x).then(|| {
+                    [
+                        Extent2d::from_bounds(lo.x, lo.y, c, hi.y),
+                        Extent2d::from_bounds(c, lo.y, hi.x, hi.y),
+                    ]
+                })
+            } else {
+                let c = lo.y.midpoint(hi.y);
+                (lo.y < c && c < hi.y).then(|| {
+                    [
+                        Extent2d::from_bounds(lo.x, lo.y, hi.x, c),
+                        Extent2d::from_bounds(lo.x, c, hi.x, hi.y),
+                    ]
+                })
+            };
+            match halves {
+                Some([Some(p), Some(q)]) => cells.extend([p, q]),
+                _ => return Sweep::Unproven,
+            }
+        }
+        Sweep::Clear
+    }
+}
+
 /// What reaches the box that holds the round of `e` swept along its line edge to its far
-/// vertex (row `PT36`, the pin's separate-ends corridor). In the affine frame of the cap's
-/// triangle, `t` along the edge over `[0, 1]` and the triangle's two sides over `[0, 1]`
-/// each, the extent of every other face's vertices must miss the open box, or touch it
-/// only on the support planes (`0` across either side) or the two ends; a face lying in an
-/// end's plane through that end's vertex is the face the round ends on (the pin's far cap
-/// and near caps). A face that is no planar polygon of lines leaves it unproven, as in the
-/// pin, where an unproven corridor still builds but names no fit.
+/// vertex (rows `PT36`, `PT36b`, the pin's separate-ends corridor). In the affine frame of
+/// the cap's triangle ([`Frame`]), `t` along the edge over `[0, 1]` and the triangle's two
+/// sides over `[0, 1]` each, every other face must miss the open box, or touch it only on
+/// the support planes (`0` across either side) or the two ends ([`Frame::crosses`]); a
+/// face lying in an end's plane through that end's vertex is the face the round ends on
+/// (the pin's far cap and near caps).
+///
+/// A face whose box, or (a planar polygon of lines) whose vertices' extent, misses it is
+/// clear at once; any other face, plane or curved, is decided over uv cells
+/// ([`Frame::face`]): proved off it, or proved inside by a witness point. The pin proves
+/// a curved face only off it (its certified box disjoint from both arms) and leaves the
+/// rest unproven; here a curved face across the sweep is [`Sweep::Obstructed`] as a planar
+/// one is.
 fn sweep(body: &Brep, e: EdgeId, cap: &Cap) -> Sweep {
     let Some(g) = body.edge(e) else {
         return Sweep::Unproven;
@@ -283,30 +414,33 @@ fn sweep(body: &Brep, e: EdgeId, cap: &Cap) -> Sweep {
     if !(det.abs() > 0.0 && det.is_finite()) {
         return Sweep::Unproven;
     }
-    // the coordinates of `q` in (a, u, w) by Cramer's rule
-    let coords = |q: Point3| {
-        let d = q - o;
-        [
-            d.dot(u.cross(w)) / det,
-            a.dot(d.cross(w)) / det,
-            a.dot(u.cross(d)) / det,
-        ]
-    };
     let tol = body.resolution().approx().mm();
-    let [ea, eu, ew] = [a, u, w].map(|x| tol / x.length());
+    let frame = Frame {
+        o,
+        a,
+        u,
+        w,
+        det,
+        eps: [a, u, w].map(|x| tol / x.length()),
+    };
+    let ea = frame.eps[0];
     let corners = [o, far.point()].into_iter().flat_map(|p| [p, p + u, p + w]);
     let Some(bx) = Extent3d::hull(corners) else {
         return Sweep::Unproven;
     };
     let supports: Vec<FaceId> = g.fins().map(|f| f.face).collect();
-    // closed, open, and from the origin side (a touch at 0 is the support's own plane)
-    let closed = |l: f64, h: f64, e: f64| l <= 1.0 + e && h >= -e;
-    let open = |l: f64, h: f64, e: f64| l < 1.0 - e && h > e;
-    let from = |l: f64, h: f64, e: f64| l <= 1.0 + e && h > e;
     let mut seen = Sweep::Clear;
     for f in body.faces_meeting(bx) {
         if supports.contains(&f.id()) {
             continue;
+        }
+        match f.bounding_box().and_then(|b| frame.extent(b.corners())) {
+            Some(x) if !frame.crosses(x) => continue,
+            Some(_) => {}
+            None => {
+                seen = Sweep::Unproven;
+                continue;
+            }
         }
         let lines = f.loops().flat_map(scx_brep::Loop::uses).all(|us| {
             matches!(
@@ -317,38 +451,36 @@ fn sweep(body: &Brep, e: EdgeId, cap: &Cap) -> Sweep {
                 }
             )
         });
-        if !(lines && matches!(f.surface(), Surface::Plane(_))) {
-            seen = Sweep::Unproven;
-            continue;
-        }
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for us in f.loops().flat_map(scx_brep::Loop::uses) {
-            for (c, (l, h)) in coords(us.start().point())
-                .into_iter()
-                .zip(lo.iter_mut().zip(hi.iter_mut()))
-            {
-                *l = l.min(c);
-                *h = h.max(c);
+        if lines && matches!(f.surface(), Surface::Plane(_)) {
+            let vertices = f
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .map(|us| us.start().point());
+            let Some(x) = frame.extent(vertices) else {
+                seen = Sweep::Unproven;
+                continue;
+            };
+            if !frame.crosses(x) {
+                continue;
+            }
+            let [la, ha] = x[0];
+            // an end face of the sweep: at the far vertex or the cap's, in that end's plane
+            let at_end = |end: f64, v: VertexId| {
+                (la - end).abs() <= ea
+                    && (ha - end).abs() <= ea
+                    && f.loops()
+                        .flat_map(scx_brep::Loop::uses)
+                        .any(|us| us.start().id() == v)
+            };
+            if at_end(1.0, far.id()) || at_end(0.0, cap.vertex) {
+                continue;
             }
         }
-        if !lo.iter().chain(&hi).all(|x| x.is_finite()) {
-            seen = Sweep::Unproven;
-            continue;
-        }
-        let ([la, lu, lw], [ha, hu, hw]) = (lo, hi);
-        let crosses = (open(la, ha, ea) && closed(lu, hu, eu) && closed(lw, hw, ew))
-            || (closed(la, ha, ea) && from(lu, hu, eu) && from(lw, hw, ew));
-        // an end face of the sweep: at the far vertex or the cap's, in that end's plane
-        let at_end = |end: f64, v: VertexId| {
-            (la - end).abs() <= ea
-                && (ha - end).abs() <= ea
-                && f.loops()
-                    .flat_map(scx_brep::Loop::uses)
-                    .any(|us| us.start().id() == v)
-        };
-        if crosses && !at_end(1.0, far.id()) && !at_end(0.0, cap.vertex) {
-            return Sweep::Obstructed;
+        let grow = tol + f.accuracy().map_or(0.0, |x| x.length().mm());
+        match frame.face(f, grow) {
+            Sweep::Clear => {}
+            Sweep::Obstructed => return Sweep::Obstructed,
+            Sweep::Unproven => seen = Sweep::Unproven,
         }
     }
     seen
@@ -447,7 +579,7 @@ impl Triangle {
 
     /// Whether the surface (over `uv`, the face's box in its parameters) misses the open
     /// triangle, as proved in closed form; `false` where it is not proved.
-    fn clear_of(&self, s: &Surface, uv: Option<scx_num::extent2d::Extent2d>) -> bool {
+    fn clear_of(&self, s: &Surface, uv: Option<Extent2d>) -> bool {
         let tol = self.tol;
         match s {
             Surface::Plane(p) => {
@@ -554,11 +686,7 @@ impl Triangle {
     /// The arc is read from three points (its ends and middle); the most a line's signed
     /// distance reaches on it is at an end, or at the circle's point farthest along the
     /// line's normal where that lies on the arc's side of its chord.
-    fn arc_clear(
-        &self,
-        c: &scx_surface::Cylinder,
-        uv: Option<scx_num::extent2d::Extent2d>,
-    ) -> bool {
+    fn arc_clear(&self, c: &scx_surface::Cylinder, uv: Option<Extent2d>) -> bool {
         let tol = self.tol;
         let Some(b) = uv else { return false };
         let along = |v: f64| (c.point(Point2::new(b.x_min(), v)) - self.o).dot(self.n);
@@ -832,7 +960,7 @@ mod tests {
         };
         let whole = |c: &scx_surface::Cylinder, v0: f64, v1: f64| {
             let p = c.domain().u.period().expect("periodic");
-            scx_num::extent2d::Extent2d::from_bounds(0.0, v0, p, v1)
+            Extent2d::from_bounds(0.0, v0, p, v1)
         };
         // the whole circle behind the vertex: clear by the corner's line
         let behind = cyl(Point3::new(-6.0, -1.0, -6.0));
@@ -856,8 +984,7 @@ mod tests {
         )
         .expect("frame");
         let plane = Surface::Plane(scx_surface::Plane::new(frame));
-        let bx =
-            |a: f64, b: f64, c: f64, d: f64| scx_num::extent2d::Extent2d::from_bounds(a, b, c, d);
+        let bx = |a: f64, b: f64, c: f64, d: f64| Extent2d::from_bounds(a, b, c, d);
         // a box wholly behind the vertex
         let behind = bx(-5.0, -5.0, -1.0, -1.0);
         assert!(t.clear_of(&plane, behind));

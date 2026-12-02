@@ -984,8 +984,9 @@ fn a_cut_whose_bottom_is_a_hair_above_a_stadium_holes_flat_side_removes_the_rest
             one_solid_of(&r, want, label);
         }
     }
-    // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
-    log.expect_known(&[], &[("flush Subtract", "LooseSpan")]);
+    // The flush case's `LooseSpan` cleared with `PT18b` (an arc grazing the flat side's edge
+    // is carried along it to the held corner).
+    log.expect_known(&[], &[]);
 }
 
 /// A cylinder through the stadium whose circle is tangent to the stadium's flat bottom and its
