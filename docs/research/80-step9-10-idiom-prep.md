@@ -17421,6 +17421,35 @@ PM1-5-d (Boolean, surfaces, sweep, loft, import, sheet metal):
 
 **Open.** PM1-5-b (with #24186 carrying the two KNOWN rows), PM1-5-c, PM1-5-d, PM1-5-e1 to e3, PM1-5-e (measure), and the (b) port rows.
 
+## PF27 as built (12-02)
+
+**What.** The pin's normal-angle interval, #23138 (`query::face_normal_angle::normal_angle_interval`, with `Surface::normal_cone_in_ball` and `NormalCone::angle_interval`) and its review follow-up (B-spline nets and extrusions through `fold_certificate::NetNormals`, ball patches by their sphere). It is a proved interval of the angle between a direction and a face's outward normal at every point of the face.
+
+- `scx-surface` `Surface::normal_angle_over(uv, direction, outside, budget, stop)` is the one implementation, for every kind. It cuts the uv box (a net at its knots) into pieces. Each piece's cone comes from the certified normal box `Surface::normal_over`: the axis `a` is the box's middle, `m` the least `N . a`, `P` the largest `|N x a|`, and the half angle `atan(P / m)` is rounded up. The box is first scaled by a power of two, and the pin's `LEAST_ALONG` floor applies. A sphere's piece also gets the radial cone of its certified 3D box (the pin's `seen_within`), so a pole is bounded. The hull, the split rule (`FINE_ANGLE` 0.02, `ANGLE_SPLITS` 8, split only where a piece could widen the hull) and the `gamma_8` rounding of `theta` are the pin's. A net far from unit size is rescaled exactly by powers of two (points about the origin, weights separately), as the pin's `NetNormals::of` does, so normals of a net at `2^-1000` neither underflow nor overflow.
+- `scx-bodyq` `face_normal_angle(body, face, direction, budget, stop)` runs it over `Face::uv_box`. It skips pieces `Face::side_of_cell` proves outside the face (the role of the pin's `proved_uv_box` strips). The sense comes from the regions, as `outward_normal`, by negating the direction (exact), where the pin reads it from a sampled outward normal (`reversed_at`). It refuses a bad face, a non-finite direction or no material side, and returns `None` for a zero direction. A row was added to the `reads.rs` pin map.
+
+**Deviations, more correct or the same.** A whole tube, sphere or torus is proved (`[0, pi]` across it), where the pin's one cone over the face's ball refuses a quarter turn. A cylinder along its axis comes out within `FINE_ANGLE` of a quarter turn, not exactly. scx has no `BallPatch` kind, so the pin's ball-patch branch has no counterpart; an analytic sphere has the radial cone. `None` remains for a vanishing normal (a cone's apex, a net's pole) and for a procedural surface other than an exact net.
+
+**Tests.** Ported from the pin, on nets in `scx-surface`:
+- the paraboloid in its three directions, and the same at `2^-1000`;
+- the rational half cylinder (eighth from `+y`, whole from `+x` exactly `[0, pi]`), with homogeneous scalings of `2^-600` and `1e-200`;
+- the extruded parabola, swapped or not;
+- a sphere net's pole giving `None`.
+
+Closed forms: a plane, a whole and a strip cylinder (`asin(10/40)` within 0.03, both senses), and the analytic sphere's polar cap. In `scx-bodyq` (`tests/normal_angle.rs`), on made bodies:
+- the pin's block-top cases and its errors;
+- a whole tube;
+- a `sphere_cap` at `y = sqrt 23` (`acos(sqrt 23 / 5)` within 0.06, both senses);
+- a bowl's convex and concave hemispheres from `-z`;
+- a whole sphere and torus.
+
+The pin's boolean-built strip and cap are replaced by `sphere_cap` and the surface-level strip, because bodyq has no boolean.
+
+**Cost.** New API only: no existing path changed, so there is no before/after.
+
+**Fix map.** `normal_angle_interval` -> `scx_bodyq::face_normal_angle`. `NormalCone`, `normal_cone_in_ball`, `NetNormals::interval`, `piece_cone` and `seen_within` -> `scx_surface::Surface::normal_angle_over` (one path over `normal_over`). `NetNormals::reversed_at` is replaced by the regions' sense.
+
+**Open.** No caller uses it yet (the pin's is a query only). Tighter cones per kind (the pin's closed-form ball cones) could replace the `FINE_ANGLE` slack if a caller needs it.
 ## PM1-6 as built (12-02)
 
 **What.** The next step of the pin walk after PM1-5: the comparison pin moves from solidcore 42fdff6544 to d0ca331962, 98 first-parent commits touching solidcore, with the same edits as PM1-5 (path deps, the recorder's and bench's `PIN`/`PIN_TREE`, the difftest's `PIN`, the CI pin script and `NOTICE`). The xtask provenance pin stays. `sync-pin-cases --pin` copied the cases below; every record was re-recorded at the new pin and the progress gates blessed.

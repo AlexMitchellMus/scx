@@ -1224,6 +1224,32 @@ fn srf_sum(a: &Srf, b: &Srf, sb: f64) -> Result<Srf> {
 /// `sm_MxCoons`: the bicubically blended Coons patch of four sides (`v = 0`, `v = 1`,
 /// `u = 0`, `u = 1`) and their ribbons.
 pub fn coons(c0: &Side, c1: &Side, d0: &Side, d1: &Side) -> Result<Srf> {
+    let r = [ribbon(c0)?, ribbon(c1)?, ribbon(d0)?, ribbon(d1)?];
+    blend(
+        [&c0.c, &c1.c, &d0.c, &d1.c],
+        [&r[0], &r[1], &r[2], &r[3]],
+        false,
+    )
+}
+
+/// The bicubically blended Coons patch of four sides (`v = 0`, `v = 1`, `u = 0`, `u = 1`,
+/// as [`coons`]) and the ribbons given across them, each corner's twist the mean of its two
+/// ribbons' derivatives there: the pin's `sm_CreateCoonsSrf` (NLib's mean twist), on the
+/// homogeneous sides and ribbons. Where the ribbons' twists disagree the patch meets
+/// neither ribbon exactly next to that corner.
+///
+/// # Errors
+///
+/// [`MixedStep::Table`] for a side or ribbon with no segment.
+pub fn coons_mean(c: [&Crv; 4], r: [&Crv; 4]) -> Result<Srf> {
+    blend(c, r, true)
+}
+
+/// [`coons`] and [`coons_mean`]: the sides `c` and ribbons `r` in `v = 0`, `v = 1`, `u = 0`,
+/// `u = 1` order, the twists the `v` sides' ribbons' (or, `mean`, both ribbons' mean).
+fn blend(c: [&Crv; 4], r: [&Crv; 4], mean: bool) -> Result<Srf> {
+    let [c0, c1, d0, d1] = c;
+    let [r0, r1, s0, s1] = r;
     // cubic Hermite blends in Bernstein form: H0, H1 (values), H~0, H~1 (derivatives)
     let h: [[f64; 4]; 4] = [
         [1.0, 1.0, 0.0, 0.0],
@@ -1231,12 +1257,9 @@ pub fn coons(c0: &Side, c1: &Side, d0: &Side, d1: &Side) -> Result<Srf> {
         [0.0, 1.0 / 3.0, 0.0, 0.0],
         [0.0, 0.0, -1.0 / 3.0, 0.0],
     ];
-    let p1 = tensor_u(
-        vec![c0.c.clone(), c1.c.clone(), ribbon(c0)?, ribbon(c1)?],
-        &h,
-    )?;
+    let p1 = tensor_u(vec![c0.clone(), c1.clone(), r0.clone(), r1.clone()], &h)?;
     let p2 = srf_transpose(&tensor_u(
-        vec![d0.c.clone(), d1.c.clone(), ribbon(d0)?, ribbon(d1)?],
+        vec![d0.clone(), d1.clone(), s0.clone(), s1.clone()],
         &h,
     )?)?;
     // the corners' data: positions, S_u, S_v, S_uv
@@ -1244,8 +1267,8 @@ pub fn coons(c0: &Side, c1: &Side, d0: &Side, d1: &Side) -> Result<Srf> {
     let mut su = [[V4::default(); 2]; 2];
     let mut sv = [[V4::default(); 2]; 2];
     let mut suv = [[V4::default(); 2]; 2];
-    let ac = [c0, c1];
-    let ad = [d0, d1];
+    let ac = [(c0, r0), (c1, r1)];
+    let ad = [(d0, s0), (d1, s1)];
     for (i, (((spr, sur), svr), suvr)) in sp
         .iter_mut()
         .zip(su.iter_mut())
@@ -1262,10 +1285,13 @@ pub fn coons(c0: &Side, c1: &Side, d0: &Side, d1: &Side) -> Result<Srf> {
             .enumerate()
         {
             let cj = *g(&ac, j)?;
-            *spv = eval(&cj.c, i as f64)?;
-            *suvl = crv_deriv_at(&cj.c, i as f64, 1)?;
-            *svv = crv_deriv_at(&di.c, j as f64, 1)?;
-            *suvv = crv_deriv_at(&ribbon(cj)?, i as f64, 1)?;
+            *spv = eval(cj.0, i as f64)?;
+            *suvl = crv_deriv_at(cj.0, i as f64, 1)?;
+            *svv = crv_deriv_at(di.0, j as f64, 1)?;
+            *suvv = crv_deriv_at(cj.1, i as f64, 1)?;
+            if mean {
+                *suvv = mul(add(*suvv, crv_deriv_at(di.1, j as f64, 1)?), 0.5);
+            }
         }
     }
     let hv = |i: usize, a: usize| -> Result<f64> { Ok(*g(g(&h, i)?, a)?) };

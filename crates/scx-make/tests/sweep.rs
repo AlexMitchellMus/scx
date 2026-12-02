@@ -22,7 +22,9 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceSide};
 use scx_curve::Curve;
-use scx_make::{MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, sweep};
+use scx_make::{
+    MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall, sweep,
+};
 
 /// The plain sweep: no law.
 const PLAIN: PathFrame = PathFrame::Shaped(Shape::PLAIN);
@@ -193,7 +195,13 @@ fn assert_closed(b: &Brep, chi: i64, shells: usize) {
 }
 
 fn measure(b: &Brep) -> Mass {
-    let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
+    measure_to(b, 1e-12).unwrap()
+}
+
+/// The mass to `accuracy` (a wall of radius under ~1e-3 round a corner stops the 1e-12
+/// integration's step control, so near-axis offsets measure to 1e-9).
+fn measure_to(b: &Brep, accuracy: f64) -> Result<Mass, scx_mass::MassError> {
+    let spec = MassSpec::new(RelAccuracy::new(accuracy).unwrap()).with_about(Point3::ORIGIN);
     mass(
         b,
         &spec,
@@ -201,7 +209,6 @@ fn measure(b: &Brep) -> Mass {
         &mut Budget::unlimited(),
         &Stop::new(),
     )
-    .unwrap()
 }
 
 fn assert_within(got: f64, error: f64, want: f64, what: &str) {
@@ -241,10 +248,14 @@ fn kind(s: &Surface) -> &'static str {
     }
 }
 
-fn kinds(b: &Brep, faces: &[scx_brep::FaceId]) -> Vec<&'static str> {
-    faces
+fn kinds(b: &Brep, walls: &[Wall]) -> Vec<&'static str> {
+    walls
         .iter()
-        .map(|&f| kind(b.face(f).unwrap().surface()))
+        .map(|w| match *w {
+            Wall::Face(f) => kind(b.face(f).unwrap().surface()),
+            Wall::OnAxis => "on axis",
+            Wall::Split { .. } => "split",
+        })
         .collect()
 }
 
@@ -864,5 +875,306 @@ fn a_mitred_elbow_builds_at_any_size() {
         assert_eq!(m.body.shells().len(), 2, "{s}");
         let want = [PI * r * r * 2.0 * s, TAU * r * 2.0 * s + TAU * r * r];
         assert_mass(&m.body, want, &format!("elbow at {s}"));
+    }
+}
+
+// ---- A profile reaching an arc piece's axis (#23447, #23517) ------------------------------
+
+/// The closed path round the rectangle `x in [0, a]`, `z in [-b/2, b/2]` with its corners
+/// rounded to `r`, from the origin along `+z` (inside is `+x`): nine pieces, a line split at
+/// the start.
+fn rounded_rectangle(a: f64, b: f64, r: f64) -> Vec<Piece> {
+    let (h, w) = (0.5 * b, a);
+    vec![
+        line(Point3::ORIGIN, p3(0.0, 0.0, h - r)),
+        corner(p3(r, 0.0, h - r), p3(0.0, 0.0, h - r)),
+        line(p3(r, 0.0, h), p3(w - r, 0.0, h)),
+        corner(p3(w - r, 0.0, h - r), p3(w - r, 0.0, h)),
+        line(p3(w, 0.0, h - r), p3(w, 0.0, r - h)),
+        corner(p3(w - r, 0.0, r - h), p3(w, 0.0, r - h)),
+        line(p3(w - r, 0.0, -h), p3(r, 0.0, -h)),
+        corner(p3(r, 0.0, r - h), p3(r, 0.0, -h)),
+        line(p3(0.0, 0.0, r - h), Point3::ORIGIN),
+    ]
+}
+
+/// Its length.
+fn rounded_rectangle_length(a: f64, b: f64, r: f64) -> f64 {
+    2.0 * (a - 2.0 * r) + 2.0 * (b - 2.0 * r) + TAU * r
+}
+
+/// The closed path round the regular polygon of `sides` straight sides of `s` with its
+/// corners rounded to `r`, from the origin along `+z`, turning towards `+x`.
+fn rounded_polygon(sides: usize, s: f64, r: f64) -> Vec<Piece> {
+    let turn = TAU / sides as f64;
+    // The quarter turn about +y takes +z to +x: (x, z) -> (x cos + z sin, z cos - x sin).
+    let rot = |v: [f64; 2], t: f64| {
+        let (c, sn) = (fmath::cos(t), fmath::sin(t));
+        [v[0] * c + v[1] * sn, v[1] * c - v[0] * sn]
+    };
+    let (mut p, mut h, mut n) = ([0.0, 0.0], [0.0, 1.0], [1.0, 0.0]);
+    let mut pieces = Vec::new();
+    for _ in 0..sides {
+        let q = [p[0] + s * h[0], p[1] + s * h[1]];
+        pieces.push(line(p3(p[0], 0.0, p[1]), p3(q[0], 0.0, q[1])));
+        let c = [q[0] + r * n[0], q[1] + r * n[1]];
+        pieces.push(Piece::Arc {
+            centre: p3(c[0], 0.0, c[1]),
+            axis: unit(0.0, 1.0, 0.0),
+            start: p3(q[0], 0.0, q[1]),
+            angle: turn,
+        });
+        let back = rot([q[0] - c[0], q[1] - c[1]], turn);
+        p = [c[0] + back[0], c[1] + back[1]];
+        (h, n) = (rot(h, turn), rot(n, turn));
+    }
+    pieces
+}
+
+/// The `2 w x t` rectangle across the path, its inner edge at `x = w`.
+fn across(w: f64, t: f64) -> Vec<Seg> {
+    polygon(&[[-w, 0.0], [w, 0.0], [w, t], [-w, t]])
+}
+
+fn assert_volume(b: &Brep, want: f64, what: &str) {
+    let m = measure_to(b, 1e-9).unwrap();
+    assert_within(m.volume, m.error.volume, want, &format!("{what}: volume"));
+}
+
+/// #23447: a 4 x 1 bar round the 40 x 20 rectangle with corners of radius 2, its inner edge
+/// on the corners' centres. Each corner turns that edge about its own axis: no wall there,
+/// one closed solid of 32 faces (four walls on each line, three on each corner), and
+/// Pappus's volume and area, `A L` and `P L` (the edge on the axis sweeps nothing).
+#[test]
+fn a_closed_sweep_whose_inner_edge_lies_on_the_corner_centres_is_a_solid() {
+    let length = rounded_rectangle_length(40.0, 20.0, 2.0);
+    let (b, f) = make(&[across(2.0, 1.0)], &rounded_rectangle(40.0, 20.0, 2.0));
+    assert!(f.start.is_none() && f.end.is_none());
+    assert_closed(&b, 0, 2);
+    assert_eq!(b.faces().len(), 32);
+    assert_eq!(kinds(&b, &f.walls[0][0]), ["plane"; 4]);
+    assert_eq!(
+        kinds(&b, &f.walls[1][0]),
+        ["plane", "on axis", "plane", "cylinder"]
+    );
+    // 4 (2 (40 - 4) + 2 (20 - 4) + 4 pi), the pin's figure
+    assert_mass(&b, [4.0 * length, 10.0 * length], "on the centres");
+    assert!((4.0 * length - 466.265_482_457_436_7).abs() < 1e-9);
+}
+
+/// Narrower bars keep clear of the centres and build as before; a wider one passes them and
+/// is refused by name.
+#[test]
+fn a_bar_short_of_the_corner_centres_builds_and_one_past_them_is_refused() {
+    let pieces = rounded_rectangle(40.0, 20.0, 2.0);
+    let length = rounded_rectangle_length(40.0, 20.0, 2.0);
+    let (b, _) = make(&[across(1.9, 1.0)], &pieces);
+    assert_closed(&b, 0, 2);
+    assert_mass(&b, [3.8 * length, 9.6 * length], "w 1.9");
+    let w = 1.999_999;
+    let (b, _) = make(&[across(w, 1.0)], &pieces);
+    assert_closed(&b, 0, 2);
+    assert_volume(&b, 2.0 * w * length, "w 2 - 1e-6");
+    let e = refusal(&[across(2.1, 1.0)], &plain(), &pieces);
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
+        "{e:?}"
+    );
+}
+
+/// The bar's half width equal to the corner radius, for radii 0.5, 1, 3 and 5: Pappus's
+/// volume `2 r L` and area `2 (2 r + 1) L`.
+#[test]
+fn bars_on_the_centres_of_corners_of_any_radius_are_solids() {
+    for r in [0.5, 1.0, 3.0, 5.0] {
+        let length = rounded_rectangle_length(40.0, 20.0, r);
+        let (b, _) = make(&[across(r, 1.0)], &rounded_rectangle(40.0, 20.0, r));
+        assert_closed(&b, 0, 2);
+        assert_mass(
+            &b,
+            [2.0 * r * length, 2.0 * (2.0 * r + 1.0) * length],
+            &format!("r {r}"),
+        );
+    }
+}
+
+/// The bar with its two outer corners rounded to `p = 0.25`, its inner edge on the
+/// centres: each corner turns the profile about its axis, `2 pi` in all, so the volume is
+/// `A l + 2 pi (r A - M)` and the area `P l + 2 pi (r P - S)` (`l` the lines' length, `M`
+/// and `S` the profile's and its outline's first moments in `x`).
+#[test]
+fn a_bar_with_rounded_outer_corners_on_the_centres_is_a_solid() {
+    let (r, p) = (2.0, 0.25);
+    let bar = vec![
+        ln([-2.0 + p, 0.0], [2.0, 0.0]),
+        ln([2.0, 0.0], [2.0, 1.0]),
+        ln([2.0, 1.0], [-2.0 + p, 1.0]),
+        arc([-2.0 + p, 1.0 - p], [-2.0 + p, 1.0], [-2.0, 1.0 - p], true),
+        ln([-2.0, 1.0 - p], [-2.0, p]),
+        arc([-2.0 + p, p], [-2.0, p], [-2.0 + p, 0.0], true),
+    ];
+    let (b, _) = make(&[bar], &rounded_rectangle(40.0, 20.0, r));
+    assert_closed(&b, 0, 2);
+    let spandrel = (1.0 - PI / 4.0) * p * p;
+    let c = p * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+    let area = 4.0 - 2.0 * spandrel;
+    let moment = -2.0 * spandrel * (-2.0 + c);
+    let perimeter = 10.0 - 4.0 * p + PI * p;
+    let outline = 2.0 - 2.0 * (1.0 - 2.0 * p)
+        + 2.0 * (4.0 - p) * (0.5 * p)
+        + 2.0 * ((-2.0 + p) * PI * p / 2.0 - p * p);
+    let lines = 2.0 * 36.0 + 2.0 * 16.0;
+    assert_mass(
+        &b,
+        [
+            area * lines + TAU * (r * area - moment),
+            perimeter * lines + TAU * (r * perimeter - outline),
+        ],
+        "rounded bar",
+    );
+}
+
+/// A `6 x 1` bar round the circle of radius 3 through its centre, whole and in two halves:
+/// the solid cylinder of radius 6 and height 1.
+#[test]
+fn a_bar_across_a_circle_path_through_its_centre_is_a_cylinder() {
+    let r = 3.0;
+    let half = |from: Point3| Piece::Arc {
+        centre: p3(r, 0.0, 0.0),
+        axis: unit(0.0, 1.0, 0.0),
+        start: from,
+        angle: PI,
+    };
+    let whole = [Piece::Arc {
+        centre: p3(r, 0.0, 0.0),
+        axis: unit(0.0, 1.0, 0.0),
+        start: Point3::ORIGIN,
+        angle: TAU,
+    }];
+    let halves = [half(Point3::ORIGIN), half(p3(2.0 * r, 0.0, 0.0))];
+    for (name, pieces, faces) in [("whole", &whole[..], 3), ("halves", &halves[..], 6)] {
+        let (b, f) = make(&[across(r, 1.0)], pieces);
+        assert_closed(&b, 2, 2);
+        assert_eq!(b.faces().len(), faces, "{name}");
+        assert_eq!(kinds(&b, &f.walls[0][0])[1], "on axis", "{name}");
+        let volume = TAU * 2.0 * r * r;
+        assert_mass(&b, [volume, 2.0 * PI * 4.0 * r * r + TAU * 2.0 * r], name);
+    }
+}
+
+/// The equilateral triangle of sides 10 with corners of radius 2, the bar's inner edge on
+/// the centres: `2 r 3 s + 2 pi (2 r^2)`.
+#[test]
+fn a_bar_round_a_rounded_triangle_on_its_centres_is_a_solid() {
+    let (s, r) = (10.0, 2.0);
+    let (b, _) = make(&[across(r, 1.0)], &rounded_polygon(3, s, r));
+    assert_closed(&b, 0, 2);
+    let length = 3.0 * s + TAU * r;
+    assert_mass(
+        &b,
+        [
+            2.0 * r * 3.0 * s + TAU * 2.0 * r * r,
+            2.0 * (2.0 * r + 1.0) * length,
+        ],
+        "triangle",
+    );
+}
+
+/// The bar with a `2 x 0.5` hole about its middle: the hole keeps off the axis and lines a
+/// hollow of its own; volume `3 L`.
+#[test]
+fn a_ring_on_the_corner_centres_keeps_its_hollow() {
+    let length = rounded_rectangle_length(40.0, 20.0, 2.0);
+    let hole = polygon(&[[-1.0, 0.25], [-1.0, 0.75], [1.0, 0.75], [1.0, 0.25]]);
+    let (b, _) = make(
+        &[across(2.0, 1.0), hole],
+        &rounded_rectangle(40.0, 20.0, 2.0),
+    );
+    assert_closed(&b, 0, 4);
+    assert_mass(&b, [3.0 * length, (10.0 + 5.0) * length], "ring");
+}
+
+/// #23517: the inner edge `delta` inside the corner centres, within the pin's corner band
+/// `zone_for_size(2) √2` or just past it, and on them: a solid with the true offset's
+/// volume `2 w (104 + 4 pi)` (the walls are not moved onto the centres).
+#[test]
+fn a_bar_within_tolerance_of_the_corner_centres_keeps_its_offset() {
+    let pieces = rounded_rectangle(40.0, 20.0, 2.0);
+    let length = rounded_rectangle_length(40.0, 20.0, 2.0);
+    let mut failed = Vec::new();
+    for delta in [1e-6, 1e-9, 0.0, 0.5, 6e-6, 8e-6, 9e-6, 1e-5, 1.2e-5, 1.5e-5] {
+        let w = 2.0 - delta;
+        match sweep(
+            &region(&[across(w, 1.0)]),
+            &plain(),
+            &path(&pieces),
+            &PLAIN,
+            &doc(),
+        ) {
+            Ok(m) => {
+                let bad = violations(&m.body.edit(), Tolerance::default());
+                let got = measure_to(&m.body, 1e-9).map(|m| m.volume);
+                let want = 2.0 * w * length;
+                if !bad.is_empty()
+                    || got
+                        .as_ref()
+                        .map_or(true, |g| (g - want).abs() > 1e-9 * want)
+                {
+                    failed.push(format!("delta {delta}: {got:?} vs {want}, {bad:?}"));
+                }
+            }
+            Err(e) => failed.push(format!("delta {delta}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The same at a thousandth of the size, the inner edge 1e-5 inside: below the size's
+/// corner band, so refused by name or built true.
+#[test]
+fn a_small_bar_near_its_corner_centres_is_built_true_or_refused_by_name() {
+    let s = 1e-3;
+    let pieces = rounded_rectangle(40.0 * s, 20.0 * s, 2.0 * s);
+    let w = 2.0 * s - 1e-5;
+    match sweep(
+        &region(&[across(w, s)]),
+        &plain(),
+        &path(&pieces),
+        &PLAIN,
+        &doc(),
+    ) {
+        Ok(m) => {
+            assert_closed(&m.body, 0, 2);
+            let want = 2.0 * w * s * rounded_rectangle_length(40.0 * s, 20.0 * s, 2.0 * s);
+            assert_volume(&m.body, want, "small");
+        }
+        Err(e) => assert!(
+            matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
+            "{e:?}"
+        ),
+    }
+}
+
+/// An open path, a line, a corner and a line, the inner edge `delta` inside the corner's
+/// centre: built with the Pappus volume `2 w (36 + pi + 16)`, caps and all.
+#[test]
+fn an_open_bar_near_its_corner_centre_keeps_its_offset() {
+    let pieces = bent(36.0, 2.0, 16.0);
+    for delta in [1e-6, 6e-6, 1e-5, 1.5e-5] {
+        let w = 2.0 - delta;
+        let m = sweep(
+            &region(&[across(w, 1.0)]),
+            &plain(),
+            &path(&pieces),
+            &PLAIN,
+            &doc(),
+        )
+        .unwrap_or_else(|e| panic!("delta {delta}: {e}"));
+        assert_closed(&m.body, 2, 2);
+        assert_volume(
+            &m.body,
+            2.0 * w * (36.0 + PI + 16.0),
+            &format!("delta {delta}"),
+        );
     }
 }
