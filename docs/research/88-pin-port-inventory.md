@@ -5362,6 +5362,7 @@ Field pieces at r1.0: 1 -> -9.6e-5, 2 -> +1.6e-5, 4 -> +2.25e-5, 16 -> +2.31e-5.
 **Cost** (`instructions:u`, `perf stat -r 3`, one filtered `blend_replay_progress` run, `RAYON_NUM_THREADS=1`, one core, cpu_atom + cpu_core, main 1d911062 -> branch):
 - r1.0: 0.240G refused -> 29.93G built (16 pieces: 154.4G; the exact face with the leave accepted: 18.4G).
 - r0.5: 12.619G -> 12.618G. All box_diff_cyl rows: 55.14G -> 84.83G, the difference being r1.0.
+- Op only, against the pin (r1.0, same counting): scx's `blend_with` alone is 1.07G (the input 0.009G; the other 28.9G of the filtered run is the difftest's contract and volume checks on the built body). The pin's `ops::blend::blend` over all 18 edges of the same box less cylinder, built with `solidcore-ops` in a throwaway recorder example, is 101.5G (whole run 101.63G less 0.147G for the input and its volume). scx is about 0.011x the pin. The pin's volume of that run, 926.177, is not the goldens row's 925.949 (that row sets the curve-blend smoothing step, which the ops call does not), so the pin's figure is the same op on the same input but not the exact golden configuration.
 
 **Pin map.**
 - `p2.rs` `corner_blend_4` -> `concave_nxn::pin_fill` (partial: no WR-547 `make_coons_patch_tangent_to_sides`, no WR-613 `face_sided_or_bar`; the field fit is fixed, not adaptive).
