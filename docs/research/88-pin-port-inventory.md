@@ -198,3 +198,45 @@ PR1k (two failed Booleans), ME9 (3MF, deferred by ruling G), MA8 (closed 12-01).
 4. **Overlap with plan rows.** BL38 names causes that PT6, PT8, PT11, PT12, PT15 and PT17 split by corpus cause; the coordinator should retire one list.
 5. **Sizes are estimates.** Refusal rows are one method each from the closest built sub-step; PT3 (2,300) and PT38 (2,300) may take two sittings.
 6. **Inventory staleness.** The N and G counts in the notes are the 11-29 inventory's, kept only as a pointer; no row's size or order rests on them.
+
+## PT14 as built (12-02)
+
+Four of the six `delete_faces` refusals the pin builds or refuses by name now match it; two stay Open. All in `crates/scx-local/src/delete.rs`. No scx-blend change.
+
+| Case (defeature_replay_count) | Before | After | Pin method ported |
+|---|---|---|---|
+| `delete_a_round_ending_on_a_ridge` | unsupported Junction | match-truth | kernel `delete_faces` planar ridge rule: a vertex kept by three or more planes through one line slides along that line |
+| `rounded_housing#ball_corner` | unsupported Junction | match-truth | `remove_round_junction`: the three rounds extended until they meet |
+| `fillet_removal_check#seven_of_eight` | unsupported NeighbourCount | refused-by-name IncompleteChain | `fillet_removal` chain.rs `Band::read`, `AdjacentEdgesTangent` |
+| `issue_3218#cavity_z0.25` | unsupported MeetsOtherFaces | refused-by-name PatchEnclosesFace | the pin's defeature refuses a cavity in the material the heal takes off |
+| `rounded_housing#strip` | unsupported Surface | unchanged | Open |
+| `delete_open_rim_of_step_block_keeps_the_unselected_bore` | unsupported MixedLoops | unchanged | Open |
+
+**What was built.**
+- **Ridge junction** (`ridge`, used by `collapse`). A junction may have two edges off the gap if both are lines on one line through the junction. One must lie between run A and a plane S, the other between run B and S, and A, B and S must all be planes holding that line. The first edge serves as the spoke. The second rides along: `extend` moves it to the same new place, S's loop gets new pcurves, and S is left out of the patch's box test (`Plan::ridges`). The geometry is exact (lines and planes), so it is not Sampled.
+- **Corner closure** (`corner`). It applies to three runs where every junction is kept and has two edges off the gap that are not a ridge. The three surfaces meet at T, the one of their common points nearest the junctions' centroid; a tie is `Ambiguous`. T is found by hitting the third surface with the pieces of the section that pass through junction 0. Each junction gets a new edge to T on its pair's section, and each run's face takes the two new edges at its ends in place of its run. T is a new vertex (`Plan::fresh`; `apply` adds it). The faces at the junctions keep their loops and are left out of the box test. The sections are closed-form analytic intersections (the ball corner's are ellipses), so the result is exact and not Sampled.
+- **IncompleteChain** (new `DeleteRefusal::IncompleteChain { face }`). This runs only when `plan` gives Unsupported, there are two or more deleted faces, and none of them is planar. It then calls `blend::identify` on each deleted face, and a chain that holds a face not being deleted names the least such face. Success paths do no extra work.
+- **Removal-side enclosure** (`patch_meets`). When every carrier has the deleted faces on its outer side (the heal takes material off), a near face is refused as `PatchEnclosesFace` if its box lies inside a deleted face's box and its box corners and vertices are all strictly outside every carrier. The existing intersection certificates run first, so cavity_z0 and cavity_z-0.1 keep `PatchIntersectsFace`.
+
+**Decisions.**
+- *No Sampled basis.* All four results are exact constructions: closed-form sections, line and plane hits, and refusals. scx-local has no `Basis`, so there is no Owed kind to name, and `sampled-ledger` is unchanged. For: the brief marks Sampled only where a proof is missing. Against: the corner's T comes from a numeric hit, but it is held to every surface within tolerance, like the existing `meet_point`. Adversarial check: equal-radius perpendicular cylinders have two section ellipses that cross at the junction. Both reach a triple point, so T is chosen by nearness to the centroid, and a tie refuses instead of guessing.
+- *The corner keeps the junction.* The pin's ExtendSurface result keeps the planes' corners where they are, so the junction is not moved along a spoke.
+
+**Work counts** (side-channel eprintln counters, uncommitted and removed; full `t_defeature_replay` and scx-local `delete` tests). These are the only additions on existing paths:
+- The removal-side box test ran 12 times across the replay and 2 times across the scx-local tests. Each run is box containment only, with no geometry.
+- The enclosure distance test ran once in each suite: the refused cavity, 32 carrier distances.
+- `incomplete_chain` ran 4 times, all on Unsupported paths.
+- `ridge` ran 2 times, both on cases that were refused before.
+
+Success paths do no new geometric work. The corner closure costs 3 sections and at most one hit per section piece, and runs only on the ball corner, which was refused before.
+
+**Tests.**
+- scx-local `tests/delete.rs`: `a_round_ending_on_a_ridge_slides_its_corner_along_the_ridge` (closed-form volume, Solid check, repeat bytes) and `a_cavity_in_the_material_a_removal_takes_off_is_refused_as_enclosed` (names the cavity face).
+- The ball corner and seven_of_eight are held by the replay rows. Their bodies need `scx_blend` rounds, which scx-local cannot use, and the replay's truth is a closed form.
+- `defeature_replay_count.txt`: only the four lines above moved.
+
+**Open.**
+- *strip.* The pin's `remove_round_junction` also removes the two ball corners at the strip's ends and extends the neighbouring strips. That is a delete wider than the selection, and the result is a two-round corner.
+- *open_rim.* The pin's `fillet_removal` chain (`chain.rs`, `chain_edit.rs`) removes a rim chain plus its top face, and the unselected bore's loop then has to move to the new cap. scx's `band` sees two cycles, one of them the bore's, and gives MixedLoops.
+- *The other N-class pin tests.* 81 lists 35 N-class tests under the pin paths. Only the 6 replay rows were taken up here, and the rest need `.smb` operands or the two methods above.
+- *Certification.* The ridge and the corner are exact, so nothing is owed. IncompleteChain relies on `identify`'s recognition.
