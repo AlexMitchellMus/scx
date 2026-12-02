@@ -275,10 +275,10 @@ fn a_square_to_circle_loft_round_trips_with_its_volume() {
 /// A spheroid turned from a half ellipse: its wall is a procedural revolution, written as
 /// the revolution's NURBS net (its gap within the resolution, its `uv` box past the net's
 /// domain only by rounding). The file parses, its wall is a `B_SPLINE_SURFACE_WITH_KNOTS`,
-/// and the net's points lie on the spheroid `x²/a² + y²/a² + z²/b² = 1` (scx's reader does
-/// not yet rebuild a face on a closed B-spline's seam, so the file is not read back here).
+/// and the net's points lie on the spheroid `x²/a² + y²/a² + z²/b² = 1`. It reads back as
+/// the closed spheroid (PT29: the net's collapsed sides are the face's poles).
 #[test]
-fn a_turned_ellipse_writes_its_wall_as_its_net() {
+fn a_turned_ellipse_writes_its_wall_as_its_net_and_reads_back() {
     let (a, b) = (3.0, 5.0);
     let doc = Document::default();
     let outer = vec![
@@ -324,4 +324,12 @@ fn a_turned_ellipse_writes_its_wall_as_its_net() {
             assert!((r - 1.0).abs() <= 1e-12, "{uv:?}: {r}");
         }
     }
+    // Read back: the seam's two uses meet at the net's collapsed sides, each joined by a
+    // collapsed edge along its side, and the solid keeps the spheroid's volume
+    // `4/3 pi a^2 b` and its centre.
+    let (_, imp) = round_trip(&body);
+    let (v, c) = volume(&imp.built[0].body);
+    let v0 = 4.0 / 3.0 * core::f64::consts::PI * a * a * b;
+    assert!((v - v0).abs() <= 1e-8 * v0, "{v} vs {v0}");
+    assert!((c - Point3::ORIGIN).length() <= 1e-7, "{c:?}");
 }

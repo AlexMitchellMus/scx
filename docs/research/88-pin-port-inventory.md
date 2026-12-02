@@ -901,3 +901,53 @@ Task: the wrong answers and the timeout scx gives on brep-bench (the bench's scx
 - **2. `fillet/l-prism-convex-edges` (volume 177.3827, truth 177.4239).** Cause found: at the two ends of the unrounded concave edge, scx's `TurnKind::Mitre` meets the two convex top (and bottom) rounds on their bisector plane; the rolling-ball truth is a quarter horn torus (major = minor = r) swept about the concave edge, its tube centre circle at z = r and z = h − r. The difference is exactly `2(1 − π/4)(5/3 − π/2)r³ = 0.04120` per the two ends. The pin's default is also Mitre (`TurnChoice::Mitre`); its `classify_swept` (`blend/blend_corner/swept.rs`, `fillet_corner/topology/swept_turn.rs`) builds the torus only under `TurnChoice::Swept`/`Auto`, and only where the side edge's convexity differs from the rounds'. Port: a `TurnKind::Swept` routed in `corner::classify` for that case, each round ended on its section plane through the concave edge (a circle rib), and a `CornerFace` on `Torus::horn` about the edge (as `suitcase_ball` builds), its contact arc on the shared support, the sharp edge trimmed to the horn apex at the side rails' meeting point. The insert has no corner face that also ends a sharp edge at its apex; that topology is the work. Whether the default should change from Mitre is a coordinator decision (the pin's default is Mitre; truth is the swept form).
 - **4. `fillet/vane-on-a-spherical-crown` (over 60 s).** Measured with uncommitted local timers: the first `blend_once` fails with `InsertError::Rib { vertex: VertexId(6) }` after 49.3 s, then `refit` tries scale 0.5 (37.3 s), 0.25 (30.8 s) and 0.125, each failing the same way: 160 to 195 s in all. perf puts the time in interval-series net certification (`scx_surface::blend::net::ser` `Ser::mul`, `scx_num` `Ivl::mul`). Ending in seconds needs the first attempt's net certification bounded (the pin builds the case in 1.6 s, 14 faces) and `refit` skipped for a rib that ends at no rail's end where the failure is not one of size. Neither was started in this box.
 - Bore: write each pair of an edge's uses (paired across the material sector in radial order) as its own `EDGE_CURVE`, so a solid touching itself along a line writes as the pin's file does.
+## PT29 as built (12-02)
+
+**Seam pcurves on a closed B-spline (bench gap first).** scx wrote a turned-ellipse spheroid as
+one ADVANCED_FACE on a rational B_SPLINE_SURFACE (u closed, both v sides collapsed to one
+point) bounded by a single seam edge used twice. The reader added pole edges only on a sphere,
+cone or torus, so the face's uv loop stayed open by the domain's width (the bench's LoopOpen
+gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
+- `net_poles` finds a clamped side of the net whose control points all lie at one point
+  (within the zone) while some parallel line is wider than ten zones (the pin's
+  `poles_within` test in `solidcore-step` topology.rs);
+- `pole_segments` gives each collapsed use a Line2 pcurve along that side, from the previous
+  use's end to the next use's start, as scx-make's revolve does.
+- Owed (Sampled): the pin also snaps near-collapsed sides to an exact pole; scx accepts only
+  sides already collapsed within the zone.
+- Truth test (tests/nurbs.rs): the spheroid written then read back has volume 4/3·π·a²·b
+  within 1e-8 and its centroid at the origin.
+- Instruction counts (callgrind, one thread), two existing B-spline round trips:
+  `a_loft_of_shifted...` 406,451,890 to 406,460,082 (+8.2k, +0.002%);
+  `a_square_to_circle...` 1,494,305,130 to 1,494,320,681 (+15.6k, +0.001%). The spheroid has
+  no before count: main refused it.
+
+**Import extras (the row).**
+- `scx_step::tessellated`: each TRIANGULATED_SURFACE_SET a representation lists, as a
+  `scx_mesh::TriMesh` in millimetres (the representation's length unit), welded exactly. The
+  pin's caps (1e6 points, 2e6 triangles, coordinates below 1e9 mm) are kept; every count and
+  index is checked against the file's own counts (typed `Malformed` causes). Other tessellated
+  kinds are `Unsupported`, as in the pin.
+- `scx_step::presentation`: styled items' surface colour (COLOUR_RGB with its name, or
+  DRAUGHTING_PRE_DEFINED_COLOUR), opacity from SURFACE_STYLE_TRANSPARENT, presentation layers
+  with their items, and INVISIBILITY resolved through styled items, layers and linked
+  representations. The style search is breadth-first in file order, bounded at 64 entities
+  as in the pin, and skips curve, point, text and the surface style's line styles.
+- `ReadOptions::healing()`: in `import`, a built body with findings goes through
+  `scx_repair::heal` (failing items skipped) and is checked again; the healed body is kept
+  only with fewer findings and no more undecided checks, and the face, edge and vertex lists
+  follow the heal's merges, splits and removals (`Note::Healed`).
+- Truth tests (tests/extras.rs): an octahedron in metres reads as its closed, outward mesh at
+  the corners times 1000, also through a pnindex list; bad indices, counts and a
+  TRIANGULATED_FACE are refused by name; a hand-written style, layer and invisibility file
+  reads as written; healing a clean block changes nothing.
+- Counts: `import` gains one branch on the option; the default path is otherwise unchanged.
+
+**Open.**
+- Tessellated kinds other than TRIANGULATED_SURFACE_SET (TRIANGULATED_FACE, complex sets,
+  TESSELLATED_SHELL/SOLID), and putting meshes into `Import` or the product tree.
+- An end-to-end heal test on a faulted file (a hip roof with a sub-accuracy ridge written by
+  hand); the heal itself is tested in scx-repair.
+- Styles are not carried onto the built Brep (scx's Brep holds no paint); callers join them
+  by entity id.
+
