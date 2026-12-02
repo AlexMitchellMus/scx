@@ -564,7 +564,8 @@ impl Build<'_> {
             // A traced curve records what its certificate states (QK3c): its distance from
             // the true intersection on the edge, and each side's pcurve's from the curve on
             // its use, so that whatever reads the body (its mass, its checks) reads the
-            // trim at its own accuracy.
+            // trim at its own accuracy. A curve taken by the pin's sampled span test (BO40)
+            // records its Sampled deviation on the edge instead.
             let mut geom = EdgeGeom::new(
                 EdgeShape::Curve {
                     curve: s.curve.clone(),
@@ -572,13 +573,16 @@ impl Build<'_> {
                 },
                 [v0, v1],
             );
-            geom.accuracy = s.stated.and_then(|st| {
-                stated_record(
-                    Claim::CurveToIntersection,
-                    Method::Krawczyk,
-                    st.to_intersection,
-                )
-            });
+            geom.accuracy = match &s.sampled {
+                Some(r) => Some(Arc::clone(r)),
+                None => s.stated.and_then(|st| {
+                    stated_record(
+                        Claim::CurveToIntersection,
+                        Method::Krawczyk,
+                        st.to_intersection,
+                    )
+                }),
+            };
             let e = self.draft.add_edge(geom).map_err(draft_defect)?;
             self.draft
                 .derive(e, Origin::Face(fa))
@@ -602,7 +606,10 @@ impl Build<'_> {
                     .enumerate()
             {
                 let Some(pc) = pc else { continue };
-                let bound = s.stated.and_then(|st| {
+                // A Sampled curve's record is on its edge alone (its deviation covers both
+                // pcurve images, BO40a).
+                let stated = s.stated.filter(|_| s.sampled.is_none());
+                let bound = stated.and_then(|st| {
                     let on = st.on_surface.get(k).copied().unwrap_or(0.0);
                     let chart = self
                         .ops
@@ -791,7 +798,12 @@ impl Build<'_> {
                     .draft
                     .edge_mut(e)
                     .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-                g.accuracy = measured(need);
+                // A Sampled edge stays Sampled (its gap joins the record it has).
+                let basis = g
+                    .accuracy
+                    .as_ref()
+                    .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
+                g.accuracy = measured(need).map(|r| Arc::new(Recorded { basis, ..*r }));
             }
         }
         self.made = made;

@@ -213,11 +213,19 @@ pub enum Owed {
     /// Hermite bound of the certified net), which on NURBS supports takes about seventy
     /// times the spans the sampled fit needs.
     MitreNet,
+    /// A Boolean's traced intersection branch whose span certificate (research 73 §4.8)
+    /// stays over half the zone, taken by the pin's sampled span test (row `BO40`; the pin's
+    /// `intersect::surface_intersector::test_span_accuracy`, five points a span against the
+    /// approximation tolerance, on the branch refitted to cubic spans as the pin marches
+    /// them): owed a certified bound of the branch at half the zone, span by span (the
+    /// march's Krawczyk test and residual enclosures closed on the spans that stop short
+    /// today, beside a node or on a long rational span).
+    TracedSpan,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -227,6 +235,7 @@ impl Owed {
         Self::RibTangentEnd,
         Self::NurbsEdgeFoot,
         Self::MitreNet,
+        Self::TracedSpan,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -242,6 +251,7 @@ impl Owed {
             Self::RibTangentEnd => "RibTangentEnd",
             Self::NurbsEdgeFoot => "NurbsEdgeFoot",
             Self::MitreNet => "MitreNet",
+            Self::TracedSpan => "TracedSpan",
         }
     }
 
@@ -252,7 +262,7 @@ impl Owed {
     }
 
     /// The pin method a port owing this proof follows (a module of solidcore's `blend` or
-    /// `curve`), for the result warning.
+    /// `curve` or `intersect`), for the result warning.
     #[must_use]
     pub const fn pin_method(self) -> &'static str {
         match self {
@@ -263,6 +273,7 @@ impl Owed {
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",
+            Self::TracedSpan => "intersect::surface_intersector::test_span_accuracy",
         }
     }
 }
@@ -347,7 +358,7 @@ mod tests {
             assert_eq!(Owed::from_name(o.name()), Some(o));
             assert_eq!(o.to_string(), o.name());
             assert!(
-                ["blend::", "curve::"]
+                ["blend::", "curve::", "intersect::"]
                     .iter()
                     .any(|m| o.pin_method().starts_with(m))
             );
