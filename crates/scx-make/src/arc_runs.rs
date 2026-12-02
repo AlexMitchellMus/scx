@@ -104,15 +104,10 @@ pub(crate) fn join_circle_arcs(segments: &[Segment]) -> Vec<Run> {
                 segment: Segment::arc(centre, start, end, sense),
                 members,
             }),
-            _ => out.extend(
-                members
-                    .iter()
-                    .zip(run)
-                    .map(|(&i, segment)| Run {
-                        segment,
-                        members: vec![i],
-                    }),
-            ),
+            _ => out.extend(members.iter().zip(run).map(|(&i, segment)| Run {
+                segment,
+                members: vec![i],
+            })),
         }
         k = last + 1;
     }
@@ -138,7 +133,11 @@ fn turned(run: &[Segment]) -> f64 {
             } => {
                 let a = fmath::atan2(start.y - centre.y, start.x - centre.x);
                 let b = fmath::atan2(end.y - centre.y, end.x - centre.x);
-                let d = if sense == Sense::Forward { b - a } else { a - b };
+                let d = if sense == Sense::Forward {
+                    b - a
+                } else {
+                    a - b
+                };
                 let d = d.rem_euclid(tau);
                 if d == 0.0 { tau } else { d }
             }
@@ -173,7 +172,10 @@ mod tests {
             Segment::arc(c, p(15.0, 0.0), p(25.0, 0.0), Sense::Forward),
         ];
         let got = join_circle_arcs(&halves);
-        assert_eq!(segments(&got), vec![Segment::circle(c, 5.0, Sense::Forward)]);
+        assert_eq!(
+            segments(&got),
+            vec![Segment::circle(c, 5.0, Sense::Forward)]
+        );
         assert_eq!(got[0].members, vec![0, 1]);
         let whole = [Segment::circle(c, 5.0, Sense::Reversed)];
         assert_eq!(segments(&join_circle_arcs(&whole)), whole.to_vec());

@@ -16,9 +16,7 @@ use scx_num::fmath;
 use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::{
-    EndRef, JoinError, PieceEnd, Region, Segment, Sense, join, simplify,
-};
+use scx_planar::{EndRef, JoinError, PieceEnd, Region, Segment, Sense, join, simplify};
 
 fn res(mm: f64) -> Resolution {
     Resolution::new(Length::from_mm(mm)).unwrap()

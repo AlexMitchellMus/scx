@@ -448,7 +448,10 @@ impl Plan {
                     }
                 }
                 for &i in &run.members {
-                    let s = lp.segments().get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+                    let s = lp
+                        .segments()
+                        .get(i)
+                        .ok_or(MakeError::Defect(Defect::Interval))?;
                     pieces_of(s, refs(l, i), side, zone, &mut out)?;
                 }
             }
