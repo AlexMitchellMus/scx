@@ -1002,3 +1002,77 @@ fn overlapping_regions_of_one_operand_cover_each_other() {
     assert_eq!(out.len(), 1);
     assert!((out[0].area() - 4.0).abs() < 1e-12, "{}", out[0].area());
 }
+
+/// A rectangle with a vertex in line with its right edge a hair beside a strip's edge, the strip
+/// cut out of it (a sheet-metal fold's bend zone; the pin's #23420): the band is one closed
+/// region of the plate's width, and what is left of the plate once the band is taken out has the
+/// closed-form area, at the resolution the fold reads its band at and at a finer one. The bound
+/// on the area is the hair's own size times the plate's width.
+#[test]
+fn a_vertex_a_hair_beside_a_strip_edge_leaves_its_band_closed() {
+    let (edge, width) = (26.952_655_126_018, 6.094_689_747_964);
+    // The plate's size over a billion, then a finer resolution for what is left of the plate.
+    let coarse = Resolution::new(Length::from_mm(fmath::hypot(100.0, 200.0) * 1e-9)).unwrap();
+    let fine = Resolution::new(Length::from_mm(1e-9)).unwrap();
+    for d in [2e-7, -2e-7, 1e-6, -1e-6, 1e-5, -1e-5] {
+        let plate = Region::new(
+            poly(&[
+                p(0.0, 0.0),
+                p(200.0, 0.0),
+                p(200.0, edge + d),
+                p(200.0, 100.0),
+                p(0.0, 100.0),
+            ]),
+            vec![],
+            coarse,
+        )
+        .unwrap();
+        let strip = Region::new(
+            poly(&[
+                p(-1000.0, edge),
+                p(1000.0, edge),
+                p(1000.0, edge + width),
+                p(-1000.0, edge + width),
+            ]),
+            vec![],
+            coarse,
+        )
+        .unwrap();
+        let band: Vec<Region> = boolean(
+            &[&plate],
+            &[&strip],
+            RegionOp::Intersect,
+            coarse,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{d:e}: {e}"))
+        .into_iter()
+        .map(|piece| piece.region)
+        .collect();
+        assert_eq!(band.len(), 1, "{d:e}");
+        let area = |r: &Region| r.area();
+        assert!(
+            (area(&band[0]) - 200.0 * width).abs() < 200.0 * d.abs() + 1e-9,
+            "{d:e}: {}",
+            area(&band[0])
+        );
+        let left: Vec<Region> = boolean(
+            &[&plate],
+            &[&band[0]],
+            RegionOp::Subtract,
+            fine,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{d:e} left: {e}"))
+        .into_iter()
+        .map(|piece| piece.region)
+        .collect();
+        let kept: f64 = left.iter().map(area).sum();
+        assert!(
+            (kept - 200.0 * (100.0 - width)).abs() < 200.0 * d.abs() + 1e-6,
+            "{d:e}: {kept}"
+        );
+    }
+}
