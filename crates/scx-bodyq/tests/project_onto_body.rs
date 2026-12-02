@@ -4,7 +4,8 @@
 //! enters and leaves each face. The pin's own tests (`null_and_zero_inputs`,
 //! `each_missing_argument_names_its_cause`) check arguments the types here cannot leave out;
 //! its third (`an_owned_conic_without_nurb_projects_the_nurb_of_its_owner`) is about a NURBS
-//! copy scx does not keep.
+//! copy scx does not keep. Row `IN4b`: the plate's caps are cut exactly (lines and circles
+//! in uv, Certified), and a circle onto a cylinder's wall takes the pin's fitter (Sampled).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,11 +15,11 @@
 
 use std::f64::consts::PI;
 
-use scx_bodyq::{BodyqError, BodyqUnsupported, OnFace, project_curve_onto_body};
+use scx_bodyq::{BodyqError, OnFace, project_curve_onto_body};
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, Claim, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -64,7 +65,8 @@ fn near(a: Point3, b: Point3) -> bool {
 }
 
 /// A line over a plate with a hole lands on each cap in two runs, the hole between them, and
-/// on no wall: the direction runs along every wall.
+/// on no wall: the direction runs along every wall. The caps' boundaries are lines and a
+/// circle in uv, so the cut is exact.
 #[test]
 fn a_line_over_a_holed_plate_lands_in_two_runs_on_each_cap() {
     let holes = [Hole {
@@ -92,11 +94,10 @@ fn a_line_over_a_holed_plate_lands_in_two_runs_on_each_cap() {
             let from = r.from.unwrap();
             assert!((from.min() - (x0 + 5.0)).abs() <= TOL);
             assert!((from.max() - (x1 + 5.0)).abs() <= TOL);
-            assert_eq!(
-                r.basis,
-                Basis::Sampled {
-                    owed: Owed::ProjectTrim
-                }
+            assert!(
+                matches!(r.basis, Basis::Certified(c) if c.claim == Claim::CutAtBoundary),
+                "{:?}",
+                r.basis
             );
         }
     }
@@ -188,7 +189,7 @@ fn a_line_beside_the_plate_lands_nowhere() {
 }
 
 /// A line along a cylinder's axis, projected across it, lands on the wall in two rulings cut
-/// to the wall's height, at `x = ±sqrt(r² - y²)`.
+/// to the wall's height, at `x = ±sqrt(r² - y²)`, exactly.
 #[test]
 fn a_line_along_a_cylinder_lands_in_two_rulings_cut_to_its_height() {
     let m = cylinder(&Frame::WORLD, mm(3.0), mm(4.0), &Document::default()).unwrap();
@@ -208,6 +209,13 @@ fn a_line_along_a_cylinder_lands_in_two_rulings_cut_to_its_height() {
                 "{a:?} {b:?}"
             );
             assert!((a.y - 1.0).abs() <= TOL && (a.x - b.x).abs() <= TOL);
+            // The wall's boundary is its rims (angle lines at one height) and its seam: the
+            // cut is exact.
+            assert!(
+                matches!(r.basis, Basis::Certified(c) if c.claim == Claim::CutAtBoundary),
+                "{:?}",
+                r.basis
+            );
             a.x
         })
         .collect();
@@ -218,16 +226,51 @@ fn a_line_along_a_cylinder_lands_in_two_rulings_cut_to_its_height() {
     );
 }
 
-/// A circle onto a cylinder's wall has no closed form: the face is named and the fitter
-/// owed.
+/// A circle onto a cylinder's wall has no closed form: the pin's fitter sweeps it both ways
+/// along the direction and meets the wall, so it lands on the near and the far side. Each
+/// point of the image is the source point moved along the direction onto the wall: its
+/// `y` and `z` on the circle, `x² + y² = r²`. The runs together are the source twice over.
 #[test]
-fn a_circle_onto_a_wall_needs_the_fitter() {
+fn a_circle_onto_a_wall_lands_on_both_sides_by_the_fitter() {
     let m = cylinder(&Frame::WORLD, mm(3.0), mm(4.0), &Document::default()).unwrap();
     let frame = Frame::new(Point3::new(10.0, 0.0, 2.0), Vec3::X, Vec3::Y).unwrap();
     let circle = Curve::Circle(Circle::new(frame, mm(1.0), Sense::Forward).unwrap());
-    let e = project(&m.body, None, &circle, (0.0, 2.0 * PI), -UnitVec3::X).unwrap_err();
-    assert!(matches!(
-        e,
-        BodyqError::Unsupported(BodyqUnsupported::NeedsFitter { face, .. }) if face == m.faces.wall
-    ));
+    let runs = project(&m.body, None, &circle, (0.0, 2.0 * PI), -UnitVec3::X).unwrap();
+    assert!(runs.len() >= 2, "{runs:?}");
+    let (mut near_side, mut far_side) = (0.0, 0.0);
+    for r in &runs {
+        assert_eq!(r.face, m.faces.wall);
+        assert_eq!(
+            r.basis,
+            Basis::Sampled {
+                owed: Owed::ProjectFit
+            }
+        );
+        for k in 0..=16 {
+            let t = r.extent.min() + (r.extent.max() - r.extent.min()) * f64::from(k) / 16.0;
+            let p = r.curve.point(t);
+            assert!((p.x * p.x + p.y * p.y - 9.0).abs() <= 1e-3, "{p:?}");
+            assert!(
+                (p.y * p.y + (p.z - 2.0) * (p.z - 2.0) - 1.0).abs() <= 1e-3,
+                "{p:?}"
+            );
+        }
+        let from = r.from.unwrap();
+        let (a, _) = ends(r);
+        let src = circle.point(from.min());
+        assert!(
+            (a.y - src.y).abs() <= 1e-3 && (a.z - src.z).abs() <= 1e-3 || {
+                let s2 = circle.point(from.max());
+                (a.y - s2.y).abs() <= 1e-3 && (a.z - s2.z).abs() <= 1e-3
+            },
+            "{a:?} {from:?}"
+        );
+        if a.x > 0.0 {
+            near_side += from.max() - from.min();
+        } else {
+            far_side += from.max() - from.min();
+        }
+    }
+    assert!((near_side - 2.0 * PI).abs() <= 1e-3, "{near_side}");
+    assert!((far_side - 2.0 * PI).abs() <= 1e-3, "{far_side}");
 }
