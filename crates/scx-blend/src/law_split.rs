@@ -69,7 +69,7 @@ pub(crate) fn cut(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Cut>, InsertError> {
     let placed =
-        |a: &BlendAsk| matches!(a.size, Size::Law(l) if l.pieces() > 1 || a.edges.len() > 1);
+        |a: &BlendAsk| matches!(&a.size, Size::Law(l) if l.pieces() > 1 || a.edges.len() > 1);
     if !asks.iter().any(placed) {
         return Ok(None);
     }
@@ -83,7 +83,7 @@ pub(crate) fn cut(
     let mut out = asks.to_vec();
     let mut back = BTreeMap::new();
     for (i, ask) in out.iter_mut().enumerate() {
-        let Size::Law(law) = ask.size else {
+        let Size::Law(law) = &ask.size else {
             continue;
         };
         if !placed(ask) {
@@ -104,7 +104,7 @@ pub(crate) fn cut(
         }
         let links = chain(body, &ask.edges, law.from()).map_err(|(e, c)| refuse(i, e, c))?;
         let total: f64 = links.iter().map(|l| l.share).sum();
-        let mut placed_law = law;
+        let mut placed_law = **law;
         let mut pieces = Vec::with_capacity(links.len() + law.pieces());
         let mut run = 0.0;
         for (n, link) in links.iter().enumerate() {
@@ -152,7 +152,7 @@ pub(crate) fn cut(
             }
             pieces.extend(cut);
         }
-        ask.size = Size::Law(placed_law);
+        ask.size = Size::law(placed_law);
         ask.edges = pieces;
     }
     let (body, changes) = draft

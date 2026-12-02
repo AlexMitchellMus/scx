@@ -6557,3 +6557,12 @@ Row SD3 (slow-down): NURBS surface enclosure (`scx_nurbs_surface::enclose`) hot 
 Every group gives the same output on both sides.
 
 **Open.** The 1.5x goal is not reachable from the enclosure: even a free `partials_over` leaves about 56 G against the pin's 38 G. What is left is the callers': the gate over the offset shell runs twice, and the march residual asks `jets::<4>` (third continuity) at every step; the pin has no certified march to compare.
+## PT200b as built (12-02)
+
+Builder PT200b, branch `pt200b`. PT200 made `scx_blend::Size` 864 bytes, a multi-piece `EdgeLaw` inline, so every constant-radius ask carried the law's storage and `Size` stayed `Copy` under a `clippy::large_enum_variant` allow.
+
+**Shape.** `Size::Law` now holds `Arc<EdgeLaw>`, built by `Size::law(EdgeLaw)`. `Size` is `Clone`, not `Copy`, and a constant size carries no law storage; the law is shared, so cloning an ask's size (the asks are cloned by the law cut, the corner's size search and the offset's carried rounds) never copies the pieces. A side table indexed by edge was not taken: the law is placed on edges by the cut and read through the ask that names it, and a table would need its own lifetime and keys beside the ask. `EdgeLaw` itself stays `Copy` (the cut places a copy of it, `**law`). The clippy allow is removed.
+
+**By reference.** `Size` is no longer `Copy`, so `Size::scale`, `radius`, `held` and `at_wedge` take `&self` and the public `trace`, `trace_across_seams` and `trace_past` take `&Size`, as the crate's other functions and the tests' helpers already did. Where a size is read for its radius alone, `Size::radius()` replaces matching a copy. No behaviour moved.
+
+**Cost** (`instructions:u`, test profile, one pinned core, `RAYON_NUM_THREADS=1`, one run each, main `839cdf40` vs branch): fillets corpus 4,466,257,394,166 to 4,466,430,509,789 (+0.004%); blend_replay 216,206,310,909 to 216,207,762,490 (+0.001%); the 63 scx-blend test binaries together 73,089,687,417 to 73,087,268,507 (-0.003%), single binaries between -0.27% (`cliff`, small) and +0.12% (`chamfer_angle`, small). The change is below the 0.5% noise bar; no work was added (an ask's size clone is a copy of 24 bytes for a radius, one reference count for a law, where a copy was 864 bytes; the cut's one `Arc` per law ask is the only new allocation). Nextest on scx-blend and scx-offset: 620 passed. Clippy (`-D warnings`, all targets) and xtask lint pass.

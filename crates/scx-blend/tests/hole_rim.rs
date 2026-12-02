@@ -152,7 +152,7 @@ fn before() -> f64 {
 fn built(body: &Brep, size: &Size, section: Section) -> Brep {
     let asks = [BlendAsk {
         edges: rim(body),
-        size: *size,
+        size: size.clone(),
         section,
     }];
     let doc = Document::default();

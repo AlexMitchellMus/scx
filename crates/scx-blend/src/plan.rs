@@ -757,7 +757,7 @@ fn plan_body(
             Err(TraceError::StartsOutside { face, .. }) if past => crate::trace_past(
                 body,
                 &chain,
-                a.size,
+                &a.size,
                 a.section,
                 tolerance,
                 &[face],

@@ -1738,7 +1738,7 @@ fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk
             if !edges.is_empty() {
                 to.push(BlendAsk {
                     edges,
-                    size: ask.size,
+                    size: ask.size.clone(),
                     section: ask.section,
                 });
             }

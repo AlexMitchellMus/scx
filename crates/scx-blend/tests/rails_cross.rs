@@ -101,7 +101,7 @@ fn asks_of(body: &Brep, size: &Size, section: Section) -> [BlendAsk; 1] {
     let arc = edge_at(body, Point3::new(32.0, 8.0, 10.0));
     [BlendAsk {
         edges: vec![front, arc],
-        size: *size,
+        size: size.clone(),
         section,
     }]
 }
