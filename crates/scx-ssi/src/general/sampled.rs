@@ -387,18 +387,23 @@ fn hermite_spans(
             let v = |x: [f64; 3]| Vec3::new(x[0], x[1], x[2]);
             (v(a.space.at) - v(b.space.at)).length() <= tol
         };
+        // A chord across the surfaces' common normal (a span of a contact line too long
+        // for its chord to lie in the tangent plane) gives no direction: the span is halved.
+        let mut chordless = false;
         if last.t == lo && (last.near || last.tangent || short(&last, &next)) {
-            let Some(e) = at_chord(&last, Approach::Above, &last, &next) else {
-                return Ok(None);
-            };
-            last = e;
+            match at_chord(&last, Approach::Above, &last, &next) {
+                Some(e) => last = e,
+                None => chordless = true,
+            }
         }
-        if next.t == hi && (next.near || next.tangent || short(&next, &last)) {
-            let Some(e) = at_chord(&next, Approach::Below, &last, &next) else {
-                return Ok(None);
-            };
-            if let Some(top) = ahead.last_mut() {
-                *top = e;
+        if !chordless && next.t == hi && (next.near || next.tangent || short(&next, &last)) {
+            match at_chord(&next, Approach::Below, &last, &next) {
+                Some(e) => {
+                    if let Some(top) = ahead.last_mut() {
+                        *top = e;
+                    }
+                }
+                None => chordless = true,
             }
         }
         let Some(&next) = ahead.last() else { break };
@@ -442,7 +447,7 @@ fn hermite_spans(
                     Vec3::from(a).dot(Vec3::from(b)) < scx_num::fmath::cos(PIN_SPAN_TURN)
                 })
         };
-        if within && !(tangent && turned()) {
+        if !chordless && within && !(tangent && turned()) {
             touched |= tangent;
             out.push(span);
             last = next;

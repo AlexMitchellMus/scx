@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use common::{Side, cylinder, frame, p, plane_side, sphere, torus, v};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::frame::Sense;
@@ -260,6 +261,28 @@ fn a_torus_touches_a_cylinder_along_their_common_rim() {
         }
         assert!((total - 5.0 * PI).abs() <= 1e-4, "{f}: length {total}");
     });
+    // A half-circle branch's chord runs along the common normal at its ends, so the
+    // refit halves it rather than refusing (row PT13g).
+    let (tn, cn) = (nurbs(&t), nurbs(&c));
+    for f in forms(&t, &tn, &c, &cn) {
+        let Ok(Answer::Traced(tr)) = ask(&f).0 else {
+            panic!("{}: not traced", f.0)
+        };
+        for b in &tr.branches {
+            let out = scx_ssi::general::refit(
+                &b.curve,
+                &b.pcurves,
+                [f.1.0, f.2.0],
+                TOL,
+                &mut Budget::new(2_000_000),
+                &Stop::new(),
+            );
+            let Ok(Some((_, _, taken))) = out else {
+                panic!("{}: refit {out:?}", f.0)
+            };
+            assert_eq!(taken.owed, Owed::TangentContact, "{}", f.0);
+        }
+    }
 }
 
 /// Two equal cylinders with crossing axes meet in two ellipses through two nodes, and the
