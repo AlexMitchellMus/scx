@@ -248,21 +248,11 @@ fn a_frustum_no_wider_than_twice_the_wall_stays_solid() {
 }
 
 #[test]
-fn a_cone_to_its_apex_keeps_the_walls_refusal() {
-    // The cone r 1 h 3 is certified thin for the wall 1.1, but taking its face off (its
-    // apex a collapsed edge) is refused by `delete_faces`, so the wall's refusal stands
-    // (research 80 `OF13 as built`, Open). Its truth when built: the block's cavity, the
-    // cone's pi r^2 h / 3 kept.
-    let b = op(
-        &bx([0.0; 3], [20.0, 20.0, 10.0]),
-        &cone([10.0, 10.0, 10.0], [1.0, 0.0], 3.0),
-        BooleanOp::Union,
-    );
-    let e = shelled(&b, &[], -1.1).unwrap_err();
-    assert!(
-        matches!(e, OffsetError::WallTooThin { face: Some(_), .. }),
-        "{e:?}"
-    );
+fn a_cone_to_its_apex_stays_solid() {
+    // The cone r 1 h 3 is certified thin for the wall 1.1; `delete_faces` takes its face off
+    // with its apex, a collapsed edge only that face uses (research 80 `PM1-3ac as built`):
+    // the block's cavity, the cone's pi r^2 h / 3 kept.
+    feature_held(&cone([10.0, 10.0, 10.0], [1.0, 0.0], 3.0), PI, 1.1);
 }
 
 #[test]
