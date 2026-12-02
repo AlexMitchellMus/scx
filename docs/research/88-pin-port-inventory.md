@@ -5690,3 +5690,19 @@ Reading the ranking: PT302 is mostly a test-fixture reader (the 16 measured rows
 - The `partial` rows (395 fns, 19.1k LOC) are leads: scx has the stage but no test or case was run on the pin's branches (`local_operation`, seam moves, curve classification). A truth test per pin branch is the next level, as for boolean.
 - A decision for the owner: `replaced` rows for UV trim cover and raise (the `#18166` family, about 1k LOC in `edgeuse/p3.rs`) rest on scx carrying an accuracy per use from the pcurve certificate; no test compares the two.
 - Not touched: ops-layer callers of these functions (`Witnesses` and the rest stay with the ops mapper).
+
+## PI-ledger as built (12-02)
+
+Task PI-ledger: reconcile the function ledger with the comparison pin `4b559ca428` (Merge #23247). **The ledger's pin is now `4b559ca428`**: its key set is exactly that pin's function set (29,681 functions), plus 29 rows for functions that pin no longer has. `cargo xtask pin-ledger --check <pin>` ends clean against it.
+
+- **Added: 598 rows** for pin functions with none (the 174 of `fillet_section` the PI-blend check named and 424 more, from `dogbone`, `finger_joint`, `curve_surface_gap`, `support_ball`, `crossing_ends`, offset reach and others). Area comes from the file's or directory's existing rows. Rule `PI-ledger`, basis JUDGED. A `blend` row inherits the majority state of its file's other rows (57 rows); the 29 other new blend rows and every other new row stay `unmapped`, for the area's own pass (offset and ssi, below). The new `support_ball.rs` (884 LOC) and `crossing_ends.rs` (352 LOC) are `not-ported`: PT205 and PT206, the pin's new corner events that 80's PM table lists.
+- **Retargeted: 1.** `fillet_corner::p1::face_by_two_edgeuses` named `scx_blend::geom::shared_edge`; now `scx_blend::corner::shared_edge`. No other `ported`, `partial` or `duplicate` target was missing against this scx.
+- **Left alone:** the `line` and `loc` cells of the older rows are from the earlier pin and are stale for functions that moved; the key is the contract. Refreshing them would conflict with every parallel area pass.
+
+**How the next pin move (PM1-4, to `02ff0aab6e`) refreshes the ledger.** Not done here.
+
+1. Run `cargo xtask pin-ledger --check <pin at 02ff0aab6e>` and `--list`. The check lists the first 20 functions without a row; take the full list by comparing `--list` keys with the ledger's.
+2. Add one row per new function, `unmapped`, area by the file's rows (or its directory's, or the crate's), rule `PI-ledger`. Where a PM row ports the function, set `ported` and the scx target in the same commit as the port (the hand-back line `pin path::fn -> scx path::fn`).
+3. Functions the pin dropped stay as stale rows (counted, not failing); delete them only when the PM row removes the scx twin. A key that changed (`#n` suffix, renamed owner) needs its old row's state and target carried to the new key.
+4. A function whose body changed in the move keeps its state, but a `ported` or `replaced` row of a function the move changed in behaviour goes back to `partial` with a note naming the PM row, since the port is of the old behaviour.
+5. Retarget any row whose scx target the move removed, then finish with a clean check. Update the "ledger's pin" line above.

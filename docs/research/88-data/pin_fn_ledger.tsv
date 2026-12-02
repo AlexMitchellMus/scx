@@ -5110,7 +5110,7 @@ solidcore::blend::fillet_corner::p1::evaluate_binormal	solidcore	blend/fillet_co
 solidcore::blend::fillet_corner::p1::radial	solidcore	blend/fillet_corner/p1.rs	262	3	blend	replaced		JUDGED	PI-blend	fillet corner helpers and classification: `classify` routes every planned corner (BL9)
 solidcore::blend::fillet_corner::p1::edge_of	solidcore	blend/fillet_corner/p1.rs	267	3	blend	replaced		JUDGED	PI-blend	fillet corner helpers and classification: `classify` routes every planned corner (BL9)
 solidcore::blend::fillet_corner::p1::test_g1_continuity	solidcore	blend/fillet_corner/p1.rs	286	56	blend	replaced		JUDGED	PI-blend	fillet corner helpers and classification: `classify` routes every planned corner (BL9)
-solidcore::blend::fillet_corner::p1::face_by_two_edgeuses	solidcore	blend/fillet_corner/p1.rs	351	33	blend	ported	scx_blend::geom::shared_edge	JUDGED	BL7n-b	the face two edge uses share, read as the edge two faces share: what an uncertified rail end crosses onto
+solidcore::blend::fillet_corner::p1::face_by_two_edgeuses	solidcore	blend/fillet_corner/p1.rs	351	33	blend	ported	scx_blend::corner::shared_edge	JUDGED	BL7n-b	the face two edge uses share, read as the edge two faces share: what an uncertified rail end crosses onto PI-ledger: retargeted (geom::shared_edge no longer exists)
 solidcore::blend::fillet_corner::p1::check_tangential_edgeuse	solidcore	blend/fillet_corner/p1.rs	393	16	blend	replaced		JUDGED	PI-blend	fillet corner helpers and classification: `classify` routes every planned corner (BL9)
 solidcore::blend::fillet_corner::p1::corner_binormal	solidcore	blend/fillet_corner/p1.rs	412	31	blend	replaced		JUDGED	PI-blend	fillet corner helpers and classification: `classify` routes every planned corner (BL9)
 solidcore::blend::fillet_corner::p1::check_face_complimentary_corner_concavity	solidcore	blend/fillet_corner/p1.rs	458	50	blend	replaced		JUDGED	PI-blend	fillet corner helpers and classification: `classify` routes every planned corner (BL9)
@@ -29111,3 +29111,601 @@ solidcore::geom::hole_spacing::pitch_of	solidcore	geom/hole_spacing.rs	103	35	bo
 solidcore::geom::hole_spacing::gaps_of	solidcore	geom/hole_spacing.rs	140	23	bodyq	ported	scx_bodyq::spacing::gaps_of	JUDGED	PM23124	
 solidcore::geom::hole_spacing::spacing	solidcore	geom/hole_spacing.rs	171	136	bodyq	ported	scx_bodyq::spacing::spacing	JUDGED	PM23124	angles in radians; the pin's ten tests are truth tests in scx-bodyq tests/spacing.rs
 solidcore_ops::hole_spacing::spacing	solidcore-ops	hole_spacing.rs	18	3	ops	replaced	scx_bodyq::spacing (called directly; no ops adapter)	JUDGED	PM23124	
+solidcore::kernel::WorkCounters::keep_feature_creases	solidcore	kernel.rs	301	3	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::kernel::WorkCounters::volume_sign_decisions	solidcore	kernel.rs	716	3	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::kernel::WorkCounters::edge_tight_box_solves	solidcore	kernel.rs	734	3	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::kernel::WorkCounters::fit_gap_calcs	solidcore	kernel.rs	741	3	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::kernel::WorkCounters::add_edge_tight_box_solve	solidcore	kernel.rs	807	4	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::kernel::WorkCounters::add_fit_gap_calc	solidcore	kernel.rs	819	4	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::kernel::WorkCounters::add_volume_sign_decision	solidcore	kernel.rs	853	4	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::kernel::WorkCounters::add_keep_feature_crease	solidcore	kernel.rs	923	4	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::math::Transform::frame_axes	solidcore	math.rs	573	13	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::math::on_line_2d	solidcore	math.rs	1235	3	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::local_operation::rims_by_end	solidcore	topology/brep/local_operation.rs	221	24	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::destroy_face_unlisted	solidcore	topology/brep/p3.rs	599	31	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::delete_faces_batch	solidcore	topology/brep/p3.rs	3488	14	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::resolve_merged_shell	solidcore	topology/brep/p3.rs	3503	14	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::delete_faces_batch_in	solidcore	topology/brep/p3.rs	3519	445	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::faceuse_all_vertices	solidcore	topology/brep/p3.rs	3966	21	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::VertexDsu::find	solidcore	topology/brep/p3.rs	3999	17	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::VertexDsu::union	solidcore	topology/brep/p3.rs	4017	26	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::compute_wire_split_seeds	solidcore	topology/brep/p3.rs	4048	108	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::faceuse_seed_vertex	solidcore	topology/brep/p3.rs	4158	18	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p3::reconcile_shells_after_batch	solidcore	topology/brep/p3.rs	4181	319	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p4::move_loopuse_to_front	solidcore	topology/brep/p4.rs	687	16	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p4::stitch_faces_splitting_candidates_with_context	solidcore	topology/brep/p4.rs	1970	23	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::p6::fire_at_inner_target	solidcore	topology/brep/p6.rs	1996	27	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::validation::assert_valid::brep::edge_tolerances	solidcore	topology/brep/validation/assert_valid/brep.rs	266	10	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::validation::assert_valid::edge::ensure_curve_nurb	solidcore	topology/brep/validation/assert_valid/edge.rs	93	15	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::validation::assert_valid::edge::curve_readonly	solidcore	topology/brep/validation/assert_valid/edge.rs	140	23	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::validation::assert_valid::edge::curve_readonly_in_walk	solidcore	topology/brep/validation/assert_valid/edge.rs	165	74	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::brep::validation::assert_valid::check_brep_local	solidcore	topology/brep/validation/assert_valid.rs	426	110	check	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::edge::destroy_unlisted	solidcore	topology/edge.rs	2856	8	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::edge::destroy_in	solidcore	topology/edge.rs	2865	36	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::edgeuse::p3::CachedFitGap::from_option	solidcore	topology/edgeuse/p3.rs	424	6	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::edgeuse::p3::CachedFitGap::into_option	solidcore	topology/edgeuse/p3.rs	431	6	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::edgeuse::p3::FitGapMemo::get	solidcore	topology/edgeuse/p3.rs	453	3	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::edgeuse::p3::FitGapMemo::insert	solidcore	topology/edgeuse/p3.rs	458	16	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::edgeuse::p3::fit_gap_edge_digest	solidcore	topology/edgeuse/p3.rs	484	23	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::edgeuse::p3::fit_gap_surface_key	solidcore	topology/edgeuse/p3.rs	511	19	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::proto_topology::p3::curve_conservative_box	solidcore	topology/proto_topology/p3.rs	281	11	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::proto_topology::p3::ProtoTopologyManager::proto_edge_bounding_box	solidcore	topology/proto_topology/p3.rs	1284	19	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::proto_topology::p3::ProtoTopologyManager::split_intersecting_proto_edges_with_boxes	solidcore	topology/proto_topology/p3.rs	1328	253	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::proto_topology::p3::ProtoTopologyManager::leave_a_proto_vertex_together	solidcore	topology/proto_topology/p3.rs	1592	30	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::proto_topology::p3::ProtoTopologyManager::combine_folded_copy	solidcore	topology/proto_topology/p3.rs	1637	63	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::proto_topology::p3::ProtoTopologyManager::folded_copy_combines	solidcore	topology/proto_topology/p3.rs	1717	78	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::proto_topology::p3::ProtoTopologyManager::overlap_is_whole_edge	solidcore	topology/proto_topology/p3.rs	1799	19	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::proto_topology::p3::meeting_beside	solidcore	topology/proto_topology/p3.rs	3567	62	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::proto_topology::p3::stretch_within_circle	solidcore	topology/proto_topology/p3.rs	3639	45	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::shell_retain_faceuses	solidcore	topology/shell.rs	692	27	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::shell_set_faceuses	solidcore	topology/shell.rs	722	15	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::shell_move_faceuses	solidcore	topology/shell.rs	741	22	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::move_faceuses_to_shell	solidcore	topology/shell.rs	945	76	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::ShellRayTarget::new	solidcore	topology/shell.rs	1384	55	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::ShellRayTarget::may_contain	solidcore	topology/shell.rs	1444	12	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::ShellRayTarget::ray_fire	solidcore	topology/shell.rs	1459	21	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::ray_faces	solidcore	topology/shell.rs	1483	47	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::shell::ray_fire_inner	solidcore	topology/shell.rs	1549	164	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::trimming_tools::iso_curve_seam	solidcore	topology/trimming_tools.rs	2897	28	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::Brep::remove_face_record_unlisted	solidcore	topology.rs	2179	9	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::Brep::retain_face_list	solidcore	topology.rs	2190	5	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::Brep::remove_edge_record_unlisted	solidcore	topology.rs	2214	9	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::Brep::retain_edge_list	solidcore	topology.rs	2225	5	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::Brep::remove_vertex_record_unlisted	solidcore	topology.rs	2241	6	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::topology::Brep::retain_vertex_list	solidcore	topology.rs	2249	5	brep	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::blend_corner::chamfer::before	solidcore	blend/blend_corner/chamfer.rs	463	3	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::chamfer::after	solidcore	blend/blend_corner/chamfer.rs	468	7	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::chamfer::chamfer_planes_at	solidcore	blend/blend_corner/chamfer.rs	502	56	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::chamfer::MitreForms::one_convexity	solidcore	blend/blend_corner/chamfer.rs	632	6	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::chamfer::mitre_tests_of	solidcore	blend/blend_corner/chamfer.rs	649	19	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::chamfer::too_wide_of	solidcore	blend/blend_corner/chamfer.rs	682	35	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::chamfer::mixed_forms	solidcore	blend/blend_corner/chamfer.rs	724	40	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::chamfer::fit_above	solidcore	blend/blend_corner/chamfer.rs	860	3	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::chamfer::reaching	solidcore	blend/blend_corner/chamfer.rs	1467	61	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::chamfer::continue_chamfer_surfaces	solidcore	blend/blend_corner/chamfer.rs	1537	18	blend	ported	scx_blend::corner::classify	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::crossing_ends::reserve	solidcore	blend/blend_corner/crossing_ends.rs	82	4	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::crossing_ends::is_plane	solidcore	blend/blend_corner/crossing_ends.rs	104	6	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::crossing_ends::straight	solidcore	blend/blend_corner/crossing_ends.rs	111	7	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::crossing_ends::pick	solidcore	blend/blend_corner/crossing_ends.rs	119	24	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::crossing_ends::other_face	solidcore	blend/blend_corner/crossing_ends.rs	145	7	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::crossing_ends::candidates_of	solidcore	blend/blend_corner/crossing_ends.rs	158	44	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::crossing_ends::meeting_end	solidcore	blend/blend_corner/crossing_ends.rs	206	29	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::crossing_ends::meets	solidcore	blend/blend_corner/crossing_ends.rs	239	19	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::crossing_ends::plan	solidcore	blend/blend_corner/crossing_ends.rs	264	151	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::crossing_ends::CrossingEndPasses::build	solidcore	blend/blend_corner/crossing_ends.rs	426	61	blend	not-ported	PT206	JUDGED	PI-ledger	new in 4b559ca428: chamfer Ends that cross over an unblended edge (two passes); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::end::cap_edge_heading	solidcore	blend/blend_corner/end.rs	2565	43	blend	partial	scx_blend::corner::end_chain	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::support_ball::smin	solidcore	blend/blend_corner/support_ball.rs	176	7	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::across	solidcore	blend/blend_corner/support_ball.rs	185	3	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::face_quadric	solidcore	blend/blend_corner/support_ball.rs	190	5	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::contact_in_face	solidcore	blend/blend_corner/support_ball.rs	198	15	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::common_radius	solidcore	blend/blend_corner/support_ball.rs	218	18	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::edge_of	solidcore	blend/blend_corner/support_ball.rs	238	3	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::offset_point	solidcore	blend/blend_corner/support_ball.rs	245	9	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::round_radius	solidcore	blend/blend_corner/support_ball.rs	257	19	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::classify_support_ball	solidcore	blend/blend_corner/support_ball.rs	290	244	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::support_ball_corner_of	solidcore	blend/blend_corner/support_ball.rs	538	25	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::FilletCorner::make_support_ball_topology	solidcore	blend/blend_corner/support_ball.rs	587	161	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::FilletCorner::make_support_ball_topology::lookup	solidcore	blend/blend_corner/support_ball.rs	591	6	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::rail_vertexuse	solidcore	blend/blend_corner/support_ball.rs	757	9	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::sections_through	solidcore	blend/blend_corner/support_ball.rs	771	58	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::place_support_ball_vertices	solidcore	blend/blend_corner/support_ball.rs	841	57	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::curve_between	solidcore	blend/blend_corner/support_ball.rs	901	24	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::natural_loop	solidcore	blend/blend_corner/support_ball.rs	927	10	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::support_ball_edge_geom	solidcore	blend/blend_corner/support_ball.rs	951	153	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::support_ball::create_support_ball_patches	solidcore	blend/blend_corner/support_ball.rs	1113	58	blend	not-ported	PT205	JUDGED	PI-ledger	new in 4b559ca428: the support-change corner (torus round of two faces across a tangent seam, then a ball); 80 PM table; PI-ledger
+solidcore::blend::blend_corner::BlendCorner::is_support_ball	solidcore	blend/blend_corner.rs	385	3	blend	ported	scx_blend::turn::exact_turn	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::blend_corner::foot_step	solidcore	blend/blend_corner.rs	603	35	blend	ported	scx_blend::turn::exact_turn	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_corner::topology::join::seams_short_of_rails	solidcore	blend/fillet_corner/topology/join.rs	542	83	blend	partial	scx_blend::cliff::tangent	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_corner::topology::join::seam_point_farthest_from_plane	solidcore	blend/fillet_corner/topology/join.rs	634	24	blend	partial	scx_blend::cliff::tangent	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_executive::session::keep_features::rolls_on	solidcore	blend/fillet_executive/session/keep_features.rs	416	5	blend	not-ported	PT202	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_executive::session::trim_at_creases::failing_blended_edge	solidcore	blend/fillet_executive/session/trim_at_creases.rs	3055	48	blend	ported	scx_blend::crease::crease	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_executive::session::FilletSession::bands_crossing_past_ends	solidcore	blend/fillet_executive/session.rs	3208	3	blend	replaced		JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_executive::session::past_free_end	solidcore	blend/fillet_executive/session.rs	7319	28	blend	replaced		JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_executive::session::SessionObjects::make_support_ball_corner_topology	solidcore	blend/fillet_executive/session.rs	8527	35	blend	replaced		JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_geom::tangent_end_rib::certificate::Rib::growth	solidcore	blend/fillet_geom/tangent_end_rib/certificate.rs	1087	3	blend	ported	scx_blend::rib_march::from_tangent_end	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_geom::tangent_end_rib::certificate::Rib::centre_over	solidcore	blend/fillet_geom/tangent_end_rib/certificate.rs	1092	9	blend	ported	scx_blend::rib_march::from_tangent_end	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_geom::tangent_end_rib::certificate::Rib::fixed_ring	solidcore	blend/fillet_geom/tangent_end_rib/certificate.rs	1152	53	blend	ported	scx_blend::rib_march::from_tangent_end	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_geom::tangent_end_rib::certificate::Rib::moving_bands	solidcore	blend/fillet_geom/tangent_end_rib/certificate.rs	1222	81	blend	ported	scx_blend::rib_march::from_tangent_end	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::fillet_section::series::Trunc::max_i	solidcore	blend/fillet_section/series.rs	220	7	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Trunc::max_k	solidcore	blend/fillet_section/series.rs	231	9	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Trunc::unskipped	solidcore	blend/fillet_section/series.rs	243	3	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::cauchy_at	solidcore	blend/fillet_section/series.rs	291	10	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::cauchy_valued_at	solidcore	blend/fillet_section/series.rs	305	30	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::inv_sqrt_scalar	solidcore	blend/fillet_section/series.rs	338	9	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::write_from_fn	solidcore	blend/fillet_section/series.rs	379	11	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::zero_computed	solidcore	blend/fillet_section/series.rs	392	4	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::set_constant_computed	solidcore	blend/fillet_section/series.rs	399	4	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::copy_trunc_from	solidcore	blend/fillet_section/series.rs	405	13	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::mask_in_place	solidcore	blend/fillet_section/series.rs	420	10	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::add_into	solidcore	blend/fillet_section/series.rs	448	19	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::sub_into	solidcore	blend/fillet_section/series.rs	476	19	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::scale_into	solidcore	blend/fillet_section/series.rs	581	18	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::scale_in_place	solidcore	blend/fillet_section/series.rs	601	11	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::mul_into	solidcore	blend/fillet_section/series.rs	623	13	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::add_mul_into	solidcore	blend/fillet_section/series.rs	639	20	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::Ser::mul_valued_into	solidcore	blend/fillet_section/series.rs	676	13	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::InvSqrtSeries::out	solidcore	blend/fillet_section/series.rs	806	3	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::VSer::zero_computed	solidcore	blend/fillet_section/series.rs	904	5	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::VSer::merge_computed	solidcore	blend/fillet_section/series.rs	911	5	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::VSer::mask_in_place	solidcore	blend/fillet_section/series.rs	918	5	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::VSer::add_into	solidcore	blend/fillet_section/series.rs	935	5	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::VSer::sub_into	solidcore	blend/fillet_section/series.rs	952	5	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::VSer::times_into	solidcore	blend/fillet_section/series.rs	968	5	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::VSer::add_times_into	solidcore	blend/fillet_section/series.rs	976	5	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::VSer::dot_into	solidcore	blend/fillet_section/series.rs	992	18	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::series::VSer::cross_into	solidcore	blend/fillet_section/series.rs	1026	25	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::<Partials as PartialEq>::eq	solidcore	blend/fillet_section/station.rs	108	14	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::Partials::with_order	solidcore	blend/fillet_section/station.rs	133	12	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::Partials::grow_to	solidcore	blend/fillet_section/station.rs	146	20	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::ders_basis_flat	solidcore	blend/fillet_section/station.rs	338	87	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::GnIncremental::evaluate_g	solidcore	blend/fillet_section/station.rs	1377	17	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::GnIncremental::evaluate_final	solidcore	blend/fillet_section/station.rs	1403	33	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::GnIncremental::into_fv	solidcore	blend/fillet_section/station.rs	1441	19	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::GnIncremental::finish_vn	solidcore	blend/fillet_section/station.rs	1464	21	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::GnIncremental::evaluate_core	solidcore	blend/fillet_section/station.rs	1486	199	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::Dual::new	solidcore	blend/fillet_section/station.rs	1743	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::Dual::zero	solidcore	blend/fillet_section/station.rs	1748	4	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::Dual::add	solidcore	blend/fillet_section/station.rs	1754	6	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::Dual::sub	solidcore	blend/fillet_section/station.rs	1762	6	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::Dual::scale	solidcore	blend/fillet_section/station.rs	1770	6	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::Dual::mul	solidcore	blend/fillet_section/station.rs	1778	7	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::Dual::inv_sqrt	solidcore	blend/fillet_section/station.rs	1787	19	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::V3Dual::zero	solidcore	blend/fillet_section/station.rs	1814	4	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::V3Dual::add	solidcore	blend/fillet_section/station.rs	1820	5	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::V3Dual::sub	solidcore	blend/fillet_section/station.rs	1827	5	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::V3Dual::times	solidcore	blend/fillet_section/station.rs	1834	4	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::V3Dual::dot	solidcore	blend/fillet_section/station.rs	1840	5	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::V3Dual::cross	solidcore	blend/fillet_section/station.rs	1847	9	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::offset_taylor_deg0	solidcore	blend/fillet_section/station.rs	1859	31	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::gn_evaluate_point_ref	solidcore	blend/fillet_section/station.rs	1894	126	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::eval_face_dual	solidcore	blend/fillet_section/station.rs	2025	61	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::equal_setback_radius_dual	solidcore	blend/fillet_section/station.rs	2089	26	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::gn_linearize_ref	solidcore	blend/fillet_section/station.rs	2120	79	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::fillet_section::station::gn_jacobian_ref	solidcore	blend/fillet_section/station.rs	2202	11	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::blend::law_corners::LawCornerPieces::corner_knots	solidcore	blend/law_corners.rs	141	4	blend	not-ported	PT200	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::law_corners::net_joints	solidcore	blend/law_corners.rs	303	13	blend	not-ported	PT200	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::run_out::RunOut::backing_slabs	solidcore	blend/run_out.rs	146	44	blend	ported	scx_blend::plan::plan_run_out	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::run_out::slab_is_prism	solidcore	blend/run_out.rs	200	30	blend	ported	scx_blend::plan::plan_run_out	JUDGED	PI-ledger	new in 4b559ca428; state of its file's other rows
+solidcore::blend::weld_bead::straight	solidcore	blend/weld_bead.rs	604	15	weld	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::apart::certified_union_box	solidcore	boolean/apart.rs	340	22	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::apart::finish_side_by_side_tail	solidcore	boolean/apart.rs	375	26	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::combine_disjoint_breps	solidcore	boolean/api_brep.rs	718	72	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::union_all_breps	solidcore	boolean/api_brep.rs	803	9	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::union_all_breps_with	solidcore	boolean/api_brep.rs	824	21	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::union_two_breps_serial	solidcore	boolean/api_brep.rs	852	10	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::boxes_disjoint_same_tol	solidcore	boolean/api_brep.rs	863	4	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::dsu_find	solidcore	boolean/api_brep.rs	868	14	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::dsu_union	solidcore	boolean/api_brep.rs	883	10	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::partition_overlap_components	solidcore	boolean/api_brep.rs	897	38	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::saturated_overlap_degrees	solidcore	boolean/api_brep.rs	938	44	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::morton_key	solidcore	boolean/api_brep.rs	988	20	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::morton_key::spread	solidcore	boolean/api_brep.rs	989	9	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::sort_morton	solidcore	boolean/api_brep.rs	1018	16	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::union_two_items	solidcore	boolean/api_brep.rs	1035	25	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::reduce_union_items	solidcore	boolean/api_brep.rs	1061	24	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::combine_disjoint_union_items	solidcore	boolean/api_brep.rs	1086	46	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::reduce_union_component	solidcore	boolean/api_brep.rs	1135	49	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::api_brep::reduce_pairwise_morton	solidcore	boolean/api_brep.rs	1185	55	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::merge::p4::arena_pair::<ArenaPair as IntersectorBrep>::brep_delete_faces_batch	solidcore	boolean/merge/p4/arena_pair.rs	1873	51	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::merge::p4::kept_patch_region	solidcore	boolean/merge/p4.rs	611	22	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::merge::p4::retain_not_deleted	solidcore	boolean/merge/p4.rs	1063	11	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::boolean::topology_intersector::p1::IntersectorBrep::brep_delete_faces_batch	solidcore	boolean/topology_intersector/p1.rs	600	8	boolean	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::exact::ExactField::near_edges	solidcore	cell_grid/exact.rs	483	17	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::exact::ExactField::within_prims	solidcore	cell_grid/exact.rs	505	26	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::exact::edge_within_prim	solidcore	cell_grid/exact.rs	582	27	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::gap::angle_of	solidcore	cell_grid/gap.rs	18	3	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::gap::line_arc	solidcore	cell_grid/gap.rs	25	17	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::gap::arc_arc	solidcore	cell_grid/gap.rs	45	49	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::gap::prim_distance	solidcore	cell_grid/gap.rs	96	17	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::gap::boundary_distance	solidcore	cell_grid/gap.rs	117	16	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::region::container_lists	solidcore	cell_grid/region.rs	820	18	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::region::keepout_loops	solidcore	cell_grid/region.rs	841	7	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::lattice_vectors	solidcore	cell_grid/sketch.rs	98	6	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::layout	solidcore	cell_grid/sketch.rs	106	34	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::profile_prims	solidcore	cell_grid/sketch.rs	142	36	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::self_intersection	solidcore	cell_grid/sketch.rs	180	33	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::centroid	solidcore	cell_grid/sketch.rs	219	27	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::theta_minus_sin	solidcore	cell_grid/sketch.rs	250	8	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::reach_of	solidcore	cell_grid/sketch.rs	261	12	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::mirror	solidcore	cell_grid/sketch.rs	275	12	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::place	solidcore	cell_grid/sketch.rs	291	11	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::unchanged	solidcore	cell_grid/sketch.rs	322	9	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::on_piece	solidcore	cell_grid/sketch.rs	337	42	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::meet	solidcore	cell_grid/sketch.rs	389	31	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::offsets	solidcore	cell_grid/sketch.rs	424	40	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::check_neighbours	solidcore	cell_grid/sketch.rs	466	61	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::prepare	solidcore	cell_grid/sketch.rs	528	63	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::sketch_cell_center	solidcore	cell_grid/sketch.rs	598	10	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::cells_in	solidcore	cell_grid/sketch.rs	611	40	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::hit_kinds	solidcore	cell_grid/sketch.rs	656	32	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::sketch::plan_sketch	solidcore	cell_grid/sketch.rs	701	127	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::cell_grid::CellGridSpec::validate_placement	solidcore	cell_grid.rs	204	43	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::curve::curve::bspline_part::Curve::bspline_part	solidcore	curve/curve/bspline_part.rs	18	25	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::curve::ellipse::p1::Ellipse::ensure_nurb_for_assert	solidcore	curve/ellipse/p1.rs	1293	6	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::curve::ellipse::p1::Ellipse::assert_valid_on_prepared	solidcore	curve/ellipse/p1.rs	1302	51	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::curve::ellipse::p1::Ellipse::ellipse_assert_valid_prepared	solidcore	curve/ellipse/p1.rs	1356	126	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::curve::ellipse::p1::Ellipse::make_open_arc_nurb	solidcore	curve/ellipse/p1.rs	1845	26	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::curve::line::Line::ensure_nurb_for_assert	solidcore	curve/line.rs	2306	6	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::curve::line::Line::assert_valid_on_prepared	solidcore	curve/line.rs	2315	72	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::curve::path::ends_meet	solidcore	curve/path.rs	639	6	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::curve::path::loop_runs	solidcore	curve/path.rs	654	18	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::develop::corner_tail::set_back_past	solidcore	develop/corner_tail.rs	17	70	sheetmetal	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::develop::corner_tail::previous	solidcore	develop/corner_tail.rs	88	3	sheetmetal	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::develop::corner_tail::retarget_corner_tail	solidcore	develop/corner_tail.rs	101	34	sheetmetal	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::develop::corner_tail::replace_setback	solidcore	develop/corner_tail.rs	136	155	sheetmetal	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::Options::checked	solidcore	dogbone.rs	102	21	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::wedge_relief	solidcore	dogbone.rs	168	42	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::up	solidcore	dogbone.rs	212	14	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::bites	solidcore	dogbone.rs	239	12	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::Edge::middle	solidcore	dogbone.rs	264	3	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::Edge::lean	solidcore	dogbone.rs	274	11	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::outward	solidcore	dogbone.rs	291	20	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::edge_relief	solidcore	dogbone.rs	370	58	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::pull_back	solidcore	dogbone.rs	443	33	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::edge_corner	solidcore	dogbone.rs	498	42	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::wall_length	solidcore	dogbone.rs	545	13	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::extension	solidcore	dogbone.rs	569	19	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::end_slope	solidcore	dogbone.rs	598	14	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::relief_cylinder	solidcore	dogbone.rs	620	35	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::dogbone::invalid	solidcore	dogbone.rs	656	6	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::eval::constraint::corner_round	solidcore	eval/constraint.rs	341	40	sketch	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::finger_joint::normal_dot	solidcore	finger_joint.rs	25	3	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::finger_joint::bounds_size	solidcore	finger_joint.rs	31	15	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::finger_joint::plate_axis	solidcore	finger_joint.rs	52	33	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::finger_joint::joint_line	solidcore	finger_joint.rs	88	7	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::finger_joint::frame	solidcore	finger_joint.rs	101	6	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::finger_joint::bounds_center	solidcore	finger_joint.rs	110	14	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::finger_joint::cutter_box	solidcore	finger_joint.rs	131	42	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::finger_joint::pattern	solidcore	finger_joint.rs	178	21	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::finger_joint::allowances	solidcore	finger_joint.rs	205	39	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::gap_wedge::wedge	solidcore	gap_wedge.rs	82	85	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::axial_section::line_plane_deviation	solidcore	geom/axial_section.rs	303	20	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::axial_section::screw_speed_range	solidcore	geom/axial_section.rs	332	31	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::board_drill::on_hole_wall	solidcore	geom/board_drill.rs	70	4	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::board_drill::side_on_hole_wall	solidcore	geom/board_drill.rs	80	16	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::board_drill::wall_gap	solidcore	geom/board_drill.rs	99	23	core	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::expansion::product_pair	solidcore	geom/expansion.rs	42	9	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::expansion::grow_into	solidcore	geom/expansion.rs	56	28	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::expansion::add_into	solidcore	geom/expansion.rs	87	5	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::expansion::sub_into	solidcore	geom/expansion.rs	95	5	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::expansion::grow_into_checked	solidcore	geom/expansion.rs	104	36	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::expansion::add_scaled_into	solidcore	geom/expansion.rs	143	14	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::expansion::add_mul_into	solidcore	geom/expansion.rs	160	6	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::expansion::diff_products	solidcore	geom/expansion.rs	221	11	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::footprint::path_runs_inside	solidcore	geom/footprint.rs	25	79	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::footprint::run_crosses	solidcore	geom/footprint.rs	107	21	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::footprint::loop_edges	solidcore	geom/footprint.rs	130	7	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::footprint::in_region	solidcore	geom/footprint.rs	139	6	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::footprint::in_loop	solidcore	geom/footprint.rs	147	9	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::geom::footprint::to_segment	solidcore	geom/footprint.rs	158	10	num	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::hlr::PlacementIndex::new	solidcore	hlr.rs	3036	49	hlr	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::hlr::PlacementIndex::cell_of	solidcore	hlr.rs	3086	10	hlr	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::hlr::PlacementIndex::candidates	solidcore	hlr.rs	3098	8	hlr	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::curve_class::p3::CircleNurbSegments::prepare	solidcore	intersect/curve_class/p3.rs	3381	67	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::curve_class::p3::CircleNurbSegments::compute_segment_bounds	solidcore	intersect/curve_class/p3.rs	3449	68	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::curve_class::p3::CircleNurbSegments::radial_deviation	solidcore	intersect/curve_class/p3.rs	3521	81	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::curve_class::p3::CoplanarCircles::prepare	solidcore	intersect/curve_class/p3.rs	3699	43	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::curve_class::p3::CoplanarCircles::arcs_within	solidcore	intersect/curve_class/p3.rs	3743	116	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::curve_class::p7::onto_seam	solidcore	intersect/curve_class/p7.rs	2603	85	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::v3	solidcore	intersect/patch.rs	146	3	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::unit_cross	solidcore	intersect/patch.rs	151	5	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::unique_knots	solidcore	intersect/patch.rs	158	13	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::clamped	solidcore	intersect/patch.rs	173	11	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::Patch::new	solidcore	intersect/patch.rs	194	188	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::Patch::uv_box	solidcore	intersect/patch.rs	385	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::Patch::point	solidcore	intersect/patch.rs	394	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::CartesianNurbs::is_polynomial	solidcore	intersect/patch.rs	425	3	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::CartesianNurbs::points3	solidcore	intersect/patch.rs	431	6	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::CartesianNurbs::points2	solidcore	intersect/patch.rs	440	6	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::CartesianNurbs::homogeneous3	solidcore	intersect/patch.rs	450	7	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::CartesianNurbs::homogeneous2	solidcore	intersect/patch.rs	460	7	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::cartesian	solidcore	intersect/patch.rs	509	20	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::start	solidcore	intersect/patch.rs	531	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::read	solidcore	intersect/patch.rs	542	35	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::patch::intersect	solidcore	intersect/patch.rs	584	17	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::intersect::surface_drop_lib::knot_lines::derivative_jumps	solidcore	intersect/surface_drop_lib/knot_lines.rs	76	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::nurbs::b_spline_curve::p3::linear_bspline_min_speed	solidcore	nurbs/b_spline_curve/p3.rs	442	63	curve	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::defect	solidcore	offset/offset_executive/cancel.rs	37	8	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::privately	solidcore	offset/offset_executive/cancel.rs	48	6	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::signed_sheet_faceuse	solidcore	offset/offset_executive/cancel.rs	64	27	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::planar_face	solidcore	offset/offset_executive/cancel.rs	92	21	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::opposite	solidcore	offset/offset_executive/cancel.rs	116	12	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::share_an_original	solidcore	offset/offset_executive/cancel.rs	133	7	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::copy_sheet	solidcore	offset/offset_executive/cancel.rs	147	20	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::planar_boolean	solidcore	offset/offset_executive/cancel.rs	168	10	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::keep_orientation	solidcore	offset/offset_executive/cancel.rs	179	48	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::cancel_pair	solidcore	offset/offset_executive/cancel.rs	228	39	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::take_sheet	solidcore	offset/offset_executive/cancel.rs	268	6	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::put_sheet	solidcore	offset/offset_executive/cancel.rs	275	7	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::cancel::coincident_opposites	solidcore	offset/offset_executive/cancel.rs	289	87	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::clip::point	solidcore	offset/offset_executive/clip.rs	30	7	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::clip::projection	solidcore	offset/offset_executive/clip.rs	38	8	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::clip::edge_hull	solidcore	offset/offset_executive/clip.rs	47	26	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::clip::face_hull	solidcore	offset/offset_executive/clip.rs	74	50	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::clip::normal_seam	solidcore	offset/offset_executive/clip.rs	128	58	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::clip::clip	solidcore	offset/offset_executive/clip.rs	189	105	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::consumed::plane	solidcore	offset/offset_executive/consumed.rs	38	20	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::consumed::same_plane	solidcore	offset/offset_executive/consumed.rs	59	8	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::consumed::match_plane	solidcore	offset/offset_executive/consumed.rs	68	12	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::consumed::in_slab	solidcore	offset/offset_executive/consumed.rs	84	60	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::consumed::point_in_slab	solidcore	offset/offset_executive/consumed.rs	145	18	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::consumed::beyond_shoulder	solidcore	offset/offset_executive/consumed.rs	166	14	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::consumed::candidates	solidcore	offset/offset_executive/consumed.rs	187	119	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::consumed::boundary_stays_on	solidcore	offset/offset_executive/consumed.rs	307	45	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::consumed::regularize	solidcore	offset/offset_executive/consumed.rs	355	97	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::empty::abs	solidcore	offset/offset_executive/empty.rs	22	3	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::empty::collapsed	solidcore	offset/offset_executive/empty.rs	26	87	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::empty::remove	solidcore	offset/offset_executive/empty.rs	114	27	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::extinct_branches::cell::same	solidcore	offset/offset_executive/extinct_branches/cell.rs	97	3	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::extinct_branches::cell::Sheet::normal	solidcore	offset/offset_executive/extinct_branches/cell.rs	241	13	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::extinct_branches::cell::Sheet::excess	solidcore	offset/offset_executive/extinct_branches/cell.rs	257	14	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::extinct_branches::cell::Cell::separates	solidcore	offset/offset_executive/extinct_branches/cell.rs	286	17	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::extinct_branches::offset_sheet	solidcore	offset/offset_executive/extinct_branches.rs	165	16	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::isolated::shell_offset	solidcore	offset/offset_executive/isolated.rs	21	72	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p1::OffsetExecutive::set_crossing_witness_steps	solidcore	offset/offset_executive/p1.rs	462	3	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p1::OffsetExecutive::crossing_witness_steps	solidcore	offset/offset_executive/p1.rs	468	3	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p1::OffsetExecutive::is_kept_offset_face	solidcore	offset/offset_executive/p1.rs	586	8	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p1::OffsetExecutive::is_kept_extension_restored	solidcore	offset/offset_executive/p1.rs	597	3	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p1::OffsetExecutive::replace_face_relations	solidcore	offset/offset_executive/p1.rs	1222	41	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p1::seams_onto_iso_curves	solidcore	offset/offset_executive/p1.rs	4050	29	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p1::seam_iso_curve	solidcore	offset/offset_executive/p1.rs	4088	38	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p2::plane_uv	solidcore	offset/offset_executive/p2.rs	452	7	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p2::planar_walls	solidcore	offset/offset_executive/p2.rs	477	56	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p2::spend_steps	solidcore	offset/offset_executive/p2.rs	541	7	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p2::witness_query	solidcore	offset/offset_executive/p2.rs	551	7	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p2::face_boundary	solidcore	offset/offset_executive/p2.rs	561	13	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p2::boundary_samples	solidcore	offset/offset_executive/p2.rs	592	63	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p2::crossing_witness	solidcore	offset/offset_executive/p2.rs	663	104	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p2::refuse_crossing_planar_insets	solidcore	offset/offset_executive/p2.rs	819	88	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::p2::OffsetExecutive::choose_extended_domain_for_face	solidcore	offset/offset_executive/p2.rs	2716	30	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::cross	solidcore	offset/offset_executive/reach/net.rs	106	5	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::Net::of_bare	solidcore	offset/offset_executive/reach/net.rs	274	84	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::Net::kappa2	solidcore	offset/offset_executive/reach/net.rs	444	35	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::Net::part_jet_of	solidcore	offset/offset_executive/reach/net.rs	738	80	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::Net::offset_jet	solidcore	offset/offset_executive/reach/net.rs	825	28	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::Net::second_order	solidcore	offset/offset_executive/reach/net.rs	878	85	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::Net::bits	solidcore	offset/offset_executive/reach/net.rs	1048	17	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::Net::foot	solidcore	offset/offset_executive/reach/net.rs	1077	50	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::Net::nearest_on_knots	solidcore	offset/offset_executive/reach/net.rs	1136	39	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::offset_is_continuous	solidcore	offset/offset_executive/reach/net.rs	1418	16	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::joins_at_c0_knots	solidcore	offset/offset_executive/reach/net.rs	1442	61	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::quadrics_and_net_meet	solidcore	offset/offset_executive/reach/net.rs	1810	64	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::net::section_quadric_meets	solidcore	offset/offset_executive/reach/net.rs	1918	108	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::quadric::on_nappe	solidcore	offset/offset_executive/reach/quadric.rs	105	3	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::quadric_net_piece	solidcore	offset/offset_executive/reach.rs	1924	26	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::reach::edge_interval_maximum_to	solidcore	offset/offset_executive/reach.rs	2356	28	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::spurs::required	solidcore	offset/offset_executive/spurs.rs	45	3	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::spurs::coincident	solidcore	offset/offset_executive/spurs.rs	49	8	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::spurs::span	solidcore	offset/offset_executive/spurs.rs	69	23	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::spurs::segments_touch	solidcore	offset/offset_executive/spurs.rs	95	27	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::spurs::spans_touch	solidcore	offset/offset_executive/spurs.rs	124	10	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::spurs::plan	solidcore	offset/offset_executive/spurs.rs	137	174	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::spurs::parameters_agree	solidcore	offset/offset_executive/spurs.rs	316	25	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_executive::spurs::repair	solidcore	offset/offset_executive/spurs.rs	342	128	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_faces::onto_code	solidcore	offset/offset_faces.rs	192	3	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_faces::grows_exactly	solidcore	offset/offset_faces.rs	1226	8	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_faces::OffsetFacesExecutive::move_onto	solidcore	offset/offset_faces.rs	1601	37	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_faces::OffsetFacesExecutive::move_marked_onto	solidcore	offset/offset_faces.rs	1646	19	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_faces::OffsetFacesExecutive::follow	solidcore	offset/offset_faces.rs	1688	25	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::offset_geometry_creation::OffsetGeometryCreation::smooth_vertex	solidcore	offset/offset_geometry_creation.rs	5932	60	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::offset::thin_features::remove_cap_rims	solidcore	offset/thin_features.rs	234	18	offset	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::primitive::primitive_creation::p3::construct::straight_segment	solidcore	primitive/primitive_creation/p3/construct.rs	1078	15	make	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::primitive::primitive_creation::p3::construct::joints_on_line	solidcore	primitive/primitive_creation/p3/construct.rs	1097	12	make	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::primitive::primitive_creation::p3::construct::join_collinear_lines	solidcore	primitive/primitive_creation/p3/construct.rs	1125	53	make	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::arc_conversion::Polylines::point	solidcore	prism/arc_conversion.rs	716	21	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::arc_conversion::written_as_one_point	solidcore	prism/arc_conversion.rs	745	32	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::straying_scale	solidcore	prism/measure.rs	930	14	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::face_run	solidcore	prism/measure.rs	986	19	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::straight_candidates	solidcore	prism/measure.rs	1062	86	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::inside	solidcore	prism/measure.rs	1151	7	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::accepted	solidcore	prism/measure.rs	1173	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::lean	solidcore	prism/measure.rs	1202	79	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::Rows::chart	solidcore	prism/measure.rs	1303	11	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::Rows::band	solidcore	prism/measure.rs	1316	9	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::Rows::half_planes	solidcore	prism/measure.rs	1328	10	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::Rows::holds	solidcore	prism/measure.rs	1341	15	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::Rows::centre	solidcore	prism/measure.rs	1365	80	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::solve2	solidcore	prism/measure.rs	1449	7	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::disc_pair	solidcore	prism/measure.rs	1458	5	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::on_disc	solidcore	prism/measure.rs	1466	23	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::on_strip	solidcore	prism/measure.rs	1495	24	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::no_point	solidcore	prism/measure.rs	1527	23	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::farkas	solidcore	prism/measure.rs	1554	10	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::square_pair	solidcore	prism/measure.rs	1566	10	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::measure::canonical	solidcore	prism/measure.rs	1579	10	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::prism::read::is_rational	solidcore	prism/read.rs	706	10	planar	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::api_queries::edge_inward	solidcore	query/api_queries.rs	2372	24	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::gamma	solidcore	query/curve_surface_gap/cone_residual.rs	94	4	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::pi	solidcore	query/curve_surface_gap/cone_residual.rs	100	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::ivl3	solidcore	query/curve_surface_gap/cone_residual.rs	105	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::dot3	solidcore	query/curve_surface_gap/cone_residual.rs	110	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::circular	solidcore	query/curve_surface_gap/cone_residual.rs	115	4	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::slack	solidcore	query/curve_surface_gap/cone_residual.rs	121	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::farthest	solidcore	query/curve_surface_gap/cone_residual.rs	127	14	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::nearest	solidcore	query/curve_surface_gap/cone_residual.rs	144	13	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::representatives	solidcore	query/curve_surface_gap/cone_residual.rs	160	30	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::HeightMap::at	solidcore	query/curve_surface_gap/cone_residual.rs	202	8	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::HeightMap::slope	solidcore	query/curve_surface_gap/cone_residual.rs	212	6	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::HeightMap::rounding	solidcore	query/curve_surface_gap/cone_residual.rs	220	9	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::basis_polys	solidcore	query/curve_surface_gap/cone_residual.rs	303	16	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::combine	solidcore	query/curve_surface_gap/cone_residual.rs	321	7	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::size	solidcore	query/curve_surface_gap/cone_residual.rs	330	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::evaluation	solidcore	query/curve_surface_gap/cone_residual.rs	337	27	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::angle	solidcore	query/curve_surface_gap/cone_residual.rs	369	96	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::meets	solidcore	query/curve_surface_gap/cone_residual.rs	467	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::snap_window	solidcore	query/curve_surface_gap/cone_residual.rs	472	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::turn_window	solidcore	query/curve_surface_gap/cone_residual.rs	477	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::window_cuts	solidcore	query/curve_surface_gap/cone_residual.rs	482	16	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::events	solidcore	query/curve_surface_gap/cone_residual.rs	502	131	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::piece	solidcore	query/curve_surface_gap/cone_residual.rs	636	70	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::row	solidcore	query/curve_surface_gap/cone_residual.rs	709	73	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::Setup::linear_span	solidcore	query/curve_surface_gap/cone_residual.rs	785	62	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::cone_net_residual_within	solidcore	query/curve_surface_gap/cone_residual.rs	872	13	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::enclose	solidcore	query/curve_surface_gap/cone_residual.rs	888	248	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::seam_reach	solidcore	query/curve_surface_gap/cone_residual.rs	1148	56	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_residual::loose_bound	solidcore	query/curve_surface_gap/cone_residual.rs	1208	37	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::NetSurface::net_jump	solidcore	query/curve_surface_gap.rs	911	143	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::uv_derivs_over	solidcore	query/curve_surface_gap.rs	1259	46	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::cone_net_offset	solidcore	query/curve_surface_gap.rs	2009	14	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::uv_box	solidcore	query/curve_surface_gap.rs	2030	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::nurbs_uv_box	solidcore	query/curve_surface_gap.rs	2035	21	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::plus_net_offset	solidcore	query/curve_surface_gap.rs	2060	8	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::net_to_surface_bound_within	solidcore	query/curve_surface_gap.rs	2294	19	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::plane_net_to_surface_bound	solidcore	query/curve_surface_gap.rs	2315	47	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::iso_ruling_gap_bound	solidcore	query/curve_surface_gap.rs	2910	144	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::curve_surface_gap::MovedTrimPair::bound_before	solidcore	query/curve_surface_gap.rs	5089	30	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::edge_turn::directions_aligned	solidcore	query/edge_turn.rs	297	5	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::edge_turn::frame_z_deviation	solidcore	query/edge_turn.rs	306	9	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::edge_turn::rigid_pose_delta	solidcore	query/edge_turn.rs	318	23	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::face::p3::adds_nothing_to_brep_box	solidcore	query/face/p3.rs	508	9	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::face::p3::cone_tight_box_complete	solidcore	query/face/p3.rs	741	159	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::face::p3::other_sector_uvs	solidcore	query/face/p3.rs	3024	20	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::section_corners::reach_through_rounds	solidcore	query/section_corners.rs	176	94	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::query::section_corners::square_axes	solidcore	query/section_corners.rs	276	4	bodyq	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::surface::implicit::AnalyticSupport::reads_about_axis	solidcore	surface/implicit.rs	2149	3	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::surface::implicit::own_converter	solidcore	surface/implicit.rs	2412	11	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::surface::implicit::sweep_about	solidcore	surface/implicit.rs	2445	51	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::surface::implicit::cone_conventions_on	solidcore	surface/implicit.rs	2531	88	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::surface::plane::p2::Plane::trim_curve_to_plane_domain_joined	solidcore	surface/plane/p2.rs	1058	11	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::surface::procedural_blend::chamfer::ChamferDefinition::content	solidcore	surface/procedural_blend/chamfer.rs	80	25	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::surface::procedural_blend::ProceduralBlend::eval_content_head	solidcore	surface/procedural_blend.rs	325	52	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::surface::surf_of_extrusion::p1::<SurfOfExtrusion as Content>::content	solidcore	surface/surf_of_extrusion/p1.rs	2403	23	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore::surface::surface::p2::Surface::eval_content	solidcore	surface/surface/p2.rs	7986	64	surface	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::affine::frame_axes	solidcore-ops	affine.rs	109	4	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::axial_section::line_plane_deviation	solidcore-ops	axial_section.rs	142	15	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::axial_section::screw_speed_range	solidcore-ops	axial_section.rs	165	18	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::blend::crossing_end_passes	solidcore-ops	blend.rs	1347	37	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::blend::blend_impl_in	solidcore-ops	blend.rs	1917	120	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::blend::crossing_in_turns	solidcore-ops	blend.rs	2080	73	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::blend::in_turns	solidcore-ops	blend.rs	2170	99	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::blend::moved_faces_fill	solidcore-ops	blend.rs	3541	21	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::blend::section_fill	solidcore-ops	blend.rs	3582	58	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::board_drill::side_on_hole_wall	solidcore-ops	board_drill.rs	29	9	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::body::finish_closed	solidcore-ops	body.rs	808	7	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::cell_grid::plan_sketch_cell_grid	solidcore-ops	cell_grid.rs	48	12	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::cell_grid::sketch_cell_center	solidcore-ops	cell_grid.rs	66	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::check::Body::check_local	solidcore-ops	check.rs	147	45	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::check::kernel_level	solidcore-ops	check.rs	195	7	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::check::answer	solidcore-ops	check.rs	205	19	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::check::report	solidcore-ops	check.rs	226	30	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::constraint::corner_round	solidcore-ops	constraint.rs	35	9	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::curve_gap::Body::curve_face_gap_bound	solidcore-ops	curve_gap.rs	94	23	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::develop::set_back_past	solidcore-ops	develop.rs	38	20	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::develop::retarget_corner_tail	solidcore-ops	develop.rs	65	20	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::plan	solidcore-ops	dogbone.rs	109	63	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::faces_at	solidcore-ops	dogbone.rs	181	27	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::relieve	solidcore-ops	dogbone.rs	211	66	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::vec3	solidcore-ops	dogbone.rs	279	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::record_vec3	solidcore-ops	dogbone.rs	284	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::ends	solidcore-ops	dogbone.rs	289	8	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::wall	solidcore-ops	dogbone.rs	300	16	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::face_outward	solidcore-ops	dogbone.rs	318	15	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::shell_sense	solidcore-ops	dogbone.rs	336	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::loop_sense	solidcore-ops	dogbone.rs	353	15	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::wall_sides	solidcore-ops	dogbone.rs	371	22	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::end_faces	solidcore-ops	dogbone.rs	397	9	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::faces_at_vertex	solidcore-ops	dogbone.rs	408	17	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::face_corners	solidcore-ops	dogbone.rs	428	37	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::dogbone::face_point	solidcore-ops	dogbone.rs	467	17	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::<Failure as Display>::fmt	solidcore-ops	finger_joint.rs	19	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::<Failure as From>::from	solidcore-ops	finger_joint.rs	27	6	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::at_stage	solidcore-ops	finger_joint.rs	35	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::plate_axis	solidcore-ops	finger_joint.rs	46	7	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::joint_line	solidcore-ops	finger_joint.rs	56	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::frame	solidcore-ops	finger_joint.rs	62	4	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::bounds_center	solidcore-ops	finger_joint.rs	69	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::pair_tools	solidcore-ops	finger_joint.rs	83	163	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::pattern_in_frame	solidcore-ops	finger_joint.rs	248	16	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::pair_intersects	solidcore-ops	finger_joint.rs	269	26	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::cutters_in_frame	solidcore-ops	finger_joint.rs	297	59	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::finger_joint::compound_tools	solidcore-ops	finger_joint.rs	358	7	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::footprint::path_runs_inside	solidcore-ops	footprint.rs	9	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::gap_wedge::v	solidcore-ops	gap_wedge.rs	49	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::gap_wedge::a	solidcore-ops	gap_wedge.rs	53	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::gap_wedge::wedge	solidcore-ops	gap_wedge.rs	62	29	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::measure::directions_aligned	solidcore-ops	measure.rs	734	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::measure::frame_z_deviation	solidcore-ops	measure.rs	741	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::measure::rigid_pose_delta	solidcore-ops	measure.rs	747	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::measure::Body::planar_face_areas	solidcore-ops	measure.rs	2118	11	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::measure::Body::face_run	solidcore-ops	measure.rs	2203	8	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::measure::Body::edge_inward	solidcore-ops	measure.rs	2225	10	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::measure::Body::face_internal_point	solidcore-ops	measure.rs	2319	10	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::measure::Body::face_internal_points	solidcore-ops	measure.rs	2338	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::measure::straight_direction	solidcore-ops	measure.rs	3016	46	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::offset::faces_move_refused	solidcore-ops	offset.rs	561	23	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::pick::edges_of	solidcore-ops	pick.rs	138	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::prism::loop_crosses_itself	solidcore-ops	prism.rs	554	5	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::section_corners::reach_through_rounds	solidcore-ops	section_corners.rs	54	14	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::section_corners::reach_past	solidcore-ops	section_corners.rs	77	5	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::session::run_parallel	solidcore-ops	session.rs	284	156	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::session::run_parallel::<WorkerDepth as Drop>::drop	solidcore-ops	session.rs	304	4	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::session::measure_body_mapped	solidcore-ops	session.rs	1082	16	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::sketch_arc::on_line	solidcore-ops	sketch_arc.rs	86	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::stitch::fill_closed_shell	solidcore-ops	stitch.rs	203	17	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::stitch::merge_faces_with	solidcore-ops	stitch.rs	475	73	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::stitch::native_edges	solidcore-ops	stitch.rs	551	15	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::surface_intersection::finite	solidcore-ops	surface_intersection.rs	60	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::surface_intersection::checked	solidcore-ops	surface_intersection.rs	67	94	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::surface_intersection::Patch::new	solidcore-ops	surface_intersection.rs	170	9	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::surface_intersection::Patch::domain	solidcore-ops	surface_intersection.rs	182	3	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::surface_intersection::Patch::point	solidcore-ops	surface_intersection.rs	191	16	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::surface_intersection::curve_type	solidcore-ops	surface_intersection.rs	228	11	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::surface_intersection::curve3	solidcore-ops	surface_intersection.rs	271	13	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::surface_intersection::curve2	solidcore-ops	surface_intersection.rs	286	13	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::surface_intersection::intersect	solidcore-ops	surface_intersection.rs	308	38	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::sweep::making_held	solidcore-ops	sweep.rs	572	6	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::sweep::join_profile_arcs	solidcore-ops	sweep.rs	834	85	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::sweep::join_profile_arcs::same_circle	solidcore-ops	sweep.rs	835	6	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::sweep::one_bspline	solidcore-ops	sweep.rs	1030	13	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::sweep::curve_swept	solidcore-ops	sweep.rs	1225	45	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::sweep::subtracted	solidcore-ops	sweep.rs	1275	5	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::sweep::curve_sweep	solidcore-ops	sweep.rs	1340	27	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::sweep::curve_sweep_in	solidcore-ops	sweep.rs	1375	32	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::trim::sheet_regions	solidcore-ops	trim.rs	279	72	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::trim::sheet_regions::root	solidcore-ops	trim.rs	285	10	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_ops::trim::split_sheet	solidcore-ops	trim.rs	448	17	ops	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_tess::mesher::cdt::poly_bbox	solidcore-tess	mesher/cdt.rs	391	17	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_tess::mesher::cdt::bbox_contains	solidcore-tess	mesher/cdt.rs	409	3	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_tess::mesher::cdt::BoxGrid::new	solidcore-tess	mesher/cdt.rs	422	73	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_tess::mesher::cdt::BoxGrid::any_at	solidcore-tess	mesher/cdt.rs	496	18	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_tess::plan::TessPlan::parallel_eval	solidcore-tess	plan.rs	143	25	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_tess::plan::TessPlan::evaluate_face	solidcore-tess	plan.rs	170	47	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_tess::plan::TessPlan::evaluate_with_parallel	solidcore-tess	plan.rs	225	83	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_tess::spec::TessPlan::welded_with_parallel	solidcore-tess	spec.rs	158	98	tess	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::seams::Assembly::torus_seams	solidcore-step	assembly/seams.rs	1065	25	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::seams::Assembly::reduce_pole_closed_seams	solidcore-step	assembly/seams.rs	1300	158	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::seams::Assembly::classify_pole_closed_seam_edge	solidcore-step	assembly/seams.rs	1462	73	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::seams::Assembly::on_meridian_at	solidcore-step	assembly/seams.rs	1595	18	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::seams::Assembly::edge_parameter	solidcore-step	assembly/seams.rs	2470	16	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::vertex_cover	solidcore-step	assembly.rs	71	3	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::pcurve_points	solidcore-step	assembly.rs	2459	6	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::set_pcurve_coordinate	solidcore-step	assembly.rs	2468	25	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::set_pcurve_coordinate::set	solidcore-step	assembly.rs	2469	8	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::seating_shift	solidcore-step	assembly.rs	2519	57	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::seat_seam_trims	solidcore-step	assembly.rs	2591	92	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::assembly::seams_at	solidcore-step	assembly.rs	2685	3	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::kernel::square_frame	solidcore-step	kernel.rs	95	9	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::kernel::SurfaceEval::strip_shift_bound	solidcore-step	kernel.rs	154	3	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::read::operator_axes	solidcore-step	read.rs	98	8	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_step::topology::Builder::whole_surface	solidcore-step	topology.rs	1142	13	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
+solidcore_convert::cell_grid::sketch_cell	solidcore-convert	cell_grid.rs	178	11	io	unmapped		JUDGED	PI-ledger	new in 4b559ca428
