@@ -797,9 +797,14 @@ fn twist_image(t: &Twist, s: &Surface) -> Image {
     }
 }
 
+mod b_spline;
+mod carried;
 mod curve;
 mod stretch;
+mod taylor;
 
+pub use b_spline::{BSplineVolume, KnotJoin, VolumeAxis, VolumeError};
+pub use carried::{CurveInVolume, InVolumeError};
 pub use curve::{CurveImage, CurveNot, CurveParam, Fit, HelixImage};
 
 #[cfg(test)]

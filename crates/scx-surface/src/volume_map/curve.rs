@@ -64,7 +64,7 @@ impl CurveParam {
     }
 
     /// `self` first, then `then`.
-    fn then(self, then: Self) -> Self {
+    pub(super) fn then(self, then: Self) -> Self {
         let ((k1, c1), (k2, c2)) = (self.parts(), then.parts());
         if matches!((self, then), (Self::Same, Self::Same)) {
             Self::Same
