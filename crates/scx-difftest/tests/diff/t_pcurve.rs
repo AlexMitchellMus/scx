@@ -1,35 +1,24 @@
 // Written for solidcorex. Apache-2.0.
-//! `scx_surface::pcurve_of` of an oblique cylinder section (an ellipse on a cylinder)
-//! against the pin's `SmApiDropCurveToSrf` (`primitive::api_surface_ops::drop_curve_to_srf`),
-//! whose exact rational uv curve (`surface_drop_lib::cylinder_section`, WR-680) is in the
-//! curve's own parameter, as scx's `AngleWave2` is (63 §4.14).
+//! `scx_surface::pcurve_of` of an oblique cylinder section (an ellipse on a cylinder),
+//! whose exact uv curve is an `AngleWave2` in the ellipse's angle (63 §4.14), held on every
+//! input to the section's exact uv (80 QK15; until then against the pin's
+//! `SmApiDropCurveToSrf`, with the exact uv judging only where the two disagreed).
 //!
-//! The two parameters differ: scx's ellipse runs on its angle, the pin's on its NURB's
-//! parameter. Both sides are therefore fingerprinted at the same points of the ellipse,
-//! the angles `t_k` evenly over the arc: scx evaluates its pcurve at `t_k`; the pin finds
-//! the NURB parameter whose point has the angle `t_k` (bisection on its own curve) and
-//! evaluates its uv curve there. Both uv are the same: the pin's bounded cylinder's `u`
-//! runs `[0, 2 pi r]`, as scx's does (D13).
+//! The fingerprint is the pcurve at the angles `t_k`, evenly over the arc. The truth
+//! ([`truth`]) at each station is the ellipse's point
+//! mapped onto the cylinder: `v` its height above the base and `u` testkit T4's arcs
+//! parameter of its azimuth (double-double), each within `1e-9` of size; a pcurve that is
+//! not an `AngleWave2` fails.
 //!
-//! Where the pin's answer is not the section's (it drops at a 3-D tolerance of 10, so it
-//! takes a gently tilted section for an iso line), scx's is held to the exact uv
-//! ([`crate::pin_defects::oblique_pcurve`]).
-//!
-//! The arcs keep off the cylinder's seam (the pin's construction refuses one across it)
-//! and inside its heights `[0, 6]`.
+//! The arcs keep off the cylinder's seam and inside its heights `[0, 6]`, as the pin's
+//! construction needed; the pool is unchanged.
 
-use crate::harness::{Gen, SplitMix64, Tol, run_defect_tol};
+use crate::harness::{Gen, Law, SplitMix64, run_law};
 
 /// The cylinders' height.
 pub const HEIGHT: f64 = 6.0;
 /// The stations along each arc.
 pub const STATIONS: usize = 16;
-
-/// The uv agree to `1e-9`: both are exact closed forms, rounded.
-pub const AGREE: Tol = Tol {
-    rel: 1e-9,
-    abs: 1e-9,
-};
 
 /// One input: a cylinder (frame origin, z, x and radius) and an arc of a plane section.
 #[derive(Clone, Debug)]
@@ -222,101 +211,66 @@ pub mod x {
     }
 }
 
-/// The pin's side.
-pub mod s {
-    use super::{Case, HEIGHT, dot};
-    use solidcore::curve::curve::Curve as PinCurve;
-    use solidcore::curve::ellipse::{Ellipse as PinEllipse, EllipseOptions};
-    use solidcore::primitive::api_surface_ops::drop_curve_to_srf;
-    use solidcore::surface::cone::p1::Cone;
-    use solidcore::surface::surface::p2::Surface;
-    use solidcore::{Kernel, Point3, Vec3};
-
-    fn p3(a: [f64; 3]) -> Point3 {
-        Point3::new(a[0], a[1], a[2])
+/// The truth (80 QK15), judged on every input; it was `pin_defects::oblique_pcurve`'s
+/// check, which judged only the inputs scx and the pin disagreed on: at each station, the
+/// ellipse's point in the cylinder's frame, its angle through the cylinder's quarter-arc
+/// parameter (research 63 D13; testkit's inverse) and its height, within `1e-9` of the
+/// case's size.
+pub fn truth(c: &Case, got: Option<&[[f64; 2]]>) -> Result<(), String> {
+    use scx_testkit::dd::{self, Dd};
+    use scx_testkit::quadric::Param;
+    let got = got.ok_or("scx gave no AngleWave2")?;
+    let [o, z, x] = c.frame;
+    let f = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::from(o),
+        scx_num::vector3d::Vec3::from(z),
+        scx_num::vector3d::Vec3::from(x),
+    )
+    .ok_or("the case's frame is degenerate")?;
+    let (fx, fy, fz) = (
+        f.x().as_vec().to_array(),
+        f.y().as_vec().to_array(),
+        f.z().as_vec().to_array(),
+    );
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let turn = Param::arcs(
+        (0.0, core::f64::consts::TAU * c.r),
+        Dd::new(0.0),
+        dd::consts().pi * 2.0,
+    );
+    let size = 10.0 + c.a.max(c.b) + HEIGHT;
+    let [t0, t1] = c.t;
+    if got.len() != STATIONS + 1 {
+        return Err(format!("{} stations", got.len()));
     }
-
-    fn v3(a: [f64; 3]) -> Vec3 {
-        Vec3::new(a[0], a[1], a[2])
+    for (k, uv) in got.iter().enumerate() {
+        let t = t0 + (t1 - t0) * (k as f64 / STATIONS as f64);
+        let (ct, st) = (scx_num::fmath::cos(t), scx_num::fmath::sin(t));
+        let d: [f64; 3] =
+            core::array::from_fn(|i| c.c[i] + c.a * ct * c.x[i] + c.b * st * c.y[i] - o[i]);
+        let phi = scx_num::fmath::atan2(dot(d, fy), dot(d, fx)).rem_euclid(core::f64::consts::TAU);
+        let want = [turn.to_nurb(Dd::new(phi)).to_f64(), dot(d, fz)];
+        if (0..2).any(|i| (uv[i] - want[i]).abs() > 1e-9 * size) {
+            return Err(format!("station {k}: {uv:?}, the truth {want:?}"));
+        }
     }
+    Ok(())
+}
 
-    /// The ellipse's angle of the point at the NURB parameter `s`, in `[t0, t0 + 2 pi)`
-    /// less a little.
-    fn angle(c: &Case, k: &Kernel, e: &PinCurve, s: f64) -> f64 {
-        let p = e.evaluate_point(k, s).unwrap();
-        let d = [p.x - c.c[0], p.y - c.c[1], p.z - c.c[2]];
-        let t = scx_num::fmath::atan2(dot(d, c.y) / c.b, dot(d, c.x) / c.a);
-        let tau = core::f64::consts::TAU;
-        t + ((c.t[0] - 1e-9 - t) / tau).ceil() * tau
-    }
-
-    pub fn answer(c: &Case) -> Option<Vec<[f64; 2]>> {
-        let k = Kernel::default();
-        let f = c.frame();
-        let (o, x, y) = (
-            p3(f.origin().to_array()),
-            v3(f.x().as_vec().to_array()),
-            v3(f.y().as_vec().to_array()),
-        );
-        let mut cyl =
-            Cone::new_cylinder_bounded(o, x, y, c.r, 0.0, 360.0, HEIGHT, false, false, true);
-        cyl.make_nurb(&k).unwrap();
-        let surface = Surface::from(cyl);
-        let opts = EllipseOptions {
-            dim: 3,
-            nurb: None,
-            inside_out: false,
-        };
-        let deg = 180.0 / core::f64::consts::PI;
-        let e = PinEllipse::new(
-            &k,
-            p3(c.c),
-            v3(c.x),
-            v3(c.y),
-            solidcore::geom::extent1d::Extent1d::from_min_max(c.t[0] * deg, c.t[1] * deg),
-            c.a,
-            c.b,
-            &opts,
-        )
-        .ok()?;
-        let e = PinCurve::from(e);
-        let dropped = drop_curve_to_srf(&k, &e, &surface, false).ok()?;
-        let pieces = &dropped.uv_curves;
-        let ivl = e.natural_interval();
-        Some(
-            c.stations()
-                .map(|t| {
-                    let (mut lo, mut hi) = (ivl.min(), ivl.max());
-                    for _ in 0..200 {
-                        let mid = 0.5 * (lo + hi);
-                        if angle(c, &k, &e, mid) < t {
-                            lo = mid;
-                        } else {
-                            hi = mid;
-                        }
-                    }
-                    let s = 0.5 * (lo + hi);
-                    let Some(uv) = pieces.iter().find(|p| {
-                        let i = p.natural_interval();
-                        i.min() <= s && s <= i.max()
-                    }) else {
-                        return [f64::NAN; 2];
-                    };
-                    let p = uv.evaluate_point(&k, s).unwrap();
-                    [p.x, p.y]
-                })
-                .collect(),
-        )
-    }
+fn law() -> Law<(Case,), Option<Vec<[f64; 2]>>> {
+    Law::new("the section's exact uv", |(c,), got| {
+        truth(c, got.as_deref())
+    })
 }
 
 #[test]
 fn oblique_cylinder_pcurve() {
-    run_defect_tol(
+    // The pool keeps its seed, the test's old name.
+    run_law(
         "oblique_cylinder_pcurve",
-        AGREE,
-        &crate::pin_defects::oblique_pcurve(),
+        "oblique_cylinder_pcurve",
+        (0, 1),
+        &law(),
         |(c,): (Case,)| x::answer(&c),
-        |(c,): (Case,)| s::answer(&c),
     );
 }
