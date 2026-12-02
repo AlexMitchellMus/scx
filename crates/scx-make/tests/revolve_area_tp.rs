@@ -116,3 +116,81 @@ fn quarter_annuli_and_their_walls_hold_every_requested_accuracy() {
         }
     }
 }
+
+fn ring_profile() -> Region {
+    let p = [[2.0, 0.0], [5.0, 0.0], [5.0, 4.0], [2.0, 4.0]];
+    let loop_: Vec<Segment> = (0..4)
+        .map(|i| Segment::line(Point2::from(p[i]), Point2::from(p[(i + 1) % 4])))
+        .collect();
+    Region::new(loop_, vec![], Document::default().resolution()).unwrap()
+}
+
+/// Pin #24043 (a partial revolve's flat ring faces have their exact area at every angle): a
+/// rectangle `r in [2, 5]`, `h in [0, 4]` turned by `theta` makes two flat ring sectors of area
+/// `theta (25 - 4) / 2`, walls `2 theta 4` and `5 theta 4`, and two caps `3 x 4`, at every
+/// angle from 30 to 300 degrees and at 2 and 4 radians, in a frame on the axes and in one far
+/// off every axis. No number is read from the pin.
+#[test]
+fn a_partial_revolves_ring_sectors_have_their_exact_area_at_every_angle() {
+    let plain = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let far = Frame::new(
+        Point3::new(-3100.0, 870.0, 4400.0),
+        Vec3::new(-2.0, 1.0, 0.5),
+        Vec3::new(0.25, 1.0, 1.0),
+    )
+    .unwrap();
+    let mut turns: Vec<f64> = (1..=10).map(|k| f64::from(k * 30).to_radians()).collect();
+    turns.extend([2.0, 4.0]);
+    for (name, frame) in [("plain", &plain), ("far", &far)] {
+        for &theta in &turns {
+            let body = revolve(
+                &ring_profile(),
+                frame,
+                Turn::Partial {
+                    from: 0.0,
+                    to: theta,
+                },
+                &Document::default(),
+            )
+            .unwrap()
+            .body;
+            let mut want = vec![
+                12.0,
+                12.0,
+                theta * 21.0 / 2.0,
+                theta * 21.0 / 2.0,
+                2.0 * theta * 4.0,
+                5.0 * theta * 4.0,
+            ];
+            want.sort_by(f64::total_cmp);
+            let acc = 1e-9;
+            let mut got: Vec<f64> = body
+                .faces()
+                .map(|f| {
+                    face_area(
+                        f,
+                        RelAccuracy::new(acc).unwrap(),
+                        &mut Scratch::new(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap()
+                    .value
+                })
+                .collect();
+            got.sort_by(f64::total_cmp);
+            assert_eq!(got.len(), want.len(), "{name} {theta}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g - w).abs() <= acc * w,
+                    "{name} {theta}: {got:?} vs {want:?}"
+                );
+            }
+        }
+    }
+}

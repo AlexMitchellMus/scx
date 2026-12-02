@@ -578,3 +578,84 @@ fn many_distances_keep_the_nearest_side_of_within() {
         }
     }
 }
+
+/// Pin #23428 (tangency-labs/solidcore#3446): a minimize that converges to a saddle of the
+/// distance reported it as the nearest point. The saddle `z = 2 x y` over `[-1, 1]²` (the
+/// exact twisted bilinear patch `S(u, v) = (2u - 1, 2v - 1, 2 (2u - 1)(2v - 1))`) and the
+/// point `P = (0, 0, 1)` above its centre: the centre is a stationary point of the distance, 1
+/// away, and the nearest points are `(±1/2, ±1/2, 1/2)`, `√3 / 2` away, at `(u, v)` `(3/4,
+/// 3/4)` or `(1/4, 1/4)`. The search here is global (branch and bound over the patches), so a
+/// warm start at the saddle cannot hold it; also far from the origin (moved by `1e6`). The
+/// paraboloid `(u, v, u² + v²)` started at its round maximum of the distance from `(0, 0, 1)`
+/// goes to the circle `u² + v² = 1/2`, `√3 / 2` away; the quartic ridge
+/// `(u, v, 150 u² - 100 u⁴)` from the same point to `u = ±0.0816941811425684873`,
+/// `0.0817633827650059730` away (the pin's root, bisected to 50 digits).
+#[test]
+fn a_warm_start_at_a_saddle_of_the_distance_still_finds_the_nearest_point() {
+    let half = 0.75_f64.sqrt();
+    for shift in [0.0, 1e6] {
+        let at = |x: f64, y: f64, z: f64| [x + shift, y + shift, z + shift];
+        let n = build(
+            (1, 1),
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![
+                at(-1.0, -1.0, 2.0),
+                at(-1.0, 1.0, -2.0),
+                at(1.0, -1.0, -2.0),
+                at(1.0, 1.0, 2.0),
+            ],
+            None,
+        );
+        let [x, y, z] = at(0.0, 0.0, 1.0);
+        let (f, _) = solve(&n, Point3::new(x, y, z), Some(Point2::new(0.5, 0.5)));
+        let tol = 1e-9 * (1.0 + shift);
+        assert!((f.distance - half).abs() < tol, "{shift}: {f:?}");
+        let (u, v) = (f.at.x, f.at.y);
+        assert!(
+            (u - v).abs() < 1e-6 && ((u - 0.75).abs() < 1e-6 || (u - 0.25).abs() < 1e-6),
+            "{shift}: ({u}, {v})"
+        );
+    }
+    // the paraboloid: Bezier net along each of u, v at -1, 0, 1 with z the sum of u², v²
+    let (line, square) = ([-1.0, 0.0, 1.0], [1.0, -1.0, 1.0]);
+    let mut points = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            points.push([line[i], line[j], square[i] + square[j]]);
+        }
+    }
+    let k = vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+    let n = build((2, 2), k.clone(), k, points, None);
+    let (f, _) = solve(&n, Point3::new(0.0, 0.0, 1.0), Some(Point2::new(0.0, 0.0)));
+    assert!((f.distance - half).abs() < 1e-9, "{f:?}");
+    assert!(
+        (f.at.x * f.at.x + f.at.y * f.at.y - 0.5).abs() < 1e-6,
+        "{f:?}"
+    );
+    // the quartic ridge: along u x at -2, -1, 0, 1, 2 and z -1000, 1600, -1800, 1600, -1000
+    let z = [-1000.0, 1600.0, -1800.0, 1600.0, -1000.0];
+    let mut points = Vec::new();
+    for (i, &zi) in z.iter().enumerate() {
+        for y in [-1.0, 1.0] {
+            points.push([i as f64 - 2.0, y, zi]);
+        }
+    }
+    let n = build(
+        (4, 1),
+        vec![-2.0, -2.0, -2.0, -2.0, -2.0, 2.0, 2.0, 2.0, 2.0, 2.0],
+        vec![-1.0, -1.0, 1.0, 1.0],
+        points,
+        None,
+    );
+    let (f, _) = solve(&n, Point3::new(0.0, 0.0, 1.0), Some(Point2::new(0.0, 0.0)));
+    assert!(
+        (f.distance - 0.081_763_382_765_005_973).abs() < 1e-9,
+        "{f:?}"
+    );
+    assert!(
+        (f.at.x.abs() - 0.081_694_181_142_568_487).abs() < 1e-6,
+        "{f:?}"
+    );
+    assert!(f.at.y.abs() < 1e-6, "{f:?}");
+}
