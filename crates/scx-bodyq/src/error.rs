@@ -8,7 +8,7 @@ use core::fmt;
 use scx_brep::{EdgeId, Entity, EntityKind, FaceId, ShellId, VertexId};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
-use scx_surface::SurfaceError;
+use scx_surface::{CurveKind, SurfaceError, SurfaceKind};
 
 /// Why a query did not answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +145,17 @@ pub enum BodyqUnsupported {
         /// The other body's face.
         other: FaceId,
     },
+    /// A face whose surface has no closed form for a curve's projection
+    /// ([`project_curve_onto_body`](crate::project_curve_onto_body)): the fitter (step 5)
+    /// answers it.
+    NeedsFitter {
+        /// The face.
+        face: FaceId,
+        /// The curve's kind.
+        curve: CurveKind,
+        /// The surface's kind.
+        surface: SurfaceKind,
+    },
 }
 
 /// The query's own failure on a valid body.
@@ -255,6 +266,7 @@ impl BodyqError {
             Self::Unsupported(BodyqUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BodyqUnsupported::NoClearSide { .. }) => "no_clear_side",
             Self::Unsupported(BodyqUnsupported::Probe) => "probe",
+            Self::Unsupported(BodyqUnsupported::NeedsFitter { .. }) => "needs_fitter",
             Self::Defect(BodyqDefect::Moved) => "moved",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -381,6 +393,14 @@ impl fmt::Display for BodyqError {
             Self::Unsupported(BodyqUnsupported::NoClearSide { face, other }) => {
                 write!(f, "{face}: no clear side where {other} meets it")
             }
+            Self::Unsupported(BodyqUnsupported::NeedsFitter {
+                face,
+                curve,
+                surface,
+            }) => write!(
+                f,
+                "{face}: projecting a {curve:?} curve onto its {surface:?} surface needs the fitter"
+            ),
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),
             Self::Defect(BodyqDefect::NoFaceBox { face }) => write!(f, "{face}: no box"),

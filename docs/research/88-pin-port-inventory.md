@@ -1323,6 +1323,92 @@ modules and one `Feature` variant (the tag table). New code costs, from the test
 6. The lip with an arc meeting another edge at a corner, an ellipse or a spline rim edge: refused by name as in the pin; a rim with more than two loops or an inner loop of several faces is `NotARim`.
 7. An axis out of the profile's plane in `sweep_helix` (a profile across the helix).
 
+## PT31 as built (12-02)
+
+**Landed.** Fairing of curves, nets and faces.
+
+- `scx_nurbs_surface::fair` (new): the thin-plate energy `∫∫ ‖S_uu‖² + 2‖S_uv‖² + ‖S_vv‖²`
+  (curves `∫ ‖C''‖²`) as `PᵀGP`, `G` a tensor product of banded Gram matrices integrated
+  exactly per span by Gauss-Legendre. The fairing takes a Newton step on the free points
+  (banded Cholesky, factorised once). The step is scaled by `strength`, clamped to the
+  tolerance ball and halved until the energy does not rise, as the pin's loop does. The
+  boundary row is held (`Hold::Boundary`), or the boundary row and the row next to it
+  (`Hold::Tangent`). Typed `FairError` (`kind`, `name`, Display, `source`) replaces the
+  pin's string refusals. `FairOptions::new` validates its inputs, so there is no failing
+  default and no setter.
+- `scx_features::fair::fair_faces` (new, `Feature::Fair`, code 9): for each picked face,
+  `scx_local::face_net`, then `fair_surface`, then `scx_local::move_face_cvs` with the
+  inner points that moved. The faces' edits are chained with `Changes::then` and the body
+  is proved at `exit_since`. A face whose every point is held gets an unmoved report at
+  its energy, as the pin's `held_face` does. The reports are combined by the pin's rules.
+
+**Pin fn → scx fn map** (logic level):
+
+| pin | scx | how |
+|---|---|---|
+| `fair_curve`, `fair_bspline_curve`, `fair_nurbs_curve` | `fair::fair_points`, `fair::fair_curve` | whole; the three are one path over the points (weights kept), duplicates collapsed |
+| `fair_net`, `fair_bspline_surface`, `fair_nurbs_surface`, `fair_surface` | `fair::fair_net`, `fair::fair_surface` | whole; one path, duplicates collapsed |
+| `Gram`, `Net::energy_gradient`, `Net::system`, `Interior`, `Band`, `free_span` | private `Gram`, `Problem`, `Free`, `Band`; public `fair::fairness_energy`, `fair::bending_energy` | whole |
+| `record_net`, `positions`, `reweighted`, `degree_of` | replaced by `NurbsSurface`/`NurbsCurve` accessors and `with_points` | replaced by |
+| `held_face` | `FairError::AllHeld` + `fairness_energy` in `fair_faces` | replaced by a typed refusal handled at the caller |
+| `fair_faces` | `scx_features::fair::fair_faces` | partial: whole NURBS boxes only (below) |
+| `patch_edges_with`, `patch_edges_report`, `general_fill`, `matched_patch`, `picked_loop`, `nearest_edge` | none | PT32 Open |
+
+**Decisions.**
+
+1. *No Owed is carried.*
+   - For: the result is a valid spline by construction. Movement is bounded by the
+     tolerance ball, a proved bound under the convex hull. The energy is the method's own
+     objective and is checked exactly (the trace never rises). The edges are held bit for bit.
+   - Against: "fair" has no outside truth to certify against beyond the energy.
+2. *Trimmed faces, and faces with holes, are refused* (`FairCause::Net` with
+   `NetUnsupported`).
+   - For: the held border is the net's border, and that is the face's boundary only on an
+     untrimmed face. The pin swaps the surface under fixed edges, so on a trimmed face the
+     faired surface leaves its edges. That would be a wrong body, which porting policy
+     allows us to depart from.
+   - Against: the pin fairs trimmed faces. Open: fair them with the trim's pcurves held,
+     or re-fit the edges.
+
+**Tests (truth).**
+
+- scx-nurbs-surface (11 tests):
+  - the energy matches an independent Simpson integral (1e-9 relative)
+  - an affine net has zero energy and does not move
+  - the trace never rises; the held layers stay bit for bit; movement stays within the
+    tolerance
+  - one full step reaches the minimum
+  - a curve keeps its ends and its weights
+  - `fair_net` equals `fair_surface`
+  - typed refusals
+- scx-features (2 tests), on a block whose top is a bumpy 7x7 bicubic:
+  - the energy goes down and is the body surface's own (`fairness_energy` before and after)
+  - the edges and other faces are unchanged
+  - the volume equals the faired net's closed form `100 Σ z_ij a_i a_j` within 1e-9
+  - a duplicate pick changes nothing
+  - refusals by name
+
+**Costs.** No existing path changed: the work is two new modules, one new `Feature`
+variant, and new dependencies of scx-features (scx-local, scx-nurbs-surface). Before/after
+counts are not applicable. The existing test `feature_tags_agree_both_ways` now counts 10
+tags, up from 9, for the new variant. One fairing step costs one banded factorisation, O(n·b²) for n
+free points and band b, then O(n·b) per back-substitution and energy evaluation.
+
+**Open.**
+
+- PT32 (hole fill at body level) is not built. The plan:
+  - Add a selected-loop public entry in scx-repair beside `patch_holes`. It would share
+    `loops`/`chain`/`join_in`, and take each side's neighbour as a
+    `scx_make::patch::Neighbour` (Plane or Cylinder read from the face across the edge).
+    G1 would go through `n_sided_tangent` and G2 through `n_sided_curvature` (a
+    `CurvatureJump` bound, or Sampled where it is `Unbounded`).
+  - Add `scx_features::fill::patch_edges` over it, with the pin's pick validation
+    (`picked_loop` reach `size·0.05 + 1e-6`, `nearest_edge`, caps).
+  - Truth test: the G1 angle across a cylinder cap's rim.
+  - Changing that existing shared path needs before/after counts.
+  - The pin's pass-through points, crown and G3/G4 `fill_iso` orders follow.
+- `fair_faces` on trimmed faces (decision 2).
+
 ## BB1b as built (12-02)
 
 Task: the vane timeout (`fillet/vane-on-a-spherical-crown`, BB1 item 4), a slow-down: cut the 49 s per attempt spent certifying, and the futile refits, by the pin's method; no tolerance raised, no case worse.
@@ -1339,6 +1425,10 @@ Task: the vane timeout (`fillet/vane-on-a-spherical-crown`, BB1 item 4), a slow-
 - `pin blend::fillet_solver -> scx scx-blend trace::Tracer::contracted (choice) + scx-surface blend::rail::Blend::rail_knot_sampled / rail_span_sampled (already ported, SE1j)`
 - `pin blend::fillet_solver net -> scx scx-surface blend::net::Blend::to_nurbs_sampled (already ported; now also for TraceContraction runs, scx-blend geom::closing_net)`
 
+**Refits carry the first attempt's choice.** `refit` (scx's own `BL42`; the pin has none) tries scales 0.5, 0.25 and 0.125 after a refusal. At those sizes the flat sides' first-knot ratio falls to 505, 470 and 454, under the threshold for the last two, and the corpus has a trace at 454, so no threshold separates them. So the choice is one per blend: the first attempt chooses at each run's first knot and notes the runs it traced sampled (`insert::Choice`); the trials are given that set through `plan_kept`, `plan_across_seams_kept`, `plan_run_out`, `trace_kept` and `trace_tried` (`trace::Kept`), and trace exactly those runs sampled and the rest certified. A flattened body (row `BL60`) chooses afresh, its edges being its own.
+
+- Vane, whole run on the gate host: main about 160 to 195 s (timed out under brep-bench's limit); branch before the carry 44.3 s (trials 3.9, 17.3 and 15.6 s); with the carry 15.9 s, the same refusal.
+
 **Open.**
 
-- **Futile refits.** `refit` (scx's own `BL42`, the pin has none) still tries scales 0.5, 0.25 and 0.125. At radius 1, 0.5 and 0.25 the flat sides' first-knot ratio falls to 505, 470 and 454, so the last two trials march certified again (17.3 s and 15.6 s; the 0.5 trial is 3.9 s), each failing with `RollOn { Rail { Order } }`, and the answer is the first attempt's. The corpus has a trace at 454, so a lower threshold cannot separate them. Proposed: carry the first attempt's per-run choice into the refit trials (the plan's traces through `plan`, `trace` and `trace_tried`), or skip refit where the first attempt traced any run sampled, as the pin has no refit.
+- The vane is still refused (the draft's use end 1.3 mm off its vertex) where the pin builds it: a blend-finish cause, not a slow-down; for a later row.
