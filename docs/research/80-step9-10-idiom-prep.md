@@ -16749,3 +16749,32 @@ No Sampled math: every step is closed form (projection, circumcircle, sorting, c
 **Checks.** fmt, clippy `-D warnings` (`--all-targets`), nextest and `xtask lint` over `scx-bodyq`.
 
 **Open.** The app's picking of items (faces or edges to centres and axes) stays in the app; an scx caller that reads a cylinder face's or circular edge's centre and axis can feed `spacing` directly.
+## BL7n-a as built (12-02, wip: findings, no code)
+
+**What.** BL7n was split four ways (coordinator, 12-02). Slice a is the net end cut that PT12 left Open on g2-oblique. This sitting found the cause and the pin's method and ran the method in scx as an experiment. No code lands: the experiment lifts nothing and moves five closed-form cases to Sampled, so the branch carries this section only. The temporary instrumentation is not committed.
+
+**Cause.** A round's net spans the union of its rails (`geom.rs` `along`, rails cut at their exits by the trace). On g2-oblique the drafted edge 6 ends on the z=0 face at an oblique angle, so its rib on the end face bulges past the rails' trace end. The rails leave the end face at u = 0.04526. The true rib reaches u = 0.02700 at its middle, 1.8% of the edge past the net's end. `cut_pieces` and `scx_ssi::general` refuse, and the rib march (`rib_march::between`) stalls at the net's boundary (`RibNeedsGeneral`). 4143's notch rim (`geom_rib_trace`) is the same shape: its march starts at the net's corner uv (0, 0) and needs u < 0.
+
+**The pin's method.** The pin never cuts a rib off its fillet surface's end. `p1.rs:1357` sets `extend_before/after = !is_blending_corner && !is_degenerate_corner`. At such an end the trace runs on past the end by `surface_extension_factor` (0.5) times the trace's span (`p2.rs:1109`, `p2.rs:1339`), or 5 times the offset on arcs (`p4.rs:2372`). So the surface covers the end face's cut, and the rib is the general surface-surface march on that wider surface. Widening the finished net instead (`NurbsSurface::extended`, the natural end polynomial) was tried first and dropped. g2-oblique's net-face pcurve then leaves the surface's domain at finish, another face's pcurve is 1.1e-5 off, and 4143's extension gets a negative weight.
+
+**The experiment.** `trace::march` kept stepping past an open end up to the WR-609 reach. The net at an `EndAt::Cut` end spanned the run's spans, not only the rails', and the rib march took the net's domain. Results:
+
+- g2-oblique builds, Sampled (`RibTrace`). The rib is found over u = 0.02700..0.04526, with gaps of 5e-6 at the rail feet. The certified volume is 4725.953993. It does not change when the net stops at the reach (u = -0.537), at -0.1 or at 0, so the extension adds no volume of its own. The pin records 4731.954354, 6.0 more. The case's own engine error explains a pin that is off. Solidcore refuses this case because its curvature fillet "takes the equal-area thumbweight of the first one's angle" for every edge (#2250 comment 6563419897). Edge 6's faces meet at 93.8 deg, while edges 3 and 2 (the first) meet at 105 deg. scx solves the equal-area weight per station (`section::smooth`, `Wedge::of(station)`). So scx is probably the truer of the two, but no truth holds the case, and the harness judges a Sampled build without truth against the pin's volume. It lands MISSED.
+- The contract also fails on g2-oblique: `Mass(Unsupported(SignUndecided { shell: ShellId(1) }))`. Both shells refuse `enclose_shell` with `ProceduralGap` on face 6 (the extended round), and `enclose_net_volume` gives (-inf, inf). Some gap strip on the procedural face is not finite (`enclose.rs` strip cell, `Ivl::whole()` on a non-finite width). This is a real defect and was not found in this sitting.
+- 4143 stays unsupported and takes over 60 s.
+- Run on every open end (`BL7N_EXT=all`), it lifts no case. It moves four t_fillets curvature cases (862 box-edge, cov section-curvature box-edge r3 and pipe-on-plate r2, l-bracket inside-bend r3) and blend_replay `rounds_and_chamfers_take_their_closed_forms#curvature` from truth to Sampled `RibTrace`. A wider net turns their closed-form end cuts into marched ones.
+
+**Design for whoever takes slice a on.** The extension goes where the pin puts it and nowhere else. It applies at an End-face `Cut` end of a net run that is not a blending or degenerate corner (the pin's `extend_*` rule), and only when the rib does not lie inside the rails' net. That is, after `cut_through` on the rails' net shows the cut crossing the net's trace end. One path: the net built over the rails stays the net, unless that end needs the extension. The amount is the pin's 0.5 of the trace span (5 offsets on arcs), capped by the reach. The extension's Sampled cut is the existing `Owed::RibTrace`, and no new Owed kind is needed: tags 27 and 35 stay free. Landing g2-oblique also needs (i) a truth for it, for example an equal-area check per section on each straight run plus the block's closed form, or a ruling that the pin's volume is wrong here, and (ii) the `SignUndecided` defect found and fixed.
+
+**Work counts.** No code, so no added work. The experiment's cost was not measured beyond the suite: 102 s with the extension everywhere, a debug-print build.
+
+**Open (the BL7n split, 12-02).**
+
+| row | what | cases |
+|---|---|---|
+| BL7n-a | The net end cut past the rails' trace end. Port the pin's past-end trace (`extend_before/after`, `surface_extension_factor`) gated as above. Find g2-oblique's non-finite gap strip (`SignUndecided`) and give the case a truth. | cov-fillet-g2-oblique-three-edge-corner#3 (`geom_rib_needs_general`), 4143-fillet-notch-rim-on-bspline-ramp#3 (`geom_rib_trace`) |
+| BL7n-b | The rail end is not placed onto the cut: the rail's end foot misses the end face's trace, so the rib's ends miss the rails' (rail-end placement onto the cut) | issue_2656 ladder_012_variable_round_runs_on_into_the_upright_round, issue_2656 upright_runs_on_into_the_earlier_round#r3, round_runs_out_past_its_side_edge the_upright_round_runs_on_until_it_leaves_the_material#r1 and #r2, 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 (`geom_rib_trace`) |
+| BL7n-c | The rib leaves the end face's uv box. Waits on BL9n (Join and Mitre on curved supports). | chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25, cov-junction-boss-tilt-40-root-round#3 |
+| BL7n-d | The tangent end on 1207: the rib's feet are 2.47 apart, not a cut but a run-out onto the boss | 1207-fillet-bar-top-edge-and-boss-arc-together#3 |
+
+No ledger rows: no Sampled math was added.

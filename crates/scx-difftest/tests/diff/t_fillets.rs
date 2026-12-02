@@ -608,6 +608,10 @@ fn scx_volume(b: &Brep) -> Result<f64, String> {
 
 fn landed(e: &InsertError) -> Land {
     use scx_blend::PlanError;
+    // a two-end-face pass's refusal (row BL14h) lands as its own cause
+    if let InsertError::EndFaces { cause, .. } = e {
+        return landed(cause);
+    }
     let detail = match e {
         InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
             format!(" {} ({cause})", cause.name())
