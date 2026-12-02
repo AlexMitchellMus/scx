@@ -74,7 +74,8 @@ pub enum SsiError {
         /// Its size: the longest side of its box.
         size: Length,
     },
-    /// The march could not take a step of at least the resolution.
+    /// The march could not take a step of at least the resolution, ran into a pole on a
+    /// seam, or went past its bounds on steps (the pin's trace limits).
     Stalled {
         /// The last point it reached.
         at: Point3,

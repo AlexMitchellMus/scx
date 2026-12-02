@@ -111,13 +111,6 @@ const PAD: f64 = 0.25;
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
-/// How far from tangent, as the sine of the angle between their tangent planes, an end face
-/// and a support may meet at the rail's end and still be taken as touching there
-/// ([`GeomError::TangentEnd`]). The fillets corpus's touching ends read 1.2e-7 to 6.1e-7
-/// (the rail's end lies within the trace's reach of the touch, not on it), its nearest
-/// crossing end 0.16 (research 80, `BL7q` and `BL47d` as built).
-const NEAR_TANGENT: f64 = 1e-3;
-
 /// One run's blend face: its surface, the two rails it meets its supports along, and how it
 /// ends at each end of the run.
 #[derive(Debug, Clone, PartialEq)]
@@ -469,20 +462,6 @@ pub enum GeomError {
         /// Why the intersector refused.
         cause: SsiError,
     },
-    /// End face `face` cuts the round where it touches the support `support` (row `BL47d`):
-    /// at the rail's end on `support` the two meet tangentially, within [`NEAR_TANGENT`], so
-    /// the cut crosses the rail there at no angle and the general intersector cannot trace it
-    /// to that end. This is the pin's tangent end (`sm_TangentEndRib`), whose rib is solved
-    /// from the tangent end outward; that rib is not built (research 80, `BL7q` Open 1).
-    /// Refused before the round's net is built.
-    TangentEnd {
-        /// The traced edge.
-        edge: EdgeId,
-        /// The end face.
-        face: FaceId,
-        /// The support face the end face touches.
-        support: FaceId,
-    },
     /// The rail on `face` leaves it before the cap at a smooth vertex (row `BL10`): the round
     /// overflows short of the vertex, the overflow rows' (`BL16`).
     CapShort {
@@ -610,7 +589,6 @@ impl GeomError {
             | Self::RibNeedsGeneral { .. }
             | Self::RibTrace { .. }
             | Self::PastFace { .. }
-            | Self::TangentEnd { .. }
             | Self::Crossing { .. }
             | Self::CapShort { .. }
             | Self::AtSeam { .. }
@@ -640,7 +618,6 @@ impl GeomError {
             Self::RibNeedsGeneral { .. } => "geom_rib_needs_general",
             Self::RibTrace { .. } => "geom_rib_trace",
             Self::PastFace { .. } => "geom_past_face",
-            Self::TangentEnd { .. } => "geom_tangent_end",
             Self::Crossing { .. } => "geom_crossing",
             Self::CapShort { .. } => "geom_cap_short",
             Self::AtSeam { .. } => "geom_rail_at_seam",
@@ -685,15 +662,6 @@ impl fmt::Display for GeomError {
                 f,
                 "a rail end of the round along edge {edge:?} lies past the far end of end \
                  face {face:?}'s edge {other:?}: the cut past the face is not built"
-            ),
-            Self::TangentEnd {
-                edge,
-                face,
-                support,
-            } => write!(
-                f,
-                "end face {face:?} touches support {support:?} at the rail's end along edge \
-                 {edge:?}: the tangent end's rib is not built"
             ),
             Self::Crossing { edge, other } => write!(
                 f,
@@ -833,8 +801,8 @@ pub(crate) fn chain_faces(
     let n = runs.len() + planned.seams().len();
     let mut out = Vec::with_capacity(n);
     let mut blends = Vec::with_capacity(n);
-    // every run's face made ready and read for a tangent end before any is built (row
-    // `BL47d`), so a chain refused there builds none of its faces
+    // every run's face made ready before any is built (row `BL47d`), so a chain refused
+    // there builds none of its faces
     let mut ready_all = Vec::with_capacity(runs.len());
     for (i, run) in runs.iter().enumerate() {
         stop.check()?;
@@ -842,9 +810,6 @@ pub(crate) fn chain_faces(
         let leaves = planned.leaves().get(i).map_or(&[][..], Vec::as_slice);
         let seams = planned.seam_ends(i);
         ready_all.push(ready(body, plan, run, leaves, seams, tol, budget, stop)?);
-    }
-    for (run, r) in runs.iter().zip(&ready_all) {
-        tangent_end(body, run, r, tol, budget, stop)?;
     }
     for (run, r) in runs.iter().zip(ready_all) {
         let net = if mitred.contains(&run.edge()) {
@@ -951,11 +916,12 @@ enum EndAt {
 
 #[allow(clippy::too_many_arguments)]
 /// One run's face with its ends and rails settled, before its surface is built (row
-/// `BL47d`): a chain's faces are all made ready, and their tangent ends read, before any is
-/// built.
+/// `BL47d`): a chain's faces are all made ready before any is built.
 struct Ready {
     ends: [EndAt; 2],
-    runs: [[f64; 2]; 2],
+    /// Per end, whether a rail ran past the end face onto its surface beyond (row `TB16`):
+    /// the face's cut there runs on the extended face ([`OnFace::Extended`]).
+    crossed: [bool; 2],
     along: Extent1d,
     overs: [Extent1d; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
@@ -965,7 +931,7 @@ struct Ready {
     past: [bool; 2],
 }
 
-/// A run's face (the module docs), made ready, read for a tangent end and built.
+/// A run's face (the module docs), made ready and built.
 #[allow(clippy::too_many_arguments)]
 fn face(
     body: &Brep,
@@ -980,33 +946,7 @@ fn face(
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
     let r = ready(body, plan, run, leaves, seams, tol, budget, stop)?;
-    tangent_end(body, run, &r, tol, budget, stop)?;
     build(body, run, r, tol, fit, NetBy::Fit, res, budget, stop)
-}
-
-/// Whether the run's face is a net (neither a pole's nor an exact round's) and an end of it
-/// touches a support there ([`touching`]).
-fn tangent_end(
-    body: &Brep,
-    run: &Run,
-    r: &Ready,
-    tol: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), GeomError> {
-    let pole = run.closed().and_then(|c| c.pole).is_some() && run.exact().is_some();
-    if pole || r.exact.is_some() {
-        return Ok(());
-    }
-    touching(
-        body,
-        run,
-        r.runs,
-        &r.ends,
-        4.0 * tol + run.bound(),
-        budget,
-        stop,
-    )
 }
 
 /// A run's face made ready: its ends, rails and exact round, if any.
@@ -1111,6 +1051,8 @@ fn ready(
     // edge on that face; the end is then the face's cut
     let mut run_out = [None; 2];
     let mut spokes = [None; 2];
+    // an end whose rail crossed the end face's surface beyond the face (row TB16)
+    let mut crossed_past = [false; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
         if kind != Some(CornerKind::End(EndKind::RunsOut))
             || seams.get(end).is_some_and(Option::is_some)
@@ -1137,7 +1079,13 @@ fn ready(
                 reach,
                 budget,
                 stop,
-            );
+            )
+            .map(|(t, beyond)| {
+                if beyond && let Some(slot) = crossed_past.get_mut(end) {
+                    *slot = true;
+                }
+                t
+            });
             let t = spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)).map_err(
                 |m| match m {
                     crate::runout::Missed::NoCrossing | crate::runout::Missed::PastFar(_) => {
@@ -1280,7 +1228,7 @@ fn ready(
     });
     Ok(Ready {
         ends,
-        runs,
+        crossed: crossed_past,
         along,
         overs: [o0, o1],
         exact,
@@ -1314,6 +1262,7 @@ fn build(
 ) -> Result<BlendFace, GeomError> {
     let Ready {
         ends,
+        crossed,
         along,
         overs,
         exact,
@@ -1323,6 +1272,7 @@ fn build(
     let ctx = Ctx {
         body,
         run,
+        crossed,
         blend: run.blend(),
         tol,
         fit,
@@ -1417,55 +1367,11 @@ fn on_net_past(
     }
 }
 
-/// Refuses an end where its end face touches a support at the rail's end (row `BL47d`):
-/// the rail's foot lies on the end face within `reach` and the two tangent planes there
-/// are within [`NEAR_TANGENT`] of each other ([`GeomError::TangentEnd`]). The net's cut by
-/// that face cannot be traced to that end, so it is refused before the net is built. One
-/// inversion on the end face per rail and cut end. A reading that finds no foot is not
-/// taken as touching: the cut decides as before.
-fn touching(
-    body: &Brep,
-    run: &Run,
-    runs: [[f64; 2]; 2],
-    ends: &[EndAt; 2],
-    reach: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), GeomError> {
-    let supports = run.blend().supports();
-    for (end, at) in ends.iter().enumerate() {
-        let EndAt::Cut(_, f) = *at else { continue };
-        let Some(face) = body.face(f) else { continue };
-        let fs = face.surface();
-        for ((s, support), r) in supports.iter().zip(run.faces()).zip(runs) {
-            let Some(&t) = r.get(end) else { continue };
-            budget.charge(1)?;
-            let uv = s.rail().point(t);
-            let foot = s.surface().point(uv);
-            let at = match fs.invert(foot, None, None, budget, stop) {
-                Ok(i) if i.foot().distance <= reach => i.foot().at,
-                Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
-                Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
-                Ok(_) | Err(_) => continue,
-            };
-            let (Some(n), Some(m)) = (s.surface().normal(uv, ABOVE), fs.normal(at, ABOVE)) else {
-                continue;
-            };
-            if Vec3::from(n).cross(Vec3::from(m)).length() <= NEAR_TANGENT {
-                return Err(GeomError::TangentEnd {
-                    edge: run.edge(),
-                    face: f,
-                    support,
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 struct Ctx<'a> {
     body: &'a Brep,
     run: &'a Run,
+    /// [`Ready`]'s ends whose rails crossed past their end faces (row `TB16`).
+    crossed: [bool; 2],
     blend: &'a Blend,
     tol: f64,
     fit: NetFit,
@@ -1888,15 +1794,19 @@ impl Ctx<'_> {
         };
         let re = re.ok_or(general)?;
         let [r0, r1] = rails;
-        self.cut_between(
-            surface,
-            re,
-            f,
-            [rail_end(r0, end), rail_end(r1, end)],
-            OnFace::Within,
-            vertex,
-            budget,
-        )
+        let p = [rail_end(r0, end), rail_end(r1, end)];
+        // a rail that ends past the end face, on its surface (a run-out's crossing past the
+        // vertex, row TB16): the face is extended to cover the round, as the pin's Nx1 end
+        // extends its end face (`fillet_corner/topology/nx1_end.rs`), and the rib is the
+        // round's march with that surface first; the cut over the face's own box, which
+        // stops at its edge, only where the march finds none
+        if self.crossed.get(end).copied().unwrap_or(false) {
+            if let Some(rib) = self.marched_rib(surface, re, f, p, OnFace::Extended, budget)? {
+                return Ok(rib);
+            }
+            return self.cut_between(surface, re, f, p, OnFace::Extended, vertex, budget);
+        }
+        self.cut_between(surface, re, f, p, OnFace::Within, vertex, budget)
     }
 
     /// A spoke end (row `BL35s`): the round cut by end face `f` from rail end to rail end
@@ -2300,7 +2210,16 @@ impl Ctx<'_> {
         }
         let reach = 4.0 * self.tol + self.run.bound();
         let tol = self.res.approx().mm();
-        match crate::rib_march::between(surface, fs, dom, ends, tol, reach, budget, self.stop) {
+        // a tangent end's rib is solved from that end outward (row `PT11d`), else marched
+        let got = match crate::rib_march::from_tangent_end(
+            surface, fs, dom, re, ends, tol, reach, budget, self.stop,
+        ) {
+            Err(Miss::Declined) => {
+                crate::rib_march::between(surface, fs, dom, ends, tol, reach, budget, self.stop)
+            }
+            got => got,
+        };
+        match got {
             Ok(m) => {
                 if let Some(b) = in_box
                     && !in_face_box(&m.on[1], &b, fs)

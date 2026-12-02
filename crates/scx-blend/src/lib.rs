@@ -119,8 +119,8 @@ pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
 pub use mixed::{
-    MixedEdges, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,
-    mixed_edges, mixed_vertices,
+    ConcaveNxNStep, MixedEdges, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
+    ThreeTwoStep, mixed_edges, mixed_vertices,
 };
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{

@@ -239,8 +239,8 @@ pub enum CornerRoute {
     /// blend (row `BL32`) cannot take the corner (row `PT67f`): the pin's concave N x N corner
     /// (`FilletCornerKind::ConcaveNByN`; `fillet_corner::topology::concave_nxn` and the
     /// default corner patch), blended in one pass with all the rounds (row `PT67g'a`).
-    /// Its corner face is not built yet (row `PT67g'b`): refused as
-    /// [`InsertError::ConcaveNxN`](crate::InsertError::ConcaveNxN).
+    /// Its corner face is one tangent Coons patch (rows `PT67g'b1`, `PT67g'b2`,
+    /// `crate::mixed::concave_nxn`).
     ConcaveNxN,
     /// A swept turn asked ([`TurnChoice::Swept`]) where it is not built, by why (row
     /// `PT8b`): refused as [`InsertError::TurnRefused`](crate::InsertError::TurnRefused).
