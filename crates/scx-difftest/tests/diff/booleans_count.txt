@@ -186,7 +186,7 @@ ladder/02-booleans/024-wall-halves-merged-into-a-flange#6 built truth+pin pin=bu
 ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin pin=built
 ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin pin=built
 ladder/04-spline-profiles/010-part-bezier-window#6 built sampled owed=NurbsEdgeFoot pin=built
-ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported ssi_pair pin=built
+ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported nurbs pin=built
 ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6 unsupported nurbs pin=built
 ladder/05-holes-and-taps/001-simple-through#6 built truth+pin pin=built
 ladder/05-holes-and-taps/002-simple-blind-flat#6 built truth+pin pin=built
@@ -221,18 +221,18 @@ ladder/06-threads/013-external-s20x4#6 built truth+pin pin=built
 ladder/06-threads/014-external-buttress-asme-1.5-8#6 built truth+pin pin=built
 ladder/06-threads/015-internal-tr20x4-nut#6 built truth+pin pin=built
 ladder/06-threads/016-external-m10-left-hand#6 built truth+pin pin=built
-ladder/06-threads/017-external-m10-chamfered-tip#6 unsupported nurbs pin=built
+ladder/06-threads/017-external-m10-chamfered-tip#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/018-external-m10-both-hands#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/019-external-tr40x14-p7-two-start#6 built truth+pin pin=built
 ladder/06-threads/020-external-g-1-2#6 built truth+pin pin=built
 ladder/06-threads/021-internal-rp-1-2#6 built truth+pin pin=built
 ladder/06-threads/022-external-r-1-2-taper#6 built truth+pin pin=built
-ladder/06-threads/023-external-1-2-npt#6 unsupported nurbs pin=built
+ladder/06-threads/023-external-1-2-npt#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/024-internal-rc-1-2-taper#6 built truth+pin pin=built
 ladder/06-threads/025-external-s20x4-steep-flank-end-to-shoulder#6 built truth+pin pin=built
 ladder/06-threads/026-external-s20x4-steep-flank-start-to-shoulder#6 built truth+pin pin=built
-ladder/06-threads/027-external-m10-chamfered-start#6 unsupported nurbs pin=built
-ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6 unsupported nurbs pin=built
+ladder/06-threads/027-external-m10-chamfered-start#6 built sampled owed=NurbsEdgeFoot pin=built
+ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/09-shells-and-offsets/009-shell-outside-t2#6 built truth+pin pin=built
 ladder/09-shells-and-offsets/015-shelled-dome-ring-joined-back#6 built truth+pin pin=built
 ladder/10-patterns-and-mirrors/001-rect-pattern-holes#6 built truth+pin pin=built
@@ -330,7 +330,7 @@ sweeps/cov-web-two-gussets-in-a-channel#9 built truth+pin pin=built
 tessellation/1263-concave-arc-knife-edge-plate#6 built truth+pin pin=built
 tessellation/1615-crossed-lofted-tubes#6 unsupported ssi_pair pin=built
 tessellation/1648-sphere-touches-box-edge-union#6 built truth+pin pin=built
-tessellation/1753-bowl-rim-cut-by-cylinder#6 unsupported ssi_pair pin=built
+tessellation/1753-bowl-rim-cut-by-cylinder#6 built truth+pin pin=built
 tessellation/1813-sphere-lens-thinner-than-tolerance#6 built truth+pin pin=built
 tessellation/2528-stadium-joined-with-overlapping-cylinder#12 built truth+pin pin=built
 tessellation/311-ramp-cut-cylinder-blank#6 built truth+pin pin=built

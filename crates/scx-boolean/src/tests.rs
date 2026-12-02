@@ -31,6 +31,7 @@ mod face_face;
 mod imprint;
 mod nary;
 mod nonmanifold;
+mod sampled_span;
 mod stage6;
 mod support;
 mod tangent;
