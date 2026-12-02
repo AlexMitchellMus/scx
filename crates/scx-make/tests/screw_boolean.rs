@@ -17,14 +17,17 @@ use core::f64::consts::PI;
 use scx_bodyq::{PointClass, classify_point, pick};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Entity, EntityKind};
+use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind};
+use scx_curve::Curve;
 use scx_make::{Screw, ScrewAxis, Walls, block, cylinder, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_testkit::bodies::check::{Tolerance, violations};
@@ -144,6 +147,79 @@ fn a_rod_about_the_axis_cuts_the_walls_along_helices() {
             PI * (36.0 - 30.25),
         );
     }
+}
+
+/// The pin's #23611 case: a square groove `4 <= r <= 4.4`, `0.5 <= y <= 0.9`, three turns at
+/// pitch 1 (joined walls), cut from a rod of radius 4.2 about the axis from `y = 0` to `6`.
+/// The flanks meet the rod along exact helices (`PF19-a4`, the closed form of
+/// `scx_ssi::analytic`): each such edge on the rod lies at its radius to rounding, not to a
+/// trace's tolerance, and climbs one pitch a turn from a flank's height. The volume is the
+/// rod's less the groove's part inside it, `0.2 x 0.4` at centroid radius 4.1 over three
+/// turns (Pappus).
+#[test]
+fn a_grooved_rod_meets_the_flanks_along_exact_helices() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [p(4.0, 0.5), p(4.4, 0.5), p(4.4, 0.9), p(4.0, 0.9)];
+    let segs = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let motion = Screw {
+        pitch: 1.0,
+        turns: 3.0,
+        law: vec![],
+        walls: Walls::Joined,
+    };
+    let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let groove = screw(&region, &plain, ScrewAxis::of(&plain), &motion, &doc)
+        .unwrap()
+        .body;
+    let f = frame([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let rod = cylinder(&f, Length::from_mm(4.2), Length::from_mm(6.0), &doc)
+        .unwrap()
+        .body;
+    let cut = run(&rod, &groove, BooleanOp::Subtract);
+    let want = PI * 4.2 * 4.2 * 6.0 - 0.2 * 0.4 * 2.0 * PI * 4.1 * 3.0;
+    let v = volume(&cut);
+    assert!((v - want).abs() <= 1e-7 * want, "volume {v}, want {want}");
+    let mut helices = 0;
+    for face in cut.faces() {
+        let Surface::Cylinder(c) = face.surface() else {
+            continue;
+        };
+        if (c.radius().mm() - 4.2).abs() > 1e-12 {
+            continue;
+        }
+        for u in face.uses() {
+            let EdgeShape::Curve {
+                curve: Curve::Nurbs(n),
+                interval,
+            } = u.edge().shape()
+            else {
+                continue;
+            };
+            helices += 1;
+            for i in 0..=16 {
+                let t = interval.min() + interval.length() * f64::from(i) / 16.0;
+                let q = n.point(t, Approach::Above).unwrap();
+                let r = fmath::hypot(q[0], q[2]);
+                assert!((r - 4.2).abs() <= 1e-12, "radius {r} at {t}");
+                // Right handed about +y from the profile's plane (`+x`): `x` turns towards `-z`.
+                let turn = fmath::atan2(-q[2], q[0]) / (2.0 * PI);
+                let lag = |flank: f64| {
+                    let d = (q[1] - turn - flank).rem_euclid(1.0);
+                    d.min(1.0 - d)
+                };
+                let miss = lag(0.5).min(lag(0.9));
+                assert!(miss <= 1e-5, "pitch: {miss} off a flank at {t}");
+            }
+        }
+    }
+    assert!(
+        helices >= 2,
+        "the flanks meet the rod along helices: {helices}"
+    );
 }
 
 /// Points classify against the thread by the walls' certified nets (`BO32c`): a body query's

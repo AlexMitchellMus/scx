@@ -1,0 +1,380 @@
+// Written for solidcorex. Apache-2.0.
+//! `sweep_point_path` (`PT41c`) judged against closed forms: a tube's volume is its section's
+//! area times the path's length (Pappus, the centroid on the path), a frustum's, a translated
+//! prism's (area times the rise along the plane's normal), and where a planar path's
+//! rotation-minimising frame carries the profile (a quarter circle turns it a quarter turn).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::{FRAC_1_SQRT_2, PI};
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_make::{Orientation, PathFrame, Rail, Rails, Shape};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_paths::{
+    Caused, PathPiece, PathSeg, PathSweepCause, PointPath, SpaceBezier, sweep_point_path,
+};
+use scx_planar::{Region, Segment};
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn volume(b: &Brep) -> f64 {
+    let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::ORIGIN);
+    mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+fn near(got: f64, want: f64, rel: f64, what: &str) {
+    assert!(
+        (got - want).abs() <= rel * want.abs(),
+        "{what}: got {got}, want {want}"
+    );
+}
+
+fn run<T>(f: impl Fn(&mut Cx<'_>) -> T) -> T {
+    let doc = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn p3(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn circle(r: f64) -> Region {
+    Region::new(
+        vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap()
+}
+
+fn square(h: f64) -> Vec<Segment> {
+    let c = [(-h, -h), (h, -h), (h, h), (-h, h)];
+    (0..4)
+        .map(|i| {
+            Segment::line(
+                Point2::new(c[i].0, c[i].1),
+                Point2::new(c[(i + 1) % 4].0, c[(i + 1) % 4].1),
+            )
+        })
+        .collect()
+}
+
+/// The plane at `at` square to `t`.
+fn plane(at: Point3, t: Vec3) -> Frame {
+    let hint = if t.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    Frame::new(at, t, hint).unwrap()
+}
+
+fn segs(spans: Vec<SpaceBezier>) -> PointPath {
+    PointPath {
+        pieces: vec![PathPiece::Segs(
+            spans.into_iter().map(PathSeg::Bezier).collect(),
+        )],
+    }
+}
+
+fn sweep(
+    region: &Region,
+    plane: &Frame,
+    path: &PointPath,
+    shape: Shape,
+) -> Result<(Brep, Option<Basis>, usize), PathSweepCause> {
+    run(|cx| {
+        sweep_point_path(
+            region,
+            plane,
+            path,
+            &PathFrame::Shaped(shape),
+            cx,
+            &mut Budget::unlimited(),
+        )
+        .map(|m| (m.body, m.faces.basis, m.faces.stations))
+    })
+}
+
+const SAMPLED: Option<Basis> = Some(Basis::Sampled {
+    owed: Owed::PathSkin,
+});
+
+/// A path's length by a fine polyline through its own points (not its quadrature).
+fn polyline_length(path: &PointPath) -> f64 {
+    path.segs()
+        .unwrap()
+        .iter()
+        .map(|s| match s {
+            PathSeg::Bezier(b) => {
+                let n = 20_000_u32;
+                (0..n)
+                    .map(|i| {
+                        let a = b.point(f64::from(i) / f64::from(n)).unwrap();
+                        let c = b.point(f64::from(i + 1) / f64::from(n)).unwrap();
+                        a.distance(c)
+                    })
+                    .sum::<f64>()
+            }
+            other => other.length().unwrap(),
+        })
+        .sum()
+}
+
+#[test]
+fn a_straight_span_is_a_cylinder() {
+    // Collinear controls spaced unevenly: the span is the segment of length 10.
+    let path = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 1.0),
+            p3(0.0, 0.0, 7.0),
+            p3(0.0, 0.0, 10.0),
+        ])
+        .unwrap(),
+    ]);
+    let (b, basis, stations) = sweep(
+        &circle(2.0),
+        &plane(Point3::ORIGIN, Vec3::Z),
+        &path,
+        Shape::PLAIN,
+    )
+    .unwrap();
+    assert_eq!(basis, SAMPLED);
+    assert_eq!(stations, 17, "the least count, 16 spans");
+    near(volume(&b), PI * 4.0 * 10.0, 1e-9, "cylinder");
+}
+
+#[test]
+fn a_quarter_circle_span_carries_the_profile_a_quarter_turn() {
+    // The rational quadratic quarter circle of radius 20 about (20, 0, 0) in the xz plane,
+    // from the origin along +z to (20, 0, 20) along +x.
+    let r = 20.0;
+    let path = segs(vec![
+        SpaceBezier::weighted(&[
+            (p3(0.0, 0.0, 0.0), 1.0),
+            (p3(0.0, 0.0, r), FRAC_1_SQRT_2),
+            (p3(r, 0.0, r), 1.0),
+        ])
+        .unwrap(),
+    ]);
+    let region = Region::new(square(1.0), Vec::new(), doc().resolution()).unwrap();
+    let (b, basis, stations) = sweep(&region, &Frame::WORLD, &path, Shape::PLAIN).unwrap();
+    assert_eq!(basis, SAMPLED);
+    assert_eq!(stations, 91, "a station a degree");
+    // Pappus: the square's centroid runs the quarter circle.
+    near(
+        volume(&b),
+        4.0 * r * PI / 2.0,
+        1e-4,
+        "quarter torus of a square",
+    );
+    // The plane's x axis (world X) is turned onto -Z, y stays Y: the end square's corners.
+    for (dy, dz) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let want = p3(r, dy, r + dz);
+        let got = b
+            .vertices()
+            .map(scx_brep::Vertex::point)
+            .map(|p| p.distance(want))
+            .fold(f64::INFINITY, f64::min);
+        assert!(got < 1e-6, "end corner {want:?} off by {got}");
+    }
+}
+
+#[test]
+fn a_drawn_spline_is_swept_with_its_length() {
+    // A 3-D Catmull-Rom spline through five points, a circle of radius 1 on it: a tube, its
+    // volume the area times the length.
+    let fit = vec![
+        p3(0.0, 0.0, 0.0),
+        p3(10.0, 2.0, 3.0),
+        p3(20.0, -1.0, 8.0),
+        p3(30.0, 4.0, 10.0),
+        p3(40.0, 0.0, 15.0),
+    ];
+    let path = PointPath {
+        pieces: vec![PathPiece::Spline {
+            fit,
+            reversed: false,
+        }],
+    };
+    let first = path.segs().unwrap()[0];
+    let (_, t0) = first.along(0.0).unwrap();
+    let (b, basis, _) = sweep(
+        &circle(1.0),
+        &plane(Point3::ORIGIN, t0),
+        &path,
+        Shape::PLAIN,
+    )
+    .unwrap();
+    assert_eq!(basis, SAMPLED);
+    near(volume(&b), PI * polyline_length(&path), 1e-3, "tube");
+}
+
+#[test]
+fn a_hollow_profile_and_an_end_scale() {
+    let path = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 3.0),
+            p3(0.0, 0.0, 6.0),
+            p3(0.0, 0.0, 9.0),
+        ])
+        .unwrap(),
+    ]);
+    let o = Point2::new(0.0, 0.0);
+    let ring = Region::new(
+        vec![Segment::circle(o, 3.0, Sense::Forward)],
+        vec![vec![Segment::circle(o, 1.0, Sense::Reversed)]],
+        doc().resolution(),
+    )
+    .unwrap();
+    let flat = plane(Point3::ORIGIN, Vec3::Z);
+    let (b, _, _) = sweep(&ring, &flat, &path, Shape::PLAIN).unwrap();
+    near(volume(&b), PI * (9.0 - 1.0) * 9.0, 1e-9, "tube with a bore");
+    // End scale 2 on a circle of 1: the frustum of radii 1 and 2, height 9.
+    let shape = Shape {
+        end_scale: 2.0,
+        ..Shape::PLAIN
+    };
+    let (b, _, _) = sweep(&circle(1.0), &flat, &path, shape).unwrap();
+    near(
+        volume(&b),
+        PI * 9.0 * (1.0 + 2.0 + 4.0) / 3.0,
+        1e-6,
+        "frustum",
+    );
+}
+
+#[test]
+fn a_parallel_profile_is_translated() {
+    // A square kept flat while its corner follows a rising span: the sheared prism's volume is
+    // its area times the rise.
+    let path = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(3.0, 0.0, 4.0),
+            p3(6.0, 5.0, 6.0),
+            p3(2.0, 9.0, 12.0),
+        ])
+        .unwrap(),
+    ]);
+    let region = Region::new(square(1.0), Vec::new(), doc().resolution()).unwrap();
+    let shape = Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    };
+    let (b, basis, _) = sweep(&region, &Frame::WORLD, &path, shape).unwrap();
+    assert_eq!(basis, SAMPLED);
+    near(volume(&b), 4.0 * 12.0, 1e-6, "translated square");
+}
+
+#[test]
+fn lines_and_arcs_are_the_exact_sweep() {
+    let path = PointPath::polyline(vec![p3(0.0, 0.0, 0.0), p3(0.0, 0.0, 5.0)]);
+    let (b, basis, stations) = sweep(
+        &circle(1.0),
+        &plane(Point3::ORIGIN, Vec3::Z),
+        &path,
+        Shape::PLAIN,
+    )
+    .unwrap();
+    assert_eq!((basis, stations), (None, 0));
+    near(volume(&b), PI * 5.0, 1e-9, "cylinder");
+}
+
+#[test]
+fn what_a_free_form_path_refuses_is_named() {
+    let span = SpaceBezier::cubic([
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 0.0, 3.0),
+        p3(2.0, 0.0, 6.0),
+        p3(4.0, 0.0, 9.0),
+    ])
+    .unwrap();
+    let flat = plane(Point3::ORIGIN, Vec3::Z);
+    // A line at an angle after the span: a corner.
+    let cornered = PointPath {
+        pieces: vec![
+            PathPiece::Segs(vec![PathSeg::Bezier(span)]),
+            PathPiece::Polyline(vec![p3(4.0, 0.0, 9.0), p3(4.0, 5.0, 9.0)]),
+        ],
+    };
+    let e = sweep(&circle(0.5), &flat, &cornered, Shape::PLAIN).unwrap_err();
+    assert_eq!(e, PathSweepCause::Corner { join: 0 });
+    assert_eq!(e.name(), "corner");
+    // A closed spline.
+    let ring = PointPath {
+        pieces: vec![PathPiece::Spline {
+            fit: vec![
+                p3(0.0, 0.0, 0.0),
+                p3(10.0, 0.0, 0.0),
+                p3(10.0, 10.0, 0.0),
+                p3(0.0, 10.0, 0.0),
+                p3(0.0, 0.0, 0.0),
+            ],
+            reversed: false,
+        }],
+    };
+    let first = ring.segs().unwrap()[0];
+    let (_, t0) = first.along(0.0).unwrap();
+    let e = sweep(
+        &circle(0.5),
+        &plane(Point3::ORIGIN, t0),
+        &ring,
+        Shape::PLAIN,
+    )
+    .unwrap_err();
+    assert_eq!(e, PathSweepCause::Closed);
+    // The plane not square to the start.
+    let e = sweep(
+        &circle(0.5),
+        &plane(Point3::ORIGIN, Vec3::X),
+        &segs(vec![span]),
+        Shape::PLAIN,
+    )
+    .unwrap_err();
+    assert_eq!(e.name(), "placement", "{e:?}");
+    // Rails.
+    let rail = Rail::Line {
+        from: p3(1.0, 0.0, 0.0),
+        to: p3(1.0, 0.0, 9.0),
+    };
+    let e = run(|cx| {
+        sweep_point_path(
+            &circle(0.5),
+            &flat,
+            &segs(vec![span]),
+            &PathFrame::Railed {
+                rails: Rails::One(rail.clone()),
+                fit: scx_make::RailFit::Scale,
+            },
+            cx,
+            &mut Budget::unlimited(),
+        )
+        .map(|_| ())
+    })
+    .unwrap_err();
+    assert_eq!(e, PathSweepCause::Rails);
+}

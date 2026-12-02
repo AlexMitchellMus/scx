@@ -1,0 +1,29 @@
+# Written for solidcorex.
+[package]
+name = "scx-paths"
+description = "solidcorex feature family: space paths, point-path and helix sweeps, lofts to a point and projection onto a face (research 88 PT41, research 89)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+scx-bodyq = { path = "../scx-bodyq" }
+scx-boolean = { path = "../scx-boolean" }
+scx-brep = { path = "../scx-brep" }
+scx-check = { path = "../scx-check" }
+scx-curve = { path = "../scx-curve" }
+scx-make = { path = "../scx-make" }
+scx-mesh = { path = "../scx-mesh" }
+scx-num = { path = "../scx-num" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-planar = { path = "../scx-planar" }
+scx-surface = { path = "../scx-surface" }
+
+[dev-dependencies]
+scx-mass = { path = "../scx-mass" }
+scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
+
+[lints]
+workspace = true
