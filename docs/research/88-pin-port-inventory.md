@@ -6645,3 +6645,35 @@ Builder PF29, branch `pf29` (on main 7e8bae15). Scope: pin #23522 and #23561, wh
 Run-to-run spread is about ±0.1%, so the paths that hold no sweep cost the same: the new arm is one more match case. A sweep face had no record before (`NoRecord`), so it has no baseline; writing one rebuilds its net once per reversal tried (one to four), and reading one builds the net once and checks each earlier reversal choice. The new `sweep` test binary is 16.40G in all.
 
 **Not built.** Path sweeps (as in the pin). The pin's `agrees` sampling check is not needed: the read face is built from the definition.
+## PF31 as built (12-02)
+
+Builder PF31, branch `pf31`. Two pin fixes in surface–surface intersection: #23277 (two touching holes in a hollowed cone top) and #23439 (a steep or apex coaxial cone pair).
+
+**#23277: ported.** On main, scx sent a cone against a cone or cylinder with parallel axes to the general intersector: Miller–Goldman answers `General` when the axes are parallel. For the pin's case 19685 (the hollow cone's inner wall, half-angle atan 0.0025, against a hole of r 0.05 grazing it at the rim), the general path then returned no branch and no touch. That is empty, where the truth is a touch at the rim. `scx_ssi::analytic::quadric::parallel_walls` ports the pin's `parallel_walls_in_contact` as a closed form, tried in `pair` right after `parallel`.
+
+How it decides:
+- Across the shared heights, the overlap `min(r1+r2-d, d-|r1-r2|)` is concave and piecewise linear. Its maximum is at an end or at one of three breakpoints.
+- If the larger end overlap is within the tolerance and no breakpoint inside the heights is greater, the walls touch only at the ends' touch points (`section::circles` per end). Two distinct end touches give the tangent generator between them. One gives a touch point. None gives empty.
+- Anything else answers `General`, as in the pin: overlap past the tolerance, a negative radius, shared heights no longer than the tolerance, a cut not tangent, or an axis tilt past the tolerance.
+
+The slack for the end circles is `(tol + tilt) · max sec`. Two cylinders stay with `parallel`. No Sampled code, no Owed, no tolerance raised. scx-boolean is untouched.
+
+**#23439: scx already right.** Coaxial cones are solved in closed form (`coaxial`). The steep 89.99° cone against a coaxial cylinder far from the origin gives the exact circle. Two cones meeting on a circle 5e-13 across give a tangent touch at the apex. The pin's fix fell back to the general path for these; here the closed form answers them, so only tests were added.
+
+**Truth tests.**
+- `scx-ssi/tests/quadrics.rs`:
+  - `a_hole_grazing_a_hollow_cones_inner_wall_at_its_rim_touches_there`, from case 19685. It expects one tangent point at the closed-form rim touch, on both walls, in both senses and both orders. Moved 2e-5 one way (a crossing past the tolerance) it answers `General`; moved 1e-3 the other way it answers empty.
+  - `parallel_walls_touching_at_both_ends_touch_along_the_generator`. It expects one tangent line along the generator.
+- `scx-ssi/tests/coaxial.rs`:
+  - `a_steep_cone_and_a_coaxial_cylinder_far_out_meet_on_the_exact_circle`. The circle is checked at its closed-form height and radius.
+  - `two_cones_meeting_on_a_circle_far_below_the_tolerance_touch_at_the_apex`.
+
+**Ledger.** There is a new row, `parallel_walls_in_contact`, marked ported (JUDGED, PI4).
+
+**Cost.** `instructions:u`, test profile, one pinned core, `RAYON_NUM_THREADS=1`, base `839cdf401` vs branch, existing tests only: scx-ssi lib 362,284,848,466 to 362,283,361,468 (-0.000%); quadrics 71,673,008,899 to 71,673,010,265 (+0.000%); coaxial 144,651,418,355 to 144,651,417,148 (-0.000%); difftest t_ssi + t_ssi_coaxial 152,849,353,706 to 152,849,348,861 (-0.000%); booleans corpus 9,815,165,685,752 to 9,815,166,912,501 (+0.00001%), wedge case 1,850,966 to 1,850,266. The two new quadric tests take about 0.5M instructions together (ten pairs each and their checks). The closed form is a few comparisons and two circle cuts, where the pin falls back to marching when the walls cross.
+
+**Checks.** fmt; clippy `-p scx-ssi --all-targets -D warnings`; nextest scx-ssi (169 passed); difftest `t_ssi`, `t_ssi_coaxial`, `t_booleans` (3 passed); xtask lint.
+
+**Open.**
+1. At tol 1e-7 the 19685 pair crosses in a lens 1.56e-7 deep. The closed form answers `General` there, as in the pin, and the general intersector returns empty for it. That is a general-path miss, left for the general intersector's owner.
+2. The 19685 bodies use the pin's tagged booleans and shells, so they are not in scx's difftest pin cases.
