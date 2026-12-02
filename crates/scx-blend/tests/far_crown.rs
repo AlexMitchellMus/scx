@@ -8,11 +8,12 @@
 //! knots in one attempt (16,000 on each flat side) where the pin's sampled trace
 //! (`blend::fillet_solver`) takes under a hundred. The trace is the pin's, recorded as
 //! `Owed::TraceContraction`, and the blend ends within a budget the certified march alone
-//! would spend: built, or refused by name, never out of budget.
+//! would spend: built, or refused by name, never out of budget (main's certified march
+//! spends it in the plan: `Plan(Exhausted)`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -108,7 +109,11 @@ fn a_vane_foot_on_a_far_centred_crown_ends_within_the_budget() {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     match blend_with(&body, &asks, &BlendOptions::default(), &mut cx) {
         Ok(done) => assert!(done.done.body.faces().len() > body.faces().len()),
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => {
+        Err(
+            e @ (InsertError::Exhausted(_)
+            | InsertError::Stopped
+            | InsertError::Plan(PlanError::Exhausted(_) | PlanError::Stopped)),
+        ) => {
             panic!("the trace spent the budget: {e:?}")
         }
         Err(_) => {}
