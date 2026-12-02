@@ -110,6 +110,8 @@ pub(crate) enum Missed {
 /// The parameter where rail `k` of `run`, which ran out at end `end` (vertex `v` at spine
 /// parameter `tv`, the trace stopped at `reached`), crosses its support's edge on end face
 /// `f`: the module's root, within `reach` of the edge. `inner` is the rail's other end.
+/// With it, whether the rail ran past the vertex end of a bounded side edge, so crossed
+/// the end face's surface beyond the face (row `TB16`, [`past_vertex`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn crossing(
     body: &Brep,
@@ -121,7 +123,7 @@ pub(crate) fn crossing(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<f64, Missed> {
+) -> Result<(f64, bool), Missed> {
     budget.charge(1).map_err(Missed::Exhausted)?;
     let support = *run.faces().get(k).ok_or(Missed::NoCrossing)?;
     let s = run.blend().supports().get(k).ok_or(Missed::NoCrossing)?;
@@ -192,15 +194,46 @@ pub(crate) fn crossing(
         (interval.max(), interval.min())
     };
     let (on, past_far) = match curve.invert_within(p, Some(interval), budget, stop) {
+        // a foot at the vertex end of a bounded curve off it is the curve's clamped end, not
+        // a crossing: the rail runs past the vertex (row TB16, below)
+        Ok(Inversion::Inside(foot))
+            if matches!(curve, Curve::Nurbs(_)) && foot.at == near && foot.distance > 0.0 =>
+        {
+            return past_vertex(
+                body,
+                s,
+                f,
+                curve,
+                near,
+                [start, reached],
+                reach,
+                budget,
+                stop,
+            )
+            .map(|t| (t, true));
+        }
         Ok(Inversion::Inside(f)) => (f.distance, None),
         // past the end nearer the point (by distance: a periodic curve's parameter wraps)
-        Ok(Inversion::Outside(f)) => {
+        Ok(Inversion::Outside(foot)) => {
             let to = |x: f64| (p - curve.point(x)).length();
             let (dn, df) = (to(near), to(far));
             if df < dn {
-                (df, Some(f.distance))
+                (df, Some(foot.distance))
+            } else if matches!(curve, Curve::Nurbs(_)) {
+                return past_vertex(
+                    body,
+                    s,
+                    f,
+                    curve,
+                    near,
+                    [start, reached],
+                    reach,
+                    budget,
+                    stop,
+                )
+                .map(|t| (t, true));
             } else {
-                (f.distance, None)
+                (foot.distance, None)
             }
         }
         Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
@@ -208,7 +241,7 @@ pub(crate) fn crossing(
         Err(_) => return Err(Missed::NoCrossing),
     };
     match past_far {
-        _ if on <= reach => Ok(t),
+        _ if on <= reach => Ok((t, false)),
         // on the curve itself, past the far end
         Some(own) if own <= reach => Err(Missed::PastFar(t)),
         _ => Err(Missed::NoCrossing),
@@ -266,6 +299,82 @@ fn least(
         }
     }
     Ok(0.5 * (a + b))
+}
+
+/// Row `TB16`: the parameter in `[a, b]` where support `s`'s rail crosses the surface `fs`
+/// (the end face's, continued past its face): the sign change of the rail point's side of
+/// `fs` ([`side_of_surface`]) found by the module's scan and bisected.
+fn on_surface(
+    s: &Support,
+    fs: &Surface,
+    [a, b]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Missed> {
+    let side = |t: f64, budget: &mut Budget| side_of_surface(s, fs, t, budget, stop);
+    let at = |i: usize| a + (b - a) * (i as f64 / SCAN as f64);
+    let mut lo = (a, side(a, budget)?.ok_or(Missed::NoCrossing)?);
+    for i in 1..=SCAN {
+        let t = at(i);
+        let g = side(t, budget)?.ok_or(Missed::NoCrossing)?;
+        if g == 0.0 {
+            return Ok(t);
+        }
+        if (g > 0.0) != (lo.1 > 0.0) {
+            return bisect(lo.1 > 0.0, [lo.0, t], side, budget);
+        }
+        lo = (t, g);
+    }
+    Err(Missed::NoCrossing)
+}
+
+/// The crossing of a rail that runs past vertex end `near` of a bounded side-edge curve,
+/// which has no continuation of its own: the rail's crossing with the end face `f`'s
+/// surface, the side edge continued past the vertex as where its faces meet (row `TB16`;
+/// the pin's `RailXExtendedEdgeuse`, `fillet_executive/session.rs`), within `reach` of
+/// the vertex.
+#[allow(clippy::too_many_arguments)]
+fn past_vertex(
+    body: &Brep,
+    s: &Support,
+    f: FaceId,
+    curve: &Curve,
+    near: f64,
+    span: [f64; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Missed> {
+    let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
+    let t = on_surface(s, fs, span, budget, stop)?;
+    let q = s.surface().point(s.rail().point(t));
+    if (q - curve.point(near)).length() <= reach {
+        Ok(t)
+    } else {
+        Err(Missed::NoCrossing)
+    }
+}
+
+/// The signed side of support `s`'s rail point at `t` from the surface `fs`: along `fs`'s
+/// normal at the point's foot on it. `None` where the foot or its normal is not read.
+fn side_of_surface(
+    s: &Support,
+    fs: &Surface,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    let p = s.surface().point(s.rail().point(t));
+    let foot = match fs.invert(p, None, None, budget, stop) {
+        Ok(i) => i.into_foot(),
+        Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+        Err(scx_surface::SurfaceError::Stopped) => return Err(Missed::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let Some(n) = fs.normal(foot.at, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    Ok(Some((p - foot.point).dot(Vec3::from(n))))
 }
 
 /// The signed side `g(t)` of support `s`'s rail point at `t` from the edge `curve` on the

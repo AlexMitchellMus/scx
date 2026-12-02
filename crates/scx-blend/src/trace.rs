@@ -272,6 +272,28 @@ impl Run {
         }
         b
     }
+
+    /// [`Run::bound`] over the rails as built, `over[j]` of rail `j` (row `TB16`): only
+    /// the spans that meet a rail's built run count. A rail trimmed short of its traced
+    /// run (a run-out's crossing, row `BL35`) leaves out the spans past its end, where the
+    /// trace ran on beyond the face.
+    #[must_use]
+    pub fn bound_over(&self, over: [[f64; 2]; 2]) -> f64 {
+        if let Some(c) = &self.closed {
+            return c.bound;
+        }
+        let mut b = 0.0_f64;
+        for s in &self.spans {
+            let [a, z] = s.t();
+            for (j, run) in over.iter().enumerate() {
+                let [lo, hi] = *run;
+                if a < hi && lo < z {
+                    b = b.max(s.bound().get(j).copied().unwrap_or(f64::INFINITY));
+                }
+            }
+        }
+        b
+    }
 }
 
 /// A chain's traced rounds, one run per edge, in chain order.
