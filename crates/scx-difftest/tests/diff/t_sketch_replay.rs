@@ -3148,6 +3148,15 @@ fn rows() -> Vec<Row> {
     let mut rows: Vec<Row> = cases().iter().map(run_case).collect();
     rows.push(cluster_pinned_row());
     rows.extend(profile_rows());
+    rows.extend(
+        crate::t_sketch_wire::rows()
+            .into_iter()
+            .map(|(key, outcome, detail)| Row {
+                key,
+                outcome,
+                detail,
+            }),
+    );
     for l in LISTED.lines() {
         let l = l.trim();
         if l.is_empty() || l.starts_with('#') {

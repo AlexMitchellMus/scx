@@ -34,6 +34,7 @@ use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{Brep, Changes, EntityChanges, Operand, Origin, Tracked};
 use scx_num::units::Length;
 
+use crate::centre::centre_wide_vertices;
 use crate::error::{RepairCause, RepairError};
 use crate::heal::{OnItemFailure, heal};
 use crate::patch::patch_holes;
@@ -58,6 +59,9 @@ pub enum Step {
     /// [`patch_holes`]: each loop of open edges filled. Its per-hole fills and joins are
     /// [`patch_holes`]'s; the list keeps its `Done`.
     Patch,
+    /// [`centre_wide_vertices`]: each vertex at or past the ratio limit moved to the middle
+    /// of its edges' ends, where the accuracy that needs is under the limit (PT30).
+    Centre,
 }
 
 /// Why a step of a [`repair`] left an item: the step's place in the list, and the entry's
@@ -67,7 +71,7 @@ pub struct StepCause {
     /// The step's place in the list.
     pub step: usize,
     /// The entry's cause, as [`RepairCause::Heal`], [`RepairCause::Sew`],
-    /// [`RepairCause::Rebuild`] or [`RepairCause::Patch`].
+    /// [`RepairCause::Rebuild`], [`RepairCause::Patch`] or [`RepairCause::Centre`].
     pub cause: RepairCause,
 }
 
@@ -112,6 +116,8 @@ pub fn repair(
                 .map(|r| widen(r.done, step, RepairCause::Rebuild)),
             Step::Patch => patch_holes(input, on_failure, &mut inner)
                 .map(|p| widen(p.done, step, RepairCause::Patch)),
+            Step::Centre => centre_wide_vertices(input, on_failure, &mut inner)
+                .map(|d| widen(d, step, RepairCause::Centre)),
         }
         .map_err(|e| failed(step, e, work))?;
         // A step names its operands from 1; each step's are numbered past the earlier steps'.
