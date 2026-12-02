@@ -29104,3 +29104,10 @@ solidcore::query::curve_surface_gap::ends_within	solidcore	query/curve_surface_g
 solidcore::query::curve_surface_gap::moved_pair_room	solidcore	query/curve_surface_gap.rs	3882	44	surface	unmapped		JUDGED	PT44c	Open: room of a moved trim pair (caller topology::edgeuse::p3::cover_moved_edge, unmapped); scx_surface::gap has no moved-pair room
 solidcore::query::face::p1::proved_bounding_box::probe	solidcore	query/face/p1.rs	703	7	bodyq	replaced	scx typed error causes: a failure is a typed Err the caller matches, not a probed None (04 §1 typed errors)	JUDGED	PT44c	
 solidcore::surface::offset_surface::offset_continues_as_itself	solidcore	surface/offset_surface.rs	2510	5	surface	replaced	direct call of `extends_as_itself` (the fix flags it reads have no scx counterpart: one behaviour)	JUDGED	PT44c	
+solidcore::geom::hole_spacing::refused	solidcore	geom/hole_spacing.rs	77	6	bodyq	replaced	scx_bodyq::BodyqRefusal (named variants: Items, OutOfRange, NotParallel, SharedCentre; NotFinite, NoDirection reused)	JUDGED	PM23124	
+solidcore::geom::hole_spacing::valid	solidcore	geom/hole_spacing.rs	84	3	bodyq	ported	scx_bodyq::spacing (the finite and ±1e9 checks, split into NotFinite and OutOfRange)	JUDGED	PM23124	
+solidcore::geom::hole_spacing::farthest	solidcore	geom/hole_spacing.rs	89	12	bodyq	ported	scx_bodyq::spacing::farthest	JUDGED	PM23124	
+solidcore::geom::hole_spacing::pitch_of	solidcore	geom/hole_spacing.rs	103	35	bodyq	ported	scx_bodyq::spacing::pitch_of	JUDGED	PM23124	
+solidcore::geom::hole_spacing::gaps_of	solidcore	geom/hole_spacing.rs	140	23	bodyq	ported	scx_bodyq::spacing::gaps_of	JUDGED	PM23124	
+solidcore::geom::hole_spacing::spacing	solidcore	geom/hole_spacing.rs	171	136	bodyq	ported	scx_bodyq::spacing	JUDGED	PM23124	angles in radians; the pin's ten tests are truth tests in scx-bodyq tests/spacing.rs
+solidcore_ops::hole_spacing::spacing	solidcore-ops	hole_spacing.rs	18	3	ops	replaced	scx_bodyq::spacing (called directly; no ops adapter)	JUDGED	PM23124	
