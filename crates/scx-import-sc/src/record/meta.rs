@@ -322,7 +322,8 @@ impl Metadata {
             return Err(RecordError::new(RecordCause::Version {
                 what: "metadata",
                 found: version,
-                expected: METADATA_VERSION,
+                oldest: METADATA_VERSION,
+                newest: METADATA_VERSION,
             })
             .within(Step::Field("version")));
         }
