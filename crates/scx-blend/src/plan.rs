@@ -817,7 +817,11 @@ fn plan_body(
                     }
                     for l in &ls {
                         let v = ev.get(l.end()).copied();
-                        if !v.is_some_and(|v| face_holds(body, l.onto(), v)) {
+                        // row BL16-cove: a rail run past its end face onto the face beyond
+                        // ends on that face, the end faces' cut crossing it too
+                        if !v.is_some_and(|v| {
+                            face_holds(body, l.onto(), v) || past_end_faces(body, run, &ls, l, v)
+                        }) {
                             overflows.push(Overflow::Leaves {
                                 chain: index,
                                 run: k,
@@ -1368,6 +1372,43 @@ fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> bo
     let mid = side(curve.point(interval.mid()));
     let out = side(l.point());
     mid.abs() > tol && out.abs() > l.bound() + tol && (mid > 0.0) != (out > 0.0)
+}
+
+/// Row `BL16-cove`: whether leave `l`, at end vertex `v` of two end faces that meet along
+/// an edge ([`crate::corner::two_end_faces`]), is its rail's run past its end face onto the
+/// face beyond, the other rail's leave (of `ls`) onto its own end face
+/// ([`crate::corner::end_chain`]). Topology only.
+fn past_end_faces(body: &Brep, run: &Run, ls: &[Leave], l: &Leave, v: VertexId) -> bool {
+    let Some(other) = ls
+        .iter()
+        .find(|o| o.end() == l.end() && o.rail() != l.rail())
+    else {
+        return false;
+    };
+    let Some(vertex) = body.vertex(v) else {
+        return false;
+    };
+    // the end faces' shape has three edges at the vertex besides the run's
+    let mut others = [run.edge(); 3];
+    let mut n = 0;
+    for x in vertex.edges().map(scx_brep::Edge::id) {
+        if x == run.edge() {
+            continue;
+        }
+        let Some(slot) = others.get_mut(n) else {
+            return false;
+        };
+        *slot = x;
+        n += 1;
+    }
+    if n != 3 {
+        return false;
+    }
+    let mut onto = [l.onto(); 2];
+    if let Some(slot) = onto.get_mut(other.rail()) {
+        *slot = other.onto();
+    }
+    crate::corner::end_chain(body, &others, run.faces(), onto).is_some()
 }
 
 /// Whether a loop of `face` passes through `v`.
