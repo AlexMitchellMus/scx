@@ -62,6 +62,7 @@
 //! | `close`, `sagitta_arc`, `arc_about` | [`close`] (whole) |
 //! | `arc_clearance`, `leaving`, `roots` | [`arc_clearance`] (whole) |
 //! | `cut_chain`, `part` | [`cut_chain`] (whole) |
+//! | `margin`, `margin_of` (#22504) | [`margin`], and the fill's own `delta` |
 //! | `shallow`, `toes`, `check_face`, `unbuilt` | private, same rules (the arc floor is the radius bound only: scx builds any arc above the zone, the pin's conic-window sweep floor is its circle builder's) |
 //! | `loop_crosses`, `near_miss`, `check_regions` over the loop | [`Region::new`] (replaced by the certified check; `MAX_SEGMENTS` is not needed) |
 //! | `FillFailure` (`error::fill`), `InvalidInput` strings | [`FillFailure`], [`FillInvalid`], [`FillError`] (typed) |
@@ -392,6 +393,24 @@ pub fn fill(
 }
 
 /// The second face's contour: flat without one.
+/// The depth margin a face of `section`'s fill keeps from what it touches (`delta` in [`fill`]):
+/// the larger of the section's conservative allowance (1e-9 of its size) and the resolution's
+/// zone. The fill reads it here, and so does a caller that compares walls against it: one
+/// implementation (the pin's `prism::fill::margin`, #22504).
+#[must_use]
+pub fn margin(section: &Channel, res: Resolution) -> f64 {
+    margin_of(
+        1e-9 * scale(section.left.iter().chain(&section.right)),
+        res.zone().mm(),
+    )
+}
+
+/// [`margin`] from the section's allowance `eps` and the zone, for a caller that has `eps`
+/// already ([`build`]).
+fn margin_of(eps: f64, zone: f64) -> f64 {
+    eps.max(zone)
+}
+
 fn second(options: &FillOptions) -> Contour {
     options.second_face.unwrap_or(Contour::Flat)
 }
@@ -596,7 +615,7 @@ fn build(
     // nothing touched, up to the half circle, which builds). Outside that, its fit is the
     // nearest size that builds: the floor below it, the deepest past it, the zone (built
     // flat) where the deepest is below the floor. Every fit builds when retried.
-    let delta = eps.max(zone);
+    let delta = margin_of(eps, zone);
     for &(side, depth, touch, contact, floor) in &limits {
         let (upper, slack) = if contact {
             (touch - delta, 0.0)
