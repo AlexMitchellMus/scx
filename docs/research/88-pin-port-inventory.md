@@ -5046,3 +5046,32 @@ The Owed tag is the existing `RibTangentEnd`; no new tag. The count file's `ever
 - Blend replay: no case moves, count file unchanged.
 
 The pin's op-only cost was not measured. The pin runs only in `scx-pin-record`, which builds the pinned solidcore; no op-only knob exists in the difftest. The built cases' totals include the difftest's own volume check (`scx_mass`).
+
+## PT11g as built (12-02)
+
+Builder PT11g, branch `pt11g`. Scope: the slanted chamfer, `report-chamfer-slanted-side-into-upright-corner#17` (`geom_crossing`, BL14h's two-end-face end).
+
+**What the case needs.** The chamfer's end leaves onto two planes of the upright (faces 11, y=17.9, and 9, x=10) that meet along x, the upright's vertical corner line (edge 25). x crosses the chamfer plane once, at (10, 17.9, 26.879), 2.1 below the rails' ends, at uv (-4.268, 1.316): past rail 0 across the round (its domain is v within 0.965), not on it. So the search over the round's own domain finds nothing. The two cuts are each end face's line on the chamfer plane, rail 0's end to P and P to rail 1's end. They meet on the round's continuation past a rail. The sibling `front` case, whose side is not overhanging, crosses inside the domain (v 0.374) and already built.
+
+**What the pin does.** The pin's end patch builds the round over its extended domain: the fillet solver grows the round's domain (`SetupOffsetExtension` and the domain extension in `fillet_solver/p1.rs` and `trace_reach.rs`), and the corner's end patch takes the faces' extended surfaces (`fillet_corner/p3.rs`, `extended_surfaces_map`). The two end-face cuts therefore meet at x's crossing even where that crossing is past a rail. The pin's volumes for `into` and `front` agree to 1e-11 (32608.370273).
+
+**Built (`geom.rs` `round_cuts`).** When no crossing lies on the round, the crossing is searched once more over the round's domain grown across by its own width on each side (`Extent2d::expanded_vec`, v only). The cuts then run over that grown domain. One search, one cut path: the same nearest-to-the-rails'-ends rule and the same `cut_between` as BL14h. The cuts are the same exact plane cuts (Certified), so no Owed tag is taken. Only a round kind with a chart (plane, cylinder, cone, sphere, torus) continues as itself. A NURBS round ends at its knots, so it is not searched again, and its refusal costs what it did.
+
+**Rejected: always search the grown domain.** That moved three built rows to refusals (15505 ×2 to BL7n, 4141 to `geom_crossing`): a nearer hit off the round outranks the one on it. The grown search runs only when the round's own domain has no hit.
+
+| case | main | branch |
+|---|---|---|
+| report-chamfer-slanted-side-into-upright-corner#17 | unsupported `geom_crossing` | built, within the rig's tolerance of the pin (32608.370273) |
+| report-drafted-peg-front-round-r2#3 | unsupported `geom_crossing` | same (NURBS round: not searched past its knots) |
+| 22151-fillet-wing-cusps-tangent-chain-r2#5 | unsupported `geom_crossing` (pin refused) | same (torus round: x misses even the grown domain) |
+
+No other `fillets_count` or blend replay row moves.
+
+**Cost** (`instructions:u`, one filtered `t_fillets` run each on one core, `RAYON_NUM_THREADS=1`, raw, each including the 0.235G empty-filter run; main 822a0ec8 -> branch):
+- into #17 (refused -> built): 0.5547G -> 0.5689G. The sibling `front` #17, built on main by the same path, costs 0.5677G, so the new build costs what the pin-equivalent one does.
+- front #17: 0.5677G -> 0.5677G.
+- peg front-round r2#3 (refused): 0.75087G -> 0.75087G (-0.4k).
+- 22151 r2#5 (refused): 184.4009G -> 184.4009G (+24k, the torus's grown search).
+- peg front-and-concave r2#5, 4141, 15505: within 35k of main.
+
+**Open.** The peg's NURBS round needs the pin's extended round surface past its knots (sampled, an Owed if ported). 22151's x does not cross the round's continuation within one width; the pin refuses it too.
