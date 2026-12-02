@@ -33,7 +33,7 @@
 1207-fillet-box-end-edge-into-unblended-round#3 built truth pin=built -
 1207-fillet-concave-arc-at-boss#3 built sampled pin=built owed=RibTrace
 1207-fillet-straight-edge-ending-on-boss#3 built sampled pin=built owed=RibTrace
-1213-round-end-circle-of-bent-tube#3 unsupported - pin=built plan_trace trace_at_seam (closed edge EdgeId(2)'s rail must cross face FaceId(0)'s own seam, which a rail on a NURBS support does not run across)
+1213-round-end-circle-of-bent-tube#3 unsupported - pin=built blend_rail_at_seam
 12342-round-wall-and-ledge-edges-r2-5#0 built truth pin=built -
 12342-round-wall-and-ledge-edges-r5-refused#0 unsupported - pin=refused BL16: blend_unrolled Interacts
 12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
@@ -48,12 +48,12 @@
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth pin=built -
-15858-chamfer-spline-loft-larger-end-rim#4 unsupported - pin=built plan_trace trace_at_seam (closed edge EdgeId(1)'s rail must cross face FaceId(0)'s own seam, which a rail on a NURBS support does not run across)
-15858-round-circle-loft-larger-end-rim#4 unsupported - pin=built plan_trace trace_at_seam (closed edge EdgeId(1)'s rail must cross face FaceId(0)'s own seam, which a rail on a NURBS support does not run across)
-15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 unsupported - pin=built plan_trace trace_at_seam (closed edge EdgeId(1)'s rail must cross face FaceId(0)'s own seam, which a rail on a NURBS support does not run across)
-15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 unsupported - pin=built plan_trace trace_at_seam (closed edge EdgeId(0)'s rail must cross face FaceId(1)'s own seam, which a rail on a NURBS support does not run across)
-15858-round-spline-loft-equal-sections-rim#4 unsupported - pin=built plan_trace trace_at_seam (closed edge EdgeId(1)'s rail must cross face FaceId(0)'s own seam, which a rail on a NURBS support does not run across)
-15858-round-spline-loft-larger-end-rim#4 unsupported - pin=built plan_trace trace_at_seam (closed edge EdgeId(1)'s rail must cross face FaceId(0)'s own seam, which a rail on a NURBS support does not run across)
+15858-chamfer-spline-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam
+15858-round-circle-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam
+15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 built sampled pin=built owed=TraceAtSeam
+15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 built sampled pin=built owed=TraceAtSeam
+15858-round-spline-loft-equal-sections-rim#4 built sampled pin=built owed=TraceAtSeam
+15858-round-spline-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 built truth pin=built -
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 built truth pin=built -
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 unsupported - pin=built geom_run_out
@@ -123,7 +123,7 @@
 3655-chamfer-edge-order-box#3 built truth pin=built -
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth pin=built -
 3779-chamfer-all-spline-spans#3 built - pin=built -
-3779-fillet-all-spline-spans#3 setback - pin=built NotPlanar
+3779-fillet-all-spline-spans#3 built sampled pin=built owed=RibTrace
 3868-chamfer-concave-edge-adds-material#3 built truth pin=built -
 4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built -
 4101-chamfer-tapered-plug-corners#3 unsupported - pin=built BL9: blend_corner Turn

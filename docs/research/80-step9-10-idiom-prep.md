@@ -15081,6 +15081,127 @@ Parity first: the 14 fillets rows the pin builds where scx refused with `Crowded
 **Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main 675eb24d vs branch). Between-two-faces: 5,606,018,443 and 5,606,017,698 vs 6,172,161,694 and 6,172,162,952. On-one-face: 4,939,383,865 and 4,939,384,835 vs 5,530,194,011 and 5,530,192,679. The extra 0.57-0.59e9 is the body that is now built and checked where main refused. No other row's path changes.
 
 **Tests.** There is no new truth test, because the moved rows have no truth. The two re-blessed fillets rows are the guard. No test was removed.
+
+## BL61 as built (12-01)
+
+**Gap.** The nine `setback pin=built NotPlanar` rows of `fillets_count.txt` that BL60 left:
+`3779-fillet-all-spline-spans#3`, four 851 rows, and four 1080 basin rims.
+
+**What the pin does at these corners** (read from the pin's result faces, uncommitted probe).
+None of the nine goes through `blend_setback`:
+- 3779 and the 851 two-edge turns: the Nx2 two-fillet mitre (`fillet_geom`,
+  `calc_nx2_vert_fillet_x_fillet`). The two fillet surfaces are marched against each other
+  from the side point to where they cross the shared support. There is no corner patch.
+- `851-fillet-three-edges-at-knife-edge-arc-corner`: a ball patch.
+- The 1080 rims: no corner patch. They need the overflow (BL16) and the runout (BL35).
+
+So the port is the Nx2 mitre, not the setback fill. Its Owed kind is the existing
+`Owed::RibTrace` (the pin's `blend::fillet_geom`, the same module), and no new kind is added.
+
+**Built (scx-blend `corner.rs`, `turn.rs`).**
+- `corner::classify`: a sharp-1 turn that `turn::closes` (two net runs whose side rails leave
+  at one point) is not `NotPlanar`. It goes to `turn::net_mitre`, as BL9n's chamfer and chord
+  turns already did. `closes` now covers net rounds too. Where every blended edge is a line
+  by `flat::line_of`, the corner is left to BL60's flatten (its planes, then the plane mitre),
+  so the 1080 rims and `nurbs_support`'s NURBS-plane block route as before.
+- `turn::net_mitre`: the BL9n path (the general intersector on the two nets, certified) is
+  unchanged and runs first, as `traced_mitre`. Where it declines, `marched_mitre` runs the
+  pin's method: `turn::crossing` finds where the two shared rails cross (alternating feet), and
+  `rib_march::between` marches the two nets from the side point to that crossing. The rails
+  are trimmed there with `rail_foot`. The rib is recorded
+  `Basis::Sampled { owed: Owed::RibTrace }` with the march's chord gap as its accuracy.
+- The crossing is a tangent end: there the two rounds are tangent to each other and to the
+  shared support (on 3779 the normals' sine is 1.3e-7, against 0.66 at the side point), so
+  the march may have no direction at that end. The rib is owed `RibTangentEnd` where the
+  march reports a tangent end, else `RibTrace`, as `geom::marched_rib` records BL7s's ribs. BL7s's tangent end (merged from main while this row
+  was built) handles it: `rib_march::between` sees no tangent there and closes on the end by
+  a chord that stays on both surfaces. This row first built its own `touch` flag for the same
+  landing; on merging main it was dropped for BL7s's, which finds the tangent end itself, and
+  3779 builds the same way through it.
+- Tried and dropped: a touching landing in `geom::marched_rib` (BL7n's ribs). It moved no
+  target row and turned `closed_cliff`'s named refusal into a later `PeriodJump`.
+
+**Rows.** One row moves, re-blessed by hand in `fillets_count.txt`:
+- `3779-fillet-all-spline-spans#3`: `setback NotPlanar` to `built sampled owed=RibTrace`. No
+  truth volume; it matches the pin's volume to 2e-10 relative (bar 1e-6).
+
+The other eight stay `setback NotPlanar`. Where each stops past the route (measured with the
+refusal skipped, uncommitted; the error is mapped back to `NotPlanar`, BL54d's rule):
+- 851 `arc-and-upright`, `three-edges-at-knife-edge-arc-corner`, `top-front-and-arc`: BL16's
+  rail leave, `Unsettled NoCrossing {edge 1, face 5}` (`leave::leave`). It is the grazing
+  crossing at the knife vertex, where the wall cylinder meets the front plane at a very acute
+  angle. The knife row would also need the pin's ball patch.
+- 851 `top-front-and-upright`: the corner does not close; the rails end 0.174 mm apart (the
+  pin's `FilletXSideFace` case, a different mitre).
+- 1080 `loop-4`, `r4-4-edges`, `r4-2-edges`, `r0-5-4-edges`: as BL60 (BL16 `Interacts` and a
+  mirror refusal, `replace_faces` sectioning, 0.17 mm rail ends), and a runout `NoCrossing`
+  (BL35).
+
+**Decisions** (proposed rulings).
+- *Port the Nx2 mitre (march), not `blend_setback`.*
+  - For: it is what the pin runs on these rows. It reuses BL9n's routing, the net mitre's
+    rails and trims, and `rib_march`, which BL7n already uses. It is small (about 200 lines).
+  - Against: BL60 named the setback fill. That was a guess from the route's refusal, and the
+    probe shows it is wrong for all nine rows.
+- *Certified first, the march as fallback.*
+  - For: a mitre BL9n certified stays certified. The march runs only on a decline, and only
+    there is the rib Sampled.
+  - Against: two paths for one shape. The fallback is reached only through a decline, so it
+    is exercised in the count only by the 3779 row (and, for the march's tangent end, BL7s's test).
+  - Adversarial check: could the tangent-end close accept a wrong end? The end is only the
+    crossing of the two shared rails, which `crossing` puts on both nets within reach, and
+    BL7s closes on it only by a chord whose stations stay on both surfaces within the
+    tolerance. A crossing
+    further than reach is `Apart`, as before.
+- *Sampled, not certified.* Certifying the tangential end needs a bound on two surfaces that
+  touch; the intersector's loop proof cannot give it there. Under an hour is not enough;
+  the ledger carries it (`RibTrace`).
+
+**Tests** (none added, changed or removed in scx-blend):
+- t_fillets row `3779-fillet-all-spline-spans#3` (count file, re-blessed by hand).
+- The march's tangent end is BL7s's `rib_march::tests::a_tangent_end_is_closed_on_by_a_chord`.
+  This row's own test of the same landing (`a_mitre_lands_on_its_touching_end`, two r = 2
+  cylinders meeting tangent on their common support) was written against its `touch` flag
+  and left out with the flag when main was merged, since BL7s's test covers it; it never
+  reached main.
+- `nurbs_support::a_turn_on_nurbs_planes_is_mitred_on_the_planes` (BL60) and
+  `closed_cliff::a_closed_round_at_a_tangent_cliff_stays_refused_by_name` caught the two
+  routes dropped above; both pass.
+
+**Work counts.** instructions:u on one pinned core, the filtered run
+(`3779-fillet-all-spline-spans`, which also runs the pin live), twice each, main against
+the branch, both after merging main: 53.74e9 and 53.74e9 on main, against 246.70e9 and
+246.73e9 on the branch. That is +193.0e9, all on the one moved row, which main refused at
+the route. A sampled profile (before merging main) puts
+the mitre itself (`net_mitre`, the intersector's decline and the march) near 2.5% of the
+branch run. Almost all the rest is building the two certified net rounds on the NURBS
+supports (`scx_surface::blend::net`: `system_series`, `feet_series`, de Boor on series), the
+existing net path every net round takes. Against the pin, whose whole live run is under the
+53.7e9 on main, scx's build of this row is about four times the cost. That is not met here;
+it is listed under Open. No other row's cost changes: the new route is taken only where
+`closes` holds on a curved edge, and the march only where the intersector declines.
+
+**Checks.** fmt; clippy -p scx-blend -p scx-difftest --all-targets -D warnings (clean, run
+again after merging main); `xtask lint` passed; nextest scx-blend, full: 321 passed,
+1 skipped. Full scx-difftest after merging main: 568 passed, 1 skipped. `cargo xtask sampled-ledger`:
+5 sites, 17 cases after merging main (`RibTrace` and `RibTangentEnd` each gain the site in
+`scx-blend/src/turn.rs`; the 3779 case reads `owed=RibTrace`).
+
+**Sources.** The pin's `blend/fillet_geom` (`calc_nx2_vert_fillet_x_fillet`, the march of two
+fillet surfaces), `blend/fillet_corner` (`create_corner_patch_nx2_with`, the ball patch), and
+`blend/blend_setback` (read to rule it out). Rows BL9n (net mitre), BL7n (`rib_march`), BL60,
+BL16 and BL54d.
+
+**Open.**
+- 851 ×3: BL16's leave at a grazing crossing (`NoCrossing` at the knife vertex); the knife row
+  also needs the ball patch.
+- 851 `top-front-and-upright`: the pin's `FilletXSideFace` mitre (rails 0.174 mm apart).
+- 1080 ×4: as BL60 Open, plus the runout `NoCrossing` (BL35).
+- Cost: the net rounds on 3779's NURBS supports cost about four times the pin's whole run
+  (`scx_surface::blend::net` series). A follow-up on the net, not on the mitre.
+- Certify the tangent end (a bound for two tangent surfaces), then drop the 3779 row's
+  `Owed::RibTrace`.
+
 ## BL16v as built (12-01)
 
 **Moved.** `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3` goes from
@@ -15262,3 +15383,142 @@ listed above. None removed.
 **Proofs** (on `t_local`, record `local_pin.txt`): (1) changing `move-top-out`'s recorded volume from `40be78...` to `40bf00...` fails `t_local` ("pin move-top-out volume: truth 7800, pin 7936 ... (no pin_defects::local entry)"); (2) a line added inside the driver region of `t_local.rs` fails the test before any case runs ("the code that drives the pin changed since it was made ... driver 2924f64cefbb8208, now d4fa6523e74438c9"); (3) deleting the `move-top-in` row fails naming the case and `cargo run -p scx-pin-record --example record -- local`; (4) restored, both `t_local` tests pass.
 
 **Proposed 04 row.** QK13: the pin is out of `t_btree`, `t_gsolve::sol_object_for_parameter` (truth only), `t_gsolve`'s goal tests, `t_local`, `t_taper`, `t_sheet`, `t_mass`, `t_bodies`, `t_seam`, `t_ssi`, `t_p21` and `t_slice7` (read QK10-style records; ten new recorders, ten new `*_pin.txt` files), `pin_record::tree` (scx-only, the pin's writer is the oracle in `scx-pin-record`) and the three pin-only unit checks (`pin_geom_truths`, `pin_quadric`, `pin_project`, moved to `scx-pin-record/tests`). Tests changed: those suites read records or truth; tests moved: the three unit-check files (12 tests); removed on purpose: `pin_defects::object_for_parameter` (now the truth test) and the pin comparison in `t_btree` and `t_bodies`'s corner check (now truths). Open: `pin_extent`, three `pin_defects` calls and `t_ssi`'s `s` wait for QK11 and QK12; then the solidcore dependencies go.
+
+## SE1j as built (12-01)
+
+Parity port (04 §1, 12-01 "Parity first"): a rail that must run on across its NURBS support's
+own seam is traced and fitted the pin's way, as **Sampled** (`Owed::TraceAtSeam`). SE1h's
+certified unroll (`unroll.rs`, BL45f/BL45g) is kept as the support the rail runs on; SE1h and
+SE1i are superseded by this branch and not merged.
+
+- **Trace** (scx-blend `trace.rs`, scx-surface `blend/rail.rs`). A run across its face's own
+  seam is marked (`Run::at_seam`). Its stations are solved in `f64` (`rail_knot_sampled`,
+  `rail_span_sampled`), as the pin's marcher reads them: no knot-free proof per step and no
+  joint proved at the seam's knot line. A station that will not solve halves the step (24
+  times at most) before the run is refused.
+- **Net** (scx-surface `blend/net.rs`). The at-seam run's net is the pin's sampled fit
+  (`Blend::to_nurbs_sampled`); its sampled distance is recorded, not bounded.
+- **Rails** (scx-blend `geom.rs`). On a sampled net the rail's same-parameter gap is read at
+  64 stations (`sampled_gap`), as the pin checks it, in place of the interval proof
+  (`pcurve_edge_gap`). The proof cost more than the whole pin call on 1213 and the loft rims.
+  Past `reach`, or where a station cannot be read, the certified path still runs.
+- **Uses** (scx-blend `insert.rs`). Every use on such a face records `Basis::Sampled { owed:
+  TraceAtSeam }` (`sampled_bound`, shared with MR1z's `FarNetSpan`). A sampled rail can end
+  past its support's domain by as much as its stations were solved (12.00000024 on a [0, 12]
+  loft). The use's bound then owes that overrun, times the surface's larger partial
+  (`off_domain`), so the use check holds without a clamp.
+- **Mass.** Unchanged: certified massing is untouched and the Sampled faces integrate with
+  Kronrod as any other.
+
+**Rows** (fillets_count, re-blessed by hand):
+
+| Row | Before | After | scx V vs pin V | scx / pin instructions:u |
+|---|---|---|---|---|
+| 15858-round-circle-loft-larger-end-rim#4 | trace_at_seam | built sampled | rel 1.9e-9 | 5.71e9 / 1.51e9 |
+| 15858-round-spline-loft-equal-sections-rim#4 | trace_at_seam | built sampled | rel 1.4e-10 | 3.58e9 / 22.8e9 |
+| 15858-round-spline-loft-larger-end-rim#4 | trace_at_seam | built sampled | rel 2.1e-10 | 4.56e9 / 28.7e9 |
+| 15858-chamfer-spline-loft-larger-end-rim#4 | trace_at_seam | built sampled | rel 2.1e-7 | 4.23e9 / 22.1e9 |
+| 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 | trace_at_seam | built sampled | rel 2.4e-10 | 4.22e9 / 32.5e9 |
+| 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 | trace_at_seam | built sampled | rel 1.7e-10 | 4.77e9 / 32.7e9 |
+| 1213-round-end-circle-of-bent-tube#3 | trace_at_seam | blend_rail_at_seam (refused) | - | 1.60e9 / 56.3e9 |
+
+Each count is one run on one pinned core, the whole test binary for that one call, with the
+other side skipped. About 0.22e9 of each is the binary's own start-up.
+
+**Cost.** Five built rows are within 1.5× the pin. The circle loft is not: 5.71e9 against the
+pin's 1.51e9. About half of it is the contract check's certified volume (`scx_check::outward`,
+`net_volume_certified`) on the new face. The rest is the blend, which the gap change above
+already halved (11.1e9 before). 1213 now marches before it is refused (1.60e9, main 0.24e9).
+t_fillets in all: 6.618e12 against main's 6.593e12 instructions:u (+0.38%, bar 1.05×).
+
+**Decisions.**
+
+- *Sampled gap in place of the proof.* For: the use's record is Sampled anyway, so a proof
+  bought nothing it could keep. Five rows went under the pin's cost, and 1213's refusal fell
+  from 8.9e9 to 1.6e9. Against: the gap is now a reading, not a bound. Past `reach` the proof
+  still decides, so no larger gap is accepted than before.
+- *Overrun owed, not clamped.* For: the pcurve stays the trace's own, and the bound says how
+  far off it is. Against: the bound grows by the overrun (2.2e-5 on the spline loft), and
+  `TraceAtSeam` names it. A station clamp onto the domain and a bound on the rib branch were
+  tried; neither changed the outcome, so both were dropped.
+- *Step cut at the knot line (`to_line`).* Tried and dropped. With it, spline-larger's face 0
+  failed Kronrod step control in the difftest's volume, which fell back to the interval
+  enclosure (about 9 s). Without it, the volume takes 15 ms and every row meets the pin's
+  volume, so a sampled step crosses the line as anywhere.
+
+**Tests.** Changed: scx-blend `nurbs_support::a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam`
+(from SE1h, not on main). Its face is now sampled, so its Pappus closed form is met to 1e-6, not
+1e-9. The NURBS drum's error is 6e-8. None removed. scx-blend, scx-surface and scx-mass
+nextest pass.
+
+**Open.**
+
+- 1213 is refused at `blend_rail_at_seam`: its rail piece across the seam is not yet placed on
+  the unrolled support.
+- The circle loft's cost, from the contract check's certified volume on the new face.
+- Why the knot-line cut broke step control on spline-larger's face 0 was not found.
+- Certification, from the ledger: a joint proof at the seam's knot line, and the at-seam net's
+  distance bounded.
+
+**Sources.** The pin's seam marcher and blend-face fit were read for method only; SE1h
+(`unroll.rs`); research 80 BL45e-g; 04 §1 rows 12-01 (Sampled tier, parity first).
+
+## BL61b as built (12-02)
+
+**Built.** A turn of two net rounds whose mitre BL61 builds (`turn::round_mitre`: a sharp-1
+`Turn` of two circle-section nets, not every blended edge a line, side rails that close)
+now builds those two rounds' nets the pin's way, by its sampled fit
+(`Blend::to_nurbs_sampled`, the `blend::fillet_solver` fit SE1j already ported), in place of
+the certified net. The faces record `Basis::Sampled { owed: Owed::MitreNet }` (new kind,
+pin source `blend::fillet_solver`, wire tag `mitre_net` = 8), and their rails take the
+sampled gap as SE1j's do. `insert::once_routed` collects the edges of corners routed
+`Built(Turn(Mitre))` that pass `round_mitre` and hands them to `geom::chain_faces`;
+`geom::faces` passes none. `corner::classify`'s line test is now `corner::all_lines`, shared.
+
+**Where the cost was (perf on the one row).** BL61's 3779#3 ran 204.7e9 instructions:u: 8
+certified nets at about 1.2 s each (474-484 spans per net: the Krawczyk station boxes and
+series enclosures are very pessimistic on NURBS supports) and their rail proofs at about
+0.4 s each, some 13 s of 17 s. The sampled fit needs 7 spans per net and about 2.5 ms.
+
+**Why the case is already Sampled.** Both rounds touch the shared support along their shared
+rails, so where those rails cross the rounds are tangent to each other: the intersector
+cannot prove that end, and the mitre's rib is always the march's (`marched_mitre`, Sampled
+`RibTrace`). A certified net beside a sampled rib proves nothing more about the result, so the
+nets go the pin's way. No case gets a certified and a sampled net side by side: the route is
+decided per corner before any face is built, and only the routed runs change.
+
+Decisions:
+- Route by the corner, not by "the net is too costly". For: decided before any build, one
+  path per case, no wasted certified attempt. Against: a round_mitre run whose certified net
+  would be cheap now owes a proof it could have had. Adversarial check: the rib is sampled on
+  every such corner (the tangent end is structural), so the face is Sampled whatever its net.
+- New `Owed::MitreNet` rather than reusing `TraceAtSeam`. For: the ledger names why each
+  face is sampled; the certification route differs (a cheaper span bound vs a seam trace).
+  Against: one more wire tag. Kept.
+
+**Work counts** (filtered `t_fillets` on 3779-fillet-all-spline-spans, taskset -c 23,
+instructions:u, twice each, identical to 1e-6):
+
+| build | instructions:u |
+|---|---|
+| main fd582bdf (row refused) | 11.68e9 |
+| BL61 tip 55071d3c | 204.71e9 |
+| BL61b | 21.28e9 |
+| pin (recorded-answers build, its share) | 42.3e9 |
+
+3779#3 is at 0.50× the pin. Mass still the pin's (the row's Sampled check passes; count line
+unchanged at `built sampled pin=built owed=RibTrace`, the lowest owed kind on the body).
+Certified paths untouched: the route only adds runs that were BL61 mitres.
+
+**Tests.** fmt; clippy -D warnings on scx-blend, scx-num, scx-record; the full scx-blend
+nextest; scx-num wasm32-wasip1; the full nextest of scx-boolean, scx-make, scx-offset; the
+full scx-difftest once (t_fillets in it, count file unchanged); xtask lint; sampled-ledger.
+
+**Open.**
+- Certify `MitreNet`: a span bound that is not Krawczyk boxes over NURBS supports (e.g. the
+  supports' own Bezier hulls per span) would bring the certified net near the sampled fit's 7
+  spans; then both the nets and BL61's rib could be proved.
+- The 8 other BL61 rows are not in reach from here; their stops are before any net (unchanged
+  from 80 BL61 as built): 851 ×3, BL16's leave at a grazing crossing (`NoCrossing` at the
+  knife vertex); 851 `top-front-and-upright`, the pin's `FilletXSideFace` mitre (rails
+  0.174 mm apart); 1080 ×4, BL16 `Interacts` plus the runout `NoCrossing` (BL35).
