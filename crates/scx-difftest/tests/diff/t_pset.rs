@@ -7,7 +7,7 @@
 
 use crate::diff;
 use crate::t_gutil::{Pts, sdir, stype, sv, unit, xdir, xpt, xtype};
-use crate::t_pbox::{sparts, xparts};
+use crate::t_pbox::xparts;
 
 use scx_algo::point_set as xs;
 use scx_num::vector3d::Point3;
@@ -18,6 +18,11 @@ type XV = scx_num::vector3d::Vec3;
 type SV = solidcore::geom::vector3d::Vec3;
 type XIv = scx_num::extent1d::Extent1d;
 type SIv = solidcore::geom::extent1d::Extent1d;
+
+/// The pin's box as plain parts (as `t_pbox::xparts` gives scx's).
+fn sparts(b: &solidcore::geom::pseudo_box::PseudoBox) -> ([SV; 3], [SIv; 3]) {
+    (*b.basis(), *b.intervals())
+}
 
 /// A box: basis and intervals.
 pub type XBox = ([XV; 3], [XIv; 3]);
