@@ -21,6 +21,7 @@ use scx_num::budget::{Budget, Stop};
 
 use crate::boolean::BooleanOp;
 use crate::error::{BooleanDefect, BooleanError};
+use crate::geom::{Operands, recorded};
 
 /// `Ok` when `a op b` may be empty; [`BooleanDefect::EmptyRefuted`] at a vertex that shows
 /// material remains.
@@ -49,8 +50,20 @@ pub(crate) fn refute_empty(
         if !from.regions().any(scx_brep::Region::is_solid) {
             continue;
         }
+        let ops = Operands {
+            a: from,
+            b: against,
+        };
         for v in from.vertices() {
             if !v.edges().any(|e| e.fins().len() >= 1) {
+                continue;
+            }
+            // A vertex within coincidence of a vertex of the other operand is on its boundary
+            // (a stage 2 vertex-vertex contact) and decides nothing: not classified.
+            if against.vertices().any(|x| {
+                x.point().distance(v.point())
+                    <= ops.coincidence(recorded(x.accuracy()), recorded(v.accuracy()))
+            }) {
                 continue;
             }
             match classify_point(against, v.point(), budget, stop) {

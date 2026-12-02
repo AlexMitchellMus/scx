@@ -277,3 +277,88 @@ fn a_shell_of_faces_and_wires_is_refused() {
         ))
     ));
 }
+
+fn vertical_wire(at: [f64; 2], doc: Document) -> Brep {
+    let l = Line::new(
+        pt([at[0], at[1], 0.0]),
+        scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    wire(&Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap(), &doc).unwrap()
+}
+
+fn with_cx<T>(doc: Document, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+#[test]
+fn combine_keeps_the_wires_as_boolean_does() {
+    let doc = Document::default();
+    let (a, w) = (unit(doc), wire_body(-1.0, 2.0, doc));
+    let got = with_cx(doc, |cx| {
+        crate::combine(&a, &w, &crate::Rule::of(BooleanOp::Union), cx).unwrap()
+    });
+    close(&wires(&got.body), &[(1.0, false), (1.0, false)]);
+    let got = with_cx(doc, |cx| {
+        crate::combine(&a, &w, &crate::Rule::of(BooleanOp::Subtract), cx).unwrap()
+    });
+    close(&wires(&got.body), &[(1.0, true)]);
+}
+
+#[test]
+fn merge_keeps_the_wires_of_every_operand_its_selection_keeps() {
+    let doc = Document::default();
+    let a = unit(doc);
+    let b = cuboid([3.0, 0.0, 0.0], [4.0, 1.0, 1.0], doc);
+    // A wire from x = 0.5 to x = 3.5 along the middle: inside a, the gap, inside b.
+    let w = wire_body(0.5, 3.5, doc);
+    let merged = with_cx(doc, |cx| crate::merge(&[&a, &b, &w], cx).unwrap());
+    let union = with_cx(doc, |cx| {
+        merged
+            .select(&crate::Rule::of(BooleanOp::Union), cx)
+            .unwrap()
+    });
+    // Only the gap (x from 1 to 3) is outside both blocks.
+    close(&wires(&union.body), &[(2.0, false)]);
+}
+
+#[test]
+fn boolean_all_folds_operand_wires_through() {
+    let doc = Document::default();
+    let a = unit(doc);
+    let b = cuboid([3.0, 0.0, 0.0], [4.0, 1.0, 1.0], doc);
+    let w = wire_body(0.5, 3.5, doc);
+    let got = with_cx(doc, |cx| {
+        crate::boolean_all(&a, &[&b, &w], BooleanOp::Union, cx).unwrap()
+    });
+    close(&wires(&got.body), &[(2.0, false)]);
+}
+
+#[test]
+fn a_wire_along_an_edge_the_selection_removes_is_kept_as_a_wire() {
+    let doc = Document::default();
+    // Two blocks sharing the face x = 1; their union removes the edge x = 1, y = 0.
+    let a = unit(doc);
+    let b = cuboid([1.0, 0.0, 0.0], [2.0, 1.0, 1.0], doc);
+    let w = vertical_wire([1.0, 0.0], doc);
+    let merged = with_cx(doc, |cx| crate::merge(&[&a, &b, &w], cx).unwrap());
+    let union = with_cx(doc, |cx| {
+        merged
+            .select(&crate::Rule::of(BooleanOp::Union), cx)
+            .unwrap()
+    });
+    let kept = wires(&union.body);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!((kept[0].0 - 1.0).abs() < 1e-9);
+    // A subtraction does not keep the tool's wire along an edge.
+    let sub = with_cx(doc, |cx| {
+        merged
+            .select(&crate::Rule::of(BooleanOp::Subtract), cx)
+            .unwrap()
+    });
+    assert!(wires(&sub.body).is_empty());
+}

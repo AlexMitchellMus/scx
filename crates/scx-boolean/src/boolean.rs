@@ -20,7 +20,6 @@ use crate::given::{Given, Incidences};
 use crate::imprint::{Imprint, imprint};
 use crate::pairs::face_pairs;
 use crate::points::{Point, merge};
-use crate::wires::has_wires;
 use crate::witness::refute_empty;
 
 /// Which Boolean.
@@ -76,9 +75,6 @@ pub fn boolean(
 ) -> Result<Done<NoItems>, BooleanError> {
     if core::ptr::eq(a, b) {
         return same_body(a, op, cx);
-    }
-    if has_wires(a) || has_wires(b) {
-        return crate::wires::boolean(a, b, op, cx);
     }
     let done = combine(a, b, &Rule::of(op), cx)?;
     if done.body.faces().next().is_none() {

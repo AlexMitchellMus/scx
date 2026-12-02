@@ -1,54 +1,61 @@
 // Written for solidcorex. Apache-2.0.
-//! Wire edges and isolated vertices of a Boolean's operands (PT60; the pin's
+//! Wire edges and isolated vertices of the operands of a Boolean or a merge (PT60; the pin's
 //! `merge/p5.rs` `collect_wires_and_shell_vertices`, `intersect_wire_lamina_edges` and
 //! `intersect_shell_vertices` of `topology_intersector/p1.rs`).
 //!
 //! An edge no face uses (a *wire*) and a vertex no edge uses are not boundary of any region,
 //! so the six stages that build a solid never meet them. They are kept or dropped by where
-//! they lie against the other operand, after the stages have run on the operands without them:
+//! they lie against the other operands, after the stages have run on the operands without them:
 //!
 //! 1. A shell of an operand that holds wires or lone vertices and no face is taken out of a
-//!    copy of the operand. The stages run on the copies. A shell that holds both faces and
-//!    wires is [`BooleanUnsupported::WireInFaceShell`].
-//! 2. Each wire edge is cut where it meets the other operand ([`wire_cuts`](crate::contact):
-//!    the stage 2 tests of an edge against the other's faces, edges and vertices), and the
-//!    stretches between the cuts are each placed by the class of the point in the middle of
-//!    the stretch: no stretch crosses a face, so one point places it.
-//! 3. The pin's rule decides which stay. A wire of `a` is removed by a union or a
-//!    subtraction where it lies in `b`'s material, and by an intersection where it lies in
-//!    `b`'s void. A wire of `b` is kept by a union where it lies in `a`'s void, and by a
-//!    subtraction or an intersection where it lies in `a`'s material (the pin keeps a tool's
-//!    wires inside the target). A stretch on a face of the other operand takes the region
-//!    in front of that face for `a`, and is dropped for `b`; one on an edge or vertex of the
-//!    other stays for `a` and is dropped for `b`, where it only repeats that entity. Lone
-//!    vertices follow the same rule; one on the other's boundary is `a`'s kept, `b`'s dropped.
+//!    copy of the operand ([`Wires::of`]). The stages run on the copies. A shell that holds
+//!    both faces and wires is [`BooleanUnsupported::WireInFaceShell`].
+//! 2. Each wire edge is cut where it meets each other operand
+//!    ([`wire_cuts`](crate::contact): the stage 2 tests of an edge against the other's faces,
+//!    edges and vertices), and the stretches between the cuts are each placed by the class of
+//!    the point in the middle of the stretch: no stretch crosses a face, so one point places it.
+//! 3. The selection decides which stay, by one rule for every operation: a stretch of operand
+//!    `i` lying where the other operands make the cell `m` stays when adding `i` to `m` changes
+//!    whether the cell is solid in the result (`rule.solid(m + i) != rule.solid(m)`), so the
+//!    stretch lies on the boundary between solid and void that `i` would make. For two operands
+//!    this is the pin's rule: `a`'s wires are removed by a union or a subtraction where they lie
+//!    in `b`'s material and by an intersection where they lie in `b`'s void; `b`'s are kept by a
+//!    union in `a`'s void and by a subtraction or an intersection in `a`'s material (the pin
+//!    keeps a tool's wires inside the target).
+//!    - On a face of another operand: operand 0's take the region in front of that face; the
+//!      others' are dropped.
+//!    - On an edge or vertex of another operand: operand 0's stay; another's stay where the
+//!      selection keeps that operand's material alone or in common with operand 0 (a union or
+//!      an intersection, not a subtraction), unless the result already has the edge there: a `b`
+//!      wire along an `a` edge that the operation removes is kept as a wire, as the pin keeps
+//!      its mate.
+//!    - Lone vertices follow the same rule; on the boundary they are operand 0's kept and the
+//!      others' dropped.
 //! 4. Each kept stretch is written into the result in the region it lies in (the class of its
 //!    middle against the result), the stretches that touch in one region joined into one shell.
 //!    Neighbouring stretches kept in one region are one edge.
 //!
-//! Deviations from the pin: nothing is marked; a wire is never merged with an operand edge it
-//! lies along (the stretch is dropped for `b`), so a `b` wire along an `a` edge that the
-//! operation removes is lost, where the pin keeps the edge as a wire. No sample places a stretch.
+//! The selection is the rule of [`merge`](crate::merge())'s `select`, `combine`, `boolean` and
+//! `boolean_all`, which fold through `boolean`. No sample places a stretch.
 
 use std::collections::BTreeMap;
 
 use scx_bodyq::{BodyqError, PointClass, classify_point};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Done, Report};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceSide, Origin, Region, RegionId,
-    ShellId, ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceSide, Operand, Origin, Region,
+    RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 
-use crate::boolean::{BooleanOp, NoItems};
-use crate::cells::Rule;
+use crate::boolean::NoItems;
+use crate::cells::{Membership, Rule};
 use crate::contact::wire_cuts;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Operands, Side};
-use crate::witness::refute_empty;
 
 /// Whether `body` has a shell of wires or lone vertices.
 pub(crate) fn has_wires(body: &Brep) -> bool {
@@ -57,26 +64,187 @@ pub(crate) fn has_wires(body: &Brep) -> bool {
 }
 
 /// What a wire edge of an operand is.
+#[derive(Debug)]
 struct Wire {
     edge: EdgeId,
     curve: Curve,
     interval: Extent1d,
-    ends: [VertexId; 2],
     end_recs: [VertexRecord; 2],
     geom: EdgeGeom,
 }
 
 /// The wires and lone vertices of one operand.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Parts {
     wires: Vec<Wire>,
     lone: Vec<(VertexId, VertexRecord)>,
 }
 
+/// The operands of a Boolean or a merge that have wires or lone vertices: each operand as
+/// given, without them, and what they held.
+#[derive(Debug)]
+pub(crate) struct Wires {
+    originals: Vec<Brep>,
+    stripped: Vec<Brep>,
+    parts: Vec<Parts>,
+}
+
+fn number(i: usize) -> Operand {
+    Operand::from_raw(u32::try_from(i).unwrap_or(u32::MAX))
+}
+
+impl Wires {
+    /// The wires of `operands`: `None` when none has a wire or a lone vertex.
+    ///
+    /// # Errors
+    ///
+    /// [`BooleanUnsupported::WireInFaceShell`] for a shell with faces and wires.
+    pub(crate) fn of(operands: &[&Brep], doc: Document) -> Result<Option<Self>, BooleanError> {
+        if !operands.iter().any(|b| has_wires(b)) {
+            return Ok(None);
+        }
+        let mut w = Self {
+            originals: Vec::new(),
+            stripped: Vec::new(),
+            parts: Vec::new(),
+        };
+        for (i, &body) in operands.iter().enumerate() {
+            let (s, p) = strip(body, number(i), doc)?;
+            w.originals.push(body.clone());
+            w.stripped.push(s);
+            w.parts.push(p);
+        }
+        Ok(Some(w))
+    }
+
+    /// The operands without their wires.
+    pub(crate) fn stripped(&self) -> impl Iterator<Item = &Brep> {
+        self.stripped.iter()
+    }
+
+    /// `done`, the selection `rule` over the stripped operands, with the wires the rule keeps
+    /// written into it.
+    ///
+    /// # Errors
+    ///
+    /// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`]; a draft or query failure is
+    /// [`BooleanError::Defect`].
+    pub(crate) fn apply(
+        &self,
+        rule: &Rule<'_>,
+        done: Done<NoItems>,
+        cx: &mut scx_brep::op::Cx<'_>,
+    ) -> Result<Done<NoItems>, BooleanError> {
+        let mut budget = cx.budget();
+        let mut kept: Vec<Kept<'_>> = Vec::new();
+        let mut lone: Vec<(usize, VertexId, VertexRecord, RegionId)> = Vec::new();
+        for (i, parts) in self.parts.iter().enumerate() {
+            let own = Membership::of(i).unwrap_or(Membership::NONE);
+            let Some(orig) = self.originals.get(i) else {
+                continue;
+            };
+            for w in &parts.wires {
+                let reach = Operands { a: orig, b: orig }.coincidence(None, None);
+                let mut ts: Vec<f64> = Vec::new();
+                for (j, other) in self.stripped.iter().enumerate() {
+                    if j != i {
+                        let ops = Operands { a: orig, b: other };
+                        ts.extend(wire_cuts(ops, Side::A, w.edge, &mut budget, cx.stop)?);
+                    }
+                }
+                ts.sort_by(f64::total_cmp);
+                ts.dedup();
+                let ts = breaks(w, ts, reach);
+                let mut run: Option<Kept<'_>> = None;
+                for (&t0, &t1) in ts.iter().zip(ts.iter().skip(1)) {
+                    let mid = w.curve.point(0.5 * (t0 + t1));
+                    let keep = self.keeps(rule, i, own, mid, &mut budget, cx.stop)?;
+                    let region = if keep {
+                        result_region(&done.body, mid, &mut budget, cx.stop)?
+                    } else {
+                        None
+                    };
+                    match (region, run.as_mut()) {
+                        (Some(r), Some(cur)) if cur.region == r => {
+                            cur.at = [cur.at.first().copied().unwrap_or(t0), t1];
+                        }
+                        (Some(r), _) => {
+                            kept.extend(run.take());
+                            run = Some(Kept {
+                                operand: number(i),
+                                wire: w,
+                                at: [t0, t1],
+                                region: r,
+                            });
+                        }
+                        (None, _) => kept.extend(run.take()),
+                    }
+                }
+                kept.extend(run.take());
+            }
+            for (v, rec) in &parts.lone {
+                if self.keeps(rule, i, own, rec.point, &mut budget, cx.stop)?
+                    && let Some(r) = result_region(&done.body, rec.point, &mut budget, cx.stop)?
+                {
+                    lone.push((i, *v, rec.clone(), r));
+                }
+            }
+        }
+        if kept.is_empty() && lone.is_empty() {
+            return Ok(done);
+        }
+        write(&kept, lone, done, budget.used(), cx)
+    }
+
+    /// Whether the selection keeps what operand `i` holds at `p`: where the other operands
+    /// make the cell `m`, adding `i` to `m` changes whether the cell is solid.
+    fn keeps(
+        &self,
+        rule: &Rule<'_>,
+        i: usize,
+        own: Membership,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        let mut m = Membership::NONE;
+        let mut on_edge = false;
+        for (j, other) in self.stripped.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            let bit = Membership::of(j).unwrap_or(Membership::NONE);
+            match lies(other, p, budget, stop)? {
+                Lies::Material => m = m.union(bit),
+                Lies::Void => {}
+                Lies::OnFace { front_solid } => {
+                    if i != 0 {
+                        return Ok(false);
+                    }
+                    if front_solid {
+                        m = m.union(bit);
+                    }
+                }
+                Lies::OnEdge => on_edge = true,
+            }
+        }
+        if on_edge {
+            // On an edge or vertex of another operand: operand 0's stay; another's stay where
+            // the selection keeps its material alone or in common with operand 0.
+            return Ok(i == 0 || {
+                let a = Membership::of(0).unwrap_or(Membership::NONE);
+                (rule.solid)(own) || (rule.solid)(own.union(a))
+            });
+        }
+        Ok((rule.solid)(m.union(own)) != (rule.solid)(m))
+    }
+}
+
 /// `body` without its wire-only shells, and what they held.
-fn strip(body: &Brep, side: Side, doc: Document) -> Result<(Brep, Parts), BooleanError> {
+fn strip(body: &Brep, operand: Operand, doc: Document) -> Result<(Brep, Parts), BooleanError> {
     let mut parts = Parts::default();
     let mut gone: Vec<ShellId> = Vec::new();
+    let mut ends: Vec<VertexId> = Vec::new();
     for s in body.shells() {
         let rec = s.record();
         if rec.wires.is_empty() && rec.lone_vertices.is_empty() {
@@ -85,7 +253,7 @@ fn strip(body: &Brep, side: Side, doc: Document) -> Result<(Brep, Parts), Boolea
         if s.faces().next().is_some() {
             return Err(BooleanError::Unsupported(
                 BooleanUnsupported::WireInFaceShell {
-                    operand: side.operand(),
+                    operand,
                     shell: s.id(),
                 },
             ));
@@ -106,9 +274,9 @@ fn strip(body: &Brep, side: Side, doc: Document) -> Result<(Brep, Parts), Boolea
                     edge: e,
                     curve: curve.clone(),
                     interval: *interval,
-                    ends: ed.geometry().ends,
-                    geom: ed.geometry().clone(),
+                    geom: g.clone(),
                 });
+                ends.extend(g.ends);
             }
         }
         for &v in &rec.lone_vertices {
@@ -129,10 +297,8 @@ fn strip(body: &Brep, side: Side, doc: Document) -> Result<(Brep, Parts), Boolea
         draft.remove_shell(s);
     }
     // The vertices the wires ended at, left with no edge.
-    for w in &parts.wires {
-        for v in w.ends {
-            draft.remove_vertex(v);
-        }
+    for v in ends {
+        draft.remove_vertex(v);
     }
     let (stripped, _) = draft
         .finish(&doc)
@@ -140,7 +306,7 @@ fn strip(body: &Brep, side: Side, doc: Document) -> Result<(Brep, Parts), Boolea
     Ok((stripped, parts))
 }
 
-/// Where a stretch of a wire, or a lone vertex, lies against the other operand.
+/// Where a stretch of a wire, or a lone vertex, lies against another operand.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lies {
     /// In material.
@@ -172,33 +338,9 @@ fn lies(other: &Brep, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Lie
     }
 }
 
-/// Whether the pin keeps a thing of `side` that lies as `l`: `a`'s are removed where
-/// `remove_in_region` says, `b`'s kept where `keep_other` says.
-fn keeps(side: Side, op: BooleanOp, l: Lies) -> bool {
-    let void = match l {
-        Lies::Void => true,
-        Lies::Material => false,
-        Lies::OnFace { front_solid } => match side {
-            Side::A => !front_solid,
-            Side::B => return false,
-        },
-        Lies::OnEdge => return side == Side::A,
-    };
-    match side {
-        Side::A => !match op {
-            BooleanOp::Union | BooleanOp::Subtract => !void,
-            BooleanOp::Intersect => void,
-        },
-        Side::B => match op {
-            BooleanOp::Union => void,
-            BooleanOp::Subtract | BooleanOp::Intersect => !void,
-        },
-    }
-}
-
 /// One stretch of a wire kept in the result.
 struct Kept<'p> {
-    side: Side,
+    operand: Operand,
     wire: &'p Wire,
     /// The parameters of its ends.
     at: [f64; 2],
@@ -226,78 +368,6 @@ fn breaks(w: &Wire, ts: Vec<f64>, reach: f64) -> Vec<f64> {
     out
 }
 
-/// [`boolean`](crate::boolean) of operands that have wires or lone vertices (PT60).
-pub(crate) fn boolean(
-    a: &Brep,
-    b: &Brep,
-    op: BooleanOp,
-    cx: &mut Cx<'_>,
-) -> Result<Done<NoItems>, BooleanError> {
-    for (side, body) in Side::BOTH.into_iter().zip([a, b]) {
-        crate::boolean::same_document(body, side.operand(), cx)?;
-    }
-    let ((sa, pa), (sb, pb)) = (strip(a, Side::A, *cx.doc)?, strip(b, Side::B, *cx.doc)?);
-    let done = crate::boolean::combine(&sa, &sb, &Rule::of(op), cx)?;
-    let mut budget = cx.budget();
-    if done.body.faces().next().is_none() {
-        refute_empty(&sa, &sb, op, &mut budget, cx.stop)?;
-    }
-    let orig = Operands { a, b };
-    let stripped = Operands { a: &sa, b: &sb };
-    let mut kept: Vec<Kept<'_>> = Vec::new();
-    let mut lone: Vec<(Side, VertexId, VertexRecord, RegionId)> = Vec::new();
-    for (side, parts) in [(Side::A, &pa), (Side::B, &pb)] {
-        let other = stripped.of(side.other());
-        for w in &parts.wires {
-            let reach = orig.coincidence(None, None);
-            let ts = wire_cuts(orig, side, w.edge, &mut budget, cx.stop)?;
-            let ts = breaks(w, ts, reach);
-            let mut run: Option<Kept<'_>> = None;
-            for (&t0, &t1) in ts.iter().zip(ts.iter().skip(1)) {
-                let mid = w.curve.point(0.5 * (t0 + t1));
-                let l = lies(other, mid, &mut budget, cx.stop)?;
-                let region = if keeps(side, op, l) {
-                    result_region(&done.body, mid, &mut budget, cx.stop)?
-                } else {
-                    None
-                };
-                match (region, run.as_mut()) {
-                    (Some(r), Some(cur)) if cur.region == r => {
-                        cur.at = [cur.at.first().copied().unwrap_or(t0), t1];
-                    }
-                    (Some(r), _) => {
-                        kept.extend(run.take());
-                        run = Some(Kept {
-                            side,
-                            wire: w,
-                            at: [t0, t1],
-                            region: r,
-                        });
-                    }
-                    (None, _) => kept.extend(run.take()),
-                }
-            }
-            kept.extend(run.take());
-        }
-        for (v, rec) in &parts.lone {
-            let l = lies(other, rec.point, &mut budget, cx.stop)?;
-            if keeps(side, op, l)
-                && let Some(r) = result_region(&done.body, rec.point, &mut budget, cx.stop)?
-            {
-                lone.push((side, *v, rec.clone(), r));
-            }
-        }
-    }
-    if kept.is_empty() && lone.is_empty() {
-        return Ok(Done::new(
-            done.body,
-            done.changes,
-            Report::empty(done.report.work + budget.used()),
-        ));
-    }
-    write(&kept, lone, done, budget.used(), cx)
-}
-
 /// The region of `body` a point of a kept stretch lies in; `None` where it lies on the
 /// result's own boundary, which the result already has.
 fn result_region(
@@ -321,15 +391,15 @@ fn result_region(
 /// Writes the kept stretches and lone vertices into the result.
 fn write(
     kept: &[Kept<'_>],
-    lone: Vec<(Side, VertexId, VertexRecord, RegionId)>,
+    lone: Vec<(usize, VertexId, VertexRecord, RegionId)>,
     done: Done<NoItems>,
     used: u64,
-    cx: &Cx<'_>,
+    cx: &scx_brep::op::Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
     let mut draft: Draft = done.body.edit();
     // A vertex per (side, wire, parameter, region): a stretch's end shared with the next in
     // its region is one vertex.
-    let mut vertices: BTreeMap<(usize, u32, u64, RegionId), VertexId> = BTreeMap::new();
+    let mut vertices: BTreeMap<(u32, u32, u64, RegionId), VertexId> = BTreeMap::new();
     let mut shells: BTreeMap<(RegionId, usize), ShellRecord> = BTreeMap::new();
     // Union-find over the kept stretches, by the first stretch that reached a vertex.
     let mut parent: BTreeMap<usize, usize> = BTreeMap::new();
@@ -339,7 +409,7 @@ fn write(
         let mut made: Vec<VertexId> = Vec::with_capacity(2);
         let [r0, r1] = &k.wire.end_recs;
         for t in k.at {
-            let key = (side_ix(k.side), k.wire.edge.raw(), t.to_bits(), k.region);
+            let key = (k.operand.raw(), k.wire.edge.raw(), t.to_bits(), k.region);
             let v = if let Some(&v) = vertices.get(&key) {
                 v
             } else {
@@ -352,10 +422,7 @@ fn write(
                 };
                 let v = draft.add_vertex(rec).map_err(draft_defect)?;
                 draft
-                    .derive(
-                        v,
-                        Origin::Operand(k.side.operand(), Entity::Edge(k.wire.edge)),
-                    )
+                    .derive(v, Origin::Operand(k.operand, Entity::Edge(k.wire.edge)))
                     .map_err(draft_defect)?;
                 vertices.insert(key, v);
                 v
@@ -378,10 +445,7 @@ fn write(
         geom.accuracy.clone_from(&k.wire.geom.accuracy);
         let id = draft.add_edge(geom).map_err(draft_defect)?;
         draft
-            .derive(
-                id,
-                Origin::Operand(k.side.operand(), Entity::Edge(k.wire.edge)),
-            )
+            .derive(id, Origin::Operand(k.operand, Entity::Edge(k.wire.edge)))
             .map_err(draft_defect)?;
         parent.insert(i, i);
         for v in ends {
@@ -405,10 +469,10 @@ fn write(
             .wires
             .push(edge);
     }
-    for (n, (side, v, rec, region)) in lone.into_iter().enumerate() {
+    for (n, (i, v, rec, region)) in lone.into_iter().enumerate() {
         let id = draft.add_vertex(rec).map_err(draft_defect)?;
         draft
-            .derive(id, Origin::Operand(side.operand(), Entity::Vertex(v)))
+            .derive(id, Origin::Operand(number(i), Entity::Vertex(v)))
             .map_err(draft_defect)?;
         let mut sh = ShellRecord::new(region);
         sh.lone_vertices.push(id);
@@ -430,13 +494,6 @@ fn write(
 
 fn draft_defect<E>(_: E) -> BooleanError {
     BooleanError::Defect(BooleanDefect::Draft)
-}
-
-const fn side_ix(side: Side) -> usize {
-    match side {
-        Side::A => 0,
-        Side::B => 1,
-    }
 }
 
 fn find(parent: &mut BTreeMap<usize, usize>, mut i: usize) -> usize {
