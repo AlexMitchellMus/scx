@@ -61,7 +61,7 @@
 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 built sampled pin=built owed=RibTrace
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built - pin=built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 built - pin=built -
-16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 unsupported - pin=built BL7n: geom_rib_trace
+16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 built sampled pin=built owed=RibTrace
 16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(13) })
 1667-fillet-rim-line-beside-quarter-turns#3 built truth pin=built -
 1668-fillet-both-sides-of-thin-wall-r7#3 built truth pin=built -

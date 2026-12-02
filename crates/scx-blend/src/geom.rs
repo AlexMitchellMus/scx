@@ -919,6 +919,9 @@ enum EndAt {
 /// `BL47d`): a chain's faces are all made ready before any is built.
 struct Ready {
     ends: [EndAt; 2],
+    /// Per end, whether a rail ran past the end face onto its surface beyond (row `TB16`):
+    /// the face's cut there runs on the extended face ([`OnFace::Extended`]).
+    crossed: [bool; 2],
     along: Extent1d,
     overs: [Extent1d; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
@@ -1048,6 +1051,8 @@ fn ready(
     // edge on that face; the end is then the face's cut
     let mut run_out = [None; 2];
     let mut spokes = [None; 2];
+    // an end whose rail crossed the end face's surface beyond the face (row TB16)
+    let mut crossed_past = [false; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
         if kind != Some(CornerKind::End(EndKind::RunsOut))
             || seams.get(end).is_some_and(Option::is_some)
@@ -1074,7 +1079,13 @@ fn ready(
                 reach,
                 budget,
                 stop,
-            );
+            )
+            .map(|(t, beyond)| {
+                if beyond && let Some(slot) = crossed_past.get_mut(end) {
+                    *slot = true;
+                }
+                t
+            });
             let t = spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)).map_err(
                 |m| match m {
                     crate::runout::Missed::NoCrossing | crate::runout::Missed::PastFar(_) => {
@@ -1217,6 +1228,7 @@ fn ready(
     });
     Ok(Ready {
         ends,
+        crossed: crossed_past,
         along,
         overs: [o0, o1],
         exact,
@@ -1250,6 +1262,7 @@ fn build(
 ) -> Result<BlendFace, GeomError> {
     let Ready {
         ends,
+        crossed,
         along,
         overs,
         exact,
@@ -1259,6 +1272,7 @@ fn build(
     let ctx = Ctx {
         body,
         run,
+        crossed,
         blend: run.blend(),
         tol,
         fit,
@@ -1356,6 +1370,8 @@ fn on_net_past(
 struct Ctx<'a> {
     body: &'a Brep,
     run: &'a Run,
+    /// [`Ready`]'s ends whose rails crossed past their end faces (row `TB16`).
+    crossed: [bool; 2],
     blend: &'a Blend,
     tol: f64,
     fit: NetFit,
@@ -1778,15 +1794,19 @@ impl Ctx<'_> {
         };
         let re = re.ok_or(general)?;
         let [r0, r1] = rails;
-        self.cut_between(
-            surface,
-            re,
-            f,
-            [rail_end(r0, end), rail_end(r1, end)],
-            OnFace::Within,
-            vertex,
-            budget,
-        )
+        let p = [rail_end(r0, end), rail_end(r1, end)];
+        // a rail that ends past the end face, on its surface (a run-out's crossing past the
+        // vertex, row TB16): the face is extended to cover the round, as the pin's Nx1 end
+        // extends its end face (`fillet_corner/topology/nx1_end.rs`), and the rib is the
+        // round's march with that surface first; the cut over the face's own box, which
+        // stops at its edge, only where the march finds none
+        if self.crossed.get(end).copied().unwrap_or(false) {
+            if let Some(rib) = self.marched_rib(surface, re, f, p, OnFace::Extended, budget)? {
+                return Ok(rib);
+            }
+            return self.cut_between(surface, re, f, p, OnFace::Extended, vertex, budget);
+        }
+        self.cut_between(surface, re, f, p, OnFace::Within, vertex, budget)
     }
 
     /// A spoke end (row `BL35s`): the round cut by end face `f` from rail end to rail end

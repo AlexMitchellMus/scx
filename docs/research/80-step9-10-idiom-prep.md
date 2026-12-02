@@ -16918,3 +16918,29 @@ No filter rises; every one drops by under 1e-4.
 **Counts.** No library code changed, so no instruction counts moved.
 
 **Open.** BL22b (the mixed triple, #23152's construction); PT8 (#23105's mitre); PT11 (the round-on-round rib #23105's second turn needs); PT7 then PT10 (#23259).
+
+## TB16 as built (12-02)
+
+**Lifted: `16654 tube-joint-across-a-chamfer-crease-r1#16`, a run-out past a bounded side edge.** The r1 round on the slanted tube runs out at both crease vertices onto the chamfer cone (face 3). The side edge there (tube ∩ cone) is a clamped NURBS, and rail 1 runs past its end, below the crease, onto the cone's surface beyond the face. BL65c's open item 1 left it `geom_rib_trace`. The pin builds it as follows. The rail's end is the rail's crossing with the side face's surface (`RailXExtendedEdgeuse`, `session.rs`). The Nx1 end extends its end face (`fillet_corner/topology/nx1_end.rs`). The side edge is continued by an `OnExtendEdge`, the intersection of the side face and the extended end face (`fillet_geom/p5.rs` `calc_edge_on_extended_edge_with_surfaces`), and the corner vertex is kept between the edge and its continuation. scx ports each step into its run-out and Insert design:
+
+- **Crossing** (`runout::crossing`, `past_vertex`). When a rail's foot on a NURBS side edge is clamped at the vertex end (Inside at the end, off the curve) or lies outside it, the end is the rail's crossing with the end face's surface. It is scanned and then bisected on the signed side of that surface, and accepted within the reach of the vertex. `crossing` also returns whether this route was taken.
+- **Cut** (`geom.rs` `round_cut`). An end whose rail crossed past the vertex (`Ready::past`, carried in `Ctx`) cuts the round on the extended end face (`OnFace::Extended`). Every other end stays `Within`. A first try that tested the rail end against the face's uv box chose `Extended` too broadly: two rows went from `geom_rib_needs_general` to `blend_too_large`. The flag from the crossing replaces that test.
+- **Continued side edge** (`Insert::extend_past`). Where re-ending the side edge at the rail's vertex fails (`Trim`), a new edge from the kept vertex to the rail's vertex runs where the support and the end face's surface meet. It is marched by `rib_march::between`, has origin `Edge(x)`, and is Sampled with the rib's owed proof (`Owed::RibTrace`, the same tracer as the pin's). The cut on the end face closes its gap together with the continuation that meets it. The support closes its gap with the continuation. The corner vertex is kept.
+- **Insert reach** (`Run::bound_over`). The reach is now the run's bound over the rails as built, not over its whole trace. The untrimmed trace spans past a run-out's end had made it 7.4, enough to accept a degenerate rib. Every other row's work is unchanged.
+
+**No new Owed tag.** The continuation reuses `Owed::RibTrace`, so tag 45 stays free.
+
+**Counts.** `16654 tube-joint#16` moves from unsupported `geom_rib_trace` to `built sampled owed=RibTrace`. Its volume is 112506.839414 against the pin's 112506.838975 (3.9e-9). No other row moves. Each row's work units and outcome in `fillets_outcomes.txt` are identical to main's apart from this one. `blend_replay` passes.
+
+**Work.** `instructions:u` on one core, filtered `t_fillets`, main (5d335598c) before and this branch after, two runs each:
+
+| filter | before | after |
+|---|---|---|
+| tube-joint-across-a-chamfer-crease-r1 (#4, #16) | 13846219330 / 13846222399 | 23810082137 / 23810079752 (+9.96e9, #16 now builds) |
+| all | 3383470297229 / 3383470348147 | 3393684982600 / 3393684999158 (+3.0e-3) |
+
+Of the +10.21e9 on all, building #16 accounts for +9.96e9. The remaining +0.25e9 (7e-5) adds no budget work units on any row. No refused case costs more than on main. After the rebase onto that main, #16's build took 68681 work units. 65745 of them were the first net, not `on_net_past`, and 61k of those went on two `cut_through` calls over face 3's grown box: the general cut stops `Unresolved` at the crease (z=50) before the marched rib builds it. A crossed end therefore marches the rib on the extended face first (`round_cut`) and falls back to the cut only where the march finds none. #16 now takes 7312 work units, and against main 83404b458 no other row's outcome or work changes. The table above was measured before this fix.
+
+**Tests.** None changed or removed.
+
+**Open.** Certify the continuation when `RibTrace` is certified. It is the same march, so it leaves the ledger with the rib.
