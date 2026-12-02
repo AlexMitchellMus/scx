@@ -951,3 +951,16 @@ gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
 - Styles are not carried onto the built Brep (scx's Brep holds no paint); callers join them
   by entity id.
 
+
+## Order of work (12-02, owner)
+
+The owner: "prioritize all the port work we already know about, and then we can follow that up with the actual agent function by function scan". The order is:
+
+1. **The known port queue:**
+   - this document's PT rows, including PT46-PT49 and PT60-PT63;
+   - the folded step-plan rows, with the slow-downs MA8 and XT12f first;
+   - BL66 and the bench follow-ups.
+2. **The ledger mapping scan,** area by area (PI4 onward). PI3's method and its cost estimate stand.
+3. **Coverage,** in rounds.
+
+PI4 (surface) stops at a clean sub-step.
