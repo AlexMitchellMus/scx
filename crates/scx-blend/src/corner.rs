@@ -521,8 +521,19 @@ pub fn classify(
             }
         }
         CornerKind::Meet { bend: Some(_) } => via(CornerEvent::Setback, SetbackWhy::Crowded),
-        // three or more chamfers of both convexities: the concave chamfer's face is no
-        // smooth end for the convex ones, which run out on it (row BL22b)
+        // three chamfers of both convexities mitred, alone at the vertex (row BL22b, the
+        // pin's #23136 mitre): the pair's planes run on over the odd one's wedge until all
+        // three meet in one point ([`mixed_ends`])
+        CornerKind::Meet { bend: None }
+            if blended.len() == 3
+                && corner.others().is_empty()
+                && all_chords(plan, asks, blended)
+                && opts.chamfer_corner == ChamferCorner::Mitre =>
+        {
+            chord_corner(body, plan, asks, corner, opts)
+        }
+        // the rest of three or more chamfers of both convexities: a facet the pin refuses,
+        // four or more it declines, an unblended edge besides (row BL22b)
         CornerKind::Mixed | CornerKind::Meet { bend: None }
             if blended.len() >= 3 && all_chords(plan, asks, blended) =>
         {
@@ -1044,8 +1055,7 @@ fn apex_route(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> O
             if slope != 0.0 {
                 return None;
             }
-            let (b, _) = away(body, beside(body, face, e, v).ok()?, v).ok()?;
-            let w = (b - a * a.dot(b)).normalized()?.as_vec();
+            let w = into_face(body, face, e, v).ok()?;
             *slot = (face, at + w * d);
         }
         let [(_, o0), (_, o1)] = rails;
@@ -1056,8 +1066,196 @@ fn apex_route(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> O
             rails,
         });
     }
-    let cone = cone_of(body, v, blended)?;
-    apex_ends(at, &strips, &cone, body.resolution().approx().mm())
+    let res = body.resolution().approx().mm();
+    mitre_ends(body, v, at, &strips, blended, res, res)
+}
+
+/// Whether plane face `face`'s angle at `v` is reflex (above a half turn): its loop turns
+/// right at `v` about the plane's front normal (each loop runs with the face on its left,
+/// the outer one counter-clockwise about that normal). `None` where the face is not a
+/// plane, its loops pass `v` other than once, an edge there is not a curve, or the loop
+/// runs straight on at `v`.
+fn reflex_at(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
+    let f = body.face(face)?;
+    let Surface::Plane(p) = f.surface() else {
+        return None;
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let mut found = None;
+    for u in f.uses().filter(|u| u.end().id() == v) {
+        if found.is_some() {
+            return None;
+        }
+        let arrive = -crate::runout::leaving(body, u.edge().id(), v)?;
+        let leave = crate::runout::leaving(body, u.next().edge().id(), v)?;
+        let turn = arrive.cross(leave).dot(n);
+        if !(turn.abs() > 1e-9) {
+            return None;
+        }
+        found = Some(turn < 0.0);
+    }
+    found
+}
+
+/// The unit direction into `face` from line edge `e`, square to it at its end `v`: towards
+/// the face's other edge at `v` where the face's angle there is below a half turn, away from
+/// it where the angle is reflex ([`reflex_at`]; the pin's `chamfer_planes_at`, #23136), the
+/// face then lying on the far side of the edge's line from the other edge.
+fn into_face(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<Vec3, SetbackError> {
+    let (a, _) = away(body, e, v)?;
+    let (b, _) = away(body, beside(body, face, e, v)?, v)?;
+    let w = (b - a * b.dot(a))
+        .normalized()
+        .ok_or(SetbackError::FaceCorner { face })?
+        .as_vec();
+    Ok(if reflex_at(body, face, v) == Some(true) {
+        -w
+    } else {
+        w
+    })
+}
+
+/// Solves where three chamfers of both convexities mitre at a vertex `at` of three edges
+/// (row `BL22b`, the pin's #23136 mitre): one face's angle at the vertex is reflex (`reflex`,
+/// the face between the two chamfers of one convexity, the pair; the third is the odd one).
+/// The corner is the odd chamfer's wedge added (or taken off) and the pair's taken off (or
+/// added), the pair's planes running on over the odd one's wedge until all three meet in
+/// one point `M`; the mitre is the three lines from the rails' crossing on each support to
+/// `M`, each chamfer's chain its two crossings and `M`. It exists where (the pin's
+/// `MitreForms` of both convexities, each strictly by more than `gate`): `M` is on the
+/// odd chamfer's side of each of its supports (between its rails), on the pair's side of
+/// the reflex face, and each crossing lies on the vertex's side of the third chamfer's
+/// plane (the line of the pair is a crease of the other convexity, so the opposite sign to
+/// [`apex_ends`]'s). `M` lies past the pair's rails on the odd chamfer's supports: their
+/// planes run on there, which is no test. `None` where it does not exist, the planes do
+/// not meet in one point, a rail lies in a support it does not touch, or two of the points
+/// lie within `reach`.
+fn mixed_ends(
+    at: Point3,
+    strips: &[Strip],
+    supports: &[(FaceId, Vec3)],
+    reflex: FaceId,
+    gate: f64,
+    reach: f64,
+) -> Option<ApexEnds> {
+    let [s0, s1, s2] = strips else {
+        return None;
+    };
+    let rows = [s0.plane.1, s1.plane.1, s2.plane.1];
+    let h = |s: &Strip| s.plane.1.dot(s.plane.0 - at);
+    let m = at + solve3_rows(rows, Vec3::new(h(s0), h(s1), h(s2)))?;
+    let on = |s: &Strip, f: FaceId| s.rails.iter().find(|r| r.0 == f).map(|r| r.1);
+    let other = |i: usize, f: FaceId| {
+        (0..3).find(|&j| j != i && strips.get(j).is_some_and(|s| on(s, f).is_some()))
+    };
+    let normal = |f: FaceId| supports.iter().find(|(g, _)| *g == f).map(|(_, n)| *n);
+    // `p` strictly on the side of support `f` (through the vertex) that `by` lies on
+    let beside_of = |f: FaceId, p: Point3, by: Point3| -> Option<bool> {
+        let n = normal(f)?;
+        let lean = n.dot(by - at);
+        let scale = (by - at).length();
+        (lean.abs() > 1e-9 * scale).then(|| n.dot(p - at) * lean.signum() > gate)
+    };
+    // the pair: the chamfers with a rail on the reflex face; the odd one has none
+    let odd = (0..3).find(|&i| strips.get(i).is_some_and(|s| on(s, reflex).is_none()))?;
+    let pair: Vec<usize> = (0..3).filter(|&i| i != odd).collect();
+    let [(fa, oa), (fb, ob)] = strips.get(odd)?.rails;
+    let mut holds = beside_of(fa, m, ob)? && beside_of(fb, m, oa)?;
+    for &i in &pair {
+        let s = strips.get(i)?;
+        let (_, rest) = *s.rails.iter().find(|r| r.0 != reflex)?;
+        holds &= beside_of(reflex, m, rest)?;
+    }
+    // each support's crossing: the rail of one of its chamfers where the other's plane cuts it
+    let mut faces: Vec<FaceId> = Vec::with_capacity(3);
+    let mut points: Vec<Point3> = Vec::with_capacity(4);
+    for (i, s) in strips.iter().enumerate() {
+        for (f, o) in s.rails {
+            if faces.contains(&f) {
+                continue;
+            }
+            let j = other(i, f)?;
+            let t = strips.get(j)?;
+            let along = t.plane.1.dot(s.dir);
+            if !(along.abs() > 1e-12) {
+                return None;
+            }
+            let x = o + s.dir * (t.plane.1.dot(t.plane.0 - o) / along);
+            // the third chamfer's plane: the crossing on the vertex's side of it
+            let k = (0..3).find(|&k| k != i && k != j)?;
+            let (q, n) = strips.get(k)?.plane;
+            let side = n.dot(at - q);
+            if !(side.abs() > 0.0) {
+                return None;
+            }
+            holds &= n.dot(x - q) * side.signum() > gate;
+            faces.push(f);
+            points.push(x);
+        }
+    }
+    if !holds || faces.len() != 3 {
+        return None;
+    }
+    points.push(m);
+    for (k, p) in points.iter().enumerate() {
+        if points
+            .iter()
+            .skip(k + 1)
+            .any(|q| (*q - *p).length() <= reach)
+        {
+            return None;
+        }
+    }
+    let mut chains = Vec::with_capacity(3);
+    for (i, s) in strips.iter().enumerate() {
+        let [(f0, _), (f1, _)] = s.rails;
+        let index = |f: FaceId| faces.iter().position(|g| *g == f);
+        chains.push((
+            vec![index(f0)?, 3, index(f1)?],
+            vec![other(i, f0)?, other(i, f1)?],
+        ));
+    }
+    Some(ApexEnds { points, chains })
+}
+
+/// The mitre's ends at chamfers `strips` at vertex `v` (at `at`) of the edges `edges`: one
+/// convexity's ([`apex_ends`]) where the edges span a convex cone, else three of both
+/// convexities' ([`mixed_ends`]) where exactly one support's angle at `v` is reflex.
+fn mitre_ends(
+    body: &Brep,
+    v: VertexId,
+    at: Point3,
+    strips: &[Strip],
+    edges: &[EdgeId],
+    gate: f64,
+    reach: f64,
+) -> Option<ApexEnds> {
+    if let Some(cone) = cone_of(body, v, edges) {
+        return apex_ends(at, strips, &cone, reach);
+    }
+    if strips.len() != 3 {
+        return None;
+    }
+    let mut supports: Vec<(FaceId, Vec3)> = Vec::with_capacity(3);
+    let mut reflex = Vec::with_capacity(1);
+    for s in strips {
+        for (f, _) in s.rails {
+            if supports.iter().any(|(g, _)| *g == f) {
+                continue;
+            }
+            let Surface::Plane(p) = body.face(f)?.surface() else {
+                return None;
+            };
+            supports.push((f, Vec3::from(p.normal(Point2::new(0.0, 0.0)))));
+            if reflex_at(body, f, v)? {
+                reflex.push(f);
+            }
+        }
+    }
+    match (supports.len(), reflex.as_slice()) {
+        (3, &[r]) => mixed_ends(at, strips, &supports, r, gate, reach),
+        _ => None,
+    }
 }
 
 /// The planned chain holding `e`.
@@ -2003,7 +2201,7 @@ fn rails_at(
     e: EdgeId,
     v: VertexId,
 ) -> Result<Rails, SetbackError> {
-    let (a, faces) = away(body, e, v)?;
+    let (_, faces) = away(body, e, v)?;
     if !blended.contains(&e) {
         return Ok(Rails {
             faces,
@@ -2014,11 +2212,7 @@ fn rails_at(
     let ask = ask_of(plan, asks, e).ok_or(SetbackError::NoSize { edge: e })?;
     let mut w = [Vec3::new(0.0, 0.0, 0.0); 2];
     for (slot, face) in w.iter_mut().zip(faces) {
-        let (b, _) = away(body, beside(body, face, e, v)?, v)?;
-        *slot = (b - a * b.dot(a))
-            .normalized()
-            .ok_or(SetbackError::FaceCorner { face })?
-            .as_vec();
+        *slot = into_face(body, face, e, v)?;
     }
     let phi = fmath::acos(w[0].dot(w[1]).clamp(-1.0, 1.0));
     rails_of(body, e, v, ask, faces, phi)
@@ -3192,8 +3386,8 @@ pub(crate) fn apex(
         edges.push(f.edge);
         strips.push(Strip { dir, plane, rails });
     }
-    let cone = cone_of(body, v, &edges).ok_or(CornerError::Faces)?;
-    let ends = apex_ends(vertex, &strips, &cone, reach).ok_or(CornerError::Shape)?;
+    let ends =
+        mitre_ends(body, v, vertex, &strips, &edges, 0.0, reach).ok_or(CornerError::Shape)?;
     for (i, (&x, (chain, across))) in at.iter().zip(&ends.chains).enumerate() {
         // each rail ends on the plane of the chamfer across its end's ridge
         let (Some(&j0), Some(&j1), Some(&p0), Some(&p1)) =
