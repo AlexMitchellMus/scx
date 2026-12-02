@@ -16800,12 +16800,15 @@ No new Owed tag (27 and 35 stay free); the one Sampled result uses the existing 
 |---|---|---|
 | replay `ladder_012_variable_round_runs_on_into_the_upright_round` | unsupported `geom_rib_needs_general` | built truth |
 | replay `upright_runs_on_into_the_earlier_round#r3` | unsupported `geom_rib_needs_general` | built truth |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r0.55` | unsupported `geom_rib_trace` | built sampled, owed `RibTangentEnd` |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r0.6` | unsupported `geom_rib_trace` | built sampled, owed `RibTangentEnd` |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material#r0.65` | unsupported `geom_rib_trace` | built sampled, owed `RibTangentEnd` |
 | replay `the_upright_round_runs_on_until_it_leaves_the_material#r0.7` | unsupported `geom_rib_trace` | built sampled, owed `RibTangentEnd` |
 | replay `the_upright_round_runs_on_until_it_leaves_the_material#r1` | unsupported `geom_rib_needs_general` | built truth |
 | replay `the_upright_round_runs_on_until_it_leaves_the_material#r2` | unsupported `geom_rib_needs_general` | built truth |
 | fillets `16654 tube-joint#16` | unsupported | unsupported (Open) |
 
-Blend replay goes from 215 built / 21 unsupported to 220 / 16; no case fell. The fillets corpus is unchanged.
+Against main 2dc16f25 (after PT10b moved r0.55, r0.6 and r0.65 from BL10 to `geom_rib_trace`), blend replay goes from 216 built / 20 unsupported to 224 / 12; no case fell. No fillets case fell against its count file. The work counts below were taken on the base before the merge.
 
 **Work counts** (`perf stat -e instructions:u`, the release difftest binary, base e04a0656 against the branch):
 
