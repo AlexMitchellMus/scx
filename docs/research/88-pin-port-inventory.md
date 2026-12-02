@@ -6677,3 +6677,58 @@ The slack for the end circles is `(tol + tilt) · max sec`. Two cylinders stay w
 **Open.**
 1. At tol 1e-7 the 19685 pair crosses in a lens 1.56e-7 deep. The closed form answers `General` there, as in the pin, and the general intersector returns empty for it. That is a general-path miss, left for the general intersector's owner.
 2. The 19685 bodies use the pin's tagged booleans and shells, so they are not in scx's difftest pin cases.
+
+## PF28 as built (12-02)
+
+Builder PF28, branch `pf28` (on main ef113899a). Scope: the pin's #23617 (pin d0ca331962), "loft guide rails via 3D sketch curves": a loft held to guide rails where a section need not lie in a plane. Kernel part only (`sweep/loft_rails.rs`, the space parts of solidcore-ops `sweep/railed.rs`).
+
+**Built** (`scx-make/src/loft/space.rs`, `scx_make::loft::{CurveSection, loft_rails_space}`):
+- `CurveSection { curve, plane: Option<(Point3, UnitVec3)> }`, the pin's `SpaceRailSection`. `loft_rails_space(sections, rails, fit, tolerance, doc, budget, stop) -> Made<RailSheet>`.
+- The plain loft: the sections made compatible (refined for three or more rails, as `loft_rails`), skinned open at their chord lengths, degree `min(3, n - 1)`. A section's normal is its plane's, or for a section in space the plain loft's direction of travel there (`middle`, shared with `loft_rails`); each is flipped to agree with the one before (the pin's rule).
+- Anchors: a planar section is met where the rail crosses its plane (the rail loft's crossing), its point the certified nearest point of the curve within the resolution. A section in space is met at the rail's point nearest the curve, the pin's `anchor_rail_to_curves`: 64 section chords, the rail's knot spans (16 pieces each past degree 1), box filter padded by the tolerance, the longest chord and the span's sag; seed by the nearest points of two segments (the ops crate's `segment_segment_closest`); 48 golden-section steps on the certified distance to the curve (`Curve::invert_within`), one end reused per step; the span's ends and the seed tried too. Reach is the larger of the resolution and the loft's tolerance (the pin's). With any section in space, a rail's parameters must run strictly one way.
+- From there the rail loft's own path: `Railed` (now also built from `Parts` by `Railed::of`, with `closed` false giving the wire parameter by interpolation, not `around`), stations, maps (one or two rails) or warp (three or more), MK10's certificate loop, and the sheet tail shared with `sweep_two_rails` (`two_rails::sheet`).
+- Typed refusals added: `LoftRefusal::{SectionClosed, SectionsTogether, RailTurnsBack}`; `LoftDefect::Inversion(CurveError)` for an inversion that fails other than by budget or stop. Existing: `TooFewSections`, `Rails`, `NotFinite`, `OffSection`, `RailsMeet`.
+
+**Tests** (`scx-make/tests/loft_rails_space.rs`):
+- `a_bow_along_a_straight_rail_sweeps_the_translational_sheet`: a cubic bow along a line rail, Scale and Stretch, is the translational sheet `bow(u) + (0, 20 v, 0)` to 1e-9.
+- `a_bow_doubled_between_line_rails_is_the_ruled_sheet_that_scales_it`: two line rails spreading the bow to twice its size; the sheet is `(1 + v) bow(u) + (0, 20 v, 0)` to 1e-9.
+- `a_quarter_circle_rail_stays_on_the_sheet_at_its_exact_points`: a rational quadratic quarter circle rail; its exact points lie on the sheet within the tolerance, the edge rows are the sections, certified.
+- `pin_space_sheet_follows_one_two_and_three_rails` (parity with the pin's application test of #23617): space sections with one, two and three polyline rails and spline rails through the same points, certified at 1e-3, every rail point within 0.05 of the sheet; and the mixed planar (xz) and space case.
+- `a_rail_off_a_section_turning_back_or_a_closed_section_is_refused`: OffSection, RailTurnsBack, SectionClosed, SectionsTogether.
+
+**Differences from the pin.** One open curve per section (a caller joins pieces first), so the result is the sheet (the pin's `cap` off); closed sections in space (tubes), capped solids through them and `arc_nurbs` are not ported. Section parameters are the chord lengths of the plain loft, not the mean distance between curve starts. The nearest point on a section is the certified inversion, not the pin's sampled search. No Sampled basis: the certificate is MK10's, nothing Owed.
+
+**Cost** (`instructions:u`, one pinned core, release test binaries, main ef113899a vs tip). Existing loft binaries: loft 2,251.77M → 2,251.61M; loft_rails 1,853.67M → 1,853.80M (+0.007%); loft_to_point 3,280.48M → 3,280.56M; loft_hull, loft_bulge_box, loft_facing, loft_flat, loft_ends, loft_walls, sweep_two_rails within ±0.1% (all slightly down or flat); loft_slab_tp 17.59M → 18.35M (+4.4%, repeatable) before the fix below. The slab_tp move was codegen, not work (callgrind): `#[inline] Basis::at` (scx-nurbs) became an out-of-line call returning its basis by copy inside scx-make's own instance of `NurbsSurface<3>::point` (+3.04M `Basis::at`, +0.71M memcpy, −2.04M `values_into`, −0.94M `point`); slab_tp uses only the plain `loft`, which this change does not touch. Fix: `Basis::at` is `#[inline(always)]` (with the clippy expectation and the reason). After it, tip without → with the fix: loft_slab_tp 18.35M → 17.61M (+0.16% on main); loft_rails 1,853.78M → 1,853.78M; loft_spirals 86.89G → 86.92G (main 86.84G, +0.09%; this binary moves about 0.2% run to run); scx-nurbs-surface truth_tp_b3 1.0427M → 1.0410M; difftest t_mass 2,027.00M → 2,027.00M. No refusing case is in these binaries. New: `loft_rails_space` 27.25G for its five tests (debug run about 2 s), mostly the certified inversions of the space anchors and MK10's rounds over 1 to 3 rails. The pin's count was not measured (its test runs in the application crate).
+
+**Checks.** fmt; clippy `-p scx-make --all-targets -D warnings`; nextest `-p scx-make` 487 passed, 8 skipped; `xtask lint` passed (headers: records match the pin); `xtask pin-ledger --check` against the pin d0ca331962 shows no problem on the PF28 rows. No difftest group replays loft rails.
+
+**Ledger.** `88-data/pin_fn_ledger.tsv`: `closest_on_section` → `scx_make::loft::space::nearest`, `anchor_rail_to_curves` → `space::space_hit`, `loft_rails_space` (core and ops) partial → `space::loft_rails_space`, ops `segment_segment_closest` → `space::segment_nearest`, both `arc_nurbs` replaced; `Loft::anchor_rails` notes its space branch.
+
+**Open (sub-rows).**
+- PF28b: closed sections in space (tubes) and the capped solid through them (the pin's closed branch with `cap`).
+
+## SD2 as built (12-02)
+
+Branch `sd2` (on main 4b428a14). Scope: interval enclosure of a long NURBS curve was hot. On 4505 (a coil, a polynomial cubic of 426,404 knots) the chart certificate bisects about 70–165 boxes per call, and each box asked `jet_over::<Ivl, 1>` of the pcurve and the off-axis curve. Each run of whole spans then joined every control point and hodograph step in it (`run_hull`), so each box cost O(N) `Ivl` sub/mul/div. The `pieces` span loop and the `spread` continuity scan were also O(N). `scx-curve` `hull::spans` (17167) repeated the same join.
+
+**Built.**
+- `scx_nurbs::run_tree`: `RunTree<D>`, a segment tree over blocks of 32 steps, where step `i` is the point `P[i]` and the hodograph step `p (P[i+1] - P[i]) / (U[i+p+1] - U[i+1])`. Nodes are built lazily on first reach. It is cached on the curve as the span tree is (`OnceLock<Arc>`; clones share it; `PartialEq` and `Debug` ignore it). A run reads O(log N) nodes plus two partial blocks. Interval joins keep the first least and the first greatest end, so any grouping gives the same bits. A NaN end, a run under 128 steps, or a rational curve falls back to the step-by-step join, and a small curve never builds the tree.
+- `run_hull` reads `Ivl` runs from the tree. `Ranged::from_ivl` (new, default `None`; `Ivl` gives `Some`) says when the ring holds an interval as one value. Other rings are unchanged.
+- `pieces` finds the end of a run of whole spans by bisection. This holds because every later span starts inside the domain past the first, so wholeness is monotone in its end knot. `spread` checks multiplicity only at or past the domain ends, since interior knots repeat at most `p` times (`check_continuous` where the curve is built).
+- `scx-curve` `hull`: the same bisection, plus the tree for long runs through the new public `NurbsCurve::run_hull_boxes`.
+- `scx-nurbs-surface` `Net::transposed`: a row-chunk loop in place of `skip().step_by()`. After the change above, rustc compiled the iterator form worse in `scx-surface` (fillets every-block-cylinder-crease-top-edge-after-arc-round-r1 +6%, with no SD2 code hot in it). The loop is cheaper than either build.
+
+**Tests.** The tree's boxes equal the step-by-step boxes bit for bit (random cubics of 132–1000 points with repeated knots and signed zeros, 400 random runs each, including gap runs). A clone shares the tree, and a rational curve reads none. Every scx-nurbs, scx-nurbs-surface, scx-curve and scx-num test passes, and so do the wasm32-wasip1 tests of scx-num, scx-algo and scx-nurbs. No test was removed. No tolerance was changed.
+
+**Cost** (`perf stat -e instructions:u`, one pinned core; the difftest case with mass properties off, against main's build; the scx op is the survey's op less the drop):
+
+| case | before | after | scx op / pin op |
+|---|---|---|---|
+| booleans 4505-join-coil-through-cylinder-wall#6 | 85.50 G | 10.83 G | 3.6x → 0.50x (op ≈ 12.1 G, pin 24.04 G) |
+| booleans 17167-cylinder-touching-a-torus-seam-r2-5#8 | 2.331 G | 1.007 G | 3.1x → 1.17x (op ≈ 0.81 G, pin 0.689 G) |
+| booleans ladder 006-external-m10-into-chamfer#6 | 81.10 G | 17.39 G | was 0.71x, now lower |
+| no case (harness) | 0.164 G | 0.163 G | |
+
+Every case of every corpus, as its own process with mass properties on (case-cost, one case per pinned core): fillets 4173.3 G → 4063.9 G (0.974), booleans 7340.0 G → 6134.2 G (0.836), blend_replay 191.3 G → 189.8 G (0.993). No case's verdict changed. The worst rise is 1.02x (booleans report-fillet-g2-corner-of-bar-running-into-cylinder-outside 15.97 → 16.29 G and 4879-cut-through-thickened-spline-revolve 41.01 → 41.75 G; neither runs SD2 code hot, so this is codegen). Every scx-nurbs and scx-curve test binary, one thread, without the new tests: 147.224 G → 147.275 G (+0.03%, noise); each small test is within 1%.
+
+Open: 17167's remaining curve work is `hull::piece` blossoms and was not re-profiled. Why `Net::transposed` is called so often in the crease fillet (about 13% of that case) was not looked at.

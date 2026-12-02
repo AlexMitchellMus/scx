@@ -420,17 +420,21 @@ impl Lexer<'_> {
         loop {
             match self.peek() {
                 None => return self.fail(Syntax::UnterminatedString),
-                Some(b'\'') => {
+                Some(b'\'') if self.peek_at(1) == Some(b'\'') => {
                     raw.extend_from_slice(self.s.get(from..=self.i).unwrap_or(&[]));
-                    if self.peek_at(1) == Some(b'\'') {
-                        self.i += 2;
-                        from = self.i;
-                    } else {
-                        // The closing apostrophe is not part of the text.
-                        raw.pop();
-                        self.i += 1;
-                        break;
-                    }
+                    self.i += 2;
+                    from = self.i;
+                }
+                // A lone apostrophe ends the string only where a string can end: before `,` or
+                // `)` (past blanks and comments) or at the end of the input. Anywhere else it is
+                // one the writer did not double (`'Brut d'usinage'`, pin #23091), kept as text.
+                // A well-formed file never has a lone apostrophe there, so it reads the same.
+                Some(b'\'') if !self.string_may_end_at(self.i + 1) => self.i += 1,
+                Some(b'\'') => {
+                    // The closing apostrophe is not part of the text.
+                    raw.extend_from_slice(self.s.get(from..self.i).unwrap_or(&[]));
+                    self.i += 1;
+                    break;
                 }
                 // Line breaks are not part of the text (§5.6).
                 Some(b'\n' | b'\r') => {
@@ -500,10 +504,27 @@ impl Lexer<'_> {
         }
     }
 
-    fn param(&mut self, depth: usize) -> Result<Param, P21Error> {
-        if depth > MAX_DEPTH {
-            return self.fail(Syntax::NestedTooDeeply { limit: MAX_DEPTH });
+    /// Whether the byte at or after `j`, past blanks and `/* */` comments, can follow a
+    /// string: `,`, `)` or the end of the input. Reads ahead without moving.
+    fn string_may_end_at(&self, mut j: usize) -> bool {
+        loop {
+            match self.s.get(j) {
+                None | Some(b',' | b')') => return true,
+                Some(c) if c.is_ascii_whitespace() => j += 1,
+                Some(b'/') if self.s.get(j + 1) == Some(&b'*') => {
+                    let rest = self.s.get(j + 2..).unwrap_or(&[]);
+                    match rest.windows(2).position(|w| w == b"*/") {
+                        Some(p) => j += p + 4,
+                        None => return true,
+                    }
+                }
+                Some(_) => return false,
+            }
         }
+    }
+
+    /// Counts one parameter against the limit.
+    fn count_param(&mut self) -> Result<(), P21Error> {
         if self.params >= self.limits.params {
             return Err(Limit::TooMany {
                 what: Counted::Params,
@@ -512,6 +533,14 @@ impl Lexer<'_> {
             .into());
         }
         self.params += 1;
+        Ok(())
+    }
+
+    fn param(&mut self, depth: usize) -> Result<Param, P21Error> {
+        if depth > MAX_DEPTH {
+            return self.fail(Syntax::NestedTooDeeply { limit: MAX_DEPTH });
+        }
+        self.count_param()?;
         self.ws()?;
         let Some(c) = self.peek() else {
             return self.fail(Syntax::UnexpectedEnd);
@@ -595,7 +624,20 @@ impl Lexer<'_> {
         self.records += 1;
         let name = text::long_name(self.keyword()?);
         self.expect(b'(')?;
-        let params = self.list_rest(1)?;
+        let params = if name == "FILL_AREA_STYLE" && self.eat(b',')? {
+            // KOMPAS-3D can leave the name out before the fill styles aggregate (pin #24884):
+            // it reads as the blank name it stands for.
+            self.count_param()?;
+            self.ws()?;
+            if self.peek() != Some(b'(') {
+                return self.fail(Syntax::Expected('('));
+            }
+            let styles = self.param(1)?;
+            self.expect(b')')?;
+            vec![Param::Str(String::new()), styles]
+        } else {
+            self.list_rest(1)?
+        };
         Ok(Record { name, params })
     }
 

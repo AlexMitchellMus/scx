@@ -116,6 +116,8 @@
 23835-two-boss-rounds-touch-at-a-seam#9 built truth pin=built -
 24060-chamfer-slot-rim-running-into-post-foot#5 built truth pin=built -
 24294-round-corners-of-closed-over-pocket#5 built truth pin=built -
+24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5 built MISSED pin=built owed=MixedCorner
+24691-chamfer-two-distances-slot-rim-running-into-post-foot#5 built MISSED pin=built owed=MixedCorner
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
 2672-chamfer-one-pick-large-plate#3 built truth pin=built -
 2708-fillet-curvature-continuous-angled-ends#3 built sampled pin=built owed=RibTrace

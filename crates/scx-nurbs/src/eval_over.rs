@@ -166,20 +166,30 @@ impl<const D: usize> NurbsCurve<D> {
             ks.partition_point(|&k| k <= lo),
             ks.partition_point(|&k| k < hi),
         );
+        // A knot inside the domain repeats at most `p` times (the curve is C0, checked where
+        // it is built), so only those at or past the domain's ends are read.
+        let (low, high) = self.knot_vector().ends();
+        let (inner_lo, inner_hi) = (
+            ks.partition_point(|&k| k <= low),
+            ks.partition_point(|&k| k < high),
+        );
         let p = self.degree();
-        let mut run = 0_usize;
-        let mut prev = f64::NAN;
-        for &k in ks.get(a..b).unwrap_or(&[]) {
-            if k == prev {
-                run += 1;
-            } else {
-                (run, prev) = (1, k);
+        let repeats = |range: core::ops::Range<usize>| {
+            let mut run = 0_usize;
+            let mut prev = f64::NAN;
+            for &k in ks.get(range).unwrap_or(&[]) {
+                if k == prev {
+                    run += 1;
+                } else {
+                    (run, prev) = (1, k);
+                }
+                if run > p {
+                    return true;
+                }
             }
-            if run > p {
-                return false;
-            }
-        }
-        true
+            false
+        };
+        !repeats(a..b.min(inner_lo)) && !repeats(a.max(inner_hi)..b)
     }
 
     /// `eval` on every piece `u` meets, each with `u` clipped to it, joined; on the one piece
@@ -216,7 +226,8 @@ impl<const D: usize> NurbsCurve<D> {
             let b = if b >= high { f64::INFINITY } else { b };
             eval(u.clip(a, b), span).map(Some)
         };
-        // The pending run of whole pieces: its first and last span, and how many.
+        // The pending run of whole pieces: its first and last span, and how many (two
+        // standing for two or more).
         let mut pending: Option<(usize, usize, usize)> = None;
         let flush = |pending: &mut Option<(usize, usize, usize)>, add: &mut dyn FnMut(R)| {
             let Some((s0, s1, count)) = pending.take() else {
@@ -235,20 +246,40 @@ impl<const D: usize> NurbsCurve<D> {
             }
             Some(())
         };
-        for span in kv.span_of(lo, side)..=kv.span_of(hi, side) {
+        let last = kv.span_of(hi, side);
+        let mut span = kv.span_of(lo, side);
+        while span <= last {
             let (Some(&a), Some(&b)) = (knots.get(span), knots.get(span + 1)) else {
                 return undefined;
             };
             if a >= b {
+                span += 1;
                 continue;
             }
             // Wholly inside `u`: the piece's own interval, not continued past the domain.
             let whole = lo <= a && b <= hi && (a > low || lo == a) && (b < high || hi == b);
             if whole {
+                // Every later piece up to `last` starts past this one, inside the domain,
+                // so it is whole exactly where its end `e` is: `e <= hi`, and the domain's
+                // high end only where that is `hi`. The ends rise, so those pieces are the
+                // ones up to the last such end, found by bisection: `e_span` is that span.
+                let Some(ends) = knots.get(span + 1..=last + 1) else {
+                    return undefined;
+                };
+                let n = ends.partition_point(|&k| k <= hi && (k < high || k == hi));
+                let e_span = span + n.max(1) - 1;
+                let (Some(&end), Some(run)) = (knots.get(e_span + 1), knots.get(span..=e_span + 1))
+                else {
+                    return undefined;
+                };
+                // The last non-empty piece of the run: the last knot below its end.
+                let s1 = span + run.partition_point(|&k| k < end).max(1) - 1;
+                let count = if s1 > span { 2 } else { 1 };
                 pending = Some(match pending {
-                    Some((s0, _, count)) => (s0, span, count + 1),
-                    None => (span, span, 1),
+                    Some((s0, _, c)) => (s0, s1, c + count),
+                    None => (span, s1, count),
                 });
+                span = e_span + 1;
                 continue;
             }
             if flush(&mut pending, &mut add).is_none() {
@@ -259,6 +290,7 @@ impl<const D: usize> NurbsCurve<D> {
                 Some(None) => {}
                 None => return undefined,
             }
+            span += 1;
         }
         if flush(&mut pending, &mut add).is_none() {
             return undefined;
@@ -271,6 +303,9 @@ impl<const D: usize> NurbsCurve<D> {
     /// `p (P[i+1] - P[i]) / (U[i+p+1] - U[i+1])` (Piegl and Tiller, *The NURBS Book*, §3.3;
     /// each span lies in its own `p + 1` points, by the convex hull property). `None` for a
     /// rational curve, `K` above one, or a step of no length (a break in the curve).
+    ///
+    /// In [`Ivl`](scx_num::interval::Ivl) a long run is read from the curve's
+    /// [`RunTree`](crate::run_tree::RunTree), the same boxes bit for bit.
     fn run_hull<T: Ranged, const K: usize>(
         &self,
         s0: usize,
@@ -279,11 +314,30 @@ impl<const D: usize> NurbsCurve<D> {
         if K > 1 || self.weights().is_some() {
             return None;
         }
-        let p = self.degree();
-        let points = self.points().get(s0.checked_sub(p)?..=s1)?;
+        let first = s0.checked_sub(self.degree())?;
+        if T::from_ivl(scx_num::interval::Ivl::from(0.0)).is_some()
+            && let Some((p, d1)) = match self.run_boxes(s0, s1) {
+                crate::run_tree::Run::Boxes(b) => Some(b),
+                crate::run_tree::Run::Gap => return None,
+                crate::run_tree::Run::Unread => None,
+            }
+        {
+            let mut point = [T::undefined(); D];
+            for (x, b) in point.iter_mut().zip(p) {
+                *x = T::from_ivl(b)?;
+            }
+            let mut d = [[T::undefined(); D]; K];
+            if let Some(slot) = d.first_mut() {
+                for (x, b) in slot.iter_mut().zip(d1) {
+                    *x = T::from_ivl(b)?;
+                }
+            }
+            return Some((point, d));
+        }
+        let points = self.points().get(first..=s1)?;
         let mut point = [T::undefined(); D];
-        let (first, rest) = points.split_first()?;
-        for (x, &a) in point.iter_mut().zip(first) {
+        let (head, rest) = points.split_first()?;
+        for (x, &a) in point.iter_mut().zip(head) {
             *x = T::lift(a);
         }
         for q in rest {
@@ -293,20 +347,9 @@ impl<const D: usize> NurbsCurve<D> {
         }
         let mut d = [[T::undefined(); D]; K];
         if let Some(d1) = d.first_mut() {
-            let knots = self.knots();
-            let k = T::lift(p as f64);
             let mut acc: Option<[T; D]> = None;
-            for (j, w) in points.windows(2).enumerate() {
-                let [c0, c1] = w else { continue };
-                let i = s0 - p + j;
-                let gap = T::lift(*knots.get(i + p + 1)?) - T::lift(*knots.get(i + 1)?);
-                if gap.ends().0.is_nan() || gap.ends().0 <= 0.0 {
-                    return None;
-                }
-                let mut v = [T::undefined(); D];
-                for ((x, &a), &b) in v.iter_mut().zip(c0).zip(c1) {
-                    *x = (T::lift(b) - T::lift(a)) * k / gap;
-                }
+            for i in first..s1 {
+                let v = self.run_step::<T>(i)?.1?;
                 acc = Some(acc.map_or(v, |a| join(a, v)));
             }
             *d1 = acc?;

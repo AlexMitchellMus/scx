@@ -1,4 +1,4 @@
-# pin d0ca331962a023a1b8fcbbfac833fae34bcb647e driver 3a6b6baa61b2dbdc
+# pin 5e7018e9bdb9f8fb7fbea3df337564ef302199c9 driver 3a6b6baa61b2dbdc
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -21,7 +21,7 @@
 1191-fillet-both-rims-of-a-tube-top%233 a7f54ac33652631e built ok 40d51a5b976a0021 ok
 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line%230 88b3ec098119cbc0 built ok 40c74d75ecb4a688 ok
 11991-round-cylinder-edge-ending-on-a-round-tangent-line%230 dfab05767af1f046 built ok 40c74d5084d9f339 ok
-12034-round-loft-square-to-circle-circular-rim%230 b2771f596fe6e528 built ok 40d114081cdf1dce ok
+12034-round-loft-square-to-circle-circular-rim%230 b2771f596fe6e528 built ok 40d114081cdf1dcd ok
 12060-chamfer-circular-shoulder-between-tangent-walls%230 9f55d8a8d470a898 built ok 409a243a8973ba10 ok
 12060-chamfer-closed-shoulder-at-tangent-seam%230 df0b18e993b32461 built ok 409bd6ed99ee8fed ok
 12060-round-circular-shoulder-between-tangent-walls%230 787eda4abd7cb6b4 built ok 409a466fdb1428e9 ok
@@ -59,7 +59,7 @@
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125%233 017ada9a745436f6 built ok 4121f6e1f0fadd21 ok
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50%233 0beeacd549d5531b built ok 40f6fe4a9611a414 ok
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5%2312 40f4e41ebbb11a90 built ok 41133e05c68520b8 ok
-16654-fillet-drum-rim-under-a-box-standing-across-it-r4%2312 16715f35e5a131fe built ok 40fdd80111ead6cb ok
+16654-fillet-drum-rim-under-a-box-standing-across-it-r4%2312 16715f35e5a131fe built ok 40fdd80111ead6ca ok
 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4%2312 d68bdc078f6c9fe6 built ok 40fee2bf7f76569e ok
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2%2312 7a6e48439335183c built ok 40f284f32eb7ae8a ok
 16654-fillet-tube-joint-across-a-chamfer-crease-r1%2316 5d823a21d3102886 built ok 40fb77ad6c70fa27 ok
@@ -117,6 +117,8 @@
 23835-two-boss-rounds-touch-at-a-seam%239 1bd7a2cc4a05b010 built ok 40edafef7fec3bd2 ok
 24060-chamfer-slot-rim-running-into-post-foot%235 3bf1ad24cbb37824 built ok 40cfb353b3cbcc2c ok
 24294-round-corners-of-closed-over-pocket%235 a4ef3b6312b83a3a built ok 40def89585d6aac8 ok
+24691-chamfer-distance-angle-slot-rim-running-into-post-foot%235 05b2bef7e1f1a600 built ok 40cfb353b3cbcc2c ok
+24691-chamfer-two-distances-slot-rim-running-into-post-foot%235 190f6658f10f7b77 built ok 40cfb353b3cbcc2c ok
 2498-fillet-tiny-end-edges-rounded-rectangle%233 6bdd4c83f1b6c24a built ok 409aec4c090823b7 ok
 2672-chamfer-one-pick-large-plate%233 3ddb2182839de76f built ok 410a3e25e630c156 ok
 2708-fillet-curvature-continuous-angled-ends%233 88df03c68452f5e4 built ok 40c707aa42a8c860 ok
@@ -280,7 +282,7 @@ every-chamfer-pocket-rim-5-5-past-the-floor%233 0d9104aeeae6ea9b built ok 40d2d0
 every-chamfer-pocket-rim-5-full-depth%233 b40b3cc6e9fe3d93 built ok 40d31fd555555555 ok
 every-chamfer-pocket-rim-two-distances-2-1%233 8fa757d676ad4275 built ok 40d467aaaaaaaaaa ok
 every-fillet-after-fillet-curvature-front-then-side-r3%233 53359d5aa20ab71c refused too%20large:%20the%20largest%20Radius%20that%20fits%20is%201.8114941875470387
-every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain%233 34daa7e0d99b41c9 refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20SmFilletEdge::CalcFilletIntSideFace%28%29:%20failure%20to%20calculate%20intersection%20of%20fillet%20surface%20with%20side%20face
+every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain%233 34daa7e0d99b41c9 refused no%20room
 every-fillet-after-fillet-front-r3-then-vertical-r2%233 e98b2d6a0b25dfd0 built ok 40d75261f5f673b2 ok
 every-fillet-after-fillet-front-then-vertical-r2%233 c25463fc99709427 built ok 40d75d0548e0b5cc ok
 every-fillet-after-fillet-vertical-then-front-r2%233 8df7f037cbfa2b53 built ok 40d75d0548e0b5ce ok
@@ -328,7 +330,7 @@ report-peg-front-and-concave-rounds-together-r5%235 45df347e1a5ae29f built ok 40
 report-peg-front-chamfer-d1-then-concave-chamfer-d2%233 13c8c00b60a78449 built ok 40c26c08748f5f98 ok
 report-peg-front-chamfer-d2%233 d9cc0616c8f1d5fa built ok 40c23ee631369b28 ok
 report-peg-front-curvature-round-r2%233 58b77716dd70947d built ok 40c253d04983fb0c ok
-report-peg-front-round-r1-5-then-concave-round-r3%233 ab9dd873e49f2212 built ok 40c26c6e578fe5d1 ok
+report-peg-front-round-r1-5-then-concave-round-r3%233 ab9dd873e49f2212 built ok 40c26c6e578fe5d2 ok
 report-peg-front-round-then-concave-round-r2%233 72faffabe4c8ca1f built ok 40c25bb10c11204a ok
 report-peg-step-front-and-concave-rounds-together-r2%235 34935e57bd232b32 built ok 40c25bb10c112049 ok
 report-peg-step-front-round-r2%233 92e888ceecd49d54 built ok 40c253cfad2cf953 ok
