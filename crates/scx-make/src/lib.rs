@@ -26,6 +26,7 @@
 //! vertex corners, the [`Assembly`](crate::assembly) that writes them, and a record struct
 //! of [`FaceId`](scx_brep::FaceId)s by role.
 
+mod arc_runs;
 mod assembly;
 mod blend;
 mod block;
