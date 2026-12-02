@@ -1962,6 +1962,22 @@ impl Ctx<'_> {
         let scx_brep::EdgeShape::Curve { curve, interval } = shared.shape() else {
             return Err(crossing);
         };
+        // a straight bounded NURBS `x` is read as its line, which runs on past the domain's
+        // end as the pin extends the edge (row `PT15f`; insert then extends it, `reend`)
+        let straight = match curve {
+            Curve::Nurbs(_) => crate::flat::line_of(curve, *interval, self.res.approx().mm())
+                .and_then(|(a, dir)| {
+                    let b = curve.point(interval.max());
+                    let line = Line::new(a, dir).ok()?;
+                    let span = Extent1d::new(0.0, (b - a).dot(dir))?;
+                    Some((Curve::Line(line), span))
+                }),
+            _ => None,
+        };
+        let (curve, interval) = match &straight {
+            Some((c, i)) => (c, i),
+            None => (curve, interval),
+        };
         // the cuts may meet on `x`'s extension past the corner (a concave end): `x` then
         // runs on to `P` (row `BL14j`), so the search reaches as far again each way, within
         // a turn of a closed curve and a bounded curve's domain

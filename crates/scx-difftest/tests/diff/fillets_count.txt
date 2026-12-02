@@ -90,7 +90,7 @@
 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 built sampled pin=built owed=RibTangentEnd
 20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built truth pin=built -
 219-pattern-of-filleted-pockets#3 built truth pin=built -
-22151-fillet-wing-cusps-tangent-chain-r2#5 unsupported - pin=refused geom_crossing
+22151-fillet-wing-cusps-tangent-chain-r2#5 unsupported - pin=refused blend_mixed_rounds
 22186-free-caps-on-a-through-opening#0 built truth pin=built -
 22186-inside-edge-at-rounded-pocket-opening#0 built truth pin=built -
 22186-inside-round-in-a-hexagonal-socket#0 built truth pin=built -
@@ -287,8 +287,8 @@ report-chamfer-slanted-side-front-upright-corner#17 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#17 unsupported - pin=built geom_crossing
 report-chamfer-wider-than-a-round-the-edge-ends-on#5 unsupported - pin=built BL16: blend_unrolled NotPlane
-report-drafted-peg-front-and-concave-rounds-together-r2#5 unsupported - pin=refused geom_crossing
-report-drafted-peg-front-round-r2#3 unsupported - pin=built geom_crossing
+report-drafted-peg-front-and-concave-rounds-together-r2#5 unsupported - pin=refused blend_mixed_rounds
+report-drafted-peg-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-bar-top-edge-running-tangent-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 unsupported - pin=refused blend_rails_cross
 report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 unsupported - pin=refused blend_rails_cross

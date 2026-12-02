@@ -76,6 +76,7 @@ use scx_surface::{PcurveError, Plane, Sphere, Surface, SurfaceError, pcurve_of};
 pub use swept::SweptRefusal;
 pub(crate) use swept::swept_turn;
 
+use crate::TraceError;
 use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
@@ -566,6 +567,167 @@ pub(crate) fn concave_nxn(plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bo
     ) && corner.others().is_empty()
         && corner.blended().len() >= 3
         && !all_chords(plan, asks, corner.blended())
+}
+
+/// The sine of the pin's fillet tangency, 10 degrees (`edge_refusals::DEFAULT_TANGENCY`),
+/// which its Mixed corner reads ([`mixed_rounds`]).
+const PIN_TANGENCY_SIN: f64 = 0.173_648_177_666_930_35;
+
+/// The two blended edges of `corner` where it is the pin's Mixed corner of rounds (row
+/// `PT15f`; the pin's `blend::blend_corner::mixed::classify_mixed` and its session refusal,
+/// #22151): two blends of opposite convexity, not both chamfers, tangent to each other at
+/// the vertex on a common plane face `T`, and a straight unblended seam, tangent at the
+/// vertex, between their other faces; or, of four edges, the seam on the convex blend's
+/// other face and its line run on past the vertex (also straight and tangent there) on the
+/// concave blend's, with one face between them. The pin refuses that corner before it
+/// builds either round (`MIXED_ROUNDS_NOT_BUILT`). `None` where any test of the shape fails.
+///
+/// Work: topology, one leaving tangent per edge, the seam's (and the edge beyond's) faces
+/// read at the vertex, and a line test of each.
+///
+/// # Errors
+///
+/// A spent budget or a stop while the faces are read.
+pub(crate) fn mixed_rounds(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[EdgeId; 2]>, crate::InsertError> {
+    let v = corner.vertex();
+    let (CornerKind::Mixed, &[a, b]) = (corner.kind(), corner.blended()) else {
+        return Ok(None);
+    };
+    if all_chords(plan, asks, corner.blended()) {
+        return Ok(None);
+    }
+    let (convex, concave) = match (bend_of(plan, a), bend_of(plan, b)) {
+        (Some(Bend::Convex), Some(Bend::Concave)) => (a, b),
+        (Some(Bend::Concave), Some(Bend::Convex)) => (b, a),
+        _ => return Ok(None),
+    };
+    let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
+        let fins: Vec<_> = body.edge(e)?.fins().collect();
+        match fins.as_slice() {
+            [f, g] if f.face != g.face => Some([f.face, g.face]),
+            _ => None,
+        }
+    };
+    let (Some(fx), Some(fc)) = (faces(convex), faces(concave)) else {
+        return Ok(None);
+    };
+    // T: the blends' common face, a plane
+    let Some(t) = fx.iter().copied().find(|f| fc.contains(f)) else {
+        return Ok(None);
+    };
+    if !body
+        .face(t)
+        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    {
+        return Ok(None);
+    }
+    let other = |fs: [FaceId; 2], not: FaceId| match fs {
+        [f, g] if f == not => Some(g),
+        [f, g] if g == not => Some(f),
+        _ => None,
+    };
+    let (Some(f1), Some(f2)) = (other(fx, t), other(fc, t)) else {
+        return Ok(None);
+    };
+    if f1 == f2 {
+        return Ok(None);
+    }
+    // G1 at the vertex: the blended edges leave it along one tangent, in either sense (the
+    // pin's `test_g1_continuity`)
+    let leave = |e: EdgeId| crate::runout::leaving(body, e, v);
+    let parallel = |p: Vec3, q: Vec3| p.cross(q).length() <= PIN_TANGENCY_SIN;
+    let (Some(lx), Some(lc)) = (leave(convex), leave(concave)) else {
+        return Ok(None);
+    };
+    if !parallel(lx, lc) {
+        return Ok(None);
+    }
+    // the seam (and the edge beyond it): which unblended edge is which
+    let ring = match *corner.others() {
+        [seam] => faces(seam)
+            .is_some_and(|fs| fs.contains(&f1) && fs.contains(&f2))
+            .then_some((seam, None)),
+        [x, y] => [(x, y), (y, x)].into_iter().find_map(|(seam, beyond)| {
+            let (sf, bf) = (faces(seam)?, faces(beyond)?);
+            let between = other(sf, f1)?;
+            (between != t && other(bf, f2) == Some(between)).then_some((seam, Some(beyond)))
+        }),
+        _ => None,
+    };
+    let Some((seam, beyond)) = ring else {
+        return Ok(None);
+    };
+    for e in core::iter::once(seam).chain(beyond) {
+        if !straight(body, e, tol) || !tangent_at(body, e, v, budget, stop)? {
+            return Ok(None);
+        }
+    }
+    if let Some(beyond) = beyond {
+        let (Some(down), Some(up)) = (leave(seam), leave(beyond)) else {
+            return Ok(None);
+        };
+        if down.dot(up) >= 0.0 || !parallel(down, up) {
+            return Ok(None);
+        }
+    }
+    Ok(Some([a, b]))
+}
+
+/// Whether edge `e` is a line, or a NURBS curve proved within `tol` of one
+/// ([`crate::flat::line_of`]).
+fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    match edge.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        } => true,
+        EdgeShape::Curve {
+            curve: c @ Curve::Nurbs(_),
+            interval,
+        } => crate::flat::line_of(c, *interval, tol).is_some(),
+        _ => false,
+    }
+}
+
+/// Whether edge `e`'s two faces meet tangentially at its end `v`, to the pin's tangency.
+fn tangent_at(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, crate::InsertError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(false);
+    };
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return Ok(false);
+    };
+    let t = if edge.start().id() == v {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    match crate::chain::read(body, e, t, budget, stop) {
+        Ok(r) => {
+            let [n0, n1] = r.n;
+            Ok(n0.cross(n1).length() <= PIN_TANGENCY_SIN)
+        }
+        Err(TraceError::Exhausted(e)) => Err(e.into()),
+        Err(TraceError::Stopped) => Err(crate::InsertError::Stopped),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Whether every edge at the corner is blended by a chord or a chamfer.
