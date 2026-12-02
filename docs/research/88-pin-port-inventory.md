@@ -5440,3 +5440,21 @@ Builder BL16-cove, branch `bl16-cove` (on main e6c4fc15). Scope: the four cove-e
 - round-slot r0-9: 271.490G -> 271.484G.
 - Refused cases the new code reaches (probe: `end_chain`, `round_cuts`, `past_end_faces` hits per case): 14755 -74k, every-block-cylinder -4k, 1207, the wider-than-a-round pair and 1080 loop-4/r4-4 +0.6k to +9k, and 18823 windows (15), 1080 loop-2, 1080 r4-2 and the two 5835 refusals +23k to +30k (at most 0.0016%). Run-to-run noise is about 1k. Refused cases the new code never reaches move -18k to +2k between the two binaries. Disabling `past_end_faces` on 5835 4-mm recovers only 4k of its +27k, so the rest is not added work on that path. Its source is Open.
 - ALL t_fillets: 5285.575G -> 5308.394G (+0.43%). The four rows that now build add 23.04G. Everything else is -0.22G.
+
+## PI-bodyq as built (12-02)
+
+Task PI-bodyq: the 1,495 `unmapped` rows of area `bodyq` (46k LOC) now have states (rule `PI-bodyq`). Method as PI3: pair modules, read pin doc lines, map by file cluster, then override by name. The pin tree used is the one the ledger lines match (read by line-number and name check: 149 of 150 sampled rows).
+
+**Totals for the whole area (fns / LOC).** ported 265 / 7,314; replaced 1,539 / 36,001; not needed 74 / 1,500; duplicate 36 / 368; partial 42 / 2,758; not ported 89 / 3,279; unmapped 0.
+
+**Shape.** The pin's curve classification, point classification, topology solver and loop/face classifiers are SMLib's intersector machinery. scx has no container for them: stage 4 cuts a section at merged points and decides each span by one sample, stage 5 imprints. So they are `replaced` (the boolean PI3 reading). The Tangency-authored queries (contact, continuity, tight box, hole stacks, prism, flush, tube cope) are `ported` to scx-bodyq.
+
+**Rate and precision.** Basis is JUDGED for nearly every row; about 10 rows are MEASURED (both sides read). Sample of 24 random rows (8 LOC or more), read against the pin doc line and the target: 21 sound, 2 wrong and corrected (`pieces_apart_bound`, `bernstein_range` were replaced; they belong to the near-tangent gap bound, now partial), 1 loose (`poly_cache_without_tree`, a defensive error labelled with PT400). Plan on 85-90% for `replaced`. Nothing was run.
+
+**New PT rows** (IDs PT400, PT401; grepped unused), ranked by size:
+1. PT400 (2,182 LOC, 55 fns): NURBS and procedural faces in body queries.
+2. PT61, existing: 34 further partial fns, 2,236 LOC, near-tangent run-along decisions of curve classification.
+3. PT47, existing: 28 fns, 834 LOC, the sides of a NURBS parameter box for sheet extension (`surface/side.rs`).
+4. PT401 (263 LOC, 6 fns): rounded-offset tube fold refusal.
+
+**Open.** `heal/face_props.rs` (1,528 LOC) is `replaced` by typed repair items; whether healing no-area loops and mislabelled loops matters is unchecked. The pin-ledger check passes except one older row outside this area (`blend::fillet_corner::p1::face_by_two_edgeuses` names `scx_blend::geom::shared_edge`, which lives in `corner.rs`). Area `curve` was not reached.
