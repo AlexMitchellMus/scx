@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
-use scx_curve::{Curve, Curve2, CurveError, Inversion, Line2};
+use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
@@ -19,7 +19,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
@@ -1774,10 +1774,12 @@ fn seam_halves(cell: Extent2d, axis: ParamAxis, l: f64, domain: Extent2d) -> Opt
     Some([near, past])
 }
 
+/// A seed blend's rail before it is traced: the seed at every spine parameter, so the
+/// blend's class ([`Blend::exact`], read at the spine's middle) reads the seed's point
+/// (row `PF35`: a line through the seed read a point the spine's middle parameter off it,
+/// and a ring's outer rim took its inner rim's round).
 fn placeholder(seed: Point2) -> Result<Curve2, TraceError> {
-    Line2::new(seed, Vec2::new(1.0, 0.0))
-        .map(Curve2::Line)
-        .map_err(|_| TraceError::Stopped)
+    closed::constant2(seed).ok_or(TraceError::Stopped)
 }
 
 impl Tracer<'_> {
