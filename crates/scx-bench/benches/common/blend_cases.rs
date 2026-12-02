@@ -1340,12 +1340,12 @@ pub fn perr(e: impl core::fmt::Debug) -> String {
     dbg_name(&e)
 }
 
-fn pin_v2(q: Pt2) -> solidcore_record::Vec2 {
-    solidcore_record::Vec2::new(q[0], q[1])
+fn pin_v2(q: Pt2) -> cad_values::Vec2 {
+    cad_values::Vec2::new(q[0], q[1])
 }
 
-fn pin_pc(p: &Pc) -> solidcore_record::Seg2 {
-    use solidcore_record::Seg2;
+fn pin_pc(p: &Pc) -> cad_values::Seg2 {
+    use cad_values::Seg2;
     match *p {
         Pc::Line(a, b) => Seg2::Line {
             a: pin_v2(a),
@@ -1420,20 +1420,16 @@ pub fn pin_solid(s: &Solid) -> Result<ops::Body, String> {
             holes,
             height,
         } => {
-            let loops = |v: &[Pc]| solidcore_record::Loop2 {
+            let loops = |v: &[Pc]| cad_values::Loop2 {
                 segs: v.iter().map(pin_pc).collect(),
             };
-            let region = solidcore_record::Region2 {
+            let region = cad_values::Region2 {
                 outer: loops(outer),
                 holes: holes.iter().map(|h| loops(h)).collect(),
             };
-            let b = ops::prism::extrude_planar_regions(
-                &solidcore_record::Plane::XY,
-                &[region],
-                0.0,
-                *height,
-            )
-            .map_err(perr)?;
+            let b =
+                ops::prism::extrude_planar_regions(&cad_values::Plane::XY, &[region], 0.0, *height)
+                    .map_err(perr)?;
             if is_world(frame) && frame.origin == [0.0; 3] {
                 Ok(b)
             } else {

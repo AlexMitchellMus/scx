@@ -442,32 +442,32 @@ fn pin_fold(
 }
 
 #[cfg(scx_pin_recorder)]
-fn v2(x: f64, y: f64) -> solidcore_record::Vec2 {
-    solidcore_record::Vec2::new(x, y)
+fn v2(x: f64, y: f64) -> cad_values::Vec2 {
+    cad_values::Vec2::new(x, y)
 }
 
 #[cfg(scx_pin_recorder)]
-fn pin_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> solidcore_record::Region2 {
-    solidcore_record::Region2 {
-        outer: solidcore_record::Loop2::polygon(&[v2(x0, y0), v2(x1, y0), v2(x1, y1), v2(x0, y1)]),
+fn pin_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> cad_values::Region2 {
+    cad_values::Region2 {
+        outer: cad_values::Loop2::polygon(&[v2(x0, y0), v2(x1, y0), v2(x1, y1), v2(x0, y1)]),
         holes: vec![],
     }
 }
 
 #[cfg(scx_pin_recorder)]
-fn pin_disc(c: [f64; 2], r: f64) -> solidcore_record::Region2 {
-    solidcore_record::Region2 {
-        outer: solidcore_record::Loop2::circle(v2(c[0], c[1]), r),
+fn pin_disc(c: [f64; 2], r: f64) -> cad_values::Region2 {
+    cad_values::Region2 {
+        outer: cad_values::Loop2::circle(v2(c[0], c[1]), r),
         holes: vec![],
     }
 }
 
 #[cfg(scx_pin_recorder)]
-fn pin_annulus(c: [f64; 2], outer: f64, inner: f64) -> solidcore_record::Region2 {
-    solidcore_record::Region2 {
-        outer: solidcore_record::Loop2::circle(v2(c[0], c[1]), outer),
-        holes: vec![solidcore_record::Loop2 {
-            segs: vec![solidcore_record::Seg2::Arc {
+fn pin_annulus(c: [f64; 2], outer: f64, inner: f64) -> cad_values::Region2 {
+    cad_values::Region2 {
+        outer: cad_values::Loop2::circle(v2(c[0], c[1]), outer),
+        holes: vec![cad_values::Loop2 {
+            segs: vec![cad_values::Seg2::Arc {
                 center: v2(c[0], c[1]),
                 radius: inner,
                 start: 0.0,
@@ -1212,17 +1212,13 @@ fn planar_run(name: &str, a: &Brep, b: &Brep, op: BooleanOp) -> Run7 {
 }
 
 #[cfg(scx_pin_recorder)]
-fn pin_planar(
-    a: solidcore_record::Region2,
-    b: solidcore_record::Region2,
-    op: ops::BooleanOp,
-) -> Got {
+fn pin_planar(a: cad_values::Region2, b: cad_values::Region2, op: ops::BooleanOp) -> Got {
     fixes();
-    let sheet = |r: solidcore_record::Region2| {
+    let sheet = |r: cad_values::Region2| {
         let loops: Vec<ops::sweep::Curve> = r
             .loops()
             .flat_map(|l| l.segs.iter())
-            .map(|g| ops::sweep::Curve::from_seg2(g, &solidcore_record::Plane::XY).unwrap())
+            .map(|g| ops::sweep::Curve::from_seg2(g, &cad_values::Plane::XY).unwrap())
             .collect();
         ops::sweep::planar_faces(&loops)
     };
@@ -1361,7 +1357,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
             pin: Ok(pin_call!({
                 pin_body(
                     ops::prism::extrude_planar_regions(
-                        &solidcore_record::Plane::XY,
+                        &cad_values::Plane::XY,
                         &[pin_rect(0.0, 0.0, 2.0, 1.0), pin_disc([4.0, 0.0], 0.5)],
                         0.0,
                         3.0,
@@ -1395,7 +1391,7 @@ fn cases_prism_sheet() -> Vec<Case7> {
             pin: Ok(pin_call!({
                 pin_body(
                     ops::prism::extrude_planar_regions(
-                        &solidcore_record::Plane::XY,
+                        &cad_values::Plane::XY,
                         &[pin_annulus([0.0, 0.0], 2.0, 1.0)],
                         0.0,
                         1.0,

@@ -539,6 +539,7 @@ dependencies = [
 name = "scx-bench"
 version = "0.1.0"
 dependencies = [
+ "cad-values",
  "criterion",
  "gungraun",
  "scx-algo",

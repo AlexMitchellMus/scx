@@ -644,8 +644,8 @@ mod pin_side {
             .expect("fixes");
     }
 
-    fn v2(x: f64, y: f64) -> solidcore_record::Vec2 {
-        solidcore_record::Vec2::new(x, y)
+    fn v2(x: f64, y: f64) -> cad_values::Vec2 {
+        cad_values::Vec2::new(x, y)
     }
 
     fn build_pin(s: &Src) -> Result<ops::Body, String> {
@@ -668,11 +668,11 @@ mod pin_side {
             }
             Src::Prism { pts, h } => {
                 let pts: Vec<_> = pts.iter().map(|p| v2(p[0], p[1])).collect();
-                let region = solidcore_record::Region2 {
-                    outer: solidcore_record::Loop2::polygon(&pts),
+                let region = cad_values::Region2 {
+                    outer: cad_values::Loop2::polygon(&pts),
                     holes: vec![],
                 };
-                ops::prism::extrude_planar_regions(&solidcore_record::Plane::XY, &[region], 0.0, *h)
+                ops::prism::extrude_planar_regions(&cad_values::Plane::XY, &[region], 0.0, *h)
                     .map_err(e)?
             }
             Src::Blend {

@@ -378,6 +378,7 @@ dependencies = [
 name = "scx-pin-record"
 version = "0.1.0"
 dependencies = [
+ "cad-values",
  "flate2",
  "scx-algo",
  "scx-blend",

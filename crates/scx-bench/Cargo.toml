@@ -42,6 +42,9 @@ scx-tess = { path = "../scx-tess" }
 # (`examples/step7_work.rs`): its unions (`union_copies`), `union_all` and loft pairing.
 solidcore-ops = { path = "../../../sc-wt/scx-pin-5e7018e9bd/solidcore/crates/solidcore-ops" }
 solidcore-record = { path = "../../../sc-wt/scx-pin-5e7018e9bd/solidcore/crates/solidcore-record" }
+# The pin's kernel-neutral values (vectors, sketch planes, profiles), which its record
+# types re-export since #25237.
+cad-values = { path = "../../../sc-wt/scx-pin-5e7018e9bd/solidcore/crates/cad-values" }
 # The STEP corpus runner (`examples/corpus`, research 74 CO1): the importer and writer, the
 # checks and the mass integrals it scores with, the pin's reader for the smoke column, and
 # the SHA-256 of each cached file (a [bench-external] crate).

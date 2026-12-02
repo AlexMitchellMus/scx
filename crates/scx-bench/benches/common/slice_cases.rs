@@ -635,8 +635,8 @@ fn draw_case(r: &Recipe, sb: &Brep, mut pb: PinBrep) -> Option<Case> {
         .ok()?
         .0;
     let pin = |b: &solidcore_record::brep::Brep| {
+        use cad_values::Vec3 as RV;
         use solidcore_ops::hlr;
-        use solidcore_record::Vec3 as RV;
         let d = DRAW_DIRECTION;
         let opts = hlr::Options::default();
         let Ok(view) = hlr::View::new(

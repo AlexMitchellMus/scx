@@ -23,6 +23,9 @@ solidcore = { path = "../../../sc-wt/scx-pin-5e7018e9bd/solidcore/crates/solidco
 # The pin's Part 21 reader, units, Part 42 reader and product structure, for scx-p21's
 # comparison (`t_p21`). Here only: no library depends on it.
 solidcore-record = { path = "../../../sc-wt/scx-pin-5e7018e9bd/solidcore/crates/solidcore-record" }
+# The pin's kernel-neutral values (vectors, sketch planes, profiles), which its record
+# types re-export since #25237.
+cad-values = { path = "../../../sc-wt/scx-pin-5e7018e9bd/solidcore/crates/cad-values" }
 scx-p21 = { path = "../scx-p21" }
 # The truth references (layers.txt [testkit]), for the exact checks of the pin defects and
 # the seeded curves of `t_nurbs`; `relations` for the fillets corpus's transformed variants

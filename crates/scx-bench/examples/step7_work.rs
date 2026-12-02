@@ -401,21 +401,21 @@ fn table_q5() {
             let _ = run();
         });
         // the pin
-        let seg2 = |p: &[[f64; 2]]| -> Vec<solidcore_record::Seg2> {
+        let seg2 = |p: &[[f64; 2]]| -> Vec<cad_values::Seg2> {
             (0..p.len())
                 .map(|i| {
                     let (a, b) = (p[i], p[(i + 1) % p.len()]);
-                    solidcore_record::Seg2::Line {
-                        a: solidcore_record::Vec2::new(a[0], a[1]),
-                        b: solidcore_record::Vec2::new(b[0], b[1]),
+                    cad_values::Seg2::Line {
+                        a: cad_values::Vec2::new(a[0], a[1]),
+                        b: cad_values::Vec2::new(b[0], b[1]),
                     }
                 })
                 .collect()
         };
         let sections = |z: f64, p: &[[f64; 2]]| ops::sweep::LoftSection {
-            plane: solidcore_record::Plane {
-                origin: solidcore_record::Vec3::new(0.0, 0.0, z),
-                ..solidcore_record::Plane::XY
+            plane: cad_values::Plane {
+                origin: cad_values::Vec3::new(0.0, 0.0, z),
+                ..cad_values::Plane::XY
             },
             segs: seg2(p),
         };
