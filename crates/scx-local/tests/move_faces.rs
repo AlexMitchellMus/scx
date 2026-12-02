@@ -858,3 +858,25 @@ fn a_hole_across_a_cone_seam_widened_builds() {
     let crossed = with_cx(|cx| scx_check::faces_cross(&done.body, cx)).unwrap();
     assert!(crossed.list.is_empty(), "{:?}", crossed.list);
 }
+
+/// A face turned about a point the user picks, then slid: the pin's Transform Face (#22400) is
+/// a turn about a picked point followed by a move, one support at a time, its neighbours met on
+/// their own supports. In scx that is `move_faces` twice, and each step holds its closed form:
+/// the east side of the box turned `a` about the line along `y` through its own centre
+/// `(10, 5, 5)` keeps the volume (the plane `x = 10 + (z - 5) tan a` takes as much as it gives),
+/// and sliding it `d` along `x` then adds `d` times the section.
+#[test]
+fn a_face_turned_about_a_picked_point_then_slid_keeps_its_closed_forms() {
+    let m = cube();
+    for a in [5.0_f64, -12.0] {
+        let turn = Motion::Rotate {
+            point: Point3::new(10.0, 5.0, 5.0),
+            axis: unit(0.0, 1.0, 0.0),
+            angle: a * DEG,
+        };
+        let turned = moved(&m.body, &[east(&m)], turn, 1000.0);
+        // The face keeps its place in the record, so the second step names it again.
+        let slid = moved(&turned.body, &[east(&m)], t(2.0, 0.0, 0.0), 1200.0);
+        assert_eq!(class(&slid.body), Class::Solid);
+    }
+}

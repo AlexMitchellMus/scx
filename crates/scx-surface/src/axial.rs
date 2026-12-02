@@ -9,6 +9,9 @@
 //! on the face ([`axial_section`]); [`holds_axis`] says whether the plane holds the axis
 //! where the face is.
 //!
+//! A plane is revolved about any axis along its normal, so a cutting plane through such an axis
+//! meets it in one line; [`common_axis`] finds the axis a set of faces share (#23751).
+//!
 //! The cutting plane is a [`Plane`] (its normal is a unit by construction), the face's box an
 //! [`Extent3d`] (finite by construction), the tolerance a [`Resolution`] (above zero and
 //! finite by construction), so none of the pin's "false or `None` for a number that is not
@@ -16,7 +19,8 @@
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
-//! | `Revolved` (cylinder, cone, sphere, torus as bare numbers) | a [`Surface`] of those kinds; a plane, a NURBS surface or a procedural surface is [`AxialError::NotRevolved`] (a procedural revolution's meridian sections are not built yet) |
+//! | `Revolved::Plane` and `common_axis` (#23751, for #18500) | a [`Surface::Plane`] is revolved about any axis along its normal: [`axial_section`] gives its one line, and [`common_axis`] finds the axis a set of surfaces share |
+//! | `Revolved` (cylinder, cone, sphere, torus as bare numbers) | a [`Surface`] of those kinds; a NURBS surface or a procedural surface is [`AxialError::NotRevolved`] (a procedural revolution's meridian sections are not built yet) |
 //! | `holds_axis -> bool` (false for a number not finite, a normal of no length, a missing section) | [`holds_axis`]: `Result<`[`Holds`]`, `[`AxialError`]`>`, [`Holds::Off`] carrying how far off the axis stands |
 //! | `axial_section -> Result<Option<Vec<_>>, E>`: `None` when the plane does not hold the axis or a number is unusable | `Result<Vec<`[`AxialPiece`]`>, `[`AxialError`]`<E>>`: [`AxialError::AxisOff`], [`AxialError::AxisAcross`], [`AxialError::NotRevolved`]; `Ok(vec![])` still means the plane misses the face |
 //! | a cut is put on its nearest meridian, whatever its distance | a cut farther than the section tolerance from its meridian is [`AxialError::CutOffSection`], the distance certified by [`vertex_curve_gap`] (74 §17); never assigned blindly |
@@ -212,6 +216,21 @@ enum Meridian {
 }
 
 impl Meridian {
+    /// Whether every number of the meridian is finite (one computed from coordinates near the
+    /// largest float can overflow).
+    fn is_finite(&self) -> bool {
+        let finite = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+        match *self {
+            Self::Line { base, dir, .. } => base.is_finite() && finite(dir),
+            Self::Circle {
+                centre,
+                radius,
+                e1,
+                e2,
+            } => centre.is_finite() && radius.is_finite() && finite(e1) && finite(e2),
+        }
+    }
+
     /// The parameter of the nearest point to `p` on the meridian (a line's clamped at its
     /// start if it has one).
     fn foot(&self, p: Point3) -> (f64, f64) {
@@ -284,6 +303,12 @@ impl Meridian {
 
 /// A surface of revolution's axis and sizes, read off the kind.
 enum Revolved {
+    /// A plane: revolved about any axis along its normal, so a plane through such an axis meets
+    /// it in one line.
+    Plane {
+        point: Point3,
+        normal: UnitVec3,
+    },
     Cylinder {
         o: Point3,
         axis: UnitVec3,
@@ -347,9 +372,25 @@ fn revolved(surface: &Surface) -> Result<Revolved, AxialError> {
                 minor: k.minor().mm(),
             }
         }
-        Surface::Plane(_) | Surface::Nurbs(_) | Surface::Procedural(_) => {
+        Surface::Plane(k) => Revolved::Plane {
+            point: k.frame().origin(),
+            normal: k.frame().z(),
+        },
+        Surface::Nurbs(_) | Surface::Procedural(_) => {
             return Err(AxialError::NotRevolved);
         }
+    })
+}
+
+/// The eight corners of a box.
+fn box_corners(over: &Extent3d) -> [Point3; 8] {
+    core::array::from_fn(|i| {
+        let pick = |bit: usize, l: f64, h: f64| if i & bit == 0 { l } else { h };
+        Point3::new(
+            pick(1, over.x_min(), over.x_max()),
+            pick(2, over.y_min(), over.y_max()),
+            pick(4, over.z_min(), over.z_max()),
+        )
     })
 }
 
@@ -427,6 +468,34 @@ fn meridians(
                 from_base: true,
             })
         }
+        Revolved::Plane { point, normal } => {
+            // The plane's normal lies in the cutting plane: it leans across it by no more than
+            // `tol` over the box's reach from the cutting plane's origin.
+            let reach = box_corners(over)
+                .iter()
+                .map(|c| c.distance(f.origin()))
+                .fold(0.0, f64::max);
+            let lean = normal.dot(*n).abs() * reach;
+            if lean > tol {
+                return Err(AxialError::AxisOff {
+                    by: Length::from_mm(lean),
+                });
+            }
+            let dir = n
+                .cross(*normal)
+                .normalized()
+                .ok_or(AxialError::AxisAcross)?;
+            // `point` taken into the cutting plane, then along it to the plane.
+            let q = into_plane(point);
+            let e = (*normal - *n * normal.dot(*n))
+                .normalized()
+                .ok_or(AxialError::AxisAcross)?;
+            vec![Meridian::Line {
+                base: q + *e * ((point - q).dot(*normal) / e.dot(*normal)),
+                dir: *dir,
+                from_base: false,
+            }]
+        }
         Revolved::Sphere { centre, radius } => {
             let by = height(plane, centre).abs();
             if by > tol {
@@ -477,6 +546,86 @@ pub fn holds_axis(
         Err(AxialError::AxisAcross) => Ok(Holds::Across),
         Err(e) => Err(e),
     }
+}
+
+/// The axis a set of surfaces share, as [`common_axis`] finds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum CommonAxis {
+    /// Every surface is revolved about the line through `origin` along `axis`; `by` is the
+    /// surface (an index into the list given) whose axis it is.
+    About {
+        /// A point on the axis.
+        origin: Point3,
+        /// The unit axis.
+        axis: UnitVec3,
+        /// The surface that gave it.
+        by: usize,
+    },
+    /// No surface gives an axis: only planes and spheres.
+    Undetermined,
+    /// Surface `surface` (an index into the list given) is not revolved about the first axis
+    /// tried, and no other surface's axis holds every surface.
+    NotAbout {
+        /// The surface.
+        surface: usize,
+    },
+}
+
+/// The axis every surface of `surfaces` (each with a box around its face) is revolved about
+/// within `tol` (the pin's `common_axis`, #23751): each cylinder's, cone's and torus's axis is
+/// tried in turn, and the first that two planes through it, square to each other, both hold for
+/// every surface within `tol / sqrt 2` ([`holds_axis`]: each surface's axis, a sphere's centre,
+/// a plane's normal) is the answer, so every surface's axis lies within `tol` of it over its
+/// box.
+///
+/// # Errors
+///
+/// [`AxialError::NotRevolved`] for a NURBS or procedural surface in the list.
+pub fn common_axis(
+    surfaces: &[(&Surface, Extent3d)],
+    tol: Resolution,
+) -> Result<CommonAxis, AxialError> {
+    let Some(part) = Resolution::new(Length::from_mm(
+        tol.zone().mm() * core::f64::consts::FRAC_1_SQRT_2,
+    )) else {
+        return Err(AxialError::Defect {
+            reason: "the tolerance has no part",
+        });
+    };
+    let mut first = None;
+    for (by, (surface, _)) in surfaces.iter().enumerate() {
+        let (origin, axis) = match revolved(surface)? {
+            Revolved::Cylinder { o, axis, .. } | Revolved::Torus { o, axis, .. } => (o, axis),
+            Revolved::Cone { apex, into, .. } => (apex, into),
+            Revolved::Sphere { .. } | Revolved::Plane { .. } => continue,
+        };
+        let Ok([axis, n1, n2]) = axis.as_vec().make_unit_ortho_vectors(None) else {
+            continue;
+        };
+        let (Ok(f1), Ok(f2)) = (
+            Frame::from_axes(origin, *n2, *n1),
+            Frame::from_axes(origin, *n1, *n2),
+        ) else {
+            continue;
+        };
+        let (p1, p2) = (Plane::new(f1), Plane::new(f2));
+        let mut off = None;
+        for (i, (s, extent)) in surfaces.iter().enumerate() {
+            let holds = |p: &Plane| matches!(holds_axis(s, p, extent, part), Ok(Holds::Yes));
+            if !(holds(&p1) && holds(&p2)) {
+                off = Some(i);
+                break;
+            }
+        }
+        match off {
+            None => return Ok(CommonAxis::About { origin, axis, by }),
+            Some(surface) => {
+                first.get_or_insert(CommonAxis::NotAbout { surface });
+            }
+        }
+    }
+    Ok(first.unwrap_or(CommonAxis::Undetermined))
 }
 
 /// The pieces of one meridian between `cuts` (parameters, sorted), each with whether it lies
@@ -572,6 +721,13 @@ pub fn axial_section<E>(
     mut on_face: impl FnMut(Point3) -> Result<bool, E>,
 ) -> Result<Vec<AxialPiece>, AxialError<E>> {
     let lines = meridians(surface, plane, over, tol).map_err(AxialError::lift)?;
+    // A meridian whose numbers overflowed gives no section ([`holds_axis`] keeps its verdict,
+    // which is the axis test alone: the pin's review of #23751).
+    if !lines.iter().all(Meridian::is_finite) {
+        return Err(AxialError::Defect {
+            reason: "a meridian's numbers are not finite",
+        });
+    }
     let (tol_len, allowance) = (tol.zone().mm(), tol.xsect().mm());
     // Each cut on the meridian it lies on (the nearest: every point of the boundary is on
     // the surface, so where it crosses the plane is on a meridian), and certified to lie

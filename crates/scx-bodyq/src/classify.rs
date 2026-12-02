@@ -80,7 +80,7 @@ pub(crate) fn classify_with(
     let len = body_box.max_distance_to_point(p) * 1.0625 + 1.0;
     for &d in rays {
         if let Cast::Clean(r) = cast(body, p, d, len, budget, stop)? {
-            return Ok(PointClass::In(r));
+            return Ok(PointClass::In(r.unwrap_or_else(|| body.outside().id())));
         }
     }
     nearest_region(body, &body_box, p, budget, stop).map(PointClass::In)
@@ -99,7 +99,7 @@ pub(crate) fn each_ray(
     RAYS.iter()
         .map(|&d| {
             cast(body, p, d, len, budget, stop).map(|c| match c {
-                Cast::Clean(r) => Some(r),
+                Cast::Clean(r) => Some(r.unwrap_or_else(|| body.outside().id())),
                 Cast::Unclean => None,
             })
         })

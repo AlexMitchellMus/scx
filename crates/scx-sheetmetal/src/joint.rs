@@ -194,6 +194,17 @@ pub enum Lap {
         /// The gap between the two panels' metal: 0 or more.
         gap: Length,
     },
+    /// One panel covers the other's thickness, with `gap` between their facing surfaces: a
+    /// lapped corner (the pin's `Lap::Overlap`, #18650). `None` as the amount covers the whole
+    /// thickness, and so follows the sheet's.
+    Overlap {
+        /// Whether the joint's `a` panel is the one that covers.
+        covering_a: bool,
+        /// How much of the other panel's thickness is covered, or all of it.
+        amount: Option<Length>,
+        /// The gap between the two panels' facing surfaces.
+        gap: Length,
+    },
     /// Each panel cut back the given distance from the edge, `(a, b)`, whatever the turn.
     Cut(Length, Length),
 }
@@ -208,7 +219,10 @@ impl Lap {
     /// where the sheet turns `turn` across it (radians, toward the material where above 0) and
     /// is `thickness` thick.
     ///
-    /// A [`Lap::Cut`] is its own. A [`Lap::Miter`] keeps each panel's metal `gap / 2` off the
+    /// A [`Lap::Cut`] is its own. A [`Lap::Overlap`]'s cut below 0 runs its panel on past the
+    /// edge; it has one only where the sheet turns more than 0 and less than a half turn, which
+    /// [`Sheet::new`](crate::Sheet::new) checks before any cut is read (see [`Lap::cuts`]'s
+    /// overlap arm for the geometry). A [`Lap::Miter`] keeps each panel's metal `gap / 2` off the
     /// plane halfway between the panels: in the `a` panel's frame at the edge (`y` toward its
     /// material, `z` on toward `b`) that plane's normal toward `a` is `m = -σ (0, sin(t/2),
     /// cos(t/2))`, `σ` the sign of `cos(t/2)`. Into `a` is `-z` and into `b`, turned by `t`, is
@@ -221,6 +235,44 @@ impl Lap {
     pub fn cuts(&self, turn: f64, thickness: Length) -> (Length, Length) {
         match *self {
             Self::Cut(a, b) => (a, b),
+            Self::Overlap {
+                covering_a,
+                amount,
+                gap,
+            } => {
+                // In the `a` panel's frame at the edge, the covering panel is cut back to
+                // where the covered one's chosen `amount` of thickness begins, the covered
+                // one to the covering one's face plus `gap` (a quarter-circle of reach where
+                // the gap is wider than what the covered panel leans over).
+                let thickness = thickness.mm();
+                let gap = gap.mm();
+                let (sin, cos) = fmath::sin_cos(turn);
+                let face = if turn > 0.0 { thickness } else { 0.0 };
+                let slope = (turn.signum() * thickness * cos).min(0.0);
+                let amount = amount.map_or(thickness, Length::mm);
+                let across = sin.abs();
+                let covering = (face - slope - amount) / across;
+                let covered = if cos > LAP_ALONG_TOL && across > LAP_ALONG_TOL {
+                    let beyond = (thickness * cos - amount).max(0.0);
+                    let offset = beyond.min(gap * across);
+                    let inward = (beyond - offset) / cos;
+                    let depth = if turn > 0.0 {
+                        thickness - inward
+                    } else {
+                        inward
+                    };
+                    let reach = gap * (1.0 - fmath::powi(offset / gap, 2)).max(0.0).sqrt();
+                    -covering * cos + depth * sin + reach
+                } else {
+                    (face - slope + gap) / across
+                };
+                let (covering, covered) = (Length::from_mm(covering), Length::from_mm(covered));
+                if covering_a {
+                    (covering, covered)
+                } else {
+                    (covered, covering)
+                }
+            }
             Self::Miter { gap } => {
                 let (sin, cos) = fmath::sin_cos(turn / 2.0);
                 let sigma = if cos < 0.0 { -1.0 } else { 1.0 };
