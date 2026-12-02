@@ -899,7 +899,8 @@ fn coefs_valid(c: &[Vec<Hom<f64>>; 4]) -> bool {
 /// What one span's certificate came to.
 enum Cert {
     Within(f64),
-    Over,
+    /// Over the allowance: the bound where one was reached (else infinite).
+    Over(f64),
     Failed(Undecided),
 }
 
@@ -940,11 +941,11 @@ fn certify(
     };
     let stored = coefs(a, b);
     if !coefs_valid(&stored) {
-        return Cert::Over;
+        return Cert::Over(f64::INFINITY);
     }
     let mid = 0.5 * (a.t + b.t);
     let Ok(sm) = station::solve(blend, mid) else {
-        return Cert::Over;
+        return Cert::Over(f64::INFINITY);
     };
     let x = station_x(&sm);
     let ts = Ivl::new(a.t, b.t);
@@ -952,17 +953,17 @@ fn certify(
         return if crosses(blend, a, b, x) {
             Cert::Failed(Undecided::Break)
         } else {
-            Cert::Over
+            Cert::Over(f64::INFINITY)
         };
     };
     let Some(sol) = station_solved(blend, ts, x, &ov) else {
-        return Cert::Over;
+        return Cert::Over(f64::INFINITY);
     };
     let o = sm.centre() - Point3::ORIGIN;
     let exact = match exact_controls(blend, layout, &sol, o, memo) {
         Ok(c) => c,
         Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
-        Err(smooth::Fail::Over) => return Cert::Over,
+        Err(smooth::Fail::Over) => return Cert::Over(f64::INFINITY),
     };
     let h = Ivl::from(b.t) - Ivl::from(a.t);
     let h3 = h / Ivl::from(3.0);
@@ -1000,7 +1001,7 @@ fn certify(
     for (j, q) in exact.iter().enumerate() {
         let [x, y, z, w] = q.map(|s| s.at(0));
         if !(w.lo > 0.0) {
-            return Cert::Over;
+            return Cert::Over(f64::INFINITY);
         }
         reach = reach.hull(mag3([x / w, y / w, z / w]));
         let [x4, y4, z4, w4] = q.map(|s| s.at(4));
@@ -1014,7 +1015,7 @@ fn certify(
         let hermite = [sa(pa), sa(add(pa, pda, h3)), sb(add(pb, pdb, -h3)), sb(pb)];
         for (s, e) in stored.iter().zip(hermite) {
             let Some(&n) = s.get(j) else {
-                return Cert::Over;
+                return Cert::Over(f64::INFINITY);
             };
             let n = shift_from(n.map(Ivl::from), world);
             least = least.min(n[3].lo);
@@ -1026,16 +1027,16 @@ fn certify(
         }
     }
     if !(least > 0.0) {
-        return Cert::Over;
+        return Cert::Over(f64::INFINITY);
     }
     let bound = ((Ivl::from(dx.hi) + Ivl::from(reach.hi) * Ivl::from(dw.hi)) / Ivl::from(least)).hi;
     if !bound.is_finite() {
-        return Cert::Over;
+        return Cert::Over(f64::INFINITY);
     }
     if bound <= allow {
         Cert::Within(bound)
     } else {
-        Cert::Over
+        Cert::Over(bound)
     }
 }
 
@@ -1759,7 +1760,7 @@ fn decide(
         };
         let proof = match cert {
             Cert::Within(bound) => SpanProof::Certified { bound },
-            Cert::Over => if p.depth < MAX_DEPTH {
+            Cert::Over(bound) => if p.depth < MAX_DEPTH {
                 None
             } else {
                 let s = sampled(blend, layout, &p.lo, &p.hi, memo);
@@ -1770,17 +1771,24 @@ fn decide(
             }
             .map_or_else(
                 || {
-                    bisect(
-                        blend,
-                        layout,
-                        p.lo.clone(),
-                        p.hi.clone(),
-                        p.depth,
-                        &mut stack,
-                        memo,
-                        how,
-                    )
-                    .err()
+                    let parts = parts_for(bound / allow, p.depth);
+                    (parts > 2
+                        && divide(blend, layout, &p.lo, &p.hi, parts, p.depth, &mut stack, memo)
+                            .is_some())
+                    .then_some(None)
+                    .or_else(|| {
+                        bisect(
+                            blend,
+                            layout,
+                            p.lo.clone(),
+                            p.hi.clone(),
+                            p.depth,
+                            &mut stack,
+                            memo,
+                            how,
+                        )
+                        .err()
+                    })
                 },
                 |pr| Some(Some(pr)),
             )
@@ -1816,6 +1824,74 @@ fn decide(
         done.push((p.lo, p.hi, proof));
     }
     Ok((done, recertified))
+}
+
+/// The exponent the certified bound is taken to fall by with the span's length, in
+/// [`parts_for`]: the Hermite remainder alone falls as its fourth power, and the span's
+/// enclosure of the fourth coefficient narrows with it too (by 7 to 8 halvings' worth on
+/// the slow Gⁿ nets measured, row BL7n-cost), so a span is cut into the parts that bound
+/// would ask for at this rate. Too few parts are cut again; too many leave spans finer
+/// than the certificate needed.
+const SPLIT_RATE: i32 = 8;
+
+/// The most parts one over span is cut into at once.
+const SPLIT_MOST: usize = 16;
+
+/// The parts a span over its allowance by `ratio` (its bound over the allowance) is cut
+/// into at once, at depth `depth`: the least `n` with `n^SPLIT_RATE` at least `ratio`, at
+/// least 2, at most [`SPLIT_MOST`] and no more than the depth left takes (each part
+/// counts the halvings it stands for). An infinite or NaN ratio (no bound reached) halves.
+fn parts_for(ratio: f64, depth: usize) -> usize {
+    if !ratio.is_finite() || !(ratio > 1.0) {
+        return 2;
+    }
+    let left = MAX_DEPTH.saturating_sub(depth).min(usize::BITS as usize - 1);
+    let most = SPLIT_MOST.min(1 << left).max(2);
+    (2..most)
+        .find(|&n| scx_num::fmath::powi(n as f64, SPLIT_RATE) >= ratio)
+        .unwrap_or(most)
+}
+
+/// `lo..hi` cut into `parts` equal parts pushed, the lowest on top, each at the depth of
+/// the halvings it stands for; `None` (nothing pushed) where an inner station is not
+/// reached, for the caller to halve instead.
+#[allow(clippy::too_many_arguments)]
+fn divide(
+    blend: &Blend,
+    layout: Layout,
+    lo: &Knot,
+    hi: &Knot,
+    parts: usize,
+    depth: usize,
+    stack: &mut Vec<Piece>,
+    memo: &mut SectionMemo,
+) -> Option<()> {
+    let n = parts as f64;
+    let mut inner = Vec::with_capacity(parts - 1);
+    for i in 1..parts {
+        let f = i as f64 / n;
+        let t = lo.t + (hi.t - lo.t) * f;
+        if !(t > lo.t && t < hi.t) || inner.last().is_some_and(|k: &Knot| !(t > k.t)) {
+            return None;
+        }
+        inner.push(knot(blend, layout, t, memo, How::Certified).ok()?);
+    }
+    let deeper = depth + (parts - 1).bit_width() as usize;
+    let mut ends = Vec::with_capacity(parts + 1);
+    ends.push(lo.clone());
+    ends.extend(inner);
+    ends.push(hi.clone());
+    for w in ends.windows(2).rev() {
+        if let [a, b] = w {
+            stack.push(Piece {
+                lo: a.clone(),
+                hi: b.clone(),
+                kept: None,
+                depth: deeper,
+            });
+        }
+    }
+    Some(())
 }
 
 /// The halves of `lo..hi` pushed, the lower on top; where the middle has no station, the
