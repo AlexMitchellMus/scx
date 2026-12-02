@@ -22,6 +22,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
+use crate::patch::{Jet, Jet1, Patch};
 use crate::surface::Surface;
 use crate::{Procedural, cone, sphere, torus};
 
@@ -177,7 +178,72 @@ impl Surface {
             Self::Procedural(p) => nurbs_normal(p.exact_net()?, uv),
         }
     }
+
+    /// The point and partials to order 2 over every `(u, v)` in `uv`, certified: the hull
+    /// of [`Patch::jet`] over the parts of the box cut at an analytic kind's arc breaks and
+    /// a NURBS surface's knot lines, each part on its own piece's formula. Across a knot
+    /// line where the surface is only continuous it holds both sides' partials (a
+    /// mean-value form over the box still holds, [`Jet::hull`]).
+    ///
+    /// `None` when a part cannot be enclosed (as [`Patch::jet`]), and for a procedural
+    /// surface, whose partials have no enclosure yet.
+    #[must_use]
+    pub fn jet_over(&self, uv: Extent2d) -> Option<Jet> {
+        self.over_pieces(uv, Patch::jet, |a, b| a.hull(&b))
+    }
+
+    /// The point and first partials over `uv`, as [`Surface::jet_over`] encloses them, at
+    /// about a third of its cost ([`Patch::jet1`]).
+    #[must_use]
+    pub fn jet1_over(&self, uv: Extent2d) -> Option<Jet1> {
+        self.over_pieces(uv, Patch::jet1, |a, b| a.hull(&b))
+    }
+
+    /// `each` over the parts of `uv` (module docs: arc breaks, knot lines), joined.
+    fn over_pieces<'s, R>(
+        &'s self,
+        uv: Extent2d,
+        each: impl Fn(&Patch<'s>, Ivl, Ivl) -> Option<R>,
+        join: impl Fn(R, R) -> R,
+    ) -> Option<R> {
+        let u = (uv.min().x, uv.max().x);
+        let v = (uv.min().y, uv.max().y);
+        let cut = |arcs_u: Option<Arcs>, arcs_v: Option<Arcs>| {
+            Some((parts(u, (arcs_u, 1))?, parts(v, (arcs_v, 1))?))
+        };
+        let knots = |n: &NurbsSurface<3>| {
+            let ends = |k: Vec<(f64, f64, usize)>| k.into_iter().map(|(a, b, _)| (a, b)).collect();
+            Some((
+                ends(knot_parts(n.knot_vector(ParamAxis::U), u.0, u.1)?),
+                ends(knot_parts(n.knot_vector(ParamAxis::V), v.0, v.1)?),
+            ))
+        };
+        let (us, vs): (Vec<Span>, Vec<Span>) = match self {
+            Self::Plane(_) => cut(None, None)?,
+            Self::Cylinder(s) => cut(Some(s.arcs()), None)?,
+            Self::Cone(_) => cut(Some(cone::U), None)?,
+            Self::Sphere(_) => cut(Some(sphere::U), Some(sphere::V))?,
+            Self::Torus(_) => cut(Some(torus::TURN), Some(torus::TURN))?,
+            Self::Nurbs(n) => knots(n)?,
+            Self::Procedural(_) => return None,
+        };
+        let mut out: Option<R> = None;
+        for &(u0, u1) in &us {
+            for &(v0, v1) in &vs {
+                let patch = Patch::at(self, Point2::new(u0, v0))?;
+                let r = each(&patch, Ivl::new(u0, u1), Ivl::new(v0, v1))?;
+                out = Some(match out {
+                    None => r,
+                    Some(o) => join(o, r),
+                });
+            }
+        }
+        out
+    }
 }
+
+/// A part's ends in one parameter.
+type Span = (f64, f64);
 
 /// The componentwise hull of two interval vectors.
 fn vec_hull(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {

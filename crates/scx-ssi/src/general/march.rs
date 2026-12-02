@@ -115,8 +115,9 @@
 //! the span's reach from it (always so for a span ending at a node): once within a quarter
 //! of a thousand coincidences (or the rounding's square root at the points' size), or
 //! within the reach of a touch, the square root of the coincidence times the points' size,
-//! once the span is no longer than its distance to the node (no split halves the bound) or
-//! the resolution stops splitting it.
+//! once the span is no longer than its distance to the node (no split halves the bound;
+//! where the test ran, after one more split, whose halves it may close on) or the
+//! resolution stops splitting it.
 //! One unit of the budget is charged per span tested and per vertex solved. The
 //! [`Certificate`] holds the greatest bounds, plus the rounding of the points' size.
 
