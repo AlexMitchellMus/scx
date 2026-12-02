@@ -496,6 +496,30 @@ pub enum OffsetError {
     /// one hole: open faces that meet, an open face of several loops or with a pole) is
     /// refused. A context frame: the cause through [`std::error::Error::source`].
     Boolean(BooleanError),
+    /// A face between two others that the move closes: its two sides, each where its surface
+    /// meets the one across it, pass over each other, so the face would come out inside out
+    /// (the pin's `FaceCloses`, #19904; [`crate::closes`]). The three surfaces are planes,
+    /// cylinders and cones about one axis, every moved one moved by one distance. Named
+    /// before the join's own refusal, where the join cannot follow the change.
+    FaceCloses {
+        /// The face that closes, of the input.
+        face: FaceId,
+        /// The two faces across its sides.
+        beside: [FaceId; 2],
+        /// How far its moved faces could move before it closes.
+        largest: Length,
+    },
+    /// A moved plane passes where the kept sphere, cylinder or torus beside it ends, so no
+    /// extension of that side meets it (the pin's `PastSide`, #18564; [`crate::closes`]).
+    /// The two met at an angle before the move.
+    PastSide {
+        /// The moved face, of the input.
+        face: FaceId,
+        /// The face beside it whose surface ends.
+        side: FaceId,
+        /// How far the face could move and still meet the side.
+        largest: Length,
+    },
 }
 
 impl OffsetError {
@@ -512,6 +536,8 @@ impl OffsetError {
             | Self::NotSheet
             | Self::SideOnPlane { .. }
             | Self::AllOpen
+            | Self::FaceCloses { .. }
+            | Self::PastSide { .. }
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Faces(e) => e.kind(),
@@ -557,6 +583,8 @@ impl OffsetError {
             Self::Fold { .. } => "offset_blend_fold",
             Self::Boolean(_) => "offset_boolean",
             Self::Stopped => "offset_stopped",
+            Self::FaceCloses { .. } => "offset_face_closes",
+            Self::PastSide { .. } => "offset_past_side",
         }
     }
 }
@@ -597,6 +625,26 @@ impl fmt::Display for OffsetError {
                 f,
                 "the round's blend face {face:?} folds near uv ({}, {})",
                 at.x, at.y
+            ),
+            Self::FaceCloses {
+                face,
+                beside,
+                largest,
+            } => write!(
+                f,
+                "face {face:?} between {:?} and {:?} closes: its faces can move at most {}",
+                beside[0],
+                beside[1],
+                largest.mm()
+            ),
+            Self::PastSide {
+                face,
+                side,
+                largest,
+            } => write!(
+                f,
+                "face {face:?} moves past where face {side:?} ends: it can move at most {}",
+                largest.mm()
             ),
         }
     }

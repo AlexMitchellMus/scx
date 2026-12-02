@@ -201,6 +201,73 @@ PR1k (two failed Booleans), ME9 (3MF, deferred by ruling G), MA8 (closed 12-01).
 5. **Sizes are estimates.** Refusal rows are one method each from the closest built sub-step; PT3 (2,300) and PT38 (2,300) may take two sittings.
 6. **Inventory staleness.** The N and G counts in the notes are the 11-29 inventory's, kept only as a pointer; no row's size or order rests on them.
 
+## PT14 as built (12-02)
+
+Four of the six `delete_faces` refusals the pin builds or refuses by name now match it; two stay Open. All in `crates/scx-local/src/delete.rs`. No scx-blend change.
+
+| Case (defeature_replay_count) | Before | After | Pin method ported |
+|---|---|---|---|
+| `delete_a_round_ending_on_a_ridge` | unsupported Junction | match-truth | kernel `delete_faces` planar ridge rule: a vertex kept by three or more planes through one line slides along that line |
+| `rounded_housing#ball_corner` | unsupported Junction | match-truth | `remove_round_junction`: the three rounds extended until they meet |
+| `fillet_removal_check#seven_of_eight` | unsupported NeighbourCount | refused-by-name IncompleteChain | `fillet_removal` chain.rs `Band::read`, `AdjacentEdgesTangent` |
+| `issue_3218#cavity_z0.25` | unsupported MeetsOtherFaces | refused-by-name PatchEnclosesFace | the pin's defeature refuses a cavity in the material the heal takes off |
+| `rounded_housing#strip` | unsupported Surface | unchanged | Open |
+| `delete_open_rim_of_step_block_keeps_the_unselected_bore` | unsupported MixedLoops | unchanged | Open |
+
+**What was built.**
+- **Ridge junction** (`ridge`, used by `collapse`). A junction may have two edges off the gap if both are lines on one line through the junction. One must lie between run A and a plane S, the other between run B and S, and A, B and S must all be planes holding that line. The first edge serves as the spoke. The second rides along: `extend` moves it to the same new place, S's loop gets new pcurves, and S is left out of the patch's box test (`Plan::ridges`). The geometry is exact (lines and planes), so it is not Sampled.
+- **Corner closure** (`corner`). It applies to three runs where every junction is kept and has two edges off the gap that are not a ridge. The three surfaces meet at T, the one of their common points nearest the junctions' centroid; a tie is `Ambiguous`. T is found by hitting the third surface with the pieces of the section that pass through junction 0. Each junction gets a new edge to T on its pair's section, and each run's face takes the two new edges at its ends in place of its run. T is a new vertex (`Plan::fresh`; `apply` adds it). The faces at the junctions keep their loops and are left out of the box test. The sections are closed-form analytic intersections (the ball corner's are ellipses), so the result is exact and not Sampled.
+- **IncompleteChain** (new `DeleteRefusal::IncompleteChain { face }`). This runs only when `plan` gives Unsupported, there are two or more deleted faces, and none of them is planar. It then calls `blend::identify` on each deleted face, and a chain that holds a face not being deleted names the least such face. Success paths do no extra work.
+- **Removal-side enclosure** (`patch_meets`). When every carrier has the deleted faces on its outer side (the heal takes material off), a near face is refused as `PatchEnclosesFace` if its box lies inside a deleted face's box and its box corners and vertices are all strictly outside every carrier. The existing intersection certificates run first, so cavity_z0 and cavity_z-0.1 keep `PatchIntersectsFace`.
+
+**Decisions.**
+- *No Sampled basis.* All four results are exact constructions: closed-form sections, line and plane hits, and refusals. scx-local has no `Basis`, so there is no Owed kind to name, and `sampled-ledger` is unchanged. For: the brief marks Sampled only where a proof is missing. Against: the corner's T comes from a numeric hit, but it is held to every surface within tolerance, like the existing `meet_point`. Adversarial check: equal-radius perpendicular cylinders have two section ellipses that cross at the junction. Both reach a triple point, so T is chosen by nearness to the centroid, and a tie refuses instead of guessing.
+- *The corner keeps the junction.* The pin's ExtendSurface result keeps the planes' corners where they are, so the junction is not moved along a spoke.
+
+**Work counts** (side-channel eprintln counters, uncommitted and removed; full `t_defeature_replay` and scx-local `delete` tests). These are the only additions on existing paths:
+- The removal-side box test ran 12 times across the replay and 2 times across the scx-local tests. Each run is box containment only, with no geometry.
+- The enclosure distance test ran once in each suite: the refused cavity, 32 carrier distances.
+- `incomplete_chain` ran 4 times, all on Unsupported paths.
+- `ridge` ran 2 times, both on cases that were refused before.
+
+Success paths do no new geometric work. The corner closure costs 3 sections and at most one hit per section piece, and runs only on the ball corner, which was refused before.
+
+**Tests.**
+- scx-local `tests/delete.rs`: `a_round_ending_on_a_ridge_slides_its_corner_along_the_ridge` (closed-form volume, Solid check, repeat bytes) and `a_cavity_in_the_material_a_removal_takes_off_is_refused_as_enclosed` (names the cavity face).
+- The ball corner and seven_of_eight are held by the replay rows. Their bodies need `scx_blend` rounds, which scx-local cannot use, and the replay's truth is a closed form.
+- `defeature_replay_count.txt`: only the four lines above moved.
+
+**Open.**
+- *strip.* The pin's `remove_round_junction` also removes the two ball corners at the strip's ends and extends the neighbouring strips. That is a delete wider than the selection, and the result is a two-round corner.
+- *open_rim.* The pin's `fillet_removal` chain (`chain.rs`, `chain_edit.rs`) removes a rim chain plus its top face, and the unselected bore's loop then has to move to the new cap. scx's `band` sees two cycles, one of them the bore's, and gives MixedLoops.
+- *The other N-class pin tests.* 81 lists 35 N-class tests under the pin paths. Only the 6 replay rows were taken up here, and the rest need `.smb` operands or the two methods above.
+- *Certification.* The ridge and the corner are exact, so nothing is owed. IncompleteChain relies on `identify`'s recognition.
+## PT16 as built (12-02)
+
+Row PT16 (offset, shell and thicken when the topology changes). Spike order, by cases unlocked: the three naming cases (one change, three cases), the rounded-box shell (one case, a closed-form carry), the cone shell broken by a hole (one case, scx-local's replace trace), the frustum-on-ledge shells (three cases, the pin's general offset executive). Built in `scx-offset`, two commits.
+
+**Built.**
+
+- **Named refusals** (`closes.rs`; the pin's `FaceCloses`, #19904, and `PastSide`, #18564, from `k/offset/offset_executive`). Where `offset_faces` refuses with `Unsupported(TopologyChanges)` or a cone past its apex, the pin's two checks are read on the moved closed-form surfaces: a face between two faces whose meridian lines meet inside its band closes (`FaceCloses { face, beside, largest }`), and a moved plane beside an unmoved sphere, a cylinder across it or a torus about its normal that leaves the side's extent is past it (`PastSide { face, side, largest }`). `largest` is how far the move could go, a closed form. The shell and thin routes call the inner `offset_faces_by`, so their own fallbacks are unchanged. New error variants `OffsetError::FaceCloses`, `OffsetError::PastSide` (kind Refused). Cases: cut-ball cap out 25 is `refused:PastSide`; ringed countersink cone -2 and +2 are `refused:FaceCloses`.
+- **Smooth carry** (`smooth.rs`). A body whose faces are all planes, cylinders, cones, spheres or tori, every face asked at one distance and every edge between faces with one tangent plane, is offset whole where the face-by-face join refuses it: each face on its closed-form offset (`offset_over`), its pcurves under the offset's `UvMap` (a line by the matrix; a cylinder's angle line on the rescaled turn), each line edge moved by its constant `d n` and each circle edge regrown about its moved centre, every edge checked at 9 points on both new surfaces to the zone, then the executive's gate. It is the extension of `CO22` (`revolved.rs`) to faces not about one axis. Case: `issue460-rounded-box-r3-shell-in-2-closed` now builds to truth (Steiner volume).
+
+**Decisions (proposed ruling).**
+
+- Naming: port the pin's two checks as given, on the error path only. For: zero added work on built cases, the pin's names and its `largest`. Against: the band check reads only cylinder and cone axes, as the pin's does. Adversarial: countersink-cone-moves-out-3.5 (truth = volume) is not named (still `unsupported:TopologyChanges`), so no truth case is refused by name.
+- Smooth carry instead of the pin's general executive for the rounded box. For: the pin builds the case through its general shell executive (about 31k LOC in area), which is a multi-sitting port; the body here is one smooth closed surface, whose offset keeps the topology by construction, and every piece is a closed form; same precedent and checks as CO22. Against: it departs from the pin's method (stated reason: size, and the closed form is exact); it is not marked Sampled, following CO22, which uses the same sampled edge check. Adversarial: a body with a sharp edge, two distances, an unasked face or a radius that collapses is turned down and keeps the join's refusal (test: rounded box at -3.5 is refused).
+
+**Work counts** (side-channel, uncommitted timing and call counts on the full offset_replay run). Both additions run only when the join has already refused, so every case that built on main does no added work. Smooth carry: 29 calls over offset_replay, all on refusal paths; 28 turned down in 70 ns to 8.7 us, the one carry (issue460) 1.2 ms, budget work 0 (closed forms). Naming: runs once per refused `offset_faces` with TopologyChanges or a cone past its apex.
+
+**Tests.** `tests/offset_closes.rs` (5): ringed countersink -2 names the ring with `largest = 0.01 cos θ`; +2 names the cone with `largest = 2 sin θ`; -0.005 builds; cut ball cap 25 is PastSide with `largest = 20`, 10 builds; the shell keeps its own routes. `tests/offset_smooth.rs` (3): rounded box offset whole at -2 and +2, both joins, keeps face and edge counts and has the Steiner volume of the core grown by 1 and 5; the closed shell by -2 has the wall's volume; -3.5 is refused. Count file `offset_replay_count.txt`: four lines hand-edited (three named refusals, issue460 to truth); `git diff --stat` shows only those.
+
+**Checks.** fmt; clippy -D warnings on scx-offset and scx-difftest; scx-offset nextest 221 passed, 5 skipped; offset_replay count test passes; `xtask sampled-ledger` 9 sites, 47 cases (unchanged, nothing Sampled added).
+
+**Open.**
+
+- `frustum-on-ledge-shell-in-{0.5,1,2}-open-end-and-lid`: TopologyChanges at a vertex where four faces meet; the pin builds them with its general shell executive. Needs the executive's topology-change handling ported (multi-sitting).
+- `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: `Local(Unsupported(Replace(Section{cause: Uncertified})))` from scx-local's replace trace; the general intersection certificate is looser than the approximation. Not investigated.
+- `ringed-countersink-cone-moves-4`: stays `refused:Local.Refused.Replace.ConePastApex`, because the cone offset past its apex fails before the checks; the pin re-anchors the cone (`moved_cone_past_its_apex`) and then names it.
+- The smooth carry handles line and circle edges only; an ellipse or NURBS edge between tangent faces is turned down.
 ## PT21 as built (12-02)
 
 Builder PT21, branch `pt21`. Scope as built: the kernel half of the row, the pin's `nurbs::srf_match` (`match_boundary`, `match_plane`), ported to `scx_nurbs_surface::matching`. The face-level half (`app/matchsurf.rs`: `match_surface`, `seam_continuity`, which the engine command `surface_match` calls) is **Open**: it is built on the pin's bridge core (`bridge::{chain, frames, bridge, Continuity, Frame}`, row PT37), which scx does not have yet.
