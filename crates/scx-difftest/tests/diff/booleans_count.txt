@@ -120,7 +120,7 @@ crashes/140-join-pad-hanging-past-the-edge#6 built truth+pin pin=built
 crashes/1985-step-export-enclosure-screw-hole#6 built truth+pin pin=built
 crashes/2243-step-export-flanged-enclosure#6 built truth+pin pin=built
 crashes/2357-join-ring-of-90-cylinder-segments#270 built truth+pin pin=built
-crashes/2992-join-disk-and-36-twisted-loft-blades#111 unsupported ssi_pair pin=built
+crashes/2992-join-disk-and-36-twisted-loft-blades#111 built pin pin=built
 crashes/3540-cut-with-coincident-cylinder-face#6 built truth+pin pin=built
 crashes/4092-loft-ribs-rounded-pad-union-panics#6 unsupported nurbs pin=built
 crashes/4542-join-fluted-wall-on-revolved-base#6 built sampled owed=NurbsEdgeFoot pin=built
@@ -287,7 +287,7 @@ sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin p
 sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub#6 built truth+pin pin=built
 sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 unsupported nurbs pin=built
 sweeps/443-loft-intersect-cone-meets-wall-below-top#6 built truth+pin pin=built
-sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 unsupported ssi_pair pin=built
+sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 built pin pin=built
 sweeps/4708-revolve-cut-slot-through-shelled-cup-wall#6 built truth+pin pin=built
 sweeps/487-cut-disc-by-revolved-adjacent-profiles#7 built pin pin=built
 sweeps/5037-sweep-wall-round-rounded-rectangle-rim#6 unsupported ssi_pair pin=built

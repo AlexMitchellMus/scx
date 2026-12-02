@@ -554,7 +554,7 @@ fn holds(case: &Case, t: &Traced) {
 /// crosses the first cylinder's seam twice, and each cut there lies on the chord it cuts,
 /// so its branches keep the chord's bound and pass the bar (the cut placed on the surface
 /// counted the sag twice: 5.018e-6 against 5e-6). The curve holds the exact cylinders
-/// within its certificate, and every closed-form sample has a vertex near.
+/// within its certificate, and every closed-form sample lies on the trace within the bar.
 #[test]
 fn a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar() {
     let (r, e) = (3.5, 2e-4);
@@ -595,6 +595,7 @@ fn a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar() {
         "{traced:?}"
     );
     let mut pts = Vec::new();
+    let mut lines: Vec<Vec<Point3>> = Vec::new();
     for br in &traced.branches {
         let bound = br.certificate.to_intersection.mm();
         assert!(bound <= bar, "{bound} > {bar}");
@@ -610,20 +611,34 @@ fn a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar() {
             assert!(off <= bound + 1e-12, "{off} > {bound}");
             pts.push(p);
         }
+        // The curve itself, 16 chords to a knot span: far finer than its bend.
+        let mut line = Vec::new();
+        for w in knots.windows(2) {
+            for i in 0..16 {
+                let u = w[0] + (w[1] - w[0]) * f64::from(i) / 16.0;
+                line.push(p3(c.point(u, Approach::Above).unwrap()));
+            }
+        }
+        if let Some(&k) = knots.last() {
+            line.push(p3(c.point(k, Approach::Below).unwrap()));
+        }
+        lines.push(line);
     }
-    // Every closed-form sample has a vertex near: the vertices are dense (each chord's sag
-    // within half the bar keeps them well under 1e-3 apart here), so no piece is missed.
+    // Every closed-form sample lies on the trace within the bar, so no piece is missed.
+    // The vertices need not be dense: QK3a spaces them by each arc's own bend, a chord
+    // of up to a few millimetres where the loop is straight.
     let far = t
         .curves
         .iter()
         .flat_map(|cv| cv.samples(100))
         .map(|q| {
-            pts.iter()
-                .map(|&p| dist(p, p3(q)))
+            lines
+                .iter()
+                .flat_map(|l| l.windows(2).map(|w| point_segment(p3(q), w[0], w[1])))
                 .fold(f64::INFINITY, f64::min)
         })
         .fold(0.0, f64::max);
-    assert!(far <= 1e-3, "a truth sample {far} from the trace");
+    assert!(far <= 2.0 * bar, "a truth sample {far} from the trace");
 }
 
 // --- coincidence ------------------------------------------------------------------------

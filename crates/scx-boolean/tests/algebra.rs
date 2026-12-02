@@ -6,7 +6,8 @@
 //! [`boolean`], and as a membership oracle (`scx_testkit::csg`). Two expressions are
 //! equivalent ([`equiv`]) when, for each, the body
 //! - passes `scx_check::contract` (an empty body excepted),
-//! - has the same volume and area (`scx_mass`, to 1e-9 relative plus the Estimates' errors),
+//! - has the same volume and area (`scx_mass`, to 1e-9 relative plus the Estimates' errors,
+//!   plus what its trims' records state, [`stated_allowance`]),
 //! - has the same count of solid regions and of shells, and
 //! - classifies [`POINTS`] seeded points as the oracle of its own expression does wherever
 //!   the oracle is certain (outside the band, `2 C` from every boundary).
@@ -282,11 +283,12 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
                 v.value, v.error, c.lo, c.hi
             )));
         }
+        let (stated_volume, stated_area) = stated_allowance(body)?;
         Measure {
             volume: v.value,
-            volume_err: v.error,
+            volume_err: v.error + stated_volume,
             area: a.value,
-            area_err: a.error,
+            area_err: a.error + stated_area,
             regions,
             shells,
         }
@@ -336,6 +338,40 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
         }
     }
     Ok(m)
+}
+
+/// What `body`'s trim records state, as `(volume, area)` (`QK3c`; one rule with `BO40a`'s
+/// Sampled allowance, which folds in here): each body at its own stated accuracy, no
+/// hand-set number. A use recorded within `b` of its edge's curve, which is recorded within
+/// `e` of the true intersection (Certified or Sampled alike), bounds its face along a curve
+/// within `w = b + e` of the face's true boundary over the use's length `L`: a strip of area
+/// `w L`. The volume is the divergence theorem's flux, `1/3` of `(x - c) . n` over the faces
+/// about a point `c` in each face's box: an unclosed strip moves it by at most `w L D / 3`,
+/// `D` the body's box diagonal. With a Sampled edge's two uses at its deviation `a` this is
+/// `BO40a`'s `2 a L` and `2/3 a L D`. Zero for a body of exact trims, which keeps the 1e-9 bar.
+fn stated_allowance(body: &Brep) -> Result<(f64, f64), Verdict> {
+    let accuracy = scx_mass::RelAccuracy::new(1e-6).unwrap();
+    let mut strips = 0.0;
+    for f in body.faces() {
+        for l in f.loops() {
+            for u in l.uses() {
+                let e = u.edge();
+                let w = u.bound().map_or(0.0, |b| b.acc.length().mm())
+                    + e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                if w == 0.0 {
+                    continue;
+                }
+                let len =
+                    scx_mass::edge_length(e, accuracy, &mut Budget::unlimited(), &Stop::new())
+                        .map_err(|e| Verdict::Fail(format!("edge length: {e:?}")))?;
+                strips += w * (len.value + len.error);
+            }
+        }
+    }
+    let diag = body
+        .bounding_box()
+        .map_or(0.0, |b| (b.max() - b.min()).length());
+    Ok((strips * diag / 3.0, strips))
 }
 
 fn agree(a: f64, ea: f64, b: f64, eb: f64) -> bool {
