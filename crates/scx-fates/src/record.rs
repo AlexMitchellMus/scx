@@ -151,8 +151,9 @@ impl History {
 
     fn take<R: Source>(r: &mut R, limits: Limits) -> Result<Self, LoadError> {
         let version = r.header(HISTORY)?;
-        // One version so far; a later one adds a `match` on it here (01 §7.4).
-        debug_assert_eq!(version, 1);
+        // Every version so far has this layout (version 2 adds a body record's surface
+        // kind only); one that changes it adds a `match` on it here (01 §7.4).
+        debug_assert!((1..=scx_record::FORMAT_VERSION).contains(&version));
         let mut start = Alive::default();
         for kind in 0..KINDS {
             r.line();

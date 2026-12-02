@@ -281,7 +281,7 @@ fn a_cone_beside_flat_walls_is_built() {
         Segment::arc(q(-c, -c), q(-a, -c), q(-c, -a), Sense::Forward),
     ];
     // Built; the crossing check leaves the walls' pairs at the apex undecided (`Owed::ApexCrossing`
-    // in scx-features), so this does not go through `assert_sound`.
+    // in scx-paths), so this does not go through `assert_sound`.
     let m = loft_hull_to_point(
         &Section::new(level(0.0), segs),
         Point3::new(0.0, 0.0, 30.0),
@@ -296,7 +296,7 @@ fn a_cone_beside_flat_walls_is_built() {
 #[test]
 fn a_flat_wall_that_cuts_the_cone_at_its_apex_is_built() {
     // A half disc: the diameter's triangle and the arc's cone share the apex and the crossing
-    // check leaves them undecided (`Owed::ApexCrossing` in scx-features); the body is built and
+    // check leaves them undecided (`Owed::ApexCrossing` in scx-paths); the body is built and
     // is the area times a third of the height.
     let m = loft_hull_to_point(
         &Section::new(level(0.0), half_disk(10.0)),
@@ -329,4 +329,35 @@ fn a_hull_to_a_point_is_refused_by_name() {
     assert_eq!(e, LoftError::Refused(LoftRefusal::StepInPlane));
     let e = hull_refused(square(10.0), [0.0, f64::INFINITY, 3.0]);
     assert_eq!(e, LoftError::Refused(LoftRefusal::NotFinite { section: 1 }));
+}
+
+/// Pin #23608 (`apex_above`): the application learns which side of a section's plane an apex
+/// lies on, proved, to wind the section toward it. Here the loft winds itself: an apex on
+/// either side of the one section's plane, and of the same plane turned over, gives the same
+/// cone, `π r² h / 3`; an apex in the plane or within its resolution is refused by name.
+#[test]
+fn an_apex_on_either_side_of_the_section_gives_the_same_cone() {
+    let over = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, -1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let want = PI * 100.0 * 20.0 / 3.0;
+    for frame in [level(0.0), over] {
+        for z in [20.0, -20.0] {
+            let m = to_point(
+                &[Section::new(frame, disk(10.0))],
+                [0.0, 0.0, z],
+                LoftEnd::Free,
+            );
+            let v = measure(&m.body).volume;
+            assert_near(v, want, 1e-9, "volume");
+        }
+        let res = Document::default().resolution().zone().mm();
+        for z in [0.0, res / 2.0, -res / 2.0] {
+            let e = refused(&[Section::new(frame, disk(10.0))], [0.0, 0.0, z]);
+            assert_eq!(e, LoftError::Refused(LoftRefusal::StepInPlane), "{z}");
+        }
+    }
 }

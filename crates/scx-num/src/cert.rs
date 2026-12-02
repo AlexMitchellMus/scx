@@ -366,6 +366,18 @@ pub enum Owed {
     /// measured at the middles between them. Owed: a certified bound of the sheet from the
     /// exact sections between stations, span by span.
     CreaseTrim,
+    /// A traced intersection branch taken by the pin's sampled span test where the two
+    /// surfaces touch on it (row `PT13f`): a tangent node, where two branches cross at a
+    /// point where the normals agree, or a tangent contact line. Its node is placed by the
+    /// field path within the group of saddle squares the rounding leaves (wider than the
+    /// coincidence, research 73 §26.2 decision 7), and its samples and span ends whose
+    /// normals are parallel are judged by the pin's measure alone (the pin's
+    /// `intersect::surface_intersector::test_span_accuracy`: the surface points within the
+    /// approximation tolerance of each other and of the curve, and the span's tangent turn
+    /// within 20 degrees), as no first-order solve places them. Owed: a certified bound of
+    /// the branch at the tangency (the zero set's two branches enclosed through the node, or
+    /// the contact line's distance from both surfaces), where no Krawczyk box exists.
+    TangentContact,
     /// A chord of an ellipse arc or a cubic crossing a line or arc again, taken for a touch
     /// at the chord's end (row `PT26d`, the pin's `chord_crossing_from_sampling`, sketch
     /// `profiles.rs`, used by `scx_planar::find_profiles`): one end of the chord lies on the
@@ -382,11 +394,18 @@ pub enum Owed {
     /// distance from the surface over each stretch (`scx_nurbs::deviation` over the
     /// patch's iso curves or a certified foot), and none off it between the stations.
     CoincidentRange,
+    /// A body moved by a surface-to-surface morph (row `PF26`, the pin's `deform_brep`,
+    /// `scx_deform::morph`): each face's surface and each edge's curve is a cubic fit to the
+    /// map's images on a grid refined until the fit is within a quarter of the aim at every
+    /// cell's and span's midpoints, and each pcurve's gap is read at samples. Owed: the
+    /// pin's interval certificates of the fits (mean-value forms over every cell and span)
+    /// and of the map's projection onto the base surface.
+    MorphFit,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -416,8 +435,10 @@ impl Owed {
         Self::ThreeTwoRib,
         Self::GeodesicOffset,
         Self::CreaseTrim,
+        Self::TangentContact,
         Self::ChordTouch,
         Self::CoincidentRange,
+        Self::MorphFit,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -453,8 +474,10 @@ impl Owed {
             Self::ThreeTwoRib => "ThreeTwoRib",
             Self::GeodesicOffset => "GeodesicOffset",
             Self::CreaseTrim => "CreaseTrim",
+            Self::TangentContact => "TangentContact",
             Self::ChordTouch => "ChordTouch",
             Self::CoincidentRange => "CoincidentRange",
+            Self::MorphFit => "MorphFit",
         }
     }
 
@@ -478,7 +501,9 @@ impl Owed {
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",
-            Self::TracedSpan => "intersect::surface_intersector::test_span_accuracy",
+            Self::TracedSpan | Self::TangentContact => {
+                "intersect::surface_intersector::test_span_accuracy"
+            }
             Self::SideFaceTurn => "blend::fillet_geom::calc_fillet_int_side_face",
             Self::MatchSeam => "nurbs::srf_match::match_boundary",
             Self::MixedCorner => "blend::blend_corner::mixed",
@@ -501,6 +526,7 @@ impl Owed {
             Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
             Self::ChordTouch => "sketch::profiles::chord_crossing_from_sampling",
             Self::CoincidentRange => "surface::surface::coincident_drop",
+            Self::MorphFit => "deform::brep::deform_brep",
         }
     }
 }
@@ -598,6 +624,7 @@ mod tests {
                     "sweep::",
                     "network::",
                     "sketch::",
+                    "deform::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

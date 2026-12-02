@@ -20,7 +20,7 @@
 //!   causes, each saying which [`Member`]). [`tight_centre_distance`] is where the pair runs with
 //!   no backlash.
 //!
-//! Helical gears are sweeps of these outlines (`scx-features`), not a separate form here.
+//! Helical gears are sweeps of these outlines (`scx-gears`), not a separate form here.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 

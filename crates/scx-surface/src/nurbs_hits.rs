@@ -107,6 +107,13 @@ use crate::surface::{Surface, nurbs_normal};
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
 const FLOOR_TOLS: f64 = 1.0;
 
+/// The image size, in floors, below which a grazing box whose two foot boxes fail tries a
+/// third about its feet's path ([`Search::foot_path`], row `PT45c`). A cost bound only (the
+/// proof is the same Krawczyk test at any size): on larger boxes splitting is cheaper, and
+/// at 1e4 the third box adds 0.8% to the `nurbs_hits` tests against 79% on every box, while
+/// still deciding the grazes there that end `Undecided` without it.
+const FOOT_PATH_FLOORS: f64 = 1e4;
+
 /// The most pieces, in one call, kept within `tol` while their feet leave their patch: a
 /// curve lying along a patch's edge, which [`Search::feet`] cuts finely along its whole
 /// length (an edge along a loft's end took 4.3M units, 13 s). Past it the call is
@@ -1175,7 +1182,7 @@ impl<'a> Search<'a> {
     /// eighth, then that box's hull with a box about Newton's foot of the curve's point at
     /// `T`'s middle as wide as `U x V` each way (the feet move with `t`, so a box about the
     /// middle's foot holds them where `U x V` itself is off-centre). Each holds `U x V`, so a
-    /// proof over it accounts for every root in the box.
+    /// proof over it accounts for every root in the box; [`Self::foot_path`] is tried after.
     fn foot_boxes(&self, job: &Job, x: &[Ivl; 3]) -> [Option<[Ivl; 2]>; 2] {
         let [u, v, t] = *x;
         let plain = grow(&[u, v]);
@@ -1191,6 +1198,30 @@ impl<'a> Search<'a> {
             })
             .filter(finite);
         [centred, Some(plain)]
+    }
+
+    /// The box `Y` about the path of the feet of `t` over `T`, for a box `U x V x T` whose
+    /// [`Self::foot_boxes`] both fail and whose image is within [`FOOT_PATH_FLOORS`] floors
+    /// (row `PT45c`): the hull of Newton's feet of `T`'s ends
+    /// and middle, grown each way by half its own width and by `U x V`'s, then hulled with
+    /// `U x V` grown by an eighth. A curve grazing the surface can move its foot farther over
+    /// `T` than `U x V` is wide once the box's image is down to the floor (the arc of fillets
+    /// case 14755 at a rail's end moves its feet about twice the box's width in `v`). It
+    /// holds `U x V`, so a proof over it accounts for every root in the box.
+    fn foot_path(&self, job: &Job, x: &[Ivl; 3]) -> Option<[Ivl; 2]> {
+        let [u, v, t] = *x;
+        let hint = [u.mid(), v.mid()];
+        let [a, b, c] = [t.lo, t.mid(), t.hi].map(|at| self.newton_foot(job, at, hint));
+        let (a, b, c) = (a?, b?, c?);
+        let [pu, pv] = grow(&[u, v]);
+        let side = |[fa, fb, fc]: [f64; 3], i: Ivl, g: Ivl| {
+            let lo = fa.min(fb).min(fc);
+            let hi = fa.max(fb).max(fc);
+            let pad = 0.5 * (hi - lo) + width(i);
+            Ivl::new(lo - pad, hi + pad).hull(g)
+        };
+        let [[au, av], [bu, bv], [cu, cv]] = [a, b, c];
+        Some([side([au, bu, cu], u, pu), side([av, bv, cv], v, pv)]).filter(finite)
     }
 
     /// The unit normal's components over `k`, about `o`, with `S - o`.
@@ -1277,7 +1308,16 @@ impl<'a> Search<'a> {
                     .foot_boxes(job, &x)
                     .into_iter()
                     .flatten()
-                    .find_map(|y| self.foot_tight(job, y, t).map(|k| (y, k)));
+                    .find_map(|y| self.foot_tight(job, y, t).map(|k| (y, k)))
+                    .or_else(|| {
+                        // only on small boxes: a wider box splits for less
+                        if e.reach.iter().fold(0.0_f64, |m, &r| m.max(r)) > FOOT_PATH_FLOORS * floor
+                        {
+                            return None;
+                        }
+                        let y = self.foot_path(job, &x)?;
+                        self.foot_tight(job, y, t).map(|k| (y, k))
+                    });
                 if let Some((y, k)) = found {
                     if meets(&k, &[u, v]) {
                         self.pending.push(Pending {

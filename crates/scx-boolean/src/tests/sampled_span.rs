@@ -11,7 +11,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Plane, Surface};
 
-use scx_ssi::general::{refit, sampled_deviation};
+use scx_num::cert::Owed;
+use scx_ssi::general::{Taken, refit, sampled_deviation};
 
 /// The bar the tests judge by: the boolean's half zone.
 const TOL: f64 = 5e-6;
@@ -64,7 +65,9 @@ fn branch(spans: usize, lift: f64) -> (NurbsCurve<3>, [Curve2; 2]) {
 fn the_span_test_takes_the_intersection_and_refuses_a_curve_off_it() {
     let [a, b] = planes();
     let (on, pcurves) = branch(8, 0.0);
-    let dev = sampled_deviation(&on, &pcurves, [&a, &b], TOL).unwrap();
+    let taken = sampled_deviation(&on, &pcurves, [&a, &b], TOL).unwrap();
+    assert_eq!(taken.owed, Owed::TracedSpan);
+    let dev = taken.dev;
     assert!(dev < 1e-12, "{dev}");
     // Lifted 1e-4 off both planes at the middle knot: the samples beside it are off by more
     // than the bar.
@@ -72,7 +75,9 @@ fn the_span_test_takes_the_intersection_and_refuses_a_curve_off_it() {
     assert_eq!(sampled_deviation(&off, &pcurves, [&a, &b], TOL), None);
     // Within the bar: taken, its deviation the samples' largest (under the lift).
     let (near, pcurves) = branch(8, 1e-6);
-    let dev = sampled_deviation(&near, &pcurves, [&a, &b], TOL).unwrap();
+    let dev = sampled_deviation(&near, &pcurves, [&a, &b], TOL)
+        .unwrap()
+        .dev;
     assert!(dev > 0.0 && dev < 2e-6, "{dev}");
 }
 
@@ -80,7 +85,7 @@ fn the_span_test_takes_the_intersection_and_refuses_a_curve_off_it() {
 fn a_branch_of_many_chords_is_refitted_to_few_spans_on_the_same_ends() {
     let [a, b] = planes();
     let (on, pcurves) = branch(4096, 0.0);
-    let (curve, fitted, dev) = refit(
+    let (curve, fitted, Taken { dev, owed }) = refit(
         &on,
         &pcurves,
         [&a, &b],
@@ -91,6 +96,7 @@ fn a_branch_of_many_chords_is_refitted_to_few_spans_on_the_same_ends() {
     .unwrap()
     .unwrap();
     assert!(dev < TOL, "{dev}");
+    assert_eq!(owed, Owed::TracedSpan);
     assert!(curve.knots().len() < 64, "{} knots", curve.knots().len());
     assert_eq!(curve.domain(), on.domain());
     for (f, p) in fitted.iter().zip(&pcurves) {
@@ -118,7 +124,7 @@ fn a_refit_solves_its_spans_onto_the_intersection() {
     // refit is on the intersection.
     let (spike, pcurves) = branch(4096, 1e-5);
     assert_eq!(sampled_deviation(&spike, &pcurves, [&a, &b], TOL), None);
-    let (curve, _, dev) = refit(
+    let (curve, _, Taken { dev, .. }) = refit(
         &spike,
         &pcurves,
         [&a, &b],
@@ -129,5 +135,46 @@ fn a_refit_solves_its_spans_onto_the_intersection() {
     .unwrap()
     .unwrap();
     assert!(dev < 1e-12, "{dev}");
+    assert_eq!(curve.domain(), spike.domain());
+}
+
+/// `z = 0` twice, with the same uv: the surfaces touch everywhere, their normals parallel,
+/// so the x axis is a tangent contact line of the pair (row `PT13f`).
+fn touching() -> [Surface; 2] {
+    [
+        Surface::from(Plane::new(Frame::WORLD)),
+        Surface::from(Plane::new(Frame::WORLD)),
+    ]
+}
+
+#[test]
+fn a_tangent_contact_line_is_taken_by_the_pins_measure_and_owes_its_proof() {
+    let [a, b] = touching();
+    // On both: no first-order solve places a sample (the normals are parallel), so each is
+    // judged by the pin's measure, the surface points' distances from each other and the
+    // curve: zero here.
+    let (on, pcurves) = branch(8, 0.0);
+    let taken = sampled_deviation(&on, &pcurves, [&a, &b], TOL).unwrap();
+    assert_eq!(taken.owed, Owed::TangentContact);
+    assert!(taken.dev < 1e-12, "{}", taken.dev);
+    // Lifted 1e-4 off the plane at the middle knot (`z = 1e-4` there): the samples beside it
+    // are off by more than the bar, as for a crossing pair.
+    let (off, pcurves) = branch(8, 1e-4);
+    assert_eq!(sampled_deviation(&off, &pcurves, [&a, &b], TOL), None);
+    // Refitted: the span ends solve onto the plane, their tangents the branch's own in the
+    // plane; taken, owing the tangent proof.
+    let (spike, pcurves) = branch(4096, 1e-5);
+    let (curve, _, Taken { dev, owed }) = refit(
+        &spike,
+        &pcurves,
+        [&a, &b],
+        TOL,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(owed, Owed::TangentContact);
+    assert!(dev <= TOL, "{dev}");
     assert_eq!(curve.domain(), spike.domain());
 }

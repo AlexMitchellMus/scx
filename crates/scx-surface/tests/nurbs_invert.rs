@@ -6,7 +6,8 @@
 //! - on an unclamped B-spline, the same;
 //! - on exact rational NURBS of a sphere, a torus and a cylinder, the distance is the
 //!   analytic one, also for a query at the sphere's centre, where every point is nearest;
-//! - every patch of the face is charged, so a big face is never searched for free;
+//! - the charge counts the patches a query reaches, far fewer than a big face has, and on
+//!   a face of 16384 patches the distance is the closed form's;
 //! - the budget and the stop flag end the search with errors, and a search that finishes
 //!   returns the same bits under any budget that lets it and any warm start's place;
 //! - many points through [`Surface::distances_within`]: each entry past `within` exactly
@@ -375,23 +376,59 @@ fn many_spans(m: usize) -> NurbsSurface<3> {
 }
 
 #[test]
-fn the_charge_counts_every_patch_of_the_face() {
-    // Each query builds a piece for every Bezier patch of the face before it searches, so
-    // even a query warm-started at its own foot is charged at least the patch count; a big
-    // face cannot be searched for free.
+fn the_charge_counts_the_patches_a_query_reaches() {
+    // The search walks the surface's patch tree and builds only the patches near the query
+    // (research 88 PF33): a query near a face of 900 patches is charged less than one
+    // unit a patch, and one unit less than its work does not finish.
     let m = 30;
     let n = many_spans(m);
-    let p = Point3::new(0.4, 0.6, 0.3);
+    let p = Point3::new(0.4, 0.6, 0.08);
     let (foot, _) = solve(&n, p, None);
     let (again, used) = solve(&n, p, Some(foot.at));
     assert_eq!(again.at, foot.at);
-    assert!(used >= (m * m) as u64, "{used}");
+    assert!(0 < used && used < (m * m / 2) as u64, "{used}");
     let s = Surface::from(n);
     let mut b = Budget::new(used - 1);
     assert!(matches!(
         s.invert(p, Some(foot.at), None, &mut b, &Stop::new()),
         Err(SurfaceError::Exhausted(_))
     ));
+}
+
+#[test]
+fn on_a_flat_face_of_16384_patches_the_distance_is_the_height() {
+    // A bicubic of 128 x 128 spans whose net lies in z = 0: the plane, over a curved
+    // parametrisation of the unit square. Over the square the nearest distance is the
+    // query's height; past its corner, the distance to the corner.
+    let m = 128;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..m).map(|i| i as f64));
+    knots.extend([m as f64; 4]);
+    let k = m + 3;
+    let mut points = Vec::with_capacity(k * k);
+    for i in 0..k {
+        for j in 0..k {
+            points.push([i as f64 / (k - 1) as f64, j as f64 / (k - 1) as f64, 0.0]);
+        }
+    }
+    let n = build((3, 3), knots.clone(), knots, points, None);
+    for (x, y, z) in [
+        (0.31, 0.77, 0.25),
+        (0.5, 0.5, -1e-3),
+        (0.999, 0.001, 2.0),
+        (0.123, 0.876, 0.0),
+    ] {
+        let (f, used) = solve(&n, Point3::new(x, y, z), None);
+        assert!((f.distance - z.abs()).abs() <= 1e-12, "{x} {y} {z}: {f:?}");
+        assert!(
+            (f.point.x - x).abs() < 1e-9 && (f.point.y - y).abs() < 1e-9,
+            "{f:?}"
+        );
+        assert!(used < 2000, "{used}");
+    }
+    let (f, _) = solve(&n, Point3::new(1.3, 1.4, 1.2), None);
+    let want = (0.3_f64 * 0.3 + 0.4 * 0.4 + 1.2 * 1.2).sqrt();
+    assert!((f.distance - want).abs() <= 1e-12, "{f:?}");
 }
 
 #[test]
@@ -577,4 +614,85 @@ fn many_distances_keep_the_nearest_side_of_within() {
             }
         }
     }
+}
+
+/// Pin #23428 (tangency-labs/solidcore#3446): a minimize that converges to a saddle of the
+/// distance reported it as the nearest point. The saddle `z = 2 x y` over `[-1, 1]²` (the
+/// exact twisted bilinear patch `S(u, v) = (2u - 1, 2v - 1, 2 (2u - 1)(2v - 1))`) and the
+/// point `P = (0, 0, 1)` above its centre: the centre is a stationary point of the distance, 1
+/// away, and the nearest points are `(±1/2, ±1/2, 1/2)`, `√3 / 2` away, at `(u, v)` `(3/4,
+/// 3/4)` or `(1/4, 1/4)`. The search here is global (branch and bound over the patches), so a
+/// warm start at the saddle cannot hold it; also far from the origin (moved by `1e6`). The
+/// paraboloid `(u, v, u² + v²)` started at its round maximum of the distance from `(0, 0, 1)`
+/// goes to the circle `u² + v² = 1/2`, `√3 / 2` away; the quartic ridge
+/// `(u, v, 150 u² - 100 u⁴)` from the same point to `u = ±0.0816941811425684873`,
+/// `0.0817633827650059730` away (the pin's root, bisected to 50 digits).
+#[test]
+fn a_warm_start_at_a_saddle_of_the_distance_still_finds_the_nearest_point() {
+    let half = 0.75_f64.sqrt();
+    for shift in [0.0, 1e6] {
+        let at = |x: f64, y: f64, z: f64| [x + shift, y + shift, z + shift];
+        let n = build(
+            (1, 1),
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![
+                at(-1.0, -1.0, 2.0),
+                at(-1.0, 1.0, -2.0),
+                at(1.0, -1.0, -2.0),
+                at(1.0, 1.0, 2.0),
+            ],
+            None,
+        );
+        let [x, y, z] = at(0.0, 0.0, 1.0);
+        let (f, _) = solve(&n, Point3::new(x, y, z), Some(Point2::new(0.5, 0.5)));
+        let tol = 1e-9 * (1.0 + shift);
+        assert!((f.distance - half).abs() < tol, "{shift}: {f:?}");
+        let (u, v) = (f.at.x, f.at.y);
+        assert!(
+            (u - v).abs() < 1e-6 && ((u - 0.75).abs() < 1e-6 || (u - 0.25).abs() < 1e-6),
+            "{shift}: ({u}, {v})"
+        );
+    }
+    // the paraboloid: Bezier net along each of u, v at -1, 0, 1 with z the sum of u², v²
+    let (line, square) = ([-1.0, 0.0, 1.0], [1.0, -1.0, 1.0]);
+    let mut points = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            points.push([line[i], line[j], square[i] + square[j]]);
+        }
+    }
+    let k = vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+    let n = build((2, 2), k.clone(), k, points, None);
+    let (f, _) = solve(&n, Point3::new(0.0, 0.0, 1.0), Some(Point2::new(0.0, 0.0)));
+    assert!((f.distance - half).abs() < 1e-9, "{f:?}");
+    assert!(
+        (f.at.x * f.at.x + f.at.y * f.at.y - 0.5).abs() < 1e-6,
+        "{f:?}"
+    );
+    // the quartic ridge: along u x at -2, -1, 0, 1, 2 and z -1000, 1600, -1800, 1600, -1000
+    let z = [-1000.0, 1600.0, -1800.0, 1600.0, -1000.0];
+    let mut points = Vec::new();
+    for (i, &zi) in z.iter().enumerate() {
+        for y in [-1.0, 1.0] {
+            points.push([i as f64 - 2.0, y, zi]);
+        }
+    }
+    let n = build(
+        (4, 1),
+        vec![-2.0, -2.0, -2.0, -2.0, -2.0, 2.0, 2.0, 2.0, 2.0, 2.0],
+        vec![-1.0, -1.0, 1.0, 1.0],
+        points,
+        None,
+    );
+    let (f, _) = solve(&n, Point3::new(0.0, 0.0, 1.0), Some(Point2::new(0.0, 0.0)));
+    assert!(
+        (f.distance - 0.081_763_382_765_005_973).abs() < 1e-9,
+        "{f:?}"
+    );
+    assert!(
+        (f.at.x.abs() - 0.081_694_181_142_568_487).abs() < 1e-6,
+        "{f:?}"
+    );
+    assert!(f.at.y.abs() < 1e-6, "{f:?}");
 }

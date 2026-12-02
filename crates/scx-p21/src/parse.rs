@@ -24,8 +24,9 @@
 // `Lexer::instance`, `Lexer::enumeration`, `Lexer::binary`, `Lexer::reference`, `Lexer::count`,
 // `Lexer::warn_page`, `parse`). What is new: every HEADER record is kept, not only the three
 // the pin read; each DATA section is kept with its parameters; a complex instance of one part
-// stays complex; ANCHOR, REFERENCE and SIGNATURE sections are kept as text, their end found
-// outside strings (the pin skipped to the first `ENDSEC;` in the raw text, even one inside a
+// stays complex; ANCHOR, REFERENCE and SIGNATURE sections are kept as text, their end the
+// whole word `ENDSEC` outside strings, comments and resources, as the pin's since #23771 (it
+// first skipped to the first `ENDSEC;` in the raw text, even one inside a
 // string); a typed parameter holds exactly one parameter (§5.5); a binary is checked (§5.4);
 // an enumeration is letters, digits and `_` (the pin read to the next `.`); keywords other than
 // the section and end keywords may not hold `-`; a complex instance needs a part (§5.5, the
@@ -419,17 +420,21 @@ impl Lexer<'_> {
         loop {
             match self.peek() {
                 None => return self.fail(Syntax::UnterminatedString),
-                Some(b'\'') => {
+                Some(b'\'') if self.peek_at(1) == Some(b'\'') => {
                     raw.extend_from_slice(self.s.get(from..=self.i).unwrap_or(&[]));
-                    if self.peek_at(1) == Some(b'\'') {
-                        self.i += 2;
-                        from = self.i;
-                    } else {
-                        // The closing apostrophe is not part of the text.
-                        raw.pop();
-                        self.i += 1;
-                        break;
-                    }
+                    self.i += 2;
+                    from = self.i;
+                }
+                // A lone apostrophe ends the string only where a string can end: before `,` or
+                // `)` (past blanks and comments) or at the end of the input. Anywhere else it is
+                // one the writer did not double (`'Brut d'usinage'`, pin #23091), kept as text.
+                // A well-formed file never has a lone apostrophe there, so it reads the same.
+                Some(b'\'') if !self.string_may_end_at(self.i + 1) => self.i += 1,
+                Some(b'\'') => {
+                    // The closing apostrophe is not part of the text.
+                    raw.extend_from_slice(self.s.get(from..self.i).unwrap_or(&[]));
+                    self.i += 1;
+                    break;
                 }
                 // Line breaks are not part of the text (§5.6).
                 Some(b'\n' | b'\r') => {
@@ -499,10 +504,27 @@ impl Lexer<'_> {
         }
     }
 
-    fn param(&mut self, depth: usize) -> Result<Param, P21Error> {
-        if depth > MAX_DEPTH {
-            return self.fail(Syntax::NestedTooDeeply { limit: MAX_DEPTH });
+    /// Whether the byte at or after `j`, past blanks and `/* */` comments, can follow a
+    /// string: `,`, `)` or the end of the input. Reads ahead without moving.
+    fn string_may_end_at(&self, mut j: usize) -> bool {
+        loop {
+            match self.s.get(j) {
+                None | Some(b',' | b')') => return true,
+                Some(c) if c.is_ascii_whitespace() => j += 1,
+                Some(b'/') if self.s.get(j + 1) == Some(&b'*') => {
+                    let rest = self.s.get(j + 2..).unwrap_or(&[]);
+                    match rest.windows(2).position(|w| w == b"*/") {
+                        Some(p) => j += p + 4,
+                        None => return true,
+                    }
+                }
+                Some(_) => return false,
+            }
         }
+    }
+
+    /// Counts one parameter against the limit.
+    fn count_param(&mut self) -> Result<(), P21Error> {
         if self.params >= self.limits.params {
             return Err(Limit::TooMany {
                 what: Counted::Params,
@@ -511,6 +533,14 @@ impl Lexer<'_> {
             .into());
         }
         self.params += 1;
+        Ok(())
+    }
+
+    fn param(&mut self, depth: usize) -> Result<Param, P21Error> {
+        if depth > MAX_DEPTH {
+            return self.fail(Syntax::NestedTooDeeply { limit: MAX_DEPTH });
+        }
+        self.count_param()?;
         self.ws()?;
         let Some(c) = self.peek() else {
             return self.fail(Syntax::UnexpectedEnd);
@@ -594,7 +624,20 @@ impl Lexer<'_> {
         self.records += 1;
         let name = text::long_name(self.keyword()?);
         self.expect(b'(')?;
-        let params = self.list_rest(1)?;
+        let params = if name == "FILL_AREA_STYLE" && self.eat(b',')? {
+            // KOMPAS-3D can leave the name out before the fill styles aggregate (pin #24884):
+            // it reads as the blank name it stands for.
+            self.count_param()?;
+            self.ws()?;
+            if self.peek() != Some(b'(') {
+                return self.fail(Syntax::Expected('('));
+            }
+            let styles = self.param(1)?;
+            self.expect(b')')?;
+            vec![Param::Str(String::new()), styles]
+        } else {
+            self.list_rest(1)?
+        };
         Ok(Record { name, params })
     }
 
@@ -748,40 +791,53 @@ impl Lexer<'_> {
     }
 
     /// An ANCHOR, REFERENCE or SIGNATURE section after its keyword: the text between `;` and
-    /// the `ENDSEC;` that ends it outside a string, comment or binary.
+    /// the `ENDSEC;` that ends it. The terminator is a whole word, in any case, with white
+    /// space or comments allowed before its `;`; one inside a string, comment or resource
+    /// identifier (`<...>`) is data, as is a word that only contains it (`NOT_ENDSEC`).
     fn raw_section(&mut self, name: &str) -> Result<String, P21Error> {
         self.expect(b';')?;
         let st = self.i;
+        let unterminated = |lx: &mut Self| lx.fail(Syntax::UnterminatedSection(name.to_string()));
         loop {
-            match self.peek() {
-                None => return self.fail(Syntax::UnterminatedSection(name.to_string())),
-                Some(q @ (b'\'' | b'"')) => {
-                    // A doubled apostrophe is two strings back to back here: the same end.
+            self.ws()?;
+            let Some(c) = self.peek() else {
+                return unterminated(self);
+            };
+            match c {
+                b'\'' | b'"' | b'<' => {
+                    let end = if c == b'<' { b'>' } else { c };
                     self.i += 1;
-                    while self.peek().is_some_and(|c| c != q) {
+                    loop {
+                        let Some(next) = self.peek() else {
+                            return unterminated(self);
+                        };
+                        self.i += 1;
+                        // A doubled apostrophe is one inside the string.
+                        if next == end {
+                            if c == b'\'' && self.peek() == Some(end) {
+                                self.i += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+                c if is_section_word(c) => {
+                    let word = self.i;
+                    while self.peek().is_some_and(is_section_word) {
                         self.i += 1;
                     }
-                    self.i += 1;
-                }
-                Some(b'/') if self.peek_at(1) == Some(b'*') => self.ws()?,
-                Some(b'E')
                     if self
                         .s
-                        .get(self.i..)
-                        .is_some_and(|r| r.starts_with(b"ENDSEC"))
-                        && !self
-                            .i
-                            .checked_sub(1)
-                            .and_then(|b| self.s.get(b))
-                            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') =>
-                {
-                    let body = self.s.get(st..self.i).unwrap_or(&[]);
-                    let body = String::from_utf8_lossy(body).into_owned();
-                    self.i += 6;
-                    self.expect(b';')?;
-                    return Ok(body);
+                        .get(word..self.i)
+                        .is_some_and(|w| w.eq_ignore_ascii_case(b"ENDSEC"))
+                        && self.eat(b';')?
+                    {
+                        let body = self.s.get(st..word).unwrap_or(&[]);
+                        return Ok(String::from_utf8_lossy(body).into_owned());
+                    }
                 }
-                Some(_) => self.i += 1,
+                _ => self.i += 1,
             }
         }
     }
@@ -844,4 +900,10 @@ impl Lexer<'_> {
             return Ok(ex);
         }
     }
+}
+
+/// A byte of a word in a skipped section: a keyword, a user-defined name (`!`) or an
+/// instance name's digits, so `ENDSEC` inside `NOT_ENDSEC` or `X-ENDSEC` is not the end.
+fn is_section_word(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'!')
 }

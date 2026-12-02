@@ -96,10 +96,10 @@ fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
     with_cx(|cx| boolean(a, b, o, cx)).unwrap().body
 }
 
-fn blended(case: &str, b: &Brep, edges: Vec<EdgeId>, size: Size, section: Section) -> Brep {
+fn blended(case: &str, b: &Brep, edges: Vec<EdgeId>, size: &Size, section: Section) -> Brep {
     let ask = BlendAsk {
         edges,
-        size,
+        size: size.clone(),
         section,
     };
     with_cx(|cx| blend(b, &[ask], cx))
@@ -202,7 +202,7 @@ fn rounds_turned_rim(case: &str, z: [f64; 3], x: [f64; 3], op_: BooleanOp) {
         "{case}: the rim {edges:?} covers {total} of a turn"
     );
     let before = vol(&b);
-    let got = blended(case, &b, edges, Size::Radius(mm(f)), Section::Circle);
+    let got = blended(case, &b, edges, &Size::Radius(mm(f)), Section::Circle);
     assert_eq!(class(&got), Class::Solid, "{case}");
     let sign = if op_ == BooleanOp::Union { 1.0 } else { -1.0 };
     let after = volume(
@@ -277,7 +277,7 @@ fn rounds_meet_a_chord_round_at_a_chamfered_notch() {
         "the chamfer",
         &b,
         vec![e],
-        Size::Chamfer(Chamfer::Equal(mm(10.0))),
+        &Size::Chamfer(Chamfer::Equal(mm(10.0))),
         Section::Chord,
     );
     let e = edge_at(&b, [0.0, 0.0, 5.0]);
@@ -285,7 +285,7 @@ fn rounds_meet_a_chord_round_at_a_chamfered_notch() {
         "the chord round",
         &b,
         vec![e],
-        Size::ChordWidth(mm(6.0)),
+        &Size::ChordWidth(mm(6.0)),
         Section::Circle,
     );
     let r = 6.0 / core::f64::consts::SQRT_2;
@@ -301,7 +301,7 @@ fn rounds_meet_a_chord_round_at_a_chamfered_notch() {
         "the 2 mm rounds",
         &b,
         edges,
-        Size::Radius(mm(2.0)),
+        &Size::Radius(mm(2.0)),
         Section::Circle,
     );
     assert_eq!(class(&got), Class::Solid);
@@ -366,7 +366,7 @@ fn a_round_past_a_short_notch_edge_and_into_a_hole_builds() {
     ]
     .map(|p| edge_at(&b, p))
     .to_vec();
-    let got = blended("the loop", &b, edges, Size::Radius(mm(r)), Section::Circle);
+    let got = blended("the loop", &b, edges, &Size::Radius(mm(r)), Section::Circle);
     assert_eq!(class(&got), Class::Solid);
     let v = vol(&got);
     assert!((v - want).abs() <= 1e-9 * want, "{v} against {want}");
@@ -401,7 +401,7 @@ fn chamfers_the_slot(pick: &[usize], d: f64) {
         &case,
         &b,
         edges,
-        Size::Chamfer(Chamfer::Equal(mm(d))),
+        &Size::Chamfer(Chamfer::Equal(mm(d))),
         Section::Chord,
     );
     assert_eq!(class(&got), Class::Solid, "{case}");

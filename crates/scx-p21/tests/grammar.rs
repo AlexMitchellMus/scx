@@ -191,6 +191,68 @@ fn strings_and_their_directives() {
     assert_eq!(syntax("#1=A('open);\n"), Syntax::UnterminatedString);
 }
 
+/// Some writers put names like `Brut d'usinage` in strings without doubling the apostrophe
+/// (pin #23091). A lone apostrophe not followed, past blanks and comments, by `,`, `)` or the
+/// end is part of the text; well-formed strings read as before.
+#[test]
+fn an_apostrophe_the_writer_did_not_double_stays_in_the_text() {
+    let t = "ISO-10303-21;HEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+             FILE_NAME('Brut d'usinage.STEP','',(''),(''),'','','');\nFILE_SCHEMA(('S'));\n\
+             ENDSEC;\nDATA;\n#1=PRODUCT('Brut d'usinage','l' atelier','',(#3));\n\
+             #2=A('d''usinage','it''s' , 'x' /* c */ ,'q''');\n#3=B('a'b'c' );\n\
+             #4=DOCUMENT_FILE('D\\X2\\00e9\\X0\\faut_Brut d'usinage_.STEP','',$);\n\
+             ENDSEC;\nEND-ISO-10303-21;\n";
+    let ex = parse(t).unwrap().exchange;
+    assert_eq!(ex.header.file_name().unwrap().name, "Brut d'usinage.STEP");
+    let s = |id: u64, k: usize| match ex.get(id).unwrap().params().get(k) {
+        Some(Param::Str(s)) => s.clone(),
+        other => panic!("#{id} {k}: {other:?}"),
+    };
+    assert_eq!(s(1, 0), "Brut d'usinage");
+    assert_eq!(
+        s(1, 1),
+        "l' atelier",
+        "a blank after the apostrophe is still text"
+    );
+    assert_eq!(s(1, 2), "");
+    assert_eq!(s(2, 0), "d'usinage");
+    assert_eq!(s(2, 1), "it's");
+    assert_eq!(s(2, 2), "x");
+    assert_eq!(s(2, 3), "q'");
+    assert_eq!(s(3, 0), "a'b'c");
+    assert_eq!(s(4, 0), "D\u{e9}faut_Brut d'usinage_.STEP");
+    assert_eq!(ex.get(4).unwrap().params().len(), 3);
+}
+
+/// KOMPAS-3D can leave a `FILL_AREA_STYLE`'s name out before its fill styles (pin #24884): it
+/// reads as the blank name, the omitted name counts as a parameter, and an omission anywhere
+/// else is still refused.
+#[test]
+fn an_omitted_fill_area_style_name_reads_as_blank() {
+    assert_eq!(
+        params_of("#1=FILL_AREA_STYLE(/* unnamed */, (#2,#3));"),
+        params_of("#1=FILL_AREA_STYLE('',(#2,#3));")
+    );
+    let t = "ISO-10303-21;DATA;#1=FILL_AREA_STYLE(,(#2,#3));ENDSEC;END-ISO-10303-21;";
+    let mut l = Limits::default();
+    l.params = 3;
+    assert_eq!(
+        parse_with(t, l, &scx_p21::Unwatched).unwrap_err(),
+        P21Error::Exhausted(Limit::TooMany {
+            what: Counted::Params,
+            limit: 3
+        })
+    );
+    for bad in [
+        "#1=CARTESIAN_POINT(,(0.,0.,0.));",
+        "#1=FILL_AREA_STYLE(,);",
+        "#1=FILL_AREA_STYLE(,#2);",
+        "#1=FILL_AREA_STYLE(,(,#2));",
+    ] {
+        assert!(parse(&file(bad)).is_err(), "{bad}");
+    }
+}
+
 /// §6.4.3.2: `\S\` under a code page other than `\PA\` (ISO 8859-1) reads as U+FFFD, and is
 /// reported once with its line.
 #[test]
@@ -386,6 +448,43 @@ fn anchor_reference_and_signature_sections_are_kept() {
             cause: Syntax::UnterminatedSection("ANCHOR".into())
         }
     );
+}
+
+/// #23771 (pin d0ca331962): the end of a skipped section is the word `ENDSEC` in any case, a
+/// comment allowed before its `;`; one inside a resource identifier or a longer word with `-`
+/// is data, and a section with only such ends is unterminated.
+#[test]
+fn a_section_ends_at_a_whole_endsec_word_outside_resources() {
+    let t = "ISO-10303-21;HEADER;ENDSEC;\nANCHOR;<n>=('it''s ENDSEC; inside');\
+             /* ENDSEC; */ ENDSEC /* gap */ ;\nREFERENCE;#2=<https://h/ENDSEC;r>;X-ENDSEC;endsec ;\
+             \nDATA;#1=A();ENDSEC;\nEND-ISO-10303-21;\n";
+    let ex = parse(t).unwrap().exchange;
+    assert_eq!(ex.get(1).unwrap().name(), "A");
+    assert_eq!(
+        ex.anchor.as_deref(),
+        Some("<n>=('it''s ENDSEC; inside');/* ENDSEC; */ ")
+    );
+    assert_eq!(
+        ex.reference.as_deref(),
+        Some("#2=<https://h/ENDSEC;r>;X-ENDSEC;")
+    );
+    for t in [
+        "ISO-10303-21;HEADER;ENDSEC;ANCHOR;<name>='ENDSEC;';",
+        "ISO-10303-21;HEADER;ENDSEC;REFERENCE;#1=<ENDSEC;>;",
+        "ISO-10303-21;HEADER;ENDSEC;ANCHOR;/* ENDSEC; */",
+        "ISO-10303-21;HEADER;ENDSEC;ANCHOR;NOT_ENDSEC;",
+    ] {
+        assert!(
+            matches!(
+                refusal(t),
+                Refusal::Syntax {
+                    cause: Syntax::UnterminatedSection(_),
+                    ..
+                }
+            ),
+            "{t}"
+        );
+    }
 }
 
 #[test]
@@ -727,4 +826,23 @@ fn progress_is_told_and_can_stop() {
     let stopped = parse_with(&t, Limits::default(), &watch(2)).unwrap_err();
     assert_eq!(stopped, P21Error::Cancelled);
     assert_eq!(stopped.kind(), ErrorKind::Cancelled);
+}
+
+/// #23857 (pin d0ca331962): instances repeating one id are counted for progress too, so a file
+/// of 9000 copies of `#1` is still asked about (and can stop) every 4096 instances.
+#[test]
+fn repeated_ids_still_tell_progress_and_can_stop() {
+    let t = file(&"#1=A('repeated instance with enough bytes');".repeat(9000));
+    let watch = |stop_at| Watch {
+        stop_at,
+        checks: 0.into(),
+        last: 0.into(),
+    };
+    let all = watch(usize::MAX);
+    let p = parse_with(&t, Limits::default(), &all).unwrap();
+    assert_eq!(p.exchange.len(), 1);
+    assert_eq!(p.warnings.len(), 8999);
+    assert_eq!(all.checks.into_inner(), 1 + 9000 / 4096);
+    let stopped = parse_with(&t, Limits::default(), &watch(2)).unwrap_err();
+    assert_eq!(stopped, P21Error::Cancelled);
 }

@@ -642,6 +642,20 @@ impl Square {
         det.hi < 0.0
     }
 
+    /// The span in space, about the node of a proved saddle square with box `bbox`, over
+    /// which `g` is within its rounding: `sqrt(rounding / |lambda|)` in the square's unit
+    /// square (research 73 §26.2 decision 7), `|lambda|` the smaller eigenvalue of the
+    /// Hessian, bounded below by `-det / |H|_F` over the Hessian's bounds, times the box's
+    /// diagonal. `None` where the square is no saddle or the span is not inside it.
+    fn floor_span(&self, bbox: &Extent3d) -> Option<f64> {
+        let [a, b, c] = self.hessian();
+        let det = a * c - b * b;
+        let frob = (a.mag() * a.mag() + 2.0 * b.mag() * b.mag() + c.mag() * c.mag()).sqrt();
+        let lambda = -det.hi / frob;
+        let u = (self.g.err / lambda).sqrt();
+        (det.hi < 0.0 && u.is_finite() && u <= 1.0).then(|| u * diagonal(bbox))
+    }
+
     /// The side in grid units.
     const fn side(&self) -> u64 {
         1_u64 << (MAX_LEVEL - self.level)
@@ -1316,9 +1330,10 @@ impl<R: Rules> Cell<'_, R> {
 
     /// The arcs of the node squares (module docs): the squares whose boxes meet are one
     /// node; each crossing of the group's outer edges is joined to the node by a chord,
-    /// both ends within the group's box of the zero set. A group wider than the tolerance,
-    /// or with crossings inside it but none out, is refused; the squares whose edges have
-    /// no crossings decided are returned to split.
+    /// both ends within the group's box of the zero set. A group wider than the tolerance
+    /// by more than its rounding floor on both sides ([`Square::floor_span`]), or with
+    /// crossings inside it but none out, is refused; the squares whose edges have no
+    /// crossings decided are returned to split.
     fn node_arcs(
         &self,
         nodes: &[(Square, Extent3d)],
@@ -1371,8 +1386,23 @@ impl<R: Rules> Cell<'_, R> {
                 continue;
             };
             let err = diagonal(&bbox);
+            // A group of saddle squares wider than the tolerance: the field's rounding
+            // leaves the squares near a tangent node signless over its floor, about
+            // `sqrt(rounding / |lambda|)` (research 73 §26.2 decision 7), which can pass the
+            // coincidence. The node lies inside the group's box, so its chords are within
+            // `err` of the zero set: taken while the group is within the tolerance and the
+            // floor on both sides, the floor inside each square, the arcs stating `err`
+            // (the caller judges them by its bar and takes them by the pin's span test,
+            // `Owed::TangentContact`, row `PT13f`). Branches that pass each other wider
+            // than that (a near miss) stay refused.
             if err > self.tol {
-                return Err(bbox);
+                let floor = members
+                    .iter()
+                    .map(|&k| nodes.get(k).and_then(|(q, b)| q.floor_span(b)))
+                    .try_fold(0.0_f64, |m, s| s.map(|s| m.max(s)));
+                if floor.is_none_or(|f| err > self.tol + 2.0 * f) {
+                    return Err(bbox);
+                }
             }
             // A crossing seen from two squares of the group is inside it.
             let mut seen: BTreeMap<PortKey, (usize, Crossing)> = BTreeMap::new();
@@ -1970,7 +2000,17 @@ fn split_into<R: Rules>(
     looped: bool,
     todo: &mut Vec<Square>,
 ) -> Result<(), Halt<R::Error>> {
-    if cell.rules.at_floor(cell.size(q), bbox.as_ref()) || q.level >= MAX_LEVEL {
+    // A proved saddle has at most one critical point and no loop: one already within the
+    // tolerance in space splits on past the floor towards a node square
+    // ([`Cell::classify`]) while its rounding floor ([`Square::floor_span`]) is still
+    // inside it (row `PT13f`: at a tangent node the floor comes before the node squares).
+    // Below that the quarters, all saddles by the Hessian they inherit, resolve nothing
+    // and would only multiply; a wider one is left to the floor, as before.
+    let saddle = R::CRITICAL
+        && bbox
+            .as_ref()
+            .is_some_and(|b| diagonal(b) <= cell.tol && q.saddle() && q.floor_span(b).is_some());
+    if (!saddle && cell.rules.at_floor(cell.size(q), bbox.as_ref())) || q.level >= MAX_LEVEL {
         return Err(cell.stall(StallWhy::Unresolved, q, bbox));
     }
     let h = q.side() / 2;
@@ -2149,7 +2189,9 @@ pub(super) fn link(
         size,
         bbox: None,
     };
-    let keys: Vec<PortKey> = ports.keys().copied().collect();
+    // The ports in key order, read by position: the pairings below compare every pair.
+    let entries: Vec<(PortKey, (Point2, f64))> = ports.iter().map(|(k, v)| (*k, *v)).collect();
+    let keys: Vec<PortKey> = entries.iter().map(|(k, _)| *k).collect();
     let index: BTreeMap<PortKey, usize> = keys.iter().enumerate().map(|(i, k)| (*k, i)).collect();
     let mut degree = vec![0_usize; keys.len()];
     for a in arcs {
@@ -2159,7 +2201,7 @@ pub(super) fn link(
             }
         }
     }
-    let info = |i: usize| keys.get(i).and_then(|k| ports.get(k).map(|v| (*k, *v)));
+    let info = |i: usize| entries.get(i).copied();
     // On the rim, or within its rounding: an extent a few ulps past a net knot leaves a
     // sliver piece beyond the knot, and a port on the knot is then where the curve leaves
     // the extent (BO32b); the sliver's own arc is of no length.
@@ -2171,12 +2213,13 @@ pub(super) fn link(
     let is_node = |i: usize| keys.get(i).is_some_and(|k| k.line == NODE_LINE);
     let mut parent: Vec<usize> = (0..keys.len()).collect();
     // One node seen from two cells (it lies on their common edge) is one node.
-    for i in 0..keys.len() {
-        let Some((ki, (pi, si))) = info(i).filter(|_| is_node(i)) else {
+    let nodes: Vec<usize> = (0..keys.len()).filter(|&i| is_node(i)).collect();
+    for (at_i, &i) in nodes.iter().enumerate() {
+        let Some((ki, (pi, si))) = info(i) else {
             continue;
         };
-        for j in i + 1..keys.len() {
-            let Some((kj, (pj, sj))) = info(j).filter(|_| is_node(j)) else {
+        for &j in nodes.iter().skip(at_i + 1) {
+            let Some((kj, (pj, sj))) = info(j) else {
                 continue;
             };
             let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
@@ -2189,19 +2232,23 @@ pub(super) fn link(
         }
     }
     let mut bridged = vec![false; keys.len()];
-    for i in 0..keys.len() {
+    // The ports one arc ends at on a cell's outer edge: the only ones a bridge joins.
+    let ends: Vec<usize> = (0..keys.len())
+        .filter(|&i| degree.get(i) == Some(&1) && info(i).is_some_and(|(k, _)| outer(&k)))
+        .collect();
+    for &i in &ends {
         let Some((ki, (pi, si))) = info(i) else {
             continue;
         };
-        if degree.get(i) != Some(&1) || !outer(&ki) || on_rim(pi) || bridged.get(i) == Some(&true) {
+        if on_rim(pi) || bridged.get(i) == Some(&true) {
             continue;
         }
         let mut found = Vec::new();
-        for j in 0..keys.len() {
+        for &j in &ends {
             let Some((kj, (pj, sj))) = info(j) else {
                 continue;
             };
-            if kj.cell == ki.cell || degree.get(j) != Some(&1) || !outer(&kj) {
+            if kj.cell == ki.cell {
                 continue;
             }
             let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();

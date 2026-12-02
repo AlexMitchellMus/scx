@@ -7,10 +7,12 @@
 //! is valid, and nothing later checks it again.
 
 use core::fmt;
+use std::sync::{Arc, OnceLock};
 
 use scx_num::extent2d::Extent2d;
 use scx_nurbs::KnotVector;
 
+use crate::patch_tree::PatchTree;
 use crate::{Net, NetCause, NurbsSurfaceError, Result, WeightCause};
 
 /// A parameter direction of a surface: `U` along the rows of its net, `V` along the
@@ -96,13 +98,40 @@ impl fmt::Display for Boundary {
 ///
 /// A rational surface keeps both its points `P` and its homogeneous points `w P`, as
 /// `scx-nurbs` curves do.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct NurbsSurface<const D: usize> {
     u: KnotVector,
     v: KnotVector,
     /// The control points `P[i][j]`, row `i` along v.
     points: Net<[f64; D]>,
     rational: Option<Rational<D>>,
+    /// The patch tree, built on first use ([`NurbsSurface::patch_tree`]); a clone shares it.
+    patch_tree: OnceLock<Arc<PatchTree<D>>>,
+}
+
+impl<const D: usize> PartialEq for NurbsSurface<D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.u == other.u
+            && self.v == other.v
+            && self.points == other.points
+            && self.rational == other.rational
+    }
+}
+
+// The patch tree is a cache: the surface prints as it did before it had one.
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the patch tree is a cache, not the surface"
+)]
+impl<const D: usize> fmt::Debug for NurbsSurface<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NurbsSurface")
+            .field("u", &self.u)
+            .field("v", &self.v)
+            .field("points", &self.points)
+            .field("rational", &self.rational)
+            .finish()
+    }
 }
 
 /// The weights of a rational surface, and its homogeneous points `w P`, each the shape of
@@ -141,6 +170,7 @@ impl<const D: usize> NurbsSurface<D> {
             v,
             points,
             rational,
+            patch_tree: OnceLock::new(),
         })
     }
 
@@ -165,6 +195,7 @@ impl<const D: usize> NurbsSurface<D> {
             v,
             points,
             rational: Some(Rational { weights, weighted }),
+            patch_tree: OnceLock::new(),
         })
     }
 
@@ -182,7 +213,13 @@ impl<const D: usize> NurbsSurface<D> {
             v,
             points,
             rational: rational.map(|(weights, weighted)| Rational { weights, weighted }),
+            patch_tree: OnceLock::new(),
         }
+    }
+
+    /// The cell of the surface's patch tree ([`NurbsSurface::patch_tree`]).
+    pub(crate) const fn patch_tree_cell(&self) -> &OnceLock<Arc<PatchTree<D>>> {
+        &self.patch_tree
     }
 
     /// The knot vector of a direction.

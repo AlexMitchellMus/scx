@@ -44,7 +44,7 @@ fn edge_at(body: &Brep, p: Point3) -> EdgeId {
     best.1.unwrap()
 }
 
-fn traced(body: &Brep, e: EdgeId, size: Size, section: Section, past: &[FaceId]) -> Trace {
+fn traced(body: &Brep, e: EdgeId, size: &Size, section: Section, past: &[FaceId]) -> Trace {
     let chain = Chain::new(body, &[e]).unwrap();
     let mut budget = Budget::new(1_000_000);
     let t = trace_past(
@@ -63,7 +63,7 @@ fn traced(body: &Brep, e: EdgeId, size: Size, section: Section, past: &[FaceId])
 }
 
 /// The face [`trace`] refuses the edge's first foot on.
-fn off_face(body: &Brep, e: EdgeId, size: Size, section: Section) -> FaceId {
+fn off_face(body: &Brep, e: EdgeId, size: &Size, section: Section) -> FaceId {
     let chain = Chain::new(body, &[e]).unwrap();
     let mut budget = Budget::new(1_000_000);
     match trace(
@@ -137,8 +137,8 @@ fn step() -> (Brep, EdgeId) {
 fn a_chamfer_past_a_low_riser_runs_on_the_riser_plane_continued() {
     let (body, e) = step();
     let size = Size::Chamfer(Chamfer::Equal(mm(0.4)));
-    let riser = off_face(&body, e, size, Section::Chord);
-    let t = traced(&body, e, size, Section::Chord, &[riser]);
+    let riser = off_face(&body, e, &size, Section::Chord);
+    let t = traced(&body, e, &size, Section::Chord, &[riser]);
     let run = &t.runs()[0];
     // exactly the riser's rail runs on, and it is the one off its face
     let j = run.past().iter().position(|p| *p).unwrap();
@@ -181,8 +181,8 @@ fn disc_rim(section: Section) -> Run {
         .body;
     let e = edge_at(&body, Point3::new(-radius, 0.0, h));
     let size = Size::Radius(mm(r));
-    let wall = off_face(&body, e, size, section);
-    let t = traced(&body, e, size, section, &[wall]);
+    let wall = off_face(&body, e, &size, section);
+    let t = traced(&body, e, &size, section, &[wall]);
     let run = t.runs()[0].clone();
     check_rails(&run, |past, p| {
         let rho = fmath::hypot(p.x, p.y);
@@ -239,7 +239,7 @@ fn trace_past_with_no_face_is_trace() {
     let a = trace(
         &body,
         &chain,
-        size,
+        &size,
         Section::Circle,
         mm(TOL),
         &mut b0,
@@ -249,7 +249,7 @@ fn trace_past_with_no_face_is_trace() {
     let b = trace_past(
         &body,
         &chain,
-        size,
+        &size,
         Section::Circle,
         mm(TOL),
         &[],
@@ -290,8 +290,8 @@ fn step_on_arc() -> (Brep, EdgeId) {
 fn a_chamfer_past_a_low_riser_whose_top_rail_lies_on_a_tangent_arc_runs_on_the_arc() {
     let (body, e) = step_on_arc();
     let size = Size::Chamfer(Chamfer::Equal(mm(0.4)));
-    let riser = off_face(&body, e, size, Section::Chord);
-    let t = traced(&body, e, size, Section::Chord, &[riser]);
+    let riser = off_face(&body, e, &size, Section::Chord);
+    let t = traced(&body, e, &size, Section::Chord, &[riser]);
     let run = &t.runs()[0];
     let j = run.past().iter().position(|p| *p).unwrap();
     assert_eq!(run.past(), [j == 0, j == 1]);

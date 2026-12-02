@@ -1,0 +1,30 @@
+# Written for solidcorex.
+[package]
+name = "scx-plastic"
+description = "solidcorex feature family: plastic-part features, emboss and lips, proved by the contract (research 88 PT27 and PT38, research 89)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+scx-bodyq = { path = "../scx-bodyq" }
+scx-boolean = { path = "../scx-boolean" }
+scx-brep = { path = "../scx-brep" }
+scx-check = { path = "../scx-check" }
+scx-curve = { path = "../scx-curve" }
+# The exact wrap bends an extruded profile onto the wall (PT38b, research 86 FE5a).
+scx-deform = { path = "../scx-deform" }
+scx-make = { path = "../scx-make" }
+scx-num = { path = "../scx-num" }
+scx-offset = { path = "../scx-offset" }
+scx-planar = { path = "../scx-planar" }
+scx-surface = { path = "../scx-surface" }
+
+[dev-dependencies]
+scx-mass = { path = "../scx-mass" }
+scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
+
+[lints]
+workspace = true

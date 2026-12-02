@@ -1157,7 +1157,8 @@ impl Build<'_> {
                 let at = halves.get(h).ok_or_else(trace_err)?;
                 let cand = out.get(&at.to).ok_or_else(trace_err)?;
                 let n = normals.get(&at.to).copied().ok_or_else(trace_err)?;
-                h = next(&halves, h, cand, n).ok_or_else(trace_err)?;
+                h = next(&halves, h, cand, n, self.doc.resolution().zone().mm())
+                    .ok_or_else(trace_err)?;
                 if cycle.len() > halves.len() {
                     return Err(trace_err());
                 }
@@ -1567,6 +1568,20 @@ fn turn_tie(a: f64, b: f64) -> bool {
     (a - b).abs() <= TURN_TIE * a.abs().max(b.abs())
 }
 
+/// Whether two curves leaving one vertex at directions `angle` apart, with curvatures
+/// `a` and `b` about the normal, are one touch: where they cross again, the lens between
+/// stands no deeper than `zone` (about `angle^2 / (2 |a - b|)`; research 04 SS4's depth
+/// rule), so the curvatures order them, as they do two tangent curves. Where the
+/// curvatures agree with the directions the order is the same either way. A plane's trace
+/// on a rim leaves a vertex a hair off the tangent of the rim's arc there (the pocket
+/// grazing a slanted face).
+fn lens_touch(angle: f64, a: Option<f64>, b: Option<f64>, zone: f64) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    !turn_tie(a, b) && angle * angle <= 2.0 * zone * (a - b).abs()
+}
+
 /// The half-edge after `h` among `cand` (leaving `h`'s end), about the normal `n` there:
 /// the first clockwise from the way back, its twin only when it is the only one.
 ///
@@ -1580,7 +1595,7 @@ fn turn_tie(a: f64, b: f64) -> bool {
 /// trusted (a cusp, a curve leaving along `n`, a NURBS curve's), do the chords decide. A
 /// chord over a fixed fraction of each half-edge cannot order two tangent arcs alone: two
 /// circles' arcs of equal sweep have chords at equal angles whatever their radii.
-fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3) -> Option<usize> {
+fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3, zone: f64) -> Option<usize> {
     let at = halves.get(h)?;
     let twin = |c: &Half| c.edge == at.edge && c.sense != at.sense;
     // A direction with slack has no trustworthy curvature either.
@@ -1600,7 +1615,10 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3) -> Option<usize> {
         let tie = TIE + at.back_slack + x.out_slack;
         // Along the way back, the tangent decides nothing: the sign of `k_back - k_out`
         // (else the chord) says on which side of it the candidate leaves.
-        let tan = if tan < tie || tan > TAU - tie {
+        let tan = if tan < tie
+            || tan > TAU - tie
+            || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone)
+        {
             match back_turn.zip(out_turn) {
                 Some((b, o)) if !turn_tie(b, o) && b > o => 0.0,
                 Some((b, o)) if !turn_tie(b, o) => TAU,
@@ -1613,7 +1631,10 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3) -> Option<usize> {
         // its clockwise angle.
         let better = match best {
             None => true,
-            Some((_, bt, bo, bc, bs)) if (tan - bt).abs() < TIE + x.out_slack + bs => {
+            Some((_, bt, bo, bc, bs))
+                if (tan - bt).abs() < TIE + x.out_slack + bs
+                    || lens_touch(tan - bt, out_turn, bo, zone) =>
+            {
                 match (out_turn, bo) {
                     (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
                     _ => chord < bc,

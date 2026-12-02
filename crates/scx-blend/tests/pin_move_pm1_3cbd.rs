@@ -76,10 +76,10 @@ fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
     with_cx(|cx| boolean(a, b, o, cx)).unwrap().body
 }
 
-fn blended(case: &str, b: &Brep, edges: Vec<EdgeId>, size: Size, section: Section) -> Brep {
+fn blended(case: &str, b: &Brep, edges: Vec<EdgeId>, size: &Size, section: Section) -> Brep {
     let ask = BlendAsk {
         edges,
-        size,
+        size: size.clone(),
         section,
     };
     with_cx(|cx| blend(b, &[ask], cx))
@@ -257,7 +257,7 @@ fn rounds_on_a_sphere_trimmed_blocks_top_edges_that_do_not_cross_meet_the_closed
                 &case,
                 &part,
                 edges.clone(),
-                Size::Radius(mm(r)),
+                &Size::Radius(mm(r)),
                 Section::Circle,
             );
             assert_eq!(class(&b), Class::Solid, "{case}");

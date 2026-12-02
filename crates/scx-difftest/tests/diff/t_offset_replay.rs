@@ -644,8 +644,8 @@ mod pin_side {
             .expect("fixes");
     }
 
-    fn v2(x: f64, y: f64) -> solidcore_record::Vec2 {
-        solidcore_record::Vec2::new(x, y)
+    fn v2(x: f64, y: f64) -> cad_values::Vec2 {
+        cad_values::Vec2::new(x, y)
     }
 
     fn build_pin(s: &Src) -> Result<ops::Body, String> {
@@ -668,11 +668,11 @@ mod pin_side {
             }
             Src::Prism { pts, h } => {
                 let pts: Vec<_> = pts.iter().map(|p| v2(p[0], p[1])).collect();
-                let region = solidcore_record::Region2 {
-                    outer: solidcore_record::Loop2::polygon(&pts),
+                let region = cad_values::Region2 {
+                    outer: cad_values::Loop2::polygon(&pts),
                     holes: vec![],
                 };
-                ops::prism::extrude_planar_regions(&solidcore_record::Plane::XY, &[region], 0.0, *h)
+                ops::prism::extrude_planar_regions(&cad_values::Plane::XY, &[region], 0.0, *h)
                     .map_err(e)?
             }
             Src::Blend {
@@ -1187,7 +1187,9 @@ fn cases_thin(v: &mut Vec<Case>) {
             cyl([530.0, 0.0, 2400.0], 70.0, 140.0),
         ),
         shell_of(&[], -72.0),
-        Truth::Refuse,
+        // The boss touches the rim, and the wall reaches through it: it stays solid, the
+        // cavity the body's alone (the pin's #23121; 80 `PM1-3b-bce as built`).
+        Truth::Vol(PI * 360_000.0 * 2400.0 + PI * 4900.0 * 140.0 - PI * 528.0 * 528.0 * 2256.0),
     ));
     // `a_cut_balls_cap_moves_out_within_the_sphere` and the refusal past the sphere.
     v.push(case(

@@ -216,16 +216,16 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
     best.1.unwrap()
 }
 
-fn chord(edges: Vec<EdgeId>, size: Size) -> BlendAsk {
+fn chord(edges: Vec<EdgeId>, size: &Size) -> BlendAsk {
     BlendAsk {
         edges,
-        size,
+        size: size.clone(),
         section: Section::Chord,
     }
 }
 
 fn equal(edges: Vec<EdgeId>, d: f64) -> BlendAsk {
-    chord(edges, Size::Chamfer(Chamfer::Equal(mm(d))))
+    chord(edges, &Size::Chamfer(Chamfer::Equal(mm(d))))
 }
 
 fn facet() -> BlendOptions {

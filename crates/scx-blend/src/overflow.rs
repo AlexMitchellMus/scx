@@ -407,6 +407,61 @@ impl Roll {
 /// row `BL10`) or a set-back join of unequal rounds (row `BL14e`), and past it: its window
 /// starts at or beyond the vertex's spine parameter.
 pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -> bool {
+    past(body, plan, chain, run, leave, |v, edge| {
+        // a join of unequal rounds is set back from the vertex (row `BL14e`): past it the
+        // round is cut away, as at a cap
+        match plan.corner(v).map(crate::Corner::kind) {
+            Some(
+                CornerKind::End(EndKind::AtSmooth { .. }) | CornerKind::Join(JoinKind::Unequal),
+            ) => true,
+            // a crowded end's free cap (rows BL14i, BL38a)
+            Some(CornerKind::End(EndKind::OnEndFace)) => {
+                crate::free_cap::free_cap(body, plan, v, edge).is_some()
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Whether `leave` of the chain's run `run` is past a concave N x N corner (row `PT67h`, the
+/// pin's `FilletCornerKind::ConcaveNByN`): its window starts at or beyond the vertex's spine
+/// parameter. The corner's face cuts the rail off at its crossing on the face before the
+/// vertex, so the part past it is never built; the pin has no overflow there.
+pub(crate) fn past_nxn(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    chain: usize,
+    run: usize,
+    leave: &Leave,
+) -> bool {
+    past(body, plan, chain, run, leave, |v, _| {
+        plan.corner(v)
+            .is_some_and(|c| crate::corner::concave_nxn(plan, asks, c))
+    })
+}
+
+/// Whether a rail of the plan leaves past `v` (row `PT67h`): an [`Overflow::Leaves`] whose
+/// window starts at or beyond `v`'s spine parameter.
+pub(crate) fn leaves_past(body: &Brep, plan: &Plan, v: VertexId) -> bool {
+    plan.overflows().iter().any(|o| match *o {
+        Overflow::Leaves { chain, run, leave } => {
+            past(body, plan, chain, run, &leave, |at, _| at == v)
+        }
+        _ => false,
+    })
+}
+
+/// Whether `leave` of the chain's run `run` lies past the vertex it leaves at, a vertex `at`
+/// accepts (given with the run's edge).
+fn past(
+    body: &Brep,
+    plan: &Plan,
+    chain: usize,
+    run: usize,
+    leave: &Leave,
+    at: impl FnOnce(VertexId, EdgeId) -> bool,
+) -> bool {
     let Some(r) = plan
         .chains()
         .get(chain)
@@ -427,20 +482,8 @@ pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave
     } else {
         edge.end().id()
     };
-    // a join of unequal rounds is set back from the vertex (row `BL14e`): past it the
-    // round is cut away, as at a cap
-    let capped = match plan.corner(v).map(crate::Corner::kind) {
-        Some(CornerKind::End(EndKind::AtSmooth { .. }) | CornerKind::Join(JoinKind::Unequal)) => {
-            true
-        }
-        // a crowded end's free cap (rows BL14i, BL38a)
-        Some(CornerKind::End(EndKind::OnEndFace)) => {
-            crate::free_cap::free_cap(body, plan, v, r.edge()).is_some()
-        }
-        _ => false,
-    };
     let [a, b] = leave.t();
-    capped
+    at(v, r.edge())
         && if end == 0 {
             a.max(b) <= interval.min()
         } else {
@@ -477,6 +520,9 @@ pub fn plan_overflow(
             Overflow::Unsettled { .. } => {}
             // a rail leaving past a smooth vertex's cap is cut off by the cap (row BL10)
             Overflow::Leaves { chain, run, leave } if past_cap(body, plan, chain, run, &leave) => {}
+            // a rail leaving past a concave N x N corner is cut off by its face (row PT67h)
+            Overflow::Leaves { chain, run, leave }
+                if past_nxn(body, plan, asks, chain, run, &leave) => {}
             Overflow::Leaves { .. } => return Err(refuse(RollWhy::Partway)),
             Overflow::Off { chain, edge, face } => {
                 budget.charge(1)?;
@@ -641,7 +687,7 @@ impl At<'_> {
         let ask = asks
             .get(planned.ask())
             .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
-        let (crate::Size::Radius(r), Section::Circle) = (ask.size, ask.section) else {
+        let (Some(r), Section::Circle) = (ask.size.radius(), ask.section) else {
             return Ok(Err(RollWhy::Section));
         };
         let rr = r.mm();
@@ -994,7 +1040,7 @@ impl At<'_> {
         let ask = asks
             .get(planned.ask())
             .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
-        let (crate::Size::Radius(r), Section::Circle) = (ask.size, ask.section) else {
+        let (Some(r), Section::Circle) = (ask.size.radius(), ask.section) else {
             return Ok(Err(RollWhy::Section));
         };
         let rr = r.mm();

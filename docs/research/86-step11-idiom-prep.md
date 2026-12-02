@@ -4736,3 +4736,7 @@ projection is Open.
 - Whether "rotation" should be a true rotation.
 - `TangentField` has no AnyCurve arm, because nothing in scx makes one yet (upstream makes it only
   as a corner-blend temporary).
+
+## Crate name (12-02)
+
+`scx-weld` was renamed `scx-weld-features` and back on 12-02: by Brett's later ruling of that day, a feature crate takes its family's name with no "features" suffix (research 89).

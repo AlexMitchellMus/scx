@@ -50,7 +50,9 @@ use scx_surface::Surface;
 
 use super::build::LoftCertificate;
 use super::error::{LoftError, LoftRefusal};
-use super::guide::{Guides, RailNode, Start, Wire, WireAt, check_tolerance, rounds, unproved};
+use super::guide::{
+    Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds, unproved,
+};
 use super::warp::{point_at, points_of, with_points};
 use crate::Made;
 use crate::error::MakeError;
@@ -118,12 +120,22 @@ pub fn sweep_two_rails(
         budget,
         stop,
     )?;
+    sheet(done, tolerance, *doc)
+}
+
+/// The one face of `done`'s skin, its certificate, and a [`Raise`] to the worst bound of a
+/// span still unproved within `tolerance`.
+pub(super) fn sheet(
+    done: Rounds,
+    tolerance: Accuracy,
+    doc: Document,
+) -> Result<Made<RailSheet>, MakeError> {
     let surface = done.skinned.surface;
     let made = nurbs_face(
         &Surface::Nurbs(Arc::new(surface.clone())),
         &surface,
         &Bound::Box(surface.domain()),
-        *doc,
+        doc,
     )?;
     let worst = unproved(&done.spans, tolerance.length().mm())?
         .into_iter()
@@ -287,7 +299,7 @@ impl Guides for Birail<'_> {
 }
 
 /// `c` on `[0, 1]`: its knots mapped linearly, its points and weights kept.
-fn unit(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
+pub(super) fn unit(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
     let d = c.domain();
     let (a, w) = (d.min(), d.max() - d.min());
     let knots = c.knots().iter().map(|&k| (k - a) / w).collect();

@@ -149,10 +149,10 @@ fn before() -> f64 {
 }
 
 /// Blended: a solid that passes the contract.
-fn built(body: &Brep, size: Size, section: Section) -> Brep {
+fn built(body: &Brep, size: &Size, section: Section) -> Brep {
     let asks = [BlendAsk {
         edges: rim(body),
-        size,
+        size: size.clone(),
         section,
     }];
     let doc = Document::default();
@@ -185,7 +185,7 @@ fn a_round_on_a_traced_hole_rim_removes_the_pappus_volume() {
     let area = r * r * (1.0 - PI / 4.0);
     let c = r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
     let want = before() - area * (perimeter() + 2.0 * PI * c);
-    let got = vol(&built(&plate(), Size::Radius(mm(r)), Section::Circle));
+    let got = vol(&built(&plate(), &Size::Radius(mm(r)), Section::Circle));
     close(got, want, 1e-6);
 }
 
@@ -195,7 +195,7 @@ fn an_equal_chamfer_on_a_traced_hole_rim_removes_the_pappus_volume() {
     let want = before() - 0.5 * d * d * (perimeter() + 2.0 * PI * d / 3.0);
     let got = vol(&built(
         &plate(),
-        Size::Chamfer(Chamfer::Equal(mm(d))),
+        &Size::Chamfer(Chamfer::Equal(mm(d))),
         Section::Chord,
     ));
     close(got, want, 1e-6);

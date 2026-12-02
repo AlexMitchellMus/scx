@@ -135,16 +135,16 @@ fn rims(body: &Brep, r: f64, zs: &[f64]) -> Vec<EdgeId> {
     })
 }
 
-fn ask(edges: Vec<EdgeId>, size: Size, section: Section) -> BlendAsk {
+fn ask(edges: Vec<EdgeId>, size: &Size, section: Section) -> BlendAsk {
     BlendAsk {
         edges,
-        size,
+        size: size.clone(),
         section,
     }
 }
 
 fn round(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
-    ask(edges, Size::Radius(mm(r)), Section::Circle)
+    ask(edges, &Size::Radius(mm(r)), Section::Circle)
 }
 
 fn run(body: &Brep, asks: &[BlendAsk]) -> Blended {
@@ -330,7 +330,7 @@ fn an_l_block_inside_corner_chamfered_to_its_faces_full_width() {
         &body,
         &[ask(
             inside(&body),
-            Size::Chamfer(Chamfer::Equal(mm(7.0))),
+            &Size::Chamfer(Chamfer::Equal(mm(7.0))),
             Section::Chord,
         )],
         10.0 * (51.0 + 24.5),

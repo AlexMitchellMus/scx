@@ -54,7 +54,7 @@ use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::build::{Loft, LoftFaces, Plan};
@@ -126,7 +126,7 @@ pub fn loft_rails(
 ///
 /// Unlike the plain loft to a point this does not refuse a section of more than one piece: the
 /// pin builds a pyramid on rails, and the walls meeting at the apex are the body check's to
-/// decide (see `Owed::ApexCrossing` in scx-features).
+/// decide (see `Owed::ApexCrossing` in scx-paths).
 ///
 /// # Errors
 ///
@@ -160,17 +160,18 @@ pub fn loft_rails_to_point(
 }
 
 /// Where a rail meets a section: its parameter, the guided `u`, the point there and the
-/// nudge onto it from the rail's crossing.
+/// nudge onto it from the rail's crossing (or, for a section in space, its nearest point).
 #[derive(Debug, Clone, Copy)]
-struct Anchor {
-    t: f64,
-    u: f64,
-    on: Point3,
-    nudge: Vec3,
+pub(super) struct Anchor {
+    pub(super) t: f64,
+    pub(super) u: f64,
+    pub(super) on: Point3,
+    pub(super) nudge: Vec3,
 }
 
-/// The rails and the plain loft: [`Guides`] for [`loft_rails`].
-struct Railed<'a> {
+/// The rails and the plain loft: [`Guides`] for [`loft_rails`] and
+/// [`loft_rails_space`](super::loft_rails_space).
+pub(super) struct Railed<'a> {
     rails: &'a [NurbsCurve<3>],
     crossed: Vec<Rail>,
     plain: NurbsSurface<3>,
@@ -180,8 +181,26 @@ struct Railed<'a> {
     anchors: Vec<Vec<Anchor>>,
     fit: RailFit,
     pieces: usize,
+    /// Whether the wires are closed loops (`u` round `[0, pieces]`) or open curves.
+    closed: bool,
     size: f64,
     res: f64,
+}
+
+/// What a [`Railed`] is made of, past its anchors.
+pub(super) struct Parts<'a> {
+    pub(super) rails: &'a [NurbsCurve<3>],
+    pub(super) crossed: Vec<Rail>,
+    pub(super) plain: NurbsSurface<3>,
+    pub(super) v: Vec<f64>,
+    pub(super) normals: Vec<Vec3>,
+    pub(super) anchors: Vec<Vec<Anchor>>,
+    pub(super) fit: RailFit,
+    pub(super) pieces: usize,
+    pub(super) closed: bool,
+    /// The sections met: two rails within the resolution on one of these is refused.
+    pub(super) sections: usize,
+    pub(super) res: f64,
 }
 
 /// A station's construction before its map: its row of the plain loft, the plane's normal,
@@ -258,9 +277,43 @@ impl<'a> Railed<'a> {
         {
             normals.push(last);
         }
+        Self::of(
+            Parts {
+                rails,
+                crossed,
+                plain,
+                v: plan.v.clone(),
+                normals,
+                anchors,
+                fit,
+                pieces: plan.pieces(),
+                closed: true,
+                sections: plan.placed.len(),
+                res,
+            },
+            &plan.curves,
+        )
+    }
+
+    /// The guides of `parts`, the loft's size read off `curves`' control points; two rails
+    /// meeting a section within the resolution are refused.
+    pub(super) fn of(parts: Parts<'a>, curves: &CompatibleCurves<3>) -> Result<Self, LoftError> {
+        let Parts {
+            rails,
+            crossed,
+            plain,
+            v,
+            normals,
+            anchors,
+            fit,
+            pieces,
+            closed,
+            sections,
+            res,
+        } = parts;
         for (r, a) in anchors.iter().enumerate() {
             for b in anchors.iter().skip(r + 1) {
-                for (section, (p, q)) in a.iter().zip(b).take(plan.placed.len()).enumerate() {
+                for (section, (p, q)) in a.iter().zip(b).take(sections).enumerate() {
                     if p.on.distance(q.on) <= res {
                         return Err(LoftError::Refused(LoftRefusal::RailsMeet { section }));
                     }
@@ -268,7 +321,7 @@ impl<'a> Railed<'a> {
             }
         }
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for q in plan.curves.points() {
+        for q in curves.points() {
             for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(q.iter()) {
                 *l = l.min(x);
                 *h = h.max(x);
@@ -279,11 +332,12 @@ impl<'a> Railed<'a> {
             rails,
             crossed,
             plain,
-            v: plan.v.clone(),
+            v,
             normals,
             anchors,
             fit,
-            pieces: plan.pieces(),
+            pieces,
+            closed,
             size,
             res,
         })
@@ -320,7 +374,11 @@ impl<'a> Railed<'a> {
             let (Some(a0), Some(a1)) = (anchors.get(span), anchors.get(span + 1)) else {
                 return Err(bad);
             };
-            let u = around(a0.u, a1.u, f, self.pieces);
+            let u = if self.closed {
+                around(a0.u, a1.u, f, self.pieces)
+            } else {
+                a0.u + f * (a1.u - a0.u)
+            };
             let anchor = point_at(&row, u)?;
             let (t, hit) = crossing_at(r, anchor, normal, self.res).map_err(|fault| {
                 LoftError::Refused(LoftRefusal::RailCrossing {
@@ -343,25 +401,37 @@ impl<'a> Railed<'a> {
         })
     }
 
-    /// The plain loft's middle at `v` and its unit direction there: the central difference
-    /// of the middles over `1e-4` of the skin's parameter.
+    /// The plain loft's middle at `v` and its unit direction there ([`middle`]).
     fn middle(
         &self,
         row: &NurbsCurve<3>,
         v: f64,
         span: usize,
     ) -> Result<(Point3, Vec3), LoftError> {
-        let (Some(&first), Some(&last)) = (self.v.first(), self.v.last()) else {
-            return Err(LoftError::Refused(LoftRefusal::Shrinks { span }));
-        };
-        let h = 1e-4 * (last - first);
-        let ahead = centroid(&self.row((v + h).min(last))?, span)?;
-        let behind = centroid(&self.row((v - h).max(first))?, span)?;
-        let dir = (ahead - behind)
-            .normalized()
-            .ok_or(LoftError::Refused(LoftRefusal::Shrinks { span }))?;
-        Ok((centroid(row, span)?, dir.as_vec()))
+        middle(&self.plain, &self.v, row, v, span)
     }
+}
+
+/// The middle of `row`, the row of `plain` at `v`, and the plain loft's unit direction
+/// there: the central difference of the middles over `1e-4` of the skin's parameter, `vs`
+/// the sections' parameters.
+pub(super) fn middle(
+    plain: &NurbsSurface<3>,
+    vs: &[f64],
+    row: &NurbsCurve<3>,
+    v: f64,
+    span: usize,
+) -> Result<(Point3, Vec3), LoftError> {
+    let (Some(&first), Some(&last)) = (vs.first(), vs.last()) else {
+        return Err(LoftError::Refused(LoftRefusal::Shrinks { span }));
+    };
+    let h = 1e-4 * (last - first);
+    let ahead = centroid(&plain.iso(ParamAxis::V, (v + h).min(last))?, span)?;
+    let behind = centroid(&plain.iso(ParamAxis::V, (v - h).max(first))?, span)?;
+    let dir = (ahead - behind)
+        .normalized()
+        .ok_or(LoftError::Refused(LoftRefusal::Shrinks { span }))?;
+    Ok((centroid(row, span)?, dir.as_vec()))
 }
 
 impl Guides for Railed<'_> {

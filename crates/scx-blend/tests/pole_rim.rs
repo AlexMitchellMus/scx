@@ -112,7 +112,7 @@ fn pocketed() -> Brep {
 
 /// The edges at height `z` blended, built twice: a solid that passes the contract, the
 /// same record bytes both times.
-fn built(body: &Brep, z: f64, size: Size, section: Section) -> Brep {
+fn built(body: &Brep, z: f64, size: &Size, section: Section) -> Brep {
     let rim = body
         .edges()
         .filter(|e| match e.shape() {
@@ -125,7 +125,7 @@ fn built(body: &Brep, z: f64, size: Size, section: Section) -> Brep {
         .collect();
     let asks = [BlendAsk {
         edges: rim,
-        size,
+        size: size.clone(),
         section,
     }];
     let run = || {
@@ -157,7 +157,7 @@ fn close(got: f64, want: f64) {
 
 #[test]
 fn a_round_as_large_as_the_top_makes_a_dome() {
-    let b = built(&can(), 10.0, Size::Radius(mm(5.0)), Section::Circle);
+    let b = built(&can(), 10.0, &Size::Radius(mm(5.0)), Section::Circle);
     close(vol(&b), 625.0 * PI / 3.0);
     // the top disc is gone: wall, floor and the half sphere
     assert_eq!(b.faces().count(), 3);
@@ -169,7 +169,7 @@ fn a_chamfer_as_large_as_the_top_makes_a_cone_to_its_apex() {
     let b = built(
         &can(),
         10.0,
-        Size::Chamfer(Chamfer::Equal(mm(5.0))),
+        &Size::Chamfer(Chamfer::Equal(mm(5.0))),
         Section::Chord,
     );
     close(vol(&b), 500.0 * PI / 3.0);
@@ -184,14 +184,14 @@ fn a_round_short_of_the_top_is_still_a_torus() {
     let area = r * r * (1.0 - PI / 4.0);
     let c = r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
     let want = 250.0 * PI - area * 2.0 * PI * (5.0 - c);
-    let b = built(&can(), 10.0, Size::Radius(mm(r)), Section::Circle);
+    let b = built(&can(), 10.0, &Size::Radius(mm(r)), Section::Circle);
     close(vol(&b), want);
     assert_eq!(b.faces().count(), 4);
 }
 
 #[test]
 fn a_pocket_floor_round_as_tight_as_its_corners_is_a_sphere_at_each() {
-    let b = built(&pocketed(), 6.0, Size::Radius(mm(4.0)), Section::Circle);
+    let b = built(&pocketed(), 6.0, &Size::Radius(mm(4.0)), Section::Circle);
     close(vol(&b), 64488.0 - 1952.0 * PI / 3.0);
     let spheres = b
         .faces()

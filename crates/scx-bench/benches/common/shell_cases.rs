@@ -339,7 +339,7 @@ fn nurbs_ball_pin(r: f64) -> Result<ops::Body, String> {
 fn poly_pin(corners: &[Pt], rings: &[Vec<usize>]) -> Result<ops::Body, String> {
     let positions: Vec<_> = corners
         .iter()
-        .map(|c| solidcore_record::Vec3::new(c[0], c[1], c[2]))
+        .map(|c| cad_values::Vec3::new(c[0], c[1], c[2]))
         .collect();
     let mut triangles = Vec::new();
     for ring in rings {

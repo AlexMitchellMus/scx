@@ -484,14 +484,14 @@ fn pocketed() -> (Brep, Vec<EdgeId>) {
     (body, rims)
 }
 
-fn rims(size: Size, section: Section) -> (Blended, f64) {
+fn rims(size: &Size, section: Section) -> (Blended, f64) {
     let (body, edges) = pocketed();
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks = [BlendAsk {
         edges,
-        size,
+        size: size.clone(),
         section,
     }];
     let got = blend(&body, &asks, &mut cx).unwrap();
@@ -506,7 +506,7 @@ fn a_pocket_rim_chamfer_runs_on_and_mitres_at_the_corners() {
     // corners the chamfers run on past the edges' ends and meet in a mitre, max(s, t) + u < d
     // in the quadrant beyond both, d^3 / 3 more
     let d = 4.9;
-    let (got, v) = rims(Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+    let (got, v) = rims(&Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
     close(v, 21000.0 - (50.0 * d * d + 4.0 / 3.0 * d * d * d));
     assert!(got.made.len() >= 4);
 }
@@ -516,7 +516,7 @@ fn a_pocket_rim_round_runs_on_and_mitres_at_the_corners() {
     // the same with a round of 4: (1 - pi/4) r^2 across the edges, and at each corner
     // int 2w over the section, r^3 (5/3 - pi/2)
     let r = 4.0;
-    let (got, v) = rims(Size::Radius(mm(r)), Section::Circle);
+    let (got, v) = rims(&Size::Radius(mm(r)), Section::Circle);
     close(
         v,
         21000.0 - (100.0 * (1.0 - PI / 4.0) * r * r + 4.0 * r * r * r * (5.0 / 3.0 - PI / 2.0)),
@@ -675,7 +675,7 @@ fn tube(quarter: bool) -> Brep {
 
 /// The tube's outer top edge blended at `size`: the top is 2 wide, so the blend is off it
 /// and runs on past the inner wall, cut there.
-fn tube_rim(quarter: bool, size: Size, section: Section) -> (Blended, f64) {
+fn tube_rim(quarter: bool, size: &Size, section: Section) -> (Blended, f64) {
     let body = tube(quarter);
     let e = if quarter {
         let s = fmath::sin(PI / 4.0) * 10.0;
@@ -688,7 +688,7 @@ fn tube_rim(quarter: bool, size: Size, section: Section) -> (Blended, f64) {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks = [BlendAsk {
         edges: vec![e],
-        size,
+        size: size.clone(),
         section,
     }];
     let got = blend(&body, &asks, &mut cx).unwrap();
@@ -704,7 +704,7 @@ fn a_tube_rim_chamfer_past_its_top_is_a_cone_cut_by_the_inner_wall() {
     // inner wall (rho in [8, 10]): 2 pi int rho (rho - 7) = 220 pi / 3 off 720 pi
     let (_, v) = tube_rim(
         false,
-        Size::Chamfer(Chamfer::Equal(mm(3.0))),
+        &Size::Chamfer(Chamfer::Equal(mm(3.0))),
         Section::Chord,
     );
     close(v, 720.0 * PI - 220.0 * PI / 3.0);
@@ -714,7 +714,7 @@ fn a_tube_rim_chamfer_past_its_top_is_a_cone_cut_by_the_inner_wall() {
 fn a_tube_rim_round_past_its_top_is_a_torus_cut_by_the_inner_wall() {
     // the round's circle about (rho, z) = (7, 17), radius 3, takes 3 - sqrt(9 - (rho - 7)^2)
     // at each radius in [8, 10]: 2 pi (54 - I), I = int_1^3 (u + 7) sqrt(9 - u^2) du
-    let (_, v) = tube_rim(false, Size::Radius(mm(3.0)), Section::Circle);
+    let (_, v) = tube_rim(false, &Size::Radius(mm(3.0)), Section::Circle);
     let i = 8.0 * 8.0_f64.sqrt() / 3.0
         + 7.0 * (9.0 * PI / 4.0 - (8.0_f64.sqrt() / 2.0 + 4.5 * fmath::asin(1.0 / 3.0)));
     close(v, 720.0 * PI - 2.0 * PI * (54.0 - i));
@@ -724,7 +724,11 @@ fn a_tube_rim_round_past_its_top_is_a_torus_cut_by_the_inner_wall() {
 fn a_quarter_tube_rim_chamfer_ends_on_its_planes_through_the_axis() {
     // the quarter of the whole tube's: its end faces x = 0 and y = 0 hold the axis, so the
     // turned region ends on them
-    let (_, v) = tube_rim(true, Size::Chamfer(Chamfer::Equal(mm(3.0))), Section::Chord);
+    let (_, v) = tube_rim(
+        true,
+        &Size::Chamfer(Chamfer::Equal(mm(3.0))),
+        Section::Chord,
+    );
     close(v, (720.0 * PI - 220.0 * PI / 3.0) / 4.0);
 }
 

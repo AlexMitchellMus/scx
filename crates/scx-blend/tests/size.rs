@@ -109,10 +109,10 @@ fn face_on(body: &Brep, q: Point3, n: Vec3) -> FaceId {
         .id()
 }
 
-fn chamfer(edges: Vec<EdgeId>, size: Size) -> BlendAsk {
+fn chamfer(edges: Vec<EdgeId>, size: &Size) -> BlendAsk {
     BlendAsk {
         edges,
-        size,
+        size: size.clone(),
         section: Section::Chord,
     }
 }
@@ -187,10 +187,10 @@ fn a_balls_chord_is_the_equal_chamfer_of_r_cot_half_the_wedge() {
         let body = block();
         let (e, _, _) = top_front(&body);
         let d = r / fmath::tan(0.25 * PI);
-        let (round, rp) = chamfered(&body, chamfer(vec![e], Size::Radius(mm(r))));
+        let (round, rp) = chamfered(&body, chamfer(vec![e], &Size::Radius(mm(r))));
         let (cham, cp) = chamfered(
             &body,
-            chamfer(vec![e], Size::Chamfer(Chamfer::Equal(mm(d)))),
+            chamfer(vec![e], &Size::Chamfer(Chamfer::Equal(mm(d)))),
         );
         close(vol(&round), 1000.0 - 0.5 * d * d * 10.0);
         close(vol(&cham), vol(&round));
@@ -202,10 +202,10 @@ fn a_balls_chord_is_the_equal_chamfer_of_r_cot_half_the_wedge() {
         let body = prism();
         let e = edge_at(&body, p(0.0, 0.0, 5.0));
         let d = r / fmath::tan(0.5 * FRAC_PI_3);
-        let (round, _) = chamfered(&body, chamfer(vec![e], Size::Radius(mm(r))));
+        let (round, _) = chamfered(&body, chamfer(vec![e], &Size::Radius(mm(r))));
         let (cham, cp) = chamfered(
             &body,
-            chamfer(vec![e], Size::Chamfer(Chamfer::Equal(mm(d)))),
+            chamfer(vec![e], &Size::Chamfer(Chamfer::Equal(mm(d)))),
         );
         let removed = 0.5 * d * d * fmath::sin(FRAC_PI_3) * 10.0;
         close(vol(&round), prism_volume() - removed);
@@ -223,7 +223,7 @@ fn two_distances_land_on_their_faces_and_swap_with_the_face_named() {
         let ask = |along| {
             chamfer(
                 vec![e],
-                Size::Chamfer(Chamfer::Distances {
+                &Size::Chamfer(Chamfer::Distances {
                     first: mm(a),
                     second: mm(b),
                     along,
@@ -246,7 +246,7 @@ fn two_distances_land_on_their_faces_and_swap_with_the_face_named() {
     let (a, b) = (2.0, 3.0);
     let ask = chamfer(
         vec![e],
-        Size::Chamfer(Chamfer::Distances {
+        &Size::Chamfer(Chamfer::Distances {
             first: mm(a),
             second: mm(b),
             along: floor,
@@ -283,7 +283,7 @@ fn a_distance_and_angle_land_where_the_triangle_puts_them() {
         };
         let ask = chamfer(
             vec![e],
-            Size::Chamfer(Chamfer::DistanceAngle {
+            &Size::Chamfer(Chamfer::DistanceAngle {
                 distance: mm(d),
                 angle,
                 along,
@@ -325,7 +325,7 @@ fn a_chord_width_sets_equal_setbacks() {
         let body = block();
         let (e, _, _) = top_front(&body);
         let d = w / (2.0 * fmath::sin(0.25 * PI));
-        let (out, pts) = chamfered(&body, chamfer(vec![e], Size::ChordWidth(mm(w))));
+        let (out, pts) = chamfered(&body, chamfer(vec![e], &Size::ChordWidth(mm(w))));
         close(vol(&out), 1000.0 - 0.5 * d * d * 10.0);
         has(&pts, p(0.0, d, 10.0));
         has(&pts, p(0.0, 0.0, 10.0 - d));
@@ -355,7 +355,7 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
         second: mm(3.0),
         along: floor,
     });
-    let err = run(&body, &[chamfer(vec![e], fold)]).unwrap_err();
+    let err = run(&body, &[chamfer(vec![e], &fold)]).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Refused);
     let cause = size_cause(err);
     assert!(matches!(cause, SizeError::Folds { .. }), "{cause:?}");
@@ -366,7 +366,7 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
         angle: 2.0 * FRAC_PI_3,
         along: floor,
     });
-    let cause = size_cause(run(&body, &[chamfer(vec![e], wide)]).unwrap_err());
+    let cause = size_cause(run(&body, &[chamfer(vec![e], &wide)]).unwrap_err());
     match cause {
         SizeError::AngleTooLarge { room, .. } => assert!((room - 2.0 * FRAC_PI_3).abs() < 1e-9),
         other => panic!("{other:?}"),
@@ -377,7 +377,7 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
         second: mm(1.0),
         along: top,
     });
-    let cause = size_cause(run(&body, &[chamfer(vec![e], off)]).unwrap_err());
+    let cause = size_cause(run(&body, &[chamfer(vec![e], &off)]).unwrap_err());
     assert_eq!(cause, SizeError::NotAlong { edge: e, face: top });
 
     let round = BlendAsk {
@@ -394,7 +394,7 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
     );
 
     let zero = Size::Chamfer(Chamfer::Equal(mm(0.0)));
-    let cause = size_cause(run(&body, &[chamfer(vec![e], zero)]).unwrap_err());
+    let cause = size_cause(run(&body, &[chamfer(vec![e], &zero)]).unwrap_err());
     assert!(matches!(cause, SizeError::NotPositive { .. }), "{cause:?}");
 }
 
@@ -410,7 +410,7 @@ fn a_corner_of_chords_mitres_at_a_turn_and_at_an_apex() {
             Size::Radius(mm(1.0)),
             Size::Chamfer(Chamfer::Equal(mm(1.0))),
         ] {
-            let asks = [chamfer(edges.clone(), size)];
+            let asks = [chamfer(edges.clone(), &size)];
             let doc = Document::default();
             let plan = plan(
                 &body,
@@ -548,7 +548,7 @@ fn an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies() {
     let got = trace(
         &body,
         &chain,
-        Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        &Size::Chamfer(Chamfer::Equal(mm(1.0))),
         Section::Chord,
         mm(1e-4),
         &mut Budget::new(1_000_000),
@@ -598,7 +598,7 @@ fn an_unequal_chamfer_takes_offsets_that_do_not_fold_where_the_wedge_varies() {
         trace(
             &body,
             &chain,
-            size,
+            &size,
             Section::Chord,
             mm(1e-4),
             &mut Budget::new(1_000_000),
@@ -699,7 +699,7 @@ fn between_planes_held_setbacks_are_the_offsets_chamfer() {
     let got = trace(
         &body,
         &chain,
-        size,
+        &size,
         Section::Chord,
         mm(1e-4),
         &mut Budget::new(1_000_000),

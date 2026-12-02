@@ -52,6 +52,7 @@ mod screw;
 mod sheet;
 mod sheet_blend;
 mod sphere;
+mod spline_body;
 mod sweep;
 mod sweep_general;
 mod sweep_revolved;
@@ -95,6 +96,9 @@ pub use sheet_blend::{
     section_frames_outward,
 };
 pub use sphere::{SphereFaces, sphere};
+pub use spline_body::{
+    BodyKind, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace, spline_body,
+};
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
     Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placement_at, placements, sweep,

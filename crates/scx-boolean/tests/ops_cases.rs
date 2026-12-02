@@ -833,7 +833,7 @@ fn roll_cases(cases: &[(f64, u32, f64)]) {
             volume,
             &name,
         ));
-        if let Some(refusal) = roll_refusal(delta, turn) {
+        if let Some(refusal) = roll_refusal(delta, frame_no, turn) {
             want.push(format!("{name} Subtract: {refusal}"));
         }
     }
@@ -843,16 +843,16 @@ fn roll_cases(cases: &[(f64, u32, f64)]) {
 }
 
 /// The named refusal a roll case gives, or `None` where it builds. Before the re-bound all 120
-/// stopped at `ssi_pair`. The poles on the face, 1e-6 outside it and 1e-6 inside at turns 0
-/// and 0.1 now build; 1e-4 either side still stops at `ssi_pair`. 1e-6 inside at the small
-/// turns, the ball's seam runs from the pole (within coincidence of the roll) along the
-/// roll's face to a crossing beyond the pole zone: refused by name where the imprint
-/// left the pole's loops open or its seeds in disagreement.
-fn roll_refusal(delta: f64, turn: f64) -> Option<&'static str> {
-    if delta.abs() == 1e-4 {
+/// stopped at `ssi_pair`. The poles on the face and 1e-6 either side now build: the 16 cases
+/// 1e-6 inside at the small turns, once refused as `pole_edge_along`, build since the thin-lens
+/// touches (research 88), each a valid solid with the closed-form volume. 1e-4
+/// either side still stops at `ssi_pair`, except 1e-4 inside at turn 0.03 in frames 1 and 3,
+/// which stops at `no_exact_pcurve`.
+fn roll_refusal(delta: f64, frame_no: u32, turn: f64) -> Option<&'static str> {
+    if delta == -1e-4 && turn == 0.03 && (frame_no == 1 || frame_no == 3) {
+        Some("no_exact_pcurve")
+    } else if delta.abs() == 1e-4 {
         Some("ssi_pair")
-    } else if delta == -1e-6 && [1e-8, 1e-3, 0.01, 0.03].contains(&turn) {
-        Some("pole_edge_along")
     } else {
         None
     }
@@ -1471,13 +1471,8 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
         }
     }
     // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
-    log.expect_known(
-        &[],
-        &[
-            ("d 0.000005 Subtract", "Seeds"),
-            ("d 0.00001 Subtract", "Seeds"),
-        ],
-    );
+    // d 5e-6 builds since PR1k's thin-lens touches (research 88), its volume the closed form.
+    log.expect_known(&[], &[("d 0.00001 Subtract", "Seeds")]);
 }
 
 /// A cylinder of radius 10 + d standing flush on one of radius 10, d under the coincidence reach:

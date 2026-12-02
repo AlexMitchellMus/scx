@@ -21,7 +21,8 @@
 //! - a plane against a plane, cylinder, cone, sphere or torus: [`section_by_plane`];
 //! - two spheres, or two of cylinder, cone, sphere and torus on one axis: circles about the
 //!   axis (the coaxial sections below);
-//! - two cylinders with parallel axes, and two cylinders or cones sharing an inscribed
+//! - two cylinders with parallel axes, a cone and a cone or cylinder with parallel axes
+//!   touching or apart, and two cylinders or cones sharing an inscribed
 //!   sphere (Miller-Goldman, two cylinders of one radius whose axes meet among them): the
 //!   off-axis pairs below (research 73 §4.2);
 //! - a sphere and a cylinder or ring torus off its axis, where they touch or stand apart:
@@ -30,6 +31,8 @@
 //!   cylinder's and tangent to it (Viviani's curve), and two cylinders of unequal radii at
 //!   right angles, internally tangent (the tangent tee): the nodal pairs, two exact rational
 //!   quartic lobes through the node by projection from it (research 74 §82);
+//! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
+//!   the radius (`screw.rs`, row `PF19-a4`);
 //! - every other pair: [`Closed::General`] for now (63 SS2).
 //!
 //! # The plane sections
@@ -93,6 +96,7 @@
 //! | pair | solved | `General` |
 //! |---|---|---|
 //! | two cylinders, axes parallel | two lines, one tangent line, or empty | a tilt moving a point more than the tolerance, or a gap between the tolerance and its slack |
+//! | a cone and a cone or cylinder, axes parallel | the touch points at the ends of the shared heights, the tangent generator between them, or empty | the overlap across a cut past the tolerance or greatest between the ends, a negative radius, shared heights no longer than the tolerance, a gap between the tolerance and its slack |
 //! | two cylinders or cones about one inscribed sphere | `a`'s sections by the two planes `L_a = +- L_b` (conics), cut at the branch points where the circles of contact cross, each a `Tangent` point | the axes' distance plus the spheres' radii apart past the tolerance; a section holding a tangent piece or a touch; the circles of contact touching |
 //!
 //! | a sphere and a cylinder or ring torus | the touch point where the centre stands the radii's sum from the spine (or, the sphere inside, their difference), or empty past it | every crossing (a quartic) |
@@ -111,6 +115,7 @@ mod extruded;
 mod nodal;
 mod overlap;
 mod quadric;
+mod screw;
 mod section;
 mod touch;
 
@@ -237,6 +242,18 @@ pub fn intersect(
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
             section::section(b, be, p, ae, tol, Order::PlaneFirst).map(Intersection::swapped)
+        }
+        (Surface::Procedural(w), Surface::Cylinder(c)) => {
+            match screw::screw_cylinder(w, ae, (b, c), be, tol.mm(), true) {
+                Some(x) => Closed::Solved(x),
+                None => coaxial::coaxial(a, ae, b, be, tol),
+            }
+        }
+        (Surface::Cylinder(c), Surface::Procedural(w)) => {
+            match screw::screw_cylinder(w, be, (a, c), ae, tol.mm(), false) {
+                Some(x) => Closed::Solved(x),
+                None => coaxial::coaxial(a, ae, b, be, tol),
+            }
         }
         _ => coaxial::coaxial(a, ae, b, be, tol),
     }

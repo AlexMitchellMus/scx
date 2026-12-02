@@ -21,6 +21,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "cad-values"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -231,6 +238,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-drawing"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+ "scx-planar",
+]
+
+[[package]]
 name = "scx-hlr"
 version = "0.1.0"
 dependencies = [
@@ -264,6 +279,7 @@ name = "scx-local"
 version = "0.1.0"
 dependencies = [
  "scx-bodyq",
+ "scx-boolean",
  "scx-brep",
  "scx-curve",
  "scx-make",
@@ -370,6 +386,7 @@ dependencies = [
 name = "scx-pin-record"
 version = "0.1.0"
 dependencies = [
+ "cad-values",
  "flate2",
  "scx-algo",
  "scx-blend",
@@ -379,6 +396,7 @@ dependencies = [
  "scx-cadir",
  "scx-check",
  "scx-curve",
+ "scx-drawing",
  "scx-import-sc",
  "scx-local",
  "scx-make",
@@ -651,6 +669,7 @@ dependencies = [
 name = "solidcore-record"
 version = "0.1.0"
 dependencies = [
+ "cad-values",
  "serde",
  "serde_json",
  "thiserror",

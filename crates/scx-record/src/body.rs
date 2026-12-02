@@ -188,8 +188,10 @@ tags! {
         ThreeTwoRib = 27, "three_two_rib";
         GeodesicOffset = 44, "geodesic_offset";
         CreaseTrim = 33, "crease_trim";
+        TangentContact = 45, "tangent_contact";
         ChordTouch = 36, "chord_touch";
         CoincidentRange = 47, "coincident_range";
+        MorphFit = 48, "morph_fit";
     }
 }
 
@@ -379,6 +381,8 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::ThreeTwoRib => OwedKind::ThreeTwoRib,
                 Owed::GeodesicOffset => OwedKind::GeodesicOffset,
                 Owed::CreaseTrim => OwedKind::CreaseTrim,
+                Owed::TangentContact => OwedKind::TangentContact,
+                Owed::MorphFit => OwedKind::MorphFit,
             });
         }
     }
@@ -421,8 +425,9 @@ fn take_body<R: Source>(
     doc: Document,
     limits: Limits,
 ) -> Result<Brep, ReadError> {
-    // Every version `header` accepts (1 to FORMAT_VERSION = 1) is this layout; a second
-    // version gets its own arm here, at the record boundary (63 §7.2).
+    // Every version `header` accepts (1 to FORMAT_VERSION = 2) is this layout: version 2
+    // only adds a surface kind's tag. A version whose layout differs gets its own arm here,
+    // at the record boundary (63 §7.2).
     let _version = r.header(BODY)?;
     let regions = r.slots(limits.slots.saturating_sub(1), Source::bool)?;
     let shells = r.slots(limits.slots, take_shell)?;
@@ -625,6 +630,8 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::ThreeTwoRib => Owed::ThreeTwoRib,
                 OwedKind::GeodesicOffset => Owed::GeodesicOffset,
                 OwedKind::CreaseTrim => Owed::CreaseTrim,
+                OwedKind::TangentContact => Owed::TangentContact,
+                OwedKind::MorphFit => Owed::MorphFit,
             },
         },
     };

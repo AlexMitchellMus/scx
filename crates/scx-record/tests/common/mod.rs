@@ -19,7 +19,7 @@ use scx_brep::{
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Reads, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
-use scx_record::{Limits, ReadError, decode, encode, read_text, write_text};
+use scx_record::{FORMAT_VERSION, Limits, ReadError, decode, encode, read_text, write_text};
 use scx_testkit::bodies::{Kind, generate};
 
 pub fn doc() -> Document {
@@ -37,6 +37,29 @@ pub fn dec(bytes: &[u8]) -> Result<Brep, ReadError> {
 
 pub fn dec_text(text: &str) -> Result<Brep, ReadError> {
     read_text(text, &doc(), Limits::default())
+}
+
+/// `bytes` as this version writes them: an earlier version's header (every one reads with
+/// this layout) is the one spelling a body record may change on a read and write.
+pub fn current(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    if let Some(v) = out.get_mut(4..6) {
+        let found = u16::from_le_bytes([v[0], v[1]]);
+        if (1..FORMAT_VERSION).contains(&found) {
+            v.copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// As [`current`], for text.
+pub fn current_text(text: &str) -> String {
+    for v in 1..FORMAT_VERSION {
+        if let Some(rest) = text.strip_prefix(&format!("SCXB {v} ")) {
+            return format!("SCXB {FORMAT_VERSION} {rest}");
+        }
+    }
+    text.to_owned()
 }
 
 /// Every table slot for slot, each record field by its `Debug` text, which prints each

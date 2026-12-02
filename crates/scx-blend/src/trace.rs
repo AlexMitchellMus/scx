@@ -345,7 +345,7 @@ impl Trace {
 pub fn trace(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     budget: &mut Budget,
@@ -370,7 +370,7 @@ pub fn trace(
 pub(crate) fn trace_kept(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     kept: Kept<'_>,
@@ -402,7 +402,7 @@ pub(crate) fn trace_kept(
 pub fn trace_across_seams(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     budget: &mut Budget,
@@ -428,7 +428,7 @@ pub fn trace_across_seams(
 pub(crate) fn trace_tried(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     kept: Kept<'_>,
@@ -472,7 +472,7 @@ pub(crate) fn trace_tried(
 pub fn trace_past(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     past: &[FaceId],
@@ -488,7 +488,7 @@ pub fn trace_past(
 fn traced(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     past: &[FaceId],
@@ -509,7 +509,7 @@ fn traced(
 fn traced_off(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     past: &[FaceId],
@@ -529,7 +529,7 @@ fn traced_off(
 fn trace_links(
     body: &Brep,
     chain: &Chain,
-    size: Size,
+    size: &Size,
     section: Section,
     tolerance: Length,
     past: &[FaceId],
@@ -694,8 +694,8 @@ fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2]) -> Vec<f64> {
 /// seed; the station is solved from it). `None` for any other size or section: a chamfer by
 /// distances or by an angle, a chord width, a law, and a conic or smooth section (whose
 /// apex the near-parallel tangents put far off) are not defined in a cusp.
-fn in_cusp(asked: Size, section: Section, gap: f64) -> Option<crate::size::AtWedge> {
-    let r = match asked {
+fn in_cusp(asked: &Size, section: Section, gap: f64) -> Option<crate::size::AtWedge> {
+    let r = match *asked {
         Size::Radius(r) if section == Section::Circle => r,
         Size::Chamfer(Chamfer::Equal(d)) if section == Section::Chord => d,
         _ => return None,
@@ -815,7 +815,7 @@ fn run(
     first: Option<f64>,
     joins: [Option<VertexId>; 2],
     beside: [Option<EdgeId>; 2],
-    asked: Size,
+    asked: &Size,
     section: Section,
     tol: f64,
     past: &[FaceId],
@@ -856,7 +856,7 @@ fn run(
         _ => None,
     };
     // a distance and angle beside a curved face ends on that face (row BL30)
-    let true_feet = match asked {
+    let true_feet = match *asked {
         Size::Chamfer(Chamfer::DistanceAngle {
             distance,
             angle,
@@ -2854,7 +2854,7 @@ mod tests {
     fn a_cusp_seats_its_ball_where_the_faces_part_by_its_diameter() {
         let (big, r) = (21.0, 2.0);
         let mm = Length::from_mm;
-        let round = in_cusp(Size::Radius(mm(r)), Section::Circle, 1.0 / big).unwrap();
+        let round = in_cusp(&Size::Radius(mm(r)), Section::Circle, 1.0 / big).unwrap();
         let back = (4.0 * big * r).sqrt();
         assert!(
             round
@@ -2864,17 +2864,17 @@ mod tests {
         );
         assert_eq!(round.offsets, [r; 2]);
         let cut = Size::Chamfer(Chamfer::Equal(mm(r)));
-        assert_eq!(in_cusp(cut, Section::Chord, 1.0 / big), Some(round));
-        assert_eq!(in_cusp(cut, Section::Circle, 1.0 / big), None);
+        assert_eq!(in_cusp(&cut, Section::Chord, 1.0 / big), Some(round));
+        assert_eq!(in_cusp(&cut, Section::Circle, 1.0 / big), None);
         assert_eq!(
-            in_cusp(Size::ChordWidth(mm(r)), Section::Chord, 1.0 / big),
+            in_cusp(&Size::ChordWidth(mm(r)), Section::Chord, 1.0 / big),
             None
         );
         assert_eq!(
-            in_cusp(Size::Radius(mm(r)), Section::Chord, 1.0 / big),
+            in_cusp(&Size::Radius(mm(r)), Section::Chord, 1.0 / big),
             None
         );
-        assert_eq!(in_cusp(Size::Radius(mm(r)), Section::Circle, 0.0), None);
+        assert_eq!(in_cusp(&Size::Radius(mm(r)), Section::Circle, 0.0), None);
     }
 
     /// The unit circle's point and derivative at angle `a`.

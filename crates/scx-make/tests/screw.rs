@@ -651,3 +651,40 @@ fn a_thread_of_202_turns_builds() {
     let (area, centroid) = (0.5 * 1.3, (7.2 + 8.5 + 8.5) / 3.0);
     assert_volume(&b, &plain(), area * TAU * turns * centroid, "202 turns");
 }
+
+/// The screw walls' sweeps, as their records hold them.
+fn sweeps(b: &Brep) -> Vec<scx_surface::Sweep> {
+    b.faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Sweep(s) => Some(s.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A thread is saved with its walls' definitions (pin #23522, #23561): it reads back to the
+/// bit, its walls still screw sweeps, and the read body still holds Pappus.
+#[test]
+fn a_thread_reads_back_with_its_screw_walls() {
+    use scx_record::{Limits, decode, encode};
+    let law = [(0.0, 0.0), (1.0, 0.5), (2.0, 0.0)];
+    for (frame, m) in [
+        (plain(), motion(2.0, 2.0, &[], Walls::Pieces)),
+        (plain(), motion(2.0, 2.0, &[], Walls::Joined)),
+        (tilted(), motion(2.0, 2.0, &law, Walls::Joined)),
+    ] {
+        let b = make(&[square()], &frame, &m);
+        let bytes = encode(&b).unwrap();
+        let back = decode(&bytes, &Document::default(), Limits::default()).unwrap();
+        assert_eq!(encode(&back).unwrap(), bytes);
+        let walls = sweeps(&back);
+        assert!(!walls.is_empty());
+        assert_eq!(walls, sweeps(&b));
+        if m.law.is_empty() {
+            assert_volume(&back, &frame, 4.0 * PI * 5.5, "read thread");
+        }
+    }
+}

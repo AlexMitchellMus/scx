@@ -26,7 +26,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
-use scx_nurbs::{CompatibleCurves, NurbsError};
+use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsError};
 
 use crate::{Boundary, Net, NetCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
@@ -136,6 +136,60 @@ impl<const D: usize> NurbsSurface<D> {
             .zip(self.weighted_points())
             .map(|(w, wp)| (flip(w, axis), flip(wp, axis)));
         Self::from_valid_parts(u, v, flip(self.points(), axis), rational)
+    }
+
+    /// This surface on the knot spans of `axis` that `[lo, hi]` meets: those spans' knots and
+    /// the lines of the net they read, the other direction whole. On `[lo, hi]` it is the same
+    /// surface. An end of `[lo, hi]` strictly inside the domain lies strictly inside the
+    /// piece's domain too, and [`Self::split`] there splits the lines the piece keeps bit for
+    /// bit as it splits them on the whole surface (Boehm's insertion reads only the knots and
+    /// points about the span it inserts in); an end at or past the domain's keeps that end of
+    /// the surface as it is. So a small box of a surface of many spans is cut out without
+    /// editing every line. `None` where `[lo, hi]` meets every span: the piece is the surface.
+    ///
+    /// Errs with [`NurbsSurfaceError::Edit`] when an end is not finite or `hi <= lo`.
+    pub fn spans(&self, axis: ParamAxis, lo: f64, hi: f64) -> Result<Option<Self>> {
+        let knots = self.knot_vector(axis);
+        let edit = |cause| NurbsSurfaceError::Edit { axis, cause };
+        if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+            return Err(edit(NurbsError::EmptyDomain { at: lo }));
+        }
+        let (low, high) = knots.ends();
+        let p = knots.degree();
+        let n = knots.point_count();
+        // The first point the span of `lo` from below reads, and the last of `hi`'s from above.
+        let first = if lo <= low {
+            0
+        } else {
+            knots
+                .span(lo, Approach::Below)
+                .map_err(edit)?
+                .saturating_sub(p)
+        };
+        let last = if hi >= high {
+            n - 1
+        } else {
+            knots.span(hi, Approach::Above).map_err(edit)?
+        };
+        if first == 0 && last == n - 1 {
+            return Ok(None);
+        }
+        let kept = knots.knots().get(first..=last + p + 1).ok_or(PIECES)?;
+        let cut = KnotVector::new(p, kept.to_vec()).map_err(edit)?;
+        let lines = first..last + 1;
+        let points = self.points().slab(axis, lines.clone()).ok_or(PIECES)?;
+        let rational = match self.weights().zip(self.weighted_points()) {
+            None => None,
+            Some((w, wp)) => Some((
+                w.slab(axis, lines.clone()).ok_or(PIECES)?,
+                wp.slab(axis, lines).ok_or(PIECES)?,
+            )),
+        };
+        let (u, v) = match axis {
+            ParamAxis::U => (cut, self.knot_vector(ParamAxis::V).clone()),
+            ParamAxis::V => (self.knot_vector(ParamAxis::U).clone(), cut),
+        };
+        Ok(Some(Self::from_valid_parts(u, v, points, rational)))
     }
 
     /// The same surface with u and v exchanged, `S'(v, u) = S(u, v)` exactly (the pin's
@@ -504,6 +558,50 @@ mod tests {
             }
         }
         assert!(edits > 20, "{edits}");
+    }
+
+    /// The piece over `[lo, hi]` by splits, on the whole surface or on its spans there.
+    fn cut(s: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> NurbsSurface<3> {
+        let (low, high) = s.knot_vector(axis).ends();
+        let mut c = s.clone();
+        if lo > low {
+            c = c.split(axis, lo).unwrap().1;
+        }
+        if hi < high {
+            c = c.split(axis, hi).unwrap().0;
+        }
+        c
+    }
+
+    /// Splitting a surface's spans over `[lo, hi]` is splitting the whole surface, bit for
+    /// bit: ends at the domain's, at knots (repeated or not) and between them.
+    #[test]
+    fn spans_split_as_the_whole_surface() {
+        let mut edits = 0;
+        for d in surfaces(5) {
+            let s = build(&d);
+            for axis in AXES {
+                let (low, high) = s.knot_vector(axis).ends();
+                let mut at: Vec<f64> = s.knots(axis).to_vec();
+                at.extend([0.37, 0.61, 0.123, 0.999]);
+                at.sort_by(f64::total_cmp);
+                at.dedup();
+                for &lo in &at {
+                    for &hi in at.iter().filter(|&&hi| lo < hi && low <= lo && hi <= high) {
+                        let piece = s.spans(axis, lo, hi).unwrap().unwrap_or_else(|| s.clone());
+                        assert_eq!(
+                            cut(&piece, axis, lo, hi),
+                            cut(&s, axis, lo, hi),
+                            "{s} {axis} [{lo}, {hi}]"
+                        );
+                        edits += 1;
+                    }
+                }
+            }
+            assert!(s.spans(ParamAxis::U, 0.5, 0.5).is_err());
+            assert!(s.spans(ParamAxis::V, f64::NAN, 0.5).is_err());
+        }
+        assert!(edits > 500, "{edits}");
     }
 
     /// Near-coincident knots among them (the curve elevation's knot removal no longer

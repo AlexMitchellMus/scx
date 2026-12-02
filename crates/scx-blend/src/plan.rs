@@ -744,20 +744,20 @@ fn plan_body(
         let mut rolled = Vec::new();
         let traced = if neighbours {
             let (t, off) = trace_tried(
-                body, &chain, a.size, a.section, tolerance, kept, budget, stop,
+                body, &chain, &a.size, a.section, tolerance, kept, budget, stop,
             );
             *tried |= off;
             t
         } else {
             trace_kept(
-                body, &chain, a.size, a.section, tolerance, kept, budget, stop,
+                body, &chain, &a.size, a.section, tolerance, kept, budget, stop,
             )
         };
         let traced = match traced {
             Err(TraceError::StartsOutside { face, .. }) if past => crate::trace_past(
                 body,
                 &chain,
-                a.size,
+                &a.size,
                 a.section,
                 tolerance,
                 &[face],

@@ -254,7 +254,24 @@ fn a_sweeps_walls_by_piece_and_its_caps() {
     .unwrap();
     let f = &m.faces;
     assert_eq!(f.walls.len(), 2);
-    let roles = Roles::swept(&f.walls, f.start, f.end).unwrap();
+    let pieces: Vec<Vec<Vec<SegmentFaces>>> = f
+        .walls
+        .iter()
+        .map(|lps| {
+            lps.iter()
+                .map(|l| {
+                    l.iter()
+                        .map(|w| match *w {
+                            Wall::OnAxis => SegmentFaces::OnAxis,
+                            Wall::Face(f) => SegmentFaces::Whole(f),
+                            Wall::Split { before, after } => SegmentFaces::Split { before, after },
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    let roles = Roles::swept(&pieces, f.start, f.end).unwrap();
     partitions(&m.body, &roles);
     near(
         span(&m.body, roles.face(Role::Cap(End::Start)).unwrap(), Axis::Z),
