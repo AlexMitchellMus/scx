@@ -42,6 +42,14 @@
 //! dropped. Any other square is split, and a piece with a square at the depth limit is
 //! refused (its trace's own refusal stands).
 //!
+//! A *rim strip* answers a square on the net side's rim (not a closed side's seam) that
+//! is neither, where a crossing leaves the tangent rim outside the field side's face (row
+//! `PT13g`): the square lies within the coincidence whole, and past a strip along its rim
+//! edge `tol / (8 |S_d|)` wide in uv (`|S_d|` the piece's bound across the edge) its box is
+//! apart from every box of the field side's face the piece meets. Every exact common point
+//! of the faces in the square then lies within an eighth of the tolerance of the edge in
+//! space, and the edge, within the tolerance of the field side, is the square's floor.
+//!
 //! The floors of neighbouring squares meet on their common edge, each end at its own root
 //! (two squares, or two pieces, see the edge in their own Bernstein forms, and a floor
 //! across `t` and one across `s` differ off an exact tangency). They are joined when one
@@ -52,6 +60,7 @@
 use scx_algo::bernstein::{Bounded, Half};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 
@@ -60,6 +69,7 @@ use scx_surface::Surface;
 use super::field::{bounds, signed_past};
 use super::implicit::Implicit;
 use super::net::{Net, up};
+use super::pieces::boxes_apart;
 use super::zeros::{
     Chain, Open, at_first, casteljau_err, column, eval1, lerp, range, strict_sign, transpose,
 };
@@ -99,7 +109,7 @@ pub(super) struct Floor {
 /// The field bounds a valley piece is proved against: the piece's, and each square's own
 /// from its box (a piece's box may hold a point where the form's gradient vanishes, where
 /// its coincidence bound is 0, while its squares' boxes do not).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Margins<'a> {
     pub(super) form: &'a Implicit,
     pub(super) ns: &'a Surface,
@@ -115,6 +125,11 @@ pub(super) struct Margins<'a> {
     pub(super) d2: f64,
     /// The net side's extent.
     pub(super) rim: Extent2d,
+    /// `|S_u|` and `|S_v|` of the net side over the piece, upper bounds.
+    pub(super) j: [f64; 2],
+    /// The field side's boxes the piece meets: a square apart from all of them is no part
+    /// of the faces' intersection, as the field path's screen drops it.
+    pub(super) partners: Vec<Extent3d>,
 }
 
 /// What a square's valley test found.
@@ -162,9 +177,15 @@ pub(super) fn piece(
     while let Some(q) = todo.pop() {
         budget.charge(1)?;
         stop.check()?;
+        let qbox = q_uv(uv, &q).and_then(|r| Some((m.ns.box_over(r)?, r)));
+        if let Some((b, _)) = &qbox
+            && m.partners.iter().all(|p| boxes_apart(b, p, m.tol))
+        {
+            continue;
+        }
         // The square's own bounds, else the piece's.
-        let (coincident, exact) = q_uv(uv, &q)
-            .and_then(|r| Some((m.ns.box_over(r)?, Net::of(m.ns, &r)?)))
+        let (coincident, exact) = qbox
+            .and_then(|(b, r)| Some((b, Net::of(m.ns, &r)?)))
             .and_then(|(b, net)| bounds(m.form, &b, &net, m.tol))
             .map_or((m.coincident, m.exact), |b| (b.coincident, b.exact));
         if signed_past(&q.g, &q.wk, exact) {
@@ -191,6 +212,11 @@ pub(super) fn piece(
             if settled {
                 continue;
             }
+        }
+        // A square on the rim whose exact common points all lie in a strip along it.
+        if let Some(f) = rim_strip(uv, &q, coincident, m) {
+            floors.push(f);
+            continue;
         }
         if q.depth >= MAX_DEPTH {
             return Ok(None);
@@ -283,6 +309,149 @@ fn edge_span(c: &[f64], err: f64, want: f64) -> Option<[f64; 2]> {
     })
 }
 
+/// Whether the net side's rims across `t` (`across_t`) or across `s` are glued along `q`
+/// (a closed side's seam): the square below one is across the seam.
+fn glued(uv: &Extent2d, q: &Sq, across_t: bool, m: &Margins<'_>) -> bool {
+    let ext = if across_t {
+        [m.rim.y_min(), m.rim.y_max()]
+    } else {
+        [m.rim.x_min(), m.rim.x_max()]
+    };
+    let along = if across_t {
+        [uv.x_min(), uv.x_max()]
+    } else {
+        [uv.y_min(), uv.y_max()]
+    };
+    let a = if across_t { q.s } else { q.t };
+    [0.0, 0.5, 1.0].iter().all(|&f| {
+        let x = lerp(along[0], along[1], lerp(a[0], a[1], f));
+        let at = |d: f64| {
+            m.ns.point(if across_t {
+                Point2::new(x, d)
+            } else {
+                Point2::new(d, x)
+            })
+        };
+        (at(ext[0]) - at(ext[1])).length() <= m.tol
+    })
+}
+
+/// A floor along `q`'s edge on the net side's rim when every exact common point of the
+/// faces in `q` lies within an eighth of the tolerance of that edge in space (module
+/// docs, "rim strips"), else `None`.
+///
+/// `q` must lie within the coincidence whole, so its rim edge is within the tolerance of
+/// the field side. The strip along the edge `w = tol / (8 |S_d|)` wide in uv (`|S_d|` the
+/// piece's bound across it) holds its points within `tol / 8` of the edge; the rest of
+/// `q`, its box apart from every box of the field side's face the piece meets, holds no
+/// common point of the faces.
+fn rim_strip(uv: &Extent2d, q: &Sq, coincident: f64, m: &Margins<'_>) -> Option<Floor> {
+    let cw = (Ivl::from(coincident) * Ivl::from(range(&q.wk).lo)).lo;
+    if !(cw > 0.0 && range(&q.g).mag() < cw) {
+        return None;
+    }
+    let r = q_uv(uv, q)?;
+    // (across_t, rim on the upper side) for each edge of `q` on the rim, unglued.
+    let on = [
+        (true, false, q.t[0] == 0.0 && uv.y_min() <= m.rim.y_min()),
+        (true, true, q.t[1] == 1.0 && uv.y_max() >= m.rim.y_max()),
+        (false, false, q.s[0] == 0.0 && uv.x_min() <= m.rim.x_min()),
+        (false, true, q.s[1] == 1.0 && uv.x_max() >= m.rim.x_max()),
+    ];
+    let (across_t, upper, _) = on
+        .into_iter()
+        .find(|&(t, _, at)| at && !glued(uv, q, t, m))?;
+    let (along, across, jd) = if across_t {
+        ([r.x_min(), r.x_max()], [r.y_min(), r.y_max()], m.j[1])
+    } else {
+        ([r.y_min(), r.y_max()], [r.x_min(), r.x_max()], m.j[0])
+    };
+    let w = (Ivl::from(m.tol) / (Ivl::from(8.0) * Ivl::from(jd))).lo;
+    if !(w > 0.0) {
+        return None;
+    }
+    let fixed = if upper { across[1] } else { across[0] };
+    // The rest of `q` past the strip, unless the strip is all of it.
+    if (Ivl::from(across[1]) - Ivl::from(across[0])).hi > w {
+        let cut = if upper {
+            [across[0], (Ivl::from(across[1]) - Ivl::from(w)).lo]
+        } else {
+            [(Ivl::from(across[0]) + Ivl::from(w)).hi, across[1]]
+        };
+        let rest = if across_t {
+            Extent2d::from_bounds(along[0], cut[0], along[1], cut[1])
+        } else {
+            Extent2d::from_bounds(cut[0], along[0], cut[1], along[1])
+        }?;
+        let b = m.ns.box_over(rest)?;
+        if !m.partners.iter().all(|p| boxes_apart(&b, p, 0.0)) {
+            return None;
+        }
+    }
+    let to_uv = |x: f64| {
+        if across_t {
+            Point2::new(x, fixed)
+        } else {
+            Point2::new(fixed, x)
+        }
+    };
+    // Chords along the edge with their sag `h^2 d2 / 8` within half of `bar`.
+    let len = (Ivl::from(along[1]) - Ivl::from(along[0])).hi;
+    let n = if m.d2 > 0.0 {
+        let step = (4.0 * m.bar / m.d2).sqrt();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let k = if step > 0.0 {
+            (len / step).ceil() as usize
+        } else {
+            MAX_CHORDS + 1
+        };
+        k.max(1)
+    } else {
+        1
+    };
+    if n > MAX_CHORDS {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let h = len / n as f64;
+    let sag = (Ivl::from(0.125) * Ivl::from(h) * Ivl::from(h) * Ivl::from(m.d2)).hi;
+    if sag > 0.5 * m.bar {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let verts: Vec<(Point2, f64)> = (0..=n)
+        .map(|i| {
+            let x = if i == n {
+                along[1]
+            } else {
+                lerp(along[0], along[1], i as f64 / n as f64)
+            };
+            (to_uv(x), m.tol)
+        })
+        .collect();
+    // Each end on `q`'s side across the rim; the whole side is within the coincidence.
+    let end = |at: f64| -> FloorEnd {
+        let p = to_uv(at);
+        FloorEnd {
+            axis: usize::from(!across_t),
+            fixed: if across_t { p.x } else { p.y },
+            along: fixed,
+            span: across,
+            slack: (Ivl::from(across[1]) - Ivl::from(across[0])).lo.max(0.0),
+        }
+    };
+    Some(Floor {
+        verts,
+        ends: [end(along[0]), end(along[1])],
+        sag,
+        d2: m.d2,
+    })
+}
+
 /// The valley test of `q` with its floor across `t` (`across_t`) or across `s`.
 #[allow(clippy::too_many_lines)]
 fn test(
@@ -323,28 +492,7 @@ fn test(
         } else {
             (uv.x_min(), [m.rim.x_min(), m.rim.x_max()])
         };
-        // A rim glued to the opposite one (a closed side's seam) has the square below it
-        // across the seam, which answers the floor along its upper edge.
-        let glued = || {
-            let along = if across_t {
-                [uv.x_min(), uv.x_max()]
-            } else {
-                [uv.y_min(), uv.y_max()]
-            };
-            let a = if across_t { q.s } else { q.t };
-            [0.0, 0.5, 1.0].iter().all(|&f| {
-                let x = lerp(along[0], along[1], lerp(a[0], a[1], f));
-                let at = |d: f64| {
-                    m.ns.point(if across_t {
-                        Point2::new(x, d)
-                    } else {
-                        Point2::new(d, x)
-                    })
-                };
-                (at(ext[0]) - at(ext[1])).length() <= m.tol
-            })
-        };
-        d0 == 0.0 && lo <= ext[0] && !glued()
+        d0 == 0.0 && lo <= ext[0] && !glued(uv, q, across_t, m)
     };
     let fixed = match (on0, on1) {
         (true, true) => return Ok(Test::No),
