@@ -13160,14 +13160,14 @@ solidcore::geom::object::ShapeTrees::add_curve	solidcore	geom/object.rs	795	14	c
 solidcore::geom::object::ShapeTrees::add_surface	solidcore	geom/object.rs	813	8	core	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::contact::Shape; this fn not found there
 solidcore::geom::object::face_surface	solidcore	geom/object.rs	824	7	core	ported	scx_bodyq::face_surface::face_surface	JUDGED	R8	distinct name elsewhere in scx
 solidcore::geom::object::edge_box	solidcore	geom/object.rs	835	11	core	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_planar::contact::Shape; this fn not found there
-solidcore::geom::paper_gaps::cross	solidcore	geom/paper_gaps.rs	29	3	planar	unmapped		JUDGED	R0	
-solidcore::geom::paper_gaps::valid	solidcore	geom/paper_gaps.rs	32	3	planar	unmapped		JUDGED	R0	
-solidcore::geom::paper_gaps::bad	solidcore	geom/paper_gaps.rs	35	6	planar	unmapped		JUDGED	R0	
-solidcore::geom::paper_gaps::straight_length	solidcore	geom/paper_gaps.rs	43	3	planar	unmapped		JUDGED	R0	
-solidcore::geom::paper_gaps::projected_endpoints_are_distinct	solidcore	geom/paper_gaps.rs	48	10	planar	unmapped		JUDGED	R0	
-solidcore::geom::paper_gaps::centre_cross	solidcore	geom/paper_gaps.rs	61	22	planar	unmapped		JUDGED	R0	
-solidcore::geom::paper_gaps::cut	solidcore	geom/paper_gaps.rs	89	115	planar	unmapped		JUDGED	R0	
-solidcore::geom::paper_gaps::extend	solidcore	geom/paper_gaps.rs	212	26	planar	unmapped		JUDGED	R0	
+solidcore::geom::paper_gaps::cross	solidcore	geom/paper_gaps.rs	29	3	planar	ported	scx_planar::paper_gaps::cut	JUDGED	IN1	private cross product helper
+solidcore::geom::paper_gaps::valid	solidcore	geom/paper_gaps.rs	32	3	planar	ported	scx_planar::paper_gaps::cut	JUDGED	IN1	range check, inside cut and centre_cross
+solidcore::geom::paper_gaps::bad	solidcore	geom/paper_gaps.rs	35	6	planar	replaced	scx_planar::paper_gaps::PaperError (typed causes)	JUDGED	IN1	
+solidcore::geom::paper_gaps::straight_length	solidcore	geom/paper_gaps.rs	43	3	planar	replaced	Point2::distance (scx_num::vector2d)	JUDGED	IN1	a forwarder to the vector length
+solidcore::geom::paper_gaps::projected_endpoints_are_distinct	solidcore	geom/paper_gaps.rs	48	10	planar	ported	scx_planar::paper_gaps::projected_ends_apart	JUDGED	IN1	
+solidcore::geom::paper_gaps::centre_cross	solidcore	geom/paper_gaps.rs	61	22	planar	ported	scx_planar::paper_gaps::centre_cross	JUDGED	IN1	Option became a typed error
+solidcore::geom::paper_gaps::cut	solidcore	geom/paper_gaps.rs	89	115	planar	ported	scx_planar::paper_gaps::cut	JUDGED	IN1	Sampled, Owed::PaperGaps
+solidcore::geom::paper_gaps::extend	solidcore	geom/paper_gaps.rs	212	26	planar	ported	scx_planar::paper_gaps::extend	JUDGED	IN1	
 solidcore::geom::periodic_extent1d::is_contained	solidcore	geom/periodic_extent1d.rs	86	4	num	ported	scx_num::periodic_extent1d::is_contained	JUDGED	R8	distinct name in home crate
 solidcore::geom::periodic_extent1d::PeriodicExtent1d::full	solidcore	geom/periodic_extent1d.rs	95	8	num	ported	scx_num::periodic_extent1d::PeriodicExtent1d::full	JUDGED	R8	owner and name match
 solidcore::geom::periodic_extent1d::PeriodicExtent1d::from_parts	solidcore	geom/periodic_extent1d.rs	107	8	num	ported	scx_num::periodic_extent1d::PeriodicExtent1d::from_parts	JUDGED	R8	owner and name match
@@ -13508,45 +13508,45 @@ solidcore::geom::tol::scaled_zero_sqrt3	solidcore	geom/tol.rs	1174	8	num	not-nee
 solidcore::geom::tol::scaled_zero4	solidcore	geom/tol.rs	1185	14	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
 solidcore::geom::tol::scaled_zero_sq4	solidcore	geom/tol.rs	1202	10	num	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::geom::tol::scaled_zero_sqrt4	solidcore	geom/tol.rs	1215	9	num	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::geom::tol::Cardinality::code	solidcore	geom/tol.rs	1244	8	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
+solidcore::geom::tol::Cardinality::code	solidcore	geom/tol.rs	1244	8	num	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	IN1	the cardinality is a caller's invariant, not stored
 solidcore::geom::tol::Cardinality::from_code	solidcore	geom/tol.rs	1255	9	num	duplicate	pin:solidcore::geom::a_object::ObjectCacheType::from_code	JUDGED	R3	renamed clone
 solidcore::geom::tol::<Relation as Default>::default	solidcore	geom/tol.rs	1279	3	num	replaced	scx types' own derives and impls (std trait `Default`)	JUDGED	R2	
-solidcore::geom::tol::Relation::new	solidcore	geom/tol.rs	1288	7	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
+solidcore::geom::tol::Relation::new	solidcore	geom/tol.rs	1288	7	num	replaced	std::collections::BTreeSet<(Id, Id)> or BTreeMap<Id, BTreeSet<Id>> held by each caller (typed ids, sorted, deterministic)	JUDGED	IN1	pin callers: boolean merge p3, offset merge, sweep store (skip pairs of faces); scx_boolean::classify keeps its pairs in a BTreeSet
 solidcore::geom::tol::Relation::cardinality	solidcore	geom/tol.rs	1298	3	num	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
-solidcore::geom::tol::Relation::relate_pair	solidcore	geom/tol.rs	1309	25	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
+solidcore::geom::tol::Relation::relate_pair	solidcore	geom/tol.rs	1309	25	num	replaced	std::collections::BTreeSet<(Id, Id)> or BTreeMap<Id, BTreeSet<Id>> held by each caller (typed ids, sorted, deterministic)	JUDGED	IN1	insert into the set
 solidcore::geom::tol::Relation::relate_to_many	solidcore	geom/tol.rs	1340	6	num	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::geom::tol::Relation::remove_all	solidcore	geom/tol.rs	1348	4	num	replaced	direct call of `clear` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::geom::tol::Relation::remove_pair	solidcore	geom/tol.rs	1360	22	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
-solidcore::geom::tol::Relation::second	solidcore	geom/tol.rs	1386	8	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
-solidcore::geom::tol::Relation::seconds	solidcore	geom/tol.rs	1397	6	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
-solidcore::geom::tol::Relation::firsts	solidcore	geom/tol.rs	1406	6	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
-solidcore::geom::tol::Relation::all_firsts	solidcore	geom/tol.rs	1415	3	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
-solidcore::geom::tol::Relation::all_seconds	solidcore	geom/tol.rs	1421	3	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
+solidcore::geom::tol::Relation::remove_pair	solidcore	geom/tol.rs	1360	22	num	replaced	std::collections::BTreeSet<(Id, Id)> or BTreeMap<Id, BTreeSet<Id>> held by each caller (typed ids, sorted, deterministic)	JUDGED	IN1	remove from the set
+solidcore::geom::tol::Relation::second	solidcore	geom/tol.rs	1386	8	num	replaced	std::collections::BTreeSet<(Id, Id)> or BTreeMap<Id, BTreeSet<Id>> held by each caller (typed ids, sorted, deterministic)	JUDGED	IN1	map get
+solidcore::geom::tol::Relation::seconds	solidcore	geom/tol.rs	1397	6	num	replaced	std::collections::BTreeSet<(Id, Id)> or BTreeMap<Id, BTreeSet<Id>> held by each caller (typed ids, sorted, deterministic)	JUDGED	IN1	map get
+solidcore::geom::tol::Relation::firsts	solidcore	geom/tol.rs	1406	6	num	replaced	std::collections::BTreeSet<(Id, Id)> or BTreeMap<Id, BTreeSet<Id>> held by each caller (typed ids, sorted, deterministic)	JUDGED	IN1	map get of the reversed map
+solidcore::geom::tol::Relation::all_firsts	solidcore	geom/tol.rs	1415	3	num	replaced	std::collections::BTreeSet<(Id, Id)> or BTreeMap<Id, BTreeSet<Id>> held by each caller (typed ids, sorted, deterministic)	JUDGED	IN1	map keys
+solidcore::geom::tol::Relation::all_seconds	solidcore	geom/tol.rs	1421	3	num	replaced	std::collections::BTreeSet<(Id, Id)> or BTreeMap<Id, BTreeSet<Id>> held by each caller (typed ids, sorted, deterministic)	JUDGED	IN1	map values
 solidcore::geom::tol::ignore_soft	solidcore	geom/tol.rs	1806	7	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
 solidcore::geom::tol::face_set_tolerance	solidcore	geom/tol.rs	1815	15	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
 solidcore::geom::tol::face_edges	solidcore	geom/tol.rs	1832	3	num	duplicate	pin:solidcore::blend::fillet_executive::session::law_corners::face_edges	JUDGED	R3	exact clone
 solidcore::geom::tol::update_object_tolerance	solidcore	geom/tol.rs	1863	151	num	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_num::tol; this fn not found there
-solidcore::geom::tools::find_first_point_within_tol_to_pnt	solidcore	geom/tools.rs	142	43	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::find_first_vertex_within_tol_to_pnt	solidcore	geom/tools.rs	193	43	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::find_coincident_edge	solidcore	geom/tools.rs	247	75	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::find_edge_proved_along	solidcore	geom/tools.rs	346	79	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::vertex_balls	solidcore	geom/tools.rs	444	61	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::find_edge	solidcore	geom/tools.rs	514	17	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::find_face	solidcore	geom/tools.rs	542	12	brep	unmapped		JUDGED	R0	
+solidcore::geom::tools::find_first_point_within_tol_to_pnt	solidcore	geom/tools.rs	142	43	brep	replaced	point and vertex identification within coincidence: scx_stitch::points::identify (grid of the coincidence reach, certified order) and the imprint of scx_boolean	JUDGED	IN1	one pin caller (topology::trimming_tools); scx trims on certified incidence, with no nearest-point search
+solidcore::geom::tools::find_first_vertex_within_tol_to_pnt	solidcore	geom/tools.rs	193	43	brep	replaced	point and vertex identification within coincidence: scx_stitch::points::identify (grid of the coincidence reach, certified order) and the imprint of scx_boolean	JUDGED	IN1	pin callers: brep curve insertion (p7); scx_boolean::imprint_curves places a curve's ends on vertices by certified incidence
+solidcore::geom::tools::find_coincident_edge	solidcore	geom/tools.rs	247	75	brep	replaced	certified edge identification: scx_stitch edge stage (two curve_curve_gap calls, proved within coincidence) and the shared incidence scx_boolean builds	JUDGED	IN1	pin callers: brep p7, boolean merge arena_pair, blend insertion geometry; a 30-sample distance in the pin
+solidcore::geom::tools::find_edge_proved_along	solidcore	geom/tools.rs	346	79	brep	replaced	certified edge identification: scx_stitch edge stage (two curve_curve_gap calls, proved within coincidence) and the shared incidence scx_boolean builds	JUDGED	IN1	pin's own design, callers boolean merge arena_pair and blend insertion geometry
+solidcore::geom::tools::vertex_balls	solidcore	geom/tools.rs	444	61	brep	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	IN1	
+solidcore::geom::tools::find_edge	solidcore	geom/tools.rs	514	17	brep	replaced	scx_bodyq::pick_at::pick_at (every edge within an aperture, sorted by distance and id)	JUDGED	IN1	pin caller: query::api_queries::find_edge, which takes the nearest and reports a tie as ambiguous
+solidcore::geom::tools::find_face	solidcore	geom/tools.rs	542	12	brep	replaced	scx_bodyq::pick_at::pick_at (faces within an aperture)	JUDGED	IN1	pin caller: query::api_queries::find_face
 solidcore::geom::tools::vertex_tolerance	solidcore	geom/tools.rs	558	3	brep	replaced	direct call of `tolerance` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::tools::edge_vertex	solidcore	geom/tools.rs	563	3	brep	replaced	direct call of `vertex` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::tools::edge_other_vertex	solidcore	geom/tools.rs	568	3	brep	replaced	direct call of `other_vertex` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::tools::edge_tolerance	solidcore	geom/tools.rs	573	3	brep	replaced	direct call of `tolerance` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::tools::edge_interval	solidcore	geom/tools.rs	578	3	brep	replaced	direct call of `interval` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::geom::tools::edge_curve	solidcore	geom/tools.rs	583	4	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::edge_curve_point	solidcore	geom/tools.rs	589	3	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::edge_curve_derivative	solidcore	geom/tools.rs	594	10	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::curve_derivative	solidcore	geom/tools.rs	606	10	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::drop_point	solidcore	geom/tools.rs	618	23	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::edge_drop_point	solidcore	geom/tools.rs	644	16	brep	unmapped		JUDGED	R0	
-solidcore::geom::tools::curve_max_distance_between	solidcore	geom/tools.rs	664	23	brep	unmapped		JUDGED	R0	
+solidcore::geom::tools::edge_curve	solidcore	geom/tools.rs	583	4	brep	replaced	scx_brep::Edge::shape (the edge's curve and interval)	JUDGED	IN1	private accessor of the tools
+solidcore::geom::tools::edge_curve_point	solidcore	geom/tools.rs	589	3	brep	replaced	scx_curve::Curve::point	JUDGED	IN1	private accessor of the tools
+solidcore::geom::tools::edge_curve_derivative	solidcore	geom/tools.rs	594	10	brep	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	IN1	
+solidcore::geom::tools::curve_derivative	solidcore	geom/tools.rs	606	10	brep	replaced	scx_curve::Curve::jet	JUDGED	IN1	private helper of find_coincident_edge
+solidcore::geom::tools::drop_point	solidcore	geom/tools.rs	618	23	brep	replaced	scx_curve::Curve::invert (certified inversion)	JUDGED	IN1	private helper: the local drop of a point on a curve
+solidcore::geom::tools::edge_drop_point	solidcore	geom/tools.rs	644	16	brep	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	IN1	
+solidcore::geom::tools::curve_max_distance_between	solidcore	geom/tools.rs	664	23	brep	replaced	scx_surface::gap::curve_curve_gap (certified, in scx_stitch's edge stage)	JUDGED	IN1	private helper: a sampled maximum distance
 solidcore::geom::tools::brep_edges	solidcore	geom/tools.rs	689	3	brep	replaced	direct call of `edges` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::geom::tools::brep_point_solve_faces	solidcore	geom/tools.rs	695	44	brep	unmapped		JUDGED	R0	
+solidcore::geom::tools::brep_point_solve_faces	solidcore	geom/tools.rs	695	44	brep	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	IN1	
 solidcore::geom::transform::<Transform as Default>::default	solidcore	geom/transform.rs	117	3	num	replaced	scx types' own derives and impls (std trait `Default`)	JUDGED	R2	
 solidcore::geom::transform::Transform::new	solidcore	geom/transform.rs	140	6	num	replaced	direct call of `set_canonical` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::transform::Transform::matrix	solidcore	geom/transform.rs	149	3	num	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
@@ -26576,10 +26576,10 @@ solidcore_ops::outline::near	solidcore-ops	outline.rs	122	7	ops	unmapped		JUDGED
 solidcore_ops::outline::meet_at_shared_ends	solidcore-ops	outline.rs	133	5	ops	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_hlr::outline; this fn not found there
 solidcore_ops::outline::drop_coincident	solidcore-ops	outline.rs	141	3	ops	ported	scx_hlr::outline::drop_coincident	JUDGED	R8	distinct name elsewhere in scx
 solidcore_ops::paper_gaps::straight_length	solidcore-ops	paper_gaps.rs	7	3	ops	replaced	direct call of `straight_length` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::paper_gaps::projected_endpoints_are_distinct	solidcore-ops	paper_gaps.rs	12	10	ops	unmapped		JUDGED	R0	
+solidcore_ops::paper_gaps::projected_endpoints_are_distinct	solidcore-ops	paper_gaps.rs	12	10	ops	ported	scx_planar::paper_gaps::projected_ends_apart	JUDGED	IN1	app wrapper over the geom fn
 solidcore_ops::paper_gaps::centre_cross	solidcore-ops	paper_gaps.rs	24	3	ops	replaced	direct call of `centre_cross` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_ops::paper_gaps::cut	solidcore-ops	paper_gaps.rs	32	9	ops	unmapped		JUDGED	R0	
-solidcore_ops::paper_gaps::extend	solidcore-ops	paper_gaps.rs	48	3	ops	unmapped		JUDGED	R0	
+solidcore_ops::paper_gaps::cut	solidcore-ops	paper_gaps.rs	32	9	ops	ported	scx_planar::paper_gaps::cut	JUDGED	IN1	app wrapper over the geom fn
+solidcore_ops::paper_gaps::extend	solidcore-ops	paper_gaps.rs	48	3	ops	ported	scx_planar::paper_gaps::extend	JUDGED	IN1	app wrapper over the geom fn
 solidcore_ops::path_plane::plane_normal	solidcore-ops	path_plane.rs	14	3	ops	replaced	direct call of `path_plane_normal` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::pcurve::<PeriodicSeamError as Display>::fmt	solidcore-ops	pcurve.rs	36	9	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
 solidcore_ops::pcurve::<PeriodicSeamError as Error>::source	solidcore-ops	pcurve.rs	48	8	ops	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	

@@ -4464,3 +4464,49 @@ before is answered differently but the two now `Along`).
 **Open.** The trim's `ProjectTrim` proof (an exact cut on planes by `scx_planar::crossings` when a
 shared region builder exists outside `scx-boolean`); `project_curve`'s NURBS and slanted cases (step
 5's fitter); a caller (ops `sweep::project_curves`).
+
+
+## IN1 as built (12-02)
+
+IN1 decided each `geom` leftover as needed (built) or replaced (named, and mapped in
+`88-data/pin_fn_ledger.tsv`, 35 rows moved). Sources: the pin only. One item was needed: **`paper_gaps`**, now
+`scx_planar::paper_gaps`. No item needed a new algorithm.
+
+| Item | Decision | By what |
+|---|---|---|
+| `paper_gaps` (`cut`, `extend`, `centre_cross`, `projected_endpoints_are_distinct`, `straight_length`) | **Needed**: the app's drawing centre marks (`drawing_centre_mark`), break lines (`drawing_break`, `cut`), centre lines and the scene's stroke length call the ops wrappers | `scx_planar::paper_gaps::{cut, extend, centre_cross, projected_ends_apart}`; `straight_length` is `Point2::distance` |
+| `SmGrid` / `geom::grid` | **Replaced** (rows already mapped by PI4: `Grid::new` ported to `scx_check::clearance::Grid::new`, the voxel grid of surface and hierarchy elements to the spatial indices) | `scx_check::clearance::Grid`, `scx_num` indices |
+| `SmTools` (`geom::tools`) | **Replaced**: `find_edge`, `find_face` (pin caller `query::api_queries`) by `scx_bodyq::pick_at`, which returns every entity within an aperture and does not stop at a tie; `find_first_point_within_tol_to_pnt`, `find_first_vertex_within_tol_to_pnt` (callers `trimming_tools`, `brep` p7) by point identification on certified incidence; `find_coincident_edge`, `find_edge_proved_along` (callers boolean merge, blend insertion, brep p7) by the certified edge identification of the stitch's edge stage; the private curve helpers by `scx_curve` and `scx_surface::gap` | `scx_bodyq::pick_at`, `scx_stitch::points::identify`, `scx_stitch` edge stage (`curve_curve_gap`), `scx_boolean::imprint_curves` |
+| `SmRelation` (`geom::tol::Relation`) | **Replaced**: a skip-pairs container of three pin callers (boolean merge p3, offset merge, sweep store); each scx caller holds its pairs in a `BTreeSet` of typed ids (`scx_boolean::classify`'s coincident faces) | std `BTreeSet`/`BTreeMap` |
+| `plane_departures` and `plane_height` | **Replaced** (rows already `ported` by PI4) | `scx_surface::axial::axial_section` |
+
+### `paper_gaps`
+
+The cut of a paper stroke around crossing lines and convex text boxes by the parameter-interval method (Liang and Barsky;
+Cyrus and Beck: the pin's own citation), the stroke extension, the centre-mark strokes and the projected-ends test,
+whole, with typed errors (`PaperError`, in the order the pin checks) in place of `InvalidInput`, `Point2`/`Point3` in
+place of arrays, and `Option` of `centre_cross` as an error. The decisions use the pin's absolute and angular
+tolerances (`EPS = 1e-9`, `ANGLE_EPS = 16 EPSILON`): a `Cut` carries `Basis::Sampled { owed: Owed::PaperGaps }`.
+**New Owed `PaperGaps`: record tag 23** (the coordinator's number; main's highest at this branch was 17, the tags 18 to
+22 are other builders'). Owed: the cuts' parameters as certified intervals. Pin source `geom::paper_gaps::cut`.
+
+Tests (`tests/paper_gaps.rs`, 9, closed forms): a crossing line cuts `2 margin` (pieces `[0, 3.5]` and `[4.5, 10]` with
+their distances); a box cuts its interval widened by the margin, either way round, and a stroke inside a box has nothing
+left; a diamond and an oblique chord (cut where the stroke meets `|x - 5| + |y| = 2`); a collinear line cuts its overlap
+and a parallel one apart nothing; overlapping cuts merge and the pieces add up to the length less the cuts; the errors by
+cause (coordinates, margin, degenerate strokes and lines, a bow tie and a flat box); an extension reaches `overshoot` past
+both ends along the stroke (`(0,0)-(3,4)` by 5 gives `(-3,-4)` and `(6,8)`); the centre mark's strokes; a line along the
+view direction projects to a point.
+
+### Pin function map
+
+- `geom::paper_gaps::{cut, extend, centre_cross, projected_endpoints_are_distinct, cross, valid}` -> `paper_gaps::{cut, extend, centre_cross, projected_ends_apart}` (whole)
+- `geom::paper_gaps::{straight_length, bad}` -> `Point2::distance`, `PaperError` (replaced)
+- `solidcore_ops::paper_gaps::*` -> the same (the wrappers over the geom functions)
+- `geom::tools::*` -> replaced or not needed per the table; the ledger rows name each
+- `geom::tol::Relation::*`, `Cardinality::code` -> std sets and maps held by the caller (replaced)
+
+### Open
+
+- Certify `PaperGaps`: decide each crossing and box entry on intervals.
+- The pin's `Cardinality::from_code` row (a duplicate of another from_code) is left as the PI2 scan has it.
