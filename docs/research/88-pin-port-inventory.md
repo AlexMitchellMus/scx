@@ -4818,6 +4818,74 @@ Builder PT6, branch `pt6`. Scope: the 19 pin=built Corner End refusals (`BL10 En
 - 1080 fillet r0.5: the unresolved size-0 region of the cut on the continued surface, and that trace's cost.
 - The bar-top-into-cylinder concave arcs (×2) stay Sampled (owed `RibTangentEnd`, a tangent end, not this cut).
 
+## PT10e as built (12-02)
+
+Builder PT10e, branch `pt10e`. Scope: the certified ribs of the concave arcs that PT10c moved to certified
+(1207-fillet-concave-arc-at-boss, every-block-cylinder-crease-concave-arc-r2) cost about 5x main in the op and the
+volume, because the general intersector (`scx-ssi` general) cut them into 4,154 to 7,107 certified spans. Goal: op plus
+volume within about 1.5x the pin, no tolerance loosened, nothing moved to Sampled.
+
+**The pin.** Its rib edges on every-block are cubic splines of about 50 to 56 knots, held to the same bound. Its step
+is not a port target here: the step control that matters is how far one certified piece may run, which in scx is set
+by the arc's bend bound (`zeros::arc`).
+
+**What changed (`scx-ssi` general, exact, no Owed).**
+- `zeros::arc` splits an arc into pieces by bisection (`SPLIT_DEPTH` 10, pieces of at least `SPLIT_LEAST` 16 steps),
+  each piece spaced by its own bend bound (`piece_bend`) instead of the whole arc's worst one. The whole-arc refusal
+  is kept (a square whose whole count passes `MAX_VERTICES` is still refused before splitting): without it larger
+  squares were taken whose roots carry looser bounds, and the far-pair certificate grew from 3.04e-6 to 4.26e-6.
+- Each arc and chain carries `net`, a bound on how far its uv chords stray from the net surface: an arc's sag (its k
+  bounds the net's chord bend too), `chord_net` (0.125 L1^2 d2) on node connectors, on joins of unequal vertices and
+  on a loop's closing chord, the rim's sag and its joining chord, and infinity for valley chains. `field::branch`
+  takes `on_n` as the lesser of the hn^2 bound and the chain's `net`, so the net-side check no longer re-bends every
+  chord.
+- `bend_over` runs only where it is still needed (`need > 0`): the curved pass called it about 7,400 times for
+  nothing.
+
+**Gate fix: the pieces' target (`PIECE_TARGET`).** As first built, each piece was spaced to the whole chord
+target (half the bar). The bends are sound (measured sag reaches 0.99 of the claim), but at those coarse vertices
+`field::branch`'s cubic certificate (the chords' bound plus the cubic's distance from its chords) fails, about 2e-5
+against the bar's 5e-6, so the branch falls back to its chords. Their real sag (about 2.4e-6) is far looser than the
+cubic main certified (main's square bend spaced its vertices densely enough that actual sag was about 0.19 of the
+claim), and six unit tests that read that accuracy failed: scx-blend `far_crown`, `leave`, `hole_rim` (two),
+scx-local `seam_step`, scx-boolean `tilt_area`, and booleans 2992#111 landed worse than its row. The pieces are now
+spaced to `PIECE_TARGET` (0.1) of the target, and no piece takes more vertices than the square's bend spaces at the
+whole target, so the cubic certifies again where it did on main (`leave`: 4,219 vertices, main 7,797, first build
+1,455). Trials: 0.4 still fails `tilt_area`, 0.2 fails `far_crown`. Bounds unchanged, no test loosened.
+
+**Counts after the gate fix (instructions:u, debug difftest, against main 5d335598).**
+
+One process on one core each (`taskset`, so the difftest's worker pools are serial and the counts repeat); filtered
+runs are net of the empty filter (0.229G).
+
+| run | main | branch |
+|---|---|---|
+| 1207 filtered (op, volume, checks, debug BL28) | 7.628G | 6.194G (-19%) |
+| every-block filtered | 6.441G | 3.745G (-42%) |
+| fillets ALL (`fillets_corpus_progress`) | 3,621G | 3,578G (-1.2%) |
+| blend replay (`blend_replay_progress`) | 147.2G | 146.1G (-0.7%) |
+
+The first build's counts (below) were against an older main and are superseded by this table.
+
+| run | main | first build |
+|---|---|---|
+| 1207 op / op+vol | 0.627G / 1.877G | 0.826G / 1.062G |
+| every-block op / op+vol | 0.660G / 1.580G | 1.102G / 1.286G |
+| fillets ALL (`fillets_corpus_progress`) | 6,039G | 4,274G (-29%) |
+| blend replay (`blend_replay_progress`) | 869G | 602G (-31%) |
+
+**Rows.** No count file changes. The first build re-blessed the replay tee (`wr697
+a_tee_s_closed_saddle_is_a_closed_join`, `BL10 End(AtSmooth edge 10)` -> `BL10 End(RunsOut)`, same rank); with the
+denser pieces it is back to main's `AtSmooth edge 10`, so that re-bless is dropped.
+
+**Open.** (1) The chain joint test on marched edges reads chord tangents, so coarser certified polylines can fail it
+at a split where the true curve is smooth (the tee did at the first build's spacing). Reading the tangent from the
+two surfaces' normals at the vertex would not depend on spacing. (2) A cubic certificate that holds at coarse
+spacing (a tighter bound on the cubic's distance from its chords) would let `PIECE_TARGET` rise toward 1 and recover
+the first build's savings. (3) BL28's debug-only pair intersection dominates every-block's debug count.
+
+**Checks.** clippy `-p scx-ssi --all-targets -D warnings` clean; fmt clean; `cargo nextest run --workspace`
+(without scx-difftest) 6,935 passed; difftest booleans, fillets and blend replay ok.
 
 ## PT11e as built (12-02)
 
@@ -5047,6 +5115,83 @@ The Owed tag is the existing `RibTangentEnd`; no new tag. The count file's `ever
 
 The pin's op-only cost was not measured. The pin runs only in `scx-pin-record`, which builds the pinned solidcore; no op-only knob exists in the difftest. The built cases' totals include the difftest's own volume check (`scx_mass`).
 
+## PT70b as built (12-02)
+
+Builder PT70b, branch `pt70b`: the one-implementation follow-up to PT67-70 Open 3. The three private closure checks are
+deleted, and their callers use `scx_nurbs_surface::closure`.
+
+**What landed.** `closure` now has three entry points:
+- `closes(s, axis, Tol) -> bool`: the sampled `base_is_closed` test. It reads the six lines' end points, and runs the
+  short-arc filter only where the mid point lies within 2t of the ends. One jet is taken per short line.
+- `closure(s, axis, Tol) -> Closure`: `closes`, plus the seam join from one-sided `jet::<2>` ends.
+- `ends_within(s, axis, tol) -> bool` (new, certified): the two end iso curves have the same weights and point counts, and
+  each pair of control points is within `tol`. With equal weights, the curves differ by an affine combination of the point
+  differences, so this check is a bound, not a sample.
+
+The callers:
+- `scx_surface::health` (`nurbs_health`, `crossing`, `base`) calls `closes(.., Tol::Within(NET_TOL))`.
+- `scx_blend::unroll::closes` calls `ends_within(.., 0.0)`.
+- `scx_make::face_nurbs::seamed` calls `ends_within(.., zone)`.
+
+`health::is_closed`, unroll's control-row compare and `face_nurbs::closed_across` are deleted.
+
+**Verdict changes, each decided against truth.**
+1. health, a tiny hairpin: it was closed and is now open. Truth: its iso line is an open arc whose ends meet; the arc has
+   no closed loop (curvature radius much larger than t). This is the short-arc filter that health's copy lacked
+   (`closure.rs` test `a_tiny_circle_closes_and_a_tiny_hairpin_does_not`, which now also checks `closes`).
+2. face_nurbs, equal end points with different weights: they were closed and are now open. Truth: at v = 1/2, the end
+   curves are at x = 0.5 and x = 0.75 (evaluated). Test: `equal_points_with_other_weights_are_not_one_curve`.
+3. face_nurbs, weights scaled by a constant across an end: these are now refused (open). The curves are then one curve,
+   so the old verdict was right. This loses nothing, because the face falls back to the generic (unseamed) path.
+4. unroll: no change at tol 0. Points and weights equal exactly whether read from the rows or the iso curves of a clamped
+   surface. An unclamped end now gives "open" (iso fails) where the rows were compared before.
+5. health end reads: the end points are now read one-sided along the axis. They differ from the old reads only at a C0
+   knot of the across direction, where the point is continuous.
+
+The difftest groups that reach this code saw none of these cases (see Checks).
+
+**Pin fn map.** `surface::surface::p7::{base_is_closed, Surface::is_closed} -> scx_nurbs_surface::closure::{closes, closure}`
+(whole). Their in-scx copies (`scx_surface::health::is_closed`, `scx_blend::unroll` row compare,
+`scx_make::face_nurbs::closed_across`) are deleted. The ledger rows carry a PT70b note.
+
+**Decisions.**
+1. unroll and face_nurbs use the certified `ends_within`, not the sampled `closes`. For: both build geometry across the
+   seam (a periodic unroll, a seamed face), so the closure has to hold along the whole edge, not at six lines; it also
+   costs no evaluation. Against: a closed surface whose end rows differ but whose curves agree (a degree-elevated or
+   reparametrised end) reads as open. The pin's sampled check would accept it.
+2. health keeps the sampled `closes`. For: health reports flaws, and needs the pin's answer on any closed surface,
+   including one with unequal rows. Against: it is Sampled (`Owed::SurfaceClosure`).
+3. `closes` skips the jet when the mid point is far from the ends. For: no curvature read on ordinary lines. Against: none,
+   since a line whose mid point is 2t away from its meeting ends is not a loop of radius at most t.
+
+**Work counts** (instructions:u, two runs on one pinned core, before e04a0656 / after):
+- scx-surface lib `health`: 10,200.14M / 10,200.18M (+0.0004%)
+- scx-blend `nurbs_support`: 62,390.33M / 62,389.5M (-0.001%)
+- scx-make `face_nurbs`: 1,090.26M / 1,090.43M (+0.016%)
+- scx-make `nurbs_sheet_stitch`: 7,760.99M / 7,760.85M (-0.002%)
+
+None of these is measurable. health reads 18 points plus a jet per short line where its copy read 18 points. unroll and
+face_nurbs now build two iso curves (a copy of the end rows) where they compared the rows in place.
+
+**Tests** (`scx-nurbs-surface/tests/closure.rs`, closed forms):
+- `a_cylinders_seam_is_one_curve_exactly`: the u ends are one circle. The v ends are 1 apart (within 1.0, not 0.5).
+  `closes` agrees.
+- `ends_moved_apart_are_within_their_distance_only`: within d(1+1e-12), not within d/2.
+- `equal_points_with_other_weights_are_not_one_curve`: verdict change 2.
+- The hairpin test asserts `closes` too.
+
+**Checks.**
+- fmt
+- clippy `-p` scx-nurbs-surface scx-surface scx-blend scx-make `--all-targets -D warnings`: clean
+- full nextest of those four crates: 1639 passed, 18 skipped
+- `xtask lint`: passed; `xtask sampled-ledger`: 32 sites, 55 cases
+- difftest groups t_blend_replay t_fillets t_step_replay t_cadir_replay t_defeature_replay t_offset_replay t_slice7
+  t_nurbs_surface* t_surface t_seam t_sheet: 47 passed, 1 ignored, no count file moved (the full difftest was skipped at the coordinator's word; the gate runs it)
+
+**Bugs.** None found.
+
+**Open.** (1) A certified `closes` for the rows-differ case (the certified check is exact only for identical rows).
+(2) Certify `SurfaceClosure` from the ledger (PT67-70 Open 4).
 ## PT11g as built (12-02)
 
 Builder PT11g, branch `pt11g`. Scope: the slanted chamfer, `report-chamfer-slanted-side-into-upright-corner#17` (`geom_crossing`, BL14h's two-end-face end).
