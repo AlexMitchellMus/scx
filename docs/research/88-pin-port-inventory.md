@@ -2276,9 +2276,15 @@ A floor sized to the sections' resolution was the other way out; it would add a 
 
 **Pin mapping.** As PT80c (its 113 ledger rows redone, rule `PT80c`); `record_extension_reach` -> `LocalReach::margin` now notes the tolerance case.
 
-**Checks.** Fillets corpus and blend replay match their count files (no case moves either way; the three above are built truth as recorded); nextest scx-local, scx-offset, scx-surface, scx-blend; clippy `-D warnings`; `pin-ledger --check` names no missing scx or pin target.
+**Checks.** After merging main `f1782c14`: fillets corpus (319 calls) and blend replay (264 cases) pass against their count files, with no case moving either way, and the three above are built truth as recorded. Nextest on scx-local, scx-offset, scx-surface and scx-blend passes (1486 tests). Clippy `-D warnings` is clean, and `pin-ledger --check` names no missing scx or pin target.
 
-COUNTS
+**Instructions** (user-space `instructions`, one core, minimum of 3 runs, `offset_nurbs` test binary, main `f1782c14` against this branch):
+
+| case | main | PT80d | change |
+|---|---|---|---|
+| `a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain` | 4.127G | 4.240G | +2.7% |
+
+PT80c measured +2.9% here. The extra work is the reach's meetings and the continuation's sections, which PT80d leaves as they were: the faces it stops continuing are the blends' flattened walls, and this test has none. PT80c's two new tests have no counterpart on main.
 
 **Open.** As PT80c.
 
