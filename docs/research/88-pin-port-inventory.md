@@ -4282,6 +4282,62 @@ rows `face_sided_patch`, `seam_limit`, `read_within`, `certified_within` are mis
 **Checks.** clippy `--workspace --all-targets -D warnings` clean; nextest `-p scx-surface` 665 passed, 3 skipped;
 `xtask pin-ledger --check` passed. No difftest (no blend or make change); no wasm run (no scx-num or scx-algo change).
 
+## PT67b as built (12-02)
+
+Builder PT67b, branch `pt67b`: scope of the WR-613 corner-patch candidate certification, the one pin caller of
+`scx_surface::seam_angle`. **Not built**: the pass has no input in scx. No code, no case moves, no added work.
+
+**What the pin does.** `FilletCorner::create_corner_patch_default_with` (`blend/fillet_corner/p3.rs`), the fillet
+executive's corner fallback where no analytic corner surface fits, marks the patch sides lying on a face of the body
+(`face_sides`) and calls `create_corner_blend_on_faces`. For a four-sided bicubic patch with a surface on every side
+(`corner_blend_4`), the patch that ships (the bar) is the mean-twist Coons patch made tangent to its sides by WR-547
+(`make_coons_patch_tangent_to_sides`, with `coons_side_*`, `project_coons_side_rows`, `refine_to_spans`). WR-613 then
+builds the face-sided patch (`create_coons_srf` giving each face/blend corner the blend side's twist,
+`face_side_twist`) and `face_sided_patch` takes a candidate only where it is proved no worse than the bar:
+`seam_limit` is the bar's largest proved lower bound over the sides (`seam_angle_lower_bound`), capped at the seam
+check's tangent angle; candidates are the face-sided patch, then refined to 8, 16, 32 and 64 spans with 0 to 3
+corner-span halvings (`grade_corner_spans`) and side rows projected; each must read within the limit at every
+station (`coons_side_seams`, `read_within`) and be proved within it over each whole side (`certified_within`,
+`seam_angle_within`, 2048 pieces a side). Any error but unported or cancelled keeps the bar bit for bit
+(`face_sided_or_bar`, `keep_bar_on_error`).
+
+**Which cases reach it.** Only the goldens unit `blend.fillet_executive_p3`: the merge of #18640 re-blessed that file
+alone (no `kernel_cases` or corpus expectation changed). 24 rows have corner-patch sides on plane faces; the face-sided
+patch is taken on the six `box_diff_cyl` all-edges rows (`curve-sih-…-r0.1`, `-r0.25`, `-r0.5`, `-r1.0`, `-step2`,
+`source-file-box_diff_cyl-all-edges`). `corner3x2` (12) and `stubs3` (5) have a side with no surface and never try it;
+`stubs4-Heart` does not close its proof. None of these rows is in scx's difftest corpus (no fillets, blend replay or
+Boolean count row names them), so there is no pin=built against scx status to report. The WR-613 trigger itself
+(`report-fillet-concave-arc-and-front-top-edge-together*`, the 3x2 mixed corner) is pin=refused, scx refused
+(`blend_rails_cross`), equal.
+
+**Why it is not built here.** The pass selects between the WR-547 bar and the face-sided patch, and scx builds
+neither. Its corners are closed forms (ball, mitre, suitcase, swept turn), the Mixed corner (`scx_blend::mixed`), and
+the vertex blend's fill (`scx_blend::fill` on `scx_make::n_sided_tangent`): n four-sided faces round a centre, G1 to a
+plane or cylinder neighbour by projecting each corner's twist onto that neighbour (the WR-613 crossing cannot arise),
+with each outer join bounded by `OuterJoin`. That is not the pin's one bicubic patch. The ledger row
+`make_coons_patch_tangent_to_sides -> scx_make::patch::coons::coons` was wrong: `coons` is the plain G0 Coons patch,
+with no side tangency. Porting the pass alone would leave it with no caller, as `seam_angle` already is.
+
+**Proposed split.**
+- PT67c: the pin's four-sided corner patch tangent to its sides, `scx_make::patch` on the existing bicubically
+  blended Coons (`hermite`): cross derivatives from the side surfaces, the corner twist rule (mean, or the blend side's
+  at a face/blend corner, WR-613's `face_side_twist`), WR-547's side tangency and row projection. Sampled under a new
+  Owed (next free tag 45) for its interior tangency. About 1,200 pin LOC (p2 2316-3480 plus `create_coons_srf`'s twist).
+- PT67d: the WR-613 candidate pass on PT67c (`face_sided_patch`, `seam_limit`, `read_within`, `certified_within`,
+  `coons_side_{seams,within,lower_bounds}`, `grade_corner_spans`; about 300 pin LOC), certifying with
+  `seam_angle(…, Aim::Against(limit), …)` and the bracket's lower end for the bar. The selection is proved, so it adds no Owed.
+- PT67e: a caller, verify first. Run the six `box_diff_cyl` rows through scx (add them as blend replay rows) and the
+  five pin=built `setback NotPlanar` fillets rows (851 ×2, 1080 ×3), then decide whether a Coons corner fallback in
+  scx-blend beside the vertex fill is the right home. Without that, PT67c and PT67d lift no case.
+
+**Ledger.** 11 rows are not-ported under PT67 with no target: `face_sided_patch`, `seam_limit`, `read_within`,
+`certified_within` (already), plus `coons_side_seams`, `coons_side_within`, `coons_side_lower_bounds`,
+`face_sided_or_bar`, `keep_bar_on_error`, `grade_corner_spans` (were duplicate or replaced, mis-mapped) and
+`make_coons_patch_tangent_to_sides` (was ported to `coons`). WR-547's helpers (`coons_side_normal` … `coons_side_angle`,
+`project_coons_side_rows`, `refine_to_spans`) still read duplicate or replaced; they belong to PT67c and are left for it.
+
+**Checks.** `xtask pin-ledger --check` passed. No code, so no clippy, nextest or difftest run.
+
 ## PT10b as built (12-02)
 
 Two of the five targets lift: `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` builds Sampled
