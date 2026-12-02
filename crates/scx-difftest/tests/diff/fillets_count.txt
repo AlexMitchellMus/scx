@@ -80,7 +80,7 @@
 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
 18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
 18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
-18823-chamfer-slot-wall-edge-running-on-into-a-round#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=CreaseTrim
 190-fillet-disc-rim-past-its-2mm-wall#3 built truth pin=built -
 190-fillet-rim-as-tall-as-wall#3 built truth pin=built -
 193-paste-copies-the-fillets#3 built - pin=built -

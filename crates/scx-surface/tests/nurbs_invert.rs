@@ -8,7 +8,10 @@
 //!   analytic one, also for a query at the sphere's centre, where every point is nearest;
 //! - every patch of the face is charged, so a big face is never searched for free;
 //! - the budget and the stop flag end the search with errors, and a search that finishes
-//!   returns the same bits under any budget that lets it and any warm start's place.
+//!   returns the same bits under any budget that lets it and any warm start's place;
+//! - many points through [`Surface::distances_within`]: each entry past `within` exactly
+//!   where the nearest distance is, and then that distance; each within it no nearer than
+//!   the nearest.
 
 #![allow(
     missing_docs,
@@ -528,4 +531,50 @@ fn a_far_curved_face_gives_the_analytic_distance_in_few_units() {
     let (d, used) = work(&s, Point3::new(o[0] + 0.5, o[1] + 0.3, o[2] + 0.2));
     assert!((d - (0.38_f64.sqrt() - 1.3).abs()).abs() <= tol, "{d}");
     assert!(used < 2_000, "work {used}");
+}
+
+#[test]
+fn many_distances_keep_the_nearest_side_of_within() {
+    let mut rng = Rng::new(0x63);
+    for n in randoms(0x66).into_iter().step_by(5) {
+        let s = Surface::from(n.clone());
+        // a walk of points near the surface, neighbours near each other
+        let e = n.domain();
+        let (lo, hi) = (e.min(), e.max());
+        let mut ps = Vec::new();
+        for i in 0..24 {
+            let t = f64::from(i) / 23.0;
+            let uv = Point2::new(
+                lo.x + (hi.x - lo.x) * t,
+                lo.y + (hi.y - lo.y) * (0.5 + 0.4 * rng.next_signed_unit()),
+            );
+            let off = Vec3::new(
+                rng.next_signed_unit(),
+                rng.next_signed_unit(),
+                rng.next_signed_unit(),
+            );
+            ps.push(point(&n, uv) + off * 0.05);
+        }
+        for within in [0.0, 0.02, 0.05, 1.0] {
+            let got = s
+                .distances_within(&ps, within, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+            assert_eq!(got.len(), ps.len());
+            for (&p, &d) in ps.iter().zip(&got) {
+                // the certified search alone, the same one each point falls back to
+                let inv = s
+                    .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+                let nearest = (s.point(inv.foot().at) - p).length();
+                assert_eq!(d > within, nearest > within, "{d} {nearest} {within}");
+                if d > within {
+                    assert_eq!(d, nearest);
+                } else {
+                    // Newton's foot is a point of the surface: never nearer than the nearest
+                    // by more than the search's own resolution
+                    assert!(d >= nearest - 1e-9, "{d} {nearest}");
+                }
+            }
+        }
+    }
 }

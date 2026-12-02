@@ -16946,6 +16946,108 @@ Of the +10.21e9 on all, building #16 accounts for +9.96e9. The remaining +0.25e9
 
 **Open.** Certify the continuation when `RibTrace` is certified. It is the same march, so it leaves the ledger with the rib.
 
+## BL63c as built (12-02)
+
+**What.** The pin's seam-crossing splice (`fillet_executive/session/trim_at_creases.rs`,
+`trim_sheet_into`) for a convex chain off its face from the start whose links are not lines
+between planes, the case `crease` refuses `Unrolled { NotLine }`. Ported in scx idiom as
+`crease`'s one Boolean: `B \ W`, `W` the solid between the round's sheet and the edge.
+
+- **Plan.** `plan::plan_past` traces the chain past its face (`trace_past` on
+  `StartsOutside`), so the rails run on past the chain's ends on the supports continued.
+- **Sections** (`trace/sections.rs`, `chords_at`). Each run is sampled at given parameters,
+  marched outward from the middle of its rails; a station whose foot is off its face is
+  solved again on each smooth neighbour of that face (`smooth_neighbours`, `side_across`),
+  seeded at the foot, and the first whose foot lies on it is kept with that face's support
+  from there on (the pin's roll-over past a smooth edge). A past slot is never swapped.
+- **Sheet** (`crease_trim.rs`, `sheet`). Each section is a triangle: the chord between the
+  feet run on 10% past both, and an apex beyond the edge on the line from the ball's centre
+  through the chord's middle. `W` is the loft through the triangles (wall 0 the chord
+  wall), intersected with the slab between the end faces' planes at the chain's end
+  vertices. Stations start at 16 intervals per run; each round solves only the middles not
+  yet solved (a halved interval's middle becomes its station, so no section is solved
+  twice), lofts, and reads the chord wall against every middle; each interval whose middle
+  is off by more than the resolution's approx (5e-6) is halved, at most 16 rounds and 1200
+  stations. Uniform doubling converges only as h² (the curvature jumps at the smooth
+  seams: 24 stations 3.2e-3, 96 stations 2.7e-4); the halving reaches 3.9e-6 at 139
+  stations on round 10.
+- **Reading the off** (`Surface::distances_within`, new in scx-surface). The middles' feet
+  and chord middles are read in the chain's order: each point after the first by Newton
+  from the last one's foot, and only a point it does not settle within the tolerance by
+  the certified global search, over the wall's Bezier patches cut once per loft (the
+  pattern of `fit_pcurve::seen_off`). A point settled by Newton is within the tolerance and
+  no nearer than the nearest, so each interval is halved exactly where the global search
+  would halve it: the same 139 stations, and the recorded off an upper bound
+  (3.9028562950e-6 against 3.9028562956e-6).
+- **Record.** The made face is owned by the chain's first link (`crease::own`); every edge
+  of it is recorded `Sampled { owed: CreaseTrim }` at the measured off (an edge already
+  less accurate keeps its accuracy). `Owed::CreaseTrim` is new (record tag 33,
+  `crease_trim`, after main's tags; the `Owed::ALL` name and record round trips cover it).
+  Owed: a certified bound of the sheet from the exact sections between stations, span by
+  span.
+- **Gate.** `insert::blend_once` tries it only after the normal path (and the run-out
+  retry) refuses `Unrolled { NotLine }` with the plan's overflow `Off`, on a plan of one
+  convex chain (`off_not_line`). The plan's chains come from the asks, not the trace, so the
+  plan past the face has the same chains and bends as the one that refused: a plan of two
+  chains or a concave one declines there, before `plan_past` and the sampling. Where the
+  trim declines later (no past trace, no plane end face, a section, loft or Boolean that
+  does not finish, a sheet off its chords by more than the tolerance) the original refusal
+  stands.
+
+**Result.** `18823-chamfer-slot-wall-edge-running-on-into-a-round#3` moves from
+`unsupported` (`BL16: blend_unrolled NotLine`) to `built sampled owed=CreaseTrim`,
+V = 4961.569335, inside truth [4961.5659, 4961.5719] and equal to the pin. No other count
+line moves.
+
+**Open.**
+- The ten built 18823 chain-and-wall-window rows: their second chain (the window chamfer)
+  leaves onto face 9 into the band; the trim takes one chain only, so they stay `NotLine`
+  (now declined at the gate). They need the mixed crease (a second chain's room) on top of
+  this.
+- The four pin-refused 18823 "bands overlap" rows stay refused.
+- round-slot#25's `trace_past` stall, the 851 mitre (arc-and-upright) and ball
+  (three-edges) corners, 12342 r5: as BL63b left them.
+- Certifying the sheet's bound (the Owed).
+- The pin's wall time on the chamfer-slot row: not measured (below).
+
+**Decisions.** (1) Adaptive halving, not uniform. For: the error concentrates at the seams
+and the chain's joins, where uniform refinement wastes stations everywhere else; the pin's
+sampled span test is the same middle-of-interval reading. Against: the stations depend on
+the measured error, so the sheet's knots are not a fixed function of the chain. (2) The
+gate on `Off` + `NotLine` + one convex chain, after every other path. For: no row that
+builds or refuses otherwise pays anything, and the two-chain window rows decline before
+the past plan (their cost back to main's). Against: a one-chain row that refuses later
+still pays the past plan and the sampling. (3) A loft per round, the off read cheaply,
+not one loft from predicted stations. Tried: predicting each middle from the cubic
+through the four stations about it and halving where the prediction misses, lofting
+once at the end (sheet 0.45 s against 3.6 s, 113 to 132 stations at a prediction bound
+of 0.5, 0.25 and 0.1 of the tolerance, every middle within it). Each of those sheets
+makes `B \ W` fail (an SSI of the round's cylinder with the loft, `Unresolved` at a
+3.5e-5 feature, or a NURBS refusal on face 5), and only the 139-station sheet of the
+actual-off halving builds. Profiled, each loft costs about 1 ms; the cost was the
+certified global inversion of every middle's three points each round (over 3,000
+searches, each cutting every Bezier patch of the wall). For: the same stations and result
+as before, the sheet at 0.15 s. Against: the stations still hang on the measured off, so
+the Boolean's success hangs on them (an Open for the certified bound).
+
+**Counts.** `instructions:u`, pinned to the performance cores, main (bc2c45ab) then
+branch, two runs each: chamfer-slot 0.2667e9 / 33.57e9 (was 69.08e9 before this round; of it the blend
+itself, `blend_with` under callgrind, 8.76e9, the rest the harness's mass, contract and
+forward checks of the built body, which main skips on a refusal); window s1p65-top5p1
+0.356914e9 / 0.356915e9 (+0.001%), top5p15 0.356496e9 / 0.356490e9, 1008 tray-floor
+0.511019e9 / 0.511017e9: the refusing rows are main's. Count lines on the 15 18823 rows,
+the 16 851 rows and round-slot r0-9 match the committed file (18823: one `built sampled`,
+fourteen `unsupported`).
+
+**Checks.** `cargo fmt`, clippy `-D warnings` (scx-surface, scx-blend, scx-num, scx-record),
+nextest on those crates (1473 tests), scx-difftest nextest (579 passed), `xtask lint`,
+`xtask sampled-ledger` regenerated (`CreaseTrim`: one case).
+
+**Sources.** scx: `crease_trim.rs` (new), `trace/sections.rs` (new), `insert.rs`
+(`blend_once`, `off_not_line`, `trimmed`), `plan.rs` (`plan_past`), `crease.rs` (`oriented`,
+`own`), `scx-surface/src/surface.rs` (`distances_within`), `scx-num/src/cert.rs`
+(`Owed::CreaseTrim`), `scx-record/src/body.rs` (tag 33). Pin:
+`fillet_executive/session/trim_at_creases.rs` (`trim_sheet_into`).
 ## BL22b as built (12-02)
 
 **Built: three chamfers of both convexities mitred at a vertex** (solidcore #23152, the pin's #23136 mitre, traced in "PM1-3cbd as built"). One pass, in the BL22 apex builder; no face is added, and no new Owed tag (the corner is planes in closed form, Certified as BL22's).
