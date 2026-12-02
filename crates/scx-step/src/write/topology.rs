@@ -159,6 +159,18 @@ pub(crate) fn body(
 ) -> Result<Out> {
     let mut out = Out::default();
     let item_name = Param::Str(name.to_owned());
+    // A solid's edge of more than two uses has no `MANIFOLD_SOLID_BREP` form: one pass over the
+    // edges, before anything is written.
+    let solid_use = |fin: scx_brep::Fin| b.face(fin.face).is_some_and(|f| !sheet(f));
+    if let Some(e) = b
+        .edges()
+        .find(|e| e.fins().len() > 2 && e.fins().all(solid_use))
+    {
+        return Err(BodyCause::NonManifold {
+            at: Entity::Edge(e.id()),
+        }
+        .into());
+    }
     let items = layout(b, budget, stop)?;
     for (outer, voids) in items.solids {
         let mut item = Item::new(w, b, &mut out);
