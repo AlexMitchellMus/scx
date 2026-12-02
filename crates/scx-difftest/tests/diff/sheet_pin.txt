@@ -1,4 +1,4 @@
-# pin ee4540a4a1a75567005d9f3fe74fecdbef30cd72 driver 28d090773eb72600
+# pin aa961568e283cfa949e1d3fef616ce85d1356a10 driver 28d090773eb72600
 bracket-120-r0.5-away 6188365b09847a4a 0
 bracket-120-r0.5-toward 8ddd01cc6be39294 0
 bracket-120-r2-away b9e1748aa1a7c88e 0
