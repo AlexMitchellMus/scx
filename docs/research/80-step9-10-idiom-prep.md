@@ -16180,6 +16180,54 @@ scx-difftest after the final merge of main: 574 passed, 1 skipped. scx-blend onl
 (`blend_once`, `across_seams`). Pin: `fillet_executive/session/trim_at_creases.rs`
 (`trim_sheet_into`, for the Open).
 
+
+## MA8 as built (12-02)
+
+**What 12-01 closed, and what it missed.** MA8 was closed 12-01 after a re-measure on
+booleans/4505 (mass was 7.9% self, NURBS evaluation under it 1-2%). That case does not integrate
+a revolved NURBS profile. A face whose surface is a revolution of a NURBS generator (a dome, a
+spheroid, any lathe body) does: a profile at 2.5 s of `an_ellipse_about_its_own_axis_sweeps_a_spheroid`
+(scx-make, 4.4 s) was 65% NURBS curve evaluation (`NurbsCurve::jet_over` 22%, `blend_about` 16%,
+`Arcs::piece` 11%, `jet` 9%, `derivs_over` 7%), found by `perf record`.
+
+**Cause.** `scx_mass::face` integrates each face as an outer integral over `u` of an inner
+Kronrod integral over `v`, and reads the surface through `SurfaceJets`. For a NURBS surface
+`SurfaceJets` already keeps each direction's basis. For every other kind it calls
+`Surface::jet`, and a revolution's jet at `(u, v)` is the profile's jet at `v` turned by `u`
+(a screw sweep's likewise): the inner nodes in `v` are the same for each `u`, so the profile
+(a NURBS curve) was evaluated again for every node of every `u`.
+
+**What the pin does.** Cash-Karp steps on the same general evaluator; nothing to take (scx's
+Kronrod pieces are already fewer evaluations).
+
+**Built.** `Procedural::profile_jet` and `Procedural::jet_from_profile` split the revolution's
+and the screw's jet into "profile at `v`" and "turn by `u`" (the arms of `Procedural::jet` now
+call the same two free functions, so the values are bit for bit the old ones);
+`SurfaceJets` keeps a memo of profile jets by the bits of `v` and the side, at most 4096 entries
+(then it starts over: every entry is a pure function of its key, never iterated, so the
+results do not depend on the memo). One scx-surface test checks `jets().jet` against
+`Surface::jet` bit for bit, both sides, repeated `u`.
+
+**Instruction counts** (user instructions, one pinned core, two runs each, main 4964d705 against
+the branch; runs agree within 0.01%):
+
+| case | main | branch |
+|---|---|---|
+| scx-make `an_ellipse_about_its_own_axis_sweeps_a_spheroid` | 42.02 G | 27.99 G (-33%) |
+| scx-make `an_ellipse_off_the_axis_sweeps_a_surface_of_revolution` | 21.01 G | 15.01 G (-29%) |
+| t_booleans, cases named `dome` | 1.1906 G | 1.1912 G (+0.05%: the hash lookups) |
+| t_booleans, cases named `revolve` | 139.21 G | 138.24 G (-0.7%) |
+| `nextest run -p scx-mass` (whole process tree) | 172.15 G | 171.46 G (-0.4%) |
+
+The remaining cost of the spheroid is the integrand itself (`Inner::at`, `Set::rounding`,
+`kronrod::integrate`). Results are identical bit for bit, so no count file moved and no
+tolerance was touched.
+
+**Not done.** A cached span lookup inside `NurbsCurve::jet_over` would speed the first
+evaluation at each `v` (and every non-revolution NURBS curve user); the profile no longer
+shows it under mass. The booleans' dome cases are 0.25 s: the "3.3 s dome" figure does not
+come from mass.
+
 ## XT13 (12-02): mass face integration on spheres (slow-down)
 
 On `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, profiling main after XT12f puts 33% of the time in sphere jets (`SurfaceJet::from_fn` and `Sphere::jet`) and 23% in `kronrod::integrate` with `Inner::at`, both in scx-mass face integration. Row: start from the pin's point counts and closed-form jets for this integral. Results stay identical or within each mass test's existing tolerance, with truth met and no tolerance raised. Give before/after instruction counts.
@@ -16300,3 +16348,37 @@ PM1-3a-d (STEP, revolve, drawings):
 **Corpus.** Nothing waits; the copy at the new pin does not change.
 
 **Open.** PM1-3a-b, PM1-3a-c, PM1-3a-d; the draft span gap under #23001.
+## BL65b as built (12-02)
+
+**Wip, Open: the pin's round path is ported but the six round rows stay `blend_rails_cross`.** The rounds' volumes miss the pin's past the Sampled rule (|V−pin| ≤ 1e-6·pin), and a `MISSED` build is not allowed, so `refuse_corners` still refuses a round's Mixed corner. The path is in place behind that refusal, ready for the trimline below.
+
+**What is ported.** `crates/scx-blend/src/mixed/round.rs` follows `calc_mixed_edge_geom`'s round steps in the pin's order:
+
+- the trims, `out_sign`, and `A` and `B` moved to the trims' ends;
+- the walls' rails as pieces, made C1 and given unit weights, first point snapped;
+- `V–P` and `V–Q` as lines;
+- the conic `X–V`, and the circumferential and meridian fields;
+- the eight sides with their `t` fields, `m_a` and `m_b`, and the side ends;
+- `first_order`, the twists with `k_rate`, the shared direction, `coons`, the transpose and `srf_to_bspline`.
+
+`crates/scx-blend/src/mixed/algebra.rs` holds the part of the pin's `algebra.rs` that path uses. `mixed::corner` sends two rounds there and two chamfers to `coons_chamfer`, and both share one tail (`finish`). The rounds are scx's exact surfaces, each written as one rational Bézier patch: the front round is a Cylinder and the concave one a Torus, with `u` along the rail and `v` running from the `T` rail to the wall rail.
+
+**Where it departs from the pin: the trimline.** The pin intersects the round's B-spline with the other wall using `srf_srf_intersection`, its general marcher. scx instead roots the wall's signed distance in `u` at each `v`, using Illinois after 64 sign samples. It fits C1 cubic Hermite pieces in `(u, v)` and doubles them from 8 to 1024 until each piece's middle lies within the zone. The pieces are parametrized by chord length and normalized to `[0, 1]`. The ribbon's interior depends on that parametrization, because `T` is the round's `v` partial at `pc(s)`, so the volume depends on it too.
+
+| row | pin V | by `v` | by chord length |
+|---|---|---|---|
+| peg-front-and-concave-rounds-together-r2 (and the step peg's) | 9402.007488 | 9402.047764 (4.3e-6) | 9402.015515 (8.5e-7) |
+| peg-front-and-concave-rounds-together-r5 | 9328.445875 | 9328.255172 (2.0e-5) | 9328.132115 (3.4e-5) |
+
+Chord length brings r2 within the rule, but r5 stays off and moves the other way, so neither parametrization is the pin's. The three `fillet-concave-arc-and-front-top-edge-together` rows stop earlier, at the run's `Geom { Crossing { edge 14, other 3 } }`, before the corner. They are not reached by this path. drafted-peg r2 stays `setback Crowded`.
+
+**Open.**
+
+1. Port the pin's trimline: `srf_srf_intersection` on the round with its tracer's parameter, or the parameter that tracer gives, read from the pin's record. Then re-measure all three round rows and lift the refusal for the rows within the rule.
+2. The front-top-edge rows' earlier `Crossing` stop is a separate gap.
+
+**Tests.** None changed or removed. `rails_cross.rs` is as BL65 left it, and the round refusal test still holds.
+
+**Counts.** No line moved.
+
+**Work** (instructions:u, one pinned core, filtered `fillets_corpus_progress`, dd1c129e and the branch, twice each): `chamfers-together` 2.23424e9 → 2.23429e9; `rounds-together-r5` 0.313073e9 → 0.313070e9; `together` 47.9466e9 → 47.9459e9. The round rows are still refused before the corner, so they do no added work, and the chamfer row's path only gains the section test.

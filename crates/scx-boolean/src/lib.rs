@@ -70,6 +70,8 @@ mod split;
 mod split_faces;
 mod trim;
 mod trim_dropped;
+mod wires;
+mod witness;
 
 pub use boolean::{BooleanOp, NoItems, boolean, combine, manifold};
 pub use cells::{Faces, Membership, Rule};

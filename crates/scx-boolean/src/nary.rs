@@ -82,7 +82,11 @@ pub fn boolean_all(
         }
     }
     let limit = cx.settings.budget;
-    if matches!(op, BooleanOp::Subtract | BooleanOp::Union)
+    let wired = core::iter::once(first)
+        .chain(rest.iter().copied())
+        .any(crate::wires::has_wires);
+    if !wired
+        && matches!(op, BooleanOp::Subtract | BooleanOp::Union)
         && rest.len() >= 2
         && let Some(split) = Split::of(rest)
     {
