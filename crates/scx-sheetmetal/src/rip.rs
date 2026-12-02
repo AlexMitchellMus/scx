@@ -15,7 +15,7 @@ use scx_num::vector2d::{Point2, Vec2};
 
 use crate::cross::{self, Crossing, ON_OUTLINE, Unresolved, crossings, part, place_on, portion};
 use crate::develop::{EdgeFrom, FitBound, FlatPanel};
-use crate::joint::Rip;
+use crate::joint::{Lap, Rip};
 use crate::outline::Outline;
 use crate::refusal::{JointRefusal, Refusal, SheetDefect, SheetError};
 use crate::rigid::Rigid2;
@@ -86,7 +86,8 @@ pub(crate) fn rip_bands(
             .iter()
             .map(|c| if side > 0.0 { c.0 } else { c.1 })
             .collect();
-        if !depth.iter().any(|d| *d > 0.0) {
+        // An overlap's cut below 0 moves the edge too: out, past where it was.
+        if depth.iter().all(|d| *d == 0.0) {
             continue;
         }
         let surface = sheet.panel(panel).ok_or(Refusal::NoPanel(panel))?.surface;
@@ -115,7 +116,32 @@ pub(crate) fn rip_bands(
             curve
         };
         let exact = match (surface, even) {
-            (Surface::Plane, Some(d)) => moved(curve, side * d),
+            (Surface::Plane, Some(d)) => {
+                let offset = side * d;
+                // A full overlap's arc must keep a radius to move to: refused by name, not
+                // fitted past its centre.
+                if matches!(rip.lap, Lap::Overlap { amount: None, .. }) {
+                    for span in curve {
+                        if let Seg::Arc {
+                            centre,
+                            start,
+                            end,
+                            sense,
+                        } = *span
+                        {
+                            let [radius, _, sweep] =
+                                crate::seg::arc_angles(centre, start, end, sense);
+                            if radius - offset * sweep.signum() <= 0.0 {
+                                return Err(Refusal::Joint {
+                                    joint: id,
+                                    why: JointRefusal::OverlapArcRadius,
+                                });
+                            }
+                        }
+                    }
+                }
+                moved(curve, offset)
+            }
             (Surface::Cylinder { .. }, Some(d)) => match curve {
                 [Seg::Line { start, end }] => {
                     let shift = square(&surface, *start, *end - *start, side).ok_or_else(off)?;
