@@ -46,7 +46,7 @@ fn run_of(body: &Brep, e: EdgeId, r: f64, section: Section) -> Result<Run, Trace
     let t = trace(
         body,
         &chain,
-        Size::Radius(mm(r)),
+        &Size::Radius(mm(r)),
         section,
         mm(TOL),
         &mut budget,

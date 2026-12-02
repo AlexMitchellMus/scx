@@ -112,7 +112,7 @@ fn face_on(body: &Brep, q: Point3, n: Vec3) -> FaceId {
 fn chamfer(edges: Vec<EdgeId>, size: &Size) -> BlendAsk {
     BlendAsk {
         edges,
-        size: *size,
+        size: size.clone(),
         section: Section::Chord,
     }
 }
@@ -548,7 +548,7 @@ fn an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies() {
     let got = trace(
         &body,
         &chain,
-        Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        &Size::Chamfer(Chamfer::Equal(mm(1.0))),
         Section::Chord,
         mm(1e-4),
         &mut Budget::new(1_000_000),
@@ -598,7 +598,7 @@ fn an_unequal_chamfer_takes_offsets_that_do_not_fold_where_the_wedge_varies() {
         trace(
             &body,
             &chain,
-            size,
+            &size,
             Section::Chord,
             mm(1e-4),
             &mut Budget::new(1_000_000),
@@ -699,7 +699,7 @@ fn between_planes_held_setbacks_are_the_offsets_chamfer() {
     let got = trace(
         &body,
         &chain,
-        size,
+        &size,
         Section::Chord,
         mm(1e-4),
         &mut Budget::new(1_000_000),

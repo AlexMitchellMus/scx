@@ -286,14 +286,14 @@ const CIRCLE: f64 = 1.0 - FRAC_PI_4;
 
 fn law(measure: Measure, values: &[f64], from: VertexId) -> Size {
     let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
-    Size::Law(EdgeLaw::new(measure, LawRound::CrossSection, &v, from).unwrap())
+    Size::law(EdgeLaw::new(measure, LawRound::CrossSection, &v, from).unwrap())
 }
 
 fn ask(size: &Size, section: Section) -> BlendAsk {
     let (e, _) = top_front(&block());
     BlendAsk {
         edges: vec![e],
-        size: *size,
+        size: size.clone(),
         section,
     }
 }
@@ -421,7 +421,7 @@ fn a_linear_rolling_ball_law_is_its_cone_and_a_curved_one_is_refused_by_name() {
     let v0 = top_front(&block()).1;
     let ball = |values: &[f64]| {
         let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
-        Size::Law(EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &v, v0).unwrap())
+        Size::law(EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &v, v0).unwrap())
     };
     assert!((envelope_area(1e-6) - CIRCLE).abs() < 1e-9);
     for (r0, r1) in [(1.0, 2.0), (2.0, 1.0)] {
@@ -580,7 +580,7 @@ fn bspline_faces(round: LawRound, p: usize, knots: &[f64], values: &[f64]) -> Ve
         &body,
         &[BlendAsk {
             edges: vec![e],
-            size: Size::Law(law),
+            size: Size::law(law),
             section: Section::Circle,
         }],
     )
@@ -667,7 +667,7 @@ fn a_rolling_ball_law_with_a_corner_is_refused_by_name_and_one_on_a_line_is_its_
     let (e, v0) = top_front(&body);
     let ball = |knots: &[f64], values: &[f64]| {
         let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
-        Size::Law(
+        Size::law(
             EdgeLaw::bspline(Measure::Radius, LawRound::RollingBall, 1, knots, &v, v0).unwrap(),
         )
     };
@@ -734,7 +734,7 @@ fn chain_faces(body: &Brep, edges: &[EdgeId], law: &EdgeLaw) -> Vec<(EdgeId, Mad
         body,
         &[BlendAsk {
             edges: edges.to_vec(),
-            size: Size::Law(*law),
+            size: Size::law(*law),
             section: Section::Circle,
         }],
     )
@@ -791,7 +791,7 @@ fn a_law_along_a_tangent_chain_runs_on_through_its_edges_as_on_one_edge() {
 fn a_law_on_edges_that_are_not_one_chain_from_its_start_is_refused_by_name() {
     let (body, [e0, e1], v0) = cut_block(3.0);
     let law = |from| {
-        Size::Law(
+        Size::law(
             EdgeLaw::new(
                 Measure::Radius,
                 LawRound::CrossSection,
@@ -1035,7 +1035,7 @@ fn cornered_laws_on_a_slots_and_a_steps_edges_land_on_their_corners() {
                 let law = EdgeLaw::bspline(Measure::Radius, round, 1, &knots, &v, from).unwrap();
                 BlendAsk {
                     edges: vec![e],
-                    size: Size::Law(law),
+                    size: Size::law(law),
                     section: Section::Circle,
                 }
             };

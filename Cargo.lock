@@ -346,6 +346,7 @@ dependencies = [
  "scx-cadir",
  "scx-check",
  "scx-curve",
+ "scx-drawing",
  "scx-import-sc",
  "scx-local",
  "scx-make",
@@ -367,6 +368,14 @@ dependencies = [
  "scx-tess",
  "scx-testkit",
  "serde_json",
+]
+
+[[package]]
+name = "scx-drawing"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+ "scx-planar",
 ]
 
 [[package]]
@@ -410,34 +419,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scx-features"
-version = "0.1.0"
-dependencies = [
- "scx-blend",
- "scx-bodyq",
- "scx-boolean",
- "scx-brep",
- "scx-check",
- "scx-curve",
- "scx-deform",
- "scx-local",
- "scx-make",
- "scx-mass",
- "scx-mesh",
- "scx-num",
- "scx-nurbs",
- "scx-nurbs-surface",
- "scx-offset",
- "scx-planar",
- "scx-record",
- "scx-repair",
- "scx-stitch",
- "scx-surface",
- "scx-teeth",
- "scx-testkit",
-]
-
-[[package]]
 name = "scx-frames"
 version = "0.1.0"
 dependencies = [
@@ -449,6 +430,22 @@ dependencies = [
  "scx-num",
  "scx-planar",
  "scx-surface",
+]
+
+[[package]]
+name = "scx-gears"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-planar",
+ "scx-record",
+ "scx-surface",
+ "scx-teeth",
 ]
 
 [[package]]
@@ -629,12 +626,67 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-paths"
+version = "0.1.0"
+dependencies = [
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-mass",
+ "scx-mesh",
+ "scx-num",
+ "scx-nurbs",
+ "scx-planar",
+ "scx-surface",
+ "scx-testkit",
+]
+
+[[package]]
 name = "scx-planar"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
  "scx-curve",
  "scx-num",
+ "scx-testkit",
+]
+
+[[package]]
+name = "scx-plastic"
+version = "0.1.0"
+dependencies = [
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-deform",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-offset",
+ "scx-planar",
+ "scx-surface",
+ "scx-testkit",
+]
+
+[[package]]
+name = "scx-prismatic"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-planar",
+ "scx-record",
+ "scx-surface",
  "scx-testkit",
 ]
 
@@ -752,6 +804,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-surfacing"
+version = "0.1.0"
+dependencies = [
+ "scx-blend",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-local",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-repair",
+ "scx-stitch",
+ "scx-surface",
+ "scx-testkit",
+]
+
+[[package]]
 name = "scx-taper"
 version = "0.1.0"
 dependencies = [
@@ -808,7 +880,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "scx-weld-features"
+name = "scx-weld"
 version = "0.1.0"
 dependencies = [
  "scx-boolean",

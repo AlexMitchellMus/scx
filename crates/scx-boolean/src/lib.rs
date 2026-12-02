@@ -48,6 +48,7 @@ mod build;
 mod cells;
 mod classify;
 mod contact;
+pub mod curve_sweep;
 mod error;
 mod faceface;
 mod geom;

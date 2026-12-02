@@ -9,9 +9,10 @@
 //! both leave `V = (40, 0, 10)` along `-x`: the top closes to a cusp at `V`, and blends of
 //! size `d` on the two edges have rails on the top, `y = d` and the circle of radius `8 + d`,
 //! that cross at `X = (40 - sqrt(32 d), d, 10)`, before `V`. For rounds that corner is
-//! refused as [`InsertError::RailsCross`] naming both edges. For chamfers it is built
-//! (row `BL65`): two Coons faces on the corner's closed-form vertices, Sampled
-//! (`Owed::MixedCorner`).
+//! refused as [`InsertError::RailsCross`] naming both edges. For chamfers by two distances
+//! it is built (row `BL65`): two Coons faces on the corner's closed-form vertices, Sampled
+//! (`Owed::MixedCorner`). One equal chamfer of both is built in turns (pin #24186), the
+//! convex edge first.
 
 #![allow(
     clippy::unwrap_used,
@@ -23,7 +24,7 @@
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -100,7 +101,7 @@ fn asks_of(body: &Brep, size: &Size, section: Section) -> [BlendAsk; 1] {
     let arc = edge_at(body, Point3::new(32.0, 8.0, 10.0));
     [BlendAsk {
         edges: vec![front, arc],
-        size: *size,
+        size: size.clone(),
         section,
     }]
 }
@@ -148,8 +149,9 @@ fn has_vertex(b: &Brep, q: Point3) -> bool {
     b.vertices().any(|x| (x.point() - q).length() < 1e-9)
 }
 
-/// The chamfered corner (row `BL65`; until it, refused as crossing rails like the rounds):
-/// built twice to the same bytes, a solid that passes the contract, with the corner's six
+/// The chamfered corner (row `BL65`; until it, refused as crossing rails like the rounds),
+/// asked as two equal distances along the top (so not as one equal chamfer, which is built
+/// in turns: the next test): built twice to the same bytes, a solid that passes the contract, with the corner's six
 /// vertices at their closed forms (research 80 "`BL35j` as built") and its new edges
 /// Sampled, owed the Mixed corner's proof.
 ///
@@ -160,10 +162,16 @@ fn has_vertex(b: &Brep, q: Point3) -> bool {
 /// disjoint and untrimmed, and the corner's faces lie inside it), so the volume is that
 /// within the box's volume.
 #[test]
-fn the_peg_s_front_edge_and_concave_arc_chamfered_together_are_built_as_a_mixed_corner() {
+fn the_peg_s_front_edge_and_concave_arc_chamfered_by_distances_are_built_as_a_mixed_corner() {
     let body = peg();
+    let top = top_face(&body);
     for d in [2.0_f64, 5.0] {
-        let asks = asks_of(&body, &Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+        let distances = Chamfer::Distances {
+            first: mm(d),
+            second: mm(d),
+            along: top,
+        };
+        let asks = asks_of(&body, &Size::Chamfer(distances), Section::Chord);
         let a = run(&body, &asks).unwrap().done.body;
         let b = run(&body, &asks).unwrap().done.body;
         let doc = Document::default();
@@ -205,5 +213,56 @@ fn the_peg_s_front_edge_and_concave_arc_chamfered_together_are_built_as_a_mixed_
             (got - swept).abs() <= boxed,
             "d = {d}: volume {got}, {swept} within {boxed}"
         );
+    }
+}
+
+/// The bar's top: the face both asked edges bound.
+fn top_face(body: &Brep) -> FaceId {
+    let faces =
+        |e: EdgeId| -> Vec<FaceId> { body.edge(e).unwrap().fins().map(|f| f.face).collect() };
+    let front = faces(edge_at(body, Point3::new(20.0, 0.0, 10.0)));
+    let arc = faces(edge_at(body, Point3::new(32.0, 8.0, 10.0)));
+    *front.iter().find(|f| arc.contains(f)).unwrap()
+}
+
+/// One equal chamfer of the front edge and the concave arc (pin #24186): the convex edge
+/// turns over into the concave one at `V`, so they are built in two turns, the front edge
+/// first and the arc on what it leaves. The body is the two edges chamfered one at a time,
+/// to the same bytes, with nothing Sampled (no Mixed corner), a solid under the contract.
+/// At `d = 2` its volume is the case `report-peg-front-and-concave-chamfers-together-d2`'s
+/// integration of that rule (research 80 "PM1-5 as built"), 9374.142833 to the case's 4e-5.
+#[test]
+fn the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_one_at_a_time() {
+    let body = peg();
+    for d in [2.0_f64, 5.0] {
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        let [both] = asks_of(&body, &size, Section::Chord);
+        let together = run(&body, std::slice::from_ref(&both)).unwrap();
+        let a = together.done.body;
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let report = scx_check::check(&a, &mut cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "d = {d}: {report:?}");
+        scx_check::contract(&a, &mut cx, Contacts::Refused).unwrap();
+        assert!(sampled_warnings(&a).is_empty(), "d = {d}");
+        assert_eq!(together.made.len(), 2, "d = {d}");
+        assert!(together.made.iter().all(|m| m.ask() == 0));
+        let one = |edge: EdgeId| BlendAsk {
+            edges: vec![edge],
+            size,
+            section: Section::Chord,
+        };
+        let first = run(&body, &[one(both.edges[0])]).unwrap().done.body;
+        let second = run(&first, &[one(both.edges[1])]).unwrap().done.body;
+        assert_eq!(
+            scx_record::encode(&a).unwrap(),
+            scx_record::encode(&second).unwrap(),
+            "d = {d}"
+        );
+        if d == 2.0 {
+            let got = vol(&a);
+            assert!((got - 9374.142833).abs() <= 4e-5, "volume {got}");
+        }
     }
 }

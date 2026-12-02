@@ -1,0 +1,460 @@
+// Written for solidcorex. Apache-2.0.
+//! `scx_weld::bead` (research 86 WE1) against closed-form truth. The corner is an arm
+//! profile extruded along z, its inside edge on the z axis between a floor along +x and a
+//! wall at the wedge `α` (both reaching `REACH`).
+//!
+//! The pin's `blend_bead_section.rs` rows as outcomes here, every expectation derived from
+//! the section's closed forms (never the pin's printed numbers):
+//! - the square and 60° chord triangles: [`square_flat_bead_is_the_right_triangle`],
+//!   [`sixty_degree_chord_bead_is_equilateral`];
+//! - section areas: [`convex_crown_is_the_cylinder_through_both_toes`],
+//!   [`concave_crown_takes_the_segment_away`], [`distance_angle_legs_follow_the_law_of_sines`];
+//! - the sagitta bounds: [`sagitta_past_its_bound_names_the_fit`];
+//! - the leg past the face: [`leg_past_the_face_names_its_room`] (exact room 40, where the
+//!   pin's halving gave about 40 less its tolerance);
+//! - outside and tangent edges, the curved joint, the obtuse toe, a leg below the
+//!   resolution, unequal legs along the picked face: one test each below.
+//! - "the body is left unchanged": the signature takes `&Brep`; no test is needed.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_6, PI};
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_curve::Curve;
+use scx_make::{Span, extrude};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_weld::{Bead, BeadError, BeadRefusal, BeadUnsupported, Crown, Joint, Legs, bead};
+
+const LENGTH: f64 = 30.0;
+const REACH: f64 = 40.0;
+const THICK: f64 = 10.0;
+
+fn mm(v: f64) -> Length {
+    Length::from_mm(v)
+}
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn line(a: Point2, b: Point2) -> Segment {
+    Segment::Line { start: a, end: b }
+}
+
+struct Corner {
+    body: Brep,
+    floor: FaceId,
+    wall: FaceId,
+    other: FaceId,
+    edge: EdgeId,
+    outside: EdgeId,
+}
+
+fn edge_at(body: &Brep, x: f64, y: f64) -> EdgeId {
+    body.edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            ) && [e.start().point(), e.end().point()]
+                .iter()
+                .all(|q| (q.x - x).abs() < 1e-9 && (q.y - y).abs() < 1e-9)
+        })
+        .unwrap()
+        .id()
+}
+
+/// The arm profile with an inside corner of `alpha` at the origin, extruded over `LENGTH`.
+fn corner(alpha: f64) -> Corner {
+    let (s, c) = fmath::sin_cos(alpha);
+    let (hs, hc) = fmath::sin_cos(0.5 * alpha);
+    let o = p(0.0, 0.0);
+    let b = p(REACH, 0.0);
+    let b2 = p(REACH, -THICK);
+    let back = p(-2.0 * REACH * hc, -2.0 * REACH * hs);
+    let a = p(REACH * c, REACH * s);
+    let a2 = p(REACH * c - THICK * s, REACH * s + THICK * c);
+    let outer = vec![
+        line(o, b),
+        line(b, b2),
+        line(b2, back),
+        line(back, a2),
+        line(a2, a),
+        line(a, o),
+    ];
+    let doc = Document::default();
+    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let made = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::ZERO, mm(LENGTH)),
+        &doc,
+    )
+    .unwrap();
+    let walls = &made.faces.walls[0];
+    let (floor, wall, other) = (walls[0], walls[5], walls[1]);
+    let edge = edge_at(&made.body, 0.0, 0.0);
+    let outside = edge_at(&made.body, REACH, 0.0);
+    Corner {
+        body: made.body,
+        floor,
+        wall,
+        other,
+        edge,
+        outside,
+    }
+}
+
+fn run(body: &Brep, joint: Joint, crown: Crown) -> Result<Bead, BeadError> {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    bead(body, joint, crown, &cx)
+}
+
+fn joint(c: &Corner, legs: Legs) -> Joint {
+    Joint {
+        edge: c.edge,
+        legs,
+        along: Some(c.floor),
+    }
+}
+
+fn legs(d1: f64, d2: f64) -> Legs {
+    Legs::Distances([mm(d1), mm(d2)])
+}
+
+fn assert_solid(b: &Brep) {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let class = scx_check::check(b, &mut cx, Scope::Import).unwrap().class;
+    assert_eq!(class, Class::Solid);
+}
+
+fn volume(b: &Brep) -> f64 {
+    let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
+    mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+fn built(c: &Corner, legs: Legs, crown: Crown) -> Bead {
+    let b = run(&c.body, joint(c, legs), crown).unwrap();
+    assert_solid(&b.done.body);
+    b
+}
+
+fn close(got: f64, want: f64, rel: f64) {
+    assert!(
+        (got - want).abs() <= rel * want.abs().max(1.0),
+        "got {got}, want {want}"
+    );
+}
+
+/// The plane of `face` holds `q` (distance below 1e-9).
+fn on_plane(b: &Brep, face: FaceId, q: Point3) {
+    let Surface::Plane(pl) = b.face(face).unwrap().surface() else {
+        panic!("not a plane")
+    };
+    let d = (q - pl.frame().origin()).dot(pl.frame().z().as_vec());
+    assert!(d.abs() < 1e-9, "{d}");
+}
+
+/// The radius and turn of an arc of sagitta `h` over chord `c`.
+fn arc(c: f64, h: f64) -> (f64, f64) {
+    (
+        (c * c / 4.0 + h * h) / (2.0 * h),
+        4.0 * fmath::atan(2.0 * h / c),
+    )
+}
+
+#[test]
+fn square_flat_bead_is_the_right_triangle() {
+    let c = corner(FRAC_PI_2);
+    let b = built(&c, legs(5.0, 5.0), Crown::Flat);
+    close(volume(&b.done.body), 12.5 * LENGTH, 1e-9);
+    close(b.section.area(), 12.5, 1e-14);
+    close(b.section.chord(), f64::sqrt(50.0), 1e-14);
+    for z in [0.0, LENGTH] {
+        on_plane(&b.done.body, b.faces.crown, Point3::new(5.0, 0.0, z));
+        on_plane(&b.done.body, b.faces.crown, Point3::new(0.0, 5.0, z));
+        on_plane(&b.done.body, b.faces.sides[0], Point3::new(5.0, 0.0, z));
+        on_plane(&b.done.body, b.faces.sides[1], Point3::new(0.0, 5.0, z));
+    }
+    on_plane(&b.done.body, b.faces.ends[0], Point3::new(1.0, 1.0, 0.0));
+    on_plane(&b.done.body, b.faces.ends[1], Point3::new(1.0, 1.0, LENGTH));
+    assert!(b.done.report.work > 0);
+}
+
+#[test]
+fn sixty_degree_chord_bead_is_equilateral() {
+    let c = corner(FRAC_PI_3);
+    let b = built(&c, Legs::Chord(mm(6.0)), Crown::Flat);
+    for leg in b.section.legs() {
+        close(leg.mm(), 6.0, 1e-14);
+    }
+    let area = f64::sqrt(3.0) / 4.0 * 36.0;
+    close(volume(&b.done.body), area * LENGTH, 1e-9);
+}
+
+#[test]
+fn convex_crown_is_the_cylinder_through_both_toes() {
+    let c = corner(FRAC_PI_2);
+    let b = built(&c, legs(5.0, 5.0), Crown::Convex(mm(1.0)));
+    let chord = f64::sqrt(50.0);
+    let (r, turn) = arc(chord, 1.0);
+    // The apex lies 1 past the chord's middle (2.5, 2.5) along (1, 1)/√2, the centre R
+    // back from it.
+    let k = (1.0 - r) / f64::sqrt(2.0);
+    let centre = Point3::new(2.5 + k, 2.5 + k, 0.0);
+    let Surface::Cylinder(cyl) = b.done.body.face(b.faces.crown).unwrap().surface() else {
+        panic!("the crown is a cylinder")
+    };
+    close(cyl.radius().mm(), r, 1e-12);
+    let axis = cyl.frame().z().as_vec();
+    assert!((axis.dot(Vec3::new(0.0, 0.0, 1.0)).abs() - 1.0).abs() < 1e-14);
+    let off = cyl.frame().origin() - centre;
+    assert!(fmath::hypot(off.x, off.y) < 1e-9);
+    for toe in [Point3::new(5.0, 0.0, 0.0), Point3::new(0.0, 5.0, 0.0)] {
+        let d = toe - centre;
+        close(fmath::hypot(d.x, d.y), r, 1e-12);
+    }
+    let area = 12.5 + 0.5 * r * r * (turn - fmath::sin(turn));
+    close(b.section.area(), area, 1e-13);
+    close(volume(&b.done.body), area * LENGTH, 1e-9);
+}
+
+#[test]
+fn concave_crown_takes_the_segment_away() {
+    let c = corner(FRAC_PI_2);
+    let b = built(&c, legs(5.0, 5.0), Crown::Concave(mm(1.0)));
+    let (r, turn) = arc(f64::sqrt(50.0), 1.0);
+    let area = 12.5 - 0.5 * r * r * (turn - fmath::sin(turn));
+    close(volume(&b.done.body), area * LENGTH, 1e-9);
+    assert!(matches!(
+        b.done.body.face(b.faces.crown).unwrap().surface(),
+        Surface::Cylinder(_)
+    ));
+}
+
+#[test]
+fn distance_angle_legs_follow_the_law_of_sines() {
+    let c = corner(FRAC_PI_2);
+    let b = built(
+        &c,
+        Legs::DistanceAngle {
+            distance: mm(6.0),
+            angle: FRAC_PI_6,
+        },
+        Crown::Flat,
+    );
+    // The toe angle 30° on the floor's leg 6 in a right corner: the wall's leg 6 tan 30°.
+    let d2 = 6.0 * fmath::tan(FRAC_PI_6);
+    close(b.section.legs()[1].mm(), d2, 1e-14);
+    close(volume(&b.done.body), 0.5 * 6.0 * d2 * LENGTH, 1e-9);
+}
+
+#[test]
+fn unequal_legs_run_along_the_picked_face() {
+    let c = corner(FRAC_PI_2);
+    let j = Joint {
+        along: Some(c.wall),
+        ..joint(&c, legs(8.0, 3.0))
+    };
+    let b = run(&c.body, j, Crown::Flat).unwrap();
+    on_plane(&b.done.body, b.faces.crown, Point3::new(0.0, 8.0, 1.0));
+    on_plane(&b.done.body, b.faces.crown, Point3::new(3.0, 0.0, 1.0));
+    close(volume(&b.done.body), 12.0 * LENGTH, 1e-9);
+}
+
+#[test]
+fn sagitta_past_its_bound_names_the_fit() {
+    let c = corner(FRAC_PI_2);
+    let half = f64::sqrt(50.0) / 2.0;
+    // Toe angles 45°: convex below (c/2) tan(67.5°), concave below (c/2) tan(22.5°).
+    for (crown, bound) in [
+        (
+            Crown::Convex as fn(Length) -> Crown,
+            half * fmath::tan(3.0 * PI / 8.0),
+        ),
+        (Crown::Concave, half * fmath::tan(PI / 8.0)),
+    ] {
+        let err = run(&c.body, joint(&c, legs(5.0, 5.0)), crown(mm(bound + 0.01))).unwrap_err();
+        let BeadError::Refused(BeadRefusal::BeadCutsFace { asked, fit }) = err else {
+            panic!("{err:?}")
+        };
+        close(asked.mm(), bound + 0.01, 1e-15);
+        assert!(fit.mm() < bound);
+        close(fit.mm(), bound, 1e-14);
+        built(&c, legs(5.0, 5.0), crown(mm(0.99 * bound)));
+    }
+}
+
+#[test]
+fn leg_past_the_face_names_its_room() {
+    let c = corner(FRAC_PI_2);
+    for (d, face) in [([50.0, 5.0], c.floor), ([5.0, 50.0], c.wall)] {
+        let err = run(&c.body, joint(&c, legs(d[0], d[1])), Crown::Flat).unwrap_err();
+        let BeadError::Refused(BeadRefusal::LegPastFace { face: f, leg, room }) = err else {
+            panic!("{err:?}")
+        };
+        assert_eq!(f, face);
+        assert_eq!(leg.mm(), 50.0);
+        close(room.mm(), REACH, 1e-12);
+    }
+    // The toe on the face's far edge fits.
+    built(&c, legs(REACH, 5.0), Crown::Flat);
+}
+
+#[test]
+fn outside_and_tangent_edges_are_refused() {
+    let c = corner(FRAC_PI_2);
+    let j = Joint {
+        edge: c.outside,
+        legs: legs(5.0, 5.0),
+        along: None,
+    };
+    assert!(matches!(
+        run(&c.body, j, Crown::Flat),
+        Err(BeadError::Refused(BeadRefusal::NotInsideCorner { .. }))
+    ));
+    // A straight corner (the faces coplanar): the wedge is π, not inside.
+    let flat = corner(PI - 1e-12);
+    assert!(matches!(
+        run(&flat.body, joint(&flat, legs(5.0, 5.0)), Crown::Flat),
+        Err(BeadError::Refused(BeadRefusal::NotInsideCorner { .. }))
+    ));
+}
+
+#[test]
+fn curved_joint_is_unsupported() {
+    // A half disc extruded: its rim edges are circles.
+    let doc = Document::default();
+    let outer = vec![
+        line(p(-5.0, 0.0), p(5.0, 0.0)),
+        Segment::Arc {
+            centre: p(0.0, 0.0),
+            start: p(5.0, 0.0),
+            end: p(-5.0, 0.0),
+            sense: Sense::Forward,
+        },
+    ];
+    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let made = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::ZERO, mm(10.0)),
+        &doc,
+    )
+    .unwrap();
+    let rim = made
+        .body
+        .edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+        })
+        .unwrap()
+        .id();
+    let j = Joint {
+        edge: rim,
+        legs: legs(1.0, 1.0),
+        along: None,
+    };
+    assert!(matches!(
+        run(&made.body, j, Crown::Flat),
+        Err(BeadError::Unsupported(BeadUnsupported::CurvedJoint { .. }))
+    ));
+}
+
+#[test]
+fn obtuse_toe_is_unsupported() {
+    // 60°, legs 8 and 3: 3 < 8 cos 60°, so the toe on the wall is obtuse.
+    let c = corner(FRAC_PI_3);
+    let err = run(&c.body, joint(&c, legs(8.0, 3.0)), Crown::Flat).unwrap_err();
+    let BeadError::Unsupported(BeadUnsupported::ObtuseToe { toe_angles }) = err else {
+        panic!("{err:?}")
+    };
+    assert!(toe_angles[1] > FRAC_PI_2);
+}
+
+#[test]
+fn leg_below_the_resolution_is_refused() {
+    let c = corner(FRAC_PI_2);
+    assert!(matches!(
+        run(&c.body, joint(&c, legs(1e-9, 5.0)), Crown::Flat),
+        Err(BeadError::Refused(BeadRefusal::BelowResolution { .. }))
+    ));
+}
+
+#[test]
+fn hostile_sizes_are_refused() {
+    let c = corner(FRAC_PI_2);
+    let refused = |legs: Legs, crown: Crown| {
+        matches!(
+            run(&c.body, joint(&c, legs), crown),
+            Err(BeadError::Refused(
+                BeadRefusal::Size { .. } | BeadRefusal::Crown { .. }
+            ))
+        )
+    };
+    assert!(refused(legs(f64::NAN, 5.0), Crown::Flat));
+    assert!(refused(legs(f64::INFINITY, 5.0), Crown::Flat));
+    assert!(refused(legs(5.0, 5.0), Crown::Convex(mm(f64::NAN))));
+    assert!(refused(legs(5.0, 5.0), Crown::Concave(mm(0.0))));
+    for angle in [0.0, FRAC_PI_2, -1.0, f64::NAN] {
+        let l = Legs::DistanceAngle {
+            distance: mm(5.0),
+            angle,
+        };
+        assert!(refused(l, Crown::Flat), "{angle}");
+    }
+}
+
+#[test]
+fn along_off_the_edge_is_refused() {
+    let c = corner(FRAC_PI_2);
+    let j = Joint {
+        along: Some(c.other),
+        ..joint(&c, legs(5.0, 5.0))
+    };
+    assert!(matches!(
+        run(&c.body, j, Crown::Flat),
+        Err(BeadError::Refused(BeadRefusal::AlongNotOnEdge { .. }))
+    ));
+}
