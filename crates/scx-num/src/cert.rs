@@ -304,6 +304,24 @@ pub enum Owed {
     /// branch is cut to the face by the sampled trim. Owed: the trim's bound
     /// ([`Owed::ProjectTrim`]) on the traced branch.
     ProjectFit,
+    /// A face proved to lie on another face's surface by the pin's drop grid (row `PT65b`,
+    /// the pin's `surface::surface::p3::Surface::cover_coincident_surface_inner`, used by
+    /// `scx_stitch::merge_faces` for faces that are not both planes): the region's middle,
+    /// its corners and a 6 x 6 grid of its points are each dropped onto the surface by the
+    /// certified nearest-point search and found within the tolerance. Owed: a bound of the
+    /// distance between the two surfaces over the whole region (between the samples), so
+    /// the face is proved to move by at most the tolerance.
+    SurfaceCover,
+    /// A screw sweep of a profile across the helix, its axis out of the profile's plane (row
+    /// `PT41b`, the pin's `helix::sweep_helix` and its `helix_profile` check): the walls are
+    /// exact procedural sweeps and the caps the profile's plane carried by the motion, and the
+    /// motion's crossing of the plane is decided exactly, but the profile's clearance from the
+    /// axis, its reach round the axis and its extent along the axis carried back to one
+    /// half-plane (the coils' clearance) are read at sample points of each segment, as the
+    /// pin's check is. Owed: those three as certified bounds over each segment, and a proof that
+    /// the profile's image in that half-plane does not overlap itself (each helix meets the
+    /// profile once).
+    HelixTilt,
     /// A loft's G1 or G2 against the faces beside its first and last curve (row `PT37c`, the
     /// pin's `network::network_surface` with an `EndCondition`, `scx_make::loft_curves_across`):
     /// the curves are exact, but the derivatives across (the face's frame and second form at
@@ -316,7 +334,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -338,6 +356,8 @@ impl Owed {
         Self::PaperGaps,
         Self::TraceContraction,
         Self::ProjectFit,
+        Self::SurfaceCover,
+        Self::HelixTilt,
         Self::BoundaryContinuity,
     ];
 
@@ -366,6 +386,8 @@ impl Owed {
             Self::PaperGaps => "PaperGaps",
             Self::TraceContraction => "TraceContraction",
             Self::ProjectFit => "ProjectFit",
+            Self::SurfaceCover => "SurfaceCover",
+            Self::HelixTilt => "HelixTilt",
             Self::BoundaryContinuity => "BoundaryContinuity",
         }
     }
@@ -401,6 +423,8 @@ impl Owed {
             Self::SurfaceHealth => "surface::surface::assert_valid",
             Self::PaperGaps => "geom::paper_gaps::cut",
             Self::ProjectFit => "surface::surface::create_parallel_projection_curves",
+            Self::SurfaceCover => "surface::surface::p3::Surface::cover_coincident_surface_inner",
+            Self::HelixTilt => "sweep::screw::screw_sweep_with (kernel helix::helix_profile)",
             Self::BoundaryContinuity => "network::network_surface",
         }
     }
@@ -496,6 +520,7 @@ mod tests {
                     "surface::",
                     "prism::",
                     "geom::",
+                    "sweep::",
                     "network::",
                 ]
                 .iter()
