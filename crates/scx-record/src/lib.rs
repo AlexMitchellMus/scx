@@ -58,6 +58,7 @@ mod blend;
 mod body;
 mod error;
 mod geom;
+mod sweep;
 mod tag;
 mod text;
 mod wire;
