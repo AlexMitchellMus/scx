@@ -87,10 +87,7 @@ fn clean(b: &Brep) {
 
 /// The one edge two faces use, and those faces.
 fn shared(b: &Brep) -> (EdgeId, Vec<FaceId>) {
-    let e = b
-        .edges()
-        .find(|e| e.uses().len() == 2)
-        .expect("a shared edge");
+    let e = b.edges().find(|e| e.uses().len() == 2).unwrap();
     (e.id(), e.uses().map(|u| u.face().id()).collect())
 }
 
