@@ -6170,12 +6170,30 @@ Builder PF19-a, branch `pf19a` (on main 221763da). Scope: the surface, sweep and
 - **PF19-a1**, closed sweep to the corner centres (#23447, #23517; ~750 lines): a closed line-and-arc path whose corner centres lie on the profile's inner edge, or within tolerance of it. scx refuses it `TightArc` (`sweep/walls.rs`, `radius - inward <= zone`).
 - **PF19-a2**, taper kink between a cubic and an arc: a joint whose tangents differ by more than `SMOOTH` (1e-9) but whose offset gap over the span is far below the resolution (here 4e-8 rad, about 6e-7 mm at 14 mm of draft) is refused `Seam`; the pin builds it. Needs a corner rule for non-line kinks, not a wider `SMOOTH`.
 - **PF19-a3**, loft sections with cubics (and other free-form segments): `section::pieces_in` takes lines, arcs and circles and refuses the rest `Degenerate`; the pin lofts NURBS section curves.
-- **PF19-a4**, thread flanks on exact helices (#23611, `cylinder_section.rs`, 617 lines).
+- **PF19-a4**, thread flanks on exact helices (#23611, `cylinder_section.rs`, 617 lines); built, see PF19-a4 as built.
 - **PF19-a5**, speed of the gap check for arcs round a cornered path (#23470, ~680 lines; perf).
 
 **Deferred elsewhere:** #23509 (torus label kept only where its form proves it) is on the import path, scx-step (PT1004–1006's area). #23277 (cone p3) and #23439 (tests only) belong to scx-ssi. Boolean: #18494, #22970, #23099, #23419, #23465, #23481, #23576 are PF19-b.
 
 **Cost.** Tests only; no existing path changes, so main's paths cost the same.
+
+## PF19-a4 as built (12-02)
+
+Builder PF19-a4, branch `pf19a4`. Pin #23611 (`surface/procedural_sweep/cylinder_section.rs`): where a screw-swept wall (a thread flank) meets a cylinder on the screw's axis, the section is the helix through each profile point at the cylinder's radius, not a traced fit.
+
+**What was built.**
+- `scx-ssi` `analytic/screw.rs` (new), `screw_cylinder`, on the existing analytic dispatch for (Procedural, Cylinder) in either order; any refusal falls through to the coaxial route and then to tracing as before, so there is one route. A wall is taken when it is a `Sweep` with `Motion::Screw` and no radial law, its generator is straight pieces (lines, or degree-1 unit-weight NURBS), and the cylinder's axis lies on the screw's within 1e-3 of the tolerance over the reach (the misalignment is added to the deviation). `crossings` (the pin's `line_crossings`) finds the profile parameters at radius R. Each one's net row, `Screw::path(P(v))`, is the exact rational helix and becomes the curve. `on_cylinder` checks it with the control points' radii (the convex hull bounds the curve) plus the wall's own bound, within tolerance. `clip` (the pin's `clip`) cuts it to the wall's turn range and the cylinder's heights. The height is monotone along a helix, certified from the control-point heights, and the ends are found by bisection to float. Each curve runs along n_wall × n_cyl. A seam cut (the pin's `seam_cuts`) is not needed: the Boolean cuts curves at the seam edge.
+- `scx-surface` `pcurve_of`: a NURBS curve on a procedural net that is one of the net's iso rows (also reversed) gets its exact iso-line pcurve (`procedural_iso`, through `nurbs_iso`), checked at the samples. Without it, the Boolean refused the exact helix `Unsupported(Pcurve)`. `Sweep::generator` is now public.
+- Ledger: the six fns of the file are added to `88-data/pin_fn_ledger.tsv` (it predates the file). `intersect`, `line_crossings`, `clip` and `on_cylinder` are ported. `face_heights` is replaced (`Revolution::of`). `seam_cuts` is not needed.
+
+**Tests (none changed or removed).**
+- `scx-make` `screw_boolean.rs` `a_grooved_rod_meets_the_flanks_along_exact_helices`: a rod of r 4.2 minus a three-turn thread groove (tooth 4.0..4.4 × 0.5..0.9, pitch 1). The volume matches the closed form to 1e-7 relative. Every NURBS edge on the r 4.2 faces lies at radius 4.2 within 1e-12 and advances pitch 1 per turn within 1e-5. At least two helices. On main this case builds by tracing, with the helix off the radius by 1.5e-6.
+- `scx-ssi` `analytic/tests.rs` `a_screw_wall_meets_a_coaxial_cylinder_along_a_helix`: one curve over three turns, radius within 1e-12, the pitch, height strictly changing, direction along n_first × n_second in both orders, and `pcurve_of` exact on both surfaces in both orders. An axis offset of 1e-3 and a radius off the flank (4.6) both fall back (`General`).
+- The first test is the pin's own #23611 test (`solidcore-ops` `sweep.rs` `screw_sweep_meets_a_coaxial_cylinder_along_exact_helices`), with the same rod, groove, tolerance and Pappus volume, and with checks on the helix's radius and pitch in place of the record's point counts. No difftest case cites 23611 (the one hit, in `t_nurbs_pin.txt`, is a hash).
+
+**Cost** (`instructions:u`, one pinned core, test binaries). screw_boolean, the existing 5 tests: 35.17G on main, 9.69G after (-72%: the existing rod tests' flanks no longer trace). With the new test: 11.58G. scx-ssi: 373.97G before and after (+0.000005%). scx-surface: 520.78G before and after (+0.00001%). No case refuses more. The pin's op was not timed alone: no pin build of `solidcore-ops` tests was at hand. scx's grooved Boolean takes about 0.10 s, against 1.34 s on main.
+
+**No Sampled basis**: the helix is the exact net row, the bounds come from control points, and the clip is a bisection on a certified-monotone height. No Owed tag.
 
 ## PT304 as built (12-02)
 
@@ -6386,6 +6404,33 @@ Branch `pt1200`. Placement ruled 12-02 (Brett: family crates, plan R1–R3 and �
 | Finger joint, parallel and apart | 7.6M |
 
 No existing path changes: no other crate is touched. The costs were re-measured after the move to `scx-fabrication`'s own frame; see the table.
+
+## PT700 as built (12-02)
+
+Task: the PT700 row, bodies from spline surfaces and spline edges. Branch `pt700`.
+
+**Built: `scx_make::spline_body`.** A constructor that takes the topology the caller states: points, edges on any curve kind over a given interval, and faces on any surface kind with loops of (edge, sense) uses, made as a solid (one region per connected piece) or a sheet. Nothing is inferred or healed. Pcurves come from `Draft::fitted_loops`: the closed form where there is one, otherwise the certified step-5 fit, with the gap recorded on the use where it is past the zone. No pcurve is sampled, so no Owed tag is taken. `Draft::finish` checks the result, including the certified orientation of each closed shell. Refusals are typed: `MakeError::SplineBody(SplineBodyFault)` names a bad index, an empty loop, no faces, a face with no uv loop (the writer's cause), or a body `finish` refuses (its cause). The one shared-file change is that variant in `scx-make/src/error.rs`.
+
+**Seams on a B-spline surface.** A closed B-spline surface has no period in scx, so the pcurve writer cannot move a seam's second use across, and the fitter caches one pcurve per edge. Both uses would get the same pcurve, and the loop would come out open by the domain width. `spline_body` fits the seam once (as a two-use loop of its own) and passes both uses as `Given`s. Each use goes on the side of the domain its direction of travel picks, by the counter-clockwise rule: up the `u` end and down the `u` start, or along the `v` start and back along the `v` end. The second use is moved by a whole domain width, an exact move of its control points. This works for straight and curved seams. Other surface kinds are unchanged.
+
+**Tests (truth, `scx-make/tests/spline_body.rs`).**
+- A box of bilinear spline patches bounded by spline lines (volume 200, area 220).
+- Two boxes sharing no edge make two solids.
+- An open set of patches makes a sheet (area 90).
+- A rational quadratic spline cylinder, with spline rims and a spline seam, has volume 100π and area 90π.
+- These are refused, each with its own fault: no faces, an index past the end, an open cube, an inside-out cube.
+
+**step_replay (154 lines).** Main: match-truth 67, match-pin 1, unsupported 86. Branch: match-truth 68, match-pin 1, unsupported 85. None of the 7 rows that stopped at "no scx_make entry" still carries that reason:
+- `a_cylinder_whose_rims_are_splines_of_two_half_circles_keeps_its_wall` was unsupported and is now match-truth (500π, 3 faces). The replay gives the seam the reader would add, a ruling at u = 0, and splits the top rim there.
+- `a_closed_spline_wall_with_a_curved_seam_keeps_all_faces` is now sub-row **PT700c**. The seam (start 0) or the rims (start 0.3) cross the closed B-spline's cut. With no period, no pcurve may cross it, and the fitter refuses with `Jumps`. The pin's lift works because SMLib's surface is periodic. Closing this needs a period on a closed B-spline surface whose knots allow one.
+- `a_short_edge_on_a_spline_face_imports_closed_on_any_knot_range`: the short edge runs 1.5e-3 mm off its face, against the file's 1e-5 mm tolerance. The pin's import keeps it. `spline_body` refuses it, because a made edge lies on its faces, and the fitter reports `OffSurface`. This is now listed under import-time heal, like the coil spring, whose surface lies 0.2% off its edges.
+- `explicit_outer_bound_crossing_a_closed_nurbs_seam_stays_trimmed` and `periodic_knot_tube_faces_import_and_mesh` are sheets. The round trip judges solids only, so they are listed with the sheet models. `knot_multiplicities_are_checked_before_they_are_expanded` is a hand-written Part 21 refusal.
+- **PT700b**, the spline loft solid, was out of scope and is unchanged. Its replay case `write_signed_volume.rs::a_lofted_b_spline_solid_is_written_right_side_out` is already match-truth on main.
+
+**Costs** (instructions:u on one pinned core, local).
+- The refused cases cost nothing new. All 7 rows were skipped on main and are either built now or skipped again. The entry's own index refusals return before any geometry is made: `no_faces_is_refused` runs at 1.17M, against 1.15M for the bare test binary.
+- Built: the spline-rim cylinder's replay (make, write, read, check) is 2.160G against 3.06M for an empty filter. The truth test of the rational spline cylinder (make, check, volume and area) is 508M. The spline-patch box is 13.8M. The seam is fitted once per face, as the fitter's own cache would do.
+- The pin's import of these files was not measured, because no pin build exists on the build hosts and a full pin build was out of the time cap. The 1.5× check against the pin is open.
 
 ## FS1 as built (12-02)
 

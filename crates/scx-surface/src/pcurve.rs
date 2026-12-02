@@ -22,6 +22,7 @@
 //! | such a curve meeting the axis at an end, or whose angle spans a band half a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
 //! | any other curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
+//! | a NURBS curve within the tolerance of a procedural surface's net iso curve (a screw wall's row), as it runs or reversed, lifting onto it through the definition | [`Line2`] on the net's uv, which is the surface's: `t -> (t, f)`, or `(-t, f)` reversed |
 //!
 //! A circle is tried as a parallel or a meridian when its axis and centre are within
 //! `1e-6` (relative) of that configuration, an ellipse on a cylinder as a section when its
@@ -379,6 +380,20 @@ pub fn pcurve_of(
         }
         return Ok(pc);
     }
+    // A NURBS curve on a procedural surface's net iso curve (a screw wall's row, which the
+    // closed form of a wall and a coaxial cylinder gives): that line, when it lifts onto the
+    // curve through the definition; otherwise no closed form, as before.
+    if let (Curve::Nurbs(c), Surface::Procedural(s)) = (curve, surface) {
+        let pc = procedural_iso(c, s.net(), surface, points[0], over, tol);
+        if let Some(pc) = pc.filter(|pc| {
+            ts.iter().zip(&points).all(|(&t, &p)| {
+                let miss = (surface.point(pc.point(t)) - p).length();
+                miss <= tol
+            })
+        }) {
+            return Ok(pc);
+        }
+    }
     for (i, (&t, &p)) in ts.iter().zip(&points).enumerate() {
         let miss = distance(surface, p).ok_or(no_form)?;
         // NaN refuses (07 §6 rule 5).
@@ -690,6 +705,38 @@ const fn other(axis: ParamAxis) -> ParamAxis {
 
 /// The work [`nurbs_iso`] may spend on finding an inner iso's parameter.
 const ISO_BUDGET: u64 = 1_000_000;
+
+/// [`nurbs_iso`] on a procedural surface's net, for the curve as it runs or reversed (its
+/// domain the negation of the net's: a closed form turned to run along `n_a x n_b`), the
+/// reversed curve's line run backwards.
+fn procedural_iso(
+    curve: &NurbsCurve<3>,
+    net: &NurbsSurface<3>,
+    whole: &Surface,
+    start: Point3,
+    over: Extent1d,
+    tol: f64,
+) -> Option<Curve2> {
+    let d = curve.domain();
+    let flipped = Extent1d::new(-d.max(), -d.min())?;
+    let along = [ParamAxis::U, ParamAxis::V].map(|a| net.knot_vector(a).domain());
+    if along.contains(&d) {
+        return nurbs_iso(curve, net, whole, start, over, tol);
+    }
+    if !along.contains(&flipped) {
+        return None;
+    }
+    let over = Extent1d::new(-over.max(), -over.min())?;
+    match nurbs_iso(&curve.reversed(), net, whole, start, over, tol)? {
+        Curve2::Line(l) => {
+            let v = l.direction();
+            Line2::new(l.origin(), Vec2::new(-v.x, -v.y))
+                .ok()
+                .map(Curve2::Line)
+        }
+        _ => None,
+    }
+}
 
 /// The distance from `p` to the surface, in closed form; `None` for a NURBS surface.
 fn distance(surface: &Surface, p: Point3) -> Option<f64> {
