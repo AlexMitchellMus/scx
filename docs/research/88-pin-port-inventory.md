@@ -3524,6 +3524,86 @@ Making face-face coincidence resolution-only (`faceface.rs`, the pair's `reach`)
 
 **Next.** After PT13 and PT18b land, port the pin's near-coincidence decision for planes (angle and gap, not reach alone) in faceface and classify, together with the layer 1 pcurve rule. Add a truth test against the closed-form volume above.
 
+## PT10 and PT11b as built (12-02)
+
+PT10 (the 6 `geom_run_out` and 4 `geom_tangent_end` refusals) and PT11b (the 7 rail-off-the-end-face refusals of
+PT11's causes 1 and 2) are **Open with causes measured; no code change**. Every case was traced with throwaway
+`eprintln` probes, and the far-rail re-end PT11b proposed was tried. It does what the pin's `tangent_end_rib` needs
+(both rib ends on the fillet surface and the end surface), and the rib then builds, but no case lands better: each
+fails later, in Insert or at the body's finish, because the support face's boundary has to move with the re-ended
+rail. That is the pin's tangent-end corner topology (`make_nx1_corner_topology`, WR-600), which builds the vertex
+where the rail crosses the seam, not a geometry step. The count files and instruction counts are unchanged.
+
+### What the pin does at a tangent end
+
+`calc_fillet_int_side_face` (p5.rs) builds the end rib with `tangent_end_rib` when one fillet vertex is a tangent
+end. The function requires both rib ends on both surfaces (END_OFF_END_SURFACE otherwise), so the far end is the far
+fillet vertex, which the corner topology has already placed on the (extended) end surface. Each section is a Newton
+step on (section angle, end-face uv) (`tangent_end_rib_point`, 40 steps, 3x3 Cramer). The sections run from the
+tangent end, with sigma interpolated as t or t^2 by contact order, and the stations double from 8 to 1024. scx's
+`rib_march::between` already marches toward a tangent end (Sampled `RibTangentEnd`). So the missing piece is the
+far vertex, not the march.
+
+### PT11b: the far rail re-ended (tried, reverted)
+
+For an exact round at a `Cut` end, one rail touching the end face (on it within reach, planes within
+`NEAR_TANGENT`) and the other off it, the trial re-ended the far rail where its rigid closed form
+(`closed::rigid`) crosses the end face's surface, by Newton on the signed distance. With it:
+
+| case | far rail moved | before | after |
+| --- | --- | --- | --- |
+| `the_upright_round_runs_on_until_it_leaves_the_material` #r0.7, #r1, #r2 | +0.028, +0.05, +0.10 past its face's edge (0.26 to 1.39 mm off) | unsupported (rib) | failed `blend_trim` |
+| `upright_runs_on_into_the_earlier_round#r3` | -0.018 (0.236 mm off) | unsupported (rib) | refused `blend_too_large` |
+| `ladder_012_variable_round_runs_on_into_the_upright_round` | +2.2e-4 (0.013 mm off) | unsupported (rib) | unsupported `geom_rib_needs_general` |
+| `1207-fillet-bar-top-edge-and-boss-arc-together#3` | no root within reach (2.47 mm off) | unsupported (rib) | unchanged |
+| `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16` | a net round (no closed-form rail) | unsupported (rib) | unchanged |
+
+In the "leaves the material" shape, the rail's support face ends (its trace leaves at 0.85) before the rail meets
+the earlier round's cylinder. The pin's result carries the rail past the face's edge onto the extended surface, so
+Insert has to extend that support face (or add a face), and `blend_trim` refuses. In the "earlier round" shape, the
+rail stops 0.018 short of where the trace left its face. Insert then has to trim the support face back at a point
+the boundary does not hold. Neither is a geometry change.
+
+### PT10 tangent end (4)
+
+Turning `touching` (row `BL47d`) off as an experiment had these results:
+
+- `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` builds Sampled.
+- `1207-fillet-bar-top-edge-after-boss-arc-round#3` and `-r0-5#3` build, then fail at finish with
+  `UseEndOffVertex`. Face 11, edge 28 is off vertex 19 by 0.082, 0.33, 0.65 and 1.31 mm, the gap growing with the
+  refit's size. The tangent point lies inside the end face's seam edge, which is not split there.
+- `report-peg-front-curvature-round-r2#3` stays refused (another cause).
+
+Both 1207 rails' ends are on the end face, as are every-block's. So no geometric reading at the end separates the
+case that builds from the two that fail, and lifting `touching` would land two cases worse. The gate stays.
+
+### PT10 run-out (6)
+
+Probes in `runout::crossing`:
+
+- **1080 sloped basin, ×3** (chamfer ×2, fillet r0.5). The side function changes sign exactly at the vertex
+  (t = 1), but the root's point is 0.21 to 1.0 mm off `e_k`. `e_k` is a degree-1, two-point NURBS, and inversion
+  does not extend it, so the crossing on its line before `v` is not seen. This confirms BL35s's note: it needs the
+  straight-NURBS crossing together with the rib that follows (a BL35s trial then refused it as `BL7n`).
+- **16654 drum rim, cov oblique bar arc.** The side function has no sign change across the scan (from -1.21 to
+  -0.046, and from -0.14 to -0.012): it approaches zero at the trace's end. The crossing of a curved `e_k` lies past
+  where the trace stopped, so the trace has to run further before the scan can bracket it.
+- **report peg front chamfer d1.** The root's point is 4.27 mm off a curved edge (the corner behind `BL35j`).
+
+### Proposed rows
+
+- **PT10b (run-out crossings):** read a straight (degree-1) NURBS `e_k` as its line in `runout::crossing`, and
+  extend the run-out trace past the vertex until the scan brackets a curved edge's crossing. Together with the rib
+  that follows (1080 ×3, drum, cov arc). The peg chamfer goes with `BL35j`.
+- **PT11d (tangent-end corner topology):** port the pin's tangent-end corner topology (WR-600
+  `make_nx1_corner_topology`) in Insert. That means splitting the end face's seam edge at the tangent point, and
+  moving the far rail's support boundary to the re-ended rail (extended past the face, or trimmed back). Then add
+  the far-rail re-end above in `geom::ready`. This lifts PT11b's 7 and PT10's 2 1207 tangent ends. It belongs to
+  whoever holds Insert's corner work.
+
+### Checks
+
+No code change. The probes and the trial were reverted, and no count file changed.
 ## PT17 as built (12-02)
 
 Builder PT17, branch `pt17`: 88 row PT17, the cliff join of rounds beyond `BL12`'s plane
