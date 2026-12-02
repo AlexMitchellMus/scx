@@ -2308,6 +2308,108 @@ profile, a union per extra piece and one application.
   (assembly of new faces and fitted pcurves), which is a construction of its own, not glue over the core.
 - The multi-part patch choice for a face crossing the prism more than once.
 - The pin's emboss on a face the offset does not take (a NURBS face).
+## PT38b as built (12-02)
+
+PT38b (the pin's exact cylinder wrap for emboss) as `scx_features::emboss::wrap`, one new file (new dep `scx-deform`,
+layer 25 under scx-features' 39, the edge research 86 planned for FE5c). It lifts PT38's `EmbossCause::ExactWrap`
+refusal and removes `emboss_cylinder_exact`. No Owed and no record tag 29 entry: the bend's helix edges, exact pcurves
+and helicoid and arc walls are FE5b's certified forms, and the rest is the Boolean. This is FE5c of research 86 (the
+scx-features composition), done.
+
+### What the pin does and what is kept
+
+`emboss_impl` picks the cylindrical face the sketch plane touches (`wall_frame`, the face's angles straddling the line of
+contact), narrowed by the profiles' reach and the pick; reads the wall's bounds from a complete cylinder or sleeve
+(`complete_wall`: endcaps, the radius across the material) or a rectangular partial face; checks the depth against the
+axis and the sleeve's other wall, the pick against the face, every segment clear of the seam and ends; on a partial wall
+refuses raised material that runs into the body or sunk material that breaks out (`meets`); then edits the record: the
+wall loses each footprint, each profile adds fitted B-spline edges, ruled walls and a cap on the radius `r +- depth`.
+Kept whole: the wall search and its pick, both bound readings, the depth, pick and clearance checks, the meets check,
+the qualifying search (`infer_cylinder_emboss`, returning the face and a point on it that names it again as the pick)
+and `has_cylinder_emboss_wall`. The record edit is replaced: each profile is extruded in the plane `u = r` of a
+`Bend` frame centred on the profiles' middle angle and bent at the neutral radius `r` (`scx_deform::deform`,
+`VolumeMap::Bend`), so arc length is kept exactly; the bent prisms are united and joined to or cut from the body in one
+Boolean.
+
+### Decisions (proposed coordinator rulings)
+
+1. **Bend and Boolean, not a record edit.** For: every face is the core's certified form (FE5b), the record stays the
+   Boolean's, one path for the outside wall and the bore, about 770 lines against the pin's 3,800; the Boolean already
+   handles the coincident footprint (a probe: the coincident span and one 0.5 mm into the material add the same
+   `A (rr^2 - r^2) / 2r` to 1e-13). Against: one Boolean per extra profile and one for the body where the pin edits once;
+   a body the Boolean refuses is refused where the pin's edit might go through, today every slanted or free-form edge
+   (its helicoid wall is a NURBS face, Bugs).
+2. **One meets check on the united tool.** The pin runs `wall_sector` then a Boolean per profile's swept solid. For: the
+   same answer (the union meets the body iff some profile does), one Boolean. Against: the refusal does not name the
+   profile.
+3. **Profiles that overlap are joined, not refused.** The pin's `validate_profiles` refuses profiles that cross or
+   overlap; here each profile's own checks are `Region::new`'s and overlapping profiles are united by the Boolean.
+   For: the result is the union the user drew, no extra pass. Against: a different answer from the pin on overlapping
+   input (the pin refuses).
+4. **The tangent-plane strip is refused by name.** `emboss/{chain, flat, strip}` lay a profile running past a partial
+   outside wall's side onto the plane tangent there (a developable strip). Not ported: such a profile is
+   `EmbossCause::CrossesEdge { profile }` (Unsupported). For: a piecewise map (bend then flat) is its own construction.
+   Against: a profile the pin builds is refused. Open.
+5. **PatchChoice stays as PT38 left it.** The slab route's multi-part piece choice needs closest points over faces and
+   lump splitting; not straightforward, so not lifted.
+
+### Pin function map
+
+- `emboss::emboss_cylinder` -> `emboss::wrap::emboss_cylinder` with `at: None` (whole)
+- `emboss::emboss_cylinder_at` -> `emboss::wrap::emboss_cylinder` with `at: Some` (whole)
+- `emboss::infer_cylinder_emboss` -> `emboss::wrap::infer_cylinder_emboss` (whole)
+- `emboss::has_cylinder_emboss_wall` -> `emboss::wrap::has_cylinder_emboss_wall` (whole)
+- `emboss::emboss_impl` -> `emboss::wrap::{emboss_cylinder, chosen_wall, place}` (partial: the record edit replaced by the bend and the Boolean)
+- `emboss::{complete_wall, rectangular_wall}` -> private `wrap::{complete_wall, rectangular_wall}` (whole)
+- `emboss::{wall_sector, meets, swept}` -> private `wrap::meets` (replaced by one Boolean on the united tool, decision 2)
+- `emboss::{on_wall, seg_box, clear_within, profile_interval_overlaps}` -> private `wrap::{Laid, reach, overlaps, profiles_extent}` (whole: exact extents for lines, arcs, circles; hull for cubics and ellipses)
+- `emboss::{Wrap, OnForm, reversed, refusal}` -> replaced by `scx_deform::deform` with `VolumeMap::Bend`
+- `emboss::{param_rate, crossings, bernstein_roots, derivative_bounds, across_bounds, polynomial_bounds, fit_spans, newell, split_single, segs_meet}` -> replaced by FE5b's certified fits in `scx_deform`
+- `emboss::validate_profiles` -> replaced by `Region::new` and the Boolean's union (decision 3)
+- `emboss::wall_frame` -> `scx_bodyq::wall_frame` (duplicate of it)
+- `emboss/chain.rs`, `emboss/flat.rs`, `emboss/strip.rs` -> not ported (`EmbossCause::CrossesEdge`, decision 4, Open)
+
+### Tests
+
+`tests/emboss_wrap.rs`, 8 tests against closed forms (truth: a profile of area `A` raised or sunk from `r` to `rr` adds or
+removes `A |rr^2 - r^2| / 2r`): a 4 by 3 rectangle raised 1 and sunk 1.5 on a radius-10 rod, and every wrap edge between
+two points of radius 10 or `rr` lies on that cylinder at nine points; a disc (area `4 pi`, arc walls) raised and sunk;
+a slanted parallelogram refused by the Boolean's `Unsupported(Nurbs)` raised and sunk (below); two profiles together (`25 + 14`); in a bore of a sleeve raised towards
+the axis and sunk; a partial wall (a rod flatted at `y = 5`) takes a wrap, refuses sinking through the flat
+(`Meets { raised: false }`) and a profile past its side (`CrossesEdge`); refusals by cause (depth past the radius, depth
+not finite, no profile, a plane clear of the wall `NoWall`, past the top and round the seam `CrossesEdge`, a pick off
+the wall); the qualifying search returns the wall face and a point on it that, saved as the pick, builds the same wall,
+`Facing` for a plane touching from inside, `None` for a plane clear of every wall. `tests/emboss.rs` loses only the
+`emboss_cylinder_exact` assertion (the refusal it proved is lifted on purpose).
+
+### Cost
+
+New code only; the slab route (`emboss`) is unchanged. A wrap of `n` profiles is `n` extrudes and bends, `n - 1` unions,
+on a partial wall one meets Boolean, and one application. Probe timings (release): tool 0.4-2.2 ms, Boolean 1.5-3.7 ms;
+the emboss tests run in 0.1-1.3 s each in total.
+
+### Check tails
+
+- `cargo fmt`, `cargo clippy -p scx-features --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-features --release`: `143 tests run: 143 passed, 0 skipped`.
+- `cargo run -p xtask -- lint`: exit 0. No Owed added, so no sampled-ledger run.
+
+### Bugs
+
+None found in the core. The coincident footprint (tool face on the wall cylinder) goes through the Boolean exactly.
+Gap found: a profile edge slanted across the wall bends to a helicoid wall, a NURBS face (FE5b), and `scx_boolean`
+refuses NURBS faces (`BooleanUnsupported::Nurbs`), so slanted lines, cubics and ellipses are refused by that cause
+today. Lines along the wall's arc length or axis, arcs and circles build. Lifting it is the Boolean's NURBS-face work,
+not this module's; the emboss needs no change when it lands.
+
+### Open
+
+- Slanted and free-form profile edges: their helicoid walls wait on the Boolean taking NURBS faces (the Boolean's
+  `Unsupported(Nurbs)`, named through `EmbossCause::Boolean`).
+- The tangent-plane strip (`emboss/{chain, flat, strip}`): a profile past a partial outside wall's side.
+- The multi-part patch choice of the slab route (PT38's `PatchChoice`).
+- A refusal of the meets check that names the profile.
+
 ## PT41 as built (12-02)
 
 Builder PT41, branch `pt41`, after the first half (88 PT27 as built). The Open items of that section, in the
@@ -2866,3 +2968,56 @@ surfaces only (it could call `Surface::covers`).
 - *Tangent to freeform curves.* Spline residuals, which need the curve-operand design row from PT26b.
 
 **Sources.** In the pin: `crates/sketch/src/{solver.rs (residuals: PatternPoint, PatternRadius, OffsetDistance, PointAlong, Collinear, Concentric, LineAngle, ArcSweep, SlotOverallLength, Smooth, ArcLength, LinearDiameter; State::{along, arc_length, arc_sweep, slot_length}), model.rs (ConstraintKind, add_constraint checks for ArcSweep and PointAlong), curves.rs (point_along)}`.
+
+## PT37c as built (12-02)
+
+Builder PT37c, branch `pt37c`: item 4 of "88 PT37b as built" (G1/G2 against an edge's face) for a loft through curves in one direction.
+`scx_make::loft_curves_across(sides, [Option<AcrossFace>; 2], doc, budget, stop)` holds the first and last curve of the loft G1 or G2 against the
+face beside each (`AcrossFace { body, edges, order }`), and `scx_features::bridge::boundary_surface` calls it when a loft's first or last
+`BoundaryCurve` has `order` G1 or G2 (it now returns `Made<BoundaryFace { face, basis }>`). A Coons or Gordon network with a held curve, and a held
+inner curve of a loft, are still `BridgeUnsupported::EdgeContinuity` (Open 1).
+
+**What the pin does, kept.** The pin's `network_surface` with an `EndCondition` on a u-curve: the natural derivative across
+(`step` the chord to the neighbouring curve, `a = |step| / gap` negated at the last curve, `c = step . t / gap`, `S_v = a b + c t`), for G2
+`S_vv = n II(S_v)` (the face's second fundamental form, so the patch's normal curvature across the edge is the face's), the frame
+`b = t_loop x n` from the face's loop sense, the 33-sample "turns back over its face" refusal, the scale `[max |S_v|, max(|S_vv|, 1e-3 max|S_v|)]`,
+and `fit_direction`'s cubic from 8 spans doubled to 512 against `1e-4` of the scale at the quarter points. The derivatives are fitted homogeneously
+(`(w S_v, 0)`, the weight held across the edge), made compatible with the rows, and held in `interpolate_rows` as `Edge::Held`. An edge between two
+faces is refused as the pin does ("G1 and G2 need an open edge"); G3 is refused by name.
+
+**Departures (scx shapes only).** (1) One implementation: `loft_curves` is split into `loft_strands` and `loft_face`, which both the G0 loft and the
+held loft call (the G0 logic is unchanged). (2) The foot on the face is `Surface::invert`, `II` is `Surface::normal_curvature`. (3) Typed refusals
+naming the pin source: `PatchRefusal::{NotEdge, NotOpen, OffFace, TurnsBack}`, `PatchUnsupported::{AcrossOrder, AcrossFit}`, `BridgeError::NoFace`.
+
+**Owed.** The fit is checked at its samples, not bounded: `Basis::Sampled` owing the new `Owed::BoundaryContinuity` (pin `network::network_surface`),
+record tag 32 (`boundary_continuity`; main's highest was 25). The ledger row is in 05.
+
+**Truth tests** (`scx-features/tests/bridge.rs`, each result passes `scx_check::check`):
+- `a_loft_held_g1_between_two_flat_sheets_leaves_each_flat`: two flat sheets at z = 0 and z = 5, the G1 loft's normal is +-z within 1e-6 at nine points of both
+  edges; the G0 loft between the same edges is tilted by more than 0.1.
+- `a_loft_held_g2_to_a_cylinder_takes_its_curvature_across_the_edge`: a quarter cylinder R = 10, the loft from its open edge to a line: held G2, the normal is
+  the cylinder's (+-y) within 1e-6 and the normal curvature across the edge is -1/R within 1e-3/R at nine points; held G1, the normal matches and the
+  curvature is off by more than 1e-2/R (G2 is what carries it).
+- `a_held_loft_refuses_what_has_no_face_or_more_than_one`: points have no face (`NoFace`), a block edge has two (`NotOpen`), a held inner curve
+  (`EdgeContinuity`), G3 (`AcrossOrder`).
+
+**Pin fn map.**
+- `network::EndCondition::natural -> scx_make::patch::across::Held::targets (whole)`
+- `network::EndCondition::derivatives_framed -> scx_make::patch::across::Held::targets (partial: no corrections, no cross curves)`
+- `network::EndCondition::scale -> scx_make::patch::across::Held::scale (whole)`
+- `network::end_frame -> scx_make::patch::across::FaceAlong::frame (whole)`
+- `boundary_network::EdgeFaces::frame -> scx_make::patch::across::FaceAlong::new (partial: an open edge's one use)`
+- `network::fit_direction -> scx_make::patch::across::fit_across (partial: one interval, no end derivatives)`
+- `network::network_surface -> scx_make::loft_curves_across (partial: u-curves only; corrections through v-curves not ported)`
+
+**Work counts.** `perf stat -e instructions:u`, one pinned core, main `bc2c45ab` against the branch, two runs each, debug test binaries. `scx-features` `bridge`: every test that ran on main costs about 31k more on the branch, and so does a run of no test at all (635,303 and 634,766 on main, 665,956 and 666,742 on the branch: the harness's start, a larger binary with three more tests); less that start, the G0 lofts move by +0.02% (`curves_in_one_direction_are_skinned` 16,529,054 to 16,563,126) and -0.03% (`two_closed_rims_pair_corner_to_corner_whichever_way_they_run` 16,249,456 to 16,276,862), Coons and Gordon by under 0.1% (`a_grid_of_curves_makes_a_gordon_plane` 3,946,999 to 3,979,017). The held lofts cost 7.0M (G1, two flat sheets) and 8.7M (G1 and G2 on the cylinder) whole tests. `scx-make` `face_nurbs` (untouched code): every test within +-0.01% (`a_nurbs_cylinder_quarter_has_the_closed_form_area` 335,653,101 to 335,652,933).
+
+**Checks.** fmt, clippy `-p` scx-make scx-features scx-num scx-record `--all-targets -D warnings`, full nextest of those four crates,
+`xtask lint` (its fmt check reports `scx-planar/src/cross.rs:1713`, a file this branch does not touch), `xtask sampled-ledger`. No difftest: no compared code changed.
+
+**Open.** (1) G1/G2 on a Coons or Gordon network (the pin's corrections of the held derivatives through the crossing curves, and a held condition in all
+three of Gordon's operators), and on an inner curve of a loft. (2) A held curve along a chain whose edges meet at a corner of the face (the frame
+switches edge at the nearest sample). (3) A bound on the fit (certify `BoundaryContinuity` from the ledger).
+
+**Proposed 04 row.**
+`| 11-30 | Ruled 11-30 (coordinator), for review | PT37c: a loft's first and last curve are held G1 or G2 against the open edge's face by the pin's natural cross-boundary derivative (network_surface's EndCondition), fitted as fit_direction does and held in interpolate_rows; Sampled, Owed::BoundaryContinuity, tag 32. Accepted. | For: the pin's logic whole for the loft case, one loft implementation (loft_strands + loft_face shared with G0), truth tests by closed form (flat normals; cylinder curvature -1/R). Against: the fit is checked at samples, not bounded; Coons/Gordon held sides still refused. Open: held sides on Coons/Gordon with crossing-curve corrections; held inner loft curves; certify the fit. | 88 PT37c as built |`

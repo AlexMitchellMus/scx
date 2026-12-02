@@ -65,6 +65,7 @@
 //! The face is bounded by `face` (MK15b): the Coons patch's face is `face` over the surface's
 //! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
 
+mod across;
 mod coons;
 mod curvature;
 mod gordon;
@@ -372,6 +373,29 @@ pub enum PatchRefusal {
     /// A Gordon curve runs past an outer curve of the other family: its first or last crossing
     /// is further than the zone from its end (the u-curves counted first, then the v-curves).
     Overhang(usize),
+    /// A curve held against a face names no edge, an edge not of the body, or one with no
+    /// curve.
+    NotEdge {
+        /// The curve.
+        curve: usize,
+    },
+    /// A curve held against a face runs along an edge that does not bound exactly one face
+    /// (the pin's "G1 and G2 need an open edge").
+    NotOpen {
+        /// The curve.
+        curve: usize,
+    },
+    /// A held curve's face has no normal at a point of it, or the curve runs along the normal
+    /// there (the pin's `end_frame`).
+    OffFace {
+        /// The curve.
+        curve: usize,
+    },
+    /// The tangent across a held curve would turn back over its face (the pin's `scale`).
+    TurnsBack {
+        /// The curve.
+        curve: usize,
+    },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
     /// points included: the largest bound reached.
     PastTolerance {
@@ -399,6 +423,14 @@ pub enum PatchUnsupported {
     /// the zone's share of nothing: the line from the middle to the centre runs along the
     /// neighbour's normal (a cylinder's, square to its axis).
     Lead(usize),
+    /// A curve held G3 against a face: the pin holds G1 and G2 only.
+    AcrossOrder,
+    /// The derivatives across a held curve do not fit within `1e-4` of their size in 512
+    /// spans (the pin's `fit_direction`).
+    AcrossFit {
+        /// The curve.
+        curve: usize,
+    },
 }
 
 /// Why no patch was made.
@@ -462,11 +494,17 @@ impl PatchError {
             Self::Refused(PatchRefusal::Neighbours { .. }) => "patch_neighbour_count",
             Self::Refused(PatchRefusal::Neighbour(_)) => "patch_neighbour",
             Self::Refused(PatchRefusal::PastTolerance { .. }) => "patch_past_tolerance",
+            Self::Refused(PatchRefusal::NotEdge { .. }) => "patch_held_not_edge",
+            Self::Refused(PatchRefusal::NotOpen { .. }) => "patch_held_not_open",
+            Self::Refused(PatchRefusal::OffFace { .. }) => "patch_held_off_face",
+            Self::Refused(PatchRefusal::TurnsBack { .. }) => "patch_held_turns_back",
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
             Self::Unsupported(PatchUnsupported::CentrePlane) => "patch_centre_plane",
             Self::Unsupported(PatchUnsupported::Lead(_)) => "patch_lead",
+            Self::Unsupported(PatchUnsupported::AcrossOrder) => "patch_held_order",
+            Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -518,6 +556,7 @@ const fn defect(why: &'static str) -> PatchError {
     PatchError::Defect { why }
 }
 
+pub use across::{AcrossFace, HeldLoftFaces, loft_curves_across};
 pub use coons::{coons, coons_chamfer};
 pub use gordon::{
     GordonFaces, GordonFit, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon, loft_curves,
