@@ -7011,3 +7011,52 @@ Builder PF65, branch `pf65` (on main 75977547d, pin 5e7018e9bd). Scope: the pin'
 - The two refusing 21936 cases now stop in planning, before any trace; per-case counts were not taken, but the group total did not rise.
 
 **Checks**: fmt; `clippy -p scx-blend -p scx-difftest --all-targets -D warnings`; nextest `scx-blend` (381 passed); `t_fillets` (blessed; only the two 21936 lines moved) and `t_blend_replay` pass. `xtask lint` passes all but `layers`. That check fails on main too: `scx-pin-record` and `scx-bench` depend on `cad-values`, which is missing from `layers.txt`.
+## BB2 as built (12-02)
+
+Builder BB2, branch `bb2` (on main c92ecba84). Scope: the nine brep-bench `sweep_solid` turn cases refused with "Turn, a face neither parallel nor normal to the axis".
+
+**The pin has no route.** solidcore has no sweep of a solid: its bench cases record no op to port. This is new scx design: no pin function was ported, no Sampled code and no Owed. The ledger is unchanged.
+
+**The meeting route** (`sweep_revolved::meeting`). A body `T` of revolution about an axis `B` that meets the turn axis `A` at a point `O` at a slant. Every circle about `A` lies on a sphere about `O`, and so does every circle about `B`. On each sphere, a circle about `A` meets `T` in arcs, and the swept body is what those arcs carry through the turn angle `Θ`. Fill `T` to the pole of `B` on each sphere (`T'+` on the `+b` side toward the `+b` pole, `T'-` toward the `-b` pole). Each cap then meets a circle about `A` in one arc, about `φ = 0` for `T'+` and `φ = π` for `T'-`. The cap swept is three sheets stitched: the back half (revolved about `B` over `[-π, 0]`), the band (the cap's section in the axis plane, clipped to `x_a ≥ 0`, revolved about `A` over `[0, Θ]`), and the front half (the back half's mirror rotated by `Θ`). When both signs are present, the two solids are united by `boolean_all`. Every face is analytic: planes, spheres, cones, cylinders and tori about `A` or `B`.
+
+The section is `T`'s section in the axis plane, clipped to the quarter, turned by `π/2` (`sweep_turn::turned`, now `pub(crate)`) and clipped again. Filling to the pole adds only volume the sweep covers, provided:
+- **Gap.** The fill `F = Q - part` lies within `δ` of the pole, `δ < acos|k·b|`, and `2 asin(sin δ / sin γ) ≤ Θ`. Otherwise the route refuses with `Gap`.
+- **Wrap.** If a cap reaches past `acos|k·b|`, or `Θ + 2 asin(sin cap / sin γ)` reaches `2π`, the circles close into whole circles. That needs a Boolean, and the route refuses with `Wrap`.
+- **Pre-check.** At a slant, a body with vertices on both sides of `O` along `B` refuses with `Wrap` before the section is taken.
+
+A body whose axis does not meet `A` returns `None`, and `turn` keeps its `Turned` refusal.
+
+**Cases.**
+
+| Case | Main | Branch |
+|---|---|---|
+| rod-spun-about-a-line-through-it | Turned | builds, 6 pieces |
+| pin-swung-through-ring-sector | Turned | the swept pin builds; the bench then cuts the ring sector with it |
+| cone-spun-about-a-line-through-it, and its x10 | Turned | Wrap |
+| coin-turned-about-a-line-through-its-rim | Turned | Turned (the axes do not meet) |
+| bar-end-turned-into-a-floor, bar-turned-facing-the-axis, creased-bar-turned-through-ring-sector, cube-spun-on-its-diagonal-inside-a-block | Turned | Turned (not bodies of revolution) |
+
+**Tests** (`crates/scx-make/tests/sweep_meeting.rs`, new):
+- `a_rod_turned_about_a_line_through_it_fills_what_its_circles_carry`: an independent integration of the arcs each circle carries (Gauss-Legendre, split at the kinks), to 1e-7. It also checks the corpus value 41.68570617465; scx gives 41.6857062926.
+- `a_pin_swung_about_a_line_through_its_axis_fills_its_capped_body_and_a_band`: the closed form `π·0.25·5 + cap + Θ·(42.5 + (2/3)·0.25^1.5)` (Pappus for the band), at ±280°, to 1e-9.
+- `a_ring_turned_about_a_line_through_its_axis_fills_its_capped_body_and_a_band`: a torus about `x` at `x = 8`, turned about `z`. The truth integrates the capped body (`2π ∫ ρ² (1 - cos β_max)`) and Pappus's band (`Θ · 2 ∫ ρ² sin β_max`), to 1e-7.
+- `what_the_meeting_route_does_not_build_is_refused_by_name`: cone → Wrap, coin → Turned, pin at 359° → Wrap.
+
+**Changed test.** `tests/sweep_revolved.rs` `what_the_revolved_route_does_not_build_is_refused_by_name` listed `ring_at(8.0, Vec3::X)` as refused `Turned`. That ring's axis meets `z` at the origin, so the meeting route now builds it. It was removed from the refusal list on purpose, and the ring test above covers it as built. The tilted block stays refused.
+
+**Cost.** `instructions:u`, op only, one pinned core, main c92ecba84 vs branch. The pin has no op.
+
+| Case | Main | Branch |
+|---|---|---|
+| rod | 1,028 (refused) | 501,463,909 (built) |
+| pin | 1,013 (refused) | 130,197,087 (built) |
+| cone | 926 | 1,141 (Wrap) |
+| cone x10 | 926 | 1,158 (Wrap) |
+| coin | 1,003 | 1,104 |
+
+The refusals rise by 100 to 215 instructions: the closest point between the axes and one pass over the vertices. That is more than 0.5% of the op alone, but it is negligible against the whole case. Most of a build's cost is `scx_surface` gap and interval certification inside revolve and stitch.
+
+**Open** (follow-up row BB2b):
+1. Cone: its circles wrap into whole circles, and its band's cone has its apex on `A`. The union fails on an unresolved Cone/Cone SSI at the apex.
+2. Coin: the axes are skew. The swept rim is a hyperboloid.
+3. Bar-end, bar facing, creased bar and cube: plane faces with edges skew to `A` sweep hyperboloids. Neither Procedural surfaces nor the Boolean take these yet.

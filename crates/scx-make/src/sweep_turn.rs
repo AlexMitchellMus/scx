@@ -196,7 +196,7 @@ fn axis_frame(origin: Point3, k: Vec3, hint: Vec3) -> Option<Frame> {
 ///
 /// Each region's boundary is first cut at its rim points, so that where a wedge's arc
 /// touches the region's boundary tangentially the touch falls on a shared joint.
-fn turned(
+pub(crate) fn turned(
     regions: &[Region],
     angle: f64,
     res: Resolution,
