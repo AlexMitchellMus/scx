@@ -149,11 +149,11 @@ kernel crate. M: a capability scx lacks. "pin" says whether the pin has it.
 | 38 | Validity and closedness | 604 | 72 | N: `scx_check::contract` | - | - |
 | 39 | Volume, area, centroid | 604 | 72 | N: `scx_mass::{volume, area, mass}` | - | - |
 | 40 | Inside/outside probes | 0 | 60 | N: `scx_bodyq::classify_point` | - | - |
-| 41 | Body count | 0 | 72 | C: count the shells that bound a region of the `Brep` | - | - |
+| 41 | Body count | 0 | 72 | C today: count the shells that bound a region of the `Brep` | `scx-bodyq`: a native census (solids, shells, faces, edges, vertices), see proposal 5 | 2 |
 | 42 | Interference and contact of two bodies | 0 | 1 | N: `scx_bodyq::contact` | - | - |
 | 43 | STEP write; STEP read of a reference | 604 / 8 | 0 | N: `scx_step` write and read | - | - |
 | 44 | Mesh and STL (BRepBench's fallback grade) | 604 | 0 | N: `scx_tess::tessellate`, `scx_mesh::stl::write` | - | - |
-| 45 | Named stages, reuse of a stage, measure and grade | runner | runner | G, but not kernel: the residue of a case builder | `scx-testkit`, a `case` module (see proposals) | 6 |
+| 45 | Named stages, reuse of a stage, measure and grade | runner | runner | G: split three ways (proposal 5) | stages: `scx-features` and `scx-fates`; measure: `scx-bodyq` report; grade: each runner | 6 |
 | 46 | Assembly joints, gear motion (acid-11) | 0 | 2 | out of scope: no kernel operation | runner says `lacks:` by name | - |
 
 **Counts.** N 26, C 5, G 5, M 9 rows; row 46 is out of scope. Every operation a case uses has
@@ -218,14 +218,29 @@ the block is too small. *Against:* `split` plus dropping a piece already does it
 split route needs the caller to tell the pieces apart by a probe, which is selection again;
 a typed side (`Keep::Below(Plane)`) removes the probe. Small enough to take.
 
-**5. The case builder itself: a `case` module in `scx-testkit`, not a kernel crate.** After 1-4
-the residue is naming stages, reusing an earlier stage, measuring (volume, area, census,
-probes) and grading against a manifest. That is test infrastructure: it has no geometry and
-no user outside the runners. *For a crate (`scx-casekit`):* both suites and the recipe tests
-would share it. *Against:* `scx-testkit` already holds recipes, truths and grading
-(`recipe`, `corpus`), and a kernel crate must not depend on a test-only one. *Check:* if any
-part of this module ever needs a kernel change, that is a missed G row, to be moved out.
-Verdict: module in `scx-testkit`.
+**5. The case builder's residue is library behaviour, not test infrastructure (revised 12-02,
+owner's review).** The first draft put naming stages, reusing a stage, measuring and grading in
+a `case` module of `scx-testkit`. That was wrong. If two outside suites and our own tests all
+need a behaviour, an application needs it too, and `scx-testkit` is the wrong home: it holds
+truth references for tests (exact arithmetic, seeded generators), and no library or runner
+should depend on a test oracle. The residue splits three ways:
+- *Measure* (volume, area, centroid, validity, shell and solid census, probes): a body report
+  any caller can ask for, the same one an application's properties panel shows. The parts are
+  native (`scx_mass`, `scx_check::contract`, `scx_bodyq::classify_point`); the census is
+  added to `scx-bodyq` (row 41) with a one-call report beside it.
+- *Stages* (a named result, an earlier result reused by a later step): a sequence of
+  operations whose intermediate bodies keep their identity. That is what `scx-features`
+  (features compose core operations) and `scx-fates` (history across a chain of edits)
+  already are. Any part a runner still needs is a missed feature or fates API, to be built
+  there.
+- *Grade* (a suite's manifest, its tolerances, refused ranked above wrong, its output
+  format): specific to one suite, so it lives in that suite's runner, outside the kernel.
+*For:* every piece lands where an application would look for it; a runner is then thin glue
+over public API, which is the test that the API is complete. *Against:* a census and a report
+are a small addition to `scx-bodyq`'s scope (point and region queries). *Check:* if a runner
+ever holds geometry or topology logic, that is a missed G row; move it to its owning crate.
+Verdict: no `case` module and no new crate. A census and report in `scx-bodyq`, stage gaps in
+`scx-features`/`scx-fates`, grading per runner.
 
 **M rows land in their owning crates** (table column); none needs a new crate. The screw
 swept volume (row 25) is the only large one, and it is the one most of BRepBench's swept
@@ -240,7 +255,8 @@ category waits on.
 4. `scx-select` (row 37): 10 h; 371 cases, 25 stages; first new crate.
 5. Periodic chord-length interpolation (row 17): 4 h; 1 acid stage (acid-2, which every later
    acid-2 stage builds on) and about 3 cases.
-6. `scx-testkit` `case` module (row 45): 6 h; lets one runner drive both suites.
+6. `scx-bodyq` census and body report (rows 41, 45): 2 h; every stage and case is measured
+   with it. Stage gaps in `scx-features`/`scx-fates` are found and filed when a runner is built.
 7. Revolve up to a face (row 14): 6 h; 2 cases.
 8. Thicken with rounded edges or a closed sheet (row 31): 6 h; 3 cases.
 9. Draft break-through (row 27): 8 h; 2 cases, 1 acid stage (acid-7).
@@ -252,4 +268,5 @@ category waits on.
 
 The offset, shell and thicken refusals (row 29) are already filed as CO11-CO21 and keep their
 own order there. Items 1-4 are about 18 h and remove almost all of the glue a case builder
-would hold; after them a runner for either suite is a `scx-testkit` module, not a crate.
+would hold; with item 6, a runner for either suite is thin glue over public API plus that
+suite's own grading.
