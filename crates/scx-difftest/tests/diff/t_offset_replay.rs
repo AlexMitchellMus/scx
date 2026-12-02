@@ -1795,7 +1795,9 @@ fn pin_inputs(c: &Case) -> u64 {
 #[cfg(scx_pin_recorder)]
 fn enc_land(e: &mut Enc, l: &Land) {
     match l {
-        Land::Truth { contract } => {
+        // A sampled build lands and ranks as `Truth` (its owed proof is scx's, not the
+        // pin's), so it is recorded as one.
+        Land::Truth { contract } | Land::Sampled { contract, .. } => {
             e.w("truth");
             e.u(u64::from(*contract));
         }

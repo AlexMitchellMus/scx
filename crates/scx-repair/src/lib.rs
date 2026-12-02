@@ -24,6 +24,7 @@
 //! - Errors are [`RepairError`] in 01 §5.1's shape; an item's cause is a [`HealCause`] or a
 //!   [`RebuildCause`] or a [`PatchCause`].
 
+mod centre;
 mod error;
 mod heal;
 mod patch;
@@ -32,8 +33,10 @@ mod repair;
 mod sew;
 mod sliver;
 
+pub use centre::centre_wide_vertices;
 pub use error::{
-    HealCause, PatchCause, RebuildCause, RepairCause, RepairDefect, RepairError, SewCause,
+    CentreCause, HealCause, PatchCause, RebuildCause, RepairCause, RepairDefect, RepairError,
+    SewCause,
 };
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
 pub use patch::{Fill, Hole, Join, Patched, patch_holes};
