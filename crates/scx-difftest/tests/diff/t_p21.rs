@@ -26,11 +26,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::harness::{Bits, Gen, Out, SplitMix64, run, run_defect};
+use crate::harness::{Bits, Gen, Item, Out, SplitMix64, run, run_defect};
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self, Dec, Pins};
+#[cfg(not(scx_pin_recorder))]
 use crate::pin_defects;
 
 use scx_p21 as x;
-use solidcore_record::step::p21 as s;
 
 // ---- the canonical form ------------------------------------------------------------------
 
@@ -107,22 +110,6 @@ fn cx(p: &x::Param) -> Cp {
     }
 }
 
-fn cs(p: &s::Param) -> Cp {
-    use s::Param as P;
-    match p {
-        P::Int(i) => Cp::Int(*i),
-        P::Real(r) => Cp::Real(*r),
-        P::Str(t) => Cp::Str(t.clone()),
-        P::Enum(t) => Cp::Enum(t.clone()),
-        P::Ref(id) => Cp::Ref(*id),
-        P::List(v) => Cp::List(v.iter().map(cs).collect()),
-        P::Typed(n, v) => Cp::Typed(n.clone(), v.iter().map(cs).collect()),
-        P::Binary(t) => Cp::Binary(t.clone()),
-        P::Null => Cp::Unset,
-        P::Derived => Cp::Derived,
-    }
-}
-
 /// One instance's records: each its name and parameters.
 type Records = Vec<(String, Vec<Cp>)>;
 
@@ -139,8 +126,7 @@ impl Bits for Canon {
         for field in &self.header {
             field.iter().map(String::as_str).collect::<Vec<_>>().bits(o);
         }
-        o.bits
-            .push(crate::harness::Item::I(self.instances.len() as u64));
+        o.bits.push(Item::I(self.instances.len() as u64));
         for (id, records) in &self.instances {
             id.bits(o);
             records.len().bits(o);
@@ -197,40 +183,6 @@ fn canon_x(p: &x::Parsed) -> Canon {
     }
 }
 
-fn canon_s(p: &s::Exchange) -> Canon {
-    let h = &p.header;
-    let one = |s: &String| vec![s.clone()];
-    let mut duplicates = p.duplicates.clone();
-    duplicates.sort_unstable();
-    Canon {
-        header: vec![
-            h.descriptions.clone(),
-            one(&h.implementation_level),
-            one(&h.file_name),
-            one(&h.time_stamp),
-            h.authors.clone(),
-            h.organizations.clone(),
-            one(&h.preprocessor_version),
-            one(&h.originating_system),
-            one(&h.authorization),
-            p.schemas.clone(),
-        ],
-        instances: p
-            .entities
-            .iter()
-            .map(|(id, e)| {
-                let records = e
-                    .records
-                    .iter()
-                    .map(|r| (r.name.clone(), r.params.iter().map(cs).collect()))
-                    .collect();
-                (*id, records)
-            })
-            .collect(),
-        duplicates,
-    }
-}
-
 /// scx's read, fingerprinted by its canonical form (a refusal as `Err` alone).
 pub struct XRead(pub Result<x::Parsed, x::P21Error>);
 
@@ -244,15 +196,6 @@ fn fp_x(r: &Result<x::Parsed, x::P21Error>) -> Out {
     let mut o = Out::default();
     r.as_ref().map(canon_x).map_err(|_| ()).bits(&mut o);
     o
-}
-
-/// The pin's read, fingerprinted the same way.
-struct SRead(Result<s::Exchange, s::Error>);
-
-impl Bits for SRead {
-    fn bits(&self, o: &mut Out) {
-        self.0.as_ref().map(canon_s).map_err(|_| ()).bits(o);
-    }
 }
 
 // ---- the edge cases ------------------------------------------------------------------------
@@ -366,12 +309,9 @@ fn xread<const P: usize>((t,): (Text<P>,)) -> XRead {
     XRead(x::parse(&t.file()))
 }
 
-fn sread<const P: usize>((t,): (Text<P>,)) -> SRead {
-    SRead(s::parse(&t.file()))
-}
-
 #[test]
 fn p21_grammar() {
+    preflight::<AGREE>();
     run("t_p21::p21_grammar", xread::<AGREE>, sread::<AGREE>);
 }
 
@@ -379,6 +319,7 @@ macro_rules! defect_test {
     ($name:ident, $pool:ident) => {
         #[test]
         fn $name() {
+            preflight::<$pool>();
             run_defect(
                 concat!("t_p21::", stringify!($name)),
                 &pin_defects::$name(),
@@ -395,6 +336,446 @@ defect_test!(p21_typed_none, TYPED_NONE);
 defect_test!(p21_enum_dash, ENUM_DASH);
 defect_test!(p21_page_latin, PAGE_LATIN);
 defect_test!(p21_lower_hex, LOWER_HEX);
+
+// ---- the pin's side: built by the recorder only (`cfg(scx_pin_recorder)`, 80 QK10, QK13) -----
+
+// pin driver: begin
+/// What the pin reads of one exchange: the fingerprints and values the comparison judges, each
+/// by instance id where it is per instance.
+struct PinFile {
+    /// The canonical form (`canon_s`), fingerprinted and hashed ([`out_hash`]).
+    canon: u64,
+    /// Each instance's records, fingerprinted and hashed.
+    instances: std::collections::BTreeMap<u64, u64>,
+    /// Each unit instance's kind and factor.
+    units: std::collections::BTreeMap<u64, Option<(String, f64)>>,
+    /// Each unit or uncertainty context's length unit, angle unit and uncertainty.
+    contexts: std::collections::BTreeMap<u64, (f64, f64, Option<f64>)>,
+    /// The declared protocol and its warning.
+    protocol: (String, Option<String>),
+    /// Each geometry instance's Part 42 read as text, hashed.
+    part42: std::collections::BTreeMap<u64, Result<u64, ()>>,
+    /// The product structure as text, hashed.
+    product: Result<u64, ()>,
+}
+
+/// The pin's read of a file, or its refusal's text.
+type PinRead = Result<PinFile, String>;
+
+#[cfg(scx_pin_recorder)]
+mod pin_side {
+    use super::*;
+    use solidcore_record::step::p21 as s;
+    use solidcore_record::step::{protocol, units};
+
+    fn cs(p: &s::Param) -> Cp {
+        use s::Param as P;
+        match p {
+            P::Int(i) => Cp::Int(*i),
+            P::Real(r) => Cp::Real(*r),
+            P::Str(t) => Cp::Str(t.clone()),
+            P::Enum(t) => Cp::Enum(t.clone()),
+            P::Ref(id) => Cp::Ref(*id),
+            P::List(v) => Cp::List(v.iter().map(cs).collect()),
+            P::Typed(n, v) => Cp::Typed(n.clone(), v.iter().map(cs).collect()),
+            P::Binary(t) => Cp::Binary(t.clone()),
+            P::Null => Cp::Unset,
+            P::Derived => Cp::Derived,
+        }
+    }
+
+    fn canon_s(p: &s::Exchange) -> Canon {
+        let h = &p.header;
+        let one = |s: &String| vec![s.clone()];
+        let mut duplicates = p.duplicates.clone();
+        duplicates.sort_unstable();
+        Canon {
+            header: vec![
+                h.descriptions.clone(),
+                one(&h.implementation_level),
+                one(&h.file_name),
+                one(&h.time_stamp),
+                h.authors.clone(),
+                h.organizations.clone(),
+                one(&h.preprocessor_version),
+                one(&h.originating_system),
+                one(&h.authorization),
+                p.schemas.clone(),
+            ],
+            instances: p
+                .entities
+                .iter()
+                .map(|(id, e)| {
+                    let records = e
+                        .records
+                        .iter()
+                        .map(|r| (r.name.clone(), r.params.iter().map(cs).collect()))
+                        .collect();
+                    (*id, records)
+                })
+                .collect(),
+            duplicates,
+        }
+    }
+
+    fn part42_s(p: &s::Exchange, ids: &BTreeSet<u64>) -> Vec<(u64, Result<String, ()>)> {
+        use solidcore_record::step::{read::Reader, units};
+        let ctx = ids.iter().find(|id| {
+            p.get(**id)
+                .unwrap()
+                .records
+                .iter()
+                .any(|r| r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT")
+        });
+        let u = ctx.map_or_else(Default::default, |id| units::context(p, *id).units);
+        let mut r = Reader::new(p, u);
+        ids.iter()
+            .filter_map(|id| {
+                let e = p.get(*id).unwrap();
+                let got = match kind(&e.records[0].name)? {
+                    Kind::Point => r.point(*id).map(|v| format!("{v:?}")),
+                    Kind::Curve => r.curve(*id).map(|v| format!("{v:?}")),
+                    Kind::Surface => r.surface(*id).map(|v| format!("{v:?}")),
+                    Kind::Pcurve => r.pcurve(*id).map(|v| format!("{v:?}")),
+                };
+                Some((*id, got.map_err(|_| ())))
+            })
+            .collect()
+    }
+
+    /// The pin's grammar read of one file, fingerprinted as scx's is.
+    pub fn read_text(text: &str) -> Out {
+        let mut o = Out::default();
+        s::parse(text)
+            .as_ref()
+            .map(canon_s)
+            .map_err(|_| ())
+            .bits(&mut o);
+        o
+    }
+
+    /// Everything the corpus comparison asks of the pin on one file.
+    pub fn pin_read(text: &str) -> PinRead {
+        let p = s::parse(text).map_err(|e| e.to_string())?;
+        let canon = canon_s(&p);
+        let ids: BTreeSet<u64> = canon.instances.iter().map(|(id, _)| *id).collect();
+        let instances = canon
+            .instances
+            .iter()
+            .map(|(id, r)| (*id, out_hash(&fingerprint(&Rec(r)))))
+            .collect();
+        let mut unit_map = std::collections::BTreeMap::new();
+        let mut contexts = std::collections::BTreeMap::new();
+        for id in &ids {
+            let e = p.get(*id).unwrap();
+            if e.records.iter().any(|r| r.name.ends_with("_UNIT")) {
+                let b = units::unit_factor(&p, *id);
+                unit_map.insert(*id, b.map(|(k, f)| (format!("{k:?}"), f)));
+            }
+            if e.records.iter().any(|r| {
+                r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT"
+                    || r.name == "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT"
+            }) {
+                let b = units::context(&p, *id);
+                contexts.insert(*id, (b.units.len, b.units.ang, b.uncertainty));
+            }
+        }
+        let declared = protocol::declared(&p.schemas);
+        let part42 = part42_s(&p, &ids)
+            .into_iter()
+            .map(|(id, r)| (id, r.map(|t| pin_cache::hash(&t))))
+            .collect();
+        Ok(PinFile {
+            canon: out_hash(&fingerprint(&canon)),
+            instances,
+            units: unit_map,
+            contexts,
+            protocol: (declared.protocol.to_string(), declared.warning),
+            part42,
+            product: solidcore_record::step::product::read(&p)
+                // the pin names its node `Instance`; the fields are the same
+                .map(|v| pin_cache::hash(&format!("{v:?}").replace("Instance {", "Node {")))
+                .map_err(|_| ()),
+        })
+    }
+}
+
+const PIN_RECORD: &str = "p21_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_p21.rs"];
+
+/// The record's row for a grammar text or a corpus file: its pool and a hash of its text.
+fn row(kind: &str, text: &str) -> (String, u64) {
+    let h = pin_cache::hash(text);
+    (format!("{kind}/{h:016x}"), h)
+}
+
+/// A read's text, hashed as the record holds it.
+fn hash_text(r: &Result<String, ()>) -> Result<u64, ()> {
+    match r {
+        Ok(t) => Ok(pin_cache::hash(t)),
+        Err(()) => Err(()),
+    }
+}
+
+/// A fingerprint's hash: FNV-1a over its items and text, so `==` of fingerprints is `==` of
+/// hashes (up to a collision) without the record holding the fingerprint.
+fn out_hash(o: &Out) -> u64 {
+    let mut text = String::new();
+    for b in &o.bits {
+        match b {
+            Item::F(x) => text.push_str(&format!("f{x:x} ")),
+            Item::I(x) => text.push_str(&format!("i{x:x} ")),
+        }
+    }
+    text.push('|');
+    text.push_str(&o.text);
+    pin_cache::hash(&text)
+}
+
+#[cfg(scx_pin_recorder)]
+fn enc_out(e: &mut Enc, o: &Out) {
+    e.u(o.bits.len() as u64);
+    for b in &o.bits {
+        match b {
+            Item::F(x) => {
+                e.w("f");
+                e.u(*x);
+            }
+            Item::I(x) => {
+                e.w("i");
+                e.u(*x);
+            }
+        }
+    }
+    e.s(&o.text);
+}
+
+fn dec_out(d: &mut Dec<'_>) -> Result<Out, String> {
+    let mut o = Out::default();
+    for _ in 0..d.u()? {
+        let w = d.w()?;
+        let v = d.u()?;
+        o.bits.push(match w.as_str() {
+            "f" => Item::F(v),
+            "i" => Item::I(v),
+            w => return Err(format!("`{w}` is not f or i")),
+        });
+    }
+    o.text = d.s()?;
+    Ok(o)
+}
+
+#[cfg(scx_pin_recorder)]
+fn enc_opt_f(e: &mut Enc, x: Option<f64>) {
+    e.w(if x.is_some() { "some" } else { "none" });
+    e.f(x.unwrap_or(0.0));
+}
+
+fn dec_opt_f(d: &mut Dec<'_>) -> Result<Option<f64>, String> {
+    let some = d.w()? == "some";
+    let x = d.f()?;
+    Ok(some.then_some(x))
+}
+
+#[cfg(scx_pin_recorder)]
+fn enc_text_result(e: &mut Enc, r: &Result<u64, ()>) {
+    match r {
+        Ok(h) => {
+            e.w("ok");
+            e.u(*h);
+        }
+        Err(()) => {
+            e.w("err");
+            e.u(0);
+        }
+    }
+}
+
+fn dec_text_result(d: &mut Dec<'_>) -> Result<Result<u64, ()>, String> {
+    let ok = d.w()? == "ok";
+    let h = d.u()?;
+    Ok(if ok { Ok(h) } else { Err(()) })
+}
+
+#[cfg(scx_pin_recorder)]
+fn enc_file(e: &mut Enc, r: &PinRead) {
+    let f = match r {
+        Err(t) => {
+            e.w("refused");
+            e.s(t);
+            return;
+        }
+        Ok(f) => f,
+    };
+    e.w("read");
+    e.u(f.canon);
+    e.u(f.instances.len() as u64);
+    for (id, h) in &f.instances {
+        e.u(*id);
+        e.u(*h);
+    }
+    e.u(f.units.len() as u64);
+    for (id, u) in &f.units {
+        e.u(*id);
+        e.w(if u.is_some() { "some" } else { "none" });
+        let (k, x) = u.clone().unwrap_or_default();
+        e.s(&k);
+        e.f(x);
+    }
+    e.u(f.contexts.len() as u64);
+    for (id, (l, a, u)) in &f.contexts {
+        e.u(*id);
+        e.f(*l);
+        e.f(*a);
+        enc_opt_f(e, *u);
+    }
+    e.s(&f.protocol.0);
+    e.w(if f.protocol.1.is_some() {
+        "some"
+    } else {
+        "none"
+    });
+    e.s(f.protocol.1.as_deref().unwrap_or(""));
+    e.u(f.part42.len() as u64);
+    for (id, r) in &f.part42 {
+        e.u(*id);
+        enc_text_result(e, r);
+    }
+    enc_text_result(e, &f.product);
+}
+
+fn dec_file(d: &mut Dec<'_>) -> Result<PinRead, String> {
+    if d.w()? == "refused" {
+        return Ok(Err(d.s()?));
+    }
+    let canon = d.u()?;
+    let mut instances = std::collections::BTreeMap::new();
+    for _ in 0..d.u()? {
+        let id = d.u()?;
+        instances.insert(id, d.u()?);
+    }
+    let mut units = std::collections::BTreeMap::new();
+    for _ in 0..d.u()? {
+        let id = d.u()?;
+        let some = d.w()? == "some";
+        let (k, x) = (d.s()?, d.f()?);
+        units.insert(id, some.then_some((k, x)));
+    }
+    let mut contexts = std::collections::BTreeMap::new();
+    for _ in 0..d.u()? {
+        let id = d.u()?;
+        let (l, a) = (d.f()?, d.f()?);
+        contexts.insert(id, (l, a, dec_opt_f(d)?));
+    }
+    let name = d.s()?;
+    let some = d.w()? == "some";
+    let warning = d.s()?;
+    let protocol = (name, some.then_some(warning));
+    let mut part42 = std::collections::BTreeMap::new();
+    for _ in 0..d.u()? {
+        let id = d.u()?;
+        part42.insert(id, dec_text_result(d)?);
+    }
+    let product = dec_text_result(d)?;
+    Ok(Ok(PinFile {
+        canon,
+        instances,
+        units,
+        contexts,
+        protocol,
+        part42,
+        product,
+    }))
+}
+
+/// Records the pin's reads: the grammar pools' texts and the corpus files (the recorder's `p21`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let pins = Pins::open("p21", PIN_RECORD, &PIN_DRIVERS);
+    let mut jobs: Vec<(String, String, String)> = Vec::new();
+    for (i, pool) in POOLS.iter().enumerate() {
+        for t in *pool {
+            jobs.push((format!("grammar{i}"), Text::<0>(t).file(), String::new()));
+        }
+    }
+    let mut files = fixtures();
+    if let Some(dir) = std::env::var_os("SCX_P21_CORPUS") {
+        let mut more = Vec::new();
+        walk(Path::new(&dir), &mut more);
+        more.sort();
+        files.extend(more);
+    }
+    for path in &files {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        jobs.push((
+            "file".to_owned(),
+            String::from_utf8_lossy(&bytes).into_owned(),
+            name_of(path),
+        ));
+    }
+    pin_cache::par(
+        &jobs,
+        || {},
+        |(kind, text, _)| {
+            let (name, h) = row(kind, text);
+            if kind == "file" {
+                pins.record(
+                    &name,
+                    h,
+                    || pin_side::pin_read(text),
+                    |r| {
+                        let mut e = Enc::default();
+                        enc_file(&mut e, r);
+                        e.0
+                    },
+                );
+            } else {
+                pins.record(
+                    &name,
+                    h,
+                    || pin_side::read_text(text),
+                    |o| {
+                        let mut e = Enc::default();
+                        enc_out(&mut e, o);
+                        e.0
+                    },
+                );
+            }
+        },
+    );
+    pins.finish();
+}
+// pin driver: end
+
+/// The record, opened once per process.
+fn pins() -> &'static Pins {
+    static PINS: std::sync::OnceLock<Pins> = std::sync::OnceLock::new();
+    PINS.get_or_init(|| Pins::open("p21", PIN_RECORD, &PIN_DRIVERS))
+}
+
+/// The pin's recorded grammar read of the file made of pool `P`'s text `t`, replayed as a
+/// fingerprint.
+struct SRead(Out);
+
+impl Bits for SRead {
+    fn bits(&self, o: &mut Out) {
+        o.bits.extend(self.0.bits.iter().copied());
+        o.text.push_str(&self.0.text);
+    }
+}
+
+fn sread<const P: usize>((t,): (Text<P>,)) -> SRead {
+    let text = t.file();
+    let (name, h) = row(&format!("grammar{P}"), &text);
+    SRead(pins().answer(&name, h, dec_out))
+}
+
+/// Reads every row of pool `P` now, so a missing one fails with its name and not as a mismatch.
+fn preflight<const P: usize>() {
+    for t in POOLS[P] {
+        sread::<P>((Text(t),));
+    }
+}
 
 // ---- the corpus ----------------------------------------------------------------------------
 
@@ -577,31 +958,6 @@ fn part42_x(ex: &x::Exchange, ids: &BTreeSet<u64>) -> Vec<(u64, String, Result<S
         .collect()
 }
 
-fn part42_s(p: &s::Exchange, ids: &BTreeSet<u64>) -> Vec<Result<String, ()>> {
-    use solidcore_record::step::{read::Reader, units};
-    let ctx = ids.iter().find(|id| {
-        p.get(**id)
-            .unwrap()
-            .records
-            .iter()
-            .any(|r| r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT")
-    });
-    let u = ctx.map_or_else(Default::default, |id| units::context(p, *id).units);
-    let mut r = Reader::new(p, u);
-    ids.iter()
-        .filter_map(|id| {
-            let e = p.get(*id).unwrap();
-            let got = match kind(&e.records[0].name)? {
-                Kind::Point => r.point(*id).map(|v| format!("{v:?}")),
-                Kind::Curve => r.curve(*id).map(|v| format!("{v:?}")),
-                Kind::Surface => r.surface(*id).map(|v| format!("{v:?}")),
-                Kind::Pcurve => r.pcurve(*id).map(|v| format!("{v:?}")),
-            };
-            Some(got.map_err(|_| ()))
-        })
-        .collect()
-}
-
 enum Kind {
     Point,
     Curve,
@@ -659,7 +1015,8 @@ fn product_x(ex: &x::Exchange, n: &mut PinUnits) -> Result<(String, bool), bool>
 fn compare_file(name: &str, text: &str, c: &mut Corpus) {
     let ox = x::parse(text);
     let ox2 = x::parse(text);
-    let os = s::parse(text);
+    let (row_name, h) = row("file", text);
+    let os: PinRead = pins().answer(&row_name, h, dec_file);
     if fp_x(&ox) != fp_x(&ox2) {
         c.files.unstable.push(name.to_owned());
     }
@@ -671,34 +1028,31 @@ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
                 format!(
                     "{name}: scx {:?}, pin {:?}",
                     o.err().map(|e| e.one_line().to_string()),
-                    p.err().map(|e| e.to_string())
+                    p.err()
                 )
             });
         }
     };
-    let (cx_, cs_) = (canon_x(&o), canon_s(&p));
-    let (fx, fs) = (fingerprint(&cx_), fingerprint(&cs_));
-    c.files.take(fx == fs, false, || {
+    let cx_ = canon_x(&o);
+    let fx = fingerprint(&cx_);
+    c.files.take(out_hash(&fx) == p.canon, false, || {
         format!("{name}: the header, schemas or duplicates differ")
     });
     // each instance on its own, so one difference names its id
     let ids: BTreeSet<u64> = cx_.instances.iter().map(|(id, _)| *id).collect();
-    let sids: BTreeSet<u64> = cs_.instances.iter().map(|(id, _)| *id).collect();
+    let sids: BTreeSet<u64> = p.instances.keys().copied().collect();
     for id in ids.symmetric_difference(&sids) {
         c.entities
             .bad
             .push(format!("{name}: #{id} is read by one reader only"));
     }
-    let pin: std::collections::BTreeMap<u64, &[(String, Vec<Cp>)]> = cs_
-        .instances
-        .iter()
-        .map(|(id, r)| (*id, r.as_slice()))
-        .collect();
     for (id, a) in &cx_.instances {
-        let Some(b) = pin.get(id) else { continue };
-        let (a, b) = (fingerprint(&Rec(a)), fingerprint(&Rec(b)));
-        c.entities.take(a == b, false, || {
-            format!("{name}: #{id}: scx {a:?}\n  pin {b:?}")
+        let Some(b) = p.instances.get(id) else {
+            continue;
+        };
+        let a = fingerprint(&Rec(a));
+        c.entities.take(out_hash(&a) == *b, false, || {
+            format!("{name}: #{id}: scx {a:?}\n  pin hash {b:x}")
         });
     }
     let ex = &o.exchange;
@@ -706,9 +1060,8 @@ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
         let e = ex.get(*id).unwrap();
         if e.records().iter().any(|r| r.name.ends_with("_UNIT")) {
             let a = x::units::unit_factor(ex, *id);
-            let b = solidcore_record::step::units::unit_factor(&p, *id);
+            let kb: Option<(String, f64)> = p.units.get(id).cloned().flatten();
             let ka = a.map(|(k, f)| (format!("{k:?}"), f));
-            let kb = b.map(|(k, f)| (format!("{k:?}"), f));
             // scx refuses an SI length/angle unit of an unknown base; the pin reads factor 1.
             let unknown_base = ka.is_none()
                 && kb.as_ref().is_some_and(|(k, f)| k != "Other" && *f == 1.0)
@@ -730,14 +1083,17 @@ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
         }
         if e.has("GLOBAL_UNIT_ASSIGNED_CONTEXT") || e.has("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT") {
             let a = x::units::context(ex, *id);
-            let b = solidcore_record::step::units::context(&p, *id);
+            let b = p.contexts.get(id).copied();
             let v = pin_view(&a, &mut c.pin_units);
             let eq = |f: fn(f64, f64) -> bool| {
+                let Some((blen, bang, bunc)) = b else {
+                    return false;
+                };
                 // A part that is the pin's defect is not compared; a missing unit is compared
                 // with the pin's default.
-                v.len.is_none_or(|l| f(l, b.units.len))
-                    && v.ang.is_none_or(|g| f(g, b.units.ang))
-                    && v.uncertainty.is_none_or(|u| match (u, b.uncertainty) {
+                v.len.is_none_or(|l| f(l, blen))
+                    && v.ang.is_none_or(|g| f(g, bang))
+                    && v.uncertainty.is_none_or(|u| match (u, bunc) {
                         (Some(u), Some(w)) => f(u, w),
                         (None, None) => true,
                         _ => false,
@@ -749,10 +1105,9 @@ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
         }
     }
     let a = x::protocol::of_exchange(ex);
-    let b = solidcore_record::step::protocol::declared(&p.schemas);
+    let b = &p.protocol;
     c.protocols.take(
-        a.protocol.to_string() == b.protocol.to_string()
-            && a.doubt.as_ref().map(ToString::to_string) == b.warning,
+        a.protocol.to_string() == b.0 && a.doubt.as_ref().map(ToString::to_string) == b.1,
         false,
         || format!("{name}: protocol: scx {a:?} pin {b:?}"),
     );
@@ -760,14 +1115,20 @@ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
     if gx != part42_x(ex, &ids) {
         c.part42.unstable.push(name.to_owned());
     }
-    let gs = part42_s(&p, &ids);
-    for ((id, n, a), b) in gx.iter().zip(&gs) {
+    for (id, n, a) in &gx {
+        let Some(b) = p.part42.get(id) else {
+            c.part42
+                .bad
+                .push(format!("{name}: #{id} {n}: the pin reads no such geometry"));
+            continue;
+        };
+        let ha = hash_text(a);
         match (a, b) {
             (Err(()), Err(())) => c.part42_refused += 1,
-            _ => c.part42.take(a == b, false, || {
+            _ => c.part42.take(ha == *b, false, || {
                 let cut =
                     |r: &Result<String, ()>| format!("{r:?}").chars().take(400).collect::<String>();
-                format!("{name}: #{id} {n}: scx {}\n  pin {}", cut(a), cut(b))
+                format!("{name}: #{id} {n}: scx {}\n  pin hash {b:?}", cut(a))
             }),
         }
     }
@@ -776,20 +1137,18 @@ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
     if a != product_x(ex, &mut PinUnits::default()) {
         c.products.unstable.push(name.to_owned());
     }
-    let b = solidcore_record::step::product::read(&p)
-        // the pin names its node `Instance`; the fields are the same
-        .map(|v| format!("{v:?}").replace("Instance {", "Node {"))
-        .map_err(|_| ());
+    let b = &p.product;
     match &a {
         // Refused for want of a length unit where the pin reads in millimetres: its defect.
         Err(true) if b.is_ok() => c.pin_units.refused += 1,
         Ok((_, false)) => {}
         _ => {
             let a = a.map(|x| x.0).map_err(|_| ());
-            c.products.take(a == b, false, || {
+            let ha = hash_text(&a);
+            c.products.take(ha == *b, false, || {
                 let cut =
                     |r: &Result<String, ()>| format!("{r:?}").chars().take(400).collect::<String>();
-                format!("{name}: product: scx {}\n  pin {}", cut(&a), cut(&b))
+                format!("{name}: product: scx {}\n  pin hash {b:?}", cut(&a))
             });
         }
     }

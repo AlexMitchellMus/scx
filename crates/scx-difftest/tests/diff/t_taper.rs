@@ -32,7 +32,7 @@
 
 #![allow(clippy::disallowed_methods, clippy::expect_used)]
 
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -44,11 +44,14 @@ use scx_num::vector2d::Point2;
 use scx_planar::{Region, Segment};
 use scx_taper::{Corner, Span, Taper, TaperError, TaperFaces, TaperRefusal, extrude};
 
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache;
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::Pins;
+#[cfg(not(scx_pin_recorder))]
 use crate::pin_defects;
-
-use solidcore_ops as ops;
-
-type Got = Vec<(&'static str, Result<f64, String>)>;
+use crate::pin_got::{Got, PinCall, dec_got, pin_call};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Who {
@@ -102,7 +105,7 @@ struct Case {
     name: &'static str,
     wants: Vec<Want>,
     scx: fn() -> Result<Built, String>,
-    pin: Result<fn() -> Got, &'static str>,
+    pin: Result<PinCall, &'static str>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -205,81 +208,121 @@ fn read(b: &Brep) -> Got {
 }
 
 // ---------------------------------------------------------------------------------------
-// The pin's side
+// The pin's side: built by the recorder only (`cfg(scx_pin_recorder)`, 80 QK10, QK13)
 
-fn pin_curves(outer: &[Pc]) -> Vec<ops::sweep::Curve> {
-    outer
-        .iter()
-        .map(|c| match *c {
-            Pc::Line(a, b) => ops::sweep::Curve::Line {
-                start: [a[0], a[1], 0.0],
-                end: [b[0], b[1], 0.0],
-            },
-            Pc::Arc(c, r, start, end) => ops::sweep::Curve::Arc {
-                center: [c[0], c[1], 0.0],
-                axis: [0.0, 0.0, 1.0],
-                reference: [1.0, 0.0, 0.0],
-                radius: r,
-                start,
-                end,
-            },
-        })
-        .collect()
-}
+// pin driver: begin
+#[cfg(scx_pin_recorder)]
+mod pin_side {
+    use super::Got;
+    use core::f64::consts::{PI, TAU};
+    pub use ops::sweep::DraftCorner as Pk;
+    use solidcore_ops as ops;
 
-/// A profile piece in the pin's terms, counter-clockwise in the xy plane.
-#[derive(Clone, Copy)]
-enum Pc {
-    Line([f64; 2], [f64; 2]),
-    Arc([f64; 2], f64, f64, f64),
-}
+    pub fn pin_curves(outer: &[Pc]) -> Vec<ops::sweep::Curve> {
+        outer
+            .iter()
+            .map(|c| match *c {
+                Pc::Line(a, b) => ops::sweep::Curve::Line {
+                    start: [a[0], a[1], 0.0],
+                    end: [b[0], b[1], 0.0],
+                },
+                Pc::Arc(c, r, start, end) => ops::sweep::Curve::Arc {
+                    center: [c[0], c[1], 0.0],
+                    axis: [0.0, 0.0, 1.0],
+                    reference: [1.0, 0.0, 0.0],
+                    radius: r,
+                    start,
+                    end,
+                },
+            })
+            .collect()
+    }
 
-fn pin_polygon(pts: &[[f64; 2]]) -> Vec<Pc> {
-    (0..pts.len())
-        .map(|i| Pc::Line(pts[i], pts[(i + 1) % pts.len()]))
-        .collect()
-}
+    /// A profile piece in the pin's terms, counter-clockwise in the xy plane.
+    #[derive(Clone, Copy)]
+    pub enum Pc {
+        Line([f64; 2], [f64; 2]),
+        Arc([f64; 2], f64, f64, f64),
+    }
 
-fn pin_rect(a: f64, b: f64) -> Vec<Pc> {
-    pin_polygon(&[[0.0, 0.0], [a, 0.0], [a, b], [0.0, b]])
-}
+    pub fn pin_polygon(pts: &[[f64; 2]]) -> Vec<Pc> {
+        (0..pts.len())
+            .map(|i| Pc::Line(pts[i], pts[(i + 1) % pts.len()]))
+            .collect()
+    }
 
-fn pin_circle(r: f64) -> Vec<Pc> {
-    vec![Pc::Arc([0.0, 0.0], r, 0.0, TAU)]
-}
+    pub fn pin_rect(a: f64, b: f64) -> Vec<Pc> {
+        pin_polygon(&[[0.0, 0.0], [a, 0.0], [a, b], [0.0, b]])
+    }
 
-fn pin_half_disc() -> Vec<Pc> {
-    vec![
-        Pc::Line([-20.0, 0.0], [20.0, 0.0]),
-        Pc::Arc([0.0, 0.0], 20.0, 0.0, PI),
-    ]
-}
+    pub fn pin_circle(r: f64) -> Vec<Pc> {
+        vec![Pc::Arc([0.0, 0.0], r, 0.0, TAU)]
+    }
 
-fn pin_taper(profile: &[Pc], h: f64, deg: f64, corner: ops::sweep::DraftCorner) -> Got {
-    ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
-        .unwrap();
-    match ops::sweep::extrude(
-        &pin_curves(profile),
-        [0.0, 0.0, 1.0],
-        h,
-        deg.to_radians(),
-        corner,
-        true,
-    ) {
-        Ok(b) => vec![
-            ("volume", b.volume(1e-8).map_err(|e| format!("{e:?}"))),
-            (
-                "faces",
-                b.counts()
-                    .map(|c| c[0] as f64)
-                    .map_err(|e| format!("{e:?}")),
-            ),
-        ],
-        Err(e) => vec![("error", Err(format!("{e:?}")))],
+    pub fn pin_half_disc() -> Vec<Pc> {
+        vec![
+            Pc::Line([-20.0, 0.0], [20.0, 0.0]),
+            Pc::Arc([0.0, 0.0], 20.0, 0.0, PI),
+        ]
+    }
+
+    pub fn pin_taper(profile: &[Pc], h: f64, deg: f64, corner: ops::sweep::DraftCorner) -> Got {
+        ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+            .unwrap();
+        match ops::sweep::extrude(
+            &pin_curves(profile),
+            [0.0, 0.0, 1.0],
+            h,
+            deg.to_radians(),
+            corner,
+            true,
+        ) {
+            Ok(b) => vec![
+                ("volume", b.volume(1e-8).map_err(|e| format!("{e:?}"))),
+                (
+                    "faces",
+                    b.counts()
+                        .map(|c| c[0] as f64)
+                        .map_err(|e| format!("{e:?}")),
+                ),
+            ],
+            Err(e) => vec![("error", Err(format!("{e:?}")))],
+        }
     }
 }
+#[cfg(scx_pin_recorder)]
+use pin_side::*;
 
-use ops::sweep::DraftCorner as Pk;
+/// The record file, beside the count files, and the sources of its driver.
+const PIN_RECORD: &str = "taper_pin.txt";
+const PIN_DRIVERS: [&str; 2] = ["t_taper.rs", "pin_got.rs"];
+
+/// Records the pin's answer to every case that has one (the recorder's `taper`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let pins = Pins::open("taper", PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &cases(),
+        || {},
+        |c| {
+            if let Ok(call) = &c.pin {
+                pins.record(c.name, call.inputs(c.name), call.run, |g| {
+                    let mut e = Enc::default();
+                    crate::pin_got::enc_got(&mut e, g);
+                    e.0
+                });
+            }
+        },
+    );
+    pins.finish();
+}
+// pin driver: end
+
+/// The record, opened once per process.
+fn pins() -> &'static Pins {
+    static PINS: std::sync::OnceLock<Pins> = std::sync::OnceLock::new();
+    PINS.get_or_init(|| Pins::open("taper", PIN_RECORD, &PIN_DRIVERS))
+}
 
 // ---------------------------------------------------------------------------------------
 // Closed forms
@@ -362,7 +405,12 @@ fn cases() -> Vec<Case> {
                 faces(6, Who::Both),
             ],
             scx: || build(rect(10.0, 10.0), vec![], 4.0, 10.0, Corner::Extend),
-            pin: Ok(|| pin_taper(&pin_rect(10.0, 10.0), 4.0, 10.0, Pk::Curvature)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_rect(10.0, 10.0),
+                4.0,
+                10.0,
+                Pk::Curvature
+            ))),
         },
         Case {
             name: "frustum-square-out-10",
@@ -371,7 +419,12 @@ fn cases() -> Vec<Case> {
                 faces(6, Who::Both),
             ],
             scx: || build(rect(10.0, 10.0), vec![], 4.0, -10.0, Corner::Extend),
-            pin: Ok(|| pin_taper(&pin_rect(10.0, 10.0), 4.0, -10.0, Pk::Curvature)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_rect(10.0, 10.0),
+                4.0,
+                -10.0,
+                Pk::Curvature
+            ))),
         },
         Case {
             name: "frustum-square-in-30",
@@ -380,7 +433,12 @@ fn cases() -> Vec<Case> {
                 faces(6, Who::Both),
             ],
             scx: || build(rect(10.0, 10.0), vec![], 4.0, 30.0, Corner::Extend),
-            pin: Ok(|| pin_taper(&pin_rect(10.0, 10.0), 4.0, 30.0, Pk::Curvature)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_rect(10.0, 10.0),
+                4.0,
+                30.0,
+                Pk::Curvature
+            ))),
         },
         Case {
             name: "prismatoid-rect-6x3-in-10",
@@ -389,7 +447,12 @@ fn cases() -> Vec<Case> {
                 faces(6, Who::Both),
             ],
             scx: || build(rect(6.0, 3.0), vec![], 2.0, 10.0, Corner::Extend),
-            pin: Ok(|| pin_taper(&pin_rect(6.0, 3.0), 2.0, 10.0, Pk::Curvature)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_rect(6.0, 3.0),
+                2.0,
+                10.0,
+                Pk::Curvature
+            ))),
         },
         Case {
             // Rounded outward: a cone at each of the four corners, 4 + 4 + 2 faces.
@@ -399,13 +462,23 @@ fn cases() -> Vec<Case> {
                 faces(10, Who::Both),
             ],
             scx: || build(rect(6.0, 3.0), vec![], 2.0, -10.0, Corner::Round),
-            pin: Ok(|| pin_taper(&pin_rect(6.0, 3.0), 2.0, -10.0, Pk::Round)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_rect(6.0, 3.0),
+                2.0,
+                -10.0,
+                Pk::Round
+            ))),
         },
         Case {
             name: "frustum-circle-in-15",
             wants: vec![volume(disc_prismatoid(5.0, 3.0, 15.0)), faces(3, Who::Both)],
             scx: || build(circle(5.0), vec![], 3.0, 15.0, Corner::Extend),
-            pin: Ok(|| pin_taper(&pin_circle(5.0), 3.0, 15.0, Pk::Curvature)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_circle(5.0),
+                3.0,
+                15.0,
+                Pk::Curvature
+            ))),
         },
         Case {
             name: "frustum-circle-out-15",
@@ -414,7 +487,12 @@ fn cases() -> Vec<Case> {
                 faces(3, Who::Both),
             ],
             scx: || build(circle(5.0), vec![], 3.0, -15.0, Corner::Extend),
-            pin: Ok(|| pin_taper(&pin_circle(5.0), 3.0, -15.0, Pk::Curvature)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_circle(5.0),
+                3.0,
+                -15.0,
+                Pk::Curvature
+            ))),
         },
         Case {
             // r = 2 at 45 degrees closes at height 2: the cone, with no end cap.
@@ -427,7 +505,12 @@ fn cases() -> Vec<Case> {
                 }
                 Ok(b)
             },
-            pin: Ok(|| pin_taper(&pin_circle(2.0), 10.0, 45.0, Pk::Curvature)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_circle(2.0),
+                10.0,
+                45.0,
+                Pk::Curvature
+            ))),
         },
         Case {
             // The 3-4-5 triangle's inradius is 1: it closes at height 1, volume A h/3 = 2.
@@ -441,14 +524,12 @@ fn cases() -> Vec<Case> {
                 }
                 Ok(b)
             },
-            pin: Ok(|| {
-                pin_taper(
-                    &pin_polygon(&[[0.0, 0.0], [4.0, 0.0], [0.0, 3.0]]),
-                    5.0,
-                    45.0,
-                    Pk::Curvature,
-                )
-            }),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_polygon(&[[0.0, 0.0], [4.0, 0.0], [0.0, 3.0]]),
+                5.0,
+                45.0,
+                Pk::Curvature,
+            ))),
         },
         Case {
             // A 3 x 2 rectangle at 45 degrees closes at height 1 to a ridge 1 long:
@@ -456,7 +537,12 @@ fn cases() -> Vec<Case> {
             name: "ridge-strip-3x2",
             wants: vec![volume(7.0 / 3.0), faces(5, Who::Scx)],
             scx: || build(rect(3.0, 2.0), vec![], 10.0, 45.0, Corner::Extend),
-            pin: Ok(|| pin_taper(&pin_rect(3.0, 2.0), 10.0, 45.0, Pk::Curvature)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_rect(3.0, 2.0),
+                10.0,
+                45.0,
+                Pk::Curvature
+            ))),
         },
         Case {
             // (10 - 2d)^2 - pi (2 + d)^2, d = z t: the hole's wall widens as the outer
@@ -482,14 +568,24 @@ fn cases() -> Vec<Case> {
             name: "half-disc-extend-out-3",
             wants: vec![volume(hd_ext(10.0, -3.0)), faces(4, Who::Both)],
             scx: || build(half_disc(), vec![], 10.0, -3.0, Corner::Extend),
-            pin: Ok(|| pin_taper(&pin_half_disc(), 10.0, -3.0, Pk::Curvature)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_half_disc(),
+                10.0,
+                -3.0,
+                Pk::Curvature
+            ))),
         },
         Case {
             // 6555.9139: the pin's own golden figure, derived here.
             name: "half-disc-tangent-out-3",
             wants: vec![volume(hd_t(10.0, -3.0)), faces(6, Who::Both)],
             scx: || build(half_disc(), vec![], 10.0, -3.0, Corner::Tangent),
-            pin: Ok(|| pin_taper(&pin_half_disc(), 10.0, -3.0, Pk::Tangent)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_half_disc(),
+                10.0,
+                -3.0,
+                Pk::Tangent
+            ))),
         },
         Case {
             // The half disc is convex: A = pi r^2/2, P = pi r + 2 r.
@@ -499,7 +595,12 @@ fn cases() -> Vec<Case> {
                 faces(6, Who::Both),
             ],
             scx: || build(half_disc(), vec![], 10.0, -3.0, Corner::Round),
-            pin: Ok(|| pin_taper(&pin_half_disc(), 10.0, -3.0, Pk::Round)),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_half_disc(),
+                10.0,
+                -3.0,
+                Pk::Round
+            ))),
         },
         Case {
             // The neck 1 wide closes at 0.5 at 45 degrees; below it, with A0 = 34, P = 34
@@ -510,27 +611,25 @@ fn cases() -> Vec<Case> {
                 34.0 * h - 34.0 * h * h / 2.0 + 4.0 * h * h * h / 3.0
             })],
             scx: || build(dumbbell(), vec![], 0.4, 45.0, Corner::Extend),
-            pin: Ok(|| {
-                pin_taper(
-                    &pin_polygon(&[
-                        [0.0, 0.0],
-                        [4.0, 0.0],
-                        [4.0, 1.5],
-                        [6.0, 1.5],
-                        [6.0, 0.0],
-                        [10.0, 0.0],
-                        [10.0, 4.0],
-                        [6.0, 4.0],
-                        [6.0, 2.5],
-                        [4.0, 2.5],
-                        [4.0, 4.0],
-                        [0.0, 4.0],
-                    ]),
-                    0.4,
-                    45.0,
-                    Pk::Curvature,
-                )
-            }),
+            pin: Ok(pin_call!(pin_taper(
+                &pin_polygon(&[
+                    [0.0, 0.0],
+                    [4.0, 0.0],
+                    [4.0, 1.5],
+                    [6.0, 1.5],
+                    [6.0, 0.0],
+                    [10.0, 0.0],
+                    [10.0, 4.0],
+                    [6.0, 4.0],
+                    [6.0, 2.5],
+                    [4.0, 2.5],
+                    [4.0, 4.0],
+                    [0.0, 4.0],
+                ]),
+                0.4,
+                45.0,
+                Pk::Curvature,
+            ))),
         },
         Case {
             // A descending span (3 down to -1) is the same solid as an ascending one.
@@ -662,6 +761,7 @@ fn judge_pin(c: &Case, got: &Got) -> Vec<Finding> {
     out
 }
 
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn t_taper() {
     let cs = cases();
@@ -672,7 +772,9 @@ fn t_taper() {
                 s.spawn(move || {
                     let scx = judge_scx(c);
                     // the pin's body is a thread's own: run it on this thread
-                    let pin = c.pin.ok().map(|run| judge_pin(c, &run()));
+                    let pin = c.pin.as_ref().ok().map(|call| {
+                        judge_pin(c, &pins().answer(c.name, call.inputs(c.name), dec_got))
+                    });
                     (scx, pin)
                 })
             })
@@ -776,6 +878,7 @@ fn t_taper_refusals() {
 }
 
 /// The harness catches what it exists to catch.
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn t_taper_controls() {
     let w = volume(8.0);

@@ -15216,3 +15216,49 @@ one kind at one site (`imprint.rs`), in the ledger. Unported callers refuse exac
 
 Tests: `known_tracegap` added (ignored, with two KNOWN cases). Two expectations changed, as
 listed above. None removed.
+## QK13 as built (12-02)
+
+**What.** The pin's unit checks and the smaller outcome suites of `scx-difftest` no longer call the pin in the test build. Each check is one of three things: a truth asserted with no pin, a read of a QK10 record (the driver behind `cfg(scx_pin_recorder)` between the marker lines, registered in `examples/record.rs`), or a move to the recorder package. `cargo run -p scx-pin-record --example record` runs all thirteen recorders; the nine new ones are `bodies`, `gsolve`, `local`, `mass`, `p21`, `seam`, `sheet`, `slice7`, `ssi` and `taper`.
+
+| Suite | How | Record file (rows) |
+|---|---|---|
+| `t_btree` (3 tests) | the brute force on every input; no pin | none |
+| `t_gsolve::sol_object_for_parameter` | the counting truth on every input; no pin | none |
+| `t_gsolve` goal tests (8) | recorded `Res` of the pin's `GlobalSolver`, per test and seed pair | `gsolve_pin.txt` (1152) |
+| `t_local`, `t_taper`, `t_slice7` | recorded `Got` per case (`pin_got.rs`: `pin_call!` holds the call in the recorder and its text, which keys the row, in the tests) | `local_pin.txt` (6), `taper_pin.txt` (14), `slice7_pin.txt` (30) |
+| `t_sheet` | the pin's list of measures that miss the case's wants | `sheet_pin.txt` (19) |
+| `t_mass` | the pin's volume, area and centroid per body and accuracy | `mass_pin.txt` (15) |
+| `t_bodies` | the pin's sampled surface points and kinds per primitive; the box's corners are now the unit cube's eight (truth) | `bodies_pin.txt` (5) |
+| `t_seam` | the pin's seam angle and gap per case | `seam_pin.txt` (11) |
+| `t_ssi` | the pin's section fingerprint per pool case (keyed by the case's `Debug` hash) | `ssi_pin.txt` (1000) |
+| `t_p21` | the pin's grammar fingerprint per pool text, and per corpus file the hashes of its canonical form, instances, Part 42 reads and product, and its units, contexts and protocol | `p21_pin.txt` (62) |
+| `pin_geom_truths`, `pin_quadric`, `pin_project` | moved to `scx-pin-record/tests/`, verbatim, run when the pin moves | none |
+| `pin_record::tree` | scx-only JSON to value tree; the pin's writer plus scx's decoder is the oracle in `scx-pin-record/tests/tree.rs` (same tree on every distinct corpus record, and on edge numbers and nesting) | none |
+
+**Decisions (proposed rulings).**
+
+1. *The three pin-only unit checks move to the recorder package.* For: they have no scx side (the pin's answer against a closed form), so a truth with no pin would be the check with the pin's call deleted, and a record would store the answer under test; QK10 proposed this home. Against: they leave the gate. Adversarial check: they are cheap and run with `cargo test -p scx-pin-record` whenever the pin moves, which is when their verdict can change; CI can run that package in its own job without lengthening the difftest critical path.
+2. *Truth replaces the pin where it is closed.* `t_btree` held scx to the brute force only where scx and the pin disagreed; it now holds it on every input (the old check passed an input where both were wrong). `sol_object_for_parameter` likewise, against the counting truth.
+3. *Recorded rows are keyed by the call's text or the input's `Debug` hash, and the driver hash covers the whole file where the pin calls sit among the cases (`t_seam`, `t_sheet`, `t_slice7`).* For: nothing the pin is asked can change without the record failing. Against: any edit to those files asks for a re-record (seconds).
+4. *Recorded fingerprints are hashed where they are large.* `t_p21`'s corpus rows hold FNV hashes of the canonical forms and Part 42 and product text, not the text: the exact comparison is the same up to a collision, the file is 138 KB, not 1.2 MB, and a failure names the id and prints scx's side and the pin's hash.
+
+**Removed or changed on purpose** (no tolerance was raised):
+- `pin_defects::object_for_parameter` (a `PinDefect` entry: the pin reads object 0's kind for every object, so it counts the wrong parameters past a first object of another kind): the truth check it applied is now the test itself, on every input.
+- `t_btree`'s comparison with the pin's `SpatialIndex` (the three tests ran the pin on every input): replaced by the brute force on every input. The pin source `build.rs` writes for it (`pin_spatial`) is no longer included by any test; the build script is unchanged.
+- `t_bodies`'s check that scx's box corners are the pin's: replaced by the unit cube's eight corners (the pin's are the same points).
+- `pin_record::tree`'s use of the pin's writer: replaced by the direct map, with the pin as oracle. It does not apply the pin writer's byte-size and value-count budgets (corpus records are far inside them); a float past 1e12 and nesting past 48 are refused as before.
+- Nothing else: each recorded test judges the record as it judged the live answer.
+
+**Not done (Open; each is blocked on QK11 or QK12, which own the code that calls it).**
+- `pin_extent` is the pin's extents under scx's API for `facade` (`facade::x`/`s`), `t_pbox` and `t_extent`'s `diff!` sites; it goes with the facade.
+- Three checks in `pin_defects` call the pin from inside a `PinDefect` or `Better` check run by a `diff!` pool: `gu_best_fit_plane` and `ps_fit_moved` (`best_fit_plane_to_points`: the point, normal and centroid gap compared to the bit), `poly_check` (`solve_quadratic`: the quadratic to the bit) and the alias `PbQs` (`pb_point_queries`' pin result type). Each compares scx with the pin's answer on an input the `diff!` pool draws, which only the `diff!` record knows; with QK11's record they take the recorded pin `Out`, and the three calls and the alias go.
+- `t_ssi`'s `s` module stays unconditional: `t_ssi_coaxial` (QK12) calls `t_ssi::s::print`; its other pin functions (`answer`, `surface`, `plane`) are behind the cfg already. Once `t_ssi_coaxial` is converted, `s` is one more `cfg(scx_pin_recorder)`.
+- `t_open_corpus` (pin `validate_built`) and the examples `heal_count` and `open_count` link the pin and are in no brief of QK11 to QK13.
+- `t_p21` with `SCX_P21_CORPUS` set reads files the record does not have and fails naming the command; recording them needs the same variable.
+- `build.rs` and `Cargo.toml` are unchanged, as ruled: after QK11 and QK12 land the five solidcore dependencies and the `pin_*` sources the build script writes go.
+
+**Checks.** With the five solidcore dependencies removed from `scx-difftest/Cargo.toml` (not committed), `cargo check -p scx-difftest --tests` reports no error in `t_slice7`, `t_local`, `t_taper`, `t_sheet`, `t_mass`, `t_bodies`, `t_seam`, `t_p21`, `t_btree`, `t_gsolve`, `pin_record` or `pin_got`; the errors left in this brief's files are `pin_extent` (29 uses), `pin_defects` (the 3 calls and the alias) and `t_ssi`'s `s` (3), as listed. The suites above pass: 33 tests, all pass, 9.4 s (the 524 others skipped). `fmt`, `clippy --all-targets -D warnings` on `scx-difftest` and `scx-pin-record`, and `xtask lint` pass.
+
+**Proofs** (on `t_local`, record `local_pin.txt`): (1) changing `move-top-out`'s recorded volume from `40be78...` to `40bf00...` fails `t_local` ("pin move-top-out volume: truth 7800, pin 7936 ... (no pin_defects::local entry)"); (2) a line added inside the driver region of `t_local.rs` fails the test before any case runs ("the code that drives the pin changed since it was made ... driver 2924f64cefbb8208, now d4fa6523e74438c9"); (3) deleting the `move-top-in` row fails naming the case and `cargo run -p scx-pin-record --example record -- local`; (4) restored, both `t_local` tests pass.
+
+**Proposed 04 row.** QK13: the pin is out of `t_btree`, `t_gsolve::sol_object_for_parameter` (truth only), `t_gsolve`'s goal tests, `t_local`, `t_taper`, `t_sheet`, `t_mass`, `t_bodies`, `t_seam`, `t_ssi`, `t_p21` and `t_slice7` (read QK10-style records; ten new recorders, ten new `*_pin.txt` files), `pin_record::tree` (scx-only, the pin's writer is the oracle in `scx-pin-record`) and the three pin-only unit checks (`pin_geom_truths`, `pin_quadric`, `pin_project`, moved to `scx-pin-record/tests`). Tests changed: those suites read records or truth; tests moved: the three unit-check files (12 tests); removed on purpose: `pin_defects::object_for_parameter` (now the truth test) and the pin comparison in `t_btree` and `t_bodies`'s corner check (now truths). Open: `pin_extent`, three `pin_defects` calls and `t_ssi`'s `s` wait for QK11 and QK12; then the solidcore dependencies go.
