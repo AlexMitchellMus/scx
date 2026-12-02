@@ -7,7 +7,8 @@
 //! torus face is triangulated in its own `uv` with interior points, refined until every
 //! triangle is within the chord ([`crate::curved`]). Either way every triangle side on the
 //! boundary is a polyline segment, so two faces meeting at an edge use the same indices
-//! and a closed body gives a closed mesh by construction. NURBS faces are unsupported.
+//! and a closed body gives a closed mesh by construction. NURBS and procedural faces are
+//! meshed through their nets with a proved bound ([`crate::grid`]).
 
 use scx_brep::{Brep, Face, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
@@ -18,8 +19,9 @@ use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface, SurfaceKind};
 
 use crate::cdt::{CdtError, triangulate};
-use crate::curved::{Lines, Points, Rules, curved_face};
+use crate::curved::{Lines, Points, Rules, curved_face, gather, refine};
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
+use crate::grid::Grid;
 use crate::mesh::Mesh;
 use crate::spec::TessSpec;
 use crate::wire::wire;
@@ -52,7 +54,8 @@ pub fn tessellate(
 /// # Errors
 ///
 /// [`TessRefusal::NoFace`] for an id that is not a live face; [`TessUnsupported::FaceKind`]
-/// for a listed NURBS face; [`TessRefusal::FaceTooFine`] when a curved face would need more
+/// for a listed NURBS or procedural face with no bound (no net over it, an angle bound asked,
+/// or second partials that cannot be enclosed); [`TessRefusal::FaceTooFine`] when a curved face would need more
 /// points than a mesh indexes; [`TessDefect::Crossing`] when two of a face's polyline
 /// segments cross (two edges closer than their chords allow); [`TessDefect::Duplicate`]
 /// when two of a face's points coincide in `uv`; [`TessDefect::Refinement`] when a curved
@@ -78,6 +81,8 @@ pub fn tessellate_faces(
             jobs.push((face, Work::Plane(plane)));
         } else if let Some(rules) = Rules::of(surface, spec) {
             jobs.push((face, Work::Curved(rules)));
+        } else if let Some(grid) = Grid::of(face, spec) {
+            jobs.push((face, Work::Grid(grid)));
         } else {
             return Err(TessError::Unsupported(TessUnsupported::FaceKind {
                 face: id,
@@ -107,6 +112,13 @@ pub fn tessellate_faces(
                 };
                 curved_face(&mut mesh, &lines, face, &rules, &mut points, budget, stop)?;
             }
+            Work::Grid(grid) => {
+                let lines = Lines {
+                    line_of: &line_of,
+                    params: &params,
+                };
+                grid_face(&mut mesh, &lines, face, &grid, &mut points, budget, stop)?;
+            }
         }
     }
     Ok(mesh)
@@ -116,6 +128,36 @@ pub fn tessellate_faces(
 enum Work<'b> {
     Plane(&'b Plane),
     Curved(Rules),
+    Grid(Grid),
+}
+
+/// Triangulates the NURBS (or procedural) `face` onto `mesh` under `grid`.
+fn grid_face(
+    mesh: &mut Mesh,
+    lines: &Lines<'_>,
+    face: Face<'_>,
+    grid: &Grid,
+    s: &mut Points,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    let id = face.id();
+    let surface = face.surface();
+    let chord = gather(mesh, lines, face, s, &|a, b| grid.pole_steps(a, b))?;
+    grid.lattice(surface, s)
+        .map_err(|needed| TessError::Refused(TessRefusal::FaceTooFine { face: id, needed }))?;
+    refine(
+        mesh,
+        face,
+        s,
+        grid.scale,
+        chord,
+        &|c| grid.bound(surface, c),
+        grid.zone,
+        None,
+        budget,
+        stop,
+    )
 }
 
 /// Buffers reused from face to face.

@@ -17,6 +17,7 @@ mod curved;
 mod edge;
 mod error;
 mod face;
+mod grid;
 mod mesh;
 mod spec;
 mod wire;

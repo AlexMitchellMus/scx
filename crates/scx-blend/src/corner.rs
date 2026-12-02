@@ -53,22 +53,26 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Ellipse};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
-use scx_surface::{PcurveError, Plane, Sphere, Surface, pcurve_of};
+use scx_surface::{PcurveError, Plane, Sphere, Surface, SurfaceError, pcurve_of};
 
 use crate::mixed::MixedError;
+use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
@@ -306,13 +310,16 @@ pub fn classify(
     // a turn of two net rounds whose side rails leave at one point (row BL61): the pin's
     // two-fillet mitre, the nets' intersection ([`crate::turn::net_mitre`]); not where every
     // blended edge is a line, which BL60 puts on its planes first (`flat::corner_flats`)
+    // a turn of two cylinder rounds whose side rails leave apart (row BL64a): the pin's
+    // side-face turn ([`side_turn`])
     let lines = || all_lines(body, blended);
     let planar = |event: CornerEvent, sharp: usize| {
         blended.iter().all(|&e| plane_round(body, e))
             || (matches!(event, CornerEvent::Turn(_))
                 && sharp == 1
                 && (crate::turn::plane_turn(body, plan, corner)
-                    || (!lines() && crate::turn::closes(body, plan, corner))))
+                    || (!lines() && crate::turn::closes(body, plan, corner))
+                    || crate::turn::side_face_turn(body, plan, corner)))
     };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
@@ -1499,9 +1506,7 @@ fn plane_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     }
     let plane = |f: FaceId| {
         body.face(f).and_then(|x| match x.surface() {
-            Surface::Plane(p) => Some(Vec3::from(
-                p.normal(scx_num::vector2d::Point2::new(0.0, 0.0)),
-            )),
+            Surface::Plane(p) => Some(Vec3::from(p.normal(Point2::new(0.0, 0.0)))),
             _ => None,
         })
     };
@@ -1547,9 +1552,7 @@ fn closed_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     };
     let plane = |f: FaceId| {
         body.face(f).and_then(|x| match x.surface() {
-            Surface::Plane(p) => Some(Vec3::from(
-                p.normal(scx_num::vector2d::Point2::new(0.0, 0.0)),
-            )),
+            Surface::Plane(p) => Some(Vec3::from(p.normal(Point2::new(0.0, 0.0)))),
             _ => None,
         })
     };
@@ -2346,6 +2349,25 @@ fn trim_rail(
         return Err(bad);
     }
     let t = n.dot(q - l.origin()) / along;
+    trim_rail_at(body, surface, rail, k, t, res, edge)
+}
+
+/// Moves rail end `k` of line rail `rail` to spine parameter `t`, and rebuilds its
+/// pcurves there.
+#[allow(clippy::too_many_arguments)]
+fn trim_rail_at(
+    body: &Brep,
+    surface: &Surface,
+    rail: &mut FaceRail,
+    k: usize,
+    t: f64,
+    res: Resolution,
+    edge: EdgeId,
+) -> Result<Point3, CornerError> {
+    let bad = CornerError::Trim { edge };
+    if !rail.closed_form || !matches!(rail.curve, Curve::Line(_)) {
+        return Err(bad);
+    }
     let over = if k == 0 {
         Extent1d::new(t, rail.over.max())
     } else {
@@ -2443,6 +2465,7 @@ pub(crate) fn mitre(
     }
     let n = (ua - ub).normalized().ok_or(CornerError::Shape)?.as_vec();
     // trim the four rails; the two on the shared support must meet, and the other two
+    // (or, where they end apart beside a sharp edge, the side face's turn, row `BL64a`)
     let mut points: Vec<(FaceId, Point3)> = Vec::with_capacity(4);
     for x in [a, b] {
         let f = face_at(all, x)?;
@@ -2455,44 +2478,45 @@ pub(crate) fn mitre(
     let [(fa0, pa0), (fa1, pa1), (fb0, pb0), (fb1, pb1)] = points.as_slice() else {
         return Err(CornerError::Faces);
     };
-    let (shared, side) = if fa0 == fb0 || fa0 == fb1 {
+    // each face's side rail (the one off the shared support), by index
+    let (shared, side, [ia, ib]) = if fa0 == fb0 || fa0 == fb1 {
         let other = if fa0 == fb0 { *pb0 } else { *pb1 };
         let rest = if fa0 == fb0 { *pb1 } else { *pb0 };
-        ((*pa0, other), (*pa1, rest))
+        ((*pa0, other), (*pa1, rest), [1, usize::from(fa0 == fb0)])
     } else if fa1 == fb0 || fa1 == fb1 {
         let other = if fa1 == fb0 { *pb0 } else { *pb1 };
         let rest = if fa1 == fb0 { *pb1 } else { *pb0 };
-        ((*pa1, other), (*pa0, rest))
+        ((*pa1, other), (*pa0, rest), [0, usize::from(fa1 == fb0)])
     } else {
         return Err(CornerError::Faces);
     };
-    for (p, q) in [shared, side] {
-        let gap = (p - q).length();
-        if !(gap <= reach) {
-            return Err(CornerError::Apart { gap });
-        }
+    let gap = (shared.0 - shared.1).length();
+    if !(gap <= reach) {
+        return Err(CornerError::Apart { gap });
     }
     // the ellipse: centre m, semi-axis r / |u.n| along u's part in the plane, r across
-    let j = (ua - n * ua.dot(n))
-        .normalized()
-        .ok_or(CornerError::Shape)?
-        .as_vec();
-    let semi = r / ua.dot(n).abs();
-    let frame = Frame::new(m, n, j).ok_or(CornerError::Shape)?;
-    let ellipse = Ellipse::new(
-        frame,
-        Length::from_mm(semi),
-        Length::from_mm(r),
-        Sense::Forward,
-    )
-    .map_err(|_| CornerError::Shape)?;
-    let y = frame.y().as_vec();
-    let param = |p: Point3| {
-        let w = p - m;
-        fmath::atan2(w.dot(y) / r, w.dot(j) / semi)
-    };
-    let over = short_arc(param(shared.0), param(side.0)).ok_or(CornerError::Shape)?;
-    let curve = Curve::Ellipse(ellipse);
+    let ellipse = plane_cut(m, n, ua, r)?;
+    let side_gap = (side.0 - side.1).length();
+    if !(side_gap <= reach) {
+        return side_turn(
+            body,
+            all,
+            v,
+            [a, b],
+            [ia, ib],
+            [(ca, ua), (cb, ub)],
+            &ellipse,
+            shared.0,
+            side,
+            side_gap,
+            reach,
+            res,
+            budget,
+            stop,
+        );
+    }
+    let over = ellipse.arc(shared.0, side.0)?;
+    let curve = Curve::Ellipse(ellipse.curve);
     for x in [a, b] {
         let f = face_at(all, x)?;
         let rib = rib_on(f, &curve, over, res)?;
@@ -2505,6 +2529,262 @@ pub(crate) fn mitre(
         }
     }
     Ok(())
+}
+
+/// The section of a cylinder of radius `r` and axis direction `u` (unit) by the plane
+/// through `m` (on the axis) normal to `n`: the ellipse centred at `m`, semi-axis
+/// `r / |u.n|` along `u`'s part in the plane and `r` across.
+struct PlaneCut {
+    curve: Ellipse,
+    centre: Point3,
+    j: Vec3,
+    y: Vec3,
+    semi: f64,
+    r: f64,
+}
+
+fn plane_cut(m: Point3, n: Vec3, u: Vec3, r: f64) -> Result<PlaneCut, CornerError> {
+    let j = (u - n * u.dot(n))
+        .normalized()
+        .ok_or(CornerError::Shape)?
+        .as_vec();
+    let semi = r / u.dot(n).abs();
+    let frame = Frame::new(m, n, j).ok_or(CornerError::Shape)?;
+    let curve = Ellipse::new(
+        frame,
+        Length::from_mm(semi),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .map_err(|_| CornerError::Shape)?;
+    Ok(PlaneCut {
+        curve,
+        centre: m,
+        j,
+        y: frame.y().as_vec(),
+        semi,
+        r,
+    })
+}
+
+impl PlaneCut {
+    /// The angle of `p` on the ellipse.
+    fn param(&self, p: Point3) -> f64 {
+        let w = p - self.centre;
+        fmath::atan2(w.dot(self.y) / self.r, w.dot(self.j) / self.semi)
+    }
+
+    /// The short arc from `p` to `q`.
+    fn arc(&self, p: Point3, q: Point3) -> Result<Extent1d, CornerError> {
+        short_arc(self.param(p), self.param(q)).ok_or(CornerError::Shape)
+    }
+}
+
+/// A turn of two plane rounds (cylinders) whose side rails reach the sharp edge between
+/// their side faces apart (row `BL64a`; the pin's `FilletXSideFace` corner edge,
+/// `blend/fillet_corner/p2.rs` and `topology/end_smooth.rs`, its cut
+/// `fillet_geom::calc_fillet_int_side_face`). The rounds meet in the mitre ellipse from
+/// their shared support's crossing to the first side rail's end along it, the shallower
+/// round's; the deeper round runs on past that point and is cut by the shallower one's side
+/// face, from it to where the deeper round's own side rail meets that face. The shallower
+/// round ends on the mitre alone; the deeper one on the mitre and the cut
+/// ([`FaceEnd::SideCut`]), and the shallower one's side face takes the cut in the gap
+/// between its rail's end and the sharp edge's new end.
+///
+/// A plane side face cuts the cylinder in an exact ellipse, certified as the mitre is; a
+/// cylinder side face's cut is the pin's march of the two surfaces
+/// ([`crate::rib_march`]), sampled and owed its certificate ([`Owed::SideFaceTurn`]).
+///
+/// # Errors
+///
+/// [`CornerError::Apart`] (`gap`, the side rails' ends at the mitre plane) where the side
+/// face is neither a plane nor a cylinder, the deeper rail misses it, the cut's ends miss
+/// the cut or the march finds no cut; [`CornerError::Shape`], [`CornerError::Trim`],
+/// [`CornerError::Pcurve`], [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+#[allow(clippy::too_many_arguments)]
+fn side_turn(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    [a, b]: [At; 2],
+    [ia, ib]: [usize; 2],
+    axes: [(scx_surface::Cylinder, Vec3); 2],
+    ellipse: &PlaneCut,
+    crossing: Point3,
+    (sa, sb): (Point3, Point3),
+    gap: f64,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let apart = CornerError::Apart { gap };
+    // the shallower round: its side end comes first along the mitre from the crossing
+    let c0 = ellipse.param(crossing);
+    let along = |p: Point3| short_arc(c0, ellipse.param(p)).map_or(f64::INFINITY, |x| x.length());
+    let [ax, bx] = axes;
+    let (deep, shallow, i_deep, i_shallow, adjust, (cyl, u)) = if along(sb) <= along(sa) {
+        (a, b, ia, ib, sb, ax)
+    } else {
+        (b, a, ib, ia, sa, bx)
+    };
+    let face_s = face_at(all, shallow)?
+        .rails
+        .get(i_shallow)
+        .map(|r| r.face)
+        .ok_or(CornerError::Faces)?;
+    let side = body
+        .face(face_s)
+        .ok_or(CornerError::Faces)?
+        .surface()
+        .clone();
+    // the deeper round's side rail runs on to the shallower one's side face
+    let f = face_at(all, deep)?;
+    let (surface, edge) = (f.surface.clone(), f.edge);
+    let rail = f.rails.get_mut(i_deep).ok_or(CornerError::Faces)?;
+    let t = rail_meets(rail, deep.2, &side).ok_or(apart)?;
+    let low = trim_rail_at(body, &surface, rail, deep.2, t, res, edge)?;
+    let (cut_curve, cut_over, on_blend, on_face, sampled) = match &side {
+        Surface::Plane(p) => {
+            let (q, ns) = (p.frame().origin(), p.frame().z().as_vec());
+            let along_axis = u.dot(ns);
+            if !(along_axis.abs() > 1e-12) {
+                return Err(apart);
+            }
+            let o = cyl.frame().origin();
+            let centre = o + u * (ns.dot(q - o) / along_axis);
+            let cut = plane_cut(centre, ns, u, cyl.radius().mm())?;
+            for p in [adjust, low] {
+                let on = (cut.curve.point(cut.param(p)) - p).length();
+                if !(on <= reach) {
+                    return Err(CornerError::Apart { gap: on });
+                }
+            }
+            let over = cut.arc(adjust, low)?;
+            let curve = Curve::Ellipse(cut.curve);
+            let on_blend = pcurve_of(&curve, &surface, over, res).map_err(CornerError::Pcurve)?;
+            let on_face = pcurve_of(&curve, &side, over, res).map_err(CornerError::Pcurve)?;
+            (curve, over, on_blend, on_face, None)
+        }
+        Surface::Cylinder(_) => {
+            let m = side_march(&surface, &side, [adjust, low], reach, res, budget, stop)?
+                .ok_or(apart)?;
+            let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
+            let [on_blend, on_face] = m.on;
+            let rec = Recorded {
+                acc,
+                basis: Basis::Sampled {
+                    owed: Owed::SideFaceTurn,
+                },
+            };
+            (m.curve, m.over, on_blend, on_face, Some(Arc::new(rec)))
+        }
+        _ => return Err(apart),
+    };
+    let mitre_over = ellipse.arc(crossing, adjust)?;
+    let mitre = Curve::Ellipse(ellipse.curve);
+    let f = face_at(all, shallow)?;
+    let rib = rib_on(f, &mitre, mitre_over, res)?;
+    if let Some(end) = f.ends.get_mut(shallow.2) {
+        *end = FaceEnd::Rounded {
+            vertex: v,
+            slot: 0,
+            rib,
+        };
+    }
+    let f = face_at(all, deep)?;
+    let shared = rib_on(f, &mitre, mitre_over, res)?;
+    let cut = Rib {
+        curve: cut_curve,
+        over: cut_over,
+        on_blend,
+        on_face: Some(on_face),
+        sampled,
+    };
+    // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
+    let cut_first = i_deep == 0;
+    if let Some(end) = f.ends.get_mut(deep.2) {
+        *end = FaceEnd::SideCut {
+            vertex: v,
+            slot: 0,
+            face: face_s,
+            ribs: Box::new([shared, cut]),
+            cut_first,
+        };
+    }
+    Ok(())
+}
+
+/// The spine parameter where line rail `rail` meets `side` (a plane or a cylinder), nearest
+/// its end `k`.
+fn rail_meets(rail: &FaceRail, k: usize, side: &Surface) -> Option<f64> {
+    let Curve::Line(l) = &rail.curve else {
+        return None;
+    };
+    let (lo, d) = (l.origin(), l.direction());
+    let end = if k == 0 {
+        rail.over.min()
+    } else {
+        rail.over.max()
+    };
+    match side {
+        Surface::Plane(p) => {
+            let n = p.frame().z().as_vec();
+            let along = n.dot(d);
+            (along.abs() > 1e-12).then(|| n.dot(p.frame().origin() - lo) / along)
+        }
+        Surface::Cylinder(c) => {
+            let z = c.frame().z().as_vec();
+            let w = lo - c.frame().origin();
+            let (w, d) = (w - z * z.dot(w), d - z * z.dot(d));
+            let r = c.radius().mm();
+            let (qa, qb, qc) = (d.dot(d), 2.0 * w.dot(d), w.dot(w) - r * r);
+            let disc = qb * qb - 4.0 * qa * qc;
+            if !(qa > 1e-24) || !(disc >= 0.0) {
+                return None;
+            }
+            let root = disc.sqrt();
+            let [t0, t1] = [(-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)];
+            Some(if (t0 - end).abs() <= (t1 - end).abs() {
+                t0
+            } else {
+                t1
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The pin's march of the deeper round `blend` and the side face `side` from `ends[0]` to
+/// `ends[1]` ([`crate::rib_march::between`]); `None` where it finds no cut.
+fn side_march(
+    blend: &Surface,
+    side: &Surface,
+    ends: [Point3; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<crate::rib_march::Marched>, CornerError> {
+    let origin = Point2::new(0.0, 0.0);
+    let mut at = ends.map(|p| (p, [origin; 2]));
+    for (q, uv) in &mut at {
+        for (slot, s) in uv.iter_mut().zip([blend, side]) {
+            *slot = match s.invert(*q, None, None, budget, stop) {
+                Ok(i) => i.into_foot().at,
+                Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(CornerError::Stopped),
+                Err(_) => return Ok(None),
+            };
+        }
+    }
+    let tol = res.approx().mm();
+    match crate::rib_march::between(blend, side, [None, None], at, tol, reach, budget, stop) {
+        Ok(m) => Ok(Some(m)),
+        Err(Miss::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(Miss::Stopped) => Err(CornerError::Stopped),
+        Err(Miss::Declined) => Ok(None),
+    }
 }
 
 /// The plane of a chord's or a chamfer's face, as a point on it and its unit normal.

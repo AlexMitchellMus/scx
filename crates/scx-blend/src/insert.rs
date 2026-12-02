@@ -1698,7 +1698,8 @@ fn refuse_ends(
                 | FaceEnd::Rounded { .. }
                 | FaceEnd::Seam { .. }
                 | FaceEnd::Capped { .. }
-                | FaceEnd::Mitred { .. } => {}
+                | FaceEnd::Mitred { .. }
+                | FaceEnd::SideCut { .. } => {}
             }
         }
     }
@@ -1905,6 +1906,30 @@ impl Insert<'_> {
                             mitred.push((c, r, k, chain));
                             first.ok_or(InsertError::Rib { vertex: *vertex })?
                         }
+                        // a side face's turn (row BL64a): the mitre shared with the shallower
+                        // round, then the cut the side face takes in its gap
+                        FaceEnd::SideCut {
+                            vertex,
+                            slot,
+                            face,
+                            ribs: two,
+                            cut_first,
+                        } => {
+                            let [mitre, cut] = &**two;
+                            let shared = self.shared(*vertex, Some(*slot), mitre)?;
+                            let id = self.rib(*vertex, cut.curve(), cut.over())?;
+                            self.sampled(id, cut);
+                            let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
+                            cuts.push((*face, id, on_face.clone(), cut.over()));
+                            let chain = if *cut_first {
+                                vec![id, shared]
+                            } else {
+                                vec![shared, id]
+                            };
+                            let first = chain.first().copied();
+                            mitred.push((c, r, k, chain));
+                            first.ok_or(InsertError::Rib { vertex: *vertex })?
+                        }
                         FaceEnd::Mitred { vertex, ribs } => {
                             let mut chain = Vec::with_capacity(ribs.len());
                             for (s, rib) in ribs {
@@ -2040,7 +2065,9 @@ impl Insert<'_> {
                 touched.extend(f.rails().iter().map(FaceRail::face));
                 for end in f.ends() {
                     match end {
-                        FaceEnd::Cut { face, .. } => touched.push(*face),
+                        FaceEnd::Cut { face, .. } | FaceEnd::SideCut { face, .. } => {
+                            touched.push(*face);
+                        }
                         FaceEnd::Cuts { cuts: two, .. } => touched.extend(two.iter().map(|c| c.0)),
                         _ => {}
                     }
@@ -3850,6 +3877,18 @@ impl Insert<'_> {
             let walked: Option<Vec<&Rib>> = match f.ends().get(k) {
                 Some(FaceEnd::Mitred { ribs, .. }) => Some(ribs.iter().map(|r| &r.1).collect()),
                 Some(FaceEnd::Cuts { cuts: two, .. }) => Some(two.iter().map(|c| &c.1).collect()),
+                Some(FaceEnd::SideCut {
+                    ribs: two,
+                    cut_first,
+                    ..
+                }) => {
+                    let [mitre, cut] = &**two;
+                    Some(if *cut_first {
+                        vec![cut, mitre]
+                    } else {
+                        vec![mitre, cut]
+                    })
+                }
                 _ => None,
             };
             match (f.ends().get(k), walked) {
