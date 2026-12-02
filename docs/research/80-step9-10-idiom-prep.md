@@ -15978,3 +15978,94 @@ retries an Off chain with `trace_past` and run 29's end at vertex 22 becomes `ru
 cut by F = 12; port Sampled (`Owed::CreaseTrim`, pin source `trim_at_creases.rs`
 `trim_sheet_into`). (b) round-slot#25: `trace_past`'s stall on edge 23 at a step of 7e-12.
 (c) 12342 r5: a typed "the largest radius that fits" refusal through refit/TooLarge.
+
+## BL63b as built (12-02)
+
+**Landed: the seam-crossing leave at a knife edge, and the plan across seams in the insert
+where the first plan leaves a crossing unsettled. One row moves: 851 top-front-and-arc builds
+at the pin's mass.**
+
+- *What stopped the 851 seam rows.* BL64 found them stopped at plan time on
+  `Overflow::Unsettled(NoCrossing)`. The rail on the arc's cylinder (radius 21 about
+  (62.17, -21)) starts on the ruling x = 62.17, y = 0, where the cylinder meets the front plane
+  y = 0. The probe of the edge's reading at its middle (`chain::read`) shows the two faces'
+  normals equal (+y) and both faces running into -x from the edge: a cusp (a knife edge), not a
+  smooth seam. The front plane's form has a double root along the rail there (both sides of the
+  bracket read `false`), so the analytic leave finds no sign change. `leave`'s fence read
+  (`leave/fence.rs`, row `BL16u`) shows that crossing, the cylinder support's ruling fence
+  (the plane through the axis and the ruling), but it was tried only where `sides` reads the
+  edge `Smooth`; a cusp reads `Ok` (second-order sides) and was passed over.
+- *The leave.* `chain::tangent` says whether an edge's faces meet tangentially at its middle,
+  running on (smooth) or folding back (a cusp, `decide_sides`' gap) or osculating. The seams
+  fence read in `leave` takes any tangent edge, not only a smooth one. The fence is exact (it
+  meets the support in the ruling only, the opposite ruling a diameter away being off the
+  edge's span), and the crossing it gives is checked on the edge's span by step 4 as before; it
+  is read only where nothing else crossed, under `seams`, so no other crossing changes.
+- *The insert.* `insert::across_seams`: where `plan` leaves any run `Unsettled`, the insert
+  plans again with `plan_across_seams` and takes that plan where it settles every crossing and
+  has no neighbour trace or second roll-on (`!on_neighbours()`, the runs the insert does not
+  splice). Otherwise, or on any other error, the first plan stands; a spent budget or a stop is
+  answered. Only plans that leave a crossing unsettled pay the second plan; every other row runs
+  as before. The retry of `Off` chains with `trace_past` was not landed: it settles no row
+  (18823 still stops at vertex 22, below), and it would add a trace to every Off chain.
+- *Not a new Sampled kind.* The leave is certified as before; the row's sampled part is the
+  existing `RibTangentEnd` of its turn. No Owed kind added, so no ledger change.
+
+Test: `tests/knife_edge.rs`
+`a_rail_reaching_a_knife_edge_crosses_it_at_its_ruling` (a block 42 x 21 x 10 with a concave
+quarter cylinder of radius 21 about (42, -21) meeting the front y = 0 in a knife edge; the top
+arc rounded r = 1 and 2). `plan` leaves the run unsettled; `plan_across_seams` settles it with
+no neighbour run and its cylinder rail's leave at the closed-form point (42, 0, 10 - r) within
+the leave's bound; the blend is a checked solid, the same bytes twice. It fails without the
+change (the across plan stays unsettled). With the top's front edge asked too, the turn at the
+knife's top vertex refuses `Rib` (Open).
+
+**Rows.** `851-fillet-top-front-and-arc#3` from `setback NotPlanar` to `built sampled
+owed=RibTangentEnd`, V = 9531.310192 against the pin's 9531.310189 (no truth). The other two
+seam rows now plan with no overflow but stop at their corners:
+`851-fillet-arc-and-upright` at vertex 1, `ViaSetback { Turn(Mitre), NotPlanar }`, and
+`851-fillet-three-edges-at-knife-edge-arc-corner` at vertex 2, `ViaSetback { Ball, NotPlanar }`
+(the ball patch BL64 named). Both stay `setback NotPlanar`, no worse. No other count line moves
+(the count file was edited by hand on the one line; an unfiltered bless also rewrites 3779
+all-spline-spans to `owed=RibTangentEnd` and 851 arc-then-top-front's debug text, which main's
+binary gives too, so those were left).
+
+**Open.**
+- 851 arc-and-upright: the mitre turn at vertex 1 between the arc's round (cylinder support)
+  and the upright's round, refused `NotPlanar` by the classifier.
+- 851 three-edges: the ball corner at vertex 2 on the cylinder support (BL64's ball patch).
+- 18823 (15 rows): `plan_across_seams` still gives `Off { edge 35, face 16 }`; with a
+  `trace_past` retry the runs trace and vertex 22 stops `Unsupported BL10`, because run 29's
+  rail 0 runs 9 -> 8 -> 9 across two smooth seams of the round and `runout::end_face` needs the
+  rail on the edge's own face. That is the pin's seam-crossing splice (`trim_at_creases.rs`
+  `trim_sheet_into` cutting the sheet traced with its faces continued), still to port as
+  `Owed::CreaseTrim`.
+- round-slot#25: `trace_past` stalls on edge 23 (step 7e-12); `plan_across_seams` refuses
+  `RollOn { 23, 15, 7 }`.
+- 12342 r5: truth refuses, the pin builds a wrong body, scx refuses `Interacts`; left.
+
+**Decisions.** (1) Take a cusp's crossing across the ruling's fence. For: the fence is the
+exact transversal through the ruling, the crossing is certified as any form crossing is, and a
+cusp has the same double root as the smooth seam `BL16u` reads; truth-tested on a closed form
+and at the pin's mass on 851. Against: a rail crossing a cusp leaves onto a face folding back
+on its own, which the rows reach only at the spine's end, as here; elsewhere the overflow
+routes would meet a new kind of leave. Adversarial check: the full difftest moves only the one
+line. (2) The insert's second plan only on Unsettled. For: no row that settles pays. Against:
+an unsettled plan pays a whole second plan even where it then stays unsettled (the rows that
+refuse anyway).
+
+**Counts.** `instructions:u`, main (c668dabd merged) then branch, two runs each, equal to
+within 0.0001%: 851 top-front-and-arc 0.883e9 (refusing) to 2.861e9 (built; the second plan
+and the blend it now runs); 851 arc-and-upright 0.840e9 to 1.463e9 (+74%, still refusing: it
+pays the second plan, the Against of (2)); 3779 all-spline-spans 21.338e9 both;
+851 arc-then-top-front 0.553e9 both; 1008 tray-floor 0.522e9 both. Rows whose plan settles
+run no new work. Fillets count: one line, setback to built.
+
+**Checks.** fmt clean; clippy `-p scx-blend --all-targets -D warnings` clean; full unfiltered
+nextest scx-blend 333 passed (with the new test), 1 skipped; `xtask lint` passed; full
+scx-difftest after the final merge of main: 574 passed, 1 skipped. scx-blend only.
+
+**Sources.** scx: `leave.rs` (`leave`'s seams fence), `leave/fence.rs` (`ruling_fence`),
+`chain.rs` (`decide_sides`, `tangent`), `plan.rs` (`plan_across_seams`), `insert.rs`
+(`blend_once`, `across_seams`). Pin: `fillet_executive/session/trim_at_creases.rs`
+(`trim_sheet_into`, for the Open).
