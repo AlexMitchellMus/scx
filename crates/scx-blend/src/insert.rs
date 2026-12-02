@@ -1719,10 +1719,27 @@ fn once_routed(
     // corners after every chain's rails (04, BL8c Q3): each solved from all its rounds
     let tol = tolerance.mm();
     let mut bound = 0.0_f64;
-    for c in plan.chains() {
+    for (c, faces) in plan.chains().iter().zip(&all) {
         if let Some(trace) = c.trace() {
             for run in trace.runs() {
-                bound = bound.max(run.bound());
+                // over the rails as built (row TB16): a run-out's rail trimmed short of its
+                // trace leaves out the spans past its end
+                let mut over: Option<[[f64; 2]; 2]> = None;
+                for f in faces.iter().filter(|f| f.edge() == run.edge()) {
+                    let [a, b] = f
+                        .rails()
+                        .each_ref()
+                        .map(|r| [r.over().min(), r.over().max()]);
+                    over = Some(match over {
+                        None => [a, b],
+                        Some([x, y]) => [
+                            [x[0].min(a[0]), x[1].max(a[1])],
+                            [y[0].min(b[0]), y[1].max(b[1])],
+                        ],
+                    });
+                }
+                let used = over.map_or_else(|| run.bound(), |o| run.bound_over(o));
+                bound = bound.max(used);
             }
         }
     }
@@ -2145,6 +2162,17 @@ fn spoke_piece(s: &crate::Spoke) -> usize {
 /// the cut beyond the end face's edge and its pcurve on that face's surface.
 type SpokeEnd = (VertexId, FaceId, crate::Spoke, EdgeId, Curve2);
 
+/// A side edge continued past its corner to a rail's end ([`Insert::extend_past`], row
+/// `TB16`): the new edge from the kept `vertex`, its pcurves on the rail's support and on
+/// the end face across.
+struct Extension {
+    edge: EdgeId,
+    vertex: VertexId,
+    over: Extent1d,
+    support: (FaceId, Curve2),
+    across: (FaceId, Curve2),
+}
+
 /// A vertex made at an old vertex's corner, and the supports of the rails that end at it.
 struct NewVertex {
     at: VertexId,
@@ -2392,7 +2420,9 @@ impl Insert<'_> {
             }
             ribs.push(chain_ribs);
         }
-        // the other edges at the corners, back to the rails' ends, once each
+        // the other edges at the corners, back to the rails' ends, once each; a bounded side
+        // edge a rail ran past is continued to it instead (row TB16)
+        let mut extended: Vec<Extension> = Vec::new();
         let is_capped = |v: VertexId| capped.iter().any(|c: &(VertexId, _, _, _)| c.0 == v);
         for &v in &corners {
             if is_capped(v) {
@@ -2413,7 +2443,12 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                self.reend(x, v, v, budget)?;
+                match self.reend(x, v, v, budget) {
+                    Err(e @ InsertError::Trim { .. }) => {
+                        extended.push(self.extend_past(x, v, budget)?.ok_or(e)?);
+                    }
+                    done => done?,
+                }
             }
         }
         for (x, w, v) in self.rolls.reends() {
@@ -2438,6 +2473,24 @@ impl Insert<'_> {
         // vertex and fill one gap together
         let mut paired: Vec<(FaceId, Vec<OnFace>)> = Vec::new();
         for (face, id, on_face, over) in cuts {
+            // a cut beside a continued side edge closes its face's gap with it (row TB16)
+            let rib_ends = self.draft.edge(id).map(scx_brep::Edge::ends);
+            let meets = |x: &&Extension| {
+                let ends = self.draft.edge(x.edge).map(scx_brep::Edge::ends);
+                matches!((rib_ends, ends), (Some(r), Some(e)) if e.iter().any(|v| r.contains(v)))
+            };
+            let with: Vec<OnFace> = extended
+                .iter()
+                .filter(|x| x.across.0 == face)
+                .filter(meets)
+                .map(|x| (x.edge, x.across.1.clone(), x.over))
+                .collect();
+            if !with.is_empty() {
+                let mut pieces = vec![(id, on_face, over)];
+                pieces.extend(with);
+                self.close_gap_with(face, &pieces)?;
+                continue;
+            }
             if let Err(e) = self.close_gap(face, id, on_face.clone(), over) {
                 if !matches!(e, InsertError::Loop { .. }) {
                     return Err(e);
@@ -2450,6 +2503,10 @@ impl Insert<'_> {
         }
         for (face, pieces) in paired {
             self.close_gap_with(face, &pieces)?;
+        }
+        // and on the rail's support, between the side edge's end and the rail's
+        for x in &extended {
+            self.close_gap_with(x.support.0, &[(x.edge, x.support.1.clone(), x.over)])?;
         }
         // each cap on its rib and spokes, the spokes put in their faces' gaps
         let mut cap_edges = Vec::new();
@@ -2567,6 +2624,7 @@ impl Insert<'_> {
         }
         touched.extend(cap_faces);
         touched.extend(spoke_faces);
+        touched.extend(extended.iter().flat_map(|x| [x.support.0, x.across.0]));
         touched.sort_unstable();
         touched.dedup();
         let mut new_edges: Vec<EdgeId> = rails
@@ -2582,6 +2640,7 @@ impl Insert<'_> {
         new_edges.extend(spoke_edges);
         new_edges.extend(contact_edges);
         new_edges.extend(fill_edges);
+        new_edges.extend(extended.iter().map(|x| x.edge));
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
         self.rings(&corners, &mut touched, &mut new_edges, budget)?;
         touched.retain(|f| !self.gone.contains(f));
@@ -2592,7 +2651,8 @@ impl Insert<'_> {
             self.draft.remove_edge(f.edge());
         }
         for v in corners {
-            if !is_capped(v) {
+            // a continued side edge keeps its corner, between it and its continuation
+            if !is_capped(v) && !extended.iter().any(|x| x.vertex == v) {
                 self.draft.remove_vertex(v);
             }
         }
@@ -3973,6 +4033,150 @@ impl Insert<'_> {
             });
         }
         Ok(())
+    }
+
+    /// The side edge `x` at corner `v` continued past `v` to the rail's end beyond it (row
+    /// `TB16`; the pin's `OnExtendEdge`, `fillet_corner/topology/nx1_end.rs`, its curve the
+    /// intersection of the side face and the extended end face,
+    /// `fillet_geom/p5.rs` `calc_edge_on_extended_edge_with_surfaces`). Where a rail ran past
+    /// a bounded (NURBS) side edge's end at `v` onto the end face's surface beyond it
+    /// (`runout::crossing`), `x` keeps ending at `v` and a new edge from `v` to the rail's
+    /// vertex runs where the support and the end face's surface meet, marched as a rib is
+    /// and Sampled with the rib's owed proof ([`Owed::RibTrace`]). `None` (nothing done)
+    /// where no new vertex at `v` lies off `x`'s end on one of its faces, or the march
+    /// finds no edge.
+    fn extend_past(
+        &mut self,
+        x: EdgeId,
+        v: VertexId,
+        budget: &mut Budget,
+    ) -> Result<Option<Extension>, InsertError> {
+        let Some(edge) = self.draft.edge(x) else {
+            return Ok(None);
+        };
+        let geom = edge.geometry().clone();
+        let EdgeShape::Curve { curve, interval } = &geom.shape else {
+            return Ok(None);
+        };
+        if !matches!(curve, Curve::Nurbs(_)) {
+            return Ok(None);
+        }
+        let end = match geom.ends {
+            [a, b] if a == v && b != v => interval.min(),
+            [a, b] if b == v && a != v => interval.max(),
+            _ => return Ok(None),
+        };
+        let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        on.sort_unstable();
+        on.dedup();
+        let [fa, fb] = on[..] else {
+            return Ok(None);
+        };
+        let Some(at) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
+            return Ok(None);
+        };
+        // the rail's vertex: on one face of `x` only (its support), its foot on `x` the
+        // vertex end, off the curve past the reach
+        let mut found = None;
+        for n in self.verts.iter().filter(|n| n.at == v) {
+            let support = match (n.faces.contains(&fa), n.faces.contains(&fb)) {
+                (true, false) => fa,
+                (false, true) => fb,
+                _ => continue,
+            };
+            let foot = match curve.invert_within(n.point, Some(interval), budget, self.stop) {
+                Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f,
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => continue,
+            };
+            if foot.at != end || foot.distance <= self.reach {
+                continue;
+            }
+            if found.is_some() {
+                return Ok(None);
+            }
+            let across = if support == fa { fb } else { fa };
+            found = Some((n.id, n.point, support, across));
+        }
+        let Some((id, to, support, across)) = found else {
+            return Ok(None);
+        };
+        let surface = |f: FaceId| self.draft.face(f).map(|x| x.record().surface.clone());
+        let (Some(ss), Some(fs)) = (surface(support), surface(across)) else {
+            return Ok(None);
+        };
+        let bounded = |s: &Surface| match s {
+            Surface::Nurbs(n) => Some(n.domain()),
+            _ => None,
+        };
+        let dom = [bounded(&ss), bounded(&fs)];
+        let mut ends = [(at, [Point2::new(0.0, 0.0); 2]); 2];
+        for (e, q) in ends.iter_mut().zip([at, to]) {
+            e.0 = q;
+            for (k, s) in [&ss, &fs].into_iter().enumerate() {
+                let foot = match s.invert(
+                    q,
+                    None,
+                    dom.get(k).copied().flatten().as_ref(),
+                    budget,
+                    self.stop,
+                ) {
+                    Ok(i) => i.into_foot(),
+                    Err(scx_surface::SurfaceError::Exhausted(x)) => {
+                        return Err(InsertError::Exhausted(x));
+                    }
+                    Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(None),
+                };
+                if let Some(slot) = e.1.get_mut(k) {
+                    *slot = foot.at;
+                }
+            }
+        }
+        let tol = self.res.approx().mm();
+        let m = match crate::rib_march::between(
+            &ss,
+            &fs,
+            dom,
+            ends,
+            tol,
+            self.reach.max(tol),
+            budget,
+            self.stop,
+        ) {
+            Ok(m) => m,
+            Err(crate::rib_march::Miss::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(crate::rib_march::Miss::Stopped) => return Err(InsertError::Stopped),
+            Err(crate::rib_march::Miss::Declined) => return Ok(None),
+        };
+        let ext = self.draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: m.curve,
+                interval: m.over,
+            },
+            [v, id],
+        ))?;
+        self.draft.derive(ext, Origin::Edge(x))?;
+        if let (Some(acc), Some(g)) = (
+            Accuracy::new(Length::from_mm(m.gap.max(f64::EPSILON))),
+            self.draft.edge_mut(ext),
+        ) {
+            g.accuracy = Some(Arc::new(Recorded {
+                acc,
+                basis: Basis::Sampled {
+                    owed: Owed::RibTrace,
+                },
+            }));
+        }
+        let [on_support, on_across] = m.on;
+        Ok(Some(Extension {
+            edge: ext,
+            vertex: v,
+            over: m.over,
+            support: (support, on_support),
+            across: (across, on_across),
+        }))
     }
 
     /// Orders `face`'s loops once the seams are re-ended, where `pieces` (the rails split
