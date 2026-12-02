@@ -107,10 +107,12 @@ mod extend;
 mod fit_pcurve;
 pub mod frames;
 mod gap;
+mod geodesic_offset;
 mod health;
 mod hull;
 mod intersect;
 mod invert;
+mod iso;
 mod meet;
 mod nurbs_hits;
 mod nurbs_invert;
@@ -127,6 +129,7 @@ mod recognize;
 mod revolution;
 mod sphere;
 mod surface;
+mod tangent_field;
 mod to_nurbs;
 mod torus;
 mod trough;
@@ -155,10 +158,14 @@ pub use gap::{
     Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
     point_curve_gap, seam_angle, vertex_curve_gap,
 };
+pub use geodesic_offset::{
+    GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,
+};
 pub use health::{Flaw, Health, nurbs_health, procedural_health};
 pub use hull::{Hull, Hulls};
 pub use intersect::{Contact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve};
 pub use invert::{Closest, Foot, Inversion};
+pub use iso::IsoCurve;
 pub use meet::{Meet, MeetError, points_meet};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
@@ -178,6 +185,7 @@ pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recog
 pub use revolution::{Profile, Turned};
 pub use sphere::Sphere;
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets};
+pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use volume_map::{
