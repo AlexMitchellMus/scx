@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! scx-algo against the pin, timed: `cargo bench -p scx-bench --bench algo`. The cases are
+//! scx-algo against the pin, timed: `cargo bench --manifest-path crates/scx-bench/Cargo.toml --bench algo`. The cases are
 //! `scx_bench::algo`'s; each is a group `algo/<case>` (`algo/<case>/edge` for its edge inputs)
 //! holding the functions `scx` and `pin`.
 

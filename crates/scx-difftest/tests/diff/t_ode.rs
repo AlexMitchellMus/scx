@@ -17,8 +17,8 @@
 //! The `truth_*` tests hold scx alone to closed-form integrals, to the accuracy's
 //! promise, and the weights to their exact rational values.
 
-use crate::diff;
 use crate::odes::{Cfg, FUNCS, OCLASSES, OClass, QUADRATURES, Rec};
+use crate::{diff, holds};
 use scx_num::math::EFF_ZERO_SQ;
 
 /// Calls swept per configuration.
@@ -217,24 +217,35 @@ fn cfgs<const N: usize>(full: bool) -> Vec<(usize, Cfg<N>)> {
     out
 }
 
-/// `diff!` on a run whose step sizes take `powf`: where the platform's last bit moves the
-/// pin's steps, the truth is the pin's own integrator with `fmath::powf`
-/// (`pin_truths::ode_powf`).
+/// `holds!` on a run of the integrator: the truth is the pin's own integrator with
+/// `fmath::powf` for its two step factors and every other line unchanged (`odes::pinf`,
+/// written by the build script), within the default tolerance (80 QK12b: was `diff!`
+/// against the pin, with this truth where the platform's `powf` moved the pin's steps). The
+/// steps' accuracy is held to closed forms by the `truth_*` tests.
 macro_rules! ode_diff {
-    ($name:ident, |$($a:ident : $t:ty),*| $body:expr) => {
-        mod $name {
+    ($name:ident, $truth:ident, |$($a:ident : $t:ty),*| $body:expr) => {
+        mod $truth {
             #[allow(unused_imports)]
             use super::*;
-            pub fn defect() -> crate::harness::TruthDefect<($($t,)*)> {
-                crate::pin_truths::ode_powf(|args: &($($t,)*)| {
-                    let ($($a,)*) = *args;
-                    #[allow(unused_imports)]
-                    use crate::odes::pinf as m;
-                    crate::harness::want($body)
-                })
+            pub fn law<R: crate::harness::Bits>() -> crate::harness::Law<($($t,)*), R> {
+                crate::harness::Law::new(
+                    "the pin's integrator with fmath::powf (odes::pinf)",
+                    |args, got| {
+                        #[allow(unused_variables)]
+                        let ($($a,)*) = *args;
+                        #[allow(unused_imports)]
+                        use crate::odes::pinf as m;
+                        let w = crate::harness::want($body);
+                        if crate::harness::Tol::DEFAULT.agree(&crate::harness::want(got), &w) {
+                            Ok(())
+                        } else {
+                            Err(format!("the truth is {w:?}"))
+                        }
+                    },
+                )
             }
         }
-        diff!($name, truth_defect = $name::defect, |$($a: $t),*| $body);
+        holds!($name, $truth::law, |$($a: $t),*| $body);
     };
 }
 
@@ -248,8 +259,8 @@ macro_rules! run_ode {
 }
 
 macro_rules! ode_tests {
-    ($clean:ident, $fail:ident, $n:literal) => {
-        ode_diff!($clean, |share: usize| {
+    ($clean:ident, $clean_truth:ident, $fail:ident, $fail_truth:ident, $n:literal) => {
+        ode_diff!($clean, $clean_truth, |share: usize| {
             let mut out = Vec::new();
             for (i, (func, c)) in cfgs::<$n>(true).into_iter().enumerate() {
                 if i % 13 == share {
@@ -259,7 +270,7 @@ macro_rules! ode_tests {
             out
         });
 
-        ode_diff!($fail, |share: usize| {
+        ode_diff!($fail, $fail_truth, |share: usize| {
             let mut out = Vec::new();
             for (i, (func, c)) in cfgs::<$n>(false).into_iter().enumerate() {
                 // the failing systems and the step-control ones fail by themselves
@@ -282,11 +293,11 @@ macro_rules! ode_tests {
     };
 }
 
-ode_tests!(ode1_clean, ode1_fail, 1);
-ode_tests!(ode2_clean, ode2_fail, 2);
+ode_tests!(ode1_clean, ode1_clean_truth, ode1_fail, ode1_fail_truth, 1);
+ode_tests!(ode2_clean, ode2_clean_truth, ode2_fail, ode2_fail_truth, 2);
 
 // More components than the integrator takes are refused before anything is read.
-diff!(ode_too_many_components, || {
+diff!(ode_too_many_components, recorded, || {
     let mut rec = Rec::clean(0);
     let r = m::od::integrate::<4097>(&base::<4097>(), &mut rec);
     (r.map(|(_, counts)| counts), rec.log)
@@ -294,21 +305,26 @@ diff!(ode_too_many_components, || {
 
 // One step from arbitrary values, derivatives, positions and trial steps, at three
 // accuracies, on a quadrature, a system and the failing systems: the step's validation,
-// retries and refusals.
-diff!(ode_step, |y: f64, d: f64, x: f64, h: f64| {
-    let mut out = Vec::new();
-    for func in [4, 9, 11, 13] {
-        for accuracy in [1e-6, 1e-12, 0.0] {
-            let mut rec = Rec::clean(func);
-            let r = m::od::step::<2>([y, 0.5], [d, -d], x, h, accuracy, [1.0, y], &mut rec);
-            out.push((r, rec.log));
+// retries and refusals. The truth is `odes::pinf`'s step, as for the runs (80 QK12b: was
+// against the pin; its record 0.61 MB).
+ode_diff!(
+    ode_step,
+    ode_step_truth,
+    |y: f64, d: f64, x: f64, h: f64| {
+        let mut out = Vec::new();
+        for func in [4, 9, 11, 13] {
+            for accuracy in [1e-6, 1e-12, 0.0] {
+                let mut rec = Rec::clean(func);
+                let r = m::od::step::<2>([y, 0.5], [d, -d], x, h, accuracy, [1.0, y], &mut rec);
+                out.push((r, rec.log));
+            }
         }
+        out
     }
-    out
-});
+);
 
 // A step, failing at each call: the six stages.
-diff!(ode_step_fail, |share: usize| {
+diff!(ode_step_fail, recorded, |share: usize| {
     let mut out = Vec::new();
     for (i, (func, h)) in [(4, 0.1), (9, 0.5), (11, 2.0), (7, 1.0)]
         .into_iter()
@@ -387,7 +403,7 @@ macro_rules! run_quad {
     }};
 }
 
-ode_diff!(quad_clean, |share: usize| {
+ode_diff!(quad_clean, quad_clean_truth, |share: usize| {
     let mut out = Vec::new();
     for (i, q) in qcfgs(true).into_iter().enumerate() {
         if i % 13 == share {
@@ -397,7 +413,7 @@ ode_diff!(quad_clean, |share: usize| {
     out
 });
 
-ode_diff!(quad_fail, |share: usize| {
+ode_diff!(quad_fail, quad_fail_truth, |share: usize| {
     let mut out = Vec::new();
     for (i, q) in qcfgs(false).into_iter().enumerate() {
         if i % 13 != share || q.0 >= 13 {
@@ -418,7 +434,7 @@ ode_diff!(quad_fail, |share: usize| {
 });
 
 // Arbitrary intervals (the pool's edge values among them) on two systems.
-ode_diff!(quad_intervals, |a: f64, b: f64| {
+ode_diff!(quad_intervals, quad_intervals_truth, |a: f64, b: f64| {
     let mut out = Vec::new();
     for func in [2, 4] {
         out.push(run_quad!(
@@ -784,10 +800,9 @@ mod truths {
         // the integrand's own error: unchanged at the start, wrapped inside a step, and a
         // nested integration's failure passed through unchanged
         let fail = || {
-            OErr(solidcore::SolidError::Upstream {
+            OErr(crate::pin_err::PinError::Upstream {
                 operation: "test",
                 code: 1,
-                entity: None,
             })
         };
         let r = q.integrate(0.0, 1.0, |_| Err::<f64, _>(fail()));
@@ -925,3 +940,5 @@ mod truths {
         let _ = ode::MAX_COMPONENTS;
     }
 }
+
+crate::diff_recorder!(ode_too_many_components, ode_step_fail,);

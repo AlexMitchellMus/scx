@@ -7,7 +7,7 @@
 //! error's stable name) or wrong, against the manifest's truths at 1e-6.
 //!
 //! ```text
-//! cargo run --release -p scx-bench --example bbench -- [--cache DIR] [--out FILE] [--no-pin] [group ...]
+//! cargo run --release --manifest-path crates/scx-bench/Cargo.toml --example bbench -- [--cache DIR] [--out FILE] [--no-pin] [group ...]
 //! ```
 //!
 //! `--cache` defaults to `$SCX_BBENCH_DIR`: a clone of the brep-bench repository at the

@@ -77,7 +77,7 @@ pub fn driver_hash(files: &[&str]) -> u64 {
 
 /// The command that regenerates the record of recorder `name` (`--all` rewrites every row).
 pub fn regen(name: &str) -> String {
-    format!("cargo run -p scx-pin-record --example record -- {name}")
+    format!("cargo run --manifest-path crates/scx-pin-record/Cargo.toml --example record -- {name}")
 }
 
 /// One record file.

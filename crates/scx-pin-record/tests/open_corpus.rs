@@ -4,7 +4,17 @@
 //! `every_operand_is_a_valid_record_and_every_input_is_given`). Every distinct record the pin
 //! reads and validates is mapped (`record::Brep::from_value`) and validated by scx too, and the
 //! verdict is the same twice. Opening each one (and its time against the pin's `to_kernel`) is
-//! the `open_count` example's, since a few fillet patches take a minute each to fit.
+//! the `open_count` example's, since a few fillet patches take a minute each to fit. Here
+//! (QK14) and not in `scx-difftest`: the pin's reader picks the inputs.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::expect_used
+)]
 
 use std::collections::BTreeSet;
 use std::io::Read as _;
@@ -12,7 +22,9 @@ use std::path::{Path, PathBuf};
 
 use scx_import_sc::record;
 
-use super::pin_record::tree;
+#[path = "../../scx-difftest/tests/diff/pin_record.rs"]
+mod pin_record;
+use pin_record::tree;
 use solidcore_record::brep::Brep as Record;
 
 fn corpus_dir() -> PathBuf {

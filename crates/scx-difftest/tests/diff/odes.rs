@@ -2,21 +2,20 @@
 //! The ODE integrator's side of the facade (report 53 section 13): an integrand that
 //! records every call and fails, on request, with an error of a chosen class at a chosen
 //! call, the same on both sides; the one-for-one map from `scx_algo::ode`'s errors onto the
-//! pin's `SolidError`; and the two integrators behind one signature ([`x`], [`s`]).
+//! pin's `SolidError` (as [`PinError`], pin-free); and the two integrators behind one
+//! signature ([`x`], [`s`], the pin's only in the recorder's build).
 //!
-//! The integrand's error is the pin's own `SolidError` on both sides (wrapped in [`OErr`]
-//! on scx's, which says which errors pass a failed step unchanged as the pin's
-//! `integrate` does), so only the integrators' handling of it is compared. Errors are
-//! compared by [`Fp`]: class, operation, typed reason (the pin's `Debug` of its `Reason`,
-//! which holds no location), text, upstream status and, recursively, cause.
+//! The integrand's error is a [`PinError`] on both sides (wrapped in [`OErr`] on scx's,
+//! which says which errors pass a failed step unchanged as the pin's `integrate` does; the
+//! pin's own `SolidError` of the same shape on the pin's), so only the integrators' handling
+//! of it is compared. Errors are compared by [`Fp`]: class, operation, typed reason (the
+//! pin's `Debug` of its `Reason`, which holds no location), text, upstream status and,
+//! recursively, cause.
 
 use crate::harness::{Bits, Out};
+use crate::pin_err::{BSplineFailure, Failure, MassFailure, NurbsFailure, PinError};
 use scx_algo::error::{EvalError, SolveError, SolveFailure, StepControlFailure};
 use scx_num::fmath;
-use solidcore::SolidError;
-use solidcore::error::Failure;
-use solidcore::error::mass::MassFailure;
-use solidcore::error::nurbs::{BSplineFailure, NurbsFailure};
 
 /// An integrand error class the pin's integrator tells apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +48,7 @@ pub const OCLASSES: [OClass; 7] = [
 ];
 
 /// The pin's error of class `c`.
-pub fn pin_error(c: OClass) -> SolidError {
+pub fn pin_error(c: OClass) -> PinError {
     use crate::solvers::{Class, pin_error as solver_error};
     match c {
         OClass::Cancelled => solver_error(Class::Cancelled),
@@ -69,7 +68,7 @@ pub fn pin_error(c: OClass) -> SolidError {
 /// The scx side's integrand error: the pin's error, classified as the pin's `integrate`
 /// classifies a failed step's (`SolidError::nurbs_routine` and its own pass-through).
 #[derive(Debug, Clone)]
-pub struct OErr(pub SolidError);
+pub struct OErr(pub PinError);
 
 impl core::fmt::Display for OErr {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -81,14 +80,12 @@ impl EvalError for OErr {
     fn ends_solve(&self) -> bool {
         matches!(
             self.0,
-            SolidError::Unported { .. }
-                | SolidError::Cancelled { .. }
-                | SolidError::OutOfFuel { .. }
+            PinError::Unported { .. } | PinError::Cancelled { .. } | PinError::OutOfFuel { .. }
         )
     }
     fn passes_through(&self) -> bool {
         self.ends_solve()
-            || matches!(self.0, SolidError::PreparationRequired { .. })
+            || matches!(self.0, PinError::PreparationRequired { .. })
             || self.0.is_not_certified()
             || matches!(
                 self.0.mass_failure(),
@@ -96,16 +93,15 @@ impl EvalError for OErr {
             )
     }
     fn never_ignored(&self) -> bool {
-        self.0.is_unported_or_cancelled()
-            || matches!(self.0, SolidError::PreparationRequired { .. })
+        self.0.is_unported_or_cancelled() || matches!(self.0, PinError::PreparationRequired { .. })
     }
 }
 
 /// The integrator's error as the pin reports it, one for one (report 53 section 13).
-pub fn ode_pin(e: SolveError<OErr>) -> SolidError {
+pub fn ode_pin(e: SolveError<OErr>) -> PinError {
     match e {
         SolveError::InvalidInput { operation, reason } => {
-            SolidError::InvalidInput { operation, reason }
+            PinError::InvalidInput { operation, reason }
         }
         SolveError::Failed { operation, failure } => match failure {
             // the pin's step refuses the scale, and the step's error is wrapped
@@ -113,7 +109,7 @@ pub fn ode_pin(e: SolveError<OErr>) -> SolidError {
                 operation,
                 NurbsFailure::BSpline(BSplineFailure::RoutineFailed),
             )
-            .caused_by(SolidError::InvalidInput {
+            .caused_by(PinError::InvalidInput {
                 operation,
                 reason: "invalid error scale",
             })
@@ -125,12 +121,12 @@ pub fn ode_pin(e: SolveError<OErr>) -> SolidError {
                 Failure::new(operation, MassFailure::Integrand).into_error()
             }
             // (the local solvers' failures: never the integrator's)
-            _ => SolidError::InvalidInput {
+            _ => PinError::InvalidInput {
                 operation,
                 reason: "a solver failure the integrator does not make",
             },
         },
-        SolveError::Num(n) => crate::solvers::num_pin(n),
+        SolveError::Num(n) => crate::pin_err::num_pin(&n),
         SolveError::CallFailed { operation, cause } => Failure::new(
             operation,
             NurbsFailure::BSpline(BSplineFailure::RoutineFailed),
@@ -141,17 +137,27 @@ pub fn ode_pin(e: SolveError<OErr>) -> SolidError {
     }
 }
 
-/// An integrator error, fingerprinted the same on both sides.
+/// An integrator error, fingerprinted the same on both sides: scx's (and the truth's) as
+/// [`PinError`], the pin's own (the recorder's build).
 #[derive(Debug)]
-pub struct Fp(pub SolidError);
+pub enum Fp {
+    Local(PinError),
+    #[cfg(scx_pin_recorder)]
+    Pin(solidcore::SolidError),
+}
 
 impl Bits for Fp {
     fn bits(&self, o: &mut Out) {
-        fp_bits(&self.0, o);
+        match self {
+            Self::Local(e) => crate::pin_err::fp_ode(e, o),
+            #[cfg(scx_pin_recorder)]
+            Self::Pin(e) => fp_bits(e, o),
+        }
     }
 }
 
-fn fp_bits(e: &SolidError, o: &mut Out) {
+#[cfg(scx_pin_recorder)]
+fn fp_bits(e: &solidcore::SolidError, o: &mut Out) {
     o.tag(&format!("{:?}", e.kind()));
     o.tag(e.operation());
     match e.failure() {
@@ -230,7 +236,7 @@ impl Rec {
 
     /// One call: the derivative's `N` components, or the pin's error of the class it fails
     /// with.
-    pub fn call<const N: usize>(&mut self, x: f64, y: &[f64; N]) -> Result<[f64; N], SolidError> {
+    pub fn call<const N: usize>(&mut self, x: f64, y: &[f64; N]) -> Result<[f64; N], PinError> {
         let y2 = [
             y.first().copied().unwrap_or(0.0),
             y.get(1).copied().unwrap_or(0.0),
@@ -245,7 +251,7 @@ impl Rec {
     }
 
     /// One scalar call (component 0 of `x` alone).
-    pub fn call1(&mut self, t: f64) -> Result<f64, SolidError> {
+    pub fn call1(&mut self, t: f64) -> Result<f64, PinError> {
         self.call(t, &[0.0]).map(|[v]| v)
     }
 }
@@ -292,7 +298,7 @@ pub mod x {
         };
         let s = ode
             .integrate(c.x1, c.x2, |x, y| rec.call(x, y).map_err(OErr))
-            .map_err(|e| Fp(ode_pin(e)))?;
+            .map_err(|e| Fp::Local(ode_pin(e)))?;
         Ok((s.values, (s.counts.good, s.counts.reduced)))
     }
 
@@ -308,7 +314,7 @@ pub mod x {
         let s = ode::step(&y, &dydx, x, htry, accuracy, scale, |x, y| {
             rec.call(x, y).map_err(OErr)
         })
-        .map_err(|e| Fp(ode_pin(e)))?;
+        .map_err(|e| Fp::Local(ode_pin(e)))?;
         Ok((s.values, s.x, s.taken, s.next))
     }
 
@@ -326,16 +332,21 @@ pub mod x {
             rate,
         }
         .integrate(a, b, |t| rec.call1(t).map_err(OErr))
-        .map_err(|e| Fp(ode_pin(e)))
+        .map_err(|e| Fp::Local(ode_pin(e)))
     }
 }
 
+/// The pin's side, empty outside the recorder's build (the facade names it either way).
+#[cfg(not(scx_pin_recorder))]
+pub mod s {}
+
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::{Cfg, Fp, Integral, Rec, Stepped};
     use solidcore::mass::integrator::{self, OdeIntegrator, OdeOptions};
 
     pub fn integrate<const N: usize>(c: &Cfg<N>, rec: &mut Rec) -> Integral<N> {
-        let ode = OdeIntegrator::new(c.max_steps, c.tiny).map_err(Fp)?;
+        let ode = OdeIntegrator::new(c.max_steps, c.tiny).map_err(Fp::Pin)?;
         let mut values = [0.0; N];
         let counts = ode
             .integrate(
@@ -353,11 +364,11 @@ pub mod s {
                 },
                 |x, y, dy| {
                     let y: [f64; N] = core::array::from_fn(|i| y[i]);
-                    dy.copy_from_slice(&rec.call(x, &y)?);
+                    dy.copy_from_slice(&rec.call(x, &y).map_err(|e| e.to_pin())?);
                     Ok(())
                 },
             )
-            .map_err(Fp)?;
+            .map_err(Fp::Pin)?;
         Ok((values, (counts.good, counts.reduced)))
     }
 
@@ -374,10 +385,10 @@ pub mod s {
         let s = OdeIntegrator::default()
             .step(&y, &dydx, x, htry, accuracy, &mut scale, |x, y, dy| {
                 let y: [f64; N] = core::array::from_fn(|i| y[i]);
-                dy.copy_from_slice(&rec.call(x, &y)?);
+                dy.copy_from_slice(&rec.call(x, &y).map_err(|e| e.to_pin())?);
                 Ok(())
             })
-            .map_err(Fp)?;
+            .map_err(Fp::Pin)?;
         let values: [f64; N] = core::array::from_fn(|i| s.values[i]);
         Ok((values, s.x, s.taken, s.next))
     }
@@ -393,7 +404,8 @@ pub mod s {
         rec: &mut Rec,
     ) -> Result<f64, Fp> {
         if rounding.is_none() && rate.is_none() {
-            integrator::integrate(a, b, accuracy, |t| rec.call1(t)).map_err(Fp)
+            integrator::integrate(a, b, accuracy, |t| rec.call1(t).map_err(|e| e.to_pin()))
+                .map_err(Fp::Pin)
         } else {
             integrator::integrate_rounded_with_kernel(
                 &solidcore::Kernel::default(),
@@ -402,26 +414,32 @@ pub mod s {
                 accuracy,
                 rounding,
                 rate,
-                |t| rec.call1(t),
+                |t| rec.call1(t).map_err(|e| e.to_pin()),
             )
-            .map_err(Fp)
+            .map_err(Fp::Pin)
         }
     }
 }
 
 /// The pin's integrator with `fmath::powf` for the platform's `powf` in its two step
-/// factors (the build script's `pin_integrator`; every other line is the pin's), behind
+/// factors (`pin_integrator.rs`, its derived copy; every other line is the pin's), behind
 /// the same signature as [`s`]: the oracle for the inputs on which the platform's last bit
-/// of `powf` moves the pin's steps (`pin_defects::ode_powf`). Use as `m` (`m::od::...`).
+/// of `powf` moves the pin's steps (`t_ode`'s `ode_diff!`, the truth of every run). Use as `m` (`m::od::...`).
 pub mod pinf {
     #[allow(clippy::all, clippy::pedantic, dead_code, unused_imports)]
     mod pin {
-        use solidcore::error::Failure;
-        use solidcore::error::mass::MassFailure;
-        use solidcore::error::nurbs::{BSplineFailure, NurbsFailure};
-        use solidcore::geom::tol::are_same;
-        use solidcore::math::{EFF_ZERO, EFF_ZERO_SQ};
-        use solidcore::{Kernel, Result, SolidError};
+        use crate::pin_err::PinError as SolidError;
+        use crate::pin_err::{BSplineFailure, Failure, MassFailure, NurbsFailure, Result};
+        use scx_num::math::{EFF_ZERO, EFF_ZERO_SQ};
+        use scx_num::tol::are_same;
+        /// The pin's `Kernel`, as its integrator reads it: never cancelled.
+        #[derive(Default)]
+        pub struct Kernel;
+        impl Kernel {
+            pub fn check_cancelled(&self, _: &'static str) -> Result<()> {
+                Ok(())
+            }
+        }
         /// The pin's `SolidError::mass` (`pub(crate)` there), as its file writes it.
         fn pin_mass(operation: &'static str, failure: MassFailure) -> SolidError {
             Failure::new(operation, failure).into_error()
@@ -442,15 +460,15 @@ pub mod pinf {
                 .into_error(),
             }
         }
-        include!(concat!(env!("OUT_DIR"), "/pin_integrator.rs"));
+        include!("pin_integrator.rs");
     }
 
     pub mod od {
         use super::pin::{self as integrator, OdeIntegrator, OdeOptions};
-        use crate::odes::{Cfg, Fp, Integral, Rec};
+        use crate::odes::{Cfg, Fp, Integral, Rec, Stepped};
 
         pub fn integrate<const N: usize>(c: &Cfg<N>, rec: &mut Rec) -> Integral<N> {
-            let ode = OdeIntegrator::new(c.max_steps, c.tiny).map_err(Fp)?;
+            let ode = OdeIntegrator::new(c.max_steps, c.tiny).map_err(Fp::Local)?;
             let mut values = [0.0; N];
             let counts = ode
                 .integrate(
@@ -472,8 +490,29 @@ pub mod pinf {
                         Ok(())
                     },
                 )
-                .map_err(Fp)?;
+                .map_err(Fp::Local)?;
             Ok((values, (counts.good, counts.reduced)))
+        }
+
+        pub fn step<const N: usize>(
+            y: [f64; N],
+            dydx: [f64; N],
+            x: f64,
+            htry: f64,
+            accuracy: f64,
+            scale: [f64; N],
+            rec: &mut Rec,
+        ) -> Stepped<N> {
+            let mut scale = scale;
+            let s = OdeIntegrator::default()
+                .step(&y, &dydx, x, htry, accuracy, &mut scale, |x, y, dy| {
+                    let y: [f64; N] = core::array::from_fn(|i| y[i]);
+                    dy.copy_from_slice(&rec.call(x, &y)?);
+                    Ok(())
+                })
+                .map_err(Fp::Local)?;
+            let values: [f64; N] = core::array::from_fn(|i| s.values[i]);
+            Ok((values, s.x, s.taken, s.next))
         }
 
         /// `integrate` without rounding or rate (the pin's plain entry point), else
@@ -487,10 +526,10 @@ pub mod pinf {
             rec: &mut Rec,
         ) -> Result<f64, Fp> {
             if rounding.is_none() && rate.is_none() {
-                integrator::integrate(a, b, accuracy, |t| rec.call1(t)).map_err(Fp)
+                integrator::integrate(a, b, accuracy, |t| rec.call1(t)).map_err(Fp::Local)
             } else {
                 integrator::integrate_rounded_with_kernel(
-                    &solidcore::Kernel::default(),
+                    &super::pin::Kernel,
                     a,
                     b,
                     accuracy,
@@ -498,7 +537,7 @@ pub mod pinf {
                     rate,
                     |t| rec.call1(t),
                 )
-                .map_err(Fp)
+                .map_err(Fp::Local)
             }
         }
     }

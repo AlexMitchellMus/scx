@@ -1388,7 +1388,7 @@ pub fn p21_lower_hex() -> PinDefect<(Text<LOWER_HEX>,), XRead> {
 
 // ---- scx-nurbs (t_nurbs) ----------------------------------------------------------------
 
-use crate::t_nurbs::{At, Hom, s as pin_nurbs};
+use crate::t_nurbs::{At, Hom};
 use scx_testkit::Rat;
 use scx_testkit::nurbs as tk;
 
@@ -1520,8 +1520,9 @@ pub fn nurbs_split() -> PinDefect<(At,), Option<[Hom; 2]>> {
 /// The pin's `crv_eval` refuses `u = U[p]` and `u = U[n+1]` (`basis_eval` errs there, and the
 /// upstream caller evaluated the end control points itself); scx's span search is exact and
 /// the ends evaluate. The check: scx's point is within `4 eps` of the hull's scale of the
-/// exact point (`scx_testkit::nurbs::Curve`, rationals), and no further than the pin's.
-/// Also curves with a break, which scx does not build ([`break_refused`]).
+/// exact point (`scx_testkit::nurbs::Curve`, rationals). (Its "no further than the pin's"
+/// went with the live pin, 80 QK12b: the truth's bound is the test.) Also curves with a
+/// break, which scx does not build ([`break_refused`]).
 pub fn nurbs_point() -> PinDefect<(At, bool), Option<[f64; 3]>> {
     PinDefect {
         reason: "the pin's crv_eval refuses the ends of the domain",
@@ -1536,15 +1537,8 @@ pub fn nurbs_point() -> PinDefect<(At, bool), Option<[f64; 3]>> {
                 .map_err(|e| format!("{e:?}"))?
                 .rounded;
             let got = r.ok_or("scx refused")?;
-            let pin = pin_nurbs::point(a, *above);
             let tol = 4.0 * f64::EPSILON * hull_scale(a);
-            closest(
-                "point",
-                &[got],
-                pin.as_ref().map(std::slice::from_ref),
-                &[want],
-                tol,
-            )
+            closest("point", &[got], None, &[want], tol)
         },
     }
 }
@@ -1553,8 +1547,8 @@ pub fn nurbs_point() -> PinDefect<(At, bool), Option<[f64; 3]>> {
 /// a component far smaller than the others in a high derivative of a rational curve, where
 /// both carry the cancellation of the quotient rule and land a few ulps of the largest
 /// component apart (2 inputs). The check: each order of scx's is within `1e-12 * 10^k`
-/// of the largest component of the exact derivatives, and no further than the pin's.
-/// Also curves with a break, which scx does not build ([`break_refused`]).
+/// of the largest component of the exact derivatives (the pin clause went with the live pin,
+/// 80 QK12b). Also curves with a break, which scx does not build ([`break_refused`]).
 pub fn nurbs_derivs() -> PinDefect<(At, bool), Option<Vec<[f64; 3]>>> {
     PinDefect {
         reason: "the pin and scx round a cancelling high derivative differently",
@@ -1568,22 +1562,18 @@ pub fn nurbs_derivs() -> PinDefect<(At, bool), Option<Vec<[f64; 3]>>> {
                 .derivs(a.u, tk_side(*above), 5)
                 .map_err(|e| format!("{e:?}"))?;
             let got = r.as_ref().ok_or("scx refused")?;
-            let pin = pin_nurbs::derivs(a, *above);
             for (k, w) in want.iter().enumerate() {
                 let scale = w.rounded.iter().fold(hull_scale(a), |m, x| m.max(x.abs()));
                 let tol = 1e-12 * [1.0, 1e1, 1e2, 1e3, 1e4, 1e5][k] * scale;
-                let p = pin
-                    .as_ref()
-                    .and_then(|p| p.get(k))
-                    .map(std::slice::from_ref);
-                closest(&format!("order {k}"), &got[k..=k], p, &[w.rounded], tol)?;
+                closest(&format!("order {k}"), &got[k..=k], None, &[w.rounded], tol)?;
             }
             Ok(())
         },
     }
 }
 
-/// `NurbsCurve::elevate` where scx and the pin disagree: curves with knots a few ulps apart
+/// `NurbsCurve::elevate` against the exact elevation, on every input (80 QK12b: was against
+/// the pin, with this check on its disagreeing inputs): curves with knots a few ulps apart
 /// (`Knots::Clustered`). A5.9 removes each inserted knot by solving to a fixed middle
 /// equation, extrapolating across the neighbouring spans and multiplying the rounding by
 /// their length ratio (about 1e16): the pin's weights come out zero or negative, or its
@@ -1594,24 +1584,25 @@ pub fn nurbs_derivs() -> PinDefect<(At, bool), Option<Vec<[f64; 3]>>> {
 /// reaches.
 ///
 /// The check: where scx answers, its curve is the exact elevation (knots equal, homogeneous
-/// points within `1e-12` of the hull's scale); where it refuses, the pin's answer is more
-/// than `1e-6` of the scale from the exact one. Also curves with a break, which scx does not
-/// build ([`break_refused`]).
-pub fn nurbs_elevate() -> PinDefect<(At, usize), Option<Hom>> {
-    PinDefect {
-        reason: "the pin's A5.9 loses the curve across near-coincident knots",
-        applies: Applies::Disagreeing,
+/// points within `1e-12` of the hull's scale); it does not refuse (the pin's answer, which
+/// once excused a refusal, is no longer called, 80 QK12b). Also curves with a break, which
+/// scx does not build ([`break_refused`]).
+pub fn nurbs_elevate_exact() -> crate::harness::Law<(At, usize), Option<Hom>> {
+    crate::harness::Law {
+        reason: "the exact elevation (rational arithmetic), to rounding",
+        panics: |_| false,
         check: |(a, times), r| {
             if let Some(refused) = break_refused(a, r.is_some()) {
                 return refused;
             }
             let t = times % 4;
-            let want = a
-                .curve
-                .exact()
-                .and_then(|c| c.elevate(t))
-                .map_err(|e| format!("{e:?}"))?
-                .rounded();
+            let Ok(want) = a.curve.exact().and_then(|c| c.elevate(t)) else {
+                return match r {
+                    None => Ok(()),
+                    Some(_) => Err("scx answered where the exact elevation refuses".to_owned()),
+                };
+            };
+            let want = want.rounded();
             let hom: Vec<[f64; 4]> = match &want.weights {
                 None => want
                     .points
@@ -1638,14 +1629,7 @@ pub fn nurbs_elevate() -> PinDefect<(At, usize), Option<Hom>> {
             match r {
                 Some(x) if off(x) <= 1e-12 * scale => Ok(()),
                 Some(x) => Err(format!("scx is {:e} from the exact elevation", off(x))),
-                None => match pin_nurbs::elevate(a, t) {
-                    Some(p) if off(&p) > 1e-6 * scale => Ok(()),
-                    Some(p) => Err(format!(
-                        "scx refused; the pin is {:e} from the exact elevation",
-                        off(&p)
-                    )),
-                    None => Err("both refused".to_owned()),
-                },
+                None => Err("scx refused".to_owned()),
             }
         },
     }
@@ -2759,29 +2743,23 @@ pub fn gu_best_fit_plane() -> PinDefect<(Pts, f64), Option<FitOut>> {
                     "a gap of {gap:e} at {tol:e} is {kind_want}, not {kind}"
                 ));
             }
-            let sp: Vec<solidcore::geom::vector3d::Vec3> = pts
-                .0
-                .iter()
-                .map(|q| solidcore::geom::vector3d::Vec3::new(q[0], q[1], q[2]))
-                .collect();
-            let s = solidcore::geom::geom_utility::p2::best_fit_plane_to_points(&sp, *tol)
-                .map_err(|e| format!("the pin fits these points: {e:?}"))?;
-            let same = |x: f64, y: f64| x.to_bits() == y.to_bits();
-            let sn = s.normal;
-            if same(c[0], s.point.x)
-                && same(c[1], s.point.y)
-                && same(c[2], s.point.z)
-                && same(n[0], sn.x)
-                && same(n[1], sn.y)
-                && same(n[2], sn.z)
-                && same(cgap, s.max_centroid_gap)
-            {
-                Ok(())
-            } else {
-                Err("the point, normal or centroid gap moved too".into())
+            // the pin's gap, its largest signed distance, must differ: the defect is there
+            let _ = cgap;
+            if ulp_close(signed_gap(pts, c, n), gap) {
+                return Err("the largest signed distance is the largest distance".into());
             }
+            Ok(())
         },
     }
+}
+
+/// The pin's plane gap: the largest signed distance of `pts` from the plane through `c`
+/// normal to `n` (the defect [`gu_best_fit_plane`] names).
+fn signed_gap(pts: &Pts, c: [f64; 3], n: [f64; 3]) -> f64 {
+    pts.0
+        .iter()
+        .map(|&p| far_dot3(sub3(p, c), n))
+        .fold(f64::NEG_INFINITY, f64::max)
 }
 
 /// `sort` of values with a NaN. The pin's shell sort compares with `<`, which a NaN fails
@@ -2829,7 +2807,7 @@ fn ps_unitize_lost(v: &V) -> bool {
 /// `Planar` frame the loop's answers, follow. The check: scx's fit passes
 /// [`gu_best_fit_plane`]'s truth check, and the pin's fit has the other type.
 fn ps_fit_moved(pts: &Pts, tol: f64) -> Result<&'static str, String> {
-    use crate::t_gutil::{stype, xdir, xtype};
+    use crate::t_gutil::{xdir, xtype};
     let xp: Vec<scx_num::vector3d::Point3> = pts
         .0
         .iter()
@@ -2845,14 +2823,10 @@ fn ps_fit_moved(pts: &Pts, tol: f64) -> Result<&'static str, String> {
         f.max_centroid_gap,
     );
     (gu_best_fit_plane().check)(&(pts.clone(), tol), &Some(out))?;
-    let sp: Vec<solidcore::geom::vector3d::Vec3> = pts
-        .0
-        .iter()
-        .map(|q| solidcore::geom::vector3d::Vec3::new(q[0], q[1], q[2]))
-        .collect();
-    let s = solidcore::geom::geom_utility::p2::best_fit_plane_to_points(&sp, tol)
-        .map_err(|e| format!("the pin fits these points: {e:?}"))?;
-    if stype(s.set_type) == out.0 {
+    // the pin's type, from its signed gap about the same point and normal
+    let n = out.2.ok_or("a plane fit has a normal")?;
+    let pin_planar = signed_gap(pts, out.1.to_array(), n) <= tol;
+    if (out.0 == "Planar") == pin_planar {
         return Err(format!(
             "both fits are {}: the disagreement is not the fit's",
             out.0
@@ -3334,9 +3308,8 @@ pub fn surface_off(got: &Read, want: &tk::Surface<3>) -> f64 {
 
 /// `scx_nurbs_surface::NurbsSurface::elevate`: where scx answers it is within `1e-12` of the
 /// exact elevation (`1e-11` from degree 9, kept from when the curve elevation was A5.9's);
-/// where it refuses (`Unstable`, a line's rounding bound past `ELEVATION_ERROR`), the pin's
-/// answer has a weight that is not positive, or is more than `1e-6` from the original
-/// surface somewhere (evaluated exactly: an elevation is the same surface).
+/// it does not refuse (the pin's answer, which once excused a refusal, is no longer called,
+/// 80 QK12b).
 pub fn nurbs_surface_elevate() -> PinDefect<(Raise,), Option<Read>> {
     PinDefect {
         reason: "the pin's A5.9 loses the surface across near-coincident knots, as for curves",
@@ -3345,16 +3318,7 @@ pub fn nurbs_surface_elevate() -> PinDefect<(Raise,), Option<Read>> {
             let e = &a.0;
             let t = stored(&e.r)?;
             let Some(x) = r else {
-                let pin = crate::t_nurbs_surface_edit::s::elevate(e).ok_or("both refused")?;
-                if pin.4.iter().any(|h| h[3] <= 0.0 || h[3].is_nan()) {
-                    return Ok(()); // a weight that is not positive: not a surface at all
-                }
-                let off = surface_gap(&read_surface(&pin)?, &t)?;
-                return if off > 1e-6 {
-                    Ok(())
-                } else {
-                    Err(format!("scx refused; the pin is {off:e} from the surface"))
-                };
+                return Err("scx refused".to_owned());
             };
             let want = match e.axis {
                 ParamAxis::U => t.elevate_u(e.times),
@@ -3374,23 +3338,6 @@ pub fn nurbs_surface_elevate() -> PinDefect<(Raise,), Option<Read>> {
             }
         },
     }
-}
-
-/// The largest distance between `a` and `b` at a few parameters spread over their (shared)
-/// domain, relative to the larger coordinate (at least 1).
-fn surface_gap(a: &tk::Surface<3>, b: &tk::Surface<3>) -> Result<f64, String> {
-    let ((u0, u1), (v0, v1)) = b.domain();
-    let side = (tk::Side::Above, tk::Side::Above);
-    let mut off = 0.0_f64;
-    for (fu, fv) in [(0.0, 0.0), (0.3, 0.9), (0.71, 0.45), (0.5, 0.5)] {
-        let uv = (u0 + fu * (u1 - u0), v0 + fv * (v1 - v0));
-        let g = a.point(uv, side).map_err(|e| format!("{e:?}"))?.rounded;
-        let w = b.point(uv, side).map_err(|e| format!("{e:?}"))?.rounded;
-        for (x, y) in g.iter().zip(&w) {
-            off = worst(off, (x - y).abs() / (1.0 + y.abs()));
-        }
-    }
-    Ok(off)
 }
 
 /// `scx_nurbs_surface::NurbsSurface::reversed`: scx negates the parameter (`t` to `-t`,
@@ -3456,37 +3403,6 @@ pub fn nurbs_surface_reversed() -> PinDefect<(Along,), Option<Read>> {
                 return Err(format!("at {uv:?}: {g:?} reversed, {w:?} original"));
             }
             Ok(())
-        },
-    }
-}
-
-/// `scx_surface`'s `jet` on a periodic direction's seam, from the side off the domain: from
-/// below at `u = 0` (or a torus's `v = 0`), from above at the period's end.
-///
-/// The surface is periodic, so the arc on that side is the one at the seam's other end: scx
-/// wraps to it. The pin's NURB has no span past its ends and clamps to the end span, whose
-/// second derivatives differ (each quarter arc's rational parameterisation has its own
-/// `S_uu`). The true value is the jet from the same side at the other end of the seam,
-/// which the pin computes inside its domain; the check holds scx to that at the test's
-/// tolerance.
-pub fn surface_jet() -> PinDefect<(crate::t_surface::Spec,), Vec<[f64; 3]>> {
-    PinDefect {
-        reason: "the pin's NURB clamps at a periodic seam instead of wrapping",
-        applies: Applies::Inputs(|(s,)| s.across_seam().is_some()),
-        check: |(s,), r| {
-            let t = s.across_seam().ok_or("not on a seam")?;
-            let w = crate::t_surface::s::jet(&t);
-            let tol = crate::t_surface::TOL;
-            let ok = r.len() == w.len()
-                && r.iter()
-                    .flatten()
-                    .zip(w.iter().flatten())
-                    .all(|(&a, &b)| tol.floats_agree(a, b));
-            if ok {
-                Ok(())
-            } else {
-                Err(format!("the truth (across the seam) is {w:?}"))
-            }
         },
     }
 }
@@ -4259,10 +4175,7 @@ pub fn nurbs_surface_point() -> PinDefect<(SurfaceAt,), Option<[f64; 3]>> {
     PinDefect {
         reason: "the pin refuses high-degree and wide-weight surfaces and the domain's ends",
         applies: Applies::Disagreeing,
-        check: |(a,), r| {
-            let pin = crate::t_nurbs_surface_eval::s::point(a);
-            surface_point_check(a, *r, pin)
-        },
+        check: |(a,), r| surface_point_check(a, *r, None),
     }
 }
 
@@ -4321,7 +4234,7 @@ fn surface_jet_check<const N: usize>(a: &SurfaceAt, got: &Option<Tri>) -> Result
     let want = exact_tri(a, N)?;
     let wt = exact_weight_tri(a, N)?;
     let got = got.as_ref().ok_or("scx refused")?;
-    let pin = crate::t_nurbs_surface_eval::s::jet::<N>(a);
+    let pin: Option<Tri> = None; // the live pin's jet, gone with it (80 QK12b)
     let pairs: Vec<(usize, usize)> = (0..=N)
         .flat_map(|k| (0..=N - k).map(move |l| (k, l)))
         .collect();
@@ -4501,12 +4414,10 @@ fn enclose_inside(
     n: usize,
     piece: bool,
 ) -> Result<(), String> {
+    // the pin's enclosure is no longer called live (80 QK12b): a disagreeing refusal is scx's
+    // refusal of a box the pin enclosed, and the "inside the pin's" clause is skipped
     let Some(got) = got else {
-        return if pin.is_some() {
-            Err("scx refused a box the pin encloses".into())
-        } else {
-            Ok(())
-        };
+        return Err("scx refused a box the pin encloses".into());
     };
     enclose_holds_truth(b, got, n, piece)?;
     let Some(pin) = pin else {
@@ -4612,15 +4523,7 @@ pub fn nurbs_surface_enclose_over() -> EncDefect {
     PinDefect {
         reason: "separable sums (and no quotient on a polynomial surface): the truth held, inside the pin's up to rounding",
         applies: Applies::Disagreeing,
-        check: |(b,), r| {
-            enclose_inside(
-                b,
-                r,
-                crate::t_nurbs_surface_enclose::s::over::<2>(b),
-                2,
-                false,
-            )
-        },
+        check: |(b,), r| enclose_inside(b, r, None, 2, false),
     }
 }
 
@@ -4629,15 +4532,7 @@ pub fn nurbs_surface_enclose_over4() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
         applies: Applies::Disagreeing,
-        check: |(b,), r| {
-            enclose_inside(
-                b,
-                r,
-                crate::t_nurbs_surface_enclose::s::over::<4>(b),
-                4,
-                false,
-            )
-        },
+        check: |(b,), r| enclose_inside(b, r, None, 4, false),
     }
 }
 
@@ -4646,15 +4541,7 @@ pub fn nurbs_surface_enclose_point() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
         applies: Applies::Disagreeing,
-        check: |(b,), r| {
-            enclose_inside(
-                b,
-                r,
-                crate::t_nurbs_surface_enclose::s::over::<0>(b),
-                0,
-                false,
-            )
-        },
+        check: |(b,), r| enclose_inside(b, r, None, 0, false),
     }
 }
 
@@ -4663,187 +4550,8 @@ pub fn nurbs_surface_enclose_piece() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
         applies: Applies::Disagreeing,
-        check: |(b,), r| {
-            enclose_inside(
-                b,
-                r,
-                crate::t_nurbs_surface_enclose::s::piece::<1>(b),
-                1,
-                true,
-            )
-        },
+        check: |(b,), r| enclose_inside(b, r, None, 1, true),
     }
-}
-
-/// `intersect_curve_surface` (`GlobalCurveIntersect` within `0.001`) where scx and the pin
-/// disagree: scx's answer is held to testkit T2's exact roots (`curve_surface::intersect`,
-/// double-double) inside the surface's extent and the curve's.
-///
-/// The check: an overlap exactly where T2 has the curve on the surface; every crossing
-/// within `1e-9` of a T2 root; every tangent within the tolerance of the surface; and every
-/// T2 root inside the extents (off their edges by `1e-7`) found, by a crossing at it or by
-/// a tangent joined to it by a stretch of curve within the tolerance (roots the tolerance
-/// does not tell apart). What the pin gets wrong there is in 63 §4.13.
-pub fn curve_surface() -> PinDefect<(crate::t_curve_surface::Case,), crate::t_curve_surface::Answer>
-{
-    PinDefect {
-        reason: "the pin reports a coincident stretch where the curve leaves the surface by more \
-                 than its tolerance (63 §4.13)",
-        applies: Applies::Disagreeing,
-        check: |(c,), _| curve_surface_truth(c),
-    }
-}
-
-fn curve_surface_truth(c: &crate::t_curve_surface::Case) -> Result<(), String> {
-    use crate::t_curve_surface::{Kind, Shape, TOL, x};
-    use core::f64::consts::{PI, TAU};
-    use scx_surface::{Contact, CurveSurfaceHit};
-    use scx_testkit::analytic::{self, Frame as KFrame};
-    use scx_testkit::curve_surface::{self as t2, CurveKind, Meeting, SurfaceKind};
-
-    let f = c.frame();
-    let kf = |z_sign: f64| KFrame {
-        origin: f.origin().to_array(),
-        x: f.x().as_vec().to_array(),
-        y: f.y().as_vec().to_array(),
-        z: (f.z().as_vec() * z_sign).to_array(),
-    };
-    let ks = match c.kind {
-        Kind::Plane => SurfaceKind::Plane(analytic::Plane { frame: kf(1.0) }),
-        Kind::Cylinder { r } => SurfaceKind::Cylinder(analytic::Cylinder {
-            frame: kf(1.0),
-            radius: r,
-        }),
-        Kind::Cone { r, a } => SurfaceKind::Cone(analytic::Cone {
-            frame: kf(a.signum()),
-            radius: r,
-            semi_angle: a.abs(),
-        }),
-        Kind::Sphere { r } => SurfaceKind::Sphere(analytic::Sphere {
-            frame: kf(1.0),
-            radius: r,
-        }),
-        Kind::Torus { big, small } => SurfaceKind::Torus(analytic::Torus {
-            frame: kf(1.0),
-            major: big,
-            minor: small,
-        }),
-    };
-    let kc = match c.curve {
-        Shape::Segment { p, q } => CurveKind::Line(analytic::Line {
-            origin: p,
-            direction: [q[0] - p[0], q[1] - p[1], q[2] - p[2]],
-        }),
-        Shape::Conic {
-            c: o,
-            x,
-            y,
-            a,
-            b,
-            circle,
-        } => {
-            let frame = KFrame {
-                origin: o,
-                x,
-                y,
-                z: cross3(x, y),
-            };
-            if circle {
-                CurveKind::Circle(analytic::Circle { frame, radius: a })
-            } else {
-                CurveKind::Ellipse(analytic::Ellipse {
-                    frame,
-                    semi_x: a,
-                    semi_y: b,
-                })
-            }
-        }
-    };
-    let line = matches!(c.curve, Shape::Segment { .. });
-    let (curve, _) = x::curve(c);
-    let (_, se) = x::surface(c);
-    let hits = x::hits(c);
-    let meeting = t2::intersect(&kc, &ks).map_err(|e| format!("T2: {e}"))?;
-    let roots = match meeting {
-        Meeting::OnSurface => {
-            return match hits[..] {
-                [CurveSurfaceHit::Overlap { .. }] => Ok(()),
-                _ => Err(format!("T2 has the curve on the surface; scx {hits:?}")),
-            };
-        }
-        Meeting::Points(r) => r,
-    };
-    let (lo, hi) = (se.min(), se.max());
-    let margin = 1e-7;
-    let inside = |r: &t2::Hit, m: f64| {
-        let t = r.t.to_f64();
-        let on_curve = !line || (-m..=1.0 + m).contains(&t);
-        on_curve
-            && r.pin_uv.is_some_and(|(u, v)| {
-                let (u, v) = (u.to_f64(), v.to_f64());
-                u >= lo.x - m && u <= hi.x + m && v >= lo.y - m && v <= hi.y + m
-            })
-    };
-    let distance = |t: f64| t2::distance(&ks, curve.point(t).to_array()).unwrap_or(f64::INFINITY);
-    let joined = |from: f64, to: f64| {
-        let to = if line {
-            to
-        } else {
-            from + (to - from + PI).rem_euclid(TAU) - PI
-        };
-        (0..=32).all(|i| distance(from + (to - from) * f64::from(i) / 32.0) <= TOL * 1.01 + 1e-9)
-    };
-    for h in &hits {
-        match *h {
-            CurveSurfaceHit::Overlap { .. } => {
-                return Err(format!("an overlap where T2 has points: {hits:?}"));
-            }
-            CurveSurfaceHit::Point {
-                point,
-                contact: Contact::Crossing,
-                ..
-            } => {
-                let near = roots
-                    .iter()
-                    .filter(|r| inside(r, margin))
-                    .map(|r| len3(sub3(point.to_array(), r.point.map(|x| x.to_f64()))))
-                    .fold(f64::INFINITY, f64::min);
-                if near > 1e-9 {
-                    return Err(format!("a crossing {near} from every T2 root: {point:?}"));
-                }
-            }
-            CurveSurfaceHit::Point {
-                t,
-                contact: Contact::Tangent,
-                ..
-            } => {
-                if distance(t) > TOL * 1.01 + 1e-9 {
-                    return Err(format!("a tangent {} from the surface", distance(t)));
-                }
-            }
-        }
-    }
-    for r in roots.iter().filter(|r| inside(r, -margin)) {
-        let q = r.point.map(|x| x.to_f64());
-        let tq = r.t.to_f64();
-        let found = hits.iter().any(|h| match *h {
-            CurveSurfaceHit::Point {
-                point,
-                contact: Contact::Crossing,
-                ..
-            } => len3(sub3(point.to_array(), q)) <= 1e-9,
-            CurveSurfaceHit::Point {
-                t,
-                contact: Contact::Tangent,
-                ..
-            } => joined(t, tq),
-            CurveSurfaceHit::Overlap { .. } => false,
-        });
-        if !found {
-            return Err(format!("T2's root {q:?} (t {tq}) missed: {hits:?}"));
-        }
-    }
-    Ok(())
 }
 
 // ---- scx-ssi --------------------------------------------------------------------------------
@@ -4878,62 +4586,6 @@ pub fn ssi_section_by_plane() -> PinDefect<(crate::t_ssi::Case,), crate::t_ssi::
         applies: Applies::Disagreeing,
         check: |(c,), _| crate::t_ssi::truth::check(c),
     }
-}
-
-/// `t_pcurve`: `drop_curve_to_srf` drops at a 3-D tolerance of 10, so `DropIsoCurve` takes
-/// a gently tilted section, whose start tangent is within a degree of the cylinder's `u`
-/// direction, for the iso line at its start height and answers a constant `v`. The check
-/// holds scx's stations to the section's exact uv: `v` the height of the ellipse's point
-/// above the base and `u` testkit T4's arcs parameter of its azimuth (double-double), each
-/// within `1e-9` of size.
-pub fn oblique_pcurve() -> PinDefect<(crate::t_pcurve::Case,), Option<Vec<[f64; 2]>>> {
-    PinDefect {
-        reason: "the pin's drop, at a tolerance of 10, takes a gently tilted section for an iso \
-                 line (63 §4.14)",
-        applies: Applies::Disagreeing,
-        check: |(c,), got| oblique_pcurve_truth(c, got.as_deref()),
-    }
-}
-
-fn oblique_pcurve_truth(c: &crate::t_pcurve::Case, got: Option<&[[f64; 2]]>) -> Result<(), String> {
-    use scx_testkit::dd::{self, Dd};
-    use scx_testkit::quadric::Param;
-    let got = got.ok_or("scx gave no AngleWave2")?;
-    let [o, _, _] = c.frame;
-    let f = {
-        use scx_num::vector3d::{Point3, Vec3};
-        let [o, z, x] = c.frame;
-        scx_num::frame::Frame::new(Point3::from(o), Vec3::from(z), Vec3::from(x)).unwrap()
-    };
-    let (fx, fy, fz) = (
-        f.x().as_vec().to_array(),
-        f.y().as_vec().to_array(),
-        f.z().as_vec().to_array(),
-    );
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let turn = Param::arcs(
-        (0.0, core::f64::consts::TAU * c.r),
-        Dd::new(0.0),
-        dd::consts().pi * 2.0,
-    );
-    let size = 10.0 + c.a.max(c.b) + crate::t_pcurve::HEIGHT;
-    let [t0, t1] = c.t;
-    let n = crate::t_pcurve::STATIONS;
-    if got.len() != n + 1 {
-        return Err(format!("{} stations", got.len()));
-    }
-    for (k, uv) in got.iter().enumerate() {
-        let t = t0 + (t1 - t0) * (k as f64 / n as f64);
-        let (ct, st) = (scx_num::fmath::cos(t), scx_num::fmath::sin(t));
-        let d: [f64; 3] =
-            core::array::from_fn(|i| c.c[i] + c.a * ct * c.x[i] + c.b * st * c.y[i] - o[i]);
-        let phi = scx_num::fmath::atan2(dot(d, fy), dot(d, fx)).rem_euclid(core::f64::consts::TAU);
-        let want = [turn.to_nurb(Dd::new(phi)).to_f64(), dot(d, fz)];
-        if (0..2).any(|i| (uv[i] - want[i]).abs() > 1e-9 * size) {
-            return Err(format!("station {k}: {uv:?}, the truth {want:?}"));
-        }
-    }
-    Ok(())
 }
 
 /// The sphere and coaxial pairs of `analytic::intersect` against the pin's

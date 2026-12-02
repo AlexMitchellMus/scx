@@ -293,6 +293,7 @@ fn flat(parts: &[[f64; 3]]) -> Vec<f64> {
     parts.iter().flatten().copied().collect()
 }
 
+#[cfg(scx_pin_recorder)]
 fn xy(v: Vec<[f64; 3]>) -> Vec<[f64; 2]> {
     v.into_iter().map(|p| [p[0], p[1]]).collect()
 }
@@ -440,6 +441,7 @@ pub mod x {
 }
 
 /// The pin's side.
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::x::Kind;
     use super::*;
@@ -625,63 +627,74 @@ use x::Kind;
 
 diff!(
     curve_line_new,
+    recorded,
     pin_defect = pin_defects::curve_line_new,
     |l: LineIn| x::line_new(&l),
     s::line_new(&l)
 );
 diff!(
     curve_line_through,
+    recorded,
     pin_defect = pin_defects::curve_line_through,
     |l: LineIn| x::line_through(&l),
     s::line_through(&l)
 );
 diff!(
     curve_line2_new,
+    recorded,
     pin_defect = pin_defects::curve_line2_new,
     |l: LineIn| x::line2_new(&l),
     s::line2_new(&l)
 );
 diff!(
     curve_line_point,
+    recorded,
     |l: GoodLine, t: LineT| x::line_point(&l.0, t.0),
     s::line_point(&l.0, t.0)
 );
 diff!(
     curve_line_jet,
+    recorded,
     |l: GoodLine, t: LineT| x::line_jet(&l.0, t.0),
     s::line_jet(&l.0, t.0)
 );
 diff!(
     curve_line2_point,
+    recorded,
     |l: GoodLine, t: LineT| x::line2_point(&l.0, t.0),
     s::line2_point(&l.0, t.0)
 );
 diff!(
     curve_line2_jet,
+    recorded,
     |l: GoodLine, t: LineT| x::line2_jet(&l.0, t.0),
     s::line2_jet(&l.0, t.0)
 );
 
 diff!(
     curve_circle_new,
+    recorded,
     pin_defect = pin_defects::curve_circle_new,
     |c: ConicIn| x::circle_new(&c),
     s::circle_new(&c)
 );
 diff!(
     curve_ellipse_new,
+    recorded,
     pin_defect = pin_defects::curve_ellipse_new,
     |c: ConicIn| x::ellipse_new(&c),
     s::ellipse_new(&c)
 );
 diff!(
     curve_circle2_new,
+    recorded,
     pin_defect = pin_defects::curve_circle2_new,
     |c: ConicIn| x::circle2_new(&c),
     s::circle2_new(&c)
 );
 diff!(
     curve_ellipse2_new,
+    recorded,
     pin_defect = pin_defects::curve_ellipse2_new,
     |c: ConicIn| x::ellipse2_new(&c),
     s::ellipse2_new(&c)
@@ -689,49 +702,79 @@ diff!(
 
 diff!(
     curve_circle_point,
+    recorded,
     pin_defect = pin_defects::curve_circle_point,
     |c: GoodConic, t: Angle| x::conic_point(&c.0, Kind::Circle, t.0),
     s::conic_point(&c.0, Kind::Circle, t.0)
 );
 diff!(
     curve_circle_jet,
+    recorded,
     pin_defect = pin_defects::curve_circle_jet,
     |c: GoodConic, t: Angle| x::conic_jet(&c.0, Kind::Circle, t.0),
     s::conic_jet(&c.0, Kind::Circle, t.0)
 );
 diff!(
     curve_ellipse_point,
+    recorded,
     pin_defect = pin_defects::curve_ellipse_point,
     |c: GoodConic, t: Angle| x::conic_point(&c.0, Kind::Ellipse, t.0),
     s::conic_point(&c.0, Kind::Ellipse, t.0)
 );
 diff!(
     curve_ellipse_jet,
+    recorded,
     pin_defect = pin_defects::curve_ellipse_jet,
     |c: GoodConic, t: Angle| x::conic_jet(&c.0, Kind::Ellipse, t.0),
     s::conic_jet(&c.0, Kind::Ellipse, t.0)
 );
 diff!(
     curve_circle2_point,
+    recorded,
     pin_defect = pin_defects::curve_circle2_point,
     |c: GoodConic, t: Angle| x::conic2_point(&c.0, Kind::Circle, t.0),
     s::conic2_point(&c.0, Kind::Circle, t.0)
 );
 diff!(
     curve_circle2_jet,
+    recorded,
     pin_defect = pin_defects::curve_circle2_jet,
     |c: GoodConic, t: Angle| x::conic2_jet(&c.0, Kind::Circle, t.0),
     s::conic2_jet(&c.0, Kind::Circle, t.0)
 );
 diff!(
     curve_ellipse2_point,
+    recorded,
     pin_defect = pin_defects::curve_ellipse2_point,
     |c: GoodConic, t: Angle| x::conic2_point(&c.0, Kind::Ellipse, t.0),
     s::conic2_point(&c.0, Kind::Ellipse, t.0)
 );
 diff!(
     curve_ellipse2_jet,
+    recorded,
     pin_defect = pin_defects::curve_ellipse2_jet,
     |c: GoodConic, t: Angle| x::conic2_jet(&c.0, Kind::Ellipse, t.0),
     s::conic2_jet(&c.0, Kind::Ellipse, t.0)
+);
+
+crate::diff_recorder!(
+    curve_line_new,
+    curve_line_through,
+    curve_line2_new,
+    curve_line_point,
+    curve_line_jet,
+    curve_line2_point,
+    curve_line2_jet,
+    curve_circle_new,
+    curve_ellipse_new,
+    curve_circle2_new,
+    curve_ellipse2_new,
+    curve_circle_point,
+    curve_circle_jet,
+    curve_ellipse_point,
+    curve_ellipse_jet,
+    curve_circle2_point,
+    curve_circle2_jet,
+    curve_ellipse2_point,
+    curve_ellipse2_jet,
 );

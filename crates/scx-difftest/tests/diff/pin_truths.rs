@@ -324,7 +324,8 @@ pub fn e3_expand() -> TruthDefect<(B, f64)> {
 // --- PeriodicExtent1d with a NaN period. Its scaled zero is `EFF_ZERO` ([`scaled_zero`]:
 // the NaN gives no magnitude), the same as period 0's. `contains_value`, `is_contained_by`
 // and `are_disjoint` use the period only through that scaled zero, so their truth is the
-// pin's own answer with 0 for the NaN period. `normalize_value` and `set_min_max` also use
+// same extent with 0 for the NaN period (scx's own, since QK14: the difftest builds without
+// the pin; the period-0 answers are compared with the pin's on their own rows). `normalize_value` and `set_min_max` also use
 // the period itself; their truth is their definition, written out here.
 
 /// The extent `a` (min, max, period) with 0 for a NaN period.
@@ -357,12 +358,12 @@ fn normalize(a: V, v: f64) -> f64 {
 pub fn pe_values() -> TruthDefect<(V, bool, f64)> {
     on_disagreement(NAN_PERIOD, |&(a, f, v)| {
         #[allow(unused_imports)]
-        use crate::facade::s::ext::*;
+        use crate::facade::x::ext::*;
         let n = normalize(a, v);
         want((
             n,
             n,
-            crate::facade::s::pe(zero_nan_period(a), f).contains_value(v),
+            crate::facade::x::pe(zero_nan_period(a), f).contains_value(v),
         ))
     })
 }
@@ -399,23 +400,11 @@ pub fn pe_set_min_max() -> TruthDefect<(V, bool, f64, f64, Option<f64>, bool)> {
 pub fn pe_pair() -> TruthDefect<(V, bool, V, bool)> {
     on_disagreement(NAN_PERIOD, |&(a, f, b, g)| {
         #[allow(unused_imports)]
-        use crate::facade::s::ext::*;
+        use crate::facade::x::ext::*;
         let (e, h) = (
-            crate::facade::s::pe(zero_nan_period(a), f),
-            crate::facade::s::pe(zero_nan_period(b), g),
+            crate::facade::x::pe(zero_nan_period(a), f),
+            crate::facade::x::pe(zero_nan_period(b), g),
         );
         want((e.is_contained_by(&h), e.are_disjoint(&h)))
     })
-}
-
-const ODE_POWF: &str = "the pin's step factors take the platform's powf, whose last bit can \
-                        differ from fmath::powf's and move the steps; the truth is the pin's \
-                        own integrator with fmath::powf (odes::pinf)";
-
-/// The ODE integrator's tests (`t_ode`): where the platform's `powf` moves the pin's steps,
-/// the truth is the same run on the pin's own `mass/integrator.rs` with `fmath::powf` for
-/// its two step factors and every other line unchanged (`odes::pinf`, written by the build
-/// script). The steps' accuracy is held to closed forms by `t_ode`'s `truth_*` tests.
-pub fn ode_powf<A>(truth: fn(&A) -> Out) -> TruthDefect<A> {
-    on_disagreement(ODE_POWF, truth)
 }

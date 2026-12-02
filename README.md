@@ -58,7 +58,7 @@ below describes the code at 2026-11-30.
 <sub>Each picture is the body as scx builds it, tessellated by <code>scx-tess</code> and drawn
 flat-shaded with its edges, after it passes <code>scx_check::contract</code> and its volume
 agrees with a fine mesh (and a closed form where the part has one). Make them again with
-<code>cargo run --release -p scx-bench --example render_svg</code>
+<code>cargo run --release --manifest-path crates/scx-bench/Cargo.toml --example render_svg</code>
 (<a href="crates/scx-bench/examples/render_svg.rs">source</a>).</sub>
 
 ## Contents
@@ -232,8 +232,11 @@ cargo xtask tests --except scx-boolean
 cargo xtask bench                     # build the benches (none run)
 ```
 
-**Differential tests** need the pin as a clean checkout at `../sc-wt/scx-pin`, beside this
-repository; the difftest build script refuses anything else.
+**Differential tests** build without the pin (they read its recorded answers) and read its case
+files at run time from a clean checkout at `../sc-wt/scx-pin`, beside this repository. The
+recorder and the benchmarks link it: they are their own workspaces (`--manifest-path
+crates/scx-pin-record/Cargo.toml`, `crates/scx-bench/Cargo.toml`), and their build scripts
+refuse any other checkout.
 
 ```sh
 cargo xtask diff                      # the difftest suite, slow groups only when due
