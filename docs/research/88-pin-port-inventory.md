@@ -2548,3 +2548,56 @@ Builder ST1, branch `st1`. Scope: the stitch's refusal `EdgePending::Fit` where 
 **Checks (wip).** Full nextest of scx-surface, scx-stitch, scx-local, scx-repair, scx-make, scx-boolean, scx-blend, scx-offset, scx-difftest before (5): 3062 of 3066, the failures the 3 scx-surface hits tests that fail on the base too (`line_nurbs_truth` a_line_along_a_generator..., `nurbs_curve_hits` and `nurbs_hits` ...ruling_of_a_bilinear_patch...) and booleans 4431, which (5) returns to `built sampled` (run alone). Not yet run after (5): the full suites, clippy, lint, sampled-ledger, the seam truth test, the full difftest.
 
 **Open.** (0) The checks after (5) listed above. (1) The stitch's edge-match gap on two rational edges of one shape at different parameters takes about 50 s at the dev profile (the new pcurve and fit work there take microseconds and 30 ms): a cost in the existing gap search, not this row's. (2) A NURBS curve that is an iso of the surface but on a different domain (an affine reparameterisation) still goes to the fit, where the pin's `DropIsoCurve` maps the speed.
+
+## PT37c as built (12-02)
+
+Builder PT37c, branch `pt37c`: item 4 of "88 PT37b as built" (G1/G2 against an edge's face) for a loft through curves in one direction.
+`scx_make::loft_curves_across(sides, [Option<AcrossFace>; 2], doc, budget, stop)` holds the first and last curve of the loft G1 or G2 against the
+face beside each (`AcrossFace { body, edges, order }`), and `scx_features::bridge::boundary_surface` calls it when a loft's first or last
+`BoundaryCurve` has `order` G1 or G2 (it now returns `Made<BoundaryFace { face, basis }>`). A Coons or Gordon network with a held curve, and a held
+inner curve of a loft, are still `BridgeUnsupported::EdgeContinuity` (Open 1).
+
+**What the pin does, kept.** The pin's `network_surface` with an `EndCondition` on a u-curve: the natural derivative across
+(`step` the chord to the neighbouring curve, `a = |step| / gap` negated at the last curve, `c = step . t / gap`, `S_v = a b + c t`), for G2
+`S_vv = n II(S_v)` (the face's second fundamental form, so the patch's normal curvature across the edge is the face's), the frame
+`b = t_loop x n` from the face's loop sense, the 33-sample "turns back over its face" refusal, the scale `[max |S_v|, max(|S_vv|, 1e-3 max|S_v|)]`,
+and `fit_direction`'s cubic from 8 spans doubled to 512 against `1e-4` of the scale at the quarter points. The derivatives are fitted homogeneously
+(`(w S_v, 0)`, the weight held across the edge), made compatible with the rows, and held in `interpolate_rows` as `Edge::Held`. An edge between two
+faces is refused as the pin does ("G1 and G2 need an open edge"); G3 is refused by name.
+
+**Departures (scx shapes only).** (1) One implementation: `loft_curves` is split into `loft_strands` and `loft_face`, which both the G0 loft and the
+held loft call (the G0 logic is unchanged). (2) The foot on the face is `Surface::invert`, `II` is `Surface::normal_curvature`. (3) Typed refusals
+naming the pin source: `PatchRefusal::{NotEdge, NotOpen, OffFace, TurnsBack}`, `PatchUnsupported::{AcrossOrder, AcrossFit}`, `BridgeError::NoFace`.
+
+**Owed.** The fit is checked at its samples, not bounded: `Basis::Sampled` owing the new `Owed::BoundaryContinuity` (pin `network::network_surface`),
+record tag 32 (`boundary_continuity`; main's highest was 25). The ledger row is in 05.
+
+**Truth tests** (`scx-features/tests/bridge.rs`, each result passes `scx_check::check`):
+- `a_loft_held_g1_between_two_flat_sheets_leaves_each_flat`: two flat sheets at z = 0 and z = 5, the G1 loft's normal is +-z within 1e-6 at nine points of both
+  edges; the G0 loft between the same edges is tilted by more than 0.1.
+- `a_loft_held_g2_to_a_cylinder_takes_its_curvature_across_the_edge`: a quarter cylinder R = 10, the loft from its open edge to a line: held G2, the normal is
+  the cylinder's (+-y) within 1e-6 and the normal curvature across the edge is -1/R within 1e-3/R at nine points; held G1, the normal matches and the
+  curvature is off by more than 1e-2/R (G2 is what carries it).
+- `a_held_loft_refuses_what_has_no_face_or_more_than_one`: points have no face (`NoFace`), a block edge has two (`NotOpen`), a held inner curve
+  (`EdgeContinuity`), G3 (`AcrossOrder`).
+
+**Pin fn map.**
+- `network::EndCondition::natural -> scx_make::patch::across::Held::targets (whole)`
+- `network::EndCondition::derivatives_framed -> scx_make::patch::across::Held::targets (partial: no corrections, no cross curves)`
+- `network::EndCondition::scale -> scx_make::patch::across::Held::scale (whole)`
+- `network::end_frame -> scx_make::patch::across::FaceAlong::frame (whole)`
+- `boundary_network::EdgeFaces::frame -> scx_make::patch::across::FaceAlong::new (partial: an open edge's one use)`
+- `network::fit_direction -> scx_make::patch::across::fit_across (partial: one interval, no end derivatives)`
+- `network::network_surface -> scx_make::loft_curves_across (partial: u-curves only; corrections through v-curves not ported)`
+
+**Work counts.** `perf stat -e instructions:u`, one pinned core, main `bc2c45ab` against the branch, two runs each, debug test binaries. `scx-features` `bridge`: every test that ran on main costs about 31k more on the branch, and so does a run of no test at all (635,303 and 634,766 on main, 665,956 and 666,742 on the branch: the harness's start, a larger binary with three more tests); less that start, the G0 lofts move by +0.02% (`curves_in_one_direction_are_skinned` 16,529,054 to 16,563,126) and -0.03% (`two_closed_rims_pair_corner_to_corner_whichever_way_they_run` 16,249,456 to 16,276,862), Coons and Gordon by under 0.1% (`a_grid_of_curves_makes_a_gordon_plane` 3,946,999 to 3,979,017). The held lofts cost 7.0M (G1, two flat sheets) and 8.7M (G1 and G2 on the cylinder) whole tests. `scx-make` `face_nurbs` (untouched code): every test within +-0.01% (`a_nurbs_cylinder_quarter_has_the_closed_form_area` 335,653,101 to 335,652,933).
+
+**Checks.** fmt, clippy `-p` scx-make scx-features scx-num scx-record `--all-targets -D warnings`, full nextest of those four crates,
+`xtask lint` (its fmt check reports `scx-planar/src/cross.rs:1713`, a file this branch does not touch), `xtask sampled-ledger`. No difftest: no compared code changed.
+
+**Open.** (1) G1/G2 on a Coons or Gordon network (the pin's corrections of the held derivatives through the crossing curves, and a held condition in all
+three of Gordon's operators), and on an inner curve of a loft. (2) A held curve along a chain whose edges meet at a corner of the face (the frame
+switches edge at the nearest sample). (3) A bound on the fit (certify `BoundaryContinuity` from the ledger).
+
+**Proposed 04 row.**
+`| 11-30 | Ruled 11-30 (coordinator), for review | PT37c: a loft's first and last curve are held G1 or G2 against the open edge's face by the pin's natural cross-boundary derivative (network_surface's EndCondition), fitted as fit_direction does and held in interpolate_rows; Sampled, Owed::BoundaryContinuity, tag 32. Accepted. | For: the pin's logic whole for the loft case, one loft implementation (loft_strands + loft_face shared with G0), truth tests by closed form (flat normals; cylinder curvature -1/R). Against: the fit is checked at samples, not bounded; Coons/Gordon held sides still refused. Open: held sides on Coons/Gordon with crossing-curve corrections; held inner loft curves; certify the fit. | 88 PT37c as built |`

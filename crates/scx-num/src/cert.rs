@@ -304,11 +304,19 @@ pub enum Owed {
     /// branch is cut to the face by the sampled trim. Owed: the trim's bound
     /// ([`Owed::ProjectTrim`]) on the traced branch.
     ProjectFit,
+    /// A loft's G1 or G2 against the faces beside its first and last curve (row `PT37c`, the
+    /// pin's `network::network_surface` with an `EndCondition`, `scx_make::loft_curves_across`):
+    /// the curves are exact, but the derivatives across (the face's frame and second form at
+    /// each point) are fitted by cubics checked at quarter points within `1e-4` of their size,
+    /// so the continuity holds at those samples, not everywhere. Owed: a bound on the angle
+    /// between the surface's and the face's normals (and on their normal curvatures across)
+    /// along the whole edge.
+    BoundaryContinuity,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -330,6 +338,7 @@ impl Owed {
         Self::PaperGaps,
         Self::TraceContraction,
         Self::ProjectFit,
+        Self::BoundaryContinuity,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -357,6 +366,7 @@ impl Owed {
             Self::PaperGaps => "PaperGaps",
             Self::TraceContraction => "TraceContraction",
             Self::ProjectFit => "ProjectFit",
+            Self::BoundaryContinuity => "BoundaryContinuity",
         }
     }
 
@@ -391,6 +401,7 @@ impl Owed {
             Self::SurfaceHealth => "surface::surface::assert_valid",
             Self::PaperGaps => "geom::paper_gaps::cut",
             Self::ProjectFit => "surface::surface::create_parallel_projection_curves",
+            Self::BoundaryContinuity => "network::network_surface",
         }
     }
 }
@@ -485,6 +496,7 @@ mod tests {
                     "surface::",
                     "prism::",
                     "geom::",
+                    "network::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))
