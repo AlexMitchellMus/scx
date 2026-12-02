@@ -22,11 +22,13 @@
 
 use std::sync::Arc;
 
-use crate::diff;
-use crate::harness::{Gen, SplitMix64, Tol, run_tol};
+use crate::harness::{Gen, Law, SplitMix64, Tol, want};
 use crate::pin_defects;
-use crate::t_curve::{DEG, GoodConic, GoodLine, axes3, frame3, sense};
+#[cfg(scx_pin_recorder)]
+use crate::t_curve::DEG;
+use crate::t_curve::{GoodConic, GoodLine, axes3, frame3, sense};
 use crate::t_nurbs;
+use crate::{diff, holds};
 
 use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_num::units::Length;
@@ -152,6 +154,7 @@ impl Gen for Local {
 
 /// A unit direction, as both sides scale one: by the largest coordinate first, so any
 /// finite non-zero vector has one.
+#[cfg(scx_pin_recorder)]
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     let v = Vec3::from(v);
     (v / v.max_dimension())
@@ -247,6 +250,7 @@ pub mod x {
 }
 
 /// The pin's side.
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::*;
     use solidcore::Kernel;
@@ -374,23 +378,27 @@ impl Gen for OnConic {
 
 diff!(
     curve_nurbs_jet,
+    recorded,
     pin_defect = pin_defects::curve_nurbs_jet,
     |a: NurbsAt, from_left: bool| x::nurbs_jet(&a, from_left),
     s::nurbs_jet(&a, from_left)
 );
 diff!(
     curve_nurbs_tangent,
+    recorded,
     pin_defect = pin_defects::curve_nurbs_tangent,
     |a: NurbsAt, from_left: bool| x::nurbs_tangent(&a, from_left),
     s::nurbs_tangent(&a, from_left)
 );
 diff!(
     curve_line_tangent,
+    recorded,
     |l: GoodLine, t: OnLine, from_left: bool| x::line_tangent(&l, t.0, from_left),
     s::line_tangent(&l, t.0, from_left)
 );
 diff!(
     curve_line_invert,
+    recorded,
     |l: GoodLine, p: [f64; 3]| x::line_invert(&l, p),
     s::line_invert(&l, p)
 );
@@ -401,18 +409,50 @@ const DISTANCE: Tol = Tol {
     abs: 1e-12,
 };
 
-#[test]
-fn curve_circle_invert() {
-    run_tol::<(GoodConic, Local), _, _>(
-        concat!(module_path!(), "::curve_circle_invert"),
-        DISTANCE,
-        |(c, q)| x::circle_distance(&c, &q),
-        |(c, q)| s::circle_distance(&c, &q),
-    );
+// The distance from a circle in closed form: `sqrt(h² + (ρ − a)²)`, `h` the query's height
+// over the circle's plane and `ρ` its distance from the axis (80 QK12b: was against the pin).
+holds!(
+    curve_circle_invert,
+    circle_distance,
+    |c: GoodConic, q: Local| x::circle_distance(&c, &q)
+);
+
+fn circle_distance() -> Law<(GoodConic, Local), f64> {
+    Law::new(
+        "the distance from a circle in closed form",
+        |(c, q), &got| {
+            let (o, ex, ey) = axes3(&c.0);
+            let p = x::query(c, q);
+            let d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let n = [
+                ex[1] * ey[2] - ex[2] * ey[1],
+                ex[2] * ey[0] - ex[0] * ey[2],
+                ex[0] * ey[1] - ex[1] * ey[0],
+            ];
+            let (u, v, h) = (dot(d, ex), dot(d, ey), dot(d, n) / dot(n, n).sqrt());
+            let truth = scx_num::fmath::hypot(h, scx_num::fmath::hypot(u, v) - c.0.a);
+            if DISTANCE.agree(&want(got), &want(truth)) {
+                Ok(())
+            } else {
+                Err(format!("the closed form is {truth}"))
+            }
+        },
+    )
 }
+
 diff!(
     curve_ellipse_invert_on,
+    recorded,
     pin_defect = pin_defects::curve_ellipse_invert_on,
     |c: GoodConic, t: OnConic| x::ellipse_invert_on(&c, t.0),
     s::ellipse_invert_on(&c, t.0)
+);
+
+crate::diff_recorder!(
+    curve_nurbs_jet,
+    curve_nurbs_tangent,
+    curve_line_tangent,
+    curve_line_invert,
+    curve_ellipse_invert_on,
 );

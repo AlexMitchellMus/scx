@@ -2,8 +2,9 @@
 //! `scx-algo`: `krawczyk.rs` (with `inverse4` and `solve4`), against the pin's file made
 //! public by the build script (its items are `pub(crate)` there).
 //!
-//! The callbacks' error is the pin's `SolidError` on both sides (the scx functions are
-//! generic over it), so an injected error is compared whole (`Display`, class, cause). Each
+//! The callbacks' error is the pin's `SolidError` on the pin's side and the same shape as a
+//! pin-free [`PinError`] on scx's (the scx functions are generic over it; [`E`]), so an
+//! injected error is compared whole (`Display`, class, cause). Each
 //! callback logs its calls, and fails at a chosen call (`fail / 3`) with an error
 //! (`fail % 3 == 1`) or a `None` (`fail % 3 == 2`), so the number of calls, the points and
 //! boxes evaluated and the result are compared at every call position. `solve4`'s singular
@@ -19,14 +20,36 @@
 #![allow(clippy::type_complexity)] // the callbacks' types, as the pin writes them
 
 use crate::diff;
-use crate::harness::{Better, List, Verdict};
+use crate::harness::{List, Out, RecBetter, Tol, Verdict, want};
+use crate::pin_err::PinError;
 use crate::solvers::{Class, pin_error};
+#[cfg(scx_pin_recorder)]
 use solidcore::SolidError;
 use std::sync::Mutex;
 
 type XIvl = scx_num::interval::Ivl;
+#[cfg(scx_pin_recorder)]
 type SIvl = solidcore::blend::fillet_section::interval::Ivl;
-type Res<T> = Result<Option<T>, (String, SolidError)>;
+type Res<T> = Result<Option<T>, (String, PinError)>;
+
+/// Each side's callback error: scx's a [`PinError`], the pin's its own `SolidError` (by the
+/// side's interval, which every body names as `m::interval::Ivl`).
+trait Side {
+    type Err;
+}
+impl Side for XIvl {
+    type Err = PinError;
+}
+#[cfg(scx_pin_recorder)]
+impl Side for SIvl {
+    type Err = SolidError;
+}
+type E<I> = <I as Side>::Err;
+
+/// The injected error of class `c`, as either side's error type.
+fn side_err<E: From<PinError>>(c: Class) -> E {
+    E::from(pin_error(c))
+}
 /// One call of `kz_krawczyk1`: its result and the value and Jacobian logs.
 type Call1<I, T> = (Res<T>, Vec<[I; 1]>, Vec<[I; 1]>);
 /// `kz_krawczyk1`'s result: `krawczyk_region`'s call, then `krawczyk`'s.
@@ -47,6 +70,7 @@ impl Ends for XIvl {
         (self.lo, self.hi)
     }
 }
+#[cfg(scx_pin_recorder)]
 impl Ends for SIvl {
     fn ends(&self) -> (f64, f64) {
         (self.lo, self.hi)
@@ -65,7 +89,7 @@ struct Plain {
 }
 
 fn plain<I: Ends, const N: usize>(
-    result: Result<Option<(Bx, Option<Bx>)>, &(String, SolidError)>,
+    result: Result<Option<(Bx, Option<Bx>)>, &(String, PinError)>,
     logs: &[&[[I; N]]],
 ) -> Plain {
     Plain {
@@ -161,12 +185,37 @@ fn verdict(calls: Vec<Option<Verdict>>) -> Result<Verdict, String> {
     }
 }
 
+/// The pin's calls in a search its eight steps leave unproved.
+const PIN_CALLS: usize = 1 + scx_algo::krawczyk::KRAWCZYK_STEPS;
+
+/// The pin's recorded answer for a call, as one scx's run can show it: scx's own (where they
+/// agree), or unproved after the pin's calls, the first `PIN_CALLS` of scx's split among its
+/// logs (each split of a two-log call). The recorded fingerprint picks which, so the pin is
+/// judged on its own answer, not scx's.
+fn pin_calls<I: Copy, const N: usize>(logs: &[&Vec<[I; N]>]) -> Vec<Vec<Vec<[I; N]>>> {
+    let take = |l: &Vec<[I; N]>, k: usize| (k <= l.len()).then(|| l[..k].to_vec());
+    match logs {
+        [a] => take(a, PIN_CALLS).map(|a| vec![a]).into_iter().collect(),
+        [a, b] => (0..=PIN_CALLS)
+            .filter_map(|k| Some(vec![take(a, k)?, take(b, PIN_CALLS - k)?]))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn recorded(pin: &Out, candidate: impl crate::harness::Bits) -> bool {
+    Tol::DEFAULT.agree(&want(candidate), pin)
+}
+
+const NOT_A_STOP: &str = "the pin's answer is neither scx's nor unproved after its eight steps \
+                          along scx's first calls";
+
 /// `kz_krawczyk1`'s differences: the true roots of `x² − a` are `±√a`.
-fn krawczyk1_better() -> Better<(f64, f64, usize), K1<XIvl>, K1<SIvl>> {
+fn krawczyk1_better() -> RecBetter<(f64, f64, usize), K1<XIvl>> {
     fn check(
         &(a, _, fail): &(f64, f64, usize),
         x: &K1<XIvl>,
-        s: &K1<SIvl>,
+        pin: &Out,
     ) -> Result<Verdict, String> {
         let roots: Vec<Vec<f64>> = match a.sqrt() {
             r if r > 0.0 => vec![vec![r], vec![-r]],
@@ -174,38 +223,49 @@ fn krawczyk1_better() -> Better<(f64, f64, usize), K1<XIvl>, K1<SIvl>> {
             _ => vec![],
         };
         let truth = |root: &Bx, region: Option<&Bx>| holds(root, region, &roots, f64::EPSILON);
-        let region = |(r, l, j): &Call1<XIvl, ([XIvl; 1], [XIvl; 1])>| {
+        let ((r1, v1, j1), (r2, v2, j2)) = x;
+        let none1: Res<([XIvl; 1], [XIvl; 1])> = Ok(None);
+        let none2: Res<[XIvl; 1]> = Ok(None);
+        // each call's candidates: scx's own, or a stop
+        let own1 = vec![(r1, v1.clone(), j1.clone())];
+        let own2 = vec![(r2, v2.clone(), j2.clone())];
+        let stops1 = pin_calls(&[v1, j1])
+            .into_iter()
+            .map(|l| (&none1, l[0].clone(), l[1].clone()));
+        let stops2 = pin_calls(&[v2, j2])
+            .into_iter()
+            .map(|l| (&none2, l[0].clone(), l[1].clone()));
+        let c1: Vec<_> = own1.into_iter().chain(stops1).collect();
+        let c2: Vec<_> = own2.into_iter().chain(stops2).collect();
+        let (p1, p2) = c1
+            .iter()
+            .flat_map(|a| c2.iter().map(move |b| (a, b)))
+            .find(|(a, b)| recorded(pin, ((a.0, &a.1, &a.2), (b.0, &b.1, &b.2))))
+            .ok_or(NOT_A_STOP)?;
+        let region = |r: &Res<([XIvl; 1], [XIvl; 1])>, v: &[[XIvl; 1]], j: &[[XIvl; 1]]| {
             plain(
                 r.as_ref()
                     .map(|o| o.as_ref().map(|(b, y)| (bx(b), Some(bx(y))))),
-                &[l.as_slice(), j.as_slice()],
+                &[v, j],
             )
         };
-        let region_s = |(r, l, j): &Call1<SIvl, ([SIvl; 1], [SIvl; 1])>| {
-            plain(
-                r.as_ref()
-                    .map(|o| o.as_ref().map(|(b, y)| (bx(b), Some(bx(y))))),
-                &[l.as_slice(), j.as_slice()],
-            )
-        };
-        let root = |(r, l, j): &Call1<XIvl, [XIvl; 1]>| {
+        let root = |r: &Res<[XIvl; 1]>, v: &[[XIvl; 1]], j: &[[XIvl; 1]]| {
             plain(
                 r.as_ref().map(|o| o.as_ref().map(|b| (bx(b), None))),
-                &[l.as_slice(), j.as_slice()],
-            )
-        };
-        let root_s = |(r, l, j): &Call1<SIvl, [SIvl; 1]>| {
-            plain(
-                r.as_ref().map(|o| o.as_ref().map(|b| (bx(b), None))),
-                &[l.as_slice(), j.as_slice()],
+                &[v, j],
             )
         };
         verdict(vec![
-            judge(&region_s(&s.0), &region(&x.0), fail, &truth)?,
-            judge(&root_s(&s.1), &root(&x.1), fail, &truth)?,
+            judge(
+                &region(p1.0, &p1.1, &p1.2),
+                &region(r1, v1, j1),
+                fail,
+                &truth,
+            )?,
+            judge(&root(p2.0, &p2.1, &p2.2), &root(r2, v2, j2), fail, &truth)?,
         ])
     }
-    Better {
+    RecBetter {
         reason: "scx's second widening proves where the pin's eight steps stop",
         check,
     }
@@ -213,18 +273,23 @@ fn krawczyk1_better() -> Better<(f64, f64, usize), K1<XIvl>, K1<SIvl>> {
 
 /// `kz_krawczyk2`'s differences: the true roots are where the circle `|(x − p1, y)| = |p0|`
 /// meets the line `p2 x + p3 y = 1`, in closed form.
-fn krawczyk2_better() -> Better<([f64; 2], [f64; 4], usize), K2<XIvl>, K2<SIvl>> {
+fn krawczyk2_better() -> RecBetter<([f64; 2], [f64; 4], usize), K2<XIvl>> {
     fn check(
         &(_, p, fail): &([f64; 2], [f64; 4], usize),
         x: &K2<XIvl>,
-        s: &K2<SIvl>,
+        pin: &Out,
     ) -> Result<Verdict, String> {
-        let (Some((xm, xc, xr, xl)), Some((sm, sc, sr, sl))) = (x, s) else {
-            return Err("one side found no Newton root".to_owned());
+        let Some((xm, xc, xr, xl)) = x else {
+            return Err("scx found no Newton root".to_owned());
         };
-        if (xm, xc) != (sm, sc) {
-            return Err("the Newton roots or preconditioners differ".to_owned());
-        }
+        let none: Res<([XIvl; 2], [XIvl; 2])> = Ok(None);
+        let Some(sl) = pin_calls(&[xl])
+            .into_iter()
+            .map(|mut l| l.remove(0))
+            .find(|l| recorded(pin, Some((xm, xc, &none, l))))
+        else {
+            return Err(NOT_A_STOP.to_owned());
+        };
         let n = scx_num::fmath::hypot(p[2], p[3]);
         let d = (p[2] * p[1] - 1.0) / n;
         let foot = [p[1] - d * p[2] / n, -d * p[3] / n];
@@ -245,14 +310,10 @@ fn krawczyk2_better() -> Better<([f64; 2], [f64; 4], usize), K2<XIvl>, K2<SIvl>>
                 .map(|o| o.as_ref().map(|(b, y)| (bx(b), Some(bx(y))))),
             &[xl],
         );
-        let sp = plain(
-            sr.as_ref()
-                .map(|o| o.as_ref().map(|(b, y)| (bx(b), Some(bx(y))))),
-            &[sl],
-        );
+        let sp = plain(Ok(None), &[&sl]);
         verdict(vec![judge(&sp, &xp, fail, &truth)?])
     }
-    Better {
+    RecBetter {
         reason: "scx's second widening proves where the pin's eight steps stop",
         check,
     }
@@ -263,7 +324,7 @@ fn inject(fail: usize, k: usize) -> Option<bool> {
     (!fail.is_multiple_of(3) && k == fail / 3).then_some(fail % 3 == 1)
 }
 
-diff!(kz_inverse4, |a: [[f64; 4]; 4], b: [f64; 4]| {
+diff!(kz_inverse4, recorded, |a: [[f64; 4]; 4], b: [f64; 4]| {
     use m::krawczyk::Invert;
     (
         m::krawczyk::inverse4(&a).map_err(|e| m::kz_err(&e)),
@@ -272,48 +333,56 @@ diff!(kz_inverse4, |a: [[f64; 4]; 4], b: [f64; 4]| {
     )
 });
 
-diff!(kz_inverse23, |a: [f64; 4], c: [f64; 6], d: [f64; 3]| {
-    use m::krawczyk::Invert;
-    let cols = [[c[0], c[1], c[2]], [c[3], c[4], c[5]], d];
-    (
-        [[a[0], a[1]], [a[2], a[3]]].inverse_of_columns(),
-        cols.inverse_of_columns(),
-        m::krawczyk::inverse3(cols.map(m::v3)),
-    )
-});
+diff!(
+    kz_inverse23,
+    recorded,
+    |a: [f64; 4], c: [f64; 6], d: [f64; 3]| {
+        use m::krawczyk::Invert;
+        let cols = [[c[0], c[1], c[2]], [c[3], c[4], c[5]], d];
+        (
+            [[a[0], a[1]], [a[2], a[3]]].inverse_of_columns(),
+            cols.inverse_of_columns(),
+            m::krawczyk::inverse3(cols.map(m::v3)),
+        )
+    }
+);
 
-diff!(kz_newton, |start: [f64; 2], p: [f64; 4], fail: usize| {
-    // a circle of radius |p0| about (p1, 0) and the line p2 x + p3 y = 1
-    let log = Mutex::new(Vec::new());
-    let at = |y: [f64; 2]| -> Result<Option<([f64; 2], [[f64; 2]; 2])>, SolidError> {
-        let k = log.lock().unwrap().len();
-        log.lock().unwrap().push(y);
-        match inject(fail, k) {
-            Some(true) => return Err(pin_error(Class::Cancelled)),
-            Some(false) => return Ok(None),
-            None => {}
-        }
-        let dx = y[0] - p[1];
-        Ok(Some((
-            [
-                dx * dx + y[1] * y[1] - p[0] * p[0],
-                p[2] * y[0] + p[3] * y[1] - 1.0,
-            ],
-            [[2.0 * dx, p[2]], [2.0 * y[1], p[3]]],
-        )))
-    };
-    let r = m::krawczyk::newton(start, &at);
-    (r.map_err(|e| (e.to_string(), e)), log.into_inner().unwrap())
-});
+diff!(
+    kz_newton,
+    recorded,
+    |start: [f64; 2], p: [f64; 4], fail: usize| {
+        // a circle of radius |p0| about (p1, 0) and the line p2 x + p3 y = 1
+        let log = Mutex::new(Vec::new());
+        let at = |y: [f64; 2]| -> Result<Option<([f64; 2], [[f64; 2]; 2])>, E<m::interval::Ivl>> {
+            let k = log.lock().unwrap().len();
+            log.lock().unwrap().push(y);
+            match inject(fail, k) {
+                Some(true) => return Err(side_err(Class::Cancelled)),
+                Some(false) => return Ok(None),
+                None => {}
+            }
+            let dx = y[0] - p[1];
+            Ok(Some((
+                [
+                    dx * dx + y[1] * y[1] - p[0] * p[0],
+                    p[2] * y[0] + p[3] * y[1] - 1.0,
+                ],
+                [[2.0 * dx, p[2]], [2.0 * y[1], p[3]]],
+            )))
+        };
+        let r = m::krawczyk::newton(start, &at);
+        (r.map_err(|e| (e.to_string(), e)), log.into_inner().unwrap())
+    }
+);
 
-diff!(kz_newton3, |start: [f64; 3], fail: usize| {
+diff!(kz_newton3, recorded, |start: [f64; 3], fail: usize| {
     // the sphere |y| = 2, the plane y0 + y1 + y2 = 1 and y0 = y1
     let log = Mutex::new(Vec::new());
-    let at = |y: [f64; 3]| -> Result<Option<([f64; 3], [[f64; 3]; 3])>, SolidError> {
+    let at = |y: [f64; 3]| -> Result<Option<([f64; 3], [[f64; 3]; 3])>, E<m::interval::Ivl>> {
         let k = log.lock().unwrap().len();
         log.lock().unwrap().push(y);
         match inject(fail, k) {
-            Some(true) => return Err(pin_error(Class::OutOfFuel)),
+            Some(true) => return Err(side_err(Class::OutOfFuel)),
             Some(false) => return Ok(None),
             None => {}
         }
@@ -336,6 +405,7 @@ diff!(kz_newton3, |start: [f64; 3], fail: usize| {
 
 diff!(
     kz_krawczyk1,
+    recorded,
     better = krawczyk1_better,
     |a: f64, mid: f64, fail: usize| {
         // x^2 - a about `mid`, preconditioned by 1 / (2 mid); the logs, and so the call count
@@ -343,21 +413,21 @@ diff!(
         use m::interval::Ivl;
         let vlog = Mutex::new(Vec::new());
         let jlog = Mutex::new(Vec::new());
-        let value = |x: [Ivl; 1]| -> Result<Option<[Ivl; 1]>, SolidError> {
+        let value = |x: [Ivl; 1]| -> Result<Option<[Ivl; 1]>, E<Ivl>> {
             let k = vlog.lock().unwrap().len() + jlog.lock().unwrap().len();
             vlog.lock().unwrap().push(x);
             match inject(fail, k) {
-                Some(true) => return Err(pin_error(Class::Unported)),
+                Some(true) => return Err(side_err(Class::Unported)),
                 Some(false) => return Ok(None),
                 None => {}
             }
             Ok(Some([x[0] * x[0] - Ivl::from(a)]))
         };
-        let jacobian = |x: [Ivl; 1]| -> Result<Option<[[Ivl; 1]; 1]>, SolidError> {
+        let jacobian = |x: [Ivl; 1]| -> Result<Option<[[Ivl; 1]; 1]>, E<Ivl>> {
             let k = vlog.lock().unwrap().len() + jlog.lock().unwrap().len();
             jlog.lock().unwrap().push(x);
             match inject(fail, k) {
-                Some(true) => return Err(pin_error(Class::SmErr)),
+                Some(true) => return Err(side_err(Class::SmErr)),
                 Some(false) => return Ok(None),
                 None => {}
             }
@@ -384,12 +454,13 @@ diff!(
 
 diff!(
     kz_krawczyk2,
+    recorded,
     better = krawczyk2_better,
     |start: [f64; 2], p: [f64; 4], fail: usize| {
         // the circle and line of `kz_newton`, about that side's Newton root from `start`
         use m::interval::Ivl;
         use m::krawczyk::Invert;
-        let at = |y: [f64; 2]| -> Result<Option<([f64; 2], [[f64; 2]; 2])>, SolidError> {
+        let at = |y: [f64; 2]| -> Result<Option<([f64; 2], [[f64; 2]; 2])>, E<Ivl>> {
             let dx = y[0] - p[1];
             Ok(Some((
                 [
@@ -407,11 +478,11 @@ diff!(
         };
         let c = jm.inverse_of_columns()?;
         let log = Mutex::new(Vec::new());
-        let value = |x: [Ivl; 2]| -> Result<Option<[Ivl; 2]>, SolidError> {
+        let value = |x: [Ivl; 2]| -> Result<Option<[Ivl; 2]>, E<Ivl>> {
             let k = log.lock().unwrap().len();
             log.lock().unwrap().push(x);
             match inject(fail, k) {
-                Some(true) => return Err(pin_error(Class::PreparationRequired)),
+                Some(true) => return Err(side_err(Class::PreparationRequired)),
                 Some(false) => return Ok(None),
                 None => {}
             }
@@ -421,11 +492,11 @@ diff!(
                 Ivl::from(p[2]) * x[0] + Ivl::from(p[3]) * x[1] - Ivl::from(1.0),
             ]))
         };
-        let jacobian = |x: [Ivl; 2]| -> Result<Option<[[Ivl; 2]; 2]>, SolidError> {
+        let jacobian = |x: [Ivl; 2]| -> Result<Option<[[Ivl; 2]; 2]>, E<Ivl>> {
             let k = log.lock().unwrap().len();
             log.lock().unwrap().push(x);
             match inject(fail, k) {
-                Some(true) => return Err(pin_error(Class::FaceTrimsUnavailable)),
+                Some(true) => return Err(side_err(Class::FaceTrimsUnavailable)),
                 Some(false) => return Ok(None),
                 None => {}
             }
@@ -447,27 +518,31 @@ diff!(
 );
 
 /// `kz_krawczyk3`'s differences: the one root of `(x − k y², y)` is the origin.
-fn krawczyk3_better() -> Better<(f64, [f64; 2], usize), K3<XIvl>, K3<SIvl>> {
+fn krawczyk3_better() -> RecBetter<(f64, [f64; 2], usize), K3<XIvl>> {
     fn check(
         &(_, _, fail): &(f64, [f64; 2], usize),
         (xr, xl): &K3<XIvl>,
-        (sr, sl): &K3<SIvl>,
+        pin: &Out,
     ) -> Result<Verdict, String> {
         let roots = [vec![0.0, 0.0]];
         let truth = |root: &Bx, region: Option<&Bx>| holds(root, region, &roots, 0.0);
+        let none: Res<([XIvl; 2], [XIvl; 2])> = Ok(None);
+        let Some(sl) = pin_calls(&[xl])
+            .into_iter()
+            .map(|mut l| l.remove(0))
+            .find(|l| recorded(pin, (&none, l)))
+        else {
+            return Err(NOT_A_STOP.to_owned());
+        };
         let xp = plain(
             xr.as_ref()
                 .map(|o| o.as_ref().map(|(b, y)| (bx(b), Some(bx(y))))),
             &[xl.as_slice()],
         );
-        let sp = plain(
-            sr.as_ref()
-                .map(|o| o.as_ref().map(|(b, y)| (bx(b), Some(bx(y))))),
-            &[sl.as_slice()],
-        );
+        let sp = plain(Ok(None), &[&sl]);
         verdict(vec![judge(&sp, &xp, fail, &truth)?])
     }
-    Better {
+    RecBetter {
         reason: "scx's second widening proves where the pin's eight steps stop",
         check,
     }
@@ -475,6 +550,7 @@ fn krawczyk3_better() -> Better<(f64, [f64; 2], usize), K3<XIvl>, K3<SIvl>> {
 
 diff!(
     kz_krawczyk3,
+    recorded,
     better = krawczyk3_better,
     |k: f64, mid: [f64; 2], fail: usize| {
         // (x - k y^2, y) about `mid`, preconditioned by its derivative's inverse there: the root
@@ -482,21 +558,21 @@ diff!(
         // widening every radius never closes (scx's second widening, the module docs)
         use m::interval::Ivl;
         let log = Mutex::new(Vec::new());
-        let value = |x: [Ivl; 2]| -> Result<Option<[Ivl; 2]>, SolidError> {
+        let value = |x: [Ivl; 2]| -> Result<Option<[Ivl; 2]>, E<Ivl>> {
             let n = log.lock().unwrap().len();
             log.lock().unwrap().push(x);
             match inject(fail, n) {
-                Some(true) => return Err(pin_error(Class::Unported)),
+                Some(true) => return Err(side_err(Class::Unported)),
                 Some(false) => return Ok(None),
                 None => {}
             }
             Ok(Some([x[0] - Ivl::from(k) * x[1] * x[1], x[1]]))
         };
-        let jacobian = |x: [Ivl; 2]| -> Result<Option<[[Ivl; 2]; 2]>, SolidError> {
+        let jacobian = |x: [Ivl; 2]| -> Result<Option<[[Ivl; 2]; 2]>, E<Ivl>> {
             let n = log.lock().unwrap().len();
             log.lock().unwrap().push(x);
             match inject(fail, n) {
-                Some(true) => return Err(pin_error(Class::SmErr)),
+                Some(true) => return Err(side_err(Class::SmErr)),
                 Some(false) => return Ok(None),
                 None => {}
             }
@@ -512,50 +588,65 @@ diff!(
     }
 );
 
-diff!(kz_operator, |y: [f64; 4],
-                    jl: [f64; 4],
-                    jw: [f64; 4],
-                    x: [f64; 6]| {
-    use m::interval::Ivl;
-    let y = [[y[0], y[1]], [y[2], y[3]]];
-    let iv = |a: f64, w: f64| Ivl::new(a, a + w.abs());
-    let jac = [
-        [iv(jl[0], jw[0]), iv(jl[1], jw[1])],
-        [iv(jl[2], jw[2]), iv(jl[3], jw[3])],
-    ];
-    let mid = [x[0], x[1]];
-    let g = [iv(x[2], 0.0), iv(x[3], 0.0)];
-    let bx = [
-        iv(x[0] - x[4].abs(), 2.0 * x[4]),
-        iv(x[1] - x[5].abs(), 2.0 * x[5]),
-    ];
-    let (c, q) = m::krawczyk::contraction(&y, &jac);
-    (
-        (c, q),
-        m::krawczyk::start_minus_y(mid.map(Ivl::from), &y, &g),
-        m::krawczyk::plus_c_times(g, &c, &bx),
-        m::krawczyk::k_operator(&mid, &y, &g, &c, &bx),
-    )
-});
+diff!(
+    kz_operator,
+    recorded,
+    |y: [f64; 4], jl: [f64; 4], jw: [f64; 4], x: [f64; 6]| {
+        use m::interval::Ivl;
+        let y = [[y[0], y[1]], [y[2], y[3]]];
+        let iv = |a: f64, w: f64| Ivl::new(a, a + w.abs());
+        let jac = [
+            [iv(jl[0], jw[0]), iv(jl[1], jw[1])],
+            [iv(jl[2], jw[2]), iv(jl[3], jw[3])],
+        ];
+        let mid = [x[0], x[1]];
+        let g = [iv(x[2], 0.0), iv(x[3], 0.0)];
+        let bx = [
+            iv(x[0] - x[4].abs(), 2.0 * x[4]),
+            iv(x[1] - x[5].abs(), 2.0 * x[5]),
+        ];
+        let (c, q) = m::krawczyk::contraction(&y, &jac);
+        (
+            (c, q),
+            m::krawczyk::start_minus_y(mid.map(Ivl::from), &y, &g),
+            m::krawczyk::plus_c_times(g, &c, &bx),
+            m::krawczyk::k_operator(&mid, &y, &g, &c, &bx),
+        )
+    }
+);
 
-diff!(kz_taylor, |c: List<[f64; 2]>,
-                  rem: [f64; 2],
-                  y: f64,
-                  d: [f64; 2]| {
-    use m::krawczyk::KNumber;
-    let t = m::tm(&c, rem);
-    let i = m::iv(d);
-    let (cm, q) = m::krawczyk::contraction(&[[y]], &[[t]]);
-    let (ci, qi) = m::krawczyk::contraction(&[[y]], &[[i]]);
-    (
-        (t.scaled(y), KNumber::hull(t), i.scaled(y), KNumber::hull(i)),
-        (cm, q, ci, qi),
-        m::krawczyk::start_minus_y([t], &[[y]], &[t]),
-        m::krawczyk::plus_c_times([t], &cm, &[t]),
-    )
-});
+diff!(
+    kz_taylor,
+    recorded,
+    |c: List<[f64; 2]>, rem: [f64; 2], y: f64, d: [f64; 2]| {
+        use m::krawczyk::KNumber;
+        let t = m::tm(&c, rem);
+        let i = m::iv(d);
+        let (cm, q) = m::krawczyk::contraction(&[[y]], &[[t]]);
+        let (ci, qi) = m::krawczyk::contraction(&[[y]], &[[i]]);
+        (
+            (t.scaled(y), KNumber::hull(t), i.scaled(y), KNumber::hull(i)),
+            (cm, q, ci, qi),
+            m::krawczyk::start_minus_y([t], &[[y]], &[t]),
+            m::krawczyk::plus_c_times([t], &cm, &[t]),
+        )
+    }
+);
 
-diff!(kz_constants, || (
+diff!(kz_constants, recorded, || (
     m::krawczyk::KRAWCZYK_STEPS,
     m::krawczyk::NEWTON_STEPS
 ));
+
+crate::diff_recorder!(
+    kz_inverse4,
+    kz_inverse23,
+    kz_newton,
+    kz_newton3,
+    kz_krawczyk1,
+    kz_krawczyk2,
+    kz_krawczyk3,
+    kz_operator,
+    kz_taylor,
+    kz_constants,
+);

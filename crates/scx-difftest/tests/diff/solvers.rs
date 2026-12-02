@@ -2,22 +2,21 @@
 //! The local solvers' side of the facade (report 53 section 12): evaluators that record
 //! every call and fail, on request, with an error of a chosen class at a chosen call, the
 //! same on both sides; and the one-for-one map from `scx_algo::error::SolveError` onto the
-//! pin's `SolidError`, through which the difftests compare the solvers' errors.
+//! pin's `SolidError` (as [`PinError`], pin-free), through which the difftests compare the
+//! solvers' errors.
 //!
-//! The evaluators' error is the pin's own `SolidError` on both sides (wrapped in [`XErr`]
-//! here, so that it can carry `EvalError`), so the injected errors are identical and only
-//! the solvers' handling of them is compared. The pin's side implements its evaluator
+//! The evaluators' error is a [`PinError`] on scx's side (wrapped in [`XErr`], so that it
+//! can carry `EvalError`) and the pin's own `SolidError` of the same shape on the pin's
+//! (the recorder's build only), so the injected errors are the same and only the solvers'
+//! handling of them is compared. The pin's side implements its evaluator
 //! traits over the recorders ([`Rec1`], [`RecN`]); the scx side passes closures over the
 //! same recorders, and its options and outcomes are mapped onto the pin's here (the
 //! status codes, research 57 M6, live only in this facade).
 
 use crate::harness::{Bits, Out};
+use crate::pin_err::{Failure, GeomFailure, MassFailure, PinError};
 use scx_algo::error::{EvalError, SolveError, SolveFailure};
 use scx_num::NumError;
-use solidcore::SolidError;
-use solidcore::error::Failure;
-use solidcore::error::geom::GeomFailure;
-use solidcore::error::mass::MassFailure;
 
 impl Bits for String {
     fn bits(&self, o: &mut Out) {
@@ -56,33 +55,32 @@ pub const CLASSES: [Class; 7] = [
 ];
 
 /// The pin's error of class `c`.
-pub fn pin_error(c: Class) -> SolidError {
+pub fn pin_error(c: Class) -> PinError {
     match c {
-        Class::Unported => SolidError::Unported {
+        Class::Unported => PinError::Unported {
             upstream: "SmTest::Evaluate",
             unit: "test.eval",
         },
-        Class::Cancelled => SolidError::Cancelled {
+        Class::Cancelled => PinError::Cancelled {
             operation: "test::eval",
         },
-        Class::OutOfFuel => SolidError::OutOfFuel {
+        Class::OutOfFuel => PinError::OutOfFuel {
             operation: "test::eval",
             spent: 7,
             limit: 5,
         },
-        Class::PreparationRequired => SolidError::PreparationRequired {
+        Class::PreparationRequired => PinError::PreparationRequired {
             operation: "test::eval",
         },
-        Class::FaceTrimsUnavailable => SolidError::FaceTrimsUnavailable {
+        Class::FaceTrimsUnavailable => PinError::FaceTrimsUnavailable {
             operation: "test::eval",
-            entity: solidcore::error::EntityRef::Face(solidcore::topology::FaceId::from_index(3)),
+            face: 3,
         },
-        Class::SmErr => SolidError::Upstream {
+        Class::SmErr => PinError::Upstream {
             operation: "test::eval",
             code: 1001,
-            entity: None,
         },
-        Class::InvalidInput => SolidError::InvalidInput {
+        Class::InvalidInput => PinError::InvalidInput {
             operation: "test::eval",
             reason: "the test evaluator refuses this parameter",
         },
@@ -92,7 +90,7 @@ pub fn pin_error(c: Class) -> SolidError {
 /// The scx side's evaluator error: the pin's error, classified as the pin's solvers
 /// classify it (`local_solve1d::eval_failed`, `SolidError::geom_call`, `ignored`).
 #[derive(Debug, Clone)]
-pub struct XErr(pub SolidError);
+pub struct XErr(pub PinError);
 
 impl core::fmt::Display for XErr {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -104,30 +102,27 @@ impl EvalError for XErr {
     fn ends_solve(&self) -> bool {
         matches!(
             self.0,
-            SolidError::Unported { .. }
-                | SolidError::Cancelled { .. }
-                | SolidError::OutOfFuel { .. }
+            PinError::Unported { .. } | PinError::Cancelled { .. } | PinError::OutOfFuel { .. }
         )
     }
     fn passes_through(&self) -> bool {
-        self.ends_solve() || matches!(self.0, SolidError::PreparationRequired { .. })
+        self.ends_solve() || matches!(self.0, PinError::PreparationRequired { .. })
     }
     fn never_ignored(&self) -> bool {
-        self.0.is_unported_or_cancelled()
-            || matches!(self.0, SolidError::PreparationRequired { .. })
+        self.0.is_unported_or_cancelled() || matches!(self.0, PinError::PreparationRequired { .. })
     }
 }
 
-/// A layer-0 error as the pin reports it ([`crate::facade::num_as_pin`]).
-pub fn num_pin(e: NumError) -> SolidError {
-    crate::facade::num_as_pin(&e)
+/// A layer-0 error as the pin reports it ([`crate::pin_err::num_pin`]).
+pub fn num_pin(e: NumError) -> PinError {
+    crate::pin_err::num_pin(&e)
 }
 
 /// The solver's error as the pin reports it, one for one (report 53 section 12).
-pub fn solve_pin(e: SolveError<XErr>) -> SolidError {
+pub fn solve_pin(e: SolveError<XErr>) -> PinError {
     match e {
         SolveError::InvalidInput { operation, reason } => {
-            SolidError::InvalidInput { operation, reason }
+            PinError::InvalidInput { operation, reason }
         }
         SolveError::Failed { operation, failure } => match failure {
             SolveFailure::BrentDidNotConverge {
@@ -154,12 +149,12 @@ pub fn solve_pin(e: SolveError<XErr>) -> SolidError {
             }
             // the pin's fixed branch limit is an invalid input
             SolveFailure::BranchesExhausted { .. } => {
-                return SolidError::InvalidInput {
+                return PinError::InvalidInput {
                     operation,
                     reason: "solve visits more than MAX_SOLVE_BRANCHES branches",
                 };
             }
-            SolveFailure::Cancelled => return SolidError::Cancelled { operation },
+            SolveFailure::Cancelled => return PinError::Cancelled { operation },
         }
         .into_error(),
         SolveError::Num(n) => num_pin(n),
@@ -347,7 +342,26 @@ impl Diag {
 }
 
 /// A solver error as `(Display, the pin's error)`.
-pub type PinErr = (String, SolidError);
+pub type PinErr = (String, SErr);
+
+/// A solver error, fingerprinted the same on both sides: scx's as [`PinError`], the pin's
+/// own (the recorder's build).
+#[derive(Debug)]
+pub enum SErr {
+    Local(PinError),
+    #[cfg(scx_pin_recorder)]
+    Pin(solidcore::SolidError),
+}
+
+impl Bits for SErr {
+    fn bits(&self, o: &mut Out) {
+        match self {
+            Self::Local(e) => e.bits(o),
+            #[cfg(scx_pin_recorder)]
+            Self::Pin(e) => e.bits(o),
+        }
+    }
+}
 
 /// An iterate: `(t, F, F', step)`.
 pub type Iv1 = (f64, f64, f64, f64);
@@ -386,7 +400,7 @@ pub mod x {
     /// error the solver's causes map to (research 62 D5; scx's own text is its own).
     pub fn pin(e: SolveError<XErr>) -> PinErr {
         let p = solve_pin(e);
-        (crate::facade::pin_text(&p), p)
+        (p.text(), super::SErr::Local(p))
     }
 
     /// The pin's `SmLocalSolverAlgorithmType` code `code` (`SM_SA_BISECTION` solves as
@@ -653,7 +667,7 @@ pub mod x {
         // The pin's text for the error (D5: the facade maps the cause).
         let big = IterQueue1d::try_new(NonZeroUsize::MAX)
             .map(|_| ())
-            .map_err(|e| crate::facade::num_as_pin(&e).to_string());
+            .map_err(|e| crate::pin_err::num_pin(&e).to_string());
         let mut q = IterQueue1d::new(size);
         let mut osc = Vec::new();
         for i in 0..20u32 {
@@ -704,7 +718,12 @@ pub mod x {
     }
 }
 
-/// The pin's side.
+/// The pin's side (the recorder's build).
+/// The pin's side, empty outside the recorder's build (the facade names it either way).
+#[cfg(not(scx_pin_recorder))]
+pub mod s {}
+
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::{Class, Diag, PinErr, Rec1, RecN, RepD, St1, pin_error};
     use core::num::NonZeroUsize;
@@ -720,7 +739,7 @@ pub mod s {
 
     /// A solver error as `(Display, the error)`.
     pub fn pin(e: SolidError) -> PinErr {
-        (crate::facade::pin_text(&e), e)
+        (crate::facade::pin_text(&e), super::SErr::Pin(e))
     }
 
     impl EvalFunction for Rec1 {
@@ -729,7 +748,7 @@ pub mod s {
                 Err(c) => {
                     // as `SmCurvePropertyEFO::Evaluate`: zeroed outputs, then the error
                     *out = FunctionValue::default();
-                    Err(pin_error(c))
+                    Err(pin_error(c).to_pin())
                 }
                 Ok((f, f_prime, found)) => {
                     out.f = f;
@@ -760,7 +779,7 @@ pub mod s {
                 Ok(v) => v,
                 Err(c) => {
                     f.fill(0.0);
-                    return Err(pin_error(c));
+                    return Err(pin_error(c).to_pin());
                 }
             };
             for (d, v) in f.iter_mut().zip(vals) {

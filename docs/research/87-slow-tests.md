@@ -641,3 +641,157 @@ build, not the run. Record bytes added: t_extent 24,456; t_vector 478,623; t_int
 17,913; t_tol 7,440; t_pbox 640,377; 1,168,809 in all.
 
 Proposed 04 row: `| 12-02 | Ruled 12-02 (coordinator), for review | QK12a: t_extent, t_vector, t_interval, t_tol and t_pbox call no pin outside the recorder; 104 tests are truth (`holds!`), 115 recorded. Changed: pin_defects::e3_pair and pb_point_queries now read the recorded Out; t_pset's sparts moved local. Removed: none (the `pin_unset` filters only). Accepted. | For: solidcore leaves these modules' regular build. Against: records add 1.17 MB; the laws restate documented formulas, so are as strong as the docs. Open: truths for projections, angles, interval operators, pseudo-box measures. | 87 QK12a as built |`
+
+## QK12b as built (12-02)
+
+**What changed.** These 19 difftest modules no longer call the pin in their regular build:
+t_math, t_rest, t_curve, t_gutil, t_bern, t_nurbs, t_kraw, t_solve, t_open_conic,
+t_nurbs_surface_edit, t_nurbs_surface_eval, t_curve_query, t_pset, t_ode,
+t_nurbs_surface_enclose, t_nurbs_surface, t_hash, t_nurbs_surface_iges and t_rng. main.rs's
+control `a_different_function_is_caught` also no longer calls the pin: its other function
+is `f64::min` now, not the pin's `min2`. Every pin call is now in one of
+two places:
+- a `diff!` pin body;
+- an item gated by `cfg(scx_pin_recorder)`.
+
+Of the 265 tests (258 before; the surface elevate test is now 8 shards), 201 are recorded `diff!`. The other 64 are `holds!` laws, or plain tests
+that need no pin.
+
+**Truths used.**
+- The rng (`rng_sequence`, `rng_default_seed`, `mix_one_word`): SplitMix64's published
+  constants.
+- Binomials and Bernstein values (`bern_binomial*`, `nurbs_binomial`, `nurbs_bernstein`):
+  exact rationals, to A1.2's bound.
+- `max2..min4` and `rad_to_deg`: the documented forms, to the bit.
+- `unit_and_gamma` and `gamma_large`: Higham's gamma.
+- `curve_circle_invert`: the distance from a circle in closed form.
+- `nurbs_elevate_0..7`: the exact elevation of `scx_testkit::nurbs`, on every input. This
+  was a pin defect (`nurbs_elevate`) that judged only the inputs where scx and the pin
+  disagreed; the law (`pin_defects::nurbs_elevate_exact`) keeps its tolerance.
+- `nurbs_surface_elevate_0..7` (one test before, now 8 shards of the same pool; the exact
+  elevation costs about 49 s on one thread): the exact surface elevation, within the old defect's tolerance
+  (`1e-12`, or `1e-11` from degree 9). scx's documented refusals are allowed: unclamped
+  knots along the axis, and a degree past `MAX_DEGREE`.
+- `nurbs_surface_transformed`: the exact affine image of the net, in rationals, rounded
+  once, within `Tol::DEFAULT`.
+- `ode1/2_clean`, `ode1/2_fail`, the quadrature runs and `ode_step`: `odes::pinf`, within
+  `Tol::DEFAULT`. `odes::pinf` is the pin's own integrator source, read by the build
+  script, with `fmath::powf` in its two step factors. It was the truth before only where
+  the platform's `powf` moved the pin's steps; it is now the truth on every input, so
+  `pin_truths::ode_powf` was removed. pinf's errors are a local enum (`pin_err.rs`, below).
+
+**Tried and kept recorded: `nurbs_derivs`.** On every input, the exact-derivative law fails
+on 8 of 4,464 inputs. On those 8, scx agrees with the pin within `Tol::DEFAULT`, but sits
+past `1e-12·10^k` of the exact derivatives. One example: a degree-1 rational curve with
+three knots within 2 ulps, weights near `1e-9`, and `u` among those knots. There, order 1
+is 0.23 from the truth. So `nurbs_derivs` stays a recorded `diff!` with its pin defect.
+Open: whether both kernels pick the wrong span there, or the truth's side convention
+differs.
+
+**The pin's error, locally.** `pin_err.rs` holds a pin-free `PinError`. It carries the
+class, operation and text that the pin's `SolidError` would have; `Display`, `Debug` and the
+facade's `Bits` form match the pin's strings. The pin's error and the mapping onto it are
+gated by `cfg(scx_pin_recorder)`:
+- `From<PinError> for SolidError`;
+- `PinError::to_pin`;
+- `odes::s`, `solvers::s`, and the `Fp::Pin` / `SErr::Pin` arms.
+
+The rest of the change:
+- The injected errors in t_ode, t_solve and t_kraw use `PinError`. t_kraw's two sides name
+  their error type through a `Side` trait.
+- Empty `odes::s` and `solvers::s` stubs, used outside the recorder, keep `facade.rs` (part
+  of the driver hash) unedited.
+- The re-recorded ode and solve records came out byte-identical; kraw's moved only in its
+  rows' spec hashes.
+
+**Tests changed on purpose.**
+- `pin_defects::nurbs_point` and `nurbs_derivs` lose "and no further than the pin's". With
+  no live pin there is nothing to compare; the bound against the truth is the test.
+- `pin_defects::nurbs_surface_elevate`: a refusal on a disagreeing input is now an `Err`.
+  The pin's answer, which once excused it, is no longer called.
+- `t_nurbs_surface_enclose`: the pool is now every generated surface that scx builds.
+  Before, it was those that both kernels built. Where the pin's `is_valid` refuses, the
+  record holds `None` and the truth judges alone. This costs CPU: the module is about 15 s, up from 9.7 s.
+- `ht_voxels` is recorded hash-only (coordinator ruling): there is no independent truth for
+  the voxel order.
+- The bodies that were mapped to the pin's shape (`pin_arc`, `TolR`, the kraw and solver
+  logs) are unchanged; only their pin halves moved behind the cfg.
+
+**Removed on purpose:**
+- `pin_truths::ode_powf`, the TruthDefect wrapper: its truth now judges every input.
+- `pin_defects::nurbs_elevate`: it became the law `nurbs_elevate_exact`.
+
+No test was removed and no tolerance raised.
+
+**Hash-only rows.** A row a Defect or Truth judge accepts stores only a 64-bit hash of the
+pin's answer, and that costs twice:
+- On such a row, an answer within tolerance of the pin's and an answer that differs cannot
+  be told apart: any change of scx's answer reads as differing, and then the judge decides.
+- A hash-only row must be re-recorded whenever scx's answer changes. That is a cost beyond
+  the pin-move rule, which re-records only when the pin moves.
+
+**Cost.** Test CPU in user seconds, test profile, load about 3 on 32 cores, live pin before. The summed wall time went from 119.9 s to 80.2 s. Slower than before: t_nurbs_surface_edit (57.5 s, its exact elevation law, though its wall time fell from 41.6 s to 24.5 s) and t_nurbs_surface_enclose (the widened pool).
+
+| Module | Before | After |
+|---|---|---|
+| t_math | 1.03 | 1.26 |
+| t_rest | 0.52 | 0.87 |
+| t_curve | 0.06 | 0.09 |
+| t_gutil | 0.31 | 0.63 |
+| t_bern | 8.19 | 2.93 |
+| t_nurbs | 276.44 | 211.09 |
+| t_kraw | 0.76 | 0.49 |
+| t_solve | 3.30 | 1.54 |
+| t_open_conic | 0.01 | 0.02 |
+| t_nurbs_surface_edit | 42.28 | 57.47 |
+| t_nurbs_surface_eval | 2.40 | 1.41 |
+| t_curve_query | 0.12 | 0.14 |
+| t_pset | 0.66 | 0.35 |
+| t_ode | 25.80 | 7.35 |
+| t_nurbs_surface_enclose | 9.69 | 15.17 |
+| t_rng | 0.00 | 0.00 |
+| t_nurbs_surface | 0.18 | 0.16 |
+| t_hash | 7.57 | 6.20 |
+| t_nurbs_surface_iges | 0.06 | 0.07 |
+| controls | 0.03 | 0.04 |
+| **total** | **379.41** | **307.28** |
+
+**Records.** Record bytes, 18 files, 6,714,973 in all:
+
+| Module | Bytes | Module | Bytes |
+|---|---|---|---|
+| t_math | 1,466,620 | t_pset | 277,198 |
+| t_nurbs | 1,077,763 | t_rest | 197,547 |
+| t_curve_query | 735,178 | t_open_conic | 109,814 |
+| t_kraw | 676,235 | t_nurbs_surface | 27,510 |
+| t_nurbs_surface_eval | 616,419 | t_nurbs_surface_edit | 25,369 |
+| t_gutil | 538,985 | t_hash | 24,432 |
+| t_nurbs_surface_enclose | 480,955 | t_bern | 15,913 |
+| t_curve | 427,400 | t_nurbs_surface_iges | 15,288 |
+| | | t_solve | 2,157 |
+| | | t_ode | 190 |
+
+The first draft was 10.5 MB. The laws above took 3.8 MB out:
+- `nurbs_elevate`: 1.6 MB;
+- `nurbs_surface_transformed`: 0.96 MB;
+- `nurbs_surface_elevate`: 0.69 MB;
+- `ode_step`: 0.61 MB.
+
+The total is still over the 5 MB budget, and two files are over 1 MB:
+- t_math 1.47 MB: `offset_quad` 0.43 MB, `frame_new` 0.21 MB, `tr_into_plane_frame`
+  0.16 MB;
+- t_nurbs 1.08 MB: `nurbs_derivs` 1.05 MB, whose truth fails as above.
+
+Open, in order:
+1. A truth for `curve_nurbs_jet`, 0.56 MB: the exact derivatives, which first needs the
+   `nurbs_derivs` question answered.
+2. Truths for `kz_krawczyk1..3`, 0.67 MB together.
+3. A truth for `offset_quad`.
+4. Failing those, store only the fields the comparison reads, which is a harness change
+   (QK14).
+
+**Flags.**
+- `odes::pinf` is the pin's integrator source, which the build script reads from the pin
+  checkout. The regular build still needs the pin's source tree for it, though not the
+  pin crate.
+- `berns::s` is pin source copied for the Bernstein root tests.

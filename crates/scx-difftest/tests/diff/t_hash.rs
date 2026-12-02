@@ -80,6 +80,7 @@ macro_rules! state {
 
 diff!(
     ht_voxels,
+    recorded,
     pin_defect = crate::pin_defects::ht_voxels,
     |seed: usize, cnt: [f64; 3], scale: f64| {
         use m::hash_table::{FindPairsOptions, GAP_HISTOGRAM_BUCKETS, ObjsInVoxels};
@@ -200,60 +201,66 @@ diff!(
     }
 );
 
-diff!(ht_table, |seed: usize, estimate: usize, buckets: usize| {
-    use m::hash_table::HashTable;
-    let mut out: Vec<(Vec<usize>, Option<String>)> = Vec::new();
-    let mut h = match HashTable::new(estimate * 7, buckets * 13) {
-        Ok(h) => h,
-        Err(e) => return vec![(Vec::new(), Some(m::err_text(&e)))],
-    };
-    let mut r = seed as u64 + 77;
-    for _ in 0..200 {
-        let op = next(&mut r) % 6;
-        let res = match op {
-            0..=2 => {
-                let b = (next(&mut r) % (buckets as u64 * 13 + 3)) as usize;
-                h.add((next(&mut r) % 50) as usize, b, (next(&mut r) % 9) as usize)
-                    .err()
-                    .map(|e| m::err_text(&e))
-            }
-            3 => {
-                let idx: Vec<usize> = (0..next(&mut r) % 5)
-                    .map(|_| (next(&mut r) % 60) as usize)
-                    .collect();
-                let n = h.remove(&idx);
-                out.push((vec![n], None));
-                None
-            }
-            4 => {
-                h.inc_max_item_count();
-                None
-            }
-            _ => h
-                .init_size((next(&mut r) % 30) as usize, (next(&mut r) % 30) as usize)
-                .err()
-                .map(|e| m::err_text(&e)),
+diff!(
+    ht_table,
+    recorded,
+    |seed: usize, estimate: usize, buckets: usize| {
+        use m::hash_table::HashTable;
+        let mut out: Vec<(Vec<usize>, Option<String>)> = Vec::new();
+        let mut h = match HashTable::new(estimate * 7, buckets * 13) {
+            Ok(h) => h,
+            Err(e) => return vec![(Vec::new(), Some(m::err_text(&e)))],
         };
-        let mut s = vec![
-            h.capacity(),
-            o(h.first_used_bucket()),
-            h.bucket_count(),
-            h.used_bucket_count(),
-            h.total_bucket_item_count(),
-            h.used_bucket_item_count(),
-            h.removed_bucket_item_count(),
-        ];
-        s.extend(h.buckets().iter().map(|&b| o(b)));
-        for b in h.bucket_items() {
-            s.extend([
-                o(b.next_used_bucket),
-                o(b.next_bucket_item),
-                o(b.bucket_index),
-                o(b.item),
-                b.item_id,
-            ]);
+        let mut r = seed as u64 + 77;
+        for _ in 0..200 {
+            let op = next(&mut r) % 6;
+            let res = match op {
+                0..=2 => {
+                    let b = (next(&mut r) % (buckets as u64 * 13 + 3)) as usize;
+                    h.add((next(&mut r) % 50) as usize, b, (next(&mut r) % 9) as usize)
+                        .err()
+                        .map(|e| m::err_text(&e))
+                }
+                3 => {
+                    let idx: Vec<usize> = (0..next(&mut r) % 5)
+                        .map(|_| (next(&mut r) % 60) as usize)
+                        .collect();
+                    let n = h.remove(&idx);
+                    out.push((vec![n], None));
+                    None
+                }
+                4 => {
+                    h.inc_max_item_count();
+                    None
+                }
+                _ => h
+                    .init_size((next(&mut r) % 30) as usize, (next(&mut r) % 30) as usize)
+                    .err()
+                    .map(|e| m::err_text(&e)),
+            };
+            let mut s = vec![
+                h.capacity(),
+                o(h.first_used_bucket()),
+                h.bucket_count(),
+                h.used_bucket_count(),
+                h.total_bucket_item_count(),
+                h.used_bucket_item_count(),
+                h.removed_bucket_item_count(),
+            ];
+            s.extend(h.buckets().iter().map(|&b| o(b)));
+            for b in h.bucket_items() {
+                s.extend([
+                    o(b.next_used_bucket),
+                    o(b.next_bucket_item),
+                    o(b.bucket_index),
+                    o(b.item),
+                    b.item_id,
+                ]);
+            }
+            out.push((s, res));
         }
-        out.push((s, res));
+        out
     }
-    out
-});
+);
+
+crate::diff_recorder!(ht_voxels, ht_table,);
