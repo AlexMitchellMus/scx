@@ -155,7 +155,7 @@ fn an_axial_trim_away_from_the_seam_on_a_cylinder_holds_its_offset() {
         // The surface's own point (its `u` runs over rational arcs, so `12.5 * angle` is
         // at `angle` only at the arcs' breaks), stood off radially by `e`.
         let q = cyl.point(Point2::new(12.5 * angle, 0.0));
-        let k = 1.0 + e / q.x.hypot(q.y);
+        let k = 1.0 + e / (q.x * q.x + q.y * q.y).sqrt();
         let c = Curve::Line(
             Line::new(Point3::new(q.x * k, q.y * k, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap(),
         );
