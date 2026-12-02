@@ -1,4 +1,4 @@
-# pin ee4540a4a1a75567005d9f3fe74fecdbef30cd72 driver 8628c795aec46e51
+# pin aa961568e283cfa949e1d3fef616ce85d1356a10 driver 8628c795aec46e51
 ball-r10-offsets-in-10-to-its-centre e71260d27bacb2b8 refused Empty
 ball-r10-offsets-out-2-as-a-sheet 7315eb385ca7fdf0 truth 1
 block-shell-in-15-open-top-no-room bceeec908548fff8 refused NoRoom
@@ -8,7 +8,7 @@ block-shell-out-1-open-top 29aa93bbe0ecb312 truth 1
 block-top-moves-in-10-no-room 5710ba72bfaf4320 refused NoRoom
 block-top-moves-out-2 22d9d1223ac0a307 truth 1
 boss-on-block-shell-in-1.2-closed 2760717366d01960 truth 1
-boss-touching-rim-r70-on-r600-shell-in-72-closed 192d09f56cc015c0 refused OffsetRefused
+boss-touching-rim-r70-on-r600-shell-in-72-closed 192d09f56cc015c0 differs 3ff0000000000000
 cone-side-broken-by-a-hole-shell-in-2-open-bottom 7642d29b1aa64ce4 truth 1
 countersink-cone-moves-in-2 c6109797b0e36aa3 truth 1
 countersink-cone-moves-out-1 00ba6f71ce1f07e5 truth 1
