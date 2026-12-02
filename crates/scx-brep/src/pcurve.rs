@@ -41,7 +41,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve2, Line2};
+use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
@@ -725,44 +725,55 @@ impl Draft {
         let kind = match shape {
             EdgeShape::Curve { curve, interval } => {
                 let interval = *interval;
-                let exact = pcurve_of(curve, surface, interval, res);
-                let (pc, projected, bound) = match (exact, mode) {
-                    // An exact form of a curve recorded off the true intersection: its gap
-                    // is the chart's of the curve's distance from the surface (QK3c).
-                    (Ok(pc), _) => {
-                        let bound = view.accuracy().and_then(|r| on_chart_of(surface, r));
-                        (pc, false, bound)
-                    }
-                    (
-                        Err(
-                            PcurveError::NoClosedForm { .. }
-                            | PcurveError::Inexact { .. }
-                            | PcurveError::NotOnSurface { .. }
-                            | PcurveError::CrossesPole { .. },
-                        ),
-                        Mode::Project(within),
-                    ) => {
-                        let within = Length::from_mm(*within);
-                        let pc = pcurve_of_projection(curve, surface, interval, res, within)
-                            .map_err(|cause| refusal(edge, cause, re))?;
-                        (pc, true, None)
-                    }
-                    (Err(cause), Mode::Fit(fitter)) => {
-                        // Only what the exact writer would call `NeedsFit` is fitted.
-                        let PcurveWriteError::NeedsFit { .. } = refusal(edge, cause, re) else {
-                            return Err(refusal(edge, cause, re));
-                        };
-                        if let Some(g) = given {
-                            (g.pcurve, false, g.bound)
-                        } else {
-                            let rec = view.accuracy().map(|r| r.acc.length().mm());
-                            let target = Target { zone, re, rec };
-                            let (pc, bound) =
-                                fitter.fit(edge, curve, surface, interval, res, target)?;
+                // The pin's glue keeps a NURBS curve's recorded trim curve on a NURBS face
+                // (`glue_edges_general`); it drops the curve onto the surface (`pcurve_of`'s
+                // iso line) only where it builds one anew.
+                let kept = match (&given, curve, surface) {
+                    (Some(g), Curve::Nurbs(_), Surface::Nurbs(_)) => Some(g),
+                    _ => None,
+                };
+                let (pc, projected, bound) = if let Some(g) = kept {
+                    (g.pcurve.clone(), false, g.bound.clone())
+                } else {
+                    let exact = pcurve_of(curve, surface, interval, res);
+                    match (exact, mode) {
+                        // An exact form of a curve recorded off the true intersection: its gap
+                        // is the chart's of the curve's distance from the surface (QK3c).
+                        (Ok(pc), _) => {
+                            let bound = view.accuracy().and_then(|r| on_chart_of(surface, r));
                             (pc, false, bound)
                         }
+                        (
+                            Err(
+                                PcurveError::NoClosedForm { .. }
+                                | PcurveError::Inexact { .. }
+                                | PcurveError::NotOnSurface { .. }
+                                | PcurveError::CrossesPole { .. },
+                            ),
+                            Mode::Project(within),
+                        ) => {
+                            let within = Length::from_mm(*within);
+                            let pc = pcurve_of_projection(curve, surface, interval, res, within)
+                                .map_err(|cause| refusal(edge, cause, re))?;
+                            (pc, true, None)
+                        }
+                        (Err(cause), Mode::Fit(fitter)) => {
+                            // Only what the exact writer would call `NeedsFit` is fitted.
+                            let PcurveWriteError::NeedsFit { .. } = refusal(edge, cause, re) else {
+                                return Err(refusal(edge, cause, re));
+                            };
+                            if let Some(g) = given {
+                                (g.pcurve, false, g.bound)
+                            } else {
+                                let rec = view.accuracy().map(|r| r.acc.length().mm());
+                                let target = Target { zone, re, rec };
+                                let (pc, bound) =
+                                    fitter.fit(edge, curve, surface, interval, res, target)?;
+                                (pc, false, bound)
+                            }
+                        }
+                        (Err(cause), _) => return Err(refusal(edge, cause, re)),
                     }
-                    (Err(cause), _) => return Err(refusal(edge, cause, re)),
                 };
                 Kind::Curve {
                     pc,
@@ -851,7 +862,7 @@ fn refusal(edge: EdgeId, cause: PcurveError, re: f64) -> PcurveWriteError {
 fn certified_gap(
     surface: &Surface,
     pc: &Curve2,
-    curve: &scx_curve::Curve,
+    curve: &Curve,
     over: &Extent1d,
     width: f64,
     budget: &mut Budget,
@@ -907,7 +918,7 @@ fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
 
 /// A use's edge, the edge's curve, the use's geometry and its certified bound, as a face
 /// was last written: a rewrite to the same bits keeps the bound.
-type Bounded = (EdgeId, scx_curve::Curve, UseGeom, Arc<Recorded>);
+type Bounded = (EdgeId, Curve, UseGeom, Arc<Recorded>);
 
 /// A use [`Draft::write_pcurves_projecting`] gave its curve's projection, with the
 /// certified gap its pcurve's image leaves from the curve (mm); its upper end is the use's
@@ -1557,7 +1568,7 @@ impl Fitter<'_> {
     fn fit(
         &mut self,
         edge: EdgeId,
-        curve: &scx_curve::Curve,
+        curve: &Curve,
         surface: &Surface,
         interval: Extent1d,
         res: Resolution,

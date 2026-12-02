@@ -146,8 +146,8 @@ pub enum BodyqUnsupported {
         other: FaceId,
     },
     /// A face whose surface has no closed form for a curve's projection
-    /// ([`project_curve_onto_body`](crate::project_curve_onto_body)): the fitter (step 5)
-    /// answers it.
+    /// ([`project_curve_onto_body`](crate::project_curve_onto_body)), and a curve the fitter
+    /// does not take: a parabola or a hyperbola, which have no NURBS form here yet.
     NeedsFitter {
         /// The face.
         face: FaceId,
@@ -155,6 +155,14 @@ pub enum BodyqUnsupported {
         curve: CurveKind,
         /// The surface's kind.
         surface: SurfaceKind,
+    },
+    /// The fitter's intersection of the curve's sweep with a face's surface
+    /// ([`project_curve_onto_body`](crate::project_curve_onto_body)) did not answer.
+    Fitter {
+        /// The face.
+        face: FaceId,
+        /// The intersector's cause, by its stable name.
+        cause: &'static str,
     },
 }
 
@@ -267,6 +275,7 @@ impl BodyqError {
             Self::Unsupported(BodyqUnsupported::NoClearSide { .. }) => "no_clear_side",
             Self::Unsupported(BodyqUnsupported::Probe) => "probe",
             Self::Unsupported(BodyqUnsupported::NeedsFitter { .. }) => "needs_fitter",
+            Self::Unsupported(BodyqUnsupported::Fitter { .. }) => "fitter",
             Self::Defect(BodyqDefect::Moved) => "moved",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -401,6 +410,12 @@ impl fmt::Display for BodyqError {
                 f,
                 "{face}: projecting a {curve:?} curve onto its {surface:?} surface needs the fitter"
             ),
+            Self::Unsupported(BodyqUnsupported::Fitter { face, cause }) => {
+                write!(
+                    f,
+                    "{face}: the projection's fitter did not answer ({cause})"
+                )
+            }
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),
             Self::Defect(BodyqDefect::NoFaceBox { face }) => write!(f, "{face}: no box"),

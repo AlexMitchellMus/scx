@@ -201,14 +201,14 @@ fn segment_prism(half: f64, ds: &[f64]) {
 
 #[test]
 fn a_segment_prism_with_a_nurbs_wall_offset_by_d() {
-    // A 60 degree arc: its corners (30 degrees inside) run 3.7 d past the wall, within the
-    // first growth of four distances.
+    // A 60 degree arc: its corners (30 degrees inside) run d cot(15 degrees) = 3.7 d past
+    // the wall, within its margin (PT80).
     segment_prism(PI / 6.0, &[1.0, -0.5]);
 }
 
 #[test]
-fn a_sharp_corner_runs_past_the_first_net_and_is_fitted_again_wider() {
+fn a_sharp_corner_is_met_within_the_walls_margin() {
     // A 40 degree arc: its corners (20 degrees inside) run d cot(10 degrees) = 5.7 d past
-    // the wall, beyond four distances; the nets are fitted again at the wider growth.
+    // the wall; the margin reads that reach at the corners, so one net holds it (PT80).
     segment_prism(PI / 9.0, &[1.0]);
 }
