@@ -247,13 +247,17 @@ pub fn delete_faces(
     if wired {
         return Err(LocalCause::WireOrVertex.into());
     }
+    let tol = res.xsect().mm();
+    if let Some(wider) = round_junction(body, &gone, tol) {
+        gone = wider;
+    }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut budget: Budget = cx.budget();
     let mut work = Work {
         body,
         new: BTreeMap::new(),
         res,
-        tol: res.xsect().mm(),
+        tol,
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
@@ -273,6 +277,87 @@ pub fn delete_faces(
     let calls = work.calls;
     let made = apply(body, &gone, &plan, cx)?;
     Ok(Done::new(made.0, made.1, Report::empty(calls)))
+}
+
+/// The faces sharing an edge with `f`, less `f`.
+fn adjacent(body: &Brep, f: FaceId) -> BTreeSet<FaceId> {
+    let mut out = BTreeSet::new();
+    if let Some(face) = body.face(f) {
+        for u in face.uses() {
+            if let Some(e) = body.edge(u.record().edge) {
+                out.extend(e.fins().map(|x| x.face).filter(|&x| x != f));
+            }
+        }
+    }
+    out
+}
+
+/// A ball between three round strips (the pin's kernel `ball_end`, `crates/kernel/src/
+/// delete_face.rs`): a sphere face with three neighbours, each a cylinder of its radius whose
+/// axis runs through its centre.
+fn ball_end(body: &Brep, f: FaceId, tol: f64) -> bool {
+    let Some(Surface::Sphere(ball)) = body.face(f).map(scx_brep::Face::surface) else {
+        return false;
+    };
+    let around = adjacent(body, f);
+    let c = ball.frame().origin();
+    around.len() == 3
+        && around.iter().all(|&n| {
+            let Some(Surface::Cylinder(q)) = body.face(n).map(scx_brep::Face::surface) else {
+                return false;
+            };
+            let d = c - q.frame().origin();
+            let z = q.frame().z().as_vec();
+            (q.radius().mm() - ball.radius().mm()).abs() <= tol
+                && (d - z * d.dot(z)).length() <= tol
+        })
+}
+
+/// The pin's round-junction selection (kernel `round_junction_faces`): deleting a straight
+/// round strip that ends in rolling-ball corners also deletes those balls, and the other
+/// strips at each corner extend to meet. `Some` (the selection with its balls) when every
+/// selected face is a ball corner or a cylinder strip with four neighbours, two of them
+/// planes it rolls on and each of the others a plane or a ball corner, and some ball is in.
+fn round_junction(body: &Brep, gone: &BTreeSet<FaceId>, tol: f64) -> Option<BTreeSet<FaceId>> {
+    let mut removed = gone.clone();
+    let mut has_corner = false;
+    for &f in gone {
+        if ball_end(body, f, tol) {
+            has_corner = true;
+            continue;
+        }
+        let Some(Surface::Cylinder(q)) = body.face(f).map(scx_brep::Face::surface) else {
+            return None;
+        };
+        let (o, a, r) = (q.frame().origin(), q.frame().z().as_vec(), q.radius().mm());
+        let around = adjacent(body, f);
+        if around.len() != 4 {
+            return None;
+        }
+        let rolls = |n: &FaceId| {
+            matches!(body.face(*n).map(scx_brep::Face::surface), Some(Surface::Plane(pl))
+            if {
+                let nz = pl.frame().z().as_vec();
+                nz.dot(a).abs() * r <= tol
+                    && ((o - pl.frame().origin()).dot(nz).abs() - r).abs() <= tol
+            })
+        };
+        if around.iter().filter(|n| rolls(n)).count() != 2 {
+            return None;
+        }
+        for &end in &around {
+            if ball_end(body, end, tol) {
+                removed.insert(end);
+                has_corner = true;
+            } else if !matches!(
+                body.face(end).map(scx_brep::Face::surface),
+                Some(Surface::Plane(_))
+            ) {
+                return None;
+            }
+        }
+    }
+    has_corner.then_some(removed)
 }
 
 /// The pin's chain rule (`DeleteRefusal::IncompleteChain`), asked only of a gap this build
@@ -406,19 +491,22 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
             boxes.push(b);
         }
         let gap = gap.ok_or(LocalDefect::NoBox)?;
-        // A band's reach is its pieces, each with the deleted faces' boxes it meets (a strip
-        // round a rim, not the box over the whole rim); else the one hull.
+        // A band's reach is its pieces, each deleted face's box with each piece it meets (a
+        // strip round a rim, not the box over the whole rim: two pieces that meet one corner
+        // round's box from either side reach no farther than each does with it); else the
+        // one hull.
         let (zones, gaps) = if reach.split {
-            let mut zones: Vec<Extent3d> = boxes
-                .iter()
-                .map(|b| {
+            let mut zones: Vec<Extent3d> = Vec::new();
+            for b in &boxes {
+                zones.push(*b);
+                zones.extend(
                     reach
                         .parts
                         .iter()
                         .filter(|p| !p.are_disjoint(b, 0.0))
-                        .fold(*b, |z, p| z.union(*p))
-                })
-                .collect();
+                        .map(|p| b.union(*p)),
+                );
+            }
             zones.extend(
                 reach
                     .parts
@@ -463,7 +551,7 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
             .collect();
         if !near.is_empty() {
             let carriers = carriers(body, cycles, &faces)?;
-            if let Some(r) = patch_meets(work, &near, &meets, &carriers, &gaps)? {
+            if let Some(r) = patch_meets(work, &near, &meets, &carriers, &gaps, &zones)? {
                 return Err(r.into());
             }
         }
@@ -596,6 +684,7 @@ fn patch_meets(
     meets: &[FaceId],
     carriers: &[Carrier],
     gaps: &[Extent3d],
+    zones: &[Extent3d],
 ) -> Result<Option<DeleteRefusal>, LocalError> {
     let body = work.body;
     let tol = work.tol;
@@ -616,14 +705,19 @@ fn patch_meets(
                 return Ok(Some(DeleteRefusal::PatchIntersectsFace { face: f }));
             }
             // Wholly on the material side: every corner of the box (the farthest point of a
-            // convex distance), and every vertex, strictly inside.
+            // convex distance), and every vertex, strictly inside, and the box within the
+            // patch's reach (a bore under a rim band is on the side wall's material side but
+            // nowhere near the material the band adds).
             let side = c.inside;
             let corners = box_corners(&b);
             let inner = !d.is_empty()
                 && d.iter().all(|&x| x * side > tol)
                 && corners
                     .iter()
-                    .all(|p| c.dist(*p).is_some_and(|x| x * side > tol));
+                    .all(|p| c.dist(*p).is_some_and(|x| x * side > tol))
+                && zones
+                    .iter()
+                    .any(|z| corners.iter().all(|p| z.contains_point(*p, 0.0)));
             if inner && c.inside < 0.0 {
                 return Ok(Some(DeleteRefusal::PatchEnclosesFace { face: f }));
             }
@@ -875,6 +969,9 @@ fn close(
         };
         return banded(work, faces, cycles, plan, mixed.into());
     };
+    if let Some(patch) = round_ends(work, faces, c, plan)? {
+        return Ok(Reach::whole(patch));
+    }
     match collapse(work, faces, c, plan) {
         Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
             faces: f,
@@ -1985,6 +2082,237 @@ fn collapse(
         }
     }
     Ok(patch)
+}
+
+/// A round strip deleted with its ball corners ([`round_junction`]; the pin's
+/// `remove_round_junction`, `solidcore-ops/src/trim.rs`, which extends the neighbours into the
+/// one boundary loop): the cycle runs `[A, X1, Y1, B, X2, Y2]`, `A` and `B` the planes the strip
+/// rolls on, `Xi` and `Yi` the other strips at corner `i`. `A` and `B` meet on a new edge
+/// between points `P1` and `P2`, where the rails of `X1` on `A` and of `Y1` on `B` run on to
+/// cross; at each corner `Xi` and `Yi` meet on a new edge from their shared corner vertex to
+/// `Pi`, the rails run on to `Pi`, and the corner's two vertices on `A` and `B` merge there.
+/// `None` for any other gap.
+fn round_ends(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    c: &[Bound],
+    plan: &mut Plan,
+) -> Result<Option<Extent3d>, LocalError> {
+    let body = work.body;
+    let tol = work.tol;
+    let kind = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let balls = faces
+        .iter()
+        .filter(|&&f| matches!(kind(f), Some(Surface::Sphere(_))))
+        .count();
+    if faces.len() != 3 || balls != 2 {
+        return Ok(None);
+    }
+    let Some(runs) = runs_of(c) else {
+        return Ok(None);
+    };
+    let plane = |r: &Run| matches!(kind(r.face), Some(Surface::Plane(_)));
+    let cyl = |r: &Run| matches!(kind(r.face), Some(Surface::Cylinder(_)));
+    if runs.len() != 6 || runs.iter().any(|r| r.bounds.len() != 1) {
+        return Ok(None);
+    }
+    let Some(t) = (0..3).find(|&t| {
+        (0..6).all(|i| {
+            runs.get((t + i) % 6).is_some_and(|r| {
+                if i.is_multiple_of(3) {
+                    plane(r)
+                } else {
+                    cyl(r)
+                }
+            })
+        })
+    }) else {
+        return Ok(None);
+    };
+    let r = |i: usize| nth(&runs, (t + i) % 6);
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let refuse = || -> LocalError {
+        DeleteRefusal::GapDoesNotClose {
+            faces: faces.to_vec(),
+            why: NoClosure::NoMeet,
+        }
+        .into()
+    };
+    let point = |v: VertexId| -> Result<Point3, LocalError> {
+        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+    };
+    // The one edge off the gap at `v`, between faces `p` and `q`.
+    let rail = |v: VertexId, p: FaceId, q: FaceId| -> Result<(EdgeId, Curve), LocalError> {
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let off: Vec<_> = vx
+            .edges()
+            .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
+            .collect();
+        let [e] = off[..] else {
+            return Err(DeleteUnsupported::Junction { vertex: v }.into());
+        };
+        let fins: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+        let EdgeShape::Curve { curve, .. } = &e.geometry().shape else {
+            return Err(DeleteUnsupported::Junction { vertex: v }.into());
+        };
+        if fins != BTreeSet::from([p, q]) {
+            return Err(DeleteUnsupported::Junction { vertex: v }.into());
+        }
+        Ok((e.id(), curve.clone()))
+    };
+    let corners = work.work_box(&BTreeSet::new())?;
+    let prior = placed(plan);
+    let mut rails = Vec::with_capacity(4);
+    let mut moved = BTreeMap::new();
+    // Per corner: P, survivor, the X/Y meeting vertex.
+    let mut ends = Vec::with_capacity(2);
+    for e in [0, 3] {
+        let (a, x, y, b) = (r(e)?.face, r(e + 1)?.face, r(e + 2)?.face, r(e + 3)?.face);
+        let (va, vc, vb) = (r(e)?.junction, r(e + 1)?.junction, r(e + 2)?.junction);
+        let (ra, rb) = (rail(va, a, x)?, rail(vb, y, b)?);
+        let sb = work.surface_of(b)?.clone();
+        let Some(p) = work.hit(&ra.1, &sb, point(va)?, &corners)? else {
+            return Err(refuse());
+        };
+        if rb.1.invert(p, None)?.foot().distance > tol {
+            return Err(refuse());
+        }
+        rails.push(ra);
+        rails.push(rb);
+        moved.insert(va, p);
+        moved.insert(vb, p);
+        ends.push((p, va.min(vb), [va, vb], vc));
+    }
+    let Some(spokes) = extend(work, &rails, &moved, &prior)? else {
+        return Err(refuse());
+    };
+    // The new edges: A with B from P2 to P1 (forward on A), and Xi with Yi from Pi to the
+    // corner vertex (forward on Xi).
+    let [(p1, s1, _, _), (p2, s2, _, _)] = ends[..] else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    let mut made: Vec<(Curve, Extent1d, [VertexId; 2], usize, usize)> = Vec::with_capacity(3);
+    let mut new_edge = |work: &mut Work<'_, '_>,
+                        i: usize,
+                        from: Point3,
+                        to: Point3,
+                        ends: [VertexId; 2]|
+     -> Result<(), LocalError> {
+        let (ri, rj) = (r(i)?, r(i + 1 + usize::from(i.is_multiple_of(3)) * 2)?);
+        let ge = gap_edge(body, ri)?;
+        let NewCurve::Pieces(pieces, _) = work.section(ge, ri.face, rj.face, &corners)? else {
+            return Err(refuse());
+        };
+        let near = run_mid(body, ri)?;
+        let on = |c: &Curve, q: Point3| c.invert(q, None).is_ok_and(|i| i.foot().distance <= tol);
+        // The section may give one curve more than once (each sense of a conic); arcs of
+        // one point set agree, and two different arcs as near `near` are ambiguous.
+        let mut best: Option<(f64, Point3, Curve, Extent1d)> = None;
+        let mut tie = false;
+        for pc in &pieces {
+            if !(on(&pc.curve, from) && on(&pc.curve, to)) {
+                continue;
+            }
+            if i.is_multiple_of(3) && pc.contact == Contact::Tangent {
+                return Err(DeleteUnsupported::TangentMeet { edge: ge }.into());
+            }
+            let Some((curve, ivl)) = arc(&pc.curve, from, to, near)? else {
+                continue;
+            };
+            let mid = curve.point(0.5 * (ivl.min() + ivl.max()));
+            let d = mid.distance(near);
+            match &best {
+                Some((_, bm, ..)) if mid.distance(*bm) <= tol => {}
+                Some((bd, ..)) if (d - bd).abs() <= tol => tie = true,
+                Some((bd, ..)) if d > *bd => {}
+                _ => {
+                    tie = false;
+                    best = Some((d, mid, curve, ivl));
+                }
+            }
+        }
+        if tie {
+            return Err(DeleteUnsupported::Ambiguous {
+                faces: faces.to_vec(),
+            }
+            .into());
+        }
+        let Some((_, _, curve, ivl)) = best else {
+            return Err(refuse());
+        };
+        made.push((
+            curve,
+            ivl,
+            ends,
+            (t + i) % 6,
+            (t + i + 1 + usize::from(i.is_multiple_of(3)) * 2) % 6,
+        ));
+        Ok(())
+    };
+    new_edge(work, 0, p2, p1, [s2, s1])?;
+    for (k, e) in [0, 3].into_iter().enumerate() {
+        let (p, s, _, vc) = *nth(&ends, k)?;
+        new_edge(work, e + 1, p, point(vc)?, [s, vc])?;
+    }
+
+    // Into the plan.
+    let mut patch = Extent3d::hull([p1, p2]).ok_or(LocalDefect::NoBox)?;
+    for (p, s, vs, vc) in &ends {
+        for v in vs {
+            if v != s {
+                plan.merges.insert(*v, *s);
+            }
+        }
+        plan.points.insert(*s, *p);
+        // The faces that meet the corner only at its kept vertex keep their loops.
+        let vx = body.vertex(*vc).ok_or_else(|| absent((*vc).into()))?;
+        for e in vx.edges() {
+            for f in e.fins() {
+                if !gone.contains(&f.face) && !runs.iter().any(|r| r.face == f.face) {
+                    plan.ridges.insert(f.face);
+                }
+            }
+        }
+    }
+    for (e, (curve, ivl)) in spokes {
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { interval: old, .. } = &edge.geometry().shape else {
+            return Err(absent(e.into()));
+        };
+        if ivl.min() < old.min() {
+            patch = patch.union(enclose(&curve, ivl.min(), old.min())?);
+        }
+        if ivl.max() > old.max() {
+            patch = patch.union(enclose(&curve, old.max(), ivl.max())?);
+        }
+        plan.spokes.insert(e, (curve, ivl));
+    }
+    for r in &runs {
+        plan.touched.insert(r.face);
+        for b in &r.bounds {
+            plan.edits
+                .entry((r.face, b.lp))
+                .or_default()
+                .out
+                .insert(b.pos);
+        }
+    }
+    for (curve, ivl, ends, fwd, rev) in made {
+        patch = patch.union(enclose(&curve, ivl.min(), ivl.max())?);
+        let idx = plan.edges.len();
+        plan.edges.push((curve, ivl, ends));
+        for (run, sense) in [(fwd, Sense::Forward), (rev, Sense::Reversed)] {
+            let b0 = *nth(&nth(&runs, run)?.bounds, 0)?;
+            plan.edits
+                .entry((b0.face, b0.lp))
+                .or_default()
+                .new
+                .entry(b0.pos)
+                .or_default()
+                .push((Ins::New(idx), sense));
+        }
+    }
+    Ok(Some(patch))
 }
 
 /// A ridge junction (the pin's kernel `delete_faces`: three or more planes kept at a gap

@@ -23,6 +23,10 @@
 //! - [`fit`]: tensor interpolation and least squares at given parameters (CN3);
 //! - [`skin`]: the surface through compatible section curves, open or closed, with a
 //!   certified bound of how far it misses them (CN4);
+//! - [`matching`]: a boundary's control rows moved so it meets another surface's boundary
+//!   at G0, G1 or G2, or its own mirror in a plane (PT21); [`Boundary`],
+//!   [`NurbsSurface::turned`], [`NurbsSurface::with_points`] and [`Net::row_mut`] are the net
+//!   edits it shares with control-point editing;
 //! - [`NurbsSurface::bernstein_over`]: the Bernstein form of one polynomial piece, for the
 //!   certificates.
 //!
@@ -44,6 +48,7 @@ mod fit_tests;
 pub mod iges;
 mod iso;
 mod jets;
+pub mod matching;
 mod net;
 pub mod skin;
 #[cfg(test)]
@@ -56,7 +61,7 @@ pub use enclose::{About, Expansion};
 pub use error::{EnclosureCause, NetCause, NurbsSurfaceError, RestrictCause, WeightCause};
 pub use jets::Jets;
 pub use net::Net;
-pub use surface::{NurbsSurface, ParamAxis};
+pub use surface::{Boundary, NurbsSurface, ParamAxis};
 
 /// `Result` with [`NurbsSurfaceError`].
 pub type Result<T> = core::result::Result<T, NurbsSurfaceError>;
@@ -67,6 +72,9 @@ const _: () = {
     ok::<Net<[f64; 3]>>();
     ok::<NurbsSurface<3>>();
     ok::<ParamAxis>();
+    ok::<Boundary>();
+    ok::<matching::Matched>();
+    ok::<matching::MatchError>();
     ok::<Jets<'static, 3, 1>>();
     ok::<NurbsSurfaceError>();
     ok::<NetCause>();

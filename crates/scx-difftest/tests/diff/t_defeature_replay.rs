@@ -59,6 +59,7 @@ const D: &str = "delete_face.rs";
 const T: &str = "issue_3218_defeature_limits.rs";
 const F: &str = "fillet_removal_check.rs";
 const X: &str = "issue_3093_extrusion_defeature.rs";
+const G: &str = "fork_52bfef0_ring_fillet_removal.rs";
 
 // ---------------------------------------------------------------------------------------
 // Outcomes
@@ -705,10 +706,7 @@ fn deleted_cases(cs: &mut Vec<Case>) {
             let rounded = round(&drilled, &rim, 1.0)?;
             let gone = picked(
                 faces_where(&rounded, |lo, hi| {
-                    lo[2] > 6.9
-                        && hi[2] < 8.0 + SLACK
-                        && hi[2] - lo[2] > 1e-6
-                        && hi[0] - lo[0] > 1.5
+                    lo[2] > 6.9 && hi[2] < 8.0 + SLACK && hi[2] - lo[2] > 0.5
                 }),
                 5,
                 "rim_rounds",
@@ -1792,12 +1790,115 @@ fn extrusion_cases(cs: &mut Vec<Case>) {
     }
 }
 
+/// The ring fillets of `fork_52bfef0_ring_fillet_removal.rs`: one round on a closed rim,
+/// deleted back to the sharp rim.
+fn ring_cases(cs: &mut Vec<Case>) {
+    // The plate 60 x 40 x 10 with the boss r 10, 10 high, at (30, 20); its foot rounded r 2.
+    run(
+        cs,
+        id(G, "ring_fillet_is_removed_to_the_sharp_edge", ""),
+        Want::vol(24000.0 + 1000.0 * PI).faces(8),
+        || {
+            let b = union(
+                &bx([0.0; 3], [60.0, 40.0, 10.0]),
+                &cyl([30.0, 20.0, 10.0], 10.0, 10.0),
+            )?;
+            let foot = edges_where(&b, |p| {
+                p.iter().all(|q| {
+                    near(q.z, 10.0) && ((q.x - 30.0).hypot(q.y - 20.0) - 10.0).abs() < 1e-7
+                })
+            });
+            let r = round(&b, &foot, 2.0)?;
+            let g = picked(
+                faces_where(&r, |lo, hi| {
+                    lo[2] >= 10.0 - SLACK && hi[2] <= 12.0 + SLACK && hi[2] - lo[2] > 1.0
+                }),
+                1,
+                "round",
+            )?;
+            Ok((r, g))
+        },
+    );
+    // The post r 4, 6 high, under the cap of the ball r 5 at z 3 above z 6: 96 pi + 52 pi / 3.
+    run(
+        cs,
+        id(G, "ring_fillet_is_removed_beside_a_spherical_seam", ""),
+        Want::vol(340.0 * PI / 3.0),
+        || {
+            let cap = op(
+                &ball([0.0, 0.0, 3.0], 5.0),
+                &bx([-6.0, -6.0, 6.0], [12.0, 12.0, 3.0]),
+                BooleanOp::Intersect,
+            )?;
+            let b = union(&cyl([0.0; 3], 4.0, 6.0), &cap)?;
+            let rim = edges_where(&b, |p| {
+                p.iter()
+                    .all(|q| near(q.z, 6.0) && (q.x.hypot(q.y) - 4.0).abs() < 1e-7)
+            });
+            let r = round(&b, &rim, 1.0)?;
+            let g = picked(round_faces(&r, 6.0), 1, "round")?;
+            Ok((r, g))
+        },
+    );
+    skip(
+        cs,
+        id(G, "ring_fillet_is_removed_on_a_body_its_caller_names", ""),
+        "caller_naming_scheme",
+    );
+    // The upper half of the torus R 6, r 2, its outer rim on z = 0 rounded r 0.5: half the
+    // tube's area round a circle of radius 6, 24 pi^2.
+    run(
+        cs,
+        id(G, "ring_fillet_is_removed_beside_a_toroidal_seam", ""),
+        Want::vol(24.0 * PI * PI).faces(2),
+        || {
+            let t = scx_make::torus(&world([0.0; 3]), mm(6.0), mm(2.0), &Document::default())
+                .map_err(|e| unsup("torus", e))?
+                .body;
+            let half = op(
+                &t,
+                &bx([-9.0, -9.0, 0.0], [18.0, 18.0, 3.0]),
+                BooleanOp::Intersect,
+            )?;
+            let rim = edges_where(&half, |p| {
+                p.iter()
+                    .all(|q| near(q.z, 0.0) && (q.x.hypot(q.y) - 8.0).abs() < 1e-7)
+            });
+            let r = round(&half, &rim, 0.5)?;
+            let g = picked(
+                faces_where(&r, |lo, hi| {
+                    lo[2] >= -SLACK && hi[2] <= 1.0 && hi[2] - lo[2] > 0.1 && hi[0] > 7.0
+                }),
+                1,
+                "round",
+            )?;
+            Ok((r, g))
+        },
+    );
+}
+
+/// `hang52_defeature_trace_budget.rs`: its face is the pin's 15th by list order and its
+/// expected counts are the pin's own (an ignored failed intersection), not a truth.
+fn hang_cases(cs: &mut Vec<Case>) {
+    skip(
+        cs,
+        id(
+            "hang52_defeature_trace_budget.rs",
+            "defeature_of_a_filleted_box_face_returns_the_same_body",
+            "",
+        ),
+        "face_by_pin_list_order",
+    );
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cs = Vec::new();
     deleted_cases(&mut cs);
     limits_cases(&mut cs);
     removal_cases(&mut cs);
     extrusion_cases(&mut cs);
+    ring_cases(&mut cs);
+    hang_cases(&mut cs);
     cs.sort_by(|a, b| a.id.cmp(&b.id));
     cs
 }
