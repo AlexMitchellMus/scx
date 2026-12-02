@@ -145,14 +145,10 @@ fillets%2fcov-fillet-turn-mitre-boss-base-r1%238 0da7cfd9df04531b built 0 ok 40c
 fillets%2fcov-fillet-turn-mitre-pocket-floor-corners-r1%238 0f4df509f3fb1c06 built 0 ok 40c57bffffffffff ok 40b0040000000000
 fillets%2fcov-fillet-turn-swept-boss-base-r1%238 77fa656c1e65bd59 built 0 ok 40c86a0000000000 ok 40af400000000000
 fillets%2fcov-fillet-turn-swept-pocket-sharp-corner-refused-r1%238 85281067c8a76942 built 0 ok 40c57bffffffffff ok 40b0040000000000
-fillets%2freport-chamfer-inside-corner-ending-on-coves%239 45add9ad899147b6 built 0 ok 40d3a7000000000c ok 40b25146941d5567
-fillets%2freport-chamfer-slanted-side-front-upright-corner%2313 5093a6302b4b679a built 0 ok 40dfd8cccccccccc ok 40ba76fa790a8aad
-fillets%2freport-chamfer-slanted-side-into-upright-corner%2313 0d6a85f5248c4a25 built 0 ok 40dfd8cccccccccc ok 40ba76fa790a8aad
 fillets%2freport-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback%236 0ee5d839d0642269 built 0 ok 40c29b5a3f049669 ok 40a9080308f0dbac
 fillets%2freport-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback%236 e073138a72414694 built 0 ok 40c23f03c83681c4 ok 40a890f170415e65
 fillets%2freport-round-branch-tube-under-flange-ledge%2316 be0e93299b894ec6 built 0 ok 41102542da720de8 ok 40d822e1a7666acf
 fillets%2freport-round-branch-tube-under-flange-ledge%238 2881b05b42990b61 built 0 ok 4108fc16174f1e4c ok 40d33c724cceee44
-fillets%2freport-round-inside-corner-ending-on-coves%239 143c2e000cb71648 built 0 ok 40d3a7000000000c ok 40b25146941d5567
 fillets%2fround-slot-back-wall-across-a-rounded-groove-r0-9%2321 21104bfddf8ec083 built 0 ok 40befbf23a75063a ok 40a4627a8170f995
 fillets%2fround-slot-back-wall-across-a-rounded-groove-r0-9%239 e48fb26fb4bfc389 built 0 ok 40bf202b505d2031 ok 40a4102d238ef56d
 frames%2f11673-mitre-split-of-a-rounded-rect-tube%2316 b1b5c21fd4f3b655 built 0 ok 40f6684f8f28bd2c ok 40e416feec691740

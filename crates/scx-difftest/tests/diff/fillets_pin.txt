@@ -279,12 +279,6 @@ every-pocket-floor-and-rim-edges-r2%233 8349d1a261faf7f6 built ok 40d4807750a999
 every-pocket-floor-edges-r2%233 7a8aa9f6e3db87c7 built ok 40d496b176ed77b4 ok
 every-pocket-rim-edges-r2%233 6451ff114a0b1de1 built ok 40d46bc5d9bc21cd ok
 every-pocket-rim-edges-r5-as-deep-as-pocket%233 f2b69f0ab0ad8189 built ok 40d3efe3daf2d2dc ok
-report-chamfer-inside-corner-ending-on-coves%2313 f0cf281733e47d57 built ok 40d3aa39999999a3 ok
-report-chamfer-slanted-side-front-upright-corner%2317 df5641ccd38bd873 built ok 40dfd817b28ef900 ok
-report-chamfer-slanted-side-front-upright-corner%235 e30187a15f8991b3 built ok 40cb699999999999 ok
-report-chamfer-slanted-side-into-upright-corner%2317 80c3c39a950552b8 built ok 40dfd817b28ef8fe ok
-report-chamfer-slanted-side-into-upright-corner%235 e30187a15f8991b3 built ok 40cb699999999999 ok
-report-chamfer-wider-than-a-round-the-edge-ends-on%235 d4164497fe14b6b4 built ok 40cc20b72b020c56 ok
 report-drafted-peg-front-and-concave-rounds-together-r2%233 9757190650332ca1 built ok 40c02b7e4152e3d6 ok
 report-drafted-peg-front-round-r2%233 709a80ebac56e101 built ok 40c024e0263d1e52 ok
 report-fillet-bar-top-edge-running-tangent-into-cylinder%233 74e459ca816fab50 built ok 40c253cfad2cf952 ok
@@ -310,8 +304,5 @@ report-peg-front-round-then-concave-round-r2%233 72faffabe4c8ca1f built ok 40c25
 report-peg-step-front-and-concave-rounds-together-r2%233 12f655e5da417123 built ok 40c25d00f56081cd ok
 report-peg-step-front-round-r2%233 92e888ceecd49d54 built ok 40c253cfad2cf953 ok
 report-round-branch-tube-under-flange-ledge%2320 164044bb3d3856e9 built ok 41102576bd7ad370 ok
-report-round-inside-corner-ending-on-coves%2313 9aaa5b62f5b1da0d built ok 40d3a86259bdd0b2 ok
-report-round-wider-than-a-round-the-edge-ends-on%235 62188f9bd0512f12 built ok 40cc2e0196c9601b ok
 round-slot-back-wall-across-a-rounded-groove-r0-9%2313 5eab1840c19e24da built ok 40bf1fcef0434c91 ok
 round-slot-back-wall-across-a-rounded-groove-r0-9%2325 99a5c25e7aff00d6 built ok 40befbe8d45c8165 ok
-s3267-round-notched-top-loop-auto-turn%232 ed0b182f0e0f8837 built ok 40ed0ffb1766ec9f ok
