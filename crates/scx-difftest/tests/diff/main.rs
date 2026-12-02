@@ -79,6 +79,7 @@ pub mod t_sketch_replay;
 pub mod t_slice;
 pub mod t_slice7;
 pub mod t_solve;
+pub mod t_spline_fit;
 pub mod t_ssi;
 pub mod t_ssi_coaxial;
 pub mod t_step_replay;

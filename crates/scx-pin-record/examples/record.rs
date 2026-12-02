@@ -33,6 +33,7 @@ const RECORDERS: &[(&str, fn())] = &[
     ("seam", t_seam::record),
     ("sheet", t_sheet::record),
     ("slice", t_slice::record),
+    ("spline_fit", t_spline_fit::record),
     ("slice7", t_slice7::record),
     ("ssi", t_ssi::record),
     ("taper", t_taper::record),
