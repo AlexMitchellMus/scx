@@ -702,6 +702,19 @@ fn refuses_a_misplaced_profile() {
         matches!(e, MakeError::Refused(Refusal::Placement { .. })),
         "{e:?}"
     );
+    // A profile whose plane holds the path's tangent would sweep in its own
+    // plane into nothing; the pin refuses it since #23661.
+    let edge_on = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let e = refusal(&[square(1.0)], &edge_on, &pieces);
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::Placement { .. })),
+        "{e:?}"
+    );
 }
 
 #[test]

@@ -12,7 +12,7 @@
 mod along_common;
 mod common;
 
-use scx_bodyq::{BodyqError, BodyqRefusal, BodyqUnsupported, RayPicked, pick};
+use scx_bodyq::{BodyqError, BodyqRefusal, RayPicked, pick};
 use scx_brep::{Brep, Entity, EntityKind};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
@@ -257,7 +257,7 @@ fn a_circular_edge_is_picked_at_the_ray_that_crosses_its_circle() {
 }
 
 #[test]
-fn a_nurbs_face_is_refused_where_only_step_5_can_answer() {
+fn a_nurbs_face_is_picked_where_the_ray_passes_within_the_aperture() {
     let (sheet, _, patch) = along_common::nurbs_meets_plane();
     // A ray that crosses the patch has its crossing from the surface intersection.
     let h = go(
@@ -272,21 +272,38 @@ fn a_nurbs_face_is_refused_where_only_step_5_can_answer() {
         h.iter()
             .any(|h| h.entity == Entity::Face(patch) && h.distance == 0.0)
     );
-    // A ray that passes beside it, near enough to be within the aperture of its surface, has
-    // no crossing and no offset surface to meet: refused, naming the face, never sampled.
-    let r = go(
+    // A ray beside it, parallel to the patch's plane y + z = 0 and 0.5 / sqrt 2 from it over
+    // x in [0, 4] (depths 5 to 9), is picked by the certified search at the aperture (PT400):
+    // the distance is the closed form, the foot on the patch.
+    let want = 0.5 / 2f64.sqrt();
+    let h = go(
         &sheet,
         [-5.0, -1.0, 1.5],
         [1.0, 0.0, 0.0],
         EntityKind::Face,
         0.4,
-    );
-    assert_eq!(
-        r,
-        Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-            at: Entity::Face(patch)
-        }))
-    );
+    )
+    .unwrap();
+    assert!(!h.is_empty(), "{h:?}");
+    for h in &h {
+        assert_eq!(h.entity, Entity::Face(patch));
+        assert!((h.distance - want).abs() < 1e-9, "{h:?}");
+        assert!(h.depth >= 5.0 - 1e-6 && h.depth <= 9.0 + 1e-6, "{h:?}");
+        assert!(
+            (h.at.y + 1.25).abs() < 1e-9 && (h.at.z - 1.25).abs() < 1e-9,
+            "{h:?}"
+        );
+    }
+    // Narrower than the distance: nothing.
+    let h = go(
+        &sheet,
+        [-5.0, -1.0, 1.5],
+        [1.0, 0.0, 0.0],
+        EntityKind::Face,
+        0.3,
+    )
+    .unwrap();
+    assert!(h.is_empty(), "{h:?}");
 }
 
 #[test]
