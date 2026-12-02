@@ -16200,11 +16200,11 @@ solidcore::intersect::topology_solver::projected_residual::product	solidcore	int
 solidcore::intersect::topology_solver::projected_residual::residual	solidcore	intersect/topology_solver/projected_residual.rs	201	45	bodyq	unmapped		JUDGED	R0	
 solidcore::intersect::topology_solver::projected_residual::split	solidcore	intersect/topology_solver/projected_residual.rs	253	35	bodyq	unmapped		JUDGED	R0	
 solidcore::intersect::topology_solver::projected_residual::maximum_is_bounded	solidcore	intersect/topology_solver/projected_residual.rs	292	99	bodyq	unmapped		JUDGED	R0	
-solidcore::intersect::views::curves_from_views	solidcore	intersect/views.rs	70	46	make	unmapped		JUDGED	R0	
-solidcore::intersect::views::views_do_not_meet	solidcore	intersect/views.rs	119	3	make	unmapped		JUDGED	R0	
-solidcore::intersect::views::union	solidcore	intersect/views.rs	124	10	make	unmapped		JUDGED	R0	
-solidcore::intersect::views::both_ways	solidcore	intersect/views.rs	138	9	make	unmapped		JUDGED	R0	
-solidcore::intersect::views::spline	solidcore	intersect/views.rs	150	7	make	unmapped		JUDGED	R0	
+solidcore::intersect::views::curves_from_views	solidcore	intersect/views.rs	70	46	make	replaced	scx-ssi typed curve and surface inputs	JUDGED	PI-make	views presenting pin objects to the intersector
+solidcore::intersect::views::views_do_not_meet	solidcore	intersect/views.rs	119	3	make	replaced	scx-ssi typed curve and surface inputs	JUDGED	PI-make	views presenting pin objects to the intersector
+solidcore::intersect::views::union	solidcore	intersect/views.rs	124	10	make	replaced	scx-ssi typed curve and surface inputs	JUDGED	PI-make	views presenting pin objects to the intersector
+solidcore::intersect::views::both_ways	solidcore	intersect/views.rs	138	9	make	replaced	scx-ssi typed curve and surface inputs	JUDGED	PI-make	views presenting pin objects to the intersector
+solidcore::intersect::views::spline	solidcore	intersect/views.rs	150	7	make	replaced	scx-ssi typed curve and surface inputs	JUDGED	PI-make	views presenting pin objects to the intersector
 solidcore::mass::enclosure::defect	solidcore	mass/enclosure.rs	95	3	mass	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_mass::enclose::Engine; this fn not found there
 solidcore::mass::enclosure::null_defect	solidcore	mass/enclosure.rs	102	5	mass	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_mass::enclose::Engine; this fn not found there
 solidcore::mass::enclosure::VolumeEnclosure::width	solidcore	mass/enclosure.rs	206	3	mass	ported	scx_mass::enclose::VolumeEnclosure::width	JUDGED	R8	owner and name match
@@ -19234,78 +19234,78 @@ solidcore::offset::wall_room::gap_of	solidcore	offset/wall_room.rs	338	3	offset	
 solidcore::offset::wall_room::least	solidcore	offset/wall_room.rs	344	7	offset	unmapped		JUDGED	R0	
 solidcore::offset::wall_room::certified	solidcore	offset/wall_room.rs	358	29	offset	unmapped		JUDGED	R0	
 solidcore::primitive::api_curve_ops::create_curve_interp_points	solidcore	primitive/api_curve_ops.rs	69	21	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_curve_ops::offset_curve	solidcore	primitive/api_curve_ops.rs	101	38	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_curve_ops::evaluate_continuity	solidcore	primitive/api_curve_ops.rs	148	21	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_curve_ops::make_curves_compatible	solidcore	primitive/api_curve_ops.rs	179	9	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_curve_ops::offset_curve	solidcore	primitive/api_curve_ops.rs	101	38	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_curve_ops::evaluate_continuity	solidcore	primitive/api_curve_ops.rs	148	21	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_curve_ops::make_curves_compatible	solidcore	primitive/api_curve_ops.rs	179	9	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_curve_ops::order_curves	solidcore	primitive/api_curve_ops.rs	199	14	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_curves::in_range	solidcore	primitive/api_curves.rs	89	3	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_curves::xy_frame	solidcore	primitive/api_curves.rs	95	5	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_curves::in_range	solidcore	primitive/api_curves.rs	89	3	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_curves::xy_frame	solidcore	primitive/api_curves.rs	95	5	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_curves::create_line_segment	solidcore	primitive/api_curves.rs	107	3	make	replaced	direct call of `create_line_segment` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::primitive::api_curves::create_line	solidcore	primitive/api_curves.rs	117	11	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_curves::conic_inputs_valid	solidcore	primitive/api_curves.rs	133	43	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_curves::conic_inputs_valid	solidcore	primitive/api_curves.rs	133	43	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_curves::circle_inputs_valid	solidcore	primitive/api_curves.rs	178	3	make	replaced	direct call of `conic_inputs_valid` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::primitive::api_curves::create_circle	solidcore	primitive/api_curves.rs	189	8	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_curves::create_circle	solidcore	primitive/api_curves.rs	189	8	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_curves::create_analytic_circle	solidcore	primitive/api_curves.rs	205	11	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_curves::create_ellipse	solidcore	primitive/api_curves.rs	224	8	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_curves::create_arc	solidcore	primitive/api_curves.rs	239	16	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_curves::create_helix	solidcore	primitive/api_curves.rs	287	122	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_curves::create_rectangle	solidcore	primitive/api_curves.rs	419	30	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_curves::side_not_made	solidcore	primitive/api_curves.rs	455	5	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_curves::segments	solidcore	primitive/api_curves.rs	464	13	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_curves::create_rectangle	solidcore	primitive/api_curves.rs	419	30	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_curves::side_not_made	solidcore	primitive/api_curves.rs	455	5	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_curves::segments	solidcore	primitive/api_curves.rs	464	13	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_curves::create_regular_polygon	solidcore	primitive/api_curves.rs	489	62	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_curves::create_curve	solidcore	primitive/api_curves.rs	560	35	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_curves::create_canonical_curve	solidcore	primitive/api_curves.rs	619	13	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_curves::create_curve_approx_points	solidcore	primitive/api_curves.rs	640	20	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_curves::remove_curve_knots	solidcore	primitive/api_curves.rs	670	40	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_primitives::is_positive_dim	solidcore	primitive/api_primitives.rs	112	3	make	replaced	direct call of `is_valid_double` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::primitive::api_primitives::torus_tube_clears_axis	solidcore	primitive/api_primitives.rs	119	10	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::sphere_radius_valid	solidcore	primitive/api_primitives.rs	132	10	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::cone_dims_valid	solidcore	primitive/api_primitives.rs	145	12	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_primitives::torus_tube_clears_axis	solidcore	primitive/api_primitives.rs	119	10	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::sphere_radius_valid	solidcore	primitive/api_primitives.rs	132	10	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::cone_dims_valid	solidcore	primitive/api_primitives.rs	145	12	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_primitives::xy_frame	solidcore	primitive/api_primitives.rs	160	5	make	duplicate	pin:solidcore::primitive::api_curves::xy_frame	JUDGED	R3	exact clone
-solidcore::primitive::api_primitives::extent_from_zero	solidcore	primitive/api_primitives.rs	169	5	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::create_plane	solidcore	primitive/api_primitives.rs	182	13	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_primitives::extent_from_zero	solidcore	primitive/api_primitives.rs	169	5	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::create_plane	solidcore	primitive/api_primitives.rs	182	13	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_primitives::create_plane_surface	solidcore	primitive/api_primitives.rs	203	6	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_primitives::create_planar_circle	solidcore	primitive/api_primitives.rs	217	13	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_primitives::create_box	solidcore	primitive/api_primitives.rs	238	17	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::create_sphere	solidcore	primitive/api_primitives.rs	263	4	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::create_cylinder	solidcore	primitive/api_primitives.rs	276	14	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_primitives::create_box	solidcore	primitive/api_primitives.rs	238	17	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::create_sphere	solidcore	primitive/api_primitives.rs	263	4	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::create_cylinder	solidcore	primitive/api_primitives.rs	276	14	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_primitives::create_cylinder_surface	solidcore	primitive/api_primitives.rs	300	17	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_primitives::create_cone	solidcore	primitive/api_primitives.rs	327	15	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_primitives::create_cone	solidcore	primitive/api_primitives.rs	327	15	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_primitives::create_cone_surface	solidcore	primitive/api_primitives.rs	351	19	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_primitives::create_torus	solidcore	primitive/api_primitives.rs	380	9	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_primitives::create_torus	solidcore	primitive/api_primitives.rs	380	9	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_primitives::create_torus_surface	solidcore	primitive/api_primitives.rs	398	16	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_primitives::create_pyramid	solidcore	primitive/api_primitives.rs	429	84	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_primitives::create_cylindrical_box	solidcore	primitive/api_primitives.rs	525	46	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_primitives::partial_sphere	solidcore	primitive/api_primitives.rs	575	19	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::create_partial_sphere	solidcore	primitive/api_primitives.rs	603	10	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_primitives::partial_sphere	solidcore	primitive/api_primitives.rs	575	19	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::create_partial_sphere	solidcore	primitive/api_primitives.rs	603	10	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_primitives::create_sphere_no_pole	solidcore	primitive/api_primitives.rs	621	3	make	replaced	direct call of `sphere_no_pole` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::primitive::api_primitives::create_sphere_no_pole_with_tolerance	solidcore	primitive/api_primitives.rs	633	14	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_primitives::sphere_no_pole	solidcore	primitive/api_primitives.rs	648	25	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::partial_cone	solidcore	primitive/api_primitives.rs	677	26	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::create_partial_cone	solidcore	primitive/api_primitives.rs	711	19	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_primitives::sphere_no_pole	solidcore	primitive/api_primitives.rs	648	25	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::partial_cone	solidcore	primitive/api_primitives.rs	677	26	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::create_partial_cone	solidcore	primitive/api_primitives.rs	711	19	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_primitives::create_cone_elliptic_ends	solidcore	primitive/api_primitives.rs	758	20	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_primitives::create_partial_cylinder	solidcore	primitive/api_primitives.rs	786	18	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_primitives::partial_torus	solidcore	primitive/api_primitives.rs	808	21	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::create_partial_torus	solidcore	primitive/api_primitives.rs	840	18	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::create_blend_primitive	solidcore	primitive/api_primitives.rs	870	25	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_primitives::partial_torus	solidcore	primitive/api_primitives.rs	808	21	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::create_partial_torus	solidcore	primitive/api_primitives.rs	840	18	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::create_blend_primitive	solidcore	primitive/api_primitives.rs	870	25	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_primitives::create_swung_primitive	solidcore	primitive/api_primitives.rs	903	19	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_primitives::create_offset_profile	solidcore	primitive/api_primitives.rs	933	29	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_primitives::new_brep	solidcore	primitive/api_primitives.rs	964	3	make	replaced	direct call of `new_brep` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::primitive::api_primitives::new_primitive	solidcore	primitive/api_primitives.rs	969	7	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_primitives::with_model	solidcore	primitive/api_primitives.rs	979	7	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_surface_ops::create_surface	solidcore	primitive/api_surface_ops.rs	55	66	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_primitives::new_primitive	solidcore	primitive/api_primitives.rs	969	7	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_primitives::with_model	solidcore	primitive/api_primitives.rs	979	7	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_surface_ops::create_surface	solidcore	primitive/api_surface_ops.rs	55	66	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_surface_ops::create_surface_from_corner_points	solidcore	primitive/api_surface_ops.rs	130	8	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_surface_ops::create_surface_from_ordered_points	solidcore	primitive/api_surface_ops.rs	149	19	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_surface_ops::create_offset_surface	solidcore	primitive/api_surface_ops.rs	176	6	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_surface_ops::create_offset_surface	solidcore	primitive/api_surface_ops.rs	176	6	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_surface_ops::drop_curve_to_srf	solidcore	primitive/api_surface_ops.rs	200	40	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_surface_ops::lift_uv_curve_from_srf	solidcore	primitive/api_surface_ops.rs	247	12	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
 solidcore::primitive::api_trim_ops::new_api_brep	solidcore	primitive/api_trim_ops.rs	60	3	make	replaced	direct call of `new_brep` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::primitive::api_trim_ops::trim_into_new_brep	solidcore	primitive/api_trim_ops.rs	67	25	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_trim_ops::trim_surface_with_3d_curves	solidcore	primitive/api_trim_ops.rs	104	25	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_trim_ops::project_onto	solidcore	primitive/api_trim_ops.rs	144	29	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_trim_ops::trim_into_new_brep	solidcore	primitive/api_trim_ops.rs	67	25	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_trim_ops::trim_surface_with_3d_curves	solidcore	primitive/api_trim_ops.rs	104	25	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_trim_ops::project_onto	solidcore	primitive/api_trim_ops.rs	144	29	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
 solidcore::primitive::api_trim_ops::trim_project_parallel	solidcore	primitive/api_trim_ops.rs	185	47	make	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::primitive::api_trim_ops::create_planar_faces	solidcore	primitive/api_trim_ops.rs	242	17	make	unmapped		JUDGED	R0	
-solidcore::primitive::api_trim_ops::project_and_trim	solidcore	primitive/api_trim_ops.rs	268	12	make	unmapped		JUDGED	R0	
+solidcore::primitive::api_trim_ops::create_planar_faces	solidcore	primitive/api_trim_ops.rs	242	17	make	replaced	scx-make constructors take typed regions and frames; no SM_API entry layer	JUDGED	PI-make	SM_API entry points of the primitives and trim ops: the pin wraps its kernel calls with status codes and handles; scx exposes the constructors directly
+solidcore::primitive::api_trim_ops::project_and_trim	solidcore	primitive/api_trim_ops.rs	268	12	make	ported	scx_bodyq::project::project_curve_onto_body	JUDGED	PI-make	ProjectAndTrim entry: scx bodyq project_curve_onto_body projects and cuts to faces (PT310 for the remainder)
 solidcore::primitive::primitive_creation::model::attributes::model_key	solidcore	primitive/primitive_creation/model/attributes.rs	38	7	make	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-make	arena store, merge engine, tags and notification plumbing of the pin sweep and primitive creation: scx-make writes one Draft with the topology known (lib doc, no stitching)
 solidcore::primitive::primitive_creation::model::attributes::model_entity	solidcore	primitive/primitive_creation/model/attributes.rs	47	8	make	replaced	scx-brep Draft and Changes; arena store, use records and merge engines of the pin are not kept	JUDGED	PI-make	arena store, merge engine, tags and notification plumbing of the pin sweep and primitive creation: scx-make writes one Draft with the topology known (lib doc, no stitching)
 solidcore::primitive::primitive_creation::model::attributes::source_ref	solidcore	primitive/primitive_creation/model/attributes.rs	58	3	make	replaced	direct call of `notification_key` (forwarder: no logic of its own)	JUDGED	R5	
@@ -19744,19 +19744,19 @@ solidcore::prism::bounds::positive	solidcore	prism/bounds.rs	54	7	planar	unmappe
 solidcore::prism::bounds::supporting_circle	solidcore	prism/bounds.rs	63	10	planar	ported	scx_planar::bounds::supporting_circle	JUDGED	R8	distinct name in home crate
 solidcore::prism::bounds::point_bounds	solidcore	prism/bounds.rs	75	13	planar	ported	scx_planar::bounds::point_bounds	JUDGED	R8	distinct name in home crate
 solidcore::prism::bounds::ellipse_bounds	solidcore	prism/bounds.rs	90	22	planar	ported	scx_planar::bounds::ellipse_bounds	JUDGED	R8	distinct name in home crate
-solidcore::prism::extrude::extrude_region	solidcore	prism/extrude.rs	38	22	make	unmapped		JUDGED	R0	
+solidcore::prism::extrude::extrude_region	solidcore	prism/extrude.rs	38	22	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::extrude::symmetric_offset_intervals	solidcore	prism/extrude.rs	64	4	make	replaced	direct call of `abs` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::prism::extrude::symmetric_offset_probe_points	solidcore	prism/extrude.rs	72	19	make	unmapped		JUDGED	R0	
-solidcore::prism::extrude::Level::of	solidcore	prism/extrude.rs	123	17	make	unmapped		JUDGED	R0	
+solidcore::prism::extrude::symmetric_offset_probe_points	solidcore	prism/extrude.rs	72	19	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::extrude::Level::of	solidcore	prism/extrude.rs	123	17	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::extrude::Level::at	solidcore	prism/extrude.rs	142	3	make	replaced	direct call of `dot` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::prism::extrude::meeting	solidcore	prism/extrude.rs	154	13	make	unmapped		JUDGED	R0	
-solidcore::prism::extrude::level_on_plane	solidcore	prism/extrude.rs	177	13	make	unmapped		JUDGED	R0	
-solidcore::prism::extrude::plane_rise	solidcore	prism/extrude.rs	199	3	make	unmapped		JUDGED	R0	
-solidcore::prism::extrude::plane_gap	solidcore	prism/extrude.rs	212	16	make	unmapped		JUDGED	R0	
-solidcore::prism::extrude::plane_raised	solidcore	prism/extrude.rs	238	22	make	unmapped		JUDGED	R0	
-solidcore::prism::extrude::slab_sides	solidcore	prism/extrude.rs	271	5	make	unmapped		JUDGED	R0	
-solidcore::prism::extrude::affine_extremes	solidcore	prism/extrude.rs	281	50	make	unmapped		JUDGED	R0	
-solidcore::prism::extrude::span_extremes	solidcore	prism/extrude.rs	355	66	make	unmapped		JUDGED	R0	
+solidcore::prism::extrude::meeting	solidcore	prism/extrude.rs	154	13	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::extrude::level_on_plane	solidcore	prism/extrude.rs	177	13	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::extrude::plane_rise	solidcore	prism/extrude.rs	199	3	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::extrude::plane_gap	solidcore	prism/extrude.rs	212	16	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::extrude::plane_raised	solidcore	prism/extrude.rs	238	22	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::extrude::slab_sides	solidcore	prism/extrude.rs	271	5	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::extrude::affine_extremes	solidcore	prism/extrude.rs	281	50	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::extrude::span_extremes	solidcore	prism/extrude.rs	355	66	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::fill::fill	solidcore	prism/fill.rs	242	4	planar	not-ported	PT34	JUDGED	R10	
 solidcore::prism::fill::second	solidcore	prism/fill.rs	248	3	planar	replaced	direct call of `unwrap_or` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::prism::fill::build	solidcore	prism/fill.rs	253	363	planar	not-ported	PT34	JUDGED	R10	
@@ -19840,18 +19840,18 @@ solidcore::prism::member::extent	solidcore	prism/member.rs	268	64	frames	unmappe
 solidcore::prism::member::which_end	solidcore	prism/member.rs	335	7	frames	ported	scx_frames::trim::which_end	JUDGED	R8	distinct name in home crate
 solidcore::prism::member::to_plane	solidcore	prism/member.rs	346	22	frames	ported	scx_frames::trim::to_plane	JUDGED	R8	distinct name in home crate
 solidcore::prism::member::butt	solidcore	prism/member.rs	376	63	frames	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_frames::trim; this fn not found there
-solidcore::prism::placement::Loop2::placement	solidcore	prism/placement.rs	47	38	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
-solidcore::prism::placement::turned	solidcore	prism/placement.rs	88	3	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
+solidcore::prism::placement::Loop2::placement	solidcore	prism/placement.rs	47	38	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::placement::turned	solidcore	prism/placement.rs	88	3	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::placement::angle_of	solidcore	prism/placement.rs	92	3	make	replaced	direct call of `atan2` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::prism::placement::unit	solidcore	prism/placement.rs	96	4	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
-solidcore::prism::placement::Seg2::distance_to	solidcore	prism/placement.rs	107	4	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
-solidcore::prism::placement::point_distance	solidcore	prism/placement.rs	115	31	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
-solidcore::prism::placement::line_circle	solidcore	prism/placement.rs	148	14	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
-solidcore::prism::placement::crossings	solidcore	prism/placement.rs	164	41	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
-solidcore::prism::placement::candidates	solidcore	prism/placement.rs	209	19	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
+solidcore::prism::placement::unit	solidcore	prism/placement.rs	96	4	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::placement::Seg2::distance_to	solidcore	prism/placement.rs	107	4	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::placement::point_distance	solidcore	prism/placement.rs	115	31	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::placement::line_circle	solidcore	prism/placement.rs	148	14	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::placement::crossings	solidcore	prism/placement.rs	164	41	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::placement::candidates	solidcore	prism/placement.rs	209	19	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::placement::seg_distance	solidcore	prism/placement.rs	232	16	make	ported	scx_offset::planar::seg_distance	JUDGED	R8	distinct name elsewhere in scx
-solidcore::prism::placement::span_on	solidcore	prism/placement.rs	255	41	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
-solidcore::prism::placement::covered	solidcore	prism/placement.rs	300	24	make	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_offset::planar; this fn not found there
+solidcore::prism::placement::span_on	solidcore	prism/placement.rs	255	41	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::placement::covered	solidcore	prism/placement.rs	300	24	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::profile::line_family::budget::<Limits as Default>::default	solidcore	prism/profile/line_family/budget.rs	17	10	planar	replaced	scx types' own derives and impls (std trait `Default`)	JUDGED	R2	
 solidcore::prism::profile::line_family::budget::<Budget as Default>::default	solidcore	prism/profile/line_family/budget.rs	36	3	planar	replaced	scx types' own derives and impls (std trait `Default`)	JUDGED	R2	
 solidcore::prism::profile::line_family::budget::Budget::new	solidcore	prism/profile/line_family/budget.rs	42	13	planar	ported	scx_import_sc::record::validate::geometry::Budget::new	JUDGED	R8	owner and name match
@@ -20076,14 +20076,14 @@ solidcore::prism::recognition::loop_as_quarter_ellipse	solidcore	prism/recogniti
 solidcore::prism::recognition::loop_circle	solidcore	prism/recognition.rs	870	88	bodyq	ported	scx_planar::recognition::loop_circle	JUDGED	R9	body shape Jaccard 0.95
 solidcore::prism::recognition::loop_ellipse	solidcore	prism/recognition.rs	968	14	bodyq	ported	scx_planar::recognition::loop_ellipse	JUDGED	R8	distinct name elsewhere in scx
 solidcore::prism::recognition::certified_round_wall_turn	solidcore	prism/recognition.rs	988	38	bodyq	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore::prism::sheet::refused	solidcore	prism/sheet.rs	48	6	make	unmapped		JUDGED	R0	
-solidcore::prism::sheet::region_loops	solidcore	prism/sheet.rs	66	34	make	unmapped		JUDGED	R0	
-solidcore::prism::sheet::sheet_regions	solidcore	prism/sheet.rs	115	101	make	unmapped		JUDGED	R0	
-solidcore::prism::sheet::canonical	solidcore	prism/sheet.rs	224	17	make	unmapped		JUDGED	R0	
-solidcore::prism::sheet::point_key	solidcore	prism/sheet.rs	252	10	make	unmapped		JUDGED	R0	
-solidcore::prism::sheet::by_point	solidcore	prism/sheet.rs	263	7	make	unmapped		JUDGED	R0	
-solidcore::prism::sheet::by_key	solidcore	prism/sheet.rs	274	3	make	unmapped		JUDGED	R0	
-solidcore::prism::sheet::start_at_smallest	solidcore	prism/sheet.rs	282	19	make	unmapped		JUDGED	R0	
+solidcore::prism::sheet::refused	solidcore	prism/sheet.rs	48	6	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::sheet::region_loops	solidcore	prism/sheet.rs	66	34	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::sheet::sheet_regions	solidcore	prism/sheet.rs	115	101	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::sheet::canonical	solidcore	prism/sheet.rs	224	17	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::sheet::point_key	solidcore	prism/sheet.rs	252	10	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::sheet::by_point	solidcore	prism/sheet.rs	263	7	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::sheet::by_key	solidcore	prism/sheet.rs	274	3	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
+solidcore::prism::sheet::start_at_smallest	solidcore	prism/sheet.rs	282	19	make	ported	scx_make::prism::prism	JUDGED	PI-make	prism extrusion, placement and sheets of planar regions: scx prism and extrude
 solidcore::prism::transform::scale_point	solidcore	prism/transform.rs	11	3	planar	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::prism::transform::chord_coordinates	solidcore	prism/transform.rs	20	23	planar	ported	scx_planar::transform::chord_coordinates	JUDGED	R8	distinct name in home crate
 solidcore::prism::transform::scale_value	solidcore	prism/transform.rs	44	3	planar	ported	scx_planar::transform::scale_value	JUDGED	R8	distinct name in home crate
