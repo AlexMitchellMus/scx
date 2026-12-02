@@ -1774,12 +1774,11 @@ fn refuse_ends(
                     }
                 }
                 FaceEnd::Cut { vertex, .. } => {
-                    // an end face's three edges, or a plane cliff's (row BL12) five
-                    let want = match plan.corner(*vertex).map(crate::Corner::kind) {
-                        Some(CornerKind::Join(JoinKind::Cliff)) => 3,
-                        _ => 2,
-                    };
-                    if plan.corner(*vertex).map_or(0, |c| c.others().len()) != want {
+                    // an end face's three edges; a cliff's edges are its classifier's (row
+                    // BL12, crate::cliff), any number
+                    let cliff = plan.corner(*vertex).map(crate::Corner::kind)
+                        == Some(CornerKind::Join(JoinKind::Cliff));
+                    if !cliff && plan.corner(*vertex).map_or(0, |c| c.others().len()) != 2 {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }

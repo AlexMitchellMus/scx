@@ -3505,3 +3505,260 @@ blend_replay_progress 128,729,768,413 / 128,729,761,613 to 128,777,597,710 / 128
 
 **For / against.** For: the pin's side-face turn for planes, exact, one solve shared by plane faces and flattened NURBS planes; the chord caps reuse BL38b/BL38c whole.
 Against: the flattening is now tried at every refused turn with NURBS line edges (cost on refusals only); 4 of 9 BL9 Turn cases and both BL15 cases stay refused.
+
+## PT19 spike (12-02)
+
+Spike only; no code. PT19 was sized for 2 refused Boolean calls (`no_exact_pcurve`), but 3011#11 was already built by PT18 (`fitted_loops` in `build::spliced`), so 1 call is left: `booleans/21687-insert-intersect-chamfered-block-corner#7`. Status: Open, blocked on PT13 and PT18b (the remaining fix is in scx-boolean).
+
+**The case.** The block is a hexagonal prism, 7 high, with its bottom edges chamfered 0.3 (mitre). The insert is the quad (-1, 0.075), (0.00015, -1.125e-5), (2, 0), (0.5, 2), extruded 0.8. The call is intersect, with A the insert and B the block. Insert side S1 lies exactly on block wall 1 (y = -0.075x), and its corner is 1.5e-4 past the block corner. Insert side S2 lies 0 to 1.125e-5 outside wall 2 (y = 0), at 5.6e-6 rad. The block's faces carry accuracy 4e-5, so the coincidence reach is 4e-5.
+
+**Truth.** V = 2.28657966, 8 faces. B's y = 0 facet is kept and S2 is out. The pin builds it: V = 2.286579660105402, A = 11.726311215189492. In effect the pin treats S2 and wall 2 as transversal, not coincident.
+
+**Why scx refuses.** There are three layers; each shows only after the one before it is bypassed (temporary hacks, none kept).
+
+1. **pcurve writer** (`scx-brep` `pcurve.rs`, `let re = reach(view.accuracy())`). The reach uses only the edge's accuracy, which is None for draft edge 12 (the insert's vertical corner line). That edge is 1.125e-5 off B face 11 (y = 0), so the writer refuses with `no_exact_pcurve`. The pin's `eval/pcurve.rs` `pcurves_within` accepts within the tolerance or the use's edge tolerance, whichever is larger, and the face tolerance counts. Widening `re` to the face accuracy moves the call to `failed classify_seeds`.
+2. **classify** (`scx-boolean` `classify.rs`, the met/join loop). Draft edge 14, from (0, 0, 0.8) to (0.00015, -1.1e-5, 0.8), lies on wall 2 within reach. It is neither a cut nor next to an On piece, so it is not marked met. Seeds then reach one component as both In (the top) and Out (the S1 sliver). Marking an edge met when its midpoint classifies On to the other operand moves the call to `failed build`.
+3. **build** (`build.rs` `edges()`, an edge with one fin). scx keeps A's near-coincident S2 piece instead of B's facet, so the sliver that closes the shell is dropped.
+
+Making face-face coincidence resolution-only (`faceface.rs`, the pair's `reach`) changes nothing alone, and with layer 1 it still reaches `classify_seeds`. The On pieces come from point and edge-on-face tests that use the face accuracy, not from the face-pair overlap.
+
+**Next.** After PT13 and PT18b land, port the pin's near-coincidence decision for planes (angle and gap, not reach alone) in faceface and classify, together with the layer 1 pcurve rule. Add a truth test against the closed-form volume above.
+
+## PT10 and PT11b as built (12-02)
+
+PT10 (the 6 `geom_run_out` and 4 `geom_tangent_end` refusals) and PT11b (the 7 rail-off-the-end-face refusals of
+PT11's causes 1 and 2) are **Open with causes measured; no code change**. Every case was traced with throwaway
+`eprintln` probes, and the far-rail re-end PT11b proposed was tried. It does what the pin's `tangent_end_rib` needs
+(both rib ends on the fillet surface and the end surface), and the rib then builds, but no case lands better: each
+fails later, in Insert or at the body's finish, because the support face's boundary has to move with the re-ended
+rail. That is the pin's tangent-end corner topology (`make_nx1_corner_topology`, WR-600), which builds the vertex
+where the rail crosses the seam, not a geometry step. The count files and instruction counts are unchanged.
+
+### What the pin does at a tangent end
+
+`calc_fillet_int_side_face` (p5.rs) builds the end rib with `tangent_end_rib` when one fillet vertex is a tangent
+end. The function requires both rib ends on both surfaces (END_OFF_END_SURFACE otherwise), so the far end is the far
+fillet vertex, which the corner topology has already placed on the (extended) end surface. Each section is a Newton
+step on (section angle, end-face uv) (`tangent_end_rib_point`, 40 steps, 3x3 Cramer). The sections run from the
+tangent end, with sigma interpolated as t or t^2 by contact order, and the stations double from 8 to 1024. scx's
+`rib_march::between` already marches toward a tangent end (Sampled `RibTangentEnd`). So the missing piece is the
+far vertex, not the march.
+
+### PT11b: the far rail re-ended (tried, reverted)
+
+For an exact round at a `Cut` end, one rail touching the end face (on it within reach, planes within
+`NEAR_TANGENT`) and the other off it, the trial re-ended the far rail where its rigid closed form
+(`closed::rigid`) crosses the end face's surface, by Newton on the signed distance. With it:
+
+| case | far rail moved | before | after |
+| --- | --- | --- | --- |
+| `the_upright_round_runs_on_until_it_leaves_the_material` #r0.7, #r1, #r2 | +0.028, +0.05, +0.10 past its face's edge (0.26 to 1.39 mm off) | unsupported (rib) | failed `blend_trim` |
+| `upright_runs_on_into_the_earlier_round#r3` | -0.018 (0.236 mm off) | unsupported (rib) | refused `blend_too_large` |
+| `ladder_012_variable_round_runs_on_into_the_upright_round` | +2.2e-4 (0.013 mm off) | unsupported (rib) | unsupported `geom_rib_needs_general` |
+| `1207-fillet-bar-top-edge-and-boss-arc-together#3` | no root within reach (2.47 mm off) | unsupported (rib) | unchanged |
+| `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16` | a net round (no closed-form rail) | unsupported (rib) | unchanged |
+
+In the "leaves the material" shape, the rail's support face ends (its trace leaves at 0.85) before the rail meets
+the earlier round's cylinder. The pin's result carries the rail past the face's edge onto the extended surface, so
+Insert has to extend that support face (or add a face), and `blend_trim` refuses. In the "earlier round" shape, the
+rail stops 0.018 short of where the trace left its face. Insert then has to trim the support face back at a point
+the boundary does not hold. Neither is a geometry change.
+
+### PT10 tangent end (4)
+
+Turning `touching` (row `BL47d`) off as an experiment had these results:
+
+- `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` builds Sampled.
+- `1207-fillet-bar-top-edge-after-boss-arc-round#3` and `-r0-5#3` build, then fail at finish with
+  `UseEndOffVertex`. Face 11, edge 28 is off vertex 19 by 0.082, 0.33, 0.65 and 1.31 mm, the gap growing with the
+  refit's size. The tangent point lies inside the end face's seam edge, which is not split there.
+- `report-peg-front-curvature-round-r2#3` stays refused (another cause).
+
+Both 1207 rails' ends are on the end face, as are every-block's. So no geometric reading at the end separates the
+case that builds from the two that fail, and lifting `touching` would land two cases worse. The gate stays.
+
+### PT10 run-out (6)
+
+Probes in `runout::crossing`:
+
+- **1080 sloped basin, ×3** (chamfer ×2, fillet r0.5). The side function changes sign exactly at the vertex
+  (t = 1), but the root's point is 0.21 to 1.0 mm off `e_k`. `e_k` is a degree-1, two-point NURBS, and inversion
+  does not extend it, so the crossing on its line before `v` is not seen. This confirms BL35s's note: it needs the
+  straight-NURBS crossing together with the rib that follows (a BL35s trial then refused it as `BL7n`).
+- **16654 drum rim, cov oblique bar arc.** The side function has no sign change across the scan (from -1.21 to
+  -0.046, and from -0.14 to -0.012): it approaches zero at the trace's end. The crossing of a curved `e_k` lies past
+  where the trace stopped, so the trace has to run further before the scan can bracket it.
+- **report peg front chamfer d1.** The root's point is 4.27 mm off a curved edge (the corner behind `BL35j`).
+
+### Proposed rows
+
+- **PT10b (run-out crossings):** read a straight (degree-1) NURBS `e_k` as its line in `runout::crossing`, and
+  extend the run-out trace past the vertex until the scan brackets a curved edge's crossing. Together with the rib
+  that follows (1080 ×3, drum, cov arc). The peg chamfer goes with `BL35j`.
+- **PT11d (tangent-end corner topology):** port the pin's tangent-end corner topology (WR-600
+  `make_nx1_corner_topology`) in Insert. That means splitting the end face's seam edge at the tangent point, and
+  moving the far rail's support boundary to the re-ended rail (extended past the face, or trimmed back). Then add
+  the far-rail re-end above in `geom::ready`. This lifts PT11b's 7 and PT10's 2 1207 tangent ends. It belongs to
+  whoever holds Insert's corner work.
+
+### Checks
+
+No code change. The probes and the trial were reverted, and no count file changed.
+## PT17 as built (12-02)
+
+Builder PT17, branch `pt17`: 88 row PT17, the cliff join of rounds beyond `BL12`'s plane
+case. `scx_blend`'s new private module `cliff` holds the rules; `corner` keeps the route.
+
+**Built.** Two cliff shapes are now classified as built, beside `BL12`'s pinched step:
+
+- **A tangent cliff** (`cliff::tangent`). A concave chain between a plane `S` and a wall `L`
+  runs through a vertex where it touches one plane cliff `W` tangentially. At the vertex
+  the chain is one closed edge (row `SE1g`'s shoulder, its rule moved here from `corner`)
+  or two linked edges. `S` may be split there into two faces of one plane. Each run is cut
+  by `W`, and the two cuts meet on `L`'s rail at the touching point.
+- **Square cliffs** (`cliff::square`). Two linked concave lines between planes that share
+  no face: a concave edge that runs on through a vertex where its notch turns to the other
+  side. Each run ends on its own plane cliff `W_i`, which its line crosses squarely, and is
+  cut there as at an end face. Rounds and chamfers both build.
+
+The cut itself is unchanged: `geom`'s cliff end and `insert`'s cliff rib already built
+these shapes once the corner let them through. One check in `insert` changed: a cliff's
+`Cut` end no longer insists on three other edges at the vertex. A cliff corner reaches
+insert only through its classifier, which already fixed its edges (two for a tangent
+pair, three for `BL12` and `SE1g`, four for square cliffs).
+
+No new Owed and no new tag: the builds are certified (`built truth` in the corpus).
+
+**Corpus** (`fillets_count`, the 4 `BL12: blend_corner Join(Cliff)` cases):
+- `12060-chamfer-circular-shoulder-between-tangent-walls`: built, truth (1673.057165).
+- `cov-chamfer-concave-edge-through-up-down-joined-squares`: built, truth (6010).
+- `12060-round-circular-shoulder-between-tangent-walls`: passes the corner and is refused
+  by `BL16: blend_unrolled Concave` (88 PT7). The round's rail on the plate top, radius 5,
+  runs off the 6-wide plate on both sides, so this is overflow, not the corner.
+- `12034-round-loft-square-to-circle-circular-rim`: still `BL12`. Its "cliffs" are the
+  loft's ruling edges, smooth at the rim and sharp below, and its walls are B-splines, so
+  neither shape takes it. With the corner forced open (a probe, not kept) it lands on
+  `BL7n: geom_rib_needs_general` (88 PT11).
+
+**Pin functions** (rule `PT17`, partial):
+- `blend::fillet_cliff_overflow::cut_fillet_at_open_end` → `scx_blend::cliff::square`. The
+  pin cuts the fillet at an open end by the end face's plane and refuses a non-planar end
+  face. scx cuts the run where the corner is cut, for the two shapes above.
+- `blend::fillet_cliff_overflow::plane_of` → `scx_blend::cliff::tangent`. scx takes plane
+  faces only; a planar B-spline cliff (a loft's side) is Open.
+
+The pin reaches these cuts after its general cliff overflow: it runs the fillet on over the
+supports' surfaces continued, then trims at creases. scx has no such general step. It keeps
+the planar-only rule and builds the cut for named shapes.
+
+**Decisions.**
+1. *Classifier rules, not a second cut.*
+   - For: the plane cliff's cut already built both shapes exactly. A probe with the corner
+     forced open gave the corpus truth for the chamfer and the notch unchanged.
+   - Against: each new shape needs its own rule, and the pin's single overflow step covers
+     more.
+   - Adversarial: "port the general overflow and trim at creases." That is row BL16/PT7's
+     method and much larger; the named shapes are exact now and refuse the rest by `BL12`.
+2. *`SE1g`'s closed shoulder moves into `cliff::tangent`.*
+   - For: the closed edge and the linked pair are one shape (a chain touching `W`); one
+     rule, no duplicate.
+   - Against: an edit in `corner.rs` while PT6 and PT8 work there. It is a contiguous
+     deletion of `closed_cliff` plus one changed call, away from the End and Turn arms.
+   - Adversarial: "leave `closed_cliff` and add a twin for pairs." Two near copies of one
+     rule, which the port rules forbid.
+3. *Square only, for square cliffs.*
+   - For: the corpus case and the tests are square. A slanted end plane cuts the same way
+     in the pin, but scx has no truth test for it yet.
+   - Against: a slanted turned notch stays refused.
+   - Adversarial: "any transversal plane is the same cut." Probably true, but that is a
+     claim with no test behind it; it is Open 2.
+4. *Dropping the three-edge check for cliffs in `insert`.*
+   - For: the check guarded topology the classifier now fixes per shape; keeping a count per
+     shape in two places would drift.
+   - Against: a future cliff rule that is too loose would no longer be caught there.
+   - Adversarial: "pass the expected count from the classifier." The route carries no data
+     today, and every cliff rule names its edges exactly.
+
+**Truth tests** (`scx-blend/tests/cliff_joins.rs`). Volumes are by `scx_mass` at 1e-12 and
+compared at 1e-9 relative:
+- A boss `R = 3` on a `22 x 6 x 9` plate whose sides touch its foot. Both touch vertices
+  classify as built. The equal chamfer `d` = 0.5, 0.75, 1 is cut by both walls:
+  `V = 1188 + 153 pi + F(R + d) - F(R) - pi R^2 d`, with
+  `F(r) = (2/3)(2 R r q + r^3 asin(R/r) - R^3 ln((r + q)/R))`, `q = sqrt(r^2 - R^2)` (the
+  section disk clipped to `|y| <= R`, integrated over `z`). The result is sound and the
+  same bytes twice. The round `r = 2` passes the corner and does not fail there.
+- Six cubes of 10, the notch turned at `z = 0`. The corner is built. The chamfer
+  `d` = 0.5, 1, 2 gives `6000 + 10 d^2`, and the round `r` = 0.5, 1, 2 gives
+  `6000 + 20 r^2 (1 - pi/4)`.
+- `cliff.rs` (`BL12`) and `closed_cliff.rs` (`SE1g`) pass unchanged.
+
+**Counts.** `instructions:u` of the scx-blend test binaries, main then this branch, two runs each:
+
+| binary | main | PT17 |
+|---|---|---|
+| `cliff` | 434.65M, 434.67M | 434.68M, 434.53M |
+| `closed_cliff` | 4878.83M, 4878.84M | 4879.00M, 4879.78M |
+| `cliff_joins` (new) | none | 1305.3M, 1305.8M |
+
+No added work on the cases touched (under 0.02%, run noise); the classifier adds two face scans at a cliff join only.
+
+**Open.**
+1. The loft rim (`12034`): a cliff that is smooth at the vertex and sharp below it, with
+   B-spline walls. After that, the rib needs PT11's general trace.
+2. Square cliffs that are slanted, and tangent cliffs that are not planes (the pin refuses
+   non-planar end faces too).
+3. The tangent-cliff round past the plate (`12060` round) belongs to PT7's overflow.
+## PT7 as built (12-02)
+
+Builder PT7, branch `pt7`, on the 18 pin=built `BL16` unrolled refusals (fillets_count 7,
+blend_replay_count 11). They split into six causes; the clear one (Cap 9) is built, one bucket
+is not a gap, the rest are Open with causes measured.
+
+- **Cap 9, blend_replay `neighbouring_unequal_chamfers_build_in_either_history_order`
+  (`rev0`, fa/fd 00, 01, 10 at s 0.5, 1, 2): built, truth.** A distance chamfer asked after
+  a narrower angle chamfer on the neighbouring edge: its rail on the side face meets the first
+  chamfer's plane below that face's edge, so the crease trim's `line_cap` refused the cap
+  (`Cap`). The pin's `TrimAtCreases` continues the sheet past its faces and trims it where it
+  meets the body. scx now does the same in its crease-trim design (`crease.rs`): where a
+  chord section's rail runs on past the end face, the region is cut square to the edge past
+  the body's box (`Cut::past`), so the Boolean trims the flat sheet at the creases beyond the
+  end face. Guards: every other edge at the vertex is convex (new `plan::convex`, over the
+  existing `character`); not taken for a leave past a planar end face (row BL23's run-out keeps
+  it); the Boolean's changed faces must be the edge's faces, the faces at its ends, the end
+  face or a face across one of its edges (`ran_past`); a run-on whose region or Boolean does
+  not finish, or that changes a face farther off, answers the `Cap` refusal it had before.
+  Exact (plane cuts and the Boolean): no Owed, record tags 35 and 27 not taken. Truth is the
+  test's closed form `neighbouring_volume` (second prism intersected with the remaining body).
+- **Cap 1, 15437-fillet-round-ends-at-crease-beside-drafted-side#13: Open (PT7b).** Spiked:
+  running a circular round on through the end face builds V = 458.876 against the truth
+  459.949 (the round at a 3 degree crease ends on the plane through the crease vertex that
+  holds the crease, the pin's open end). The run-on is therefore limited to chord sections;
+  a circular round there stays refused by name. Port: the pin's open end on a plane through
+  the crease (`exact_round` `open_end`).
+- **Concave 3 (20421#12, cov-fillet-exact-cylinders-touching-at-a-point-r1#3,
+  every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3): Open (PT7c).** The crease
+  trim takes only convex chains (`crease.rs`, `Concave`): a concave round's region adds
+  material (a fill, a union), which the subtract-only design does not build.
+- **Interacts 1 (12342-round-wall-and-ledge-edges-r5-refused#0): Open.** Two chains round both
+  edges of the off face and meet over it; their two cut regions do not build the swallowed flat.
+- **Blocked 2 (4782-fillet-bar-edge-wider-than-both-faces#3,
+  5158-fillet-round-just-past-a-10mm-face#3): Open.** `insert.rs` `rolls()` keeps a roll
+  blocked on its face refused on purpose: the region would run past both faces, which the trim
+  does not certify. Not touched here.
+- **Blocked 2, blend_replay `a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss`
+  `#r38_refused`, `#r40_refused`: not a gap.** The pin refuses both too (its test asserts
+  `Error::TooLarge`: no ball fits, 86 r - 301 > 54^2), and the replay wants a refusal. scx
+  refuses as `Blocked`; only the name differs. Recommend removing them from PT7's count.
+
+### Checks
+
+- blend_replay: the 9 `rev0` cases built truth; no other case changed (blessed, full suite).
+- fillets: no change against main (15437 back to its `Cap` refusal). Main 9d8cb6f9 already
+  lands two cases worse than fillets_count records, before this change and with it:
+  1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3 and 1080-fillet-sloped-basin-1-mm-rim-r4#3
+  (`unsupported blend_crease`, recorded `built truth`); left to the coordinator.
+- scx-blend tests pass; clippy -p scx-blend --all-targets clean.
+- Instructions (`instructions:u`, start-up subtracted, against 9d8cb6f9): blend replay
+  (t_blend) +0.109% (+140M), which is the 9 cases now building; t_fillets +0.001% (+31.6M,
+  15437 trying the run-on before its refusal); scx-blend test binaries flat (each within
+  ±0.02%).

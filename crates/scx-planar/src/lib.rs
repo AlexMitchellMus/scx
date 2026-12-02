@@ -90,7 +90,8 @@ pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::{Clearance, smooth_joint, walls_apart};
 pub use join::{
-    Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
+    Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, join_circle_arcs,
+    simplify,
 };
 pub use offset::{
     Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PieceCarrier,
