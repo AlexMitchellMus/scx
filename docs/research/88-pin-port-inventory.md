@@ -1878,3 +1878,77 @@ work on the existing path.
 - Neighbours other than planes and cylinders (`PatchCause::Neighbour`).
 - A fill that leaves the body open (a sheet exit).
 - `fair_faces` on trimmed faces (PT31 decision 2): not done in this box.
+
+
+
+## PT38 as built (12-02)
+
+PT38 (emboss) as `scx_features::emboss`, one new module (one `pub mod` line; new dep `scx-offset`). No new Owed kind, so no
+record tag (the Boolean and the offset it composes are the core's). Sources: the pin (`crates/kernel/src/emboss.rs`,
+`emboss/{chain,flat,strip}.rs`) only. This is a **clean sub-step**: the face-level entry the app calls
+(`emboss_project_face`, its one call site) is built; the pin's exact cylinder wrap, which edits the record, is Open.
+
+### What the pin does and what is kept
+
+`emboss_project_face(body, face, at, plane, regions, depth)`: each profile is cut out of a slab between two offsets of the
+face (it reaches a little past the face against the depth, `clamp(0.2 d, 0.1, 2)`), by a prism of the profile along the
+sketch normal, or on a cylinder (outside or bore) by a prism laid on the wall at the profile's centroid, wrapped by the
+tangent frame there; every profile must reach the face or the emboss is refused naming it; the pieces are joined to
+(`depth > 0`) or cut from the body in one Boolean. Kept whole in that form: the parameter limits, the wall laying (the
+sketch's x round the wall or along the axis, the wall's faces and angles read from its edges), the missed-profile list, the
+one-Boolean application, and `emboss_anchor`.
+
+### Decisions (proposed coordinator rulings)
+
+1. **The slab is an offset difference, not a thickened sheet.** The pin offsets the face to a sheet and thickens it;
+   scx has no face extraction. The body with the face (a cylinder's every wall face) offset out by `hi`, less the body with
+   it offset by `lo` (`scx_offset::offset_faces`, `Join::Extend`), is the strip over the face. For: uses only existing
+   operations, covers every surface `offset_faces` takes (the pin's sheet route covered the same kinds); the cylinder's
+   ring is the same difference. Against: where the face's neighbours are not square to it the strip's sides follow the
+   neighbours' extension (the thicken's `Join::Extend` does too); two offsets and a Boolean where the pin made one sheet.
+2. **IN4's projection is not used.** The pin's emboss does not project a curve onto the body: the prism's intersection with the
+   slab is the projection. `scx_bodyq::project_curve_onto_body` is the pin's `project_curve_onto_brep`, a different function.
+3. **A piece in several parts is refused, not chosen.** The pin keeps the part nearest the pick (`nearest_projected_patch`,
+   `patch_separates_ends`, a lump count) where a face crosses a prism more than once; that needs the closest point over faces
+   and splitting a body into its connected parts. [`EmbossCause::PatchChoice`] names the profile. Open.
+4. **Union order.** `join_pieces` and the one-by-one fallback become a union of the pieces into one tool; a refusal of that
+   union is the emboss's (the fallback's changes would not be the body's).
+
+### Pin function map
+
+- `emboss::emboss_project_face` -> `emboss::emboss` (partial: the multi-part patch choice is left)
+- `emboss::{emboss_anchor, cylinder_emboss_anchor}` -> `emboss::emboss_anchor` (whole)
+- `emboss::{wall_angles, face_axial_bounds}` -> private `wall_angles`, `axial_bounds` (partial: axial bounds read at five points of each edge, exact for lines and circles)
+- `emboss::{span, apply_pieces}` -> inside `emboss` (whole)
+- `emboss::{nearest_projected_patch, patch_separates_ends}` -> not ported (Open, `EmbossCause::PatchChoice`)
+- `emboss::{emboss_cylinder, emboss_cylinder_at, infer_cylinder_emboss, has_cylinder_emboss_wall, emboss_impl}` -> not ported: `emboss::emboss_cylinder_exact` refuses with `EmbossCause::ExactWrap`
+- `emboss::{complete_wall, rectangular_wall, wall_sector, meets, refusal, swept, reversed, Wrap, OnForm, param_rate, crossings, bernstein_roots, derivative_bounds, across_bounds, polynomial_bounds, fit_spans, on_wall, seg_box, segs_meet, clear_within, split_single, newell, profile_interval_overlaps, validate_profiles}` -> not ported (the exact wrap, Open)
+- `emboss::wall_frame` (wrapping `cylinder_wall::wall_frame`) -> not needed by the slab route; `scx_bodyq::wall_frame` exists for the wrap
+- `emboss/chain.rs` (the developable strip across a tangent plane), `emboss/flat.rs`, `emboss/strip.rs` -> not ported (the exact wrap, Open)
+- `Region2::centroid`, `Outline::polyline` -> private `centroid`, `outline` (the outline sampled 64 times a segment)
+
+### Tests
+
+`tests/emboss.rs`, 7 tests against closed forms: a raised rectangle adds `6 * 4 * 2` to a block (sketch on the face or well
+above it); a sunk one removes `6 * 4 * 3`; two profiles apply together (adds `24 + 25`) and a second off the face is named
+(`NotFitting { profiles: [2] }`); a 2 by 3 rectangle on a radius-10 cylinder wall adds, raised 1, the straight prism's strip
+between radii 10 and 11 (`3 * (F(11) - F(10))`, `F(r) = w sqrt(r^2 - w^2) + r^2 asin(w / r)`, `w = 1`) and removes the
+strip between 9 and 10 sunk; profiles that miss the face, or run past the wall's end, are named; the depth limits, empty
+profiles, a pick that is not finite and a depth past the radius are refused by cause; a pick is put on its plane or
+cylinder and a pick far off or on the axis refused.
+
+Note the wall prism is straight (width `w` along the tangent), as the pin's `emboss_project_face` builds it, not wrapped:
+the exact arc-length wrap is the Open part.
+
+### Cost
+
+New code only; no existing path changes. An emboss is two face offsets, one Boolean for the slab, one intersection per
+profile, a union per extra piece and one application.
+
+### Open
+
+- The exact cylinder wrap (`emboss_cylinder` and `emboss/*`): profiles wrapped by arc length with fitted B-spline edges
+  and ruled walls, the developable strip across a tangent plane. A port of about 3,000 pin lines that edits the record
+  (assembly of new faces and fitted pcurves), which is a construction of its own, not glue over the core.
+- The multi-part patch choice for a face crossing the prism more than once.
+- The pin's emboss on a face the offset does not take (a NURBS face).

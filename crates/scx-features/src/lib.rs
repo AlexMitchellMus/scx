@@ -30,6 +30,7 @@
 
 pub mod bridge;
 mod cut;
+pub mod emboss;
 mod error;
 mod exit;
 mod extrude_cut;
