@@ -1,17 +1,15 @@
 // Written for solidcorex. Apache-2.0.
-//! `Surface::offset` against the pin's `create_offset_surface`, point for point at the same
-//! uv (research 80 OF2a).
+//! `Surface::offset` against its definition, point for point at the same uv (research 80
+//! OF2a): the offset's point is the base's moved by the distance along its unit normal.
 //!
-//! The pin offsets the canonical surface by moving its NURB's control points, keeping every
-//! parameter; scx's offset keeps the uv too, so the two surfaces' points at one uv are the
-//! same. The inputs are `t_surface`'s (frames off every axis, both senses, a parameter on
-//! and off the breaks) with a distance small enough that no kind collapses and the pin's
-//! cone is not truncated. A reversed kind is the mirror of the forward one, with its normal
-//! reversed, so its offset by `d` is the mirror of the forward offset by `-d`
-//! (`t_surface`'s D14).
+//! scx's offset keeps the uv (as the pin's, which moves its NURB's control points, keeps
+//! every parameter), so the point is compared at the uv the offset's map gives. The inputs
+//! are `t_surface`'s (frames off every axis, both senses, a parameter on and off the
+//! breaks) with a distance small enough that no kind collapses and the pin's cone is not
+//! truncated.
 
-use crate::harness::{Gen, SplitMix64, Tol, run_tol};
-use crate::t_surface::{Spec, s as pin};
+use crate::harness::{Gen, Law, SplitMix64, Tol};
+use crate::t_surface::Spec;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -83,39 +81,48 @@ fn point(s: &Surface, uv: scx_num::vector2d::Point2) -> scx_num::vector3d::Point
     }
 }
 
-#[allow(clippy::expect_used)] // a pin refusal here is a broken case table
-fn pin_point(o: &Off) -> [f64; 3] {
-    use solidcore::Kernel;
-    use solidcore::nurbs::b_spline_surface_n_lib::EvaluateFlags;
-    let k = Kernel::default();
-    let (surface, origin, z, at) = pin::build(&o.spec, &k);
-    let d = if o.spec.reversed { -o.d } else { o.d };
-    let off = surface
-        .create_offset_surface(&k, d, 1e-6)
-        .unwrap()
-        .expect("the pin offsets this surface");
-    let flags = EvaluateFlags {
-        u_side: pin::side(o.spec.above.0),
-        v_side: pin::side(o.spec.above.1),
-        only_upper_half: false,
-        non_zero_tangents: false,
-    };
-    let rows = off.evaluate(&k, at, 0, 0, flags).unwrap();
-    let p = rows[0][0];
-    let m = pin::mirror(
-        &o.spec,
-        z,
-        solidcore::Vec3::new(p.x - origin.x, p.y - origin.y, p.z - origin.z),
-    );
-    [origin.x + m[0], origin.y + m[1], origin.z + m[2]]
+/// The offset's point at the uv `map` sends the base's `uv` to is the base's point there
+/// moved by `d` along its unit normal: the offset's definition (research 80 OF2a), to the
+/// tolerance the comparison with the pin held. A cone's apex has no normal and no pool
+/// input is on it.
+fn offset_law() -> Law<(Off,), ([f64; 3], [f64; 3])> {
+    Law::new(
+        "the offset point is the base point moved by d along the unit normal",
+        |(o,), (got, want)| {
+            if got.iter().zip(want).all(|(&a, &b)| TOL.floats_agree(a, b)) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{got:?} at d = {:e}, the base moved: {want:?}",
+                    o.d
+                ))
+            }
+        },
+    )
 }
 
-#[test]
-fn offset_point() {
-    run_tol::<(Off,), _, _>(
-        concat!(module_path!(), "::offset_point"),
-        TOL,
-        |(o,)| scx_point(&o),
-        |(o,)| pin_point(&o),
-    );
+/// scx's offset point and the base's point moved along its normal.
+fn scx_points(o: &Off) -> ([f64; 3], [f64; 3]) {
+    let s = scx_of(&o.spec);
+    let uv = o.spec.uv();
+    let n = match &s {
+        Surface::Plane(k) => Some(k.normal(uv)),
+        Surface::Cylinder(k) => Some(k.normal(uv)),
+        Surface::Cone(k) => k.normal(uv),
+        Surface::Sphere(k) => Some(k.normal(uv)),
+        Surface::Torus(k) => Some(k.normal(uv)),
+        _ => unreachable!("analytic kinds only"),
+    };
+    let p = point(&s, uv);
+    let want = n.map_or([f64::NAN; 3], |n| {
+        [p.x + o.d * n.x, p.y + o.d * n.y, p.z + o.d * n.z]
+    });
+    (scx_point(o), want)
 }
+
+// The pin's offset (its NURB's control points moved) was compared point for point here
+// until QK14; the definition is the truth it was checked against, so the pin's answers
+// are not recorded.
+crate::holds!(offset_point, offset_law, |o: Off| {
+    scx_points(&o)
+});

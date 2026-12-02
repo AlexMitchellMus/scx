@@ -254,11 +254,7 @@ pub mod x {
             } => "singular".to_string(),
             other => format!("{other:?}"),
         };
-        (
-            crate::facade::num_kind(e).to_string(),
-            e.operation(),
-            f,
-        )
+        (crate::facade::num_kind(e).to_string(), e.operation(), f)
     }
     pub use scx_algo::polynomial;
     pub use scx_num::{
@@ -880,7 +876,11 @@ impl<T: Bits> Bits for s::series::V3<T> {
     }
 }
 xyz_bits!(x::vector3d::UnitVec3);
-xy_bits!(x::vector2d::Vec2, x::vector2d::Point2, x::vector2d::UnitVec2);
+xy_bits!(
+    x::vector2d::Vec2,
+    x::vector2d::Point2,
+    x::vector2d::UnitVec2
+);
 #[cfg(scx_pin)]
 xyz_bits!(s::vector3d::Vec3);
 #[cfg(scx_pin)]
@@ -1342,3 +1342,92 @@ pub fn pin_text(e: &solidcore::SolidError) -> String {
 /// Unused-import guard: both facades are used by the test modules.
 #[allow(dead_code)]
 fn _uses(_: MatR) {}
+
+/// Checks the pin-free error encoding ([`num_kind`], [`num_text`], `impl Bits for
+/// NumError`) against the pin's error [`num_as_pin`] maps each cause to, on one error of
+/// every cause and frame: the recorder runs it before it records (`pin_err_encoding`), so
+/// a record is never written against an encoding that has drifted from the pin's.
+#[cfg(scx_pin_recorder)]
+pub fn check_err_encoding() {
+    use scx_num::NumError as E;
+    use scx_num::error::{Invalid, Limit, NumFailure as N};
+    let failed = |failure| E::Failed {
+        operation: "test::op",
+        failure,
+    };
+    let call = |cause: E| E::Call {
+        operation: "test::caller",
+        cause: Box::new(cause),
+    };
+    let mut causes = Vec::new();
+    for x in [0.5, -0.0, f64::NAN, 1e300, -2.5e-310, f64::INFINITY] {
+        causes.extend([
+            N::Disjoint {
+                a: [x, 1.0],
+                b: [2.0, x],
+            },
+            N::JacobiDidNotConverge {
+                sweeps: 50,
+                off_diagonal: x,
+            },
+            N::PointOutsideExtent { u: x, v: 3.25 },
+            N::Singular { measure: x },
+            N::SpanOutsidePeriod {
+                from: x,
+                to: 7.0,
+                period: 6.5,
+            },
+        ]);
+    }
+    causes.extend([
+        N::Defect { why: "a defect" },
+        N::IndexOutOfRange { index: 7, len: 3 },
+        N::NoPerpendicular,
+        N::NotSquare { rows: 2, cols: 3 },
+        N::NotSymmetric,
+        N::TooFewRows { rows: 1, cols: 4 },
+        N::VectorVanishes,
+    ]);
+    let mut errors: Vec<E> = causes.into_iter().map(failed).collect();
+    errors.push(E::invalid_input("test::op", Invalid::NotFinite));
+    for (operation, limit) in [
+        (
+            "geom::hash_table::HashTable::init_size",
+            Limit::Allocation { count: 9 },
+        ),
+        (
+            "geom::local_solve1d::IterQueue1d::try_new",
+            Limit::Allocation { count: 9 },
+        ),
+        ("test::op", Limit::Allocation { count: 9 }),
+        ("test::op", Limit::MatrixSize { rows: 9, limit: 4 }),
+        ("test::op", Limit::DerivativeOrder { order: 9, limit: 4 }),
+        (
+            "test::op",
+            Limit::SeriesOrder {
+                s: 9,
+                e: 4,
+                limit_s: 6,
+                limit_e: 3,
+            },
+        ),
+    ] {
+        errors.push(E::Exhausted { operation, limit });
+    }
+    let framed: Vec<E> = errors.iter().map(|e| call(e.clone())).collect();
+    let twice: Vec<E> = errors.iter().map(|e| call(call(e.clone()))).collect();
+    errors.extend(framed);
+    errors.extend(twice);
+    for e in &errors {
+        let pin = num_as_pin(e);
+        let (mut ours, mut theirs) = (Out::default(), Out::default());
+        e.bits(&mut ours);
+        pin.bits(&mut theirs);
+        assert!(
+            ours == theirs,
+            "{e:?}: fingerprint {ours:?}, the pin's {theirs:?}"
+        );
+        assert_eq!(num_text(e), pin_text(&pin), "{e:?}: text");
+        assert_eq!(num_kind(e), format!("{:?}", pin.kind()), "{e:?}: class");
+    }
+}

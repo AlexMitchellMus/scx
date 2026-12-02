@@ -7,7 +7,7 @@
 //! again with a heal. Outcomes are counted by cause; the time of each side is summed over the
 //! records both open exactly (the pin's `to_kernel` trusted, which runs no healer).
 //!
-//! Run: `cargo run --release -p scx-difftest --example open_count [name part] [--records]`.
+//! Run: `cargo run --release -p scx-pin-record --example open_count [name part] [--records]`.
 //! Deterministic counts. `--records` also prints one line per record: its name, outcome, open
 //! time, work charged and the opened body's content hash, for comparing two builds.
 
@@ -38,7 +38,7 @@ fn kernel() -> Kernel {
     k
 }
 
-#[path = "../tests/diff/pin_record.rs"]
+#[path = "../../scx-difftest/tests/diff/pin_record.rs"]
 mod pin_record;
 use pin_record::tree;
 

@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! BO31b: a flat end touching a curved face along a line, with material on both sides of the
 //! line, at four places round the curved face's seam (phases 0, 22.5, 90 and 180 degrees
-//! from it), through `scx_boolean` beside the pin's `solidcore_ops::boolean`.
+//! from it), through `scx_boolean`, against closed-form truth.
 //!
 //! The scenes are BO31's drum siblings (a bored drum less a hole whose flat end lies on the
 //! bore's tangent plane, through or blind; the drum joined to a boss whose flat end lies on
@@ -14,10 +14,9 @@
 //! **Gate (scx, against truth).** Every scene builds wherever the line lies: its solid
 //! regions (one, or two for the boss, which meets the drum only along the line), its touching
 //! lines edges of four fins that `Contacts::Radial` proves, and the
-//! closed-form volume to 1e-9. **Pin (reported).** Its outcome, volume against the truth,
-//! solid count, and how its record holds each touching line: edges of four uses, or of two
-//! (the contact not in the topology: the curved face runs on through the line).
-//! `difftest t_line_touch: ...` gives the counts.
+//! closed-form volume to 1e-9. The pin's outcome on the same scenes was reported beside
+//! scx's (never judged) until QK14; the gate is truth alone. `difftest t_line_touch: ...`
+//! gives the count.
 
 use core::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
@@ -32,8 +31,6 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{block, cylinder};
-
-use solidcore_ops as ops;
 
 const PHASES: [f64; 4] = [0.0, 22.5, 90.0, 180.0];
 /// The drum: outer radius, height, bore and hole (boss) radius.
@@ -121,47 +118,6 @@ fn scx_body(b: &Body, doc: &Document) -> Result<Brep, String> {
             scx_boolean::boolean(&a, &p, *op, &mut cx)
                 .map(|d| d.body)
                 .map_err(|e| format!("{e:?}"))
-        }
-    }
-}
-
-fn pin_part(p: Part) -> ops::Body {
-    match p {
-        Part::Cyl(c) => {
-            let b = ops::make_cylinder([0.0; 3], c.radius, c.height).unwrap();
-            // Rows are the images of x, y, z and the origin (row vectors).
-            let (z, x) = (c.axis, c.x);
-            let y = [
-                z[1] * x[2] - z[2] * x[1],
-                z[2] * x[0] - z[0] * x[2],
-                z[0] * x[1] - z[1] * x[0],
-            ];
-            b.transform(&[
-                [x[0], x[1], x[2], 0.0],
-                [y[0], y[1], y[2], 0.0],
-                [z[0], z[1], z[2], 0.0],
-                [c.base[0], c.base[1], c.base[2], 1.0],
-            ])
-            .unwrap();
-            b
-        }
-        Part::Block(lo, size) => ops::make_box(lo, size).unwrap(),
-    }
-}
-
-fn pin_body(b: &Body) -> Result<ops::Body, String> {
-    match b {
-        Body::Part(p) => Ok(pin_part(*p)),
-        Body::Op(a, op, p) => {
-            let a = pin_body(a)?;
-            let op = match op {
-                BooleanOp::Union => ops::BooleanOp::Union,
-                BooleanOp::Subtract => ops::BooleanOp::Subtract,
-                _ => ops::BooleanOp::Intersect,
-            };
-            ops::boolean::boolean(a, pin_part(*p), op)
-                .map_err(|e| format!("{e:?}"))?
-                .ok_or_else(|| "empty".to_owned())
         }
     }
 }
@@ -342,45 +298,20 @@ fn scx_side(sc: &Scene) -> Result<String, String> {
     Ok(format!("built, {four} x 4 fins, radial ok, rel {rel:.0e}"))
 }
 
-/// The pin's line for a scene: outcome, volume against truth, solids, and its record's
-/// edges by use count (two-use edges are not told apart from ordinary ones).
-fn pin_side(sc: &Scene) -> (String, bool) {
-    ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
-        .unwrap();
-    let body = match pin_body(&sc.body) {
-        Ok(b) => b,
-        Err(e) => return (format!("refused {e}"), false),
-    };
-    let v = body.volume(1e-8);
-    let solids = body.solid_count();
-    let four = body
-        .to_record()
-        .map(|(r, _)| r.edges.iter().filter(|e| e.uses.len() == 4).count());
-    let rel = v.as_ref().map(|v| (v - sc.truth).abs() / sc.truth);
-    let right = matches!(rel, Ok(r) if r <= 1e-6) && matches!(solids, Ok(n) if n == sc.solids);
-    let rel = rel.map_or_else(|e| format!("{e:?}"), |r| format!("{r:.0e}"));
-    (
-        format!("built, rel {rel}, solids {solids:?}, four-use edges {four:?}"),
-        right,
-    )
-}
-
 #[test]
 fn a_flat_end_touching_a_curved_face_along_a_line_builds_wherever_the_seam_lies() {
     let mut table = String::new();
-    let (mut ok, mut pin_ok, mut bad) = (0, 0, Vec::new());
+    let (mut ok, mut bad) = (0, Vec::new());
     let all = scenes();
     for sc in &all {
         let scx = scx_side(sc);
-        let (pin, right) = pin_side(sc);
-        pin_ok += usize::from(right);
         match &scx {
             Ok(_) => ok += 1,
             Err(e) => bad.push(format!("{}: {e}", sc.name)),
         }
         let _ = writeln!(
             table,
-            "{:<32} scx {:<48} pin {pin}",
+            "{:<32} scx {}",
             sc.name,
             match &scx {
                 Ok(s) | Err(s) => s.as_str(),
@@ -389,7 +320,7 @@ fn a_flat_end_touching_a_curved_face_along_a_line_builds_wherever_the_seam_lies(
     }
     println!("{table}");
     println!(
-        "difftest t_line_touch: {} scenes, scx {ok} built to truth, pin {pin_ok} to truth",
+        "difftest t_line_touch: {} scenes, scx {ok} built to truth",
         all.len()
     );
     assert!(bad.is_empty(), "{bad:#?}");

@@ -12,8 +12,8 @@
 //! take the pin's default tolerance, `EFF_ZERO_SQRT`. The answers are compared as
 //! `t_ssi`'s fingerprints.
 
-use crate::harness::{Gen, SplitMix64, run_defect_tol};
-use crate::t_ssi::{self, TOL};
+use crate::harness::{Gen, SplitMix64};
+use crate::t_ssi;
 use crate::t_surface::Kind;
 
 /// The bounded cylinders' height (`t_surface`'s).
@@ -150,7 +150,8 @@ pub mod x {
     }
 }
 
-/// The pin's side.
+/// The pin's side (the recorder's only).
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::{Case, HEIGHT, side};
     use crate::t_ssi::{self, Print, SNAP};
@@ -384,13 +385,14 @@ pub mod truth {
     }
 }
 
-#[test]
-fn ssi_coaxial() {
-    run_defect_tol(
-        "ssi_coaxial",
-        TOL,
-        &crate::pin_defects::ssi_coaxial(),
-        |(c,): (Case,)| x::print(&c),
-        |(c,): (Case,)| s::print(&c),
-    );
-}
+// The pin's answers are recorded (`ssi_coaxial_pin.txt`). An answer that differs from the
+// pin's beyond the default tolerance is judged by the exact sections
+// (`pin_defects::ssi_coaxial`), which also cover the rounding `t_ssi::TOL` allowed.
+crate::diff!(
+    ssi_coaxial,
+    recorded,
+    pin_defect = crate::pin_defects::ssi_coaxial,
+    |c: Case| x::print(&c),
+    s::print(&c)
+);
+crate::diff_recorder!(ssi_coaxial);

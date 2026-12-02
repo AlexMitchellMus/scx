@@ -21,6 +21,7 @@ pub use diff::*;
 
 const RECORDERS: &[(&str, fn())] = &[
     ("bodies", t_bodies::record),
+    ("cell_grid", t_cell_grid::record),
     ("booleans", t_booleans::record),
     ("fillets", t_fillets::record),
     ("gsolve", t_gsolve::record),
@@ -36,6 +37,7 @@ const RECORDERS: &[(&str, fn())] = &[
     ("taper", t_taper::record),
     // Recorded `diff!` tests (80 QK11), one record per module (`<module>_pin.txt`).
     ("controls", controls::record),
+    ("ssi_coaxial", t_ssi_coaxial::record),
 ];
 
 fn main() {
@@ -51,6 +53,8 @@ fn main() {
             std::process::exit(2);
         }
     }
+    // The difftest's pin-free error encoding is the pin's, on every cause (QK14).
+    facade::check_err_encoding();
     for (name, run) in RECORDERS {
         if names.is_empty() || names.iter().any(|n| n == name) {
             // Only reported, never part of a record.
