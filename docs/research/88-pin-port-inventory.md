@@ -539,6 +539,19 @@ data).
 - No difftest entry: the pin's IGES functions are app-layer, and no comparable difftest function
   exists.
 
+## PT25 as built (12-02)
+
+**What landed.** `scx_sketch::wire`: the pin's 3-D wire sketch solve (`wire_solve.rs`) ported in scx idiom.
+- *API.* `solve_wires(&WireSystem, hold, count, &mut Budget, &Stop) -> Result<WireSolved, Stopped>`. The system is points, curves (`Through`, `Control`, `Arc` runs of points) and `WireConstraint { kind: WireKind, operands: Option<Vec<Operand>> }`, where an operand is a moving point or a fixed place. `None` operands is a reference the caller could not resolve; that constraint fails, as in the pin. `WireReport` gives ok, dof, the failing constraints, `oversized`, `out_of_time` and `uncounted`. `WireKind::measure` is the driven-dimension measure; `arc_through` is the pin's circle through three points.
+- *Method.* The pin's, unchanged: groups by union-find, Levenberg-Marquardt per group with forward-mode duals, the stall nudges, arcs rebuilt through their fit points, and the rank count for freedoms. Every constant is the pin's (TOL 1e-10, ACCEPT 1e-6, 200 iterations, 1500 unknowns / 3000 rows per group, 4e9 work).
+- *Numbers.* The duals are a private `Dual` in `wire/num.rs` with the pin's cut-offs (sqrt below 1e-150, atan2 when r² > 1e-300), not scx's `Grad`, so the steps are the pin's bit for bit. All results are exact solves to ACCEPT; no `Sampled` basis and no Owed kind.
+- *Tests.* 16 truth tests in `wire/tests.rs` check closed forms (lengths, projections, radius 8, cos 60°, plane distance, dof counts).
+- *Replay.* `t_sketch_wire.rs` re-expresses 41 of the pin's 50 `wire_solve_tests.rs` tests as scenes at the pin test's own tolerances: 32 match-truth (closed-form results) and 9 match-pin (the pin's failure and refusal behaviour). They are rows of the sketch replay.
+
+**Open.**
+- *The application's record.* 9 tests check the pin's sketch record (ids, reference naming, dedup and pruning, refusing hostile or no-op constraints on save). They are listed as the application's, outside scx-sketch.
+- *`wire.rs`.* Curve samples and spline polylines for display belong to the application.
+- *`profiles3d`.* Its 17 rows are PT40.
 
 ## PT16c as built (12-02)
 

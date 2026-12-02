@@ -11,7 +11,7 @@
 //!   bounds that exact decisions need and a scaled 3-D length.
 //! - [`residual`] holds the residual library (research 79 §1.3, SK1), [`operand`] the helpers
 //!   that build a residual's operands from frames, [`arc`] the 2-D arc arithmetic of
-//!   `scx_num::math` (SK2) re-exported.
+//!   `scx_num::math` (SK2) re-exported, [`wire`] the 3-D wire sketch solve (research 88 PT25).
 //! - [`pierce`] gives the point a Pierce constraint holds a point at: where another sketch's
 //!   curve crosses this sketch's plane (research 88 PT26).
 //!
@@ -41,6 +41,7 @@ pub mod residual;
 mod scalar;
 pub mod solve;
 pub mod system;
+pub mod wire;
 
 pub use error::{Degenerate, ResidualError, SeedOutOfRange};
 pub use grad::Grad;

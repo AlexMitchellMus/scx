@@ -366,54 +366,54 @@ virtual_corner_tests.rs::many_virtual_corners_are_indexed_in_point_order unsuppo
 virtual_corner_tests.rs::oversized_reference_input_is_refused_without_scanning_or_mutating_it unsupported curve kind missing: Spline
 virtual_corner_tests.rs::virtual_corner_extensions_keep_constraint_order_and_distinct_curves unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 virtual_corner_tests.rs::virtual_corner_inside_lines_stays_visible_without_extensions_and_origin_is_excluded unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
-wire_solve_tests.rs::a_curve_that_cannot_be_rebuilt_holds_back_only_its_own_group unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_drawn_point_is_held_on_a_model_plane_once_it_is_resolved unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_drawn_point_is_held_to_an_included_model_edge_its_end_line_and_circle unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_drawn_point_is_held_to_the_sketchs_own_2d_point_line_and_circle unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_driven_dimension_measures_without_constraining_and_a_second_one_is_refused unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_driven_dimension_takes_any_number_it_measures_and_opens_again unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_failing_group_leaves_the_others_to_solve unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_fixed_corner_holds_and_joined_lines_stay_joined unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_group_too_large_to_solve_fails_saying_so_and_moves_nothing unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_held_point_stays_where_it_was_put_and_the_rest_follows unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_length_dimension_stretches_a_line_along_itself unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_line_cannot_be_joined_to_itself unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_line_turns_tangent_to_the_arc_it_leaves unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_new_id_never_takes_a_3d_constraint_s_id unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_point_on_a_line_slides_onto_it unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_radius_dimension_resizes_an_arc_through_fixed_ends unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_rejected_anchor_keeps_its_dependent_group_but_valid_groups_still_commit unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_saved_constraint_cannot_take_another_entity_s_id unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_sketch_without_3d_constraints_moves_nothing_and_counts_three_freedoms_per_point unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_solved_control_spline_stays_the_spline_over_its_control_points unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_tangent_at_the_arc_s_start_from_the_line_s_end_runs_back_before_it unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::a_tangent_line_leaves_the_arc_the_way_it_runs_and_never_folds_back unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::along_axis_turns_a_line_onto_the_axis_and_keeps_its_length_along_it unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_angle_at_a_joint_is_the_corner_and_turns_parallel_lines_apart unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_angle_beside_a_length_solves_at_building_scale unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_angle_dimension_turns_the_free_line unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_angle_stalled_beside_a_solved_distance_is_still_turned unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_arc_squeezed_into_a_line_fails_instead_of_breaking_the_curve unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::an_axis_distance_keeps_its_side unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::angles_of_0_and_180_degrees_hold_lines_parallel_either_way unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::angles_to_a_plane_drive_from_lying_in_it_to_standing_square unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::collinear_puts_the_second_line_on_the_first unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::conflicting_constraints_fail_name_the_conflict_and_move_nothing unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::constraints_are_checked_deduplicated_and_pruned_with_their_curves unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::constraints_on_a_rebuilt_curve_can_be_dropped unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::constraints_that_move_nothing_or_fix_fixed_geometry_are_refused unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::curves_drawn_one_at_a_time_join_the_ends_they_meet_once unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::equal_arcs_from_a_semicircle_follow_a_radius unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::equal_arcs_hold_one_radius_survive_a_save_and_go_with_an_arc unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::face_dimension_identity_keeps_pick_coordinates_without_accepting_duplicate_picks unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::freedoms_are_counted_exactly_far_from_the_origin unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::hostile_saved_constraints_are_refused unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::joined_points_fixed_in_two_places_conflict unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::model_plane_constraints_never_mix_component_planes_with_world_fixed_points unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::no_constraint_reads_more_points_than_its_jacobian_holds unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::parallel_perpendicular_and_equal_hold_between_free_lines unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_length unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes unsupported 3-D wire sketch (scx-sketch is 2-D)
-wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported 3-D wire sketch (scx-sketch is 2-D)
-# totals 418, differs 1, match-pin 64, match-truth 83, refused-by-name 11, skipped-D 67, unsupported 192
+wire_solve_tests.rs::a_curve_that_cannot_be_rebuilt_holds_back_only_its_own_group match-pin the arc fails and keeps its shape, the other line solves
+wire_solve_tests.rs::a_drawn_point_is_held_on_a_model_plane_once_it_is_resolved match-truth unresolved fails, resolved holds it on the plane
+wire_solve_tests.rs::a_drawn_point_is_held_to_an_included_model_edge_its_end_line_and_circle match-truth on the edge's end, line and rim, dof 2; then 10 from its end
+wire_solve_tests.rs::a_drawn_point_is_held_to_the_sketchs_own_2d_point_line_and_circle match-truth on the frame's point, line and circle; without a frame all 3 fail
+wire_solve_tests.rs::a_driven_dimension_measures_without_constraining_and_a_second_one_is_refused match-truth dof 6, measures 13 (the record's refusals are the application's)
+wire_solve_tests.rs::a_driven_dimension_takes_any_number_it_measures_and_opens_again match-truth measures 1.5e6 and a radius past 1e3
+wire_solve_tests.rs::a_failing_group_leaves_the_others_to_solve match-pin the conflict stays, the other line solves
+wire_solve_tests.rs::a_fixed_corner_holds_and_joined_lines_stay_joined match-truth run on X, rise vertical, dof 2
+wire_solve_tests.rs::a_group_too_large_to_solve_fails_saying_so_and_moves_nothing match-pin oversized 1563 unknowns, nothing moves
+wire_solve_tests.rs::a_held_point_stays_where_it_was_put_and_the_rest_follows match-truth held at (20,5,0), joint and rise follow
+wire_solve_tests.rs::a_length_dimension_stretches_a_line_along_itself match-truth end to (6,8,0), dof 2
+wire_solve_tests.rs::a_line_cannot_be_joined_to_itself unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::a_line_turns_tangent_to_the_arc_it_leaves match-truth runs along -X from the arc's end
+wire_solve_tests.rs::a_new_id_never_takes_a_3d_constraint_s_id unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::a_point_on_a_line_slides_onto_it match-truth to (4,0,0), dof 1
+wire_solve_tests.rs::a_radius_dimension_resizes_an_arc_through_fixed_ends match-truth radius 8
+wire_solve_tests.rs::a_rejected_anchor_keeps_its_dependent_group_but_valid_groups_still_commit match-pin the dependent group stays, the others commit
+wire_solve_tests.rs::a_saved_constraint_cannot_take_another_entity_s_id unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::a_sketch_without_3d_constraints_moves_nothing_and_counts_three_freedoms_per_point match-truth dof 6, nothing moves
+wire_solve_tests.rs::a_solved_control_spline_stays_the_spline_over_its_control_points match-truth dof 12, then on XY (30,25,0), dof 11
+wire_solve_tests.rs::a_tangent_at_the_arc_s_start_from_the_line_s_end_runs_back_before_it match-truth line end at the arc's start, runs back in -Y
+wire_solve_tests.rs::a_tangent_line_leaves_the_arc_the_way_it_runs_and_never_folds_back match-truth runs on in -X
+wire_solve_tests.rs::along_axis_turns_a_line_onto_the_axis_and_keeps_its_length_along_it match-truth ends' y and z agree, run 100, dof 4
+wire_solve_tests.rs::an_angle_at_a_joint_is_the_corner_and_turns_parallel_lines_apart match-truth corner opens to 60°, leg about 10
+wire_solve_tests.rs::an_angle_beside_a_length_solves_at_building_scale match-truth 50° at 1, 5 and 20 m
+wire_solve_tests.rs::an_angle_dimension_turns_the_free_line match-truth square to the first, measures 90°
+wire_solve_tests.rs::an_angle_stalled_beside_a_solved_distance_is_still_turned match-truth turned to 40°, 700 long
+wire_solve_tests.rs::an_arc_squeezed_into_a_line_fails_instead_of_breaking_the_curve match-pin fails, the arc keeps its shape
+wire_solve_tests.rs::an_axis_distance_keeps_its_side match-truth to (-10,5,1)
+wire_solve_tests.rs::angles_of_0_and_180_degrees_hold_lines_parallel_either_way match-truth parallel either way, dof 2
+wire_solve_tests.rs::angles_to_a_plane_drive_from_lying_in_it_to_standing_square match-truth 80°, 0° and 90° to XY
+wire_solve_tests.rs::collinear_puts_the_second_line_on_the_first match-truth b on the X axis
+wire_solve_tests.rs::conflicting_constraints_fail_name_the_conflict_and_move_nothing match-pin fails the axis, nothing moves
+wire_solve_tests.rs::constraints_are_checked_deduplicated_and_pruned_with_their_curves unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::constraints_on_a_rebuilt_curve_can_be_dropped unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::constraints_that_move_nothing_or_fix_fixed_geometry_are_refused unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::curves_drawn_one_at_a_time_join_the_ends_they_meet_once match-truth corner on X with all three ends, dof 13
+wire_solve_tests.rs::equal_arcs_from_a_semicircle_follow_a_radius match-truth both radius 5 from a semicircle
+wire_solve_tests.rs::equal_arcs_hold_one_radius_survive_a_save_and_go_with_an_arc match-truth both radius 5 (saving is the application's)
+wire_solve_tests.rs::face_dimension_identity_keeps_pick_coordinates_without_accepting_duplicate_picks unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::freedoms_are_counted_exactly_far_from_the_origin match-truth dof 1 at 400 m
+wire_solve_tests.rs::hostile_saved_constraints_are_refused unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
+wire_solve_tests.rs::joined_points_fixed_in_two_places_conflict match-pin the second fix fails, nothing moves
+wire_solve_tests.rs::model_plane_constraints_never_mix_component_planes_with_world_fixed_points match-pin fails without moving; on XY it solves
+wire_solve_tests.rs::no_constraint_reads_more_points_than_its_jacobian_holds match-pin every kind reads at most 6 points
+wire_solve_tests.rs::parallel_perpendicular_and_equal_hold_between_free_lines match-truth b ends at (10,5,0), c square
+wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_length match-truth square, 5000 long
+wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
+wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
+wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
+# totals 418, differs 1, match-pin 73, match-truth 115, refused-by-name 11, skipped-D 67, unsupported 151
