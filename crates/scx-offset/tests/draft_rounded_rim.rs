@@ -1,0 +1,198 @@
+// Written for solidcorex. Apache-2.0.
+//! A draft whose blends follow (the pin's #23040, issue #22803): a cylinder R 20 x 60 (and a
+//! cone R 20 to 10 x 60) whose top rim is rounded 2, its side drafted 3 degrees about its
+//! circle on z = 0. The round cannot be extended to meet the drafted side (leaning in, the cone
+//! at z = 58 is at rho 16.95, inside the round's torus, rho 18 to 20), so it follows the side:
+//! taken off, the side drafted, the new rim rounded 2 again. The body is the one drafted first
+//! and rounded after.
+//!
+//! **Truth.** With `t` the tangent of the side's new lean (`rho = R - t z`), `q = sqrt(1 + t^2)`
+//! and `r = 2`: the round's centre circle is at `z = H - r`, `rho_c = R - t (H - r) - r q`; it
+//! meets the side at `z_s = H - r + r t / q`, where `rho_s = R - t z_s`; the frustum below
+//! `z_s` is `pi z_s (R^2 + R rho_s + rho_s^2) / 3` and the cap above it `pi` times the integral
+//! of `(rho_c + sqrt(r^2 - u^2))^2` for `u` from `r t / q` to `r`. Each result checks as
+//! `Class::Solid`, has four faces (bottom, side, round, top) and encodes to the same bytes on a
+//! second run.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::expect_used
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Size as AskSize, blend};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{asin, atan, tan};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::UnitVec3;
+use scx_offset::draft_faces;
+use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
+
+const DEG: f64 = PI / 180.0;
+const R: f64 = 20.0;
+const H: f64 = 60.0;
+const ROUND: f64 = 2.0;
+
+fn mm(v: f64) -> Length {
+    Length::from_mm(v)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The cylinder (`top == R`) or cone R 20 to `top` x 60 with its top rim rounded 2.
+fn rounded(top: f64) -> Brep {
+    let doc = Document::default();
+    let body = if top == R {
+        scx_make::cylinder(&Frame::WORLD, mm(R), mm(H), &doc)
+            .unwrap()
+            .body
+    } else {
+        scx_make::cone(&Frame::WORLD, [mm(R), mm(top)], mm(H), &doc)
+            .unwrap()
+            .body
+    };
+    let rim = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let p = curve.point(interval.mid());
+                (p.z - H).abs() < 1e-9 && ((p.x * p.x + p.y * p.y).sqrt() - top).abs() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![rim],
+        size: AskSize::Radius(mm(ROUND)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&body, &[ask], cx)).unwrap().done.body
+}
+
+/// The side: the cylinder or cone face.
+fn side(b: &Brep) -> FaceId {
+    b.faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Cone(_)))
+        .unwrap()
+        .id()
+}
+
+/// The closed-form volume for the side leaning to `rho = R - t z` (module docs).
+fn truth(t: f64) -> f64 {
+    let (r, q) = (ROUND, (1.0 + t * t).sqrt());
+    let rho_c = R - t * (H - r) - r * q;
+    let a = r * t / q;
+    let z_s = H - r + a;
+    let rho_s = R - t * z_s;
+    let frustum = PI * z_s * (R * R + R * rho_s + rho_s * rho_s) / 3.0;
+    let f = |u: f64| {
+        rho_c * rho_c * u + rho_c * (u * (r * r - u * u).sqrt() + r * r * asin(u / r)) + r * r * u
+            - u * u * u / 3.0
+    };
+    frustum + PI * (f(r) - f(a))
+}
+
+fn drafted(b: &Brep, angle: f64) -> Brep {
+    let floor = Plane::new(Frame::WORLD);
+    let s = side(b);
+    let run = || {
+        with_cx(|cx| draft_faces(b, &[s], &floor, UnitVec3::Z, angle, cx))
+            .unwrap()
+            .body
+    };
+    let out = run();
+    let again = run();
+    assert_eq!(
+        scx_record::encode(&out).unwrap(),
+        scx_record::encode(&again).unwrap(),
+        "a second run differs"
+    );
+    let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
+    assert_eq!(out.faces().count(), 4);
+    out
+}
+
+fn close(got: f64, want: f64) {
+    assert!((got - want).abs() <= 1e-9 * want, "{got} != {want}");
+}
+
+#[test]
+fn the_truth_matches_the_pins_constants() {
+    let t = tan(3.0 * DEG);
+    close(truth(t), 64_086.644_031_166_45);
+    close(truth(-t), 87_735.999_129_625_95);
+    close(
+        truth(tan(atan(1.0 / 6.0) + 3.0 * DEG)),
+        36_435.608_305_851_325,
+    );
+}
+
+#[test]
+fn a_cylinders_side_drafts_in_under_its_rounded_rim() {
+    let b = drafted(&rounded(R), 3.0 * DEG);
+    close(vol(&b), truth(tan(3.0 * DEG)));
+}
+
+#[test]
+fn a_cylinders_side_drafts_out_under_its_rounded_rim() {
+    let b = drafted(&rounded(R), -3.0 * DEG);
+    close(vol(&b), truth(-tan(3.0 * DEG)));
+}
+
+#[test]
+fn a_cones_side_drafts_further_under_its_rounded_rim() {
+    let b = drafted(&rounded(10.0), 3.0 * DEG);
+    close(vol(&b), truth(tan(atan(1.0 / 6.0) + 3.0 * DEG)));
+}
+
+#[test]
+fn a_plain_side_still_drafts_as_before() {
+    // No blend on the side: the draft is the local operation alone.
+    let doc = Document::default();
+    let b = scx_make::cylinder(&Frame::WORLD, mm(R), mm(H), &doc)
+        .unwrap()
+        .body;
+    let s = side(&b);
+    let floor = Plane::new(Frame::WORLD);
+    let ours = with_cx(|cx| draft_faces(&b, &[s], &floor, UnitVec3::Z, 3.0 * DEG, cx))
+        .unwrap()
+        .body;
+    let local = with_cx(|cx| scx_local::draft_faces(&b, &[s], &floor, UnitVec3::Z, 3.0 * DEG, cx))
+        .unwrap()
+        .body;
+    assert_eq!(
+        scx_record::encode(&ours).unwrap(),
+        scx_record::encode(&local).unwrap()
+    );
+    let t = tan(3.0 * DEG);
+    let top = R - t * H;
+    close(vol(&ours), PI * H * (R * R + R * top + top * top) / 3.0);
+}

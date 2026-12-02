@@ -18,6 +18,7 @@
 
 mod blends;
 mod closes;
+mod draft;
 mod error;
 mod faces;
 mod join;
@@ -39,6 +40,7 @@ mod terms;
 mod thicken;
 mod thin;
 
+pub use draft::draft_faces;
 pub use error::{
     BlendWhy, JoinWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,
     OffsetUnsupported, Part, SheetWhy, ShellWhy,
