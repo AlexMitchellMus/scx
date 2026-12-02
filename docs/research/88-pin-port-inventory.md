@@ -6590,3 +6590,32 @@ Builder PR1k, branch `pr1k`. Scope: the two Boolean rows that failed (not refuse
 **Cost after the merge** (same method): 20390 311.16M, pocket 224.16M, whole booleans run 7392.72G. Op only (an uncommitted probe skipping the op, then only the volume and area, on each side; the pin by the recorder, `record --all booleans`, the same filter; each side's op = its no-mass run less its no-op run): 20390 scx 32.1M vs pin 648.4M (0.05x); pocket scx 26.0M vs pin 263.0M (0.10x). The rise over main is the case now building: the difftest's own volume and area check is 45.7M of 20390's run and 11.8M of the pocket's (paid only on a built result), and the op runs past the point where it failed before. The empty-filter floor is 150M on both sides.
 
 **PM1-4-c:** none in this row's code.
+## SD1 as built (12-02)
+
+SD1 looked into why the blend round slot is so much slower than the pin. Case 1 (`every-block-cylinder-crease-top-edge-after-arc-round-r1#3`) was 220x the pin in op-only instructions. SD1 found two algorithmic causes and fixed both. Every difftest output is unchanged.
+
+- **The whole net was edited for each small box (81% of case 1).** `scx-surface`'s `restrict` cuts a box out of a surface's NURBS form by splitting at the box's ends. The general surface/surface intersection does this for many small boxes. Each split inserts knots in every line of the net. The new `NurbsSurface::spans(axis, lo, hi)` keeps only the knot spans the box meets: their knots, and the lines of the net those spans read. `restrict` calls it before the splits, and starts from a borrowed surface instead of a clone. Boehm insertion reads only the knots and points around the span it inserts in, so each kept line splits bit for bit as it does in the whole surface. The test `spans_split_as_the_whole_surface` compares the two, piece against piece, over every knot pair and some inner values, on both axes.
+- **A map lookup inside O(n²) loops (about 15% after the first fix).** `scx-ssi` `zeros::link` looked up each port in a `BTreeMap` inside its pairing loops. It now reads the ports by position from a vector in key order, and loops only over the nodes (for node merging) and the outer arc ends (for bridging). The pairs are visited in the same order, so the result is identical.
+
+**Cost** (`instructions:u`, one pinned core, whole difftest run including the mass checks; base is main at 4b428a149):
+
+| Run | Before | After |
+|---|---|---|
+| every-block-cylinder-crease-top-edge-after-arc-round-r1 | 1119.8G | 373.8G (−67%) |
+| cov-fillet-exact-cone-cylinder-sharing-a-ball-r1 | 272.67G | 272.63G |
+| 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5 | 75.39G | 64.60G (−14%) |
+| cov-fillet-exact-oblique-plane-cone-rim-r1-5 | 240.37G | 240.59G (+0.09%; codegen, no added work in the profile) |
+| `t_fillets::` | 3887.0G | 3101.0G (−20%) |
+| `t_blend_replay::` | 188.50G | 188.50G |
+
+Case 1's op-only cost drops from about 1052G to about 306G, now about 64x the pin.
+
+**Why case 1 does not reach 1.5x the pin.** About half of what is left is the blend net's certificate (`blend/net.rs` `certify`), run on 16,862 spans. The pin samples its fit (scx's `How::Sampled`). scx certifies each span with interval Taylor series, and the certified bound is far looser than the true error:
+
+| Depth | Sampled error | Certified bound |
+|---|---|---|
+| 4 | about 1e-11 | 1e12 or infinite |
+| 6 | about 1e-14 | about 0.7 |
+| 8 | about 1e-14 | about 3e-6 (passes the 5e-6 tolerance) |
+
+So the net goes about 4 levels deeper (256x more spans) than its true error needs. The final net has about 10k spans over a spine of length 3.3. Tightening the bound would make the certified net coarser. That changes the output surface, so it is a design question for the certificate, not this row. It is left open here. The remaining cost is spread out: tracer march, the conversions left in `to_nurbs`, and the mass check. Case 2 (66x) has no single hotspot: pcurve gap 37%, tracer march 31%, net 11%.
