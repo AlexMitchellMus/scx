@@ -6386,3 +6386,29 @@ Branch `pt1200`. Placement ruled 12-02 (Brett: family crates, plan R1–R3 and �
 | Finger joint, parallel and apart | 7.6M |
 
 No existing path changes: no other crate is touched. The costs were re-measured after the move to `scx-fabrication`'s own frame; see the table.
+
+## SD3 as built (12-02)
+
+Row SD3 (slow-down): NURBS surface enclosure (`scx_nurbs_surface::enclose`) hot in the offset case `cone-side-broken-by-a-hole-shell-in-2-open-bottom` (op 3.4x the pin: 38.127 G pin, 130.94 G scx).
+
+**Where the cost is.** A frame-pointer profile of the case: `shell::hollow` → `join::gate` → `scx_check::faces_cross` → `scx_ssi::general::intersect` → `march` → `March::residual` (80%) → `certify::jets::<4>` (58%) → `partials_over::<4>` → `piece` (57%); `end_terms` → `jets::<1>` 8-10%. The gate runs twice (66% from `hollow` on the made shell, 30% from `join::extend_resolved` / `offset_faces_by`). About 1.43 M enclosures, two thirds at `N = 4`, all on one rational degree (2, 1) piece over boxes 1e-5 to 1e-2 wide, about 78 k instructions each. The weighted net is already stored on the surface (not rebuilt per call), and each call is one piece, so there is no basis to share across pieces; PF33's `PatchTree` does not apply (it bounds patches, not partials).
+
+**Built.** `quotient` leaves out its terms in `w^(i,j)` past the orders the Taylor sums hold (`i > ou` or `j > ov`: past a degree, or past `N` in a point-wide direction). Those are exactly 0, and the pin's product with `[0, 0]` only widened its sum by rounding (about 1e-300, often a subnormal product). Entries with every term inside are the pin-order bits; the others are the same truth in a narrower interval. For `N = 4` on degree (2, 1) that drops 20 of 55 terms. The reciprocal of `w^(0,0)` is taken once (`Ivl`'s division, the same bits).
+
+**Tests.** `regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order` is now a helper over `N`; new `past_the_degrees_the_quotient_holds_the_truth` runs it at `N = 4` (degrees 1 to 4, 118 boxes): every partial holds the exact one on a 7 × 7 grid and lies inside the pin's full form (every term). The widths are the same as with every term; the regrouped Taylor sums (SM12b, not this change) are up to 0.5% wider than the pin order on a few entries at `N = 4` (1.0 at `N = 2`), so that test allows 1.01.
+
+**Cost** (`instructions:u`, one pinned core):
+
+| run | before | after |
+|---|---|---|
+| probe: 155 800 `partials_over::<4>` on a rational cone patch | 12.16 G | 9.83 G (-19%) |
+| offset case `cone-side-broken-by-a-hole-shell-in-2-open-bottom` | 130.63 G | 110.25 G (-15.6%; about 2.9x the pin) |
+| fillets case `2708-fillet-curvature-continuous-angled-ends` (all calls) | 139.36 G | 139.36 G |
+| offset group | 159.76 G | 139.38 G |
+| fillets group | 3886.83 G | 3880.93 G |
+| booleans group | 7342.75 G | 7339.66 G |
+| `scx-nurbs-surface` lib tests | 241.55 G | 241.57 G |
+
+Every group gives the same output on both sides.
+
+**Open.** The 1.5x goal is not reachable from the enclosure: even a free `partials_over` leaves about 56 G against the pin's 38 G. What is left is the callers': the gate over the offset shell runs twice, and the march residual asks `jets::<4>` (third continuity) at every step; the pin has no certified march to compare.
