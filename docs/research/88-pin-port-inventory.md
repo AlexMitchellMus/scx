@@ -6283,3 +6283,26 @@ Builder PF26, branch `pf26` (on main 839cdf40). Scope: the pin's #22231 "morph",
 Pin #23509 (a torus read back from SMLib's flat arrays is kept only where its form proves it: `Torus::from_label_unless_found_stands` now asks `AnalyticSupport::proved_on`, the form lying on the torus found and the torus evaluating as the form, where it asked only `lies_on`). No library change: scx has no found-versus-label choice to make. A written `TOROIDAL_SURFACE` is the torus of its own numbers, to the last bit (`scx-step` `geom::surface`; the record's reader likewise reads the stored frame and radii exactly). A B-spline is a torus only where `recognize` proves it within the body's allowance (certificate, deviation recorded), and otherwise stays the written net unchanged. The pin's wrong torus (found by circles through three points of a short tube, off the form by rounding over the arc squared) cannot arise.
 
 Truth test: `scx-step` `geom::tests::a_torus_read_from_its_net_is_kept_only_where_the_net_proves_it` (the pin's `a_reader_takes_a_torus_labels_own_numbers_only_where_the_form_is_off_the_torus_it_finds`, over tubes of 60 to 0.02 degrees, radius 13.7 about 26, at and away from the origin): the surface is the torus within the allowance of the net, or the net as written; and a written torus is kept bit for bit. The pin's join case (`a_pipe_joined_to_a_pipe_of_lines_and_arcs_builds_one_body_of_both_volumes`, Pappus volumes 10170.259935237927 + 1002.8772940460799) is a pipe sweep through the engine and has no STEP or record step to port.
+## PF33 as built (12-02)
+
+Builder PF33, branch `pf33` (on main 4c7a4354). Scope: NURBS surface point inversion built every Bezier patch's piece on every query (one blossom and one Bernstein bound per patch, about 1.6e9 instructions a query at 16384 patches, warm start or not). The pin's #22945 adds a cell index to its own (different) search for the same reason; the idea is ported, not its code.
+
+**Built.**
+- `scx_nurbs_surface::patch_tree`: `PatchTree<D>`, the surface form of the curve's `SpanTree` (QK1). The knot span pairs, `u` outer and `v` inner (the order `patches` uses), in a pre-order tree of the boxes of each patch's `(p + 1) x (q + 1)` control points with the range of their weights; runs halve at `start + len / 2` down to 8. Cached on the surface as `OnceLock<Arc<PatchTree>>` (first use builds it, clones share it, `PartialEq` and `Debug` ignore it, as the curve's). `SpanBox::EMPTY`, `add_point` and `join` are now public for it.
+- `scx-surface` `nurbs_invert`: the search walks the tree nearer box first. A box bounds the squared distance from below (`box_sq`: each axis gap taken short by `eps (64 (p + q + 1) R + 16) m`, `R` the weight ratio, so it is also below any corner's computed distance). A patch is blossomed alone (`patch_at`, bit for bit the patch `patches` blossoms with the rest, tested on random surfaces of every knot and weight kind) only when its box is reached, and its piece bound built only when its box is still open. The seed is the best corner of every patch with exact ties to the first patch and first corner, as the scan was, now found by box-pruned descent. One path: `invert_in` and the callers' patch caches (`distances_within`, the pcurve fit's on-surface check and source, the seam's sides) are gone. `global_solve` is no longer used here.
+- The gap `eps` is `GAP_REL` of the diagonal of the box of every control point (it held the Bezier hull it was taken from), so a foot can move within the certified gap only. No tolerance was raised.
+
+**Tests.** Every existing inversion test passes; the saddle test is unchanged. `the_charge_counts_every_patch_of_the_face` is replaced on purpose by `the_charge_counts_the_patches_a_query_reaches` (it proved every patch was charged, which is what this removes; the new one proves the charge is under half the patch count and a unit less still does not finish). New: 16384 patches, polynomial and rational, against a brute force over every patch's pieces (nothing nearer than the foot less 1e-11, under 2000 units a query); a flat 128 x 128-span face, closed form (the height over the square, the corner distance past it); a patch blossomed alone equals the one blossomed with the rest; the tree's boxes hold the surface and a clone shares the tree.
+
+**Cost** (`perf stat -e instructions:u`, one pinned core, a probe test of `Surface::invert` on a 128 x 128-span bicubic and on small ones, the queries' differences):
+
+| case | before | after |
+|---|---|---|
+| 16384 patches, first query (tree built) | 1561 M | 27.9 M |
+| 16384 patches, each later query | 1566 M | 26.3 M |
+| 16 patches, a query (200 queries) | 10.70 M | 10.08 M |
+| 4 patches, a query (200 queries) | 10.02 M | 9.98 M |
+
+The probe's summed distances are the same bits before and after.
+
+Difftest groups (the whole group, one thread, pinned core), before and after: booleans 7372.05 G → 7330.87 G, fillets 3830.10 G → 3828.35 G, step_replay 559.75 G → 559.45 G; every group passes on both sides. The pin's cost for the same query was not measured (it needs a probe test inside the pin's tree, which is read-only here); it is open.
