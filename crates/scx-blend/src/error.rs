@@ -243,6 +243,19 @@ pub enum TraceError {
         /// The face the ball rolls on onto.
         face: FaceId,
     },
+    /// A rail rolls on across smooth seam `boundary` at the chain's end, where the chain's
+    /// last edge `edge` runs on smoothly into edge `next`, which no ask names (the pin's
+    /// refusal of a chain cut short of its tangent chain, 1207): the ball would have to run
+    /// on along `next`. Ask `next` too. Returned by [`crate::plan`] in place of
+    /// [`TraceError::RollOn`] there.
+    ContinuesTangentially {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The seam.
+        boundary: EdgeId,
+        /// The unasked edge that runs on from `edge`.
+        next: EdgeId,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the trace.
@@ -264,7 +277,8 @@ impl TraceError {
             | Self::Smooth { .. }
             | Self::StartsOutside { .. }
             | Self::TooTight { .. }
-            | Self::Size { .. } => ErrorKind::Refused,
+            | Self::Size { .. }
+            | Self::ContinuesTangentially { .. } => ErrorKind::Refused,
             Self::Blend { cause } => cause.kind(),
             Self::Osculating { .. }
             | Self::KnifeEdge { .. }
@@ -321,6 +335,7 @@ impl TraceError {
             Self::Grazing { .. } => "trace_grazing",
             Self::Undecided { .. } => "trace_undecided",
             Self::RollOn { .. } => "trace_roll_on",
+            Self::ContinuesTangentially { .. } => "trace_continues_tangentially",
             Self::Exhausted(_) => "trace_exhausted",
             Self::Stopped => "trace_stopped",
         }
@@ -429,6 +444,15 @@ impl fmt::Display for TraceError {
                 f,
                 "the rail along edge {edge:?} crosses smooth seam {boundary:?} and rolls on onto \
                  face {face:?}: the roll-on piece is not built"
+            ),
+            Self::ContinuesTangentially {
+                edge,
+                boundary,
+                next,
+            } => write!(
+                f,
+                "the rail along edge {edge:?} rolls on across smooth seam {boundary:?} where \
+                 the edge continues tangentially into edge {next:?}, which is not asked"
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),
