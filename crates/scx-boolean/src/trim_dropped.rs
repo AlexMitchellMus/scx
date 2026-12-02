@@ -25,10 +25,9 @@
 //!    ([`TrimRefusal::AmbiguousPick`] for a point on a cut). The faces of the other regions go,
 //!    with the edges and vertices only they used; what is left is a sheet.
 //!
-//! A face that is not a plane is read only as far as its drop: imprinting a curve on a
-//! cylinder or cone wall waits for the step-5 intersector ([`CutUnsupported::Surface`]), and
-//! a curve with no closed drop onto it ([`ProjectError::NeedsFitter`]) is
-//! [`DroppedUnsupported::NeedsFitter`].
+//! On a face that is not a plane a drop is imprinted by the uv route of
+//! [`imprint_curves`](crate::imprint_curves), and a curve with no closed drop onto it
+//! ([`ProjectError::NeedsFitter`]) is [`DroppedUnsupported::NeedsFitter`].
 //!
 //! The body is operand 0 of the result's lineage. It is read only.
 
@@ -124,8 +123,8 @@ struct Piece {
 /// - [`TrimRefusal`] (as [`BooleanRefusal::Trim`]): no point, a point not finite, a point on a
 ///   cut ([`TrimRefusal::AmbiguousPick`]);
 /// - [`DroppedUnsupported`] (as [`BooleanUnsupported::Dropped`]): a drop with no closed form;
-/// - [`BooleanUnsupported::Cut`]: a curve that lands on a face that is not a plane, a drop that
-///   is not a line or a circle (an ellipse, for one), and as [`imprint_curves`] otherwise;
+/// - [`BooleanUnsupported::Cut`]: as [`imprint_curves`] (on a plane a drop that is not a line
+///   or a circle, an ellipse for one);
 /// - [`BooleanRefusal::OtherDocument`], the budget, the stop flag and defects as the other
 ///   entries.
 pub fn trim_by_dropped_curves<C: AsRef<[Cut]>>(
