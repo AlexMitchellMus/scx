@@ -420,7 +420,7 @@ fn outward(body: &Brep, g: FaceId) -> Option<Vec3> {
 }
 
 /// The unit tangent of edge `x` leaving its end `w`.
-fn leaving(body: &Brep, x: EdgeId, w: VertexId) -> Option<Vec3> {
+pub(crate) fn leaving(body: &Brep, x: EdgeId, w: VertexId) -> Option<Vec3> {
     let edge = body.edge(x)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;

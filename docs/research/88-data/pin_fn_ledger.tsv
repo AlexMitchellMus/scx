@@ -4636,20 +4636,20 @@ solidcore::blend::blend_corner::setback::open_setback_springs	solidcore	blend/bl
 solidcore::blend::blend_corner::setback::one_weight_polynomial	solidcore	blend/blend_corner/setback.rs	3336	16	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_blend::trace; this fn not found there
 solidcore::blend::blend_corner::setback::keep_definition	solidcore	blend/blend_corner/setback.rs	3365	20	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_blend::trace; this fn not found there
 solidcore::blend::blend_corner::setback::create_setback_patches	solidcore	blend/blend_corner/setback.rs	3397	118	blend	unmapped		JUDGED	R11	file-level: sibling fns ported to scx_blend::trace; this fn not found there
-solidcore::blend::blend_corner::swept::SweptTurn::new	solidcore	blend/blend_corner/swept.rs	93	9	blend	unmapped		JUDGED	R0	in the area of PT8
+solidcore::blend::blend_corner::swept::SweptTurn::new	solidcore	blend/blend_corner/swept.rs	93	9	blend	replaced	scx_blend::corner::CornerFace	JUDGED	PT8b	the solve returns the corner face; no held state
 solidcore::blend::blend_corner::swept::SweptTurn::delete_surface	solidcore	blend/blend_corner/swept.rs	104	6	blend	replaced	direct call of `clear` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::blend::blend_corner::swept::min	solidcore	blend/blend_corner/swept.rs	165	7	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::max	solidcore	blend/blend_corner/swept.rs	174	7	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::fmt_g	solidcore	blend/blend_corner/swept.rs	184	21	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::tangent_at_vertex	solidcore	blend/blend_corner/swept.rs	207	19	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::meridian_angle_deg	solidcore	blend/blend_corner/swept.rs	229	3	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::offset_radius	solidcore	blend/blend_corner/swept.rs	235	6	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::edge_of	solidcore	blend/blend_corner/swept.rs	244	3	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::not_two_blended	solidcore	blend/blend_corner/swept.rs	250	7	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::classify_swept	solidcore	blend/blend_corner/swept.rs	287	152	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::swept_corner_edge_geom	solidcore	blend/blend_corner/swept.rs	459	248	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::keep_definition	solidcore	blend/blend_corner/swept.rs	721	30	blend	unmapped		JUDGED	R0	in the area of PT8
-solidcore::blend::blend_corner::swept::create_swept_patch	solidcore	blend/blend_corner/swept.rs	763	54	blend	unmapped		JUDGED	R0	in the area of PT8
+solidcore::blend::blend_corner::swept::min	solidcore	blend/blend_corner/swept.rs	165	7	blend	not-needed	f64::min	JUDGED	PT8b	std
+solidcore::blend::blend_corner::swept::max	solidcore	blend/blend_corner/swept.rs	174	7	blend	not-needed	f64::max	JUDGED	PT8b	std
+solidcore::blend::blend_corner::swept::fmt_g	solidcore	blend/blend_corner/swept.rs	184	21	blend	replaced	scx_blend::SweptRefusal (Display)	JUDGED	PT8b	f64 Display gives %g for the radii met
+solidcore::blend::blend_corner::swept::tangent_at_vertex	solidcore	blend/blend_corner/swept.rs	207	19	blend	replaced	scx_blend::runout::leaving	JUDGED	PT8b	existing tangent leaving a vertex
+solidcore::blend::blend_corner::swept::meridian_angle_deg	solidcore	blend/blend_corner/swept.rs	229	3	blend	not-needed	scx_surface::Torus (uv in turns)	JUDGED	PT8b	no degree conversion
+solidcore::blend::blend_corner::swept::offset_radius	solidcore	blend/blend_corner/swept.rs	235	6	blend	replaced	scx_blend::corner::axis	JUDGED	PT8b	the round cylinder radius
+solidcore::blend::blend_corner::swept::edge_of	solidcore	blend/blend_corner/swept.rs	244	3	blend	not-needed	typed EdgeId	JUDGED	PT8b	no edge-use indirection
+solidcore::blend::blend_corner::swept::not_two_blended	solidcore	blend/blend_corner/swept.rs	250	7	blend	replaced	scx_blend::SweptRefusal::OneRound	JUDGED	PT8b	typed refusal
+solidcore::blend::blend_corner::swept::classify_swept	solidcore	blend/blend_corner/swept.rs	287	152	blend	partial	scx_blend::corner::swept::classify	JUDGED	PT8b	88 PT8b as built: knife-edge tangency rule; cylinder rounds only
+solidcore::blend::blend_corner::swept::swept_corner_edge_geom	solidcore	blend/blend_corner/swept.rs	459	248	blend	partial	scx_blend::corner::swept::swept_turn	JUDGED	PT8b	88 PT8b as built: horn torus on cylinder rounds
+solidcore::blend::blend_corner::swept::keep_definition	solidcore	blend/blend_corner/swept.rs	721	30	blend	not-needed	scx_surface::Torus	JUDGED	PT8b	scx keeps no corner definitions; the torus is exact
+solidcore::blend::blend_corner::swept::create_swept_patch	solidcore	blend/blend_corner/swept.rs	763	54	blend	ported	scx_blend::insert::Insert::add_corner_face + scx_blend::insert::Insert::add_pole	JUDGED	PT8b	88 PT8b as built
 solidcore::blend::blend_corner::missing_defect	solidcore	blend/blend_corner.rs	94	5	blend	duplicate	pin:solidcore::blend::blend_corner::ball::missing_defect	JUDGED	R3	exact clone
 solidcore::blend::blend_corner::located	solidcore	blend/blend_corner.rs	102	7	blend	unmapped		JUDGED	R0	
 solidcore::blend::blend_corner::bad_input	solidcore	blend/blend_corner.rs	115	8	blend	unmapped		JUDGED	R0	
@@ -5330,7 +5330,7 @@ solidcore::blend::fillet_corner::topology::mixed_3x2::live	solidcore	blend/fille
 solidcore::blend::fillet_corner::topology::mixed_3x2::cross_uses_convex_fillet	solidcore	blend/fillet_corner/topology/mixed_3x2.rs	89	25	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_corner::topology::mixed_3x2::FilletCorner::make_3x2_mixed_corner_topology	solidcore	blend/fillet_corner/topology/mixed_3x2.rs	132	245	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_corner::topology::mixed_3x2::FilletCorner::make_3x2_mixed_corner_topology::lookup	solidcore	blend/fillet_corner/topology/mixed_3x2.rs	133	6	blend	duplicate	pin:solidcore::blend::blend_corner::setback::lookup	JUDGED	R3	exact clone
-solidcore::blend::fillet_corner::topology::swept_turn::FilletCorner::make_swept_topology	solidcore	blend/fillet_corner/topology/swept_turn.rs	53	137	blend	unmapped		JUDGED	R0	
+solidcore::blend::fillet_corner::topology::swept_turn::FilletCorner::make_swept_topology	solidcore	blend/fillet_corner/topology/swept_turn.rs	53	137	blend	ported	scx_blend::insert::Insert::add_corner_face + scx_blend::insert::Insert::add_pole	JUDGED	PT8b	88 PT8b as built
 solidcore::blend::fillet_corner::topology::swept_turn::FilletCorner::make_swept_topology::lookup	solidcore	blend/fillet_corner/topology/swept_turn.rs	54	6	blend	duplicate	pin:solidcore::blend::blend_corner::setback::lookup	JUDGED	R3	exact clone
 solidcore::blend::fillet_corner::topology::nx1_end::invalid	solidcore	blend/fillet_corner/topology/nx1_end.rs	54	3	blend	replaced	direct call of `invalid_input` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::blend::fillet_corner::topology::nx1_end::need	solidcore	blend/fillet_corner/topology/nx1_end.rs	58	3	blend	unmapped		JUDGED	R0	
@@ -6617,12 +6617,12 @@ solidcore::blend::fillet_executive::session::SessionObjects::calc_solver_geometr
 solidcore::blend::fillet_executive::session::SessionObjects::calc_solver_geometry_noting	solidcore	blend/fillet_executive/session.rs	611	66	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_executive::session::live_solver_ops	solidcore	blend/fillet_executive/session.rs	680	8	blend	duplicate	pin:solidcore::blend::fillet_executive::session::ball_regular::ops_of	JUDGED	R3	renamed clone
 solidcore::blend::fillet_executive::session::<[Option] as LawIntervalSolvers>::variable_radius_mut	solidcore	blend/fillet_executive/session.rs	692	17	blend	unmapped		JUDGED	R0	
-solidcore::blend::fillet_executive::session::SweptSessionSolvers::live	solidcore	blend/fillet_executive/session.rs	719	16	blend	unmapped		JUDGED	R0	
-solidcore::blend::fillet_executive::session::<SweptSessionSolvers as SweptSolvers>::solver_of_edgeuse	solidcore	blend/fillet_executive/session.rs	738	3	blend	unmapped		JUDGED	R0	
-solidcore::blend::fillet_executive::session::<SweptSessionSolvers as SweptSolvers>::offset_radii_can_change	solidcore	blend/fillet_executive/session.rs	741	8	blend	unmapped		JUDGED	R0	
-solidcore::blend::fillet_executive::session::<SweptSessionSolvers as SweptSolvers>::solver	solidcore	blend/fillet_executive/session.rs	749	7	blend	unmapped		JUDGED	R0	
-solidcore::blend::fillet_executive::session::<SweptSessionSolvers as SweptSolvers>::constant_offsets	solidcore	blend/fillet_executive/session.rs	756	7	blend	unmapped		JUDGED	R0	
-solidcore::blend::fillet_executive::session::SweptSessionSolvers::slot	solidcore	blend/fillet_executive/session.rs	766	6	blend	unmapped		JUDGED	R0	
+solidcore::blend::fillet_executive::session::SweptSessionSolvers::live	solidcore	blend/fillet_executive/session.rs	719	16	blend	replaced	scx_blend::corner::{size_of, ball_round}	JUDGED	PT8b	read from the plan and asks
+solidcore::blend::fillet_executive::session::<SweptSessionSolvers as SweptSolvers>::solver_of_edgeuse	solidcore	blend/fillet_executive/session.rs	738	3	blend	replaced	scx_blend::corner::{size_of, ball_round}	JUDGED	PT8b	read from the plan and asks
+solidcore::blend::fillet_executive::session::<SweptSessionSolvers as SweptSolvers>::offset_radii_can_change	solidcore	blend/fillet_executive/session.rs	741	8	blend	replaced	scx_blend::corner::ball_round	JUDGED	PT8b	read from the plan and asks
+solidcore::blend::fillet_executive::session::<SweptSessionSolvers as SweptSolvers>::solver	solidcore	blend/fillet_executive/session.rs	749	7	blend	replaced	scx_blend::corner::{size_of, ball_round}	JUDGED	PT8b	read from the plan and asks
+solidcore::blend::fillet_executive::session::<SweptSessionSolvers as SweptSolvers>::constant_offsets	solidcore	blend/fillet_executive/session.rs	756	7	blend	replaced	scx_blend::corner::ball_round	JUDGED	PT8b	read from the plan and asks
+solidcore::blend::fillet_executive::session::SweptSessionSolvers::slot	solidcore	blend/fillet_executive/session.rs	766	6	blend	replaced	scx_blend::corner::planned_of	JUDGED	PT8b	read from the plan
 solidcore::blend::fillet_executive::session::<SweptSessionSolvers as BallSolvers>::solver_of_edgeuse	solidcore	blend/fillet_executive/session.rs	775	11	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_executive::session::<SweptSessionSolvers as BallSolvers>::solver	solidcore	blend/fillet_executive/session.rs	786	3	blend	unmapped		JUDGED	R0	
 solidcore::blend::fillet_executive::session::<SweptSessionSolvers as BallSolvers>::solver_type	solidcore	blend/fillet_executive/session.rs	789	3	blend	unmapped		JUDGED	R0	
@@ -25888,7 +25888,7 @@ solidcore_ops::blend::<Error as From>::from	solidcore-ops	blend.rs	474	30	ops	re
 solidcore_ops::blend::SessionRefusal::on	solidcore-ops	blend.rs	521	21	ops	unmapped		JUDGED	R0	
 solidcore_ops::blend::session_refusal	solidcore-ops	blend.rs	571	69	ops	unmapped		JUDGED	R0	
 solidcore_ops::blend::blend_failure	solidcore-ops	blend.rs	646	21	ops	unmapped		JUDGED	R0	
-solidcore_ops::blend::turn_refusal	solidcore-ops	blend.rs	675	48	ops	unmapped		JUDGED	R0	
+solidcore_ops::blend::turn_refusal	solidcore-ops	blend.rs	675	48	ops	replaced	scx_blend::InsertError::TurnRefused	JUDGED	PT8b	typed refusal
 solidcore_ops::blend::refused	solidcore-ops	blend.rs	727	50	ops	unmapped		JUDGED	R0	
 solidcore_ops::blend::blend_failure_unsized	solidcore-ops	blend.rs	780	27	ops	unmapped		JUDGED	R0	
 solidcore_ops::blend::chamfer_sized	solidcore-ops	blend.rs	812	33	ops	unmapped		JUDGED	R0	
