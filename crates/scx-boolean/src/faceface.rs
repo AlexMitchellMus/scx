@@ -43,6 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
+use scx_algo::geom::line::segment_point_distance;
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -2518,9 +2519,11 @@ pub(crate) fn circle_on_arc(
 /// distance to a line is convex along it and its foot runs between the ends' feet, so the whole
 /// gap is within coincidence of the edge and on the face's closure (`MR1o`: a far
 /// `cube-turned-a-hair`, where the window and the crossing differ by the input's rounding over
-/// the angle). Any other curve must stay on that edge at samples across the gap (`PT18b`: a
-/// cap circle grazing a box side a hair inside its tangent, where the window opens past
-/// the corner the merge holds). `None` for any other edge, or no such point.
+/// the angle). A circle or ellipse holds when its ends' farthest distance from the
+/// edge's segment plus the gap arc's sagitta (radius, or the larger semi-axis, times
+/// `1 - cos(sweep / 2)`, a sweep of at most a half turn) is within that edge's coincidence:
+/// the arc is within its sagitta of its chord (`PT18b`: a cap circle grazing a box side a
+/// hair inside its tangent, where the window opens past the corner the merge holds). `None` for any other edge, or no such point.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn bridged(
     ops: Operands<'_>,
@@ -2598,15 +2601,40 @@ fn bridged(
     if straight.is_empty() {
         return Ok(None);
     }
-    // Any other curve: the gap stays on that edge (seven inner samples), as a conic's
-    // grazing arc beside a straight edge does.
+    // A circle or ellipse: the gap's arc stays within its sagitta of its chord, and the
+    // chord within its ends' farthest distance of the edge's segment (convex along it), so
+    // their sum within the edge's coincidence holds the whole gap on that edge. Any other
+    // curve is not bridged.
     if !matches!(curve, Curve::Line(_)) {
-        for n in 1..8 {
-            let s = open + (at - open) * f64::from(n) / 8.0;
-            let on_s = on(curve.point(s), budget)?;
-            if !straight.iter().any(|e| on_s.contains(e)) {
-                return Ok(None);
-            }
+        let sweep = (at - open).abs();
+        let scale = match curve {
+            Curve::Circle(c) => c.radius().mm(),
+            Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
+            _ => return Ok(None),
+        };
+        if sweep > core::f64::consts::PI {
+            return Ok(None);
+        }
+        let sagitta = scale * (1.0 - fmath::cos(sweep / 2.0));
+        let (p, q) = (curve.point(open), curve.point(at));
+        let held = straight.iter().any(|&e| {
+            body.edge(e).is_some_and(|ed| {
+                let EdgeShape::Curve {
+                    curve: line,
+                    interval,
+                } = ed.shape()
+                else {
+                    return false;
+                };
+                let (a, b) = (line.point(interval.min()), line.point(interval.max()));
+                let far = segment_point_distance(a, b, p)
+                    .0
+                    .max(segment_point_distance(a, b, q).0);
+                far + sagitta <= ops.coincidence(recorded(ed.accuracy()), acc)
+            })
+        });
+        if !held {
+            return Ok(None);
         }
     }
     Ok(match ends {
