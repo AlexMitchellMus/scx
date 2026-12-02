@@ -162,7 +162,8 @@ pub enum PcurveFitError {
         /// The distance's bracket.
         bracket: Bracket,
     },
-    /// The face is a procedural surface, whose gap is not built ([`GapError::Procedural`]).
+    /// The face is a procedural surface, whose whole-surface gap is not built
+    /// ([`GapError::Procedural`]).
     ProceduralFace,
     /// On a NURBS face, the uv of the curve's nearest point jumps at `at`: the curve crosses
     /// the face's seam (where a closed face's uv meets itself) or a degenerate edge there,
