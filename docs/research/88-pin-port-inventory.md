@@ -557,3 +557,141 @@ Row PT16c (the pin's vertex gap cap, `step_gaps::cap_vertex_gaps`, `cap_gap_poly
 **Checks.** fmt; clippy `--all-targets -D warnings` on scx-local, scx-num, scx-record, scx-offset; `xtask lint` passed; nextest of scx-local, scx-offset, scx-boolean, scx-make, scx-blend, scx-ssi, scx-num, scx-record: 2358 passed, 39 skipped; scx-num and scx-algo lib tests on wasm32-wasip1: 408 passed; full difftest after the merge of main: 578 passed (offset_replay count re-blessed: the three ledge lines and the `#` summary lines); `xtask sampled-ledger` 14 sites, 53 cases (`VertexGapCap` 1 site, 3 cases; the ledger table in 05 regenerated). Record tag 13 (main's highest is 12, `MixedCorner`).
 
 **Open.** A curved cap side (the pin's `curved_area_vector`, Bezier sides) and `widen_face_over_polygon` (the pin's other route for a gap): no case in the replay needs either.
+
+## PI2 as built (12-02)
+
+Task PI2: a logic-level ledger of every non-test function in the pin, plus a checker. The ledger records whether each function's LOGIC has landed in scx, not whether an scx function of the same name exists. Many pin functions may map to one scx function.
+
+**Extraction (MEASURED).** `cargo xtask pin-ledger --list <pin>` parses the pin's kernel crates with syn and walks the module tree from each `lib.rs`. It follows `#[path]` and inline modules, and skips `#[cfg(test)]` and `#[test]`. The crates are solidcore, -ops, -ssi, ssi, -tess, nurbs-grid-mesh, -step, step-export, -record, -convert and -cadir. It lists every fn, method, trait default and nested fn:
+
+- 29,096 functions, 752,243 lines;
+- each line counted once: a nested fn's lines are its own, not its parent's;
+- the key is `crate::module::Owner::name`, with `#n` added on a repeated key.
+
+`--list-scx` does the same for scx (about 14,260 functions). Areas come from `pin_kernel_files.tsv`. For the other crates: ops → ops; tess and nurbs-grid-mesh → tess; ssi crates → ssi; step, export, record, convert and cadir → io.
+
+**Mapping (JUDGED by rule; the first rule that matches wins).** The rules were run by a scratch script over the `--list` tables; the script is not committed. In order:
+
+- R1: `Debug` impls and debug or print helpers → `not-needed`.
+- R2: std trait impls → `replaced` by scx types' own derives and impls. For errors this means typed error causes.
+- R3: duplicates within the pin → `duplicate` of `pin:<canonical>`. A duplicate is any of:
+  - an exact clone (≥25 tokens);
+  - a renamed clone (same body shape after identifier masking, ≥50 tokens);
+  - a near clone (MinHash Jaccard ≥0.85 over 5-gram shingles, ≥80 tokens).
+- R4: accessors and setters (≤4 lines) → `replaced` by scx fields and constructors (04 §1).
+- R5: forwarders (≤6 lines, one callee, no control flow) → `replaced` by a direct call.
+- R6: no non-test caller in the pin kernel and no mention in the app → `not-needed` (dead).
+- R8: name match → `ported <scx fn>`. This is an owner-plus-name match, or a distinctive name found in the home crate or elsewhere.
+- R9: pin↔scx body-shape Jaccard ≥0.7 (≥40 tokens, error modules excluded) → `ported`.
+- R10: the file is named by a whole-module PT row → `not-ported -> PTnn`. Exception: rows already built (PT14, PT16, PT20-PT23) stay `unmapped`, with a note naming the as-built section.
+- Everything else is `unmapped` (Open). Where sibling functions in the same file matched an scx module, the note names that module (R11, file-level); otherwise it names the area PT row, if any.
+
+**Rule precision: MEASURED on samples of 5 rows per rule, read on both sides.**
+
+| rule | sound | notes |
+|---|---|---|
+| R3 | 5/5 | |
+| R4 | 5/5 | |
+| R5 | 5/5 | |
+| R6 | 5/5 | dead by construction |
+| R8 | 4/5 | `topology::brep::validation::pointers::box_distance` → `scx_boolean::interference::box_distance` is a name collision |
+| R9 | 3/5 before tightening | error-class `class` → `scx_record::error::WriteCause::kind` was spurious; the token floor and error exclusion now drop such cases (75 → 69 rows) |
+
+Treat R8 and R9 rows as leads, not proof. Every state stays JUDGED until a builder's hand-back line (`pin path::fn -> scx path::fn`) replaces it.
+
+**Totals by area.** Cells are fns / LOC. The duplicate column is the duplicate LOC per area. Totals are recorded as of this ledger and will be refreshed as hand-backs land.
+
+| area | fns | LOC | ported | not ported (PT) | duplicate | replaced | not needed | unmapped (Open) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| surface | 4656 | 137126 | 131 / 3472 | 31 / 969 | 119 / 1907 | 741 / 2608 | 96 / 1842 | 3538 / 126328 |
+| blend | 4169 | 124519 | 61 / 1379 | 0 / 0 | 97 / 894 | 560 / 1916 | 88 / 1954 | 3363 / 118376 |
+| brep | 2976 | 71804 | 54 / 1247 | 0 / 0 | 69 / 713 | 566 / 1997 | 77 / 1018 | 2210 / 66829 |
+| bodyq | 2037 | 50973 | 96 / 2638 | 0 / 0 | 37 / 377 | 344 / 1220 | 67 / 1115 | 1493 / 45623 |
+| curve | 1621 | 48542 | 27 / 490 | 28 / 888 | 33 / 459 | 315 / 1071 | 9 / 88 | 1209 / 45546 |
+| boolean | 1238 | 32854 | 5 / 148 | 0 / 0 | 13 / 125 | 187 / 648 | 43 / 614 | 990 / 31319 |
+| offset | 947 | 28391 | 16 / 455 | 0 / 0 | 17 / 115 | 106 / 363 | 17 / 309 | 791 / 27149 |
+| make | 1109 | 27286 | 47 / 1862 | 0 / 0 | 22 / 252 | 118 / 454 | 58 / 2065 | 864 / 22653 |
+| io | 1357 | 27260 | 169 / 3940 | 0 / 0 | 58 / 713 | 205 / 697 | 9 / 395 | 916 / 21515 |
+| ops | 1224 | 23111 | 110 / 1736 | 25 / 470 | 6 / 57 | 127 / 824 | 58 / 1613 | 898 / 18411 |
+| ssi | 755 | 21461 | 17 / 285 | 0 / 0 | 21 / 136 | 83 / 284 | 11 / 155 | 623 / 20601 |
+| core | 1135 | 21152 | 11 / 299 | 0 / 0 | 37 / 1194 | 346 / 5676 | 28 / 395 | 713 / 13588 |
+| nurbs | 753 | 20223 | 27 / 1167 | 21 / 846 | 15 / 204 | 94 / 303 | 13 / 179 | 583 / 17524 |
+| nurbs-surface | 422 | 15318 | 33 / 924 | 49 / 2749 | 9 / 72 | 22 / 102 | 6 / 160 | 303 / 11311 |
+| planar | 494 | 10879 | 163 / 3130 | 48 / 2002 | 0 / 0 | 47 / 172 | 1 / 4 | 235 / 5571 |
+| algo | 577 | 10614 | 128 / 2545 | 0 / 0 | 8 / 53 | 142 / 493 | 12 / 136 | 287 / 7387 |
+| tess | 375 | 10589 | 11 / 366 | 197 / 6474 | 6 / 63 | 50 / 177 | 6 / 471 | 105 / 3038 |
+| num | 889 | 9574 | 347 / 4907 | 0 / 0 | 17 / 206 | 220 / 829 | 16 / 155 | 289 / 3477 |
+| hlr | 318 | 9553 | 12 / 530 | 0 / 0 | 4 / 26 | 51 / 166 | 6 / 225 | 245 / 8606 |
+| stitch | 371 | 9297 | 1 / 3 | 0 / 0 | 10 / 87 | 66 / 227 | 14 / 170 | 280 / 8810 |
+| teeth | 411 | 7681 | 87 / 1438 | 0 / 0 | 4 / 25 | 34 / 114 | 22 / 104 | 264 / 6000 |
+| local | 233 | 7388 | 3 / 19 | 0 / 0 | 7 / 74 | 21 / 80 | 14 / 129 | 188 / 7086 |
+| check | 214 | 7206 | 5 / 169 | 0 / 0 | 3 / 56 | 16 / 48 | 2 / 57 | 188 / 6876 |
+| sheetmetal | 214 | 5004 | 85 / 1903 | 0 / 0 | 0 / 0 | 26 / 97 | 1 / 9 | 102 / 2995 |
+| mesh | 139 | 4830 | 21 / 595 | 0 / 0 | 2 / 102 | 16 / 51 | 0 / 0 | 100 / 4082 |
+| mass | 187 | 4684 | 7 / 258 | 0 / 0 | 5 / 41 | 18 / 66 | 8 / 209 | 149 / 4110 |
+| record | 133 | 1764 | 2 / 17 | 0 / 0 | 1 / 15 | 31 / 96 | 2 / 56 | 97 / 1580 |
+| repair | 27 | 882 | 0 / 0 | 0 / 0 | 0 / 0 | 1 / 3 | 0 / 0 | 26 / 879 |
+| taper | 32 | 806 | 1 / 27 | 0 / 0 | 1 / 3 | 8 / 24 | 0 / 0 | 22 / 752 |
+| weld | 13 | 627 | 1 / 9 | 0 / 0 | 0 / 0 | 0 / 0 | 1 / 15 | 11 / 603 |
+| frames | 31 | 622 | 2 / 29 | 0 / 0 | 1 / 9 | 4 / 12 | 0 / 0 | 24 / 572 |
+| sketch | 39 | 223 | 16 / 110 | 0 / 0 | 0 / 0 | 13 / 65 | 0 / 0 | 10 / 48 |
+| **total** | 29096 | 752243 | 1696 / 36097 | 399 / 14398 | 622 / 7978 | 4578 / 20883 | 685 / 13642 | 21116 / 659245 |
+
+Not ported, by row (fns / LOC):
+
+| row | fns / LOC |
+|---|---|
+| PT1 | 44 / 927 |
+| PT2 | 28 / 1381 |
+| PT3 | 40 / 2042 |
+| PT4 | 33 / 809 |
+| PT5 | 21 / 415 |
+| PT28 | 5 / 223 |
+| PT34 | 17 / 935 |
+| PT42 | 26 / 677 |
+| PT43 | 17 / 611 |
+| PT44 | 18 / 405 |
+| PT45 | 25 / 723 |
+| PT46 | 7 / 400 |
+| PT47 | 49 / 2749 |
+| PT48 | 13 / 564 |
+| PT49 | 56 / 1537 |
+
+The other PT rows are area rows: their functions appear as `unmapped`, with "in the area of PTnn" in the note.
+
+**Reading the numbers.**
+
+- 88% of LOC is `unmapped`. That does not mean 88% is unported. scx renamed and restructured heavily, so name and shape matching finds little of what landed. For example, the blend, boolean and offset executives are ported as scx designs with no matching names.
+- 1.1% of LOC is the pin's own duplication: 622 functions, 7,978 LOC. Each copy maps to one canonical function, and no row should port a copy.
+- 1.8% of LOC is dead code: 638 functions, 13,384 LOC.
+- 2.8% of LOC is accessor, forwarder or std-trait shape (R2, R4 and R5).
+
+**New rows (appended to `88-data/pt_rows.tsv`, note "PI2").** Each one ports a behaviour, and each was confirmed absent by grepping scx for its concepts.
+
+- PT46: non-rational approximation of arcs and NURBS curves within a tolerance.
+- PT47: general NURBS surface constructions: swung and translational sweeps, skinning with derivatives or along a spine, Coons patches, and extension by a parameter distance. scx-blend's corner Coons patch should become the one general implementation.
+- PT48: a certified curvature bound for UV trim images (a validity check).
+- PT49: exact affine projection of conics and splines onto a plane, and planar fit-spline conversion.
+
+Several cold files turned out to be ported under other names and got no row:
+
+- the ball-regularity judgment (`scx_blend::geom`);
+- blend recertify (`scx_surface::blend::net`);
+- analytic extension (`scx_surface::extend`).
+
+**Checker.** `cargo xtask pin-ledger --check <pin>` parses the pin and scx, about 10 s with the crates parsed in parallel. It fails when:
+
+- a pin function has no row;
+- a state is unknown, or a row appears twice;
+- a `ported`, `partial` or `duplicate` target names an scx function or a `pin:` function that does not exist;
+- a `ported` or `partial` target is not an `scx_` path.
+
+Rows for functions the pin no longer has are counted but do not fail the check. With no pin at the path, the check prints "skipped" and passes. It is not part of the gate.
+
+**Coverage is a later step.** At the end of the port, a coverage run (llvm-cov) of the pin's tests and corpus will add an "exercised" column. Owner, 12-02: deferred, so the ledger has no such column yet.
+
+**Open.**
+
+- Turn the `unmapped` rows (21,116 functions, 659,245 LOC) into fn-level states. Start from builders' hand-back lines, and read the largest files file by file: blend `fillet_executive`/`fillet_geom`/`blend_corner`, `surface/surface`, `topology/brep`, `curve/curve`, `intersect/curve_class` and `offset_executive`.
+- Record fn-level targets for the built rows PT14, PT16 and PT20-PT23.
+- Confirm PT49 against `scx_surface::project` before staffing it.
