@@ -278,6 +278,12 @@ pub enum Owed {
     /// proof that a flagged surface is degenerate or crosses itself, and that a passing one
     /// does not (an embedding certificate of the patch).
     SurfaceHealth,
+    /// A paper stroke cut around crossings and boxes (row `IN1`, the pin's
+    /// `geom::paper_gaps::cut`): the parameter bounds are intersected and the excluded
+    /// intervals complemented in `f64` with the pin's absolute and angular tolerances
+    /// (`1e-9` mm, `16 EPSILON`), so a crossing or a parallel stroke within them is decided
+    /// by the tolerance, not a proof. Owed: the cuts' parameters as certified intervals.
+    PaperGaps,
     /// A face proved to lie on another face's surface by the pin's drop grid (row `PT65b`,
     /// the pin's `surface::surface::p3::Surface::cover_coincident_surface_inner`, used by
     /// `scx_stitch::merge_faces` for faces that are not both planes): the region's middle,
@@ -290,7 +296,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -309,6 +315,7 @@ impl Owed {
         Self::ChannelFill,
         Self::ApexCrossing,
         Self::SurfaceHealth,
+        Self::PaperGaps,
         Self::SurfaceCover,
     ];
 
@@ -334,6 +341,7 @@ impl Owed {
             Self::ChannelFill => "ChannelFill",
             Self::ApexCrossing => "ApexCrossing",
             Self::SurfaceHealth => "SurfaceHealth",
+            Self::PaperGaps => "PaperGaps",
             Self::SurfaceCover => "SurfaceCover",
         }
     }
@@ -365,6 +373,7 @@ impl Owed {
             Self::ChannelFill => "prism::fill::arc_clearance",
             Self::ApexCrossing => "topology::loft_to_point (Brep::loft_to_point)",
             Self::SurfaceHealth => "surface::surface::assert_valid",
+            Self::PaperGaps => "geom::paper_gaps::cut",
             Self::SurfaceCover => "surface::surface::p3::Surface::cover_coincident_surface_inner",
         }
     }
@@ -459,6 +468,7 @@ mod tests {
                     "topology::",
                     "surface::",
                     "prism::",
+                    "geom::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

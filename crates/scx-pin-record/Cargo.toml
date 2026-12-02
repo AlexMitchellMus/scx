@@ -17,12 +17,12 @@ scx-curve = { path = "../scx-curve" }
 scx-surface = { path = "../scx-surface" }
 scx-ssi = { path = "../scx-ssi" }
 scx-algo = { path = "../scx-algo", features = ["trace"] }
-# The pinned solidcore (commit 0cd414fdb7ba1a7f35260cc19156d42d252d34bd), a read-only
-# worktree beside this repository: `<parent>/sc-wt/scx-pin-0cd414fdb7`.
-solidcore = { path = "../../../sc-wt/scx-pin-0cd414fdb7/solidcore/crates/solidcore" }
+# The pinned solidcore (commit ee4540a4a1a75567005d9f3fe74fecdbef30cd72), a read-only
+# worktree beside this repository: `<parent>/sc-wt/scx-pin-ee4540a4a1`.
+solidcore = { path = "../../../sc-wt/scx-pin-ee4540a4a1/solidcore/crates/solidcore" }
 # The pin's Part 21 reader, units, Part 42 reader and product structure, for scx-p21's
 # comparison (`t_p21`). Here only: no library depends on it.
-solidcore-record = { path = "../../../sc-wt/scx-pin-0cd414fdb7/solidcore/crates/solidcore-record" }
+solidcore-record = { path = "../../../sc-wt/scx-pin-ee4540a4a1/solidcore/crates/solidcore-record" }
 scx-p21 = { path = "../scx-p21" }
 # The truth references (layers.txt [testkit]), for the exact checks of the pin defects and
 # the seeded curves of `t_nurbs`; `relations` for the fillets corpus's transformed variants
@@ -73,12 +73,12 @@ scx-sheetmetal = { path = "../scx-sheetmetal" }
 # The pin's application operations (`solidcore-ops`: `boolean`, `union_all`, `imprint`, `boolean2d`,
 # `extrude_planar_regions`, `revolve`, `blend`, the primitives), the entries the step-7 outcome
 # difftest (`t_slice7`) sets beside scx's. Here only: no library depends on it.
-solidcore-ops = { path = "../../../sc-wt/scx-pin-0cd414fdb7/solidcore/crates/solidcore-ops" }
+solidcore-ops = { path = "../../../sc-wt/scx-pin-ee4540a4a1/solidcore/crates/solidcore-ops" }
 
 # The SMLib healer's count over the corpus records (`examples/heal_count.rs`): the pin's
 # conversion and STEP reader, and the readers of the rig corpus's record files.
-solidcore-convert = { path = "../../../sc-wt/scx-pin-0cd414fdb7/solidcore/crates/solidcore-convert" }
-solidcore-step = { path = "../../../sc-wt/scx-pin-0cd414fdb7/solidcore/crates/solidcore-step" }
+solidcore-convert = { path = "../../../sc-wt/scx-pin-ee4540a4a1/solidcore/crates/solidcore-convert" }
+solidcore-step = { path = "../../../sc-wt/scx-pin-ee4540a4a1/solidcore/crates/solidcore-step" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 flate2 = "1.1"
 
