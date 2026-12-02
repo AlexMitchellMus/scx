@@ -3133,6 +3133,37 @@ switches edge at the nearest sample). (3) A bound on the fit (certify `BoundaryC
 **Proposed 04 row.**
 `| 11-30 | Ruled 11-30 (coordinator), for review | PT37c: a loft's first and last curve are held G1 or G2 against the open edge's face by the pin's natural cross-boundary derivative (network_surface's EndCondition), fitted as fit_direction does and held in interpolate_rows; Sampled, Owed::BoundaryContinuity, tag 32. Accepted. | For: the pin's logic whole for the loft case, one loft implementation (loft_strands + loft_face shared with G0), truth tests by closed form (flat normals; cylinder curvature -1/R). Against: the fit is checked at samples, not bounded; Coons/Gordon held sides still refused. Open: held sides on Coons/Gordon with crossing-curve corrections; held inner loft curves; certify the fit. | 88 PT37c as built |`
 
+## PT9 as built (12-02)
+
+Builder PT9, branch `pt9`, scoped by the coordinator to three of the row's refusals (the two
+`trace_station` cases belong to BL63c/BL65c; the procedural face, `trace_procedural`, and the
+BL36c crease trim are left).
+
+- **rail_at_seam (1213-round-end-circle-of-bent-tube#3): built, Sampled (`TraceAtSeam`).**
+  The closed rail's crossing of its support's seam (`insert.rs`, `crossings`/`crossing`) read
+  the seam's feet with the unbudgeted `Curve::invert`, which refuses a NURBS curve above
+  degree 1; a lofted wall's seam is cubic, so every foot was `None` and the crossing was never
+  bracketed. The pin solves the rail against the side edge use on that face for a curve of any
+  degree (`sm_CalcRailXEdge` / `RailEdgeuseIntersect`). scx keeps its bracket and reads the
+  feet by the certified budgeted search (`Curve::invert_within`), charged to the insert's
+  budget; analytic curves answer as before (no added work). No new Owed: the search is
+  certified, and the build owes only the seam unroll's existing `TraceAtSeam`.
+- **finish Unfinished (851-fillet-arc-then-top-front#3): unchanged.** It does not build on
+  main 6971691b (`input`, `finish: Unfinished`); the row stays.
+- **trace_roll_on (report-peg-concave-round-then-front-round-r2#3): not built; spiked.**
+  The refusal is not at the roll-on: edge 1 (the first round's boundary on the front face,
+  a cubic NURBS) is not chained to edge 9, so `next_of` has no link on face 0 to roll on to.
+  Its end tangent stands 1.77e-4 rad off edge 9's (true geometry is G1; the gap is the
+  approximation's), and scx's joint test admits only the stored data's rounding (~1e-9). The
+  pin chains at its tangency tolerance (`tan_tol_deg`, 10 degrees when unset). Spike: chaining
+  at 10 degrees moves the refusal to `trace_station` on edge 1 at t = 0.5 (residual 2.7), where
+  the round must fade to nothing against the cylinder, and turns two other peg cases into
+  `failed blend_finish`; not kept. Open: a joint tolerance tied to an edge's recorded fit
+  (not the pin's 10 degrees), then the fading station along edge 1.
+- **Counts (t_fillets):** 1213#3 `unsupported` -> `built sampled`; no other row changes
+  class. 14283-chamfer-tangent-bore-edges#3's text was stale on main (main itself gives
+  `geom_run_out`), re-blessed.
+
 ## ST1b as built (12-02)
 
 Builder ST1b, branch `st1b`. Scope: ST1's Open (1), the stitch's edge-match gap on two rational edges of one shape at different parameters (`scx-make/tests/nurbs_sheet_stitch.rs`, `a_row_at_another_parameter_stitches_on_a_fitted_pcurve_within_its_bound`), about 50 s at the dev profile.

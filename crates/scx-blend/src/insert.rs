@@ -2596,9 +2596,12 @@ impl Insert<'_> {
                 continue;
             };
             let over = r.over();
-            let off = |t: f64| foot_on(&curve, &interval, r.curve().point(t));
-            let meets = |t: f64| off(t).is_some_and(|d| d <= self.reach);
-            if meets(over.min()) || (both && meets(over.max())) {
+            let stop = self.stop;
+            let mut meets = |t: f64| -> Result<bool, InsertError> {
+                let d = foot_on(&curve, &interval, r.curve().point(t), budget, stop)?;
+                Ok(d.is_some_and(|d| d <= self.reach))
+            };
+            if meets(over.min())? || (both && meets(over.max())?) {
                 continue;
             }
             let support = self
@@ -2610,8 +2613,10 @@ impl Insert<'_> {
                 .clone();
             budget.charge(1)?;
             let seam = e.fins().filter(|fin| fin.face == r.face()).count() == 2;
-            let t = crossing(&curve, &interval, r, &support, self.reach)
-                .filter(|t| over.min() < *t && *t < over.max());
+            let t = crossing(
+                &curve, &interval, r, &support, self.reach, budget, self.stop,
+            )?
+            .filter(|t| over.min() < *t && *t < over.max());
             match t {
                 Some(t) => cuts.push(t),
                 None if closed && seam => {
@@ -5158,13 +5163,44 @@ fn seam_of(draft: &Draft, face: FaceId) -> Option<EdgeId> {
     })
 }
 
+/// The foot of `p` on `curve` within `interval`, a NURBS curve's by the budgeted search
+/// ([`Curve::invert_within`]); `None` where the curve cannot be inverted.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+fn invert_on(
+    curve: &Curve,
+    interval: &Extent1d,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Inversion>, InsertError> {
+    match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(inv) => Ok(Some(inv)),
+        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot
 /// lies outside it (or the curve cannot be inverted).
-fn foot_on(curve: &Curve, interval: &Extent1d, p: Point3) -> Option<f64> {
-    match curve.invert(p, Some(interval)).ok()? {
-        Inversion::Inside(foot) => Some(foot.distance),
-        Inversion::Outside(_) => None,
-    }
+///
+/// # Errors
+///
+/// [`invert_on`]'s.
+fn foot_on(
+    curve: &Curve,
+    interval: &Extent1d,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    Ok(match invert_on(curve, interval, p, budget, stop)? {
+        Some(Inversion::Inside(foot)) => Some(foot.distance),
+        Some(Inversion::Outside(_)) | None => None,
+    })
 }
 
 /// The samples of a closed rail's run its crossing of a seam is bracketed on.
@@ -5175,30 +5211,50 @@ const CROSS_STEPS: u32 = 64;
 
 /// Where rail `r` crosses `curve` (over `interval`) on `support`: the root of the rail's
 /// signed offset across the curve whose foot lies on it within `reach`, nearest the curve.
+/// A NURBS curve's feet are found by the budgeted search ([`Curve::invert_within`]): a
+/// lofted wall's seam is cubic (row `PT9`).
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+#[allow(clippy::too_many_arguments)]
 fn crossing(
     curve: &Curve,
     interval: &Extent1d,
     r: &FaceRail,
     support: &Surface,
     reach: f64,
-) -> Option<f64> {
-    let side = |t: f64| -> Option<f64> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    let side = |t: f64, budget: &mut Budget| -> Result<Option<f64>, InsertError> {
         let q = r.curve().point(t);
-        let (Inversion::Inside(foot) | Inversion::Outside(foot)) =
-            curve.invert(q, Some(interval)).ok()?;
+        let Some(Inversion::Inside(foot) | Inversion::Outside(foot)) =
+            invert_on(curve, interval, q, budget, stop)?
+        else {
+            return Ok(None);
+        };
         let jet = curve.jet::<1>(foot.at, Approach::Above);
         let (uv, _) = crate::unroll::home(support, r.on_support().point(t));
-        let n = support.normal(uv, ABOVE)?;
+        let Some(n) = support.normal(uv, ABOVE) else {
+            return Ok(None);
+        };
         let across = jet.d[0].cross(Vec3::from(n));
-        Some((q - foot.point).dot(across))
+        Ok(Some((q - foot.point).dot(across)))
     };
     let over = r.over();
     let at = |k: u32| over.min() + over.length() * f64::from(k) / f64::from(CROSS_GRID);
     let mut best: Option<(f64, f64)> = None;
-    let mut prev = (at(0), side(at(0))?);
+    let Some(first) = side(at(0), budget)? else {
+        return Ok(None);
+    };
+    let mut prev = (at(0), first);
     for k in 1..=CROSS_GRID {
         let t = at(k);
-        let here = (t, side(t)?);
+        let Some(here) = side(t, budget)? else {
+            return Ok(None);
+        };
+        let here = (t, here);
         if prev.1 == 0.0 || prev.1.signum() != here.1.signum() {
             let (mut lo, mut hi) = (prev, here);
             for _ in 0..CROSS_STEPS {
@@ -5206,7 +5262,9 @@ fn crossing(
                 if !(lo.0 < mid && mid < hi.0) {
                     break;
                 }
-                let m = side(mid)?;
+                let Some(m) = side(mid, budget)? else {
+                    return Ok(None);
+                };
                 if m == 0.0 {
                     (lo, hi) = ((mid, m), (mid, m));
                     break;
@@ -5218,7 +5276,7 @@ fn crossing(
                 }
             }
             let t = if lo.1.abs() <= hi.1.abs() { lo.0 } else { hi.0 };
-            if let Some(d) = foot_on(curve, interval, r.curve().point(t))
+            if let Some(d) = foot_on(curve, interval, r.curve().point(t), budget, stop)?
                 && d <= reach
                 && best.is_none_or(|b| d < b.1)
             {
@@ -5227,5 +5285,5 @@ fn crossing(
         }
         prev = here;
     }
-    best.map(|b| b.0)
+    Ok(best.map(|b| b.0))
 }
