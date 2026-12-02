@@ -103,6 +103,13 @@ mod ser;
 mod smooth;
 
 pub(super) use ser::K;
+
+/// The order of the coefficient the cubic Hermite remainder reads.
+pub(super) const FOURTH: usize = 4;
+
+/// The coefficients a span end's series is taken to: those its certificate reads from the
+/// end (`FOURTH..K - 1`; the last, `K - 1`, it takes over the span).
+const KNOT_ORDER: usize = K - 1;
 use ser::{D1, Ser};
 
 /// The bisections below a first span, at most.
@@ -400,6 +407,9 @@ struct Enclosed {
     origin: Vec3,
     q: Vec<Hom<Ivl>>,
     dq: Vec<Hom<Ivl>>,
+    /// The points' Taylor coefficients from the fourth up (`FOURTH..KNOT_ORDER`), which bound a
+    /// span's remainder from its ends.
+    high: Vec<[Hom<Ivl>; KNOT_ORDER - FOURTH]>,
 }
 
 /// A scalar the sections' formulas run in: `f64` at a station, [`Ser`] over a span.
@@ -559,7 +569,7 @@ type SpineSer = (Vec3<Ser>, Vec3<Ser>, Ser);
 /// value `ts`, slope 1), which a law of the size is evaluated in.
 fn spine_series(spine: &Curve, ts: Ivl) -> SpineSer {
     let j = spine.enclose_derivs_over::<K>(ts);
-    let fact = [1.0, 1.0, 2.0, 6.0, 24.0];
+    let fact: [f64; K] = core::array::from_fn(|k| (1..=k).map(|i| i as f64).product());
     let coef = |k: usize| -> Vec3<Ivl> {
         let d =
             j.d.get(k)
@@ -611,7 +621,14 @@ fn system_series(
     };
     let (p1, m1) = foot(s1, h1, u1, v1)?;
     let (p2, m2) = foot(s2, h2, u2, v2)?;
+    // the spine's series to the feet's order: no coefficient past it is read
+    let n = x.iter().map(Ser::order).max().unwrap_or(K);
     let (c, d, t) = *spine;
+    let (c, d, t) = (
+        c.map(|s| s.to_order(n)),
+        d.map(|s| s.to_order(n)),
+        t.to_order(n),
+    );
     let (r, r2) = match station::size_at(blend.size(), t) {
         SizeAt::Radii(r1, r2) => (r1, r2),
         SizeAt::Width(w) => {
@@ -669,11 +686,17 @@ struct Solved {
 
 /// The station's series over `ts` (module docs, step 2), from the box and Jacobian `ov`
 /// Krawczyk's test proved about `home`, with the series of the feet's parameters.
-fn station_solved(blend: &Blend, ts: Ivl, home: [f64; 4], ov: &Over) -> Option<Solved> {
+fn station_solved(
+    blend: &Blend,
+    ts: Ivl,
+    home: [f64; 4],
+    ov: &Over,
+    order: usize,
+) -> Option<Solved> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
     let spine = spine_series(blend.spine(), ts);
-    let x = feet_series(blend, homes, &spine, ov)?;
+    let x = feet_series(blend, homes, &spine, ov, order)?;
     system_series(blend, homes, &x, &spine).map(|(_, feet)| Solved {
         x,
         feet,
@@ -682,19 +705,22 @@ fn station_solved(blend: &Blend, ts: Ivl, home: [f64; 4], ov: &Over) -> Option<S
     })
 }
 
-/// The feet's parameters' Taylor coefficients `x_0 ..= x_4` about each `t` of `ts`, per
+/// The feet's parameters' Taylor coefficients `x_0 .. x_K` about each `t` of `ts`, per
 /// unknown (`u1, v1, u2, v2`), enclosed (module docs, step 2): the rail's certificate reads
-/// the same series the net's does (row BL6).
+/// the same series the net's does (row BL6). Only the first `order` are worked; from there
+/// on each coefficient is the whole line.
 pub(super) fn feet_coefficients(
     blend: &Blend,
     ts: Ivl,
     home: [f64; 4],
     ov: &Over,
+    order: usize,
 ) -> Option<[[Ivl; K]; 4]> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
     let spine = spine_series(blend.spine(), ts);
-    feet_series(blend, homes, &spine, ov).map(|x| x.map(|s| s.c))
+    feet_series(blend, homes, &spine, ov, order)
+        .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
 }
 
 /// The station's system's derivative along `t` at the feet's parameters `x`, held fixed,
@@ -710,7 +736,13 @@ pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 
 }
 
 /// The feet's parameters as series (module docs, step 2).
-fn feet_series(blend: &Blend, homes: [Point2; 2], spine: &SpineSer, ov: &Over) -> Option<[Ser; 4]> {
+fn feet_series(
+    blend: &Blend,
+    homes: [Point2; 2],
+    spine: &SpineSer,
+    ov: &Over,
+    order: usize,
+) -> Option<[Ser; 4]> {
     let y = ov
         .columns
         .map(|col| col.map(Ivl::mid))
@@ -734,9 +766,12 @@ fn feet_series(blend: &Blend, homes: [Point2; 2], spine: &SpineSer, ov: &Over) -
     if !(norm < 1.0) {
         return None;
     }
-    let mut x = ov.root.map(Ser::constant);
-    for k in 1..K {
-        let (f, _) = system_series(blend, homes, &x, spine)?;
+    let order = order.clamp(1, K);
+    let mut x = ov.root.map(|r| Ser::constant(r).to_order(order));
+    for k in 1..order {
+        // the coefficient `k` reads the series to `sigma^k` only
+        let held = x.map(|s| s.to_order(k + 1));
+        let (f, _) = system_series(blend, homes, &held, spine)?;
         let ck = f.map(|s| s.at(k));
         let yc = y.map(|r| dot_ivl(r, ck));
         let top = yc.iter().fold(0.0_f64, |m, v| m.max(v.mag()));
@@ -802,13 +837,17 @@ fn knot(
     // allowance; the stored points are the middles moved back by their weights
     let origin = s.centre() - Point3::ORIGIN;
     let exact = station::over(blend, ts, x)
-        .and_then(|ov| station_solved(blend, ts, x, &ov))
+        .and_then(|ov| station_solved(blend, ts, x, &ov, KNOT_ORDER))
         .and_then(|sol| exact_controls(blend, layout, &sol, origin, memo).ok())
         .filter(|c| c.len() == layout.controls())
         .map(|c| Enclosed {
             origin,
             q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
             dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
+            high: c
+                .iter()
+                .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
+                .collect(),
         });
     if let Some(e) = &exact {
         let world = |h: &Hom<Ivl>| -> Hom<f64> {
@@ -924,6 +963,54 @@ fn crosses(blend: &Blend, a: &Knot, b: &Knot, x: [f64; 4]) -> bool {
         && station::in_piece(s2.surface(), Point2::new(h2, h3), hull(2), hull(3)))
 }
 
+/// The fourth Taylor coefficient of a control point's series `q` over a span, each
+/// coordinate's magnitude bounded: the series' own fourth over the span, or (where less)
+/// from the nearer end, the fourth's Taylor polynomial there (`C(4 + j, 4) q_(4+j)` times
+/// `(h / 2)^j`, at a point, so tight) with the last coefficient's term taken over the span
+/// (Taylor's theorem: the fourth's `j`-th derivative over `j!` is `C(4 + j, 4) q_(4+j)`). A
+/// series over a span overestimates its higher coefficients many times over (each is the
+/// box's wrapping of the ones below); the ends' are not, and the span's enters times
+/// `(h / 2)^(K - 5)` (row `BL7n-tm`).
+fn fourth_over(
+    q: &Hom<Ser>,
+    a: &[Hom<Ivl>; KNOT_ORDER - FOURTH],
+    b: &[Hom<Ivl>; KNOT_ORDER - FOURTH],
+    half: Ivl,
+) -> Hom<Ivl> {
+    core::array::from_fn(|i| {
+        let s = q.get(i).copied().unwrap_or_else(Ser::undefined);
+        let own = s.at(FOURTH).mag();
+        let end = |e: &[Hom<Ivl>; KNOT_ORDER - FOURTH]| -> Ivl {
+            let mut sum = Ivl::from(0.0);
+            let mut reach = Ivl::from(1.0);
+            let mut binom = 1.0_f64;
+            for j in 0..K - FOURTH {
+                let c = if j < KNOT_ORDER - FOURTH {
+                    e.get(j)
+                        .and_then(|h| h.get(i))
+                        .copied()
+                        .unwrap_or_else(Ivl::whole)
+                } else {
+                    s.at(K - 1)
+                };
+                sum = sum + Ivl::from(binom) * Ivl::from(c.mag()) * reach;
+                reach = reach * half;
+                // C(4 + j + 1, 4) = C(4 + j, 4) (5 + j) / (j + 1), exact in f64 here
+                binom = binom * (5 + j) as f64 / (j + 1) as f64;
+            }
+            sum
+        };
+        let ends = end(a).hull(end(b));
+        // `min` passes over a NaN to the other bound
+        let m = own.min(ends.hi);
+        if m.is_finite() {
+            Ivl::new(-m, m)
+        } else {
+            Ivl::whole()
+        }
+    })
+}
+
 /// The certificate of the span `a..b` (module docs).
 fn certify(
     blend: &Blend,
@@ -948,6 +1035,7 @@ fn certify(
         return Cert::Over(f64::INFINITY);
     };
     let x = station_x(&sm);
+    let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
     let Some(ov) = station::over(blend, ts, x) else {
         return if crosses(blend, a, b, x) {
@@ -956,10 +1044,9 @@ fn certify(
             Cert::Over(f64::INFINITY)
         };
     };
-    let Some(sol) = station_solved(blend, ts, x, &ov) else {
+    let Some(sol) = station_solved(blend, ts, x, &ov, K) else {
         return Cert::Over(f64::INFINITY);
     };
-    let o = sm.centre() - Point3::ORIGIN;
     let exact = match exact_controls(blend, layout, &sol, o, memo) {
         Ok(c) => c,
         Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
@@ -968,6 +1055,7 @@ fn certify(
     let h = Ivl::from(b.t) - Ivl::from(a.t);
     let h3 = h / Ivl::from(3.0);
     let h4 = (h.sqr().sqr() / Ivl::from(16.0)).hi;
+    let half = h / Ivl::from(2.0);
     // a homogeneous point about `from` moved to be about `o`: `x - w (o - from)`, the move
     // enclosed, so a knot's points (about its own centre) and the stored world points
     // (about the origin) are compared about the span's `o`
@@ -1004,14 +1092,19 @@ fn certify(
             return Cert::Over(f64::INFINITY);
         }
         reach = reach.hull(mag3([x / w, y / w, z / w]));
-        let [x4, y4, z4, w4] = q.map(|s| s.at(4));
-        let e4x = Ivl::from(mag3([x4, y4, z4]).hi) * Ivl::from(h4);
-        let e4w = Ivl::from(w4.mag()) * Ivl::from(h4);
-        let (Some(&pa), Some(&pda), Some(&pb), Some(&pdb)) =
-            (ea.q.get(j), ea.dq.get(j), eb.q.get(j), eb.dq.get(j))
-        else {
+        let (Some(&pa), Some(&pda), Some(&pb), Some(&pdb), Some(&a4), Some(&b4)) = (
+            ea.q.get(j),
+            ea.dq.get(j),
+            eb.q.get(j),
+            eb.dq.get(j),
+            ea.high.get(j),
+            eb.high.get(j),
+        ) else {
             return Cert::Failed(Undecided::Break);
         };
+        let [x4, y4, z4, w4] = fourth_over(q, &a4.map(sa), &b4.map(sb), half);
+        let e4x = Ivl::from(mag3([x4, y4, z4]).hi) * Ivl::from(h4);
+        let e4w = Ivl::from(w4.mag()) * Ivl::from(h4);
         let hermite = [sa(pa), sa(add(pa, pda, h3)), sb(add(pb, pdb, -h3)), sb(pb)];
         for (s, e) in stored.iter().zip(hermite) {
             let Some(&n) = s.get(j) else {
@@ -1836,21 +1929,27 @@ fn decide(
 /// than the certificate needed.
 const SPLIT_RATE: i32 = 8;
 
-/// The most parts one over span is cut into at once.
-const SPLIT_MOST: usize = 16;
+/// The most parts one over span is cut into at once, and the parts a span with no bound
+/// is cut into. With the fourth coefficient bounded from the ends (row BL7n-tm) a long
+/// span's bound overstates the parts its pieces need, so a cut of more than this
+/// overshoots; a shallow one with no bound (its station or series not reached) is cut as
+/// far ([`parts_for`]).
+const SPLIT_MOST: usize = 4;
 
 /// The parts a span over its allowance by `ratio` (its bound over the allowance) is cut
 /// into at once, at depth `depth`: the least `n` with `n^SPLIT_RATE` at least `ratio`, at
 /// least 2, at most [`SPLIT_MOST`] and no more than the depth left takes (each part
-/// counts the halvings it stands for). An infinite or NaN ratio (no bound reached) halves.
+/// counts the halvings it stands for). An infinite or NaN ratio (no bound reached) takes
+/// [`SPLIT_MOST`] in the top half of the depth and 2 below it: a deep span with no bound
+/// is mostly one the net goes on to refuse, and cutting it wider only adds work there.
 fn parts_for(ratio: f64, depth: usize) -> usize {
-    if !ratio.is_finite() || !(ratio > 1.0) {
-        return 2;
-    }
     let left = MAX_DEPTH
         .saturating_sub(depth)
         .min(usize::BITS as usize - 1);
     let most = SPLIT_MOST.min(1 << left).max(2);
+    if !ratio.is_finite() || !(ratio > 1.0) {
+        return if depth < MAX_DEPTH / 2 { most } else { 2 };
+    }
     (2..most)
         .find(|&n| scx_num::fmath::powi(n as f64, SPLIT_RATE) >= ratio)
         .unwrap_or(most)

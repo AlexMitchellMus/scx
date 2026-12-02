@@ -7,14 +7,18 @@
 //! is watertight by construction. The pin's face-order sampling (and Fornjot's face-order
 //! cache) is the shape avoided.
 //!
-//! **The curve's own need** is in closed form for a line, a circle and an ellipse, and from
-//! interval enclosures of the first two derivatives for a NURBS curve:
+//! **The curve's own need** is in closed form for a line and the conics, and from interval
+//! enclosures of the first two derivatives for a NURBS curve:
 //!
 //! - **Circle**, radius `r`: a segment over an angle `h` stays within `2 r sin²(h/4)` of the
 //!   arc (the sagitta), each way. The step is `4 asin(sqrt(c / 2r))`.
 //! - **Ellipse**, semi-axes `a ≥ b`: the affine image of a unit circle, so every point of the
 //!   arc lies within `a (1 − cos(h/2))` of its chord, each way (the circle's pairing, scaled by
 //!   at most `a`), tight at the major axis. The tangent turns at most `a/b` per radian of `t`.
+//! - **Parabola and hyperbola**: cut at zero and at `±2^k` (parabola) or every whole `±k`
+//!   (hyperbola), each piece stepped evenly with `M2 s² / 8`, `M2` the closed-form most of
+//!   `C''` across any chord on it (`2F / sqrt(1 + t²)` for a parabola, `a b cosh w / |C'|`
+//!   for a hyperbola); the turn, the radius and the speed are closed forms too.
 //! - **Line**: no chord error; only the length bounds count.
 //! - **NURBS**: split at every distinct knot inside the interval; on each piece, enclosures
 //!   of `|C'|` and `|C''|` give `M1 ≥ |C'|`, `m1 ≤ |C'|` and `M2 ≥ |C''|`, and a chord over a
@@ -38,10 +42,10 @@
 //! `QUARTER_TURN`); a NURBS segment's turn is bounded only when the spec asks for an angle,
 //! since its enclosure of the turn is too loose to be a free floor (research 72 §14.15).
 
-use scx_brep::{Edge, EdgeId, EdgeShape, UseGeom};
+use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{asin, sin};
+use scx_num::fmath::{asin, cosh, sin, sinh_cosh};
 use scx_num::interval::Ivl;
 use scx_num::math::HALF_PI;
 use scx_num::units::Length;
@@ -122,7 +126,7 @@ impl EdgeSamples {
 ///
 /// # Errors
 ///
-/// - [`TessUnsupported::EdgeKind`] for a parabola or hyperbola edge.
+/// - [`TessUnsupported::EdgeKind`] for a curve kind with no rule (none of today's).
 /// - [`TessUnsupported::FaceKind`] for an adjacent face with no curvature bound.
 /// - [`TessUnsupported::NoBound`] for a NURBS edge whose enclosures bound no count.
 /// - [`TessRefusal::TooFine`] for more segments than a mesh indexes.
@@ -134,6 +138,17 @@ pub fn sample_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
+    sample_edge_for(edge, spec, |_| true, budget, stop)
+}
+
+/// [`sample_edge`] for the faces `meshed` keeps: a face it leaves out sets no need.
+pub(crate) fn sample_edge_for(
+    edge: Edge<'_>,
+    spec: &TessSpec,
+    meshed: impl Fn(FaceId) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<EdgeSamples, TessError> {
     stop.check()?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(EdgeSamples::collapsed());
@@ -142,7 +157,7 @@ pub fn sample_edge(
     let mut face_len = f64::INFINITY;
     let mut param_step = f64::INFINITY;
     let mut breaks = Vec::new();
-    for u in edge.uses() {
+    for u in edge.uses().filter(|u| meshed(u.face().id())) {
         match face_need(u.face().surface(), spec) {
             Ok(len) => face_len = face_len.min(len),
             Err(kind) => {
@@ -169,6 +184,7 @@ pub fn sample_edge(
         breaks,
         chord: spec.chord().mm(),
         angle: spec.angle(),
+        floor: spec.angle_floor().map_or(0.0, Length::mm),
         edge_length: spec.edge_length().map(Length::mm),
         face_len,
         param_step,
@@ -194,6 +210,11 @@ fn samples(
             let (x, y) = (e.semi_x().mm(), e.semi_y().mm());
             let (a, b) = if x >= y { (x, y) } else { (y, x) };
             conic(id, a, b / a, lo, hi, need)?
+        }
+        Curve::Parabola(p) => open_conic(id, Open::Parabola(p.focal().mm()), lo, hi, need)?,
+        Curve::Hyperbola(h) => {
+            let (a, b) = (h.semi_x().mm(), h.semi_y().mm());
+            open_conic(id, Open::Hyperbola(a, b), lo, hi, need)?
         }
         Curve::Nurbs(n) => nurbs(id, n, lo, hi, need, budget)?,
         other => {
@@ -291,13 +312,17 @@ fn face_need(surface: &Surface, spec: &TessSpec) -> Result<f64, SurfaceKind> {
     let rho = 1.0 / kappa;
     let c = spec.chord().mm().min(rho);
     let chord = crate::curved::SIDE * sqrt(3.0) * sqrt(c * (2.0 * rho - c));
-    Ok(spec.angle().map_or(chord, |a| chord.min(a / kappa)))
+    // The angle where the face's tightest radius sags above its floor (the pin's rule).
+    Ok(spec.angle_at(rho).map_or(chord, |a| chord.min(a / kappa)))
 }
 
 /// What one edge's segments must hold.
 struct Need {
     chord: f64,
     angle: Option<f64>,
+    /// The sag below which `angle` does not bind a conic ([`TessSpec::angle_floor`]); `0.0`
+    /// for none. A NURBS edge keeps `angle` everywhere.
+    floor: f64,
     edge_length: Option<f64>,
     face_len: f64,
     /// The longest parameter step a NURBS face's `uv` allows ([`grid::step`]).
@@ -314,7 +339,8 @@ struct Piece {
     lo: f64,
     hi: f64,
     count: u64,
-    /// The bound on `|C''|` over the piece (a NURBS piece's); unused for a conic.
+    /// The bound on `|C''|` over the piece (a NURBS piece's), or on `C''` across a chord on
+    /// it (an open conic's); unused for a circle or an ellipse.
     m2: f64,
 }
 
@@ -361,7 +387,9 @@ fn conic(
     if need.chord < 2.0 * a {
         step = step.min(4.0 * asin(sqrt(need.chord / (2.0 * a))));
     }
-    if let Some(angle) = need.angle {
+    // The bluntest radius, `a² / b`, sags the most over a turn: the angle binds where it
+    // sags above the floor.
+    if let Some(angle) = crate::spec::turn_at(need.angle, need.floor, a / ratio) {
         step = step.min(angle * ratio);
     }
     if let Some(l) = need.edge_length {
@@ -390,6 +418,152 @@ fn conic(
         }],
         chord: sag(count),
     })
+}
+
+/// The sizes of an open conic: a parabola's focal distance `F`, or a hyperbola's semi-axes
+/// `a` and `b`.
+#[derive(Clone, Copy)]
+enum Open {
+    Parabola(f64),
+    Hyperbola(f64, f64),
+}
+
+/// Two ulps' worth: the hyperbolic functions are within an ulp or so of the exact value, so a
+/// bound read from them is raised by this much to stay a bound.
+const ROUNDING: f64 = 1.0 + 4.0 * f64::EPSILON;
+
+/// What a piece of an open conic of width `w` holds, with `m` the largest `|t|` on it and
+/// `n` the least: `[M2, M1, turn, rho]`. `M2` bounds `|C'' · ν|` for `ν` the unit normal of
+/// any chord on the piece; `M1` bounds `|C'|`; `turn` the tangent's turn per unit of `t`;
+/// `rho` is the bluntest radius of curvature. A chord's `ν` is normal to `C'(τ)` at some `τ`
+/// on it (`(C(t1) - C(t0)) · ν = 0` is the integral of `C' · ν`).
+///
+/// - Parabola `F t² x + 2 F t y`: `C'' = 2 F x` and `C'(τ) ∝ (τ, 1)`, so `C'' · ν = 2 F /
+///   sqrt(1 + τ²)`; `|C'| = 2 F sqrt(1 + t²)`; the tangent turns `1/(1 + t²)`; the radius is
+///   `2 F (1 + t²)^(3/2)`.
+/// - Hyperbola `a cosh t x + b sinh t y`: `C'' = C` and `C'(τ) = (a sinh τ, b cosh τ)`, so
+///   `C''(t) · ν = a b cosh(t − τ) / |C'(τ)|`; `|C'|² = a² sinh² t + b² cosh² t`, growing
+///   with `|t|`; the turn `a b / |C'|²`; the radius `|C'|³ / (a b)`.
+fn open_bounds(open: Open, w: f64, m: f64, n: f64) -> [f64; 4] {
+    match open {
+        Open::Parabola(f) => {
+            let (sm, sn) = (sqrt(1.0 + m * m), sqrt(1.0 + n * n));
+            [
+                2.0 * f / sn * ROUNDING,
+                2.0 * f * sm * ROUNDING,
+                1.0 / (sn * sn),
+                2.0 * f * sm * sm * sm * ROUNDING,
+            ]
+        }
+        Open::Hyperbola(a, b) => {
+            let (sm, cm) = sinh_cosh(m);
+            let (sn, cn) = sinh_cosh(n);
+            let most = sqrt(a * a * sm * sm + b * b * cm * cm) * ROUNDING;
+            let least = sqrt(a * a * sn * sn + b * b * cn * cn) / ROUNDING;
+            [
+                a * b * cosh(w) / least * ROUNDING,
+                most,
+                a * b / (least * least) * ROUNDING,
+                most * most * most / (a * b) * ROUNDING,
+            ]
+        }
+    }
+}
+
+/// Where an open conic over `[lo, hi]` is cut into pieces, each its own step: at zero and,
+/// for a parabola, at `±2^k`, for a hyperbola at every whole `±k`, so each piece's bounds
+/// are within a factor of about two (`e` for a hyperbola) of their least.
+fn open_cuts(open: Open, lo: f64, hi: f64) -> Vec<f64> {
+    let m = lo.abs().max(hi.abs());
+    let mut at = vec![0.0];
+    let mut k = 1.0;
+    while k < m && at.len() < 4096 {
+        at.push(k);
+        at.push(-k);
+        k = match open {
+            Open::Parabola(_) => 2.0 * k,
+            Open::Hyperbola(..) => k + 1.0,
+        };
+    }
+    at.retain(|&t| lo < t && t < hi);
+    at.sort_by(f64::total_cmp);
+    at
+}
+
+/// A parabola or hyperbola over `[lo, hi]`, in closed form: cut by [`open_cuts`], each piece
+/// stepped evenly so that no segment turns more than a quarter or than the spec's angle
+/// where it sags above the floor, none is longer than the length bounds, and a chord over a
+/// step `s` stays within `M2 s² / 8` of the arc each way ([`open_bounds`]): the remainder of
+/// linear interpolation across the chord, `C''` weighted by a kernel of mass `s² / 8` at
+/// most. Turning less than a quarter, the arc is a graph over its chord, so that distance
+/// from the chord's line is its distance from the segment, each way.
+fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, TessError> {
+    let mut ends = vec![lo];
+    ends.extend(open_cuts(open, lo, hi));
+    ends.push(hi);
+    let mut pieces = Vec::with_capacity(ends.len() - 1);
+    let mut chord = 0.0f64;
+    for w in ends.windows(2) {
+        let &[p, q] = w else {
+            continue;
+        };
+        let m = p.abs().max(q.abs());
+        let n = if p <= 0.0 && 0.0 <= q {
+            0.0
+        } else {
+            p.abs().min(q.abs())
+        };
+        let [m2, m1, turn, rho] = open_bounds(open, q - p, m, n);
+        // Past `|t| ~ 710` a hyperbola's points overflow: no step holds there.
+        if !(m2.is_finite() && m1.is_finite() && turn.is_finite() && rho.is_finite()) {
+            return Err(TessError::Refused(TessRefusal::TooFine {
+                edge,
+                needed: f64::INFINITY,
+            }));
+        }
+        let mut step = HALF_PI / turn;
+        if m2 > 0.0 {
+            step = step.min(sqrt(8.0 * need.chord / m2));
+        }
+        if let Some(angle) = crate::spec::turn_at(need.angle, need.floor, rho) {
+            step = step.min(angle / turn);
+        }
+        if let Some(l) = need.edge_length {
+            step = step.min(l / m1);
+        }
+        step = step.min(need.face_len / m1);
+        let width = q - p;
+        let mut count = whole(edge, width / step)?;
+        let sag = |c: u64| {
+            let s = width / c as f64;
+            m2 * s * s / 8.0
+        };
+        let mut bumps = 0;
+        while sag(count) > need.chord {
+            if bumps == MAX_BUMPS {
+                return Err(TessError::Defect(TessDefect::Sagitta { edge }));
+            }
+            bumps += 1;
+            count += 1;
+        }
+        chord = chord.max(sag(count));
+        pieces.push(Piece {
+            lo: p,
+            hi: q,
+            count,
+            m2,
+        });
+    }
+    // The edge's least: the widest piece takes what is short.
+    let total: u64 = pieces.iter().map(|p| p.count).sum();
+    if total < need.least
+        && let Some(p) = pieces
+            .iter_mut()
+            .max_by(|a, b| (a.hi - a.lo).total_cmp(&(b.hi - b.lo)))
+    {
+        p.count += need.least - total;
+    }
+    Ok(Plan { pieces, chord })
 }
 
 /// A NURBS curve over `[lo, hi]`: split at its interior knots; each knot span bisected
@@ -587,7 +761,8 @@ mod tests {
 
     use std::sync::Arc;
 
-    use scx_curve::{Circle, Ellipse, Parabola};
+    use scx_curve::{Circle, Ellipse, Hyperbola, Parabola};
+    use scx_num::fmath::{atan2, cosh, sinh};
     use scx_num::frame::{Frame, Sense};
     use scx_num::math::{PI, TWO_PI};
     use scx_num::vector3d::Vec3;
@@ -605,6 +780,7 @@ mod tests {
         Need {
             chord,
             angle: None,
+            floor: 0.0,
             edge_length: None,
             face_len: f64::INFINITY,
             param_step: f64::INFINITY,
@@ -930,17 +1106,112 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_parabola_is_unsupported() {
-        let curve =
-            Curve::Parabola(Parabola::new(frame(), Length::from_mm(1.0), Sense::Forward).unwrap());
-        let e = run(&curve, 0.0, 1.0, &need(0.01, 2)).unwrap_err();
-        assert_eq!(
-            e,
-            TessError::Unsupported(TessUnsupported::EdgeKind {
-                edge: id(),
-                kind: CurveKind::Parabola
+    fn parabola(f: f64) -> Curve {
+        Curve::Parabola(Parabola::new(frame(), Length::from_mm(f), Sense::Forward).unwrap())
+    }
+
+    fn hyperbola(a: f64, b: f64) -> Curve {
+        Curve::Hyperbola(
+            Hyperbola::new(
+                frame(),
+                Length::from_mm(a),
+                Length::from_mm(b),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A curve's tangent in its own frame, in closed form.
+    type Tangent = Box<dyn Fn(f64) -> (f64, f64)>;
+
+    /// Open conics, their spans, and their tangents.
+    fn open_cases() -> Vec<(String, Curve, f64, f64, Tangent)> {
+        let mut out: Vec<(String, Curve, f64, f64, Tangent)> = Vec::new();
+        for f in [0.5, 5.0] {
+            for (lo, hi) in [(-3.0, 7.0), (2.0, 40.0), (-0.25, 0.5)] {
+                out.push((
+                    format!("parabola {f} [{lo}, {hi}]"),
+                    parabola(f),
+                    lo,
+                    hi,
+                    Box::new(move |t| (2.0 * f * t, 2.0 * f)),
+                ));
+            }
+        }
+        for (a, b) in [(2.0, 1.0), (1.0, 3.0)] {
+            for (lo, hi) in [(-2.0, 3.0), (0.5, 6.0), (-0.1, 0.2)] {
+                out.push((
+                    format!("hyperbola {a}x{b} [{lo}, {hi}]"),
+                    hyperbola(a, b),
+                    lo,
+                    hi,
+                    Box::new(move |t| (a * sinh(t), b * cosh(t))),
+                ));
+            }
+        }
+        out
+    }
+
+    /// The most the tangent turns over one segment: the angle between its ends' tangents
+    /// (an open conic turns one way, by less than a half turn).
+    fn most_turn(s: &EdgeSamples, lo: f64, hi: f64, tangent: &dyn Fn(f64) -> (f64, f64)) -> f64 {
+        let mut ts = vec![lo];
+        ts.extend_from_slice(s.params());
+        ts.push(hi);
+        ts.windows(2)
+            .map(|w| {
+                let ((x0, y0), (x1, y1)) = (tangent(w[0]), tangent(w[1]));
+                atan2(x0 * y1 - y0 * x1, x0 * x1 + y0 * y1).abs()
             })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn open_conics_hold_the_chord() {
+        for (name, curve, lo, hi, tangent) in open_cases() {
+            for c in [1e-3, 0.01, 10.0] {
+                let s = run(&curve, lo, hi, &need(c, 2)).unwrap();
+                assert!(s.segments() >= 2, "{name} c {c}");
+                let gap = sampled_gap(&curve, lo, hi, &s, 64);
+                assert!(gap <= s.chord().mm() * (1.0 + 1e-9), "{name} c {c}: {gap}");
+                assert!(s.chord().mm() <= c, "{name} c {c}");
+                // No segment turns more than a quarter.
+                let turn = most_turn(&s, lo, hi, tangent.as_ref());
+                assert!(turn <= HALF_PI * (1.0 + 1e-12), "{name} c {c}: {turn}");
+                // Within a factor of the sampled gap where the chord binds: the closed form
+                // is tight (for a parabola, exact at each step's middle along the axis).
+                if c < 0.1 {
+                    assert!(gap >= 0.2 * s.chord().mm(), "{name} c {c}: {gap} slack");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn open_conics_hold_an_angle_and_a_length() {
+        for (name, curve, lo, hi, tangent) in open_cases() {
+            let mut n = need(10.0, 2);
+            n.angle = Some(0.2);
+            let s = run(&curve, lo, hi, &n).unwrap();
+            let turn = most_turn(&s, lo, hi, tangent.as_ref());
+            assert!(turn <= 0.2 * (1.0 + 1e-12), "{name}: {turn}");
+            let mut n = need(10.0, 2);
+            n.edge_length = Some(0.5);
+            let s = run(&curve, lo, hi, &n).unwrap();
+            let p = polyline(&curve, lo, hi, &s);
+            for w in p.windows(2) {
+                assert!(w[0].distance(w[1]) <= 0.5, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hyperbola_past_overflow_is_too_fine() {
+        let e = run(&hyperbola(1.0, 1.0), 0.0, 800.0, &need(0.01, 2)).unwrap_err();
+        assert!(
+            matches!(e, TessError::Refused(TessRefusal::TooFine { .. })),
+            "{e}"
         );
     }
 

@@ -75,7 +75,7 @@ const DERIVATIVE_TOLERANCE: f64 = 1.0e-9;
 pub struct SectionMemo {
     roots: BTreeMap<(usize, u64), (f64, Ivl)>,
     spans: BTreeMap<(usize, u64, u64), Option<Ivl>>,
-    derivs: BTreeMap<(usize, u64, u64), Option<tay::Tay<Ivl, 5>>>,
+    derivs: BTreeMap<(usize, u64, u64), Option<tay::Tay<Ivl, { cells::SERIES }>>>,
 }
 
 impl SectionMemo {
@@ -131,7 +131,7 @@ impl SectionMemo {
         let d = if let Some(&hit) = self.derivs.get(&key) {
             hit
         } else {
-            let d = area::derivatives::<5>(n, wide, DERIVATIVE_TOLERANCE);
+            let d = area::derivatives::<{ cells::SERIES }>(n, wide, DERIVATIVE_TOLERANCE);
             self.derivs.insert(key, d);
             d
         }?;

@@ -189,9 +189,9 @@ profiles.rs::a_lobe_of_no_area_is_left_out_and_a_loop_with_no_revisited_node_kee
 profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them#cut match-truth 2 profiles, areas [0.999938, 35.000062]
 profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them#whole match-truth 1 profiles, areas [36.000000]
 profiles.rs::a_loops_weight_counts_the_alternates_of_its_pieces skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop unsupported harness: picks the region by a point inside it among slivers between the copies; find_profiles takes cubics since PT26b
+profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop match-truth 1 profiles, areas [60.131933]
 profiles.rs::a_spline_crossing_a_circle_keeps_its_exact_curve_to_the_crossings match-truth 2 profiles, areas [0.390649, 78.149167]
-profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region unsupported curve kind missing: periodic fit spline (the pin's exact_pieces and polyline samples place the bulge); find_profiles takes cubics since PT26b
+profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region match-truth 2 profiles, areas [34.208442, 1228.101202]
 profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve unsupported curve kind missing: Ellipse in the harness (find_profiles takes ellipse arcs since PT26b, but a touch within the chords' sagitta is judged by the chords: PT26b Open)
 profiles.rs::an_imported_outline_of_short_segments_is_one_profile match-truth 1 profiles, areas [31415.903568]
 profiles.rs::cubic_boundaries_with_the_same_ends_keep_their_distinct_regions match-truth 2 profiles, areas [1.800000, 9.000000]
@@ -205,7 +205,7 @@ profiles.rs::profile_at_point_from_the_sampled_loops_matches_the_regions unsuppo
 profiles.rs::profile_limit_holds_per_island_and_says_when_it_cuts_the_search_short skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::profiles_found_island_by_island_match_one_whole_search unsupported feature missing: text outlines (scx-sketch has no text curves)
 profiles.rs::profiles_from_the_island_cache_follow_a_moved_point skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers unsupported curve kind missing: Ellipse in the harness (find_profiles takes ellipse arcs since PT26b, but a touch within the chords' sagitta is judged by the chords: PT26b Open)
+profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers unsupported find_profiles refuses it as Arrangement(Undecided) when replayed (PT26d tried an ellipse in two halves): its touches fall mid-arc on chord vertices, still undecided there (PT26d Open)
 profiles.rs::whole_boundary_coverage_requires_every_piece_once_in_one_direction skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_records_holes_but_refuses_intersection_fragments skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_refuses_globally_truncated_graph_context skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
@@ -418,4 +418,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
-# totals 420, differs 1, match-pin 73, match-truth 125, refused-by-name 12, skipped-D 72, unsupported 137
+# totals 420, differs 1, match-pin 73, match-truth 127, refused-by-name 12, skipped-D 72, unsupported 135

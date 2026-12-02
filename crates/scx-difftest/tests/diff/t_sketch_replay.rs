@@ -3492,6 +3492,9 @@ enum Piece {
     /// The closed (periodic) cubic B-spline over `count` points from the first, as
     /// [`scx_planar::spline::control_beziers`] puts it in spans.
     ClosedControl(usize, usize),
+    /// The cubic spline through `count` points from the first, natural, or closed back to
+    /// the first, as [`scx_planar::spline::fit_beziers`] puts it (the pin's fit spline).
+    Fit(usize, usize, bool),
 }
 
 /// What a profile test asserts of the regions found.
@@ -3504,6 +3507,9 @@ struct ProfileWant {
     holes: Option<usize>,
     /// The sum of the areas, with a tolerance.
     total: Option<(f64, f64)>,
+    /// The region the point lies inside, its area with a tolerance; when set and `areas`
+    /// is empty, the other regions are not counted.
+    at: Option<((f64, f64), f64, f64)>,
 }
 
 struct ProfileCase {
@@ -3551,6 +3557,17 @@ fn profile_segments(c: &ProfileCase, v: &[f64]) -> Vec<Segment> {
                         .map(|[a, b, cc, d]| Segment::cubic(a, b, cc, d)),
                 );
             }
+            Piece::Fit(first, n, closed) => {
+                let mut through: Vec<Point2> = (first..first + n).map(pt).collect();
+                if closed {
+                    through.push(pt(first));
+                }
+                out.extend(
+                    fit_cubics(&through, closed)
+                        .into_iter()
+                        .map(|[a, b, cc, d]| Segment::cubic(a, b, cc, d)),
+                );
+            }
         }
     }
     out
@@ -3566,6 +3583,32 @@ fn closed_cubics(controls: &[Point2]) -> Vec<[Point2; 4]> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The spans of the spline through `through` (closed: its last point the first), as Bézier
+/// controls.
+fn fit_cubics(through: &[Point2], closed: bool) -> Vec<[Point2; 4]> {
+    let closure = if closed {
+        scx_planar::spline::Closure::Closed
+    } else {
+        scx_planar::spline::Closure::Open
+    };
+    scx_planar::spline::fit_beziers(through, closure).unwrap_or_default()
+}
+
+/// The cubic Bézier `c` at `t` (de Casteljau) with its controls over `[0, t]` and `[t, 1]`.
+fn split_cubic(c: [Point2; 4], t: f64) -> ([Point2; 4], [Point2; 4]) {
+    let mix = |a: Point2, b: Point2| Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    let [p0, p1, p2, p3] = c;
+    let (a, b, cc) = (mix(p0, p1), mix(p1, p2), mix(p2, p3));
+    let (d, e) = (mix(a, b), mix(b, cc));
+    let f = mix(d, e);
+    ([p0, a, d, f], [f, e, cc, p3])
+}
+
+/// [`bezier_term`] of Bézier controls as points.
+fn term_of(c: [Point2; 4]) -> f64 {
+    bezier_term(c.map(|q| (q.x, q.y)))
 }
 
 /// The signed area term `(x dy - y dx) / 2` of the cubic Bézier `p`, integrated in closed
@@ -3627,7 +3670,22 @@ fn run_profile_case(c: &ProfileCase) -> Row {
     let mut got: Vec<f64> = found.iter().map(|p| p.region.area()).collect();
     got.sort_by(f64::total_cmp);
     let mut diffs = Vec::new();
-    if got.len() != c.want.areas.len() {
+    if let Some(((x, y), area, tol)) = c.want.at {
+        let q = Point2::new(x, y);
+        let inside: Vec<f64> = found
+            .iter()
+            .filter(|p| p.region.classify(q) == Ok(scx_planar::Place::Inside))
+            .map(|p| p.region.area())
+            .collect();
+        match inside.as_slice() {
+            [a] if (a - area).abs() <= tol => {}
+            _ => diffs.push(format!(
+                "regions about ({x}, {y}) {inside:?}, wanted one of {area} within {tol:e}"
+            )),
+        }
+    }
+    if c.want.at.is_some() && c.want.areas.is_empty() {
+    } else if got.len() != c.want.areas.len() {
         diffs.push(format!(
             "{} profiles {got:.6?}, wanted {}",
             got.len(),
@@ -3675,6 +3733,7 @@ fn plain(areas: &[(f64, f64)]) -> ProfileWant {
         areas: areas.to_vec(),
         outer_pieces: None,
         holes: None,
+        at: None,
     }
 }
 
@@ -3898,6 +3957,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             pieces,
             resolution: 1e-4,
             want: ProfileWant {
+                at: None,
                 total: None,
                 areas: vec![(end_plate_area(), 1e-6)],
                 outer_pieces: Some(10),
@@ -3931,6 +3991,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             pieces,
             resolution: 3e-4,
             want: ProfileWant {
+                at: None,
                 total: None,
                 areas: vec![(end_plate_area(), 1e-3)],
                 outer_pieces: Some(10),
@@ -3961,6 +4022,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             pieces,
             resolution: 1e-7,
             want: ProfileWant {
+                at: None,
                 total: None,
                 areas: vec![(area, 1e-6)],
                 outer_pieces: Some(n),
@@ -4009,6 +4071,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             ],
             resolution: 1e-4,
             want: ProfileWant {
+                at: None,
                 total: None,
                 areas,
                 outer_pieces: None,
@@ -4052,6 +4115,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             pieces,
             resolution: 1e-4,
             want: ProfileWant {
+                at: None,
                 total: None,
                 areas,
                 outer_pieces: None,
@@ -4198,6 +4262,7 @@ fn general_profile_cases(out: &mut Vec<ProfileCase>) {
             pieces: vec![Piece::Circle(k), spline],
             resolution: 1e-7,
             want: ProfileWant {
+                at: None,
                 areas: vec![(0.0, f64::INFINITY); 2],
                 outer_pieces: Some(2),
                 holes: None,
@@ -4246,11 +4311,138 @@ fn general_profile_cases(out: &mut Vec<ProfileCase>) {
             pieces: vec![Piece::ClosedControl(first, 12), Piece::Line(cut)],
             resolution: 1e-7,
             want: ProfileWant {
+                at: None,
                 areas: vec![(0.0, f64::INFINITY); 2],
                 outer_pieces: None,
                 holes: None,
                 total: Some((hull, 1e-6)),
             },
+        });
+    }
+    pin_touch_profile_cases(out);
+}
+
+/// The pin's profile tests over near copies and a fit spline (`PT26d`): areas from
+/// Green's theorem over the exact curves.
+fn pin_touch_profile_cases(out: &mut Vec<ProfileCase>) {
+    // A region between two lines ending on a cubic split in two and a near copy of it (the
+    // copies 0.0004 apart): the region about (30, 0) is the part right of the copy within
+    // the pin's bound (the copies apart plus its chord tolerance, over the 4 high region).
+    {
+        let mut s = Scene::new();
+        let (y0, y1) = (-2.0006, 1.9994);
+        let (a, b, cc, d) = (
+            s.pt(10.0, y0),
+            s.pt(35.0, y0),
+            s.pt(10.0, y1),
+            s.pt(35.0, y1),
+        );
+        let mut pieces = vec![
+            Piece::Line(s.line(a, b)),
+            Piece::Line(s.line(cc, d)),
+            Piece::Line(s.line(b, d)),
+        ];
+        let copy = [
+            (19.8991, -2.01),
+            (20.03515, -0.66338),
+            (20.03416, 0.69358),
+            (19.89613, 2.04),
+        ];
+        for controls in [
+            [
+                (19.89975, -2.0),
+                (19.96654, -1.33543),
+                (20.0, -0.66792),
+                (20.0, 0.0),
+            ],
+            [
+                (20.0, 0.0),
+                (20.0, 0.66792),
+                (19.96654, 1.33543),
+                (19.89975, 2.0),
+            ],
+            copy,
+        ] {
+            pieces.push(cubic_piece(&mut s, controls));
+        }
+        // The copy between the lines (its y rises with t), closed by the lines and x = 35.
+        let copy = copy.map(|(x, y)| Point2::new(x, y));
+        let t_at = |y: f64| {
+            let (mut lo, mut hi) = (0.0f64, 1.0f64);
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if split_cubic(copy, mid).0[3].y < y {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        let (t0, t1) = (t_at(y0), t_at(y1));
+        let upper = split_cubic(copy, t0).1;
+        let part = split_cubic(upper, (t1 - t0) / (1.0 - t0)).0;
+        let line = |p: Point2, q: Point2| 0.5 * (p.x * q.y - p.y * q.x);
+        let (top, bottom) = (Point2::new(35.0, part[3].y), Point2::new(35.0, part[0].y));
+        let right =
+            (term_of(part) + line(part[3], top) + line(top, bottom) + line(bottom, part[0])).abs();
+        out.push(ProfileCase {
+            key: "profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop",
+            scene: s,
+            pieces,
+            resolution: 1e-5,
+            want: ProfileWant {
+                areas: Vec::new(),
+                outer_pieces: None,
+                holes: None,
+                total: None,
+                at: Some(((30.0, 0.0), right, 6e-3)),
+            },
+        });
+    }
+    // A closed fit spline through six points, and an open one bulging out of it from the
+    // middle of its first span, out past the second fit point by 15 %, to the middle of
+    // its second: the inside and the bulge.
+    {
+        let mut s = Scene::new();
+        let ring = [
+            (20.0, 0.0),
+            (10.0, 17.0),
+            (-10.0, 17.0),
+            (-20.0, 0.0),
+            (-10.0, -17.0),
+            (10.0, -17.0),
+        ];
+        let first = s.pts.len();
+        for &(x, y) in &ring {
+            s.pt(x, y);
+        }
+        let mut through: Vec<Point2> = ring.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+        through.push(Point2::new(ring[0].0, ring[0].1));
+        let spans = fit_cubics(&through, true);
+        let inside: f64 = spans.iter().map(|&c| term_of(c)).sum::<f64>().abs();
+        let (_, fwd0) = split_cubic(spans[0], 0.5);
+        let (back1, _) = split_cubic(spans[1], 0.5);
+        let (start, end) = (fwd0[0], back1[3]);
+        let corner = Point2::new(spans[0][3].x * 1.15, spans[0][3].y * 1.15);
+        let bulge = [start, corner, end];
+        let b0 = s.pts.len();
+        for q in &bulge {
+            s.pt(q.x, q.y);
+        }
+        let lens = (fit_cubics(&bulge, false)
+            .iter()
+            .map(|&c| term_of(c))
+            .sum::<f64>()
+            - term_of(fwd0)
+            - term_of(back1))
+        .abs();
+        out.push(ProfileCase {
+            key: "profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region",
+            scene: s,
+            pieces: vec![Piece::Fit(first, 6, true), Piece::Fit(b0, 3, false)],
+            resolution: 1e-5,
+            want: plain(&[(lens, 1e-9), (inside, 1e-9)]),
         });
     }
 }
