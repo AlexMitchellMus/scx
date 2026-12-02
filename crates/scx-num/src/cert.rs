@@ -213,11 +213,18 @@ pub enum Owed {
     /// Hermite bound of the certified net), which on NURBS supports takes about seventy
     /// times the spans the sampled fit needs.
     MitreNet,
+    /// A round cut by the side face of a turn whose side rails reach the sharp edge apart
+    /// (row `BL64a`, the pin's `FilletXSideFace`), where that face is curved: the cut is the
+    /// pin's march of the round and the face (`blend::fillet_geom`'s
+    /// `calc_fillet_int_side_face`), each step's chord kept within the tolerance of both at
+    /// its middle. Owed: a certified bound of the marched cut from the two exact surfaces
+    /// (a Krawczyk box per station and a span bound between them, as [`Owed::RibTrace`]).
+    SideFaceTurn,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -227,6 +234,7 @@ impl Owed {
         Self::RibTangentEnd,
         Self::NurbsEdgeFoot,
         Self::MitreNet,
+        Self::SideFaceTurn,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -242,6 +250,7 @@ impl Owed {
             Self::RibTangentEnd => "RibTangentEnd",
             Self::NurbsEdgeFoot => "NurbsEdgeFoot",
             Self::MitreNet => "MitreNet",
+            Self::SideFaceTurn => "SideFaceTurn",
         }
     }
 
@@ -263,6 +272,7 @@ impl Owed {
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",
+            Self::SideFaceTurn => "blend::fillet_geom::calc_fillet_int_side_face",
         }
     }
 }

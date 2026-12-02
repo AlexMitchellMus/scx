@@ -15553,3 +15553,75 @@ Every other record changed its header only. No pin answer got worse against trut
 **QK14/QK17 coupling.** After QK14 only the recorder (`scx-pin-record`) and the bench link the pin, so the dependency and `PIN` moves sit in those two manifests, their build scripts and the difftest's `PIN`. The four difftest files that read case inputs at run time (`t_booleans`, `t_fillets`, `t_slice7`, `t_p21`) and the recorder's corpus tests keep main's paths: QK17 copies those inputs into scx behind one shared path constant with a re-sync step, and later batches run that re-sync before re-recording, so inputs and records come from one pin.
 
 **Open.** Port the pin's `trim_at_creases` for `12342-round-wall-and-ledge-edges-r5-refused#0` (Sampled, parity first). Measure the cylinder-along-box join (#22437) and the `union_all` pruning (#22471/#23028) in scx. Batches PM1-2 to PM1-7 (private triage).
+
+## BL64 as built (12-02)
+
+**What.** BL64 took the eight `setback - pin=built NotPlanar` rows of the fillets count (1080 equal-slope basin loop-4; 1080 sloped basin r0-5-4-edges, r4-2-edges and r4-4-edges; 851 arc-and-upright, three-edges-at-knife-edge-arc-corner, top-front-and-arc and top-front-and-upright). The spike found that `NotPlanar` is only the setback fallback's label on all eight. The real stops lie past the corner classifier, and none of them is a turn the classifier could admit as planar. No code landed. Every row stays refused with its named cause (`setback NotPlanar`), and no count line moves. This section records the per-row stops and the port each one needs.
+
+**Method of the spike.** The `NotPlanar` route in `corner::classify` was switched off, and the flat pass (`insert::blend_once`), the BL54d remap (`insert::once`) and `leave::leaves` printed their errors. This was an uncommitted local measurement and was reverted before the commit. The single-row difftest filter was run on each target (main e9aab29f).
+
+**What stops each row.**
+- 851 arc-and-upright, top-front-and-arc and three-edges-at-knife-edge-arc-corner stop at plan time, before any corner. The run stops at `Overflow::Unsettled(NoCrossing)` (edge 1 / face 5; three-edges: edge 2 / face 4), which the harness reports as `blend_overflow`.
+  - The wall rail at the arc's end, foot (62.1667, 0, 8), crosses edge 4 onto face 1, the plane x = 62.1667. That plane is tangent to the arc's cylinder (r 21 about (41.17, 0)), so the edge is a G1 seam: the leave function is 0 +- 1e-12 across the whole bracket, and the uncertified leave finds no sign change.
+  - Only the seam-aware leave (`plan_across_seams`, BL16u) reads the double root, and the insert does not splice a seam crossing. That splice is BL16u's Open (the seam-crossing trace and `trim_at_creases`), which is BL63's area. The single-edge arc rows of the same part (`851-fillet-arc-top-edge-*`) are already refused as `blend_crease` for the same reason.
+  - The knife-edge row also needs the pin's ball patch once the trace passes.
+- 851 top-front-and-upright reaches the corner and fails `CornerSolve { vertex 1, Apart { gap 0.1742 } }`: the two rounds' side rails reach the sharp edge at different heights.
+- 1080 r0-5-4-edges: the BL60 flat pass fails the same way, `CornerSolve { vertex 6, Apart { gap 0.1701 } }`, at `corner::mitre`'s side-rail check. Then the setback answers `NotPlanar`. The truth's method describes exactly the missing shape: "the deeper round runs on past the corner edge and is cut by the plane of the other's wall, a crease (G0) there, the gap below the shallower round filled on that plane".
+- 1080 loop-4 and r4-4-edges: the flat pass fails `Unrolled { Off { chain 0, edge 5, face 0 }, Interacts { chain 1 } }`, two chains that interact past their faces (BL16).
+- 1080 r4-2-edges: `replace_faces` refuses the flat pass (Unsupported), and the setback then refuses vertex 4 `NotPlanar`.
+
+**What the pin does.** The pin builds all eight.
+- For the `Apart` pair (851 top-front-and-upright, 1080 r0-5-4-edges) it uses the corner edge type `FilletXSideFace` (`blend/fillet_corner/p2.rs` around lines 400-520, `topology/end_smooth.rs:396`, geometry in `fillet_geom/p3.rs` `calc_fillet_int_side_face_with_error_info`):
+  - it extends the side surface by ten times the gap;
+  - it adds vertices L and S where each round's rail meets the sharp side edge;
+  - it adds the edges FilletXSideFace (adjust vertex to L: the deeper round cut by the extended side face), OnEdge (L to S) and RailExtension (S to the adjust vertex: the shallower round's rail on the side face);
+  - the two rounds meet along FilletXFillet from the top crossing to the adjust vertex.
+- The 851 seam rows go through its seam-crossing trace and `trim_at_creases`.
+
+**Decision (proposed ruling): no partial port on this branch.** The FilletXSideFace turn is new topology: a split sharp edge, a new face piece on the extended side surface, and two new rib kinds through `insert`'s face assembly. Its rows also need the other corners of the same parts to close; r0-5-4-edges has four such corners.
+- For: a port that sits halfway through `insert` cannot be gated in the time left. A Sampled path that builds the corner but leaves the body open would be worse than the named refusal. The three seam rows belong to BL63's files.
+- Against: two rows that the pin builds stay refused one more round.
+- Adversarial check: is the side-rail gap a tolerance artefact that a looser reach would close? No. The gaps are 0.170 and 0.174 mm against 1e-6-level reaches, and they match the truth's closed form, contacts 0.155625 and 0.276393 below the top for r 0.5 (rule: no tolerance raised).
+
+**Work counts.** No code path changed, so there are no before/after counts. The spike ran single-row filtered difftests only.
+
+**Checks.** Docs only. The debug patch was reverted; `git diff main --stat` shows only this file and 05.
+
+**Open.**
+- BL64a: port FilletXSideFace as a Sampled turn (`Owed::SideFaceTurn`, pin source above) for `corner::mitre` and `turn::plane_mitre` / `net_mitre` when the side rails end apart. Truth: 1080 r0-5-4-edges' closed volume; the pin's mass for 851 top-front-and-upright. Certify it later: the cut of a cylinder by a plane is an exact ellipse, so the mitre rows' certificate carries over.
+- After BL63's seam-crossing splice lands, re-run the 851 seam rows (arc-and-upright, top-front-and-arc, three-edges). Three-edges then needs the ball patch.
+- 1080 loop-4 and r4-4-edges: the BL16 `Interacts` pair of chains.
+- 1080 r4-2-edges: find why `replace_faces` refuses its flat pass.
+
+## BL64a as built (12-02)
+
+**What.** BL64a ports the pin's `FilletXSideFace` turn for the two `Apart` rows that BL64 found: 1080 sloped basin r0-5-4-edges and 851 top-front-and-upright. Both now build, and no count line gets worse. This follows the coordinator's ruling to port rather than stop at docs, and the owner's 12-02 goal in 04 §1.
+
+**How.**
+- `corner::mitre` used to refuse `Apart` whenever the two side rails reached the mitre plane apart. It now hands such a turn to the new `corner::side_turn`.
+- `side_turn` takes as the shallower round the one whose side end comes first along the mitre ellipse from the shared crossing.
+  - The two rounds meet in the mitre from the crossing to that end (the adjust vertex).
+  - The deeper round's side rail runs on to the shallower round's side face. `rail_meets` finds that point in closed form for a plane or a cylinder; `trim_rail_at` holds the rebuild shared with `trim_rail`.
+  - The deeper round is cut by that side face, from the adjust vertex to the rail's new end L. On a plane the cut is the exact ellipse, certified as the mitre is (1080). On a cylinder it is the pin's surface-surface march (`rib_march::between`), marked `Basis::Sampled { owed: Owed::SideFaceTurn }` (851). The new Owed kind names the pin source `blend::fillet_geom::calc_fillet_int_side_face`, and its wire tag is 10, since 9 is taken by BO40b's TracedSpan.
+- The new end `FaceEnd::SideCut` carries the mitre and the cut. `Insert::all` chains the two on the deeper face, and the side face takes the cut in its gap as a `FaceEnd::Cut` does, splitting the sharp edge at L.
+- The route: `corner::classify` admits the turn as planar through `turn::side_face_turn`. That predicate requires two cylinder rounds off one plane support, side faces that are planes or cylinders, and rail ends beside the sharp edge that lie apart beyond four tolerances and the runs' bound. 1080 reaches the mitre through the BL60 flat pass. 851 now reaches it through the routed path, where it was `NotPlanar` before.
+
+**Results.**
+- 1080 r0-5-4-edges: `built truth`, from `setback NotPlanar`.
+- 851 top-front-and-upright: `built sampled owed=SideFaceTurn`, meeting the pin's mass, from `setback NotPlanar`.
+- In a full t_fillets run every other line is unchanged.
+- The count file was edited by hand on these two lines only. Main has two unrelated drifted lines that an unfiltered bless also rewrites, the same on main's binary, and they were left alone: 3779 all-spline-spans `owed` RibTrace to RibTangentEnd, and 851 arc-then-top-front's `Unfinished` dump.
+
+**Work counts** (instructions:u, filtered to the row, one pinned core, twice each; main is e9aab29f):
+- 851 top-front-and-upright: main 236.65M and 236.65M; branch 285.11M and 285.11M (+20%). Main refused the row; the branch builds it, and the added work is the march.
+- 1080 r0-5-4-edges: main 1059.4M and 1063.4M; branch 1094.8M and 1095.2M (+3%). Main refused the row; the branch builds it.
+
+**Decision (proposed ruling).** Port `FilletXSideFace` as the pin does it: the deeper round cut by the shallower round's side face, a plane cut exact and a curved cut Sampled.
+- For: two pin=built rows build, at truth and at the pin's mass, at about the pin's cost. The route is a narrow predicate, so no other row moves.
+- Against: a new `FaceEnd` kind. The pin's extension of the side surface (ten times the gap) is not ported: the side face here is an unbounded plane or cylinder, so the cut reaches it without one. A trimmed or NURBS side face is not taken.
+- Adversarial check: are the "deep" and "shallow" rounds chosen right? The along-mitre rule picks the round whose side end the mitre reaches first. The rule "whichever rail runs on past the other's side plane" fails 1080, where both do (`NotMirror`), so it was rejected.
+
+**Open.**
+- Certify `Owed::SideFaceTurn`: a Krawczyk box per marched station of the cylinder-cylinder cut and a span bound between them, as `RibTrace`.
+- Side faces other than a plane or a cylinder, and the turn for `turn::plane_mitre` / `net_mitre` (torus and net rounds), where the pin uses the same corner edge.
+- The other six BL64 rows, as BL64 lists them: the seam rows wait on BL63, then `Interacts` and `replace_faces`.
