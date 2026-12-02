@@ -16675,3 +16675,59 @@ Tests in `scx-boolean` `tests/nary.rs`: `two_groups_of_overlapping_bores_are_uni
 - `query::curve_surface_gap::NetSurface::net_jump` -> `scx-surface gap::nurbs` piece-by-piece bound (already like it; the case refused at thicken's spline rim)
 
 **Open.** #22972's mesher half, to measure once the tessellation corpus has a pin side.
+
+## PM1-3c-c as built (12-02)
+
+The PM1-3c-c table's fixes were each read in the pin and run in scx as truth tests against closed forms. #23040 is ported. #23070 stays Open behind the blend refusal #23017 already names. #23232 stays deferred.
+
+- #23040: ported (`scx-offset` `tests/draft_rounded_rim.rs`). The pin's draft now lets the blends on a drafted face follow it (`OffsetFacesExecutive::move_onto`: the followed blends marked, taken off, the faces moved onto their new surfaces, the blends made again). scx does this the same way, in `scx-offset` `draft::draft_faces`, which wraps `scx_local::draft_faces`. The blends beside the drafted faces are found as an offset finds them (`blends::found`, under the new `Moves::Turned`: no asked face is carried and every blend is made again). They are taken off and the faces drafted, and each blend is made again on its supports' new edge at its recorded size and section (`blends::follow`, now shared with `with_blends`). The code lives in `scx-offset` because `scx-local` cannot depend on `scx-blend`. With no blend beside a drafted face, the result is `scx_local::draft_faces` alone, to the bit (`a_plain_side_still_drafts_as_before`). The tests are the pin's: a cylinder R 20 x 60 whose top rim is rounded 2, its side drafted 3 degrees in and out, and a cone R 20 to 10 drafted 3 degrees further. Each is held to its closed form (the pin's three constants, matched to 1e-9 by `the_truth_matches_the_pins_constants`), is a solid of four faces, and encodes to the same bytes on a second run. Before the port, `scx_local::draft_faces` left the round rolled on the old surface. That gave a wrong solid in two cases (65358.13 against 64086.64 drafted in, 37034.11 against 36435.61 for the cone) and refused the third (`GapDoesNotClose` drafted out). The pin's new `FaceMoveSurfacesUnmatched` has no counterpart, because scx's draft takes one angle for all its faces. Nor does its rim-attribute copy (`contract_complete_cone`), because scx carries lineage through `Changes`.
+- #23070: Open (`scx-offset` `tests/shell_smooth_vertex.rs`, ignored, against the pin case's 903166.6532 for the part and 39362.0305 and 35 faces for the shell). The part itself does not build. Its top loop's R10 round refuses at `Finish(Geometry(UseEndOffVertex))` at a top corner, as #23017's 2 mm loop does (`PM1-3ac as built`), so the shell is never reached. The pin's fix ends a tangent offset edge at the vertex's image `V + d n(V)` at a smooth vertex where every face moves by one distance, instead of at a grazing crossing found only to the square root of its residual. In scx, the corresponding rule is `scx-local` `replace`'s vertex placement (`Work::vertex`, which takes a tangent touch only where no crossing places the vertex). However, scx's shell makes the rounds again rather than meeting their offsets (`blends.rs`), and the R10 corner rounds stand on the R36 rounds, a chain the offset refuses. Whether the port is needed is to be decided once the part builds.
+- #23232: deferred, as PM1-3c says. scx's reach (`reach.rs`) reads convex bodies of planes only.
+
+**Fix map.** `140a077fd2 offset_executive::p2 move_onto/follow, offset_faces -> scx-offset draft::draft_faces, blends::turned_with_blends/follow (ported)`; `3c0124fe55 offset_geometry_creation::smooth_vertex -> scx-local replace Work::vertex (Open, behind #23017's blend refusal)`; `69b6044ed7 -> scx-offset reach (deferred)`.
+
+No Sampled math was added, and no new record kind.
+
+**Work counts.** Instructions (user mode, one P-core, the least of three runs) for release test binaries on main and on the branch:
+
+| case | main | branch |
+|---|---|---|
+| `offset_blends` g2 round, one support moved | 3,479,112,561 | 3,479,141,106 |
+| `offset_blends` conic round keeps its rho | 1,044,206,115 | 1,044,202,086 |
+| `offset_blends` g2 round, end face moves | 1,819,128,016 | 1,819,139,841 |
+| `offset_blends` circular round, one support | 19,603,946 | 19,597,600 |
+| `offset_blends` circular round, both supports | 62,608,631 | 62,607,246 |
+| `offset_blends` typed refusals | 142,619,834 | 142,620,490 |
+| rounded cylinder drafted in (draft alone) | about 3.5M, a wrong solid | about 76M, the truth |
+| rounded cylinder drafted out (draft alone) | refused | about 77M, the truth |
+| rounded cone drafted (draft alone) | about 3.2M, a wrong solid | about 78M, the truth |
+
+The offset with blends is unchanged (within 0.001%). The draft alone is its run less the 5.1M of building the rounded body. The added work for a draft is the round taken off and made again, and is paid only where a blend borders a drafted face. A draft with no blend beside it runs `scx_local::draft_faces` alone.
+## PM1-2d as built (12-02)
+
+**What.** Two parts: the `scx-local` delete bug found in PM1-2b, and PM1-3a's deferred -d fixes (STEP, revolve, drawings; 80 `PM1-3a as built`). Each fix was read in the pin and run in scx as a truth test first.
+
+- Delete's gap chain (#23071): `scx-local` `delete` chained each gap's rails about the face's own normal and ignored which side holds the material. scx faces are two-sided, so on a Boolean result a face can carry its material behind it, and a plain pocket round was refused as `Pinched`. The pin chains coedges about the outward normal. `delete::bounds` now reads each bound's use from the side out of the material (`out_reversed`, `bound_use`, `Bound::sense`) and `apply` reverses the runs of flipped faces. `deleting_a_pocket_round_inside_the_plate_extends_its_walls` now builds and is held to its closed form. `deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side` gets past the chain and is still Open: the grown walls' patch crosses the plate's side round (`PatchIntersectsFace`), which the pin heals by `heal_by_wedge`, not ported. The same fix makes the hub keyway build: `a_hub_keyway_deleted_is_refused_by_name` (main refused it `Unsupported`) is now `a_hub_keyway_deleted_gives_the_hub`, held to 4000 - 160 pi. PM1-3ac's pole skip in `bounds` filters edges only, before the senses are read, so the two agree; the dome and cone tests in `scx-offset` pass.
+- #18538 (a revolved profile whose circle comes in arcs): ported as `scx-planar` `join_circle_arcs`, which joins runs of arcs with one centre and sense whose ends meet exactly, into a whole circle when the loop closes or one arc otherwise. The pin's `join_profile_arcs` is an opt-in step before revolve, and so is this; `scx-make` revolve keeps one wall per segment. `a_circle_in_two_arcs_revolves_into_the_circles_one_wall` checks one face against the whole circle's, and the torus's volume and area to 1e-9.
+- #23109 (a rim's seam just off its fold): already right. `scx-hlr` `spans` merges cuts within the zone; `a_rim_whose_seam_is_just_off_its_fold_has_no_sub_nanometre_span`.
+- #22997 (a ring torus with no bounds read from STEP): Open. `scx-step` `seam_face` gives an unbounded torus no seams, so the body refuses `face_without_loop`. `a_ring_torus_with_no_bounds_is_its_closed_form` and `an_unbounded_inward_ring_torus_is_a_void` are ignored with that reason; the R == r refusal stays (`only_a_ring_torus_with_no_bounds_is_read_whole`).
+- #23038 (a coil wire bounded by two closed edges, no seam): Open. `a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire` (the pin generator's spline built in the test, against the wire's volume) is ignored: the closed spline surface's trims wait for the pcurve fit (`step_waits_pcurve_fit`). `band` already takes two winding loops.
+
+**Fix map.** `pin coedge orientation about the outward normal -> scx-local delete::bounds/apply (ported)`; `join_profile_arcs -> scx-planar join_circle_arcs (ported, opt-in)`; `#23109 -> scx-hlr spans (already right)`; `#22997 -> scx-step seam_face (Open)`; `#23038 -> scx-step pcurve fit (Open)`; `heal_by_wedge -> scx-local delete (Open)`.
+
+No Sampled math was added, and no new record kind.
+
+**Work counts.** Uncommitted side-channel counters over the full nextest of `scx-local` and `scx-offset`, on main and on the branch:
+
+| counter | main | branch |
+|---|---|---|
+| `delete::bounds` calls | 143 | 146 |
+| material-side lookups (`out_reversed`) | 0 | 677 |
+| faces found flipped | 0 | 34 |
+| tests passed | 452 (11 skipped) | 453 (10 skipped) |
+
+The three added `bounds` calls are the cases main refused early (the pocket inside the plate, the pocket corner, the keyway). Each lookup reads two shell sides of one face, constant work per bound; no case got slower.
+
+**Checks.** fmt, clippy `-D warnings` (`--all-targets`), nextest and `xtask lint` over `scx-local`, `scx-offset`, `scx-planar`, `scx-hlr`, `scx-make` and `scx-step`. The full `scx-difftest` was not run on this branch.
+
+**Open.** #23071's pocket corner (`heal_by_wedge`); #22997 (seams for an unbounded torus); #23038 (the closed spline's pcurve fit); callers that revolve arc profiles (the features layer) must call `join_circle_arcs` themselves.

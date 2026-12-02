@@ -16,7 +16,9 @@ use scx_num::fmath;
 use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::{EndRef, JoinError, PieceEnd, Region, Segment, Sense, join, simplify};
+use scx_planar::{
+    EndRef, JoinError, PieceEnd, Region, Segment, Sense, join, join_circle_arcs, simplify,
+};
 
 fn res(mm: f64) -> Resolution {
     Resolution::new(Length::from_mm(mm)).unwrap()
@@ -420,4 +422,56 @@ fn a_closed_loop_simplifies_alike_from_every_start() {
             assert!(dist_to_all(p(x, y), &reference.segments) <= tol + 1e-12);
         }
     }
+}
+
+/// #18538: a circle drawn as two half arcs is its whole circle; drawn whole it is kept as
+/// it is; and a region of the joined loop is the circle's.
+#[test]
+fn a_circle_in_two_arcs_joins_into_its_whole_circle() {
+    let c = p(20.0, 0.0);
+    let halves = [
+        Segment::arc(c, p(25.0, 0.0), p(15.0, 0.0), Sense::Forward),
+        Segment::arc(c, p(15.0, 0.0), p(25.0, 0.0), Sense::Forward),
+    ];
+    assert_eq!(
+        join_circle_arcs(&halves, true),
+        vec![Segment::circle(c, 5.0, Sense::Forward)]
+    );
+    let whole = [Segment::circle(c, 5.0, Sense::Reversed)];
+    assert_eq!(join_circle_arcs(&whole, true), whole.to_vec());
+    // Open, the two halves stay two: an arc whose ends meet is not one segment.
+    assert_eq!(join_circle_arcs(&halves, false), halves.to_vec());
+}
+
+/// A quarter disc whose arc is drawn in two pieces, its loop started inside the arc or not,
+/// is the quarter disc with one arc; arcs of another circle, another sense, or that do not
+/// meet end to end are kept apart, and so are lines.
+#[test]
+fn arcs_of_one_circle_end_to_end_join_and_nothing_else_does() {
+    let (o, h) = (p(0.0, 0.0), 10.0 * fmath::sin(core::f64::consts::FRAC_PI_4));
+    let mid = p(h, h);
+    let a1 = Segment::arc(o, p(10.0, 0.0), mid, Sense::Forward);
+    let a2 = Segment::arc(o, mid, p(0.0, 10.0), Sense::Forward);
+    let (l1, l2) = (line((0.0, 10.0), (0.0, 0.0)), line((0.0, 0.0), (10.0, 0.0)));
+    let joined = Segment::arc(o, p(10.0, 0.0), p(0.0, 10.0), Sense::Forward);
+    assert_eq!(
+        join_circle_arcs(&[l2, a1, a2, l1], true),
+        vec![l2, joined, l1]
+    );
+    // Started between the two arcs: the run crosses the loop's start.
+    let got = join_circle_arcs(&[a2, l1, l2, a1], true);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(got.contains(&joined), "{got:?}");
+    let area = |segs: Vec<Segment>| Region::new(segs, vec![], res(1e-6)).unwrap().area();
+    let quarter = core::f64::consts::PI * 25.0;
+    assert!((area(got) - quarter).abs() < 1e-9 * quarter);
+    // Another sense, another centre, or a gap: kept as given.
+    let back = Segment::arc(o, mid, p(0.0, 10.0), Sense::Reversed);
+    assert_eq!(join_circle_arcs(&[a1, back], false), vec![a1, back]);
+    let off = Segment::arc(p(0.0, 1e-12), mid, p(0.0, 10.0), Sense::Forward);
+    assert_eq!(join_circle_arcs(&[a1, off], false), vec![a1, off]);
+    let gap = Segment::arc(o, p(h, h + 1e-12), p(0.0, 10.0), Sense::Forward);
+    assert_eq!(join_circle_arcs(&[a1, gap], false), vec![a1, gap]);
+    assert_eq!(join_circle_arcs(&[a1, a2], false), vec![joined]);
+    assert_eq!(join_circle_arcs(&[l1, l2], false), vec![l1, l2]);
 }
