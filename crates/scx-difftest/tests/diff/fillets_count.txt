@@ -283,7 +283,7 @@ report-chamfer-slanted-side-front-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-front-upright-corner#17 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#17 setback - pin=built Crowded
-report-chamfer-wider-than-a-round-the-edge-ends-on#5 failed - pin=built spins past the budget: a chamfer wider than the round its edge ends on
+report-chamfer-wider-than-a-round-the-edge-ends-on#5 unsupported - pin=built BL16: blend_unrolled NotPlane
 report-drafted-peg-front-and-concave-rounds-together-r2#3 setback - pin=built Crowded
 report-drafted-peg-front-round-r2#3 setback - pin=built Crowded
 report-fillet-bar-top-edge-running-tangent-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
@@ -310,7 +310,7 @@ report-peg-step-front-and-concave-rounds-together-r2#3 unsupported - pin=built b
 report-peg-step-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
 report-round-inside-corner-ending-on-coves#13 setback - pin=built Crowded
-report-round-wider-than-a-round-the-edge-ends-on#5 failed - pin=built spins past the budget: a round wider than the round its edge ends on
+report-round-wider-than-a-round-the-edge-ends-on#5 unsupported - pin=built BL16: blend_unrolled NotPlane
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 built - pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#25 unsupported - pin=built BL16: blend_unrolled NotLine
 s3267-round-notched-top-loop-auto-turn#2 built truth pin=built -

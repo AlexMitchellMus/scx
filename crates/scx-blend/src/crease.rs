@@ -349,6 +349,12 @@ pub(crate) fn crease(
                     Ok(c) => break c,
                     Err(RollWhy::NotPlane { face }) if !flats.tried(face) => {
                         flats.plane(body, face, r.chain, budget, cx)?;
+                        // a face that is not a NURBS surface (a cylinder, a cone) is never
+                        // read, so it never counts as tried: asking again would loop for
+                        // good. Its refusal stands.
+                        if !flats.tried(face) {
+                            return Err(refuse(RollWhy::NotPlane { face }));
+                        }
                     }
                     Err(why) => return Err(refuse(why)),
                 }
