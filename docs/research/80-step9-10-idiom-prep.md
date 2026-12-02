@@ -14908,76 +14908,6 @@ built" and "87 QK3 as found". In short:
   sag against a piece-wide surface bound at a coincidence-sized bar, and kept whole after the
   cubic upgrade. Two certified fixes are proposed (87 "QK3 as found"), not built.
 
-## BO40 as built (12-01)
-
-Target: the 15 pin=built booleans rows refused `ssi_pair` (9), `non_manifold` (3), `no_exact_pcurve`,
-`imprint_trace` and `classify_seeds` (1 each), parity first. Outcome: no row moved on main. The
-largest group's port works but is parked on branch `bo40-wip` (commit 74057f96), because three
-rows it unlocks then build worse further down. This branch carries only this record.
-
-**Diagnosis.** Seven of the nine `ssi_pair` rows are `Uncertified`. All seven come from
-`Found::traced` in faceface.rs, which refuses a branch whose certificate is looser than
-`Resolution::approx` (5e-6). None comes from the march's own certify step. The other two are
-`Unresolved` (size about 6.7e-6): 1615#6 (NURBS/NURBS) and 3897#6 (cylinder/torus). The three
-`non_manifold` rows (1649#6 f1, 20421#8 f5, 3088#6 f1) are refused at a face. Five sites can
-raise that (cells.rs `unsure`, build.rs `lost`, classify.rs, pinch.rs, bodyq), and which one
-fires was not pinned down. The last three are 21687#7 (pcurve, op 1 f11, a fitted pcurve
-needed), 20390#11 (Defect Seeds, op 1 f49) and pocket-grazing-a-slanted-face#9 (Defect Trace, op 1
-f10).
-
-**Port (parked).** The pin method is `intersect::surface_tracer::compute_span_deviation_base`.
-It checks five interior points a knot span against the approximation tolerance.
-`faceface::sampled_deviation` ports it. At each point it takes the curve point and both pcurve
-points on their surfaces, then solves the intersection point to first order: the two tangent
-planes, plus the plane across `n_a x n_b` through the curve point. This is the pin's local
-Newton solve, one step. The deviation at a point is the largest of the curve point's distances
-to the solved point and to the two surface points. A branch where every point is within the bar
-is kept as `Basis::Sampled { owed: Owed::TracedSpan }` (wire `traced_span`), and the record
-rides `Section::sampled` onto the edge's accuracy. `reach` keeps the basis Sampled when it
-widens. A branch that fails, has a pcurve off the curve's parameter, or has parallel normals is
-still refused `Uncertified`. Sources: the pin, and Patrikalakis-Maekawa ch. 5 (the
-tangent-plane local solve).
-
-**Measured on the seven rows.** Every branch passes, with deviations of 5e-8 to 1.5e-6
-against 5e-6. The certificates are loose only by the march's enclosure. The rows then land as
-follows:
-
-| Row | Branch | With the port |
-|---|---|---|
-| ladder 011#6 | 10 spans | `unsupported nurbs` (the next refusal; BO23j's bucket) |
-| fillets three-edges#6 | 2804 spans | `unsupported nurbs` |
-| fillets g2-corner#6 | | the next pair, `Unresolved` 5.0e-5 |
-| sweeps 2891#6 | | still `Uncertified` on f1/f2: the pcurve domains are not the curve's, so the test does not apply |
-| crashes 2992#111 | 8k-66k spans | built, V 3537487.98 against the pin's 3538232.81 (2e-4): `differs` |
-| sweeps 4683#6 | 33k spans | built, V matches the pin to 1.5e-11, but scx-mass's area step control gives up on f2: `differs` |
-| tessellation 1753#6 | 9k-26k spans | `failed imprint_loops` (the pcurve writer refuses a traced loop on op 0 f0) |
-
-These three failures are the ones BO23f recorded when it accepted loose branches outright, so
-they are not caused by the test. They are caused by the branches themselves.
-
-**Decision (For/Against).**
-
-For landing the port now:
-- It is the pin's method.
-- Two rows move to the `nurbs` bucket.
-- One row moves to its next pair.
-
-Against:
-- 2992 and 4683 become `differs`, which fails the run, and 1753 becomes `failed`. The bar is
-  that no row gets worse than main.
-- No principled gate separates the three. A span-count cap would split them (bad at 8k spans
-  and up, good at 3.7k and under), but that number would be fitted to the corpus.
-
-Ruling: parked. The common factor in the three bad rows is the trace's span count (8k to 66k
-knots), which is far from the pin's cost too.
-
-**Open.**
-- Emit compact branches: refit the march's points to few spans within the zone.
-- Then land `bo40-wip` as is, and re-probe 2992, 4683 and 1753.
-- Name the `non_manifold` site for the three rows.
-- The two `Unresolved` rows.
-
-No test was added or removed. There is no code on this branch, so no work counts.
 
 ## QK10 as built (12-01)
 
@@ -15454,102 +15384,6 @@ listed above. None removed.
 
 **Proposed 04 row.** QK13: the pin is out of `t_btree`, `t_gsolve::sol_object_for_parameter` (truth only), `t_gsolve`'s goal tests, `t_local`, `t_taper`, `t_sheet`, `t_mass`, `t_bodies`, `t_seam`, `t_ssi`, `t_p21` and `t_slice7` (read QK10-style records; ten new recorders, ten new `*_pin.txt` files), `pin_record::tree` (scx-only, the pin's writer is the oracle in `scx-pin-record`) and the three pin-only unit checks (`pin_geom_truths`, `pin_quadric`, `pin_project`, moved to `scx-pin-record/tests`). Tests changed: those suites read records or truth; tests moved: the three unit-check files (12 tests); removed on purpose: `pin_defects::object_for_parameter` (now the truth test) and the pin comparison in `t_btree` and `t_bodies`'s corner check (now truths). Open: `pin_extent`, three `pin_defects` calls and `t_ssi`'s `s` wait for QK11 and QK12; then the solidcore dependencies go.
 
-## BO40a as built (12-01)
-
-Target: land `bo40-wip`'s refit of loose traced branches (cubic spans, then the pin's sampled
-span test) by clearing its three blockers, at no added work beyond the rows it builds.
-Outcome: the blockers are cleared and the full difftest passes, but the work bar is not met.
-The branch is pushed for review and should not be merged as it stands.
-
-**Blocker 1, ops_cases `a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut`.** The roll's
-sweep crosses the ball's seam 1e-4 from a pole. Section pieces 38 and 39 then have no given
-sphere pcurve, because the trace's pcurve jumps at the seam. The writer's chart fit refuses
-with `WideBand`, a band half a period wide or more. `FitCause::kind` classed that as
-`Refused`, which boolean `loops_error` turns into `Defect(Loops)`.
-
-- Fix: `WideBand` is now `Unsupported`, alongside `ProceduralFace` and `Missed`. This matches
-  scx-surface's `PcurveFitError::WideBand`: the limit is the fitter's, not a fault in the
-  caller's topology. It surfaces as `BooleanUnsupported::Pcurve` (`no_exact_pcurve`).
-- Full 120-case sweep: no defects and no wrong bodies.
-  - At +1e-4, turns 0 and 1e-8 now build valid bodies (8 cases). The other turns refuse
-    `loop_sense`.
-  - At -1e-4, turns 1e-3 to 0.03 refuse `no_exact_pcurve`. The rest stay `ssi_pair`.
-  - `roll_refusal` and the sample (two cases added) read these outcomes.
-- The same class change turns scx-offset `ec1_probe`'s 1e-3 bore crossing from
-  `Defect(Loops)` into `Unsupported(Pcurve)`. The test now expects that.
-
-**Blocker 2, algebra `associativity_of_intersection::part_0` (3e-9 against 1e-9).** Ruling:
-each body is asserted at its own stated accuracy. A body with no Sampled record
-(`op::sampled_warnings` is empty) stays at the shared 1e-9. A Sampled body gains
-`sampled_allowance`, with no hand-set constant:
-
-- Each Sampled edge's recorded bound `a` (on the edge or on a use) lets each adjacent face's
-  trim sit up to `a` off the edge. That is a strip of area `a·L` per face, `L` being the
-  edge's polyline length over 256 samples.
-- The volume flux error of a face is at most a third of its strip area times the body's
-  box diagonal.
-- So the allowance is `2/3·Σ a·L·D` on volume and `2·Σ a·L` on area. All
-  `associativity_of_intersection` parts pass.
-- BO23k's two `tracegap` bodies (boxC/cone/torus area 2.6e-9; sphere/cone/torus volume 3e-9)
-  are not covered. Their Sampled record is `NurbsEdgeFoot`, a topology claim that carries no
-  distance, and their 6e-8 edge is certified. They stay KNOWN.
-
-**Blocker 3, nurbs `nurbs_faces_reach_their_stage`.** Kept wip's `now` update; it passes.
-
-**Merge.** main 1d4ff84e (BO23k, QK13) is merged. `Owed::TracedSpan` was wire tag 8,
-after `NurbsEdgeFoot` at 7 (BO40b renumbered it to 9, after BL61b's `MitreNet` at 8).
-For `booleans_count.txt` main's side was taken. The full difftest then passes (566/566) with two rows moved:
-
-- 4683#6 `ssi_pair` to `built sampled owed=TracedSpan`;
-- fillets three-edges#6 `ssi_pair` to `unsupported nurbs`.
-
-011#6 stays `ssi_pair` after BO23k, as on main.
-
-**Work (instructions:u, pinned core).** Main 1d4ff84e against the branch:
-
-| | main | branch | branch with blossom fix |
-|---|---|---|---|
-| t_booleans total | 7.112e12 | 12.090e12 | 10.006e12 |
-| 4683#6 (newly built) | 1.007e9 | 53.34e9 | |
-| 011#6 | 16.44e9 | 19.79e9 | |
-| three-edges#6 | 2.956e9 | 40.93e9 | |
-
-- Each row is the same to 7 digits over two runs.
-- The three rows explain about 0.09e12 of the 5e12 added. The rest is spread over the corpus:
-  the refit runs on every loose branch, including those in rows whose outcome does not move.
-- Profiled, the extra cost is `scx_nurbs::deviation::Net::blossom` and allocator traffic.
-- Blossom fix: de Boor's recurrence is now done in place in one buffer, with the same
-  products in the same order. scx-nurbs's 163 tests pass. It brings the total to 10.006e12.
-  That is still +2.9e12 (41%) over main, so the bar fails.
-
-**Decision.**
-
-For pushing now:
-- The blockers' fixes and the stated-accuracy law are done and tested.
-- The full difftest passes.
-
-Against merging:
-- The branch costs 41% more on `t_booleans` than main, and almost all of that is in rows
-  that do not move.
-
-Ruling: pushed for review only, not for merge.
-
-**Open.**
-- Find which rows pay for the refit (a per-row count of `fit_within` calls) and gate the
-  refit to branches the span test can pass, or cap its budget share. This links to the
-  2992#111 and 1753#6 budget-share question, which was not reached.
-- Take the remaining allocations out of the deviation path: `piece`/`point_at` argument
-  vectors and the `Vec<Vec<f64>>` rows.
-- Find a certified path for the 1e-4 pole cases: carry the march's pcurve across the seam,
-  or split near the pole.
-- `non_manifold`, as BO40 left it.
-
-**Tests changed.**
-- ops_cases: `roll_refusal` outcomes and two sample cases.
-- algebra: `judge` adds `sampled_allowance`.
-- ec1_probe: the 1e-3 refusal kind.
-- nurbs: wip's `now` update.
-- No test was removed.
 ## SE1j as built (12-01)
 
 Parity port (04 §1, 12-01 "Parity first"): a rail that must run on across its NURBS support's
@@ -15688,6 +15522,134 @@ full scx-difftest once (t_fillets in it, count file unchanged); xtask lint; samp
   from 80 BL61 as built): 851 ×3, BL16's leave at a grazing crossing (`NoCrossing` at the
   knife vertex); 851 `top-front-and-upright`, the pin's `FilletXSideFace` mitre (rails
   0.174 mm apart); 1080 ×4, BL16 `Interacts` plus the runout `NoCrossing` (BL35).
+
+
+## PM1-1 as built (12-02)
+
+**What.** The comparison pin moves from solidcore 03e16c9ee7 to 0cd414fdb7 (the same day's last merge; `solidcore/` tree 4a137a2ecb, public mirror commit a99ddcaba7). The path dependencies of `scx-pin-record` and `scx-bench` (their own workspaces since 80 QK14), their build scripts' `PIN`/`PIN_TREE`, the difftest's `PIN` (`SCX_PIN_COMMIT`, the records' header) and the CI pin script now name a read-only worktree `<parent>/sc-wt/scx-pin-0cd414fdb7`. The case input files the tests read at run time (kernel cases, `solidcore-ops` test data) stay where main reads them: QK17 copies them into scx behind one path constant with a re-sync step, so this batch does not move them; the records and the difftest both read the same inputs, so the records are the new pin's code on those inputs, and the corpus rows the new pin adds (ten fillets cases, two p21 files) arrive with the first re-sync. Every record was re-recorded (`cargo run --manifest-path crates/scx-pin-record/Cargo.toml --example record -- --all`); no record was edited by hand. The count files' `pin=` column follows the records; the one row whose pin category moved was set to the recorded category (no full run was blessed in this batch, see Checks).
+
+**Decision (proposed ruling): the comparison pin moves, the provenance pin does not.** `xtask`'s `PIN`/`PIN_TREE` stay at 03e16c9ee7: they are the commit the moved files' headers cite as their source, and the files were derived from that commit. For: a header must name the source it was moved from, and moving it would claim a derivation that never happened. Against: two pins to keep apart. Adversarial check: the comparison pin is checked by the build scripts at every difftest build, the provenance pin only by `xtask lint` over headers; the two never meet in one check.
+
+**Decision: one worktree per pin, named by its short commit.** For: a moved pin never changes the checkout another branch still builds against (branches not yet merged keep `sc-wt/scx-pin` at 03e16c9ee7), and the name states the commit. Against: every move edits the same path lines (eleven after QK14, in two manifests, two build scripts and the CI pin script). Adversarial check: a symlink with a fixed name would hide which commit a branch expects; the build script's tree check catches a wrong checkout either way.
+
+**What the pin's answers did (records, 03e16c9ee7 -> 0cd414fdb7).**
+Six answers moved, all from the pin's code (the case inputs are unchanged):
+- fillets `12342-round-wall-and-ledge-edges-r5-refused#0`: refused (`a blend past its faces`) -> built (#22535 below). The count row's `pin=` moves to `built`; scx still refuses it (`unsupported`, BL16), a parity gap.
+- fillets `15437-fillet-round-ends-at-crease-beside-drafted-side#13`: volume moves 11 ulps (a blend change in this range); within the comparison tolerance, no scx change.
+- booleans `3455-join-of-64-separate-pegs#192`, sweeps `1093` and `1856`: mass and area move in the last 1-4 ulps. #22471 changes the order in which the pin unions many bodies, so the floating-point sums run in another order. Neither answer is more correct; no scx change.
+- slice7 `prism-two-regions`: area moves 1 ulp (same cause class: summation order). No scx change.
+Every other record changed its header only. No pin answer got worse against truth, so no pin defect is recorded.
+
+**Upstream items in this range and what scx does (triage of the 33 (a)/(e) merges).**
+- #21906 (unclamped B-spline inner domain ends evaluate): already right in scx. `NurbsCurve::point` looks up the span over the closed domain `[U[p], U[m-p]]`; new truth test `scx-nurbs/tests/pin_move_truth.rs` (closed-form basis values, polynomial and rational, both sides).
+- #22595 (cubic with a near-zero discriminant drops crossings; circle/ellipse misses hits): already right in scx's solver. The research 71 rewrite brackets roots between critical points and reads no `zero_tol` branch; new truth tests `scx-algo/tests/pin_move_truth.rs` (a shifted double root and three nearby quartic roots, exact binary coefficients). scx has no conic-conic intersection, so the circle/ellipse half is n/a.
+- #22437 (split-arc trim gaps proved without bisecting; perf): n/a as a port. scx's gap (`scx-surface/src/gap.rs`, research 74) is its own branch and bound, not the pin's bisection. Whether the cylinder-along-box join is slow in scx is Open.
+- #22471 (a union of many bodies runs booleans only between bodies that may touch): changes the pin's union order, hence the last-ulp mass moves above. scx's `union_all` is Open for the same pruning (perf, with #23028 in a later batch).
+- #22535 (rounding a wall's corner and the ledge below past both faces builds; `trim_at_creases`): the pin now builds `12342-round-wall-and-ledge-edges-r5-refused#0`; scx refuses it (`blend_unrolled`, BL16). The row turns from `unsupported pin=refused` to `unsupported pin=built`: a parity gap, Open (port `trim_at_creases` as Sampled; too large for this batch).
+- The other (a) items (blend, offset, boolean, make, healing) moved no recorded answer: either scx's cases do not reach them or the pin's answer on those cases was unchanged.
+
+**Checks.** fmt (workspace, recorder, bench) clean; clippy `-D warnings` on scx-algo, scx-nurbs, the recorder and the bench clean; nextest scx-algo + scx-nurbs pass (the nurbs run: 402 passed); the recorder's nextest 15 passed; `xtask lint` clean; the full scx-difftest after the last merge of main: 572 passed, 1 skipped (the ignored `wide_fillets_corpus_transformed`). The count files were not re-blessed from a full run: the only moved category is the 12342 row above, set to the recorded `pin=built`, and the unfiltered t_fillets/t_booleans count checks pass with it.
+
+**QK14/QK17 coupling.** After QK14 only the recorder (`scx-pin-record`) and the bench link the pin, so the dependency and `PIN` moves sit in those two manifests, their build scripts and the difftest's `PIN`. The four difftest files that read case inputs at run time (`t_booleans`, `t_fillets`, `t_slice7`, `t_p21`) and the recorder's corpus tests keep main's paths: QK17 copies those inputs into scx behind one shared path constant with a re-sync step, and later batches run that re-sync before re-recording, so inputs and records come from one pin.
+
+**Open.** Port the pin's `trim_at_creases` for `12342-round-wall-and-ledge-edges-r5-refused#0` (Sampled, parity first). Measure the cylinder-along-box join (#22437) and the `union_all` pruning (#22471/#23028) in scx. Batches PM1-2 to PM1-7 (private triage).
+
+## BO40a as built (12-01)
+
+Target: land `bo40-wip`'s refit of loose traced branches (cubic spans, then the pin's sampled
+span test) by clearing its three blockers, at no added work beyond the rows it builds.
+Outcome: the blockers are cleared and the full difftest passes, but the work bar is not met.
+The branch is pushed for review and should not be merged as it stands.
+
+**Blocker 1, ops_cases `a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut`.** The roll's
+sweep crosses the ball's seam 1e-4 from a pole. Section pieces 38 and 39 then have no given
+sphere pcurve, because the trace's pcurve jumps at the seam. The writer's chart fit refuses
+with `WideBand`, a band half a period wide or more. `FitCause::kind` classed that as
+`Refused`, which boolean `loops_error` turns into `Defect(Loops)`.
+
+- Fix: `WideBand` is now `Unsupported`, alongside `ProceduralFace` and `Missed`. This matches
+  scx-surface's `PcurveFitError::WideBand`: the limit is the fitter's, not a fault in the
+  caller's topology. It surfaces as `BooleanUnsupported::Pcurve` (`no_exact_pcurve`).
+- Full 120-case sweep: no defects and no wrong bodies.
+  - At +1e-4, turns 0 and 1e-8 now build valid bodies (8 cases). The other turns refuse
+    `loop_sense`.
+  - At -1e-4, turns 1e-3 to 0.03 refuse `no_exact_pcurve`. The rest stay `ssi_pair`.
+  - `roll_refusal` and the sample (two cases added) read these outcomes.
+- The same class change turns scx-offset `ec1_probe`'s 1e-3 bore crossing from
+  `Defect(Loops)` into `Unsupported(Pcurve)`. The test now expects that.
+
+**Blocker 2, algebra `associativity_of_intersection::part_0` (3e-9 against 1e-9).** Ruling:
+each body is asserted at its own stated accuracy. A body with no Sampled record
+(`op::sampled_warnings` is empty) stays at the shared 1e-9. A Sampled body gains
+`sampled_allowance`, with no hand-set constant:
+
+- Each Sampled edge's recorded bound `a` (on the edge or on a use) lets each adjacent face's
+  trim sit up to `a` off the edge. That is a strip of area `a·L` per face, `L` being the
+  edge's polyline length over 256 samples.
+- The volume flux error of a face is at most a third of its strip area times the body's
+  box diagonal.
+- So the allowance is `2/3·Σ a·L·D` on volume and `2·Σ a·L` on area. All
+  `associativity_of_intersection` parts pass.
+- BO23k's two `tracegap` bodies (boxC/cone/torus area 2.6e-9; sphere/cone/torus volume 3e-9)
+  are not covered. Their Sampled record is `NurbsEdgeFoot`, a topology claim that carries no
+  distance, and their 6e-8 edge is certified. They stay KNOWN.
+
+**Blocker 3, nurbs `nurbs_faces_reach_their_stage`.** Kept wip's `now` update; it passes.
+
+**Merge.** main 1d4ff84e (BO23k, QK13) is merged. `Owed::TracedSpan` was wire tag 8,
+after `NurbsEdgeFoot` at 7 (BO40b renumbered it to 9, after BL61b's `MitreNet` at 8).
+For `booleans_count.txt` main's side was taken. The full difftest then passes (566/566) with two rows moved:
+
+- 4683#6 `ssi_pair` to `built sampled owed=TracedSpan`;
+- fillets three-edges#6 `ssi_pair` to `unsupported nurbs`.
+
+011#6 stays `ssi_pair` after BO23k, as on main.
+
+**Work (instructions:u, pinned core).** Main 1d4ff84e against the branch:
+
+| | main | branch | branch with blossom fix |
+|---|---|---|---|
+| t_booleans total | 7.112e12 | 12.090e12 | 10.006e12 |
+| 4683#6 (newly built) | 1.007e9 | 53.34e9 | |
+| 011#6 | 16.44e9 | 19.79e9 | |
+| three-edges#6 | 2.956e9 | 40.93e9 | |
+
+- Each row is the same to 7 digits over two runs.
+- The three rows explain about 0.09e12 of the 5e12 added. The rest is spread over the corpus:
+  the refit runs on every loose branch, including those in rows whose outcome does not move.
+- Profiled, the extra cost is `scx_nurbs::deviation::Net::blossom` and allocator traffic.
+- Blossom fix: de Boor's recurrence is now done in place in one buffer, with the same
+  products in the same order. scx-nurbs's 163 tests pass. It brings the total to 10.006e12.
+  That is still +2.9e12 (41%) over main, so the bar fails.
+
+**Decision.**
+
+For pushing now:
+- The blockers' fixes and the stated-accuracy law are done and tested.
+- The full difftest passes.
+
+Against merging:
+- The branch costs 41% more on `t_booleans` than main, and almost all of that is in rows
+  that do not move.
+
+Ruling: pushed for review only, not for merge.
+
+**Open.**
+- Find which rows pay for the refit (a per-row count of `fit_within` calls) and gate the
+  refit to branches the span test can pass, or cap its budget share. This links to the
+  2992#111 and 1753#6 budget-share question, which was not reached.
+- Take the remaining allocations out of the deviation path: `piece`/`point_at` argument
+  vectors and the `Vec<Vec<f64>>` rows.
+- Find a certified path for the 1e-4 pole cases: carry the march's pcurve across the seam,
+  or split near the pole.
+- `non_manifold`, as BO40 left it.
+
+**Tests changed.**
+- ops_cases: `roll_refusal` outcomes and two sample cases.
+- algebra: `judge` adds `sampled_allowance`.
+- ec1_probe: the 1e-3 refusal kind.
+- nurbs: wip's `now` update.
+- No test was removed.
 
 ## BO40b as built (12-02)
 
