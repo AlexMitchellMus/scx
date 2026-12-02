@@ -15125,3 +15125,94 @@ and the per-row counts are the measure.
 **Sources.** scx-blend `plan.rs` (`roll_on`, `unasked_run_on`), `error.rs`; spike only:
 `trace/roll_on.rs`, `insert.rs`, `scx_local::replace_faces`. The pin's 1207 refusal wording was
 read for the kind of refusal.
+
+## BO23k as built (12-01)
+
+BO23k ports BO23j's proposal for the first two sites: a point that stage 1-4 places on a
+curved NURBS edge through its foot within reach is built as the pin builds it, and the result
+says so. `Owed::NurbsEdgeFoot` is new (pin method `curve::Curve::drop_point`, the pin's
+point-on-curve drop that never refuses a foot). It is owed the certificate that the contact's
+topology (on the edge or crossing it) is what imprint builds.
+
+**What changed.**
+- `geom::edge_foot` returns an `EdgeFoot` (`t`, `point`, `distance`, `owed`). A foot within reach
+  on a curved NURBS edge carries `owed: Some(NurbsEdgeFoot)` instead of refusing.
+  `EdgeFoot::certified` refuses it as `Unsupported::Nurbs` at the edge, as before, for the
+  callers not ported yet (`contact::ve`, `faceface::spread_end`, `imprint_curves::merged`).
+- `faceface::place` (stage 4) and `contact::boundary_near` (stages 1-3, through
+  `Contact.sampled` and `Interference.feet`) gather the edges used this way into
+  `FaceFace::feet` (`(Side, EdgeId)`, ordered). In `place`, the set is collected under a `Mutex`
+  in the read-only `Index`, so no stage-4 signature changes (BO40 edits the same functions).
+- Imprint lists the draft pieces of those edges (`Imprint::sampled`).
+  `Imprint::record_sampled`, run just before the draft is finished (in `build` and in
+  `imprint_op`'s `finish_target`), records each as `Basis::Sampled { owed: NurbsEdgeFoot }`,
+  joined with any record it had, its accuracy kept. Marking last keeps the merge's
+  equal-accuracy test (build.rs) reading what it read before.
+- BO23h's error-path rule is kept: `FaceFace::after_feet` turns a stage 5-7 `Defect` into
+  `Unsupported::Nurbs` at the first foot edge (imprint and classify in `meet`, and all of
+  `build`). This returns BO23j's 5 absorption and 3 partition torus failures to their skips.
+
+**Corpus (t_booleans, unfiltered, against main's count file).** 25 rows move, none worse.
+- 20 to `built sampled owed=NurbsEdgeFoot`: 1195, 13462#9, 3968, 4011, 4431, 4701, 4825,
+  crashes/4542, 04/010, 06/018, the three plastic rows, shell/391, sweeps/2552, 396, 844,
+  threads/2038, 20691 and 5146.
+- 2 to `built truth+pin`: 3456 and threads/4191. No Sampled piece reaches their results.
+- 3 to the next refusal: 3604 and 5037 to `ssi_pair`, and 3011 to `no_exact_pcurve`.
+
+**The two distributivity splits.** These are the cases `boxC/cone/torus` and `sphere/cone/torus`,
+where `I(a, U(cone, torus))` is compared with `U(I(a, cone), I(a, torus))`. An uncommitted probe
+measured each operation:
+- Every vertex of the right side lies on its faces' surfaces to 7e-14, including those at the
+  Sampled pieces. The feet are not off.
+- The NURBS edges of the right side stand up to 6.2e-8 (box) and 7.4e-8 (sphere) off their faces,
+  against 6.4e-9 and 1.7e-12 on the left. The left side reads the cone-torus loop traced
+  closed in `U(cone, torus)`. The right side traces an open branch inside the union, its ends on
+  the NURBS edges where the box's planes or the sphere cut the torus; on main those were refused at the foot.
+- Both gaps are well within the half zone (5e-6) a fitted edge may stand off its faces, and no
+  edge carries a record. The mass integrates each face over its own trim, so a 7e-8 gap along
+  about 20 mm moves the measure by about 3e-9 relative, which is past the law's REL of 1e-9.
+
+So it is the branch's trace fit, not the foot. The two cases are listed in `KNOWN` under a new
+cause, `tracegap`, with the ignored test `known_tracegap` that runs them. No tolerance is
+changed. The third distributivity case BO23j saw (`torus/boxC/sphere`) passes.
+
+**Expectations changed (on purpose).**
+- `scx-boolean` `ops_cases::a_hole_crossing_equal_holes_a_hair_off_their_axes_cuts_a_drilled_cube`:
+  crossfire goes from `nurbs` to `ssi_pair`.
+- `scx-offset` `ec3_matrix::shell_of_a_lofted_neck_on_a_cylinder`: "neck on cylinder" is now
+  `TRUTH`, and "shell neck on cylinder" is a new `REFUSED Replace` cell.
+
+**Cost.** Measured as instructions:u under `perf stat`, main 76b2d0e5 against the branch, with the binaries
+pinned by `taskset`.
+- t_booleans on one core: 11.707e12 against 11.858e12, which is 1.013 times main. The extra
+  0.151e12 is the 25 moved rows, which now build or reach their next site: about 6e9 each.
+- The algebra laws absorption, partition and distributivity (with volume-relations) on 4 cores:
+  47.79e12 against 66.51e12, which is 1.39 times main and past 1.2. The cases are what moved.
+  - Asserted cases rose from 451 to 525. Absorption went from 162 to 195, distributivity from 102
+    to 131 and partition from 79 to 91.
+  - `nurbs` skips fell from 96 to 12.
+  - So 74 cases that main skipped at the foot are now built and judged. Every one involves the
+    torus, the pool's costliest piece.
+  - The extra 18.7e12 is about 0.25e12 per newly asserted case, against main's average of
+    0.106e12 per asserted case.
+  - No case that passed on main changes path. Every foot site refused before, so the work added
+    is the moved cases' own.
+  - Wall time on the lane: 524 s against 964 s.
+
+**For.** 20 rows build the pin's shape with a named debt and 2 reach truth. The certificate owed is
+one kind at one site (`imprint.rs`), in the ledger. Unported callers refuse exactly as before.
+
+**Against.**
+- A `Mutex` in the read-only stage-4 index is a side channel. A `place` result carrying the
+  foot would be cleaner, but it would change the functions BO40 is porting.
+- Two algebra cases go to `KNOWN` until the trace fits tighter.
+- A defect after any foot is refused at the first foot edge, which may not be the cause.
+
+**Open.**
+- The `ve`, `spread_end` and `merged` callers (the `ve` bucket's 7 rows stay refused).
+- The 4 tangent touches; 968-90deg and 4726.
+- `tracegap`: tighten the open-branch trace fit, or judge the law with the edges' gaps.
+- BO40 also adds an `Owed` variant at tag 6 (`TracedSpan`). Whichever merges second takes tag 7.
+
+Tests: `known_tracegap` added (ignored, with two KNOWN cases). Two expectations changed, as
+listed above. None removed.
