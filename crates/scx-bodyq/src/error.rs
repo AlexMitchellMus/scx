@@ -132,6 +132,21 @@ pub enum BodyqRefusal {
         /// The other.
         second: usize,
     },
+    /// An edge that does not bound the face asked about (PF14).
+    NotOnFace {
+        /// The edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+    },
+    /// A seam of the face: the face lies on both sides of the edge, so no one direction
+    /// leads into it (PF14).
+    Seam {
+        /// The edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+    },
 }
 
 /// What this method does not answer yet.
@@ -301,6 +316,8 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::OutOfRange) => "out_of_range",
             Self::Refused(BodyqRefusal::NotParallel { .. }) => "not_parallel",
             Self::Refused(BodyqRefusal::SharedCentre { .. }) => "shared_centre",
+            Self::Refused(BodyqRefusal::NotOnFace { .. }) => "not_on_face",
+            Self::Refused(BodyqRefusal::Seam { .. }) => "seam",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BodyqUnsupported::RayUndecided { .. }) => "ray_undecided",
@@ -425,6 +442,12 @@ impl fmt::Display for BodyqError {
                     f,
                     "items {first} and {second} share one centre across the axis"
                 )
+            }
+            Self::Refused(BodyqRefusal::NotOnFace { edge, face }) => {
+                write!(f, "{edge} does not bound {face}")
+            }
+            Self::Refused(BodyqRefusal::Seam { edge, face }) => {
+                write!(f, "{edge} is a seam of {face}: the face lies on both sides")
             }
             Self::Refused(BodyqRefusal::Singular { face }) => {
                 write!(
