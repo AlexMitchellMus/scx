@@ -79,11 +79,12 @@ use scx_planar::{PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, OnSurface};
-use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, extend, intersect_curve};
+use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod cap;
+mod reach;
 use crate::feet::Feet;
 use crate::loops::{BoxVerdict, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
 
@@ -970,27 +971,32 @@ impl Work<'_, '_> {
         })
     }
 
-    /// Continues the kept NURBS surface of `f` by its domain's width past each side (LO1), into
-    /// [`Work::wide`]; a new surface is never widened (research 80 `OF3n`). An extension
-    /// refused leaves the surface as it is: the sections are then cut over its own domain.
+    /// Continues the kept NURBS surface of `f` past its face's box by its local extension
+    /// margin (row `PT80c`, [`reach`]), into [`Work::wide`]; a new surface is never widened
+    /// (research 80 `OF3n`). An extension refused, a face with no neighbour, or one that
+    /// nothing moved beside (no margin, [`reach::LocalReach::margin`]) leaves the surface as
+    /// it is: the sections are then cut over its own domain.
     fn widen(&mut self, f: FaceId) -> Result<(), LocalError> {
         if self.no_wide {
             return Ok(());
         }
-        let s = self.surface_of(f)?;
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        let s = face.surface();
         if !matches!(s, Surface::Nurbs(_)) {
             return Ok(());
         }
-        let d = s.domain();
-        let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (d.u, d.v) else {
+        let Some(fb) = face.uv_box() else {
             return Ok(());
         };
-        let (w, h) = (u.length(), v.length());
-        let to = Extent2d::from_bounds(u.min() - w, v.min() - h, u.max() + w, v.max() + h);
-        if let Some(to) = to
-            && let Ok(x) = extend(s, to)
-        {
-            self.wide.insert(f, x.surface);
+        let Some(found) = self.local_reach(f)? else {
+            return Ok(());
+        };
+        let Some(margin) = found.margin(self.tol) else {
+            return Ok(());
+        };
+        let (x, to) = scx_surface::extend_by_margin(s, fb, margin);
+        if to != fb {
+            self.wide.insert(f, x);
         }
         Ok(())
     }
