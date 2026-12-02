@@ -215,7 +215,7 @@ included.
 | **The body** | `scx-brep` (ids, the finished `Brep`, the editable `Draft`) · `scx-record` (the body record format) · `scx-check` (the body contract, proved) · `scx-bodyq` (point and pick queries) · `scx-mass` (volume, area, moments) · `scx-tess` (watertight tessellation with a proved chord bound) · `scx-hlr` (hidden-line views) · `scx-fates` (what became of each entity) |
 | **Operations** | `scx-make` (primitives) · `scx-boolean` · `scx-blend` (fillet and chamfer) · `scx-offset` (offset, shell, thicken) · `scx-local` (move, replace and delete faces, draft) · `scx-deform` (bend, twist, unbend) · `scx-taper` · `scx-stitch` · `scx-repair` · `scx-mesh` (weld and distance proof) |
 | **Exchange** | `scx-p21` (STEP Part 21 and Part 42) · `scx-step` (STEP solids and sheets) · `scx-cadir` (neutral CAD model) · `scx-import-sc` (solidcore saved bodies) |
-| **Features** | `scx-features` · `scx-frames` (structural members) · `scx-weld` (weld beads) |
+| **Features** | `scx-features` · `scx-frames` (structural members) · `scx-weld-features` (weld beads) · `scx-fabrication` (dogbones, finger joints) |
 | **Tools** | `scx-difftest` (against the pin) · `scx-testkit` (exact references for tests) · `scx-bench` (benches and examples) · `xtask` (repository checks) |
 
 ## Build and test

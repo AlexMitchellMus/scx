@@ -1,6 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3).
 //!
+//! This crate is the weld domain's feature crate. It shares the scx-features frame where it fits,
+//! but a bead returns a new body as `Done` rather than editing the input.
+//!
 //! [`bead`] fills the inside corner along a straight edge between two planes with a bead body
 //! of its own: the section of the edge's point, the two toes at the legs along each face, and
 //! the crown between the toes (a line, or a circular arc of the asked sagitta), extruded along

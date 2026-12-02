@@ -15,8 +15,9 @@
 //! an open end only as far as the law stays above zero.
 //!
 //! One polynomial piece, so the law is smooth everywhere and a span's series never crosses
-//! a break. A law of several pieces (a B-spline with interior knots) needs the march to
-//! stop at each break and is not built (the 80 `BL17b` write-up, Open).
+//! a break. A law of several pieces (a B-spline with interior knots, `scx_blend::EdgeLaw`)
+//! is one [`Law`] per piece: the blend cuts its edge at the breaks and gives each piece's
+//! round its own (row `PT200`).
 //!
 //! A law names which round it asks for ([`LawRound`], research 80 "BL56 as built" and row
 //! `BL56b`). Where the law's value varies they are different bodies with the same rails:

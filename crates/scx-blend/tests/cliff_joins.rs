@@ -144,20 +144,20 @@ fn axis(body: &Brep) -> Vec<EdgeId> {
     found
 }
 
-fn ask(edges: Vec<EdgeId>, size: Size, section: Section) -> [BlendAsk; 1] {
+fn ask(edges: Vec<EdgeId>, size: &Size, section: Section) -> [BlendAsk; 1] {
     [BlendAsk {
         edges,
-        size,
+        size: *size,
         section,
     }]
 }
 
 fn chamfer(edges: Vec<EdgeId>, d: f64) -> [BlendAsk; 1] {
-    ask(edges, Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
+    ask(edges, &Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
 }
 
 fn round(edges: Vec<EdgeId>, r: f64) -> [BlendAsk; 1] {
-    ask(edges, Size::Radius(mm(r)), Section::Circle)
+    ask(edges, &Size::Radius(mm(r)), Section::Circle)
 }
 
 fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Blended, InsertError> {

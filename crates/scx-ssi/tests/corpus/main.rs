@@ -276,16 +276,19 @@ fn a_certificate_that_claims_too_much_is_bad() {
 
 #[test]
 fn a_refusal_is_scored_by_kind_and_is_no_failure() {
-    // A general pair: the NURBS sphere and a plane through it.
+    // A general pair: the NURBS patch `z = x^2 y` and the plane `z = 0`, which it touches
+    // along the line `x = 0`, crossed there by the line `y = 0`: a contact line through a
+    // node, which the field path refuses.
     let text = r#"{
-     "id": "inline_nurbs_sphere", "cov_tol": 0.001,
+     "id": "inline_nurbs_contact", "cov_tol": 0.001,
      "surfaces": [
       {"type":"plane","origin":[0,0,0],"xaxis":[1,0,0],"yaxis":[0,1,0],"u":[-2,2],"v":[-2,2]},
-      {"type":"nurbs","degree":[1,1],"knots_u":[0,0,1,1],"knots_v":[0,0,1,1],"nu":2,"nv":2,
-       "points":[[-1,-1,-1],[-1,1,1],[1,-1,1],[1,1,-1]],"weights":[1,1,1,1]}],
+      {"type":"nurbs","degree":[2,1],"knots_u":[0,0,0,1,1,1],"knots_v":[0,0,1,1],"nu":3,"nv":2,
+       "points":[[-1,-1,-1],[-1,1,1],[0,-1,1],[0,1,-1],[1,-1,-1],[1,1,1]],"weights":[1,1,1,1,1,1]}],
      "truth": [{"kind":"plane"},{"kind":"param"}],
-     "expected": {"branches":[{"closed":false,"kind":"crossing","points":[[-1,-1,0],[1,1,0]]}],
-      "isolated_points":[],"singular_points":[],"coincident_regions":[]}
+     "expected": {"branches":[{"closed":false,"kind":"crossing","points":[[0,-1,0],[0,1,0]]},
+       {"closed":false,"kind":"crossing","points":[[-1,0,0],[1,0,0]]}],
+      "isolated_points":[],"singular_points":[[0,0,0]],"coincident_regions":[]}
     }"#;
     let c = Case::from_text(text).unwrap();
     let row = run_case(&c);
