@@ -347,9 +347,10 @@ pub enum Undecided {
         /// Why.
         why: Why,
     },
-    /// A gap to a procedural surface other than a blend's (which is exactly its NURBS net
-    /// and takes the NURBS gaps), whose arm is not built
-    /// ([`GapError::Procedural`](scx_surface::GapError::Procedural)).
+    /// A curve's gap to the whole of a procedural surface other than a blend's (which is
+    /// exactly its NURBS net and takes the NURBS gaps), whose arm is not built
+    /// ([`GapError::Procedural`](scx_surface::GapError::Procedural)); a pcurve's gap reads
+    /// the net widened by its bound and is decided.
     Procedural {
         /// The edge.
         edge: EdgeId,
