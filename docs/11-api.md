@@ -269,7 +269,11 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-step`](api/scx-step.md) | 8 | STEP import and export of solids and sheets, on `scx_p21`. | 100 |
 | [`scx-blend`](api/scx-blend.md) | 9 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 200 |
 | [`scx-cadir`](api/scx-cadir.md) | 9 | The neutral CAD model, and (from CD2) its reader into bodies and (from CD3) its writer back (research 86 §6, CD0 study). | 53 |
-| [`scx-features`](api/scx-features.md) | 9 | Features: the common frame of every feature function (research 86 §3, task FE1). | 84 |
+| [`scx-gears`](api/scx-gears.md) | 9 | Gear features: toothed bodies and splines made from `scx-teeth` outlines (research 86 §3, tasks `FE4` and `FE6c`; research 89). | 45 |
+| [`scx-prismatic`](api/scx-prismatic.md) | 9 | Prismatic features: cuts and bosses made from extruded or revolved tools (research 86 §3, tasks FE1, FE2 and FE6; research 89). | 66 |
+| [`scx-paths`](api/scx-paths.md) | 10 | Path features: space paths, sweeps along points or a helix, lofts to a point and projection onto a face (research 88 PT41; research 89). | 72 |
+| [`scx-surfacing`](api/scx-surfacing.md) | 10 | Surfacing features: fair, fill and bridge (research 88 PT31, PT32 and PT37; research 89). | 47 |
+| [`scx-plastic`](api/scx-plastic.md) | 12 | Plastic-part features: emboss and raised lips (research 86 §3, task FE5; research 88 PT27 and PT38; research 89). | 33 |
 | [`scx-frames`](api/scx-frames.md) | 9 | Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); tube copes (FR3); gussets (FR4, `gusset`); section corners (FR5, `corners`). | 139 |
 | [`scx-local`](api/scx-local.md) | 9 | solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft. | 65 |
 | [`scx-mesh`](api/scx-mesh.md) | 9 | Triangle meshes (research 78 §3, task ME1). | 72 |
