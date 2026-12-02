@@ -154,7 +154,7 @@ macro_rules! run1 {
     }};
 }
 
-diff!(solve1d_clean, |share: usize| {
+diff!(solve1d_clean, recorded, |share: usize| {
     let mut out = Vec::new();
     for (i, c) in cfgs1(true).into_iter().enumerate() {
         if i % 13 == share {
@@ -164,7 +164,7 @@ diff!(solve1d_clean, |share: usize| {
     out
 });
 
-diff!(solve1d_fail, |share: usize| {
+diff!(solve1d_fail, recorded, |share: usize| {
     let mut out = Vec::new();
     for (i, c) in cfgs1(false).into_iter().enumerate() {
         if i % 13 != share {
@@ -184,7 +184,7 @@ diff!(solve1d_fail, |share: usize| {
     out
 });
 
-diff!(solve1d_queue, |size: usize| m::sv::queue(
+diff!(solve1d_queue, recorded, |size: usize| m::sv::queue(
     core::num::NonZeroUsize::new(size).unwrap_or(core::num::NonZeroUsize::MIN)
 ));
 
@@ -267,7 +267,7 @@ macro_rules! runn {
     }};
 }
 
-diff!(solve_nd_clean, |share: usize| {
+diff!(solve_nd_clean, recorded, |share: usize| {
     let mut out = Vec::new();
     for (i, c) in cfgsn(true).into_iter().enumerate() {
         if i % 13 == share {
@@ -277,7 +277,7 @@ diff!(solve_nd_clean, |share: usize| {
     out
 });
 
-diff!(solve_nd_fail, |share: usize| {
+diff!(solve_nd_fail, recorded, |share: usize| {
     let mut out = Vec::new();
     for (i, c) in cfgsn(false).into_iter().enumerate() {
         if i % 13 != share {
@@ -299,7 +299,7 @@ diff!(solve_nd_fail, |share: usize| {
 
 // The point interval at `(a, b)` is skipped where an end is not a plain finite value: it has
 // no scx extent (`plain_ends`).
-diff!(solve_nd_jacobian, |a: f64, b: f64| {
+diff!(solve_nd_jacobian, recorded, |a: f64, b: f64| {
     let mut rec = crate::solvers::RecN::new(0, usize::MAX, false, Class::SmErr);
     let mut out = Vec::new();
     let point = crate::facade::plain_ends(&[a, b]).then_some([[a, a], [b, b]]);
@@ -310,11 +310,28 @@ diff!(solve_nd_jacobian, |a: f64, b: f64| {
     (out, rec.log)
 });
 
-diff!(solve_nd_sizes, |n: usize| m::sv::solve_diag(n % 5));
+diff!(solve_nd_sizes, recorded, |n: usize| m::sv::solve_diag(
+    n % 5
+));
 
 // The default's interval is not compared: scx's default domain is the whole line, with
 // no interval to read (the pin's is the unused inside-out `Extent1d::new()`).
 // An interval end that is not a plain finite value has no scx extent (`plain_ends`).
-diff!(solve1d_settings, |code: i32, lo: f64, hi: f64, acc: f64| {
-    crate::facade::plain_ends(&[lo, hi]).then(|| m::sv::settings(code, lo, hi, acc))
-});
+diff!(
+    solve1d_settings,
+    recorded,
+    |code: i32, lo: f64, hi: f64, acc: f64| {
+        crate::facade::plain_ends(&[lo, hi]).then(|| m::sv::settings(code, lo, hi, acc))
+    }
+);
+
+crate::diff_recorder!(
+    solve1d_clean,
+    solve1d_fail,
+    solve1d_queue,
+    solve_nd_clean,
+    solve_nd_fail,
+    solve_nd_jacobian,
+    solve_nd_sizes,
+    solve1d_settings,
+);

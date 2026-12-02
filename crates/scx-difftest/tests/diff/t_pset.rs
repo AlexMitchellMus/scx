@@ -6,20 +6,26 @@
 //! holds the fit's centroid (the one scx keeps).
 
 use crate::diff;
-use crate::t_gutil::{Pts, sdir, stype, sv, unit, xdir, xpt, xtype};
+use crate::t_gutil::{Pts, unit, xdir, xpt, xtype};
+#[cfg(scx_pin_recorder)]
+use crate::t_gutil::{sdir, stype, sv};
 use crate::t_pbox::xparts;
 
 use scx_algo::point_set as xs;
 use scx_num::vector3d::Point3;
+#[cfg(scx_pin_recorder)]
 use solidcore::geom::point_set as ss;
 
 type V = [f64; 3];
 type XV = scx_num::vector3d::Vec3;
+#[cfg(scx_pin_recorder)]
 type SV = solidcore::geom::vector3d::Vec3;
 type XIv = scx_num::extent1d::Extent1d;
+#[cfg(scx_pin_recorder)]
 type SIv = solidcore::geom::extent1d::Extent1d;
 
 /// The pin's box as plain parts (as `t_pbox::xparts` gives scx's).
+#[cfg(scx_pin_recorder)]
 fn sparts(b: &solidcore::geom::pseudo_box::PseudoBox) -> ([SV; 3], [SIv; 3]) {
     (*b.basis(), *b.intervals())
 }
@@ -34,6 +40,7 @@ pub type SetOut = (&'static str, Point3, Option<V>, Option<Aab>, Option<XBox>);
 fn xset(pts: &Pts, tol: f64) -> Option<xs::PointSet> {
     xs::PointSet::new(pts.0.iter().map(|&p| xpt(p)).collect(), tol).ok()
 }
+#[cfg(scx_pin_recorder)]
 fn sset(pts: &Pts, tol: f64, normal: Option<&mut SV>) -> ss::PointSet3d {
     ss::PointSet3d::new(pts.0.iter().map(|&p| sv(p)).collect(), tol, normal)
 }
@@ -41,6 +48,7 @@ fn sset(pts: &Pts, tol: f64, normal: Option<&mut SV>) -> ss::PointSet3d {
 fn xaab(s: &xs::PointSet) -> Option<Aab> {
     s.bbox().map(|b| (b.min().to_array(), b.max().to_array()))
 }
+#[cfg(scx_pin_recorder)]
 /// The pin's empty extent (no points) is scx's `None`.
 fn saab(s: &mut ss::PointSet3d) -> Option<Option<Aab>> {
     let empty = s.points().is_empty();
@@ -49,7 +57,9 @@ fn saab(s: &mut ss::PointSet3d) -> Option<Option<Aab>> {
     let mx = [b.max_at(0), b.max_at(1), b.max_at(2)];
     Some((!empty).then_some((mn, mx)))
 }
+#[cfg(scx_pin_recorder)]
 type SBox = ([SV; 3], [SIv; 3]);
+#[cfg(scx_pin_recorder)]
 /// The pin's box of no points is scx's `None`.
 fn stight(s: &mut ss::PointSet3d, z: Option<&mut SV>) -> Option<Option<SBox>> {
     let empty = s.points().is_empty();
@@ -69,6 +79,7 @@ fn xout(s: &xs::PointSet) -> SetOut {
 
 diff!(
     ps_set,
+    recorded,
     pin_defect = crate::pin_defects::ps_set,
     |pts: Pts, tol: f64| xset(&pts, tol).map(|s| xout(&s)),
     {
@@ -91,6 +102,7 @@ diff!(
 
 diff!(
     ps_tight_about,
+    recorded,
     pin_defect = crate::pin_defects::ps_tight_about,
     |pts: Pts, tol: f64, z: V| {
         let z = unit(z)?;
@@ -106,6 +118,7 @@ diff!(
 
 diff!(
     ps_with_normal,
+    recorded,
     pin_defect = crate::pin_defects::ps_with_normal,
     |pts: Pts, tol: f64, n: V| {
         let s = xs::PointSet::with_normal(pts.0.iter().map(|&p| xpt(p)).collect(), tol, unit(n)?);
@@ -163,6 +176,7 @@ fn xcont(c: xs::PointContainment) -> &'static str {
         xs::PointContainment::OnBoundary => "OnBoundary",
     }
 }
+#[cfg(scx_pin_recorder)]
 fn scont(c: ss::PointContainment) -> &'static str {
     match c {
         ss::PointContainment::Unknown => "Unknown",
@@ -174,6 +188,7 @@ fn scont(c: ss::PointContainment) -> &'static str {
 
 diff!(
     ps_loop,
+    recorded,
     |pts: Pts, tol: f64| {
         let lp = xs::PointLoop::new(xset(&pts, tol)?);
         let cont: Vec<&str> = queries(&pts)
@@ -201,3 +216,5 @@ diff!(
         })()
     }
 );
+
+crate::diff_recorder!(ps_set, ps_tight_about, ps_with_normal, ps_loop,);

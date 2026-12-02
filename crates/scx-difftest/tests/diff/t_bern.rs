@@ -13,10 +13,10 @@
 //! exact ones, and the roots of polynomials with known dyadic roots.
 
 use crate::berns::{BdR, BernR, V3R};
-use crate::diff;
-use crate::harness::List;
+use crate::harness::{Law, List};
+use crate::{diff, holds};
 
-diff!(bern_new, |du: usize, dv: usize, c: List<f64>| {
+diff!(bern_new, recorded, |du: usize, dv: usize, c: List<f64>| {
     (
         m::bern::new(&(du, dv, c.0.clone())),
         m::bern::extremes(&(du, dv, c.0.clone())),
@@ -24,7 +24,7 @@ diff!(bern_new, |du: usize, dv: usize, c: List<f64>| {
     )
 });
 
-diff!(bern_new_extreme, || {
+diff!(bern_new_extreme, recorded, || {
     let mx = scx_algo::bernstein::MAX_DEGREE;
     (
         (
@@ -40,9 +40,12 @@ diff!(bern_new_extreme, || {
     )
 });
 
-diff!(bern_binomial, |n: usize, k: usize| m::bern::binomial(n, k));
+// Pascal's triangle against its exact rows (80 QK12b: was against the pin).
+holds!(bern_binomial, pascal_exact, |n: usize, k: usize| {
+    m::bern::binomial(n, k)
+});
 
-diff!(bern_binomial_all, || {
+holds!(bern_binomial_all, pascal_all, || {
     let mut v = Vec::new();
     for n in 0..=2 * scx_algo::bernstein::MAX_DEGREE {
         for k in 0..=n + 1 {
@@ -52,7 +55,72 @@ diff!(bern_binomial_all, || {
     v
 });
 
-diff!(bern_ops, |p: BernR, q: BernR, x: f64| {
+/// Pascal's triangle to row `2 MAX_DEGREE` in exact rationals (sums only).
+fn pascal_rows() -> &'static [Vec<scx_testkit::Rat>] {
+    use scx_testkit::Rat;
+    static ROWS: std::sync::OnceLock<Vec<Vec<Rat>>> = std::sync::OnceLock::new();
+    ROWS.get_or_init(|| {
+        let mut rows = vec![vec![Rat::one()]];
+        for n in 1..=2 * scx_algo::bernstein::MAX_DEGREE {
+            let prev = &rows[n - 1];
+            let row: Vec<Rat> = (0..=n)
+                .map(
+                    |k| match (k.checked_sub(1).and_then(|j| prev.get(j)), prev.get(k)) {
+                        (Some(a), Some(b)) => a + b,
+                        (Some(a), None) | (None, Some(a)) => a.clone(),
+                        (None, None) => Rat::zero(),
+                    },
+                )
+                .collect();
+            rows.push(row);
+        }
+        rows
+    })
+}
+
+/// `C(n, k)` for row `n` up to `2 MAX_DEGREE`: within the rounding of `n` levels of sums of
+/// positive terms, `γ_n = n u / (1 - n u)` of the exact value; `0` past the triangle (`k > n`
+/// or `n > 2 MAX_DEGREE`).
+fn pascal_entry(n: usize, k: usize, got: f64) -> Result<(), String> {
+    let Some(w) = pascal_rows().get(n).and_then(|r| r.get(k)) else {
+        return if got.to_bits() == 0.0f64.to_bits() {
+            Ok(())
+        } else {
+            Err(format!("C({n}, {k}) is past the triangle: 0, not {got}"))
+        };
+    };
+    let w = w.to_f64();
+    #[allow(clippy::cast_precision_loss)]
+    let nu = n as f64 * f64::EPSILON / 2.0;
+    if (got - w).abs() <= nu / (1.0 - nu) * w {
+        Ok(())
+    } else {
+        Err(format!("C({n}, {k}) is {w:e}, not {got:e}"))
+    }
+}
+
+fn pascal_exact() -> Law<(usize, usize), f64> {
+    Law::new("C(n, k) within its sums' rounding", |&(n, k), &g| {
+        pascal_entry(n, k, g)
+    })
+}
+
+fn pascal_all() -> Law<(), Vec<f64>> {
+    Law::new("every C(n, k) within its sums' rounding", |_, v| {
+        let mut it = v.iter();
+        for n in 0..=2 * scx_algo::bernstein::MAX_DEGREE {
+            for k in 0..=n + 1 {
+                pascal_entry(n, k, *it.next().ok_or("too few entries")?)?;
+            }
+        }
+        match it.next() {
+            None => Ok(()),
+            Some(_) => Err("too many entries".to_owned()),
+        }
+    })
+}
+
+diff!(bern_ops, recorded, |p: BernR, q: BernR, x: f64| {
     let (p, q) = (&p.0, &q.0);
     (
         m::bern::mul(p, q),
@@ -65,7 +133,7 @@ diff!(bern_ops, |p: BernR, q: BernR, x: f64| {
     )
 });
 
-diff!(bern_elevate, |p: BernR, a: usize, b: usize| {
+diff!(bern_elevate, recorded, |p: BernR, a: usize, b: usize| {
     let p = &p.0;
     (
         m::bern::elevate(p, p.0 + a, p.1 + b),
@@ -74,7 +142,7 @@ diff!(bern_elevate, |p: BernR, a: usize, b: usize| {
     )
 });
 
-diff!(bern_split, |p: BernR, t: f64, u: f64, v: f64| {
+diff!(bern_split, recorded, |p: BernR, t: f64, u: f64, v: f64| {
     let p = &p.0;
     // the raw arguments, and fractions made of them
     let f = |x: f64| x.abs().fract();
@@ -88,7 +156,7 @@ diff!(bern_split, |p: BernR, t: f64, u: f64, v: f64| {
     )
 });
 
-diff!(bern_bounded, |p: BdR, q: BdR, x: f64| {
+diff!(bern_bounded, recorded, |p: BdR, q: BdR, x: f64| {
     let (p, q) = (&p.0, &q.0);
     (
         (
@@ -110,7 +178,7 @@ diff!(bern_bounded, |p: BdR, q: BdR, x: f64| {
     )
 });
 
-diff!(bern_vec3, |a: V3R, c: V3R, s: BernR| {
+diff!(bern_vec3, recorded, |a: V3R, c: V3R, s: BernR| {
     let (a, c, s) = (&a.0, &c.0, &s.0);
     (
         (
@@ -138,11 +206,11 @@ diff!(bern_vec3, |a: V3R, c: V3R, s: BernR| {
     )
 });
 
-diff!(bern_product_rounding, |du: usize, dv: usize| {
+diff!(bern_product_rounding, recorded, |du: usize, dv: usize| {
     m::bern::product_rounding(du, dv)
 });
 
-diff!(bern_product_rounding_extreme, || {
+diff!(bern_product_rounding_extreme, recorded, || {
     (
         m::bern::product_rounding(usize::MAX, 0),
         m::bern::product_rounding(usize::MAX, usize::MAX),
@@ -152,6 +220,7 @@ diff!(bern_product_rounding_extreme, || {
 
 diff!(
     bern_roots,
+    recorded,
     pin_defect = crate::pin_defects::bern_roots,
     |c: List<f64>, lo: f64, hi: f64| {
         let c = &c.0;
@@ -166,6 +235,7 @@ diff!(
 
 diff!(
     bern_roots_shapes,
+    recorded,
     pin_defect = crate::pin_defects::bern_roots_shapes,
     |p: BernR, d: usize| {
         // each recipe's coefficients as one polynomial, on [0, 1] and on a shifted interval
@@ -180,6 +250,7 @@ diff!(
 
 diff!(
     bern_roots_known,
+    recorded,
     pin_defect = crate::pin_defects::bern_roots_known,
     |k: usize| {
         // products of (s - r) with dyadic roots r, close pairs and double roots among them
@@ -829,3 +900,18 @@ mod band {
         }
     }
 }
+
+crate::diff_recorder!(
+    bern_new,
+    bern_new_extreme,
+    bern_ops,
+    bern_elevate,
+    bern_split,
+    bern_bounded,
+    bern_vec3,
+    bern_product_rounding,
+    bern_product_rounding_extreme,
+    bern_roots,
+    bern_roots_shapes,
+    bern_roots_known,
+);

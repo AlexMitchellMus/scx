@@ -200,6 +200,7 @@ pub mod x {
 }
 
 /// The pin's side: `Surface::new`, `is_valid`, then `eval` or `derivs`.
+#[cfg(scx_pin_recorder)]
 pub mod s {
     use super::{At, Sides, Tri};
     use solidcore::math::Vec3;
@@ -280,31 +281,44 @@ pub mod s {
 
 diff!(
     nurbs_surface_point,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_point,
     |a: At| x::point(&a),
     s::point(&a)
 );
 diff!(
     nurbs_surface_jet,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_jet,
     |a: JetAt<7>| x::jet::<2>(&a.0),
     s::jet::<2>(&a.0)
 );
 diff!(
     nurbs_surface_jet4,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_jet4,
     |a: JetAt<4>| x::jet::<4>(&a.0),
     s::jet::<4>(&a.0)
 );
 diff!(
     nurbs_surface_eval_many,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_eval_many,
     |a: At| x::eval_many(&a),
     s::eval_many(&a)
 );
 diff!(
     nurbs_surface_eval_grid,
+    recorded,
     pin_defect = pin_defects::nurbs_surface_eval_grid,
     |a: At| x::eval_grid(&a),
     s::eval_grid(&a)
+);
+
+crate::diff_recorder!(
+    nurbs_surface_point,
+    nurbs_surface_jet,
+    nurbs_surface_jet4,
+    nurbs_surface_eval_many,
+    nurbs_surface_eval_grid,
 );
