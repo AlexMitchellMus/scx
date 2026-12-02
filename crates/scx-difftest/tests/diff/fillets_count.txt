@@ -42,7 +42,7 @@
 14283-chamfer-tangent-bore-edges#3 unsupported - pin=built geom_run_out
 14755-round-between-cone-and-plane-chamfers#0 setback - pin=built Crowded
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
-15437-fillet-round-ends-at-crease-beside-drafted-side#13 unsupported - pin=built BL16: blend_unrolled Cap
+15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -
 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=RibTrace
 15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=RibTrace
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
