@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
@@ -22,6 +23,7 @@ scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
+scx-mesh = { path = "../scx-mesh" }
 # The hole a fill patches is scx-repair's selected loop (PT32).
 scx-repair = { path = "../scx-repair" }
 scx-stitch = { path = "../scx-stitch" }

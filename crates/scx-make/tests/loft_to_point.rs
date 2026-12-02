@@ -266,6 +266,54 @@ fn the_hull_of_a_disk_and_a_point_is_the_oblique_cone() {
 }
 
 #[test]
+fn a_cone_beside_flat_walls_is_built() {
+    // A rounded square's pyramid: four triangles and four oblique cones.
+    let (a, c) = (10.0, 5.0);
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let segs = vec![
+        Segment::line(q(-c, -a), q(c, -a)),
+        Segment::arc(q(c, -c), q(c, -a), q(a, -c), Sense::Forward),
+        Segment::line(q(a, -c), q(a, c)),
+        Segment::arc(q(c, c), q(a, c), q(c, a), Sense::Forward),
+        Segment::line(q(c, a), q(-c, a)),
+        Segment::arc(q(-c, c), q(-c, a), q(-a, c), Sense::Forward),
+        Segment::line(q(-a, c), q(-a, -c)),
+        Segment::arc(q(-c, -c), q(-a, -c), q(-c, -a), Sense::Forward),
+    ];
+    // Built; the crossing check leaves the walls' pairs at the apex undecided (`Owed::ApexCrossing`
+    // in scx-features), so this does not go through `assert_sound`.
+    let m = loft_hull_to_point(
+        &Section::new(level(0.0), segs),
+        Point3::new(0.0, 0.0, 30.0),
+        &Document::default(),
+    )
+    .unwrap();
+    assert_eq!(m.faces.walls.len(), 8);
+    let area = 400.0 - (4.0 - PI) * c * c;
+    assert_near(measure(&m.body).volume, area * 30.0 / 3.0, 1e-9, "volume");
+}
+
+#[test]
+fn a_flat_wall_that_cuts_the_cone_at_its_apex_is_built() {
+    // A half disc: the diameter's triangle and the arc's cone share the apex and the crossing
+    // check leaves them undecided (`Owed::ApexCrossing` in scx-features); the body is built and
+    // is the area times a third of the height.
+    let m = loft_hull_to_point(
+        &Section::new(level(0.0), half_disk(10.0)),
+        Point3::new(2.0, 3.0, 12.0),
+        &Document::default(),
+    )
+    .unwrap();
+    assert_eq!(m.faces.walls.len(), 2);
+    assert_near(
+        measure(&m.body).volume,
+        PI * 100.0 / 2.0 * 12.0 / 3.0,
+        1e-9,
+        "volume",
+    );
+}
+
+#[test]
 fn a_hull_to_a_point_is_refused_by_name() {
     let l = polygon(&[
         [0.0, 0.0],
@@ -279,9 +327,6 @@ fn a_hull_to_a_point_is_refused_by_name() {
     assert_eq!(e, LoftError::Refused(LoftRefusal::NotConvex { section: 0 }));
     let e = hull_refused(square(10.0), [30.0, 0.0, 0.0]);
     assert_eq!(e, LoftError::Refused(LoftRefusal::StepInPlane));
-    // A flat wall beside a cone: its plane holds the cone's apex.
-    let e = hull_refused(half_disk(10.0), [2.0, 3.0, 12.0]);
-    assert_eq!(e, LoftError::Refused(LoftRefusal::ApexUndecided));
     let e = hull_refused(square(10.0), [0.0, f64::INFINITY, 3.0]);
     assert_eq!(e, LoftError::Refused(LoftRefusal::NotFinite { section: 1 }));
 }
