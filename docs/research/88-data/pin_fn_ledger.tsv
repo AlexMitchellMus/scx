@@ -5091,14 +5091,14 @@ solidcore::blend::fillet_cliff_overflow::defect_caused_by	solidcore	blend/fillet
 solidcore::blend::fillet_cliff_overflow::curve_ends	solidcore	blend/fillet_cliff_overflow.rs	151	7	blend	unmapped		JUDGED	R0	in the area of PT17
 solidcore::blend::fillet_cliff_overflow::add_curve	solidcore	blend/fillet_cliff_overflow.rs	167	18	blend	unmapped		JUDGED	R0	in the area of PT17
 solidcore::blend::fillet_cliff_overflow::edge_curve	solidcore	blend/fillet_cliff_overflow.rs	187	9	blend	unmapped		JUDGED	R0	in the area of PT17
-solidcore::blend::fillet_cliff_overflow::plane_of	solidcore	blend/fillet_cliff_overflow.rs	218	37	blend	unmapped		JUDGED	R0	in the area of PT17
+solidcore::blend::fillet_cliff_overflow::plane_of	solidcore	blend/fillet_cliff_overflow.rs	218	37	blend	partial	scx_blend::cliff::tangent	JUDGED	PT17	the plane of a planar cliff face: scx takes plane faces only. Left: a planar B-spline face (a loft side) as a cliff
 solidcore::blend::fillet_cliff_overflow::revolution	solidcore	blend/fillet_cliff_overflow.rs	274	8	blend	unmapped		JUDGED	R0	in the area of PT17
 solidcore::blend::fillet_cliff_overflow::rotation_of	solidcore	blend/fillet_cliff_overflow.rs	285	5	blend	unmapped		JUDGED	R0	in the area of PT17
 solidcore::blend::fillet_cliff_overflow::continued_surface	solidcore	blend/fillet_cliff_overflow.rs	303	101	blend	unmapped		JUDGED	R0	in the area of PT17
 solidcore::blend::fillet_cliff_overflow::distance_to_surface	solidcore	blend/fillet_cliff_overflow.rs	414	8	blend	unmapped		JUDGED	R0	in the area of PT17
 solidcore::blend::fillet_cliff_overflow::samples	solidcore	blend/fillet_cliff_overflow.rs	425	7	blend	unmapped		JUDGED	R0	in the area of PT17
 solidcore::blend::fillet_cliff_overflow::same	solidcore	blend/fillet_cliff_overflow.rs	434	3	blend	replaced	direct call of `distance` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::blend::fillet_cliff_overflow::cut_fillet_at_open_end	solidcore	blend/fillet_cliff_overflow.rs	460	161	blend	unmapped		JUDGED	R0	in the area of PT17
+solidcore::blend::fillet_cliff_overflow::cut_fillet_at_open_end	solidcore	blend/fillet_cliff_overflow.rs	460	161	blend	partial	scx_blend::cliff::square	JUDGED	PT17	the fillet cut at an open end by the end face plane, refused for a non-planar end face: scx cuts the run where the corner is cut (geom cliff end) for the cliff shapes cliff::tangent and cliff::square classify. Left: the pin runs it after a general overflow; cliffs off these shapes stay BL12
 solidcore::blend::fillet_cliff_overflow::on_section_plane	solidcore	blend/fillet_cliff_overflow.rs	637	3	blend	unmapped		JUDGED	R0	in the area of PT17
 solidcore::blend::fillet_cliff_overflow::face_of_loop	solidcore	blend/fillet_cliff_overflow.rs	648	77	blend	unmapped		JUDGED	R0	in the area of PT17
 solidcore::blend::fillet_cliff_overflow::section_end_face	solidcore	blend/fillet_cliff_overflow.rs	734	52	blend	unmapped		JUDGED	R0	in the area of PT17
