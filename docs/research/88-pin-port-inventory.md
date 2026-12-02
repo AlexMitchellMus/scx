@@ -2244,3 +2244,26 @@ a quarter cylinder from two arcs), a side of two edges is one curve (an L of two
 2. A point side in a Gordon network (three or more curves a way); a closed curve in a loft (a tube skin).
 3. A sheet on a surface closed in both parameters (a torus) or closed in one with a pole.
 4. `section_frames_outward` along several faces.
+
+### PT37b: removed and changed tests, and counts
+
+**Tests changed or removed, on purpose.** Each stood for a refusal that is now a build; the new tests prove the build instead.
+1. `scx-make/tests/face_nurbs.rs::what_is_not_an_iso_line_box_is_refused_by_name`, the assertion that a NURBS cylinder's whole turn is
+   `Unsupported::NurbsFace`. It proved the seam refusal (a boundary meeting itself). The case is now built: the same test asserts 3 edges, the seam
+   used twice, the sheet class by `scx_check::check`, and the area `2 pi r h` (and `nurbs_sheet` the same). A turn less a sliver stays asserted. The torus
+   and pole sides are still refused (no test of them existed; none was removed).
+2. `scx-features/tests/bridge.rs::a_boundary_surface_refuses_what_it_does_not_build_by_name`: three assertions removed, each of a `BridgeUnsupported` variant that no longer exists because the case builds:
+   `LoftThroughCurves` (two curves in one direction: now `curves_in_one_direction_are_skinned`, a plane's area, the chord parameter, a reversed curve, a quarter cylinder),
+   `EdgeChain { curve: 0 }` (a chain of two edges: now `a_side_of_several_edges_is_one_curve`, area 200 and the joint at the middle), and `PointSide { curve: 1 }`
+   (now `a_point_side_makes_a_three_sided_patch`, area 25 pi / 4). The test keeps `Curves`, `EdgeContinuity` (G1 side) and `Points`.
+3. `scx-features/tests/bridge.rs::two_closed_rims_pair_corner_to_corner_whichever_way_they_run`: not removed, extended (the sheet's area and one face).
+   Before, `Bridged::made` for two closed rims was `Err(NurbsFace)` and no test asserted it.
+
+**Instruction counts** (`perf stat -e instructions:u`, one pinned core, main `8aaeed37` against the branch, two runs each; debug test binaries):
+the callers of `nurbs_face` that exist are `face` and `nurbs_sheet`; the suites that build NURBS faces:
+- `scx-make` `face_nurbs`, each test alone: the eight unchanged tests move by +0.00% to +0.17% (`a_bilinear_patch_box_has_exact_edges` 1,437,777 to 1,440,222; `a_bspline_sheet...` 74,591,812 to 74,598,875;
+  `a_nurbs_cylinder_quarter...` 333,966,585 to 333,964,531; `the_cylinder_s_edges...` 194,316,829 to 194,315,293): the cost is four corner evaluations a whole-domain face, below the run-to-run difference of the larger tests.
+  The changed test goes 1.1M to 256M because it now builds two tubes (two seamed faces, the iso-curves read).
+- `scx-boolean` `nurbs` (138,638,733,304 and 138,638,731,970 on main; 138,638,732,178 and 138,638,733,717 on the branch): no change.
+- `scx-blend` `cone_chamfer` (1,082,687,532 and 1,082,687,558; 1,082,686,691 and 1,082,686,559): no change.
+The first draft read the iso-curves of every whole-domain face; the corner check before them is what makes the unchanged tests cost four evaluations.
