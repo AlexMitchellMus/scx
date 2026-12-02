@@ -290,6 +290,16 @@ pub enum InsertError {
         /// Why no closed form takes it.
         why: SetbackWhy,
     },
+    /// A wrap (row `BL32`) whose link vertex's seam leaves the convex chain's section plane
+    /// there (row `PT67f`): the concave round's other boundary at the vertex, which the wrap's
+    /// rib is cut against, curves out of the plane the rib lies in, so the rib's ends meet no
+    /// rail's end. The box less a cylinder's opening corners (`box_diff_cyl`) are such: the
+    /// round's seam on the end wall is a circle about the cylinder's axis. The pin rounds
+    /// those corners with its three-edge mixed corner patch, not a wrap.
+    WrapSeam {
+        /// The link vertex.
+        vertex: VertexId,
+    },
     /// A round ending on two end faces (row `BL14h`) is cut there, and the pass does not
     /// finish: `cause` is the pass's own refusal (an overflow, a crossing, a corner), kept
     /// so the refusal names what stopped it.
@@ -474,6 +484,7 @@ impl InsertError {
             | Self::Crowded { .. }
             | Self::SplitApex { .. }
             | Self::ViaSetback { .. }
+            | Self::WrapSeam { .. }
             | Self::Consumed { .. }
             | Self::Ring { .. }
             | Self::OneCurve { .. }
@@ -517,6 +528,7 @@ impl InsertError {
             Self::Crowded { .. } => "blend_crowded",
             Self::SplitApex { .. } => "blend_split_apex",
             Self::ViaSetback { .. } => "blend_via_setback",
+            Self::WrapSeam { .. } => "blend_wrap_seam",
             Self::EndFaces { .. } => "blend_end_faces",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
@@ -619,6 +631,11 @@ impl fmt::Display for InsertError {
             Self::ViaSetback { vertex, event, why } => write!(
                 f,
                 "the corner at {vertex:?} is {event:?}, for the vertex blend: {why:?}, a hole the fill does not take yet (row BL14g)"
+            ),
+            Self::WrapSeam { vertex } => write!(
+                f,
+                "the wrap's link at {vertex:?} has a seam leaving the section plane, which the \
+                 wrap does not take (row PT67f)"
             ),
             Self::Fill { vertex, cause } => {
                 write!(f, "the setback corner at {vertex:?} is not filled: {cause}")
@@ -768,7 +785,8 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// - [`InsertError::OtherDocument`] for a body under another resolution than `cx.doc`'s.
 /// - By name, with its row ([`InsertError::row`]): [`InsertError::Overflow`],
 ///   [`InsertError::Unrolled`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
-///   [`InsertError::Crowded`], and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
+///   [`InsertError::Crowded`], a wrap's link whose seam leaves its section plane
+///   ([`InsertError::WrapSeam`], row `PT67f`), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
 ///   [`GeomError::RibNeedsGeneral`] or [`GeomError::RibTrace`]. A pass with a round ending
 ///   on two end faces (row `BL14h`) that cannot finish answers [`InsertError::EndFaces`],
 ///   the pass's own refusal its cause. A corner
@@ -1245,6 +1263,10 @@ fn blend_once(
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
+            // row PT67f: a link the wrap's rib cannot take is refused before the pass is drawn
+            if let Some(vertex) = off_section(&at, &part, &found, tolerance.mm()) {
+                return Err(InsertError::WrapSeam { vertex });
+            }
             for &(ask, arc, asked) in &found {
                 if let Some(a) = part.get_mut(ask) {
                     a.edges.push(arc);
@@ -1353,6 +1375,64 @@ fn wraps(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<(usize, EdgeId, Edg
         }
     }
     out
+}
+
+/// The first end of a wrapped arc of `found` ([`wraps`]) on `at`, the concave pass's body,
+/// whose seam leaves the section plane there (row `PT67f`); `None` where every link's does
+/// not.
+///
+/// The wrap cuts its rib at each link vertex in the plane through it normal to the asked
+/// chain's tangent there, between the two supports the convex rounds share and swap. The rails
+/// meet that rib only where the concave round's other boundary at the vertex (the seam, an
+/// edge neither asked nor the arc) lies in that plane, as the straight seam of a cylinder
+/// round does (row `BL32`'s L-block). A seam with a point farther than `tol` from the plane
+/// leaves it: the rib's ends then meet no rail's end, a defect after the whole pass is drawn.
+/// The points read are the seam's ends and middle, so a refusal is proven and a seam that
+/// leaves only between them is left to the pass as before. Topology, one tangent per link and
+/// three points per seam.
+fn off_section(
+    at: &Brep,
+    asks: &[BlendAsk],
+    found: &[(usize, EdgeId, EdgeId)],
+    tol: f64,
+) -> Option<VertexId> {
+    let asked = |x: EdgeId| asks.iter().any(|a| a.edges.contains(&x));
+    for &(_, arc, _) in found {
+        let Some(edge) = at.edge(arc) else {
+            continue;
+        };
+        for v in edge.ends() {
+            let Some(vertex) = at.vertex(v) else {
+                continue;
+            };
+            let o = vertex.point();
+            let others = || vertex.edges().filter(|x| x.id() != arc);
+            let Some(normal) = others().filter(|x| asked(x.id())).find_map(|x| {
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    return None;
+                };
+                if x.ends()[0] == v {
+                    curve.tangent_dir(interval.min(), Approach::Above)
+                } else {
+                    curve.tangent_dir(interval.max(), Approach::Below)
+                }
+            }) else {
+                continue;
+            };
+            let leaves = others().filter(|x| !asked(x.id())).any(|x| {
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    return false;
+                };
+                [interval.min(), interval.mid(), interval.max()]
+                    .into_iter()
+                    .any(|t| (curve.point(t) - o).dot(*normal).abs() > tol)
+            });
+            if leaves {
+                return Some(v);
+            }
+        }
+    }
+    None
 }
 
 /// Each planned corner's route ([`classify`]).

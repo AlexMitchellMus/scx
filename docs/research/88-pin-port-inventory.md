@@ -4282,6 +4282,69 @@ rows `face_sided_patch`, `seam_limit`, `read_within`, `certified_within` are mis
 **Checks.** clippy `--workspace --all-targets -D warnings` clean; nextest `-p scx-surface` 665 passed, 3 skipped;
 `xtask pin-ledger --check` passed. No difftest (no blend or make change); no wasm run (no scx-num or scx-algo change).
 
+## PT67f as built (12-02)
+
+Builder PT67f, branch `pt67f`: the six `box_diff_cyl` blend replay rows (PT67e) failed as a defect
+(`differs failed blend_rib`); they are now refused by name (`unsupported blend_wrap_seam`). No case built, none worse,
+no tolerance raised, no Owed.
+
+**The cause.** The pocket's four opening corners are Mixed (two convex edges, one concave), so BL11 rounds the concave
+half-circle first, then the convex edges on that body, and BL32 wraps the convex round around the arc the concave
+round leaves on the top face. BL32 cuts the wrap's rib at each link vertex in the plane through it normal to the asked
+chain. That is exact only where the concave round's other boundary at the vertex (its seam) lies in that plane: the
+straight seam of a cylinder round in BL32's L-block. Here the concave round is a torus about the pocket axis and its seam
+on the end wall is a circle of radius `2.5 - r` about that axis, in the wall's plane. At r = 0.5 the convex round's rail
+on the end wall (y = 4.5) reaches the seam at z = -1.936, not at the link's plane z = -2, so the rib's end
+(2.5, 4.5, -2.0) meets no rail end (`vertex_at` with no face, `InsertError::Rib`). Main then also ran the refit and the
+Auto mitre retry.
+
+**The refusal.** `off_section` (scx-blend `insert.rs`) runs on the concave pass's body before the convex pass is drawn:
+at each end of a wrapped arc it takes the asked chain's tangent and reads the seam (the edge there that is neither
+asked nor the arc) at its two ends and middle; a point farther than the resolution from the plane proves the seam
+leaves it, and the blend answers `InsertError::WrapSeam { vertex }` (Unsupported, `blend_wrap_seam`). A seam that leaves
+only between the points read is left to the pass as before, so no wrap that built can be refused.
+
+**What the pin does there.** Not a wrap. The vertex is its `FilletCornerKind::ThreeByTwoMixed`,
+`create_corner_patch_3x2_with` (`fillet_corner/p3.rs`): it joins the OnExtendEdge and OnEdge curves, deletes the
+OnEdge edge and its vertex, drops the joined curve onto the face, then fills with `create_corner_patch_default_with`,
+the Coons corner (`create_corner_blend_on_faces`, `corner_blend_4`, WR-547 tangent Coons, WR-613 face-sided patch;
+the goldens' certificates record 4 face sides for the `curve-sih` rows, 2 for `source-file`, all enclosed). Porting it
+is PT67c and PT67d plus the 3x2 corner topology; proposed as PT67g below.
+
+**Rows.**
+
+| Row | Before (main d5efc5fa) | After |
+|---|---|---|
+| `curve-sih-r0.1` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `curve-sih-r0.25` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `curve-sih-r0.5` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `curve-sih-r1.0` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `curve-sih-step2` | differs failed blend_rib | unsupported blend_wrap_seam |
+| `source-file` | differs failed blend_rib | unsupported blend_wrap_seam |
+
+**Perf** (`instructions:u`, the replay binary run on each row alone, main against this branch): the refused rows cost
+about 1% of main's failed ones, since main drew both passes, then ran the refit and the Auto mitre retry.
+
+| Row | Main | PT67f |
+|---|---|---|
+| `curve-sih-r0.1` | 42.0 G | 0.31 G |
+| `curve-sih-r0.25` | 49.6 G | 0.41 G |
+| `curve-sih-r0.5` | 78.3 G | 0.34 G |
+| `curve-sih-r1.0` | 139.6 G | 0.30 G |
+| `curve-sih-step2` | 43.8 G | 0.43 G |
+| `source-file` | 46.6 G | 0.59 G |
+
+The BL32 wraps that build (`mixed_wrap`, 4 tests) add one tangent and three points per link: 2.35-2.52 G on main,
+2.31-2.33 G here over two runs of ten, within the run-to-run spread.
+
+**Proposed.** PT67g: the pin's 3x2 mixed corner at a Mixed vertex whose wrap is refused (`blend_wrap_seam`): the
+joined edge curve and its face drop (`create_corner_patch_3x2_with`), then the four-sided corner patch tangent to its
+sides (PT67c) and the face-sided candidate pass (PT67d) as its fill, a new corner face in the insert. Logic-level,
+Sampled under Owed tag 45, judged against the pin's volume (1e-4). About 1,700 pin LOC; moves the six rows.
+
+**Checks.** blend replay (bless moved only the six lines, gated pass), fillets difftest unchanged, scx-blend nextest
+(BL32 `mixed_wrap` passes), clippy `-p scx-blend --all-targets -D warnings`, fmt.
+
 ## PT67b as built (12-02)
 
 Builder PT67b, branch `pt67b`: scope of the WR-613 corner-patch candidate certification, the one pin caller of
