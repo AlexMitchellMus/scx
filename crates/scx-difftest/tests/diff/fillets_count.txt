@@ -195,7 +195,7 @@ cov-fillet-exact-sphere-coaxial-cone-r3#3 built truth pin=built -
 cov-fillet-exact-sphere-plane-rim-r2#3 built truth pin=built -
 cov-fillet-g2-corner-beside-a-cylinder#3 setback - pin=unsupported Section
 cov-fillet-g2-mixed-corner#0 unsupported - pin=built plan_trace trace_procedural (face FaceId(8) or its boundary is procedural: no enclosure certifies a crossing with it)
-cov-fillet-g2-oblique-three-edge-corner#3 unsupported - pin=built BL7n: geom_rib_needs_general
+cov-fillet-g2-oblique-three-edge-corner#3 built MISSED pin=built owed=RibTrace
 cov-fillet-pocket-floor-round-corners-r3-chain-r1#3 built truth pin=built -
 cov-fillet-section-chamfer-box-edge-3#3 built truth pin=built -
 cov-fillet-section-chamfer-pipe-on-plate-2#3 built truth pin=built -

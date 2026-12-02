@@ -935,6 +935,7 @@ fn seam_ends(ends: [EndAt; 2], seams: [Option<(VertexId, f64)>; 2]) -> [EndAt; 2
 }
 
 /// What one end of a run is, before its rib is built.
+#[derive(Clone, Copy)]
 enum EndAt {
     Join(VertexId, f64),
     Cut(VertexId, FaceId),
@@ -958,6 +959,10 @@ struct Ready {
     along: Extent1d,
     overs: [Extent1d; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
+    /// Which ends the trace may run on past for the net's cut there (row `BL7n-a`): an end
+    /// face's cut at a corner that is no blend of several rounds (the pin's
+    /// `extend_before`/`extend_after`).
+    past: [bool; 2],
 }
 
 /// A run's face (the module docs), made ready, read for a tangent end and built.
@@ -1269,12 +1274,18 @@ fn ready(
     {
         return Err(GeomError::RollingBallLaw { edge: e });
     }
+    let past = [0, 1].map(|end| {
+        let kind = kinds.get(end).copied().flatten();
+        matches!(kind, Some(CornerKind::End(_)))
+            && matches!(ends.get(end), Some(EndAt::Cut(..)))
+    });
     Ok(Ready {
         ends,
         runs,
         along,
         overs: [o0, o1],
         exact,
+        past,
     })
 }
 
@@ -1307,6 +1318,7 @@ fn build(
         along,
         overs,
         exact,
+        past,
         ..
     } = r;
     let ctx = Ctx {
@@ -1325,7 +1337,86 @@ fn build(
     if let Some((round, curves)) = exact {
         return ctx.on_round(round, curves, overs, ends, budget);
     }
-    ctx.on_net(along, overs, ends, budget, stop)
+    let refused = match ctx.on_net(along, overs, ends, budget, stop) {
+        Err(refused @ GeomError::RibNeedsGeneral { .. }) => refused,
+        built => return built,
+    };
+    on_net_past(&ctx, along, overs, ends, past, refused, budget, stop)
+}
+
+/// The net whose cut at an end face the rails' net does not hold (`refused`, its face's
+/// rib needing more of the round than the rails reach), built again over the trace run on
+/// past that end (row `BL7n-a`, [`crate::trace::past_end`]) where `past` allows it there:
+/// the pin traces every such end past its faces and cuts the rib on the wider surface. The
+/// rails keep their runs; only the net's span and the cut's piece of it grow. `refused`
+/// stands where no such end is refused, the trace does not run on, or the wider net does
+/// not land the cut either.
+///
+/// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried. A
+/// [`GeomError::RibTrace`] is the cut's trace left unresolved inside the net, which a
+/// wider net does not answer by itself: on the corpus that retry built no case and cost
+/// one refused case (`4143-fillet-notch-rim-on-bspline-ramp#3`) a second, larger net,
+/// several times the pin's whole run.
+#[allow(clippy::too_many_arguments)]
+fn on_net_past(
+    ctx: &Ctx<'_>,
+    along: Extent1d,
+    overs: [Extent1d; 2],
+    ends: [EndAt; 2],
+    past: [bool; 2],
+    refused: GeomError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BlendFace, GeomError> {
+    let GeomError::RibNeedsGeneral { face, .. } = refused else {
+        return Err(refused);
+    };
+    let at = |end: usize| {
+        past.get(end).copied().unwrap_or(false)
+            && matches!(ends.get(end), Some(EndAt::Cut(_, f)) if *f == face)
+    };
+    let mut run = ctx.run.clone();
+    let mut wide = along;
+    let mut grown = false;
+    for end in (0..2).filter(|&end| at(end)) {
+        let Some(on) =
+            crate::trace::past_end(ctx.body, &run, end, ctx.tol, budget, stop).map_err(
+                |cause| match cause {
+                    crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+                    _ => GeomError::Stopped,
+                },
+            )?
+        else {
+            continue;
+        };
+        let spans = on.spans();
+        let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
+            continue;
+        };
+        let reached = if end == 0 { first.t()[0] } else { last.t()[1] };
+        wide = if end == 0 {
+            Extent1d::new(reached.min(wide.min()), wide.max())
+        } else {
+            Extent1d::new(wide.min(), reached.max(wide.max()))
+        }
+        .unwrap_or(wide);
+        run = on;
+        grown = true;
+    }
+    if !grown {
+        return Err(refused);
+    }
+    let on = Ctx {
+        run: &run,
+        blend: run.blend(),
+        ..*ctx
+    };
+    match on.on_net(wide, overs, ends, budget, stop) {
+        Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => Err(e),
+        // The wider net does not land the cut either: the rails' net's refusal says why.
+        Err(_) => Err(refused),
+        built => built,
+    }
 }
 
 /// Refuses an end where its end face touches a support at the rail's end (row `BL47d`):
