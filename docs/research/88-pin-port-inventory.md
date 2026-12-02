@@ -6248,3 +6248,32 @@ Builder PF19-a1, branch `pf19a1` (on main 84fcca69). Scope: the pin's closed swe
 **Cost** (instructions:u, one thread). Refused: a refusal-only probe (20 `MitresMeet` refusals) 2,180,416 to 2,181,422 main against 2,181,851 to 2,181,934 here, within the noise; `refuses_a_tight_arc` 2,911,401 against 2,914,329 (+0.1%, the whole test). Built: 60 line-path sweeps without mass 42,784,685 against 43,008,907 (+0.5%, the per-vertex section lookups); `whole_turn_is_a_torus` 2,005,037,143 against 2,005,043,379. New built tests: the pin's rectangle with mass 234,455,560. Not timed against the pin.
 
 **Proposed 04 row.** `PF19-a1: built (closed and open sweeps with the profile on or within the corner band of an arc piece's axis; merged vertex where the walls meet, accuracy recorded, true-offset walls; Wall::OnAxis in SweepFaces). Accepted for review. For: one path, Pappus truth, refusals unchanged in cost. Against: near-touch areas differ from the true offset's by order t delta; SweepFaces::walls changed type. Open: thin-wall mass at 1e-12 (scx-mass StepControl).`
+
+## PF26 as built (12-02)
+
+Builder PF26, branch `pf26` (on main 839cdf40). Scope: the pin's #22231 "morph", a body carried from a base surface onto a control surface (pin `deform/surface_map.rs`, `deform/brep.rs`). Kernel parts only.
+
+**Built** (`scx-deform/src/morph.rs`, re-exported from `scx_deform`):
+- `SurfaceMorph` over two `Reference`s (surface, uv domain, outward sense; `Reference::of_face` reads a body's face: its uv box, forward unless its front region is solid and its back is not). `Projection::{Normal, Along { direction, within }}`, `Carry::{NormalToNormal, Translate}`, `UvMatch { swap, flip_u, flip_v }`, `scale`. `map(p)` is the pin's `map_point`; `direction(v)` its scale-safe `normalize_direction`. A bad domain, scale or `within` is refused at construction, not at use.
+- `morph(body, map, Faces::{All, Only(&[FaceId])}, aim, cx)`, the pin's `deform_brep`, topology and ids kept: zero scale is the body; the pin's `exact_rigid_matrix` (identity, plane-to-plane translation or rotation inside the base domain) moves the body by one `Affine` and keeps every exact kind; otherwise vertices are mapped, faces refit as cubic interpolants over their uv box (5x5, refined per direction to 65) and edges at the same parameter (9 to 65, ends the moved vertices), each to a quarter of the aim. Pcurves are kept. Partial selection keeps shared edges (refused as `Tears` past the aim) and every vertex on an unchosen face's edge.
+- Accuracy: each kept pcurve's gap on its new surface is read at 17 samples; the use bound and the edge accuracy are `Basis::Sampled` owing the new `Owed::MorphFit` (tag 48), its size the larger of the gap and face miss + edge miss + old bound. A gap past the aim is refused (`Gap`), a shell turned inside out by the draft's orientation check (`Inverted`).
+- Typed errors: `MorphError::{Refused(MorphRefusal), Exhausted, Cancelled, Defect(MorphDefect)}`, one refusal per cause (DegenerateDomain, NoFace, NoDomain, Scale, Within, Aim, NoFaces, NotOnBody, NotFinite, NoNormal, Miss, Tears, FaceFit, EdgeFit, Gap, Inverted).
+
+**Tests** (`scx-deform/tests/morph.rs`): the pin's five (identity block, dome block and sheet, cell-interior bump, zero-scale and identity cylinder, direction validity and miss) held to closed forms, plus: parallel planes are the exact translation and a quarter-turned plane the exact rotation (every vertex, volume 400, kinds kept); the dome shear keeps volume 200 (Cavalieri) within area x aim/4; a partial bump on a block's top gains 400/9 (the biquadratic patch's mean height) and keeps every vertex; a slanted direction lands where its line meets the plane, carried `3 sqrt 2` along the control normal; half scale is the midpoint; partial translation of the top tears; typed refusals. `scx_check::contract` holds on every result.
+
+**Differences from the pin.**
+- Normal projection takes the certified global foot (`Surface::invert`) and clamps it into the base domain (shifting by whole periods first); the pin solves inside the domain. They agree wherever the foot lies inside.
+- The identity fast path needs the nearest-point projection (a directional one on an identical surface is still a map, not the identity, off the surface).
+- Fit and gap bounds are Sampled, not the pin's interval mean-value certificates (`Owed::MorphFit`).
+- The closed-volume sign check is the draft's orientation check, not a volume integral.
+
+**Rigid test box.** `Brep::bounding_box` is grown by the largest face accuracy and the zone; the rigid test takes it back off (`unpadded`), so a body flush with the base domain's edge reads as inside, as the pin's exact box does.
+
+**Cost** (`instructions:u`, one pinned core, dev profile). Existing paths: only the `Owed` table and `OwedKind` gain a variant; scx-deform's `truth` binary 14,734,437,6xx before and after (+~200, noise). The new operation, whole test including body construction and closed-form checks: refusals 1.33M; identity block 4.65M; plane translation 5.29M, rotation 5.29M; plane-base bump sheet 36.4M; partial bump on a block's top 41.9M; dome (block both carries, sheet, NURBS bases, `scx-mass` at 1e-10) 21.9G, mostly the certified global inversion onto the bilinear NURBS base, once per mapped point, and the mass checks. The pin's count was not measured (its test needs the pin's kernel build).
+
+**App parts not built:** `solidcore-ops` `morph.rs` (`MorphOptions`, default tolerance 1e-2), its doc page, the engine command and schema, the ui-egui dialog, locales and icons.
+
+**Open (sub-rows).**
+- PF26b: certify `Owed::MorphFit` (interval bounds on the surface and curve fits and the pcurve gaps, as the pin's), and certify the directional projection's end.
+- PF26c: the pin's in-domain constrained nearest point for `Projection::Normal` where the global foot falls outside.
+- PF26d: a local warm-started foot first for `Projection::Normal` on a NURBS base, the certified global inversion only where it is not proved (each mapped point now pays a global search).
