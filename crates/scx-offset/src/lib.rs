@@ -32,6 +32,7 @@ mod round;
 mod seams;
 mod sheets;
 mod shell;
+mod smooth;
 mod surface;
 mod terms;
 mod thicken;

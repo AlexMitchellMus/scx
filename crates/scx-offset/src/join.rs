@@ -139,7 +139,18 @@ pub(crate) fn offset_faces_by(
     // join takes the rest on the carried body, whose face ids stand.
     let made = match crate::revolved::carry(body, asks, cx) {
         Err(e) => Err(e),
-        Ok(None) => joined(body, asks, join, cx),
+        // A smooth body of closed-form faces asked whole at one distance keeps its topology
+        // (row `PT16`, `crate::smooth`): read only where the face-by-face join refuses it.
+        Ok(None) => match joined(body, asks, join, cx) {
+            Err(e) if !matches!(e, OffsetError::Stopped) => {
+                match crate::smooth::carry(body, asks, cx)? {
+                    Some(c) => gate(&c.body, cx)
+                        .map(|()| Done::new(c.body, c.changes, Report::empty(c.work))),
+                    None => Err(e),
+                }
+            }
+            made => made,
+        },
         Ok(Some(c)) if c.rest.is_empty() => {
             gate(&c.body, cx).map(|()| Done::new(c.body, c.changes, Report::empty(c.work)))
         }
