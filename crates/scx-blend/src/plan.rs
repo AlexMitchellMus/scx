@@ -56,7 +56,9 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::chain::{curve_of, read, runs_on};
-use crate::trace::{Crossing, Kept, roll_on_chained, roll_on_next, trace_kept, trace_tried};
+use crate::trace::{
+    Crossing, Kept, roll_on_chained, roll_on_next, trace_kept, trace_tried, traced_past,
+};
 use crate::{Chain, Leave, Run, Size, Trace, TraceEnd, TraceError, sides};
 
 use crate::error::PlanError;
@@ -693,6 +695,8 @@ fn plan_body(
     let mut chains = Vec::new();
     let mut overflows = Vec::new();
     let mut beyond = Vec::new();
+    // every face's edges, listed once for all the chains (`closed` module docs)
+    let rims = crate::closed::Rims::new(body);
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -744,23 +748,24 @@ fn plan_body(
         let mut rolled = Vec::new();
         let traced = if neighbours {
             let (t, off) = trace_tried(
-                body, &chain, &a.size, a.section, tolerance, kept, budget, stop,
+                body, &chain, &a.size, a.section, tolerance, kept, &rims, budget, stop,
             );
             *tried |= off;
             t
         } else {
             trace_kept(
-                body, &chain, &a.size, a.section, tolerance, kept, budget, stop,
+                body, &chain, &a.size, a.section, tolerance, kept, &rims, budget, stop,
             )
         };
         let traced = match traced {
-            Err(TraceError::StartsOutside { face, .. }) if past => crate::trace_past(
+            Err(TraceError::StartsOutside { face, .. }) if past => traced_past(
                 body,
                 &chain,
-                a.size,
+                &a.size,
                 a.section,
                 tolerance,
                 &[face],
+                &rims,
                 budget,
                 stop,
             ),
