@@ -286,12 +286,9 @@ fn a_rail_crossing_a_knot_line_takes_the_corner_section() {
     }
 }
 
-/// A round on the rim of a cylinder whose side is a NURBS image (no period to wrap across):
-/// the rim is a closed edge whose rail must cross the side's own seam, refused by name before
-/// the march (research 80, `BL45e`; running on across the seam is row `BL45f`).
-#[test]
-fn a_rim_round_on_a_closed_nurbs_side_is_refused_at_its_seam() {
-    let h = 4.0;
+/// A cylinder of radius 5 and height `h` whose side is its exact NURBS image over one turn
+/// (no period to wrap across), its top rim and its side.
+fn nurbs_drum(h: f64) -> (Brep, EdgeId, FaceId) {
     let body = made::cylinder(&Frame::WORLD, mm(5.0), mm(h), &Document::default())
         .unwrap()
         .body;
@@ -317,6 +314,58 @@ fn a_rim_round_on_a_closed_nurbs_side_is_refused_at_its_seam() {
         })
         .unwrap()
         .id();
+    (body, rim, side)
+}
+
+/// A round on the rim of a cylinder whose side is a NURBS image: the rim is a closed edge
+/// whose rail crosses the side's own seam. The side closes exactly, so its support is
+/// unrolled across the seam and the rail runs on across it (research 80, `BL45f`), its face
+/// built by the pin's sampled fit (`SE1j`, `Owed::TraceAtSeam`), so the volume is met to the
+/// sampled tier's 1e-6, not the certified 1e-9. The round removes the corner section
+/// `(1 - π/4) r²` turned about the axis at its centroid's radius,
+/// `R - r (5/6 - π/4) / (1 - π/4)` (Pappus).
+#[test]
+fn a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam() {
+    let (rr, h) = (5.0, 4.0);
+    let (body, rim, _) = nurbs_drum(h);
+    for r in [1.0, 0.5] {
+        let got = run(&body, rim, r).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        let area = (1.0 - FRAC_PI_4) * r * r;
+        let at = rr - r * (5.0 / 6.0 - FRAC_PI_4) / (1.0 - FRAC_PI_4);
+        close(vol(out), PI * rr * rr * h - 2.0 * PI * at * area, 1e-6);
+        assert_eq!(out.faces().len(), body.faces().len() + 1);
+    }
+}
+
+/// A side that does not close exactly (its last control row moved by one ulp) is not
+/// unrolled: the rail must cross its seam, which is refused by name before the march
+/// (research 80, `BL45e`).
+#[test]
+fn a_rim_round_on_a_nurbs_side_open_by_an_ulp_is_refused_at_its_seam() {
+    let (body, rim, side) = nurbs_drum(4.0);
+    let Surface::Nurbs(n) = body.face(side).unwrap().surface().clone() else {
+        panic!("not NURBS");
+    };
+    let mut pts = n.points().points().to_vec();
+    let last = pts.len() - 1;
+    pts[last][0] = f64::from_bits(pts[last][0].to_bits() + 1);
+    let (rows, cols) = (n.points().nrows(), n.points().ncols());
+    let open = scx_nurbs_surface::NurbsSurface::new(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        scx_nurbs_surface::Net::new(rows, cols, pts).unwrap(),
+        n.weights().cloned(),
+    )
+    .unwrap();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(side).unwrap().surface = Surface::Nurbs(Arc::new(open));
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
     let err = run(&body, rim, 1.0).unwrap_err();
     let InsertError::Plan(PlanError::Trace {
         cause: TraceError::AtSeam { edge, face },

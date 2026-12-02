@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -30,7 +31,7 @@ use scx_surface::{
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
+use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
 
 /// Where on its operand a member of a contact lies.
@@ -83,6 +84,9 @@ pub(crate) struct Contact {
     pub(crate) reach: f64,
     /// Whether an edge touches a surface here without crossing it.
     pub(crate) tangent: bool,
+    /// The curved NURBS edge a member was placed on through its foot, by side, where one
+    /// was: what the contact builds owes [`Owed::NurbsEdgeFoot`] (80 `BO23k` as built).
+    pub(crate) sampled: Option<(Side, EdgeId)>,
 }
 
 impl Contact {
@@ -96,7 +100,17 @@ impl Contact {
             members,
             reach,
             tangent,
+            sampled: None,
         }
+    }
+
+    /// The contact, its member on `edge` of `side` placed there through a foot owing
+    /// `owed` (none leaves it as it is).
+    const fn owing(mut self, owed: Option<Owed>, side: Side, edge: EdgeId) -> Self {
+        if owed.is_some() {
+            self.sampled = Some((side, edge));
+        }
+        self
     }
 
     /// The midpoint of the two members' points.
@@ -408,7 +422,17 @@ fn ve(
     {
         return Ok(None);
     }
-    let Some((t, foot, d)) = edge_foot(ed, side.other(), p, reach, budget, stop)? else {
+    // A point on a curved NURBS edge read from a vertex is not ported yet: refused at the
+    // edge, as before (80 `BO23j` as built, the `ve` bucket).
+    let Some(EdgeFoot {
+        t,
+        point: foot,
+        distance: d,
+        ..
+    }) = edge_foot(ed, side.other(), p, reach, budget, stop)?
+        .map(|f| f.certified(e, side.other()))
+        .transpose()?
+    else {
         return Ok(None);
     };
     Ok((d <= reach).then(|| {
@@ -585,7 +609,7 @@ fn ef(
                 match near {
                     Near::Vertex => {}
                     Near::Edges(near) => {
-                        contacts.extend(near.into_iter().map(|(edge, t2, foot, r)| {
+                        contacts.extend(near.into_iter().map(|(edge, t2, foot, r, owed)| {
                             Contact::of(
                                 side,
                                 mine,
@@ -596,6 +620,7 @@ fn ef(
                                 r,
                                 tangent,
                             )
+                            .owing(owed, fside, edge)
                         }));
                     }
                     Near::Clear if s == UvSide::Inside => contacts.push(Contact::of(
@@ -626,9 +651,9 @@ fn ef(
 enum Near {
     /// A boundary vertex: the vertex tests answer there.
     Vertex,
-    /// Boundary edges, inside them, and no vertex: each edge, its parameter, foot and the
-    /// coincidence distance.
-    Edges(Vec<(EdgeId, f64, Point3, f64)>),
+    /// Boundary edges, inside them, and no vertex: each edge, its parameter, foot, the
+    /// coincidence distance, and the proof the foot owes.
+    Edges(Vec<(EdgeId, f64, Point3, f64, Option<Owed>)>),
     /// Nothing.
     Clear,
 }
@@ -663,10 +688,10 @@ fn boundary_near(
         {
             continue;
         }
-        if let Some((t, foot, d)) = edge_foot(ed, side, p, reach, budget, stop)?
-            && d <= reach
+        if let Some(f) = edge_foot(ed, side, p, reach, budget, stop)?
+            && f.distance <= reach
         {
-            near.push((ed.id(), t, foot, reach));
+            near.push((ed.id(), f.t, f.point, reach, f.owed));
         }
     }
     Ok(if near.is_empty() {

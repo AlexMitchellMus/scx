@@ -15,6 +15,16 @@
 //! wrong ones by their index in the seeded pool (`KNOWN_*`), so a change in the pin's answers,
 //! or in the pool, shows. When scx ports a solver, these indices are its pin defects.
 
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::needless_range_loop,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::expect_used
+)]
+
 use scx_num::hash::Rng;
 use scx_testkit::analytic::{Cone, Ellipse, Frame, Torus};
 use scx_testkit::dd::{self, Dd};

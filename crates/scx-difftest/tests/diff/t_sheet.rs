@@ -41,10 +41,10 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_sheetmetal as sm;
 
-use solidcore::develop as pd;
-use solidcore::math as pm;
-use solidcore::prism::profile as pp;
-
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self, Pins};
+#[cfg(not(scx_pin_recorder))]
 use crate::pin_defects;
 
 const T: f64 = 2.0;
@@ -572,254 +572,307 @@ impl Laid for ScxLaid {
     }
 }
 
-// ---- the pin
+// ---- the pin: built by the recorder only (`cfg(scx_pin_recorder)`, 80 QK10, QK13). The pin's
+// answer on a case is the list of its measures that miss the case's wants, so the whole file
+// is the driver (the measures are shared with scx's side).
 
-struct PinLaid {
-    dev: pd::Development,
-    fold: pd::Fold,
-}
+#[cfg(scx_pin_recorder)]
+mod pin_side {
+    use super::*;
+    use solidcore::develop as pd;
+    use solidcore::math as pm;
+    use solidcore::prism::profile as pp;
 
-fn pv(p: P2) -> pm::Vec2 {
-    pm::Vec2::new(p[0], p[1])
-}
+    struct PinLaid {
+        dev: pd::Development,
+        fold: pd::Fold,
+    }
 
-fn pof2(p: pm::Vec2) -> P2 {
-    [p.x, p.y]
-}
+    fn pv(p: P2) -> pm::Vec2 {
+        pm::Vec2::new(p[0], p[1])
+    }
 
-fn pof3(p: pm::Vec3) -> P3 {
-    [p.x, p.y, p.z]
-}
+    fn pof2(p: pm::Vec2) -> P2 {
+        [p.x, p.y]
+    }
 
-fn pin_region(corners: &[P2]) -> pp::Region2 {
-    let n = corners.len();
-    pp::Region2 {
-        outer: pp::Loop2 {
-            segs: (0..n)
-                .map(|i| pp::Seg2::Line {
-                    a: pv(corners[i]),
-                    b: pv(corners[(i + 1) % n]),
+    fn pof3(p: pm::Vec3) -> P3 {
+        [p.x, p.y, p.z]
+    }
+
+    fn pin_region(corners: &[P2]) -> pp::Region2 {
+        let n = corners.len();
+        pp::Region2 {
+            outer: pp::Loop2 {
+                segs: (0..n)
+                    .map(|i| pp::Seg2::Line {
+                        a: pv(corners[i]),
+                        b: pv(corners[(i + 1) % n]),
+                    })
+                    .collect(),
+            },
+            holes: Vec::new(),
+        }
+    }
+
+    fn pin_anchor(a: AnchorDesc) -> pd::Anchor {
+        pd::Anchor {
+            panel: a.panel,
+            origin: pv(a.origin),
+            dir: pv(a.dir),
+        }
+    }
+
+    fn pin_sheet(fx: &Fixture) -> pd::Sheet {
+        pd::Sheet {
+            thickness: T,
+            k_factor: K,
+            panels: fx
+                .panels
+                .iter()
+                .map(|p| pd::Panel {
+                    name: "panel".into(),
+                    surface: match p.face {
+                        Face::Plane => pd::Surface::Plane,
+                        Face::Roll { radius, inside } => pd::Surface::Cylinder {
+                            radius,
+                            material_inward: inside,
+                        },
+                        Face::Cone { half, inside } => pd::Surface::Cone {
+                            half_angle: half,
+                            material_inward: inside,
+                        },
+                    },
+                    region: pin_region(&p.corners),
                 })
                 .collect(),
-        },
-        holes: Vec::new(),
-    }
-}
-
-fn pin_anchor(a: AnchorDesc) -> pd::Anchor {
-    pd::Anchor {
-        panel: a.panel,
-        origin: pv(a.origin),
-        dir: pv(a.dir),
-    }
-}
-
-fn pin_sheet(fx: &Fixture) -> pd::Sheet {
-    pd::Sheet {
-        thickness: T,
-        k_factor: K,
-        panels: fx
-            .panels
-            .iter()
-            .map(|p| pd::Panel {
-                name: "panel".into(),
-                surface: match p.face {
-                    Face::Plane => pd::Surface::Plane,
-                    Face::Roll { radius, inside } => pd::Surface::Cylinder {
-                        radius,
-                        material_inward: inside,
+            joints: fx
+                .joints
+                .iter()
+                .map(|j| pd::Joint {
+                    a: pin_anchor(j.a),
+                    b: pin_anchor(j.b),
+                    kind: match j.kind {
+                        KindDesc::Seam => pd::JointKind::Seam,
+                        KindDesc::Bend(b) => pd::JointKind::Bend(pd::Bend {
+                            angle: b.angle,
+                            radius: b.radius,
+                            toward_material: b.toward,
+                            datum: pd::Datum::Sharp,
+                            length: b.ends.1,
+                            ends: pd::ZoneEnds {
+                                near: b.ends,
+                                far: b.ends,
+                            },
+                            tails: (pd::Tail::Keep, pd::Tail::Trim),
+                            relief: (
+                                pd::Relief::None,
+                                b.tear
+                                    .map_or(pd::Relief::None, |(n, offset)| pd::Relief::Tear {
+                                        normal: pm::Vec3::new(n[0], n[1], n[2]),
+                                        offset,
+                                    }),
+                            ),
+                        }),
                     },
-                    Face::Cone { half, inside } => pd::Surface::Cone {
-                        half_angle: half,
-                        material_inward: inside,
-                    },
-                },
-                region: pin_region(&p.corners),
-            })
-            .collect(),
-        joints: fx
-            .joints
-            .iter()
-            .map(|j| pd::Joint {
-                a: pin_anchor(j.a),
-                b: pin_anchor(j.b),
-                kind: match j.kind {
-                    KindDesc::Seam => pd::JointKind::Seam,
-                    KindDesc::Bend(b) => pd::JointKind::Bend(pd::Bend {
-                        angle: b.angle,
-                        radius: b.radius,
-                        toward_material: b.toward,
-                        datum: pd::Datum::Sharp,
-                        length: b.ends.1,
-                        ends: pd::ZoneEnds {
-                            near: b.ends,
-                            far: b.ends,
-                        },
-                        tails: (pd::Tail::Keep, pd::Tail::Trim),
-                        relief: (
-                            pd::Relief::None,
-                            b.tear
-                                .map_or(pd::Relief::None, |(n, offset)| pd::Relief::Tear {
-                                    normal: pm::Vec3::new(n[0], n[1], n[2]),
-                                    offset,
-                                }),
-                        ),
-                    }),
-                },
-            })
-            .collect(),
-        corners: Vec::new(),
-        cuts: Vec::new(),
-    }
-}
-
-fn pin_lay(fx: &Fixture) -> Result<PinLaid, String> {
-    let sheet = pin_sheet(fx);
-    let dev =
-        pd::develop(&sheet, &[(0, pd::Rigid2::IDENTITY)]).map_err(|e| format!("develop: {e:?}"))?;
-    let roots = vec![pd::Rigid3::IDENTITY; dev.pieces.len()];
-    let fold = pd::fold(&sheet, &dev, &roots).map_err(|e| format!("fold: {e:?}"))?;
-    Ok(PinLaid { dev, fold })
-}
-
-impl PinLaid {
-    fn flat(&self, i: usize) -> &pp::Region2 {
-        &self.dev.panels[i]
-            .as_ref()
-            .expect("a panel with material")
-            .region
-    }
-
-    fn zone(&self, j: usize) -> &pd::Zone {
-        self.dev
-            .zones
-            .iter()
-            .find(|z| z.joint == j)
-            .expect("the joint's zone")
-    }
-
-    fn bent(&self, j: usize) -> Option<&pd::Bent> {
-        self.fold.bends.get(j)?.as_ref()
-    }
-}
-
-fn pin_seg_points(s: &pp::Seg2, per: usize) -> impl Iterator<Item = P2> + '_ {
-    (0..=per).map(move |k| pof2(s.point_at(k as f64 / per as f64)))
-}
-
-impl Laid for PinLaid {
-    fn panel_box(&self, i: usize) -> [f64; 4] {
-        let mut b = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        for s in &self.flat(i).outer.segs {
-            for p in pin_seg_points(s, 64) {
-                b = [
-                    b[0].min(p[0]),
-                    b[1].min(p[1]),
-                    b[2].max(p[0]),
-                    b[3].max(p[1]),
-                ];
-            }
+                })
+                .collect(),
+            corners: Vec::new(),
+            cuts: Vec::new(),
         }
-        b
     }
 
-    fn panel_area(&self, i: usize) -> f64 {
-        self.flat(i).signed_area().map_or(f64::NAN, |a| a.value)
+    fn pin_lay(fx: &Fixture) -> Result<PinLaid, String> {
+        let sheet = pin_sheet(fx);
+        let dev = pd::develop(&sheet, &[(0, pd::Rigid2::IDENTITY)])
+            .map_err(|e| format!("develop: {e:?}"))?;
+        let roots = vec![pd::Rigid3::IDENTITY; dev.pieces.len()];
+        let fold = pd::fold(&sheet, &dev, &roots).map_err(|e| format!("fold: {e:?}"))?;
+        Ok(PinLaid { dev, fold })
     }
 
-    fn panel_vertices(&self, i: usize) -> Vec<P2> {
-        self.flat(i)
-            .outer
-            .segs
-            .iter()
-            .map(|s| pof2(s.point_at(0.0)))
-            .collect()
+    impl PinLaid {
+        fn flat(&self, i: usize) -> &pp::Region2 {
+            &self.dev.panels[i]
+                .as_ref()
+                .expect("a panel with material")
+                .region
+        }
+
+        fn zone(&self, j: usize) -> &pd::Zone {
+            self.dev
+                .zones
+                .iter()
+                .find(|z| z.joint == j)
+                .expect("the joint's zone")
+        }
+
+        fn bent(&self, j: usize) -> Option<&pd::Bent> {
+            self.fold.bends.get(j)?.as_ref()
+        }
     }
 
-    fn zone_area(&self, j: usize) -> f64 {
-        self.zone(j)
-            .region
-            .signed_area()
-            .map_or(f64::NAN, |a| a.value)
+    fn pin_seg_points(s: &pp::Seg2, per: usize) -> impl Iterator<Item = P2> + '_ {
+        (0..=per).map(move |k| pof2(s.point_at(k as f64 / per as f64)))
     }
 
-    fn zone_ends(&self, j: usize) -> ([P2; 2], [P2; 2]) {
-        let z = self.zone(j);
-        (z.near.map(pof2), z.far.map(pof2))
+    impl Laid for PinLaid {
+        fn panel_box(&self, i: usize) -> [f64; 4] {
+            let mut b = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for s in &self.flat(i).outer.segs {
+                for p in pin_seg_points(s, 64) {
+                    b = [
+                        b[0].min(p[0]),
+                        b[1].min(p[1]),
+                        b[2].max(p[0]),
+                        b[3].max(p[1]),
+                    ];
+                }
+            }
+            b
+        }
+
+        fn panel_area(&self, i: usize) -> f64 {
+            self.flat(i).signed_area().map_or(f64::NAN, |a| a.value)
+        }
+
+        fn panel_vertices(&self, i: usize) -> Vec<P2> {
+            self.flat(i)
+                .outer
+                .segs
+                .iter()
+                .map(|s| pof2(s.point_at(0.0)))
+                .collect()
+        }
+
+        fn zone_area(&self, j: usize) -> f64 {
+            self.zone(j)
+                .region
+                .signed_area()
+                .map_or(f64::NAN, |a| a.value)
+        }
+
+        fn zone_ends(&self, j: usize) -> ([P2; 2], [P2; 2]) {
+            let z = self.zone(j);
+            (z.near.map(pof2), z.far.map(pof2))
+        }
+
+        fn zone_curve_points(&self, j: usize, per: usize) -> Vec<P2> {
+            self.zone(j)
+                .region
+                .outer
+                .segs
+                .iter()
+                .filter(|s| !matches!(s, pp::Seg2::Line { .. }))
+                .flat_map(|s| pin_seg_points(s, per))
+                .collect()
+        }
+
+        fn flat_misses(&self) -> Vec<f64> {
+            self.dev.loops.iter().map(|m| m.distance).collect()
+        }
+
+        fn point(&self, i: usize, p: P2, depth: f64) -> P3 {
+            self.fold
+                .panel_point(i, pv(p), depth)
+                .map_or([f64::NAN; 3], pof3)
+        }
+
+        fn surface_point(&self, i: usize, q: P2, depth: f64) -> P3 {
+            self.fold
+                .surface_point(i, pv(q), depth)
+                .map_or([f64::NAN; 3], pof3)
+        }
+
+        fn param(&self, i: usize, p: P2) -> P2 {
+            self.fold.param(i, pv(p)).map_or([f64::NAN; 2], pof2)
+        }
+
+        fn flat_point(&self, i: usize, q: P2) -> P2 {
+            self.fold.flat_point(i, pv(q)).map_or([f64::NAN; 2], pof2)
+        }
+
+        fn axis(&self, i: usize) -> Option<(P3, P3)> {
+            self.fold.axis(i).map(|(o, d)| (pof3(o), pof3(d)))
+        }
+
+        fn bend_point(&self, j: usize, p: P2, depth: f64) -> Option<P3> {
+            Some(pof3(self.bent(j)?.point(pv(p), depth)))
+        }
+
+        fn unwrapped(&self, j: usize, x: P3) -> Option<(P2, f64)> {
+            let (p, depth, _) = self.bent(j)?.unwrapped(pm::Vec3::new(x[0], x[1], x[2]))?;
+            Some((pof2(p), depth))
+        }
+
+        fn turned(&self, j: usize, p: P2) -> Option<f64> {
+            Some(self.bent(j)?.wrapped(pv(p)).1)
+        }
+
+        fn bend_angle(&self, j: usize) -> Option<f64> {
+            Some(self.bent(j)?.angle())
+        }
+
+        fn fold_misses(&self) -> Vec<(f64, f64)> {
+            self.fold
+                .loops
+                .iter()
+                .map(|m| (m.distance, m.angle))
+                .collect()
+        }
+
+        fn fingerprint(&self) -> String {
+            format!("{:?}", self.dev)
+        }
     }
 
-    fn zone_curve_points(&self, j: usize, per: usize) -> Vec<P2> {
-        self.zone(j)
-            .region
-            .outer
-            .segs
-            .iter()
-            .filter(|s| !matches!(s, pp::Seg2::Line { .. }))
-            .flat_map(|s| pin_seg_points(s, per))
-            .collect()
+    /// The pin's measures of `c` that miss its wants: `(what, text)`.
+    pub fn found(c: &Case) -> Vec<(&'static str, String)> {
+        match pin_lay(&c.fixture) {
+            Ok(l) => misses(c, &(c.measure)(&l)),
+            Err(e) => c.wants.iter().map(|w| (w.what, e.clone())).collect(),
+        }
     }
+}
 
-    fn flat_misses(&self) -> Vec<f64> {
-        self.dev.loops.iter().map(|m| m.distance).collect()
-    }
+const PIN_RECORD: &str = "sheet_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_sheet.rs"];
 
-    fn point(&self, i: usize, p: P2, depth: f64) -> P3 {
-        self.fold
-            .panel_point(i, pv(p), depth)
-            .map_or([f64::NAN; 3], pof3)
-    }
+/// What the pin is given: the case's name and fixture.
+fn pin_inputs(c: &Case) -> u64 {
+    pin_cache::hash(&format!("{} {:?}", c.name, c.fixture))
+}
 
-    fn surface_point(&self, i: usize, q: P2, depth: f64) -> P3 {
-        self.fold
-            .surface_point(i, pv(q), depth)
-            .map_or([f64::NAN; 3], pof3)
-    }
-
-    fn param(&self, i: usize, p: P2) -> P2 {
-        self.fold.param(i, pv(p)).map_or([f64::NAN; 2], pof2)
-    }
-
-    fn flat_point(&self, i: usize, q: P2) -> P2 {
-        self.fold.flat_point(i, pv(q)).map_or([f64::NAN; 2], pof2)
-    }
-
-    fn axis(&self, i: usize) -> Option<(P3, P3)> {
-        self.fold.axis(i).map(|(o, d)| (pof3(o), pof3(d)))
-    }
-
-    fn bend_point(&self, j: usize, p: P2, depth: f64) -> Option<P3> {
-        Some(pof3(self.bent(j)?.point(pv(p), depth)))
-    }
-
-    fn unwrapped(&self, j: usize, x: P3) -> Option<(P2, f64)> {
-        let (p, depth, _) = self.bent(j)?.unwrapped(pm::Vec3::new(x[0], x[1], x[2]))?;
-        Some((pof2(p), depth))
-    }
-
-    fn turned(&self, j: usize, p: P2) -> Option<f64> {
-        Some(self.bent(j)?.wrapped(pv(p)).1)
-    }
-
-    fn bend_angle(&self, j: usize) -> Option<f64> {
-        Some(self.bent(j)?.angle())
-    }
-
-    fn fold_misses(&self) -> Vec<(f64, f64)> {
-        self.fold
-            .loops
-            .iter()
-            .map(|m| (m.distance, m.angle))
-            .collect()
-    }
-
-    fn fingerprint(&self) -> String {
-        format!("{:?}", self.dev)
-    }
+/// Records the pin's findings on every case (the recorder's `sheet`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let pins = Pins::open("sheet", PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &cases(),
+        || {},
+        |c| {
+            pins.record(
+                &c.name,
+                pin_inputs(c),
+                || pin_side::found(c),
+                |f| {
+                    let mut e = Enc::default();
+                    e.u(f.len() as u64);
+                    for (what, text) in f {
+                        e.s(what);
+                        e.s(text);
+                    }
+                    e.0
+                },
+            );
+        },
+    );
+    pins.finish();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1273,9 +1326,11 @@ fn same_bits(a: &Got, b: &Got) -> bool {
             .all(|(x, y)| x.0 == y.0 && x.1.to_bits() == y.1.to_bits())
 }
 
+#[cfg(not(scx_pin_recorder))]
 #[test]
 fn t_sheet() {
     let defects = pin_defects::sheet();
+    let pins = Pins::open("sheet", PIN_RECORD, &PIN_DRIVERS);
     let mut used: BTreeSet<usize> = BTreeSet::new();
     let mut failures: Vec<String> = Vec::new();
     let (mut checks, mut pin_agree, mut pin_found) = (0, 0, 0);
@@ -1297,10 +1352,19 @@ fn t_sheet() {
             (Err(e), _) | (_, Err(e)) => failures.push(format!("scx {}: {e}", c.name)),
         }
         // The pin: judged against the same truths; each contradiction a recorded defect.
-        let found: Vec<(&'static str, String)> = match pin_lay(&c.fixture) {
-            Ok(l) => misses(&c, &(c.measure)(&l)),
-            Err(e) => c.wants.iter().map(|w| (w.what, e.clone())).collect(),
-        };
+        let found: Vec<(&'static str, String)> = pins.answer(&c.name, pin_inputs(&c), |d| {
+            (0..d.u()?)
+                .map(|_| {
+                    let what = d.s()?;
+                    let w = c
+                        .wants
+                        .iter()
+                        .find(|w| w.what == what)
+                        .ok_or_else(|| format!("`{what}` is not a want of the case"))?;
+                    Ok((w.what, d.s()?))
+                })
+                .collect()
+        });
         if found.is_empty() {
             pin_agree += 1;
         }

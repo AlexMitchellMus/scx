@@ -38,9 +38,9 @@ use core::f64::consts::TAU;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use std::collections::BinaryHeap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
@@ -65,7 +65,7 @@ use crate::boolean::Interference;
 use crate::build::circle_gap;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
+use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded};
 use crate::points::Point;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
@@ -151,6 +151,23 @@ pub(crate) struct FaceFace {
     pub(crate) coincident: Vec<Coincidence>,
     /// The touch points.
     pub(crate) touches: Vec<Touch>,
+    /// The curved NURBS edges a sample or a contact was placed on through its foot, by
+    /// side: what builds from them owes
+    /// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot) (80 `BO23k` as built).
+    pub(crate) feet: BTreeSet<(Side, EdgeId)>,
+}
+
+impl FaceFace {
+    /// `e` from a later stage, refused as [`BooleanUnsupported::Nurbs`] at the first of
+    /// [`FaceFace::feet`] where it is a defect: imprint and the build do not yet read every
+    /// point placed on a curved NURBS edge, so a failure after one is that edge's, as
+    /// `BO23h` refuses a failed trace or loop bounded by a NURBS edge (80 `BO23k` as built).
+    pub(crate) fn after_feet(&self, e: BooleanError) -> BooleanError {
+        match (e, self.feet.first()) {
+            (BooleanError::Defect(_), Some(&(side, edge))) => crate::geom::nurbs_at(edge, side),
+            (e, _) => e,
+        }
+    }
 }
 
 /// Which merged points pass through which faces and edges, per side: read once.
@@ -163,6 +180,9 @@ struct Index {
     vertices: [BTreeMap<VertexId, usize>; 2],
     /// Each touched face's boundary edges with their boxes, in a tree.
     rims: [BTreeMap<FaceId, Rim>; 2],
+    /// The curved NURBS edges a sample was placed on through its foot, by side
+    /// ([`FaceFace::feet`]): gathered as the read-only stage tests place samples.
+    feet: Mutex<BTreeSet<(Side, EdgeId)>>,
 }
 
 /// A face's boundary edges with their boxes and accuracies (each derived once per edge),
@@ -232,6 +252,7 @@ impl Index {
             edges: [BTreeMap::new(), BTreeMap::new()],
             vertices: [BTreeMap::new(), BTreeMap::new()],
             rims: Side::BOTH.map(|side| rims(ops, touched, side)),
+            feet: Mutex::new(BTreeSet::new()),
         };
         for (k, side) in Side::BOTH.into_iter().enumerate() {
             // The faces each vertex and edge bounds, among the touched.
@@ -371,10 +392,16 @@ fn place(
                 let Some(ed) = body.edge(e) else {
                     continue;
                 };
-                if let Some((_, _, d)) = edge_foot(ed, of.side, p, reach, budget, stop)?
-                    && d <= reach
+                if let Some(f) = edge_foot(ed, of.side, p, reach, budget, stop)?
+                    && f.distance <= reach
                 {
-                    on.push((e, d));
+                    if f.owed.is_some() {
+                        ix.feet
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert((of.side, e));
+                    }
+                    on.push((e, f.distance));
                     if pass == 1 && !matches!(want, Want::All) {
                         break;
                     }
@@ -1557,8 +1584,9 @@ pub(crate) fn face_face(
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
     let mut added = Vec::new();
-    let out = pairs(ops, found, &mut added, budget, stop)?;
+    let mut out = pairs(ops, found, &mut added, budget, stop)?;
     found.points.extend(added);
+    out.feet.extend(found.feet.iter().copied());
     Ok(out)
 }
 
@@ -1808,6 +1836,7 @@ fn pairs(
             .then(p.t.min().total_cmp(&q.t.min()))
     });
     out.lying.dedup();
+    out.feet = ix.feet.into_inner().unwrap_or_else(PoisonError::into_inner);
     Ok(out)
 }
 
@@ -2215,7 +2244,14 @@ fn spread_end(
                 let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
                     continue;
                 };
-                let Some((tp, _, d)) = edge_foot(ed, side, p, reach, budget, stop)? else {
+                // A point on a curved NURBS edge is not read here yet: refused at the edge,
+                // as before (80 `BO23k` as built).
+                let Some(EdgeFoot {
+                    t: tp, distance: d, ..
+                }) = edge_foot(ed, side, p, reach, budget, stop)?
+                    .map(|f| f.certified(edge, side))
+                    .transpose()?
+                else {
                     continue;
                 };
                 if d > reach {

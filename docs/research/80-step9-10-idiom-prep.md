@@ -15201,3 +15201,264 @@ BL16 and BL54d.
   (`scx_surface::blend::net` series). A follow-up on the net, not on the mitre.
 - Certify the tangent end (a bound for two tangent surfaces), then drop the 3779 row's
   `Owed::RibTrace`.
+
+## BL16v as built (12-01)
+
+**Moved.** `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3` goes from
+`unsupported` (`trace_roll_on`) to `refused` as the pin refuses it (pin=refused, "continues
+tangentially"). Its ask names the bar's top line alone; the line runs on smoothly into the boss
+arc, which no ask names, and the ball would have to roll on along it. `plan`'s roll-on now
+names that refusal where it finds no built piece: `TraceError::ContinuesTangentially { edge,
+boundary, next }`, kind `Refused`, name `trace_continues_tangentially`. Where no unasked edge
+runs on from the chain's edge at the crossing's vertex, `RollOn` is returned as before. One
+path: the new refusal replaces `RollOn` at those two points and nothing else changes. No
+Sampled result and no new Owed kind.
+
+**Not moved: the 15 rows of 18823 and the two report-peg rows.** Spiked, not landed:
+
+- The splice (`plan_across_seams` in the insert) alone moves no row: 18823's plan has no
+  neighbour runs (`neighbours=false`), so the overflow stays `Off { edge: 35, face: 16 }` and
+  the call still refuses `blend_unrolled NotLine`. Not landed, since it moved nothing.
+- A (extend, blend, restore). The cliff is found: wall F = face 16 (normal (-0.906, -0.423,
+  0), not perpendicular to the back wall), back wall E = face 17 (y = -7.2811); the Off edge's
+  vertex 26 lies on E. Moving E by d with `scx_local::replace_faces` gives B* with ids kept.
+  With d = 2 the B* plan refuses `RollOn` at edge 35 / seam 18 / face 5 (the extension passes
+  seam 18). With d = 0.5 the plan gets past link 35 and refuses `RollOn { edge: 29, boundary:
+  28, face: 9 }`: `trace/roll_on.rs` `chained` returns None because `march_piece` stops at
+  its first check (the kept rail is not a join, or is the onto rail). The
+  report-peg-concave-round rows stop at the same check. So A needs the BL16t step-1 gap closed
+  first: the roll-on piece for a link whose kept rail ends at a join that is not a `Join`. The
+  restore (near/far intersections and a union) was never reached.
+
+**Tests.** `tests/plan.rs`
+`a_line_asked_alone_rolls_on_across_the_smooth_seam_onto_a_nurbs_round` now expects
+`ContinuesTangentially { edge: line, next: arc }` of kind `Refused` in place of `RollOn`, on
+purpose: it is the 1207 shape, a line asked alone running on into an unasked arc. None
+removed.
+
+**Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main
+89ee31a3 against the branch after merging it). 1207-…-partial-chain: 793,287,112 / 793,286,793
+against 793,139,769 / 793,139,827, 0.02 % less. The new code runs only where `roll_on` refuses:
+3 fillets rows reach it. The whole `t_fillets`, run once each on a shared host (load about 130
+on 24 cores), took 51.4 s on main and 62.4 s on the branch; at that load the wall time is noise,
+and the per-row counts are the measure.
+
+**Sources.** scx-blend `plan.rs` (`roll_on`, `unasked_run_on`), `error.rs`; spike only:
+`trace/roll_on.rs`, `insert.rs`, `scx_local::replace_faces`. The pin's 1207 refusal wording was
+read for the kind of refusal.
+
+## BO23k as built (12-01)
+
+BO23k ports BO23j's proposal for the first two sites: a point that stage 1-4 places on a
+curved NURBS edge through its foot within reach is built as the pin builds it, and the result
+says so. `Owed::NurbsEdgeFoot` is new (pin method `curve::Curve::drop_point`, the pin's
+point-on-curve drop that never refuses a foot). It is owed the certificate that the contact's
+topology (on the edge or crossing it) is what imprint builds.
+
+**What changed.**
+- `geom::edge_foot` returns an `EdgeFoot` (`t`, `point`, `distance`, `owed`). A foot within reach
+  on a curved NURBS edge carries `owed: Some(NurbsEdgeFoot)` instead of refusing.
+  `EdgeFoot::certified` refuses it as `Unsupported::Nurbs` at the edge, as before, for the
+  callers not ported yet (`contact::ve`, `faceface::spread_end`, `imprint_curves::merged`).
+- `faceface::place` (stage 4) and `contact::boundary_near` (stages 1-3, through
+  `Contact.sampled` and `Interference.feet`) gather the edges used this way into
+  `FaceFace::feet` (`(Side, EdgeId)`, ordered). In `place`, the set is collected under a `Mutex`
+  in the read-only `Index`, so no stage-4 signature changes (BO40 edits the same functions).
+- Imprint lists the draft pieces of those edges (`Imprint::sampled`).
+  `Imprint::record_sampled`, run just before the draft is finished (in `build` and in
+  `imprint_op`'s `finish_target`), records each as `Basis::Sampled { owed: NurbsEdgeFoot }`,
+  joined with any record it had, its accuracy kept. Marking last keeps the merge's
+  equal-accuracy test (build.rs) reading what it read before.
+- BO23h's error-path rule is kept: `FaceFace::after_feet` turns a stage 5-7 `Defect` into
+  `Unsupported::Nurbs` at the first foot edge (imprint and classify in `meet`, and all of
+  `build`). This returns BO23j's 5 absorption and 3 partition torus failures to their skips.
+
+**Corpus (t_booleans, unfiltered, against main's count file).** 25 rows move, none worse.
+- 20 to `built sampled owed=NurbsEdgeFoot`: 1195, 13462#9, 3968, 4011, 4431, 4701, 4825,
+  crashes/4542, 04/010, 06/018, the three plastic rows, shell/391, sweeps/2552, 396, 844,
+  threads/2038, 20691 and 5146.
+- 2 to `built truth+pin`: 3456 and threads/4191. No Sampled piece reaches their results.
+- 3 to the next refusal: 3604 and 5037 to `ssi_pair`, and 3011 to `no_exact_pcurve`.
+
+**The two distributivity splits.** These are the cases `boxC/cone/torus` and `sphere/cone/torus`,
+where `I(a, U(cone, torus))` is compared with `U(I(a, cone), I(a, torus))`. An uncommitted probe
+measured each operation:
+- Every vertex of the right side lies on its faces' surfaces to 7e-14, including those at the
+  Sampled pieces. The feet are not off.
+- The NURBS edges of the right side stand up to 6.2e-8 (box) and 7.4e-8 (sphere) off their faces,
+  against 6.4e-9 and 1.7e-12 on the left. The left side reads the cone-torus loop traced
+  closed in `U(cone, torus)`. The right side traces an open branch inside the union, its ends on
+  the NURBS edges where the box's planes or the sphere cut the torus; on main those were refused at the foot.
+- Both gaps are well within the half zone (5e-6) a fitted edge may stand off its faces, and no
+  edge carries a record. The mass integrates each face over its own trim, so a 7e-8 gap along
+  about 20 mm moves the measure by about 3e-9 relative, which is past the law's REL of 1e-9.
+
+So it is the branch's trace fit, not the foot. The two cases are listed in `KNOWN` under a new
+cause, `tracegap`, with the ignored test `known_tracegap` that runs them. No tolerance is
+changed. The third distributivity case BO23j saw (`torus/boxC/sphere`) passes.
+
+**Expectations changed (on purpose).**
+- `scx-boolean` `ops_cases::a_hole_crossing_equal_holes_a_hair_off_their_axes_cuts_a_drilled_cube`:
+  crossfire goes from `nurbs` to `ssi_pair`.
+- `scx-offset` `ec3_matrix::shell_of_a_lofted_neck_on_a_cylinder`: "neck on cylinder" is now
+  `TRUTH`, and "shell neck on cylinder" is a new `REFUSED Replace` cell.
+
+**Cost.** Measured as instructions:u under `perf stat`, main 76b2d0e5 against the branch, with the binaries
+pinned by `taskset`.
+- t_booleans on one core: 11.707e12 against 11.858e12, which is 1.013 times main. The extra
+  0.151e12 is the 25 moved rows, which now build or reach their next site: about 6e9 each.
+- The algebra laws absorption, partition and distributivity (with volume-relations) on 4 cores:
+  47.79e12 against 66.51e12, which is 1.39 times main and past 1.2. The cases are what moved.
+  - Asserted cases rose from 451 to 525. Absorption went from 162 to 195, distributivity from 102
+    to 131 and partition from 79 to 91.
+  - `nurbs` skips fell from 96 to 12.
+  - So 74 cases that main skipped at the foot are now built and judged. Every one involves the
+    torus, the pool's costliest piece.
+  - The extra 18.7e12 is about 0.25e12 per newly asserted case, against main's average of
+    0.106e12 per asserted case.
+  - No case that passed on main changes path. Every foot site refused before, so the work added
+    is the moved cases' own.
+  - Wall time on the lane: 524 s against 964 s.
+
+**For.** 20 rows build the pin's shape with a named debt and 2 reach truth. The certificate owed is
+one kind at one site (`imprint.rs`), in the ledger. Unported callers refuse exactly as before.
+
+**Against.**
+- A `Mutex` in the read-only stage-4 index is a side channel. A `place` result carrying the
+  foot would be cleaner, but it would change the functions BO40 is porting.
+- Two algebra cases go to `KNOWN` until the trace fits tighter.
+- A defect after any foot is refused at the first foot edge, which may not be the cause.
+
+**Open.**
+- The `ve`, `spread_end` and `merged` callers (the `ve` bucket's 7 rows stay refused).
+- The 4 tangent touches; 968-90deg and 4726.
+- `tracegap`: tighten the open-branch trace fit, or judge the law with the edges' gaps.
+- BO40 also adds an `Owed` variant at tag 6 (`TracedSpan`). Whichever merges second takes tag 7.
+
+Tests: `known_tracegap` added (ignored, with two KNOWN cases). Two expectations changed, as
+listed above. None removed.
+## QK13 as built (12-02)
+
+**What.** The pin's unit checks and the smaller outcome suites of `scx-difftest` no longer call the pin in the test build. Each check is one of three things: a truth asserted with no pin, a read of a QK10 record (the driver behind `cfg(scx_pin_recorder)` between the marker lines, registered in `examples/record.rs`), or a move to the recorder package. `cargo run -p scx-pin-record --example record` runs all thirteen recorders; the nine new ones are `bodies`, `gsolve`, `local`, `mass`, `p21`, `seam`, `sheet`, `slice7`, `ssi` and `taper`.
+
+| Suite | How | Record file (rows) |
+|---|---|---|
+| `t_btree` (3 tests) | the brute force on every input; no pin | none |
+| `t_gsolve::sol_object_for_parameter` | the counting truth on every input; no pin | none |
+| `t_gsolve` goal tests (8) | recorded `Res` of the pin's `GlobalSolver`, per test and seed pair | `gsolve_pin.txt` (1152) |
+| `t_local`, `t_taper`, `t_slice7` | recorded `Got` per case (`pin_got.rs`: `pin_call!` holds the call in the recorder and its text, which keys the row, in the tests) | `local_pin.txt` (6), `taper_pin.txt` (14), `slice7_pin.txt` (30) |
+| `t_sheet` | the pin's list of measures that miss the case's wants | `sheet_pin.txt` (19) |
+| `t_mass` | the pin's volume, area and centroid per body and accuracy | `mass_pin.txt` (15) |
+| `t_bodies` | the pin's sampled surface points and kinds per primitive; the box's corners are now the unit cube's eight (truth) | `bodies_pin.txt` (5) |
+| `t_seam` | the pin's seam angle and gap per case | `seam_pin.txt` (11) |
+| `t_ssi` | the pin's section fingerprint per pool case (keyed by the case's `Debug` hash) | `ssi_pin.txt` (1000) |
+| `t_p21` | the pin's grammar fingerprint per pool text, and per corpus file the hashes of its canonical form, instances, Part 42 reads and product, and its units, contexts and protocol | `p21_pin.txt` (62) |
+| `pin_geom_truths`, `pin_quadric`, `pin_project` | moved to `scx-pin-record/tests/`, verbatim, run when the pin moves | none |
+| `pin_record::tree` | scx-only JSON to value tree; the pin's writer plus scx's decoder is the oracle in `scx-pin-record/tests/tree.rs` (same tree on every distinct corpus record, and on edge numbers and nesting) | none |
+
+**Decisions (proposed rulings).**
+
+1. *The three pin-only unit checks move to the recorder package.* For: they have no scx side (the pin's answer against a closed form), so a truth with no pin would be the check with the pin's call deleted, and a record would store the answer under test; QK10 proposed this home. Against: they leave the gate. Adversarial check: they are cheap and run with `cargo test -p scx-pin-record` whenever the pin moves, which is when their verdict can change; CI can run that package in its own job without lengthening the difftest critical path.
+2. *Truth replaces the pin where it is closed.* `t_btree` held scx to the brute force only where scx and the pin disagreed; it now holds it on every input (the old check passed an input where both were wrong). `sol_object_for_parameter` likewise, against the counting truth.
+3. *Recorded rows are keyed by the call's text or the input's `Debug` hash, and the driver hash covers the whole file where the pin calls sit among the cases (`t_seam`, `t_sheet`, `t_slice7`).* For: nothing the pin is asked can change without the record failing. Against: any edit to those files asks for a re-record (seconds).
+4. *Recorded fingerprints are hashed where they are large.* `t_p21`'s corpus rows hold FNV hashes of the canonical forms and Part 42 and product text, not the text: the exact comparison is the same up to a collision, the file is 138 KB, not 1.2 MB, and a failure names the id and prints scx's side and the pin's hash.
+
+**Removed or changed on purpose** (no tolerance was raised):
+- `pin_defects::object_for_parameter` (a `PinDefect` entry: the pin reads object 0's kind for every object, so it counts the wrong parameters past a first object of another kind): the truth check it applied is now the test itself, on every input.
+- `t_btree`'s comparison with the pin's `SpatialIndex` (the three tests ran the pin on every input): replaced by the brute force on every input. The pin source `build.rs` writes for it (`pin_spatial`) is no longer included by any test; the build script is unchanged.
+- `t_bodies`'s check that scx's box corners are the pin's: replaced by the unit cube's eight corners (the pin's are the same points).
+- `pin_record::tree`'s use of the pin's writer: replaced by the direct map, with the pin as oracle. It does not apply the pin writer's byte-size and value-count budgets (corpus records are far inside them); a float past 1e12 and nesting past 48 are refused as before.
+- Nothing else: each recorded test judges the record as it judged the live answer.
+
+**Not done (Open; each is blocked on QK11 or QK12, which own the code that calls it).**
+- `pin_extent` is the pin's extents under scx's API for `facade` (`facade::x`/`s`), `t_pbox` and `t_extent`'s `diff!` sites; it goes with the facade.
+- Three checks in `pin_defects` call the pin from inside a `PinDefect` or `Better` check run by a `diff!` pool: `gu_best_fit_plane` and `ps_fit_moved` (`best_fit_plane_to_points`: the point, normal and centroid gap compared to the bit), `poly_check` (`solve_quadratic`: the quadratic to the bit) and the alias `PbQs` (`pb_point_queries`' pin result type). Each compares scx with the pin's answer on an input the `diff!` pool draws, which only the `diff!` record knows; with QK11's record they take the recorded pin `Out`, and the three calls and the alias go.
+- `t_ssi`'s `s` module stays unconditional: `t_ssi_coaxial` (QK12) calls `t_ssi::s::print`; its other pin functions (`answer`, `surface`, `plane`) are behind the cfg already. Once `t_ssi_coaxial` is converted, `s` is one more `cfg(scx_pin_recorder)`.
+- `t_open_corpus` (pin `validate_built`) and the examples `heal_count` and `open_count` link the pin and are in no brief of QK11 to QK13.
+- `t_p21` with `SCX_P21_CORPUS` set reads files the record does not have and fails naming the command; recording them needs the same variable.
+- `build.rs` and `Cargo.toml` are unchanged, as ruled: after QK11 and QK12 land the five solidcore dependencies and the `pin_*` sources the build script writes go.
+
+**Checks.** With the five solidcore dependencies removed from `scx-difftest/Cargo.toml` (not committed), `cargo check -p scx-difftest --tests` reports no error in `t_slice7`, `t_local`, `t_taper`, `t_sheet`, `t_mass`, `t_bodies`, `t_seam`, `t_p21`, `t_btree`, `t_gsolve`, `pin_record` or `pin_got`; the errors left in this brief's files are `pin_extent` (29 uses), `pin_defects` (the 3 calls and the alias) and `t_ssi`'s `s` (3), as listed. The suites above pass: 33 tests, all pass, 9.4 s (the 524 others skipped). `fmt`, `clippy --all-targets -D warnings` on `scx-difftest` and `scx-pin-record`, and `xtask lint` pass.
+
+**Proofs** (on `t_local`, record `local_pin.txt`): (1) changing `move-top-out`'s recorded volume from `40be78...` to `40bf00...` fails `t_local` ("pin move-top-out volume: truth 7800, pin 7936 ... (no pin_defects::local entry)"); (2) a line added inside the driver region of `t_local.rs` fails the test before any case runs ("the code that drives the pin changed since it was made ... driver 2924f64cefbb8208, now d4fa6523e74438c9"); (3) deleting the `move-top-in` row fails naming the case and `cargo run -p scx-pin-record --example record -- local`; (4) restored, both `t_local` tests pass.
+
+**Proposed 04 row.** QK13: the pin is out of `t_btree`, `t_gsolve::sol_object_for_parameter` (truth only), `t_gsolve`'s goal tests, `t_local`, `t_taper`, `t_sheet`, `t_mass`, `t_bodies`, `t_seam`, `t_ssi`, `t_p21` and `t_slice7` (read QK10-style records; ten new recorders, ten new `*_pin.txt` files), `pin_record::tree` (scx-only, the pin's writer is the oracle in `scx-pin-record`) and the three pin-only unit checks (`pin_geom_truths`, `pin_quadric`, `pin_project`, moved to `scx-pin-record/tests`). Tests changed: those suites read records or truth; tests moved: the three unit-check files (12 tests); removed on purpose: `pin_defects::object_for_parameter` (now the truth test) and the pin comparison in `t_btree` and `t_bodies`'s corner check (now truths). Open: `pin_extent`, three `pin_defects` calls and `t_ssi`'s `s` wait for QK11 and QK12; then the solidcore dependencies go.
+
+## SE1j as built (12-01)
+
+Parity port (04 §1, 12-01 "Parity first"): a rail that must run on across its NURBS support's
+own seam is traced and fitted the pin's way, as **Sampled** (`Owed::TraceAtSeam`). SE1h's
+certified unroll (`unroll.rs`, BL45f/BL45g) is kept as the support the rail runs on; SE1h and
+SE1i are superseded by this branch and not merged.
+
+- **Trace** (scx-blend `trace.rs`, scx-surface `blend/rail.rs`). A run across its face's own
+  seam is marked (`Run::at_seam`). Its stations are solved in `f64` (`rail_knot_sampled`,
+  `rail_span_sampled`), as the pin's marcher reads them: no knot-free proof per step and no
+  joint proved at the seam's knot line. A station that will not solve halves the step (24
+  times at most) before the run is refused.
+- **Net** (scx-surface `blend/net.rs`). The at-seam run's net is the pin's sampled fit
+  (`Blend::to_nurbs_sampled`); its sampled distance is recorded, not bounded.
+- **Rails** (scx-blend `geom.rs`). On a sampled net the rail's same-parameter gap is read at
+  64 stations (`sampled_gap`), as the pin checks it, in place of the interval proof
+  (`pcurve_edge_gap`). The proof cost more than the whole pin call on 1213 and the loft rims.
+  Past `reach`, or where a station cannot be read, the certified path still runs.
+- **Uses** (scx-blend `insert.rs`). Every use on such a face records `Basis::Sampled { owed:
+  TraceAtSeam }` (`sampled_bound`, shared with MR1z's `FarNetSpan`). A sampled rail can end
+  past its support's domain by as much as its stations were solved (12.00000024 on a [0, 12]
+  loft). The use's bound then owes that overrun, times the surface's larger partial
+  (`off_domain`), so the use check holds without a clamp.
+- **Mass.** Unchanged: certified massing is untouched and the Sampled faces integrate with
+  Kronrod as any other.
+
+**Rows** (fillets_count, re-blessed by hand):
+
+| Row | Before | After | scx V vs pin V | scx / pin instructions:u |
+|---|---|---|---|---|
+| 15858-round-circle-loft-larger-end-rim#4 | trace_at_seam | built sampled | rel 1.9e-9 | 5.71e9 / 1.51e9 |
+| 15858-round-spline-loft-equal-sections-rim#4 | trace_at_seam | built sampled | rel 1.4e-10 | 3.58e9 / 22.8e9 |
+| 15858-round-spline-loft-larger-end-rim#4 | trace_at_seam | built sampled | rel 2.1e-10 | 4.56e9 / 28.7e9 |
+| 15858-chamfer-spline-loft-larger-end-rim#4 | trace_at_seam | built sampled | rel 2.1e-7 | 4.23e9 / 22.1e9 |
+| 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 | trace_at_seam | built sampled | rel 2.4e-10 | 4.22e9 / 32.5e9 |
+| 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 | trace_at_seam | built sampled | rel 1.7e-10 | 4.77e9 / 32.7e9 |
+| 1213-round-end-circle-of-bent-tube#3 | trace_at_seam | blend_rail_at_seam (refused) | - | 1.60e9 / 56.3e9 |
+
+Each count is one run on one pinned core, the whole test binary for that one call, with the
+other side skipped. About 0.22e9 of each is the binary's own start-up.
+
+**Cost.** Five built rows are within 1.5× the pin. The circle loft is not: 5.71e9 against the
+pin's 1.51e9. About half of it is the contract check's certified volume (`scx_check::outward`,
+`net_volume_certified`) on the new face. The rest is the blend, which the gap change above
+already halved (11.1e9 before). 1213 now marches before it is refused (1.60e9, main 0.24e9).
+t_fillets in all: 6.618e12 against main's 6.593e12 instructions:u (+0.38%, bar 1.05×).
+
+**Decisions.**
+
+- *Sampled gap in place of the proof.* For: the use's record is Sampled anyway, so a proof
+  bought nothing it could keep. Five rows went under the pin's cost, and 1213's refusal fell
+  from 8.9e9 to 1.6e9. Against: the gap is now a reading, not a bound. Past `reach` the proof
+  still decides, so no larger gap is accepted than before.
+- *Overrun owed, not clamped.* For: the pcurve stays the trace's own, and the bound says how
+  far off it is. Against: the bound grows by the overrun (2.2e-5 on the spline loft), and
+  `TraceAtSeam` names it. A station clamp onto the domain and a bound on the rib branch were
+  tried; neither changed the outcome, so both were dropped.
+- *Step cut at the knot line (`to_line`).* Tried and dropped. With it, spline-larger's face 0
+  failed Kronrod step control in the difftest's volume, which fell back to the interval
+  enclosure (about 9 s). Without it, the volume takes 15 ms and every row meets the pin's
+  volume, so a sampled step crosses the line as anywhere.
+
+**Tests.** Changed: scx-blend `nurbs_support::a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam`
+(from SE1h, not on main). Its face is now sampled, so its Pappus closed form is met to 1e-6, not
+1e-9. The NURBS drum's error is 6e-8. None removed. scx-blend, scx-surface and scx-mass
+nextest pass.
+
+**Open.**
+
+- 1213 is refused at `blend_rail_at_seam`: its rail piece across the seam is not yet placed on
+  the unrolled support.
+- The circle loft's cost, from the contract check's certified volume on the new face.
+- Why the knot-line cut broke step control on spline-larger's face 0 was not found.
+- Certification, from the ledger: a joint proof at the seam's knot line, and the at-seam net's
+  distance bounded.
+
+**Sources.** The pin's seam marcher and blend-face fit were read for method only; SE1h
+(`unroll.rs`); research 80 BL45e-g; 04 §1 rows 12-01 (Sampled tier, parity first).

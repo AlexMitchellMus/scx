@@ -12,7 +12,10 @@
 //! `SM_BIG_DOUBLE` for the pin, read back as infinity. `gsolve_truths` checks the answers
 //! against brute force over every leaf pair.
 
-use crate::harness::{SplitMix64, run, run_defect};
+use crate::harness::{Args, SplitMix64, run, run_defect, seed_of};
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self, Dec, Pins};
 use scx_num::vector3d::sqrt;
 
 type P = [f64; 3];
@@ -398,6 +401,8 @@ pub mod xs {
     }
 }
 
+// pin driver: begin
+#[cfg(scx_pin_recorder)]
 pub mod ss {
     use super::{Case, Res, Row, Scenario, rad_of, value};
     use solidcore::Result;
@@ -614,12 +619,136 @@ pub mod ss {
     }
 }
 
-/// Runs `case` on both sides.
+/// The module path the tests' names (and so their pools' seeds) carry.
+const MODULE: &str = "diff::t_gsolve";
+
+/// The goal tests that compare with the pin: the test's name and its case.
+#[cfg(scx_pin_recorder)]
+const TESTS: [(&str, Case); 8] = [
+    ("gsolve_intersect", Case::Intersect),
+    ("gsolve_intersect_nodes", Case::IntersectNodes),
+    ("gsolve_minimize", Case::Minimize),
+    ("gsolve_minimize_best", Case::MinimizeBest),
+    ("gsolve_maximize", Case::Maximize),
+    ("gsolve_projected_minimize", Case::ProjectedMinimize),
+    ("gsolve_projected_maximize", Case::ProjectedMaximize),
+    ("gsolve_rayfire", Case::Rayfire),
+];
+
+fn test_name(name: &str) -> String {
+    format!("{MODULE}::{name}")
+}
+
+const PIN_RECORD: &str = "gsolve_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_gsolve.rs"];
+
+/// What the pin is given: the case and the scenario its two seeds make.
+fn pin_inputs(case: Case, a: u64, b: u64) -> u64 {
+    pin_cache::hash(&format!("{case:?} {:?}", scenario(a, b, case.ray())))
+}
+
+fn row(name: &str, a: u64, b: u64) -> String {
+    format!("{name}/{a:x}-{b:x}")
+}
+
+#[cfg(scx_pin_recorder)]
+fn enc_res(e: &mut Enc, r: &Res) {
+    let Some((rows, best, log)) = r else {
+        e.w("none");
+        return;
+    };
+    e.w("some");
+    e.u(rows.len() as u64);
+    for (k, v1, v2, v3, v4, v5, v6) in rows {
+        e.u(*k as u64);
+        for x in [v1, v2, v3, v4, v5, v6] {
+            e.f(*x);
+        }
+    }
+    e.f(*best);
+    e.u(log.len() as u64);
+    for (a, b) in log {
+        e.u(*a as u64);
+        e.u(*b as u64);
+    }
+}
+
+fn dec_res(d: &mut Dec<'_>) -> Result<Res, String> {
+    if d.w()? == "none" {
+        return Ok(None);
+    }
+    let mut rows = Vec::new();
+    for _ in 0..d.u()? {
+        rows.push((
+            d.u()? as usize,
+            d.f()?,
+            d.f()?,
+            d.f()?,
+            d.f()?,
+            d.f()?,
+            d.f()?,
+        ));
+    }
+    let best = d.f()?;
+    let mut log = Vec::new();
+    for _ in 0..d.u()? {
+        log.push((d.u()? as usize, d.u()? as usize));
+    }
+    Ok(Some((rows, best, log)))
+}
+
+/// Records the pin's run of every test's pool (the recorder's `gsolve`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let pins = Pins::open("gsolve", PIN_RECORD, &PIN_DRIVERS);
+    for (name, case) in TESTS {
+        let pool = <(u64, u64) as Args>::cases(&mut SplitMix64(seed_of(&test_name(name))));
+        pin_cache::par(
+            &pool,
+            || {},
+            |&(a, b)| {
+                pins.record(
+                    &row(name, a, b),
+                    pin_inputs(case, a, b),
+                    || ss::run(&scenario(a, b, case.ray()), case),
+                    |r| {
+                        let mut e = Enc::default();
+                        enc_res(&mut e, r);
+                        e.0
+                    },
+                );
+            },
+        );
+    }
+    pins.finish();
+}
+// pin driver: end
+
+/// The record, opened once per process.
+fn pins() -> &'static Pins {
+    static PINS: std::sync::OnceLock<Pins> = std::sync::OnceLock::new();
+    PINS.get_or_init(|| Pins::open("gsolve", PIN_RECORD, &PIN_DRIVERS))
+}
+
+/// The pin's recorded run of test `name`'s case on the seeds `(a, b)`.
+fn recorded(name: &'static str, case: Case) -> impl Fn((u64, u64)) -> Res {
+    // Read every row now, so a missing one fails by name and not as a mismatch.
+    let pool = <(u64, u64) as Args>::cases(&mut SplitMix64(seed_of(&test_name(name))));
+    for &(a, b) in &pool {
+        pins().answer(&row(name, a, b), pin_inputs(case, a, b), dec_res);
+    }
+    move |(a, b)| pins().answer(&row(name, a, b), pin_inputs(case, a, b), dec_res)
+}
+
+/// Runs test `name`'s `case` on scx, and reads the pin's run.
 #[allow(clippy::type_complexity)]
-fn both(case: Case) -> (impl Fn((u64, u64)) -> Res, impl Fn((u64, u64)) -> Res) {
+fn both(
+    name: &'static str,
+    case: Case,
+) -> (impl Fn((u64, u64)) -> Res, impl Fn((u64, u64)) -> Res) {
     (
         move |(a, b): (u64, u64)| xs::run(&scenario(a, b, case.ray()), case),
-        move |(a, b): (u64, u64)| ss::run(&scenario(a, b, case.ray()), case),
+        recorded(name, case),
     )
 }
 
@@ -627,8 +756,8 @@ macro_rules! gsolve {
     ($name:ident, $case:expr) => {
         #[test]
         fn $name() {
-            let (x, s) = both($case);
-            run::<(u64, u64), _, _>(concat!(module_path!(), "::", stringify!($name)), x, s);
+            let (x, s) = both(stringify!($name), $case);
+            run::<(u64, u64), _, _>(&test_name(stringify!($name)), x, s);
         }
     };
 }
@@ -678,9 +807,9 @@ pub fn holds_the_best(sc: &Scenario, case: Case, r: &Res) -> Result<(), String> 
 
 #[test]
 fn gsolve_projected_maximize() {
-    let (x, s) = both(Case::ProjectedMaximize);
+    let (x, s) = both("gsolve_projected_maximize", Case::ProjectedMaximize);
     run_defect::<(u64, u64), _, _>(
-        concat!(module_path!(), "::gsolve_projected_maximize"),
+        &test_name("gsolve_projected_maximize"),
         &crate::pin_defects::gsolve_projected_maximize(),
         x,
         s,
@@ -689,9 +818,9 @@ fn gsolve_projected_maximize() {
 
 #[test]
 fn gsolve_rayfire() {
-    let (x, s) = both(Case::Rayfire);
+    let (x, s) = both("gsolve_rayfire", Case::Rayfire);
     run_defect::<(u64, u64), _, _>(
-        concat!(module_path!(), "::gsolve_rayfire"),
+        &test_name("gsolve_rayfire"),
         &crate::pin_defects::gsolve_rayfire(),
         x,
         s,
@@ -785,18 +914,28 @@ pub fn object_for_parameter_case((a, b, c): (usize, usize, usize)) -> (Vec<usize
     (lists[(a * 14 + b) % lists.len()].clone(), c % 10)
 }
 
+/// scx's `object_for_parameter` is the counting truth on every list and index (80 QK13: this
+/// was compared with the pin's, which it agrees with where the pin is right; the truth is held
+/// on all of them).
 #[test]
 fn sol_object_for_parameter() {
-    run_defect::<(usize, usize, usize), _, _>(
-        concat!(module_path!(), "::sol_object_for_parameter"),
-        &crate::pin_defects::object_for_parameter(),
-        |a| {
-            let (counts, index) = object_for_parameter_case(a);
-            xs::object_for_parameter(&counts, index)
-        },
-        |a| {
-            let (counts, index) = object_for_parameter_case(a);
-            ss::object_for_parameter(&counts, index)
-        },
+    let name = test_name("sol_object_for_parameter");
+    let cases = <(usize, usize, usize) as Args>::cases(&mut SplitMix64(seed_of(&name)));
+    let mut bad = Vec::new();
+    for c in &cases {
+        let (counts, index) = object_for_parameter_case(*c);
+        let got = xs::object_for_parameter(&counts, index);
+        let want = object_for_parameter_truth(&counts, index);
+        if got != want || got != xs::object_for_parameter(&counts, index) {
+            bad.push(format!(
+                "{counts:?} {index}: scx {got:?}, the count gives {want:?}"
+            ));
+        }
+    }
+    println!(
+        "difftest {name}: {} inputs, {} not the count's",
+        cases.len(),
+        bad.len()
     );
+    assert!(bad.is_empty(), "{:#?}", &bad[..bad.len().min(10)]);
 }

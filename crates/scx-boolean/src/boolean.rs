@@ -2,7 +2,11 @@
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Document, Edge, Entity, Face, FaceId, Operand, Region, Shell, Vertex};
+use std::collections::BTreeSet;
+
+use scx_brep::{
+    Brep, Document, Edge, EdgeId, Entity, Face, FaceId, Operand, Region, Shell, Vertex,
+};
 use scx_num::budget::{Budget, Stop};
 
 use crate::build::build;
@@ -238,8 +242,8 @@ pub(crate) fn meet(
     given.judge_edges(ops, &found, budget, stop)?;
     let ff = face_face(ops, &mut found, budget, stop)?;
     given.judge_faces(&ff)?;
-    let imprinted = imprint(ops, &found, &ff, doc, budget, stop)?;
-    let classes = classify(ops, &ff, &imprinted, budget, stop)?;
+    let imprinted = imprint(ops, &found, &ff, doc, budget, stop).map_err(|e| ff.after_feet(e))?;
+    let classes = classify(ops, &ff, &imprinted, budget, stop).map_err(|e| ff.after_feet(e))?;
     let met = Meet {
         imprinted,
         classes,
@@ -259,6 +263,10 @@ pub(crate) struct Interference {
     pub(crate) spans: Vec<Span>,
     /// The faces the pairs name, with their parts, read once.
     pub(crate) touched: Touched,
+    /// The curved NURBS edges a contact was placed on through its foot, by side: what
+    /// builds from them owes [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot)
+    /// (80 `BO23k` as built).
+    pub(crate) feet: BTreeSet<(Side, EdgeId)>,
 }
 
 /// Stages 1 to 3 over `ops`, no facts given.
@@ -305,6 +313,7 @@ pub(crate) fn interfere_pairs(
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
     let found = interferences(ops, &pairs, given, budget, stop)?;
+    let feet = found.contacts.iter().filter_map(|c| c.sampled).collect();
     let points = merge(ops, &found.touched, &found.contacts)?;
     let mut spans = found.spans;
     spans.sort_by(|p, q| {
@@ -318,5 +327,6 @@ pub(crate) fn interfere_pairs(
         points,
         spans,
         touched: found.touched,
+        feet,
     })
 }
