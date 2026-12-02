@@ -532,7 +532,7 @@ pub mod x {
 }
 
 /// The pinned solidcore.
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 pub mod s {
     pub use crate::berns::s as bern;
     pub use crate::odes::s as od;
@@ -774,7 +774,7 @@ macro_rules! both {
                 $body
             }
         }
-        #[cfg(scx_pin)]
+        #[cfg(scx_pin_recorder)]
         impl Bits for s::$($p)::+ {
             fn bits(&self, $o: &mut Out) {
                 let $e = self;
@@ -828,7 +828,7 @@ macro_rules! series_bits {
     };
 }
 series_bits!(x);
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 series_bits!(s);
 
 /// A point, a vector and a unit vector are one class at the pin: each by its coordinates.
@@ -867,7 +867,7 @@ impl<T: Bits> Bits for x::vector3d::Point3<T> {
         self.z.bits(o);
     }
 }
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 impl<T: Bits> Bits for s::series::V3<T> {
     fn bits(&self, o: &mut Out) {
         self.x.bits(o);
@@ -881,9 +881,9 @@ xy_bits!(
     x::vector2d::Point2,
     x::vector2d::UnitVec2
 );
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 xyz_bits!(s::vector3d::Vec3);
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 xy_bits!(s::vector2d::Vec2);
 both!(extent1d::Extent1d => |e, o| { e.min().bits(o); e.max().bits(o); });
 both!(extent2d::Extent2d => |e, o| { e.min().bits(o); e.max().bits(o); });
@@ -899,7 +899,7 @@ impl Bits for x::math::Affine {
         affine_bits(&(*self).into(), o);
     }
 }
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 impl Bits for s::math::Transform {
     fn bits(&self, o: &mut Out) {
         affine_bits(&self.m, o);
@@ -948,7 +948,7 @@ impl Bits for x::extent3d::LineHit {
         }
     }
 }
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 impl Bits for s::extent3d::LineHit {
     fn bits(&self, o: &mut Out) {
         use s::extent3d::LineHit as H;
@@ -1033,7 +1033,7 @@ macro_rules! failure_bits {
 /// (`GeomFailure` of the same name and fields, the series' two `BlendFailure`s, and a
 /// [`scx_num::NumError::Call`] frame to `GeomFailure::CallFailed` with the cause's class,
 /// as the pin's `geom_call` builds it). A cause not mapped here mismatches.
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 pub fn num_as_pin(e: &scx_num::NumError) -> solidcore::SolidError {
     use scx_num::NumError;
     use scx_num::error::NumFailure as N;
@@ -1265,7 +1265,7 @@ impl Bits for scx_num::NumError {
 /// alone: which operation names the refusal and the words of its reason are text, free to
 /// change (a refused input is the decision compared; scx names its own operation where the
 /// pin names the helper that refused).
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 impl Bits for solidcore::SolidError {
     fn bits(&self, o: &mut Out) {
         // The series' blend failures, by the names scx-num gives them (`NumFailure`).
@@ -1302,7 +1302,7 @@ impl Bits for solidcore::SolidError {
 }
 
 /// A pin error's cause, when it is a pin error.
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 fn pin_source(e: &solidcore::SolidError) -> Option<&solidcore::SolidError> {
     std::error::Error::source(e).and_then(|c| c.downcast_ref::<solidcore::SolidError>())
 }
@@ -1310,7 +1310,7 @@ fn pin_source(e: &solidcore::SolidError) -> Option<&solidcore::SolidError> {
 /// One frame of a pin error's text: its own words, without the "; caused by" text of
 /// its cause, and an invalid input's operation without its reason (compared by class
 /// only, research 62 T4).
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 fn pin_frame(e: &solidcore::SolidError) -> String {
     if let solidcore::SolidError::InvalidInput { operation, .. } = e {
         return format!("{operation}: invalid input");
@@ -1327,7 +1327,7 @@ fn pin_frame(e: &solidcore::SolidError) -> String {
 /// A pin error's text frame by frame, each as [`pin_frame`] gives it. The difftest
 /// compares errors' texts with this, on both sides, so an invalid input's reason,
 /// typed in scx and text in the pin, is never compared.
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 pub fn pin_text(e: &solidcore::SolidError) -> String {
     let mut text = pin_frame(e);
     let mut at = e;

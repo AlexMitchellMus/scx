@@ -23,7 +23,7 @@ pub mod pin_arc;
 pub mod pin_cache;
 pub mod pin_defects;
 pub mod pin_err;
-#[cfg(scx_pin)]
+#[cfg(scx_pin_recorder)]
 pub mod pin_extent;
 pub mod pin_got;
 pub mod pin_record;

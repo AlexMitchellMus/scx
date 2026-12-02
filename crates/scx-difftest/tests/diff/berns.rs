@@ -432,12 +432,33 @@ pub mod x {
     }
 }
 
-/// The pinned solidcore.
-pub mod s {
+/// The pin's `bernstein_roots` (the build script's `pin_bernstein_roots`; every line is the
+/// pin's but for the visibility): plain `f64` code, built without the pin's crates, the oracle
+/// of the root defects' checks (`pin_defects::bern_roots`).
+pub mod pinr {
     #[allow(clippy::all, clippy::pedantic, dead_code)]
     mod pin {
         include!(concat!(env!("OUT_DIR"), "/pin_bernstein_roots.rs"));
     }
+
+    /// The pin's roots in `[lo, hi]` with its halving depth and work budget, and whether it
+    /// finished.
+    pub fn roots(c: &[f64], lo: f64, hi: f64, depth: u32, mut work: usize) -> (Vec<f64>, bool) {
+        let mut out = Vec::new();
+        let ok = pin::bernstein_roots(c, lo, hi, depth, &mut work, &mut out);
+        (out, ok)
+    }
+}
+
+/// The pin's side outside the recorder's build: its roots only ([`pinr`]).
+#[cfg(not(scx_pin_recorder))]
+pub mod s {
+    pub use super::pinr::roots;
+}
+
+/// The pinned solidcore (the recorder's build only).
+#[cfg(scx_pin_recorder)]
+pub mod s {
     use solidcore::SolidError;
     use solidcore::offset::construction::bernstein as b;
     use solidcore::offset::construction::bernstein::{self as pb, Bernstein3, Binomials, Bounded3};
@@ -465,10 +486,8 @@ pub mod s {
             _ => ("failed", "failed"),
         },
         quarter = |p: &Bounded, u: bool, v: bool| p.quarter(u, v),
-        roots = |c: &[f64], lo: f64, hi: f64, depth: u32, mut work: usize| {
-            let mut out = Vec::new();
-            let ok = pin::bernstein_roots(c, lo, hi, depth, &mut work, &mut out);
-            (out, ok)
+        roots = |c: &[f64], lo: f64, hi: f64, depth: u32, work: usize| {
+            super::pinr::roots(c, lo, hi, depth, work)
         },
         eval3 = |p: &Bernstein3, u: f64, v: f64| {
             let e = pb::eval3(p, u, v);

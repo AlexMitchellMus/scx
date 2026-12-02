@@ -1,14 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! Refuses to build the differential tests against anything but the pin: the solidcore
-//! checkout this crate links (`../../../sc-wt/scx-pin`, its path dependency) must be at commit
+//! checkout whose sources this crate reads (`../../../sc-wt/scx-pin`; it links no solidcore
+//! crate, and only `scx-pin-record` compiles the pin) must be at commit
 //! 03e16c9ee766de5b9b1ced845e5149d62ff493b8 (or have the same `solidcore/` tree) with no change to a tracked or untracked file.
 //! Reruns when the checkout's HEAD or index changes or a file under solidcore's crate
 //! directory does (cargo scans a directory named by `rerun-if-changed` recursively).
-//! Also writes the pin's `geom/krawczyk.rs` items, made public, for the difftest
-//! ([`pin_krawczyk`]), the pin's `mass/integrator.rs` with the deterministic `powf`
-//! ([`pin_integrator`]), and the pin's `bernstein_roots` with its two helpers
-//! ([`pin_bernstein_roots`]), and the pin's `topology/brep/validation/spatial.rs`, made public,
-//! for the box tree's comparison ([`pin_spatial`]).
+//! Also writes the pin's `geom/krawczyk.rs` items, made public, for the recorder
+//! ([`pin_krawczyk`]), and two pin sources the tests build as oracles without the pin's
+//! crates: its `mass/integrator.rs` with the deterministic `powf` ([`pin_integrator`]), and
+//! its `bernstein_roots` with its two helpers ([`pin_bernstein_roots`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -177,44 +177,16 @@ fn pin_bernstein_roots() -> Result<(), String> {
     std::fs::write(dir.join("pin_bernstein_roots.rs"), body).map_err(|e| e.to_string())
 }
 
-/// The pin's `topology/brep/validation/spatial.rs` (its `SpatialIndex`, `pub(crate)` at the
-/// pin), made public, for the box tree's comparison (`t_btree`): written to
-/// `OUT_DIR/pin_spatial.rs` without its module docs, its `use` lines (the test supplies the
-/// same names from the pin) and its tests. Every other line is the pin's, unchanged.
-fn pin_spatial() -> Result<(), String> {
-    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
-    let src = manifest.join(
-        "../../../sc-wt/scx-pin/solidcore/crates/solidcore/src/topology/brep/validation/spatial.rs",
-    );
-    let text = std::fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
-    let body = text.split("#[cfg(test)]").next().unwrap_or("");
-    let out: Vec<String> = body
-        .lines()
-        .filter(|l| !l.starts_with("//!") && !l.starts_with("use "))
-        .map(|l| l.replace("pub(crate) ", "pub "))
-        .collect();
-    let out = out.join("\n");
-    if !out.contains("pub struct SpatialIndex") {
-        return Err(format!("{}: `SpatialIndex` not found", src.display()));
-    }
-    let dir = PathBuf::from(std::env::var("OUT_DIR").map_err(|e| e.to_string())?);
-    std::fs::write(dir.join("pin_spatial.rs"), out).map_err(|e| e.to_string())
-}
-
 /// Checks the pin's commit and writes the generated tables (also run by `scx-pin-record`).
 pub fn main() -> std::process::ExitCode {
     // The recorder package (`scx-pin-record`) builds these sources with this cfg.
     println!("cargo:rustc-check-cfg=cfg(scx_pin_recorder)");
-    // The pin is linked: its side of the facade and the live comparisons build.
-    println!("cargo:rustc-check-cfg=cfg(scx_pin)");
-    println!("cargo:rustc-cfg=scx_pin");
     // The pin commit, for the record of the pin's answers (`tests/diff/pin_cache.rs`).
     println!("cargo:rustc-env=SCX_PIN_COMMIT={PIN}");
     match check()
         .and_then(|()| pin_krawczyk())
         .and_then(|()| pin_integrator())
         .and_then(|()| pin_bernstein_roots())
-        .and_then(|()| pin_spatial())
     {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

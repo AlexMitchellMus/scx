@@ -856,11 +856,6 @@ dependencies = [
  "scx-tess",
  "scx-testkit",
  "serde_json",
- "solidcore",
- "solidcore-convert",
- "solidcore-ops",
- "solidcore-record",
- "solidcore-step",
 ]
 
 [[package]]
