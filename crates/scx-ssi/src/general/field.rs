@@ -1297,6 +1297,71 @@ struct Tangent {
     vf: Option<Vec2>,
 }
 
+/// The unit tangent of the intersection at a branch's free end `v`, and its velocities in
+/// the two sides' uv: the cross product of the sides' normals there, turned along `along`
+/// (the Bessel slope's direction). `None` where a jet fails, the normals are within
+/// [`END_TURN`] of parallel or the direction stands that far from `along`.
+///
+/// A free end is where a branch meets a side's rim, and there a neighbouring face's branch
+/// meets it too. The Bessel slope there is the one-sided parabola's, `O(h^2)` from the
+/// curve's: two branches traced on either side of a smooth seam met in directions as far
+/// apart as their spans are long (`3.8e-9` on an ellipse's quarters at `QK3a`'s spacing),
+/// past the rounding the blend's chain test allows, though the intersection runs on
+/// smoothly. The normals' cross is the intersection's direction to the end's own distance
+/// from it, read from the surfaces alone, so both branches read the same direction where
+/// the sides continue each other (`QK3c`). The certificate holds for any slopes (module
+/// docs, "Cubic branches"), so it is unchanged.
+fn end_tangent(out: &Out<'_>, v: &Placed, along: Vec3) -> Option<Tangent> {
+    let jet = |s: &Surface, e: &Extent2d, uv: Point2| -> Option<(Vec3, Vec3)> {
+        let side = [
+            if uv.x >= e.x_max() {
+                Approach::Below
+            } else {
+                Approach::Above
+            },
+            if uv.y >= e.y_max() {
+                Approach::Below
+            } else {
+                Approach::Above
+            },
+        ];
+        let j = s.jet::<1>(uv, side);
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        (su.is_finite() && sv.is_finite()).then_some((su, sv))
+    };
+    let (nu, nv) = jet(out.ns, out.ne, v.uv)?;
+    let (fu, fv) = jet(out.fs, out.fe, v.q)?;
+    let (nn, nf) = (nu.cross(nv), fu.cross(fv));
+    let (an, af) = (nn.length(), nf.length());
+    let c = nn.cross(nf);
+    let len = c.length();
+    if !(len > END_TURN * an * af && len.is_finite()) {
+        return None;
+    }
+    let t = c * (1.0 / len);
+    let t = if t.dot(along) < 0.0 { -t } else { t };
+    if t.cross(along).length() > END_TURN {
+        return None;
+    }
+    let velocity = |su: Vec3, sv: Vec3| -> Option<Vec2> {
+        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let (r, s) = (su.dot(t), sv.dot(t));
+        let det = a * c - b * b;
+        (det > 0.0 && det.is_finite())
+            .then(|| Vec2::new((c * r - b * s) / det, (a * s - b * r) / det))
+    };
+    Some(Tangent {
+        t,
+        vn: Some(velocity(nu, nv)?),
+        vf: Some(velocity(fu, fv)?),
+    })
+}
+
+/// The sine past which an end's normals are too near parallel to give its direction, or
+/// the direction they give too far from the Bessel slope's to be the same branch's
+/// ([`end_tangent`]).
+const END_TURN: f64 = 1e-3;
+
 /// The Bessel slope at vertex `i` of a polyline whose `k`-th span is `d(k)` (its end less its
 /// start) on parameter step `h[k]`: the derivative of the parabola through the vertex and its
 /// neighbours; at an open end that of the parabola through it and the next two, twice the
@@ -1395,6 +1460,13 @@ impl Cubic {
             let len = m.length();
             if !(len > 0.0 && len.is_finite()) {
                 return None;
+            }
+            // a free end takes the intersection's own direction there (`QK3c`)
+            if !wrap
+                && (i == 0 || i + 1 == n)
+                && let Some(t) = vs.get(i).and_then(|v| end_tangent(out, v, m * (1.0 / len)))
+            {
+                return Some(t);
             }
             let r = 1.0 / len;
             Some(Tangent {
