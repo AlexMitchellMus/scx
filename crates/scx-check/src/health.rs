@@ -4,14 +4,15 @@
 //! "Check Face->Surface"); [`run`] runs [`nurbs_health`] on each face whose surface is
 //! [`Surface::Nurbs`] and lists each flaw as [`Finding::SurfaceFlaw`].
 //!
-//! A blend face is its NURBS net here, as the pin checks its blend surfaces by the B-spline
-//! test. Analytic surfaces are exact by construction and take no test (their domain tests
-//! are the B-rep's geometry check, `OutsideDomain` and `FaceWraps`). A procedural surface
-//! takes [`procedural_health`], the generator tests of the pin's revolution and extrusion
-//! checks (row `PT44b`); the rest of those checks are the constructors' refusals.
+//! Analytic surfaces are exact by construction and take no test (their domain tests are
+//! the B-rep's geometry check, `OutsideDomain` and `FaceWraps`). A procedural surface takes
+//! [`procedural_health`]: the generator tests of the pin's revolution and extrusion checks
+//! (row `PT44b`), an offset's base tests and self-crossing, a surface in a volume's base
+//! surface's tests, and a blend's B-spline tests on its net, as the pin checks its blend
+//! surfaces; the rest of those checks are the constructors' refusals.
 //!
 //! The work charged is each net's size (its control points): the tests are linear in the
-//! net, and a refinement is capped by `scx_surface`.
+//! net, and a refinement and an offset's crossing search are capped by `scx_surface`.
 
 use scx_brep::Brep;
 use scx_num::budget::{Budget, Stop};

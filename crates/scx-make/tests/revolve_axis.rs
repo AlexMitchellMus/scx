@@ -271,11 +271,12 @@ fn an_arc_reaching_a_hair_past_the_axis_sweeps_a_horn_torus() {
     );
 }
 
-/// A circle off the axis drawn in two half arcs sweeps two tori of one radius pair: major
-/// radius the distance of the circle's centre from the axis (not the distance of the first
-/// sweep circle's bottom point, `sqrt(R^2 + r^2)`), minor radius the circle's.
+/// A circle off the axis drawn in two half arcs sweeps one torus, the halves joined as the
+/// pin's Revolve joins them (#18538): major radius the distance of the circle's centre from
+/// the axis (not the distance of the first sweep circle's bottom point, `sqrt(R^2 + r^2)`),
+/// minor radius the circle's.
 #[test]
-fn a_circle_off_the_axis_in_two_halves_sweeps_two_tori_of_one_radius_pair() {
+fn a_circle_off_the_axis_in_two_halves_sweeps_one_torus_of_its_radius_pair() {
     let (big, r) = (5.0_f64, 1.0_f64);
     let profile = region(vec![
         Segment::arc(
@@ -302,7 +303,7 @@ fn a_circle_off_the_axis_in_two_halves_sweeps_two_tori_of_one_radius_pair() {
                 _ => None,
             })
             .collect();
-        assert_eq!(tori.len(), 2);
+        assert_eq!(tori.len(), 1);
         for (major, minor) in tori {
             assert!((major - big).abs() <= 1e-9 * big, "major {major}");
             assert!((minor - r).abs() <= 1e-9 * r, "minor {minor}");

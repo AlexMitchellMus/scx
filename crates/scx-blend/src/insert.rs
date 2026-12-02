@@ -290,6 +290,15 @@ pub enum InsertError {
         /// Why no closed form takes it.
         why: SetbackWhy,
     },
+    /// A round ending on two end faces (row `BL14h`) is cut there, and the pass does not
+    /// finish: `cause` is the pass's own refusal (an overflow, a crossing, a corner), kept
+    /// so the refusal names what stopped it.
+    EndFaces {
+        /// The two-end-face corner's vertex.
+        vertex: VertexId,
+        /// The pass's refusal.
+        cause: Box<InsertError>,
+    },
     /// A setback corner's hole or fill is refused ([`crate::setback_fill`]) other than as a
     /// [`InsertError::ViaSetback`]: a setback asked under the least, a spring with no room,
     /// or a patch not made.
@@ -465,6 +474,7 @@ impl InsertError {
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
+            Self::EndFaces { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
@@ -498,6 +508,7 @@ impl InsertError {
             Self::Crowded { .. } => "blend_crowded",
             Self::SplitApex { .. } => "blend_split_apex",
             Self::ViaSetback { .. } => "blend_via_setback",
+            Self::EndFaces { .. } => "blend_end_faces",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Mitre { .. } => "blend_mitre",
@@ -536,6 +547,7 @@ impl InsertError {
                 _ => "BL9",
             }),
             Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
+            Self::EndFaces { .. } => Some("BL14h"),
             Self::SplitApex { .. } => Some("BL29c"),
             Self::TurnRefused {
                 why: crate::SweptRefusal::NoRoom { .. },
@@ -601,6 +613,10 @@ impl fmt::Display for InsertError {
             Self::Fill { vertex, cause } => {
                 write!(f, "the setback corner at {vertex:?} is not filled: {cause}")
             }
+            Self::EndFaces { vertex, cause } => write!(
+                f,
+                "the round ending on two end faces at {vertex:?} (row BL14h) is not built: {cause}"
+            ),
             Self::CornerSolve { vertex, cause } => {
                 write!(f, "the corner at {vertex:?} does not close: {cause}")
             }
@@ -740,8 +756,8 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Unrolled`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
 ///   [`InsertError::Crowded`], and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
 ///   [`GeomError::RibNeedsGeneral`] or [`GeomError::RibTrace`]. A pass with a round ending
-///   on two end faces (row `BL14h`) that cannot finish answers that corner's
-///   [`InsertError::ViaSetback`] ([`SetbackWhy::Crowded`]), as before the row. A corner
+///   on two end faces (row `BL14h`) that cannot finish answers [`InsertError::EndFaces`],
+///   the pass's own refusal its cause. A corner
 ///   on NURBS planes put on their planes (row `BL60`) whose flat pass is refused, or whose
 ///   flat corner does not close, answers its [`SetbackWhy::NotPlanar`], as before the row.
 /// - [`InsertError::Plan`] and [`InsertError::Geom`] for the plan's and the faces' causes;
@@ -1299,10 +1315,8 @@ fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk
 /// One pass of [`blend_with`]: `plan`'s chains inserted into one draft of `body`.
 ///
 /// A round ending on two end faces (row `BL14h`) is tried; where any step of the pass
-/// cannot finish (an [`ErrorKind::Unsupported`] answer), the pass answers the refusal
-/// such a corner had before, [`InsertError::ViaSetback`] for want of room
-/// ([`SetbackWhy::Crowded`]), so that a corner the cuts cannot prove is refused by the
-/// same name as before. A turn of a cylinder and a torus on one plane support (row
+/// cannot finish (an [`ErrorKind::Unsupported`] answer), the pass answers
+/// [`InsertError::EndFaces`], the step's own refusal kept as its cause. A turn of a cylinder and a torus on one plane support (row
 /// `BL54d`) is tried the same way: past it, an unfinished pass answers its refusal before
 /// the row ([`SetbackWhy::NotPlanar`]). A defect, a spent budget or a stop is answered as
 /// it is.
@@ -1361,13 +1375,10 @@ fn once(
     let made =
         once_mixed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| {
             match (two, plane) {
-                (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => {
-                    InsertError::ViaSetback {
-                        vertex,
-                        event: CornerEvent::End(EndKind::OnEndFace),
-                        why: SetbackWhy::Crowded,
-                    }
-                }
+                (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
+                    vertex,
+                    cause: Box::new(e),
+                },
                 (None, Some(vertex)) if e.kind() == ErrorKind::Unsupported => {
                     InsertError::ViaSetback {
                         vertex,
@@ -1670,29 +1681,27 @@ fn refuse_corners(
     opts: &BlendOptions,
     routes: &[(VertexId, CornerRoute)],
 ) -> Result<(), InsertError> {
+    // two rounds, chords or chamfers that would end apart but for their size (rows BL38c,
+    // PT8): the first such corner refuses naming the least fit over all of them, the pin's
+    // `Limited` across its pairs (row PT36), so the named size clears every corner
+    let apart_fits = || {
+        plan.corners()
+            .iter()
+            .zip(routes)
+            .filter_map(|(c, (v, r))| apart_fit(body, plan, asks, c, *v, r))
+    };
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
+        if apart_fit(body, plan, asks, c, *vertex, route).is_some()
+            && let Some((edge, fits)) = apart_fits().min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            return Err(InsertError::TooLarge { edge, fits });
+        }
         match route {
             CornerRoute::Built(_) => {}
             CornerRoute::TurnRefused(why) => {
                 return Err(InsertError::TurnRefused {
                     vertex: *vertex,
                     why: *why,
-                });
-            }
-            // two rounds that would end apart but for their size (row BL38c): a support's
-            // edge ends short of a foot, so the size is named with the largest that builds
-            CornerRoute::ViaSetback {
-                why: SetbackWhy::Crowded,
-                ..
-            } if c.kind() == CornerKind::Turn
-                && let Some((edge, k)) = crate::free_cap::two_caps_room(body, plan, *vertex)
-                && let Some(fits) = corner::planned_of(plan, edge)
-                    .and_then(|p| asks.get(p.ask()))
-                    .and_then(|a| corner::scaled_size(a.size, k)) =>
-            {
-                return Err(InsertError::TooLarge {
-                    edge,
-                    fits: fits.scale().mm(),
                 });
             }
             CornerRoute::ViaSetback { .. }
@@ -1731,21 +1740,6 @@ fn refuse_corners(
                     });
                 }
             }
-            // two chords that would end apart but for their size (rows BL38c, PT8)
-            CornerRoute::Unsupported {
-                event: CornerEvent::Turn(_),
-                ..
-            } if c.others().len() >= 2
-                && let Some((edge, k)) = crate::free_cap::two_caps_room(body, plan, *vertex)
-                && let Some(fits) = corner::planned_of(plan, edge)
-                    .and_then(|p| asks.get(p.ask()))
-                    .and_then(|a| corner::scaled_size(a.size, k)) =>
-            {
-                return Err(InsertError::TooLarge {
-                    edge,
-                    fits: fits.scale().mm(),
-                });
-            }
             CornerRoute::Unsupported { event, .. } => {
                 if matches!(event, CornerEvent::Facet | CornerEvent::Apex)
                     && let Some((edge, fits)) = corner::too_large(body, plan, asks, c, opts)
@@ -1763,6 +1757,41 @@ fn refuse_corners(
         }
     }
     Ok(())
+}
+
+/// The edge and size that fit where the two blends of a crowded turn at `vertex` would end
+/// apart but for their size (rows `BL38c`, `PT8`; [`crate::free_cap::two_caps_room`]): a
+/// Crowded round turn or an unsupported chord turn with two or more other edges.
+fn apart_fit(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    c: &crate::Corner,
+    vertex: VertexId,
+    route: &CornerRoute,
+) -> Option<(EdgeId, f64)> {
+    let crowded = match route {
+        CornerRoute::ViaSetback {
+            why: SetbackWhy::Crowded,
+            ..
+        } => c.kind() == CornerKind::Turn,
+        CornerRoute::Unsupported {
+            event: CornerEvent::Turn(_),
+            ..
+        } => c.others().len() >= 2,
+        _ => false,
+    };
+    if !crowded {
+        return None;
+    }
+    let (edge, k) = crate::free_cap::two_caps_room(body, plan, vertex)?;
+    let fits = corner::planned_of(plan, edge)
+        .and_then(|p| asks.get(p.ask()))
+        .and_then(|a| corner::scaled_size(a.size, k))?;
+    // a fit within the resolution builds nothing the body can hold (the pin's
+    // `check_resolution`): no size is named
+    let fits = fits.scale().mm();
+    (fits > body.resolution().approx().mm()).then_some((edge, fits))
 }
 
 /// Refuses a face end left to the corner step where no corner solve takes it (an unsettled
