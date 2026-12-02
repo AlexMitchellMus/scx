@@ -3167,3 +3167,57 @@ one-surface growth of `scx-bodyq` onto the drop grid of PT64b.
 3. **pin-ledger --check** was already clean on this branch's main (28,785 pin functions,
    29,105 rows, all present; the `MovedTrimPair::bound_before` and `projected_residual::
    cross` errors were fixed before it), and is clean after the rows above.
+
+## PT11 as built (12-02)
+
+PT11 (rib tracing beyond analytic supports, 10 pin=built cases scx refuses with `geom_rib_needs_general` or
+`geom_rib_trace`) is **Open with causes measured; no code change**. Each refusal was traced to the failing step,
+and none of them is a rib tracing gap. In every case the round's surface or one of its rails does not reach the end
+face the rib lies on. `cut_between` already falls back from the closed forms and the general intersector to
+`rib_march::between` (Sampled `RibTrace`/`RibTangentEnd`). A rib march needs both rib ends on both surfaces, and
+the whole rib inside the round's domain, so these cases cannot be lifted in `geom.rs` or `rib_march.rs`. The fix
+belongs where the round's extent and rail ends are set. `fillets_count.txt` and `blend_replay_count.txt` are
+unchanged, so the instruction counts are unchanged too.
+
+### Cases and causes (measured)
+
+1. **Rail end off the end face at a tangent end** (6 refusals):
+   - blend replay `issue_2656_blend_regressions.rs::ladder_012_variable_round_runs_on_into_the_upright_round` and
+     `::upright_runs_on_into_the_earlier_round#r3`;
+   - `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.7`, `#r1` and `#r2`;
+   - fillets `1207-fillet-bar-top-edge-and-boss-arc-together#3`.
+
+   One rib end is a tangent end, where the support and end face normals are parallel to within about 1e-7 and the end
+   sits on both surfaces. The other rail end lies 0.013 to 2.47 mm off the end face, so the Newton correction in the
+   plane across the rib either fails or moves the end past the march's reach. The general intersector returns
+   Unresolved. The pin does not need that rail end: `tangent_end_rib` (`tangent_end_rib_point`, a Newton step for the
+   section angle and the end face uv at each section) solves from the tangent end outward until the section meets the
+   far rail on S∩E, and that re-ends the far rail. Porting it means moving that rail end, which is the rail placement
+   (`rib_march`'s round use is BL63c/BL65c's), so it was not started inside the time box.
+2. **Rail end off a cone end face** (1): fillets `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16`. A NURBS
+   round is cut by a cone. One rail end is 0.01 mm off the cone, so the correction fails. The general intersector
+   returns Unresolved with a piece of size 0. This is the same root as 1.
+3. **Rib leaves the round's domain** (1): fillets `4143-fillet-notch-rim-on-bspline-ramp#3`. A NURBS round, domain
+   u in [0, 16.39] and v in [-1, 0], is cut by the plane y = 50. Both rib ends are exact (to 1e-13), and the rib is
+   5.85 mm long. The start is the domain corner (u, v) = (0, 0), and the rib's u rate there is -0.10 per mm, so the
+   first step leaves the domain. `Pair::correct` refuses the point (its domain slack is 1e-6), the step halves down to
+   the tolerance, and the march declines. The round's surface stops short of the end face by a real amount, so
+   relaxing the domain test would put the face's trim outside its surface.
+4. **Marched rib outside the end face** (2): fillets `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` and
+   `cov-junction-boss-tilt-40-root-round#3`. The march succeeds, but the rib lies off the plane end face's uv box by
+   0.175 mm (12 of 14 points) and 0.698 mm (from the first point on, of 317). The rail ends lie on the face's
+   extension. With the net round's in-box gate removed as an experiment, blend replay passed, but both cases landed
+   worse (refused `blend_too_large`, as the BL7q comment predicts). So the gate stays, and the cases need the end
+   face extended (overflow), not the trace.
+
+### Proposed rows
+
+- **PT11b (rail end on S∩E at a tangent end):** port `tangent_end_rib` / `tangent_end_rib_point` as a rib whose far
+  end is solved, not given, with the far rail re-ended at the solved point. This affects causes 1 and 2 (7 refusals).
+  It touches rail ends and `rib_march`, so it should come after BL63c/BL65c or be coordinated with them.
+- **PT11c (round reach past the end face):** extend the round's surface (cause 3) and the end face (cause 4) to the
+  rib, as the pin's overflow does, before the cut. This needs a look at what the pin's net round grows by.
+
+### Checks
+
+No code change. The debug instrumentation used for the measurements was reverted, and no count file changed.
