@@ -181,6 +181,9 @@ fn march_piece(
         scale,
         vanish: [None, None],
         unrolled: [None, None],
+        sampled: run.sampled(),
+        // a roll-on piece marches from its seam knot, never choosing ([`super::Kept`])
+        kept: None,
         entry: None,
         past: [false, false],
     };
@@ -301,7 +304,7 @@ fn march_piece(
             closed: None,
             closes: [None, None],
             past: [false; 2],
-            at_seam: false,
+            sampled: tracer.sampled,
         },
         whole: exit.is_none(),
     }))
