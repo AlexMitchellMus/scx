@@ -10,6 +10,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -64,6 +65,12 @@ const SAMPLED_HALVINGS: u32 = 24;
 
 /// The contraction a step aims its span's box test at: [`RailKnot::rate`] times the step.
 const CONTRACTION: f64 = 0.15;
+
+/// How many times shorter than the rails' own step the box test's may be at the first knot
+/// before the trace is the pin's sampled one ([`Tracer::contracted`], row `BB1b`). The
+/// fillets corpus's first knots read at most 544 (one, on an edge 87 long), all others
+/// under 460; the far-centred crown's 505 to 829.
+const CONTRACTED: f64 = 480.0;
 
 /// The most spans one leg of the march takes: a leg that needs more stops with
 /// [`TraceError::Stalled`]. Where the rails' system turns ill-conditioned the step rule's
@@ -126,7 +133,7 @@ pub struct Run {
     joints: Vec<NetJoint>,
     closes: [Option<TangentClose>; 2],
     past: [bool; 2],
-    at_seam: bool,
+    sampled: Option<Owed>,
 }
 
 impl Run {
@@ -150,12 +157,15 @@ impl Run {
         self.past
     }
 
-    /// Whether a rail runs across its face's own seam, its support unrolled there (research
-    /// 80 `SE1h`): the run's net is built by the pin's sampled fit and recorded as owing
-    /// `Owed::TraceAtSeam` (research 80 `SE1j`).
+    /// The proof a run traced by the pin's sampled trace owes: [`Owed::TraceAtSeam`] where a
+    /// rail runs across its face's own seam, its support unrolled there (research 80
+    /// `SE1h`, `SE1j`), [`Owed::TraceContraction`] where the certified march's steps are
+    /// held far under the rails' own by its box test (row `BB1b`). Such a run's net is
+    /// built by the pin's sampled fit and recorded as owing this. `None` for a certified
+    /// trace.
     #[must_use]
-    pub const fn at_seam(&self) -> bool {
-        self.at_seam
+    pub const fn sampled(&self) -> Option<Owed> {
+        self.sampled
     }
 
     /// The blend, its rails the traced ones.
@@ -628,6 +638,8 @@ struct Tracer<'a> {
     /// across ([`unroll`]): the support's parameters past the face's seam name the face's
     /// points a length back.
     unrolled: [Option<(ParamAxis, f64)>; 2],
+    /// Why the trace is the pin's sampled one ([`Tracer::sampled`]); `None` for certified.
+    sampled: Option<Owed>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -787,6 +799,10 @@ fn run(
         vanish: [None, None],
         past: reading.faces.map(|f| past.contains(&f)),
         unrolled,
+        sampled: unrolled
+            .iter()
+            .any(Option::is_some)
+            .then_some(Owed::TraceAtSeam),
     };
 
     let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
@@ -838,7 +854,7 @@ fn run(
                 joints: Vec::new(),
                 closes: [None, None],
                 past: [false; 2],
-                at_seam: false,
+                sampled: None,
             });
         }
     }
@@ -981,7 +997,22 @@ fn march_run(
     // the first station on a knot line, or within its rate probe of one: the march leaves
     // the joint there both ways, on the far piece forward and the near piece back
     // (research 80, `BL45c` decision 3)
-    let (k0, start) = match tracer.rail_knot(&first) {
+    // a march its box test would hold far under the rails' own steps is the pin's sampled
+    // trace from its first knot (row `BB1b`)
+    let contracted;
+    let (tracer, knot) = match tracer.rail_knot(&first) {
+        Ok(k0) if tracer.contracted(&k0) => {
+            contracted = Tracer {
+                blend: tracer.blend.clone(),
+                sampled: Some(Owed::TraceContraction),
+                ..*tracer
+            };
+            let knot = contracted.rail_knot(&first);
+            (&contracted, knot)
+        }
+        knot => (tracer, knot),
+    };
+    let (k0, start) = match knot {
         Ok(k0) => {
             let line = k0.rate_knot_line().and_then(|_| {
                 let r = 0.5 * JOINT_REACH;
@@ -1130,7 +1161,7 @@ fn march_run(
         joints,
         closes: [bwd.close, fwd.close],
         past: tracer.past,
-        at_seam: tracer.unrolled.iter().any(Option::is_some),
+        sampled: tracer.sampled,
     })
 }
 
@@ -1654,11 +1685,12 @@ impl Tracer<'_> {
     }
 
     /// Whether this trace is the pin's sampled one: a rail unrolled across its face's own
-    /// seam (research 80 `SE1j`). Its knots and spans are solved and measured in `f64`
-    /// ([`Blend::rail_knot_sampled`], [`Blend::rail_span_sampled`]), the run is
-    /// [`Run::at_seam`] and its face is recorded as `Owed::TraceAtSeam`.
+    /// seam (research 80 `SE1j`), or a march whose box test holds its steps far under the
+    /// rails' own ([`Tracer::contracted`], row `BB1b`). Its knots and spans are solved and
+    /// measured in `f64` ([`Blend::rail_knot_sampled`], [`Blend::rail_span_sampled`]), and
+    /// its face is recorded as owing [`Run::sampled`].
     fn sampled(&self) -> bool {
-        self.unrolled.iter().any(Option::is_some)
+        self.sampled.is_some()
     }
 
     /// The rail knot at the station `s`: certified, or sampled on a sampled trace.
@@ -1778,6 +1810,12 @@ impl Tracer<'_> {
     /// The march then caps it by the previous span ([`grow`]). A span the test still refuses
     /// is a typed error; it is not retried smaller.
     fn step(&self, k: &RailKnot) -> f64 {
+        self.own_step(k).min(CONTRACTION / k.rate())
+    }
+
+    /// The step the rails' own shape asks at `k`: the Hermite remainder at [`AIM`] of the
+    /// tolerance and the turn at [`TURN`], without the box test's contraction limit.
+    fn own_step(&self, k: &RailKnot) -> f64 {
         let x = k.x();
         let dx = k.velocity();
         let fourth = k.fourth();
@@ -1802,7 +1840,24 @@ impl Tracer<'_> {
         if rate > 0.0 {
             h = h.min(TURN / rate);
         }
-        h.min(CONTRACTION / k.rate())
+        h
+    }
+
+    /// Whether the certified march from the first knot `k0` is held by its box test alone to
+    /// steps over [`CONTRACTED`] times shorter than the rails' own shape asks ([`own_step`],
+    /// at most the edge's own length, so a rail on a plane, which asks no limit, is not):
+    /// the station system's interval evaluation then overestimates by far more than the
+    /// rails curve (a support whose centre lies far off, a sphere of radius 800 under a
+    /// round of 2), and the march would take tens of thousands of certified knots where the
+    /// pin's sampled trace (`blend::fillet_solver`) takes tens. Such a trace is the pin's
+    /// (row `BB1b`, [`Owed::TraceContraction`]).
+    ///
+    /// [`own_step`]: Tracer::own_step
+    fn contracted(&self, k0: &RailKnot) -> bool {
+        let own = self
+            .own_step(k0)
+            .min((self.edge_t[1] - self.edge_t[0]).abs());
+        !self.sampled() && CONTRACTED * CONTRACTION / k0.rate() < own
     }
 
     fn station_at(

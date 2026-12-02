@@ -161,7 +161,8 @@ impl BlendFace {
     /// What the rails' bounds owe where they are sampled rather than certified: a net far
     /// out whose certificate stopped at the bisection floor (row `MR1z`,
     /// `Owed::FarNetSpan`), a run across its face's seam built by the pin's sampled fit
-    /// (research 80 `SE1j`, `Owed::TraceAtSeam`), or a run beside a mitre of two net rounds
+    /// (research 80 `SE1j`, `Owed::TraceAtSeam`) or traced sampled where its box test held
+    /// the march (row `BB1b`, `Owed::TraceContraction`), or a run beside a mitre of two net rounds
     /// built so (row `BL61b`, `Owed::MitreNet`), as the [`Basis::Sampled`] the rails' uses
     /// record. `None` where certified.
     #[must_use]
@@ -2292,9 +2293,10 @@ impl Ctx<'_> {
             }
         });
         let open = open.ok_or(NetError::Refused)?;
-        // across a face's own seam (research 80 `SE1j`), or beside a mitre of two net
-        // rounds (row `BL61b`), the net is the pin's sampled fit
-        let build = if self.run.at_seam() || self.net == NetBy::MitreSampled {
+        // across a face's own seam (research 80 `SE1j`), on a trace its box test held under
+        // the rails' steps (row `BB1b`), or beside a mitre of two net rounds (row `BL61b`),
+        // the net is the pin's sampled fit
+        let build = if self.run.sampled().is_some() || self.net == NetBy::MitreSampled {
             Blend::to_nurbs_sampled
         } else {
             Blend::to_nurbs_across
@@ -2338,14 +2340,8 @@ impl Ctx<'_> {
         let (net_bound, sampled) = match (net.sampled(), net_bound) {
             (Some(s), _) => (
                 Some(s),
-                Some(if self.run.at_seam() {
-                    Basis::Sampled {
-                        owed: Owed::TraceAtSeam,
-                    }
-                } else {
-                    Basis::Sampled {
-                        owed: Owed::MitreNet,
-                    }
+                Some(Basis::Sampled {
+                    owed: self.run.sampled().unwrap_or(Owed::MitreNet),
                 }),
             ),
             (None, Some(b)) => (Some(b), None),
