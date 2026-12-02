@@ -148,8 +148,14 @@ pub fn curves_from_views(
 }
 
 /// `curve` extruded along the unit vector `unit` from `-reach` to `reach`: the curve in u
-/// (its own knots, points and weights), a degree-1 run over `[0, 1]` in v.
-fn both_ways(
+/// (its own knots, points and weights), a degree-1 run over `[0, 1]` in v. Exact: the
+/// tensor product of the curve and a segment. The pin's `create_linear_sweep` moved back by
+/// half its sweep, as `create_parallel_projection_curves` builds it.
+///
+/// # Errors
+///
+/// A net the curve's points and weights cannot make.
+pub fn both_ways(
     curve: &NurbsCurve<3>,
     unit: Vec3,
     reach: f64,

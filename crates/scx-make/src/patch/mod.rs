@@ -519,7 +519,9 @@ const fn defect(why: &'static str) -> PatchError {
 }
 
 pub use coons::{coons, coons_chamfer};
-pub use gordon::{GordonFaces, GordonFit, MAX_CURVES, MIN_CURVES, gordon};
+pub use gordon::{
+    GordonFaces, GordonFit, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon, loft_curves,
+};
 pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
 
 /// A homogeneous point `(w x, w y, w z, w)`.
@@ -571,7 +573,7 @@ fn ends(c: &NurbsCurve<3>) -> Result<[Point3; 2], PatchError> {
 fn looped(sides: &[PatchSide], zone: f64) -> Result<Vec<Side>, PatchError> {
     let mut forms = Vec::with_capacity(sides.len());
     for (k, s) in sides.iter().enumerate() {
-        forms.push(form_of(k, s, zone)?);
+        forms.push(form_of(k, s, zone, true)?);
     }
     let gap = |join, d: f64| {
         PatchError::Refused(PatchRefusal::Gap {
@@ -636,7 +638,12 @@ fn looped(sides: &[PatchSide], zone: f64) -> Result<Vec<Side>, PatchError> {
 }
 
 /// Side `k`'s exact NURBS form over its interval, refused where its ends meet.
-fn form_of(k: usize, s: &PatchSide, zone: f64) -> Result<NurbsCurve<3>, PatchError> {
+fn form_of(
+    k: usize,
+    s: &PatchSide,
+    zone: f64,
+    point_ok: bool,
+) -> Result<NurbsCurve<3>, PatchError> {
     if !(s.interval.min().is_finite() && s.interval.max().is_finite()) {
         return Err(PatchError::Refused(PatchRefusal::Interval(k)));
     }
@@ -647,10 +654,78 @@ fn form_of(k: usize, s: &PatchSide, zone: f64) -> Result<NurbsCurve<3>, PatchErr
         FormFault::Defect(why) => defect(why),
     })?;
     let [a, b] = ends(&f)?;
-    if a.distance(b) <= zone {
+    // A side that is one point (every control point within the zone of the first) is the apex
+    // of a three-sided patch, where `point_ok`.
+    let point = f.points().iter().all(|q| {
+        let d = [q[0] - a.x, q[1] - a.y, q[2] - a.z];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= zone
+    });
+    if a.distance(b) <= zone && !(point_ok && point) {
         return Err(PatchError::Refused(PatchRefusal::Closed(k)));
     }
     Ok(f)
+}
+
+/// The sides `sides` chained into one: each takes its exact NURBS form, each turned to run on
+/// from the one before (the first to run into the second), and the forms joined end to start
+/// within the zone ([`NurbsCurve::joined`]: the lower degree raised, the joint a knot of
+/// multiplicity `p`, the curve C0 there). The one side runs over the whole of the joined
+/// curve. A chain of one side is that side's form. This is a boundary of a patch made of
+/// several edges (the pin chains them into one curve).
+///
+/// # Errors
+///
+/// [`PatchError::Unsupported`] for a side with no exact form, [`PatchError::Refused`] for an
+/// interval not finite, [`PatchError::Compatible`] for sides that do not meet within the zone
+/// (end to start) or cannot be joined; no sides is [`PatchRefusal::Curves`].
+pub fn chain_side(sides: &[PatchSide], doc: &Document) -> Result<PatchSide, PatchError> {
+    let zone = doc.resolution().zone().mm();
+    let forms: Vec<NurbsCurve<3>> = sides
+        .iter()
+        .enumerate()
+        .map(|(k, s)| {
+            if !(s.interval.min().is_finite() && s.interval.max().is_finite()) {
+                return Err(PatchError::Refused(PatchRefusal::Interval(k)));
+            }
+            exact_form(&s.curve, s.interval).map_err(|f| match f {
+                FormFault::Nurbs(e) => PatchError::Compatible(e),
+                FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
+                FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
+                FormFault::Defect(why) => defect(why),
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let mut chain = forms.into_iter();
+    let first = chain
+        .next()
+        .ok_or(PatchError::Refused(PatchRefusal::Curves { us: 0, vs: 0 }))?;
+    let rest: Vec<NurbsCurve<3>> = chain.collect();
+    let Some(second) = rest.first() else {
+        let domain = first.domain();
+        return Ok(PatchSide::new(Curve::Nurbs(Arc::new(first)), domain));
+    };
+    // The first runs into the second: its end is the nearer to either end of the second.
+    let [s0, s1] = ends(second)?;
+    let [a0, a1] = ends(&first)?;
+    let near = |p: Point3| p.distance(s0).min(p.distance(s1));
+    let mut joined = if near(a1) <= near(a0) {
+        first
+    } else {
+        first.reversed()
+    };
+    for next in rest {
+        let [e0, e1] = ends(&joined)?;
+        let _ = e0;
+        let [n0, n1] = ends(&next)?;
+        let next = if n0.distance(e1) <= n1.distance(e1) {
+            next
+        } else {
+            next.reversed()
+        };
+        joined = joined.joined(&next, zone).map_err(PatchError::Compatible)?;
+    }
+    let domain = joined.domain();
+    Ok(PatchSide::new(Curve::Nurbs(Arc::new(joined)), domain))
 }
 
 /// The surface of a homogeneous net of `nu` by `nv` points on `ku` by `kv`: polynomial where
