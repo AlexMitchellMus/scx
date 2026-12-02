@@ -263,7 +263,7 @@ pub(crate) fn boolean(
                 };
                 match (region, run.as_mut()) {
                     (Some(r), Some(cur)) if cur.region == r => {
-                        cur.at = [cur.at.first().copied().unwrap_or(t0), t1]
+                        cur.at = [cur.at.first().copied().unwrap_or(t0), t1];
                     }
                     (Some(r), _) => {
                         kept.extend(run.take());
