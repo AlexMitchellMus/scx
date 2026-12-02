@@ -155,6 +155,12 @@ fn unit(axis: FrameAxis, length_squared: f64) -> Result<(), FrameError> {
     }
 }
 
+/// The least length of the part of a unit hint square to a unit axis that [`Frame::toward_y`]
+/// takes: the remainder `v - d (v · d)` is off by at most a few ulps (the product and the
+/// difference, each a unit's ulp, and the two unit vectors' own rounding), 8 ulps over
+/// them; twice that is kept clear of it.
+pub const FRAME_LEAN: f64 = 16.0 * f64::EPSILON;
+
 /// An origin and a right-handed orthonormal basis: x and z stored, `y = z × x`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
@@ -184,6 +190,30 @@ impl Frame {
         // unit, then x = y × z.
         let [z, x, _] = z.unit_ortho_toward(x_hint)?;
         Some(Self { origin, x, z })
+    }
+
+    /// The frame at `origin` with axis `z` and its y axis along the part of `y_hint` square
+    /// to `z` (the pin's `Transform::frame_axes`, #22066): `z` and `y_hint` are made unit
+    /// first, at any finite length (nothing is squared before it is scaled), `x` is the unit
+    /// cross product of that part with `z`, and [`Frame::y`] is `z × x`. So `x`, `y` and `z`
+    /// are unit and square within a few ulps for any `y_hint` taken. `None` when a
+    /// coordinate is not finite, `z` or `y_hint` has no length, or the part of the unit
+    /// `y_hint` square to `z` is no longer than its own rounding ([`FRAME_LEAN`]): `y` would
+    /// then follow the rounding, not `y_hint`. Otherwise `y` is off that part by about
+    /// `4ε / sin`, `sin` the sine of the angle between `y_hint` and `z`.
+    #[must_use]
+    pub fn toward_y(origin: Point3, z: Vec3, y_hint: Vec3) -> Option<Self> {
+        if !origin.is_finite() {
+            return None;
+        }
+        let (_, d) = z.length_and_unit()?;
+        let (_, v) = y_hint.length_and_unit()?;
+        let (square, y) = (*v - *d * v.dot(*d)).length_and_unit()?;
+        if square <= FRAME_LEAN {
+            return None;
+        }
+        let (_, x) = y.cross(*d).length_and_unit()?;
+        Some(Self { origin, x, z: d })
     }
 
     /// The frame at `origin` with the axes `x` and `z` exactly as given, bit for bit: the
@@ -767,5 +797,57 @@ mod tests {
             Frame2::from_axis(Point2::ORIGIN, Vec2::new(0.0, 1.0)).map(|f| *f.x()),
             Ok(Vec2::new(0.0, 1.0))
         );
+    }
+
+    /// The pin's `frame_axes_take_v_square_to_d_and_cross_them` (#22066): y keeps the part of
+    /// the hint square to z, `x = y × z`; a hint along z or a z of no length is refused.
+    #[test]
+    fn toward_y_takes_the_hint_square_to_z_and_crosses_them() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let axes = |z: Vec3, h: Vec3| Frame::toward_y(o, z, h).map(|f| (*f.x(), *f.y()));
+        assert_eq!(
+            axes(Vec3::new(0.0, 0.0, 2.0), Vec3::new(0.0, 3.0, 5.0)),
+            Some((Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)))
+        );
+        assert_eq!(
+            axes(Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0)),
+            Some((Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)))
+        );
+        assert!(axes(Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 3.0)).is_none());
+        assert!(axes(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).is_none());
+    }
+
+    /// The pin's `frame_axes_are_a_frame_for_any_v_taken_and_refuse_one_along_d`: a hint
+    /// along z or against it is refused; one leaned off z by 65 ulps or more along a unit
+    /// square to it (past [`FRAME_LEAN`]) gives axes unit and square to z and each other
+    /// within 8 ulps, y following the hint; so too at lengths of 1e300 and 1e-300.
+    #[test]
+    fn toward_y_is_a_frame_for_any_hint_taken_and_refuses_one_along_z() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let check = |z: Vec3, u: Vec3, h: Vec3| {
+            let f = Frame::toward_y(o, z, h).unwrap();
+            let (x, y) = (*f.x(), *f.y());
+            for (a, b, want) in [
+                (x, x, 1.0),
+                (y, y, 1.0),
+                (x, y, 0.0),
+                (x, u, 0.0),
+                (y, u, 0.0),
+            ] {
+                assert!((a.dot(b) - want).abs() < TIGHT, "{x:?} {y:?}");
+            }
+            assert!(y.dot(h) > 0.0);
+        };
+        // (2, 3, 6) / 7 and (6, 2, -3) / 7: unit and square to each other
+        let d = Vec3::new(2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0);
+        let q = Vec3::new(6.0 / 7.0, 2.0 / 7.0, -3.0 / 7.0);
+        let leaned = |k: f64| d + q * (k * f64::EPSILON);
+        assert!(Frame::toward_y(o, d, d).is_none());
+        assert!(Frame::toward_y(o, d, d * -2.0).is_none());
+        for k in [65.0, 100.0, 1e3, 1e4, 5e-7 / f64::EPSILON, 1e11, 1e15] {
+            check(d, d, leaned(k));
+        }
+        check(d * 1e300, d, Vec3::new(1e300, 0.0, 0.0));
+        check(d * 1e-300, d, Vec3::new(0.0, 0.0, 1e-300));
     }
 }
