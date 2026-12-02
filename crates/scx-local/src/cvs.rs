@@ -1,0 +1,853 @@
+// Written for solidcorex. Apache-2.0.
+//! Control-point editing of a NURBS face (research 88 PT22): the pin's ops `surface_cvs`
+//! face half (`face_net`, `tied_points`, `move_face_cvs`, `move_face_net`, and their
+//! `follow` and `splice`), on a body.
+//!
+//! A face has a control net here when it lies on a NURBS surface and is that surface's
+//! whole box, untrimmed: one loop, every use's pcurve an axis line on a side of the box (as
+//! [`scx_make::nurbs_sheet`] makes it). Its edges are the box's sides, each the exact iso
+//! curve of its side. The net is the surface's ([`FaceNet`]).
+//!
+//! An edit moves points of the face's net ([`NurbsSurface::with_points_moved`],
+//! [`NurbsSurface::displaced`]), and the body follows, as the pin's `splice` does:
+//!
+//! - **Seams.** Each edge the face shares with another net face pairs the two rows along it
+//!   ([`seam_twins`]); a moving point's twins move to the same place, and so on across that
+//!   face's edges and its own ties, until nothing is left (the pin's `follow`). A seam whose
+//!   rows are not one curve's is refused when a moving point lies on it
+//!   ([`NetUnsupported::SeamMismatch`]).
+//! - **Edges.** Each edge on a side whose row moved is the moved surface's iso curve there,
+//!   exactly; the edited faces' pcurves are kept, exact for the moved surface too (an axis
+//!   line of its box). A corner of a face's box whose net point moved moves its vertex to
+//!   that point (decided from the net, as the pin does, not from coordinates).
+//! - **Neighbours.** A planar face that uses a moved edge takes it while the edge's control
+//!   points stay in its plane within the zone (so the curve does, by the convex hull), and
+//!   gets its exact pcurves again ([`scx_brep::Draft::write_pcurves`]). A line between
+//!   planar faces that a moved vertex ends runs on to it. Any other neighbour or edge is
+//!   refused by name ([`NetUnsupported`]).
+//!
+//! Everything is exact: no fit, no sampling, so nothing is owed. What the pin does and this
+//! does not yet: a face on an analytic surface or a plane (the pin's kernel
+//! `editable_sheet`, an exact NURBS form or a Coons spline), and a neighbour on a curved
+//! surface other than a net face (the pin refuses that too).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use core::fmt;
+
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Absent, Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
+use scx_curve::{Curve, Curve2, Line};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::vector3d::Point3;
+use scx_nurbs::NurbsCurve;
+use scx_nurbs_surface::net_edit::{
+    Falloff, Index, NetEditError, Picks, Seam, SeamMismatch, net_weights, seam_twins, tied,
+};
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
+use scx_surface::Surface;
+
+use crate::error::{LocalDefect, LocalError, LocalRefusal};
+
+/// A face's control net as an edit reads it: its surface and the side of its box each edge
+/// it uses runs along (the pin's `NetFace`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceNet {
+    /// The face's surface, whose net is the face's.
+    pub surface: Arc<NurbsSurface<3>>,
+    /// Each edge of the face's one loop with its side of the box, in the loop's order.
+    pub sides: Vec<(EdgeId, Boundary)>,
+    /// The net's own ties ([`NurbsSurface::net_ties`] within the body's zone): a closed
+    /// surface's seam, a pole.
+    pub ties: Vec<Vec<Index>>,
+}
+
+impl FaceNet {
+    /// The net's rows (u indices) and columns (v indices).
+    #[must_use]
+    pub fn dims(&self) -> (usize, usize) {
+        let net = self.surface.points();
+        (net.nrows(), net.ncols())
+    }
+
+    /// The side of the box `edge` runs along.
+    #[must_use]
+    pub fn side(&self, edge: EdgeId) -> Option<Boundary> {
+        self.sides
+            .iter()
+            .find(|&&(e, _)| e == edge)
+            .map(|&(_, s)| s)
+    }
+}
+
+/// One control point of a body: its face and its `(row, column)` (u index, v index) in that
+/// face's net.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FacePoint {
+    /// The face.
+    pub face: FaceId,
+    /// The point's u index.
+    pub row: usize,
+    /// The point's v index.
+    pub column: usize,
+}
+
+/// An edge two net faces share, with the control points along it that are one point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TiedEdge {
+    /// The edge.
+    pub edge: EdgeId,
+    /// Its two faces, in the order of the edge's uses.
+    pub faces: [FaceId; 2],
+    /// Each point of the first face's row along the edge with its twin on the second's, or
+    /// why the rows are not one curve's control polygon.
+    pub ties: Result<Vec<[FacePoint; 2]>, SeamMismatch>,
+}
+
+/// The marker for a control-net edit's [`Done`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetMoved {}
+
+/// A control-net edit the caller asked wrongly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum NetRefusal {
+    /// The picks, places or delta the net refuses.
+    Edit(NetEditError),
+}
+
+/// A control-net edit this method does not make yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum NetUnsupported {
+    /// The face is not on a NURBS surface.
+    NotNurbs(FaceId),
+    /// The face has holes.
+    Holes(FaceId),
+    /// A use of `edge` is not an axis line on a side of the face's box: the face is trimmed.
+    Trimmed {
+        /// The face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A moving point lies on `edge`, whose two faces' rows are not one curve's.
+    SeamMismatch {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        why: SeamMismatch,
+    },
+    /// An edge a moved vertex ends that cannot follow it (not a line between planar faces).
+    EdgeLeftBehind {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A moved edge leaves the plane of `face`, which it bounds.
+    LeavesPlane {
+        /// The planar face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A moved edge bounds `face`, neither planar nor a net face that moved with it.
+    Neighbour {
+        /// The face.
+        face: FaceId,
+    },
+}
+
+impl fmt::Display for NetUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotNurbs(face) => write!(f, "{face}: not on a NURBS surface"),
+            Self::Holes(face) => write!(f, "{face}: a face with holes"),
+            Self::Trimmed { face, edge } => {
+                write!(
+                    f,
+                    "{face}: a trimmed face (edge {edge} is off its box's sides)"
+                )
+            }
+            Self::SeamMismatch { edge, why } => {
+                write!(
+                    f,
+                    "edge {edge}: the two faces' rows are not one curve's: {why}"
+                )
+            }
+            Self::EdgeLeftBehind { edge } => {
+                write!(
+                    f,
+                    "edge {edge}: a moved vertex ends it and it cannot follow"
+                )
+            }
+            Self::LeavesPlane { face, edge } => {
+                write!(f, "edge {edge}: the moved edge leaves the plane of {face}")
+            }
+            Self::Neighbour { face } => write!(
+                f,
+                "{face}: a moved edge bounds a face that is not planar, which is not rebuilt yet"
+            ),
+        }
+    }
+}
+
+impl From<NetEditError> for LocalError {
+    fn from(e: NetEditError) -> Self {
+        if e.kind() == ErrorKind::Defect {
+            Self::Defect(LocalDefect::NetEdit(e))
+        } else {
+            Self::Refused(LocalRefusal::Net(NetRefusal::Edit(e)))
+        }
+    }
+}
+
+/// The zone of `body`, in model units: the tolerance ties and seams are read within.
+fn zone(body: &Brep) -> f64 {
+    body.resolution().zone().mm()
+}
+
+/// The side of the box `domain` (`[[u0, u1], [v0, v1]]`) a use's pcurve runs along: an
+/// axis line whose fixed coordinate is a side's. The pin's `side_in`.
+fn side_in(domain: [[f64; 2]; 2], geom: &UseGeom) -> Option<Boundary> {
+    let UseGeom::Pcurve {
+        curve: Curve2::Line(l),
+        ..
+    } = geom
+    else {
+        return None;
+    };
+    let (o, d) = (l.origin(), l.direction());
+    let [[u0, u1], [v0, v1]] = domain;
+    if d.x == 0.0 {
+        if o.x == u0 {
+            return Some(Boundary::UMin);
+        }
+        if o.x == u1 {
+            return Some(Boundary::UMax);
+        }
+    }
+    if d.y == 0.0 {
+        if o.y == v0 {
+            return Some(Boundary::VMin);
+        }
+        if o.y == v1 {
+            return Some(Boundary::VMax);
+        }
+    }
+    None
+}
+
+/// The box of `s`'s knots, `[[u0, u1], [v0, v1]]`.
+fn knot_box(s: &NurbsSurface<3>) -> [[f64; 2]; 2] {
+    let ends = |axis| {
+        let k = s.knots(axis);
+        [
+            k.first().copied().unwrap_or(f64::NAN),
+            k.last().copied().unwrap_or(f64::NAN),
+        ]
+    };
+    [ends(ParamAxis::U), ends(ParamAxis::V)]
+}
+
+/// Face `face` of `body` as a [`FaceNet`] when it is a net face; `Err` saying why not.
+fn read_net(body: &Brep, face: FaceId) -> Result<FaceNet, LocalError> {
+    let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
+    let Surface::Nurbs(surface) = f.surface() else {
+        return Err(NetUnsupported::NotNurbs(face).into());
+    };
+    let mut loops = f.loops();
+    let (Some(lp), None) = (loops.next(), loops.next()) else {
+        return Err(NetUnsupported::Holes(face).into());
+    };
+    let domain = knot_box(surface);
+    let sides = lp
+        .uses()
+        .map(|u| {
+            let edge = u.record().edge;
+            side_in(domain, u.geom())
+                .map(|s| (edge, s))
+                .ok_or(NetUnsupported::Trimmed { face, edge })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let ties = surface.net_ties(zone(body))?;
+    Ok(FaceNet {
+        surface: Arc::clone(surface),
+        sides,
+        ties,
+    })
+}
+
+/// The control net of face `face` of `body`: the net [`move_face_cvs`] and
+/// [`move_face_net`] move, its own ties included. The pin's `face_net` on a face on a NURBS
+/// surface.
+///
+/// # Errors
+///
+/// [`LocalRefusal::NoFace`] for a face the body does not hold; [`NetUnsupported::NotNurbs`],
+/// [`NetUnsupported::Holes`] and [`NetUnsupported::Trimmed`] for a face that is not its
+/// NURBS surface's whole box.
+pub fn face_net(body: &Brep, face: FaceId) -> Result<FaceNet, LocalError> {
+    read_net(body, face)
+}
+
+/// Every net face of `body` ([`face_net`]), by id.
+fn net_faces(body: &Brep) -> Result<BTreeMap<FaceId, FaceNet>, LocalError> {
+    let mut faces = BTreeMap::new();
+    for f in body.faces() {
+        match read_net(body, f.id()) {
+            Ok(n) => {
+                faces.insert(f.id(), n);
+            }
+            Err(LocalError::Unsupported(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(faces)
+}
+
+/// An edge two net faces share, its faces and the twins of their rows along it.
+struct SeamEdge {
+    edge: EdgeId,
+    faces: [FaceId; 2],
+    seam: Seam,
+}
+
+/// The edges of `body` used once each by two different faces of `faces`, with the twins of
+/// the two rows along each ([`seam_twins`]) within the larger of the zone and the edge's
+/// recorded accuracy. The pin's `seam_edges`.
+fn seam_edges(body: &Brep, faces: &BTreeMap<FaceId, FaceNet>) -> Result<Vec<SeamEdge>, LocalError> {
+    let zone = zone(body);
+    let mut seams = Vec::new();
+    for e in body.edges() {
+        let mut uses = e.uses();
+        let (Some(a), Some(b), None) = (uses.next(), uses.next(), uses.next()) else {
+            continue;
+        };
+        let (fa, fb) = (a.face().id(), b.face().id());
+        if fa == fb {
+            continue;
+        }
+        let (Some(na), Some(nb)) = (faces.get(&fa), faces.get(&fb)) else {
+            continue;
+        };
+        let (Some(sa), Some(sb)) = (na.side(e.id()), nb.side(e.id())) else {
+            continue;
+        };
+        let tol = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+        let seam = seam_twins(&na.surface, sa, &nb.surface, sb, tol)?;
+        seams.push(SeamEdge {
+            edge: e.id(),
+            faces: [fa, fb],
+            seam,
+        });
+    }
+    Ok(seams)
+}
+
+/// The control points of `body` that are one point across its edges: for each edge two net
+/// faces share, each point of the first face's row along it with its twin on the second's,
+/// or why the rows are not one curve's. A face's own ties are its [`FaceNet::ties`]. The
+/// pin's `tied_points`.
+///
+/// # Errors
+///
+/// A [`LocalDefect`] for a surface the seam reading refuses.
+pub fn tied_points(body: &Brep) -> Result<Vec<TiedEdge>, LocalError> {
+    let faces = net_faces(body)?;
+    Ok(seam_edges(body, &faces)?
+        .into_iter()
+        .map(|s| {
+            let [fa, fb] = s.faces;
+            let at = |face, (row, column): Index| FacePoint { face, row, column };
+            TiedEdge {
+                edge: s.edge,
+                faces: s.faces,
+                ties: match s.seam {
+                    Seam::Tied(pairs) => Ok(pairs
+                        .into_iter()
+                        .map(|(a, b)| [at(fa, a), at(fb, b)])
+                        .collect()),
+                    Seam::Mismatched(why) => Err(why),
+                },
+            }
+        })
+        .collect())
+}
+
+/// Whether point `(i, j)` of a `rows` by `cols` net lies on side `side`'s boundary row.
+const fn on_side(side: Boundary, (i, j): Index, rows: usize, cols: usize) -> bool {
+    match side {
+        Boundary::UMin => i == 0,
+        Boundary::UMax => i + 1 == rows,
+        Boundary::VMin => j == 0,
+        Boundary::VMax => j + 1 == cols,
+    }
+}
+
+/// Where points move, by face, then point.
+type Moves = BTreeMap<FaceId, BTreeMap<Index, [f64; 3]>>;
+
+/// Every control point tied to one of `seeds` with where it moves, its seed's place: a
+/// face's own ties and the twins across each seam, followed until none is left. The pin's
+/// `follow`.
+fn follow(
+    seams: &[SeamEdge],
+    faces: &BTreeMap<FaceId, FaceNet>,
+    seeds: Vec<(FacePoint, [f64; 3])>,
+    steps: &mut u64,
+) -> Result<Moves, LocalError> {
+    let mut moved: BTreeMap<FacePoint, [f64; 3]> = BTreeMap::new();
+    let mut todo = seeds;
+    while let Some((p, to)) = todo.pop() {
+        *steps += 1;
+        if moved.contains_key(&p) {
+            continue;
+        }
+        moved.insert(p, to);
+        let Some(nf) = faces.get(&p.face) else {
+            continue;
+        };
+        let here = (p.row, p.column);
+        for (row, column) in tied(&nf.ties, here) {
+            todo.push((
+                FacePoint {
+                    face: p.face,
+                    row,
+                    column,
+                },
+                to,
+            ));
+        }
+        let (rows, cols) = nf.dims();
+        for s in seams {
+            let [fa, fb] = s.faces;
+            let first = fa == p.face;
+            if !first && fb != p.face {
+                continue;
+            }
+            if !nf
+                .side(s.edge)
+                .is_some_and(|side| on_side(side, here, rows, cols))
+            {
+                continue;
+            }
+            let pairs = match &s.seam {
+                Seam::Tied(pairs) => pairs,
+                Seam::Mismatched(why) => {
+                    return Err(NetUnsupported::SeamMismatch {
+                        edge: s.edge,
+                        why: *why,
+                    }
+                    .into());
+                }
+            };
+            for &(a, b) in pairs {
+                let (mine, (row, column), face) = if first { (a, b, fb) } else { (b, a, fa) };
+                if mine == here {
+                    todo.push((FacePoint { face, row, column }, to));
+                }
+            }
+        }
+    }
+    let mut by_face = Moves::new();
+    for (p, to) in moved {
+        by_face
+            .entry(p.face)
+            .or_default()
+            .insert((p.row, p.column), to);
+    }
+    Ok(by_face)
+}
+
+/// `body` with face `face`'s control points `moves` moved (`((i, j), to)`, the points tied
+/// to each moving with it), and the body about it following as the [module](self) says. The
+/// pin's `move_face_cvs`.
+///
+/// # Errors
+///
+/// As [`face_net`]; [`NetRefusal::Edit`] for a point past the net or a place not finite;
+/// the [`NetUnsupported`] causes the [module](self) names; [`LocalError::Stopped`] when the
+/// stop flag was set; a [`LocalDefect`] for a result the draft refuses.
+pub fn move_face_cvs(
+    body: &Brep,
+    face: FaceId,
+    moves: &[(Index, [f64; 3])],
+    cx: &mut Cx<'_>,
+) -> Result<Done<NetMoved>, LocalError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(LocalRefusal::OtherDocument.into());
+    }
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
+    let net = read_net(body, face)?;
+    let moved = net.surface.with_points_moved(moves, zone(body))?;
+    let mut picked = Vec::new();
+    for &(p, _) in moves {
+        picked.extend(tied(&net.ties, p));
+    }
+    follow_and_splice(body, face, net, moved, &picked, cx)
+}
+
+/// `body` with face `face`'s picked control points moved by `delta` (and with a `falloff`
+/// the points about them by their share of it, [`NurbsSurface::displaced`]), and the body
+/// about it following as [`move_face_cvs`] has it: an edge moves where a point of its row
+/// moves by any share. The pin's `move_face_net`.
+///
+/// As the pin's, the falloff does not cross a seam: a net neighbour's row along the seam
+/// follows its twins, its inner rows do not move.
+///
+/// # Errors
+///
+/// As [`move_face_cvs`]; [`NetRefusal::Edit`] for picks past the net or a delta not finite.
+pub fn move_face_net(
+    body: &Brep,
+    face: FaceId,
+    picks: &Picks,
+    delta: [f64; 3],
+    falloff: Option<Falloff>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NetMoved>, LocalError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(LocalRefusal::OtherDocument.into());
+    }
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
+    let net = read_net(body, face)?;
+    let moved = net.surface.displaced(picks, delta, falloff, zone(body))?;
+    let (rows, cols) = net.dims();
+    let weights = net_weights(rows, cols, picks, falloff)?;
+    let mut picked = Vec::new();
+    for (i, row) in weights.rows().enumerate() {
+        for (j, &w) in row.iter().enumerate() {
+            if w > 0.0 {
+                picked.extend(tied(&net.ties, (i, j)));
+            }
+        }
+    }
+    follow_and_splice(body, face, net, moved, &picked, cx)
+}
+
+/// One face's part of an edit: the face, its net before, its surface after and the points
+/// of its net that moved.
+struct Edit {
+    face: FaceId,
+    net: FaceNet,
+    moved: NurbsSurface<3>,
+    points: Vec<Index>,
+}
+
+impl Edit {
+    /// Whether the boundary row of `side` holds a moved point.
+    fn changed(&self, side: Boundary) -> bool {
+        let (rows, cols) = self.net.dims();
+        self.points.iter().any(|&p| on_side(side, p, rows, cols))
+    }
+
+    /// The net index of the corner where sides `a` and `b` meet; `None` for two sides that
+    /// do not meet.
+    fn corner(&self, a: Boundary, b: Boundary) -> Option<Index> {
+        let (rows, cols) = self.net.dims();
+        let i = |s| match s {
+            Boundary::UMin => Some(0),
+            Boundary::UMax => rows.checked_sub(1),
+            Boundary::VMin | Boundary::VMax => None,
+        };
+        let j = |s| match s {
+            Boundary::VMin => Some(0),
+            Boundary::VMax => cols.checked_sub(1),
+            Boundary::UMin | Boundary::UMax => None,
+        };
+        i(a).or_else(|| i(b)).zip(j(a).or_else(|| j(b)))
+    }
+}
+
+/// [`move_face_cvs`]'s and [`move_face_net`]'s body: face `face` (whose net is `net`) on
+/// `moved` (the net with the points `picked` moved), the net neighbours' tied points moved
+/// with them ([`follow`]), and every moved face spliced in.
+fn follow_and_splice(
+    body: &Brep,
+    face: FaceId,
+    net: FaceNet,
+    moved: NurbsSurface<3>,
+    picked: &[Index],
+    cx: &mut Cx<'_>,
+) -> Result<Done<NetMoved>, LocalError> {
+    let tol = zone(body);
+    let mut steps = 0_u64;
+    let mut seeds = Vec::new();
+    for &(row, column) in picked {
+        let to = moved
+            .points()
+            .get(row, column)
+            .copied()
+            .ok_or(NetEditError::IndexPast { row, column })?;
+        seeds.push((FacePoint { face, row, column }, to));
+    }
+    let mut faces = net_faces(body)?;
+    faces.insert(face, net.clone());
+    let seams = seam_edges(body, &faces)?;
+    let mut moves = follow(&seams, &faces, seeds, &mut steps)?;
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
+    // the edited face first, moved again where a seam ties more of its points to the moved
+    let mine = moves.remove(&face).unwrap_or_default();
+    let more: Vec<(Index, [f64; 3])> = mine
+        .iter()
+        .filter(|(p, _)| !picked.contains(p))
+        .map(|(&p, &to)| (p, to))
+        .collect();
+    let moved = if more.is_empty() {
+        moved
+    } else {
+        moved.with_points_moved(&more, tol)?
+    };
+    let mut edits = vec![Edit {
+        face,
+        net,
+        moved,
+        points: mine.into_keys().collect(),
+    }];
+    for (g, points) in moves {
+        let Some(n) = faces.remove(&g) else {
+            continue;
+        };
+        let list: Vec<(Index, [f64; 3])> = points.iter().map(|(&p, &to)| (p, to)).collect();
+        let moved = n.surface.with_points_moved(&list, tol)?;
+        edits.push(Edit {
+            face: g,
+            net: n,
+            moved,
+            points: points.into_keys().collect(),
+        });
+    }
+    splice(body, &edits, steps, cx)
+}
+
+/// The curve of the moved edge `edge` that `face`'s use runs along `side` of `moved`: the
+/// iso curve there, run as the use's pcurve runs (`C(t) = S(L(t))`, `L` the pcurve).
+fn moved_curve(
+    body: &Brep,
+    face: FaceId,
+    edge: EdgeId,
+    side: Boundary,
+    moved: &NurbsSurface<3>,
+) -> Result<NurbsCurve<3>, LocalError> {
+    let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
+    let trimmed = NetUnsupported::Trimmed { face, edge };
+    let u = f.uses().find(|u| u.record().edge == edge).ok_or(trimmed)?;
+    let UseGeom::Pcurve {
+        curve: Curve2::Line(l),
+        ..
+    } = u.geom()
+    else {
+        return Err(trimmed.into());
+    };
+    let (o, d) = (l.origin(), l.direction());
+    let [[u0, u1], [v0, v1]] = knot_box(&body_surface(body, face)?);
+    let (fixed_axis, at, along_origin, along_dir) = match side {
+        Boundary::UMin => (ParamAxis::U, u0, o.y, d.y),
+        Boundary::UMax => (ParamAxis::U, u1, o.y, d.y),
+        Boundary::VMin => (ParamAxis::V, v0, o.x, d.x),
+        Boundary::VMax => (ParamAxis::V, v1, o.x, d.x),
+    };
+    let iso = moved.iso(fixed_axis, at).map_err(NetEditError::Surface)?;
+    // the pcurve is the identity of the iso parameter, or its negation (a reversed curve)
+    if along_origin == 0.0 && along_dir == 1.0 {
+        Ok(iso)
+    } else if along_origin == 0.0 && along_dir == -1.0 {
+        Ok(iso.reversed())
+    } else {
+        Err(trimmed.into())
+    }
+}
+
+/// The NURBS surface face `face` of `body` lies on.
+fn body_surface(body: &Brep, face: FaceId) -> Result<NurbsSurface<3>, LocalError> {
+    match body.face(face).map(scx_brep::Face::surface) {
+        Some(Surface::Nurbs(s)) => Ok((**s).clone()),
+        Some(_) => Err(NetUnsupported::NotNurbs(face).into()),
+        None => Err(LocalRefusal::NoFace(face).into()),
+    }
+}
+
+/// The defect of an edge the body or draft does not hold.
+fn absent(edge: EdgeId) -> LocalDefect {
+    LocalDefect::Absent(Absent {
+        entity: edge.into(),
+    })
+}
+
+/// The signed distance of `p` from the plane through `origin` with unit normal `normal`.
+fn plane_distance(origin: Point3, normal: [f64; 3], p: [f64; 3]) -> f64 {
+    let o = origin.to_array();
+    (0..3)
+        .map(|k| {
+            (p.get(k).copied().unwrap_or(f64::NAN) - o.get(k).copied().unwrap_or(f64::NAN))
+                * normal.get(k).copied().unwrap_or(f64::NAN)
+        })
+        .sum()
+}
+
+/// The pin's `splice`, on a draft: each edit's face on its moved surface, each edge on a
+/// side whose row moved the moved surface's iso curve there, each moved corner's vertex at
+/// its net point, each line between planar faces a moved vertex ends run on to it, and each
+/// planar face such an edge bounds given its pcurves again.
+fn splice(
+    body: &Brep,
+    edits: &[Edit],
+    mut steps: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NetMoved>, LocalError> {
+    let tol = zone(body);
+    let mut draft = body.edit();
+    let edited: Vec<FaceId> = edits.iter().map(|e| e.face).collect();
+    // the moved edges and their curves, the first edit that has each giving it
+    let mut moved_edges: BTreeMap<EdgeId, Curve> = BTreeMap::new();
+    for edit in edits {
+        for &(edge, side) in &edit.net.sides {
+            if !edit.changed(side) || moved_edges.contains_key(&edge) {
+                continue;
+            }
+            let e = body.edge(edge).ok_or_else(|| absent(edge))?;
+            if matches!(e.shape(), EdgeShape::Collapsed) {
+                continue;
+            }
+            let c = moved_curve(body, edit.face, edge, side, &edit.moved)?;
+            steps += c.points().len() as u64;
+            moved_edges.insert(edge, Curve::Nurbs(Arc::new(c)));
+        }
+    }
+    // the vertices that moved: each corner of an edited face's box whose net point moved
+    let mut shifted: BTreeMap<VertexId, [f64; 3]> = BTreeMap::new();
+    for edit in edits {
+        let f = body
+            .face(edit.face)
+            .ok_or(LocalRefusal::NoFace(edit.face))?;
+        for (u, (&(_, a), &(_, b))) in f.uses().zip(
+            edit.net
+                .sides
+                .iter()
+                .zip(edit.net.sides.iter().cycle().skip(1)),
+        ) {
+            if a == b {
+                continue;
+            }
+            let Some(c) = edit.corner(a, b) else {
+                continue;
+            };
+            if !edit.points.contains(&c) {
+                continue;
+            }
+            let Some(&to) = edit.moved.points().get(c.0, c.1) else {
+                continue;
+            };
+            shifted.entry(u.end().id()).or_insert(to);
+        }
+    }
+    for (&v, &to) in &shifted {
+        if let Some(r) = draft.vertex_mut(v) {
+            r.point = Point3::from_array(to);
+        }
+    }
+    // each other edge a shifted vertex ends: a line between planar faces runs on to it
+    let mut followed: BTreeMap<EdgeId, Curve> = BTreeMap::new();
+    for e in body.edges() {
+        if moved_edges.contains_key(&e.id()) {
+            continue;
+        }
+        if !e.ends().iter().any(|v| shifted.contains_key(v)) {
+            continue;
+        }
+        let line = matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        let collapsed = matches!(e.shape(), EdgeShape::Collapsed);
+        if collapsed && e.uses().all(|u| edited.contains(&u.face().id())) {
+            continue;
+        }
+        let between_planes = e.uses().all(|u| {
+            !edited.contains(&u.face().id()) && matches!(u.face().surface(), Surface::Plane(_))
+        });
+        if !(line && between_planes) {
+            return Err(NetUnsupported::EdgeLeftBehind { edge: e.id() }.into());
+        }
+        let at = |v: VertexId| {
+            shifted
+                .get(&v)
+                .map(|&p| Point3::from_array(p))
+                .or_else(|| body.vertex(v).map(scx_brep::Vertex::point))
+        };
+        let [s, t] = e.ends();
+        let (Some(start), Some(end)) = (at(s), at(t)) else {
+            return Err(NetUnsupported::EdgeLeftBehind { edge: e.id() }.into());
+        };
+        followed.insert(e.id(), Curve::Line(Line::through(start, end)?));
+    }
+    for edit in edits {
+        if let Some(f) = draft.face_mut(edit.face) {
+            f.surface = Surface::Nurbs(Arc::new(edit.moved.clone()));
+        }
+    }
+    for (edge, curve) in moved_edges.iter().chain(&followed) {
+        let r = draft.edge_mut(*edge).ok_or_else(|| absent(*edge))?;
+        let interval = match (&r.shape, followed.contains_key(edge)) {
+            (_, true) => {
+                Extent1d::new(0.0, 1.0).ok_or(NetUnsupported::EdgeLeftBehind { edge: *edge })?
+            }
+            (EdgeShape::Curve { interval, .. }, false) => *interval,
+            (EdgeShape::Collapsed, false) => continue,
+        };
+        r.shape = EdgeShape::Curve {
+            curve: curve.clone(),
+            interval,
+        };
+    }
+    // the faces besides the edited ones a moved edge bounds: planar, holding the edge
+    let mut refit: Vec<FaceId> = Vec::new();
+    for (&edge, curve) in moved_edges.iter().chain(&followed) {
+        let Some(e) = body.edge(edge) else {
+            continue;
+        };
+        for u in e.uses() {
+            let n = u.face().id();
+            if edited.contains(&n) {
+                continue;
+            }
+            let Surface::Plane(plane) = u.face().surface() else {
+                return Err(NetUnsupported::Neighbour { face: n }.into());
+            };
+            let frame = plane.frame();
+            let normal = frame.z().as_vec().to_array();
+            let off = |p: [f64; 3]| plane_distance(frame.origin(), normal, p).abs() <= tol;
+            let inside = match curve {
+                Curve::Nurbs(c) => c.points().iter().all(|&p| off(p)),
+                Curve::Line(l) => {
+                    off(l.origin().to_array()) && off((l.origin() + l.direction()).to_array())
+                }
+                _ => false,
+            };
+            if !inside {
+                return Err(NetUnsupported::LeavesPlane { face: n, edge }.into());
+            }
+            if !refit.contains(&n) {
+                refit.push(n);
+            }
+        }
+    }
+    for &n in &refit {
+        draft
+            .write_pcurves(n, cx.doc)
+            .map_err(LocalDefect::Pcurves)?;
+    }
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
+    let (made, changes) = draft
+        .finish(cx.doc)
+        .map_err(|un| LocalDefect::Finish(un.cause))?;
+    for e in edits {
+        steps += e.points.len() as u64;
+    }
+    Ok(Done::new(made, changes, Report::empty(steps)))
+}
