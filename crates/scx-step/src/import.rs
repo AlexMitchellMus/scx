@@ -324,6 +324,16 @@ pub enum Note {
         /// The accuracy over the resolution's zone.
         ratio: f64,
     },
+    /// The import check found faults and the import-time heal ([`ReadOptions::heal`]) left
+    /// fewer: the body is the healed one.
+    ///
+    /// [`ReadOptions::heal`]: crate::ReadOptions::heal
+    Healed {
+        /// The findings before.
+        before: usize,
+        /// The findings after.
+        after: usize,
+    },
 }
 
 /// A face whose surface the build stated as another kind than the file wrote it (74 §38).

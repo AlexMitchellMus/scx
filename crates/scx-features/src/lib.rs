@@ -6,7 +6,9 @@
 //! extension where they first meet other bodies; [`hole`], [`pocket`] and [`extrude_cut`]
 //! (`FE6a`) subtract a revolved or extruded tool in one Boolean; [`extrude_to_next`] (`FE6a`) extrudes
 //! a profile up to the first solid in its way; [`pattern`] (`FE6b`) lays out copies of a cut
-//! or boss and makes them in one n-ary Boolean; [`gear`] (`FE6c`) extrudes a wheel's outline.
+//! or boss and makes them in one n-ary Boolean; [`gear`] (`FE6c`) extrudes a wheel's outline;
+//! [`fair::fair_faces`] (PT31) fairs NURBS faces under their edges; [`fill::patch_edges`]
+//! (PT32) patches the hole bounded by the edges picked.
 //!
 //! - [`Featured`] is what a feature returns: the body as [`scx_check::Proved`], what changed,
 //!   and the report. A feature builds one only through [`exit`], which runs
@@ -26,15 +28,21 @@
 //! [`Cx`](scx_brep::op::Cx), whose document and settings belong to the key. Nothing here
 //! reads the clock, a random source or a global.
 
+pub mod bridge;
 mod cut;
 mod error;
 mod exit;
 mod extrude_cut;
 mod extrude_to_next;
+pub mod fair;
+pub mod fill;
+mod helix;
 mod hole;
+mod lip;
 mod params;
 mod pattern;
 mod pocket;
+mod point_path;
 mod shaft_spline;
 mod side;
 mod spline_record;
@@ -46,12 +54,18 @@ pub use error::{Cause, Caused, FeatureError, Stage, StepName};
 pub use exit::{Featured, exit, exit_since};
 pub use extrude_cut::{Extent, ExtrudeCut, extrude_cut};
 pub use extrude_to_next::{UpTo, UpToCause, extrude_to_next};
+pub use helix::{ApexLoft, Helix, HelixCause, MAX_PITCH, MAX_TURNS, loft_to_point, sweep_helix};
 pub use hole::{Depth, Hole, Shape, hole};
+pub use lip::{Lip, LipCause, Rim, RimBand, raise_band, rim_band};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
 pub use pattern::{
     Layout, Leg, LegFault, Op, Orient, Pattern, PatternCause, Seed, Skip, Spacing, pattern,
 };
 pub use pocket::{Pocket, pocket};
+pub use point_path::{
+    PathCause, PathPiece, PointPath, SectionCause, along_path, curve_path, edge_path,
+    face_section_along,
+};
 pub use shaft_spline::{
     Fit, Place, Seat, SplineBody, SplineCause, Unbuilt, shaft_spline, spline_body,
 };

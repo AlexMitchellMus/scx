@@ -1,0 +1,837 @@
+// Written for solidcorex. Apache-2.0.
+//! Bridges, boundary patches and boundary surfaces: the face-level entries of the pin's
+//! kernel crate `bridge`, `boundary`, `boundary_network` and `loft_blend` (research 88 PT37).
+//!
+//! These make *sheets* (one B-spline face), not closed solids, so they return the sheet as
+//! [`scx_make::Made`] and do not pass through [`exit`](crate::exit), whose contract is a
+//! closed outward body. The surfaces come from the core: [`scx_make::section_blend`] holds
+//! the Hermite rows (position, tangent, curvature, change of curvature at a section's end) and
+//! the skin across sections, [`scx_make::coons`] and [`scx_make::gordon`] the patches through
+//! curves, [`scx_make::sheet_blend`]'s frame builders the support face's shape along an edge
+//! chain, and [`scx_stitch::stitch`] the sewing. This module adds what those lack: the
+//! entries over boundaries and edge chains with the pin's refusals typed.
+//!
+//! | solidcore at the pin | here |
+//! |---|---|
+//! | `bridge::bridge`, `bridge::section`, `third_derivative` | [`boundary_patch`] over [`scx_make::section_blend`] (replaced by scx design, MK12: the skin along the stations, `Edge::Held` Hermite ends, instead of a cubic through each station's cross-section Bézier) |
+//! | `bridge::Frame` | [`scx_make::SectionFrame`] |
+//! | `bridge::frames`, `frames_across`, `frames_on`, `Support`, `shape` | [`scx_make::section_frames`] and [`scx_make::section_frames_outward`] (duplicate: the frame reading exists in `MK12b`) |
+//! | `bridge::chain`, `ChainLine` stations | the caller's `EdgeId` chain, [`scx_make::section_frames`] stations (the pin picked edges by points: app level) |
+//! | `bridge::pair_with` | `pair` (private): the pin's pairing rule over stations |
+//! | `bridge::support_faces` (a face per edge) | [`scx_make::section_frames`]'s one support face bounding every chain edge (partial: a chain along several faces is Open) |
+//! | `bridge::blend_between` | [`blend_between`] and [`stitch_blend`] |
+//! | `bridge::boundary_gap` | [`Between::through`]: the certified miss of the stations, not the pin's sampled distance to the chain (partial) |
+//! | `boundary::boundary_patch`, `check_input`, `boundary_length` | [`boundary_patch`] (whole) |
+//! | `loft_blend::loft_blend` | [`loft_blend`] over [`scx_make::section_blend`] (replaced by scx design: interior sections are interpolated by the skin, not given finite-difference rows) |
+//! | `loft_blend::section_frames` | [`scx_make::section_frames`] (duplicate) |
+//! | `boundary_network::boundary_surface` | [`boundary_surface`]: Coons (two curves each way) and Gordon (more), G0 (partial: a loft through curves in one direction, edge chains of several edges, point sides and G1/G2 against an edge's face are [`BridgeError::Unsupported`], Open) |
+//! | `boundary_network::boundary_join` | [`boundary_join`] |
+//! | `boundary_network::{SketchChain, Polyline, EdgeChain, EdgeFaces, resample, cuts_on, face_of, input_gap}` | not ported: [`CurveSource`] takes curves as [`scx_make::PatchSide`], points as [`CurveSource::Points`] (a cubic through them) and the patch's own certificate replaces `input_gap` |
+//!
+//! Every surface is the core's, certified to its stations ([`Bridged::through`]); nothing
+//! here owes a proof, so there is no new `Owed`. The pairing of two closed chains is a choice
+//! among stations, not an accuracy.
+
+use core::fmt;
+
+use scx_brep::op::Cx;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_curve::Curve;
+use scx_make::{
+    BlendError, Blended, EndOrder, Made, MakeError, PatchError, PatchSide, SectionFrame,
+    SheetBlendError, nurbs_sheet, section_blend, section_frames,
+};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::fit::{End, Param, interpolate, parameters};
+use scx_nurbs_surface::NurbsSurface;
+use scx_stitch::{StitchError, Want, stitch};
+
+/// The most stations a boundary of a patch may carry (the pin's `MAX_SAMPLES`).
+pub const MAX_SAMPLES: usize = 512;
+/// The fewest and most stations a blend between chains takes.
+pub const BETWEEN_STATIONS: core::ops::RangeInclusive<usize> = 5..=401;
+/// The crown range every bridge takes.
+pub const CROWN: core::ops::RangeInclusive<f64> = -0.9..=3.0;
+/// The share of the direction towards the other boundary a support face must hold at a
+/// chain's edge (the pin's `support_faces` threshold).
+pub const MIN_IN_PLANE: f64 = 0.2;
+
+/// What a bridge or boundary construction refuses, as data.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum BridgeError {
+    /// Not 2 to 4 boundaries.
+    BoundaryCount(usize),
+    /// A patch needs 2 to [`MAX_SAMPLES`] stations per boundary.
+    Samples(usize),
+    /// The crown is outside [`CROWN`].
+    Crown(f64),
+    /// A boundary carries a different number of stations from the patch's.
+    StationCount {
+        /// The boundary.
+        boundary: usize,
+        /// Its stations.
+        count: usize,
+        /// The patch's.
+        samples: usize,
+    },
+    /// A boundary has a station that is not finite.
+    NotFinite {
+        /// The boundary.
+        boundary: usize,
+    },
+    /// A boundary has a station with no leave direction.
+    NoLeave {
+        /// The boundary.
+        boundary: usize,
+    },
+    /// A boundary of no length (a single point).
+    NoLength {
+        /// The boundary.
+        boundary: usize,
+    },
+    /// The boundaries of a loop of three or four do not run on into one another.
+    LoopGap {
+        /// The boundary that ends apart from the next.
+        boundary: usize,
+        /// How far apart.
+        gap: f64,
+    },
+    /// A blend takes 5 to 401 stations.
+    BetweenStations(usize),
+    /// `align` or `seam` is not finite, or `align` sits on the boundary.
+    AlignSeam,
+    /// A closed chain blends only to a closed chain, and an open one to an open one.
+    ClosedOpen,
+    /// The two chains coincide: there is nothing to blend.
+    Coincide,
+    /// The boundary surface's sides are not 2 and 2 or at least 2 each way.
+    Curves {
+        /// The u curves.
+        us: usize,
+        /// The v curves.
+        vs: usize,
+    },
+    /// A curve's points are not 2 to 10000 finite points.
+    Points {
+        /// The curve.
+        curve: usize,
+    },
+    /// The two surfaces share no edge.
+    NoSharedEdge,
+    /// The input is valid and this build does not make it; names the pin's case.
+    Unsupported(BridgeUnsupported),
+    /// The frames of an edge chain were refused.
+    Frames(SheetBlendError),
+    /// The blend was refused.
+    Blend(BlendError),
+    /// The patch was refused.
+    Patch(PatchError),
+    /// The sheet was refused.
+    Make(MakeError),
+    /// The stitch was refused.
+    Stitch(StitchError),
+    /// A curve fit through points failed.
+    Fit(scx_nurbs::fit::FitError),
+}
+
+/// What the pin builds and this port does not yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BridgeUnsupported {
+    /// A patch through three or four boundaries (the pin refuses it too: it needs a
+    /// Gregory-type corner, issue 763).
+    GregoryCorner {
+        /// The boundaries.
+        sides: usize,
+    },
+    /// A boundary surface by curves in one direction only (the pin lofts through them).
+    LoftThroughCurves,
+    /// A side that is a chain of several edges (the pin chains them into one curve).
+    EdgeChain {
+        /// The curve.
+        curve: usize,
+    },
+    /// A side collapsed to a point (the pin's three-sided patch apex).
+    PointSide {
+        /// The curve.
+        curve: usize,
+    },
+    /// G1 or G2 against the face beside an edge side (the pin's network `CrossFace`).
+    EdgeContinuity {
+        /// The curve.
+        curve: usize,
+    },
+}
+
+impl BridgeError {
+    /// The cause's kind: the caller's input, or a method's limit.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Frames(e) => e.kind(),
+            Self::Blend(e) => e.kind(),
+            Self::Patch(e) => e.kind(),
+            Self::Make(e) => e.kind(),
+            Self::Stitch(e) => e.kind(),
+            Self::Fit(e) => e.kind(),
+            _ => ErrorKind::Refused,
+        }
+    }
+}
+
+impl fmt::Display for BridgeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Frames(e) => write!(f, "the chain's frames: {e:?}"),
+            Self::Blend(e) => write!(f, "the blend: {e:?}"),
+            Self::Patch(e) => write!(f, "the patch: {e:?}"),
+            Self::Make(e) => write!(f, "the sheet: {e:?}"),
+            Self::Stitch(e) => write!(f, "the stitch: {e:?}"),
+            Self::Fit(e) => write!(f, "the fit: {e:?}"),
+            other => write!(f, "{other:?}"),
+        }
+    }
+}
+
+impl core::error::Error for BridgeError {}
+
+impl From<BlendError> for BridgeError {
+    fn from(e: BlendError) -> Self {
+        Self::Blend(e)
+    }
+}
+impl From<MakeError> for BridgeError {
+    fn from(e: MakeError) -> Self {
+        Self::Make(e)
+    }
+}
+impl From<SheetBlendError> for BridgeError {
+    fn from(e: SheetBlendError) -> Self {
+        Self::Frames(e)
+    }
+}
+
+fn finite(v: Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+fn point_ok(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// One boundary of a patch: the stations along it, and how much of the surface it was taken
+/// from the patch repeats there.
+#[derive(Debug, Clone)]
+pub struct Boundary {
+    /// The stations along the boundary, in the order they run: the end of one boundary meets
+    /// the start of the next, and the last meets the first.
+    pub frames: Vec<SectionFrame>,
+    /// How much of the neighbouring surface the patch repeats at this boundary.
+    pub order: EndOrder,
+}
+
+/// The length of a run of stations.
+fn boundary_length(frames: &[SectionFrame]) -> f64 {
+    frames
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some(a.p.distance(b.p)),
+            _ => None,
+        })
+        .sum()
+}
+
+/// Everything a patch refuses, before any geometry is built (the pin's `check_input`).
+fn check_input(boundaries: &[Boundary], crown: f64, samples: usize) -> Result<(), BridgeError> {
+    let n = boundaries.len();
+    if !(2..=4).contains(&n) {
+        return Err(BridgeError::BoundaryCount(n));
+    }
+    if !(2..=MAX_SAMPLES).contains(&samples) {
+        return Err(BridgeError::Samples(samples));
+    }
+    if !(crown.is_finite() && CROWN.contains(&crown)) {
+        return Err(BridgeError::Crown(crown));
+    }
+    for (i, b) in boundaries.iter().enumerate() {
+        if b.frames.len() != samples {
+            return Err(BridgeError::StationCount {
+                boundary: i,
+                count: b.frames.len(),
+                samples,
+            });
+        }
+        for f in &b.frames {
+            if !(point_ok(f.p) && finite(f.leave) && finite(f.bend) && finite(f.bend_change)) {
+                return Err(BridgeError::NotFinite { boundary: i });
+            }
+            if f.leave.normalized().is_none() {
+                return Err(BridgeError::NoLeave { boundary: i });
+            }
+        }
+        if boundary_length(&b.frames) <= 1e-9 {
+            return Err(BridgeError::NoLength { boundary: i });
+        }
+    }
+    // Two boundaries are the two sides of a bridge, which do not meet; three or four would run
+    // round a loop, so each one would have to end where the next one begins.
+    if n >= 3 {
+        let scale = boundaries
+            .iter()
+            .map(|b| boundary_length(&b.frames))
+            .fold(1.0_f64, f64::max);
+        let tol = scale * 1e-4 + 1e-9;
+        for i in 0..n {
+            let (Some(a), Some(b)) = (boundaries.get(i), boundaries.get((i + 1) % n)) else {
+                continue;
+            };
+            if let (Some(end), Some(start)) = (a.frames.last(), b.frames.first()) {
+                let gap = end.p.distance(start.p);
+                if gap > tol {
+                    return Err(BridgeError::LoopGap { boundary: i, gap });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A bridge sheet and what is known of it.
+#[derive(Debug, Clone)]
+pub struct Bridged {
+    /// The surface: boundary 0 at `u = 0`, boundary 1 at `u = 1`, the stations along `v`.
+    pub surface: NurbsSurface<3>,
+    /// The one-face sheet on it, or why there is none: a surface that closes on itself (a
+    /// blend between two closed chains is a tube with a seam) has no sheet yet
+    /// (`Unsupported::NurbsFace`, the `MK15b` seam).
+    pub made: Result<Made<FaceId>, MakeError>,
+    /// A certified bound of the surface's miss of its boundaries' stations
+    /// ([`scx_make::Blended::through`]).
+    pub through: f64,
+}
+
+fn sheet(blended: Blended, doc: Document) -> Bridged {
+    let made = nurbs_sheet(blended.surface.clone(), None, &doc);
+    Bridged {
+        surface: blended.surface,
+        made,
+        through: blended.through,
+    }
+}
+
+/// A two-sided patch: one face that meets boundary `i` at the continuity its order asks for
+/// (G0 up to G3), with `samples` stations every boundary must carry and `crown` shaping the
+/// middle of the patch without touching any boundary condition (0 the plain blend, up to 3
+/// fuller, down to -0.9 flatter). This is also the pin's `bridge`: the bridge between two
+/// boundaries of frames. Three or four boundaries are refused as the pin refuses them
+/// ([`BridgeUnsupported::GregoryCorner`]).
+///
+/// # Errors
+///
+/// [`BridgeError`]: the counts, crown, stations, lengths and loop gaps of `check_input`;
+/// [`BridgeError::Unsupported`] for three or four boundaries; the blend's and the sheet's
+/// refusals.
+pub fn boundary_patch(
+    boundaries: &[Boundary],
+    crown: f64,
+    samples: usize,
+    doc: &Document,
+) -> Result<Bridged, BridgeError> {
+    check_input(boundaries, crown, samples)?;
+    if boundaries.len() > 2 {
+        return Err(BridgeError::Unsupported(BridgeUnsupported::GregoryCorner {
+            sides: boundaries.len(),
+        }));
+    }
+    let (Some(a), Some(b)) = (boundaries.first(), boundaries.get(1)) else {
+        return Err(BridgeError::BoundaryCount(boundaries.len()));
+    };
+    let orders = [a.order, b.order];
+    let blended = section_blend(
+        &[a.frames.clone(), b.frames.clone()],
+        orders,
+        [crown, crown],
+    )?;
+    Ok(sheet(blended, *doc))
+}
+
+/// A multi-section blend (the pin's `loft_blend`): one face through `sections` (each with the
+/// same number of stations) that leaves the first and the last as `orders` ask, with the
+/// crown `crown` at each end. The interior sections are interpolated.
+///
+/// # Errors
+///
+/// [`BridgeError::Blend`] for the blend's refusals; [`BridgeError::Make`] for the sheet's.
+pub fn loft_blend(
+    sections: &[Vec<SectionFrame>],
+    orders: [EndOrder; 2],
+    crown: [f64; 2],
+    doc: &Document,
+) -> Result<Bridged, BridgeError> {
+    let blended = section_blend(sections, orders, crown)?;
+    Ok(sheet(blended, *doc))
+}
+
+/// One side of a blend between chains.
+#[derive(Debug, Clone, Copy)]
+pub struct ChainSide<'a> {
+    /// The body.
+    pub body: &'a Brep,
+    /// The chain of its edges, each running on from the one before.
+    pub chain: &'a [EdgeId],
+    /// What the blend holds against the body's face along the chain.
+    pub order: EndOrder,
+    /// A point the blend leaves towards on this side (the pin's `align`): the direction is
+    /// from the chain's middle to it. `None`: towards the other chain's middle.
+    pub align: Option<Point3>,
+    /// A point on the chain where the stations start (the pin's `seam`).
+    pub seam: Option<Point3>,
+}
+
+/// A blend between two edge chains.
+#[derive(Debug, Clone)]
+pub struct Between {
+    /// The blend sheet and its bounds.
+    pub blend: Bridged,
+    /// Whether the chains are closed.
+    pub closed: bool,
+}
+
+fn middle(frames: &[SectionFrame], closed: bool) -> Option<Point3> {
+    let n = frames.len();
+    if !closed {
+        let (a, b) = (frames.get((n - 1) / 2)?, frames.get(n / 2)?);
+        return Some(Point3::new(
+            0.5 * (a.p.x + b.p.x),
+            0.5 * (a.p.y + b.p.y),
+            0.5 * (a.p.z + b.p.z),
+        ));
+    }
+    // a closed chain's middle is its centroid: the stations are even in arc length, the last
+    // is the first again
+    let ring = frames.get(..n.saturating_sub(1))?;
+    #[allow(clippy::cast_precision_loss)]
+    let k = ring.len() as f64;
+    let sum = ring
+        .iter()
+        .fold([0.0; 3], |s, f| [s[0] + f.p.x, s[1] + f.p.y, s[2] + f.p.z]);
+    Some(Point3::new(sum[0] / k, sum[1] / k, sum[2] / k))
+}
+
+/// The vector area of a closed ring of points (half the sum of the cross products of
+/// neighbours about the first point).
+fn loop_area(ring: &[SectionFrame]) -> Vec3 {
+    let Some(o) = ring.first().map(|f| f.p) else {
+        return Vec3::new(0.0, 0.0, 0.0);
+    };
+    let mut sum = Vec3::new(0.0, 0.0, 0.0);
+    for w in ring.windows(2) {
+        if let [a, b] = w {
+            sum += (a.p - o).cross(b.p - o);
+        }
+    }
+    sum * 0.5
+}
+
+fn nearest(frames: &[SectionFrame], p: Point3) -> usize {
+    frames
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| a.p.distance(p).total_cmp(&b.p.distance(p)))
+        .map_or(0, |(i, _)| i)
+}
+
+/// A chain's stations as an ordered ring (closed) or run (open), put to start at `seam` and
+/// run the way `backwards` says.
+fn arranged(
+    frames: &[SectionFrame],
+    closed: bool,
+    start: usize,
+    backwards: bool,
+) -> Vec<SectionFrame> {
+    if !closed {
+        let mut out = frames.to_vec();
+        if backwards {
+            out.reverse();
+        }
+        return out;
+    }
+    let ring: Vec<SectionFrame> = frames
+        .get(..frames.len().saturating_sub(1))
+        .map_or_else(Vec::new, <[SectionFrame]>::to_vec);
+    let n = ring.len();
+    let mut out: Vec<SectionFrame> = (0..n)
+        .filter_map(|k| {
+            let i = if backwards {
+                (start + n - k % n) % n
+            } else {
+                (start + k) % n
+            };
+            ring.get(i).copied()
+        })
+        .collect();
+    if let Some(first) = out.first().copied() {
+        out.push(first);
+    }
+    out
+}
+
+fn cost(a: &[SectionFrame], b: &[SectionFrame]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x.p.distance(y.p)).sum()
+}
+
+/// The second chain's stations arranged to pair with the first's station by station (the
+/// pin's `pair_with`, on the stations: an open chain runs from the end `seam` is nearer, or
+/// else the way that puts its ends nearer their partners; a closed chain runs round the same
+/// way as the first by their area vectors, the nearer pairing where they stand almost at
+/// right angles, from the station nearest `seam` or else the start that puts each station
+/// closest to its partner).
+fn pair(
+    a: &[SectionFrame],
+    b: &[SectionFrame],
+    closed: bool,
+    seam: Option<Point3>,
+) -> Vec<SectionFrame> {
+    if !closed {
+        let backwards = match seam {
+            Some(p) => nearest(b, p) > b.len() / 2,
+            None => cost(a, &arranged(b, false, 0, true)) < cost(a, &arranged(b, false, 0, false)),
+        };
+        return arranged(b, false, 0, backwards);
+    }
+    let ring_a = a.get(..a.len().saturating_sub(1)).unwrap_or_default();
+    let ring_b = b.get(..b.len().saturating_sub(1)).unwrap_or_default();
+    let (area_a, area_b) = (loop_area(ring_a), loop_area(ring_b));
+    let agree = area_a.dot(area_b);
+    let sure = agree.abs() > 0.2 * area_a.length() * area_b.length();
+    let starts = ring_b.len();
+    let best = |directions: &[bool]| {
+        let mut best = (0usize, false, f64::INFINITY);
+        for &backwards in directions {
+            for s in 0..starts {
+                let c = cost(a, &arranged(b, true, s, backwards));
+                if c < best.2 {
+                    best = (s, backwards, c);
+                }
+            }
+        }
+        (best.0, best.1)
+    };
+    let (start, backwards) = if sure {
+        let backwards = agree < 0.0;
+        match seam {
+            Some(p) => (nearest(ring_b, p), backwards),
+            None => (best(&[backwards]).0, backwards),
+        }
+    } else {
+        let (s, backwards) = best(&[false, true]);
+        (seam.map_or(s, |p| nearest(ring_b, p)), backwards)
+    };
+    arranged(b, true, start, backwards)
+}
+
+/// A blend between two chains of edges of two bodies (the pin's `blend_between`): each side
+/// leaves the face its chain bounds, repeating that face up to its requested continuity, and
+/// the two sides blend station to station. The direction each side leaves in is towards the
+/// other chain's middle (or towards its `align` point), projected into the support face's
+/// tangent plane, which must hold at least [`MIN_IN_PLANE`] of it. Two closed chains pair
+/// from their seams, or by the pairing that keeps the blend from twisting; a closed chain
+/// does not blend to an open one.
+///
+/// The stations are even in arc length along each chain; a closed chain's seam and pairing
+/// are chosen among them (the pin refines the start continuously between stations).
+///
+/// # Errors
+///
+/// [`BridgeError`]: the stations count, `align` and `seam`, chains of different closure, the
+/// chains' frames, the blend's and the sheet's refusals.
+pub fn blend_between(
+    a: &ChainSide<'_>,
+    b: &ChainSide<'_>,
+    crown: [f64; 2],
+    samples: usize,
+    doc: &Document,
+) -> Result<Between, BridgeError> {
+    if !BETWEEN_STATIONS.contains(&samples) {
+        return Err(BridgeError::BetweenStations(samples));
+    }
+    for p in [a.align, a.seam, b.align, b.seam].into_iter().flatten() {
+        if !point_ok(p) {
+            return Err(BridgeError::AlignSeam);
+        }
+    }
+    // the chains' own points, for their closure and middles: the leave directions need them
+    // before the frames can be read
+    let (pa, closed_a) = chain_points(a.body, a.chain, samples)?;
+    let (pb, closed_b) = chain_points(b.body, b.chain, samples)?;
+    if closed_a != closed_b {
+        return Err(BridgeError::ClosedOpen);
+    }
+    let closed = closed_a;
+    let mid = |p: &[Point3]| -> Option<Point3> {
+        let fs: Vec<SectionFrame> = p.iter().copied().map(SectionFrame::at).collect();
+        middle(&fs, closed)
+    };
+    let (ma, mb) = (
+        mid(&pa).ok_or(BridgeError::Coincide)?,
+        mid(&pb).ok_or(BridgeError::Coincide)?,
+    );
+    let leave_of =
+        |own: Point3, other: Point3, align: Option<Point3>| -> Result<Vec3, BridgeError> {
+            match align {
+                Some(p) => (p - own)
+                    .normalized()
+                    .map(Vec3::from)
+                    .ok_or(BridgeError::AlignSeam),
+                None => (other - own)
+                    .normalized()
+                    .map(Vec3::from)
+                    .ok_or(BridgeError::Coincide),
+            }
+        };
+    let (la, lb) = (leave_of(ma, mb, a.align)?, leave_of(mb, ma, b.align)?);
+    let fa = section_frames(a.body, a.chain, la, samples, MIN_IN_PLANE)?;
+    let fb = section_frames(b.body, b.chain, lb, samples, MIN_IN_PLANE)?;
+    let (start_a, back_a) = match (a.seam, closed) {
+        (Some(p), true) => (nearest(&fa, p), false),
+        (Some(p), false) => (0, nearest(&fa, p) > fa.len() / 2),
+        (None, _) => (0, false),
+    };
+    let fa = arranged(&fa, closed, start_a, back_a);
+    let fb = pair(&fa, &fb, closed, b.seam);
+    let orders = [a.order, b.order];
+    let blended = section_blend(&[fa, fb], orders, crown)?;
+    Ok(Between {
+        blend: sheet(blended, *doc),
+        closed,
+    })
+}
+
+/// The points of an edge chain at `count` stations of even parameter along each edge in turn,
+/// each edge run on from the one before (the first into the second), and whether the chain
+/// closes: every vertex it touches is an end of two of its edges. A read for the chain's
+/// closure and middle only; the frames are read by [`scx_make::section_frames`].
+fn chain_points(
+    body: &Brep,
+    chain: &[EdgeId],
+    count: usize,
+) -> Result<(Vec<Point3>, bool), BridgeError> {
+    let edge_of = |e: EdgeId| body.edge(e).ok_or(BridgeError::Coincide);
+    let mut incidence: Vec<(scx_brep::VertexId, usize)> = Vec::new();
+    let mut at: Option<scx_brep::VertexId> = None;
+    let mut out = Vec::new();
+    for &e in chain {
+        let edge = edge_of(e)?;
+        let [s, t] = edge.ends();
+        for v in [s, t] {
+            match incidence.iter_mut().find(|(w, _)| *w == v) {
+                Some((_, n)) => *n += 1,
+                None => incidence.push((v, 1)),
+            }
+        }
+        let backwards = match at {
+            Some(v) if v == s => false,
+            Some(v) if v == t => true,
+            Some(_) => return Err(BridgeError::Coincide),
+            None => match chain.get(1) {
+                Some(&next) => {
+                    let [ns, nt] = edge_of(next)?.ends();
+                    !(t == ns || t == nt)
+                }
+                None => false,
+            },
+        };
+        at = Some(if backwards { s } else { t });
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Err(BridgeError::Coincide);
+        };
+        for k in 0..count {
+            #[allow(clippy::cast_precision_loss)]
+            let f = k as f64 / (count - 1) as f64;
+            let f = if backwards { 1.0 - f } else { f };
+            out.push(curve.point(interval.min() + (interval.max() - interval.min()) * f));
+        }
+    }
+    let closed = incidence.iter().all(|&(_, n)| n == 2);
+    Ok((out, closed))
+}
+
+/// The blend sewn to the two bodies it leaves, where their edges meet its boundaries (the
+/// pin's `stitch` option of `blend_between`): [`scx_stitch::stitch`] of `[a, b, blend]` as
+/// sheets. The pin sews within the blend's sampled gap; here the edges meet within the zone,
+/// which the blend's boundary does to its [`Bridged::through`].
+///
+/// # Errors
+///
+/// [`BridgeError::Stitch`].
+pub fn stitch_blend(
+    a: &Brep,
+    b: &Brep,
+    blend: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, BridgeError> {
+    stitch(&[a, b, blend], Want::Sheets, cx)
+        .map(|s| s.done.body)
+        .map_err(BridgeError::Stitch)
+}
+
+/// Where a curve of a boundary surface comes from.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum CurveSource {
+    /// A curve over an interval of it (the pin's sketch segments, built by the caller).
+    Side(PatchSide),
+    /// Points followed smoothly through (a cubic through them, chord-length parameters).
+    Points(Vec<Point3>),
+    /// A single edge of a body, over its interval.
+    Edge {
+        /// The body.
+        body: Brep,
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// An edge chain of several edges (the pin chains them; [`BridgeUnsupported::EdgeChain`]).
+    Chain {
+        /// The body.
+        body: Brep,
+        /// The edges.
+        edges: Vec<EdgeId>,
+    },
+    /// A side collapsed to a point ([`BridgeUnsupported::PointSide`]).
+    Point(Point3),
+}
+
+/// A curve of a boundary surface: where it comes from and its continuity with the face beside
+/// it (only [`EndOrder::G0`] is built).
+#[derive(Debug, Clone)]
+pub struct BoundaryCurve {
+    /// The curve's source.
+    pub source: CurveSource,
+    /// The continuity with the face beside it, for an edge.
+    pub order: EndOrder,
+}
+
+fn side_of(k: usize, c: &BoundaryCurve) -> Result<PatchSide, BridgeError> {
+    if c.order != EndOrder::G0 {
+        return Err(BridgeError::Unsupported(
+            BridgeUnsupported::EdgeContinuity { curve: k },
+        ));
+    }
+    match &c.source {
+        CurveSource::Side(s) => Ok(s.clone()),
+        CurveSource::Points(pts) => {
+            if !(2..=10_000).contains(&pts.len()) || !pts.iter().all(|p| point_ok(*p)) {
+                return Err(BridgeError::Points { curve: k });
+            }
+            let data: Vec<[f64; 3]> = pts.iter().map(|p| [p.x, p.y, p.z]).collect();
+            let t = parameters(&data, Param::ChordLength).map_err(BridgeError::Fit)?;
+            let degree = 3.min(data.len() - 1);
+            let spline = interpolate(&data, &t, degree, &End::Point, &End::Point)
+                .map_err(BridgeError::Fit)?;
+            let curve = spline
+                .into_curve()
+                .map_err(|_| BridgeError::Points { curve: k })?;
+            let interval = Extent1d::new(0.0, 1.0).ok_or(BridgeError::Points { curve: k })?;
+            Ok(PatchSide::new(
+                Curve::Nurbs(std::sync::Arc::new(curve)),
+                interval,
+            ))
+        }
+        CurveSource::Edge { body, edge } => {
+            let e = body.edge(*edge).ok_or(BridgeError::Points { curve: k })?;
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return Err(BridgeError::Points { curve: k });
+            };
+            Ok(PatchSide::new(curve.clone(), *interval))
+        }
+        CurveSource::Chain { edges, body } => match edges.as_slice() {
+            [one] => side_of(
+                k,
+                &BoundaryCurve {
+                    source: CurveSource::Edge {
+                        body: body.clone(),
+                        edge: *one,
+                    },
+                    order: EndOrder::G0,
+                },
+            ),
+            _ => Err(BridgeError::Unsupported(BridgeUnsupported::EdgeChain {
+                curve: k,
+            })),
+        },
+        CurveSource::Point(_) => Err(BridgeError::Unsupported(BridgeUnsupported::PointSide {
+            curve: k,
+        })),
+    }
+}
+
+/// One B-spline face through curves `u` (two or more) and `v`: two each way is a Coons patch,
+/// more is a Gordon surface through the network (the pin's `network_surface`). Curves in one
+/// direction only (a loft), chains of several edges, point sides and a continuity against an
+/// edge's face are [`BridgeUnsupported`]. A sheet; its face and edges are new.
+///
+/// # Errors
+///
+/// [`BridgeError::Curves`] for fewer than two curves in a direction (or `u` empty);
+/// [`BridgeError::Unsupported`]; the patch's refusals ([`BridgeError::Patch`]).
+pub fn boundary_surface(
+    u: &[BoundaryCurve],
+    v: &[BoundaryCurve],
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<FaceId>, BridgeError> {
+    if v.is_empty() && u.len() >= 2 {
+        return Err(BridgeError::Unsupported(
+            BridgeUnsupported::LoftThroughCurves,
+        ));
+    }
+    if u.len() < 2 || v.len() < 2 {
+        return Err(BridgeError::Curves {
+            us: u.len(),
+            vs: v.len(),
+        });
+    }
+    let us: Vec<PatchSide> = u
+        .iter()
+        .enumerate()
+        .map(|(k, c)| side_of(k, c))
+        .collect::<Result<_, _>>()?;
+    let vs: Vec<PatchSide> = v
+        .iter()
+        .enumerate()
+        .map(|(k, c)| side_of(u.len() + k, c))
+        .collect::<Result<_, _>>()?;
+    if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
+        let sides = [u0.clone(), v1.clone(), u1.clone(), v0.clone()];
+        let m = scx_make::coons(&sides, doc, budget, stop).map_err(BridgeError::Patch)?;
+        return Ok(Made {
+            body: m.body,
+            faces: m.faces.face,
+        });
+    }
+    let m = scx_make::gordon(&us, &vs, doc, budget, stop).map_err(BridgeError::Patch)?;
+    Ok(Made {
+        body: m.body,
+        faces: m.faces.face,
+    })
+}
+
+/// `made` sewn into `target` along the edges they share (the pin's `boundary_join`): one body,
+/// refused when they share no edge.
+///
+/// # Errors
+///
+/// [`BridgeError::Stitch`]; [`BridgeError::NoSharedEdge`] when the stitch joined nothing.
+pub fn boundary_join(target: &Brep, made: &Brep, cx: &mut Cx<'_>) -> Result<Brep, BridgeError> {
+    let s = stitch(&[target, made], Want::Sheets, cx).map_err(BridgeError::Stitch)?;
+    if s.report.joined.is_empty() && s.report.identified.is_empty() {
+        return Err(BridgeError::NoSharedEdge);
+    }
+    Ok(s.done.body)
+}

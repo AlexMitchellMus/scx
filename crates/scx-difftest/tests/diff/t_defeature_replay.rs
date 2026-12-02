@@ -543,6 +543,85 @@ const SQUARE: [(f64, f64); 9] = [
     (0.0, 0.0),
 ];
 
+/// The pin's 1:10 tapered groove: one cone `r = 5 + z / 10` above and below.
+const TAPERED: [(f64, f64); 9] = [
+    (0.0, 0.0),
+    (5.0, 0.0),
+    (5.8, 8.0),
+    (4.8, 8.0),
+    (5.2, 12.0),
+    (6.2, 12.0),
+    (7.0, 20.0),
+    (0.0, 20.0),
+    (0.0, 0.0),
+];
+
+/// A groove's supports given `given` (lower, upper): the refusal's sufficient reach is held to
+/// the closed form (each keeps its reach and takes half the axial shortfall, measured along
+/// the slant), then the retry with it is judged as a delete.
+fn reach_retry(taper: bool, given: [f64; 2]) -> R<Out> {
+    let (b, gone) = groove(if taper { &TAPERED } else { &SQUARE })?;
+    let support = |lower: bool| -> R<FaceId> {
+        let fs = b
+            .faces()
+            .filter(|f| {
+                !matches!(f.surface(), scx_surface::Surface::Plane(_))
+                    && f.bounding_box().is_some_and(|e| {
+                        let (lo, hi) = (e.min().z, e.max().z);
+                        if lower {
+                            hi < 8.0 + SLACK && lo < 1.0
+                        } else {
+                            lo > 12.0 - SLACK && hi > 19.0
+                        }
+                    })
+            })
+            .map(|f| f.id())
+            .collect();
+        Ok(picked(fs, 1, "support")?[0])
+    };
+    let s = [support(true)?, support(false)?];
+    let within = |r: [f64; 2]| {
+        let reach: BTreeMap<FaceId, Length> = [(s[0], mm(r[0])), (s[1], mm(r[1]))].into();
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_local::delete_faces_within(&b, &gone, &reach, &mut cx).map(|d| d.body)
+    };
+    let supports = match within(given) {
+        Err(LocalError::Refused(scx_local::LocalRefusal::Delete(
+            scx_local::DeleteRefusal::InsufficientReach { supports, .. },
+        ))) => supports,
+        r => return Ok(judge(r, &Want::refuses())),
+    };
+    let of = |f: FaceId| {
+        supports
+            .iter()
+            .find(|x| x.face == f)
+            .map(|x| x.sufficient.mm())
+    };
+    let (Some(a), Some(c)) = (of(s[0]), of(s[1])) else {
+        return Ok(Out::Differs("sufficient_names_other_faces".to_owned()));
+    };
+    let slant = if taper {
+        scx_num::fmath::hypot(1.0, 0.1)
+    } else {
+        1.0
+    };
+    let half = 0.5 * (4.0 - (given[0] + given[1]) / slant) * slant;
+    let fits = (a - (given[0] + half)).abs() < 1e-12
+        && (c - (given[1] + half)).abs() < 1e-12
+        && a / slant + c / slant >= 4.0;
+    if !fits {
+        return Ok(Out::Differs(format!("sufficient_{a}_{c}")));
+    }
+    let vol = if taper {
+        PI * 20.0 / 3.0 * (25.0 + 35.0 + 49.0)
+    } else {
+        500.0 * PI
+    };
+    Ok(judge(within([a, c]), &Want::vol(vol).faces(3)))
+}
+
 fn deleted_cases(cs: &mut Vec<Case>) {
     // hemisphere with its rim rounded r1: the tori meets the plane z = 0 and the sphere R5.
     let rim_round = || -> R<(Brep, Vec<FaceId>)> {
@@ -1339,15 +1418,20 @@ fn limits_cases(cs: &mut Vec<Case>) {
             ])
         },
     );
-    for step in ["reach_0.25_0.25", "reach_0.25_1.25", "reach_taper"] {
-        skip(
+    // The reach option (`PT39`): the reach that is enough, then the retry with it.
+    for (step, given) in [
+        ("reach_0.25_0.25", [0.25, 0.25]),
+        ("reach_0.25_1.25", [0.25, 1.25]),
+        ("reach_taper", [0.001, 0.003]),
+    ] {
+        case(
             cs,
             id(
                 T,
                 "supports_that_cannot_reach_each_other_leave_the_groove_unchanged",
                 step,
             ),
-            "extension_reach_option_and_sufficient_reach_report",
+            move || reach_retry(step == "reach_taper", given),
         );
     }
     // The step groove (blocked) and the independent square groove.

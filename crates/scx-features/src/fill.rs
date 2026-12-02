@@ -1,0 +1,383 @@
+// Written for solidcorex. Apache-2.0.
+//! [`patch_edges`]: the hole of a body bounded by the edges picked, patched (research 88
+//! PT32, the pin's kernel `patch_edges`, `patch_edges_with` and `patch_edges_report`).
+//!
+//! Each pick is a point; the edge it picks is the body's edge nearest it within a reach of a
+//! twentieth of the body's size (its box's diagonal) and a micrometre, found by each edge
+//! curve's closest point over the edge's interval (a NURBS curve's a certified search; an
+//! analytic curve's foot outside the interval gives way to the nearer end, exact for a line
+//! or an arc and for another conic the nearest unless a second foot lies inside), where the
+//! pin samples 33 points along each edge. The picks are validated as the pin's: one to 10,000 of them, every one
+//! finite; a crown in `[MIN_CROWN, MAX_CROWN]`; at most 10,000 continuity picks and
+//! [`MAX_FILL_POINTS`] points, all finite; each continuity pick on an edge of the loop. The
+//! edges then go to [`scx_repair::patch_loop`], which refuses edges that are not one open
+//! loop by name and patches the hole with the faces round it ([`scx_repair`]'s module notes):
+//! a plane, a Coons or n-sided patch, or with G1 or G2 asked the n-sided patch made tangent
+//! to the planes and cylinders round it. The body is proved at the exit
+//! ([`crate::exit_since`]), so the patch must close the body's last hole.
+//!
+//! What the pin's general fill does beyond that is refused by name as unsupported, the work
+//! Open in 88 PT32 as built: a crown, points to pass through, G3 and G4, and orders that
+//! differ edge to edge.
+
+use core::fmt;
+
+use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_check::Contacts;
+use scx_curve::CurveError;
+use scx_curve::Inversion;
+use scx_num::error::ErrorKind;
+use scx_num::vector3d::Point3;
+use scx_repair::{Hole, PatchCause, RepairDefect, RepairError, patch_loop};
+
+use crate::error::{Caused, FeatureError, Stage, StepName};
+use crate::exit::{Featured, exit_since};
+use crate::params::Feature;
+
+/// The most edges picked, the pin's.
+pub const MAX_PICKS: usize = 10_000;
+/// The least crown, the pin's.
+pub const MIN_CROWN: f64 = -0.9;
+/// The greatest crown, the pin's.
+pub const MAX_CROWN: f64 = 3.0;
+/// The most points a patch passes through, the pin's.
+pub const MAX_FILL_POINTS: usize = 64;
+
+/// How a patch meets the face beside an edge, the pin's orders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Continuity {
+    /// Position.
+    G0,
+    /// Tangent planes.
+    G1,
+    /// Curvature.
+    G2,
+    /// The curvature's rate of change.
+    G3,
+    /// That rate's.
+    G4,
+}
+
+/// What a patch is asked to meet, the pin's `PatchSpec`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatchSpec {
+    /// The order at every edge of the loop not picked in `edges`.
+    pub continuity: Continuity,
+    /// Edges picked by a point on each, with their own order.
+    pub edges: Vec<(Point3, Continuity)>,
+    /// Points the patch passes through.
+    pub points: Vec<Point3>,
+    /// The patch's fullness, a fraction of the loop's size.
+    pub crown: f64,
+}
+
+impl Default for PatchSpec {
+    fn default() -> Self {
+        Self {
+            continuity: Continuity::G0,
+            edges: Vec::new(),
+            points: Vec::new(),
+            crown: 0.0,
+        }
+    }
+}
+
+/// Why [`patch_edges`] gave no body.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum FillCause {
+    /// No edge, or more than [`MAX_PICKS`], picked.
+    Picks {
+        /// How many.
+        count: usize,
+    },
+    /// The crown is outside `[MIN_CROWN, MAX_CROWN]` or not a number.
+    Crown {
+        /// The crown given.
+        crown: f64,
+    },
+    /// More than [`MAX_PICKS`] continuity picks, or one not finite.
+    EdgePicks {
+        /// How many.
+        count: usize,
+    },
+    /// More than [`MAX_FILL_POINTS`] points, or one not finite.
+    Points {
+        /// How many.
+        count: usize,
+    },
+    /// No edge within reach of the pick.
+    NoEdgeAt {
+        /// The pick.
+        at: Point3,
+    },
+    /// An edge's closest point to a pick was not found.
+    Nearest {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: CurveError,
+    },
+    /// A continuity pick is on no edge of the loop.
+    NotOnLoop {
+        /// The pick.
+        at: Point3,
+    },
+    /// The order asked has no fill here yet (G3, G4).
+    Order {
+        /// The order.
+        continuity: Continuity,
+    },
+    /// The edges' orders differ; one order for the loop has a fill here.
+    MixedOrders,
+    /// Points to pass through have no fill here yet.
+    ThroughPoints {
+        /// How many.
+        count: usize,
+    },
+    /// A crown other than zero has no fill here yet.
+    Crowned {
+        /// The crown.
+        crown: f64,
+    },
+    /// The hole was not patched.
+    Patch(RepairError),
+}
+
+impl Caused for FillCause {
+    fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Picks { .. }
+            | Self::Crown { .. }
+            | Self::EdgePicks { .. }
+            | Self::Points { .. }
+            | Self::NoEdgeAt { .. }
+            | Self::NotOnLoop { .. } => ErrorKind::Refused,
+            Self::Order { .. }
+            | Self::MixedOrders
+            | Self::ThroughPoints { .. }
+            | Self::Crowned { .. } => ErrorKind::Unsupported,
+            Self::Nearest { cause, .. } => cause.kind(),
+            Self::Patch(cause) => cause.kind(),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Picks { .. } => "fill_picks",
+            Self::Crown { .. } => "fill_crown",
+            Self::EdgePicks { .. } => "fill_edge_picks",
+            Self::Points { .. } => "fill_points",
+            Self::NoEdgeAt { .. } => "fill_no_edge_at",
+            Self::Nearest { cause, .. } => cause.name(),
+            Self::NotOnLoop { .. } => "fill_not_on_loop",
+            Self::Order { .. } => "fill_order",
+            Self::MixedOrders => "fill_mixed_orders",
+            Self::ThroughPoints { .. } => "fill_through_points",
+            Self::Crowned { .. } => "fill_crowned",
+            Self::Patch(cause) => cause.name(),
+        }
+    }
+}
+
+impl fmt::Display for FillCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Picks { count } => write!(
+                f,
+                "pick the edges of a closed loop: {count} picks, one to {MAX_PICKS}"
+            ),
+            Self::Crown { crown } => write!(
+                f,
+                "a patch's crown must be between {MIN_CROWN} and {MAX_CROWN}, not {crown}"
+            ),
+            Self::EdgePicks { count } => write!(
+                f,
+                "pick at most {MAX_PICKS} edges, each by a finite point, for their continuity \
+                 ({count} picked)"
+            ),
+            Self::Points { count } => write!(
+                f,
+                "a patch passes through at most {MAX_FILL_POINTS} finite points ({count} given)"
+            ),
+            Self::NoEdgeAt { at } => write!(f, "no edge at {at:?}"),
+            Self::Nearest { edge, cause } => write!(f, "{edge}: {cause}"),
+            Self::NotOnLoop { at } => {
+                write!(f, "a continuity pick is not on an edge of the loop: {at:?}")
+            }
+            Self::Order { continuity } => {
+                write!(
+                    f,
+                    "not supported yet: a patch meeting its faces {continuity:?}"
+                )
+            }
+            Self::MixedOrders => {
+                f.write_str("not supported yet: a patch meeting its faces in different orders")
+            }
+            Self::ThroughPoints { count } => {
+                write!(f, "not supported yet: a patch through {count} points")
+            }
+            Self::Crowned { crown } => write!(f, "not supported yet: a patch crowned {crown}"),
+            Self::Patch(cause) => write!(f, "the hole was not patched: {cause}"),
+        }
+    }
+}
+
+impl std::error::Error for FillCause {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Nearest { cause, .. } => Some(cause),
+            Self::Patch(cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+/// A patched body and its hole.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Patch {
+    /// The body, proved; its changes name the patch's faces as made.
+    pub featured: Featured<PatchCause>,
+    /// The hole: its edges in loop order, the fill, the faces and the joins measured.
+    pub hole: Hole,
+}
+
+type Error = FeatureError<FillCause>;
+
+fn fail(stage: Stage, cause: FillCause) -> Error {
+    FeatureError::Op {
+        step: StepName::new(Feature::Fill, stage),
+        cause,
+    }
+}
+
+/// `body`'s hole bounded by the edges picked by `at`, patched to meet its faces as `spec`
+/// asks (module notes). The pin's `patch_edges_report`; `PatchSpec::default()` is its
+/// `patch_edges`.
+///
+/// # Errors
+///
+/// At [`Stage::Params`], [`FillCause::Picks`], [`FillCause::Crown`],
+/// [`FillCause::EdgePicks`] and [`FillCause::Points`] for a spec out of range,
+/// [`FillCause::NoEdgeAt`] and [`FillCause::NotOnLoop`] for picks off the edges, and the
+/// unsupported [`FillCause::Order`], [`FillCause::MixedOrders`],
+/// [`FillCause::ThroughPoints`] and [`FillCause::Crowned`]; at [`Stage::Select`],
+/// [`FillCause::Nearest`]; at [`Stage::Make`], [`FillCause::Patch`] with
+/// [`scx_repair::patch_loop`]'s causes; the contract at the exit.
+pub fn patch_edges(
+    body: &Brep,
+    at: &[Point3],
+    spec: &PatchSpec,
+    cx: &mut Cx<'_>,
+) -> Result<Patch, Error> {
+    let params = |cause| fail(Stage::Params, cause);
+    if at.is_empty() || at.len() > MAX_PICKS {
+        return Err(params(FillCause::Picks { count: at.len() }));
+    }
+    // A range test also throws out NaN.
+    if !(MIN_CROWN..=MAX_CROWN).contains(&spec.crown) {
+        return Err(params(FillCause::Crown { crown: spec.crown }));
+    }
+    if spec.edges.len() > MAX_PICKS || spec.edges.iter().any(|(p, _)| !p.is_finite()) {
+        return Err(params(FillCause::EdgePicks {
+            count: spec.edges.len(),
+        }));
+    }
+    if spec.points.len() > MAX_FILL_POINTS || spec.points.iter().any(|p| !p.is_finite()) {
+        return Err(params(FillCause::Points {
+            count: spec.points.len(),
+        }));
+    }
+    let reach = body.bounding_box().map_or(0.0, |b| b.size().length()) * 0.05 + 1e-6;
+    let mut picked: Vec<EdgeId> = Vec::with_capacity(at.len());
+    for &p in at {
+        let e = nearest_edge(body, p, reach, cx)?;
+        if !picked.contains(&e) {
+            picked.push(e);
+        }
+    }
+    // Each edge's order, the last pick of it standing, as the pin's.
+    let mut orders = vec![spec.continuity; picked.len()];
+    for &(p, g) in &spec.edges {
+        let e = nearest_edge(body, p, reach, cx)?;
+        let slot = picked
+            .iter()
+            .position(|&x| x == e)
+            .and_then(|k| orders.get_mut(k))
+            .ok_or_else(|| params(FillCause::NotOnLoop { at: p }))?;
+        *slot = g;
+    }
+    let order = orders.first().copied().unwrap_or(spec.continuity);
+    if orders.iter().any(|&g| g != order) {
+        return Err(params(FillCause::MixedOrders));
+    }
+    if !spec.points.is_empty() {
+        return Err(params(FillCause::ThroughPoints {
+            count: spec.points.len(),
+        }));
+    }
+    if spec.crown != 0.0 {
+        return Err(params(FillCause::Crowned { crown: spec.crown }));
+    }
+    let continuity = match order {
+        Continuity::G0 => scx_repair::Continuity::G0,
+        Continuity::G1 => scx_repair::Continuity::G1,
+        Continuity::G2 => scx_repair::Continuity::G2,
+        g => return Err(params(FillCause::Order { continuity: g })),
+    };
+    let patched = patch_loop(body, &picked, continuity, cx)
+        .map_err(|e| fail(Stage::Make, FillCause::Patch(e)))?;
+    let hole = patched.holes.into_iter().next().ok_or_else(|| {
+        fail(
+            Stage::Make,
+            FillCause::Patch(RepairError::Defect(RepairDefect::Draft)),
+        )
+    })?;
+    let featured = exit_since(Feature::Fill, body, patched.done, cx, Contacts::Refused)?;
+    Ok(Patch { featured, hole })
+}
+
+/// The edge of `body` nearest `p` within `reach`, by each edge curve's closest point over
+/// its interval; the first in edge order on a tie.
+fn nearest_edge(body: &Brep, p: Point3, reach: f64, cx: &mut Cx<'_>) -> Result<EdgeId, Error> {
+    if !p.is_finite() {
+        return Err(fail(Stage::Params, FillCause::NoEdgeAt { at: p }));
+    }
+    let mut budget = cx.budget();
+    let mut best: Option<(f64, EdgeId)> = None;
+    for e in body.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let foot = curve
+            .invert_within(p, Some(interval), &mut budget, cx.stop)
+            .map_err(|cause| {
+                fail(
+                    Stage::Select,
+                    FillCause::Nearest {
+                        edge: e.id(),
+                        cause,
+                    },
+                )
+            })?;
+        // An analytic kind's foot outside the interval is its own, not moved to an end: the
+        // nearer end is then the nearest point of a line or an arc, the distance unimodal
+        // in the parameter on each side of the foot (module notes for the other conics).
+        let d = match foot {
+            Inversion::Inside(f) => f.distance,
+            Inversion::Outside(_) => [interval.min(), interval.max()]
+                .map(|t| (curve.point(t) - p).length())
+                .into_iter()
+                .fold(f64::INFINITY, f64::min),
+        };
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, e.id()));
+        }
+    }
+    best.filter(|(d, _)| *d <= reach)
+        .map(|(_, e)| e)
+        .ok_or_else(|| fail(Stage::Params, FillCause::NoEdgeAt { at: p }))
+}
