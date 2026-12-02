@@ -20,6 +20,8 @@
 //! - [`NurbsSurface::iso`], [`NurbsSurface::restrict`]: the exact iso-curve and the exact piece
 //!   over a box of parameters;
 //! - [`CompatibleSurfaces`]: surfaces sharing one knot vector and degree along an axis;
+//! - [`fair`]: curves and control nets faired to a lower thin-plate energy, the boundary
+//!   held (PT31);
 //! - [`fit`]: tensor interpolation and least squares at given parameters (CN3);
 //! - [`skin`]: the surface through compatible section curves, open or closed, with a
 //!   certified bound of how far it misses them (CN4);
@@ -45,6 +47,9 @@ mod enclose;
 mod error;
 mod eval;
 mod eval_over;
+pub mod fair;
+#[cfg(test)]
+mod fair_tests;
 pub mod fit;
 #[cfg(test)]
 mod fit_tests;
@@ -88,6 +93,9 @@ const _: () = {
     ok::<Expansion<'static, 3, 2>>();
     ok::<CompatibleSurfaces<3>>();
     ok::<RestrictCause>();
+    ok::<fair::FairOptions>();
+    ok::<fair::FairReport>();
+    ok::<fair::FairError>();
     ok::<BernsteinForm<3>>();
     ok::<fit::SurfaceFitError>();
     ok::<fit::Edge<3>>();
