@@ -36,6 +36,10 @@ pub enum Claim {
     /// stands for there are within the bound of tangent to both supports. It does not bound
     /// the distance from the exact round, which the singular system there does not give.
     BackwardTangent,
+    /// A curve cut to a face (research 86 `IN4b`): each place the curve enters or leaves the
+    /// face is within the bound of the face's boundary, by the certified crossings of the
+    /// curve with each boundary curve in the face's uv.
+    CutAtBoundary,
 }
 
 /// An end of an edge.
@@ -293,11 +297,18 @@ pub enum Owed {
     /// Owed: the rails' certificate at about the pin's step, the station system enclosed in
     /// the support's local frame about the span so the far centre cancels.
     TraceContraction,
+    /// A projected curve's image on a surface with no closed form for it (row `IN4b`, the
+    /// pin's `surface::surface::create_parallel_projection_curves`): the curve is swept both
+    /// ways along the direction and the sweep is intersected with the surface by the general
+    /// intersector, each branch traced to the resolution's approximation length, and the
+    /// branch is cut to the face by the sampled trim. Owed: the trim's bound
+    /// ([`Owed::ProjectTrim`]) on the traced branch.
+    ProjectFit,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -318,6 +329,7 @@ impl Owed {
         Self::SurfaceHealth,
         Self::PaperGaps,
         Self::TraceContraction,
+        Self::ProjectFit,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -344,6 +356,7 @@ impl Owed {
             Self::SurfaceHealth => "SurfaceHealth",
             Self::PaperGaps => "PaperGaps",
             Self::TraceContraction => "TraceContraction",
+            Self::ProjectFit => "ProjectFit",
         }
     }
 
@@ -377,6 +390,7 @@ impl Owed {
             Self::ApexCrossing => "topology::loft_to_point (Brep::loft_to_point)",
             Self::SurfaceHealth => "surface::surface::assert_valid",
             Self::PaperGaps => "geom::paper_gaps::cut",
+            Self::ProjectFit => "surface::surface::create_parallel_projection_curves",
         }
     }
 }
