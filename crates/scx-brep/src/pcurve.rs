@@ -1243,7 +1243,8 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
 }
 
 /// The joint from `end` to `start` holds within `budget` (3-D) taken to uv by the
-/// surface's larger speed at `end`, as `finish` checks it; otherwise the use `at` of loop
+/// surface's larger speed at `end`, or away from a pole by each direction's own speed
+/// ([`crate::check::joint_off_pole`]), as `finish` checks it; otherwise the use `at` of loop
 /// `lp` is refused, across a pole's line when `end` lifts to a pole.
 fn joint(
     surface: &Surface,
@@ -1261,7 +1262,7 @@ fn joint(
     let len = |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
     let speed = len(jet.get(1, 0)).max(len(jet.get(0, 1)));
     let allowed = if speed > 0.0 { budget / speed } else { 0.0 };
-    if gap <= allowed {
+    if gap <= allowed || crate::check::joint_off_pole(surface, end, start, budget) {
         return Ok(());
     }
     let p = surface.point(end);
