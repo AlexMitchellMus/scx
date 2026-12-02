@@ -428,7 +428,10 @@ impl Draft {
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
         // A use written again to the same bits, of an edge whose curve is the same bits,
-        // keeps its certified bound: the gap is of the same curves.
+        // keeps its certified bound: the gap is of the same curves. Only the gap this
+        // writer searched (`PcurveOnSurface` by interval) is kept: an exact form's chart
+        // bound (`QK3c`, the edge's own record carried over) is not that gap, and a
+        // measured one would stand in for the certified search (`QK3d`).
         let before: Vec<Vec<Option<Bounded>>> = view
             .record()
             .loops
@@ -438,6 +441,14 @@ impl Draft {
                     .iter()
                     .map(|u| {
                         let b = u.bound.clone()?;
+                        let Basis::Certified(Cert {
+                            claim: Claim::PcurveOnSurface,
+                            method: Method::Interval,
+                            ..
+                        }) = b.basis
+                        else {
+                            return None;
+                        };
                         let Some(EdgeShape::Curve { curve, .. }) =
                             self.edge(u.edge).and_then(super::view::Edge::shape)
                         else {
