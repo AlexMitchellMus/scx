@@ -145,6 +145,7 @@ Path prefixes: `k/` = the pin's kernel crate `src/`; `ops/` = `solidcore-ops/src
 | PT43 | curve | Curve proximity (`proved_near`, `proved_together`) and `plane_of` | `k/curve/proximity.rs` | pin 1,021 / est 800 | scx-curve | none | unknown (kernel-internal; 0 outside call sites found) | none measured | 01 1.3 / 81 33: "no task row". 81 (11-29) tests under the pin paths: N 10, G 0. |
 | PT44 | surface | B-spline volume and NURBS volume maps (`b_spline_volume`, `b_spline_volume_n_lib`) | `k/surface/b_spline_volume.rs`, `k/surface/b_spline_volume_n_lib.rs` | pin 968 / est 800 | scx-surface (volume_map) / scx-deform | none | none found (deform maps have closed forms in scx) | none measured | Defer. 81 (11-29) tests under the pin paths: N 12, G 1. |
 | PT45 | nurbs | Proportional curve extension (`crv_proportion`) and the 3-D arc definition (`curve/arc.rs`) | `k/nurbs/crv_proportion.rs`, `k/curve/arc.rs` | pin 1,214 / est 1,000 | scx-nurbs / scx-curve | none | unknown | none measured | "Not upstream": pin-only extension. 81 (11-29) tests under the pin paths: N 20, G 0. |
+| PT80 | offset | The offset's surface-extension margin (`extension_reach`, `extended_by_margin`, `shortest_across`), replacing scx's fixed growth of the NURBS face's net | `k/offset/offset_executive/reach.rs` | area 2,193 / est 300 | scx-offset | OF3n (built) | Y: every offset, shell and thicken of a NURBS face | 0 replay cases (t_offset_replay has no NURBS body); the 5 `offset_nurbs` tests | Built 12-02 (PT80 as built). |
 
 ### 4.1 Reading the order
 
@@ -1572,3 +1573,42 @@ Not Sampled: the ring formulas are closed form and the far ends are interval bou
 - `join_across_closed_walls`.
 
 Each is a follow-up row on scx-offset.
+
+## PT80 as built (12-02)
+
+**What landed.** A NURBS face's offset net (`scx_offset::meets::meet_surface`) is now fitted over the face's box grown by the face's own extension margin, the pin's `extension_reach` plus the offset, in a new module `scx_offset::margin`. Before, it was grown by four distances (at most one box width) and, when the replacement refused a gap or an undecided vertex, fitted again at sixteen distances. That retry is gone: one path.
+- **Reach.** Each edge use is sampled at 9 stations (8 intervals). At each, the face's and the neighbour's outward normals and the face's outward binormal give the signed reach `beta (m . w)`, `beta = (e - c d) / (1 - c^2)`. The corners take the crossing of the two edges' reach lines. Faces within 2 degrees of folded or tangent, and edges running on within 2 degrees, add nothing (the pin's executive default angle).
+- **Distances.** Each asked face moves by its own distance; a face not asked stays (the pin's `unmoved`, generalised to per-face distances). A face with no neighbour (all seams or lamina edges) gets no margin, as in the pin.
+- **Extension.** The margin is turned into uv at the least chord speed across the box. Where the continued surface reaches less than the margin at a station of a side, it is continued again by `margin^2 / shortest`; a refusal then keeps the first. There is no width cap, as in the pin.
+
+**Not Sampled-tagged, no new Owed.** The reach only sizes the net. The net is certified over whatever it covers, and an edge that runs past it is refused by the replacement as a gap. A short margin costs a refusal, never a wrong body, so no `Basis` is recorded and record tag 19 was not taken.
+
+**Pin mapping.**
+- `offset_executive/reach.rs::signed_reach` -> `scx_offset::margin::signed_reach` (whole)
+- `reach.rs::edge_reach` -> inline in `scx_offset::margin::extension_margin` (whole; per-face distances instead of one offset with an `unmoved` list; a sample with no normal or binormal is skipped where the pin errors)
+- `reach.rs::corner_reach` -> `scx_offset::margin::corner_reach` (whole)
+- `reach.rs::extension_reach` -> `scx_offset::margin::extension_margin` (whole; returns the margin, reach + |d|, folding in `p1.rs::record_extension_reach`'s offset case)
+- `reach.rs::extended_by_margin` -> `scx_offset::margin::extended_by_margin` (partial: extends to the face's grown box through `scx_surface::extend`, not every side of the whole surface)
+- `reach.rs::shortest_across` -> `scx_offset::margin::shortest_across` (partial: read at 9 stations per moved side, not bounded from the control rows)
+- `p1.rs::body_extension_reach` (the fallback margin) -> not ported (scx has no fallback caller)
+- `reach.rs::local_extension_reach`, `reach/net.rs`, `reach/quadric.rs` (the certified reach of local operations, about 4,000 lines) -> **Open**
+- `scx_offset::meets::{Growth, GROW, WIDE, grown}` and `join.rs::short_net` -> removed (replaced)
+
+**Truth tests.** `margin.rs` unit tests: a right angle reaches d; an edge of interior angle a reaches `d cot(a/2)` for 20, 45, 60, 90 and 135 degrees; an unmoved square neighbour reaches 0; folded and tangent faces reach 0; a square corner reaches `d sqrt 2`; edges running on keep the larger reach. The five `offset_nurbs` tests keep their closed-form volumes and areas. `a_sharp_corner_runs_past_the_first_net_and_is_fitted_again_wider` is renamed `a_sharp_corner_is_met_within_the_walls_margin`, with the same assertions: the 20 degree corner is now held by one net.
+
+**Counts** (instructions:u per test, release, before -> after):
+
+| test | before | after | change |
+|---|---|---|---|
+| a_nurbs_block_offset_by_d_is_the_block_grown_by_2d | 13.43 G | 13.74 G | +2.3% |
+| a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain | 4.113 G | 4.119 G | +0.1% |
+| a_segment_prism_with_a_nurbs_wall_offset_by_d | 29.50 G | 24.77 G | -16% |
+| sharp corner (renamed) | 26.11 G | 16.02 G | -39% |
+| an_all_nurbs_block_offset_by_d_is_the_block_grown_by_2d | 10.70 G | 10.58 G | -1.1% |
+
+The block case is 2.3% slower. Its margin `d (1 + sqrt 2)` is smaller than the old `4 d`, but the extension and replacement work does not shrink with it, and the sampling plus the second extension add a little. No `t_offset_replay` case has a NURBS face, so none reaches the changed path.
+
+**Open.**
+- `local_extension_reach` and its certified machinery (moved faces in local operations).
+- `shortest_across` as a bound from the control rows, not stations.
+- The block case's +2.3%.
