@@ -1396,9 +1396,11 @@ impl Work<'_, '_> {
             let span = b.curve.domain();
             if loose {
                 // The replacement's own section, with no surface continued: the pin takes
-                // the branch by its sampled span test, as the Boolean does (`BO40`).
+                // the branch by its sampled span test, as the Boolean does (`BO40`). A branch
+                // where the surfaces touch (`Owed::TangentContact`, PT13f) stays refused here:
+                // no replacement case meets one.
                 if let Some(sampled) = self.sampled.as_mut().filter(|_| self.wide.is_empty())
-                    && let Some((fit, _, dev)) = general::refit(
+                    && let Some((fit, _, general::Taken { dev, .. })) = general::refit(
                         &b.curve,
                         &b.pcurves,
                         [sa, sb],
@@ -1406,6 +1408,7 @@ impl Work<'_, '_> {
                         self.budget,
                         self.stop,
                     )?
+                    .filter(|(_, _, t)| t.owed == Owed::TracedSpan)
                 {
                     let fit = Arc::new(fit);
                     sampled.curves.push((Arc::clone(&fit), dev));

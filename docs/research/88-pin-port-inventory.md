@@ -502,6 +502,32 @@ Builder PT13c, branch `pt13c`. Not built: no code is merged and no case moves. T
 
 Items 1 and 2 also cover tangent contact lines such as the cylinder/NURBS line of 4305 at (10, 35), z 9.5 to 10.5: the curve is within 3e-13 of both surfaces, and only the refit refuses (1.00000006e-5 against 5e-6). That row still waits on the corner settle (PT13d).
 
+## PT13f as built (12-02)
+
+Builder PT13f, from the PT13c findings above. Owed tag 45, `TangentContact`.
+
+**What the pin does.** `SurfaceIntersector::test_span_accuracy` (intersect/surface_intersector/p1.rs) takes a traced span when its 3D tangent turns by no more than `this_ang_tol_rad` (20 degrees by default), and when, at five samples, the two surface points and the curve point are within the approximation tolerance of each other. It has no normal-angle test, so a span through a tangent node or along a contact line is taken by that measure alone.
+
+**Built.**
+- (1) Wide node groups (`scx_ssi::general::zeros`). A proved saddle square already within the tolerance in space now splits past the rules' floor towards a node square (`split_into`), but only while its rounding floor (below) still lies inside it. Wider saddles stop at the floor, as before: unbounded, the exemption cost blend replay 0.84%, and within the tolerance it fires on six squares there (0.39%), groups that refuse later. Every quarter of a saddle inherits the Hessian bound and is a saddle too, so without that bound the squares in the rounding blob multiplied to `MAX_LEVEL`, and one booleans case ran past 30 minutes in `Cell::assemble`. A node group wider than the tolerance is taken when two things hold. First, every member's rounding floor lies inside the square: `sqrt(rounding / |lambda|)` in the square's unit square, with `|lambda|` bounded below by `-det / |H|_F` over the carried Hessian bounds (`Square::floor_span`, research 73 §26.2 decision 7). Second, the group is within the tolerance plus that floor on both sides. Otherwise it is refused as before. The arcs state the group's width as their error. A near miss whose branches pass wider than the floor stays refused: the near-meeting bores at d = 1e-5 to 2e-5, whose squares have their floor outside the square (u about 3.1), are refused as before.
+- (2) The refit's near-tangent samples (`scx_ssi::general::sampled`).
+  - `onto` uses the branch's own derivative, moved into the first surface's tangent plane, where the normals are parallel (`SAMPLED_PARALLEL`). It does the same where the normals' line turns more than the pin's 20 degrees off the branch, which is rounding beside a tangent node. That end is marked `tangent`.
+  - `sample_deviation` judges a sample with parallel normals by the pin's measure: the larger of the two surface points' distances to each other and to the curve.
+  - `hermite_spans` adds the pin's tangent-turn test on a span that touches, when the span is longer than the tolerance.
+  - `refit` and `sampled_deviation` return `Taken { dev, owed }`. `owed` is `TangentContact` where any sample or span end touched, and `TracedSpan` otherwise. The Boolean records each edge with its own tag.
+  - A branch end at a tangent node takes its direction from its span's chord. This applies where the normals are within `NEAR_PARALLEL` (1e-8, squared sine) of parallel, where the end is tangent, or where the span is within the tolerance, a piece inside the node's group. There the guide's derivative turns at the node it was joined through: 4092's guide gave (0.71, 0.70) where the branch runs (-0.82, 0.58). The normals' line is then kept only within 20 degrees of the chord, and the chord gives its sign. Other ends are as before, and the refit path costs nothing more on blend replay.
+  - scx-local's `replace` still takes `TracedSpan` only, so a tangent branch stays refused there.
+- `Owed::TangentContact` (scx-num) is wire tag 45, `tangent_contact` (scx-record). It ledgers against the pin's `test_span_accuracy`.
+
+**Moved.** 4092 and 012 (the tangent node) are built, Sampled under `TangentContact`, against their truth (booleans_count re-blessed from `unsupported ssi_pair` to `built sampled`; the record also owes `NurbsEdgeFoot`). The node group of 8 squares (1.049e-5 against tol 1e-5, floor 3.1e-6 per side) is taken, and each branch refits with its ends at the node oriented by the chord. The imprint walk had refused there: a branch left the node about 90 degrees off its chord, and the walk could not order it against the face boundary. 4305 still refuses `ssi_pair`: its contact line refits (TangentContact, 4e-14), and the rest is PT13d's corner settle. The pin's op-only cost was not measured: no op-only knob exists in the difftest (as in PT15e).
+
+**Tests.**
+- `a_tangent_contact_line_is_taken_by_the_pins_measure_and_owes_its_proof` (scx-boolean): two coincident planes are taken under TangentContact, and the same pair lifted 1e-4 apart is refused.
+- No scx-ssi corpus test of an exact tangent node: the saddle `z = -xy` against `z = 0` reaches the floor with squares wider than the tolerance, so it is still refused under the narrowed exemption. 4092 and 012 in the booleans difftest cover the path.
+- The scorer's refusal test now uses `z = x^2 y` against `z = 0` (a contact line through a node). Its old pair was this tangent node, which is answered now. The old inline truth there was not the intersection.
+
+**Open.** (a) The node's null directions (the relative form's) would give the branch direction exactly, where the chord only tends to it. (b) The floor bound is computed from the carried Hessian bounds without directed rounding, and it is not a proof that the node lies in the group. That is why the tag is Sampled.
+
 ## PT20 as built (12-02)
 
 Covers PT20 (IGES export) and PT24 (IGES import), both in the new crate `scx-iges` (layer 8, after
