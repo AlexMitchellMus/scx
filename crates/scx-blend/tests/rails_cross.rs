@@ -95,12 +95,12 @@ fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Blended, InsertError> {
     blend(body, asks, &mut cx)
 }
 
-fn asks_of(body: &Brep, size: Size, section: Section) -> [BlendAsk; 1] {
+fn asks_of(body: &Brep, size: &Size, section: Section) -> [BlendAsk; 1] {
     let front = edge_at(body, Point3::new(20.0, 0.0, 10.0));
     let arc = edge_at(body, Point3::new(32.0, 8.0, 10.0));
     [BlendAsk {
         edges: vec![front, arc],
-        size,
+        size: *size,
         section,
     }]
 }
@@ -163,7 +163,7 @@ fn has_vertex(b: &Brep, q: Point3) -> bool {
 fn the_peg_s_front_edge_and_concave_arc_chamfered_together_are_built_as_a_mixed_corner() {
     let body = peg();
     for d in [2.0_f64, 5.0] {
-        let asks = asks_of(&body, Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+        let asks = asks_of(&body, &Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
         let a = run(&body, &asks).unwrap().done.body;
         let b = run(&body, &asks).unwrap().done.body;
         let doc = Document::default();

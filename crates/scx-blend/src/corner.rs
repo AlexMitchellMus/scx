@@ -827,9 +827,9 @@ fn chord_corner(
 }
 
 /// A size scaled by `k`; `None` for a law, which has no one scale.
-pub(crate) fn scaled_size(size: Size, k: f64) -> Option<Size> {
+pub(crate) fn scaled_size(size: &Size, k: f64) -> Option<Size> {
     let by = |l: Length| Length::from_mm(l.mm() * k);
-    match size {
+    match *size {
         Size::Radius(l) => Some(Size::Radius(by(l))),
         Size::ChordWidth(l) => Some(Size::ChordWidth(by(l))),
         Size::Chamfer(Chamfer::Equal(l)) => Some(Size::Chamfer(Chamfer::Equal(by(l)))),
@@ -884,7 +884,7 @@ pub(crate) fn too_large(
     let mut best: Option<(f64, EdgeId, Length)> = None;
     for &e in corner.blended() {
         let at = planned_of(plan, e)?.ask();
-        let size = asks.get(at)?.size;
+        let size = &asks.get(at)?.size;
         let builds = |k: f64| scaled_size(size, k).and_then(|s| routes(at, s));
         let Some(k_ok) = (1..16)
             .map(|i| 1.0 - f64::from(i) / 16.0)
@@ -2441,7 +2441,7 @@ fn rails_at(
 /// The rails of round `e` (asked by `ask`) at its end `v`, between planes `faces` meeting
 /// at the wedge `phi` (module docs): a size's setbacks at the wedge ([`Size::at_wedge`](crate::Size::at_wedge)),
 /// constant along the line; a law's run linearly from its value at `v` to its value at the
-/// edge's other end, where the law is linear.
+/// edge's other end, where the law's piece on the edge is linear.
 fn rails_of(
     body: &Brep,
     e: EdgeId,
@@ -2463,6 +2463,14 @@ fn rails_of(
             radius: at.offsets[0].max(at.offsets[1]),
         });
     };
+    let edge = body.edge(e).ok_or(SetbackError::NotLine { edge: e })?;
+    let ends = edge.ends();
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return Err(SetbackError::NotLine { edge: e });
+    };
+    let [ta, tb] = [interval.min(), interval.max()];
+    // the piece of the law on this edge, over its parameter
+    let law = law.on(e, [ta, tb], ends).map_err(size)?;
     // a polynomial in Bernstein form is linear where its values step evenly
     let vals = law.values();
     let (Some(&first), Some(&last)) = (vals.first(), vals.last()) else {
@@ -2477,18 +2485,15 @@ fn rails_of(
     if !linear {
         return Err(SetbackError::LawNotLinear { edge: e });
     }
-    let edge = body.edge(e).ok_or(SetbackError::NotLine { edge: e })?;
-    let [p0, p1] = edge
-        .ends()
-        .map(|x| body.vertex(x).map(scx_brep::Vertex::point));
+    let [p0, p1] = ends.map(|x| body.vertex(x).map(scx_brep::Vertex::point));
     let (Some(p0), Some(p1)) = (p0, p1) else {
         return Err(SetbackError::NotLine { edge: e });
     };
     let length = (p1 - p0).length();
-    let (here, there) = if law.from() == v {
-        (first, last)
+    let (here, there) = if ends[0] == v {
+        (law.at(ta), law.at(tb))
     } else {
-        (last, first)
+        (law.at(tb), law.at(ta))
     };
     if !(here.is_finite() && here > 0.0 && length > 0.0) {
         return Err(size(SizeError::LawNotPositive { edge: e, low: here }));

@@ -40,7 +40,7 @@ members = [
     "crates/scx-features",
     "crates/scx-import-sc",
     "crates/scx-features",
-    "crates/scx-weld",
+    "crates/scx-weld-features",
     "crates/scx-testkit",
     "crates/scx-difftest",
     "xtask",
@@ -90,7 +90,7 @@ default-members = [
     "crates/scx-features",
     "crates/scx-import-sc",
     "crates/scx-features",
-    "crates/scx-weld",
+    "crates/scx-weld-features",
     "crates/scx-testkit",
     "xtask",
 ]

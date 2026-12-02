@@ -89,6 +89,7 @@ mod free_cap;
 mod geom;
 mod handoff;
 mod insert;
+mod law_split;
 mod leave;
 mod mixed;
 mod overflow;
@@ -135,5 +136,5 @@ pub use setback::{
     ScaleWhy, SectionForm, SetbackHole, Spring, SpringForm, open_scale, scaled_options,
     search_scale, setback_hole,
 };
-pub use size::{AtWedge, Chamfer, EdgeLaw, Size, SizeError, law_at_wedge};
+pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
