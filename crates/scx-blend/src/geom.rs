@@ -1717,6 +1717,7 @@ impl Ctx<'_> {
             re,
             f,
             [rail_end(r0, end), rail_end(r1, end)],
+            OnFace::Within,
             budget,
         )
     }
@@ -1908,11 +1909,19 @@ impl Ctx<'_> {
         let at_end = q.map(|q| (q - p).length() <= reach);
         match at_end {
             [true, true] => Err(crossing),
-            [true, false] => Ok(vec![(f1, self.cut_between(surface, &re, f1, q, budget)?)]),
-            [false, true] => Ok(vec![(f0, self.cut_between(surface, &re, f0, q, budget)?)]),
+            // the one cut may run past its face onto the face's surface: the pin's Nx1 end
+            // extends the end face to cover the round (row `BL62`)
+            [true, false] => Ok(vec![(
+                f1,
+                self.cut_between(surface, &re, f1, q, OnFace::Extended, budget)?,
+            )]),
+            [false, true] => Ok(vec![(
+                f0,
+                self.cut_between(surface, &re, f0, q, OnFace::Extended, budget)?,
+            )]),
             [false, false] => {
-                let a = self.cut_between(surface, &re, f0, [q[0], p], budget)?;
-                let b = self.cut_between(surface, &re, f1, [p, q[1]], budget)?;
+                let a = self.cut_between(surface, &re, f0, [q[0], p], OnFace::Within, budget)?;
+                let b = self.cut_between(surface, &re, f1, [p, q[1]], OnFace::Within, budget)?;
                 Ok(vec![(f0, a), (f1, b)])
             }
         }
@@ -1927,12 +1936,13 @@ impl Ctx<'_> {
         re: &Extent2d,
         f: FaceId,
         p: [Point3; 2],
+        on: OnFace,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
         match self.cut_through(surface, re, f, p, budget) {
-            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })) => {
-                self.marched_rib(surface, re, f, p, budget)?.ok_or(refused)
-            }
+            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })) => self
+                .marched_rib(surface, re, f, p, on, budget)?
+                .ok_or(refused),
             found => found,
         }
     }
@@ -1947,6 +1957,7 @@ impl Ctx<'_> {
         re: &Extent2d,
         f: FaceId,
         p: [Point3; 2],
+        on: OnFace,
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
         let Some(face) = self.body.face(f) else {
@@ -1955,8 +1966,9 @@ impl Ctx<'_> {
         // On a net (row `BL7s`) the marched rib must lie in the end face's uv box: one off
         // it follows the face's surface beyond the face, and the pieces after it do not hold
         // (row `BL7q`'s held finding: `blend_rib` and `blend_too_large` downstream), so
-        // there the certified cut's refusal stands.
-        let in_box = if matches!(surface, Surface::Nurbs(_)) {
+        // there the certified cut's refusal stands. The one cut of a two-end-face end is
+        // the exception ([`OnFace::Extended`], row `BL62`).
+        let in_box = if on == OnFace::Within && matches!(surface, Surface::Nurbs(_)) {
             let Some(b) = face.uv_box() else {
                 return Ok(None);
             };
@@ -2772,6 +2784,17 @@ fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })
+}
+
+/// Where a net round's marched end rib may run on its end face (row `BL62`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnFace {
+    /// In the face's uv box (row `BL7s`).
+    Within,
+    /// Anywhere on the face's surface between the rail ends: the one cut of a two-end-face
+    /// end, whose face the pin's Nx1 end extends to cover the round
+    /// (`fillet_corner/topology/nx1_end.rs`).
+    Extended,
 }
 
 /// Whether every vertex of the marched pcurve `on` lies in the face's uv box `b`, a

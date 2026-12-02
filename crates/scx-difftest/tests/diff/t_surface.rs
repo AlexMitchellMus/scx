@@ -1,27 +1,32 @@
 // Written for solidcorex. Apache-2.0.
-//! `scx-surface`'s analytic kinds against the pin's, function by function: `point`,
-//! `normal`, `jet` (to order 2, both sides of a break), `to_step` and `from_step`.
+//! `scx-surface`'s analytic kinds against their closed forms, function by function:
+//! `point`, `normal`, `jet` (to order 2, both sides of a break), `to_step` and `from_step`
+//! (80 QK15; until then against the pin's canonical surfaces).
 //!
-//! The pin's side is the canonical surface with its NURB made, read through
-//! `surface::surface::p2::Surface`: `evaluate` (with `non_zero_tangents` off, so a vanishing
-//! tangent is reported as it is), `evaluate_normal`, `convert_uv_from_nurbs_to_step` and
-//! `convert_uv_from_step_to_nurbs` (angles in degrees there, radians here):
-//! - plane: `Plane::new` over `[-10, 10]^2` (its NURB parameter is STEP's);
-//! - cylinder and cone: `Cone::new_cylinder_bounded` and `Cone::new_bounded` over a full
-//!   turn and heights `[0, h]`, whose NURB parameter is the canonical one (`u` four arcs,
-//!   `v` the height). The unbounded canonical forms store their height over
-//!   `[-1234567, 1234567]` and lose about `1e-10` there (a pin precision limit, not a
-//!   layout difference), so they are not the reference;
-//! - sphere and torus: `create_canonical`.
+//! The truth ([`truth`]) is testkit's analytic surface in double-double, parameterised as
+//! STEP is (ISO 10303-42), at the STEP parameter of the spec's uv. scx's parameter is an
+//! affine map of STEP's in each direction, so a partial `(i, j)` is STEP's times the map's
+//! slopes `du^i dv^j`:
+//! - plane: STEP's own (over `[-10, 10]^2`);
+//! - cylinder: `u` the arc length `r alpha`, `v` the height (`[0, 2 pi r]` by `[0, 6]`);
+//! - cone: `u` the turn `alpha / 2 pi`, `v` the height (`[0, 1]` by `[0, h]`);
+//! - sphere: `u` the turn, `v` from the south pole, `(beta + pi / 2) / pi`;
+//! - torus: both turns.
 //!
 //! A [`Sense::Reversed`] kind is the mirror image in its frame's xy plane of the forward
-//! one at the same uv (D14): the pin's side mirrors the forward surface's point and
-//! derivatives, and reverses its mirrored normal (a mirror turns `S_u x S_v`).
+//! one at the same uv (D14): the truth's frame has `z` negated. The normal is
+//! `S_u x S_v`, unit, where that is not zero, and the sphere's outward radial (inward when
+//! reversed) at a pole. `to_step` is the map above (angles in degrees here, as the test
+//! states them), and `from_step` its inverse: a round trip from the spec's uv.
+//!
+//! The analytic surfaces are smooth and periodic, so the jet does not depend on the side
+//! asked for at a break or a seam: from either side it is the closed form (the pin's NURB
+//! clamped at the seam instead, which the test excused as a pin defect before QK15).
 //!
 //! Floats agree to `1e-12` relative or `1e-11` absolute: the inputs are of size 1 to 30,
 //! and a point's coordinate near zero carries the rounding of the others.
 
-use crate::harness::{Gen, SplitMix64, Tol, run_defect_tol, run_tol};
+use crate::harness::{Gen, Law, SplitMix64, Tol};
 
 use scx_num::frame::{Frame, Sense};
 use scx_num::hash::Rng;
@@ -313,7 +318,10 @@ pub mod x {
     }
 }
 
-/// The pin's side.
+/// The pin's side, kept for the users outside this file (80 QK15): `t_offset` takes its
+/// surfaces (`build`, `side`, `mirror`), and `pin_defects::surface_jet` its `jet`. This
+/// file's tests no longer call it; the module goes behind `cfg(scx_pin_recorder)` once
+/// those move off it.
 pub mod s {
     use super::{HEIGHT, Kind, PLANE, Spec};
     use solidcore::geom::axis2_placement::Axis2Placement;
@@ -407,23 +415,6 @@ pub mod s {
         (rows, o, z)
     }
 
-    pub fn point(s: &Spec) -> [f64; 3] {
-        let (rows, o, z) = rows(s, 0);
-        let p = rows[0][0];
-        let m = mirror(s, z, Vec3::new(p.x - o.x, p.y - o.y, p.z - o.z));
-        [o.x + m[0], o.y + m[1], o.z + m[2]]
-    }
-
-    pub fn normal(s: &Spec) -> Option<[f64; 3]> {
-        let k = Kernel::default();
-        let (surface, _, z, at) = build(s, &k);
-        let n = surface
-            .evaluate_normal(&k, at, side(s.above.0), side(s.above.1))
-            .ok()?;
-        let m = mirror(s, z, n);
-        Some(if s.reversed { m.map(|c| -c) } else { m })
-    }
-
     pub fn jet(s: &Spec) -> Vec<[f64; 3]> {
         let (rows, o, z) = rows(s, 2);
         let mut out = Vec::new();
@@ -440,53 +431,276 @@ pub mod s {
         }
         out
     }
-
-    pub fn to_step(s: &Spec) -> (f64, f64) {
-        let k = Kernel::default();
-        let (surface, _, _, at) = build(s, &k);
-        let p = surface.convert_uv_from_nurbs_to_step(&k, at).unwrap();
-        (p.x, p.y)
-    }
-
-    pub fn from_step(s: &Spec) -> (f64, f64) {
-        let k = Kernel::default();
-        let (a, b) = s.step_degrees();
-        let p = build(s, &k)
-            .0
-            .convert_uv_from_step_to_nurbs(&k, Point2::new(a, b))
-            .unwrap();
-        (p.x, p.y)
-    }
 }
 
-macro_rules! surface_diff {
-    ($($name:ident: $f:ident;)*) => {$(
-        #[test]
-        fn $name() {
-            run_tol::<(Spec,), _, _>(
-                concat!(module_path!(), "::", stringify!($name)),
-                TOL,
-                |(s,)| x::$f(&s),
-                |(s,)| s::$f(&s),
-            );
+/// The closed forms the tests hold scx to (80 QK15).
+pub mod truth {
+    use super::{Kind, Spec, TOL};
+    use scx_testkit::analytic::{self, Frame as KFrame, V3};
+    use scx_testkit::dd::{self, Dd};
+
+    /// One direction of scx's parameter (research 63 D13): STEP's own, or equal
+    /// standard-form rational quadratic quarter arcs `span` long from the angle `start`
+    /// (`half`: two of them, the sphere's latitude, the end arcs continued past the ends).
+    #[derive(Clone, Copy)]
+    enum Dir {
+        Linear,
+        Arcs { span: f64, start: Dd, half: bool },
+    }
+
+    fn tan_pi_8() -> Dd {
+        let (s, c) = dd::sin_cos(dd::consts().pi / 8.0);
+        s / c
+    }
+
+    impl Dir {
+        fn turn(period: f64) -> Dir {
+            Dir::Arcs {
+                span: period / 4.0,
+                start: Dd::new(0.0),
+                half: false,
+            }
         }
-    )*};
+
+        /// The arc `t` is on, from the side `above` where `t` is on a break (within
+        /// `1e-12` of the span: scx's breaks and the spec's are each a rounding of the
+        /// same `k span`), and `t`'s place on it, `[0, 1]`.
+        fn arc(span: f64, half: bool, t: f64, above: bool) -> (i64, Dd) {
+            let x = t / span;
+            let m = x.round();
+            let mut k = if (x - m).abs() <= 1e-12 {
+                if above { m } else { m - 1.0 }
+            } else {
+                x.floor()
+            } as i64;
+            if half {
+                k = k.clamp(0, 1);
+            }
+            (k, (Dd::new(t) - Dd::new(k as f64) * span) / span)
+        }
+
+        /// STEP's parameter at `t` and its first two derivatives in `t`, from the side
+        /// `above` at a break.
+        fn jet(self, t: f64, above: bool) -> [Dd; 3] {
+            match self {
+                Dir::Linear => [Dd::new(t), Dd::new(1.0), Dd::new(0.0)],
+                Dir::Arcs { span, start, half } => {
+                    // On an arc, `angle = start + k pi/2 + pi/4 + 2 atan(w)`,
+                    // `w = (2 s - 1) tan(pi/8)`, `s = (t - k span) / span`.
+                    let (k, s) = Dir::arc(span, half, t, above);
+                    let c = tan_pi_8();
+                    let w = (s * 2.0 - Dd::new(1.0)) * c;
+                    let q = Dd::new(1.0) + w * w;
+                    let pi = dd::consts().pi;
+                    let angle = start + pi * (k as f64 / 2.0) + pi / 4.0 + dd::atan(w) * 2.0;
+                    let d1 = c * 4.0 / span / q;
+                    let d2 = -(c * c * w * 16.0) / (span * span) / (q * q);
+                    [angle, d1, d2]
+                }
+            }
+        }
+
+        /// `t` at STEP's parameter `x`: the arc holding `x` (the end arcs past a half
+        /// turn's ends), `t = span (k + 1/2 + tan(psi / 2) / (2 tan(pi/8)))` with `psi` the
+        /// angle from the arc's middle.
+        fn inverse(self, x: Dd) -> Dd {
+            match self {
+                Dir::Linear => x,
+                Dir::Arcs { span, start, half } => {
+                    let pi = dd::consts().pi;
+                    let rel = x - start;
+                    let mut k = (rel / (pi / 2.0)).hi.floor() as i64;
+                    if half {
+                        k = k.clamp(0, 1);
+                    }
+                    let psi = rel - pi * (k as f64 / 2.0) - pi / 4.0;
+                    let (sh, ch) = dd::sin_cos(psi * 0.5);
+                    (Dd::new(k as f64 + 0.5) + sh / ch / (tan_pi_8() * 2.0)) * span
+                }
+            }
+        }
+    }
+
+    /// The two directions of the spec's kind.
+    fn dirs(s: &Spec) -> (Dir, Dir) {
+        let tau = 1.0;
+        match s.kind {
+            Kind::Plane => (Dir::Linear, Dir::Linear),
+            Kind::Cylinder { r } => (Dir::turn(2.0 * core::f64::consts::PI * r), Dir::Linear),
+            Kind::Cone { .. } => (Dir::turn(tau), Dir::Linear),
+            Kind::Sphere { .. } => (
+                Dir::turn(tau),
+                Dir::Arcs {
+                    span: 0.5,
+                    start: -dd::consts().pio2,
+                    half: true,
+                },
+            ),
+            Kind::Torus { .. } => (Dir::turn(tau), Dir::turn(tau)),
+        }
+    }
+
+    /// The partials `(i, j)`, `i + j <= 2`, `i` outer, in scx's parameter, from the
+    /// spec's sides: STEP's partials (testkit's analytic surface, double-double) by the
+    /// chain rule through each direction's map.
+    pub fn jet(s: &Spec) -> Vec<V3> {
+        let f = s.frame();
+        let sign = if s.reversed { -1.0 } else { 1.0 };
+        let frame = KFrame {
+            origin: f.origin().to_array(),
+            x: f.x().as_vec().to_array(),
+            y: f.y().as_vec().to_array(),
+            z: (f.z().as_vec() * sign).to_array(),
+        };
+        let (du, dv) = dirs(s);
+        let [a, a1, a2] = du.jet(s.uv.0, s.above.0);
+        let [b, b1, b2] = dv.jet(s.uv.1, s.above.1);
+        let at = (a, b);
+        let d = match s.kind {
+            Kind::Plane => analytic::Plane { frame }.derivs(at, 2),
+            Kind::Cylinder { r } => analytic::Cylinder { frame, radius: r }.derivs(at, 2),
+            Kind::Cone { r, a, .. } => analytic::Cone {
+                frame,
+                radius: r,
+                semi_angle: a,
+            }
+            .derivs(at, 2),
+            Kind::Sphere { r } => analytic::Sphere { frame, radius: r }.derivs(at, 2),
+            Kind::Torus { big, small } => analytic::Torus {
+                frame,
+                major: big,
+                minor: small,
+            }
+            .derivs(at, 2),
+        };
+        let f = |i, j| d.get(i, j).copied().unwrap_or([Dd::new(f64::NAN); 3]);
+        let comb = |terms: &[(V3, Dd)]| -> V3 {
+            core::array::from_fn(|c| {
+                terms
+                    .iter()
+                    .fold(Dd::new(0.0), |acc, (v, k)| acc + v[c] * *k)
+            })
+        };
+        vec![
+            f(0, 0),
+            comb(&[(f(0, 1), b1)]),
+            comb(&[(f(0, 2), b1 * b1), (f(0, 1), b2)]),
+            comb(&[(f(1, 0), a1)]),
+            comb(&[(f(1, 1), a1 * b1)]),
+            comb(&[(f(2, 0), a1 * a1), (f(1, 0), a2)]),
+        ]
+    }
+
+    fn cross(a: V3, b: V3) -> V3 {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    }
+
+    fn unit(v: V3) -> [f64; 3] {
+        let l = dd::dot(&v, &v).sqrt();
+        v.map(|c| (c / l).to_f64())
+    }
+
+    /// The unit normal: `S_u x S_v` where it is not zero; the sphere's radial at a pole.
+    pub fn normal(s: &Spec) -> Option<[f64; 3]> {
+        let j = jet(s);
+        let n = cross(j[3], j[1]);
+        let size = dd::dot(&j[3], &j[3]).hi.max(dd::dot(&j[1], &j[1]).hi);
+        if dd::dot(&n, &n).hi > 1e-20 * size * size {
+            return Some(unit(n));
+        }
+        let Kind::Sphere { .. } = s.kind else {
+            return None;
+        };
+        let o = dd::lift(s.frame().origin().to_array());
+        let sign = if s.reversed { -1.0 } else { 1.0 };
+        Some(unit([0, 1, 2].map(|i| (j[0][i] - o[i]) * sign)))
+    }
+
+    /// STEP's parameter at the spec's uv, angles in degrees.
+    pub fn to_step(s: &Spec) -> (f64, f64) {
+        let (du, dv) = dirs(s);
+        let deg = |d: Dir, x: Dd| match d {
+            Dir::Linear => x.to_f64(),
+            Dir::Arcs { .. } => (x * 180.0 / dd::consts().pi).to_f64(),
+        };
+        let [a, ..] = du.jet(s.uv.0, true);
+        let [b, ..] = dv.jet(s.uv.1, true);
+        (deg(du, a), deg(dv, b))
+    }
+
+    /// scx's uv at the STEP parameter `from_step` is given (the spec's `step_degrees` in
+    /// radians, as scx's side converts it).
+    pub fn from_step(s: &Spec) -> (f64, f64) {
+        let (du, dv) = dirs(s);
+        let (a, b) = s.step_degrees();
+        let rad = |d: Dir, x: f64| match d {
+            Dir::Linear => Dd::new(x),
+            Dir::Arcs { .. } => Dd::new(x * (core::f64::consts::PI / 180.0)),
+        };
+        (
+            du.inverse(rad(du, a)).to_f64(),
+            dv.inverse(rad(dv, b)).to_f64(),
+        )
+    }
+
+    fn agree<'a>(got: impl IntoIterator<Item = &'a f64>, want: &[f64]) -> Result<(), String> {
+        let got: Vec<f64> = got.into_iter().copied().collect();
+        if got.len() == want.len() && got.iter().zip(want).all(|(&a, &b)| TOL.floats_agree(a, b)) {
+            Ok(())
+        } else {
+            Err(format!("the closed form is {want:?}"))
+        }
+    }
+
+    pub fn point_law() -> super::Law<(Spec,), [f64; 3]> {
+        super::Law::new("the closed form", |(s,), got| {
+            agree(got, &dd::round(jet(s)[0]))
+        })
+    }
+
+    pub fn normal_law() -> super::Law<(Spec,), Option<[f64; 3]>> {
+        super::Law::new(
+            "the unit S_u x S_v (a sphere's radial at a pole)",
+            |(s,), got| {
+                let want = normal(s).ok_or("no closed-form normal")?;
+                let got = got.as_ref().ok_or("scx gave no normal")?;
+                agree(got, &want)
+            },
+        )
+    }
+
+    pub fn jet_law() -> super::Law<(Spec,), Vec<[f64; 3]>> {
+        super::Law::new("the closed-form partials, either side", |(s,), got| {
+            let want: Vec<f64> = jet(s).into_iter().flat_map(dd::round).collect();
+            agree(got.iter().flatten(), &want)
+        })
+    }
+
+    pub fn to_step_law() -> super::Law<(Spec,), (f64, f64)> {
+        super::Law::new("STEP's parameter, closed form", |(s,), got| {
+            let w = to_step(s);
+            agree(&[got.0, got.1], &[w.0, w.1])
+        })
+    }
+
+    pub fn from_step_law() -> super::Law<(Spec,), (f64, f64)> {
+        super::Law::new("the closed-form inverse of the uv map", |(s,), got| {
+            let w = from_step(s);
+            agree(&[got.0, got.1], &[w.0, w.1])
+        })
+    }
 }
 
-#[test]
-fn surface_jet() {
-    run_defect_tol::<(Spec,), _, _>(
-        concat!(module_path!(), "::surface_jet"),
-        TOL,
-        &crate::pin_defects::surface_jet(),
-        |(s,)| x::jet(&s),
-        |(s,)| s::jet(&s),
-    );
-}
-
-surface_diff! {
-    surface_point: point;
-    surface_normal: normal;
-    surface_to_step: to_step;
-    surface_from_step: from_step;
-}
+crate::holds!(surface_point, truth::point_law, |s: Spec| x::point(&s));
+crate::holds!(surface_normal, truth::normal_law, |s: Spec| x::normal(&s));
+crate::holds!(surface_jet, truth::jet_law, |s: Spec| x::jet(&s));
+crate::holds!(surface_to_step, truth::to_step_law, |s: Spec| x::to_step(
+    &s
+));
+crate::holds!(surface_from_step, truth::from_step_law, |s: Spec| {
+    x::from_step(&s)
+});

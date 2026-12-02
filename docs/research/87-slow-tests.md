@@ -403,3 +403,284 @@ must keep the certificate:
 (2) is the smaller change and is certified by construction; (1) is the larger gain. Both
 change results' bits (fewer vertices), so each needs the difftest and the corpus counts.
 Proposed as a row for review: **QK3a** (2), then **QK3b** (1) measured after it.
+## QK2 as built (12-01)
+
+**Where.** `scx-mass` `rechart` (new), called from `enclose`'s face preparation. That
+answers Q2: the frame change lives in the enclosure, and records are unchanged. The face's
+walk still runs, so its refusals stand and its perimeter still sizes the caps' bound. A
+face the re-chart takes gets no cells or strips; its weighted value is added to the caps'
+term.
+
+**What.** It applies to a sphere face whose loops are arcs of circles about one axis through
+its centre, plus collapsed edges and slits. A slit is an edge a loop runs both ways, as a
+seam does. The new chart is the same sphere on the first circle's axes. `Frame::from_axes`
+keeps their bits, so the chart is a rigid rotation of the parametrisation: the same point
+set, the same normal, and the face still lies left of its loops. In it every arc is an
+iso-latitude line. Arc t maps to longitude `alpha + zeta sigma t`, and the latitude is
+`atan2(s h, rho)`.
+
+By Green's theorem in the engine's convention, each arc adds `closed::rect_on` from a base
+latitude to its own. The base is the pole the loops' net turn holds (+1 north, -1 south),
+or any latitude when the turn is 0. Slits are skipped: their two runs cancel in any chart.
+A face bounded only by slits is the whole sphere, a cap grown from pole to pole.
+`closed::rect_on` is `closed::rect` on a given frame, the same enclosed primitive.
+
+**Certified pad.** The pad is twice the sum of three terms:
+- Between: the flux between the true surface and boundary and the charted ones. `d` bounds
+  how far each circle lies from its latitude circle (centre, radius, axis tilt), plus
+  `2 R eps` for the frame.
+- Axes: the frame's defect from orthonormal, `eps`, over the swept domain.
+- Gaps: a column for the arcs' longitudes not closing to whole turns.
+
+Any other trim leaves the face to the old cells. That covers non-circle edges, circles off
+the axis, a use without a pcurve, a loop of more than one turn, and every non-sphere face.
+
+**Thin bodies.** A closed form's pad can be wider than a thin body's whole volume. An
+example is `thin_lens::a_finer_resolution_builds_the_true_lens`, at 1e-7 and 1e-8, where
+the pad left the sign undecided. So when the run with whole faces stops short of its
+target, the cells alone run too, and the two true enclosures are intersected (`settle` in
+`enclose`). The result is never less certain than the cells' alone. The cells' second run
+is paid only in that case.
+
+**Not done.** Cylinder, cone and torus faces are not covered. On a frame turned or tilted
+from the axes, the made cap body is refused by the walk's strip boxes (`NoBox`) before the
+re-chart is reached, with or without it. That is an existing limit of the walk, recorded in
+the new test's doc.
+
+**Numbers.** `api_cases::a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, pinned to
+one core, instructions:u:
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| main 8e8db9d0 | 1.7292e12, 185.7 s | 1.7292e12, 183.7 s |
+| qk2 | 2.5073e10, 5.0 s | 2.5077e10, 6.0 s |
+
+Of the 129 faces the enclosure meets in this test, all 30 sphere faces now take the closed
+form (debug count, not committed). The planes keep their cells.
+
+**Tests.**
+- `scx-mass` `enclosure::a_cap_cut_beside_the_poles_holds_its_closed_form` (new): cuts at
+  offsets near 0, 1.5 and near r, against `pi h^2 (3r - h) / 3`.
+- `enclosure::a_sphere_slit_along_its_seam_holds_its_closed_form` (new): the whole made
+  sphere against `4 pi r^3 / 3`.
+- `enclosure::the_budget_and_the_stop_flag_end_it` (changed): it now runs on a torus. A
+  sphere's faces are taken whole and need no cells, so a zero budget no longer runs out on
+  one. The pin's two budget cases it stands for still hold.
+- `scx-testkit` `bodies::made::sphere_cap` (new builder): a sphere cut by a plane about the
+  frame's y axis, with exact pcurves.
+
+## QK6 as built (12-01)
+
+Removed `api_cases::a_box_face_beside_a_spheres_poles_cuts_its_cap` on purpose. This was
+the lenient twin (`poles_cases(false)`). It ran the 42 cases: 7 offsets, times 2 seam
+placements, times union, intersect and subtract. It proved that every answer holds the
+closed-form volume and that no refusal is seen, while letting method defects pass. The
+strict twin, `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, runs the same cases
+with the same checks and also asserts that no defect is left. It proves everything the
+lenient twin did. Its doc now says so.
+
+## QK11 as built (12-02)
+
+QK11 takes the pin out of `diff!`: a case is judged by the truth where one exists, and
+reads the pin's recorded answer where none does. t_algo, the first suite moved, is all
+truth now and needs no record.
+
+**The two new forms** (`tests/diff/harness.rs`):
+- `holds!(name, law, [shard = (i, n, "seed"),] |a: T, ..| body)` judges scx's result by a
+  `Law` (a closed form, an invariant or a contract, `Err` with what is wrong). It uses the
+  same seeded pool `diff!` drew for the name, runs twice (determinism), and builds no pin.
+- `diff!(name, recorded, [pin_defect | truth_defect | better = f,] [shard = ..,] |..| x [, s])`
+  reads the pin's answers from `tests/diff/<module>_pin.txt`. The module lists its recorded
+  tests in `diff_recorder!(..)`, and `scx-pin-record` (QK10's recorder, which now builds the
+  whole difftest from its `main.rs` with `cfg(scx_pin_recorder)`) writes the record with
+  `cargo run -p scx-pin-record --example record -- <module>`. The judges are the live
+  ones. `better` gets the pin's fingerprint (`Out`), not its typed value: a check that
+  needs the typed value uses the truth instead.
+
+**The record is compact.** Each row holds one 64-bit hash per 64 inputs scx answered
+exactly as the pin did when recorded, and the pin's answer in full only where it differed.
+A row's key hashes the argument types, the pin body's text, the shard and every input, so
+editing one test re-records that test alone. The driver regions (the fingerprint and the
+encoder in `harness.rs`, all of `facade.rs`) are in the header, so changing them re-records
+the module.
+
+| Record | Size | Rows | Inputs |
+|---|---|---|---|
+| `controls_pin.txt` (4 control tests) | 5.2 KB | 4 | 10,871 |
+| t_algo | none (all truth) | 0 | 0 |
+
+**t_algo, CPU** (the test binary alone, `t_algo::`, one thread, debug profile, main box):
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| main 89ee31a3 | 148.2 s user, 148.5 s wall | 166.1 s user, 210.5 s wall (box under load) |
+| qk11 | 26.1 s user, 26.3 s wall | 41.2 s user, 41.7 s wall (box under load) |
+
+Most of the cut is the pin's cubic and quartic no longer running. A further part is the
+contract verdict cache, keyed by the bits of the polynomial and of the roots, which the
+tolerance sweep repeats.
+
+**Cases that changed kind** (none dropped; every test keeps its name and its inputs):
+
+| Test | Was | Now |
+|---|---|---|
+| `poly_quadratic` | scx against the pin, within 1e-12 | the documented closed form (Graphics Gems I, the module docs), to the bit |
+| `poly_cubic` | against the pin; where they disagreed, the contract on the exact roots (pin defect) | the contract on every input (the quadratic's closed form below the tolerance) |
+| `poly_quartic` | as the cubic | as the cubic |
+| `poly_roots_type` | `Roots::new()`'s fingerprint against the pin's | empty, length 0, equal to `Roots::default()` |
+| `poly_from_roots_0..7` | the pin; the pin defect where they disagreed | each solver's law above, on every structured polynomial |
+
+The pin defects `poly_cubic`, `poly_quartic` and `poly_from_roots`, and `poly_check`'s
+call to the pin's quadratic, were removed. This was on purpose: the laws now cover every
+input those defects excused. The truth helpers (`exact_real_roots`, `poly_meets_contract`
+and the rest) moved from `pin_defects.rs` to `t_algo.rs` unchanged.
+
+**Decisions.**
+1. **The quadratic is judged against its closed form, bit for bit.**
+   - For: the quadratic states no accuracy bound, and the closed form is its specification.
+     Each step is a single IEEE operation, so bit equality is the honest bar. The pin's
+     quadratic is the same form, so the comparison with it already checked nothing more.
+   - Against: the law transcribes the algorithm, so a flaw in the form itself (the
+     cancellation in `sqrt(d) - p`) passes both sides.
+   - Adversarial check: the module contract on degree 2 would catch that cancellation, but
+     the quadratic does not promise it, and holding it to the contract would raise the
+     bar past what it states. That is left to a quadratic contract row, if one is wanted.
+2. **Recorded exact answers are kept as chunk hashes.**
+   - For: about 100x smaller than full answers (rec_pin: 3,106 inputs in 49 hashes).
+   - Against: an exact answer that later drifts within the tolerance fails until the
+     record is re-run. That is stricter than the live harness, and the failure says how
+     to fix it. Re-running keeps those inputs in full and judges them within the tolerance.
+3. **One record per module, and the recorder builds the whole difftest.**
+   - For: a converted module needs only its `diff_recorder!` line and one RECORDERS
+     entry. The test binary and the recorder compile the same sources, so their inputs
+     cannot drift apart.
+   - Against: every difftest module is `pub` (needed by the recorder's glob import), and
+     two `#[expect(dead_code)]` attributes became unfulfilled and were removed.
+4. **The live forms stay for now.** `diff!` without `recorded`, and `facade::s`, remain
+   until QK12 and QK13 move the remaining suites. They then go behind
+   `cfg(scx_pin_recorder)` and the pin leaves the test binary's dependencies.
+
+**What still reaches the pin from t_algo's build.** t_algo's own code, `Law`/`holds!` and
+the recorded path use no solidcore. The binary still links it through the other modules
+and through the facade's x side: `plain_ends`, and the error texts via `num_as_pin`. Those
+two go with the facade split.
+
+**Tests.** New controls: a law that holds; one that is broken (`inputs differ`); a
+nondeterministic one; a recorded row scx matches; a moved exact answer (`no longer give
+the pin's answers`); and a full recorded answer compared. There are also four recorded
+end-to-end controls, `rec_pin`, `rec_defect`, `rec_truth` and `rec_better` on `max2`,
+which exercise every judge through `controls_pin.txt`.
+
+**Proposed 04 row.** QK11: a `diff!` case is judged by a law (`holds!`) where the truth
+exists, and otherwise by the pin's recorded answer (`diff!(.., recorded, ..)`, one record
+`<module>_pin.txt` per module, exact answers as one hash per 64 inputs, written by
+`scx-pin-record`, which builds the whole difftest). t_algo is all truth:
+- `poly_quadratic`: the closed form, to the bit;
+- `poly_cubic`, `poly_quartic` and `poly_from_roots_0..7`: the contract on the exact roots;
+- `poly_roots_type`: the empty default.
+
+The pin defects `poly_cubic`, `poly_quartic` and `poly_from_roots` were removed on purpose,
+since the laws cover every input they excused. t_algo's CPU went from 148 s to 26 s.
+
+## QK12a as built (12-02)
+
+Five difftest modules no longer call the pin in their regular build: `t_extent` (81 tests),
+`t_vector` (69), `t_interval` (28), `t_tol` (26), `t_pbox` (15), 219 in all. Every pin call
+is inside the `diff!` pin body (built only under `cfg(scx_pin_recorder)`) or in an item gated
+by it; the pin's sentinels (`SM_UNDEF_DOUBLE`, `SM_USE_DEFAULT`, `SM_UNINIT_TOL`,
+`SM_INFINITE_PARAMETER`) are literals in the test files. The facade (`plain_ends`) and
+`pin_extent`, `pin_defects`, `pin_truths` still name the pin in other items; those are not
+in the five files.
+
+**Split.** 104 tests became `holds!` (truth, no pin); 115 are recorded `diff!`.
+
+| Module | holds! | recorded |
+|---|---|---|
+| t_extent | 50 | 31 |
+| t_vector | 37 | 32 |
+| t_interval | 4 | 24 |
+| t_tol | 12 | 14 |
+| t_pbox | 1 | 14 |
+
+**Truths used.**
+- Total oracles of `pin_truths` (the 12 `truth_defect` tests: hulls, expansions and scaling
+  of extents, `pe_set_min_max`, `scaled_zero_of_each`, `scaled_zero_n`): the oracle now
+  judges every input, not only where scx and the pin disagreed.
+- Correct rounding by `scx_testkit::mp`: `cbrt`, `acos`, `asin`, the cosine and sine of
+  `Vec2::rotate`, and `zone_for_size`'s logarithm and power.
+- The documented closed form, to the bit, for the 2- and 3-vector operations, products,
+  lengths, distances, tolerances predicates, interval widening and bounds, and extent and
+  box queries, set operations, containment and tolerance tests (corner enumeration for
+  `max_distance_to_point`; the extent's axes for `PseudoBox::from_extent3d`).
+- Bodies that used `m::e1`, `m::e2`, `m::e3` (which hide the pin's `INFINITE_PARAMETER`
+  ends) now build from scx's own constructors, so the marker values are tested as ordinary
+  numbers. The two `pin_unset` filters (`v3_predicates`, `v3_approx_eq`) are gone, so those
+  tests now run on the sentinel vectors too.
+- Laws found two documented behaviours the first draft missed: `Vec2 / d` leaves the vector
+  when `|d|` is under a component's `EFF_ZERO` share, and `Vec3 /= d` likewise.
+
+**Kept recorded, no truth stated.** Projections and angles of vectors (`angle_between`,
+`signed_unit_angle`, `rotate_*`, `project_*`, `perspective_*`, `unitized_derivative*`,
+`is_inside_sector`, `square_turn`); Taylor models, series, `interval_vector`, the interval
+operators, ulp forms (their truth is a containment proof over exact intervals, not written
+here); the tolerance-set tests through `TolR` (the pin's tolerance recipe); periodic
+extents, `clip_line`, `intersect_line`, line hits; pseudo-box measures, evaluate, pair,
+bounding, expand/union, projections (need an exact-geometry reference). Open: stated error
+bounds for those from scx-side proofs.
+
+**Tests changed on purpose.** `pin_defects::e3_pair` and `pb_point_queries` are now
+`RecBetter` (they read the pin's recorded `Out`, not a typed pin result); `t_pset` keeps its
+own `sparts` (it was imported from `t_pbox`). No test removed; none given a looser tolerance.
+`v3_predicates` and `v3_approx_eq` lost the pin-sentinel filter (more inputs).
+
+**Cost.** Test CPU for the five modules, one thread, debug build, user seconds, before
+(live pin) -> after: t_extent 0.46 -> 0.59, t_vector 0.31 -> 0.79, t_interval 2.48 -> 2.86,
+t_tol 0.04 -> 0.16, t_pbox 7.53 -> 7.19; total 10.82 -> 11.59. The laws cost a little more
+than the pin side did (correct-rounding references, `Debug` comparison); the saving is the
+build, not the run. Record bytes added: t_extent 24,456; t_vector 478,623; t_interval
+17,913; t_tol 7,440; t_pbox 640,377; 1,168,809 in all.
+
+Proposed 04 row: `| 12-02 | Ruled 12-02 (coordinator), for review | QK12a: t_extent, t_vector, t_interval, t_tol and t_pbox call no pin outside the recorder; 104 tests are truth (`holds!`), 115 recorded. Changed: pin_defects::e3_pair and pb_point_queries now read the recorded Out; t_pset's sparts moved local. Removed: none (the `pin_unset` filters only). Accepted. | For: solidcore leaves these modules' regular build. Against: records add 1.17 MB; the laws restate documented formulas, so are as strong as the docs. Open: truths for projections, angles, interval operators, pseudo-box measures. | 87 QK12a as built |`
+
+## QK15 as built (12-02)
+
+QK15 takes the pin out of t_surface, t_curve_surface and t_pcurve. Each test now holds scx to a
+truth on every input, by `holds!` or `run_law`. None needed a record (0 record bytes), and no
+tolerance moved.
+
+- **t_surface** (`truth`): the five tests (`surface_point`, `surface_normal`, `surface_jet`,
+  `surface_to_step`, `surface_from_step`) are judged against testkit's double-double analytic
+  partials. These pass by the chain rule through scx's parameter map (research 63 D13): equal
+  rational quadratic quarter arcs, with the cylinder's turn `2 pi r` long, the others' turn 1, and
+  the sphere's latitude two arcs from `-pi/2`. Second derivatives at a break are taken from the
+  spec's side, wrapping at a seam. The normal is the unit `S_u x S_v`, or the radial at a sphere's
+  pole. `to_step` is the arc angle, and `from_step` its closed-form inverse at the radians scx is
+  fed. The old pool and seeds are kept.
+- **t_curve_surface** (`truth`): testkit T2's exact roots, judged on all 716 inputs. Before, the
+  check (`pin_defects::curve_surface`) ran only where scx and the pin disagreed. Run on every
+  input, it failed 33 of them, all in the truth and not in scx. It decided "inside the extents" by
+  the pin's uv, which mapped a cylinder root at `u = 4 pi` onto `[0, 2 pi r]` and turned over a
+  narrowing cone's frame. The truth now decides by the root's point (heights along the axis, the
+  plane's square, a cone's near nappe), with the same margins: `1e-7` and `1e-9` for a crossing,
+  and the tolerance for a tangent.
+- **t_pcurve** (`truth`): the section's exact uv at each station (testkit's arc inverse), now on
+  all 240 inputs. It was `pin_defects::oblique_pcurve`'s check.
+
+Removed on purpose (each proved agreement with the pin, which the truths above now replace):
+- t_surface's pin comparisons of point, normal, jet, to_step and from_step;
+- the `surface_jet` pin-defect excuse, which covered 17 seam inputs (the truth now takes the
+  side);
+- t_curve_surface's and t_pcurve's pin modules `s`, with their `AGREE` tolerances.
+
+t_surface's `s` module (`build`, `side`, `mirror`, `rows`, `jet`) stays, because t_offset and
+`pin_defects::surface_jet` still use it. It is the only part of the three files that does not
+compile with scx-difftest's solidcore deps removed. Gate it behind the recorder once those users
+move off it.
+
+CPU time (user, one thread, the test binary):
+
+| Module | Before | After |
+|---|---|---|
+| t_surface | 0.04 s | 0.01 s |
+| t_curve_surface | 1.79 s | 0.52 s |
+| t_pcurve | 3.10 s | 0.01 s |

@@ -25,7 +25,6 @@ const HEIGHT: f64 = 6.0;
 pub struct Case {
     pub a: (Kind, [[f64; 3]; 3]),
     pub b: (Kind, [[f64; 3]; 3]),
-    #[expect(dead_code, reason = "read through `Debug`, in the report")]
     pub aim: &'static str,
 }
 

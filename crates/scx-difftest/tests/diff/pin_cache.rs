@@ -1,151 +1,272 @@
 // Written for solidcorex. Apache-2.0.
-//! The pin's recorded answers (87 QK5).
+//! The pin's recorded answers (87 QK5; 80 QK10).
 //!
-//! The pin is a fixed commit, so its answer to a case is a function of that commit and the
-//! case's inputs. `t_slice` and `t_offset_replay` spent about 90% of their time re-deriving
-//! those answers. Each now reads them from a checked-in file next to its count file, and the
-//! comparison against them is the one the live answers had.
+//! The pin is a fixed commit, so its answer to a case is a function of that commit, the
+//! case's inputs and the code that asks the pin and reads its answer back (the driver). The
+//! tests read those answers from checked-in files and never call the pin; the recorder
+//! package `scx-pin-record` is the one place that runs the pin and writes the files. This
+//! module is compiled into both: the recorder builds the test sources with
+//! `cfg(scx_pin_recorder)`, which turns on [`Pins::record`] and the tests' pin drivers.
 //!
-//! **File.** The first line is `# pin <commit>`; every other line is
+//! **File.** The first line is `# pin <commit> driver <hash>`; every other line is
 //! `<case name> <input hash> <answer tokens>`, sorted by name. Tokens are separated by one
 //! space; a float is its 16 hex digits of bits (exact), an integer is decimal, a string is
 //! percent-escaped (empty is a lone `%`). Line order and content are deterministic, so a
 //! re-record that changes nothing changes no byte.
 //!
-//! **When it fails.** A record whose commit differs from the pin this build links, a case
-//! the file lacks, or a case whose input hash differs (the recipe or its points changed) fails
-//! with a "re-record" message naming the command. `SCX_RECORD_PIN=1` runs the pin live on
-//! every case instead, rewrites the file, and the test judges the live answers as before.
-//! The hash covers the inputs the pin is given; a change to the code that drives the pin
-//! (what is asked of it and how it is read back) is not seen, so such a change re-records.
+//! **The driver hash** is FNV-1a over the driver sources a test names: the regions of each
+//! source between `// pin driver: begin` and `// pin driver: end` lines, or the whole file
+//! when it marks none. A change there (what the pin is asked, how its answer is read back
+//! and encoded) changes the header.
+//!
+//! **When a test fails.** A file whose header names another pin commit or driver hash, a
+//! case the file lacks, or a case whose input hash differs fails with the command that
+//! regenerates it ([`regen`]). The recorder adds only the missing or changed cases by
+//! default, and rewrites every row when the header changed or with `--all`.
 
 #![allow(clippy::panic, clippy::expect_used)]
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
-/// The pin commit this build links (`build.rs` checks the checkout is at it).
+/// The pin commit the records must come from (`build.rs` checks the checkout is at it).
 pub const PIN: &str = env!("SCX_PIN_COMMIT");
-/// Set to run the pin live and rewrite the record.
-pub const RECORD: &str = "SCX_RECORD_PIN";
+
+/// The directory of the test sources and record files, from either package.
+pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../scx-difftest/tests/diff/");
+
+const BEGIN: &str = "// pin driver: begin";
+const END: &str = "// pin driver: end";
 
 /// FNV-1a of `text`: the hash of a case's inputs.
 pub fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    feed(0xcbf2_9ce4_8422_2325, text)
 }
 
-enum Mode {
-    Replay(BTreeMap<String, String>),
-    Record(Mutex<BTreeMap<String, String>>),
+fn feed(h: u64, text: &str) -> u64 {
+    text.bytes()
+        .fold(h, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// One test's recorded answers.
-pub struct Pins {
-    test: &'static str,
-    path: &'static str,
-    mode: Mode,
-}
-
-fn parse(text: &str) -> Option<BTreeMap<String, String>> {
-    let mut lines = text.lines();
-    if lines.next()? != format!("# pin {PIN}") {
-        return None;
+/// The hash of the driver sources `files` (names under [`DIR`]): each file's name and its
+/// marked regions, or its whole text when it marks none.
+pub fn driver_hash(files: &[&str]) -> u64 {
+    let mut h = hash("pin driver");
+    for f in files {
+        let text = std::fs::read_to_string(format!("{DIR}{f}"))
+            .unwrap_or_else(|e| panic!("pin driver source {f}: {e}"));
+        h = feed(h, f);
+        if text.lines().any(|l| l.trim() == BEGIN) {
+            let mut inside = false;
+            for l in text.lines() {
+                match l.trim() {
+                    BEGIN => inside = true,
+                    END => inside = false,
+                    _ if inside => {
+                        h = feed(h, l);
+                        h = feed(h, "\n");
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            h = feed(h, &text);
+        }
     }
-    Some(
-        lines
-            .filter_map(|l| l.split_once(' '))
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect(),
-    )
+    h
+}
+
+/// The command that regenerates the record of recorder `name` (`--all` rewrites every row).
+pub fn regen(name: &str) -> String {
+    format!("cargo run -p scx-pin-record --example record -- {name}")
+}
+
+/// One record file.
+pub struct Pins {
+    /// The recorder's name for this file (what [`regen`] takes).
+    name: String,
+    path: String,
+    header: String,
+    /// The file's rows; when recording in full, none.
+    rows: BTreeMap<String, String>,
+    /// The answers recorded by this run (recorder only).
+    #[cfg(scx_pin_recorder)]
+    added: std::sync::Mutex<BTreeMap<String, String>>,
+}
+
+fn parse(text: &str) -> (Option<&str>, BTreeMap<String, String>) {
+    let mut lines = text.lines();
+    let head = lines.next();
+    let rows = lines
+        .filter_map(|l| l.split_once(' '))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    (head, rows)
 }
 
 impl Pins {
-    /// Opens `path` for `test`. Recording starts from the file's rows when `keep` (a partial
-    /// run adds to the record) and from nothing otherwise.
-    pub fn open(test: &'static str, path: &'static str, keep: bool) -> Self {
-        let file = std::fs::read_to_string(path).ok();
-        if std::env::var_os(RECORD).is_some() {
-            let rows = file.as_deref().and_then(parse).filter(|_| keep);
-            return Self {
-                test,
-                path,
-                mode: Mode::Record(Mutex::new(rows.unwrap_or_default())),
-            };
-        }
-        let rows = match file.as_deref() {
-            None => None,
-            Some(t) => parse(t),
-        };
-        let Some(rows) = rows else {
-            panic!(
-                "{test}: the pin record {path} is missing or was made against another pin than \
-                 {PIN}: re-record it with `{RECORD}=1 cargo nextest run -p scx-difftest --test diff {test}`"
-            );
-        };
-        Self {
-            test,
+    /// Opens the record `file` (a name under [`DIR`]) of recorder `name`, whose pin driver
+    /// lives in `drivers` (see [`driver_hash`]).
+    pub fn open(name: &str, file: &str, drivers: &[&str]) -> Self {
+        let path = format!("{DIR}{file}");
+        let header = format!("# pin {PIN} driver {:016x}", driver_hash(drivers));
+        let text = std::fs::read_to_string(&path).ok();
+        let (head, rows) = text.as_deref().map(parse).unwrap_or_default();
+        let head = head.unwrap_or("(none)").to_owned();
+        let pins = Self {
+            name: name.to_owned(),
             path,
-            mode: Mode::Replay(rows),
+            header,
+            rows,
+            #[cfg(scx_pin_recorder)]
+            added: std::sync::Mutex::new(BTreeMap::new()),
+        };
+        if head == pins.header {
+            #[cfg(scx_pin_recorder)]
+            if all() {
+                return Self {
+                    rows: BTreeMap::new(),
+                    ..pins
+                };
+            }
+            return pins;
+        }
+        #[cfg(scx_pin_recorder)]
+        {
+            Self {
+                rows: BTreeMap::new(),
+                ..pins
+            }
+        }
+        #[cfg(not(scx_pin_recorder))]
+        {
+            let why = if head.starts_with(&format!("# pin {PIN} ")) {
+                "the code that drives the pin changed since it was made"
+            } else {
+                "it is missing or was made against another pin"
+            };
+            panic!(
+                "the pin record {}: {why} (`{head}`, now `{}`): regenerate it with `{}`",
+                pins.path,
+                pins.header,
+                regen(&pins.name)
+            );
         }
     }
 
-    /// The pin's answer to case `name` whose inputs hash to `inputs`: the recorded one (decoded
-    /// by `dec`), or, when recording, `live()` (encoded by `enc` into the file).
+    /// Whether the record holds case `name` (with any inputs).
+    pub fn has(&self, name: &str) -> bool {
+        self.rows.contains_key(&esc(name))
+    }
+
+    /// The recorded answer to case `name` whose inputs hash to `inputs`, decoded by `dec`.
+    /// Fails, naming the command that regenerates it, when the record lacks the case or its
+    /// inputs changed.
     pub fn answer<T>(
+        &self,
+        name: &str,
+        inputs: u64,
+        dec: impl FnOnce(&mut Dec<'_>) -> Result<T, String>,
+    ) -> T {
+        let path = &self.path;
+        let redo = format!("regenerate it with `{}`", regen(&self.name));
+        let Some(row) = self.rows.get(&esc(name)) else {
+            panic!("case {name} is not in the pin record {path}: {redo}");
+        };
+        let (h, rest) = row.split_once(' ').unwrap_or((row, ""));
+        if h != format!("{inputs:016x}") {
+            panic!("case {name}: its inputs changed since the pin record {path} was made: {redo}");
+        }
+        let mut d = Dec(rest.split(' '));
+        match dec(&mut d) {
+            Ok(t) if d.0.next().is_none() => t,
+            Ok(_) => panic!("case {name}: the record {path} has trailing tokens: {redo}"),
+            Err(e) => panic!("case {name}: the record {path} is unreadable ({e}): {redo}"),
+        }
+    }
+}
+
+#[cfg(scx_pin_recorder)]
+static ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The recorder rewrites every row (`--all`).
+#[cfg(scx_pin_recorder)]
+pub fn set_all() {
+    ALL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(scx_pin_recorder)]
+fn all() -> bool {
+    ALL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(scx_pin_recorder)]
+impl Pins {
+    /// Records case `name` (inputs hashing to `inputs`): runs `live` and encodes its answer
+    /// with `enc`, unless the record already holds the case with these inputs.
+    pub fn record<T>(
         &self,
         name: &str,
         inputs: u64,
         live: impl FnOnce() -> T,
         enc: impl FnOnce(&T) -> String,
-        dec: impl FnOnce(&mut Dec<'_>) -> Result<T, String>,
-    ) -> T {
-        match &self.mode {
-            Mode::Record(rows) => {
-                let t = live();
-                let row = format!("{inputs:016x} {}", enc(&t));
-                rows.lock().expect("rows").insert(esc(name), row);
-                t
-            }
-            Mode::Replay(rows) => {
-                let (test, path) = (self.test, self.path);
-                let redo = format!(
-                    "re-record with `{RECORD}=1 cargo nextest run -p scx-difftest --test diff {test}`"
-                );
-                let Some(row) = rows.get(&esc(name)) else {
-                    panic!("{test}: case {name} is not in the pin record {path}: {redo}");
-                };
-                let (h, rest) = row.split_once(' ').unwrap_or((row, ""));
-                if h != format!("{inputs:016x}") {
-                    panic!(
-                        "{test}: case {name}: its inputs changed since the pin record {path} \
-                         was made: {redo}"
-                    );
-                }
-                let mut d = Dec(rest.split(' '));
-                match dec(&mut d) {
-                    Ok(t) if d.0.next().is_none() => t,
-                    Ok(_) => panic!("{test}: case {name}: the record has trailing tokens: {redo}"),
-                    Err(e) => panic!("{test}: case {name}: the record is unreadable ({e}): {redo}"),
-                }
-            }
+    ) {
+        let key = esc(name);
+        let h = format!("{inputs:016x}");
+        if self
+            .rows
+            .get(&key)
+            .is_some_and(|r| r.split(' ').next() == Some(h.as_str()))
+        {
+            return;
         }
+        let row = format!("{h} {}", enc(&live()));
+        self.added.lock().expect("rows").insert(key, row);
     }
 
-    /// Writes the record when recording; does nothing on replay.
-    pub fn finish(&self) {
-        if let Mode::Record(rows) = &self.mode {
-            let mut text = format!("# pin {PIN}\n");
-            for (k, v) in rows.lock().expect("rows").iter() {
-                text.push_str(k);
-                text.push(' ');
-                text.push_str(v);
-                text.push('\n');
-            }
-            std::fs::write(self.path, text).expect("write the pin record");
+    /// Writes the file: the rows kept, then the ones recorded. Unchanged rows keep their bytes.
+    pub fn finish(self) {
+        let added = self.added.into_inner().expect("rows");
+        let n = added.len();
+        let mut rows = self.rows;
+        rows.extend(added);
+        let mut out = format!("{}\n", self.header);
+        for (k, v) in &rows {
+            out.push_str(k);
+            out.push(' ');
+            out.push_str(v);
+            out.push('\n');
         }
+        if std::fs::read_to_string(&self.path).ok().as_deref() != Some(out.as_str()) {
+            std::fs::write(&self.path, out).expect("write the pin record");
+        }
+        println!(
+            "{}: {n} answers recorded, {} rows in {}",
+            self.name,
+            rows.len(),
+            self.path
+        );
     }
+}
+
+/// Runs `f` on every case on all cores (each worker first runs `init`), in case order.
+#[cfg(scx_pin_recorder)]
+pub fn par<C: Sync>(cases: &[C], init: impl Fn() + Sync, f: impl Fn(&C) + Sync) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..workers.min(cases.len()) {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(s, || {
+                    init();
+                    while let Some(c) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        f(c);
+                    }
+                })
+                .expect("spawn");
+        }
+    });
 }
 
 /// Percent-escapes everything but `[A-Za-z0-9_.:-]`; the empty string is `%`.
@@ -164,10 +285,12 @@ pub fn esc(s: &str) -> String {
     out
 }
 
+#[cfg(scx_pin_recorder)]
 /// The tokens of an answer, written.
 #[derive(Default)]
 pub struct Enc(pub String);
 
+#[cfg(scx_pin_recorder)]
 impl Enc {
     fn tok(&mut self, t: &str) {
         if !self.0.is_empty() {
