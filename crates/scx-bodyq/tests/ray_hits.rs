@@ -339,7 +339,13 @@ fn a_shallow_ray_through_a_large_cylinders_side_is_hit_at_its_first_crossing() {
                 let len = d.length();
                 let p = Point3::new(r * cos, r * sin, 2.0 * r);
                 let o = p - d * r;
-                let hits = go(&tube, [o.x, o.y, o.z], [d.x, d.y, d.z], EntityKind::Face, 0.0);
+                let hits = go(
+                    &tube,
+                    [o.x, o.y, o.z],
+                    [d.x, d.y, d.z],
+                    EntityKind::Face,
+                    0.0,
+                );
                 let ks: Vec<f64> = hits.iter().map(|h| h.depth / len - r).collect();
                 let (a, b) = (c * c + s * s, 2.0 * r * c);
                 let second = -b / a;
