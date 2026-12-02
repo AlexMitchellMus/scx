@@ -229,6 +229,9 @@ fn at_end(r: &Round, v: VertexId) -> (Vec3, [Vec3; 2], Option<(Vec3, f64)>) {
 struct Cut {
     at: Point3,
     normal: Vec3,
+    /// The end face the region runs on through, past the body ([`line_cap`]'s run-on): the
+    /// Boolean then trims the round at the creases beyond it.
+    past: Option<FaceId>,
 }
 
 /// What [`crease`] answers: the body, its changes, the made faces and fills (none).
@@ -262,6 +265,12 @@ pub(crate) fn crease(
         why,
     };
     let tol = cx.doc.resolution().approx().mm();
+    // a rail leaving past its planar end face: refused here, it runs out at the end face
+    // instead (row BL23), so the run-on ([`line_cap`]) is not taken
+    let beyond = matches!(
+        overflow,
+        Overflow::Leaves { chain, run, leave } if plan.beyond(chain, run, &leave)
+    );
     let mut rounds = Vec::new();
     let mut flats = Flats::default();
     for (chain, planned) in plan.chains().iter().enumerate() {
@@ -334,6 +343,8 @@ pub(crate) fn crease(
     }
     // each round's region, cut at both ends
     let mut regions = Vec::with_capacity(rounds.len());
+    // the end faces each region runs on through, by round
+    let mut cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]> = Vec::with_capacity(rounds.len());
     for r in &rounds {
         let mut cuts = [None; 2];
         // a whole circle's region is its section turned a whole turn: no ends to cut
@@ -342,7 +353,7 @@ pub(crate) fn crease(
             if whole {
                 break;
             }
-            let cut = loop {
+            let cut: Cut = loop {
                 // an end face written as a NURBS surface is read (`flat`) when a cut first
                 // asks for it, and the cut tried again
                 match end_cut(body, plan, &rounds, r, v, &flats, tol) {
@@ -359,6 +370,11 @@ pub(crate) fn crease(
                     Err(why) => return Err(refuse(why)),
                 }
             };
+            // a run-on past the end face: every edge at the vertex convex, so the body
+            // lies behind the end face there
+            if cut.past.is_some() && (beyond || !convex_edges_at(body, v, r, budget, cx)?) {
+                return Err(refuse(RollWhy::Cap { vertex: v }));
+            }
             if let Some(slot) = cuts.get_mut(k) {
                 *slot = Some(cut);
             }
@@ -372,10 +388,17 @@ pub(crate) fn crease(
             };
             region(r, [c0, c1], cx)
         };
-        let made = match made {
-            Ok(Ok(w)) => w,
-            Ok(Err(why)) => return Err(refuse(why)),
-            Err(cause) => {
+        // a run-on that does not make its region answers the refusal it had before
+        let ran_on = r
+            .ends
+            .into_iter()
+            .zip(cuts)
+            .find_map(|(v, c)| c.and_then(|c| c.past).map(|_| v));
+        let made = match (made, ran_on) {
+            (Ok(Ok(w)), _) => w,
+            (Ok(Err(_)) | Err(_), Some(v)) => return Err(refuse(RollWhy::Cap { vertex: v })),
+            (Ok(Err(why)), None) => return Err(refuse(why)),
+            (Err(cause), None) => {
                 return Err(InsertError::Crease {
                     chain: r.chain,
                     cause,
@@ -383,6 +406,11 @@ pub(crate) fn crease(
             }
         };
         regions.push(made);
+        let mut pasts = [None; 2];
+        for ((slot, v), c) in pasts.iter_mut().zip(r.ends).zip(cuts) {
+            *slot = c.and_then(|c| c.past).map(|g| (g, v));
+        }
+        cuts_of.push(pasts);
     }
     // the Booleans, in plan order, their changes composed into one edit of `body`
     // (step `i`'s region is the composed edit's operand `i + 1`)
@@ -409,14 +437,33 @@ pub(crate) fn crease(
     for (i, (r, (w, round))) in rounds.iter().zip(&regions).enumerate() {
         budget.charge(1)?;
         cx.stop.check()?;
-        let done = boolean(&at, w, BooleanOp::Subtract, cx).map_err(|e| InsertError::Crease {
-            chain: r.chain,
-            cause: CreaseError::Boolean(e),
-        })?;
+        let pasts = cuts_of.get(i).copied().unwrap_or([None; 2]);
+        let ran_on = pasts.iter().flatten().map(|(_, v)| *v).next();
+        let done = match boolean(&at, w, BooleanOp::Subtract, cx) {
+            Ok(done) => done,
+            // a run-on the Boolean does not finish answers the refusal it had before
+            Err(e) if e.kind() == ErrorKind::Unsupported && ran_on.is_some() => {
+                return Err(refuse(RollWhy::Cap {
+                    vertex: ran_on.unwrap_or(r.ends[0]),
+                }));
+            }
+            Err(e) => {
+                return Err(InsertError::Crease {
+                    chain: r.chain,
+                    cause: CreaseError::Boolean(e),
+                });
+            }
+        };
         if r.turned.is_some()
             && let Some(face) = strayed(body, plan, r, &done.changes)
         {
             return Err(refuse(RollWhy::Blocked { face }));
+        }
+        // a run-on that changed a face farther off answers the refusal it had before
+        if let Some(v) = ran_on
+            && ran_past(body, r, pasts.map(|p| p.map(|(g, _)| g)), &done.changes).is_some()
+        {
+            return Err(refuse(RollWhy::Cap { vertex: v }));
         }
         let k = u32::try_from(i + 1).unwrap_or(u32::MAX);
         let renumber = |o: Operand| {
@@ -844,7 +891,7 @@ fn end_cut(
             };
             let n: Vec3 = p.frame().z().into();
             match r.turned {
-                None => line_cap(plan, r, &es, body, v, at, n, tol),
+                None => line_cap(plan, r, &es, body, v, at, (*g, n), tol),
                 Some(t) => turned_cap(plan, r, &t, &es, body, v, at, n, tol),
             }
         }
@@ -857,10 +904,17 @@ fn end_cut(
 /// The end face is the cap where each rail ends on it or has left its face before `v`: a
 /// rail ends on it where it meets its plane on one of the face's own edges at `v` (the pin's
 /// "the rail reaches its face's end there"); a rail that left its face (a Leaves of the plan
-/// on this chain, before `v`) is past its face. A rail still on its face past the end face's
-/// plane makes the cap depend on more than the vertex (a round at a shallow crease stops on a
-/// plane square to the edge; a chamfer over a neighbouring chamfer runs on through the end
-/// face): refused by name.
+/// on this chain, before `v`) is past its face.
+///
+/// A rail still on its face past the end face's plane makes the cap depend on more than the
+/// vertex. For a chamfer (a chamfer over a neighbouring chamfer wider than it) the region
+/// runs on through the end face, as the pin's crease trim continues the sheet past its faces
+/// and trims it where it meets the body (`fillet_overflow`'s `TrimAtCreases`, row `PT7`):
+/// the region is cut square to the edge past the body's box, so the Boolean trims the flat
+/// sheet at the creases beyond the end face. Taken only where every edge at `v` is convex
+/// (the body lies behind the end face there, checked by [`crease`]); the faces the run-on
+/// changes are checked after the Boolean ([`ran_past`]). A circular round there (one at a
+/// shallow crease, which stops on a plane through the crease) stays refused by name.
 #[allow(clippy::too_many_arguments)]
 fn line_cap(
     plan: &Plan,
@@ -869,7 +923,7 @@ fn line_cap(
     body: &Brep,
     v: VertexId,
     at: Point3,
-    n: Vec3,
+    (g, n): (FaceId, Vec3),
     tol: f64,
 ) -> Check<Cut> {
     let (d, _, _) = at_end(r, v);
@@ -878,16 +932,38 @@ fn line_cap(
         return Err(RollWhy::Corner { vertex: v });
     }
     let dn = n.dot(r.dir);
+    let mut runs_on = false;
     for (k, foot) in r.feet.into_iter().enumerate() {
         let o = r.start + foot;
         let q = o + r.dir * (n.dot(at - o) / dn);
         if !on_end(body, r, es, q, tol) && !left(plan, r, k, o, at, d, tol) {
-            return Err(RollWhy::Cap { vertex: v });
+            runs_on = true;
         }
     }
+    if !runs_on {
+        return Ok(Cut {
+            at,
+            normal: if s > 0.0 { n } else { -n },
+            past: None,
+        });
+    }
+    // run on: square to the edge, past every point of the body
+    let cap = RollWhy::Cap { vertex: v };
+    if r.circle.is_some() {
+        return Err(cap);
+    }
+    let Some(b) = body.bounding_box() else {
+        return Err(cap);
+    };
+    let size = r.feet[0].length().max(r.feet[1].length());
+    let reach = (at - b.mid()).length() + (b.max() - b.min()).length() + 2.0 * size + 1.0;
+    if !reach.is_finite() {
+        return Err(cap);
+    }
     Ok(Cut {
-        at,
-        normal: if s > 0.0 { n } else { -n },
+        at: at - d * reach,
+        normal: d,
+        past: Some(g),
     })
 }
 
@@ -951,7 +1027,11 @@ fn turned_cap(
             return Err(RollWhy::Cap { vertex: v });
         }
     }
-    Ok(Cut { at, normal: n })
+    Ok(Cut {
+        at,
+        normal: n,
+        past: None,
+    })
 }
 
 /// A face of `body` a turned round's region cut (`changes`) that it has no business with:
@@ -989,6 +1069,77 @@ fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<Fac
         .chain(f.split.iter().map(|s| s.from))
         .chain(f.removed.iter().copied())
         .find(|id| body.face(*id).is_some() && !ok.contains(id))
+}
+
+/// A face of `body` a run-on region (one cut past an end face `pasts`, [`line_cap`]) changed
+/// that is none of: the edge's faces, a face at one of the edge's ends, the end face run
+/// through, or a face across one of its edges. The run-on carries the round on through the
+/// end face to the creases beyond it, the pin's crease trim; a face farther off is another
+/// feature the prism reached, which the trim does not take.
+fn ran_past(
+    body: &Brep,
+    r: &Round,
+    pasts: [Option<FaceId>; 2],
+    changes: &Changes,
+) -> Option<FaceId> {
+    if pasts.iter().all(Option::is_none) {
+        return None;
+    }
+    let faces_of = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let mut ok: Vec<FaceId> = r.faces.to_vec();
+    for v in r.ends {
+        if let Some(x) = body.vertex(v) {
+            for e in x.edges() {
+                ok.extend(faces_of(e.id()));
+            }
+        }
+    }
+    for g in pasts.into_iter().flatten() {
+        ok.push(g);
+        if let Some(face) = body.face(g) {
+            for u in face.uses() {
+                ok.extend(faces_of(u.record().edge));
+            }
+        }
+    }
+    let f = &changes.faces;
+    f.replaced
+        .iter()
+        .map(|(id, _)| *id)
+        .chain(f.split.iter().map(|s| s.from))
+        .chain(f.removed.iter().copied())
+        .find(|id| body.face(*id).is_some() && !ok.contains(id))
+}
+
+/// Whether every edge at `v` other than `rounded` is convex.
+fn convex_edges_at(
+    body: &Brep,
+    v: VertexId,
+    r: &Round,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let size = r.feet[0].length().max(r.feet[1].length());
+    let Some(x) = body.vertex(v) else {
+        return Ok(false);
+    };
+    let mut es: Vec<EdgeId> = x.edges().map(scx_brep::Edge::id).collect();
+    es.sort_unstable();
+    es.dedup();
+    for e in es.into_iter().filter(|e| *e != r.edge) {
+        budget.charge(1)?;
+        match crate::plan::convex(body, e, size, budget, cx.stop) {
+            Ok(true) => {}
+            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            // a concave edge, or one not read as sharp (smooth, or no bend)
+            Ok(false) | Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the plan has `r`'s chain off its `k`th face.
@@ -1085,7 +1236,11 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
     if !(feet && circles) {
         return Err(RollWhy::NotMirror { vertex: v });
     }
-    Ok(Cut { at, normal: m })
+    Ok(Cut {
+        at,
+        normal: m,
+        past: None,
+    })
 }
 
 /// `r`'s region between `cuts` and the face of it on the round, or the check that refuses.
