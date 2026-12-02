@@ -392,7 +392,12 @@ pub(super) fn build(
         faces: SweepFaces {
             start: Some(start),
             end: Some(end_cap),
-            walls: vec![faces],
+            walls: vec![
+                faces
+                    .into_iter()
+                    .map(|l: Vec<FaceId>| l.into_iter().map(crate::Wall::Face).collect())
+                    .collect(),
+            ],
         },
     })
 }
