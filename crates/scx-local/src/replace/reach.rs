@@ -34,6 +34,8 @@
 //! ([`extend_by_margin`]) covering rows that narrow.
 
 use scx_brep::{EdgeShape, FaceId};
+use scx_num::domain::ParamDomain;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{MARGIN_ANGLE, MARGIN_STATIONS, Surface};
@@ -44,10 +46,13 @@ use crate::error::LocalError;
 /// Newton steps a meeting is given before it is taken as not found.
 const STEPS: usize = 16;
 
+/// The local foot's Gauss-Newton steps before it falls back to a certified inversion.
+const FOOT_STEPS: usize = 8;
+
 /// One surface a meeting lies on: the surface and the uv of its last foot.
 struct On<'s> {
     surface: &'s Surface,
-    near: Option<scx_num::vector2d::Point2>,
+    near: Option<Point2>,
 }
 
 /// What the margin found: the farthest meeting and the farthest move.
@@ -72,23 +77,77 @@ fn three_planes(n: [Vec3; 3], r: [f64; 3]) -> Option<Vec3> {
     let det = n[0].dot(bc);
     // each normal is a unit vector: the triple product is at most the sine of the angle
     // between any two of them (two faces and the section square to their edge: exactly it)
-    if !(det.abs() > scx_num::fmath::sin(MARGIN_ANGLE)) {
+    // NaN fails too
+    if det.abs().partial_cmp(&scx_num::fmath::sin(MARGIN_ANGLE))
+        != Some(core::cmp::Ordering::Greater)
+    {
         return None;
     }
     Some((bc * r[0] + ca * r[1] + ab * r[2]) * (1.0 / det))
 }
 
+/// `x` held inside `d` where `d` has ends.
+fn held(d: ParamDomain, x: f64) -> f64 {
+    match d {
+        ParamDomain::Bounded(e) => e.clamp_value(x),
+        ParamDomain::AtLeast { from, .. } => x.max(from),
+        ParamDomain::AtMost { to, .. } => x.min(to),
+        _ => x,
+    }
+}
+
+/// The foot of `x` on `s` by Gauss-Newton from `uv` on the first jet, the parameter
+/// [`held`] in the domain; `None` where the steps do not settle within a tenth of `tol`
+/// in [`FOOT_STEPS`] or the tangents are degenerate.
+fn local_foot(s: &Surface, mut uv: Point2, x: Point3, tol: f64) -> Option<Point2> {
+    let d = s.domain();
+    for _ in 0..FOOT_STEPS {
+        let j = s.jet::<1>(uv, SIDES);
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let r = x.to_vec() - j.point();
+        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = a * c - b * b;
+        if det.partial_cmp(&(f64::EPSILON * a * c)) != Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+        let (gu, gv) = (su.dot(r), sv.dot(r));
+        let du = (c * gu - b * gv) / det;
+        let dv = (a * gv - b * gu) / det;
+        let next = Point2::new(held(d.u, uv.x + du), held(d.v, uv.y + dv));
+        let moved = su * (next.x - uv.x) + sv * (next.y - uv.y);
+        uv = next;
+        if !moved.length().is_finite() {
+            return None;
+        }
+        if moved.length() <= 0.1 * tol {
+            return Some(uv);
+        }
+    }
+    None
+}
+
 impl Work<'_, '_> {
-    /// The foot of `x` on `on` and its unit normal there.
+    /// The foot of `x` on `on` and its unit normal there: Gauss-Newton on the surface's
+    /// first jet from the last foot, the parameter held inside a bounded domain (so past
+    /// the patch the foot stays on its edge and the tangent plane there continues it to
+    /// first order); one certified inversion starts it, and again where the local steps
+    /// do not settle in [`FOOT_STEPS`].
     fn foot_normal(
         &mut self,
         on: &mut On<'_>,
         x: Point3,
     ) -> Result<Option<(Point3, Vec3)>, LocalError> {
-        let inv = on
-            .surface
-            .invert(x, on.near, None, self.budget, self.stop)?;
-        let uv = inv.foot().at;
+        let uv = if let Some(uv) = on
+            .near
+            .and_then(|uv| local_foot(on.surface, uv, x, self.tol))
+        {
+            uv
+        } else {
+            let inv = on
+                .surface
+                .invert(x, on.near, None, self.budget, self.stop)?;
+            inv.foot().at
+        };
         on.near = Some(uv);
         let Some(n) = on.surface.normal(uv, SIDES) else {
             return Ok(None);
@@ -109,16 +168,13 @@ impl Work<'_, '_> {
         for _ in 0..STEPS {
             let mut n = [Vec3::ZERO; 3];
             let mut r = [0.0; 3];
-            for (i, s) in on
-                .iter_mut()
-                .enumerate()
-                .take(if across.is_some() { 2 } else { 3 })
-            {
+            let count = if across.is_some() { 2 } else { 3 };
+            for ((s, ni), ri) in on.iter_mut().zip(&mut n).zip(&mut r).take(count) {
                 let Some((q, m)) = self.foot_normal(s, x)? else {
                     return Ok(None);
                 };
-                n[i] = m;
-                r[i] = m.dot(q.to_vec());
+                *ni = m;
+                *ri = m.dot(q.to_vec());
             }
             if let Some(t) = across {
                 n[2] = t;
