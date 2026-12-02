@@ -1218,9 +1218,13 @@ fn mixed_ends(
     Some(ApexEnds { points, chains })
 }
 
-/// The mitre's ends at chamfers `strips` at vertex `v` (at `at`) of the edges `edges`: one
-/// convexity's ([`apex_ends`]) where the edges span a convex cone, else three of both
-/// convexities' ([`mixed_ends`]) where exactly one support's angle at `v` is reflex.
+/// The mitre's ends at chamfers `strips` at vertex `v` (at `at`) of the edges `edges`: three
+/// of both convexities' ([`mixed_ends`]) where three plane supports meet and exactly one's
+/// angle at `v` is reflex, else one convexity's ([`apex_ends`]) where the edges span a
+/// convex cone. Three edges span a cone whatever their faces, so the reflex face decides:
+/// at a vertex of three edges all of one convexity no face's angle is reflex (the solid
+/// near it, or its complement, is three half-spaces' meet), and one with a reflex face and
+/// curved or more supports is not solved here.
 fn mitre_ends(
     body: &Brep,
     v: VertexId,
@@ -1230,31 +1234,27 @@ fn mitre_ends(
     gate: f64,
     reach: f64,
 ) -> Option<ApexEnds> {
-    if let Some(cone) = cone_of(body, v, edges) {
-        return apex_ends(at, strips, &cone, reach);
-    }
-    if strips.len() != 3 {
-        return None;
-    }
-    let mut supports: Vec<(FaceId, Vec3)> = Vec::with_capacity(3);
+    let mut supports: Vec<(FaceId, Vec3)> = Vec::with_capacity(strips.len());
     let mut reflex = Vec::with_capacity(1);
     for s in strips {
         for (f, _) in s.rails {
             if supports.iter().any(|(g, _)| *g == f) {
                 continue;
             }
-            let Surface::Plane(p) = body.face(f)?.surface() else {
-                return None;
+            let normal = match body.face(f)?.surface() {
+                Surface::Plane(p) => Vec3::from(p.normal(Point2::new(0.0, 0.0))),
+                _ => Vec3::new(0.0, 0.0, 0.0),
             };
-            supports.push((f, Vec3::from(p.normal(Point2::new(0.0, 0.0)))));
-            if reflex_at(body, f, v)? {
+            supports.push((f, normal));
+            if reflex_at(body, f, v) == Some(true) {
                 reflex.push(f);
             }
         }
     }
-    match (supports.len(), reflex.as_slice()) {
-        (3, &[r]) => mixed_ends(at, strips, &supports, r, gate, reach),
-        _ => None,
+    match (strips.len(), supports.len(), reflex.as_slice()) {
+        (3, 3, &[r]) => mixed_ends(at, strips, &supports, r, gate, reach),
+        (3, _, [_, ..]) => None,
+        _ => apex_ends(at, strips, &cone_of(body, v, edges)?, reach),
     }
 }
 

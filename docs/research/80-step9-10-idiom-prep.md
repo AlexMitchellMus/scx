@@ -1107,7 +1107,7 @@ gap heal.
 | BL27 | blend | `move_faces` (translate, rotate) with reblend (§6h; ruling F) | BL19, BL8c, BL17; 78's local move | blend → local | Opus |
 | BL28 | blend | A section that cuts a non-support face's interior while both rails stay on their supports (BL7a open question 1): test each blend face against the faces that are not its supports by a certified separation before the draft, and refuse by name or trim (from the 11-30 gist review); built 12-01 after the draft in BL40's room check as a debug-build invariant, no case reaching it (80 BL28 as built) | BL16, BL7a | — | Opus |
 | BL29 | blend | Chamfers of every edge of a convex polyhedron (the octahedron brep-bench cases): each vertex a plane-only corner solved in closed form, built with no setback search (from the 11-30 gist review) | BL15, BL22 | — | Sonnet |
-| BL22b | blend | Chamfer corners BL22 refuses by name: the both-convexity triple as one combined planar pass (exact plane arrangement, ruled 11-30), then the generalised chamfer (#2345, #2348), law and curved chamfers, crowded vertices and skew facets once the setback fill takes chord sections (BL14g) | BL22, BL14g | — | Opus |
+| BL22b | blend | Chamfer corners BL22 refuses by name: the both-convexity triple as one combined planar pass (exact plane arrangement, ruled 11-30), then the generalised chamfer (#2345, #2348), law and curved chamfers, crowded vertices and skew facets once the setback fill takes chord sections (BL14g); the triple's mitre built 12-02 as the pin's #23136 mitre (80 BL22b as built), its facet and four or more still refused | BL22, BL14g | — | Opus |
 | BL30 | blend | A distance-and-angle chamfer whose second face is curved (ball, sector, hemisphere, frustum) ends on that surface, not its tangent plane: 13 brep-bench chamfer cases are wrong in both scx and the pin (74 §79); the chamfer line's end is the curve where the cutting plane or cone meets the second surface | BL15, CO10 | — | Opus |
 | BL31 | blend | Rim blends on circular and elliptic edges refused at `plan_trace` (all 14 such brep-bench fillet cases, 74 §79): find why the plan refuses, then build them (closed-form torus rims first) | CO10 | — | Opus |
 | BL31b | blend | rims with no station at the edge middle (9 bbench cases): sphere-class rims (major radius 0: dome, pocket floors) in closed form, apex chamfers, distance-angle chamfers on cones and spheres (80 BL31 as built) | BL31 | — | Opus |
@@ -5380,6 +5380,7 @@ BL22 builds the chamfer corners the closed forms reach: the mitre (apex) of thre
    - For: in the two-pass Mixed path the concave chamfer is built first. The convex chamfers then run out on the concave chamfer's face (`End RunsOut`, the BL10 code), and their strips do not form one closed chain. The convex chamfer planes bound only local half-spaces there, so the polytope closed form is ill-defined. Probed on the L block's inside top corner.
    - Against: the plan's truth line asks for it built. The F14 plan row itself says "three of both convexities refused", so the two lines disagree.
    - Adversarial check: is it simply unsolved here? Yes. It needs either a combined pass, with the convex strips clipped by the concave chamfer's plane, or a fill. Recorded as BL22b, needing a coordinator ruling.
+   - Superseded 12-02 for the mitre: the pin's #23136 mitre is built in one pass (80 "BL22b as built (12-02)"); the facet stays refused, as the pin refuses it.
 4. *A free vertex (on no support) for the mitre's inner points*, rather than a vertex placed on a support.
    - For: the apex lies on chamfer faces only, and placing it on a support would be false.
    - Adversarial check: the check passes (`Class::Solid`, the contract with contacts refused) on every built case.
@@ -16944,3 +16945,31 @@ Of the +10.21e9 on all, building #16 accounts for +9.96e9. The remaining +0.25e9
 **Tests.** None changed or removed.
 
 **Open.** Certify the continuation when `RibTrace` is certified. It is the same march, so it leaves the ledger with the rib.
+
+## BL22b as built (12-02)
+
+**Built: three chamfers of both convexities mitred at a vertex** (solidcore #23152, the pin's #23136 mitre, traced in "PM1-3cbd as built"). One pass, in the BL22 apex builder; no face is added, and no new Owed tag (the corner is planes in closed form, Certified as BL22's).
+
+- **Route** (`corner::classify`). A `Meet { bend: None }` corner of exactly three chords or chamfers and no other edge, under `ChamferCorner::Mitre`, goes to `chord_corner` (`Apex`) instead of `Unsupported { Mixed, "BL22b" }`. The facet there stays refused (the pin refuses it); four or more, or an unblended edge besides, stay refused under BL22b (the pin declines four or more).
+- **Rails into a reflex face** (`into_face`, `reflex_at`). A face's angle at the vertex is reflex where its loop turns right there about the plane's front normal. The rail direction into such a face is away from its other edge, not toward it (the pin's `chamfer_planes_at`). `rails_at` and `apex_route` take it; at a one-convexity vertex of three edges no face is reflex, so nothing else moves.
+- **The mitre** (`mixed_ends`, chosen by `mitre_ends`). The three planes meet at `M`. Each support's crossing `X` is the rail of one of its chamfers where the other's plane cuts it; each chamfer's chain is `[X, M, X]`, so the builder's trims, ribs and `FaceEnd::Mitred` ends are BL22's. It exists (the pin's `MitreForms` of both convexities, each strict) where `M` lies between the odd chamfer's rails, on the pair's side of the reflex face, and each `X` on the vertex's side of the third chamfer's plane (the opposite sign to `apex_ends`). `mitre_ends` decides by the reflex face, not the cone: three edges always span a cone, so `cone_of` alone accepted the mixed vertex.
+- **Too wide.** Where `M` leaves the odd chamfer's rails the route fails, and BL43's `too_large` names the chamfer and its fit, as the pin's `too_wide_of` does.
+
+**Truths.** The pin's L block (`40 x 30 x 20` less `x > 20, y > 15`, corner `(20, 15, 20)`): (2, 2, 2) builds 11 faces, volume 17962.6667 (`18000 - 15 s^2/2 - 11 s^3/12`), (3, 1, 2) 11 faces, 18041, both to 1e-10, Solid, bit-equal run to run; (0.5, 1, 2) is `TooLarge` on the 2 with a fit just under 1.5 (`a + c`); a facet is `Corner { Meet { bend: None } }`. The ell of `chamfer_apex.rs` (size 1): `750 - 11/12`, with a vertex at `M = (5.5, 5.5, 8.5)`.
+
+**Counts.** No row moves in `t_fillets` (every call's outcome and verdict as `fillets_count.txt`) or `t_blend_replay` (as `blend_replay_count.txt`): no corpus call is a mixed chamfer triple.
+
+**Work.** `instructions:u`, 20 calls each on the L block (an L block's build, 33.2e6, taken off), main's `corner.rs` before and this branch after:
+
+| case | before (per call) | after (per call) |
+|---|---|---|
+| 2, 2, 2 | 170.30e6 (refused) | 171.48e6 (built) |
+| 3, 1, 2 | 166.21e6 (refused) | 167.40e6 (built) |
+| 0.5, 1, 2 | 167.87e6 (refused `Corner`) | 171.09e6 (refused `TooLarge`, +1.9%) |
+| facet | 170.30e6 | 170.30e6 |
+
+The 0.5, 1, 2 refusal costs 3.2e6 more: `too_large`'s bisection, which main skipped by refusing the corner before any geometry; it now names the fit. One-convexity corners pay `reflex_at` per support: `chamfer_apex`'s mitres +1.8e-4 at most, `chamfer_corner`'s facets +7e-5, refusals unchanged.
+
+**Tests.** `pin_move_pm1_3cbd.rs`: `a_concave_and_two_convex_chamfers_at_a_corner_are_refused_for_bl22b` (the three asks refused at the corner) is replaced on purpose by `a_concave_and_two_convex_chamfers_mitre_at_the_point_their_planes_meet` (the truths above, the fit, the refused facet). `chamfer_apex.rs`: the mixed ell leaves `chamfer_corners_off_the_closed_forms_stay_refused_by_name` (which keeps the crowded octahedron vertex) for the new `three_chamfers_of_both_convexities_mitre_at_an_inside_top_corner`.
+
+**Open.** `setbacks()`'s `into` and `facet_crossings` still take the direction toward the other edge; they serve no reflex face today. BL22b's rest stays: the generalised chamfer, law and curved chamfers, crowded vertices, skew facets.
