@@ -1379,7 +1379,7 @@ were the tests' run-time reads of the pin's input files.
   `Cargo.toml` and `examples/step7_work.rs`. Unchanged.
 - No other `include_str!`/`include_bytes!` reaches the pin.
 
-**What was copied** (25,860,074 bytes, 1,237 files; the whole 38 MB `kernel_cases` is not).
+**What was copied** (first at the pin 03e16c9ee7: 25,860,074 bytes, 1,237 files; re-synced 12-02 at the moved pin 0cd414fdb7: 25,987,941 bytes, 1,253 files, with `sync-pin-cases --pin <dir>`; the whole 38 MB `kernel_cases` is not copied).
 Only what a test reads: the case files holding a `boolean` or `union_all` call (read by
 `t_booleans`, which walks all 19 areas) or, directly in `fillets/`, a blend call (`t_fillets`),
 and the `.bodies.json.gz` each names; no renders, manifest or READMEs. Per area, bytes: threads

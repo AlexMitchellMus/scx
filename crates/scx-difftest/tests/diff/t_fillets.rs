@@ -83,7 +83,18 @@ const BUDGET: u64 = 1_000_000_000;
 /// lands them as `failed` with this reason instead of running them (research 80, BL18
 /// as built, bugs 5 and 6). Each is a defect to fix, then to take off this list; BL18b
 /// took off the two it found (both now end as `trace_stalled`).
-const HANGS: [(&str, &str); 0] = [];
+/// The two below came in with the pin move to 0cd414fdb7 (QK17): a round or chamfer wider than
+/// a round the edge ends on; scx spends over ten minutes on each without ending.
+const HANGS: [(&str, &str); 2] = [
+    (
+        "report-chamfer-wider-than-a-round-the-edge-ends-on#5",
+        "spins past the budget: a chamfer wider than the round its edge ends on",
+    ),
+    (
+        "report-round-wider-than-a-round-the-edge-ends-on#5",
+        "spins past the budget: a round wider than the round its edge ends on",
+    ),
+];
 /// Built calls that break the contract or miss their truth today, each a named defect
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
