@@ -651,16 +651,19 @@ pub fn curve_segs(curve: &Curve, [t0, t1]: [f64; 2]) -> Result<Vec<PathSeg>, Pat
             let bad = PathCause::Curve("a B-spline that does not evaluate");
             cuts.windows(2)
                 .map(|w| {
+                    let &[w0, w1] = w else {
+                        return Err(bad.clone());
+                    };
                     // The span over [w0, w1]: the piece of the curve between the two cuts, which
                     // has no interior knot, so its control points are the Bezier's.
                     let dom = n.domain();
-                    let right = if w[0] > dom.min() {
-                        n.split(w[0]).map_err(|_| bad.clone())?.1
+                    let right = if w0 > dom.min() {
+                        n.split(w0).map_err(|_| bad.clone())?.1
                     } else {
                         (**n).clone()
                     };
-                    let piece = if w[1] < dom.max() {
-                        right.split(w[1]).map_err(|_| bad.clone())?.0
+                    let piece = if w1 < dom.max() {
+                        right.split(w1).map_err(|_| bad.clone())?.0
                     } else {
                         right
                     };

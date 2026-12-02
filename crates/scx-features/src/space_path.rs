@@ -26,7 +26,7 @@ use core::f64::consts::TAU;
 
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::Segment;
 
 /// The highest degree of a [`SpaceBezier`] (the record's).
@@ -51,15 +51,29 @@ const GAUSS_8: [(f64, f64); 8] = [
 /// A homogeneous point `(x w, y w, z w, w)`.
 type H = [f64; 4];
 
+fn h_zip(a: H, b: H, f: impl Fn(f64, f64) -> f64) -> H {
+    let mut out = [0.0; 4];
+    for ((o, x), y) in out.iter_mut().zip(a).zip(b) {
+        *o = f(x, y);
+    }
+    out
+}
+
 fn h_lerp(a: H, b: H, t: f64) -> H {
-    [0, 1, 2, 3].map(|i| a[i] * (1.0 - t) + b[i] * t)
+    h_zip(a, b, |x, y| x * (1.0 - t) + y * t)
 }
 
 /// The point at `x` of the Bezier over homogeneous `c` (de Casteljau).
 fn h_point(c: &[H], x: f64) -> H {
     let mut work: Vec<H> = c.to_vec();
     while work.len() > 1 {
-        work = work.windows(2).map(|w| h_lerp(w[0], w[1], x)).collect();
+        work = work
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some(h_lerp(*a, *b, x)),
+                _ => None,
+            })
+            .collect();
     }
     work.first().copied().unwrap_or([0.0; 4])
 }
@@ -85,7 +99,7 @@ impl SpaceBezier {
         if !(1..=MAX_BEZIER_DEGREE as u8).contains(&n)
             || ctrl
                 .iter()
-                .any(|q| !q.iter().all(|x| x.is_finite()) || !(q[3] > 0.0))
+                .any(|q| !q.iter().all(|x| x.is_finite()) || !q.get(3).is_some_and(|w| *w > 0.0))
         {
             return None;
         }
@@ -148,7 +162,10 @@ impl SpaceBezier {
         let n = self.degree() as f64;
         let hodograph: Vec<H> = c
             .windows(2)
-            .map(|w| [0, 1, 2, 3].map(|i| (w[1][i] - w[0][i]) * n))
+            .filter_map(|w| match w {
+                [a, b] => Some(h_zip(*b, *a, |y, x| (y - x) * n)),
+                _ => None,
+            })
             .collect();
         let (h, d) = (h_point(c, x), h_point(&hodograph, x));
         (h[3].abs() > f64::MIN_POSITIVE)
@@ -250,7 +267,12 @@ impl SpaceBezier {
             .max(1e-12);
         let bend = c
             .windows(3)
-            .map(|w| xyz([0, 1, 2, 3].map(|i| w[0][i] - 2.0 * w[1][i] + w[2][i])).length())
+            .filter_map(|w| match w {
+                [a, b, c] => {
+                    Some(xyz(h_zip(h_zip(*a, *c, |x, z| x + z), *b, |s, y| s - 2.0 * y)).length())
+                }
+                _ => None,
+            })
             .fold(0.0, f64::max)
             * n
             * (n - 1.0).max(1.0)
@@ -263,6 +285,7 @@ impl SpaceBezier {
 }
 
 /// A 3D path segment: a line, an arc about an axis, or a free-form span.
+#[allow(clippy::large_enum_variant)] // a plain `Copy` value, as the pin's; boxing would cost a copy a span
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathSeg {
     /// A straight line.
@@ -449,7 +472,7 @@ impl PathSeg {
                 axis,
                 angle,
             } => {
-                let Some(k) = axis.normalized().map(|k| k.as_vec()) else {
+                let Some(k) = axis.normalized().map(UnitVec3::as_vec) else {
                     return vec![self.end()];
                 };
                 let r = a.distance(centre).max(1e-12);

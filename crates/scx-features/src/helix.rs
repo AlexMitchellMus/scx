@@ -96,9 +96,10 @@ impl Caused for HelixCause {
             | Self::Law
             | Self::Area
             | Self::AxisOutOfPlane
-            | Self::Apex => ErrorKind::Refused,
+            | Self::Apex
+            | Self::MeshRange
+            | Self::Rails => ErrorKind::Refused,
             Self::Segment => ErrorKind::Unsupported,
-            Self::MeshRange | Self::Rails => ErrorKind::Refused,
             Self::Mesh(_) => ErrorKind::Defect,
             Self::Make(e) => e.kind(),
         }
@@ -439,8 +440,9 @@ fn rail_curve(points: &[Point3]) -> Option<scx_nurbs::NurbsCurve<3>> {
     }
     let mut t = vec![0.0];
     for w in points.windows(2) {
-        let d = w[0].distance(w[1]);
-        if !(d > 0.0) {
+        let [a, b] = w else { return None };
+        let d = a.distance(*b);
+        if d.is_nan() || d <= 0.0 {
             return None;
         }
         t.push(t.last().copied().unwrap_or(0.0) + d);

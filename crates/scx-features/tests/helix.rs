@@ -737,7 +737,7 @@ fn an_ellipse_edge_is_rational_quadratic_spans() {
             _ => panic!("a span"),
         };
         near(
-            (q.x / 3.0).powi(2) + (q.y / 2.0).powi(2),
+            (q.x / 3.0) * (q.x / 3.0) + (q.y / 2.0) * (q.y / 2.0),
             1.0,
             1e-12,
             "on the ellipse",

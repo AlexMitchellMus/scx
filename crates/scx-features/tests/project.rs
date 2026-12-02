@@ -155,7 +155,7 @@ fn a_circle_projected_along_the_normal_is_itself() {
     )
     .unwrap();
     // The chord x = 10 cuts the circle at an angle t with cos t = 1/3: the arc inside is 2 pi - 2 acos(1/3)... of radius 3.
-    let want = 3.0 * (core::f64::consts::TAU - 2.0 * (1.0f64 / 3.0).acos());
+    let want = 3.0 * (core::f64::consts::TAU - 2.0 * scx_num::fmath::acos(1.0 / 3.0));
     let total: f64 = r.pieces.iter().map(length).sum();
     assert!((total - want).abs() < 1e-8, "{total} vs {want}");
 }
