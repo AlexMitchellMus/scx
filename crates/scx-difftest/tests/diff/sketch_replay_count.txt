@@ -61,14 +61,14 @@ construct_rounds_tests.rs::contradictory_levels_still_read_each_line_on_its_own#
 construct_rounds_tests.rs::decomposition_grows_clusters_through_lines_and_tangency#tangent=false match-truth dof 0
 construct_rounds_tests.rs::decomposition_grows_clusters_through_lines_and_tangency#tangent=true match-truth dof 0
 construct_rounds_tests.rs::every_point_of_every_family_is_constructed skipped-D pin internals (seed_of) or seed statistics
-construct_rounds_tests.rs::hostile_lines_and_rounds_neither_panic_nor_change_the_report unsupported constraint kind missing: Parallel, Perpendicular, Tangent, Equal, Concentric, Radius, Diameter, Angle, LineAngle, PointLineDistance, SlotOverallLength
+construct_rounds_tests.rs::hostile_lines_and_rounds_neither_panic_nor_change_the_report skipped-D pin internals (seed on hostile inputs); scx-sketch has every kind it uses since PT26c (LineAngle, SlotOverallLength as SlotLength)
 construct_rounds_tests.rs::long_growth_chains_are_not_starved match-truth dof 0
 construct_rounds_tests.rs::rounds_and_tangents_keep_their_sides_on_dimension_edits unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 construct_rounds_tests.rs::rounds_and_tangents_without_the_seed unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 construct_rounds_tests.rs::seed_differential_on_every_family unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 construct_rounds_tests.rs::seed_on_lines_and_rounds_is_independent_of_constraint_order skipped-D pin internals (seed_of) or seed statistics
 construct_rounds_tests.rs::solved_members_stay_put unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
-construct_rounds_tests.rs::the_touch_point_comes_from_the_point_on_curve_index unsupported constraint kind missing: Tangent, Radius, LineAngle ; curve kind: Circle
+construct_rounds_tests.rs::the_touch_point_comes_from_the_point_on_curve_index skipped-D pin internals (seed and its point-on-curve index); scx-sketch has LineAngle since PT26c
 construct_tests.rs::a_drag_builds_no_graph_for_a_floating_part_it_does_not_reach skipped-D pin internals (crate::) or seed statistics
 construct_tests.rs::a_failed_pinned_solve_is_retried_once refused-by-name named [49, 50]
 construct_tests.rs::a_floated_pose_anchors_nothing skipped-D pin internals (seed_of) or seed statistics
@@ -301,7 +301,7 @@ tests.rs::merging_adjacent_regions unsupported feature missing: merge_regions an
 tests.rs::midpoint_symmetry_point_on_curve_arc match-truth dof 14
 tests.rs::mirror_axis_does_not_drift_when_dimensioning_mirrored_geometry match-pin dof 5
 tests.rs::near_overlaps_that_are_not_one_path_keep_their_regions unsupported curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve)
-tests.rs::pattern_checks_do_not_search_ids_per_reference unsupported constraint kind missing: PatternRadius ; curve kind: Circle
+tests.rs::pattern_checks_do_not_search_ids_per_reference skipped-D the application's sketch pattern record and its id checks, outside scx-sketch; PatternRadius is EqualRadius
 tests.rs::pattern_upkeep_does_not_search_ids_per_copy skipped-D pin internals (ID_SEARCHES counter) or seed statistics
 tests.rs::profile_with_arcs_and_construction_ignored unsupported profile detection: not yet replayed through find_profiles (SK11)
 tests.rs::profiles_crossing_next_to_a_corner_keeps_the_corner match-truth 1 profiles, areas [1.000000]
@@ -418,4 +418,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch
-# totals 420, differs 1, match-pin 73, match-truth 125, refused-by-name 12, skipped-D 69, unsupported 140
+# totals 420, differs 1, match-pin 73, match-truth 125, refused-by-name 12, skipped-D 72, unsupported 137
