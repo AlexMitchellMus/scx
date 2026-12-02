@@ -3604,6 +3604,199 @@ Probes in `runout::crossing`:
 ### Checks
 
 No code change. The probes and the trial were reverted, and no count file changed.
+## PT17 as built (12-02)
+
+Builder PT17, branch `pt17`: 88 row PT17, the cliff join of rounds beyond `BL12`'s plane
+case. `scx_blend`'s new private module `cliff` holds the rules; `corner` keeps the route.
+
+**Built.** Two cliff shapes are now classified as built, beside `BL12`'s pinched step:
+
+- **A tangent cliff** (`cliff::tangent`). A concave chain between a plane `S` and a wall `L`
+  runs through a vertex where it touches one plane cliff `W` tangentially. At the vertex
+  the chain is one closed edge (row `SE1g`'s shoulder, its rule moved here from `corner`)
+  or two linked edges. `S` may be split there into two faces of one plane. Each run is cut
+  by `W`, and the two cuts meet on `L`'s rail at the touching point.
+- **Square cliffs** (`cliff::square`). Two linked concave lines between planes that share
+  no face: a concave edge that runs on through a vertex where its notch turns to the other
+  side. Each run ends on its own plane cliff `W_i`, which its line crosses squarely, and is
+  cut there as at an end face. Rounds and chamfers both build.
+
+The cut itself is unchanged: `geom`'s cliff end and `insert`'s cliff rib already built
+these shapes once the corner let them through. One check in `insert` changed: a cliff's
+`Cut` end no longer insists on three other edges at the vertex. A cliff corner reaches
+insert only through its classifier, which already fixed its edges (two for a tangent
+pair, three for `BL12` and `SE1g`, four for square cliffs).
+
+No new Owed and no new tag: the builds are certified (`built truth` in the corpus).
+
+**Corpus** (`fillets_count`, the 4 `BL12: blend_corner Join(Cliff)` cases):
+- `12060-chamfer-circular-shoulder-between-tangent-walls`: built, truth (1673.057165).
+- `cov-chamfer-concave-edge-through-up-down-joined-squares`: built, truth (6010).
+- `12060-round-circular-shoulder-between-tangent-walls`: passes the corner and is refused
+  by `BL16: blend_unrolled Concave` (88 PT7). The round's rail on the plate top, radius 5,
+  runs off the 6-wide plate on both sides, so this is overflow, not the corner.
+- `12034-round-loft-square-to-circle-circular-rim`: still `BL12`. Its "cliffs" are the
+  loft's ruling edges, smooth at the rim and sharp below, and its walls are B-splines, so
+  neither shape takes it. With the corner forced open (a probe, not kept) it lands on
+  `BL7n: geom_rib_needs_general` (88 PT11).
+
+**Pin functions** (rule `PT17`, partial):
+- `blend::fillet_cliff_overflow::cut_fillet_at_open_end` → `scx_blend::cliff::square`. The
+  pin cuts the fillet at an open end by the end face's plane and refuses a non-planar end
+  face. scx cuts the run where the corner is cut, for the two shapes above.
+- `blend::fillet_cliff_overflow::plane_of` → `scx_blend::cliff::tangent`. scx takes plane
+  faces only; a planar B-spline cliff (a loft's side) is Open.
+
+The pin reaches these cuts after its general cliff overflow: it runs the fillet on over the
+supports' surfaces continued, then trims at creases. scx has no such general step. It keeps
+the planar-only rule and builds the cut for named shapes.
+
+**Decisions.**
+1. *Classifier rules, not a second cut.*
+   - For: the plane cliff's cut already built both shapes exactly. A probe with the corner
+     forced open gave the corpus truth for the chamfer and the notch unchanged.
+   - Against: each new shape needs its own rule, and the pin's single overflow step covers
+     more.
+   - Adversarial: "port the general overflow and trim at creases." That is row BL16/PT7's
+     method and much larger; the named shapes are exact now and refuse the rest by `BL12`.
+2. *`SE1g`'s closed shoulder moves into `cliff::tangent`.*
+   - For: the closed edge and the linked pair are one shape (a chain touching `W`); one
+     rule, no duplicate.
+   - Against: an edit in `corner.rs` while PT6 and PT8 work there. It is a contiguous
+     deletion of `closed_cliff` plus one changed call, away from the End and Turn arms.
+   - Adversarial: "leave `closed_cliff` and add a twin for pairs." Two near copies of one
+     rule, which the port rules forbid.
+3. *Square only, for square cliffs.*
+   - For: the corpus case and the tests are square. A slanted end plane cuts the same way
+     in the pin, but scx has no truth test for it yet.
+   - Against: a slanted turned notch stays refused.
+   - Adversarial: "any transversal plane is the same cut." Probably true, but that is a
+     claim with no test behind it; it is Open 2.
+4. *Dropping the three-edge check for cliffs in `insert`.*
+   - For: the check guarded topology the classifier now fixes per shape; keeping a count per
+     shape in two places would drift.
+   - Against: a future cliff rule that is too loose would no longer be caught there.
+   - Adversarial: "pass the expected count from the classifier." The route carries no data
+     today, and every cliff rule names its edges exactly.
+
+**Truth tests** (`scx-blend/tests/cliff_joins.rs`). Volumes are by `scx_mass` at 1e-12 and
+compared at 1e-9 relative:
+- A boss `R = 3` on a `22 x 6 x 9` plate whose sides touch its foot. Both touch vertices
+  classify as built. The equal chamfer `d` = 0.5, 0.75, 1 is cut by both walls:
+  `V = 1188 + 153 pi + F(R + d) - F(R) - pi R^2 d`, with
+  `F(r) = (2/3)(2 R r q + r^3 asin(R/r) - R^3 ln((r + q)/R))`, `q = sqrt(r^2 - R^2)` (the
+  section disk clipped to `|y| <= R`, integrated over `z`). The result is sound and the
+  same bytes twice. The round `r = 2` passes the corner and does not fail there.
+- Six cubes of 10, the notch turned at `z = 0`. The corner is built. The chamfer
+  `d` = 0.5, 1, 2 gives `6000 + 10 d^2`, and the round `r` = 0.5, 1, 2 gives
+  `6000 + 20 r^2 (1 - pi/4)`.
+- `cliff.rs` (`BL12`) and `closed_cliff.rs` (`SE1g`) pass unchanged.
+
+**Counts.** `instructions:u` of the scx-blend test binaries, main then this branch, two runs each:
+
+| binary | main | PT17 |
+|---|---|---|
+| `cliff` | 434.65M, 434.67M | 434.68M, 434.53M |
+| `closed_cliff` | 4878.83M, 4878.84M | 4879.00M, 4879.78M |
+| `cliff_joins` (new) | none | 1305.3M, 1305.8M |
+
+No added work on the cases touched (under 0.02%, run noise); the classifier adds two face scans at a cliff join only.
+
+**Open.**
+1. The loft rim (`12034`): a cliff that is smooth at the vertex and sharp below it, with
+   B-spline walls. After that, the rib needs PT11's general trace.
+2. Square cliffs that are slanted, and tangent cliffs that are not planes (the pin refuses
+   non-planar end faces too).
+3. The tangent-cliff round past the plate (`12060` round) belongs to PT7's overflow.
+## PT7 as built (12-02)
+
+Builder PT7, branch `pt7`, on the 18 pin=built `BL16` unrolled refusals (fillets_count 7,
+blend_replay_count 11). They split into six causes; the clear one (Cap 9) is built, one bucket
+is not a gap, the rest are Open with causes measured.
+
+- **Cap 9, blend_replay `neighbouring_unequal_chamfers_build_in_either_history_order`
+  (`rev0`, fa/fd 00, 01, 10 at s 0.5, 1, 2): built, truth.** A distance chamfer asked after
+  a narrower angle chamfer on the neighbouring edge: its rail on the side face meets the first
+  chamfer's plane below that face's edge, so the crease trim's `line_cap` refused the cap
+  (`Cap`). The pin's `TrimAtCreases` continues the sheet past its faces and trims it where it
+  meets the body. scx now does the same in its crease-trim design (`crease.rs`): where a
+  chord section's rail runs on past the end face, the region is cut square to the edge past
+  the body's box (`Cut::past`), so the Boolean trims the flat sheet at the creases beyond the
+  end face. Guards: every other edge at the vertex is convex (new `plan::convex`, over the
+  existing `character`); not taken for a leave past a planar end face (row BL23's run-out keeps
+  it); the Boolean's changed faces must be the edge's faces, the faces at its ends, the end
+  face or a face across one of its edges (`ran_past`); a run-on whose region or Boolean does
+  not finish, or that changes a face farther off, answers the `Cap` refusal it had before.
+  Exact (plane cuts and the Boolean): no Owed, record tags 35 and 27 not taken. Truth is the
+  test's closed form `neighbouring_volume` (second prism intersected with the remaining body).
+- **Cap 1, 15437-fillet-round-ends-at-crease-beside-drafted-side#13: Open (PT7b).** Spiked:
+  running a circular round on through the end face builds V = 458.876 against the truth
+  459.949 (the round at a 3 degree crease ends on the plane through the crease vertex that
+  holds the crease, the pin's open end). The run-on is therefore limited to chord sections;
+  a circular round there stays refused by name. Port: the pin's open end on a plane through
+  the crease (`exact_round` `open_end`).
+- **Concave 3 (20421#12, cov-fillet-exact-cylinders-touching-at-a-point-r1#3,
+  every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3): Open (PT7c).** The crease
+  trim takes only convex chains (`crease.rs`, `Concave`): a concave round's region adds
+  material (a fill, a union), which the subtract-only design does not build.
+- **Interacts 1 (12342-round-wall-and-ledge-edges-r5-refused#0): Open.** Two chains round both
+  edges of the off face and meet over it; their two cut regions do not build the swallowed flat.
+- **Blocked 2 (4782-fillet-bar-edge-wider-than-both-faces#3,
+  5158-fillet-round-just-past-a-10mm-face#3): Open.** `insert.rs` `rolls()` keeps a roll
+  blocked on its face refused on purpose: the region would run past both faces, which the trim
+  does not certify. Not touched here.
+- **Blocked 2, blend_replay `a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss`
+  `#r38_refused`, `#r40_refused`: not a gap.** The pin refuses both too (its test asserts
+  `Error::TooLarge`: no ball fits, 86 r - 301 > 54^2), and the replay wants a refusal. scx
+  refuses as `Blocked`; only the name differs. Recommend removing them from PT7's count.
+
+### Checks
+
+- blend_replay: the 9 `rev0` cases built truth; no other case changed (blessed, full suite).
+- fillets: no change against main (15437 back to its `Cap` refusal). Main 9d8cb6f9 already
+  lands two cases worse than fillets_count records, before this change and with it:
+  1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3 and 1080-fillet-sloped-basin-1-mm-rim-r4#3
+  (`unsupported blend_crease`, recorded `built truth`); left to the coordinator.
+- scx-blend tests pass; clippy -p scx-blend --all-targets clean.
+- Instructions (`instructions:u`, start-up subtracted, against 9d8cb6f9): blend replay
+  (t_blend) +0.109% (+140M), which is the 9 cases now building; t_fillets +0.001% (+31.6M,
+  15437 trying the run-on before its refusal); scx-blend test binaries flat (each within
+  ±0.02%).
+
+## PT12 as built (12-02)
+
+**Gap.** Row PT12 counts 9 `pin=built` refusals in `fillets_count.txt`: setback `NotPlanar` 8 and `Section` 1, pointed at `k/blend/blend_setback/curved`.
+
+**What the pin does at these corners.** Read against 80 BL61 as built: none of the `NotPlanar` rows still refused (1080's three rims, 851 arc-and-upright, 851 three-edges) goes through `blend_setback`. 851 arc-and-upright is the Nx2 two-fillet mitre (`fillet_geom` `calc_nx2_vert_fillet_x_fillet`), a torus round and a cylinder round sharing the cylinder notch wall, which neither `turn::plane_turn` (needs a shared plane), `turn::closes` (needs net runs) nor the side-face turn takes; 851 three-edges is a ball patch (the pin's `classify_setback` keeps three equal rounds as the NxN corner, BL64); the 1080 rims are the overflow (BL16) and the runout (BL35). So the row's pin pointer is mis-attributed for `NotPlanar`, and porting `blend_setback/curved` would lift none of them. Only the `Section` case (`cov-fillet-g2-oblique-three-edge-corner`) is the pin's setback fill, `fill_hole_to` at order 2 over Gⁿ rounds.
+
+**Built (scx-blend).**
+- `fill::corner_fill`: a setback corner with any Gⁿ (`Section::Smooth`) round is filled by BL14c's `setback_fill_g2` (each side the round's own Gⁿ section), every other by `setback_fill`. `insert::once_routed` calls it in place of `setback_fill`.
+- `corner::away` and `setback::away`: a NURBS edge proved a line by `flat::line_of` gives its direction, as a line edge does (the Gⁿ round's edges on a block are NURBS lines).
+- `corner::setback` (dispatch only, the rest in `turn.rs`): takes `budget` and `stop`; for a net face (`exact` None) it trims each rail by `turn::trim_net_to` (the rail's own foot of the section's end within `reach`, the rail's `v`-row pcurve kept over the shorter run) and makes the rib by `turn::rib_on_net` (the section's pcurve fitted on the round's net within the approximation tolerance, certified by `spline_pcurve`), where a closed-form round keeps `trim_rail` and `rib_on`.
+- `insert` (`add_fill`): the fill's edge pcurves on a procedural round with no closed form are fitted on its exact net within the tolerance (`on_net_within`), as `against_rib` already fits a side's use.
+
+No Sampled tier and no Owed tag: the fill is BL14c's (its continuity reported as built), the pcurves are certified fits. Tags 27 and 35 stay free.
+
+**Pin function map.**
+| pin | scx |
+| --- | --- |
+| `blend_setback` `fill_hole_to` (order 2) | `fill::setback_fill_g2` via `fill::corner_fill` |
+| `blend_setback` rail trim at a set-back section | `corner::setback` → `turn::trim_net_to` (net rounds), `trim_rail` (closed forms) |
+| section rib on the round | `turn::rib_on_net` (nets), `corner::rib_on` (closed forms) |
+| `blend_setback/curved` `corner_quadrics`, `curved_least`, `along_edge`, `set_backs`, `spring_curve` | not ported: no corpus case reaches them (the NotPlanar rows are below) |
+| `fillet_geom` `calc_nx2_vert_fillet_x_fillet` (851 arc-and-upright) | Open: BL61's `turn::net_mitre` with a cylinder shared support |
+| NxN ball (851 three-edges) | Open: BL64 ball patch |
+| overflow / runout (1080 rims) | Open: BL16, BL35 |
+
+**Truth test.** `g2_corner_insert::a_g2_corner_is_filled_with_its_rail_ends_at_the_closed_form_setbacks`: three G2 (equal-area) r = 1 rounds at a 10 mm block corner: a sound solid, the check contract, one fill, a vertex within 1e-9 of each of the six closed-form rail ends ((8.5, 9, 10), (8.5, 10, 9), (9, 8.5, 10), (10, 8.5, 9), (9, 10, 8.5), (10, 9, 8.5): the 1.5 r setback along each edge and the round's foot 1 r off it), and a bit-equal repeat.
+
+**Corpus.** fillets: `cov-fillet-g2-oblique-three-edge-corner#3` now passes the G2 fill, the rail trims and the ribs, then stops at the end cut of its drafted edge by the bottom face (the oblique plane cuts the G2 net past its trace end: `cut_pieces` gives no piece and the march declines), so it moves from setback Section to `unsupported BL7n: geom_rib_needs_general`, blessed so on purpose. The 8 NotPlanar rows are unchanged (above). blend_replay unchanged.
+
+**Work counts.** `perf stat -e instructions:u`, `taskset -c 7`, main cd11451a against the branch (before merging main), two runs each, the difftest binary: fillets_corpus_progress 3,301,434,420,961 / 3,301,434,298,915 to 3,303,774,869,243 / 3,303,774,761,313 (+0.071%, +2.34G: the G2 corner now fills and trims before its BL7n refusal, and NURBS edges at setback corners try `line_of`; not split further); blend_replay_progress 128,770,102,523 / 128,770,091,410 to 128,770,001,845 / 128,769,992,826 (flat).
+
+**Checks.** fmt, clippy `-p scx-blend --all-targets -D warnings`, full nextest scx-blend (344 passed before the merge), t_fillets unfiltered (once) and t_blend_replay unfiltered, only the g2-oblique line copied back from the bless (main's own count-file lag, three sloped-basin cases worse and two 22821 rows missing at cd11451a, left to main); after merging main: nextest scx-blend 351 passed, clippy, fmt, g2-oblique filtered.
+
+**For / against.** For: the Gⁿ corner goes through the insert on BL14c's fill with certified pcurves, no new Owed; the row's NotPlanar cases are traced to the methods that build them. Against: `g2-oblique` moves from setback Section to `unsupported BL7n` (the oblique end plane cuts the G2 net past its trace end, a separate gap) and is blessed so on purpose; 8 NotPlanar rows stay refused. Open: the BL7n net end cut; re-scope NotPlanar to the mitre (cylinder shared support), ball and BL16/BL35 rows.
 
 ## PT18b as built (12-02)
 
@@ -3620,9 +3813,9 @@ Task: the two Boolean calls PT18 left refused (88 PT18 as built, Open). Branch `
 
 PT18 read this as the slit check running before the coplanar merge. The pin's order is that: `remove_slit_loops_where_solids_touch` runs after `MergeCoincidentSurfaces` has imprinted every edge of one coincident face on the other. In scx the same edges come from the face-face stage, so the port is there:
 - `lying`: a cut past an end of the span counts as that end only if the curve stays within reach of it between them (eight samples). A closed curve's point a period away is at the same place but is not the same end, and its copy inside the span stands for it. The first sample is the old test, so this costs nothing where the old test refused the cut.
-- `bridged`: the open end is carried to the held point along a straight boundary edge for any curve, not lines only. A non-line must stay on that edge at seven inner samples across the gap. The held point counts as on the edge when the merge holds it there, inside it (`ix.edges`) or at an end vertex (`ix.vertices`), because the curve's point at the corner stands 3.5e-15 past the edge's end and `place` gives no Boundary there.
+- `bridged`: the open end is carried to the held point along a straight boundary edge for a line, circle or ellipse, not lines only. A circle or ellipse is held in closed form: the gap arc lies within its sagitta `r (1 - cos(sweep / 2))` of its chord (an ellipse, an affine image of a circle, within its larger semi-axis times that; sweep at most a half turn), and the chord's distance to the edge's segment is convex along it, so the ends' farther distance plus the sagitta within that edge's coincidence holds the whole gap. Any other curve (NURBS, parabola, hyperbola) is not bridged, as before. The held point counts as on the edge when the merge holds it there, inside it (`ix.edges`) or at an end vertex (`ix.vertices`), because the curve's point at the corner stands 3.5e-15 past the edge's end and `place` gives no Boundary there.
 
-Certified on the line case as before (convexity). The non-line gap check is sampled at 7 points, inside the coincidence reach; no Owed kind or record tag is taken.
+Certified: the line case as before (convexity), the circle and ellipse case by the sagitta bound; no sampled decision in `bridged`, so no Owed kind or record tag is taken (a first version sampled 7 inner points; replaced 12-02 on review). The pin does not sample here either: its slit removal works on the merged topology, where the imprinted edge already holds the gap. `lying`'s past-end filter (`at_end`, eight samples) is a sampled filter on which cut counts as an end, the same shape as main's existing `dedup_by` sample test beside it.
 
 **21687#7, diagnosed: the pin reads the faces as parting.**
 - Operand A, the insert prism (z 0..0.8), has a face A0: a plane through `(0.00015, -1.125e-5)` with normal `(5.6e-6, -1, 0)`, reaching `y = 0` at `x = 2`. Operand B, the chamfered block, has its wall `y = 0` (B face 11) and the chamfer faces as degree-1 NURBS.
@@ -3637,7 +3830,7 @@ Certified on the line case as before (convexity). The non-line gap check is samp
   Open. This matches 88 "PT19 spike", which bypassed the same three layers in turn and was waiting on this row. With PT18b in, PT19's next step (the pin's plane near-coincidence test by angle and gap, in faceface and classify, together with the pcurve rule) is unblocked on the scx-boolean side; it still waits on PT13.
 
 **Pin fn -> scx fn map.**
-- `topology/brep/p3.rs::remove_slit_loops_where_solids_touch` (after `MergeCoincidentSurfaces` imprint) -> `scx-boolean/src/faceface.rs::lying` (the cut filter) + `faceface.rs::bridged` (non-line curves, held corner) (partial: the grazing curve beside a straight edge; the general slit removal stays BO31b's and PT18's)
+- `topology/brep/p3.rs::remove_slit_loops_where_solids_touch` (after `MergeCoincidentSurfaces` imprint) -> `scx-boolean/src/faceface.rs::lying` (the cut filter) + `faceface.rs::bridged` (circle/ellipse by the sagitta bound, held corner) (partial: the grazing curve beside a straight edge; the general slit removal stays BO31b's and PT18's)
 - `query/face/p1.rs::planes_part`, `plane_gap`, `PlaneLevel` -> not ported (Open, 21687)
 - `query/edge.rs::on_other_surfaces` / `faces_on_other_surfaces` (sector classify) -> not ported (Open, 21687)
 

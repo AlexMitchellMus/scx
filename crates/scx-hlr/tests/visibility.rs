@@ -697,3 +697,55 @@ fn a_seam_is_not_drawn_and_a_sphere_draws_only_its_outline() {
         r.dot(-sight) < -1e-9
     });
 }
+
+/// Pin #23109: a cylinder r 10, h 30 whose rims start 4e-8 rad past the fold of their image
+/// (seen along -y the circles about z turn back at angle 0 and pi). Off the fold the screen
+/// moves `r (1 - cos 4e-8)`, about 8e-15 mm, so a cut at the seam leaves a stroke far under a
+/// nanometre unless it is merged. Truth: every span of each rim spans at least 1e-6 mm on
+/// screen, and the rim's spans reach both ends of its diameter, `x = +-10`.
+#[test]
+fn a_rim_whose_seam_is_just_off_its_fold_has_no_sub_nanometre_span() {
+    let (r, h, phase) = (10.0, 30.0, 4e-8);
+    let doc = Document::default();
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0),
+        v(fmath::cos(phase), fmath::sin(phase), 0.0),
+    )
+    .unwrap();
+    let body = cylinder(&frame, mm(r), mm(h), &doc).unwrap().body;
+    let bodies = [(&body, Frame::WORLD)];
+    let d = draw(&bodies, &view(v(0.0, -1.0, 0.0), v(0.0, 0.0, 1.0)));
+    let screen = |q: Point3| (q.x, q.z);
+    let mut rims = 0;
+    for line in &d.lines {
+        let Source::Edge(e) = line.source else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, .. } = body.edge(e).unwrap().shape() else {
+            continue;
+        };
+        if !matches!(curve, scx_curve::Curve::Circle(_)) {
+            continue;
+        }
+        rims += 1;
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        for s in &line.spans {
+            let pts: Vec<(f64, f64)> = [s.t.min(), s.t.mid(), s.t.max()]
+                .into_iter()
+                .map(|t| screen(point(&bodies, line, t)))
+                .collect();
+            let mut extent = 0.0_f64;
+            for a in &pts {
+                for b in &pts {
+                    extent = extent.max(fmath::hypot(a.0 - b.0, a.1 - b.1));
+                }
+                lo = lo.min(a.0);
+                hi = hi.max(a.0);
+            }
+            assert!(extent >= 1e-6, "edge {e:?} span {s:?}: {extent:e}");
+        }
+        assert!(lo < -r + 1e-6 && hi > r - 1e-6, "edge {e:?}: {lo} .. {hi}");
+    }
+    assert_eq!(rims, 2);
+}
