@@ -104,7 +104,7 @@ impl Sheet {
     ///    [`BendRange`](JointRefusal::BendRange), [`HalfTurnSharp`](JointRefusal::HalfTurnSharp),
     ///    [`ZoneEnds`](JointRefusal::ZoneEnds), [`BendOnRoll`](JointRefusal::BendOnRoll); a rip's
     ///    [`RipPoints`](JointRefusal::RipPoints), [`RipNotFinite`](JointRefusal::RipNotFinite)
-    ///    (its curves too), [`RipCurve`](JointRefusal::RipCurve), [`RipLap`](JointRefusal::RipLap);
+    ///    (its curves too), [`RipCurve`](JointRefusal::RipCurve), an overlap's [`OverlapRange`](JointRefusal::OverlapRange) and [`OverlapTurn`](JointRefusal::OverlapTurn), [`RipLap`](JointRefusal::RipLap);
     /// 5. each corner's joints, then each cut's panel ([`Refusal::NoJoint`], [`Refusal::NoPanel`]).
     ///
     /// # Errors
@@ -322,6 +322,38 @@ impl Sheet {
                     let fine = |l: Length| l.mm() >= 0.0 && l.mm().is_finite();
                     let ok = match rip.lap {
                         Lap::Miter { gap } => fine(gap),
+                        Lap::Overlap { amount, gap, .. } => {
+                            let overlap = amount.map_or_else(|| thickness.mm(), Length::mm);
+                            let gap = gap.mm();
+                            if !(gap > 0.0
+                                && gap.is_finite()
+                                && overlap > 0.0
+                                && overlap <= thickness.mm()
+                                && overlap.is_finite())
+                            {
+                                return refuse(JointRefusal::OverlapRange);
+                            }
+                            let signs = |pair: &[f64]| match pair {
+                                [first, second] => {
+                                    first.is_sign_positive() != second.is_sign_positive()
+                                }
+                                _ => false,
+                            };
+                            if !rip
+                                .turns
+                                .iter()
+                                .all(|turn| turn.abs() > UNIT_TOL && turn.abs() < PI - UNIT_TOL)
+                                || rip.turns.windows(2).any(signs)
+                            {
+                                return refuse(JointRefusal::OverlapTurn);
+                            }
+                            // A cut below 0 runs its panel on past the edge, so only its being
+                            // a number is asked here.
+                            rip.turns.iter().all(|turn| {
+                                let (a, b) = rip.lap.cuts(*turn, thickness);
+                                a.mm().is_finite() && b.mm().is_finite()
+                            })
+                        }
                         Lap::Cut(a, b) => fine(a) && fine(b),
                     };
                     if !ok {
