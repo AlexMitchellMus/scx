@@ -851,8 +851,99 @@ pub fn blend_with(
     })
 }
 
-/// [`blend_with`] on a body whose asked laws are each one piece on its edge.
+/// [`blend_with`] on a body whose asked laws are each one piece on its edge: in two turns
+/// where equal chamfers turn over ([`turned_over_in_turns`]), else at once ([`blend_seams`]).
 fn blend_uncut(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    match turned_over_in_turns(body, asks, opts, cx)? {
+        Some(made) => Ok(made),
+        None => blend_seams(body, asks, opts, cx),
+    }
+}
+
+/// (pin #24186) Equal chamfers some of whose edges turn over
+/// ([`crate::mixed::turned_over`]: a convex edge and a concave one meeting tangentially at a
+/// vertex, folding back) built in two turns, the convex edges first and the concave ones that
+/// turn over (and those running on from them) on what the first turn left, each turn as
+/// [`blend_seams`] builds it. The changes are the two turns' composed ([`Changes::then`]); each
+/// [`MadeFace`] names its ask in `asks`, its chain numbered on from the first turn's chains.
+///
+/// `None` where an ask is not an equal chamfer, a setback is asked, no asked edge turns over,
+/// or a turn is refused or fails (the chamfers are then built together, as before). The
+/// order is decided from the geometry before anything is built.
+///
+/// # Errors
+///
+/// A spent budget or a stop, in the decision or a turn.
+fn turned_over_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let equal = |a: &BlendAsk| matches!(a.size, crate::Size::Chamfer(crate::Chamfer::Equal(_)));
+    if !opts.setbacks.is_empty() || !asks.iter().all(equal) {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let Some(turns) =
+        crate::mixed::turned_over(body, asks, &mut budget, cx.stop).map_err(InsertError::Plan)?
+    else {
+        return Ok(None);
+    };
+    // each turn's asks' places in `asks`
+    let place = |a: &BlendAsk| {
+        asks.iter()
+            .position(|x| a.edges.first().is_some_and(|e| x.edges.contains(e)))
+    };
+    let mut at = body.clone();
+    let mut changes: Option<Changes> = None;
+    let (mut made, mut fills) = (Vec::new(), Vec::new());
+    let mut chains = 0;
+    let mut work = budget.used();
+    for turn in &turns {
+        let done = match blend_seams(&at, turn, opts, cx) {
+            Ok(done) => done,
+            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        let Blended {
+            done,
+            made: m,
+            fills: f,
+        } = done;
+        let next = chains + m.iter().map(|x| x.chain + 1).max().unwrap_or(0);
+        for mut x in m {
+            x.ask = turn.get(x.ask).and_then(place).unwrap_or(x.ask);
+            x.chain += chains;
+            made.push(x);
+        }
+        chains = next;
+        fills.extend(f);
+        work += done.report.work;
+        changes = Some(match changes {
+            None => done.changes,
+            Some(first) => first.then(done.changes, &done.body, |o| o),
+        });
+        at = done.body;
+    }
+    let Some(changes) = changes else {
+        return Ok(None);
+    };
+    let report = reported(&at, work);
+    Ok(Some(Blended {
+        done: Done::new(at, changes, report),
+        made,
+        fills,
+    }))
+}
+
+/// [`blend_with`] of `asks` at once, run on across seams where a round's end there is refused.
+fn blend_seams(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,

@@ -126,7 +126,7 @@ pub fn loft_rails(
 ///
 /// Unlike the plain loft to a point this does not refuse a section of more than one piece: the
 /// pin builds a pyramid on rails, and the walls meeting at the apex are the body check's to
-/// decide (see `Owed::ApexCrossing` in scx-features).
+/// decide (see `Owed::ApexCrossing` in scx-paths).
 ///
 /// # Errors
 ///
