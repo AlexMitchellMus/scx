@@ -444,12 +444,12 @@ fn exact_cuts(
             },
         }
     }
+    // The ends and the crossings: the image's pieces join on the image itself, so their
+    // joints cut nothing and cost no placement.
     let mut cuts = vec![extent.min(), extent.max()];
     let mut bound = 0.0_f64;
     for (piece, map) in &pieces {
         let Some(map) = *map else { return Ok(None) };
-        cuts.push(map.at(0.0));
-        cuts.push(map.at(1.0));
         let pb = hull(piece);
         for wall in &walls {
             // The pieces lie in their control points' hull (weights are positive): a wall whose
