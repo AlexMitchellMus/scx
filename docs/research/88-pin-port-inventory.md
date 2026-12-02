@@ -1322,7 +1322,7 @@ The added work is the new check on vertices widened far past the limit: the clea
   - `profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve`
   - `profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers`
 
-**Check tails.** CHECKS
+**Check tails.** fmt clean; clippy -p scx-planar -p scx-difftest --all-targets -D warnings clean, before and after the merge of main; xtask lint passed; nextest -p scx-planar -p scx-difftest 911 run, 911 passed, 1 skipped; sketch_replay re-blessed unfiltered after the merge (totals 420, differs 1, match-pin 73, match-truth 125, refused-by-name 12, skipped-D 69, unsupported 140: main's plus exactly the moves below); full difftest after the merge 578 of 579 passed, the one failure `t_offset_replay::offset_replay` from main (its `offset_pin.txt` driver hash is stale against main's `t_offset_replay.rs`, which this branch does not touch).
 
 **Open.**
 - *Spline residuals in the solver* (item 1). The pin's `freeform_dist`, the freeform `Tangent`/`touch_gap`, the freeform `TangentAt` and `end_curvature` read every fit point of a spline. scx-sketch's `Constraint` is `Copy`, with at most 8 local variables and 2 rows, and has one generic `residual<T: Scalar>` body evaluated in f64, Ivl and Grad. A point on a cubic span alone needs 2 + 8 + 1 = 11 locals. This needs a curve-operand design (a residual over a variable-length operand list, or a per-span parameter variable), which is a design row of its own, not a port. The spline rows that need a solve (the periodic.rs four, and the closed control polygon) stay unsupported.
