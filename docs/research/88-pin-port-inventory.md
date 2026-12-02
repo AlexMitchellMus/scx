@@ -6788,3 +6788,26 @@ No Sampled code, no Owed, no tolerance raised. No pin function was ported, so th
 **Open.**
 1. The remaining growth of about n^1.3 is outside the leave path: face accuracy, corner classification, the inserts and the draft's fin keys over a cap of n uses.
 2. `FEW_EDGES` and `FAR_ZONES` were set from the `leave` tests and the scaling series. The boxes are already over the padded `se`, so the margin is slack: a smaller `FAR_ZONES` would prune a little more, and a larger one only less.
+## PF67 as built (12-02)
+
+Builder PF67, branch `pf67` (on main 75977547d). Scope: two pin blend-corner fixes, #24585 (bcec76fed9) and #24283 (8d496a60bb), read at pin 5e7018e9bd (their files are the same as at d0ca331962). Tests and docs only: no kernel code changed.
+
+**#24585: scx already right.** The pin's fix is in SMLib's rail-rail solve (`calc_rail_int_rail_with_solvers`, `second_order_rail_guess`): where a side face kinks shallowly the two rails cross twice, and the midpoint guess found the far crossing. scx has no guessed solve at this corner. Its route is the closed-form turn mitre (`Turn(Mitre)`, row `BL64a`): the two r 3 cylinders' axes meet at (0.3558, 22, 3), so they meet in the planar mitre `x - 0.3558 = z - 3`. The deeper (foot) round runs on and is cut by the arc cylinder (`side_turn`, `FaceEnd::SideCut`, marched and Sampled under the existing `Owed::SideFaceTurn`). There is no second crossing to pick.
+
+Test: `t_blend_replay` case `boolean_regression_tests.rs::fuzz_seed_73_boolean_join_builds#fillet`, the step-6 fillet of `fuzz_seed_73_boolean_join` (the prism of the 45 x 25 rectangle and the arc through (-10, 12.5), 27.5 tall; the arc's back edge and the back face's foot rounded 3). The truth is a closed form per z-slice in circle-segment primitives: the prism less the union of the two rounds' cut-offs. Integrated by Gauss-Legendre in `z = 3 - 3 cos t`, split where the mitre leaves the kink round. 100 and 200 nodes agree to the last digit: 35,972.084978098. scx gives 35,972.084948 (8e-10 relative), judged at 1e-9. Each round alone also agrees: the kink round exactly; the foot round 7.7e-10 off, the same marched cut. The pin's regression test only asserts that the result builds.
+
+An earlier truth that stopped the foot round at the mitre plane gave 35,972.8215. It was wrong: past the kink round's end that leaves a flat mitre face standing, so the foot round must run on to the arc, as scx builds.
+
+**#24283: not ported; cases in, refused as on main.** The pin's `TightCorner` bridges a round of radius `R` across a tighter same-convexity corner cylinder `r < R` between two plane walls square to the base: an exact degree-(2, 2) rational patch, ellipse seams to the flanking rounds, a pole at `P` on the base, and the arc at height `R` on `Cr`. In scx the bridge link's march refuses first (`TraceError::TooTight`, the ball does not fit in `Cr`), and `plan_body` turns that into a plan refusal. Building it needs a corner spread over one edge and its two vertices, which is a plan-level change, not a `corner.rs` change:
+1. In `plan_body`, on `TooTight` for a link whose edge passes the pin's certified checks (`detect_bridge_for_solver`, `classify_tight_corners`), drop the link from the chain and record a bridge corner at its two vertices. This is a new `CornerKind` or route.
+2. Each flank ends on the plane cut through `V_i` and `P`: `plane_cut` plus `trim_rail_at`, as the turn mitre's shallower round does (`FaceEnd::Rounded`). The wall rail ends at `U_i`, the base rail at `P`.
+3. The patch is a `CornerFace`: ribs are the two seams; one `Contact` on `Cr` (the arc at `R`); `pole` at `P`, where the two base rails meet.
+4. The pin's closed-form volume (`corner_volume_delta`) is the truth.
+
+`plan.rs` is PF65's at the moment, so this is left for a sub-row (PF67b), with the three cases waiting to flip.
+
+Cases: `t_blend_replay` `fillets/17346-pocket-floor-round-r4-over-r2-corners`, `-r5-`, and `fillets/17346-convex-box-top-round-r5-over-r2-corners`. They are built from scx's own block and boolean, because the pin records the blends' operands as built steps that `t_fillets` cannot replay. Each has the pin's closed-form volume at 1e-9 (14,139.952832593157, 14,204.941040741447, 15,341.179788058147). All three are refused `trace_too_tight` today, and the count file records that. `17346-drafted-wall-near-miss-r5-over-r2-refused` is not added: scx does not draft an extrude.
+
+**Ledger.** `calc_rail_int_rail_with_solvers` stays `replaced`, with a note on #24585. `tight_corner.rs` has no rows in `pin_fn_ledger.tsv`. They are left for PF67b to add as it ports them.
+
+**Cost.** No kernel code changed, so the existing cases are unchanged. The four new cases add their own run to `t_blend_replay`: the 17346 refusals stop at the bridge's first march station, and seed 73 builds as on main.
