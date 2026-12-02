@@ -5337,6 +5337,39 @@ Builder PT15g, branch `pt15g`. Scope: the cliff overflow for fillets `4365-fille
 
 **Open.** 4365's trace start (PT15e). The continuation edge's proof (`RibTrace`, as TB16).
 
+## PT67h as built (12-02)
+
+Builder PT67h, branch `pt67h`. Scope: the box_diff_cyl corners PT67g'd left refused (r1.0, `BL16 blend_unrolled Partway`), built the pin's way. Choice 1 of PT67g'd, only where a rail leaves past the corner; the exact-G1 face stays everywhere else.
+
+**The leave (`overflow::past_nxn`).** At r1.0 a round's rail leaves its face past the concave N x N vertex. The pin has no overflow there: the corner's face cuts the rail off before the vertex. `plan_overflow` now accepts an `Overflow::Leaves` whose window starts at or past such a vertex, as `past_cap` does for caps (shared body `overflow::past`). With only that, r1.0 builds with the exact face at 6.6e-4 against the pin, over the 1e-4 tolerance.
+
+**The fill (`concave_nxn::pin_fill`).** Where `overflow::leaves_past` holds for the corner's vertex, the face is the pin's `corner_blend_4` before WR-547/WR-613:
+- K's side the straight uv line between its ends (the pin's plane cut, `create_uv_curve_on_face`);
+- each side's cross tangent the pin's tangent field (`tangent_field_curve` / `SmTangentField`): the neighbours' end derivatives blended by `0.5 + 0.5 cos(pi t)`, projected into the side's support's tangent plane, fitted as a 4-piece cubic Hermite spline; homogeneous ribbon `w F + lambda c`, its ends the neighbours' homogeneous derivatives;
+- the mean twist (`sm_CreateCoonsSrf`), `algebra::coons_mean` (the old `coons` and it share `algebra::blend`).
+
+Tangent to the rounds only to the fields' fit, so its ribs are Sampled under the existing `Owed::MixedCorner` (accuracy the corner's tolerance). No new Owed tag.
+
+**What it builds** (box_diff_cyl, volume relative to the pin):
+
+| row | main | branch |
+|---|---|---|
+| r0.1, r0.25, r0.5, step2, source-file | built truth | unchanged (exact face, same volumes) |
+| r1.0 | BL16 Partway | built sampled `MixedCorner`, +2.25e-5 |
+
+Field pieces at r1.0: 1 -> -9.6e-5, 2 -> +1.6e-5, 4 -> +2.25e-5, 16 -> +2.31e-5. All rows in pin mode were tried: each was closer to the pin than the exact face (r0.5 1.0e-6 against 1.7e-5), but the exact face stays where it builds truth. fillets count unchanged; blend_replay count r1.0 line only.
+
+**Cost** (`instructions:u`, `perf stat -r 3`, one filtered `blend_replay_progress` run, `RAYON_NUM_THREADS=1`, one core, cpu_atom + cpu_core, main 1d911062 -> branch):
+- r1.0: 0.240G refused -> 29.93G built (16 pieces: 154.4G; the exact face with the leave accepted: 18.4G).
+- r0.5: 12.619G -> 12.618G. All box_diff_cyl rows: 55.14G -> 84.83G, the difference being r1.0.
+
+**Pin map.**
+- `p2.rs` `corner_blend_4` -> `concave_nxn::pin_fill` (partial: no WR-547 `make_coons_patch_tangent_to_sides`, no WR-613 `face_sided_or_bar`; the field fit is fixed, not adaptive).
+- `tangent_field.rs` `TangentField::create` / `approximate_tangent_field` -> the field in `pin_fill`.
+- `p1.rs` `create_coons_srf` (mean twist) -> `algebra::coons_mean`.
+
+**Open.** WR-547 and WR-613. An adaptive field fit. Why the exact face misses at r1.0 by 6.6e-4: the two faces are different G1 fills, and the pin's is the reference.
+
 ## PT-tess as built (12-02)
 
 Builder PT-tess, branch `pt-tess`, after c742cbbae (NURBS face grid, chord only) and f1ae7056c (crack check). Scope as built: the first gap in the brief's order, NURBS and procedural faces refused under the app's normal display options. The pin's display tolerance (`MeshTolerance::display`) always asks for an angle (`DISPLAY_ANGLE`, 20°), and scx refused every NURBS face under any angle bound, so every NURBS display was a refusal.
