@@ -15462,3 +15462,63 @@ nextest pass.
 
 **Sources.** The pin's seam marcher and blend-face fit were read for method only; SE1h
 (`unroll.rs`); research 80 BL45e-g; 04 §1 rows 12-01 (Sampled tier, parity first).
+
+## BL61b as built (12-02)
+
+**Built.** A turn of two net rounds whose mitre BL61 builds (`turn::round_mitre`: a sharp-1
+`Turn` of two circle-section nets, not every blended edge a line, side rails that close)
+now builds those two rounds' nets the pin's way, by its sampled fit
+(`Blend::to_nurbs_sampled`, the `blend::fillet_solver` fit SE1j already ported), in place of
+the certified net. The faces record `Basis::Sampled { owed: Owed::MitreNet }` (new kind,
+pin source `blend::fillet_solver`, wire tag `mitre_net` = 8), and their rails take the
+sampled gap as SE1j's do. `insert::once_routed` collects the edges of corners routed
+`Built(Turn(Mitre))` that pass `round_mitre` and hands them to `geom::chain_faces`;
+`geom::faces` passes none. `corner::classify`'s line test is now `corner::all_lines`, shared.
+
+**Where the cost was (perf on the one row).** BL61's 3779#3 ran 204.7e9 instructions:u: 8
+certified nets at about 1.2 s each (474-484 spans per net: the Krawczyk station boxes and
+series enclosures are very pessimistic on NURBS supports) and their rail proofs at about
+0.4 s each, some 13 s of 17 s. The sampled fit needs 7 spans per net and about 2.5 ms.
+
+**Why the case is already Sampled.** Both rounds touch the shared support along their shared
+rails, so where those rails cross the rounds are tangent to each other: the intersector
+cannot prove that end, and the mitre's rib is always the march's (`marched_mitre`, Sampled
+`RibTrace`). A certified net beside a sampled rib proves nothing more about the result, so the
+nets go the pin's way. No case gets a certified and a sampled net side by side: the route is
+decided per corner before any face is built, and only the routed runs change.
+
+Decisions:
+- Route by the corner, not by "the net is too costly". For: decided before any build, one
+  path per case, no wasted certified attempt. Against: a round_mitre run whose certified net
+  would be cheap now owes a proof it could have had. Adversarial check: the rib is sampled on
+  every such corner (the tangent end is structural), so the face is Sampled whatever its net.
+- New `Owed::MitreNet` rather than reusing `TraceAtSeam`. For: the ledger names why each
+  face is sampled; the certification route differs (a cheaper span bound vs a seam trace).
+  Against: one more wire tag. Kept.
+
+**Work counts** (filtered `t_fillets` on 3779-fillet-all-spline-spans, taskset -c 23,
+instructions:u, twice each, identical to 1e-6):
+
+| build | instructions:u |
+|---|---|
+| main fd582bdf (row refused) | 11.68e9 |
+| BL61 tip 55071d3c | 204.71e9 |
+| BL61b | 21.28e9 |
+| pin (recorded-answers build, its share) | 42.3e9 |
+
+3779#3 is at 0.50× the pin. Mass still the pin's (the row's Sampled check passes; count line
+unchanged at `built sampled pin=built owed=RibTrace`, the lowest owed kind on the body).
+Certified paths untouched: the route only adds runs that were BL61 mitres.
+
+**Tests.** fmt; clippy -D warnings on scx-blend, scx-num, scx-record; the full scx-blend
+nextest; scx-num wasm32-wasip1; the full nextest of scx-boolean, scx-make, scx-offset; the
+full scx-difftest once (t_fillets in it, count file unchanged); xtask lint; sampled-ledger.
+
+**Open.**
+- Certify `MitreNet`: a span bound that is not Krawczyk boxes over NURBS supports (e.g. the
+  supports' own Bezier hulls per span) would bring the certified net near the sampled fit's 7
+  spans; then both the nets and BL61's rib could be proved.
+- The 8 other BL61 rows are not in reach from here; their stops are before any net (unchanged
+  from 80 BL61 as built): 851 ×3, BL16's leave at a grazing crossing (`NoCrossing` at the
+  knife vertex); 851 `top-front-and-upright`, the pin's `FilletXSideFace` mitre (rails
+  0.174 mm apart); 1080 ×4, BL16 `Interacts` plus the runout `NoCrossing` (BL35).
