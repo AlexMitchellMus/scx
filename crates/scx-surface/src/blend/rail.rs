@@ -41,7 +41,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 
-use super::net::{K, feet_coefficients};
+use super::net::{FOURTH, feet_coefficients};
 use super::station::{self, Over};
 use super::{Blend, Station, StationError, Support, TangentClose};
 use crate::Surface;
@@ -501,7 +501,7 @@ impl Blend {
         // each piece's rates over P
         let rates = |b: &Self| -> Option<([Ivl; 4], [Ivl; 4])> {
             let ov = station::over_box(b, p_box.t, mid, radius)?;
-            let c = feet_coefficients(b, p_box.t, mid, &ov)?;
+            let c = feet_coefficients(b, p_box.t, mid, &ov, 2)?;
             let r: [Ivl; 4] = core::array::from_fn(|i| {
                 c.get(i)
                     .and_then(|r| r.get(1))
@@ -641,7 +641,8 @@ impl Blend {
             station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
             station::Miss::NoBox => RailError::NoBox { t: [t, t] },
         })?;
-        let c = feet_coefficients(self, ts, x, &ov).ok_or(RailError::NoSeries { t: [t, t] })?;
+        let c = feet_coefficients(self, ts, x, &ov, FOURTH + 1)
+            .ok_or(RailError::NoSeries { t: [t, t] })?;
         let coef = |i: usize, k: usize| -> Ivl {
             c.get(i)
                 .and_then(|r| r.get(k))
@@ -650,7 +651,7 @@ impl Blend {
         };
         let xe: [Ivl; 4] = core::array::from_fn(|i| coef(i, 0));
         let dxe: [Ivl; 4] = core::array::from_fn(|i| coef(i, 1));
-        let fourth: [f64; 4] = core::array::from_fn(|i| coef(i, K - 1).mag());
+        let fourth: [f64; 4] = core::array::from_fn(|i| coef(i, FOURTH).mag());
         let finite =
             xe.iter().chain(&dxe).all(|v| v.is_finite()) && fourth.iter().all(|v| v.is_finite());
         if !finite {
@@ -881,7 +882,8 @@ impl Blend {
         if !(within(a.station.proved(), ov.region) && within(b.station.proved(), ov.region)) {
             return Err(RailError::Branch { t });
         }
-        let c = feet_coefficients(self, ts, mid, &ov).ok_or(RailError::NoSeries { t })?;
+        let c =
+            feet_coefficients(self, ts, mid, &ov, FOURTH + 1).ok_or(RailError::NoSeries { t })?;
         if let Some(j) = joint {
             let rate = c
                 .get(j.index)
@@ -896,7 +898,7 @@ impl Blend {
         let deviation: [f64; 4] = core::array::from_fn(|i| {
             let x4 = c
                 .get(i)
-                .and_then(|r| r.get(K - 1))
+                .and_then(|r| r.get(FOURTH))
                 .map_or(f64::INFINITY, |v| v.mag());
             let own = Ivl::from(at4(gap, i)) + Ivl::from(h4) * Ivl::from(x4);
             // a joint's debt only where one is owed: adding a zero still rounds up
@@ -960,7 +962,7 @@ impl Blend {
         });
         let ts = Ivl::new(lo, hi);
         let ov = station::over_box(self, ts, mid, radius)?;
-        let c = feet_coefficients(self, ts, mid, &ov)?;
+        let c = feet_coefficients(self, ts, mid, &ov, 2)?;
         let part = |i: usize, k: usize| {
             c.get(i)
                 .and_then(|r| r.get(k))

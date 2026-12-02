@@ -52,7 +52,7 @@ pub(super) enum Fail {
     Over,
 }
 
-fn lifted<const N: usize>(v: Vec3<Ser>) -> VN<N> {
+fn lifted<const N: usize>(v: &Vec3<Ser>) -> VN<N> {
     Vec3::new(RN::constant(v.x), RN::constant(v.y), RN::constant(v.z))
 }
 
@@ -202,7 +202,7 @@ fn pass<const N: usize>(
     let tau_r = RN::<N>::of_terms(ctx.r, ctx.r);
     let v1 = p1 + m1 * tau_r;
     let g = v1 - (p2 + m2 * tau_r);
-    let h = (v1 - lifted::<N>(ctx.c)).dot(lifted::<N>(ctx.d));
+    let h = (v1 - lifted::<N>(&ctx.c)).dot(lifted::<N>(&ctx.d));
     let f = [g.x.at(j), g.y.at(j), g.z.at(j), h.at(j)];
     for (di, row) in delta.iter_mut().zip(inv) {
         let mut step = Ser::lift(0.0);
@@ -344,7 +344,8 @@ pub(super) fn controls(
     // the weight's series along the spine parameter, from the cosine between the radii (the normals' dot product, free of the feet's travel)
     let cos = m1.dot(m2);
     let ws = memo.weight_series(n, cos.c).ok_or(Fail::Over)?;
-    let form = form_in(n, Ser::of(ws));
+    // coefficient `k` of the weight reads the cosine's to `k` only, so it holds as far as the cosine does
+    let form = form_in(n, Ser::of(ws).to_order(cos.order()));
     let [fa, fb] = &form.g;
     let mut out = Vec::with_capacity(form.w.len());
     for (j, &wj) in form.w.iter().enumerate() {

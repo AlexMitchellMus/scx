@@ -24,7 +24,8 @@ use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::Grid;
 use crate::mesh::Mesh;
 use crate::spec::TessSpec;
-use crate::wire::wire;
+use crate::stats::{PlanStats, RefusedFace};
+use crate::wire::{wire, wire_for};
 
 /// The mesh of every face of `body` under `spec`: [`wireframe`](crate::wireframe)'s points
 /// and polylines, then each face's triangles in face id order.
@@ -47,15 +48,16 @@ pub fn tessellate(
 ///
 /// Each triangle is counter-clockwise seen from outside the solid (from the face's front
 /// when neither or both sides are solid). A plane's normals are the plane's on that side; a
-/// curved face's are the surface's at each corner (at the triangle's middle for a corner on
-/// a pole or apex). One unit of `budget` per point inserted and per flip, on top of the
+/// curved face's are the surface's at each corner: on a pole or apex its limit along the
+/// triangle's way in, on a NURBS face's C0 knot line its triangle's side's. One unit of `budget` per point inserted and per flip, on top of the
 /// wireframe's; a curved face pays again for each refinement round's triangulation.
 ///
 /// # Errors
 ///
 /// [`TessRefusal::NoFace`] for an id that is not a live face; [`TessUnsupported::FaceKind`]
-/// for a listed NURBS or procedural face with no bound (no net over it, under an angle bound a C0 knot line or a pole,
-/// or second partials that cannot be enclosed); [`TessRefusal::FaceTooFine`] when a curved face would need more
+/// for a listed NURBS or procedural face with no bound (no net over it, second partials
+/// that cannot be enclosed, or under an angle bound a pole's turn not proved or a C0 knot
+/// line not kept as triangle sides); [`TessRefusal::FaceTooFine`] when a curved face would need more
 /// points than a mesh indexes; [`TessDefect::Crossing`] when two of a face's polyline
 /// segments cross (two edges closer than their chords allow); [`TessDefect::Duplicate`]
 /// when two of a face's points coincide in `uv`; [`TessDefect::Refinement`] when a curved
@@ -76,53 +78,203 @@ pub fn tessellate_faces(
         let face = body
             .face(id)
             .ok_or(TessError::Refused(TessRefusal::NoFace { face: id }))?;
-        let surface = face.surface();
-        if let Surface::Plane(plane) = surface {
-            jobs.push((face, Work::Plane(plane)));
-        } else if let Some(rules) = Rules::of(surface, spec) {
-            jobs.push((face, Work::Curved(rules)));
-        } else if let Some(grid) = Grid::of(face, spec) {
-            jobs.push((face, Work::Grid(grid)));
-        } else {
-            return Err(TessError::Unsupported(TessUnsupported::FaceKind {
-                face: id,
-                kind: SurfaceKind::of(surface),
-            }));
-        }
+        let work = work_of(face, spec).ok_or_else(|| unsupported(face))?;
+        jobs.push((face, work));
     }
     let (mut mesh, params) = wire(body, spec, budget, stop)?;
+    let line_of = lines_of(body, &mesh);
+    let mut scratch = FaceScratch::default();
+    let mut points = Points::default();
+    let lines = Lines {
+        line_of: &line_of,
+        params: &params,
+    };
+    for (face, work) in jobs {
+        stop.check()?;
+        mesh_face(
+            &mut mesh,
+            &lines,
+            face,
+            &work,
+            &mut scratch,
+            &mut points,
+            budget,
+            stop,
+        )?;
+    }
+    cracks(body, &mesh, &ids)?;
+    Ok(mesh)
+}
+
+/// A display plan of `body` under `spec`: the mesh of every face that can be meshed, and
+/// [`PlanStats`] naming how each was meshed and what was left out.
+///
+/// As [`tessellate`], but a face or edge that cannot be meshed is left out and named, not
+/// the end of the run, so a viewport still draws the rest (the pin's `plan`): a face of a
+/// kind with no bound, its edges then sampled for their other faces alone; an edge that
+/// cannot be sampled, with no polyline in the mesh's `edges`, and its faces; a face whose
+/// own triangulation fails, with no triangles. Nothing is substituted for what is left
+/// out: every face and polyline in the mesh holds `spec` as [`tessellate`]'s do, and the
+/// mesh of a body with nothing left out is [`tessellate`]'s, bit for bit.
+///
+/// # Errors
+///
+/// [`TessRefusal::Resolution`] for a body of another resolution than the spec's;
+/// [`TessError::Exhausted`], [`TessError::Cancelled`]; [`TessDefect::Crack`] when the faces
+/// meshed do not meet along an edge.
+pub fn plan(
+    body: &Brep,
+    spec: &TessSpec,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Mesh, PlanStats), TessError> {
+    let mut stats = PlanStats::default();
+    let mut keep = vec![false; body.face_slots()];
+    let mut jobs = Vec::with_capacity(body.faces().len());
+    for face in body.faces() {
+        match work_of(face, spec) {
+            Some(work) => {
+                if let Some(k) = keep.get_mut(face.id().index()) {
+                    *k = true;
+                }
+                jobs.push((face, work));
+            }
+            None => stats.unmeshed.push(RefusedFace {
+                face: face.id(),
+                reason: unsupported(face),
+            }),
+        }
+    }
+    let kept = |keep: &[bool], f: FaceId| keep.get(f.index()).copied().unwrap_or(false);
+    let (mut mesh, params) = wire_for(
+        body,
+        spec,
+        |f| kept(&keep, f),
+        Some(&mut stats.unsampled_edges),
+        budget,
+        stop,
+    )?;
+    for refused in &stats.unsampled_edges {
+        let Some(edge) = body.edge(refused.edge) else {
+            continue;
+        };
+        for u in edge.uses() {
+            let f = u.face().id();
+            if let Some(k) = keep.get_mut(f.index())
+                && *k
+            {
+                *k = false;
+                stats.unmeshed.push(RefusedFace {
+                    face: f,
+                    reason: refused.reason,
+                });
+            }
+        }
+    }
+    let line_of = lines_of(body, &mesh);
+    let mut scratch = FaceScratch::default();
+    let mut points = Points::default();
+    let lines = Lines {
+        line_of: &line_of,
+        params: &params,
+    };
+    let mut ids = Vec::with_capacity(jobs.len());
+    for (face, work) in jobs {
+        if !kept(&keep, face.id()) {
+            continue;
+        }
+        stop.check()?;
+        let at = [
+            mesh.positions.len(),
+            mesh.triangles.len(),
+            mesh.chord_bound.len(),
+        ];
+        match mesh_face(
+            &mut mesh,
+            &lines,
+            face,
+            &work,
+            &mut scratch,
+            &mut points,
+            budget,
+            stop,
+        ) {
+            Ok(()) => {
+                ids.push(face.id());
+                match work {
+                    Work::Plane(_) => stats.planar += 1,
+                    Work::Curved(_) => stats.curved += 1,
+                    Work::Grid(_) => stats.grid += 1,
+                }
+            }
+            Err(e) if e.ends_run() => return Err(e),
+            Err(reason) => {
+                // Back to the mesh before the face: its points and triangles go with it.
+                let [p, t, c] = at;
+                mesh.positions.truncate(p);
+                mesh.triangles.truncate(t);
+                mesh.normals.truncate(t);
+                mesh.face_of.truncate(t);
+                mesh.chord_bound.truncate(c);
+                stats.unmeshed.push(RefusedFace {
+                    face: face.id(),
+                    reason,
+                });
+            }
+        }
+    }
+    stats.unmeshed.sort_unstable_by_key(|r| r.face);
+    cracks(body, &mesh, &ids)?;
+    Ok((mesh, stats))
+}
+
+/// How `face` is triangulated under `spec`, or `None` for a kind with no bound.
+fn work_of<'b>(face: Face<'b>, spec: &TessSpec) -> Option<Work<'b>> {
+    let surface = face.surface();
+    if let Surface::Plane(plane) = surface {
+        Some(Work::Plane(plane))
+    } else if let Some(rules) = Rules::of(surface, spec) {
+        Some(Work::Curved(rules))
+    } else {
+        Grid::of(face, spec).map(Work::Grid)
+    }
+}
+
+fn unsupported(face: Face<'_>) -> TessError {
+    TessError::Unsupported(TessUnsupported::FaceKind {
+        face: face.id(),
+        kind: SurfaceKind::of(face.surface()),
+    })
+}
+
+/// Each edge slot's place in `mesh.edges`, `usize::MAX` for none.
+fn lines_of(body: &Brep, mesh: &Mesh) -> Vec<usize> {
     let mut line_of = vec![usize::MAX; body.edge_slots()];
     for (i, line) in mesh.edges.iter().enumerate() {
         if let Some(slot) = line_of.get_mut(line.edge.index()) {
             *slot = i;
         }
     }
-    let mut scratch = FaceScratch::default();
-    let mut points = Points::default();
-    for (face, work) in jobs {
-        stop.check()?;
-        match work {
-            Work::Plane(plane) => {
-                plane_face(&mut mesh, &line_of, face, plane, &mut scratch, budget)?;
-            }
-            Work::Curved(rules) => {
-                let lines = Lines {
-                    line_of: &line_of,
-                    params: &params,
-                };
-                curved_face(&mut mesh, &lines, face, &rules, &mut points, budget, stop)?;
-            }
-            Work::Grid(grid) => {
-                let lines = Lines {
-                    line_of: &line_of,
-                    params: &params,
-                };
-                grid_face(&mut mesh, &lines, face, &grid, &mut points, budget, stop)?;
-            }
-        }
+    line_of
+}
+
+/// Triangulates `face` onto `mesh` by `work`.
+#[allow(clippy::too_many_arguments)]
+fn mesh_face(
+    mesh: &mut Mesh,
+    lines: &Lines<'_>,
+    face: Face<'_>,
+    work: &Work<'_>,
+    scratch: &mut FaceScratch,
+    points: &mut Points,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    match work {
+        Work::Plane(plane) => plane_face(mesh, lines.line_of, face, plane, scratch, budget),
+        Work::Curved(rules) => curved_face(mesh, lines, face, rules, points, budget, stop),
+        Work::Grid(grid) => grid_face(mesh, lines, face, grid, points, budget, stop),
     }
-    cracks(body, &mesh, &ids)?;
-    Ok(mesh)
 }
 
 /// The crack statement, checked: each segment of each edge's polyline is a triangle side
@@ -192,6 +344,15 @@ fn grid_face(
     let chord = gather(mesh, lines, face, s, &|a, b| grid.pole_steps(a, b))?;
     grid.lattice(surface, s)
         .map_err(|needed| TessError::Refused(TessRefusal::FaceTooFine { face: id, needed }))?;
+    // A crease not kept as edges leaves the angle bound unproved across it; the chord bound
+    // is read over the triangles' boxes as before. After the lattice, so the lattice's points
+    // on a crease become its stops.
+    if grid.constrain(surface, s).is_err() && grid.angled() {
+        return Err(TessError::Unsupported(TessUnsupported::FaceKind {
+            face: id,
+            kind: SurfaceKind::of(surface),
+        }));
+    }
     refine(
         mesh,
         face,

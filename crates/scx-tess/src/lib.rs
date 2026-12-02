@@ -8,6 +8,11 @@
 //! triangulation ([`tessellate`], [`tessellate_faces`]) (TS2); cylinder, cone, sphere and
 //! torus faces triangulated in their own `uv` and refined to the chord (TS3).
 //!
+//! The pin's display options (PT5): [`MeshTolerance`] makes the [`TessSpec`] of a display,
+//! export or preview mesh for a body's [`extent`]; [`plan`] meshes every face it can and
+//! names the rest in [`PlanStats`]; [`PreviewBudget`] bounds a preview's triangles; a mesh
+//! is moved rigidly by [`Mesh::transformed`].
+//!
 //! The planar constrained Delaunay triangulation under them is public as
 //! [`cdt::triangulate`]: points and segments in, the triangles of the region the segments
 //! bound out, with no point added (research 78 ME5, for the mesh caps of a cut).
@@ -19,12 +24,18 @@ mod error;
 mod face;
 mod grid;
 mod mesh;
+mod preview;
 mod spec;
+mod stats;
+mod tolerance;
 mod wire;
 
 pub use edge::{EdgeSamples, sample_edge};
 pub use error::{TessDefect, TessError, TessRefusal, TessUnsupported};
-pub use face::{tessellate, tessellate_faces};
+pub use face::{plan, tessellate, tessellate_faces};
 pub use mesh::{EdgePolyline, Mesh};
+pub use preview::PreviewBudget;
 pub use spec::TessSpec;
+pub use stats::{PlanStats, RefusedEdge, RefusedFace};
+pub use tolerance::{DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, MIN_DISPLAY_ANGLE, MeshTolerance, extent};
 pub use wire::wireframe;

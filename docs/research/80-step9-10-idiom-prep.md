@@ -17005,7 +17005,7 @@ line moves.
   (now declined at the gate). They need the mixed crease (a second chain's room) on top of
   this.
 - The four pin-refused 18823 "bands overlap" rows stay refused.
-- round-slot#25's `trace_past` stall, the 851 mitre (arc-and-upright) and ball
+- round-slot#25's `trace_past` stall (now declined before the trace, row `BL63c-cost`), the 851 mitre (arc-and-upright) and ball
   (three-edges) corners, 12342 r5: as BL63b left them.
 - Certifying the sheet's bound (the Owed).
 - The pin's wall time on the chamfer-slot row: not measured (below).
@@ -17017,7 +17017,8 @@ the measured error, so the sheet's knots are not a fixed function of the chain. 
 gate on `Off` + `NotLine` + one convex chain, after every other path. For: no row that
 builds or refuses otherwise pays anything, and the two-chain window rows decline before
 the past plan (their cost back to main's). Against: a one-chain row that refuses later
-still pays the past plan and the sampling. (3) A loft per round, the off read cheaply,
+still pays the past plan and the sampling (round-slot#25 paid 266e9 instructions in a
+stalled trace; `BL63c-cost` declines it before the plan). (3) A loft per round, the off read cheaply,
 not one loft from predicted stations. Tried: predicting each middle from the cubic
 through the four stations about it and halving where the prediction misses, lofting
 once at the end (sheet 0.45 s against 3.6 s, 113 to 132 stations at a prediction bound
@@ -17048,6 +17049,43 @@ nextest on those crates (1473 tests), scx-difftest nextest (579 passed), `xtask 
 `own`), `scx-surface/src/surface.rs` (`distances_within`), `scx-num/src/cert.rs`
 (`Owed::CreaseTrim`), `scx-record/src/body.rs` (tag 33). Pin:
 `fillet_executive/session/trim_at_creases.rs` (`trim_sheet_into`).
+
+## BL63c-cost as built (12-02)
+
+**What.** BL63c made `round-slot-back-wall-across-a-rounded-groove-r0-9` cost 266e9
+`instructions:u` against 0.110e9 before (822a0ec8), with no change of outcome (#13 built,
+#25 unsupported). Cause: #25 passes BL63c's gate (one convex chain, `Off`, `NotLine`), so
+`plan_past` runs `trace_past` on its chain [E27, E23, E14] past face 7 (the groove's
+round). The march stalls on edge 23 at t = -0.3556 after the whole span budget
+(`MAX_SPANS`, 65,536 spans, last step 7.3e-12): a ball of 0.9 nearly fills the groove's
+round of 1, and its centre runs on an ellipse 0.2 across. The hot work is the rail
+series' certification during the march; `crease_trim` itself never runs (the plan fails).
+
+**Fix.** A typed decline before the past plan (`insert::along_every_link`):
+`off_not_line` now also needs the `Off` overflow's face to be a face of every link of
+the chain. In 18823-chamfer-slot#3 the face run off (16) is a face of all three links
+[E35, E25, E29]; in round-slot#25 face 7 is the middle link's only (E27 on faces 8/13,
+E23 on 7/13, E14 on 4/13). Where the face is one link's only, the other links' rails stay
+on their own faces and at each join a section on the continued support meets one on
+another surface. This is the trim's scope, decided on the topology, not a proof that such
+a plan fails; a row that needs the trim on such a chain would widen it with a cheap
+bound on the trace instead.
+
+**Counts.** `instructions:u` on the performance cores, filtered rows, eb19a0dd (BL63c)
+then branch: round-slot r0-9 266e9 / 0.1119e9 (822a0ec8: 0.110e9); 18823 chamfer-slot
+26.18e9 / 25.24e9 (built, BL63c's own cost); 3655-chamfer-edge-order-box 0.844e9 /
+0.844e9; 15858-round-spline-loft-equal-sections-rim 3.254e9 / 3.256e9;
+851-fillet-arc-and-upright 1.045e9 / 3.30e9, and 3.31e9 on main without this change (a
+change on main after BL63c; the row never reaches the trim). All of `t_fillets` and
+`t_blend_replay`, thread CPU time per row at 822a0ec8, eb19a0dd and branch: only
+round-slot#25 (0.002 s / 50.1 s / 0.002 s) and 18823#3 (0.003 s / 3.6 s / 4.1 s, built)
+move beyond load noise; no `blend_replay` row reaches the trim.
+
+**Checks.** `cargo fmt`, clippy `-D warnings --all-targets` (scx-blend, scx-surface),
+nextest on those crates (1035 passed), fillets and blend_replay difftests blessed with no
+change to either count file (18823#3 stays `built sampled owed=CreaseTrim`,
+V = 4961.569335).
+
 ## BL22b as built (12-02)
 
 **Built: three chamfers of both convexities mitred at a vertex** (solidcore #23152, the pin's #23136 mitre, traced in "PM1-3cbd as built"). One pass, in the BL22 apex builder; no face is added, and no new Owed tag (the corner is planes in closed form, Certified as BL22's).
@@ -17075,3 +17113,32 @@ The 0.5, 1, 2 refusal costs 3.2e6 more: `too_large`'s bisection, which main skip
 **Tests.** `pin_move_pm1_3cbd.rs`: `a_concave_and_two_convex_chamfers_at_a_corner_are_refused_for_bl22b` (the three asks refused at the corner) is replaced on purpose by `a_concave_and_two_convex_chamfers_mitre_at_the_point_their_planes_meet` (the truths above, the fit, the refused facet). `chamfer_apex.rs`: the mixed ell leaves `chamfer_corners_off_the_closed_forms_stay_refused_by_name` (which keeps the crowded octahedron vertex) for the new `three_chamfers_of_both_convexities_mitre_at_an_inside_top_corner`.
 
 **Open.** `setbacks()`'s `into` and `facet_crossings` still take the direction toward the other edge; they serve no reflex face today. BL22b's rest stays: the generalised chamfer, law and curved chamfers, crowded vertices, skew facets.
+
+## BL7n-tm as built (12-02)
+
+**What.** The net's knot certificate gets a Taylor-model bound on the feet series' fourth coefficient, as proposed in BL7n-cost. A span's bound on `|q4|` is now the smaller of the box bound and a bound taken from the span's ends: the knot's own coefficients from the fourth up, plus the box's last coefficient times half the span. Tolerances are unchanged and nothing is Sampled.
+
+- **Worked order** (`net.rs`, `ser.rs`). `Ser` carries the order it is worked to. Every operation keeps the lower of its operands' orders, and a coefficient past it reads as the whole line. Knots work the feet series to `KNOT_ORDER = K - 1`, certify works it to `K = 6`, and the rail asks for 2 or `FOURTH + 1` (`feet_coefficients(.., order)`). The spine series and the smooth weight stop at the feet's order. Before, every series ran to the full order.
+- **Constant product** (`Ser::mul`). When one side is a constant, each coefficient is a single scaled product.
+- **Split** (`parts_for`). `SPLIT_MOST = 4`. A span with no bound (its station or series not reached) is cut into 4 parts at once instead of 2 while it is shallower than half `MAX_DEPTH`, and into 2 below that. Cutting every unbounded span into 4 raised the refused `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` from 2955 to 3122 work units (+3.8% instructions): its deep unbounded spans are ones the net goes on to refuse. Cutting into 2 at every depth fixes that case but takes 4143 to 48.4e9. The depth limit keeps both.
+- **Series length** (`section`, `cells`). `SERIES` follows `net::K`.
+
+**Work.** `instructions:u` on one core, filtered `t_fillets`, main (bda1160b) before and this branch after:
+
+| filter | before | after |
+|---|---|---|
+| 4143-fillet-notch-rim-on-bspline-ramp (refused) | 59159463594 | 46921300067 (−21%, 1.55× the pin's 30.3e9) |
+| round-slot-back-wall-across-a-rounded-groove-r0-9 (refused) | 278705729692 | 228403967703 (−18%) |
+| cov-junction-y-junction-120-round (refused) | 239210726972 | 236393123786 (−1.2%) |
+| 22151-fillet-wing-cusps-tangent-chain-r2 (refused) | 189028487643 | 157036861103 (−17%) |
+| 14755-round-between-cone-and-plane-chamfers (refused) | 68205104111 | 54532091677 (−20%) |
+| report-drafted-peg-front-and-concave-rounds-together-r2 (refused) | 50577652346 | 41682268554 (−18%) |
+| chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits (refused) | 4564812991 | 4233671408 (−7.3%) |
+| all `t_fillets` | 5484560049111 | 4630867758620 (−15.6%) |
+| `t_blend_replay` | 190783828075 | 185828364236 (−2.6%) |
+
+The first six rows are the most expensive refused fillets cases on main. The chamfer-slot 0.2 row (2955 → 2921 work units) was the one refused row that rose before the depth limit. No refused row's work units now rise over main's. 4143 drops from 2129 net spans to 1485. Over all rows, the work units fall from 2269478 to 1922223. Every row's outcome matches main's. The only change is the end of one refusal's t interval (`every-fillet-after-fillet-curvature-front-then-side-r3#3`, ninth digit).
+
+**Tests.** `ser.rs`: the closed-form series test runs six coefficients, and the product test makes one `b` in four constant so the scaling path is tested. `section/tests.rs` reads `cells::SERIES`. No test was removed.
+
+**Open.** 4143 sits at 1.55× the pin; the goal was 1.5×. Remaining ideas: a constant shortcut for `D1` (a first try took 4143 to 4428 spans, cause not found), a cheaper rail gap search, and doubling the order per Newton step in the feet series.

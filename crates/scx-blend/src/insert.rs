@@ -1101,8 +1101,9 @@ fn past_end_face(plan: &Plan, e: &InsertError) -> bool {
 }
 
 /// Whether `e` is the crease's refusal of a round off its face whose links are not lines
-/// between planes, on a plan of one convex chain (row `BL63c`).
-fn off_not_line(plan: &Plan, e: &InsertError) -> bool {
+/// between planes, on a plan of one convex chain off a face along all its links (row
+/// `BL63c`).
+fn off_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
     // the trim takes one convex chain only (the chains are the asks', not the trace's, so
     // the plan past the face has the same ones): any other plan declines before it is made
     let [one] = plan.chains() else {
@@ -1116,10 +1117,26 @@ fn off_not_line(plan: &Plan, e: &InsertError) -> bool {
                 ..
             }
         )
-        && plan
-            .overflows()
-            .iter()
-            .any(|o| matches!(o, Overflow::Off { .. }))
+        && plan.overflows().iter().any(|o| match o {
+            Overflow::Off { face, .. } => along_every_link(body, one.chain(), *face),
+            _ => false,
+        })
+}
+
+/// Whether `face` is a face of every link of `chain`: the face the chain runs off, whose
+/// support the plan past the face ([`crate::plan::plan_past`]) continues the whole chain's
+/// length (row `BL63c-cost`). Where the face is one link's only, the other links' rails
+/// stay on their own faces, so at each join a section on the continued support meets one
+/// on another surface. That is the trim's scope, not a proof that such a plan fails: it is
+/// decided on the topology before the trace past the face, whose march can stall on the
+/// continued support (`round-slot-back-wall-across-a-rounded-groove-r0-9#25`: a ball of
+/// 0.9 in a groove round of 1, its centre on an ellipse 0.2 across, stalled after the
+/// trace's whole span budget).
+fn along_every_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
+    chain.links().iter().all(|l| {
+        body.edge(l.edge())
+            .is_some_and(|x| x.fins().any(|f| f.face == face))
+    })
 }
 
 /// Row `BL63c`: the chain traced past its face ([`crate::plan::plan_past`]) and cut at the
@@ -1310,7 +1327,7 @@ fn blend_once(
             // row BL63c: a round off its face from the start whose links are not lines
             // between planes is traced past its face and cut at the creases on sampled
             // sections; a plan the trim does not take keeps the refusal
-            Err(e) if off_not_line(&plan, &e) => {
+            Err(e) if off_not_line(body, &plan, &e) => {
                 match trimmed(body, asks, tolerance, &mut budget, cx)? {
                     Some(made) => made,
                     None => return Err(e),
@@ -2259,19 +2276,20 @@ fn refuse_ends(
                 // two end faces' three edges (row BL14h)
                 FaceEnd::Cuts {
                     vertex,
-                    edge,
+                    edges,
                     spoke,
                     ..
                 } => {
                     let others = plan.corner(*vertex).map_or(&[][..], crate::Corner::others);
-                    let fits = match spoke {
-                        Some(s) => spoke_fits(others, s),
-                        // or the end face's two, the shared edge at the far end of one of them
-                        // (row BL7n-b, checked as it is built)
-                        None => {
-                            (others.len() == 3 && others.contains(edge))
-                                || (others.len() == 2 && !others.contains(edge))
-                        }
+                    // or the end face's two, the shared edge at the far end of one of them
+                    // (row BL7n-b, checked as it is built): the supports' two edges and
+                    // each shared edge at the vertex (others away beside an end face
+                    // beyond, row BL16-cove)
+                    let fits = if let Some(s) = spoke {
+                        edges.len() == 1 && spoke_fits(others, s)
+                    } else {
+                        let at = edges.iter().filter(|x| others.contains(x)).count();
+                        others.len() == 2 + at
                     };
                     if !fits {
                         return Err(InsertError::Crowded { vertex: *vertex });
@@ -2485,7 +2503,7 @@ impl Insert<'_> {
                         FaceEnd::Cuts {
                             vertex,
                             faces,
-                            edge,
+                            edges,
                             cuts: two,
                             spoke,
                         } => {
@@ -2493,14 +2511,16 @@ impl Insert<'_> {
                                 .plan
                                 .corner(*vertex)
                                 .map_or(&[][..], crate::Corner::others);
-                            if spoke.is_none() && !others.contains(edge) {
-                                past.push((*vertex, *edge));
+                            if spoke.is_none() {
+                                for &x in edges.iter().filter(|x| !others.contains(x)) {
+                                    past.push((*vertex, x));
+                                }
                             }
                             // two ribs through the shared edge's new end (row BL14h), or one
                             // where it ends at a rail's (BL14j), walked as a chain from rail
-                            // 0's end; each end face takes its own
-                            let faces = *faces;
-                            let mut chain = Vec::with_capacity(2);
+                            // 0's end; each end face takes its own (three for a face beyond,
+                            // row BL16-cove)
+                            let mut chain = Vec::with_capacity(two.len());
                             for (i, (f, rib)) in two.iter().enumerate() {
                                 let id = self.cut_rib(*vertex, rib, faces)?;
                                 let on_face =
@@ -2581,7 +2601,6 @@ impl Insert<'_> {
                 continue;
             }
             let others = self.plan.corner(v).map(|c| c.others().to_vec());
-            let shared = past.iter().find(|p| p.0 == v).map(|p| p.1);
             // a crowded end's edges on the face across from the end face keep ending at the
             // vertex; the run-out rail's support meets the end face from it (row PT15g)
             let crowd = self.crowded.iter().find(|c| c.vertex == v).copied();
@@ -2597,9 +2616,14 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                if let Some(shared) = shared
-                    && self.run_past(v, x, shared, budget)?
-                {
+                let mut ran = false;
+                for &(_, s) in past.iter().filter(|p| p.0 == v) {
+                    if self.run_past(v, x, s, budget)? {
+                        ran = true;
+                        break;
+                    }
+                }
+                if ran {
                     continue;
                 }
                 match self.reend(x, v, v, budget) {
@@ -3946,28 +3970,28 @@ impl Insert<'_> {
         self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
     }
 
-    /// One of two end faces' ribs at `at` (row `BL14h`): its end at a rail's end is that
+    /// One of the end faces' ribs at `at` (row `BL14h`): its end at a rail's end is that
     /// rail's vertex, its other end the vertex where the end `faces` meet the round, made by
-    /// the first rib and found by the second.
+    /// the first rib and found by the next.
     fn cut_rib(
         &mut self,
         at: VertexId,
         rib: &Rib,
-        faces: [FaceId; 2],
+        faces: &[FaceId],
     ) -> Result<EdgeId, InsertError> {
         let (curve, over) = (rib.curve(), rib.over());
+        let f0 = *faces.first().ok_or(InsertError::Rib { vertex: at })?;
         let mut ends = [at; 2];
         for (end, t) in ends.iter_mut().zip([over.min(), over.max()]) {
             let p = curve.point(t);
-            let [f0, f1] = faces;
             let id = match self.vertex_at(at, p, None) {
                 Ok(id) => id,
                 Err(_) => self.vertex_at(at, p, Some(f0))?,
             };
             // the end faces' shared edge ends here where it crosses at a rail's end (row
-            // BL14j), so a found end lies on both faces too
+            // BL14j), so a found end lies on the end faces too
             if let Some(n) = self.verts.iter_mut().find(|n| n.id == id) {
-                for f in [f0, f1] {
+                for &f in faces {
                     if !n.faces.contains(&f) {
                         n.faces.push(f);
                     }
