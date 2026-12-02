@@ -187,6 +187,7 @@ pub(super) fn on_neighbour(
             entry: tracer.entry,
             vanish: tracer.vanish,
             past: [false; 2],
+            unrolled: tracer.unrolled,
         };
         let reading = Reading {
             faces,

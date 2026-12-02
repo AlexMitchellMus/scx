@@ -126,8 +126,9 @@ pub struct BlendFace {
     pub(crate) surface: Surface,
     pub(crate) exact: Option<ExactRound>,
     pub(crate) proof: Option<NetProof>,
-    /// The rails' bounds are sampled, not certified (row `MR1z`, [`BlendFace::far_sampled`]).
-    pub(crate) far_sampled: bool,
+    /// What the rails' bounds owe where they are sampled, not certified
+    /// ([`BlendFace::sampled`]).
+    pub(crate) sampled: Option<Basis>,
     pub(crate) rails: [FaceRail; 2],
     pub(crate) ends: [FaceEnd; 2],
 }
@@ -157,12 +158,14 @@ impl BlendFace {
         self.proof
     }
 
-    /// Whether the rails' bounds are sampled rather than certified: a net far out whose
-    /// certificate stopped at the bisection floor (row `MR1z`), recorded as owing
-    /// `Owed::FarNetSpan`.
+    /// What the rails' bounds owe where they are sampled rather than certified: a net far
+    /// out whose certificate stopped at the bisection floor (row `MR1z`,
+    /// `Owed::FarNetSpan`), or a run across its face's seam built by the pin's sampled fit
+    /// (research 80 `SE1j`, `Owed::TraceAtSeam`), as the [`Basis::Sampled`] the rails'
+    /// uses record. `None` where certified.
     #[must_use]
-    pub const fn far_sampled(&self) -> bool {
-        self.far_sampled
+    pub const fn sampled(&self) -> Option<Basis> {
+        self.sampled
     }
 
     /// The rails, rail `j` on support `j` (the run's face `j`).
@@ -1339,6 +1342,7 @@ impl Ctx<'_> {
         curve: &Curve,
         over: Extent1d,
         traced: Option<f64>,
+        sampled: bool,
         budget: &mut Budget,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
         budget.charge(1)?;
@@ -1351,6 +1355,11 @@ impl Ctx<'_> {
         };
         let reach = traced + self.tol;
         let first = traced.max(self.tol);
+        // on a sampled net the rail's bound is owed, not proved (research 80 `SE1j`): its
+        // gap is read at stations, as the pin reads it, and no interval proof is paid
+        if sampled && let Some(gap) = sampled_gap(s.surface(), rail, curve, over, reach) {
+            return Ok((rail.clone(), false, Some(gap.max(first))));
+        }
         let got = match within(
             s.surface(),
             rail,
@@ -1520,7 +1529,7 @@ impl Ctx<'_> {
             surface,
             exact: Some(round),
             proof: None,
-            far_sampled: false,
+            sampled: None,
             rails,
             ends,
         })
@@ -1627,7 +1636,7 @@ impl Ctx<'_> {
             surface,
             exact: Some(round),
             proof: None,
-            far_sampled: false,
+            sampled: None,
             rails,
             ends,
         })
@@ -2230,7 +2239,14 @@ impl Ctx<'_> {
             }
         });
         let open = open.ok_or(NetError::Refused)?;
-        let net = self.blend.to_nurbs_across(
+        // across a face's own seam the net is the pin's sampled fit (research 80 `SE1j`)
+        let build = if self.run.at_seam() {
+            Blend::to_nurbs_sampled
+        } else {
+            Blend::to_nurbs_across
+        };
+        let net = build(
+            self.blend,
             open,
             self.run.joints(),
             self.tol,
@@ -2265,9 +2281,22 @@ impl Ctx<'_> {
             .or_else(|| net.backward().and_then(|_| net.bound_open()));
         // far out a net whose certificate stops at the bisection floor is kept with its
         // sampled distance, the rails' bounds then sampled (row `MR1z`, `Owed::FarNetSpan`)
-        let (net_bound, far_sampled) = match net_bound {
-            Some(b) => (Some(b), false),
-            None => net.far_sampled().map_or((None, false), |s| (Some(s), true)),
+        let (net_bound, sampled) = match (net.sampled(), net_bound) {
+            (Some(s), _) => (
+                Some(s),
+                Some(Basis::Sampled {
+                    owed: Owed::TraceAtSeam,
+                }),
+            ),
+            (None, Some(b)) => (Some(b), None),
+            (None, None) => net.far_sampled().map_or((None, None), |s| {
+                (
+                    Some(s),
+                    Some(Basis::Sampled {
+                        owed: Owed::FarNetSpan,
+                    }),
+                )
+            }),
         };
         let procedural = |s: BlendSurface| {
             Procedural::new(Definition::Blend(s))
@@ -2324,7 +2353,7 @@ impl Ctx<'_> {
                 Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?,
             );
             let (on_support, closed_form, bound) =
-                self.on_support(s, face, &curve, over, traced, budget)?;
+                self.on_support(s, face, &curve, over, traced, sampled.is_some(), budget)?;
             rails.push(FaceRail {
                 face,
                 curve,
@@ -2426,7 +2455,7 @@ impl Ctx<'_> {
             surface,
             exact: None,
             proof: Some(proof),
-            far_sampled,
+            sampled,
             rails,
             ends,
         })
@@ -2504,6 +2533,31 @@ fn projected(
         .map_err(|_| Off::Gap(None))?;
     let gap = within(surface, &pc, curve, over, [tol, reach], budget, stop)?.1;
     Ok((pc, gap))
+}
+
+/// How many stations [`sampled_gap`] reads along a rail.
+const GAP_STATIONS: u32 = 64;
+
+/// The largest same-parameter distance between `pc` on `surface` and `curve`, read at
+/// [`GAP_STATIONS`] stations over `over` (the pin's sampled check, research 80 `SE1j`);
+/// `None` past `reach` or where a station cannot be read, so the caller proves or refuses.
+fn sampled_gap(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    reach: f64,
+) -> Option<f64> {
+    let mut most = 0.0_f64;
+    for i in 0..=GAP_STATIONS {
+        let t = over.min() + over.length() * f64::from(i) / f64::from(GAP_STATIONS);
+        let d = (surface.point(pc.point(t)) - curve.point(t)).length();
+        if !d.is_finite() || d > reach {
+            return None;
+        }
+        most = most.max(d);
+    }
+    Some(most)
 }
 
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface`

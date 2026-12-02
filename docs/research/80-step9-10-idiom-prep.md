@@ -14907,3 +14907,82 @@ built" and "87 QK3 as found". In short:
 - QK3 (§6 Q1): the 10^5-span trims are the field path's graph-cell arcs, spaced for a chord's
   sag against a piece-wide surface bound at a coincidence-sized bar, and kept whole after the
   cubic upgrade. Two certified fixes are proposed (87 "QK3 as found"), not built.
+
+## SE1j as built (12-01)
+
+Parity port (04 §1, 12-01 "Parity first"): a rail that must run on across its NURBS support's
+own seam is traced and fitted the pin's way, as **Sampled** (`Owed::TraceAtSeam`). SE1h's
+certified unroll (`unroll.rs`, BL45f/BL45g) is kept as the support the rail runs on; SE1h and
+SE1i are superseded by this branch and not merged.
+
+- **Trace** (scx-blend `trace.rs`, scx-surface `blend/rail.rs`). A run across its face's own
+  seam is marked (`Run::at_seam`). Its stations are solved in `f64` (`rail_knot_sampled`,
+  `rail_span_sampled`), as the pin's marcher reads them: no knot-free proof per step and no
+  joint proved at the seam's knot line. A station that will not solve halves the step (24
+  times at most) before the run is refused.
+- **Net** (scx-surface `blend/net.rs`). The at-seam run's net is the pin's sampled fit
+  (`Blend::to_nurbs_sampled`); its sampled distance is recorded, not bounded.
+- **Rails** (scx-blend `geom.rs`). On a sampled net the rail's same-parameter gap is read at
+  64 stations (`sampled_gap`), as the pin checks it, in place of the interval proof
+  (`pcurve_edge_gap`). The proof cost more than the whole pin call on 1213 and the loft rims.
+  Past `reach`, or where a station cannot be read, the certified path still runs.
+- **Uses** (scx-blend `insert.rs`). Every use on such a face records `Basis::Sampled { owed:
+  TraceAtSeam }` (`sampled_bound`, shared with MR1z's `FarNetSpan`). A sampled rail can end
+  past its support's domain by as much as its stations were solved (12.00000024 on a [0, 12]
+  loft). The use's bound then owes that overrun, times the surface's larger partial
+  (`off_domain`), so the use check holds without a clamp.
+- **Mass.** Unchanged: certified massing is untouched and the Sampled faces integrate with
+  Kronrod as any other.
+
+**Rows** (fillets_count, re-blessed by hand):
+
+| Row | Before | After | scx V vs pin V | scx / pin instructions:u |
+|---|---|---|---|---|
+| 15858-round-circle-loft-larger-end-rim#4 | trace_at_seam | built sampled | rel 1.9e-9 | 5.71e9 / 1.51e9 |
+| 15858-round-spline-loft-equal-sections-rim#4 | trace_at_seam | built sampled | rel 1.4e-10 | 3.58e9 / 22.8e9 |
+| 15858-round-spline-loft-larger-end-rim#4 | trace_at_seam | built sampled | rel 2.1e-10 | 4.56e9 / 28.7e9 |
+| 15858-chamfer-spline-loft-larger-end-rim#4 | trace_at_seam | built sampled | rel 2.1e-7 | 4.23e9 / 22.1e9 |
+| 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 | trace_at_seam | built sampled | rel 2.4e-10 | 4.22e9 / 32.5e9 |
+| 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 | trace_at_seam | built sampled | rel 1.7e-10 | 4.77e9 / 32.7e9 |
+| 1213-round-end-circle-of-bent-tube#3 | trace_at_seam | blend_rail_at_seam (refused) | - | 1.60e9 / 56.3e9 |
+
+Each count is one run on one pinned core, the whole test binary for that one call, with the
+other side skipped. About 0.22e9 of each is the binary's own start-up.
+
+**Cost.** Five built rows are within 1.5× the pin. The circle loft is not: 5.71e9 against the
+pin's 1.51e9. About half of it is the contract check's certified volume (`scx_check::outward`,
+`net_volume_certified`) on the new face. The rest is the blend, which the gap change above
+already halved (11.1e9 before). 1213 now marches before it is refused (1.60e9, main 0.24e9).
+t_fillets in all: 6.618e12 against main's 6.593e12 instructions:u (+0.38%, bar 1.05×).
+
+**Decisions.**
+
+- *Sampled gap in place of the proof.* For: the use's record is Sampled anyway, so a proof
+  bought nothing it could keep. Five rows went under the pin's cost, and 1213's refusal fell
+  from 8.9e9 to 1.6e9. Against: the gap is now a reading, not a bound. Past `reach` the proof
+  still decides, so no larger gap is accepted than before.
+- *Overrun owed, not clamped.* For: the pcurve stays the trace's own, and the bound says how
+  far off it is. Against: the bound grows by the overrun (2.2e-5 on the spline loft), and
+  `TraceAtSeam` names it. A station clamp onto the domain and a bound on the rib branch were
+  tried; neither changed the outcome, so both were dropped.
+- *Step cut at the knot line (`to_line`).* Tried and dropped. With it, spline-larger's face 0
+  failed Kronrod step control in the difftest's volume, which fell back to the interval
+  enclosure (about 9 s). Without it, the volume takes 15 ms and every row meets the pin's
+  volume, so a sampled step crosses the line as anywhere.
+
+**Tests.** Changed: scx-blend `nurbs_support::a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam`
+(from SE1h, not on main). Its face is now sampled, so its Pappus closed form is met to 1e-6, not
+1e-9. The NURBS drum's error is 6e-8. None removed. scx-blend, scx-surface and scx-mass
+nextest pass.
+
+**Open.**
+
+- 1213 is refused at `blend_rail_at_seam`: its rail piece across the seam is not yet placed on
+  the unrolled support.
+- The circle loft's cost, from the contract check's certified volume on the new face.
+- Why the knot-line cut broke step control on spline-larger's face 0 was not found.
+- Certification, from the ledger: a joint proof at the seam's knot line, and the at-seam net's
+  distance bounded.
+
+**Sources.** The pin's seam marcher and blend-face fit were read for method only; SE1h
+(`unroll.rs`); research 80 BL45e-g; 04 §1 rows 12-01 (Sampled tier, parity first).

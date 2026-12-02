@@ -32,6 +32,7 @@ use crate::angle;
 use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::size::{Chamfer, Size, SizeError};
+use crate::unroll;
 
 mod neighbour;
 mod roll_on;
@@ -56,6 +57,10 @@ const AIM: f64 = 0.5;
 /// The most the spine's tangent or a support's normal along a rail turns over one span, in
 /// radians: the step rule's second limit (`Tracer::step`).
 const TURN: f64 = 0.125;
+
+/// How often a sampled trace halves a step whose span's measured deviation passes the
+/// tolerance before it keeps the span ([`Tracer::knot_at`]).
+const SAMPLED_HALVINGS: u32 = 24;
 
 /// The contraction a step aims its span's box test at: [`RailKnot::rate`] times the step.
 const CONTRACTION: f64 = 0.15;
@@ -121,6 +126,7 @@ pub struct Run {
     joints: Vec<NetJoint>,
     closes: [Option<TangentClose>; 2],
     past: [bool; 2],
+    at_seam: bool,
 }
 
 impl Run {
@@ -142,6 +148,14 @@ impl Run {
     #[must_use]
     pub const fn past(&self) -> [bool; 2] {
         self.past
+    }
+
+    /// Whether a rail runs across its face's own seam, its support unrolled there (research
+    /// 80 `SE1h`): the run's net is built by the pin's sampled fit and recorded as owing
+    /// `Owed::TraceAtSeam` (research 80 `SE1j`).
+    #[must_use]
+    pub const fn at_seam(&self) -> bool {
+        self.at_seam
     }
 
     /// The blend, its rails the traced ones.
@@ -608,6 +622,10 @@ struct Tracer<'a> {
     vanish: [Option<(f64, VertexId)>; 2],
     /// The rails on their supports continued past their faces ([`trace_past`]).
     past: [bool; 2],
+    /// Per support, the axis and length of the seam its face's surface was unrolled
+    /// across ([`unroll`]): the support's parameters past the face's seam name the face's
+    /// points a length back.
+    unrolled: [Option<(ParamAxis, f64)>; 2],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -686,6 +704,10 @@ fn run(
     let mut seeds = [Point2::ORIGIN; 2];
     let mut nears = [reading.p; 2];
     let mut supports = Vec::with_capacity(2);
+    // a closed NURBS face whose own seam the rails must cross is unrolled across it
+    // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
+    let seam_face = seam_crossed(body, e, reading.faces);
+    let mut unrolled = [None; 2];
     for (k, face_id) in reading.faces.iter().enumerate() {
         let face = body
             .face(*face_id)
@@ -715,7 +737,18 @@ fn run(
             *n = near;
         }
         let side = sides.get(k).copied().unwrap_or(Side::Front);
-        supports.push(Support::new(Arc::new(s.clone()), side, placeholder(seed)?));
+        let mut surface = s.clone();
+        if seam_face == Some(*face_id)
+            && let Surface::Nurbs(n) = s
+            && let Some((axis, l)) = unroll::closed_axis(n)
+            && let Some(u) = unroll::unrolled(n, axis, l)
+        {
+            surface = Surface::Nurbs(Arc::new(u));
+            if let Some(slot) = unrolled.get_mut(k) {
+                *slot = Some((axis, l));
+            }
+        }
+        supports.push(Support::new(Arc::new(surface), side, placeholder(seed)?));
     }
     let [s0, s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
@@ -751,6 +784,7 @@ fn run(
         entry: None,
         vanish: [None, None],
         past: reading.faces.map(|f| past.contains(&f)),
+        unrolled,
     };
 
     let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
@@ -802,10 +836,13 @@ fn run(
                 joints: Vec::new(),
                 closes: [None, None],
                 past: [false; 2],
+                at_seam: false,
             });
         }
     }
-    if let Some(face) = seam_crossed(body, e, reading.faces) {
+    if let Some(face) = seam_face
+        && unrolled.iter().all(Option::is_none)
+    {
         return Err(TraceError::AtSeam { edge: e, face });
     }
     // a march toward an end where the faces meet tangentially never reaches it: the rails'
@@ -945,7 +982,7 @@ fn march_run(
     // the first station on a knot line, or within its rate probe of one: the march leaves
     // the joint there both ways, on the far piece forward and the near piece back
     // (research 80, `BL45c` decision 3)
-    let (k0, start) = match tracer.blend.rail_knot(&first) {
+    let (k0, start) = match tracer.rail_knot(&first) {
         Ok(k0) => {
             let line = k0.rate_knot_line().and_then(|_| {
                 let r = 0.5 * JOINT_REACH;
@@ -1094,6 +1131,7 @@ fn march_run(
         joints,
         closes: [bwd.close, fwd.close],
         past: tracer.past,
+        at_seam: tracer.unrolled.iter().any(Option::is_some),
     })
 }
 
@@ -1455,6 +1493,20 @@ fn crosses_knot(s: &Surface, from: Point2, to: Point2) -> bool {
 }
 
 /// A rail standing in before the trace has built one: the line through the seed.
+/// The support of closed edge `e` whose own seam its rails must cross ([`seam_crossed`]),
+/// with that seam edge: `None` for an edge whose rails cross no support's seam.
+pub(crate) fn seam_of_edge(body: &Brep, e: EdgeId) -> Option<(FaceId, EdgeId)> {
+    let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+    let pair = <[FaceId; 2]>::try_from(faces).ok()?;
+    let face = seam_crossed(body, e, pair)?;
+    body.face(face)?.loops().find_map(|lp| {
+        lp.uses().find_map(|u| {
+            let x = u.record().edge;
+            (x != e && lp.uses().filter(|w| w.record().edge == x).count() == 2).then_some((face, x))
+        })
+    })
+}
+
 /// The face of `faces` whose own seam a rail along closed edge `e` must cross
 /// ([`TraceError::AtSeam`]): a NURBS face with no period, whose loop holding `e` holds another
 /// edge twice. That edge cuts the face, so `e` runs in `uv` from one side of the cut to the
@@ -1483,6 +1535,33 @@ fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
     })
 }
 
+/// `cell`, which crosses the end of `domain` along `axis` (length `l`), as its two halves
+/// named inside the domain: the part before the end, and the part past it moved back by `l`.
+/// `None` for a cell that does not cross an end.
+fn seam_halves(cell: Extent2d, axis: ParamAxis, l: f64, domain: Extent2d) -> Option<[Extent2d; 2]> {
+    let (lo, hi, d) = match axis {
+        ParamAxis::U => (cell.x_min(), cell.x_max(), domain.x_interval()),
+        ParamAxis::V => (cell.y_min(), cell.y_max(), domain.y_interval()),
+    };
+    let (cut, back) = if lo < d.max() && d.max() < hi {
+        (d.max(), -l)
+    } else if lo < d.min() && d.min() < hi {
+        (d.min(), l)
+    } else {
+        return None;
+    };
+    let part = |a: f64, b: f64, by: f64| match axis {
+        ParamAxis::U => Extent2d::from_bounds(a + by, cell.y_min(), b + by, cell.y_max()),
+        ParamAxis::V => Extent2d::from_bounds(cell.x_min(), a + by, cell.x_max(), b + by),
+    };
+    let (near, past) = if back < 0.0 {
+        (part(lo, cut, 0.0)?, part(cut, hi, back)?)
+    } else {
+        (part(cut, hi, 0.0)?, part(lo, cut, back)?)
+    };
+    Some([near, past])
+}
+
 fn placeholder(seed: Point2) -> Result<Curve2, TraceError> {
     Line2::new(seed, Vec2::new(1.0, 0.0))
         .map(Curve2::Line)
@@ -1508,12 +1587,17 @@ impl Tracer<'_> {
             return Ok(cell);
         };
         let domain = face.surface().domain();
-        let shift = |d: ParamDomain, mid: f64, lo: f64| -> f64 {
-            d.period().map_or(0.0, |p| -((mid - lo) / p).floor() * p)
+        let unrolled = self.unrolled.get(j).copied().flatten();
+        let period = |d: ParamDomain, axis: ParamAxis| {
+            d.period()
+                .or_else(|| unrolled.filter(|u| u.0 == axis).map(|u| u.1))
+        };
+        let shift = |p: Option<f64>, mid: f64, lo: f64| -> f64 {
+            p.map_or(0.0, |p| -((mid - lo) / p).floor() * p)
         };
         let m = cell.mid();
-        let du = shift(domain.u, m.x, window.x_min());
-        let dv = shift(domain.v, m.y, window.y_min());
+        let du = shift(period(domain.u, ParamAxis::U), m.x, window.x_min());
+        let dv = shift(period(domain.v, ParamAxis::V), m.y, window.y_min());
         if du == 0.0 && dv == 0.0 {
             return Ok(cell);
         }
@@ -1543,7 +1627,21 @@ impl Tracer<'_> {
             return Ok(UvSide::Inside);
         }
         let c = self.wrap(j, cell)?;
-        Ok(self.face(j)?.side_of_cell(c).unwrap_or(UvSide::Near))
+        let face = self.face(j)?;
+        // a cell across an unrolled support's seam is its two halves, each named on the
+        // face: inside (or outside) where both are
+        if let Some((axis, l)) = self.unrolled.get(j).copied().flatten()
+            && let Surface::Nurbs(n) = face.surface()
+            && let Some(halves) = seam_halves(c, axis, l, n.domain())
+        {
+            let sides = halves.map(|h| face.side_of_cell(h).unwrap_or(UvSide::Near));
+            return Ok(match sides {
+                [UvSide::Inside, UvSide::Inside] => UvSide::Inside,
+                [UvSide::Outside, UvSide::Outside] => UvSide::Outside,
+                _ => UvSide::Near,
+            });
+        }
+        Ok(face.side_of_cell(c).unwrap_or(UvSide::Near))
     }
 
     /// The span between two knots, in increasing parameter.
@@ -1551,7 +1649,25 @@ impl Tracer<'_> {
         let (a, b) = if a.t() < b.t() { (a, b) } else { (b, a) };
         match &self.entry {
             Some(j) if a.t() == j.t || b.t() == j.t => self.blend.rail_span_at(a, b, j),
+            _ if self.sampled() => self.blend.rail_span_sampled(a, b),
             _ => self.blend.rail_span(a, b),
+        }
+    }
+
+    /// Whether this trace is the pin's sampled one: a rail unrolled across its face's own
+    /// seam (research 80 `SE1j`). Its knots and spans are solved and measured in `f64`
+    /// ([`Blend::rail_knot_sampled`], [`Blend::rail_span_sampled`]), the run is
+    /// [`Run::at_seam`] and its face is recorded as `Owed::TraceAtSeam`.
+    fn sampled(&self) -> bool {
+        self.unrolled.iter().any(Option::is_some)
+    }
+
+    /// The rail knot at the station `s`: certified, or sampled on a sampled trace.
+    fn rail_knot(&self, s: &Station) -> Result<RailKnot, RailError> {
+        if self.sampled() {
+            self.blend.rail_knot_sampled(s)
+        } else {
+            self.blend.rail_knot(s)
         }
     }
 
@@ -1875,7 +1991,11 @@ impl Tracer<'_> {
                 });
             }
             let t1 = if h >= rem { limit } else { cur.t() + dir * h };
-            if let Err(refused) = here.knot_free(&cur, t1) {
+            // a sampled trace reads its stations in `f64`, across a knot line as anywhere
+            // (research 80 `SE1j`): the crossing is not refused, and no joint is proved
+            if !here.sampled()
+                && let Err(refused) = here.knot_free(&cur, t1)
+            {
                 here = here.cross_or_shorten(
                     &mut cur,
                     &mut leg,
@@ -1959,13 +2079,10 @@ impl Tracer<'_> {
             }
             if let Some((j, bracket, st)) = first {
                 budget.charge(1)?;
-                let kout = self
-                    .blend
-                    .rail_knot(&st)
-                    .map_err(|cause| TraceError::Rail {
-                        edge: here.edge,
-                        cause,
-                    })?;
+                let kout = here.rail_knot(&st).map_err(|cause| TraceError::Rail {
+                    edge: here.edge,
+                    cause,
+                })?;
                 if here.folds(&kout) {
                     return Err(TraceError::Folds {
                         edge: here.edge,
@@ -2106,6 +2223,26 @@ impl Tracer<'_> {
         t1: f64,
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
+        let mut t1 = t1;
+        // a sampled trace halves a span whose measured deviation passes the tolerance, as
+        // the pin's does (research 80 `SE1j`); a certified one aims its step instead
+        for _ in 0..SAMPLED_HALVINGS {
+            let (knot, span) = self.knot_at_once(cur, t1, budget)?;
+            if !self.sampled() || worst(&span) <= self.tol {
+                return Ok((knot, span));
+            }
+            t1 = 0.5 * (cur.t() + t1);
+        }
+        self.knot_at_once(cur, t1, budget)
+    }
+
+    /// [`Tracer::knot_at`]'s one try at `t1`.
+    fn knot_at_once(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        budget: &mut Budget,
+    ) -> Result<(RailKnot, RailSpan), TraceError> {
         budget.charge(1)?;
         let st = self
             .blend
@@ -2119,7 +2256,7 @@ impl Tracer<'_> {
             cause,
         };
         budget.charge(1)?;
-        let knot = self.blend.rail_knot(&st).map_err(rail)?;
+        let knot = self.rail_knot(&st).map_err(rail)?;
         budget.charge(2)?;
         let span = self.span(cur, &knot).map_err(rail)?;
         if matches!(self.blend.size(), DefSize::Setbacks(_)) {
@@ -2385,6 +2522,56 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// The rim of a cylinder whose side is its NURBS image over one turn crosses the side's
+    /// seam edge, which [`seam_of_edge`] names with the side; the rim of the analytic
+    /// (periodic) side crosses no support's seam (research 80, `SE1h`).
+    #[test]
+    fn a_rim_on_a_nurbs_side_names_the_seam_it_crosses() {
+        use scx_brep::{Document, EdgeShape};
+        use scx_num::frame::Frame;
+        use std::sync::Arc;
+        let (doc, h) = (Document::default(), 4.0);
+        let body = scx_testkit::bodies::made::cylinder(
+            &Frame::WORLD,
+            Length::from_mm(5.0),
+            Length::from_mm(h),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let rim_of = |b: &Brep| {
+            b.edges()
+                .find(|e| {
+                    e.start().id() == e.end().id()
+                        && matches!(e.shape(), EdgeShape::Curve { curve, interval }
+                            if (curve.point(interval.mid()).z - h).abs() < 1e-9)
+                })
+                .unwrap()
+                .id()
+        };
+        assert_eq!(seam_of_edge(&body, rim_of(&body)), None);
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let face = body.face(side).unwrap();
+        let turn = face.surface().domain().u.period().unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, turn, h).unwrap();
+        let image = face.surface().to_nurbs(&over).unwrap();
+        let mut draft = body.clone().into_draft();
+        draft.face_mut(side).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let rim = rim_of(&body);
+        let (face, seam) = seam_of_edge(&body, rim).unwrap();
+        assert_eq!(face, side);
+        let face = body.face(side).unwrap();
+        assert!(
+            face.loops()
+                .any(|lp| lp.uses().filter(|u| u.record().edge == seam).count() == 2)
+        );
+    }
 
     /// Two section normals at the feet, the second turned by `turn` (an enclosure) about the
     /// spine's tangent `z`: the wedge is kept where every turn in the enclosure is on one

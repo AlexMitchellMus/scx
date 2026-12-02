@@ -100,6 +100,7 @@ mod setback;
 mod size;
 mod trace;
 mod turn;
+mod unroll;
 mod wedge;
 
 pub use chain::{Chain, Link, sides};
