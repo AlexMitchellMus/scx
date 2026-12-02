@@ -1819,6 +1819,9 @@ fn enc_land(e: &mut Enc, l: &Land) {
             e.w("input");
             e.s(w);
         }
+        // Only scx's side owes a proof (`sampled_at_truth` reads scx's body); the pin's
+        // landing is never Sampled.
+        Land::Sampled { .. } => unreachable!("a pin landing is never Sampled"),
     }
 }
 

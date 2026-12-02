@@ -529,6 +529,7 @@ dependencies = [
  "scx-curve",
  "scx-num",
  "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-surface",
 ]
 
