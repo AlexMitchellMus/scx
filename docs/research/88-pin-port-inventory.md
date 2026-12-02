@@ -6040,3 +6040,74 @@ instructions:u, best of 3, single-threaded test binaries, server build of main `
 - **PT400b** (new row, 37 fns, 1,248 LOC): the tangent and G2 proofs over a NURBS net and its pcurves (`tangent_edge.rs` Use, margins, knot cells). `along.rs` `Field::of` has no NURBS field, so `tangent_all_along` still refuses a NURBS face.
 - **Grazes along a knot line.** A ray 0.05 over the NURBS torus's tube top (a knot line in v, and in the seam plane y = 0 also the patches' shared u edge) is `RayUndecided` at an aperture of 0.06: the box search does not prove the boxes whose feet lie on a patch edge. The test accepts the analytic answer or that refusal. Proving foot boxes across a patch edge (both patches' feet at once) is the fix.
 - Hit grouping by distance (#22030) and the coincidence at aperture 0 (newer upstream sphere-ray change), above.
+## PF14 as built (12-02)
+
+Builder PF14, branch `pf14` (on main cc11fdff). Scope: upstream #22066, "the direction faces run along, and into a face from its edge" (80 PM1-2(b)). It is kernel work, not an app feature: the pin adds new queries (`prism/measure.rs` `face_straying`, `wall_error`, `FaceRun`, `face_run`, `straight_candidates`, `inside`; `solidcore-ops` `measure.rs` `Straight` and `straight_direction`; `query/api_queries.rs` `edge_inward`), not a composition of existing ones. PM1-4 does not touch these functions.
+
+**Built** (`scx-bodyq/src/straight/`, re-exported from `scx_bodyq`):
+- `search.rs`: the pin's candidate search as it is. `FaceRun` (plane normal and slope, axis and slope, other), `straight_candidates` (plane-pair crosses, axes, then band directions by the pin's 2x2 solves, disc and strip tests and Farkas certificate), `inside`, `lean`, `Rows`. All 9 pin `straight_tests` ported (`search_tests.rs`); in `bands_that_meet...` the witness is taken 1e-12 inside its band because making it unit rounded it past the edge.
+- `mod.rs`: `Straight` (`Along { direction, by }`, `Undetermined`, `NotStraight { face }`, `Unproved { face }`, `Undecided`); `straight_direction(&[(&Brep, FaceId)], cx)` over one budget; `face_straying(body, face, d, cx)` (None when no bound: a sphere, a general NURBS); `face_run(body, face, zone, cx)`; `edge_inward(body, edge, face, cx)` (the natural normal crossed with the fin's run). Each face is read once (`Facts`: wall kind, size from the charged tight box, definition). The zone is the document's resolution zone. `wall_error` is ported only in its `reach = false` form; prism's section has its own wall test.
+- New refusals `NotOnFace` and `Seam` (`edge_inward`); `scx-num` `Frame::toward_y` and `FRAME_LEAN` (16 eps), with tests.
+
+**Tests** (`scx-bodyq/tests/straight.rs`, 7, closed forms): block sides along z in any order and sense, faces of two bodies along the cross of their normals, parallel faces and an empty list `Undetermined`; a cylinder wall along its axis and wall with cap `NotStraight`; a sphere `Unproved` and no straying bound; a plane's straying its normal's share of twice its diagonal; three plates tilted inside their bands run along a direction each strays from by no more than the zone, and tilted past them `NotStraight`; `edge_inward` on block and cylinder rims, refused off the face and on a seam.
+
+**Cost.** No existing path changes (new module, two new refusal variants, one new `Frame` constructor), so main's paths cost the same. The new queries have no main baseline; whole-test `instructions:u` on one core, body construction included: block sides 1.48M, cylinder 1.32M, sphere (refused/unproved) 1.38M, tilted plates 3.61M, `edge_inward` 1.47M. A face whose surface is not covered reads no tight box, so the unproved sphere costs no more than a plane.
+
+## PT5c as built (12-02)
+
+Builder PT5, branch `pt5c`, after PT5b. Scope: the pin's `MeshSpec`, `MESH_MIN_ANGLE` (25°, at most 30°) and its Ruppert-style shaping of triangles below that angle.
+
+**One path.** `TessSpec::with_min_angle(radians)` turns shaping on. An angle not above zero, or above `MAX_MESH_MIN_ANGLE`, is refused as `TessRefusal::MinAngle`. There is no second spec type. Shaping runs inside `curved::refine` (module `shape`) after every triangle holds the chord. Each triangle sharper than the angle in space gets a point at its circumcentre in space. The point is carried to the scaled `uv` by the triangle's own affine map. When that lands outside the triangle's circle in `uv`, the circle's centre is used instead, so the point always removes the triangle from the Delaunay triangulation. Without the affine map, the NURBS test face diverged: its `uv` is not isometric near steep rims. With the map alone, points repeated and were refused as duplicates. Exempt triangles: one with a pole corner, one whose sides are all within the zone, and one whose sharpest corner lies between two boundary segments (a boundary corner keeps its angle, as in the pin). A point that crowds a boundary segment (inside its diametral circle) or crosses it asks for that edge to be cut at the segment's middle parameter. The face keeps shaping and gathers every cut it asks for. `face::rounds` then cuts the gathered edges in the wireframe and meshes every face again from a clone. Planar faces are meshed through `refine` with inner points only when shaping is on.
+
+**Ending.** At most 24 shaping rounds per face and 16 rounds of edge cuts per body. A segment no longer than 4 zones is not cut. Faces left sharper are named in `PlanStats::unshaped` with their angle, and their triangles still hold the chord. The chord bound survives a cut because every curve's bound grows with its step.
+
+**Shaping off.** One run on the wire, with no clone. The shaping round and the final check are out of line (`#[cold]`), outside `refine`'s chord loop, so the unshaped loop compiles as before.
+
+**Tests (truth, `tests/shape.rs`).**
+- A 20×1×1.5 box at 25° and 30°, a cylinder (r 5, h 20) and the NURBS bump block, each at two chords: every triangle not exempt holds the angle in space, `unshaped` is empty, and the mesh is closed and outward (T13 oracle) with crack-free polylines. Each bound is within the chord. Sample points are within the bound in closed form (plane, cylinder), or the volume gap is within chord × area (NURBS). `plan` gives the same mesh as `tessellate`.
+- A prism over a 2° wedge: shaping ends, the mesh is closed and within the chord, the faces left short are named with their true sharpest angle, and a second run gives the same mesh. The fold check is off only for the body's own 178° edge.
+- Out-of-range angles are refused, and unshaped specs mesh as before.
+
+**Costs** (instructions:u, core 7, measured locally because both servers were loaded; ee599f83 → pt5c, shaping off).
+
+| binary | before | after | change |
+|---|---|---|---|
+| plan | 2,042,562,357 | 2,041,716,679 | −0.04% |
+| truth | 14,236,751,568 | 14,235,290,868 | −0.01% |
+| curved | 46,112,052,261 | 46,094,789,273 | −0.04% |
+| nurbs | 73,963,705,045 | 73,965,191,250 | +0.002% |
+
+face and wire are within run-to-run noise (about ±0.5% from hash seeds). Difftest `t_mesh` was +0.0003% on the first build. A first build was +0.54% (plan) and +0.66% (truth): `corners` had stopped inlining and the shaping branch sat inside the chord loop. Both are fixed.
+
+**Not built.** The pin's `size_at` field, and an edge length on planes. Shaping on does several meshings per body by design; its cost is not gated.
+## PT1004 to PT1006 as built (12-02)
+
+Task: the three STEP gaps PT1001 step 1 named (a revolved Bezier profile, two vertices at one point, an edge written twice). Branch `pt1004`.
+
+**PT1004: built.** `scx_make::revolve` takes a cubic Bezier segment (`Segment::Cubic`, so a quadratic is its degree elevation): a new `Shape::Cubic` revolves to the exact procedural revolution of the curve (`Revolution` of a degree 3 NURBS generator, parameter `[0, 1]`), through the same wall, meridian and pcurve code as an ellipse arc. A cubic with a control point on the axis (a pole or a tangent touch) stays `Unsupported::Segment`, and one whose control polygon crosses the axis stays `Refusal::CrossesAxis`, so every case that was refused is refused as before at no added work. Truth (`scx-make/tests/revolve_cubic.rs`): the pin's profile `(2, 0) (4, 2) (2, 4)` with the lines back at rho 1 has volume 24.8 pi by hand (the integral of rho^2 is 7.2) and a wall area by Gauss quadrature of `2 pi rho |C'|`, on both sides of the axis, in a plain and a tilted frame, for a full and two partial turns; each body passes the BR8 oracle and the wall is a procedural face. `step_replay`: `a_revolved_spline_is_written_right_side_out` refused to match-truth (faces 4, shells 1). The pin's `sweep_turn` rows of PM1-4-d (#23447, #23517) are closed-path sweeps and do not overlap this revolve, so nothing was ported from 02ff0aab6e.
+
+**PT1005 and PT1006: not kernel gaps.** The PT1001 step 1 measurement was wrong: its text edits added the new entities after `ENDSEC;`, outside the DATA section, so the refusals named `Malformed` were the harness's. With the lines inserted in the DATA section, scx's default read refuses both (`LoopNotConnected`, `SidesDisagree`) and `ReadOptions::closing_gaps()` builds both at truth: the box's volume 24, six faces, no findings. That option is the importer's existing, ruled path (74 R3: the importer makes no change to the file's topology; a vertex written twice and an edge written twice are joined by `closing_gaps`, with a stitch). I first ported the pin's `meet` (points within twice the allowance, never the two ends of one `EDGE_CURVE`) and `merge_twin_edges` into the default read, which passed, then took it out: it reverses the R3 ruling and two existing tests (`two_vertices_at_one_point_are_not_joined`, `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps`) assert it. The replay now reads those three cases with `closing_gaps`, and `a_loop_whose_ends_are_apart_is_still_refused` refuses a vertex 1 mm off (match-pin).
+
+**step_replay, before and after (154 lines).** main: match-truth 64, match-pin 1, differs 2, unsupported 87. Here: match-truth 67, match-pin 1, differs 0, unsupported 86 (the two `differs` were the harness bug).
+
+**Proposed 04 row.** `PT1004 to PT1006: PT1004 built (cubic Bezier revolve, exact procedural revolution, Pappus and quadrature truth). PT1005 and PT1006 were a harness fault (edits after ENDSEC); the pin's joining of a vertex or an edge written twice stays the opt-in closing_gaps (74 R3), now replayed with it. Accepted for review. For: no change to a ruled default, no added work on any case. Against: the pin joins by default, so a file the pin imports as written is refused by default here. Open: whether the default should join within the allowance (an R3 amendment).`
+## PF19-a as built (12-02)
+
+Builder PF19-a, branch `pf19a` (on main 221763da). Scope: the surface, sweep and loft fixes of 80 PM1-4-d (pin `02ff0aab6e`), read as the pin has them; the Boolean fixes are PF19-b. No fix needed a port: each either holds in scx by design (now shown by a pin or closed-form test) or is larger than a few functions and is named as a sub-row. No library code changes.
+
+**Holds by design; test added** (no test changed or removed):
+- **#23428** (`leave_saddle`, a minimize that stopped at a saddle of the distance). scx-surface `invert` is a global branch and bound over the patches, so a warm start cannot hold it at a stationary point. `nurbs_invert.rs` `a_warm_start_at_a_saddle_of_the_distance_still_finds_the_nearest_point`: the pin's three cases, the bilinear saddle `z = 2xy` from `(0, 0, 1)` (also moved by 1e6), the paraboloid's round maximum and the quartic ridge `150u² - 100u⁴`, at their closed-form distances `√3/2`, `√3/2` and 0.0817633827650059730.
+- **#23608** (`apex_above`, the proved side of a section's plane an apex lies on, for the application to wind the section). scx's loft winds itself from the side of the next section or apex (`section::matched`) and refuses an apex within the resolution (`StepInPlane`). `loft_to_point.rs` `an_apex_on_either_side_of_the_section_gives_the_same_cone`: apex 20 above or below, on the plane and on the plane turned over, all give `π r² h / 3`; on the plane and ±half the resolution off it are refused by name.
+- **#23853** (a loft whose net turns back across sections that widen by a jump; SMLib's monotonic check refused it, the pin refines the net). scx's check has no monotonic-net test, so the net is used as it is. `loft.rs` `a_loft_whose_net_turns_back_across_uneven_sections_is_valid`: the pin's sections, the top an arc through the parabola's three points (see PF19-a3); valid, volume between the end sections' prisms.
+- **#23378, #23598** (a drafted near-straight imported spline whose walls the pin recognised as planes and lost their corners; a hard bound for an edge's tolerance). scx-taper gives a cubic a drafted wall of its own and recognises no form. `general.rs` `a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners`: the pin's stadium (two cubics within 1e-7 of y = 108.6, half circles of 24.3, 10° outward over 80). With the cubics' end tangents on the line it is a solid of the closed-form offset volume (REL 1e-7). The pin's own cubics are refused `Seam` (PF19-a2).
+
+**Sub-rows (larger than a few functions; not built):**
+- **PF19-a1**, closed sweep to the corner centres (#23447, #23517; ~750 lines): a closed line-and-arc path whose corner centres lie on the profile's inner edge, or within tolerance of it. scx refuses it `TightArc` (`sweep/walls.rs`, `radius - inward <= zone`).
+- **PF19-a2**, taper kink between a cubic and an arc: a joint whose tangents differ by more than `SMOOTH` (1e-9) but whose offset gap over the span is far below the resolution (here 4e-8 rad, about 6e-7 mm at 14 mm of draft) is refused `Seam`; the pin builds it. Needs a corner rule for non-line kinks, not a wider `SMOOTH`.
+- **PF19-a3**, loft sections with cubics (and other free-form segments): `section::pieces_in` takes lines, arcs and circles and refuses the rest `Degenerate`; the pin lofts NURBS section curves.
+- **PF19-a4**, thread flanks on exact helices (#23611, `cylinder_section.rs`, 617 lines).
+- **PF19-a5**, speed of the gap check for arcs round a cornered path (#23470, ~680 lines; perf).
+
+**Deferred elsewhere:** #23509 (torus label kept only where its form proves it) is on the import path, scx-step (PT1004–1006's area). #23277 (cone p3) and #23439 (tests only) belong to scx-ssi. Boolean: #18494, #22970, #23099, #23419, #23465, #23481, #23576 are PF19-b.
+
+**Cost.** Tests only; no existing path changes, so main's paths cost the same.

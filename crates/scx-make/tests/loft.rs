@@ -682,3 +682,48 @@ fn a_point_only_one_section_has_splits_the_other_straight_across() {
         "prism area",
     );
 }
+
+/// Pin #23853 (`a_loft_whose_net_turns_back_across_uneven_sections_is_valid`): flanged
+/// sections on the planes `x = X`, `2 W` wide and 4.8 high, a line along the bottom and up the
+/// right, a curve over the top through `(0, 3.4)` and a line down the left. The chord-length
+/// parameters follow the jump in width, so the net's control lines along x turn back inside a
+/// face; SMLib's check refused that and the pin refines the net across the sections. The pin's
+/// top is a parabola (a quadratic Bezier); the loft takes lines and arcs only (a cubic is
+/// refused `Degenerate`, sub-row PF19-a3), so the top here is the arc through the same three
+/// points, radius `(W² + 1) / 2`, which keeps the jump. The net is not checked for turning
+/// back: the body is valid, and its volume lies between the smallest and largest section's
+/// area (`9.6 W` and the arc's segment) times the length.
+#[test]
+fn a_loft_whose_net_turns_back_across_uneven_sections_is_valid() {
+    const X: [f64; 4] = [0.0, 6.182971801232, 9.715335, 12.617678882943];
+    const W: [f64; 4] = [12.354, 16.0, 25.4, 25.4];
+    let section = |x: f64, w: f64| {
+        let frame = Frame::new(
+            Point3::new(x, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let p = Point2::new;
+        let r = (w * w + 1.0) / 2.0;
+        let (a, b) = (p(w, 2.4), p(-w, 2.4));
+        let segments = vec![
+            Segment::line(p(-w, -2.4), p(w, -2.4)),
+            Segment::line(p(w, -2.4), a),
+            Segment::arc(p(0.0, 3.4 - r), a, b, Sense::Forward),
+            Segment::line(b, p(-w, -2.4)),
+        ];
+        Section::new(frame, segments)
+    };
+    let sections: Vec<Section> = X.iter().zip(W).map(|(&x, w)| section(x, w)).collect();
+    let m = made(&sections, &Loft::new());
+    assert_valid(&m.body);
+    let area = |w: f64| {
+        let r = (w * w + 1.0) / 2.0;
+        let turn = 2.0 * scx_num::fmath::asin(w / r);
+        9.6 * w + r * r * (turn - scx_num::fmath::sin(turn)) / 2.0
+    };
+    let v = measure(&m.body).volume;
+    let len = X[3];
+    assert!(area(W[0]) * len < v && v < area(W[3]) * len, "{v}");
+}
