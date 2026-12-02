@@ -5,6 +5,7 @@
 #![allow(
     dead_code,
     unused_imports,
+    unused_macros,
     missing_docs,
     clippy::pedantic,
     clippy::indexing_slicing,
@@ -12,33 +13,12 @@
     clippy::unwrap_used
 )]
 
-/// The difftest's sources, built with their pin drivers.
-#[path = "../../scx-difftest/tests/diff"]
-mod diff {
-    pub mod harness;
-    pub mod pin_cache;
-    pub mod pin_got;
-    pub mod pin_record;
-    pub mod sampled;
-    pub mod t_bodies;
-    pub mod t_booleans;
-    pub mod t_fillets;
-    pub mod t_gsolve;
-    pub mod t_local;
-    pub mod t_mass;
-    pub mod t_offset_replay;
-    pub mod t_p21;
-    pub mod t_seam;
-    pub mod t_sheet;
-    pub mod t_slice;
-    pub mod t_slice7;
-    pub mod t_ssi;
-    pub mod t_surface;
-    pub mod t_taper;
-}
+/// The whole difftest, as its test binary builds it, with the pin side on
+/// (`cfg(scx_pin_recorder)`): a recorded `diff!` module's recorder is its `record()`.
+#[path = "../../scx-difftest/tests/diff/main.rs"]
+mod diff;
 pub use diff::*;
 
-/// Every recorder, by the name the record files' messages give.
 const RECORDERS: &[(&str, fn())] = &[
     ("bodies", t_bodies::record),
     ("booleans", t_booleans::record),
@@ -54,6 +34,8 @@ const RECORDERS: &[(&str, fn())] = &[
     ("slice7", t_slice7::record),
     ("ssi", t_ssi::record),
     ("taper", t_taper::record),
+    // Recorded `diff!` tests (80 QK11), one record per module (`<module>_pin.txt`).
+    ("controls", controls::record),
 ];
 
 fn main() {

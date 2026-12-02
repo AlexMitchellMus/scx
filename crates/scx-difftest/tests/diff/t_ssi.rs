@@ -55,10 +55,6 @@ pub struct Case {
     pub frame: [[f64; 3]; 3],
     pub plane: [[f64; 3]; 3],
     pub half: f64,
-    #[cfg_attr(
-        not(scx_pin_recorder),
-        expect(dead_code, reason = "read through `Debug`, in the report")
-    )]
     pub aim: &'static str,
 }
 
