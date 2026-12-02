@@ -266,7 +266,7 @@ pub(super) struct Plan {
     pub(super) v: Vec<f64>,
     pub(super) ends: [LoftEnd; 2],
     /// The point the loft runs on to after the last section, its last row collapsed there.
-    apex: Option<Point3>,
+    pub(super) apex: Option<Point3>,
     res: f64,
 }
 
@@ -289,7 +289,7 @@ impl Plan {
     }
 
     /// The plan through `sections` left and reached by `ends`, on to `apex` when given.
-    fn build(
+    pub(super) fn build(
         sections: &[Section],
         ends: [LoftEnd; 2],
         apex: Option<Point3>,
