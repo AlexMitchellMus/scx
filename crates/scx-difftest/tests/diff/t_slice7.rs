@@ -2348,7 +2348,7 @@ fn cases_20408() -> Vec<Case7> {
             fixes();
             let dir = concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../../sc-wt/scx-pin-0cd414fdb7/solidcore/crates/solidcore-ops/tests/data/"
+                "/../../../sc-wt/scx-pin/solidcore/crates/solidcore-ops/tests/data/"
             );
             let read = |n: &str| {
                 std::fs::read(format!("{dir}{n}"))

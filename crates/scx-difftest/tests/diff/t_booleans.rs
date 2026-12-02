@@ -120,7 +120,7 @@ const KNOWN: [(&str, &str); 0] = [];
 
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../sc-wt/scx-pin-0cd414fdb7/solidcore/crates/solidcore/tests/kernel_cases")
+        .join("../../../sc-wt/scx-pin/solidcore/crates/solidcore/tests/kernel_cases")
 }
 
 /// Where an operand comes from: a recorded body, or a step scx builds itself.
