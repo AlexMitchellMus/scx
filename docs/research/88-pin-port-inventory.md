@@ -6805,13 +6805,22 @@ Task: the PT700c sub-row, a closed B-spline wall whose seam or rims cross the pa
 
 **step_replay (155 lines; the curved-seam case is now two lines, start 0 and start 0.3).** Main: match-truth 68, match-pin 1, unsupported 85, on 154 lines. Branch: match-truth 70, match-pin 1, unsupported 84. Both `a_closed_spline_wall_with_a_curved_seam_keeps_all_faces#start0` and `#start0_3` go from unsupported (`Jumps`) to match-truth (3 faces, 1 shell). No other line moved.
 
-**Costs** (instructions:u, one pinned core, local, merge base against branch).
-- step_replay: 575.0G to 582.6G. The 7.5G added is the two curved-seam lines, refused early on main and built now. Their make, check, volume and area test costs 7.9G for both starts.
-- The PT700 rational spline cylinder (straight seam) went from 508M to 783M (+54%). Its seam and rim pcurves sit on the cut, and interval rounding widens their boxes a few ulps past it. The gap bound must then cover both sides of the cut, with no C1 claim across it, so it takes two pieces and bisects more often (1143 to 1899 bound calls). The surface is now evaluated periodically, so this is the price of a correct bound. Two cheaper variants were tried. Taking a crossing box only piece by piece cut the straight seam to 697M but raised the curved seam by 30%, so it was dropped.
-- Surfaces without a period:
-  - The new paths are skipped (`period()` checked first in `eval_over`, `enclose` and `gap`).
-  - On a P-core, the test binaries that use B-spline surfaces show at most +0.8% (patch_tangent, +0.37M of 46M), with a fixed overhead of a few hundred thousand instructions. The others are under 0.5% (patch +0.37%, loft_ends +0.45%, src_b_truth +0.15%, any_curve +0.08%), and the scx-surface and scx-make library tests are within 0.2%.
-- No pin build exists on the build hosts, so the 1.5× check against the pin is still open.
+**Costs** (instructions:u, one pinned core, best of 3).
+- step_replay: 575.0G to 582.6G at the first hand-back (local, merge base against branch). The added cost is the two curved-seam lines, which main skips by name before any geometry and the branch now builds.
+- **The straight seam.** The first hand-back took the PT700 rational spline cylinder from 508M to 783M (+54%). Its seam pcurve lies on the cut, and rounding widened its boxes a few ulps past it, so the gap bound split each box at the cut and lost its C1 claim (1143 to 1899 bound calls). The side is now decided once per pcurve from exact data (`kept_in`, `gap/nurbs.rs`): along a direction the surface repeats in, a NURBS pcurve with positive weights whose control points all lie in the domain stays in it (convex hull). Its boxes are cut back to the domain, so they cover one side and keep the C1 claim. A fitted seam's control points sit on the cut only to rounding (for example -6e-33 at u = 0), and a point past an end by no more than `EDGE_SLACK` of the end (the rounding a net box's edge already reads as on the edge) counts as on it. A box is never used to decide. Local, main c92ecba84 against the branch: the straight-seam truth test is 507.63M to 507.42M, and the curved-seam truth test is 7.80G (7.85G before). The curved seam crosses the cut by about 0.004 in u, so it still splits there, as it must.
+- **Surfaces without a period.** The first hand-back homed the parameter inside every basis lookup, which cost patch_tangent +0.78% at a fixed rate per lookup. Now the lookup checks only whether that axis has a period, and the homing runs out of line (`home_by`). Against main c92ecba84 on a P-core: patch_tangent +0.05%, loft_ends +0.08%, patch +0.24%, src_b_truth +0.03%, any_curve +0.05%.
+- **Against the pin, op only.** The pin's side is a probe outside the repo, built with the pinned tree as a path dependency. It runs the pin test's own `spline_band_step_with_seam` and `step_import`. Op-only cost on each side is the run without the checks less the run that also skips the op. For the pin, the checks are the test's `measure` and SMLib check; for scx, the replay's findings, counts and volume. The op is the read of the file: `step_import` on the pin, `scx_p21::parse` plus `import` in scx. scx's make and write stand in for the pin test's text and are listed apart. scx's straight seam is a probe line (`spline_band_with_seam(0, 0)`, a straight cubic seam); the pin's file writes it as a LINE. All on one build host and one core; the scx side uses the release difftest.
+
+| Case | Main, op | Pin, op | Branch, op | Branch / pin | Branch make + write | Branch whole line |
+|---|---|---|---|---|---|---|
+| curved seam, start 0 | skipped by name (no geometry) | 590.1M | 1128.1M | 1.91× | 123.1M | 1.276G |
+| curved seam, start 0.3 | skipped by name (no geometry) | 802.4M | 1129.8M | 1.41× | 3842.0M | 4.997G |
+| straight seam, start 0 | 1127.3M | 544.9M | 1127.2M | 2.07× | 84.6M (main 83.7M) | 1.2366G (main 1.2357G) |
+
+  - The pin's whole test run, its checks included, is 736.8M, 949.7M and 692.9M.
+  - The branch does not move the straight seam's read: 1127.3M to 1127.2M. Its whole line rises 0.08% (make + write +0.95M).
+  - The read is 1.4 to 2.1 times the pin's, and it is the same on main for the straight seam. The extra cost is in the reader, not in this row. *Open:* the reader's cost against the pin's `step_import`.
+  - *Open:* the start 0.3 make is 3.84G, where the rims cross the cut. The pin test has no counterpart, because its file is written by hand.
 
 ## PF32 as built (12-02)
 
