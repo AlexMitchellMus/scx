@@ -70,7 +70,7 @@ pub const MIN_CURVES: usize = 2;
 pub const MAX_CURVES: usize = 64;
 
 /// The highest cross degree.
-const CROSS_DEGREE: usize = 3;
+pub(super) const CROSS_DEGREE: usize = 3;
 /// The refit's first points a span.
 const REFIT_FIRST: usize = 8;
 /// The refit's most points a span.
@@ -221,12 +221,26 @@ pub fn loft_curves(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<LoftCurvesFaces>, PatchError> {
+    let (strands, v_at) = loft_strands(sides, *doc)?;
+    let works: Vec<NurbsCurve<4>> = strands.iter().map(|s| s.work.clone()).collect();
+    let rows = CompatibleCurves::from_curves(&works).map_err(PatchError::Compatible)?;
+    let q = CROSS_DEGREE.min(strands.len() - 1);
+    let skin =
+        interpolate_rows(&rows, &v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
+    loft_face(&skin, &strands, &v_at, *doc, budget, stop)
+}
+
+/// A loft's curves in their exact forms, each turned to run as the one before, and the
+/// parameters across (the running mean distance between neighbours, over 1).
+pub(super) fn loft_strands(
+    sides: &[PatchSide],
+    doc: Document,
+) -> Result<(Vec<Strand>, Vec<f64>), PatchError> {
     let m = sides.len();
     if !(MIN_CURVES..=MAX_CURVES).contains(&m) {
         return Err(PatchError::Refused(PatchRefusal::Curves { us: m, vs: 0 }));
     }
     let zone = doc.resolution().zone().mm();
-    let accuracy = target(*doc)?;
     let mut rails: Vec<NurbsCurve<3>> = Vec::with_capacity(m);
     for (k, side) in sides.iter().enumerate() {
         let mut form = form_of(k, side, zone, false)?;
@@ -241,10 +255,8 @@ pub fn loft_curves(
     }
     let strands: Vec<Strand> = rails
         .into_iter()
-        .enumerate()
-        .map(|(k, rail)| {
+        .map(|rail| {
             let work = unit(&homogeneous(&rail)?)?;
-            let _ = k;
             Ok(Strand {
                 rail,
                 work,
@@ -252,7 +264,6 @@ pub fn loft_curves(
             })
         })
         .collect::<Result<_, PatchError>>()?;
-    // The parameters across: the running mean distance between neighbours, over 1.
     let mut v_at = vec![0.0];
     for w in strands.windows(2) {
         let [a, b] = w else {
@@ -279,11 +290,20 @@ pub fn loft_curves(
     if let Some(l) = v_at.last_mut() {
         *l = 1.0;
     }
-    let works: Vec<NurbsCurve<4>> = strands.iter().map(|s| s.work.clone()).collect();
-    let rows = CompatibleCurves::from_curves(&works).map_err(PatchError::Compatible)?;
-    let q = CROSS_DEGREE.min(m - 1);
-    let skin =
-        interpolate_rows(&rows, &v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
+    Ok((strands, v_at))
+}
+
+/// The face of a loft's skin (homogeneous, polynomial in four dimensions) and each curve's
+/// proved bound from its iso-curve.
+pub(super) fn loft_face(
+    skin: &NurbsSurface<4>,
+    strands: &[Strand],
+    v_at: &[f64],
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<LoftCurvesFaces>, PatchError> {
+    let accuracy = target(doc)?;
     let (nu, nv) = (skin.points().nrows(), skin.points().ncols());
     let surface = from_net(
         skin.knot_vector(ParamAxis::U).clone(),
@@ -292,8 +312,8 @@ pub fn loft_curves(
         nv,
         skin.points().points(),
     )?;
-    let mut curves = Vec::with_capacity(m);
-    for (c, &v) in strands.iter().zip(&v_at) {
+    let mut curves = Vec::with_capacity(strands.len());
+    for (c, &v) in strands.iter().zip(v_at) {
         let nodes: Vec<(f64, f64)> = (0..=LOFT_NODES)
             .map(|i| i as f64 / LOFT_NODES as f64)
             .map(|x| (x, x))
@@ -309,7 +329,7 @@ pub fn loft_curves(
         )?);
     }
     let domain = surface.domain();
-    let made = face(&held(surface), &Bound::Box(domain), doc)?;
+    let made = face(&held(surface), &Bound::Box(domain), &doc)?;
     Ok(Made {
         body: made.body,
         faces: LoftCurvesFaces {
@@ -323,11 +343,11 @@ pub fn loft_curves(
 const LOFT_NODES: usize = 8;
 
 /// One curve of the network, turned so its crossings rise.
-struct Strand {
+pub(super) struct Strand {
     /// The given form, turned.
     rail: NurbsCurve<3>,
     /// Its homogeneous form on `[0, 1]`.
-    work: NurbsCurve<4>,
+    pub(super) work: NurbsCurve<4>,
     /// Its own crossing parameters on `[0, 1]`, one for each curve of the other family, the
     /// ends exactly 0 and 1.
     own: Vec<f64>,
@@ -345,7 +365,7 @@ impl Strand {
     }
 
     /// The rail's point at the unit parameter `s`.
-    fn point(&self, s: f64) -> Result<Point3, PatchError> {
+    pub(super) fn point(&self, s: f64) -> Result<Point3, PatchError> {
         super::at(&self.rail, self.rail_at(s))
     }
 }

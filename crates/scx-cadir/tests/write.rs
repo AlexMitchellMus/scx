@@ -217,7 +217,15 @@ fn a_screws_procedural_walls_are_nets_with_a_certified_bound() {
         }],
         walls: Walls::Pieces,
     };
-    let b = scx_make::screw(&region, &plain(), &m, &doc).unwrap().body;
+    let b = scx_make::screw(
+        &region,
+        &plain(),
+        scx_make::ScrewAxis::of(&plain()),
+        &m,
+        &doc,
+    )
+    .unwrap()
+    .body;
     let w = written(&b);
     assert!(!w.approximations.is_empty());
     assert!(w.largest_bound().is_finite());

@@ -23,7 +23,7 @@ use core::fmt;
 
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
-use scx_nurbs_surface::{NurbsSurfaceError, ParamAxis};
+use scx_nurbs_surface::{CollapseCause, NurbsSurfaceError, ParamAxis};
 
 use crate::procedural::ProceduralError;
 
@@ -124,6 +124,9 @@ pub enum SurfaceError {
     /// sizes and extents `to_nurbs` reaches it only on overflow (sizes near the largest
     /// double).
     Nurbs(NurbsSurfaceError),
+    /// A pole test ([`Surface::collapse`](crate::Surface::collapse)) refused its `uv` or
+    /// `reach`: the cause, as a NURBS surface's pole test names it.
+    Collapse(CollapseCause),
     /// Building a procedural surface failed (its `to_nurbs` past the net or its `transformed`
     /// image): a context frame over the [`ProceduralError`], whose kind it has.
     Procedural(ProceduralError),
@@ -176,6 +179,7 @@ impl SurfaceError {
             | Self::MapNotFinite
             | Self::MapFlattens => ErrorKind::Refused,
             Self::Nurbs(e) => e.kind(),
+            Self::Collapse(c) => c.kind(),
             Self::Procedural(e) => e.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -199,6 +203,7 @@ impl SurfaceError {
             Self::NotSimilar => "map_not_similar",
             Self::NotExtendable { .. } => "extension_unbuilt",
             Self::Nurbs(_) => "nurbs_failed",
+            Self::Collapse(_) => "pole_test_refused",
             Self::Procedural(_) => "procedural_failed",
             Self::NurbsIntersection => "nurbs_intersection_unbuilt",
             Self::Undecided { .. } => "intersection_undecided",
@@ -250,6 +255,7 @@ impl fmt::Display for SurfaceError {
                 write!(f, "extending a {kind} along {axis} is not built yet")
             }
             Self::Nurbs(_) => f.write_str("the NURBS surface could not be built or edited"),
+            Self::Collapse(c) => write!(f, "the pole test refused: {c}"),
             Self::Procedural(_) => f.write_str("the procedural surface could not be built"),
             Self::NurbsIntersection => {
                 f.write_str("intersecting a curve with a procedural surface is not built yet")
