@@ -49,7 +49,9 @@ const STEPS: usize = 16;
 /// The local foot's Gauss-Newton steps before it falls back to a certified inversion.
 const FOOT_STEPS: usize = 8;
 
-/// One surface a meeting lies on: the surface and the uv of its last foot.
+/// One surface a meeting lies on: the surface and the uv of its last foot, carried from
+/// station to station so only the first foot is a certified inversion.
+#[derive(Clone, Copy)]
 struct On<'s> {
     surface: &'s Surface,
     near: Option<Point2>,
@@ -220,24 +222,25 @@ impl Work<'_, '_> {
                     continue;
                 };
                 let (lo, hi) = (interval.min(), interval.max());
+                let mut on = [
+                    On {
+                        surface: &own,
+                        near: None,
+                    },
+                    On {
+                        surface: &new,
+                        near: None,
+                    },
+                ];
                 for i in 0..=MARGIN_STATIONS {
                     let t = lo + (hi - lo) * f64::from(i) / f64::from(MARGIN_STATIONS);
                     let p = curve.point(t);
                     let Some(across) = curve.jet::<1>(t, Approach::Above).d[0].normalized() else {
                         continue;
                     };
-                    let (_, d) = self.foot(&new, p)?;
-                    found.shift = found.shift.max(d);
-                    let mut on = [
-                        On {
-                            surface: &own,
-                            near: None,
-                        },
-                        On {
-                            surface: &new,
-                            near: None,
-                        },
-                    ];
+                    if let Some((q, _)) = self.foot_normal(&mut on[1], p)? {
+                        found.shift = found.shift.max(q.distance(p));
+                    }
                     if let Some(x) = self.meeting(&mut on, p, Some(across.as_vec()))? {
                         found.reach = found.reach.max(x.distance(p));
                     }
@@ -266,11 +269,7 @@ impl Work<'_, '_> {
             let mut surfaces = Vec::with_capacity(around.len());
             for &g in &around {
                 let s = match self.new.get(&g).cloned() {
-                    Some(s) => {
-                        let (_, d) = self.foot(&s, p)?;
-                        found.shift = found.shift.max(d);
-                        s
-                    }
+                    Some(s) => s,
                     None => body
                         .face(g)
                         .ok_or_else(|| absent(g.into()))?
@@ -279,28 +278,32 @@ impl Work<'_, '_> {
                 };
                 surfaces.push((self.new.contains_key(&g), s));
             }
-            for (i, (mi, si)) in surfaces.iter().enumerate() {
-                for (mj, sj) in surfaces.iter().skip(i + 1) {
+            let mut ons: Vec<On<'_>> = surfaces
+                .iter()
+                .map(|(_, s)| On {
+                    surface: s,
+                    near: None,
+                })
+                .collect();
+            for (o, (moved, _)) in ons.iter_mut().zip(&surfaces) {
+                if *moved && let Some((q, _)) = self.foot_normal(o, p)? {
+                    found.shift = found.shift.max(q.distance(p));
+                }
+            }
+            let mut mine = On {
+                surface: &own,
+                near: None,
+            };
+            for (i, ((mi, _), oi)) in surfaces.iter().zip(&ons).enumerate() {
+                for ((mj, _), oj) in surfaces.iter().zip(&ons).skip(i + 1) {
                     if !(*mi || *mj) {
                         continue;
                     }
-                    let mut on = [
-                        On {
-                            surface: &own,
-                            near: None,
-                        },
-                        On {
-                            surface: si,
-                            near: None,
-                        },
-                        On {
-                            surface: sj,
-                            near: None,
-                        },
-                    ];
+                    let mut on = [mine, *oi, *oj];
                     if let Some(x) = self.meeting(&mut on, p, None)? {
                         found.reach = found.reach.max(x.distance(p));
                     }
+                    mine = on[0];
                 }
             }
         }

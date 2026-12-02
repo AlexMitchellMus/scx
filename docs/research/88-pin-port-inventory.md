@@ -2121,7 +2121,7 @@ The block case is 2.3% slower. Its margin `d (1 + sqrt 2)` is smaller than the o
 
 **What landed.** A kept NURBS face round a replacement (`scx_local::replace`, so every face move, draft, local offset and delete that closes over moved faces) is now continued by the pin's `local_extension_reach` margin, `(reach + shift).max(tolerance)`, in a new module `scx_local::replace::reach`. Before, it was continued by its own domain width on every side.
 - **Shift.** The largest distance from a station of the face's boundary to a moved neighbour's new surface: 9 stations (8 intervals) on each edge with a moved neighbour, and each vertex against every moved face there.
-- **Reach.** The largest distance from a station to where the face's surface meets the new surfaces: at an edge station, the face, the neighbour's new surface and the edge's normal section; at a vertex, the face with every two others there, at least one moved. Each meeting is found by Newton's method on the surfaces' tangent planes from their feet. Faces within the tangent angle of dependent, and a meeting not found in 16 steps, add nothing, as the pin's tangent and apart pairs add nothing. A face with no neighbour gets no margin, as in the pin.
+- **Reach.** The largest distance from a station to where the face's surface meets the new surfaces: at an edge station, the face, the neighbour's new surface and the edge's normal section; at a vertex, the face with every two others there, at least one moved. Each meeting is found by Newton's method on the surfaces' tangent planes from their feet; each surface's foot starts from one certified inversion per edge or vertex, carried from station to station, and then steps by Gauss-Newton on the surface's first jet, the parameter held inside a bounded domain, falling back to an inversion where the steps do not settle. Faces within the tangent angle of dependent, and a meeting not found in 16 steps, add nothing, as the pin's tangent and apart pairs add nothing. A face with no neighbour gets no margin, as in the pin.
 - **Extension.** `scx_surface::extend_by_margin` (moved from `scx_offset::margin`, so PT80's offset margin and this one share one continuation and `MARGIN_STATIONS`).
 
 **Sizing, not Sampled results; no record tag.** The pin bounds each meeting over whole edge pieces in interval arithmetic (`edge_interval_maximum`, the plane, quadric, torus and net pieces, `net::line_meets`, `quadric::meet`, the near-parallel horizons, `extension_within`), because its executive trusts the extension. Here the margin only sizes the continuation. Every section the replacement cuts on it is certified over the domain it has, and an edge or vertex that runs past it is the gap refusal. A short margin costs a refusal, never a wrong body, so as PT80 (04, 12-02) no `Basis` is recorded and record tag 34 was not taken.
@@ -2140,7 +2140,7 @@ COUNTS
 
 **Open.**
 - The pin's `PastSide` and `ReachUncertified` refusals for local operations (scx refuses such a move as a gap, not by name).
-- The continuation past the patch is read through the surface's inversion (first order); the `no_wide` retry (sections cut over the surfaces' own domains when a continued trace is uncertified) stays.
+- Past the patch the foot stays on its edge and the tangent plane there continues it (first order); the `no_wide` retry (sections cut over the surfaces' own domains when a continued trace is uncertified) stays.
 - A certified bound of the margin, if a caller ever trusts the extension.
 
 ## PT32 as built (12-02)
