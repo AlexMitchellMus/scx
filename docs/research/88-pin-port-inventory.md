@@ -4077,3 +4077,54 @@ the domain; a line leaving the patch, and one wholly beside it, are refused `Off
 **Open.** (1) PT67: a certified seam normal-angle bound in `scx_surface::gap`, with the corner-patch certification that uses it.
 (2) G3 in `join`. (3) Move `scx_surface::health::is_closed`, `scx_blend::unroll::closed_axis` and
 `scx_make::face_nurbs::closed_across` onto `closure` once their verdict changes are measured. (4) Certify `SurfaceClosure` from the ledger.
+
+## PT10b as built (12-02)
+
+Two of the five targets lift: `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` builds Sampled
+(owed `RibTrace`) and `cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3` builds (the pin's side has no truth for
+either). The 1080 ×3 stay refused (Open, below).
+
+### What was built
+
+- **The trace runs on to a curved edge's crossing** (`runout::run_on`, `trace::trace_links`). After a run is
+  traced, each open end whose rail ran out at a run-out corner (the two other edges each between a support and one
+  end face, as `runout::end_face` reads it) is checked. Where the rail's signed side `g` from its support's edge
+  `e_k` falls toward zero from the vertex to where the trace stopped, keeps its sign from as far inside the vertex,
+  and the secant puts the crossing no further on than the trace already ran past the vertex, the run is traced
+  again with that end's limit moved out: twice the secant's step, and at least as far again as it ran (at most 3
+  rounds, never past an arc's closing extension). The pin's run-out rail runs to its crossing with the extended
+  edge use (`calc_rail_int_extended_edgeuse`). The secant bound keeps near-straight turns, where `g` barely falls,
+  out of it (`near_straight` tests).
+- **A rail touching its edge** (`runout::crossing`). A scan whose `|g|` falls to a least value inside it and rises
+  again without changing sign ends the rail at that least (golden section on `|g|`), kept by the same reach check
+  as a crossing. The drum's rail touches its edge this way.
+
+### The 1080 sloped basin (Open)
+
+Reading the degree-1, two-point NURBS `e_k` as its line finds the crossing (at the vertex, on the line 0.21 to
+1.0 mm before the edge), but the rib then refuses: the end face is a NURBS plane whose surface box ends before
+the run-out rail's end, so the cut has no piece (`geom_rib_needs_general`), and the marched rib fails too
+(`geom_rib_trace`, at up to 66 times the work of the refusal it replaced: r0.5 0.20 G to 13.1 G). Putting the end face
+on its plane first (row BL60's `flatten`, tried with the end face alone and with all three faces) fails in the
+replace: the section of edge 22 at the basin's corner is `Unresolved` (PT8's open sloped-basin flatten). The
+straight read was taken out, since it lifts nothing alone. These need a rib cut on the end face's extended
+surface (the pin's extended edge use and surface), proposed as PT10c.
+
+### Counts and checks
+
+`instructions:u`, filtered runs, main 64221ce0 and the branch twice each, back to back on one pinned core:
+
+| case | main | branch |
+| --- | --- | --- |
+| 16654 drum (refused, now built) | 0.262 G | 5.419 G |
+| cov arc (refused, now built) | 1.043 G | 23.849 G |
+| 1080 chamfer as wide | 0.544 G | 0.544 G |
+| 1080 chamfer half | 0.441 G | 0.441 G |
+| 1080 fillet r0.5 (both rows) | 1.304 G | 1.305 G |
+| replay `the_upright_round_runs_on_until_it_leaves_the_material` (all rows) | 4.821 G | 5.433 G (+12.7%) |
+
+The two lifts' cost is the run-on trace and the rib they now build; the cov's 23.8 G is mostly its marched rails
+run on and is a follow-up. The three upright-round replay rows #r0.55, #r0.6 and #r0.65 now run on and refuse at
+the rib (`BL7n: geom_rib_trace`) instead of the corner (`BL10`), still unsupported. The full fillets corpus and
+blend replay land no case worse than main (main's own `blend_crease` pair and 5835 `BL9` Turn are main's); the two
+lifted rows are re-blessed.

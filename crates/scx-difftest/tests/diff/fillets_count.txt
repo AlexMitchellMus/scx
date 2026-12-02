@@ -56,7 +56,7 @@
 15858-round-spline-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 built truth pin=built -
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 built truth pin=built -
-16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 unsupported - pin=built geom_run_out
+16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 built sampled pin=built owed=RibTrace
 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 built sampled pin=built owed=RibTrace
 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 built sampled pin=built owed=RibTrace
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built - pin=built -
@@ -185,7 +185,7 @@ chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 unsupported - pin=built plan_trace trace_station (along edge EdgeId(23): the station at t = -0.25268025514208003 is not proved (residual 0.06944981616452363))
 cov-chamfer-concave-edge-through-up-down-joined-squares#3 built truth pin=built -
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth pin=built -
-cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 unsupported - pin=built geom_run_out
+cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 built - pin=built -
 cov-fillet-exact-coaxial-cones-r2#3 built truth pin=built -
 cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 built truth pin=built -
 cov-fillet-exact-cylinders-touching-at-a-point-r1#3 unsupported - pin=built BL16: blend_unrolled Concave
