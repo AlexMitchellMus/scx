@@ -26,6 +26,11 @@ const RECORDERS: &[(&str, fn())] = &[
     ("slice", t_slice::record),
     // Recorded `diff!` tests (80 QK11), one record per module (`<module>_pin.txt`).
     ("controls", controls::record),
+    ("t_extent", t_extent::record),
+    ("t_vector", t_vector::record),
+    ("t_interval", t_interval::record),
+    ("t_tol", t_tol::record),
+    ("t_pbox", t_pbox::record),
 ];
 
 fn main() {

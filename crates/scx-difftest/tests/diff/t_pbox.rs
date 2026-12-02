@@ -12,16 +12,22 @@
 //! explicit tolerance, given `relative_zero()` for that input.
 
 use crate::diff;
-use crate::facade::{s as sf, x as xf};
+#[cfg(scx_pin_recorder)]
+use crate::facade::s as sf;
+use crate::facade::x as xf;
+use crate::harness::Law;
 use crate::harness::{Gen, List, SplitMix64};
+use crate::holds;
 
 use scx_algo::pseudo_box as xp;
 use scx_num::vector3d::{Axis, UnitVec3};
+#[cfg(scx_pin_recorder)]
 use solidcore::geom::pseudo_box as sp;
 
 type V = [f64; 3];
 type XV = scx_num::vector3d::Vec3;
 type XP = scx_num::vector3d::Point3;
+#[cfg(scx_pin_recorder)]
 type SV = solidcore::geom::vector3d::Vec3;
 
 /// A box: three basis vectors and an interval `[lo, hi]` along each.
@@ -33,7 +39,7 @@ pub struct BoxR {
 
 /// The pin's unbounded end, `SM_INFINITE_PARAMETER`: no extent on either side (an extent's ends
 /// are finite, [`crate::facade::plain_ends`]), so a box with one is `None` on both.
-const BIG: f64 = solidcore::math::INFINITE_PARAMETER;
+const BIG: f64 = 1_234_567.0;
 
 fn sorted(a: f64, b: f64) -> [f64; 2] {
     if a <= b { [a, b] } else { [b, a] }
@@ -233,11 +239,13 @@ fn xv(a: V) -> XV {
 fn xpt(a: V) -> XP {
     XP::new(a[0], a[1], a[2])
 }
+#[cfg(scx_pin_recorder)]
 fn sv(a: V) -> SV {
     SV::new(a[0], a[1], a[2])
 }
 
 /// The projection's numbers once normalised: (point, unit direction, eye or `x` axis).
+#[cfg(scx_pin_recorder)]
 fn proj_parts(r: &ProjR) -> Option<(V, V, V)> {
     let n = xv(r.n).normalized()?;
     let third = if r.kind == 2 {
@@ -274,6 +282,7 @@ fn xproj(r: &ProjR) -> Option<xp::Projection> {
     })
 }
 
+#[cfg(scx_pin_recorder)]
 fn sproj(r: &ProjR) -> Option<sp::Projection> {
     let (p, n, t) = proj_parts(r)?;
     Some(match r.kind {
@@ -300,6 +309,7 @@ pub(crate) fn xbasis(b: &[V; 3]) -> Option<xp::BoxBasis> {
 
 /// The pin's box of these vectors, when its own statuses accept the basis: `set_basis`
 /// and `invert_absolute`'s determinant test.
+#[cfg(scx_pin_recorder)]
 fn sbasis(b: &[V; 3]) -> Option<sp::PseudoBox> {
     let mut pb = sp::PseudoBox::new();
     pb.set_basis(sv(b[0]), sv(b[1]), sv(b[2])).ok()?;
@@ -313,6 +323,7 @@ pub(crate) fn xbox(r: &BoxR) -> Option<xp::PseudoBox> {
     Some(xp::PseudoBox::new(basis, [a?, b?, c?]))
 }
 
+#[cfg(scx_pin_recorder)]
 fn sbox(r: &BoxR) -> Option<sp::PseudoBox> {
     let mut pb = sbasis(&r.b)?;
     let [a, b, c] = r.i.map(sf::e1);
@@ -321,11 +332,13 @@ fn sbox(r: &BoxR) -> Option<sp::PseudoBox> {
 }
 
 type XIv = scx_num::extent1d::Extent1d;
+#[cfg(scx_pin_recorder)]
 type SIv = solidcore::geom::extent1d::Extent1d;
 
 pub(crate) fn xparts(b: &xp::PseudoBox) -> ([XV; 3], [XIv; 3]) {
     (b.basis().vectors(), *b.intervals())
 }
+#[cfg(scx_pin_recorder)]
 pub(crate) fn sparts(b: &sp::PseudoBox) -> ([SV; 3], [SIv; 3]) {
     (*b.basis(), *b.intervals())
 }
@@ -338,6 +351,7 @@ fn xhit(h: scx_num::extent3d::LineHit) -> (&'static str, Vec<f64>) {
         H::Through { enter, exit } => ("Through", vec![enter, exit]),
     }
 }
+#[cfg(scx_pin_recorder)]
 fn shit(h: sp::LineHit) -> (&'static str, Vec<f64>) {
     match h {
         sp::LineHit::Miss => ("Miss", vec![]),
@@ -363,6 +377,7 @@ fn xmap(m: Option<[xp::SignedAxis; 3]>) -> Option<[i32; 3]> {
 fn xplanes(b: &xp::PseudoBox) -> Vec<(XP, XV)> {
     b.planes().iter().map(|p| (p.point, *p.normal)).collect()
 }
+#[cfg(scx_pin_recorder)]
 fn splanes(b: &sp::PseudoBox) -> Vec<(SV, SV)> {
     let (p, n) = b.calc_planes();
     p.into_iter().zip(n).collect()
@@ -377,24 +392,57 @@ fn xtol(b: &xp::PseudoBox, tol: f64) -> f64 {
     }
 }
 
+/// The box of an extent: the coordinate axes, and the extent's intervals along them.
+fn pb_from_extent3d_law() -> Law<([f64; 6],), Option<([XV; 3], [XIv; 3])>> {
+    Law::new("the axes and the extent's intervals", |&(a,), got| {
+        let ok = (0..3).all(|k| a[k].is_finite() && a[k + 3].is_finite() && a[k] <= a[k + 3]);
+        let have = got.as_ref().map(|(v, i)| {
+            (
+                v.map(|v| [v.x, v.y, v.z]),
+                i.map(|i| [i.min() + 0.0, i.max() + 0.0]),
+            )
+        });
+        let want = ok.then(|| {
+            (
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [
+                    [a[0] + 0.0, a[3] + 0.0],
+                    [a[1] + 0.0, a[4] + 0.0],
+                    [a[2] + 0.0, a[5] + 0.0],
+                ],
+            )
+        });
+        let (g, w) = (format!("{have:?}"), format!("{want:?}"));
+        if g == w {
+            Ok(())
+        } else {
+            Err(format!("got {g}, the axes and intervals are {w}"))
+        }
+    })
+}
+
 diff!(
     pb_basis,
+    recorded,
     pin_defect = crate::pin_defects::pb_basis,
     |a: V, b: V, c: V| xbasis(&[a, b, c]).map(|b| (b.vectors(), b.is_orthogonal())),
     sbasis(&[a, b, c]).map(|b| (*b.basis(), b.is_orthogonal_basis()))
 );
 diff!(
     pb_basis_boxes,
+    recorded,
     |r: BoxR| xbasis(&r.b).map(|b| (b.vectors(), b.is_orthogonal())),
     sbasis(&r.b).map(|b| (*b.basis(), b.is_orthogonal_basis()))
 );
 diff!(
     pb_coordinates,
+    recorded,
     |r: BoxR, p: V| xbasis(&r.b).map(|b| b.coordinates(xpt(p))),
     sbasis(&r.b).and_then(|b| b.invert_absolute(sv(p)).map(|a| [a.x, a.y, a.z]).ok())
 );
 diff!(
     pb_point_queries,
+    recorded,
     better = crate::pin_defects::pb_point_queries,
     |r: BoxR, p: V, t: f64| xbox(&r).map(|b| (
         b.contains_point(xpt(p), t),
@@ -409,6 +457,7 @@ diff!(
 );
 diff!(
     pb_evaluate,
+    recorded,
     |r: BoxR, n: V| xbox(&r).map(|b| (
         b.evaluate(n[0], n[1], n[2]),
         b.corners(),
@@ -427,12 +476,14 @@ diff!(
 );
 diff!(
     pb_intersect_line,
+    recorded,
     pin_defect = crate::pin_defects::pb_intersect_line,
     |r: BoxR, p: V, v: V| xbox(&r).map(|b| b.intersect_line(xpt(p), xv(v)).map(xhit)),
     sbox(&r).map(|b| b.intersect_line(sv(p), sv(v)).map(shit))
 );
 diff!(
     pb_measures,
+    recorded,
     |r: BoxR, t: f64| xbox(&r).map(|b| {
         let tol = xtol(&b, t);
         (
@@ -458,6 +509,7 @@ diff!(
 );
 diff!(
     pb_pair,
+    recorded,
     |r: BoxR, q: BoxR, t: f64| xbox(&r).zip(xbox(&q)).map(|(a, b)| (
         a.are_disjoint(&b),
         a.is_contained_by(&b, t),
@@ -471,6 +523,7 @@ diff!(
 );
 diff!(
     pb_frame,
+    recorded,
     |r: BoxR| xbox(&r).map(|b| (xmap(b.axis_map()), b.circumscribing_extent(),)),
     sbox(&r).map(|b| {
         let mut e = solidcore::geom::extent3d::Extent3d::new();
@@ -480,6 +533,7 @@ diff!(
 );
 diff!(
     pb_bounding,
+    recorded,
     pin_defect = crate::pin_defects::pb_bounding,
     |r: BoxR, pts: List<V>| xbasis(&r.b).map(|basis| {
         xp::PseudoBox::bounding(basis, pts.0.iter().map(|&p| xpt(p))).map(|b| xparts(&b))
@@ -495,6 +549,7 @@ diff!(
 );
 diff!(
     pb_expand_union,
+    recorded,
     pin_defect = crate::pin_defects::pb_expand_union,
     |r: BoxR, q: BoxR, d: f64| xbox(&r).zip(xbasis(&q.b)).map(|(a, basis)| {
         a.expanded(d.abs())
@@ -526,6 +581,7 @@ diff!(
 );
 diff!(
     pb_with_interval,
+    recorded,
     |r: BoxR, i: [f64; 2], k: usize| {
         let axis = [Axis::X, Axis::Y, Axis::Z][k % 3];
         xbox(&r)
@@ -538,13 +594,13 @@ diff!(
         sparts(&w)
     })
 );
-diff!(
-    pb_from_extent3d,
-    |a: [f64; 6]| xf::e3(a).map(|e| xparts(&xp::PseudoBox::from_extent3d(&e))),
-    sf::e3(a).map(|e| sparts(&sp::PseudoBox::from_extent3d(&e)))
-);
+holds!(pb_from_extent3d, pb_from_extent3d_law, |a: [f64; 6]| {
+    scx_num::extent3d::Extent3d::from_corners(xpt([a[0], a[1], a[2]]), xpt([a[3], a[4], a[5]]))
+        .map(|e| xparts(&xp::PseudoBox::from_extent3d(&e)))
+});
 diff!(
     pb_project,
+    recorded,
     pin_defect = crate::pin_defects::pb_project,
     |r: BoxR, p: ProjR| xbox(&r)
         .zip(xproj(&p))
@@ -555,6 +611,7 @@ diff!(
 );
 diff!(
     pb_project_disjoint,
+    recorded,
     pin_defect = crate::pin_defects::pb_project_disjoint,
     |r: BoxR, q: BoxR, p: ProjR| xbox(&r)
         .zip(xbox(&q))
@@ -564,4 +621,21 @@ diff!(
         .zip(sbox(&q))
         .zip(sproj(&p))
         .map(|((a, b), pr)| a.are_project_disjoint(&b, &pr))
+);
+
+crate::diff_recorder!(
+    pb_basis,
+    pb_basis_boxes,
+    pb_coordinates,
+    pb_point_queries,
+    pb_evaluate,
+    pb_intersect_line,
+    pb_measures,
+    pb_pair,
+    pb_frame,
+    pb_bounding,
+    pb_expand_union,
+    pb_with_interval,
+    pb_project,
+    pb_project_disjoint
 );

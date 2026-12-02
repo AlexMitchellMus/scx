@@ -2,49 +2,477 @@
 //! `vector3d.rs` and `vector2d.rs`: every public function, constant and operator.
 
 use crate::diff;
+use crate::harness::Law;
+use crate::holds;
+use scx_num::math::{BIG_DOUBLE, EFF_ZERO};
+use scx_num::vector2d::Vec2;
+use scx_num::vector3d::Vec3;
 
 type V = [f64; 3];
 type P = [f64; 2];
 
-diff!(sqrt, |a: f64| m::vector3d::sqrt(a));
-diff!(cbrt, |a: f64| m::vector3d::cbrt(a));
-diff!(acos, |a: f64| m::vector3d::acos(a));
-diff!(asin, |a: f64| m::vector3d::asin(a));
-diff!(v3_consts, || [
+/// `got` is `want` to the bit (a NaN is a NaN): the numbers print alike only if they are.
+fn is<T: std::fmt::Debug>(got: &T, want: &T) -> Result<(), String> {
+    let (g, w) = (format!("{got:?}"), format!("{want:?}"));
+    if g == w {
+        Ok(())
+    } else {
+        Err(format!("got {g}, the closed form gives {w}"))
+    }
+}
+
+/// `sm_sqrt`: the square root, 0 for a non-positive argument.
+fn sqrt0(x: f64) -> f64 {
+    if x <= 0.0 { 0.0 } else { x.sqrt() }
+}
+fn sqrt_law() -> Law<(f64,), f64> {
+    Law::new(
+        "the square root, 0 at or below 0 (to the bit)",
+        |&(a,), got| is(got, &sqrt0(a)),
+    )
+}
+fn cbrt_law() -> Law<(f64,), f64> {
+    Law::new(
+        "the correctly rounded cube root (testkit's `mp`)",
+        |&(a,), got| {
+            let want = if a.is_finite() && a != 0.0 {
+                scx_testkit::mp::cbrt(a).ok_or("no reference")?
+            } else {
+                a
+            };
+            is(got, &want)
+        },
+    )
+}
+fn acos_law() -> Law<(f64,), f64> {
+    Law::new(
+        "the correctly rounded arc cosine, clamped to 0 and PI",
+        |&(a,), got| {
+            let want = if a >= 1.0 {
+                0.0
+            } else if a <= -1.0 {
+                core::f64::consts::PI
+            } else if a.is_nan() {
+                a
+            } else {
+                scx_testkit::mp::acos(a).ok_or("no reference")?
+            };
+            is(got, &want)
+        },
+    )
+}
+fn asin_law() -> Law<(f64,), f64> {
+    Law::new(
+        "the correctly rounded arc sine, clamped to +-PI/2",
+        |&(a,), got| {
+            let want = if a >= 1.0 {
+                core::f64::consts::FRAC_PI_2
+            } else if a <= -1.0 {
+                -core::f64::consts::FRAC_PI_2
+            } else if a.is_nan() {
+                a
+            } else {
+                scx_testkit::mp::asin(a).ok_or("no reference")?
+            };
+            is(got, &want)
+        },
+    )
+}
+
+// The 3-vector formulas, as the documentation writes them (IEEE operations, left to right).
+fn dot3(a: &V, b: &V) -> f64 {
+    (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2])
+}
+fn cross3(a: &V, b: &V) -> V {
+    [
+        (a[1] * b[2]) - (a[2] * b[1]),
+        (a[2] * b[0]) - (a[0] * b[2]),
+        (a[0] * b[1]) - (a[1] * b[0]),
+    ]
+}
+fn sub3(a: &V, b: &V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn len_sq3(a: &V) -> f64 {
+    dot3(a, a)
+}
+fn dist_sq3(a: &V, b: &V) -> f64 {
+    let d = sub3(a, b);
+    (d[0] * d[0]) + (d[1] * d[1]) + (d[2] * d[2])
+}
+fn max_dim3(a: &V) -> f64 {
+    let mut d = if a[0].abs() > a[1].abs() {
+        a[0].abs()
+    } else {
+        a[1].abs()
+    };
+    if a[2].abs() > d {
+        d = a[2].abs();
+    }
+    d
+}
+fn min_dim3(a: &V) -> f64 {
+    let mut d = if a[0].abs() < a[1].abs() {
+        a[0].abs()
+    } else {
+        a[1].abs()
+    };
+    if a[2].abs() < d {
+        d = a[2].abs();
+    }
+    d
+}
+fn arr3(v: &Vec3) -> V {
+    v.to_array()
+}
+
+fn v3_consts_law() -> Law<(), [Vec3; 4]> {
+    Law::new("zero and the three axes", |(), got| {
+        is(
+            &got.map(|v| v.to_array()),
+            &[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        )
+    })
+}
+fn v3_from_array_law() -> Law<(V,), V> {
+    Law::new("the round trip", |&(a,), got| is(got, &a))
+}
+/// An undirected axis is turned to the positive side of its first near-largest component
+/// (within a relative 1e-9 of the largest magnitude), keeping its length.
+fn v3_canonical_law() -> Law<(V,), Vec3> {
+    Law::new(
+        "the vector or its negation, turned positive at its largest",
+        |&(a,), got| {
+            let largest = a.iter().fold(0.0_f64, |s, c| s.max(c.abs()));
+            let first = a.iter().find(|c| c.abs() >= largest * (1.0 - 1e-9));
+            let want = if first.is_some_and(|c| *c < 0.0) {
+                a.map(|c| -c)
+            } else {
+                a
+            };
+            is(&arr3(got), &want)
+        },
+    )
+}
+fn v3_is_zero_law() -> Law<(V, f64), bool> {
+    Law::new(
+        "the squared length below the squared tolerance",
+        |&(a, t), got| is(got, &(len_sq3(&a) < t * t)),
+    )
+}
+fn v3_lengths_law() -> Law<(V,), (f64, f64, f64, f64)> {
+    Law::new("the lengths and extreme components", |&(a,), got| {
+        is(
+            got,
+            &(len_sq3(&a), sqrt0(len_sq3(&a)), max_dim3(&a), min_dim3(&a)),
+        )
+    })
+}
+fn v3_dot_law() -> Law<(V, V), f64> {
+    Law::new("the dot product", |&(a, b), got| is(got, &dot3(&a, &b)))
+}
+fn v3_distance_along_law() -> Law<(V, V, V), f64> {
+    Law::new("(p - origin) . direction", |&(a, b, c), got| {
+        is(got, &dot3(&sub3(&a, &b), &c))
+    })
+}
+fn v3_cross_law() -> Law<(V, V), Vec3> {
+    Law::new("the cross product", |&(a, b), got| {
+        is(&arr3(got), &cross3(&a, &b))
+    })
+}
+/// `a . (b x c)`, the same to the bit as the dot of `a` with the cross product.
+fn v3_triple_law() -> Law<(V, V, V), f64> {
+    Law::new("a . (b x c)", |&(a, b, c), got| {
+        is(got, &dot3(&a, &cross3(&b, &c)))
+    })
+}
+fn v3_distance_law() -> Law<(V, V), (f64, f64)> {
+    Law::new("the squared distance, and its root", |&(a, b), got| {
+        is(got, &(sqrt0(dist_sq3(&a, &b)), dist_sq3(&a, &b)))
+    })
+}
+fn v3_closer_than_law() -> Law<(V, f64, V), bool> {
+    Law::new(
+        "no coordinate gap and not the squared distance beyond the limit",
+        |&(a, t, b), got| {
+            let d = sub3(&a, &b);
+            let far = d.iter().any(|c| c.abs() > t) || dist_sq3(&a, &b) > t * t;
+            is(got, &!far)
+        },
+    )
+}
+fn v3_multiply_law() -> Law<(V, V), Vec3> {
+    Law::new("the component-wise product", |&(a, b), got| {
+        is(&arr3(got), &[a[0] * b[0], a[1] * b[1], a[2] * b[2]])
+    })
+}
+fn v3_component_law() -> Law<(V, usize), f64> {
+    Law::new("the component, 0 past the last axis", |&(a, i), got| {
+        is(got, &a.get(i).copied().unwrap_or(0.0))
+    })
+}
+fn v3_component_mut_law() -> Law<(V, usize, f64), (bool, Vec3)> {
+    Law::new(
+        "the component set when there is one",
+        |&(a, i, x), (ok, v)| {
+            let mut want = a;
+            if let Some(c) = want.get_mut(i) {
+                *c = x;
+            }
+            is(&(*ok, arr3(v)), &(i < 3, want))
+        },
+    )
+}
+fn v3_approx_eq_law() -> Law<(V, V), bool> {
+    Law::new(
+        "the L1 gap below EFF_ZERO times (1 + the largest coordinate)",
+        |&(a, b), got| {
+            let d = sub3(&a, &b);
+            let gap = d[0].abs() + d[1].abs() + d[2].abs();
+            is(got, &(gap < EFF_ZERO * (1.0 + max_dim3(&a))))
+        },
+    )
+}
+fn v3_predicates_law() -> Law<(V,), bool> {
+    Law::new(
+        "a NaN, or a coordinate beyond +-BIG/100, is invalid",
+        |&(a,), got| {
+            let valid = |c: &f64| !c.is_nan() && c.abs() <= BIG_DOUBLE / 100.0;
+            is(got, &!a.iter().all(valid))
+        },
+    )
+}
+fn v3_from_conversions_law() -> Law<(V, P), (Vec3, Vec3)> {
+    Law::new(
+        "the array, and the plane vector lifted to z = 0",
+        |&(a, b), (x, y)| is(&(arr3(x), arr3(y)), &(a, [b[0], b[1], 0.0])),
+    )
+}
+fn v3_ops_law() -> Law<(V, V), (Vec3, Vec3, Vec3, bool)> {
+    Law::new(
+        "negation, sum, difference and equality, per component",
+        |&(a, b), (n, s, d, e)| {
+            is(
+                &(arr3(n), arr3(s), arr3(d), *e),
+                &(
+                    a.map(|c| -c),
+                    [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+                    sub3(&a, &b),
+                    a[0] == b[0] && a[1] == b[1] && a[2] == b[2],
+                ),
+            )
+        },
+    )
+}
+fn v3_scalar_ops_law() -> Law<(V, f64), (Vec3, Vec3, Vec3, [Vec3; 4])> {
+    Law::new(
+        "the product, quotient and the in-place forms, per component",
+        |&(a, s), (m1, m2, q, ip)| {
+            let times = a.map(|c| c * s);
+            is(
+                &(arr3(m1), arr3(m2), arr3(q), ip.map(|v| arr3(&v))),
+                &(
+                    times,
+                    a.map(|c| s * c),
+                    a.map(|c| c / s),
+                    [
+                        [a[0] + a[0], a[1] + a[1], a[2] + a[2]],
+                        sub3(&a, &a),
+                        times,
+                        a.map(|c| c / s),
+                    ],
+                ),
+            )
+        },
+    )
+}
+
+// The 2-vector formulas.
+fn dot2(a: &P, b: &P) -> f64 {
+    (a[0] * b[0]) + (a[1] * b[1])
+}
+fn dist_sq2(a: &P, b: &P) -> f64 {
+    let d = [a[0] - b[0], a[1] - b[1]];
+    (d[0] * d[0]) + (d[1] * d[1])
+}
+fn max_dim2(a: &P) -> f64 {
+    if a[0].abs() > a[1].abs() {
+        a[0].abs()
+    } else {
+        a[1].abs()
+    }
+}
+fn arr2(v: &Vec2) -> P {
+    v.to_array()
+}
+
+fn v2_consts_law() -> Law<(), [Vec2; 1]> {
+    Law::new("zero", |(), got| {
+        is(&got.map(|v| v.to_array()), &[[0.0; 2]])
+    })
+}
+fn v2_from_to_array_law() -> Law<(P,), P> {
+    Law::new("the round trip", |&(a,), got| is(got, &a))
+}
+fn v2_from_xy_law() -> Law<(V,), Vec2> {
+    Law::new("x and y of the 3-vector", |&(a,), got| {
+        is(&arr2(got), &[a[0], a[1]])
+    })
+}
+fn v2_is_zero_law() -> Law<(P, f64), bool> {
+    Law::new(
+        "the squared length below the squared tolerance",
+        |&(a, t), got| is(got, &(dot2(&a, &a) < t * t)),
+    )
+}
+fn v2_lengths_law() -> Law<(P,), (f64, f64, f64, Vec2)> {
+    Law::new(
+        "the lengths, the largest coordinate and the swap",
+        |&(a,), (sq, len, mx, sw)| {
+            is(
+                &(*sq, *len, *mx, arr2(sw)),
+                &(
+                    dot2(&a, &a),
+                    sqrt0(dot2(&a, &a)),
+                    max_dim2(&a),
+                    [a[1], a[0]],
+                ),
+            )
+        },
+    )
+}
+fn v2_dot_law() -> Law<(P, P), f64> {
+    Law::new("the dot product", |&(a, b), got| is(got, &dot2(&a, &b)))
+}
+fn v2_distance_law() -> Law<(P, P), (f64, f64)> {
+    Law::new("the squared distance, and its root", |&(a, b), got| {
+        is(got, &(sqrt0(dist_sq2(&a, &b)), dist_sq2(&a, &b)))
+    })
+}
+fn v2_closer_than_law() -> Law<(P, f64, P), bool> {
+    Law::new(
+        "no coordinate gap and not the squared distance beyond the limit",
+        |&(a, t, b), got| {
+            let far =
+                (a[0] - b[0]).abs() > t || (a[1] - b[1]).abs() > t || dist_sq2(&a, &b) > t * t;
+            is(got, &!far)
+        },
+    )
+}
+/// The rotation by the correctly rounded cosine and sine of the angle.
+fn v2_rotate_law() -> Law<(P, f64), Vec2> {
+    Law::new(
+        "the rotation matrix of the correctly rounded cosine and sine",
+        |&(a, t), got| {
+            let (c, s) = if t.is_finite() {
+                (
+                    scx_testkit::mp::cos(t).ok_or("no reference")?,
+                    scx_testkit::mp::sin(t).ok_or("no reference")?,
+                )
+            } else {
+                (f64::NAN, f64::NAN)
+            };
+            is(&arr2(got), &[c * a[0] - s * a[1], s * a[0] + c * a[1]])
+        },
+    )
+}
+fn v2_approx_law() -> Law<(P, P), (bool, bool)> {
+    Law::new(
+        "the L1 gap against EFF_ZERO times (1 + the largest coordinate)",
+        |&(a, b), got| {
+            let gap = (a[0] - b[0]).abs() + (a[1] - b[1]).abs();
+            let lim = EFF_ZERO * (1.0 + max_dim2(&a));
+            is(got, &(gap < lim, gap >= lim))
+        },
+    )
+}
+fn v2_component_law() -> Law<(P, usize), Option<f64>> {
+    Law::new("the component, none past the last axis", |&(a, i), got| {
+        is(got, &a.get(i).copied())
+    })
+}
+fn v2_component_mut_law() -> Law<(P, usize, f64), (bool, Vec2)> {
+    Law::new(
+        "the component set when there is one",
+        |&(a, i, x), (ok, v)| {
+            let mut want = a;
+            if let Some(c) = want.get_mut(i) {
+                *c = x;
+            }
+            is(&(*ok, arr2(v)), &(i < 2, want))
+        },
+    )
+}
+fn v2_ops_law() -> Law<(P, P), (Vec2, Vec2, Vec2, [Vec2; 2], bool, Vec2)> {
+    Law::new(
+        "negation, sum, difference, the in-place forms and equality",
+        |&(a, b), (n, s, d, ip, e, from)| {
+            let sum = [a[0] + b[0], a[1] + b[1]];
+            let diff = [a[0] - b[0], a[1] - b[1]];
+            is(
+                &(
+                    arr2(n),
+                    arr2(s),
+                    arr2(d),
+                    ip.map(|v| arr2(&v)),
+                    *e,
+                    arr2(from),
+                ),
+                &(
+                    a.map(|c| -c),
+                    sum,
+                    diff,
+                    [sum, diff],
+                    a[0] == b[0] && a[1] == b[1],
+                    a,
+                ),
+            )
+        },
+    )
+}
+fn v2_scalar_ops_law() -> Law<(P, f64), (Vec2, Vec2, Vec2)> {
+    Law::new(
+        "the product, quotient and in-place product",
+        |&(a, s), (m, q, r)| {
+            is(
+                &(arr2(m), arr2(q), arr2(r)),
+                &(a.map(|c| c * s), a.map(|c| c / s), a.map(|c| c * s)),
+            )
+        },
+    )
+}
+
+holds!(sqrt, sqrt_law, |a: f64| m::vector3d::sqrt(a));
+holds!(cbrt, cbrt_law, |a: f64| m::vector3d::cbrt(a));
+holds!(acos, acos_law, |a: f64| m::vector3d::acos(a));
+holds!(asin, asin_law, |a: f64| m::vector3d::asin(a));
+holds!(v3_consts, v3_consts_law, || [
     m::vector3d::Vec3::ZERO,
     m::vector3d::Vec3::X,
     m::vector3d::Vec3::Y,
     m::vector3d::Vec3::Z
 ]);
-diff!(v3_canonical_axis_direction, |a: V| m::v3(a)
-    .canonical_axis_direction());
-diff!(v3_unit_axis_direction, |a: V, t: f64| m::v3(a)
+holds!(v3_canonical_axis_direction, v3_canonical_law, |a: V| m::v3(
+    a
+)
+.canonical_axis_direction());
+diff!(v3_unit_axis_direction, recorded, |a: V, t: f64| m::v3(a)
     .unit_axis_direction(t));
-diff!(v3_from_array, |a: V| m::vector3d::Vec3::from_array(a)
-    .to_array());
+holds!(v3_from_array, v3_from_array_law, |a: V| {
+    m::vector3d::Vec3::from_array(a).to_array()
+});
 diff!(
     v3_between,
+    recorded,
     |a: V, b: V| m::p3(b) - m::p3(a),
     m::vector3d::Vec3::between(m::v3(a), m::v3(b))
 );
-/// A vector holding the pin's `SM_UNDEF_DOUBLE` sentinel, which its `IsUndef` and
-/// `operator==` test for (scx: no sentinel). Those two are compared on other vectors only.
-fn pin_unset(a: &[f64]) -> bool {
-    a.contains(&solidcore::math::UNDEF_DOUBLE)
-}
-diff!(
-    v3_predicates,
-    |a: V| {
-        let v = m::v3(a);
-        (!pin_unset(&a)).then(|| v.is_invalid())
-    },
-    {
-        let v = m::v3(a);
-        (!pin_unset(&a)).then(|| v.is_undef())
-    }
-);
-diff!(v3_is_zero, |a: V, t: f64| m::v3(a).is_zero(t));
-diff!(v3_lengths, |a: V| {
+holds!(v3_predicates, v3_predicates_law, |a: V| m::v3(a)
+    .is_invalid());
+holds!(v3_is_zero, v3_is_zero_law, |a: V, t: f64| m::v3(a)
+    .is_zero(t));
+holds!(v3_lengths, v3_lengths_law, |a: V| {
     let v = m::v3(a);
     (
         v.length_squared(),
@@ -53,44 +481,57 @@ diff!(v3_lengths, |a: V| {
         v.min_dimension(),
     )
 });
-diff!(v3_dot, |a: V, b: V| m::v3(a).dot(m::v3(b)));
-diff!(v3_distance_along, |a: V, b: V, c: V| m::p3(a)
-    .distance_along(m::p3(b), m::v3(c)));
-diff!(v3_cross, |a: V, b: V| m::v3(a).cross(m::v3(b)));
+holds!(v3_dot, v3_dot_law, |a: V, b: V| m::v3(a).dot(m::v3(b)));
+holds!(
+    v3_distance_along,
+    v3_distance_along_law,
+    |a: V, b: V, c: V| m::p3(a).distance_along(m::p3(b), m::v3(c))
+);
+holds!(v3_cross, v3_cross_law, |a: V, b: V| m::v3(a)
+    .cross(m::v3(b)));
 diff!(
     v3_unitize,
+    recorded,
     pin_defect = crate::pin_defects::v3_normalized,
     |a: V| m::v3(a).normalized(),
     m::v3(a).unitize().ok()
 );
-diff!(v3_length_and_unit, |a: V| m::v3(a).length_and_unit());
-diff!(v3_triple_product, |a: V, b: V, c: V| m::v3(a)
-    .triple_product(m::v3(b), m::v3(c)));
-diff!(v3_normal_in_plane, |a: V, b: V| m::v3(a)
+diff!(v3_length_and_unit, recorded, |a: V| m::v3(a)
+    .length_and_unit());
+holds!(v3_triple_product, v3_triple_law, |a: V, b: V, c: V| m::v3(
+    a
+)
+.triple_product(m::v3(b), m::v3(c)));
+diff!(v3_normal_in_plane, recorded, |a: V, b: V| m::v3(a)
     .normal_in_plane(m::v3(b)));
-diff!(v3_is_parallel_to, |a: V, b: V, t: f64| m::v3(a)
+diff!(v3_is_parallel_to, recorded, |a: V, b: V, t: f64| m::v3(a)
     .is_parallel_to(m::v3(b), m::angle_tol(t)));
-diff!(v3_alignment, |a: V, b: V, t: f64| m::alignment(
+diff!(v3_alignment, recorded, |a: V, b: V, t: f64| m::alignment(
     m::v3(a),
     m::v3(b),
     t
 ));
-diff!(v3_with_sense_of, |a: V, b: V| m::v3(a)
+diff!(v3_with_sense_of, recorded, |a: V, b: V| m::v3(a)
     .with_sense_of(m::v3(b)));
-diff!(v3_is_perpendicular_to, |a: V, b: V, t: f64| m::v3(a)
-    .is_perpendicular_to(m::v3(b), m::angle_tol(t)));
-diff!(v3_project_to_plane, |a: V, b: V| m::v3(a)
+diff!(v3_is_perpendicular_to, recorded, |a: V, b: V, t: f64| {
+    m::v3(a).is_perpendicular_to(m::v3(b), m::angle_tol(t))
+});
+diff!(v3_project_to_plane, recorded, |a: V, b: V| m::v3(a)
     .project_to_plane(m::v3(b)));
-diff!(v3_project_point_to_plane, |a: V, b: V, c: V| m::p3(a)
-    .project_point_to_plane(m::p3(b), m::v3(c)));
-diff!(v3_rotate_project_to_plane, |a: V, b: V, c: V| m::v3(a)
-    .rotate_project_to_plane(m::v3(b), m::v3(c)));
+diff!(v3_project_point_to_plane, recorded, |a: V, b: V, c: V| {
+    m::p3(a).project_point_to_plane(m::p3(b), m::v3(c))
+});
+diff!(v3_rotate_project_to_plane, recorded, |a: V, b: V, c: V| {
+    m::v3(a).rotate_project_to_plane(m::v3(b), m::v3(c))
+});
 diff!(
     v3_rotate_project_point_to_plane,
+    recorded,
     |a: V, b: V, c: V, d: V| m::p3(a).rotate_project_point_to_plane(m::p3(b), m::v3(c), m::v3(d))
 );
 diff!(
     v3_perspective_project_to_plane,
+    recorded,
     |a: V, b: V, c: V, d: V, e: V| m::v3(a).perspective_project_to_plane(
         m::p3(b),
         m::p3(c),
@@ -100,51 +541,71 @@ diff!(
 );
 diff!(
     v3_perspective_project_point_to_plane,
+    recorded,
     |a: V, b: V, c: V, d: V| m::p3(a).perspective_project_point_to_plane(
         m::p3(b),
         m::v3(c),
         m::p3(d)
     )
 );
-diff!(v3_distance, |a: V, b: V| (
+holds!(v3_distance, v3_distance_law, |a: V, b: V| (
     m::p3(a).distance(m::p3(b)),
     m::p3(a).distance_squared(m::p3(b))
 ));
-diff!(v3_closer_than, |a: V, t: f64, b: V| m::p3(a)
-    .closer_than(t, m::p3(b)));
-diff!(v3_multiply, |a: V, b: V| m::v3(a).multiply(m::v3(b)));
-diff!(v3_derivative_of_cross_product, |a: V, b: V, c: V, d: V| {
-    m::v3(a).derivative_of_cross_product(m::v3(b), m::v3(c), m::v3(d))
+holds!(v3_closer_than, v3_closer_than_law, |a: V, t: f64, b: V| {
+    m::p3(a).closer_than(t, m::p3(b))
 });
-diff!(v3_solve_two_linear_equations, |a: V, b: V| m::v3(a)
-    .solve_two_linear_equations(m::v3(b)));
-diff!(v3_component, |a: V, i: usize| m::component3(m::v3(a), i));
-diff!(v3_component_mut, |a: V, i: usize, x: f64| {
-    let mut v = m::v3(a);
-    let r = m::set3(&mut v, i, x);
-    (r, v)
+holds!(v3_multiply, v3_multiply_law, |a: V, b: V| m::v3(a)
+    .multiply(m::v3(b)));
+diff!(
+    v3_derivative_of_cross_product,
+    recorded,
+    |a: V, b: V, c: V, d: V| m::v3(a).derivative_of_cross_product(m::v3(b), m::v3(c), m::v3(d))
+);
+diff!(v3_solve_two_linear_equations, recorded, |a: V, b: V| m::v3(
+    a
+)
+.solve_two_linear_equations(m::v3(b)));
+holds!(v3_component, v3_component_law, |a: V, i: usize| {
+    m::component3(m::v3(a), i)
 });
-diff!(v3_approx_eq, |a: V, b: V| (!pin_unset(&a)
-    && !pin_unset(&b))
-.then(|| m::v3(a).approx_eq(m::v3(b))));
-diff!(v3_is_inside_sector, |a: V, b: V, c: V, d: V| m::v3(a)
-    .is_inside_sector(m::v3(b), m::v3(c), m::v3(d)));
+holds!(
+    v3_component_mut,
+    v3_component_mut_law,
+    |a: V, i: usize, x: f64| {
+        let mut v = m::v3(a);
+        let r = m::set3(&mut v, i, x);
+        (r, v)
+    }
+);
+holds!(v3_approx_eq, v3_approx_eq_law, |a: V, b: V| m::v3(a)
+    .approx_eq(m::v3(b)));
+diff!(v3_is_inside_sector, recorded, |a: V, b: V, c: V, d: V| {
+    m::v3(a).is_inside_sector(m::v3(b), m::v3(c), m::v3(d))
+});
 diff!(
     v3_make_unit_ortho_vectors,
+    recorded,
     pin_defect = crate::pin_defects::v3_make_unit_ortho_vectors,
     |a: V, b: Option<V>| m::v3(a).make_unit_ortho_vectors(b.map(m::v3))
 );
-diff!(v3_rotate_vec_about_axis, |a: V, b: V, t: f64| m::v3(a)
-    .rotate_vec_about_axis(m::v3(b), t));
-diff!(v3_unitized_derivative, |a: V, b: V| m::v3(a)
+diff!(v3_rotate_vec_about_axis, recorded, |a: V, b: V, t: f64| {
+    m::v3(a).rotate_vec_about_axis(m::v3(b), t)
+});
+diff!(v3_unitized_derivative, recorded, |a: V, b: V| m::v3(a)
     .unitized_derivative(m::v3(b)));
-diff!(v3_unitized_derivative2, |a: V, b: V, c: V| m::v3(a)
-    .unitized_derivative2(m::v3(b), m::v3(c)));
-diff!(v3_unitized_derivative3, |a: V, b: V, c: V, d: V| m::v3(a)
-    .unitized_derivative3(m::v3(b), m::v3(c), m::v3(d)));
-diff!(v3_angle_between, |a: V, b: V| m::v3(a)
+diff!(v3_unitized_derivative2, recorded, |a: V, b: V, c: V| m::v3(
+    a
+)
+.unitized_derivative2(m::v3(b), m::v3(c)));
+diff!(
+    v3_unitized_derivative3,
+    recorded,
+    |a: V, b: V, c: V, d: V| m::v3(a).unitized_derivative3(m::v3(b), m::v3(c), m::v3(d))
+);
+diff!(v3_angle_between, recorded, |a: V, b: V| m::v3(a)
     .angle_between(m::v3(b)));
-diff!(v3_signed_unit_angle, |a: V, b: V, c: V| m::v3(a)
+diff!(v3_signed_unit_angle, recorded, |a: V, b: V, c: V| m::v3(a)
     .signed_unit_angle(m::v3(b), m::v3(c)));
 /// Unit directions perpendicular to a unit normal (random draws almost never are), at the
 /// half-turn, near it, and at the 1e-9 unit and perpendicular limits.
@@ -164,26 +625,31 @@ const UNIT_TRIPLES: &[[V; 3]] = &[
     [[0.0, 0.0, 1.0 + 5.0e-10], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
     [[0.0, 0.0, 1.0 + 6.0e-10], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
 ];
-diff!(v3_signed_unit_angle_units, |i: usize| UNIT_TRIPLES
-    .get(i)
-    .map(
-        |&[a, b, c]| m::v3(a).signed_unit_angle(m::v3(b), m::v3(c))
-    ));
-diff!(v3_ccw_angle_between, |a: V, b: V, c: V| m::v3(a)
+diff!(v3_signed_unit_angle_units, recorded, |i: usize| {
+    UNIT_TRIPLES
+        .get(i)
+        .map(|&[a, b, c]| m::v3(a).signed_unit_angle(m::v3(b), m::v3(c)))
+});
+diff!(v3_ccw_angle_between, recorded, |a: V, b: V, c: V| m::v3(a)
     .ccw_angle_between(m::v3(b), m::v3(c)));
-diff!(v3_square_turn, |a: V, b: V, c: V| m::v3(a)
+diff!(v3_square_turn, recorded, |a: V, b: V, c: V| m::v3(a)
     .square_turn(m::v3(b), m::v3(c)));
-diff!(v3_is_colinear_with, |a: V, b: V, c: V, d: V| m::v3(a)
-    .is_colinear_with(m::v3(b), m::p3(c), m::p3(d)));
-diff!(v3_from_conversions, |a: V, b: P| (
-    m::vector3d::Vec3::from(a),
-    m::vector3d::Vec3::from(m::v2(b))
-));
-diff!(v3_ops, |a: V, b: V| {
+diff!(v3_is_colinear_with, recorded, |a: V, b: V, c: V, d: V| {
+    m::v3(a).is_colinear_with(m::v3(b), m::p3(c), m::p3(d))
+});
+holds!(
+    v3_from_conversions,
+    v3_from_conversions_law,
+    |a: V, b: P| (
+        m::vector3d::Vec3::from(a),
+        m::vector3d::Vec3::from(m::v2(b))
+    )
+);
+holds!(v3_ops, v3_ops_law, |a: V, b: V| {
     let (x, y) = (m::v3(a), m::v3(b));
     (-x, x + y, x - y, x == y)
 });
-diff!(v3_scalar_ops, |a: V, s: f64| {
+holds!(v3_scalar_ops, v3_scalar_ops_law, |a: V, s: f64| {
     let x = m::v3(a);
     let (mut p, mut q, mut r, mut t) = (x, x, x, x);
     p += x;
@@ -193,12 +659,16 @@ diff!(v3_scalar_ops, |a: V, s: f64| {
     (x * s, s * x, x / s, [p, q, r, t])
 });
 
-diff!(v2_consts, || [m::vector2d::Vec2::ZERO]);
-diff!(v2_from_to_array, |a: P| m::vector2d::Vec2::from_array(a)
-    .to_array());
-diff!(v2_from_xy, |a: V| m::vector2d::Vec2::from_xy(m::v3(a)));
-diff!(v2_is_zero, |a: P, t: f64| m::v2(a).is_zero(t));
-diff!(v2_lengths, |a: P| {
+holds!(v2_consts, v2_consts_law, || [m::vector2d::Vec2::ZERO]);
+holds!(v2_from_to_array, v2_from_to_array_law, |a: P| {
+    m::vector2d::Vec2::from_array(a).to_array()
+});
+holds!(v2_from_xy, v2_from_xy_law, |a: V| {
+    m::vector2d::Vec2::from_xy(m::v3(a))
+});
+holds!(v2_is_zero, v2_is_zero_law, |a: P, t: f64| m::v2(a)
+    .is_zero(t));
+holds!(v2_lengths, v2_lengths_law, |a: P| {
     let v = m::v2(a);
     (
         v.length_squared(),
@@ -207,44 +677,87 @@ diff!(v2_lengths, |a: P| {
         v.swap_xy(),
     )
 });
-diff!(v2_dot, |a: P, b: P| m::v2(a).dot(m::v2(b)));
+holds!(v2_dot, v2_dot_law, |a: P, b: P| m::v2(a).dot(m::v2(b)));
 diff!(
     v2_unitize,
+    recorded,
     pin_defect = crate::pin_defects::v2_normalized,
     |a: P| m::v2(a).normalized(),
     m::v2(a).unitize().ok()
 );
-diff!(v2_distance, |a: P, b: P| (
+holds!(v2_distance, v2_distance_law, |a: P, b: P| (
     m::p2(a).distance(m::p2(b)),
     m::p2(a).distance_squared(m::p2(b))
 ));
-diff!(v2_closer_than, |a: P, t: f64, b: P| m::p2(a)
-    .closer_than(t, m::p2(b)));
-diff!(v2_rotate, |a: P, t: f64| m::v2(a).rotate(t));
-diff!(v2_approx, |a: P, b: P| (
+holds!(v2_closer_than, v2_closer_than_law, |a: P, t: f64, b: P| {
+    m::p2(a).closer_than(t, m::p2(b))
+});
+holds!(v2_rotate, v2_rotate_law, |a: P, t: f64| m::v2(a).rotate(t));
+holds!(v2_approx, v2_approx_law, |a: P, b: P| (
     m::v2(a).approx_eq(m::v2(b)),
     m::v2(a).approx_ne(m::v2(b))
 ));
-diff!(v2_component, |a: P, i: usize| m::component2(m::v2(a), i));
-diff!(v2_component_mut, |a: P, i: usize, x: f64| {
-    let mut v = m::v2(a);
-    let r = m::set2(&mut v, i, x);
-    (r, v)
+holds!(v2_component, v2_component_law, |a: P, i: usize| {
+    m::component2(m::v2(a), i)
 });
-diff!(v2_angle_between, |a: P, b: P| m::v2(a)
+holds!(
+    v2_component_mut,
+    v2_component_mut_law,
+    |a: P, i: usize, x: f64| {
+        let mut v = m::v2(a);
+        let r = m::set2(&mut v, i, x);
+        (r, v)
+    }
+);
+diff!(v2_angle_between, recorded, |a: P, b: P| m::v2(a)
     .angle_between(m::v2(b)));
-diff!(v2_ccw_angle_between, |a: P, b: P| m::v2(a)
+diff!(v2_ccw_angle_between, recorded, |a: P, b: P| m::v2(a)
     .ccw_angle_between(m::v2(b)));
-diff!(v2_ops, |a: P, b: P| {
+holds!(v2_ops, v2_ops_law, |a: P, b: P| {
     let (x, y) = (m::v2(a), m::v2(b));
     let (mut p, mut q) = (x, x);
     p += y;
     q -= y;
     (-x, x + y, x - y, [p, q], x == y, m::vector2d::Vec2::from(a))
 });
-diff!(v2_scalar_ops, |a: P, s: f64| {
+holds!(v2_scalar_ops, v2_scalar_ops_law, |a: P, s: f64| {
     let x = m::v2(a);
     let mut r = x;
     r *= s;
     (x * s, x / s, r)
 });
+
+crate::diff_recorder!(
+    v3_unit_axis_direction,
+    v3_between,
+    v3_unitize,
+    v3_length_and_unit,
+    v3_normal_in_plane,
+    v3_is_parallel_to,
+    v3_alignment,
+    v3_with_sense_of,
+    v3_is_perpendicular_to,
+    v3_project_to_plane,
+    v3_project_point_to_plane,
+    v3_rotate_project_to_plane,
+    v3_rotate_project_point_to_plane,
+    v3_perspective_project_to_plane,
+    v3_perspective_project_point_to_plane,
+    v3_derivative_of_cross_product,
+    v3_solve_two_linear_equations,
+    v3_is_inside_sector,
+    v3_make_unit_ortho_vectors,
+    v3_rotate_vec_about_axis,
+    v3_unitized_derivative,
+    v3_unitized_derivative2,
+    v3_unitized_derivative3,
+    v3_angle_between,
+    v3_signed_unit_angle,
+    v3_signed_unit_angle_units,
+    v3_ccw_angle_between,
+    v3_square_turn,
+    v3_is_colinear_with,
+    v2_unitize,
+    v2_angle_between,
+    v2_ccw_angle_between
+);
