@@ -1358,7 +1358,7 @@ fn on_round(r: &Round, s: &Surface, tol: f64) -> bool {
 
 /// `rings` each turned to run counter-clockwise seen from outside the convex hull of
 /// `corners`.
-fn oriented(corners: &[Point3], rings: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
+pub(crate) fn oriented(corners: &[Point3], rings: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
     let n = corners.len().max(1) as f64;
     let centre = corners.iter().fold(Vec3::new(0.0, 0.0, 0.0), |acc, c| {
         acc + (*c - Point3::ORIGIN)

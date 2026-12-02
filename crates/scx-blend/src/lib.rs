@@ -80,6 +80,7 @@ mod chain;
 mod closed;
 mod corner;
 mod crease;
+mod crease_trim;
 mod error;
 mod fill;
 mod flat;

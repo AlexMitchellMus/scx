@@ -304,11 +304,18 @@ pub enum Owed {
     /// branch is cut to the face by the sampled trim. Owed: the trim's bound
     /// ([`Owed::ProjectTrim`]) on the traced branch.
     ProjectFit,
+    /// The crease trim of a convex chain whose section changes along it (row `BL63c`; the
+    /// pin's `blend::fillet_executive::session::trim_at_creases` over the sheet traced past
+    /// the chain's face and across the smooth seams its feet cross): the sheet is lofted
+    /// through the ball's chords at sampled stations and its distance from the chords is
+    /// measured at the middles between them. Owed: a certified bound of the sheet from the
+    /// exact sections between stations, span by span.
+    CreaseTrim,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -330,6 +337,7 @@ impl Owed {
         Self::PaperGaps,
         Self::TraceContraction,
         Self::ProjectFit,
+        Self::CreaseTrim,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -357,6 +365,7 @@ impl Owed {
             Self::PaperGaps => "PaperGaps",
             Self::TraceContraction => "TraceContraction",
             Self::ProjectFit => "ProjectFit",
+            Self::CreaseTrim => "CreaseTrim",
         }
     }
 
@@ -391,6 +400,7 @@ impl Owed {
             Self::SurfaceHealth => "surface::surface::assert_valid",
             Self::PaperGaps => "geom::paper_gaps::cut",
             Self::ProjectFit => "surface::surface::create_parallel_projection_curves",
+            Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
         }
     }
 }

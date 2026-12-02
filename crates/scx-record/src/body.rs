@@ -180,6 +180,7 @@ tags! {
         TraceContraction = 22, "trace_contraction";
         PaperGaps = 23, "paper_gaps";
         ProjectFit = 25, "project_fit";
+        CreaseTrim = 33, "crease_trim";
     }
 }
 
@@ -359,6 +360,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::ApexCrossing => OwedKind::ApexCrossing,
                 Owed::TraceContraction => OwedKind::TraceContraction,
                 Owed::ProjectFit => OwedKind::ProjectFit,
+                Owed::CreaseTrim => OwedKind::CreaseTrim,
             });
         }
     }
@@ -595,6 +597,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::ApexCrossing => Owed::ApexCrossing,
                 OwedKind::TraceContraction => Owed::TraceContraction,
                 OwedKind::ProjectFit => Owed::ProjectFit,
+                OwedKind::CreaseTrim => Owed::CreaseTrim,
             },
         },
     };
