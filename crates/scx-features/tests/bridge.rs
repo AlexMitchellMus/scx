@@ -577,9 +577,15 @@ fn a_boundary_surface_refuses_what_it_does_not_build_by_name() {
     );
     let mut g1 = line();
     g1.order = EndOrder::G1;
+    // Points have no face to hold against.
     assert_eq!(
-        surface(&[g1, other()], &[line(), other()]).unwrap_err(),
-        BridgeError::Unsupported(BridgeUnsupported::EdgeContinuity { curve: 0 })
+        surface(&[g1.clone(), other()], &[line(), other()]).unwrap_err(),
+        BridgeError::NoFace { curve: 0 }
+    );
+    // Held curves both ways: the pin's network holds one direction only.
+    assert_eq!(
+        surface(&[g1.clone(), other()], &[g1, other()]).unwrap_err(),
+        BridgeError::Unsupported(BridgeUnsupported::EdgeContinuity { curve: 2 })
     );
     assert!(matches!(
         surface(&[pts(&[(0.0, 0.0, 0.0)]), other()], &[line(), other()]),
@@ -833,7 +839,11 @@ fn held(body: &Brep, at: Point3, order: EndOrder) -> BoundaryCurve {
 }
 
 fn held_surface(u: &[BoundaryCurve]) -> Made<FaceId> {
-    let m = boundary_surface(u, &[], &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    held_network(u, &[])
+}
+
+fn held_network(u: &[BoundaryCurve], w: &[BoundaryCurve]) -> Made<FaceId> {
+    let m = boundary_surface(u, w, &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(
         m.faces.basis.and_then(|b| b.owed()),
         Some(scx_num::cert::Owed::BoundaryContinuity)
@@ -966,7 +976,7 @@ fn a_held_loft_refuses_what_has_no_face_or_more_than_one() {
             &Stop::new()
         )
         .unwrap_err(),
-        BridgeError::Unsupported(BridgeUnsupported::EdgeContinuity { curve: 1 })
+        BridgeError::InnerHeld { curve: 1 }
     );
     // G3 is not held.
     let g3 = held(&a, p(10.0, 3.0, 0.0), EndOrder::G3);
@@ -983,4 +993,139 @@ fn a_held_loft_refuses_what_has_no_face_or_more_than_one() {
             scx_make::PatchUnsupported::AcrossOrder
         )))
     ));
+}
+
+// ---- G1 and G2 on a network (row PT37d) ----
+
+/// A side along `curve` over `lo..hi`.
+fn curve_side(curve: scx_curve::Curve, lo: f64, hi: f64) -> BoundaryCurve {
+    BoundaryCurve {
+        source: CurveSource::Side(scx_make::PatchSide::new(
+            curve,
+            scx_num::extent1d::Extent1d::new(lo, hi).unwrap(),
+        )),
+        order: EndOrder::G0,
+    }
+}
+
+/// The cubic from `(10, y, 0)` to `(20, y, 5)` level at both ends: `x` linear, `z` five
+/// times the smoothstep.
+fn s_curve(y: f64) -> BoundaryCurve {
+    let knots = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let third = 10.0 / 3.0;
+    let c = scx_nurbs::NurbsCurve::new(
+        knots.unwrap(),
+        vec![
+            [10.0, y, 0.0],
+            [10.0 + third, y, 0.0],
+            [20.0 - third, y, 5.0],
+            [20.0, y, 5.0],
+        ],
+        None,
+    )
+    .unwrap();
+    curve_side(scx_curve::Curve::Nurbs(std::sync::Arc::new(c)), 0.0, 1.0)
+}
+
+#[test]
+fn a_network_held_g1_between_two_flat_sheets_leaves_each_flat() {
+    // The two sheets of the loft test, with level S-curves across at y = 0 and y = 6: held
+    // G1 both ways along x, the patch's normal on each held edge is +-z.
+    let (a, b) = (flat(0.0, 10.0, 0.0), flat(20.0, 30.0, 5.0));
+    let ea = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
+    let eb = held(&b, p(20.0, 3.0, 5.0), EndOrder::G1);
+    // Coons (two each way), then Gordon through the S-curves' middle line as well.
+    let mid = pts(&[(15.0, 0.0, 2.5), (15.0, 6.0, 2.5)]);
+    for u in [vec![ea.clone(), eb.clone()], vec![ea, mid, eb]] {
+        let made = held_network(&u, &[s_curve(0.0), s_curve(6.0)]);
+        for i in 0..=8 {
+            let u = f64::from(i) / 8.0;
+            for w in [0.0, 1.0] {
+                let (n, _) = across(&made, u, w);
+                assert!(
+                    n.cross(v(0.0, 0.0, 1.0)).length() <= 1e-6,
+                    "normal {n:?} at ({u}, {w})"
+                );
+            }
+        }
+    }
+}
+
+/// The arc of the circle of radius `r` about z at height `z`, from angle pi/2 on by `turn`.
+fn arc(r: f64, z: f64, turn: f64) -> BoundaryCurve {
+    use scx_num::frame::Sense;
+    let c = scx_curve::Circle::new(
+        Frame::new(p(0.0, 0.0, z), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap(),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let start = core::f64::consts::FRAC_PI_2;
+    curve_side(scx_curve::Curve::Circle(c), start, start + turn)
+}
+
+#[test]
+fn a_network_held_g2_to_a_cylinder_takes_its_curvature_across_the_edge() {
+    // The cylinder of radius 10 continued past its open edge (x = 0, y = 10) by arcs at
+    // z = 0 and z = 6 to the line at angle pi/2 + 0.6: held G2, the patch's normal at the
+    // edge is the cylinder's and its normal curvature across is -1/R about the outward
+    // normal, and the patch keeps to the cylinder.
+    let (r, turn) = (10.0, 0.6);
+    let c = quarter(r);
+    let end = core::f64::consts::FRAC_PI_2 + turn;
+    let (x, y) = (r * end.cos(), r * end.sin());
+    let made = held_network(
+        &[
+            held(&c, p(0.0, r, 3.0), EndOrder::G2),
+            pts(&[(x, y, 0.0), (x, y, 6.0)]),
+        ],
+        &[arc(r, 0.0, turn), arc(r, 6.0, turn)],
+    );
+    let f = made.body.face(made.faces).unwrap();
+    let s = f.surface();
+    for i in 0..=8 {
+        let u = f64::from(i) / 8.0;
+        let (n, bend) = across(&made, u, 0.0);
+        assert!(n.cross(v(0.0, 1.0, 0.0)).length() <= 1e-6, "normal {n:?}");
+        let k = bend * n.dot(v(0.0, 1.0, 0.0)).signum();
+        assert!((k + 1.0 / r).abs() <= 1e-3 / r, "curvature {k} at {u}");
+        for j in 0..=8 {
+            let w = f64::from(j) / 8.0;
+            let q = s.point(scx_num::vector2d::Point2::new(u, w));
+            let off = (q.x.hypot(q.y) - r).abs();
+            assert!(off <= 1e-3, "{off} off the cylinder at ({u}, {w})");
+        }
+    }
+}
+
+#[test]
+fn a_held_network_refuses_what_the_pin_refuses() {
+    let (a, b) = (flat(0.0, 10.0, 0.0), flat(20.0, 30.0, 5.0));
+    let ea = || held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
+    let eb = || held(&b, p(20.0, 3.0, 5.0), EndOrder::G2);
+    let run = |u: &[BoundaryCurve], w: &[BoundaryCurve]| {
+        boundary_surface(u, w, &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap_err()
+    };
+    let refused = |r| BridgeError::Patch(scx_make::PatchError::Refused(r));
+    // A straight ramp across leaves the sheets at an angle.
+    let ramp = |y: f64| pts(&[(10.0, y, 0.0), (20.0, y, 5.0)]);
+    assert_eq!(
+        run(&[ea(), eb()], &[ramp(0.0), ramp(6.0)]),
+        refused(scx_make::PatchRefusal::CrossNotTangent { curve: 2 })
+    );
+    // The level S-curves meet B's flat sheet tangent but curved: held G2 against a plane.
+    assert_eq!(
+        run(&[ea(), eb()], &[s_curve(0.0), s_curve(6.0)]),
+        refused(scx_make::PatchRefusal::CrossCurvature { curve: 2 })
+    );
+    // An inner held curve of a network.
+    let mut inner = pts(&[(15.0, 0.0, 2.5), (15.0, 6.0, 2.5)]);
+    inner.order = EndOrder::G1;
+    assert_eq!(
+        run(
+            &[pts(&[(10.0, 0.0, 0.0), (10.0, 6.0, 0.0)]), inner, eb()],
+            &[s_curve(0.0), s_curve(6.0)]
+        ),
+        BridgeError::InnerHeld { curve: 1 }
+    );
 }
