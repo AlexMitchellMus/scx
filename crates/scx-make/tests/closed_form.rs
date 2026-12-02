@@ -1018,3 +1018,24 @@ fn the_caps_of_a_sweep_stand_at_the_paths_stations() {
         judge(&m.body, &want, name);
     }
 }
+
+/// solidcore#23172 (pin 72dffe269d, `Ellipse::arc`): an arc short of a full turn by more
+/// than the zone tolerance at its radius stays open; the pin's circle closed any sweep past
+/// `360 - DEFAULT_ANGLE_TOL` degrees. scx keeps a turn's sweep exact, so a revolve short by
+/// 1e-6 rad at radius 100 (its end 1e-4 from its start, ten zones) builds the open partial
+/// turn with both caps, by Pappus.
+#[test]
+fn a_turn_just_short_of_whole_stays_open() {
+    let sweep = TAU - 1e-6;
+    let m = revolved(
+        &[rect(98.0, 0.0, 100.0, 4.0)],
+        &plain(),
+        Turn::Partial { from: 0.0, to: sweep },
+    );
+    let rim = 98.0 * 4.0 + 100.0 * 4.0 + 2.0 * 99.0 * 2.0;
+    judge(
+        &m.body,
+        &Want::pappus(8.0 * 99.0 * sweep, rim * sweep + 2.0 * 8.0, [6, 12, 8], 2, 2),
+        "revolve_just_short_of_whole",
+    );
+}
