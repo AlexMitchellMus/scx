@@ -5237,6 +5237,48 @@ No other `fillets_count` or blend replay row moves.
 - peg front-and-concave r2#5, 4141, 15505: within 35k of main.
 
 **Open.** The peg's NURBS round needs the pin's extended round surface past its knots (sampled, an Owed if ported). 22151's x does not cross the round's continuation within one width; the pin refuses it too.
+## NP1 as built (12-02)
+
+**Built: a mitre turn of two analytic rounds on one curved support** (the pin's
+`calc_nx2_vert_fillet_x_fillet`, the vertex between a FilletXFillet and a FilletXSideFace
+edge), in `scx_blend::turn` (`exact_turn`, `exact_mitre`, `exact_side_turn`).
+
+- **Classifier.** A turn vertex whose two runs are exact rounds (torus, cylinder) sharing
+  one curved support face is no longer NotPlanar (`turn::exact_turn`): the support is not a
+  plane, and either the side rails close at the vertex or one round is a cylinder whose
+  side face is a plane cut by the other round's side face plane.
+- **Close rails.** The shared rails' crossing `c` on the support and the side rails' ends
+  are joined by a rib marched between the two rounds (`rib_march::between`, the pin's
+  sampled intersection); both faces end Rounded on it.
+- **Side turn (FilletXSideFace).** Where the side rails end further apart than the reach,
+  the *deep* round is the cylinder: it runs on to its side face plane's cut (a circle where
+  the plane is square to the axis, `corner::cylinder_cut`). The *shallow* round's side rail
+  is trimmed where it meets the deep cylinder (`fv`, a distance root on the rail, not the
+  pin's srf/srf intersection with a reference point). The mitre is marched from `fv` to `c`.
+  The shallow face ends Rounded on the mitre; the deep face ends `SideCut` with the mitre
+  and the cut circle as its ribs.
+- **Exactness.** The rounds, rails and cut are closed form; the mitre is marched, so the
+  case is Sampled under the existing `Owed::RibTangentEnd` (the march ends tangent on the
+  support at `c`). No new record tag.
+- **Room check cost (row BL40, release builds too).** The shallow face ends 0.003 mm off
+  the plane of the deep round's side face, and the two share no vertex. The crossing test
+  spent 15 million units (28 s) proving that pair apart. A *pair across a partner round* (a
+  new face and a face it shares no vertex with, where one face of the same pass shares an
+  edge with each) now shares at most `NEIGHBOUR_WORK` (2048 units) each on average, as
+  neighbour pairs do; every other far pair is asked from the pass's whole budget, as
+  before. An undecided pair builds, as before. Measured over fillets and replay: on main no
+  far pair ran out of work (66 room calls, at most 78,391 units in one call); on the branch
+  two partner pairs run out (851's, and one more pair whose case main proved clean), and no
+  line moves.
+- **Corpus.** 851-fillet-arc-and-upright#3 moves `setback - NotPlanar` to `built sampled
+  owed=RibTangentEnd` (it passes the pin-volume gate). No other fillets or replay line
+  moved.
+- **Open.** 851-fillet-three-edges-at-knife-edge-arc-corner#3 is a three-round ball corner
+  (BL64 ball patch), not a two-round turn: it shares no code with this row.
+- **Cost (instructions:u, main 83404b45 / branch).** The case 1.29G / 3.51G (refused before,
+  now built; the branch figure includes the harness's certified volume, about half of it).
+  fillets ALL 5,128.0G and 5,128.2G / 5,130.1G and 5,130.3G (+2.1G, +0.04%), the case. No
+  replay line moved; replay cost was not measured.
 
 ## PT15g as built (12-02)
 
