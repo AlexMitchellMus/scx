@@ -160,7 +160,8 @@ pub use face_pair::{
 pub use face_surface::{Closest, FaceSurface, face_surface};
 pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
 pub use joint::{
-    Convexity, Leaving, Missing, Turn, convex_at, convex_mid, joint_turn, leaving, turn_at,
+    Convexity, FrameMoved, Leaving, Missing, Turn, convex_at, convex_mid, frame_moved, joint_turn,
+    leaving, pose_moved, turn_at,
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};

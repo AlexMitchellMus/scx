@@ -17,6 +17,7 @@ use crate::loft::LoftError;
 use crate::nurbs_solid::NurbsSolidFault;
 use crate::polyhedron::PolyhedronFault;
 use crate::screw::ScrewFault;
+use crate::spline_body::SplineBodyFault;
 use crate::sweep::{LawFault, Needed};
 
 /// Which size of a constructor is meant.
@@ -307,6 +308,9 @@ pub enum MakeError {
     Full(TableFull),
     /// A loft was not made ([`loft`](crate::loft::loft)), with its own cause.
     Loft(LoftError),
+    /// The faces and edges of a [`spline_body`](crate::spline_body) make no body: the
+    /// caller's input, with its own cause.
+    SplineBody(SplineBodyFault),
 }
 
 impl MakeError {
@@ -316,7 +320,7 @@ impl MakeError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Refused(_) => ErrorKind::Refused,
+            Self::Refused(_) | Self::SplineBody(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Full(_) => ErrorKind::Exhausted,
@@ -372,6 +376,7 @@ impl MakeError {
             Self::Defect(Defect::NoSolid) => "no_solid",
             Self::Full(_) => "table_full",
             Self::Loft(e) => e.name(),
+            Self::SplineBody(_) => "spline_body",
         }
     }
 }
@@ -513,6 +518,7 @@ impl fmt::Display for MakeError {
             Self::Defect(Defect::NoSolid) => write!(f, "a solid face was written to a sheet"),
             Self::Full(e) => e.fmt(f),
             Self::Loft(e) => e.fmt(f),
+            Self::SplineBody(e) => write!(f, "the spline body: {e}"),
         }
     }
 }
@@ -531,6 +537,7 @@ impl core::error::Error for MakeError {
             Self::Refused(Refusal::Path(e)) | Self::Defect(Defect::Station(e)) => Some(e),
             Self::Full(e) => Some(e),
             Self::Loft(e) => Some(e),
+            Self::SplineBody(e) => Some(e),
             Self::Refused(_)
             | Self::Unsupported(_)
             | Self::Defect(Defect::PlaneFrame | Defect::Interval | Defect::NoSolid) => None,

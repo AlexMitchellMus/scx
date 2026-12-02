@@ -12,6 +12,9 @@
 //! | `convex_at`: `Option<bool>`, `None` for tangent faces, undecided and no material alike | [`convex_at`]: [`Convexity`], each case its own |
 //! | `joint_turn`: a refusal by `Vec2::angle_between`'s absolute zero | [`joint_turn`]: a direction of no length is [`NoDirection`](BodyqRefusal::NoDirection) at any scale |
 //! | `turn_to_parallel` | BW9's measure map |
+//! | `directions_aligned` (#22977) | `Vec3::dot` against the caller's cosine: no function of its own |
+//! | `frame_z_deviation` (#22977): `(mm, degrees)` from column-major arrays | [`frame_moved`]: [`FrameMoved`] from two [`Affine`]s, radians |
+//! | `rigid_pose_delta` (#22977): `(mm, degrees)` | [`pose_moved`]: [`FrameMoved`], radians |
 //!
 //! **Direction and turn** are evaluations, not proofs: the curve's first derivative on the
 //! side of the vertex, so a NURBS curve kinked at a knot reads its own end, and the angle is
@@ -29,6 +32,8 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
+
+use scx_num::math::Affine;
 
 use crate::along::Field;
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
@@ -58,6 +63,49 @@ pub fn joint_turn(before: [f64; 2], after: [f64; 2]) -> Result<f64, BodyqError> 
     let cross = a[0] * b[1] - a[1] * b[0];
     let dot = a[0] * b[0] + a[1] * b[1];
     Ok(fmath::atan2(cross.abs(), dot))
+}
+
+/// How far a frame or a placement moved between two maps (the pin's #22977, which reports a
+/// joint's frame or an occurrence's pose that a relink moved).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameMoved {
+    /// How far the origin moved: the length of the difference of the translations.
+    pub shift: f64,
+    /// The angle in radians, in `[0, pi]`, it turned through.
+    pub turn: f64,
+}
+
+/// How far the frame `before` places moved to `after`'s: its origin's shift and the angle
+/// between the two Z axes, `atan2(|a x b|, a . b)`. Neither map need be rigid; the angle reads
+/// the Z axes' directions whatever their lengths (0 where either has none).
+#[must_use]
+pub fn frame_moved(before: &Affine, after: &Affine) -> FrameMoved {
+    let (b, a) = (before.z_axis(), after.z_axis());
+    FrameMoved {
+        shift: (after.translation_part() - before.translation_part()).length(),
+        turn: fmath::atan2(b.cross(a).length(), b.dot(a)),
+    }
+}
+
+/// How far the rigid map `b` is from `a`: the shift of their translations and the angle of
+/// the rotation taking `b`'s axes onto `a`'s, from `R = A Bᵀ`: `sin` from its antisymmetric
+/// part (`|R - Rᵀ| / 2`) and `cos` from its trace (`(tr R - 1) / 2`), both doubled, so the
+/// angle is good to rounding over `[0, pi]`.
+#[must_use]
+pub fn pose_moved(a: &Affine, b: &Affine) -> FrameMoved {
+    let [ax, ay, az] = [a.x_axis(), a.y_axis(), a.z_axis()];
+    let [bx, by, bz] = [b.x_axis(), b.y_axis(), b.z_axis()];
+    let sin2 = Vec3::new(
+        ay.dot(bz) - az.dot(by),
+        az.dot(bx) - ax.dot(bz),
+        ax.dot(by) - ay.dot(bx),
+    )
+    .length();
+    let cos2 = ax.dot(bx) + ay.dot(by) + az.dot(bz) - 1.0;
+    FrameMoved {
+        shift: (a.translation_part() - b.translation_part()).length(),
+        turn: fmath::atan2(sin2, cos2),
+    }
 }
 
 /// Why an edge has no direction at its end.

@@ -281,7 +281,7 @@ fn a_cone_beside_flat_walls_is_built() {
         Segment::arc(q(-c, -c), q(-a, -c), q(-c, -a), Sense::Forward),
     ];
     // Built; the crossing check leaves the walls' pairs at the apex undecided (`Owed::ApexCrossing`
-    // in scx-features), so this does not go through `assert_sound`.
+    // in scx-paths), so this does not go through `assert_sound`.
     let m = loft_hull_to_point(
         &Section::new(level(0.0), segs),
         Point3::new(0.0, 0.0, 30.0),
@@ -296,7 +296,7 @@ fn a_cone_beside_flat_walls_is_built() {
 #[test]
 fn a_flat_wall_that_cuts_the_cone_at_its_apex_is_built() {
     // A half disc: the diameter's triangle and the arc's cone share the apex and the crossing
-    // check leaves them undecided (`Owed::ApexCrossing` in scx-features); the body is built and
+    // check leaves them undecided (`Owed::ApexCrossing` in scx-paths); the body is built and
     // is the area times a third of the height.
     let m = loft_hull_to_point(
         &Section::new(level(0.0), half_disk(10.0)),
