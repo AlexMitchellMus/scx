@@ -1,0 +1,339 @@
+// Written for solidcorex. Apache-2.0.
+//! Curve proximity, the plane of curve pieces, and arc definitions (research 88 PT43, PT45),
+//! against closed forms: the distance between parallel lines, concentric circles, an arc and
+//! its chord; the plane of curves drawn in a plane; arcs with known centres and angles. None
+//! is read from the pin.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::float_cmp,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
+
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
+use std::sync::Arc;
+
+use scx_curve::arc_def::{ArcDefinition, ArcError, Join, JoinRefusal, join_arcs};
+use scx_curve::plane_of::{PlaneError, plane_of};
+use scx_curve::proximity::Overlap;
+use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+
+fn line(o: [f64; 3], d: [f64; 3]) -> Curve {
+    Curve::Line(Line::new(Point3::new(o[0], o[1], o[2]), Vec3::new(d[0], d[1], d[2])).unwrap())
+}
+
+fn circle(centre: [f64; 3], r: f64) -> Curve {
+    let f = Frame::new(
+        Point3::new(centre[0], centre[1], centre[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+}
+
+fn ext(a: f64, b: f64) -> Extent1d {
+    Extent1d::new(a, b).unwrap()
+}
+
+fn near(a: &Curve, ai: Extent1d, b: &Curve, bi: Extent1d, radius: f64) -> bool {
+    a.proved_near(
+        &ai,
+        b,
+        &bi,
+        radius,
+        &[],
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// Two parallel segments `d` apart: proved within any radius past `d`, never within one
+/// short of it.
+#[test]
+fn parallel_lines_are_near_past_their_distance_only() {
+    let d = 0.5;
+    let a = line([0.0; 3], [1.0, 0.0, 0.0]);
+    let b = line([0.0, d, 0.0], [1.0, 0.0, 0.0]);
+    let i = ext(0.0, 10.0);
+    assert!(near(&a, i, &b, i, d * 1.001));
+    assert!(near(&b, i, &a, i, d * 1.001));
+    assert!(!near(&a, i, &b, i, d * 0.999));
+    // the other segment shorter: a's far part is farther than d from it
+    assert!(!near(&a, i, &b, ext(0.0, 5.0), d * 1.001));
+    // unless that end is covered by a ball
+    let ball = [(Point3::new(7.5, 0.0, 0.0), 2.6)];
+    assert!(
+        a.proved_near(
+            &i,
+            &b,
+            &ext(0.0, 5.0),
+            d * 1.001,
+            &ball,
+            &mut Budget::unlimited(),
+            &Stop::new()
+        )
+        .unwrap()
+    );
+}
+
+/// Concentric circles of radii `r` and `r + d`: `d` apart everywhere.
+#[test]
+fn concentric_circles_are_near_past_the_gap_only() {
+    let (r, d) = (2.0, 0.3);
+    let a = circle([1.0, -1.0, 0.5], r);
+    let b = circle([1.0, -1.0, 0.5], r + d);
+    let i = ext(0.0, TAU);
+    assert!(near(&a, i, &b, i, d * 1.01));
+    assert!(near(&b, i, &a, i, d * 1.01));
+    assert!(!near(&a, i, &b, i, d * 0.99));
+    assert!(
+        a.proved_together(
+            &i,
+            &b,
+            &i,
+            d * 1.01,
+            &[],
+            &mut Budget::unlimited(),
+            &Stop::new()
+        )
+        .unwrap()
+    );
+}
+
+/// An arc of half angle `h` on the unit circle, and its chord: the sagitta `1 - cos h` apart
+/// at the arc's middle.
+#[test]
+fn an_arc_is_within_its_sagitta_of_its_chord() {
+    let h: f64 = 0.4;
+    let arc = circle([0.0; 3], 1.0);
+    let (p, q) = ([h.cos(), -h.sin(), 0.0], [h.cos(), h.sin(), 0.0]);
+    let chord = line(p, [q[0] - p[0], q[1] - p[1], 0.0]);
+    let sagitta = 1.0 - h.cos();
+    let (ai, ci) = (ext(-h, h), ext(0.0, 1.0));
+    assert!(near(&arc, ai, &chord, ci, sagitta * 1.01));
+    assert!(near(&chord, ci, &arc, ai, sagitta * 1.01));
+    assert!(!near(&arc, ai, &chord, ci, sagitta * 0.99));
+}
+
+/// The rational quadratic quarter circle and the circle over the quarter: the same points.
+/// The radius is past the hulls' sagitta at the piece cap (`MAX_PIECES` pieces of a
+/// quarter turn, each about `h^2 / 8` from its chord).
+#[test]
+fn a_nurbs_quarter_circle_is_near_the_circle() {
+    let w = FRAC_1_SQRT_2;
+    let n = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        Some(vec![1.0, w, 1.0]),
+    )
+    .unwrap();
+    let n = Curve::Nurbs(Arc::new(n));
+    let c = circle([0.0; 3], 1.0);
+    assert!(near(&n, ext(0.0, 1.0), &c, ext(0.0, FRAC_PI_2), 1e-6));
+    assert!(near(&c, ext(0.0, FRAC_PI_2), &n, ext(0.0, 1.0), 1e-6));
+    // the quarter is not near the opposite quarter
+    assert!(!near(&n, ext(0.0, 1.0), &c, ext(PI, PI + FRAC_PI_2), 1.0));
+}
+
+/// Two collinear segments `[0, 10]` and `[5, 15]` overlap on `[5, 10]`.
+#[test]
+fn collinear_segments_overlap_on_their_common_part() {
+    let a = line([0.0; 3], [1.0, 0.0, 0.0]);
+    let b = line([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let i = ext(0.0, 10.0);
+    let o = a
+        .proved_overlap(&i, &b, &i, 1e-6, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    let Overlap::Proved(run) = o else {
+        panic!("{o:?}")
+    };
+    let close = |x: f64, y: f64| (x - y).abs() < 1e-9;
+    assert!(close(run.intervals[0].min(), 5.0) && close(run.intervals[0].max(), 10.0));
+    assert!(close(run.intervals[1].min(), 0.0) && close(run.intervals[1].max(), 5.0));
+    assert!(close(run.fractions[0][0], 0.5) && close(run.fractions[0][1], 1.0));
+    assert!(close(run.fractions[1][0], 0.0) && close(run.fractions[1][1], 0.5));
+    assert!(run.same_sense);
+    // reversed: the other runs against
+    let back = line([15.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+    let o = a
+        .proved_overlap(&i, &back, &i, 1e-6, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    let Overlap::Proved(run) = o else {
+        panic!("{o:?}")
+    };
+    assert!(!run.same_sense);
+    // parallel a unit apart: no run within a smaller radius
+    let off = line([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let o = a
+        .proved_overlap(&i, &off, &i, 0.5, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    assert_eq!(o, Overlap::Apart);
+    assert!(
+        a.proved_overlap(&i, &b, &i, 0.0, &mut Budget::unlimited(), &Stop::new())
+            .is_err()
+    );
+    assert!(
+        a.proved_overlap(&i, &b, &i, f64::NAN, &mut Budget::unlimited(), &Stop::new())
+            .is_err()
+    );
+}
+
+#[test]
+fn separated_curves_are_proved_disjoint_and_crossing_ones_not() {
+    let a = line([0.0; 3], [1.0, 0.0, 0.0]);
+    let b = line([0.0, 5.0, 0.0], [1.0, 0.0, 0.0]);
+    let c = circle([0.5, 0.0, 0.0], 0.25);
+    let i = ext(0.0, 1.0);
+    assert!(a.proved_disjoint(i, &b, i, &Stop::new()).unwrap());
+    assert!(
+        c.proved_disjoint(ext(0.0, TAU), &b, i, &Stop::new())
+            .unwrap()
+    );
+    assert!(
+        !a.proved_disjoint(i, &c, ext(0.0, TAU), &Stop::new())
+            .unwrap()
+    );
+}
+
+/// A line's tangents are its direction; a quarter circle's turn through a right angle, so
+/// its cone's half angle is at least 45 degrees about the chord.
+#[test]
+fn tangent_cones() {
+    let a = line([1.0, 2.0, 3.0], [0.0, 3.0, 4.0]);
+    let cone = a.tangent_cone(0.0, 2.0).unwrap();
+    assert!((cone.axis - Vec3::new(0.0, 0.6, 0.8)).length() < 1e-12);
+    assert!(cone.half_angle < 1e-9);
+    assert!((cone.ends[1] - Point3::new(1.0, 8.0, 11.0)).length() <= cone.rounding + 1e-12);
+    let c = circle([0.0; 3], 1.0);
+    let cone = c.tangent_cone(0.0, FRAC_PI_2).unwrap();
+    let chord = Vec3::new(-FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0);
+    assert!((cone.axis - chord).length() < 1e-12);
+    assert!(cone.half_angle >= PI / 4.0 - 1e-12 && cone.half_angle < FRAC_PI_2);
+}
+
+/// A circle and a line drawn in the plane `z = 3`: the plane's normal is the z axis.
+#[test]
+fn curves_in_a_plane_give_that_plane() {
+    let c = circle([1.0, 2.0, 3.0], 2.0);
+    let l = line([0.0, 0.0, 3.0], [1.0, 1.0, 0.0]);
+    let p = plane_of(&[(&c, ext(0.0, TAU)), (&l, ext(-4.0, 4.0))], 1e-9)
+        .unwrap()
+        .unwrap();
+    assert!(p.normal.as_vec().z.abs() > 1.0 - 1e-12);
+    assert!((p.origin.z - 3.0).abs() < 1e-12);
+    assert!(p.deviation <= 1e-9);
+    // a quarter arc alone is planar too
+    let p = plane_of(&[(&c, ext(0.3, 1.2))], 1e-9).unwrap().unwrap();
+    assert!(p.normal.as_vec().z.abs() > 1.0 - 1e-12);
+    // a line leaving the plane by 1: no plane within a smaller tolerance
+    let up = line([0.0, 0.0, 3.0], [0.0, 0.0, 1.0]);
+    assert_eq!(
+        plane_of(&[(&c, ext(0.0, TAU)), (&up, ext(0.0, 1.0))], 0.1),
+        Ok(None)
+    );
+    // collinear segments single out no plane
+    let l2 = line([10.0, 10.0, 3.0], [1.0, 1.0, 0.0]);
+    assert_eq!(
+        plane_of(&[(&l, ext(0.0, 1.0)), (&l2, ext(0.0, 1.0))], 1e-6),
+        Ok(None)
+    );
+    assert_eq!(plane_of(&[], 1e-6), Err(PlaneError::NoPieces));
+    assert_eq!(
+        plane_of(&[(&l, ext(0.0, 1.0))], 0.0),
+        Err(PlaneError::Tolerance { tol: 0.0 })
+    );
+}
+
+/// An arc about `(1, 2, 3)` from `+x` to `+y` at radius 2: a quarter turn.
+#[test]
+fn an_arc_from_its_centre_and_ends() {
+    let o = Point3::new(1.0, 2.0, 3.0);
+    let s = o + Vec3::new(2.0, 0.0, 0.0);
+    let e = o + Vec3::new(0.0, 2.0, 0.0);
+    let a = ArcDefinition::from_points(o, Vec3::new(0.0, 0.0, 5.0), s, e).unwrap();
+    assert!((a.radius - 2.0).abs() < 1e-15);
+    assert_eq!(a.start, 0.0);
+    assert!((a.end - FRAC_PI_2).abs() < 1e-15);
+    assert!((a.sweep() - FRAC_PI_2).abs() < 1e-15);
+    assert!((a.point_at(a.end).unwrap() - e).length() < 1e-14);
+    let mid = a.point_at(PI / 4.0).unwrap();
+    assert!((mid - (o + Vec3::new(2.0_f64.sqrt(), 2.0_f64.sqrt(), 0.0))).length() < 1e-14);
+    // the same ends the other way about: three quarters
+    let b = ArcDefinition::from_points(o, Vec3::new(0.0, 0.0, -1.0), s, e).unwrap();
+    assert!((b.sweep() - 3.0 * FRAC_PI_2).abs() < 1e-14);
+    // ends that meet: a full turn
+    let f = ArcDefinition::from_points(o, Vec3::new(0.0, 0.0, 1.0), s, s).unwrap();
+    assert_eq!(f.sweep(), TAU);
+    // an end on the axis is refused
+    assert!(matches!(
+        ArcDefinition::from_points(o, Vec3::new(0.0, 0.0, 1.0), s, o + Vec3::new(0.0, 0.0, 1.0)),
+        Err(ArcError::OnAxis(_))
+    ));
+    // its circle has the radius and the extent
+    let (c, x) = a.circle().unwrap();
+    let cc = Curve::Circle(c);
+    assert!((cc.point(x.max()) - e).length() < 1e-14);
+    assert!((cc.point(x.min()) - s).length() < 1e-14);
+}
+
+fn quarter(k: u32) -> ArcDefinition {
+    let k = f64::from(k);
+    ArcDefinition {
+        centre: Point3::new(0.0, 0.0, 1.0),
+        axis: Vec3::new(0.0, 0.0, 1.0),
+        reference: Vec3::new(3.0, 0.0, 0.0),
+        radius: 3.0,
+        start: k * FRAC_PI_2,
+        end: (k + 1.0) * FRAC_PI_2,
+    }
+}
+
+/// Two quarters end to end join into a half; four close into a circle.
+#[test]
+fn arcs_join_end_to_end() {
+    let (half, c, x) = join_arcs(&[quarter(0), quarter(1)], Join::Open, 1e-9).unwrap();
+    assert!((half.sweep() - PI).abs() < 1e-14);
+    assert!((x.max() - x.min() - PI).abs() < 1e-14);
+    let cc = Curve::Circle(c);
+    assert!((cc.point(x.max()) - Point3::new(-3.0, 0.0, 1.0)).length() < 1e-13);
+    let run = [quarter(0), quarter(1), quarter(2), quarter(3)];
+    let (full, _, _) = join_arcs(&run, Join::ClosedAtFrameStart, 1e-9).unwrap();
+    assert!((full.sweep() - TAU).abs() < 1e-14);
+    // a gap: the second does not start where the first ends
+    assert!(matches!(
+        join_arcs(&[quarter(0), quarter(2)], Join::Open, 1e-9),
+        Err(ArcError::Join(_))
+    ));
+    // another radius: off the first's circle
+    let mut wide = quarter(1);
+    wide.radius = 3.5;
+    wide.reference = Vec3::new(3.5, 0.0, 0.0);
+    assert!(matches!(
+        join_arcs(&[quarter(0), wide], Join::Open, 1e-9),
+        Err(ArcError::Join(
+            JoinRefusal::OffCircle { .. } | JoinRefusal::Apart { .. }
+        ))
+    ));
+    // a half turn does not close
+    assert!(matches!(
+        join_arcs(&[quarter(0), quarter(1)], Join::ClosedAtFrameStart, 1e-9),
+        Err(ArcError::Join(_))
+    ));
+    assert_eq!(
+        join_arcs(&[], Join::Open, 1e-9).unwrap_err(),
+        ArcError::Join(JoinRefusal::Empty)
+    );
+}
