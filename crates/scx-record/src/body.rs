@@ -180,6 +180,12 @@ tags! {
         TraceContraction = 22, "trace_contraction";
         PaperGaps = 23, "paper_gaps";
         ProjectFit = 25, "project_fit";
+        SurfaceCover = 26, "surface_cover";
+        HelixTilt = 30, "helix_tilt";
+        BoundaryContinuity = 32, "boundary_continuity";
+        PathSkin = 37, "path_skin";
+        SurfaceClosure = 40, "surface_closure";
+        ThreeTwoRib = 27, "three_two_rib";
         CreaseTrim = 33, "crease_trim";
     }
 }
@@ -356,10 +362,16 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::ProjectTrim => OwedKind::ProjectTrim,
                 Owed::SurfaceHealth => OwedKind::SurfaceHealth,
                 Owed::PaperGaps => OwedKind::PaperGaps,
+                Owed::SurfaceCover => OwedKind::SurfaceCover,
+                Owed::HelixTilt => OwedKind::HelixTilt,
+                Owed::PathSkin => OwedKind::PathSkin,
                 Owed::ChannelFill => OwedKind::ChannelFill,
                 Owed::ApexCrossing => OwedKind::ApexCrossing,
                 Owed::TraceContraction => OwedKind::TraceContraction,
                 Owed::ProjectFit => OwedKind::ProjectFit,
+                Owed::BoundaryContinuity => OwedKind::BoundaryContinuity,
+                Owed::SurfaceClosure => OwedKind::SurfaceClosure,
+                Owed::ThreeTwoRib => OwedKind::ThreeTwoRib,
                 Owed::CreaseTrim => OwedKind::CreaseTrim,
             });
         }
@@ -593,10 +605,16 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::ProjectTrim => Owed::ProjectTrim,
                 OwedKind::SurfaceHealth => Owed::SurfaceHealth,
                 OwedKind::PaperGaps => Owed::PaperGaps,
+                OwedKind::SurfaceCover => Owed::SurfaceCover,
+                OwedKind::HelixTilt => Owed::HelixTilt,
+                OwedKind::PathSkin => Owed::PathSkin,
                 OwedKind::ChannelFill => Owed::ChannelFill,
                 OwedKind::ApexCrossing => Owed::ApexCrossing,
                 OwedKind::TraceContraction => Owed::TraceContraction,
                 OwedKind::ProjectFit => Owed::ProjectFit,
+                OwedKind::BoundaryContinuity => Owed::BoundaryContinuity,
+                OwedKind::SurfaceClosure => Owed::SurfaceClosure,
+                OwedKind::ThreeTwoRib => Owed::ThreeTwoRib,
                 OwedKind::CreaseTrim => Owed::CreaseTrim,
             },
         },

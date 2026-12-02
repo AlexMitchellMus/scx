@@ -304,6 +304,55 @@ pub enum Owed {
     /// branch is cut to the face by the sampled trim. Owed: the trim's bound
     /// ([`Owed::ProjectTrim`]) on the traced branch.
     ProjectFit,
+    /// A face proved to lie on another face's surface by the pin's drop grid (row `PT65b`,
+    /// the pin's `surface::surface::p3::Surface::cover_coincident_surface_inner`, used by
+    /// `scx_stitch::merge_faces` for faces that are not both planes): the region's middle,
+    /// its corners and a 6 x 6 grid of its points are each dropped onto the surface by the
+    /// certified nearest-point search and found within the tolerance. Owed: a bound of the
+    /// distance between the two surfaces over the whole region (between the samples), so
+    /// the face is proved to move by at most the tolerance.
+    SurfaceCover,
+    /// A screw sweep of a profile across the helix, its axis out of the profile's plane (row
+    /// `PT41b`, the pin's `helix::sweep_helix` and its `helix_profile` check): the walls are
+    /// exact procedural sweeps and the caps the profile's plane carried by the motion, and the
+    /// motion's crossing of the plane is decided exactly, but the profile's clearance from the
+    /// axis, its reach round the axis and its extent along the axis carried back to one
+    /// half-plane (the coils' clearance) are read at sample points of each segment, as the
+    /// pin's check is. Owed: those three as certified bounds over each segment, and a proof that
+    /// the profile's image in that half-plane does not overlap itself (each helix meets the
+    /// profile once).
+    HelixTilt,
+    /// A loft's G1 or G2 against the faces beside its first and last curve (row `PT37c`, the
+    /// pin's `network::network_surface` with an `EndCondition`, `scx_make::loft_curves_across`):
+    /// the curves are exact, but the derivatives across (the face's frame and second form at
+    /// each point) are fitted by cubics checked at quarter points within `1e-4` of their size,
+    /// so the continuity holds at those samples, not everywhere. Owed: a bound on the angle
+    /// between the surface's and the face's normals (and on their normal curvatures across)
+    /// along the whole edge.
+    BoundaryContinuity,
+    /// A profile swept along a free-form path (row `PT41c`, the pin's
+    /// `nurbs::srf_adv::create_sweep_scale` under `sweep_point_path_with`): the path's
+    /// rotation-minimising frame is integrated by double reflection between samples (the
+    /// pin's frame chain), the profile is placed at stations, and the walls are the loft's
+    /// skin through the placed sections (`scx_make::loft::loft`, its own certificate the
+    /// distance to each section). Owed: a bound of the frame's drift from the exact
+    /// rotation-minimising frame, and of the skin's distance from the swept surface between
+    /// the stations.
+    PathSkin,
+    /// A surface's closure, periodicity and continuity across its own knot lines (row `PT70`,
+    /// the pin's `surface::surface` `base_is_closed`, `is_periodic` and
+    /// `calculate_continuities`, `scx_nurbs_surface::closure`): read at six iso lines across
+    /// the seam and up to five across each knot line, so a gap or crease between them is not
+    /// seen. Owed: a certified bound on the gap and the normal angle across the whole seam or
+    /// knot line.
+    SurfaceClosure,
+    /// A rib of a 3x2 mixed-convexity corner on a torus or another surface whose section
+    /// by the corner's plane has no closed form (row `PT11e`, the pin's
+    /// `blend::fillet_corner::topology::mixed_3x2::make_3x2_mixed_corner_topology`): the
+    /// blend's cut by the plane through the unblended edge and the rails' crossing is
+    /// marched between its two end feet, as the pin's rib is. Owed: a bound of the marched
+    /// curve's distance from the true section between its stations.
+    ThreeTwoRib,
     /// The crease trim of a convex chain whose section changes along it (row `BL63c`; the
     /// pin's `blend::fillet_executive::session::trim_at_creases` over the sheet traced past
     /// the chain's face and across the smooth seams its feet cross): the sheet is lofted
@@ -315,7 +364,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 28] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -337,6 +386,12 @@ impl Owed {
         Self::PaperGaps,
         Self::TraceContraction,
         Self::ProjectFit,
+        Self::SurfaceCover,
+        Self::HelixTilt,
+        Self::BoundaryContinuity,
+        Self::PathSkin,
+        Self::SurfaceClosure,
+        Self::ThreeTwoRib,
         Self::CreaseTrim,
     ];
 
@@ -365,6 +420,12 @@ impl Owed {
             Self::PaperGaps => "PaperGaps",
             Self::TraceContraction => "TraceContraction",
             Self::ProjectFit => "ProjectFit",
+            Self::SurfaceCover => "SurfaceCover",
+            Self::HelixTilt => "HelixTilt",
+            Self::BoundaryContinuity => "BoundaryContinuity",
+            Self::PathSkin => "PathSkin",
+            Self::SurfaceClosure => "SurfaceClosure",
+            Self::ThreeTwoRib => "ThreeTwoRib",
             Self::CreaseTrim => "CreaseTrim",
         }
     }
@@ -400,6 +461,14 @@ impl Owed {
             Self::SurfaceHealth => "surface::surface::assert_valid",
             Self::PaperGaps => "geom::paper_gaps::cut",
             Self::ProjectFit => "surface::surface::create_parallel_projection_curves",
+            Self::SurfaceCover => "surface::surface::p3::Surface::cover_coincident_surface_inner",
+            Self::HelixTilt => "sweep::screw::screw_sweep_with (kernel helix::helix_profile)",
+            Self::BoundaryContinuity => "network::network_surface",
+            Self::PathSkin => {
+                "nurbs::srf_adv::create_sweep_scale (kernel point_path::sweep_point_path_with)"
+            }
+            Self::SurfaceClosure => "surface::surface::base_is_closed",
+            Self::ThreeTwoRib => "blend::fillet_corner::topology::mixed_3x2",
             Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
         }
     }
@@ -495,6 +564,8 @@ mod tests {
                     "surface::",
                     "prism::",
                     "geom::",
+                    "sweep::",
+                    "network::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

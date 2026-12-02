@@ -63,8 +63,9 @@
 //! aperture of a ray, sorted by (depth, id), as [`pick_at`] does for points.
 //!
 //! **One surface** (research 74 §46). [`faces_on_one_surface`] grows a set of faces across the
-//! edges where the faces are proved to lie on one surface (equal, or planes within the
-//! resolution by `scx_surface::plane_bound`, ST5's proof), with the reason each other edge
+//! edges where the faces are proved to lie on one surface (equal; planes within the
+//! resolution by `scx_surface::plane_bound`, ST5's proof; other pairs by the drop grid,
+//! [`face_covers`], Sampled), with the reason each other edge
 //! stopped it; every face grown is also proved on its seed's surface (research 74 §49), so a
 //! chain of planes that drifts is not grown through.
 //!
@@ -86,6 +87,10 @@
 //! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
 //! body's faces, sharing no edge or vertex, that come closer than a length, each with
 //! [`faces_contact`]'s bracket and whether material or air lies between.
+//!
+//! **Hole spacing** (#23124). [`spacing`] reads round items' centres across their shared axis
+//! as a row or a bolt circle and gives the order, the gaps, the span, the pitch and the odd
+//! gaps; the app picks the items.
 
 mod along;
 mod betti;
@@ -119,6 +124,7 @@ mod recognize;
 mod round_face;
 mod sheet_seam;
 mod side;
+mod spacing;
 mod still;
 mod tangent;
 mod thin;
@@ -152,7 +158,9 @@ pub use joint::{
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
-pub use one_surface::{NotCrossed, NotOneSurface, OneSurface, Stopped, faces_on_one_surface};
+pub use one_surface::{
+    NotCrossed, NotOneSurface, OneSurface, Stopped, face_covers, faces_on_one_surface,
+};
 pub use pick::{RayPicked, pick};
 pub use pick_at::{Picked, pick_at};
 pub use project::{OnFace, STEPS, project_curve_onto_body};
@@ -175,6 +183,7 @@ pub use round_face::{
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use side::{Along, Sides, side_at_touch, sides_along};
+pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
 pub use still::{Standing, Step, Stored, still_names};
 pub use tangent::{Tangency, tangent_all_along};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};

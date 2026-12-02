@@ -98,6 +98,7 @@ mod chart_check;
 mod closed;
 mod common;
 mod cone;
+mod cover;
 mod cylinder;
 mod edit;
 mod enclose;
@@ -118,6 +119,7 @@ mod one_plane;
 pub mod patch;
 mod pcurve;
 mod plane;
+mod pole;
 mod procedural;
 mod project;
 mod read;
@@ -138,6 +140,7 @@ pub use approximate::{
 pub use axial::{AxialError, AxialPiece, Holds, axial_section, holds_axis};
 pub use closed::Closed;
 pub use cone::Cone;
+pub use cover::{COVER_SAMPLES, Cover};
 pub use cylinder::Cylinder;
 pub use edit::UvMap;
 pub use enclose::Along;
@@ -148,7 +151,7 @@ pub use fit_pcurve::{
 };
 pub use gap::{
     Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
-    point_curve_gap, vertex_curve_gap,
+    point_curve_gap, seam_angle, vertex_curve_gap,
 };
 pub use health::{Flaw, Health, nurbs_health, procedural_health};
 pub use hull::{Hull, Hulls};

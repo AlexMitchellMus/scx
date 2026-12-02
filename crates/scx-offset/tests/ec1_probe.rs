@@ -433,16 +433,22 @@ fn closed_shell_of_a_plate_with_a_pad_as_wide_as_two_walls() {
     truth(&shelled(&pad, 1.0), 9000.0 + 36.0 - core - 4.0, 1e-9);
 }
 
-/// A hemispherical dome on a thick plate: a wall as thick as the dome's radius is refused with its
-/// room, a thinner one by name as a change of topology.
+/// A hemispherical dome on a thick plate: a wall as thick as the dome's radius leaves it solid
+/// over the plate's cavity (research 80 `PM1-3ac as built`, the pin's #23036); a thinner one is
+/// refused by name as a change of topology.
 #[test]
-fn closed_shell_of_a_plate_with_a_dome_is_refused_by_name() {
+fn closed_shell_of_a_plate_with_a_dome_keeps_it_solid_at_its_radius() {
     let plate = blk([-15.0, -15.0, 0.0], [30.0, 30.0, 14.0]);
     let ball = scx_make::sphere(&at([0.0, 0.0, 14.0]), mm(5.0), &doc())
         .unwrap()
         .body;
     let body = union(&plate, &ball);
-    refused(&shelled(&body, 5.0), "WallTooThin");
+    let dome = 2.0 / 3.0 * PI * 125.0;
+    truth(
+        &shelled(&body, 5.0),
+        12_600.0 + dome - 20.0 * 20.0 * 4.0,
+        1e-9,
+    );
     refused(&shelled(&body, 4.9), "TopologyChanges");
     refused(&shelled(&body, 4.0), "TopologyChanges");
 }
@@ -657,8 +663,9 @@ fn turned_profile_with_a_split_arc_then_rim_round() {
     let removed_x = 20.0 - 4.0 * PI - 8.0 / 3.0;
     let v = 2.0 * PI * (108.0 - removed_x);
     truth(&Ok(m.clone()), v, 1e-9);
-    // the split arcs stay two faces of the turned body (bottom, two torus pieces, wall, top)
-    assert_eq!(m.faces().len(), 5);
+    // the split arcs turn to one torus face, as the pin's Revolve joins them (#18538):
+    // bottom, torus, wall, top
+    assert_eq!(m.faces().len(), 4);
     let e = edges_where(&m, |p| (p[1] - 6.0).abs() < 1e-9);
     assert_eq!(e.len(), 1);
     let (r, rad) = (0.5, 6.0);
@@ -776,17 +783,29 @@ fn screw_of_a_profile_beside_and_across_the_axis() {
         polygon(&[[2.0, 0.0], [3.0, 0.0], [3.0, 1.0], [2.0, 1.0]]),
         vec![],
     );
-    let m = scx_make::screw(&beside, &Frame::WORLD, &motion, &doc())
-        .map(|m| m.body)
-        .map_err(|e| format!("{e:?}"));
+    let m = scx_make::screw(
+        &beside,
+        &Frame::WORLD,
+        scx_make::ScrewAxis::of(&Frame::WORLD),
+        &motion,
+        &doc(),
+    )
+    .map(|m| m.body)
+    .map_err(|e| format!("{e:?}"));
     truth(&m, 15.0 * PI, 1e-9);
     let across = region(
         polygon(&[[-1.0, 0.0], [1.0, 0.0], [1.0, 1.0], [-1.0, 1.0]]),
         vec![],
     );
-    let m = scx_make::screw(&across, &Frame::WORLD, &motion, &doc())
-        .map(|m| m.body)
-        .map_err(|e| format!("{e:?}"));
+    let m = scx_make::screw(
+        &across,
+        &Frame::WORLD,
+        scx_make::ScrewAxis::of(&Frame::WORLD),
+        &motion,
+        &doc(),
+    )
+    .map(|m| m.body)
+    .map_err(|e| format!("{e:?}"));
     refused(&m, "Axis");
 }
 
@@ -821,7 +840,9 @@ fn coiled_wire_cut_from_a_shaft_end() {
             law: vec![],
             walls: Walls::Pieces,
         };
-        let tube = scx_make::screw(&reg, &f, &motion, &doc()).unwrap().body;
+        let tube = scx_make::screw(&reg, &f, scx_make::ScrewAxis::of(&f), &motion, &doc())
+            .unwrap()
+            .body;
         truth(&Ok(tube.clone()), want, 1e-9);
         let cut = run(&shaft, &tube, BooleanOp::Subtract);
         if yc0 == -9.5 {

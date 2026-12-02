@@ -44,6 +44,7 @@
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
 
 mod bernstein;
+pub mod closure;
 mod collapse;
 mod compatible;
 #[cfg(test)]
@@ -70,6 +71,7 @@ pub mod skin;
 #[cfg(test)]
 mod skin_tests;
 mod surface;
+mod toward;
 
 pub use bernstein::BernsteinForm;
 pub use collapse::{Collapse, PoleNormal};
@@ -82,6 +84,7 @@ pub use fold::{FoldCertificate, NotProvedReason};
 pub use jets::Jets;
 pub use net::Net;
 pub use surface::{Boundary, NurbsSurface, ParamAxis};
+pub use toward::PoleParam;
 
 /// `Result` with [`NurbsSurfaceError`].
 pub type Result<T> = core::result::Result<T, NurbsSurfaceError>;

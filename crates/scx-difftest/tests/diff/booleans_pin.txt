@@ -1,4 +1,4 @@
-# pin ee4540a4a1a75567005d9f3fe74fecdbef30cd72 driver 8df992d5782cb7d6
+# pin 4b559ca4285d8baad076f1414902ec86b4c7851f driver 8df992d5782cb7d6
 booleans%2f1107-join-hollow-hub-with-nine-blades%2330 3f2358f75e2656bf built 0 ok 40b1f3ace94c80b4 ok 40ba9f097334f289
 booleans%2f114-extrude-join-on-curved-body-coincident-wall%236 c69c147a2e05e077 built 0 ok 40b268639437ef05 ok 40988b2f70498700
 booleans%2f1140-hollow-lofted-tube-cut-in-half-and-joined%236 c212d1d3f5df3f1c built 0 ok 415f1e5e94d778c5 ok 41358b1f37102c11
@@ -56,8 +56,8 @@ booleans%2f3175-cut-beside-sealed-void%236 a92a522682511ffa built 0 ok 40fa56aae
 booleans%2f3243-rim-and-rounded-tooth-join%236 9e0493de25fc1a2b built 0 ok 409f22e7944ec4cb ok 40a446d9de4a2708
 booleans%2f3303-inward-cut-of-frustum-top-face%236 39f81c73082681a9 built 0 ok 40559b405007f16d ok 405d1d8025e445ae
 booleans%2f3327-cut-ending-flush-with-side-wall%236 06e13fe8f2f3a81c built 0 ok 40c0cbffffffffff ok 40a9a00000000000
-booleans%2f3378-circular-pattern-of-join-that-merged-targets%2315 04818cc01f85b7f3 built 0 ok 40bb05b79b11255f ok 40c10b0eac7c6208
-booleans%2f3379-circular-pattern-of-thin-spoke-on-ring%2315 c933659b9a109519 built 0 ok 40b887ff46af4612 ok 40c0184e00186d48
+booleans%2f3378-circular-pattern-of-join-that-merged-targets%2315 04818cc01f85b7f3 built 0 ok 40bb05b79b11255e ok 40c10b0eac7c620b
+booleans%2f3379-circular-pattern-of-thin-spoke-on-ring%2315 c933659b9a109519 built 0 ok 40b887ff46af460e ok 40c0184e00186d48
 booleans%2f3455-join-of-64-separate-pegs%23192 fdc8f14818491244 built 0 ok 40890fbfc3a4daf9 ok 40a2cf3cd31d1b1e
 booleans%2f3456-deep-cut-through-drilled-taper-leaves-base%236 28e3f7808ce7e0b0 built 0 ok 40b57204560bbd00 ok 40b79550356708c8
 booleans%2f3460-cut-by-lid-with-coincident-walls-and-half-moon-tabs%2313 884dd54e89dac4ad built 0 ok 40bbd7798eb33af8 ok 40bd15652b12bd2b
@@ -84,7 +84,7 @@ booleans%2f4095-slab-cut-standing-off-a-bore-r10%236 e5fa0ef5de5c1164 built 0 ok
 booleans%2f423-through-all-cut-must-not-reach-behind-sketch-plane%236 749df2c9dc8f0d69 built 0 ok 40c683ec083126e9 ok 40b9b9919ce075f5
 booleans%2f4286-split-body-and-join-pieces-back%236 d2e15fa499c155fd built 0 ok 40e6e2a0da460081 ok 40c2f463abeccab0
 booleans%2f4294-oblique-through-all-cut-of-slotted-ring%236 667546aa98fc3f71 built 0 ok 410ae4d5389c0368 ok 40e095bdbf2f8ffb
-booleans%2f4313-join-3x3-grid-of-overlapping-rings%2327 b646198fb2ddb3eb built 0 ok 40e437e642cbcb76 ok 40d6f838dafb7957
+booleans%2f4313-join-3x3-grid-of-overlapping-rings%2327 b646198fb2ddb3eb built 0 ok 40e437e642cbcb79 ok 40d6f838dafb795a
 booleans%2f4322-join-rectangle-cornered-on-slanted-edge%236 e69052219035fcd5 built 0 ok 40b9140000000000 ok 40a42a38735b0391
 booleans%2f4347-slab-joined-under-tapered-pyramid-base%236 72817dec9b06352a built 0 ok 40ec34c0629f18d6 ok 40c65472c3c5efcb
 booleans%2f4431-tapered-text-cut-over-block-edge%236 ba3508541407aaa9 built 0 ok 40fa9c409b24f64a ok 40d0019e24c2ffe9
@@ -102,8 +102,8 @@ booleans%2f4927-slot-cut-through-chamfered-tube-wall%236 bd8e6f9ebe054488 built 
 booleans%2f500-coaxial-cylinder-cut-from-thin-disc%236 71d41420e11bacbb built 0 ok 40bd73d286bfe4d7 ok 40c032e6fd4ff10e
 booleans%2f5024-drilled-hole-across-box-edge%236 64a6f33005d23e0b built 0 ok 40d72c22674d8baf ok 40b4783ce660cdb5
 booleans%2f5041-countersink-beside-wall-stays-below-face%236 2bf24ee9a8f6f5df built 0 ok 40d7c972503595f7 ok 40bd7edb50dfd319
-booleans%2f5126-join-menger-sponge-level-3%2360 d083570dafbe4983 built 0 ok 412e847ffffffffe ok 411b8a0000000000
-booleans%2f5149-circular-pattern-of-40-fins-joined-to-plate%23120 98b8f7d9f690fda5 built 0 ok 40ecf0bd0fba43a5 ok 40e2fbd84e99a2e1
+booleans%2f5126-join-menger-sponge-level-3%2360 d083570dafbe4983 built 0 ok 412e848000000004 ok 411b8a0000000000
+booleans%2f5149-circular-pattern-of-40-fins-joined-to-plate%23120 98b8f7d9f690fda5 built 0 ok 40ecf0bd0fba43a5 ok 40e2fbd84e99a2e4
 booleans%2f5291-join-pin-on-prism-face-beside-blind-bore%236 2a67c8ee5708e009 built 0 ok 40a00a9f5f5c226a ok 4093ae02d0f5c882
 booleans%2f5322-cut-with-a-5000-mm-tool%236 3e83efd00054a596 built 0 ok 40c64979c6bc8110 ok 40b087f80fb853c7
 booleans%2f5353-through-hole-beside-a-blind-drill-tip%236 3450c7e205fdd797 built 0 ok 40fdb024d721b4f8 ok 40d52705227677df
@@ -120,8 +120,8 @@ crashes%2f1219-bore-fillet-then-grooves-cut%236 bd3bd2b1048478b5 built 0 ok 40fe
 crashes%2f140-join-pad-hanging-past-the-edge%236 a69e86ad18017807 built 0 ok 40dd4c0000000000 ok 40ba900000000000
 crashes%2f1985-step-export-enclosure-screw-hole%236 a224296f462ad920 built 0 ok 40e295fa798b4a2a ok 40e0836f929dc81e
 crashes%2f2243-step-export-flanged-enclosure%236 6eea0207541b4e24 built 0 ok 40e7f69737e5f44a ok 40e112cd0643a54b
-crashes%2f2357-join-ring-of-90-cylinder-segments%23270 02fd1f7c8c2b14a4 built 0 ok 40c81beaae0bdf0f ok 40c350801d214c42
-crashes%2f2992-join-disk-and-36-twisted-loft-blades%23111 b759532691dd0ce6 built 0 ok 414afe9c67a4470b ok 4135dac0028eb35b
+crashes%2f2357-join-ring-of-90-cylinder-segments%23270 02fd1f7c8c2b14a4 built 0 ok 40c81beaae0bdf0a ok 40c350801d214c38
+crashes%2f2992-join-disk-and-36-twisted-loft-blades%23111 b759532691dd0ce6 built 0 ok 414afe9c67a44706 ok 4135dac0028eb34a
 crashes%2f3540-cut-with-coincident-cylinder-face%236 730aab0ecd8c087f built 0 ok 40c74503c274a841 ok 40c0b65163acd1ee
 crashes%2f4092-loft-ribs-rounded-pad-union-panics%236 1aa1f7a0067ca7c7 built 0 ok 40fa02191f3d106f ok 40d0561386709870
 crashes%2f4542-join-fluted-wall-on-revolved-base%236 35fbc7f52e5b78a6 built 0 ok 41004c08a7c8b7a3 ok 40e361cd4a8466de

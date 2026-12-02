@@ -18,7 +18,7 @@ use scx_bodyq::{PointClass, classify_point, pick};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, EntityKind};
-use scx_make::{Screw, Walls, block, cylinder, screw};
+use scx_make::{Screw, ScrewAxis, Walls, block, cylinder, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -54,7 +54,9 @@ fn thread(walls: Walls, turns: f64) -> Brep {
         walls,
     };
     let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    screw(&region, &plain, &motion, &doc).unwrap().body
+    screw(&region, &plain, ScrewAxis::of(&plain), &motion, &doc)
+        .unwrap()
+        .body
 }
 
 /// The rod about the y axis, radius `r`, from `y = -10` to `10`.
@@ -258,7 +260,9 @@ fn coil_and_rod() -> (Brep, Brep) {
         walls: Walls::Joined,
     };
     let down = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    let coil = screw(&region, &down, &motion, &doc).unwrap().body;
+    let coil = screw(&region, &down, ScrewAxis::of(&down), &motion, &doc)
+        .unwrap()
+        .body;
     let unit = |v: [f64; 3]| {
         let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         [v[0] / l, v[1] / l, v[2] / l]

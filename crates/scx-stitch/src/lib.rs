@@ -37,7 +37,7 @@ pub use error::{
     StitchUnsupported,
 };
 pub use merge::{
-    MergeLeft, MergeReport, Merged, NotOneLine, NotOneSurface, join_lines, merge_faces,
+    Covered, MergeLeft, MergeReport, Merged, NotOneLine, NotOneSurface, join_lines, merge_faces,
 };
 pub use rebase::{PastResolution, RebaseReport, Rebased, rebase};
 pub use report::{Identified, Joined, Left, NoItems, Split, StitchReport, Stitched, Want};

@@ -462,7 +462,7 @@ impl Plan {
 /// An edge not asked at a corner: smooth (its faces continue each other, or it is a seam of
 /// one face) or sharp with a convexity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Character {
+pub(crate) enum Character {
     Smooth,
     Sharp(Bend),
 }
@@ -1054,8 +1054,19 @@ fn end_at(
     Ok(CornerKind::End(EndKind::OnEndFace))
 }
 
+/// Whether edge `e` is a convex sharp edge ([`character`]); a smooth one is not.
+pub(crate) fn convex(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    Ok(character(body, e, size, budget, stop)? == Character::Sharp(Bend::Convex))
+}
+
 /// The edge's convexity, or smooth.
-fn character(
+pub(crate) fn character(
     body: &Brep,
     e: EdgeId,
     size: f64,

@@ -1516,3 +1516,537 @@ fn a_vertex_far_off_its_edges_is_raised_and_noted_not_refused() {
         s.notes
     );
 }
+
+/// One full horn torus (`R = r`) face, as pin #23153 writes it: a `TOROIDAL_SURFACE` (or
+/// `DEGENERATE_TOROIDAL_SURFACE`) bounded by the meridian circle at longitude `meridian` and,
+/// with `parallel` `Some(w)`, the parallel at tube angle `w`, the loop
+/// `(-meridian, +parallel, +meridian, -parallel)`; with `None` by the meridian slit alone,
+/// its vertex at tube angle `start` (`PI` is the pinch pole).
+#[allow(clippy::too_many_arguments)]
+fn horn_torus_face(
+    w: &mut W,
+    origin: V,
+    axis: V,
+    ref_dir: V,
+    r: f64,
+    meridian: f64,
+    parallel: Option<f64>,
+    start: f64,
+    degenerate: bool,
+    same_sense: bool,
+) -> u64 {
+    let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let scale = |a: V, s: f64| [a[0] * s, a[1] * s, a[2] * s];
+    let plus = |a: V, b: V| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let unit = |a: V| scale(a, 1.0 / dot(a, a).sqrt());
+    let cross = |a: V, b: V| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let z = unit(axis);
+    let x = unit(sub3(ref_dir, scale(z, dot(ref_dir, z))));
+    let y = cross(z, x);
+    let (su, cu) = fmath::sin_cos(meridian);
+    let radial = plus(scale(x, cu), scale(y, su));
+    let tangent = cross(z, radial);
+    let (sw, cw) = fmath::sin_cos(parallel.unwrap_or(start));
+    let at = plus(
+        origin,
+        plus(scale(radial, r * (1.0 + cw)), scale(z, r * sw)),
+    );
+    let v = w.vertex(at);
+    let m_ref = plus(scale(radial, cw), scale(z, sw));
+    let mc = w.circle(plus(origin, scale(radial, r)), neg(tangent), m_ref, r);
+    let m = w.add(format!("EDGE_CURVE('',#{v},#{v},#{mc},.T.)"));
+    let oes = if parallel.is_some() {
+        let pc = w.circle(plus(origin, scale(z, r * sw)), z, radial, r * (1.0 + cw));
+        let p = w.add(format!("EDGE_CURVE('',#{v},#{v},#{pc},.T.)"));
+        vec![w.oe(m, false), w.oe(p, true), w.oe(m, true), w.oe(p, false)]
+    } else {
+        vec![w.oe(m, false), w.oe(m, true)]
+    };
+    let bound = w.bound(&oes, true, true);
+    let a = w.axis(origin, z, x);
+    let surface = if degenerate {
+        w.add(format!(
+            "DEGENERATE_TOROIDAL_SURFACE('',#{a},{},{},.T.)",
+            real(r),
+            real(r)
+        ))
+    } else {
+        w.add(format!("TOROIDAL_SURFACE('',#{a},{},{})", real(r), real(r)))
+    };
+    w.face(&[bound], surface, same_sense)
+}
+
+/// The horn torus face closed as one solid, built: `2 pi^2 r^3` in volume and `4 pi^2 r^2` in
+/// area.
+#[track_caller]
+fn horn_torus_is_its_closed_form(w: W, face: u64, uncertainty: f64, r: f64, label: &str) {
+    let mut w = w;
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let s = try_built(&w.file_in(&[solid], uncertainty, false))
+        .unwrap_or_else(|e| panic!("{label}: {e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{label}: {:?}", s.findings.list);
+    assert_eq!(counts(&s)[0], 2, "{label}: {:?}", counts(&s));
+    let (v, a) = (2.0 * PI * PI * r * r * r, 4.0 * PI * PI * r * r);
+    assert!(
+        (vol(&s) - v).abs() <= 1e-7 * v,
+        "{label}: volume {} vs {v}",
+        vol(&s)
+    );
+    assert!(
+        (sheet_area(&s) - a).abs() <= 1e-7 * a,
+        "{label}: area {} vs {a}",
+        sheet_area(&s)
+    );
+}
+
+/// Pin #23153 (#21218): a full horn torus, one face bounded by a meridian and a parallel
+/// seam, imports as one solid of the closed form's volume and area, in every frame, at any
+/// meridian and parallel, written as a `DEGENERATE_TOROIDAL_SURFACE` (outer part).
+#[test]
+#[ignore = "Open: the horn's meridian is not split at the pinch pole (pole_not_vertex); split there, the edge gap at the pole does not converge and a slit-only loop's enclosure is undecided"]
+fn a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form() {
+    let z = [0.0, 0.0, 1.0];
+    let x = [1.0, 0.0, 0.0];
+    let cases = [
+        ("origin, uncertainty 2e-5", [0.0; 3], z, x, 0.0, 0.0, 2e-5),
+        (
+            "tilted off the origin",
+            [17.3, -9.4, 5.2],
+            [1.0, 2.0, 3.0],
+            [2.0, -1.0, 0.0],
+            0.0,
+            0.0,
+            1e-7,
+        ),
+        ("meridian off the reference", [0.0; 3], z, x, 0.7, 0.0, 1e-7),
+        ("parallel at the top", [0.0; 3], z, x, 0.0, PI / 2.0, 1e-7),
+        ("parallel near the pinch", [0.0; 3], z, x, 0.7, 3.0, 1e-7),
+    ];
+    for (label, o, axis, rd, lon, par, tol) in cases {
+        let mut w = W::default();
+        let f = horn_torus_face(&mut w, o, axis, rd, 5.0, lon, Some(par), 0.0, true, true);
+        horn_torus_is_its_closed_form(w, f, tol, 5.0, label);
+    }
+}
+
+/// Pin #23153 wrote the horn torus as a plain `TOROIDAL_SURFACE` of equal radii too; scx
+/// refuses that surface as self-intersecting by design (`geom_truth`'s horn-or-spindle test)
+/// and reads the horn only from `DEGENERATE_TOROIDAL_SURFACE`, outer part.
+#[test]
+fn a_full_horn_torus_written_as_a_plain_toroidal_surface_is_refused() {
+    let mut w = W::default();
+    let f = horn_torus_face(
+        &mut w,
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        5.0,
+        0.0,
+        Some(0.0),
+        0.0,
+        false,
+        true,
+    );
+    let shell = closed_shell(&mut w, &[f]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let e = try_built(&w.file_in(&[solid], 1e-7, false))
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(e.name(), "step_bad_geometry", "{e}");
+}
+
+/// Pin #23153: a full horn torus bounded by its meridian slit alone, starting at the outer
+/// equator, off the grid, or at the pinch pole, is the same solid.
+#[test]
+#[ignore = "Open: the horn's meridian is not split at the pinch pole (pole_not_vertex); split there, the edge gap at the pole does not converge and a slit-only loop's enclosure is undecided"]
+fn a_full_horn_torus_with_its_meridian_slit_alone_is_its_closed_form() {
+    for (label, start) in [("equator", 0.0), ("off the grid", 0.3), ("pinch pole", PI)] {
+        let mut w = W::default();
+        let f = horn_torus_face(
+            &mut w,
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            5.0,
+            0.4,
+            None,
+            start,
+            true,
+            true,
+        );
+        horn_torus_is_its_closed_form(w, f, 1e-7, 5.0, label);
+    }
+}
+
+/// Pin #23153: a full horn torus as a void in a 40 cube takes `2 pi^2 r^3` from it.
+#[test]
+#[ignore = "Open: the horn's meridian is not split at the pinch pole (pole_not_vertex); split there, the edge gap at the pole does not converge and a slit-only loop's enclosure is undecided"]
+fn a_full_horn_torus_void_in_a_cube_takes_its_closed_form() {
+    let mut w = W::default();
+    let none = &mut |_: &mut W, _: f64| Vec::new();
+    let outer = box_faces(&mut w, [-20.0; 3], [20.0; 3], BoxStyle::default(), none);
+    let outer = closed_shell(&mut w, &outer);
+    let f = horn_torus_face(
+        &mut w,
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        5.0,
+        0.0,
+        Some(0.0),
+        0.0,
+        true,
+        false,
+    );
+    let inner = closed_shell(&mut w, &[f]);
+    let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.T.)"));
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+    let s = built(&w.file(&[solid]));
+    let want = 40.0 * 40.0 * 40.0 - 2.0 * PI * PI * 125.0;
+    assert!(
+        (vol(&s) - want).abs() <= 1e-7 * want,
+        "{} vs {want}",
+        vol(&s)
+    );
+}
+
+/// Pin #22997: a ring torus (R 11, r 1) whose one face has no bounds at all, the writer
+/// leaving out both its seams: all of the surface, a closed solid. Truth `2 pi^2 R r^2` and
+/// `4 pi^2 R r`, both face senses.
+#[test]
+#[ignore = "Open #22997: a torus face with no bounds gets no seams, so the body has a face without a loop (face_without_loop)"]
+fn a_ring_torus_with_no_bounds_is_its_closed_form() {
+    for same_sense in [true, false] {
+        let mut w = W::default();
+        let a = w.axis([3.0, -4.0, 2.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let torus = w.add(format!("TOROIDAL_SURFACE('',#{a},11.,1.)"));
+        let face = w.face(&[], torus, same_sense);
+        let shell = closed_shell(&mut w, &[face]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+        let s = built(&w.file(&[solid]));
+        near(vol(&s), 22.0 * PI * PI);
+        near(sheet_area(&s), 44.0 * PI * PI);
+    }
+}
+
+/// Pin #22997: an unbounded ring torus (R 3, r 1) facing inward, the void of a 10 cube.
+/// Truth `1000 - 6 pi^2`.
+#[test]
+#[ignore = "Open #22997: a torus face with no bounds gets no seams, so the body has a face without a loop (face_without_loop)"]
+fn an_unbounded_inward_ring_torus_is_a_void() {
+    let mut w = W::default();
+    let none = &mut |_: &mut W, _: f64| Vec::new();
+    let outer = box_faces(&mut w, [-5.0; 3], [5.0; 3], BoxStyle::default(), none);
+    let outer = closed_shell(&mut w, &outer);
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let torus = w.add(format!("TOROIDAL_SURFACE('',#{a},3.,1.)"));
+    let face = w.face(&[], torus, false);
+    let inner = closed_shell(&mut w, &[face]);
+    let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.T.)"));
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+    let s = built(&w.file(&[solid]));
+    near(vol(&s), 1000.0 - 6.0 * PI * PI);
+}
+
+/// Pin #22997: the seams are taken as missing only on a ring torus with no bounds: a horn
+/// (R = r) or spindle (R < r) torus with none, and a ring with a vertex loop, are not read
+/// as whole tori.
+#[test]
+fn only_a_ring_torus_with_no_bounds_is_read_whole() {
+    for (major, vertex_bound) in [(1.0, false), (0.5, false), (3.0, true)] {
+        let mut w = W::default();
+        let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let torus = w.add(format!("TOROIDAL_SURFACE('',#{a},{},1.)", real(major)));
+        let mut bounds = Vec::new();
+        if vertex_bound {
+            let v = w.vertex([major + 1.0, 0.0, 0.0]);
+            let l = w.add(format!("VERTEX_LOOP('',#{v})"));
+            bounds.push(w.add(format!("FACE_BOUND('',#{l},.T.)")));
+        }
+        let face = w.face(&bounds, torus, true);
+        let shell = closed_shell(&mut w, &[face]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let e = try_built(&w.file(&[solid]));
+        assert!(e.is_err(), "R {major}: read as a body");
+    }
+}
+
+/// `a × b`.
+fn cross3(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The cubic B-spline basis function `i` of the knots `k` at `t`, the last knot included.
+fn spline_basis(k: &[f64], i: usize, p: usize, t: f64) -> f64 {
+    if p == 0 {
+        let last = k[k.len() - 1];
+        let inside = (k[i] <= t && t < k[i + 1])
+            || (t == last && k[i] < t && t == k[i + 1] && k[i + 1] == last);
+        return if inside { 1.0 } else { 0.0 };
+    }
+    let mut v = 0.0;
+    let d = k[i + p] - k[i];
+    if d > 0.0 {
+        v += (t - k[i]) / d * spline_basis(k, i, p - 1, t);
+    }
+    let d = k[i + p + 1] - k[i + 1];
+    if d > 0.0 {
+        v += (k[i + p + 1] - t) / d * spline_basis(k, i + 1, p - 1, t);
+    }
+    v
+}
+
+/// `a x = b` for points, by elimination with the largest pivot of the column.
+fn solve_points(mut a: Vec<Vec<f64>>, mut b: Vec<V>) -> Vec<V> {
+    for c in 0..a.len() {
+        let p = (c + 1..a.len()).fold(c, |best, r| {
+            if a[r][c].abs() > a[best][c].abs() {
+                r
+            } else {
+                best
+            }
+        });
+        a.swap(c, p);
+        b.swap(c, p);
+        let d = a[c][c];
+        a[c].iter_mut().for_each(|x| *x /= d);
+        b[c].iter_mut().for_each(|x| *x /= d);
+        let (pivot_row, pivot_point) = (a[c].clone(), b[c]);
+        for (r, (row, point)) in a.iter_mut().zip(b.iter_mut()).enumerate() {
+            if r != c && row[c] != 0.0 {
+                let f = row[c];
+                row.iter_mut()
+                    .zip(&pivot_row)
+                    .for_each(|(x, y)| *x -= f * y);
+                point
+                    .iter_mut()
+                    .zip(&pivot_point)
+                    .for_each(|(x, y)| *x -= f * y);
+            }
+        }
+    }
+    b
+}
+
+/// The knots of a clamped cubic of `n` control points, its spans equal over `[a, b]`.
+fn clamped_knots(n: usize, a: f64, b: f64) -> Vec<f64> {
+    let spans = n - 3;
+    let mut knots = vec![a; 4];
+    knots.extend((1..spans).map(|i| a + (b - a) * i as f64 / spans as f64));
+    knots.extend([b; 4]);
+    knots
+}
+
+/// The knots of a uniform periodic cubic of `n` spans: from -3 to `n + 3`, one apart.
+fn periodic_knots(n: usize) -> Vec<f64> {
+    (0..n + 7).map(|i| i as f64 - 3.0).collect()
+}
+
+/// The `n + 3` control points (the last three the first three again) of the uniform
+/// periodic cubic on [`periodic_knots`] through `through(k)` at each whole `k` of `0..n`.
+fn periodic_through(n: usize, through: impl Fn(usize) -> V) -> Vec<V> {
+    let knots = periodic_knots(n);
+    let mut basis = vec![vec![0.0; n]; n];
+    for (k, row) in basis.iter_mut().enumerate() {
+        for j in 0..n + 3 {
+            row[j % n] += spline_basis(&knots, j, 3, k as f64);
+        }
+    }
+    let mut points = solve_points(basis, (0..n).map(through).collect());
+    points.extend_from_within(0..3);
+    points
+}
+
+/// The knots without repeats, and how often each came.
+fn distinct_knots(knots: &[f64]) -> (Vec<f64>, Vec<usize>) {
+    let (mut distinct, mut mults): (Vec<f64>, Vec<usize>) = (Vec::new(), Vec::new());
+    for &k in knots {
+        if distinct.last() == Some(&k) {
+            if let Some(m) = mults.last_mut() {
+                *m += 1;
+            }
+        } else {
+            distinct.push(k);
+            mults.push(1);
+        }
+    }
+    (distinct, mults)
+}
+
+const COIL_R: f64 = 7.5;
+const COIL_TUBE: f64 = 0.55;
+
+/// The volume of two turns of a tube of radius 0.55 mm round a helix of radius 7.5 mm about
+/// z, of the given pitch, below the plane `z = z_end`: the tube integrated over the helix
+/// angle, the radius and the angle round the wire, with the `(R + s cos f) s` measure.
+fn coil_wire_volume_below(pitch: f64, z_end: f64) -> f64 {
+    let c = pitch / (2.0 * PI);
+    let (nt, ns, nf) = (800_usize, 16_usize, 48_usize);
+    let mut sum = 0.0;
+    for i in 0..nt {
+        let z0 = c * (i as f64 + 0.5) / nt as f64 * 4.0 * PI;
+        for j in 0..ns {
+            let s = (j as f64 + 0.5) / ns as f64 * COIL_TUBE;
+            for k in 0..nf {
+                let f = (k as f64 + 0.5) / nf as f64 * 2.0 * PI;
+                if z0 + s * fmath::sin(f) < z_end {
+                    sum += (COIL_R + s * fmath::cos(f)) * s;
+                }
+            }
+        }
+    }
+    sum * (4.0 * PI / nt as f64) * (COIL_TUBE / ns as f64) * (2.0 * PI / nf as f64)
+}
+
+/// A coil spring wire written as one face with two bounds and no seam (the pin's #23038
+/// layout): a tube round two turns of a helix, one B-spline surface closed round the wire on
+/// uniform periodic knots (6 spans round, `spans` along it, through points on a tube `scale`
+/// times the wire's radius), a flat cap square to the wire at its start and a flat end at
+/// `z = z_cut`. The wire's face is bounded by the cap's circle and the cut, each one closed
+/// edge round the wire on its exact tube, and nothing joins the two. Uncertainty 1e-5 mm.
+fn two_bound_coil_wire(pitch: f64, spans: usize, scale: f64, z_cut: f64) -> Exchange {
+    const ROUND: usize = 6;
+    const CUT_POINTS: usize = 96;
+    let tau = 2.0 * PI;
+    let c = pitch / tau;
+    let l = fmath::hypot(COIL_R, c);
+    // The tangent, the normal towards the axis and the binormal of the helix at angle `a`.
+    let frame = |a: f64| -> (V, V, V) {
+        let (s, co) = (fmath::sin(a), fmath::cos(a));
+        let t = [-COIL_R * s / l, COIL_R * co / l, c / l];
+        let n = [-co, -s, 0.0];
+        (t, n, cross3(t, n))
+    };
+    let tube = |a: f64, phi: f64, rho: f64| -> V {
+        let (_, n, b) = frame(a);
+        let h = [COIL_R * fmath::cos(a), COIL_R * fmath::sin(a), c * a];
+        let (cp, sp) = (fmath::cos(phi), fmath::sin(phi));
+        [0, 1, 2].map(|i| h[i] + (n[i] * cp + b[i] * sp) * rho)
+    };
+    let nv = spans + 3;
+    let kv = clamped_knots(nv, 0.0, 2.0 * tau);
+    let gv: Vec<f64> = (0..nv)
+        .map(|i| (kv[i + 1] + kv[i + 2] + kv[i + 3]) / 3.0)
+        .collect();
+    let av: Vec<Vec<f64>> = gv
+        .iter()
+        .map(|&t| (0..nv).map(|i| spline_basis(&kv, i, 3, t)).collect())
+        .collect();
+    let rows: Vec<Vec<V>> = gv
+        .iter()
+        .map(|&a| {
+            periodic_through(ROUND, |k| {
+                tube(a, tau * k as f64 / ROUND as f64, COIL_TUBE * scale)
+            })
+        })
+        .collect();
+    let net: Vec<Vec<V>> = (0..ROUND + 3)
+        .map(|k| solve_points(av.clone(), rows.iter().map(|r| r[k]).collect()))
+        .collect();
+    let cut_at = |phi: f64| {
+        tube(
+            (z_cut - COIL_TUBE * fmath::sin(phi) * COIL_R / l) / c,
+            phi,
+            COIL_TUBE,
+        )
+    };
+    let cut = periodic_through(CUT_POINTS, |k| cut_at(tau * k as f64 / CUT_POINTS as f64));
+
+    let mut w = W {
+        s: String::new(),
+        n: 0,
+    };
+    let join = |v: Vec<String>| v.join(",");
+    let ones = |n: usize| join(vec!["1".to_string(); n]);
+    let reals = |k: &[f64]| join(k.iter().map(|x| real(*x)).collect());
+    let surface_rows: Vec<String> = net
+        .iter()
+        .map(|row| {
+            let ids: Vec<u64> = row.iter().map(|p| w.pt(*p)).collect();
+            format!("({})", list(&ids))
+        })
+        .collect();
+    let (v_knots, v_mults) = distinct_knots(&kv);
+    let surface = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',3,3,({}),.UNSPECIFIED.,.T.,.F.,.F.,({}),({}),({}),({}),.UNSPECIFIED.)",
+        join(surface_rows),
+        ones(ROUND + 7),
+        join(v_mults.iter().map(|m| m.to_string()).collect()),
+        reals(&periodic_knots(ROUND)),
+        reals(&v_knots)
+    ));
+    let (t0, n0, _) = frame(0.0);
+    let v_ring = w.vertex(tube(0.0, 0.0, COIL_TUBE));
+    let ring = w.circle(tube(0.0, 0.0, 0.0), t0, n0, COIL_TUBE);
+    let e_ring = w.add(format!("EDGE_CURVE('',#{v_ring},#{v_ring},#{ring},.T.)"));
+    let cut_ids: Vec<u64> = cut.iter().map(|p| w.pt(*p)).collect();
+    let cut_curve = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.T.,.F.,({}),({}),.UNSPECIFIED.)",
+        list(&cut_ids),
+        ones(CUT_POINTS + 7),
+        reals(&periodic_knots(CUT_POINTS))
+    ));
+    let v_cut = w.vertex(cut_at(0.0));
+    let e_cut = w.add(format!("EDGE_CURVE('',#{v_cut},#{v_cut},#{cut_curve},.T.)"));
+    // The surface's normal points out of the wire: round it (u) then along it (v).
+    let oe_start = w.oe(e_ring, true);
+    let start = w.bound(&[oe_start], false, true);
+    let oe_end = w.oe(e_cut, false);
+    let end = w.bound(&[oe_end], false, true);
+    let wire = w.face(&[start, end], surface, true);
+    let cap_plane = w.plane(tube(0.0, 0.0, 0.0), neg(t0), n0);
+    let oe_cap = w.oe(e_ring, false);
+    let cap_bound = w.bound(&[oe_cap], true, true);
+    let cap = w.face(&[cap_bound], cap_plane, true);
+    let end_plane = w.plane([0.0, 0.0, z_cut], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let oe_top = w.oe(e_cut, true);
+    let top_bound = w.bound(&[oe_top], true, true);
+    let top = w.face(&[top_bound], end_plane, true);
+    let shell = closed_shell(&mut w, &[wire, cap, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('wire',#{shell})"));
+    w.file_in(&[solid], 1e-5, false)
+}
+
+/// The pin's #23038: a coil spring wire written as one face bounded by the cap's circle and
+/// the cut, each a closed edge once round the wire, with no seam edge between them, is one
+/// closed solid of the volume of the wire below its end plane (to 1 %, the fit's own error),
+/// its surface on the wire's tube or a little inside or outside it. Two loops that each go
+/// once round a closed surface bound a band of it, joined by a seam along the surface's own
+/// iso line; where the surface lies off the loops' vertices by more than the uncertainty the
+/// seam still starts at each vertex's foot on the surface.
+#[test]
+#[ignore = "Open #23038: the closed spline surface's trims wait for the pcurve fit (step_waits_pcurve_fit)"]
+fn a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire() {
+    let mut failed = Vec::new();
+    for (pitch, spans, scale, z_cut) in [
+        (3.0, 16, 1.0, 4.98),
+        (3.0, 16, 0.998, 4.98),
+        (3.0, 22, 0.998, 4.98),
+        (1.125, 22, 0.996, 1.62),
+        (1.125, 22, 1.002, 1.62),
+    ] {
+        let want = coil_wire_volume_below(pitch, z_cut) * scale * scale;
+        let case = format!("pitch {pitch}, {spans} spans, scale {scale}");
+        match try_built(&two_bound_coil_wire(pitch, spans, scale, z_cut)) {
+            Err(e) => failed.push(format!("{case}: {e} ({})", e.name())),
+            Ok(b) => {
+                let got = vol(&b);
+                if (got - want).abs() > 0.01 * want {
+                    failed.push(format!("{case}: {got} against {want}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

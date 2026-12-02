@@ -44,7 +44,7 @@
 //! | `curve_gap::curve_face_gap_bound` (ops' `GapCurve` wrapper) | [`curve_surface_gap`] on a [`Curve`] directly |
 //! | none: vertex distances are sampled in the checker | [`vertex_curve_gap`] |
 //! | none: curve-to-curve distance (the stitcher's pairing) by samples | [`curve_curve_gap`]: the one-sided Hausdorff distance, bracketed |
-//! | `seam_bound::seam_angle_*`: a seam's largest normal angle | not here yet (74 §17) |
+//! | `seam_bound::seam_angle_enclosure`, `_within`, `_lower_bound`: a seam's largest normal angle | [`seam_angle`]: a bracket, `Aim::Against` for `_within`, the bracket's lower end for `_lower_bound` ([`seam`]) |
 //! | `MAX_PIECES = 1 << 15`, `MAX_PATCHES = 4096` | the caller's [`Budget`]: one unit per point evaluated |
 //!
 //! **A NURBS surface** (77 FT4, [`nurbs`]): the same search, a piece's bound through the
@@ -181,6 +181,17 @@ impl Aim {
         }
     }
 
+    /// A bound on a distance's piece at or under which a search never cuts that piece:
+    /// every lower end is at least zero, so the bracket then meets the aim's width or
+    /// decides its allowance.
+    fn fine(self) -> f64 {
+        match self {
+            Self::Width(w) => w,
+            Self::Against(a) => a,
+            Self::Decide { allowance, width } => allowance.max(width),
+        }
+    }
+
     /// The width an inner search (a point's distance to a curve) aims for.
     fn inner(self, scale: f64) -> f64 {
         let floor = 1e-12 * (1.0 + scale);
@@ -228,8 +239,9 @@ pub enum GapError {
         value: f64,
     },
     /// The surface is procedural and not exactly its net (a blend's is, and is read as
-    /// that NURBS surface): its gap would be its net's, widened by the net's bound, and that
-    /// arm is not built.
+    /// that NURBS surface): a curve's gap from it ([`curve_surface_gap`]) would need the
+    /// nearest point past the net's box too, and that arm is not built. A pcurve's gap
+    /// ([`pcurve_edge_gap`]) reads the net, widened by its bound.
     Procedural,
 }
 
@@ -334,6 +346,18 @@ trait Field {
     type Mark: Copy;
     fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, Self::Mark), Short>;
     fn over(&self, a: (f64, Self::Mark), b: (f64, Self::Mark)) -> f64;
+    /// As [`Field::at`] at `t` strictly between the evaluated points `a` and `b`, whose
+    /// marks a field with a search of its own at a point may start that search from.
+    fn between(
+        &self,
+        t: f64,
+        _a: (f64, Self::Mark),
+        _b: (f64, Self::Mark),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Bracket, Self::Mark), Short> {
+        self.at(t, budget, stop)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -373,8 +397,26 @@ fn search<F: Field>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), GapError> {
+    search_from(field, cuts, None, aim, budget, stop)
+}
+
+/// As [`search`], with `given`, a point already evaluated (its parameter and bracket),
+/// counted among the points but not cut at: its lower end can end the search early, and
+/// the pieces are the cuts' alone.
+fn search_from<F: Field>(
+    field: &F,
+    cuts: &[f64],
+    given: Option<(f64, Bracket)>,
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Bracket, f64), GapError> {
     let mut lower = (f64::NEG_INFINITY, cuts.first().copied().unwrap_or(0.0));
     let mut upper_pts = f64::NEG_INFINITY;
+    if let Some((t, b)) = given {
+        lower = (b.lower, t);
+        upper_pts = b.upper;
+    }
     let mut stuck = f64::NEG_INFINITY;
     let mut heap = BinaryHeap::new();
     let mut marks = Vec::with_capacity(cuts.len());
@@ -429,7 +471,9 @@ fn search<F: Field>(
             continue;
         }
         stop.check().map_err(|_| undecided(Short::Stopped))?;
-        let (bm, mark) = field.at(m, budget, stop).map_err(undecided)?;
+        let (bm, mark) = field
+            .between(m, p.a, p.b, budget, stop)
+            .map_err(undecided)?;
         if bm.lower > lower.0 {
             lower = (bm.lower, m);
         }
@@ -1411,9 +1455,15 @@ impl Field for PcurveField<'_> {
 /// parameter), to `aim`, one budget unit per point evaluated. It is also an upper bound on
 /// the edge's gap from the face the pcurve lies in.
 ///
+/// On a procedural surface that is not exactly its net (the pin's lift through an
+/// approximate or offset net), the gap is its net's widened by
+/// [`Procedural::bound`](crate::Procedural::bound) on both sides, which holds where the
+/// pcurve's enclosure stays inside the net's box: a piece leaving it is unbounded, so such
+/// a pcurve is [`GapError::Undecided`], never a pass.
+///
 /// # Errors
 ///
-/// As [`curve_surface_gap`].
+/// As [`curve_surface_gap`], but a procedural surface is never [`GapError::Procedural`].
 pub fn pcurve_edge_gap(
     surface: &Surface,
     pcurve: &Curve2,
@@ -1425,10 +1475,20 @@ pub fn pcurve_edge_gap(
 ) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
-    let net = match surface {
-        Surface::Nurbs(n) => Some(&**n),
-        Surface::Procedural(p) => Some(p.exact_net().ok_or(GapError::Procedural)?),
-        _ => None,
+    let (net, pad) = match surface {
+        Surface::Nurbs(n) => (Some(&**n), None),
+        Surface::Procedural(p) => match p.exact_net() {
+            Some(n) => (Some(n), None),
+            // Through the net, widened by its bound inside its box.
+            None => (
+                Some(p.net()),
+                Some(nurbs::NetPad {
+                    bound: p.bound(),
+                    box_: p.net().domain(),
+                }),
+            ),
+        },
+        _ => (None, None),
     };
     let mut breaks = knots3(curve);
     breaks.extend(knots2(pcurve));
@@ -1439,13 +1499,20 @@ pub fn pcurve_edge_gap(
         breaks.extend(knots2(pcurve));
         // A first pass from the control points alone: a blend's rail is the row of its net
         // the pcurve runs along, and that bound needs no search.
-        if let Some(upper) = nurbs::row_gap(n, pcurve, curve, (lo, hi)) {
+        if pad.is_none()
+            && let Some(upper) = nurbs::row_gap(n, pcurve, curve, (lo, hi))
+        {
             let b = Bracket { lower: 0.0, upper };
             if aim.met(b) {
                 return Ok(b);
             }
         }
-        let field = nurbs::PcurveOnNurbs { n, pcurve, curve };
+        let field = nurbs::PcurveOnNurbs {
+            n,
+            pcurve,
+            curve,
+            net: pad,
+        };
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
     // A first pass for a pcurve that is the edge's curve through the surface's own plane or
@@ -1595,16 +1662,24 @@ fn nearest(
     curve: &Curve,
     (lo, hi): (f64, f64),
     width: f64,
+    seed: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), Short> {
     let field = Nearest { p, curve };
     let cuts = cuts_of(lo, hi, &knots3(curve));
+    // A guess at the nearest parameter is one more point, not a cut: a point near the
+    // nearest at once gives the bracket its lower end, which is what the search otherwise
+    // halves towards (where the curves meet, that ends it), and the pieces stay the same.
+    let given = match seed.filter(|&s| s > lo && s < hi) {
+        Some(s) => Some((s, field.at(s, budget, stop)?.0)),
+        None => None,
+    };
     let flip = |b: Bracket| Bracket {
         lower: (-b.upper).max(0.0),
         upper: -b.lower,
     };
-    match search(&field, &cuts, Aim::Width(width), budget, stop) {
+    match search_from(&field, &cuts, given, Aim::Width(width), budget, stop) {
         Ok((b, t)) => Ok((flip(b), t)),
         Err(GapError::Undecided {
             reached,
@@ -1639,7 +1714,7 @@ pub fn point_curve_gap(
         }
     };
     let undecided = |reached, why| GapError::Undecided { reached, why };
-    let (b, _) = nearest(p, curve, r, width, budget, stop).map_err(|why| {
+    let (b, _) = nearest(p, curve, r, width, None, budget, stop).map_err(|why| {
         undecided(
             Bracket {
                 lower: 0.0,
@@ -1664,6 +1739,8 @@ struct CurveCurve<'a> {
     b_range: (f64, f64),
     b_knots: Vec<f64>,
     width: f64,
+    /// A piece bound at or under this is never cut: the aim is met below it.
+    fine: f64,
 }
 
 impl CurveCurve<'_> {
@@ -1680,7 +1757,24 @@ impl Field for CurveCurve<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
-        nearest(p, self.b, self.b_range, self.width, budget, stop)
+        nearest(p, self.b, self.b_range, self.width, None, budget, stop)
+    }
+
+    /// The inner search seeded with the nearest parameter of `a(t)` guessed from the
+    /// neighbours' marks: their linear interpolation, polished by Newton steps on
+    /// `(b(s) - a(t)) . b'(s) = 0` in floating point. The seed is only one more point of
+    /// the inner search, so a poor guess costs one evaluation and changes no bound.
+    fn between(
+        &self,
+        t: f64,
+        (ta, sa): (f64, f64),
+        (tb, sb): (f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Bracket, f64), Short> {
+        let p = ivl3(self.a.point_over(Ivl::from(t)));
+        let seed = self.foot(t, sa + (sb - sa) * ((t - ta) / (tb - ta)));
+        nearest(p, self.b, self.b_range, self.width, seed, budget, stop)
     }
 
     /// The smallest of three correspondences' bounds: `s` linear between the ends'
@@ -1690,25 +1784,99 @@ impl Field for CurveCurve<'_> {
         let aj = self.a.jet_over::<Ivl, 2>(Ivl::new(ta, tb), Approach::Above);
         let a = jets3(aj.point, aj.d[0], aj.d[1]);
         let minus = |b: [Jet2; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        let held = |s: f64| {
+        let ends = (self.gap(ta, sa), self.gap(tb, sb));
+        let held = |s: f64, end: (Ivl, Ivl)| {
             let p = ivl3(self.b.point_over(Ivl::from(s)));
             let b = p.map(Jet2::lift_ivl);
-            vector_bound(minus(b), (self.gap(ta, s), self.gap(tb, s)), h)
+            vector_bound(minus(b), end, h)
         };
-        let mut best = held(sa).min(held(sb));
+        let mut best =
+            held(sa, (ends.0, self.gap(tb, sa))).min(held(sb, (self.gap(ta, sb), ends.1)));
         let (s0, s1) = (sa.min(sb), sa.max(sb));
         if !self.b_knots.iter().any(|&k| k > s0 && k < s1) {
             let bj = self.b.jet_over::<Ivl, 2>(Ivl::new(s0, s1), Approach::Above);
             let k = (Ivl::from(sb) - Ivl::from(sa)) / (Ivl::from(tb) - Ivl::from(ta));
             let k2 = sq(k);
             let b = jets3(bj.point, bj.d[0], bj.d[1]).map(|j| Jet2::new(j.f, j.d1 * k, j.d2 * k2));
-            best = best.min(vector_bound(
-                minus(b),
-                (self.gap(ta, sa), self.gap(tb, sb)),
-                h,
-            ));
+            best = best.min(vector_bound(minus(b), ends, h));
+        }
+        // Where the piece may still be cut (its bound above `fine`) and the chord term,
+        // not the ends, holds the bound up (the curves agree but their parameters do not
+        // run in proportion): a cubic correspondence that also matches the nearest's
+        // slope at each end, whose miss is third order in `h` where the linear one's is
+        // second.
+        if best > self.fine
+            && best > 2.0 * ends.0.hi.max(ends.1.hi)
+            && let Some(b) = self.hermite((ta, sa), (tb, sb))
+        {
+            best = best.min(vector_bound(minus(b), ends, h));
         }
         best
+    }
+}
+
+impl CurveCurve<'_> {
+    /// `ds/dt` of the nearest point `s` of `b` to `a(t)`, from `(a(t) - b(s)) . b'(s) = 0`:
+    /// `a' . b' / (|b'|^2 + (b - a) . b'')`. Only a guide for [`CurveCurve::hermite`], so
+    /// plain floating point; `None` where it is not finite.
+    fn slope(&self, t: f64, s: f64) -> Option<f64> {
+        let a = self.a.jet::<1>(t, Approach::Above);
+        let b = self.b.jet::<2>(s, Approach::Above);
+        let den = b.d[0].dot(b.d[0]) + (b.point - a.point).dot(b.d[1]);
+        let m = a.d[0].dot(b.d[0]) / den;
+        m.is_finite().then_some(m)
+    }
+
+    /// The nearest parameter of `b` to `a(t)` from the guess `s`: two Newton steps on
+    /// `(b(s) - a(t)) . b'(s) = 0` in floating point, kept in `b`'s range. A guide only
+    /// (a seed of the certified inner search); `None` where a step is not finite.
+    fn foot(&self, t: f64, mut s: f64) -> Option<f64> {
+        let p = self.a.point(t);
+        for _ in 0..2 {
+            let b = self.b.jet::<2>(s, Approach::Above);
+            let e = b.point - p;
+            let step = e.dot(b.d[0]) / (b.d[0].dot(b.d[0]) + e.dot(b.d[1]));
+            s = (s - step).clamp(self.b_range.0, self.b_range.1);
+            if !s.is_finite() {
+                return None;
+            }
+        }
+        Some(s)
+    }
+
+    /// `b(s(t))` over `[ta, tb]` as jets in `t`, for the cubic Hermite correspondence `s`
+    /// with `s(ta) = sa`, `s(tb) = sb` and the nearest's slopes at both ends. The cubic's
+    /// value and derivatives are enclosed by the hulls of its Bernstein coefficients and
+    /// their differences, in interval arithmetic, so `s` passes through `sa` and `sb`
+    /// exactly. `None` where a slope is not finite, or the enclosure of `s` leaves `b`'s
+    /// range or holds a knot of `b`.
+    fn hermite(&self, (ta, sa): (f64, f64), (tb, sb): (f64, f64)) -> Option<[Jet2; 3]> {
+        let h = Ivl::from(tb) - Ivl::from(ta);
+        let (ma, mb) = (self.slope(ta, sa)?, self.slope(tb, sb)?);
+        let (two, three, six) = (Ivl::from(2.0), Ivl::from(3.0), Ivl::from(6.0));
+        let c0 = Ivl::from(sa);
+        let c3 = Ivl::from(sb);
+        let c1 = c0 + Ivl::from(ma) * h / three;
+        let c2 = c3 - Ivl::from(mb) * h / three;
+        let f = c0.hull(c1).hull(c2).hull(c3);
+        let d1 = ((c1 - c0) * three)
+            .hull((c2 - c1) * three)
+            .hull((c3 - c2) * three)
+            / h;
+        let d2 = ((c2 - c1 * two + c0) * six).hull((c3 - c2 * two + c1) * six) / (h * h);
+        if !(f.is_finite() && d1.is_finite() && d2.is_finite())
+            || f.lo < self.b_range.0
+            || f.hi > self.b_range.1
+            || self.b_knots.iter().any(|&k| k > f.lo && k < f.hi)
+        {
+            return None;
+        }
+        let bj = self.b.jet_over::<Ivl, 2>(f, Approach::Above);
+        let (p, b1, b2) = (ivl3(bj.point), ivl3v(bj.d[0]), ivl3v(bj.d[1]));
+        let d1s = sq(d1);
+        let jet = |p, b1, b2| Jet2::new(p, b1 * d1, b2 * d1s + b1 * d2);
+        let ([p0, p1, p2], [u0, u1, u2], [v0, v1, v2]) = (p, b1, b2);
+        Some([jet(p0, u0, v0), jet(p1, u1, v1), jet(p2, u2, v2)])
     }
 }
 
@@ -1750,6 +1918,7 @@ pub fn curve_curve_gap(
         b_range,
         b_knots: knots3(b),
         width: aim.inner(scale),
+        fine: aim.fine(),
     };
     distance(search(
         &field,
@@ -1760,8 +1929,40 @@ pub fn curve_curve_gap(
     ))
 }
 
+/// The largest acute angle between the unit normals of two NURBS sides along `curve` over
+/// `over` (radians, in `[0, π / 2]`), each read at the side's nearest point to `C(t)` near
+/// the correspondence the stations' certified feet join (see [`seam`]), to `aim`; one budget
+/// unit per point evaluated and the nearest point searches' own. A bracket is a proof: where
+/// a fact does not close, the search cuts finer or runs out.
+///
+/// # Errors
+///
+/// [`GapError::Undecided`] with the bracket reached when the budget runs out, `stop` is set,
+/// floating point cannot cut finer or a nearest point search fails; [`GapError::NotFinite`]
+/// for an infinite range; [`GapError::BadAim`].
+pub fn seam_angle(
+    curve: &Curve,
+    over: &Extent1d,
+    sides: [&scx_nurbs_surface::NurbsSurface<3>; 2],
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bracket, GapError> {
+    let aim = aim.check()?;
+    let (lo, hi) = range(over)?;
+    let field = seam::Seam::new(curve, sides, aim.fine());
+    distance(search(
+        &field,
+        &cuts_of(lo, hi, &knots3(curve)),
+        aim,
+        budget,
+        stop,
+    ))
+}
+
 mod chart;
 mod nurbs;
+mod seam;
 
 #[cfg(test)]
 mod tests;
