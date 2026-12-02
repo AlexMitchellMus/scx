@@ -221,11 +221,18 @@ pub enum Owed {
     /// march's Krawczyk test and residual enclosures closed on the spans that stop short
     /// today, beside a node or on a long rational span).
     TracedSpan,
+    /// A surface's boundary matched to another surface's boundary by the pin's station
+    /// solve (`nurbs::srf_match::match_boundary`, row `PT21`): the boundary meets the
+    /// target at G0, G1 or G2 exactly at the stations (the Greville abscissae of its
+    /// columns), and between them as the interpolant of the stations does; the seam is
+    /// measured at the stations only. Owed: a bound of the seam (gap, normal angle,
+    /// curvature jump) between the stations, span by span.
+    MatchSeam,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -236,6 +243,7 @@ impl Owed {
         Self::NurbsEdgeFoot,
         Self::MitreNet,
         Self::TracedSpan,
+        Self::MatchSeam,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -252,6 +260,7 @@ impl Owed {
             Self::NurbsEdgeFoot => "NurbsEdgeFoot",
             Self::MitreNet => "MitreNet",
             Self::TracedSpan => "TracedSpan",
+            Self::MatchSeam => "MatchSeam",
         }
     }
 
@@ -261,8 +270,8 @@ impl Owed {
         Self::ALL.into_iter().find(|o| o.name() == name)
     }
 
-    /// The pin method a port owing this proof follows (a module of solidcore's `blend` or
-    /// `curve` or `intersect`), for the result warning.
+    /// The pin method a port owing this proof follows (a module of solidcore's `blend`,
+    /// `curve`, `intersect` or `nurbs`), for the result warning.
     #[must_use]
     pub const fn pin_method(self) -> &'static str {
         match self {
@@ -274,6 +283,7 @@ impl Owed {
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",
             Self::TracedSpan => "intersect::surface_intersector::test_span_accuracy",
+            Self::MatchSeam => "nurbs::srf_match::match_boundary",
         }
     }
 }
@@ -358,7 +368,7 @@ mod tests {
             assert_eq!(Owed::from_name(o.name()), Some(o));
             assert_eq!(o.to_string(), o.name());
             assert!(
-                ["blend::", "curve::", "intersect::"]
+                ["blend::", "curve::", "intersect::", "nurbs::"]
                     .iter()
                     .any(|m| o.pin_method().starts_with(m))
             );
