@@ -613,11 +613,16 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
     errors
 }
 
-/// The record headers a source file declares: each `Magic::new(*b"....")`'s four letters.
+/// The record headers a source file declares: each `Magic::new(*b"....")`'s four letters, on a
+/// line that is not a comment.
 fn magics_in(text: &str) -> Vec<String> {
     const OPEN: &str = "Magic::new(*b\"";
-    text.match_indices(OPEN)
-        .filter_map(|(i, _)| text.get(i + OPEN.len()..i + OPEN.len() + 4))
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| {
+            line.match_indices(OPEN)
+                .filter_map(|(i, _)| line.get(i + OPEN.len()..i + OPEN.len() + 4))
+        })
         .map(str::to_string)
         .collect()
 }
@@ -1793,7 +1798,7 @@ mod tests {
 
     #[test]
     fn record_headers_are_owned_once() {
-        let text = "const A: Magic = Magic::new(*b\"SCXF\").unwrap();\nMagic::new(*b\"SCXG\")";
+        let text = "const A: Magic = Magic::new(*b\"SCXF\").unwrap();\n/// `Magic::new(*b\"NOPE\")`\nMagic::new(*b\"SCXG\")";
         assert_eq!(magics_in(text), ["SCXF", "SCXG"]);
         let pair = |m: &str, at: &str| (m.to_string(), at.to_string());
         assert_eq!(check_magics(&[pair("SCXF", "a"), pair("SCXG", "b")]), "");
