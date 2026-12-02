@@ -17295,28 +17295,37 @@ The two built cases, against the pin's release test binaries (`solidcraft-kernel
 
 **Open.** None of these needs an Owed. The pin also tries the wedge where its planar heal's local check fails for other reasons; scx tries it only on `PatchIntersectsFace`. Other refusals that the pin would heal by the wedge have not been surveyed.
 
-## BO23m spike (12-02)
+## BO23m as built (12-02)
 
-**What.** The 9 pin=built booleans rows still refused `nurbs` on main f7d4888c (1140 booleans#6 and sweeps#6, 13462#16, 1391, 3936, 4726, 4829, ladder 011, 968-90deg). Three ports were measured with side-channel probes (uncommitted, off-repo) and reverted: no code lands, as no row builds.
+**What.** The 9 pin=built booleans rows still refused `nurbs` on main e3f0a571 (booleans#6 and sweeps#6 of 1140, 13462#16, 1391, 3936, 4726, 4829, ladder 011, 968-90deg). One path serves most of them: a NURBS curve the pin's coincidence check reads as lying on a NURBS surface is answered by the stretches of it that do, as the pin's `coincident_drop` answers it (`surface::surface::p8`, pin 02ff0aab6e), where main left the call `Undecided` (BO41's stop).
 
-**Where each row stops now (probe on main, then with the ports below).**
+**Built.**
+- `scx_surface::intersect_curve_ranged` (the plain `intersect_curve` is unchanged, so rays, blends and offsets read what they read): where `Search::coincident` fires, `Search::coincident_ranges` drops the curve at `8 (degree + 5) + 1` stations by Newton from the station before it (outward from the middle's global foot); a station is on where its foot clamped into the patch's clip is within `tol`; a stretch is a run of two stations or more, its ends found by 40 bisections on the same test; a closed curve's stretches at both ends of its turn are one. Each is an `Overlap`. The flag says the answer is such stretches.
+- `scx-boolean`: the span carries the flag (`Span::ranged`); the edge it lies on is recorded Sampled owing the new `Owed::CoincidentRange` (tag 47, `surface::surface::coincident_drop`); an edge also placed through a foot owes the range. `contact::ve` places a vertex on a curved NURBS edge through `edge_foot` (the pin's `drop_point`), owing `NurbsEdgeFoot` as the other sites do; `spread_end`'s foot only judges a dip refused as `TouchSpread` when yes, so it owes nothing. A defect from stage 4 after such a point is refused `nurbs` at the edge (`Interference::after_feet`, as the later stages already do), so a lifted refusal never lands as a `failed` row.
+- Not built: a box at the floor where the curve grazes or lies along a patch (a foot at its edge or corner, none proved). A stretch within `tol` of the patch, found by doubling steps and bisection and kept as a turning piece, moved 1391, 13462#16 and sweeps/1140 to `ssi_pair` (PT13's pair) but at up to 943e9 instructions for 1391 (543e6 on main), so it stays off-repo until the pair behind it builds.
 
-| Row | Stops at | After the ports |
-|---|---|---|
-| 1140 ×2, 13462#16 | `given::of_edge_face`: an edge against a NURBS face, `Undecided` | with the floor read below: 1140 still `nurbs` (`feet` past `ALONG_PIECES`: the curve lies along a curved patch edge, 32768 pieces); 13462#16 `failed exhausted` |
-| 1391 | `error::of_surface`: a face `Undecided` at t = 1e-7, a floor box | with the floor read: `failed exhausted` |
-| 3936 | `ve` foot, then stage 4 | with the `ve` port: `failed undecided_span` (a defect, which ranks worse than `nurbs`) |
-| 4726, 968-90deg | `imprint` error path (`Defect(Trace)`, `Defect(Loops)`) | unchanged (BO40b's refit) |
-| 011 | `FaceFace::after_feet`: a stage 5-7 defect after a foot | unchanged |
-| 4829 | the pin's coincidence check, refused | with the range answer below: `unsupported ssi_pair` (PT13's pair) |
+**Rows (main e3f0a571 against this branch; instructions:u, one filtered `booleans_corpus_progress` call each, perf, no pin build).**
 
-**The three ports.** (1) `contact::ve` places a vertex on a curved NURBS edge through `edge_foot`, owing `NurbsEdgeFoot` (`Contact::owing`), and `spread_end`'s foot, which only judges a dip that is refused as `TouchSpread` when yes, owes nothing. No row moved, as BO41 measured. (2) A floor box whose image holds 0 within `tol` pushed as a turning `Stretch` instead of `Undecided`: 1140 reaches `ALONG_PIECES`, 13462#16 and 1391 turn `failed exhausted` (worse). (3) `nurbs_hits::intersect` answering the pin's coincidence check with `Overlap { t: ce }` (the pin's `coincident_drop` range, without its trim to the patch): 4829 moves from `nurbs` to `ssi_pair`, still refused.
+| Row | main | branch | Outcome |
+|---|---|---|---|
+| sweeps/3936 | 0.508e9 | 2.293e9 | `nurbs` to built sampled; volume and area equal the pin's (26094.555949380, 5587.869654410) |
+| 4829 | 3.441e9 | 3.432e9 | `nurbs` to `ssi_pair` (the range answer; PT13's pair) |
+| 1140 booleans#6 | 7.518e9 | 11.744e9 | `nurbs`, a later site |
+| sweeps/1140 | 0.853e9 | 3.171e9 | `nurbs`, a later site |
+| 13462 (#9 built, #16) | 1.685e9 | 3.724e9 | #16 `nurbs`, a later site |
+| 1391 | 0.543e9 | 1.895e9 | `nurbs`, a later site (the floor) |
+| 4726 | 50.89e9 | 50.23e9 | `nurbs`, unchanged |
+| 968-90deg | 202.9e9 | 136.2e9 | `nurbs`, unchanged (the refusal is the imprint's) |
+| ladder 011 | 19.836e9 | 19.826e9 | `nurbs`, unchanged |
 
-**What the rows need.**
-- 1140 ×2, 13462#16: the curve lies along a curved boundary of the patch (an iso curve of the net, not the straight span `along_linear_boundary` certifies). The pin finds it by its sampled coincidence check and drops the whole stretch as a range. The port is that range answer with its trim to the patch (`coincident_drop`, `drop_and_trim_curve_in_context`), certified or owed (a new Owed tag), plus the partial-coincidence split (`spans_in_plane` is the plane-only case). The same port is 4829's, which then waits on PT13's `ssi_pair`.
-- 1391: the floor box at the curve's end on a patch edge; needs the same range answer or the pin's leaf-pair Newton.
-- 3936: a stage 4 span defect after the `ve` foot; `after_feet` does not cover a `ve` contact's feet until the ve port records them (small).
-- 4726, 968: BO40b and the loops defect (outside this row).
-- 011: a defect after a foot in stages 5-7; unmeasured past it.
+The whole group (`booleans_corpus_progress`, 375 calls, unfiltered, perf `instructions:u` summed over the two core types, which perf scales): 18.73e12 on main, 17.52e12 here (the scaling makes the totals good to a few percent; the rows above are exact). Outcomes: built sampled 24 to 25, `unsupported nurbs` 9 to 7, `ssi_pair` 9 to 10; the count file moves two lines and no other.
 
-**Open.** The coincident-range answer (one port, three rows plus 4829's first step) is the next builder's start; `ve` and `spread_end` land with it. No cost counts: nothing landed.
+The four rows that stay `nurbs` cost more because the `ve` foot now lets them reach the floor box that refuses them (BO41 measured the same: `ve` moves no row alone). No row is worse.
+
+**What the other rows need.**
+- 1140 booleans#6, sweeps/1140, 13462#16, 1391: a curve lying along a curved patch edge or in a flat NURBS patch's plane, stopping at a floor box. The graze stretch above answers it; what stops them after it is the surface pair (`ssi_pair`), PT13's.
+- 4829: PT13's pair, then the pin's trim of the dropped range to the patch.
+- 4726 and 968-90deg: BO40b's traced refit and the loops defect after `imprint_loops`; ladder 011: a defect after a foot in stages 5-7, unmeasured past it.
+- The range is sampled: a short stretch off the surface between two stations is not seen (`Owed::CoincidentRange`); the certificate is a bound of the curve's distance from the surface over each stretch, and none off it between stations.
+
+**PM1-4-d rows covered.** #22970 (two bodies touching at one point of a cylinder's rim intersect to nothing) and #23465 (a through cut with joints rounded to 9 decimals builds on an end face): both already hold in scx's architecture (the pin's fixes patch its proto-topology edge relation and ray best-hit choice, which scx does not have); the scenarios are `scx-boolean` `tests/pm14_boolean.rs`, both passing on the closed forms.
