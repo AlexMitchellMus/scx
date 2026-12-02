@@ -556,10 +556,6 @@ fn a_boundary_surface_refuses_what_it_does_not_build_by_name() {
     let line = || pts(&[(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)]);
     let other = || pts(&[(0.0, 5.0, 0.0), (10.0, 5.0, 0.0)]);
     assert_eq!(
-        surface(&[line(), other()], &[]).unwrap_err(),
-        BridgeError::Unsupported(BridgeUnsupported::LoftThroughCurves)
-    );
-    assert_eq!(
         surface(&[line()], &[line(), other()]).unwrap_err(),
         BridgeError::Curves { us: 1, vs: 2 }
     );
@@ -568,27 +564,6 @@ fn a_boundary_surface_refuses_what_it_does_not_build_by_name() {
     assert_eq!(
         surface(&[g1, other()], &[line(), other()]).unwrap_err(),
         BridgeError::Unsupported(BridgeUnsupported::EdgeContinuity { curve: 0 })
-    );
-    let apex = BoundaryCurve {
-        source: CurveSource::Point(p(0.0, 0.0, 0.0)),
-        order: EndOrder::G0,
-    };
-    assert_eq!(
-        surface(&[line(), apex], &[line(), other()]).unwrap_err(),
-        BridgeError::Unsupported(BridgeUnsupported::PointSide { curve: 1 })
-    );
-    let a = slab(0.0, 10.0);
-    let two = rim(&a, 10.0).into_iter().take(2).collect::<Vec<_>>();
-    let chain = BoundaryCurve {
-        source: CurveSource::Chain {
-            body: a,
-            edges: two,
-        },
-        order: EndOrder::G0,
-    };
-    assert_eq!(
-        surface(&[chain, other()], &[line(), other()]).unwrap_err(),
-        BridgeError::Unsupported(BridgeUnsupported::EdgeChain { curve: 0 })
     );
     assert!(matches!(
         surface(&[pts(&[(0.0, 0.0, 0.0)]), other()], &[line(), other()]),
@@ -675,4 +650,120 @@ fn a_blend_between_chains_along_several_faces_builds() {
         "{} vs {want}",
         area_of(&made.body)
     );
+}
+
+fn chain_of(body: &Brep, edges: Vec<EdgeId>) -> BoundaryCurve {
+    BoundaryCurve {
+        source: CurveSource::Chain {
+            body: body.clone(),
+            edges,
+        },
+        order: EndOrder::G0,
+    }
+}
+
+#[test]
+fn curves_in_one_direction_are_skinned() {
+    // Three parallel lines of length 10 at y = 0, 4 and 10, z = 0: the skin is the plane z = 0,
+    // x = 10 u, area 10 * 10, and every line is on it.
+    let l = |y: f64| pts(&[(0.0, y, 0.0), (10.0, y, 0.0)]);
+    let out = surface(&[l(0.0), l(4.0), l(10.0)], &[]).unwrap();
+    near(area_of(&out.body), 100.0, 1e-9);
+    at_point(on(&out, 0.0, 0.0), 0.0, 0.0, 0.0, 1e-9);
+    at_point(on(&out, 1.0, 1.0), 10.0, 10.0, 0.0, 1e-9);
+    // The middle line is at the parameter 4 / 10 (chord length across).
+    at_point(on(&out, 0.3, 0.4), 3.0, 4.0, 0.0, 1e-9);
+    // A curve run the other way is turned to run with the rest.
+    let back = pts(&[(10.0, 4.0, 0.0), (0.0, 4.0, 0.0)]);
+    let out = surface(&[l(0.0), back, l(10.0)], &[]).unwrap();
+    near(area_of(&out.body), 100.0, 1e-9);
+    // Arcs of a quarter circle at heights 0 and 6 make the quarter cylinder: area (pi / 2) r h.
+    let arc = |z: f64| {
+        let pts: Vec<(f64, f64, f64)> = (0..=8)
+            .map(|i| {
+                let a = core::f64::consts::FRAC_PI_2 * f64::from(i) / 8.0;
+                (3.0 * a.cos(), 3.0 * a.sin(), z)
+            })
+            .collect();
+        pts
+    };
+    let cyl = surface(&[pts(&arc(0.0)), pts(&arc(6.0))], &[]).unwrap();
+    let want = core::f64::consts::FRAC_PI_2 * 3.0 * 6.0;
+    assert!(
+        (area_of(&cyl.body) - want).abs() < 2e-3 * want,
+        "{} vs {want}",
+        area_of(&cyl.body)
+    );
+}
+
+#[test]
+fn a_side_of_several_edges_is_one_curve() {
+    // The top-front edge and the front-right upright of two slabs 20 apart in x, each pair an
+    // L (0,0,10) - (10,0,10) - (10,0,0) of two edges, lofted: the skin is ruled between the
+    // two Ls, each point moving by (20, 0, 0). A piece along x adds nothing (its tangent is
+    // along the move), the upright adds |(0, 0, -1) x (20, 0, 0)| = 20 a mm over 10 mm: 200. The
+    // joint of the L is the middle of the chain's parameter.
+    let (a, b) = (slab(0.0, 10.0), slab(20.0, 10.0));
+    let l_a = chain_of(
+        &a,
+        vec![
+            edge_at(&a, p(5.0, 0.0, 10.0)),
+            edge_at(&a, p(10.0, 0.0, 5.0)),
+        ],
+    );
+    let l_b = chain_of(
+        &b,
+        vec![
+            edge_at(&b, p(25.0, 0.0, 10.0)),
+            edge_at(&b, p(30.0, 0.0, 5.0)),
+        ],
+    );
+    let out = surface(&[l_a, l_b], &[]).unwrap();
+    near(area_of(&out.body), 200.0, 1e-9);
+    at_point(on(&out, 0.0, 0.0), 0.0, 0.0, 10.0, 1e-9);
+    at_point(on(&out, 0.5, 0.0), 10.0, 0.0, 10.0, 1e-9);
+    at_point(on(&out, 1.0, 0.0), 10.0, 0.0, 0.0, 1e-9);
+    at_point(on(&out, 0.5, 1.0), 30.0, 0.0, 10.0, 1e-9);
+}
+
+#[test]
+fn a_point_side_makes_a_three_sided_patch() {
+    // A quarter disc: the arc from (5, 0) to (0, 5) (a cubic through points of the circle), the
+    // centre as a point, the two radii. Over the plane the patch is the sector: area 25 pi / 4
+    // up to the arc's fit; the apex is a collapsed edge.
+    let arc: Vec<(f64, f64, f64)> = (0..=16)
+        .map(|i| {
+            let a = core::f64::consts::FRAC_PI_2 * f64::from(i) / 16.0;
+            (5.0 * a.cos(), 5.0 * a.sin(), 0.0)
+        })
+        .collect();
+    let apex = BoundaryCurve {
+        source: CurveSource::Point(p(0.0, 0.0, 0.0)),
+        order: EndOrder::G0,
+    };
+    let x = pts(&[(5.0, 0.0, 0.0), (0.0, 0.0, 0.0)]);
+    let y = pts(&[(0.0, 5.0, 0.0), (0.0, 0.0, 0.0)]);
+    let out = surface(&[pts(&arc), apex], &[x, y]).unwrap();
+    let want = 25.0 * core::f64::consts::PI / 4.0;
+    assert!(
+        (area_of(&out.body) - want).abs() < 2e-3 * want,
+        "{} vs {want}",
+        area_of(&out.body)
+    );
+    assert_eq!(out.body.faces().len(), 1);
+    // Two points are no patch.
+    let nope = BoundaryCurve {
+        source: CurveSource::Point(p(f64::NAN, 0.0, 0.0)),
+        order: EndOrder::G0,
+    };
+    assert!(matches!(
+        surface(
+            &[pts(&arc), nope],
+            &[
+                pts(&[(5.0, 0.0, 0.0), (0.0, 0.0, 0.0)]),
+                pts(&[(0.0, 5.0, 0.0), (0.0, 0.0, 0.0)])
+            ]
+        ),
+        Err(BridgeError::Points { curve: 1 })
+    ));
 }

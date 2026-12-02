@@ -147,11 +147,11 @@ pub fn gordon(
     let accuracy = target(*doc)?;
     let mut cu = Vec::with_capacity(m);
     for (k, s) in us.iter().enumerate() {
-        cu.push(form_of(k, s, zone)?);
+        cu.push(form_of(k, s, zone, false)?);
     }
     let mut dv = Vec::with_capacity(n);
     for (l, s) in vs.iter().enumerate() {
-        dv.push(form_of(m + l, s, zone)?);
+        dv.push(form_of(m + l, s, zone, false)?);
     }
     let net = network(cu, dv, zone, budget, stop)?;
     let (surface, bounds, fit) = match exact(&net, zone)? {
@@ -185,6 +185,142 @@ pub fn gordon(
         },
     })
 }
+
+/// A skin through curves in one direction and the proved bound of each curve's distance from it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoftCurvesFaces {
+    /// The face.
+    pub face: scx_brep::FaceId,
+    /// For each curve in the order given, the proved bound of its distance from the surface's
+    /// iso-curve.
+    pub curves: Vec<SpanBound>,
+}
+
+/// Unit samples a curve's distance to its neighbour is averaged over.
+const LOFT_SAMPLES: usize = 16;
+
+/// The surface through the curves `sides` in one direction, in order (the pin's
+/// `network_surface` with curves one way: `S = P_u`, Gordon's sum without the cross family).
+/// Each curve takes its exact NURBS form on `[0, 1]`, turned if it runs against the one before
+/// (its ends nearer the other way round); the parameters across are the running mean distance
+/// between neighbours (chord length across, The NURBS Book §9.2.1), so the surface is the
+/// curves skinned across `v` with its `v = 0` side the first curve and its `v = 1` side the
+/// last, of degree `min(3, count - 1)`. The iso-curve at each curve's parameter is the curve
+/// itself, in homogeneous coordinates, so each is on the surface exactly; its proved bound is
+/// returned.
+///
+/// # Errors
+///
+/// [`PatchError::Refused`] for fewer than [`MIN_CURVES`] or more than [`MAX_CURVES`] curves, a
+/// curve whose ends meet or an interval not finite, two neighbours whose mean distance is not
+/// above the zone; [`PatchError::Unsupported`] for a curve with no exact form;
+/// [`PatchError::Compatible`] where the forms cannot be made compatible; the certificates'.
+pub fn loft_curves(
+    sides: &[PatchSide],
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<LoftCurvesFaces>, PatchError> {
+    let m = sides.len();
+    if !(MIN_CURVES..=MAX_CURVES).contains(&m) {
+        return Err(PatchError::Refused(PatchRefusal::Curves { us: m, vs: 0 }));
+    }
+    let zone = doc.resolution().zone().mm();
+    let accuracy = target(*doc)?;
+    let mut rails: Vec<NurbsCurve<3>> = Vec::with_capacity(m);
+    for (k, side) in sides.iter().enumerate() {
+        let mut form = form_of(k, side, zone, false)?;
+        if let Some(before) = rails.last() {
+            let [a0, a1] = super::ends(before)?;
+            let [b0, b1] = super::ends(&form)?;
+            if b0.distance(a0) + b1.distance(a1) > b1.distance(a0) + b0.distance(a1) {
+                form = form.reversed();
+            }
+        }
+        rails.push(form);
+    }
+    let strands: Vec<Strand> = rails
+        .into_iter()
+        .enumerate()
+        .map(|(k, rail)| {
+            let work = unit(&homogeneous(&rail)?)?;
+            let _ = k;
+            Ok(Strand {
+                rail,
+                work,
+                own: vec![0.0, 1.0],
+            })
+        })
+        .collect::<Result<_, PatchError>>()?;
+    // The parameters across: the running mean distance between neighbours, over 1.
+    let mut v_at = vec![0.0];
+    for w in strands.windows(2) {
+        let [a, b] = w else {
+            return Err(defect("a pair of curves"));
+        };
+        let mut sum = 0.0;
+        for i in 0..=LOFT_SAMPLES {
+            let s = i as f64 / LOFT_SAMPLES as f64;
+            sum += a.point(s)?.distance(b.point(s)?);
+        }
+        let step = sum / (LOFT_SAMPLES + 1) as f64;
+        if !(step > zone) {
+            return Err(PatchError::Refused(PatchRefusal::Touching {
+                u: v_at.len() - 1,
+                v: v_at.len(),
+            }));
+        }
+        v_at.push(v_at.last().copied().unwrap_or(0.0) + step);
+    }
+    let total = v_at.last().copied().unwrap_or(1.0);
+    for v in &mut v_at {
+        *v /= total;
+    }
+    if let Some(l) = v_at.last_mut() {
+        *l = 1.0;
+    }
+    let works: Vec<NurbsCurve<4>> = strands.iter().map(|s| s.work.clone()).collect();
+    let rows = CompatibleCurves::from_curves(&works).map_err(PatchError::Compatible)?;
+    let q = CROSS_DEGREE.min(m - 1);
+    let skin =
+        interpolate_rows(&rows, &v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
+    let (nu, nv) = (skin.points().nrows(), skin.points().ncols());
+    let surface = from_net(
+        skin.knot_vector(ParamAxis::U).clone(),
+        skin.knot_vector(ParamAxis::V).clone(),
+        nu,
+        nv,
+        skin.points().points(),
+    )?;
+    let mut curves = Vec::with_capacity(m);
+    for (c, &v) in strands.iter().zip(&v_at) {
+        let nodes: Vec<(f64, f64)> = (0..=LOFT_NODES)
+            .map(|i| i as f64 / LOFT_NODES as f64)
+            .map(|x| (x, x))
+            .collect();
+        curves.push(bound(
+            &surface,
+            c,
+            &nodes,
+            |x| [x, v],
+            accuracy,
+            budget,
+            stop,
+        )?);
+    }
+    let domain = surface.domain();
+    let made = face(&held(surface), &Bound::Box(domain), doc)?;
+    Ok(Made {
+        body: made.body,
+        faces: LoftCurvesFaces {
+            face: made.faces,
+            curves,
+        },
+    })
+}
+
+/// Nodes a loft's curve is bounded between.
+const LOFT_NODES: usize = 8;
 
 /// One curve of the network, turned so its crossings rise.
 struct Strand {

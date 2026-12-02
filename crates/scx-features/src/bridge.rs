@@ -24,7 +24,7 @@
 //! | `boundary::boundary_patch`, `check_input`, `boundary_length` | [`boundary_patch`] (whole) |
 //! | `loft_blend::loft_blend` | [`loft_blend`] over [`scx_make::section_blend`] (replaced by scx design: interior sections are interpolated by the skin, not given finite-difference rows) |
 //! | `loft_blend::section_frames` | [`scx_make::section_frames`] (duplicate) |
-//! | `boundary_network::boundary_surface` | [`boundary_surface`]: Coons (two curves each way) and Gordon (more), G0 (partial: a loft through curves in one direction, edge chains of several edges, point sides and G1/G2 against an edge's face are [`BridgeError::Unsupported`], Open) |
+//! | `boundary_network::boundary_surface` | [`boundary_surface`]: Coons (two curves each way) and Gordon (more), G0 (partial: G1/G2 against an edge's face are [`BridgeError::Unsupported`], Open; a loft through curves in one direction is `scx_make::loft_curves`, an edge chain is `scx_make::chain_side`) |
 //! | `boundary_network::boundary_join` | [`boundary_join`] |
 //! | `boundary_network::{SketchChain, Polyline, EdgeChain, EdgeFaces, resample, cuts_on, face_of, input_gap}` | not ported: [`CurveSource`] takes curves as [`scx_make::PatchSide`], points as [`CurveSource::Points`] (a cubic through them) and the patch's own certificate replaces `input_gap` |
 //!
@@ -147,18 +147,6 @@ pub enum BridgeUnsupported {
     GregoryCorner {
         /// The boundaries.
         sides: usize,
-    },
-    /// A boundary surface by curves in one direction only (the pin lofts through them).
-    LoftThroughCurves,
-    /// A side that is a chain of several edges (the pin chains them into one curve).
-    EdgeChain {
-        /// The curve.
-        curve: usize,
-    },
-    /// A side collapsed to a point (the pin's three-sided patch apex).
-    PointSide {
-        /// The curve.
-        curve: usize,
     },
     /// G1 or G2 against the face beside an edge side (the pin's network `CrossFace`).
     EdgeContinuity {
@@ -306,9 +294,8 @@ fn check_input(boundaries: &[Boundary], crown: f64, samples: usize) -> Result<()
 pub struct Bridged {
     /// The surface: boundary 0 at `u = 0`, boundary 1 at `u = 1`, the stations along `v`.
     pub surface: NurbsSurface<3>,
-    /// The one-face sheet on it, or why there is none: a surface that closes on itself (a
-    /// blend between two closed chains is a tube with a seam) has no sheet yet
-    /// (`Unsupported::NurbsFace`, the `MK15b` seam).
+    /// The one-face sheet on it, or why there is none (a surface closed in both parameters,
+    /// `Unsupported::NurbsFace`; a tube closed in one has its seam edge used twice).
     pub made: Result<Made<FaceId>, MakeError>,
     /// A certified bound of the surface's miss of its boundaries' stations
     /// ([`scx_make::Blended::through`]).
@@ -695,14 +682,15 @@ pub enum CurveSource {
         /// The edge.
         edge: EdgeId,
     },
-    /// An edge chain of several edges (the pin chains them; [`BridgeUnsupported::EdgeChain`]).
+    /// An edge chain of one or several edges (chained into one curve: `scx_make::chain_side`).
     Chain {
         /// The body.
         body: Brep,
         /// The edges.
         edges: Vec<EdgeId>,
     },
-    /// A side collapsed to a point ([`BridgeUnsupported::PointSide`]).
+    /// A side collapsed to a point: the apex of a three-sided patch (two curves each way, one a
+    /// point, make a Coons patch).
     Point(Point3),
 }
 
@@ -716,7 +704,7 @@ pub struct BoundaryCurve {
     pub order: EndOrder,
 }
 
-fn side_of(k: usize, c: &BoundaryCurve) -> Result<PatchSide, BridgeError> {
+fn side_of(k: usize, c: &BoundaryCurve, doc: &Document) -> Result<PatchSide, BridgeError> {
     if c.order != EndOrder::G0 {
         return Err(BridgeError::Unsupported(
             BridgeUnsupported::EdgeContinuity { curve: k },
@@ -749,24 +737,43 @@ fn side_of(k: usize, c: &BoundaryCurve) -> Result<PatchSide, BridgeError> {
             };
             Ok(PatchSide::new(curve.clone(), *interval))
         }
-        CurveSource::Chain { edges, body } => match edges.as_slice() {
-            [one] => side_of(
-                k,
-                &BoundaryCurve {
-                    source: CurveSource::Edge {
-                        body: body.clone(),
-                        edge: *one,
-                    },
-                    order: EndOrder::G0,
-                },
-            ),
-            _ => Err(BridgeError::Unsupported(BridgeUnsupported::EdgeChain {
-                curve: k,
-            })),
-        },
-        CurveSource::Point(_) => Err(BridgeError::Unsupported(BridgeUnsupported::PointSide {
-            curve: k,
-        })),
+        CurveSource::Chain { edges, body } => {
+            // The edges chained into one curve: each turned to run on from the one before.
+            let sides: Vec<PatchSide> = edges
+                .iter()
+                .map(|e| {
+                    side_of(
+                        k,
+                        &BoundaryCurve {
+                            source: CurveSource::Edge {
+                                body: body.clone(),
+                                edge: *e,
+                            },
+                            order: EndOrder::G0,
+                        },
+                        doc,
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+            scx_make::chain_side(&sides, doc).map_err(BridgeError::Patch)
+        }
+        CurveSource::Point(p) => {
+            // A side collapsed to a point: a curve of two equal points, the apex of a three-sided
+            // patch (a Coons patch with one side a point).
+            if !point_ok(*p) {
+                return Err(BridgeError::Points { curve: k });
+            }
+            let kv = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0])
+                .map_err(|_| BridgeError::Points { curve: k })?;
+            let at = [p.x, p.y, p.z];
+            let curve = scx_nurbs::NurbsCurve::<3>::new(kv, vec![at, at], None)
+                .map_err(|_| BridgeError::Points { curve: k })?;
+            let interval = Extent1d::new(0.0, 1.0).ok_or(BridgeError::Points { curve: k })?;
+            Ok(PatchSide::new(
+                Curve::Nurbs(std::sync::Arc::new(curve)),
+                interval,
+            ))
+        }
     }
 }
 
@@ -787,9 +794,18 @@ pub fn boundary_surface(
     stop: &Stop,
 ) -> Result<Made<FaceId>, BridgeError> {
     if v.is_empty() && u.len() >= 2 {
-        return Err(BridgeError::Unsupported(
-            BridgeUnsupported::LoftThroughCurves,
-        ));
+        // Curves in one direction: the skin through them (the pin's `network_surface` with no
+        // cross curves, `S = P_u`).
+        let sides: Vec<PatchSide> = u
+            .iter()
+            .enumerate()
+            .map(|(k, c)| side_of(k, c, doc))
+            .collect::<Result<_, _>>()?;
+        let m = scx_make::loft_curves(&sides, doc, budget, stop).map_err(BridgeError::Patch)?;
+        return Ok(Made {
+            body: m.body,
+            faces: m.faces.face,
+        });
     }
     if u.len() < 2 || v.len() < 2 {
         return Err(BridgeError::Curves {
@@ -800,12 +816,12 @@ pub fn boundary_surface(
     let us: Vec<PatchSide> = u
         .iter()
         .enumerate()
-        .map(|(k, c)| side_of(k, c))
+        .map(|(k, c)| side_of(k, c, doc))
         .collect::<Result<_, _>>()?;
     let vs: Vec<PatchSide> = v
         .iter()
         .enumerate()
-        .map(|(k, c)| side_of(u.len() + k, c))
+        .map(|(k, c)| side_of(u.len() + k, c, doc))
         .collect::<Result<_, _>>()?;
     if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
         let sides = [u0.clone(), v1.clone(), u1.clone(), v0.clone()];
