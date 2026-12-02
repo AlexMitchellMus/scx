@@ -589,6 +589,34 @@ pub(crate) fn measure_chain(
 /// edge (the pin's `SIDE_EDGE_CHAIN_STEPS`).
 const SEAM_STEPS: usize = 64;
 
+/// The most knot spans the curves of a run on across seams may hold together
+/// ([`run_on_spans`]): the blend's net certifies one span per spine knot span at about
+/// 45M instructions each (measured on the tee's closed saddle, 12-02), so 512 bounds the
+/// run on's net near half the pin's whole tee (48G). A finer run (a Boolean's marched
+/// intersection, 5758 spans a piece on the tee) is not run on: its End stays refused.
+pub(crate) const RUN_ON_SPANS: usize = 512;
+
+/// The knot spans of `edges`' curves over their intervals: one for an analytic curve, one
+/// per distinct knot inside the interval plus one for a NURBS curve. Topology and knot
+/// reads only.
+pub(crate) fn run_on_spans(body: &Brep, edges: &[EdgeId]) -> Result<usize, TraceError> {
+    let mut n = 0;
+    for &e in edges {
+        let (curve, [a, b]) = curve_of(body, e)?;
+        n += 1;
+        if let Curve::Nurbs(c) = curve {
+            let mut last = a;
+            for &k in c.knots() {
+                if k > last && k < b {
+                    n += 1;
+                    last = k;
+                }
+            }
+        }
+    }
+    Ok(n)
+}
+
 /// The edge that continues edge `e` across its end `v` where only a seam splits its curve
 /// (pin #2864, `side_edgeuse_across_seam_vertex`): `v` holds exactly three edges, `e`, an
 /// open edge `n` between `e`'s own two faces that [`runs_on`] from `e` at `v`, and a seam of

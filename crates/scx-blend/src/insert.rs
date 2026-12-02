@@ -791,8 +791,10 @@ fn blend_asks(
 /// ask's size and section; `None` where no edge runs on. A chamfer's distances name their
 /// face, which the continuation shares, so none is swapped. A law's ask is not run on: its
 /// law gives no size past its own edge, and its End there stays refused as an End at a smooth
-/// vertex (the pin refuses it too, `blend_corner::end::RUNS_ON_ACROSS_SEAM`). Topology and one tangent test per
-/// end of each asked edge.
+/// vertex (the pin refuses it too, `blend_corner::end::RUNS_ON_ACROSS_SEAM`). Nor is a run
+/// whose curves hold more than [`crate::chain::RUN_ON_SPANS`] knot spans: its blend would
+/// cost far past the pin's. Topology, knot reads and one tangent test per end of each asked
+/// edge.
 fn runs_on_across_seams(
     body: &Brep,
     asks: &[BlendAsk],
@@ -805,6 +807,17 @@ fn runs_on_across_seams(
         }
         let more = crate::chain::across_seam_vertices(body, &a.edges, &mut taken)
             .map_err(|cause| InsertError::Plan(PlanError::Trace { ask: i, cause }))?;
+        // a run too fine to blend at about the pin's cost is not run on (`RUN_ON_SPANS`)
+        let more = match more {
+            Some(edges)
+                if crate::chain::run_on_spans(body, &edges)
+                    .map_err(|cause| InsertError::Plan(PlanError::Trace { ask: i, cause }))?
+                    > crate::chain::RUN_ON_SPANS =>
+            {
+                None
+            }
+            more => more,
+        };
         if let Some(edges) = more {
             let all = out.get_or_insert_with(|| asks.to_vec());
             if let Some(slot) = all.get_mut(i) {
