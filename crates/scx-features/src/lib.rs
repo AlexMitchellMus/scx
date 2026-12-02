@@ -7,7 +7,8 @@
 //! (`FE6a`) subtract a revolved or extruded tool in one Boolean; [`extrude_to_next`] (`FE6a`) extrudes
 //! a profile up to the first solid in its way; [`pattern`] (`FE6b`) lays out copies of a cut
 //! or boss and makes them in one n-ary Boolean; [`gear`] (`FE6c`) extrudes a wheel's outline;
-//! [`fair::fair_faces`] (PT31) fairs NURBS faces under their edges.
+//! [`fair::fair_faces`] (PT31) fairs NURBS faces under their edges; [`fill::patch_edges`]
+//! (PT32) patches the hole bounded by the edges picked.
 //!
 //! - [`Featured`] is what a feature returns: the body as [`scx_check::Proved`], what changed,
 //!   and the report. A feature builds one only through [`exit`], which runs
@@ -29,11 +30,13 @@
 
 pub mod bridge;
 mod cut;
+pub mod emboss;
 mod error;
 mod exit;
 mod extrude_cut;
 mod extrude_to_next;
 pub mod fair;
+pub mod fill;
 mod helix;
 mod hole;
 mod lip;
@@ -41,8 +44,10 @@ mod params;
 mod pattern;
 mod pocket;
 mod point_path;
+mod project;
 mod shaft_spline;
 mod side;
+mod space_path;
 mod spline_record;
 mod to_next;
 mod toothed;
@@ -52,7 +57,10 @@ pub use error::{Cause, Caused, FeatureError, Stage, StepName};
 pub use exit::{Featured, exit, exit_since};
 pub use extrude_cut::{Extent, ExtrudeCut, extrude_cut};
 pub use extrude_to_next::{UpTo, UpToCause, extrude_to_next};
-pub use helix::{ApexLoft, Helix, HelixCause, MAX_PITCH, MAX_TURNS, loft_to_point, sweep_helix};
+pub use helix::{
+    ApexLoft, Helix, HelixCause, MAX_PITCH, MAX_TURNS, MESH_CORNERS, MESH_STATIONS, loft_to_point,
+    loft_to_point_with_rails, sweep_helix, sweep_helix_mesh,
+};
 pub use hole::{Depth, Hole, Shape, hole};
 pub use lip::{Lip, LipCause, Rim, RimBand, raise_band, rim_band};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
@@ -61,13 +69,15 @@ pub use pattern::{
 };
 pub use pocket::{Pocket, pocket};
 pub use point_path::{
-    PathCause, PathPiece, PointPath, SectionCause, along_path, curve_path, edge_path,
-    face_section_along,
+    PathCause, PathPiece, PointPath, SectionCause, along_path, along_segs, curve_path, curve_segs,
+    edge_path, edge_segs, face_section_along,
 };
+pub use project::{ProjectCause, Projection, project_onto_face};
 pub use shaft_spline::{
     Fit, Place, Seat, SplineBody, SplineCause, Unbuilt, shaft_spline, spline_body,
 };
 pub use side::{DEPTH, Side, TOUCH, Work, side};
+pub use space_path::{MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, PathSeg, SpaceBezier, catmull_rom};
 pub use spline_record::{PIN_DEDENDUM, Spline, pin_record};
 pub use to_next::{Reach, Start, ToNext, ToNextCause, to_next};
 pub use toothed::{Fill, Gear, Measure, Teeth, ToothedBody, ToothedCause, gear};

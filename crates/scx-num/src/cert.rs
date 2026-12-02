@@ -264,11 +264,25 @@ pub enum Owed {
     /// proved bound. Owed: the clearance as an interval-certified distance between the arc
     /// and each side, so the depth margin is a proved gap.
     ChannelFill,
+    /// A loft to a point (a hull of a loop and an apex) whose walls meet at the apex or along a
+    /// shared generator, where the crossing check cannot decide the face pairs (row `PT41`, the pin's
+    /// `Brep::loft_to_point`, a rounded square's pyramid): the walls are exact planes and cones
+    /// built from the loop, and the mass is the closed form, but `faces_cross` leaves the pairs
+    /// undecided. Owed: a decision of the walls' contact at the apex and along the tangent
+    /// generators (that they meet there and nowhere else).
+    ApexCrossing,
+    /// The health verdict of a NURBS surface (row `PT35`, the pin's
+    /// `surface::surface::assert_valid`, `scx_surface::nurbs_health`): a point, a curve, an
+    /// internal pole, a degenerate control row and a control net that doubles back, each
+    /// decided by the pin's tolerance and turn-angle tests on the net and on samples. Owed: a
+    /// proof that a flagged surface is degenerate or crosses itself, and that a passing one
+    /// does not (an embedding certificate of the patch).
+    SurfaceHealth,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -285,6 +299,8 @@ impl Owed {
         Self::VertexGapCap,
         Self::ProjectTrim,
         Self::ChannelFill,
+        Self::ApexCrossing,
+        Self::SurfaceHealth,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -307,6 +323,8 @@ impl Owed {
             Self::VertexGapCap => "VertexGapCap",
             Self::ProjectTrim => "ProjectTrim",
             Self::ChannelFill => "ChannelFill",
+            Self::ApexCrossing => "ApexCrossing",
+            Self::SurfaceHealth => "SurfaceHealth",
         }
     }
 
@@ -335,6 +353,8 @@ impl Owed {
             Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
             Self::ProjectTrim => "topology::face::create_curves_by_trimming",
             Self::ChannelFill => "prism::fill::arc_clearance",
+            Self::ApexCrossing => "topology::loft_to_point (Brep::loft_to_point)",
+            Self::SurfaceHealth => "surface::surface::assert_valid",
         }
     }
 }
@@ -426,7 +446,8 @@ mod tests {
                     "nurbs::",
                     "offset::",
                     "topology::",
-                    "prism::"
+                    "surface::",
+                    "prism::",
                 ]
                 .iter()
                 .any(|m| o.pin_method().starts_with(m))

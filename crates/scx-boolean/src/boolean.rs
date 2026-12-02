@@ -20,6 +20,7 @@ use crate::given::{Given, Incidences};
 use crate::imprint::{Imprint, imprint};
 use crate::pairs::face_pairs;
 use crate::points::{Point, merge};
+use crate::witness::refute_empty;
 
 /// Which Boolean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,7 +76,11 @@ pub fn boolean(
     if core::ptr::eq(a, b) {
         return same_body(a, op, cx);
     }
-    combine(a, b, &Rule::of(op), cx)
+    let done = combine(a, b, &Rule::of(op), cx)?;
+    if done.body.faces().next().is_none() {
+        refute_empty(a, b, op, &mut cx.budget(), cx.stop)?;
+    }
+    Ok(done)
 }
 
 /// `body` as a manifold result, for a caller that cannot take an edge contact (`BO31c`): an

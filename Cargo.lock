@@ -394,6 +394,8 @@ dependencies = [
 name = "scx-features"
 version = "0.1.0"
 dependencies = [
+ "scx-blend",
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
@@ -401,11 +403,14 @@ dependencies = [
  "scx-local",
  "scx-make",
  "scx-mass",
+ "scx-mesh",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
+ "scx-offset",
  "scx-planar",
  "scx-record",
+ "scx-repair",
  "scx-stitch",
  "scx-surface",
  "scx-teeth",
