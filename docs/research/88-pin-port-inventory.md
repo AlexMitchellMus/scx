@@ -5802,3 +5802,32 @@ Reading the ranking: PT700 is the one the corpus asks for: 7 of the 11 `step_rep
 
 - The pin moved after the ledger was built, so line-level reading is unreliable for a share of rows; the ledger pin reconciliation (another builder) is the fix.
 - `replaced` rows in ops hide one real change in behaviour: errors. The pin's ops errors are variants the app words; scx's are typed causes per crate. No row checks that every pin error has a scx cause.
+
+## PI-curve and PI-nurbs as built (12-02)
+
+Task: the 1,209 `unmapped` curve rows (45.5k LOC) and the 583 nurbs rows (17.5k LOC), rules `PI-curve` and `PI-nurbs`. Line numbers were read at pin 4b559ca428. Rows already mapped, and any naming a missing target, were not touched.
+
+**Totals for the whole areas (fns / LOC).**
+
+| state | curve | nurbs |
+|---|---|---|
+| ported | 72 / 2,663 | 154 / 6,416 |
+| replaced | 1,269 / 27,205 | 457 / 7,563 |
+| partial | 58 / 4,766 | 5 / 1,166 |
+| not ported (PT) | 180 / 13,361 | 109 / 4,695 |
+| not needed | 9 / 88 | 13 / 179 |
+| duplicate | 33 / 459 | 15 / 204 |
+| unmapped | 0 | 0 |
+
+**Method.** All 230 rows of 70 LOC or more are MEASURED: pin doc line read, and for the scx side the target's module doc and signature, or a grep of scx that found nothing (degree reduction, sum or difference of curves, composite or offset curves, NURBS circle forms, curve/curve intersection). The smaller rows inherit their file's cluster and are JUDGED. scx's own tables (`scx-nurbs` fit, trim, extend; `scx-curve` edit, proximity) gave most pairings, including the "not ported here" lists.
+
+**Precision.** A random sample of 24 rows of 12 to 69 LOC: 17 sound, 7 loose (helper or plumbing rows pointed at a module instead of a function, e.g. `plan::uv::domain` at `scx_tess`), none wrong. Plan on 85% for replaced rows of this kind.
+
+**New PT rows,** ranked by LOC (corpus case counts not measured):
+1. PT410 (7,225 LOC, 56 fns, plus 40 partial fns of 3,556 LOC): general curve/curve intersection, extrema and property extrema.
+2. PT902 (2,771 LOC, 67 fns): NURBS curve algebra and recognition.
+3. PT900 (2,282 LOC, 60 fns): NURBS form of conics.
+4. PT411 (1,788 LOC, 36 fns): offsets of curves and chains.
+5. PT412 (1,564 LOC, 13 fns); PT901 (606 LOC, 7 fns).
+
+**Open.** The curve/curve intersector is the large item, but the pin's callers (Boolean edge/edge, rotational sweep, offset crossing loops) are replaced by stages in scx; a count of corpus cases that reach it decides whether PT410 is staffed. `pin-ledger --check` against 4b559ca428 reports only the older blend row and the rows pi-2 is reconciling.
