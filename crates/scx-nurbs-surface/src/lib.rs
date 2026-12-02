@@ -20,6 +20,8 @@
 //! - [`NurbsSurface::iso`], [`NurbsSurface::restrict`]: the exact iso-curve and the exact piece
 //!   over a box of parameters;
 //! - [`CompatibleSurfaces`]: surfaces sharing one knot vector and degree along an axis;
+//! - [`fair`]: curves and control nets faired to a lower thin-plate energy, the boundary
+//!   held (PT31);
 //! - [`fit`]: tensor interpolation and least squares at given parameters (CN3);
 //! - [`skin`]: the surface through compatible section curves, open or closed, with a
 //!   certified bound of how far it misses them (CN4);
@@ -31,12 +33,18 @@
 //!   ([`NurbsSurface::net_ties`]) and across a seam ([`net_edit::seam_twins`]), points moved
 //!   to places and soft moves with a falloff;
 //! - [`NurbsSurface::bernstein_over`]: the Bernstein form of one polynomial piece, for the
-//!   certificates.
+//!   certificates;
+//! - [`NurbsSurface::collapse`], [`NurbsSurface::collapsed`]: the directions an iso-line is
+//!   one point along (poles), certified on the control points, and
+//!   [`NurbsSurface::pole_normal`], the normal approached at one (PT64);
+//! - [`NurbsSurface::certify_no_fold`]: a continued surface proved not to fold past its
+//!   natural domain (PT66).
 //!
 //! The by-value edits (insertion, elevation, splitting, reversal, swapping, transformation)
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
 
 mod bernstein;
+mod collapse;
 mod compatible;
 #[cfg(test)]
 mod construct_tests;
@@ -45,9 +53,13 @@ mod enclose;
 mod error;
 mod eval;
 mod eval_over;
+pub mod fair;
+#[cfg(test)]
+mod fair_tests;
 pub mod fit;
 #[cfg(test)]
 mod fit_tests;
+mod fold;
 pub mod iges;
 mod iso;
 mod jets;
@@ -60,9 +72,13 @@ mod skin_tests;
 mod surface;
 
 pub use bernstein::BernsteinForm;
+pub use collapse::{Collapse, PoleNormal};
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};
-pub use error::{EnclosureCause, NetCause, NurbsSurfaceError, RestrictCause, WeightCause};
+pub use error::{
+    CollapseCause, EnclosureCause, NetCause, NurbsSurfaceError, RestrictCause, WeightCause,
+};
+pub use fold::{FoldCertificate, NotProvedReason};
 pub use jets::Jets;
 pub use net::Net;
 pub use surface::{Boundary, NurbsSurface, ParamAxis};
@@ -88,6 +104,9 @@ const _: () = {
     ok::<Expansion<'static, 3, 2>>();
     ok::<CompatibleSurfaces<3>>();
     ok::<RestrictCause>();
+    ok::<fair::FairOptions>();
+    ok::<fair::FairReport>();
+    ok::<fair::FairError>();
     ok::<BernsteinForm<3>>();
     ok::<fit::SurfaceFitError>();
     ok::<fit::Edge<3>>();

@@ -1,0 +1,915 @@
+// Written for solidcorex. Apache-2.0.
+//! Whether one curve stays within a distance of another over an interval of each, proved:
+//! the two curves are enclosed as defined, rounding included, and never sampled (research
+//! 88 PT43). It is ported from the pin's `curve/proximity.rs`.
+//!
+//! | here | what it answers |
+//! |---|---|
+//! | [`Curve::proved_near`] | every point of this curve within a radius of the other |
+//! | [`Curve::proved_together`] | both ways |
+//! | [`Curve::proved_overlap`] | where two curves run together, and whether the run is proved both ways |
+//! | [`Curve::proved_disjoint`] | the two curves share no point (their boxes separate) |
+//! | [`Curve::tangent_cone`] | a cone that holds every tangent over a piece |
+//! | [`Curve::crossing_reach`], [`Curve::stray_from_line`] | how far a crossing can move, and how far an edge strays from its tangent there |
+//!
+//! **A tube.** Every point of a piece of a curve lies within `rho` of the segment between
+//! its chord's ends. A piece is cut where its kind has a break (a NURBS curve's knots, a
+//! circle or an ellipse every quarter turn). Within a break, the piece lies in the convex
+//! hull of its Bezier control points, each enclosed in [`Ivl`]. Those points are:
+//!
+//! - **NURBS curve:** the blossoms of crate `hull`.
+//! - **Line:** its two ends.
+//! - **Circle or ellipse:** the exact rational quadratic over `[x, y]`. Its middle point is
+//!   `centre + (C(m) - centre) / cos h`, where `m` is the middle parameter and `h` half the
+//!   sweep.
+//! - **Hyperbola:** the same with `cosh h`.
+//! - **Parabola:** the middle point is `2 C(m) - (C(x) + C(y)) / 2`.
+//!
+//! The distance to a segment is convex, so `rho` is the largest distance of any of those
+//! points from the chord, plus their rounding. The converse also holds: the piece is a
+//! continuous path between the chord's ends, so its projection covers the chord. Every
+//! point of the chord therefore lies within `rho` of the piece.
+//!
+//! **The bound.** A piece of `A` lies within
+//! `rho_A + max(d(a_0, S_B), d(a_1, S_B)) + rho_B` of `B`, where `S_B` is the chord of a
+//! piece of `B`. Any piece of `B` inside its interval gives a true bound. The feet of the
+//! piece's ends on `B` only choose which piece to try.
+//!
+//! **The search.** `A`'s interval is cut at its breaks. A piece whose bound exceeds the
+//! radius is halved, at most [`DEPTH`] times and [`MAX_PIECES`] pieces in all. Past those
+//! limits nothing is proved.
+//!
+//! **A seam, a run and a loop** are as in the pin's module docs. Where the other curve is
+//! closed within the radius, the piece of it between two feet may run either way round its
+//! seam, and the least of those bounds is kept. A run is bounded by those ends of the
+//! curves that lie within the radius of the other curve. When the run's two ends are one
+//! point, the middle of the run tells whether it is a loop.
+//!
+//! Deviations from the pin:
+//!
+//! - **Conic hulls.** A conic takes its own exact rational quadratic, where the pin used its
+//!   rational B-spline twin. scx keeps no twin; the hull is the same kind of hull, and
+//!   tighter.
+//! - **Every kind.** All of [`Curve`]'s kinds have a hull, so there is no
+//!   `can_be_proved`.
+//! - **Multiple knots.** A NURBS curve's full-multiplicity interior knot cannot occur here:
+//!   `NurbsCurve::new` refuses a discontinuous curve. The pin's `spline_piece_connected`
+//!   check is therefore not needed.
+//! - **Point drops.** A drop is [`Curve::invert_within`] under the caller's [`Budget`] and
+//!   [`Stop`], where the pin used the kernel's point drop and its cancellation.
+//! - **Boxes.** [`Curve::proved_disjoint`]'s boxes are [`Curve::enclose_over`], where the
+//!   pin used `native_piece_box`.
+
+use std::f64::consts::{FRAC_PI_2, PI};
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::certified::{above, gamma};
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::interval::{Ivl, round_up};
+use scx_num::trig::Trig;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+
+use crate::error::{Degenerate, Part};
+use crate::hull::controls;
+use crate::{Curve, CurveError};
+
+/// How many times a piece is halved at most.
+pub const DEPTH: usize = 32;
+
+/// How many windows, each four times the last, [`Curve::crossing_reach`] tries.
+pub const CROSSING_WINDOWS: usize = 8;
+
+/// The most pieces tried for one bound.
+pub const MAX_PIECES: usize = 4096;
+
+/// A piece enclosed by a segment: the piece lies within `rho` of the segment from `a` to
+/// `b`, and the segment lies within `rho` of the piece (module docs).
+#[derive(Clone, Copy, Debug)]
+struct Tube {
+    a: Point3,
+    b: Point3,
+    rho: f64,
+}
+
+/// Where two curves run together ([`Curve::proved_overlap`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Overlap {
+    /// No run. Either fewer than two ends of the curves lie within the radius of the other,
+    /// or those that do lie within the radius of each other and the curves only touch there.
+    Apart,
+    /// The curves run together over the run, proved: every point of each part lies within
+    /// the radius of the other part.
+    Proved(Run),
+    /// The run's ends were found within the radius, but the run is not proved. The curves may
+    /// part between its ends, or be closer than the pieces tried could show.
+    Unproved(Run),
+}
+
+/// The run of two curves ([`Overlap`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Run {
+    /// The run's part of this curve's interval, then of the other's.
+    pub intervals: [Extent1d; 2],
+    /// The same as fractions of the intervals given, this curve's then the other's, each
+    /// `[low, high]` (0 at the start, 1 at the end).
+    pub fractions: [[f64; 2]; 2],
+    /// Whether the other curve runs along the run in this curve's sense.
+    pub same_sense: bool,
+}
+
+/// A cone that holds every tangent direction of a curve piece, and the piece's two ends
+/// ([`Curve::tangent_cone`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TangentCone {
+    /// The cone's unit axis: the direction of the piece's chord.
+    pub axis: Vec3,
+    /// Its half angle in radians, rounding included.
+    pub half_angle: f64,
+    /// The piece's ends, each within `rounding` of the exact one.
+    pub ends: [Point3; 2],
+    /// The bound on the ends' rounding, a length.
+    pub rounding: f64,
+}
+
+/// An upper bound of the distance from `p` to the segment from `a` to `b`.
+fn segment_distance(p: Point3, a: Point3, b: Point3) -> f64 {
+    let along = b - a;
+    let w = p - a;
+    let len2 = along.dot(along);
+    let t = if len2 > 0.0 {
+        (w.dot(along) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    ((w - along * t).length() + gamma(4) * (w.length() + along.length())) * (1.0 + gamma(2))
+}
+
+/// The angle between `a` and `b`: `atan2` of the cross product's length and the dot product.
+fn angle(a: Vec3, b: Vec3) -> f64 {
+    fmath::atan2(a.cross(b).length(), a.dot(b))
+}
+
+/// A box's middle, and an upper bound of the distance from the middle to the box's edge
+/// along any one coordinate.
+fn mid_and_rounding(b: Point3<Ivl>) -> Option<(Point3, f64)> {
+    let mut e = 0.0_f64;
+    let mut m = [0.0; 3];
+    for (out, c) in m.iter_mut().zip([b.x, b.y, b.z]) {
+        if !c.is_finite() {
+            return None;
+        }
+        let mid = c.mid();
+        *out = mid;
+        e = e.max(round_up(c.hi - mid)).max(round_up(mid - c.lo));
+    }
+    Some((Point3::new(m[0], m[1], m[2]), e))
+}
+
+/// The points between which `curve` over `[a, b]` is cut so that each piece has one hull
+/// (module docs). Returns `None` when the interval is not finite or not ordered, or when
+/// it would need more than [`MAX_PIECES`] cuts.
+pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
+    if !(a.is_finite() && b.is_finite() && a <= b) {
+        return None;
+    }
+    let mut cuts = vec![a];
+    match curve {
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            let first = (a / FRAC_PI_2).floor() + 1.0;
+            let last = (b / FRAC_PI_2).ceil() - 1.0;
+            if last - first > MAX_PIECES as f64 {
+                return None;
+            }
+            let mut k = first;
+            while k <= last {
+                let t = k * FRAC_PI_2;
+                if a < t && t < b {
+                    cuts.push(t);
+                }
+                k += 1.0;
+            }
+        }
+        Curve::Nurbs(n) => {
+            for &u in n.knots() {
+                if a < u && u < b && cuts.last() != Some(&u) {
+                    cuts.push(u);
+                }
+            }
+        }
+        _ => {}
+    }
+    if b > a {
+        cuts.push(b);
+    }
+    Some(cuts)
+}
+
+/// The enclosed control points of `curve`'s piece over `[x, y]`, a piece inside one break
+/// (module docs). Each point is a box. Returns `None` when a box is not finite, a weight is
+/// not positive, or the NURBS piece lies outside the knots.
+fn piece_boxes(curve: &Curve, x: f64, y: f64) -> Option<Vec<Point3<Ivl>>> {
+    let (xi, yi) = (Ivl::from(x), Ivl::from(y));
+    if x == y {
+        return Some(vec![curve.point_over(xi)]);
+    }
+    let half = Ivl::from(0.5);
+    let m = (xi + yi) * half;
+    let h = (yi - xi) * half;
+    let over = |centre: Point3, w: Ivl| -> Option<Point3<Ivl>> {
+        if !above(w.lo, 0.0) {
+            return None;
+        }
+        let pm = curve.point_over(m);
+        let o = centre;
+        let f = |p: Ivl, c: f64| Ivl::from(c) + (p - Ivl::from(c)) / w;
+        Some(Point3::new(f(pm.x, o.x), f(pm.y, o.y), f(pm.z, o.z)))
+    };
+    let middle = match curve {
+        Curve::Line(_) => None,
+        Curve::Circle(c) => Some(over(c.frame().origin(), h.sin_cos().1)?),
+        Curve::Ellipse(c) => Some(over(c.frame().origin(), h.sin_cos().1)?),
+        Curve::Hyperbola(c) => Some(over(c.frame().origin(), h.sinh_cosh().1)?),
+        Curve::Parabola(_) => {
+            let (pa, pb, pm) = (
+                curve.point_over(xi),
+                curve.point_over(yi),
+                curve.point_over(m),
+            );
+            let two = Ivl::from(2.0);
+            let f = |m: Ivl, a: Ivl, b: Ivl| two * m - (a + b) * half;
+            Some(Point3::new(
+                f(pm.x, pa.x, pb.x),
+                f(pm.y, pa.y, pb.y),
+                f(pm.z, pa.z, pb.z),
+            ))
+        }
+        Curve::Nurbs(n) => {
+            let s = n.knot_vector().span(x, Approach::Above).ok()?;
+            let pts = controls(n, s, x, y, None)?;
+            let mut out = Vec::with_capacity(pts.len());
+            for c in pts {
+                if !above(c.w.lo, 0.0) {
+                    return None;
+                }
+                let [px, py, pz] = c.p;
+                out.push(Point3::new(px / c.w, py / c.w, pz / c.w));
+            }
+            return Some(out);
+        }
+    };
+    let mut out = vec![curve.point_over(xi)];
+    out.extend(middle);
+    out.push(curve.point_over(yi));
+    Some(out)
+}
+
+/// The middles of [`piece_boxes`], and the rounding: an upper bound of each middle's
+/// distance from its box's edge along any one coordinate.
+pub(crate) fn piece_points(curve: &Curve, x: f64, y: f64) -> Option<(Vec<Point3>, f64)> {
+    let mut e = 0.0_f64;
+    let mut out = Vec::new();
+    for b in piece_boxes(curve, x, y)? {
+        let (p, r) = mid_and_rounding(b)?;
+        out.push(p);
+        e = e.max(r);
+    }
+    Some((out, e))
+}
+
+/// The hull points of `curve` over `[a, b]`, collected break by break, with their rounding.
+pub(crate) fn hull_points(curve: &Curve, a: f64, b: f64) -> Option<(Vec<Point3>, f64)> {
+    let cuts = hull_breaks(curve, a, b)?;
+    let mut points = Vec::new();
+    let mut rounding = 0.0_f64;
+    if cuts.len() == 1 {
+        return piece_points(curve, a, a);
+    }
+    for (&x, &y) in cuts.iter().zip(cuts.iter().skip(1)) {
+        let (pts, e) = piece_points(curve, x, y)?;
+        points.extend(pts);
+        rounding = rounding.max(e);
+    }
+    Some((points, rounding))
+}
+
+/// The tube of `curve`'s piece over `[a, b]`.
+fn tube(curve: &Curve, a: f64, b: f64) -> Option<Tube> {
+    let (points, rounding) = hull_points(curve, a, b)?;
+    let (&first, &last) = (points.first()?, points.last()?);
+    let reach = points
+        .iter()
+        .fold(0.0_f64, |m, &p| m.max(segment_distance(p, first, last)));
+    let rho = reach + 2.0 * 3.0_f64.sqrt() * rounding;
+    rho.is_finite().then_some(Tube {
+        a: first,
+        b: last,
+        rho,
+    })
+}
+
+/// The foot of `p` on `curve` over `interval`: its parameter, clamped to the interval, and
+/// its distance. This only chooses where to look and is never part of a proof. Returns
+/// `None` where the drop finds no foot.
+fn foot_on(
+    curve: &Curve,
+    interval: &Extent1d,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, CurveError> {
+    match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(inv) => {
+            let f = inv.foot();
+            if !f.at.is_finite() {
+                return Ok(None);
+            }
+            let t = interval.clamp_value(f.at);
+            Ok(Some((t, curve.point(t).distance(p))))
+        }
+        Err(e @ (CurveError::Exhausted(_) | CurveError::Stopped)) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The curve's own parameter bounds: a bounded domain's, else infinite.
+fn natural(curve: &Curve) -> (f64, f64) {
+    match curve.domain() {
+        ParamDomain::Bounded(e) => (e.min(), e.max()),
+        _ => (f64::NEG_INFINITY, f64::INFINITY),
+    }
+}
+
+/// The length of the first derivative at `t`, when it is finite and above zero.
+fn speed(curve: &Curve, t: f64) -> Option<f64> {
+    let v = curve.jet::<1>(t, Approach::Above).d[0].length();
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
+impl Curve {
+    /// Whether every point of this curve over `interval` is proved to lie within `radius` of
+    /// `other` over `other_interval`, or within one of the balls `ends`. Each ball is a
+    /// centre and a radius, such as the vertices `other` runs between with their
+    /// tolerances. `false` proves nothing: the curves may be farther apart, or closer than
+    /// the pieces tried could show (module docs).
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] from a point drop on a NURBS
+    /// curve. Any other failed drop proves nothing.
+    pub fn proved_near(
+        &self,
+        interval: &Extent1d,
+        other: &Self,
+        other_interval: &Extent1d,
+        radius: f64,
+        ends: &[(Point3, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        let (a, b) = (interval.min(), interval.max());
+        let (lo, hi) = (other_interval.min(), other_interval.max());
+        if !([a, b, lo, hi, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
+            return Ok(false);
+        }
+        let Some(mut cuts) = hull_breaks(self, a, b) else {
+            return Ok(false);
+        };
+        if cuts.len() == 1 {
+            cuts.push(b);
+        }
+        // the other curve closed within the radius: this one is cut where its seam drops
+        let closed = other.point(lo).distance(other.point(hi)) <= radius;
+        if closed
+            && let Some((t, _)) = foot_on(self, interval, other.point(lo), budget, stop)?
+            && a < t
+            && t < b
+            && !cuts.contains(&t)
+        {
+            cuts.push(t);
+            cuts.sort_by(f64::total_cmp);
+        }
+        let mut stack: Vec<(f64, f64, usize)> = cuts
+            .iter()
+            .zip(cuts.iter().skip(1))
+            .map(|(&x, &y)| (x, y, DEPTH))
+            .collect();
+        let mut tried = 0_usize;
+        while let Some((x, y, depth)) = stack.pop() {
+            stop.check()?;
+            tried += 1;
+            if tried > MAX_PIECES {
+                return Ok(false);
+            }
+            let Some(piece) = tube(self, x, y) else {
+                return Ok(false);
+            };
+            // in a ball: the tube's segment is no farther from the centre than its ends
+            let in_ball = |&(centre, reach): &(Point3, f64)| {
+                let far = (piece.a - centre).length().max((piece.b - centre).length());
+                let far = far * (1.0 + gamma(4)) + gamma(4) * centre.to_vec().length();
+                (piece.rho + far) * (1.0 + gamma(1)) <= reach
+            };
+            if ends.iter().any(in_ball) {
+                continue;
+            }
+            let (Some((s, _)), Some((t, _))) = (
+                foot_on(other, other_interval, piece.a, budget, stop)?,
+                foot_on(other, other_interval, piece.b, budget, stop)?,
+            ) else {
+                return Ok(false);
+            };
+            let against = |u: f64, v: f64| {
+                tube(other, u, v).map(|facing| {
+                    let reach = segment_distance(piece.a, facing.a, facing.b)
+                        .max(segment_distance(piece.b, facing.a, facing.b));
+                    (piece.rho + reach + facing.rho) * (1.0 + gamma(3))
+                })
+            };
+            let (low, high) = (s.min(t), s.max(t));
+            let Some(mut bound) = against(low, high) else {
+                return Ok(false);
+            };
+            if closed && bound > radius {
+                // the other curve's piece round its seam
+                for (u, v) in [(lo, low), (high, hi)] {
+                    if let Some(round) = against(u, v) {
+                        bound = bound.min(round);
+                    }
+                }
+            }
+            if bound <= radius {
+                continue;
+            }
+            let mid = 0.5 * (x + y);
+            if depth == 0 || !(x < mid && mid < y) {
+                return Ok(false);
+            }
+            stack.push((mid, y, depth - 1));
+            stack.push((x, mid, depth - 1));
+        }
+        Ok(true)
+    }
+
+    /// Whether the two curves are proved to stay within `radius` of each other over their
+    /// intervals: [`Curve::proved_near`] both ways.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::proved_near`].
+    pub fn proved_together(
+        &self,
+        interval: &Extent1d,
+        other: &Self,
+        other_interval: &Extent1d,
+        radius: f64,
+        ends: &[(Point3, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        Ok(
+            self.proved_near(interval, other, other_interval, radius, ends, budget, stop)?
+                && other.proved_near(other_interval, self, interval, radius, ends, budget, stop)?,
+        )
+    }
+
+    /// Where this curve over `interval` and `other` over `other_interval` run together
+    /// within `radius` (module docs, "A seam, a run and a loop"). Each curve's two ends are
+    /// dropped on the other, and those within `radius` bound the run. The run is then tried
+    /// with [`Curve::proved_together`]. An infinite end of an interval has no point, so it
+    /// bounds no run.
+    ///
+    /// # Errors
+    ///
+    /// [`Degenerate::Radius`] for a radius not above zero, and [`CurveError::NotFinite`]
+    /// for one not finite. Also those of [`Curve::proved_near`].
+    pub fn proved_overlap(
+        &self,
+        interval: &Extent1d,
+        other: &Self,
+        other_interval: &Extent1d,
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Overlap, CurveError> {
+        if !radius.is_finite() {
+            return Err(CurveError::NotFinite(Part::Radius));
+        }
+        if radius <= 0.0 {
+            return Err(CurveError::Degenerate(Degenerate::Radius { radius }));
+        }
+        // each end within the radius of the other curve: (this curve's parameter, the
+        // other's, the point)
+        let mut ends: Vec<(f64, f64, Point3)> = Vec::new();
+        for t in [interval.min(), interval.max()] {
+            let p = self.point(t);
+            if t.is_finite()
+                && let Some((s, d)) = foot_on(other, other_interval, p, budget, stop)?
+                && d <= radius
+            {
+                ends.push((t, s, p));
+            }
+        }
+        for s in [other_interval.min(), other_interval.max()] {
+            let q = other.point(s);
+            if s.is_finite()
+                && let Some((t, d)) = foot_on(self, interval, q, budget, stop)?
+                && d <= radius
+            {
+                ends.push((t, s, q));
+            }
+        }
+        let first = ends.iter().min_by(|a, b| a.0.total_cmp(&b.0));
+        let last = ends.iter().max_by(|a, b| a.0.total_cmp(&b.0));
+        let (Some(&(t0, s0, p0)), Some(&(t1, s1, p1))) = (first, last) else {
+            return Ok(Overlap::Apart);
+        };
+        let spanning = |x: f64, y: f64| Extent1d::new(x.min(y), x.max(y));
+        let (mine, theirs, same_sense) = if (p1 - p0).length() > radius {
+            // the run lies between its two ends
+            let (Some(mine), Some(theirs)) = (spanning(t0, t1), spanning(s0, s1)) else {
+                return Ok(Overlap::Apart);
+            };
+            (mine, theirs, s0 <= s1)
+        } else {
+            // its ends are one point: a point of contact, or a loop through it
+            let (Some(mine), Some(theirs)) = (
+                Extent1d::hull(ends.iter().map(|e| e.0)),
+                Extent1d::hull(ends.iter().map(|e| e.1)),
+            ) else {
+                return Ok(Overlap::Apart);
+            };
+            match self.loop_along(&mine, other, &theirs, p0, radius, budget, stop)? {
+                Some(same_sense) => (mine, theirs, same_sense),
+                None => return Ok(Overlap::Apart),
+            }
+        };
+        let fraction = |ivl: &Extent1d, v: f64| {
+            let len = ivl.length();
+            if len > 0.0 {
+                (v - ivl.min()) / len
+            } else {
+                0.0
+            }
+        };
+        let run = Run {
+            intervals: [mine, theirs],
+            fractions: [
+                [
+                    fraction(interval, mine.min()),
+                    fraction(interval, mine.max()),
+                ],
+                [
+                    fraction(other_interval, theirs.min()),
+                    fraction(other_interval, theirs.max()),
+                ],
+            ],
+            same_sense,
+        };
+        Ok(
+            if self.proved_together(&mine, other, &theirs, radius, &[], budget, stop)? {
+                Overlap::Proved(run)
+            } else {
+                Overlap::Unproved(run)
+            },
+        )
+    }
+
+    /// Whether this curve over `mine`, whose ends both lie at `at` to `radius`, is a loop
+    /// along `other` over `theirs`. Its middle must leave the ball of `radius` about `at`
+    /// and lie within `radius` of `other`. Returns `Some` with whether `other` runs the
+    /// loop's way there (by their tangents at the middle and its foot), and `None` for a
+    /// point of contact, a loop away from `other`, or a failed drop.
+    #[allow(clippy::too_many_arguments)]
+    fn loop_along(
+        &self,
+        mine: &Extent1d,
+        other: &Self,
+        theirs: &Extent1d,
+        at: Point3,
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, CurveError> {
+        let middle = mine.mid();
+        let j = self.jet::<1>(middle, Approach::Above);
+        if (j.point - at).length() <= radius {
+            return Ok(None);
+        }
+        let Some((s, d)) = foot_on(other, theirs, j.point, budget, stop)? else {
+            return Ok(None);
+        };
+        if d.is_nan() || d > radius {
+            return Ok(None);
+        }
+        let dq = other.jet::<1>(s, Approach::Above).d[0];
+        Ok(Some(j.d[0].dot(dq) > 0.0))
+    }
+
+    /// Whether the two curves are proved to share no point. A pair of parameter ranges is
+    /// set aside only when the boxes of [`Curve::enclose_over`] separate on a coordinate
+    /// axis. Otherwise the range with the larger box is halved, to a depth of `2 DEPTH` and
+    /// [`MAX_PIECES`] pairs in all. `false` proves nothing. An interval past a bounded
+    /// domain, or one not finite, is not tried.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Stopped`] when `stop` is set.
+    pub fn proved_disjoint(
+        &self,
+        interval: Extent1d,
+        other: &Self,
+        other_interval: Extent1d,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        for (curve, d) in [(self, interval), (other, other_interval)] {
+            let (lo, hi) = natural(curve);
+            if !(d.min().is_finite() && d.max().is_finite())
+                || d.min() < lo
+                || d.max() > hi
+                || d.min() >= d.max()
+            {
+                return Ok(false);
+            }
+        }
+        let mut work = vec![(interval, other_interval, 0_usize)];
+        let mut visits = 0;
+        while let Some((a, b, depth)) = work.pop() {
+            stop.check()?;
+            visits += 1;
+            if visits > MAX_PIECES {
+                return Ok(false);
+            }
+            let x = self.enclose_over(a.min(), a.max());
+            let y = other.enclose_over(b.min(), b.max());
+            let axes = [(x.x, y.x), (x.y, y.y), (x.z, y.z)];
+            if axes.iter().any(|(p, q)| !p.is_finite() || !q.is_finite()) {
+                return Ok(false);
+            }
+            if axes.iter().any(|(p, q)| p.hi < q.lo || q.hi < p.lo) {
+                continue;
+            }
+            // twice the one-parameter depth allows alternating splits of both curves
+            if depth >= 2 * DEPTH {
+                return Ok(false);
+            }
+            let size2 = |c: [Ivl; 3]| c.iter().map(|v| (v.hi - v.lo) * (v.hi - v.lo)).sum::<f64>();
+            let split_first = size2([x.x, x.y, x.z]) >= size2([y.x, y.y, y.z]);
+            let domain = if split_first { a } else { b };
+            let mid = domain.mid();
+            if !(domain.min() < mid && mid < domain.max()) {
+                return Ok(false);
+            }
+            for (u, v) in [(domain.min(), mid), (mid, domain.max())] {
+                let Some(piece) = Extent1d::new(u, v) else {
+                    return Ok(false);
+                };
+                work.push(if split_first {
+                    (piece, b, depth + 1)
+                } else {
+                    (a, piece, depth + 1)
+                });
+            }
+        }
+        Ok(true)
+    }
+
+    /// A cone that holds every tangent direction of this curve over `[a, b]` (`a < b`),
+    /// from its hull points. The tangent of a Bezier piece with positive weights is a
+    /// combination, with non-negative coefficients, of the differences `P_j - P_i`
+    /// (`i < j`) of its control points (Floater, "Derivatives of rational Bezier curves",
+    /// CAGD 9, 1992). So the cone about the chord that holds those differences holds the
+    /// tangent. Each difference is widened by the `asin` of its points' rounding over its
+    /// length. Returns `None` for a piece of no length, a difference no longer than its
+    /// rounding (its direction is not known), or a cone of a quarter turn or more.
+    #[must_use]
+    pub fn tangent_cone(&self, a: f64, b: f64) -> Option<TangentCone> {
+        if !(a.is_finite() && b.is_finite() && a < b) {
+            return None;
+        }
+        let cuts = hull_breaks(self, a, b)?;
+        let mut pieces = Vec::with_capacity(cuts.len());
+        for (&x, &y) in cuts.iter().zip(cuts.iter().skip(1)) {
+            pieces.push(piece_points(self, x, y)?);
+        }
+        let first = *pieces.first()?.0.first()?;
+        let last = *pieces.last()?.0.last()?;
+        let rounding = pieces.iter().fold(0.0_f64, |m, (_, e)| m.max(*e)) * 3.0_f64.sqrt();
+        let chord = last - first;
+        let length = chord.length();
+        if length.is_nan() || length <= 2.0 * rounding {
+            return None;
+        }
+        let axis = chord * (1.0 / length);
+        // the chord's own direction, to its rounding
+        let own = fmath::asin((2.0 * rounding / length).min(1.0));
+        let mut half_angle = own;
+        for (points, _) in &pieces {
+            for (i, &p) in points.iter().enumerate() {
+                for &q in points.iter().skip(i + 1) {
+                    let d = q - p;
+                    let len = d.length();
+                    if len.is_nan() || len <= 2.0 * rounding {
+                        return None;
+                    }
+                    let wide = angle(axis, d) + fmath::asin((2.0 * rounding / len).min(1.0)) + own;
+                    half_angle = half_angle.max(wide * (1.0 + gamma(8)));
+                }
+            }
+        }
+        if half_angle.is_nan() || half_angle >= FRAC_PI_2 {
+            return None;
+        }
+        Some(TangentCone {
+            axis,
+            half_angle,
+            ends: [first, last],
+            rounding,
+        })
+    }
+
+    /// The parameters that cut `[a, b]` so that each piece has one hull: a NURBS curve's
+    /// knots, a circle or ellipse every quarter turn. Returns `None` for an interval not
+    /// finite or reversed.
+    #[must_use]
+    pub fn hull_breaks(&self, a: f64, b: f64) -> Option<Vec<f64>> {
+        hull_breaks(self, a, b)
+    }
+
+    /// A ball that holds the piece of this curve over `[a, b]`. Its centre is the middle of
+    /// the piece's chord. Its radius is half the chord plus the piece's tube radius, with
+    /// the rounding of the middle and of the length. Returns `None` where the piece has no
+    /// hull.
+    #[must_use]
+    pub fn piece_ball(&self, a: f64, b: f64) -> Option<(Point3, f64)> {
+        let t = tube(self, a, b)?;
+        let centre = t.a.midpoint(t.b);
+        let half = 0.5 * (t.b - t.a).length();
+        let size = t.a.to_vec().length() + t.b.to_vec().length();
+        let radius = (half + t.rho + gamma(4) * size) * (1.0 + gamma(4));
+        radius.is_finite().then_some((centre, radius))
+    }
+
+    /// How far along `edge` the crossing of this curve with it is known, enclosed. This
+    /// curve at `t` and `edge` at `s` meet at `p`, each known to `tolerance` across itself.
+    /// Over a stretch about `p` on which every tangent of this curve makes at least the
+    /// angle `theta` with every tangent of `edge`, a curve moved by `tolerance` moves the
+    /// crossing by at most `tolerance / sin theta` along the edge. The stretch is a
+    /// parameter window about `t` and `s`, widened by fours until that reach lies inside
+    /// what both windows cover, at most [`CROSSING_WINDOWS`] times. Returns `None` where no
+    /// window proves a reach: the curves may run along each other.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Stopped`] when `stop` is set.
+    pub fn crossing_reach(
+        &self,
+        t: f64,
+        edge: &Self,
+        s: f64,
+        p: Point3,
+        tolerance: f64,
+        stop: &Stop,
+    ) -> Result<Option<f64>, CurveError> {
+        if !(tolerance > 0.0 && tolerance.is_finite() && t.is_finite() && s.is_finite()) {
+            return Ok(None);
+        }
+        let (Some(v_c), Some(v_e)) = (speed(self, t), speed(edge, s)) else {
+            return Ok(None);
+        };
+        let mut width = 4.0 * tolerance;
+        for _ in 0..CROSSING_WINDOWS {
+            stop.check()?;
+            let mut cones = Vec::with_capacity(2);
+            for (c, at, v) in [(self, t, v_c), (edge, s, v_e)] {
+                let (dlo, dhi) = natural(c);
+                let h = width / v;
+                let (lo, hi) = ((at - h).max(dlo), (at + h).min(dhi));
+                let Some(cone) = c.tangent_cone(lo, hi) else {
+                    return Ok(None);
+                };
+                // how far from `p` the window is sure to hold the curve
+                let cos = fmath::cos(cone.half_angle);
+                let mut covered = f64::INFINITY;
+                for (end, limit, bound) in [(cone.ends[0], lo, dlo), (cone.ends[1], hi, dhi)] {
+                    if (limit - bound).abs() > 0.0 {
+                        let reach = ((end - p).length() - cone.rounding) * cos * (1.0 - gamma(8));
+                        covered = covered.min(reach);
+                    }
+                }
+                cones.push((cone, covered));
+            }
+            let [(cone_c, covered_c), (cone_e, covered_e)] = cones.as_slice() else {
+                return Ok(None);
+            };
+            // the angle between the two axes as lines, less both cones
+            let between = angle(cone_c.axis, cone_e.axis);
+            let acute = between.min(PI - between);
+            let theta = acute * (1.0 - gamma(8)) - cone_c.half_angle - cone_e.half_angle;
+            if theta > 0.0 {
+                let reach = tolerance / fmath::sin(theta) * (1.0 + gamma(8));
+                if reach <= covered_c.min(*covered_e) {
+                    return Ok(Some(reach));
+                }
+            }
+            width *= 4.0;
+        }
+        Ok(None)
+    }
+
+    /// How far this curve strays from the line through `p` along `along`, enclosed over the
+    /// curve from `s` out to `reach` from `p` either way. `along` is a tangent of the curve
+    /// at `s`, and `p` a point near the curve there. On each side of `s` a parameter window
+    /// is widened until it is sure to hold the curve out to `reach` from `p`, or until it
+    /// ends at the end of the domain. Every point `q` of the window lies in the window's
+    /// tangent cone from the curve's point `c` at `s`. So `q - c` makes at most `phi` with
+    /// the line, where `phi` is the angle between the axis and `along` (as lines) plus the
+    /// cone's half angle. A point within `reach` of `p` is then within
+    /// `|c - p| + (reach + |c - p|) sin phi` of the line. Returns `None` where a window has
+    /// no cone, none holds the reach, or `phi` reaches a quarter turn.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Stopped`] when `stop` is set.
+    pub fn stray_from_line(
+        &self,
+        s: f64,
+        along: Vec3,
+        p: Point3,
+        reach: f64,
+        stop: &Stop,
+    ) -> Result<Option<f64>, CurveError> {
+        let finite = [s, reach, along.x, along.y, along.z, p.x, p.y, p.z]
+            .iter()
+            .all(|v| v.is_finite());
+        if !(finite && reach > 0.0 && along.length() > 0.0) {
+            return Ok(None);
+        }
+        let (dlo, dhi) = natural(self);
+        let Some(speed) = speed(self, s) else {
+            return Ok(None);
+        };
+        let mut stray = 0.0_f64;
+        for upper in [false, true] {
+            let mut width = 1.25 * reach;
+            let mut held = None;
+            for _ in 0..CROSSING_WINDOWS {
+                stop.check()?;
+                let h = width / speed;
+                let (lo, hi) = if upper {
+                    (s, (s + h).min(dhi))
+                } else {
+                    ((s - h).max(dlo), s)
+                };
+                if lo >= hi {
+                    if (upper && s >= dhi) || (!upper && s <= dlo) {
+                        // `s` is the domain's end on this side: no curve beyond it
+                        held = Some(None);
+                        break;
+                    }
+                    width *= 4.0;
+                    continue;
+                }
+                let Some(cone) = self.tangent_cone(lo, hi) else {
+                    return Ok(None);
+                };
+                let (near, far, far_t, bound) = if upper {
+                    (cone.ends[0], cone.ends[1], hi, dhi)
+                } else {
+                    (cone.ends[1], cone.ends[0], lo, dlo)
+                };
+                let covered = if (far_t - bound).abs() > 0.0 {
+                    ((far - p).length() - cone.rounding)
+                        * fmath::cos(cone.half_angle)
+                        * (1.0 - gamma(8))
+                } else {
+                    f64::INFINITY
+                };
+                if covered >= reach {
+                    held = Some(Some((cone, near)));
+                    break;
+                }
+                width *= 4.0;
+            }
+            let Some(window) = held else {
+                return Ok(None);
+            };
+            let Some((cone, near)) = window else {
+                continue;
+            };
+            let between = angle(cone.axis, along);
+            let acute = between.min(PI - between);
+            let phi = (acute + cone.half_angle) * (1.0 + gamma(8)) + gamma(8);
+            if phi.is_nan() || phi >= FRAC_PI_2 {
+                return Ok(None);
+            }
+            let off = ((near - p).length() + cone.rounding) * (1.0 + gamma(4));
+            let side =
+                (off + (reach + off) * fmath::sin(phi)) * (1.0 + gamma(4)) + gamma(4) * reach;
+            stray = stray.max(side);
+        }
+        Ok((!stray.is_nan()).then_some(stray))
+    }
+}

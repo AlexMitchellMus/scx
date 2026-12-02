@@ -90,6 +90,10 @@ pub enum NurbsSurfaceError {
     Enclosure(EnclosureCause),
     /// A box cannot restrict the surface ([`NurbsSurface::restrict`](crate::NurbsSurface::restrict)).
     Restrict(RestrictCause),
+    /// A collapse or a pole normal cannot be decided
+    /// ([`NurbsSurface::collapse`](crate::NurbsSurface::collapse),
+    /// [`NurbsSurface::pole_normal`](crate::NurbsSurface::pole_normal)).
+    Collapse(CollapseCause),
     /// [`CompatibleSurfaces::from_surfaces`](crate::CompatibleSurfaces::from_surfaces) was
     /// given no surfaces.
     NoSurfaces,
@@ -209,6 +213,121 @@ impl fmt::Display for RestrictCause {
                     "the {axis} knot {knot} is inside the box: not one polynomial piece"
                 )
             }
+        }
+    }
+}
+
+/// Why a collapse ([`NurbsSurface::collapsed`](crate::NurbsSurface::collapsed)) or a pole
+/// normal ([`NurbsSurface::pole_normal`](crate::NurbsSurface::pole_normal)) cannot be decided.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum CollapseCause {
+    /// The reach is not finite or is negative.
+    Reach {
+        /// The reach given.
+        reach: f64,
+    },
+    /// The `axis` parameter is not finite.
+    ParameterNotFinite {
+        /// The direction.
+        axis: ParamAxis,
+    },
+    /// The `axis` parameter, which an iso-line across it holds, is off its domain.
+    ParameterOutside {
+        /// The direction.
+        axis: ParamAxis,
+        /// The parameter.
+        at: f64,
+        /// The domain of that direction.
+        domain: [f64; 2],
+    },
+    /// The range along `axis` is not finite, or misses the domain.
+    Range {
+        /// The direction.
+        axis: ParamAxis,
+        /// The range given.
+        range: [f64; 2],
+    },
+    /// A point of the iso-line along `axis` through `uv` has no bounded rounding (it
+    /// overflows).
+    NotCertified {
+        /// The direction.
+        axis: ParamAxis,
+        /// The parameters.
+        uv: [f64; 2],
+    },
+    /// The direction of approach is zero or not finite.
+    Direction {
+        /// The direction given.
+        dir: [f64; 2],
+    },
+    /// Every term of the normal's expansion to order 3 may vanish: a pole of higher order,
+    /// or one the enclosure cannot separate from zero.
+    HighOrderPole {
+        /// The parameters.
+        uv: [f64; 2],
+        /// The direction of approach.
+        dir: [f64; 2],
+    },
+}
+
+impl CollapseCause {
+    /// The cause's kind: [`ErrorKind::Refused`] for the caller's data,
+    /// [`ErrorKind::Unsupported`] where the arithmetic cannot decide.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::NotCertified { .. } | Self::HighOrderPole { .. } => ErrorKind::Unsupported,
+            _ => ErrorKind::Refused,
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Reach { .. } => "collapse_reach_invalid",
+            Self::ParameterNotFinite { .. } => "collapse_parameter_not_finite",
+            Self::ParameterOutside { .. } => "collapse_parameter_outside",
+            Self::Range { .. } => "collapse_range_invalid",
+            Self::NotCertified { .. } => "collapse_not_certified",
+            Self::Direction { .. } => "pole_direction_invalid",
+            Self::HighOrderPole { .. } => "pole_order_too_high",
+        }
+    }
+}
+
+impl fmt::Display for CollapseCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Reach { reach } => write!(f, "the reach {reach} is not finite and not negative"),
+            Self::ParameterNotFinite { axis } => write!(f, "the {axis} parameter is not finite"),
+            Self::ParameterOutside {
+                axis,
+                at,
+                domain: [a, b],
+            } => write!(f, "the {axis} parameter {at} is off the domain [{a}, {b}]"),
+            Self::Range {
+                axis,
+                range: [a, b],
+            } => write!(
+                f,
+                "the {axis} range [{a}, {b}] is not finite or misses the domain"
+            ),
+            Self::NotCertified { axis, uv: [u, v] } => write!(
+                f,
+                "the iso-line along {axis} through ({u}, {v}) has a point whose rounding is not bounded"
+            ),
+            Self::Direction { dir: [a, b] } => {
+                write!(f, "({a}, {b}) is not a direction of approach")
+            }
+            Self::HighOrderPole {
+                uv: [u, v],
+                dir: [a, b],
+            } => write!(
+                f,
+                "no normal at ({u}, {v}) along ({a}, {b}): every term to order 3 may vanish"
+            ),
         }
     }
 }
@@ -393,6 +512,7 @@ impl NurbsSurfaceError {
             | Self::NoSurfaces
             | Self::AffineNotFinite => ErrorKind::Refused,
             Self::Restrict(c) => c.kind(),
+            Self::Collapse(c) => c.kind(),
             Self::Overflow(_) => ErrorKind::Unsupported,
             Self::Enclosure(c) => c.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
@@ -413,6 +533,7 @@ impl NurbsSurfaceError {
             Self::Overflow(_) => "transform_overflow",
             Self::Enclosure(c) => c.name(),
             Self::Restrict(c) => c.name(),
+            Self::Collapse(c) => c.name(),
             Self::NoSurfaces => "no_surfaces",
             Self::Defect { .. } => "defect",
         }
@@ -458,6 +579,7 @@ impl fmt::Display for NurbsSurfaceError {
             Self::Overflow(c) => write!(f, "the transform overflows: {c}"),
             Self::Enclosure(c) => c.fmt(f),
             Self::Restrict(c) => c.fmt(f),
+            Self::Collapse(c) => c.fmt(f),
             Self::NoSurfaces => f.write_str("no surfaces to make compatible"),
             Self::Defect { why } => write!(f, "internal defect: {why}"),
         }
@@ -526,6 +648,7 @@ impl std::error::Error for NurbsSurfaceError {
             | Self::Overflow(_)
             | Self::Enclosure(_)
             | Self::Restrict(_)
+            | Self::Collapse(_)
             | Self::NoSurfaces
             | Self::Defect { .. } => None,
         }
@@ -632,6 +755,26 @@ mod tests {
                 axis: ParamAxis::U,
                 knot: 0.5,
             }),
+            NurbsSurfaceError::Collapse(CollapseCause::Reach { reach: -1.0 }),
+            NurbsSurfaceError::Collapse(CollapseCause::ParameterNotFinite { axis: ParamAxis::U }),
+            NurbsSurfaceError::Collapse(CollapseCause::ParameterOutside {
+                axis: ParamAxis::V,
+                at: 2.0,
+                domain: [0.0, 1.0],
+            }),
+            NurbsSurfaceError::Collapse(CollapseCause::Range {
+                axis: ParamAxis::U,
+                range: [2.0, 3.0],
+            }),
+            NurbsSurfaceError::Collapse(CollapseCause::NotCertified {
+                axis: ParamAxis::V,
+                uv: [0.5, 0.5],
+            }),
+            NurbsSurfaceError::Collapse(CollapseCause::Direction { dir: [0.0, 0.0] }),
+            NurbsSurfaceError::Collapse(CollapseCause::HighOrderPole {
+                uv: [0.0, 0.5],
+                dir: [1.0, 0.0],
+            }),
             NurbsSurfaceError::NoSurfaces,
             NurbsSurfaceError::Defect { why: "a test" },
         ]
@@ -661,9 +804,10 @@ mod tests {
                     ErrorKind::Refused
                 }
                 NurbsSurfaceError::Overflow(_)
-                | NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }) => {
-                    ErrorKind::Unsupported
-                }
+                | NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })
+                | NurbsSurfaceError::Collapse(
+                    CollapseCause::NotCertified { .. } | CollapseCause::HighOrderPole { .. },
+                ) => ErrorKind::Unsupported,
                 NurbsSurfaceError::Defect { .. } => ErrorKind::Defect,
                 _ => ErrorKind::Refused,
             };

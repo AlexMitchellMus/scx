@@ -1,0 +1,611 @@
+// Written for solidcorex. Apache-2.0.
+//! Bridges, boundary patches and boundary surfaces (`scx_features::bridge`, research 88
+//! PT37), judged against closed forms: planar bridges, a circle held to G2, ruled and Hermite
+//! blends between block edges, the Coons and Gordon sheets of straight curves, and the pin's
+//! refusals typed.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::float_cmp,
+    clippy::disallowed_methods
+)]
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_features::bridge::{
+    Boundary, BoundaryCurve, BridgeError, BridgeUnsupported, Bridged, ChainSide, CurveSource,
+    blend_between, boundary_join, boundary_patch, boundary_surface, loft_blend,
+};
+use scx_make::{EndOrder, Made, SectionFrame};
+use scx_mass::{RelAccuracy, area};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+use scx_testkit::bodies::made::block;
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn v(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn near(a: f64, b: f64, tol: f64) {
+    assert!((a - b).abs() <= tol, "{a} against {b} (tolerance {tol})");
+}
+
+fn at_point(q: Point3, x: f64, y: f64, z: f64, tol: f64) {
+    assert!(
+        q.distance(p(x, y, z)) <= tol,
+        "{q:?} against ({x}, {y}, {z})"
+    );
+}
+
+/// The surface of the sheet's one face, at `(u, v)`.
+fn on(made: &Made<FaceId>, u: f64, w: f64) -> Point3 {
+    let f = made.body.face(made.faces).unwrap();
+    let Surface::Nurbs(s) = f.surface() else {
+        panic!("not a NURBS face")
+    };
+    Point3::from_array(s.point([u, w], [Approach::Above; 2]).unwrap())
+}
+
+/// A bridge's surface at `(u, v)`.
+fn at(out: &Bridged, u: f64, w: f64) -> Point3 {
+    Point3::from_array(out.surface.point([u, w], [Approach::Above; 2]).unwrap())
+}
+
+fn area_of(b: &Brep) -> f64 {
+    area(
+        b,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let d = doc();
+    let settings = Settings::default();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+/// Stations along a straight run from `a` to `b`, leaving in `leave` with `bend`.
+fn run(a: Point3, b: Point3, n: usize, leave: Vec3, bend: Vec3) -> Vec<SectionFrame> {
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / (n - 1) as f64;
+            SectionFrame {
+                p: p(
+                    a.x + (b.x - a.x) * t,
+                    a.y + (b.y - a.y) * t,
+                    a.z + (b.z - a.z) * t,
+                ),
+                leave,
+                bend,
+                bend_change: v(0.0, 0.0, 0.0),
+            }
+        })
+        .collect()
+}
+
+// ---- boundary patches ----
+
+#[test]
+fn a_g1_bridge_between_parallel_lines_is_their_plane() {
+    let a = Boundary {
+        frames: run(
+            p(0.0, 0.0, 0.0),
+            p(10.0, 0.0, 0.0),
+            9,
+            v(0.0, 1.0, 0.0),
+            v(0.0, 0.0, 0.0),
+        ),
+        order: EndOrder::G1,
+    };
+    let b = Boundary {
+        frames: run(
+            p(0.0, 10.0, 0.0),
+            p(10.0, 10.0, 0.0),
+            9,
+            v(0.0, -1.0, 0.0),
+            v(0.0, 0.0, 0.0),
+        ),
+        order: EndOrder::G1,
+    };
+    let out = boundary_patch(&[a, b], 0.0, 9, &doc()).unwrap();
+    for (u, w) in [(0.0, 0.0), (0.5, 0.25), (0.3, 0.9), (1.0, 1.0)] {
+        let q = at(&out, u, w);
+        near(q.z, 0.0, 1e-9);
+        near(q.x, 10.0 * w, 1e-9);
+    }
+    near(at(&out, 0.5, 0.5).y, 5.0, 1e-9);
+    near(area_of(&out.made.as_ref().unwrap().body), 100.0, 1e-6);
+    assert!(out.through < 1e-9);
+}
+
+#[test]
+fn a_g2_bridge_holds_the_tangent_and_curvature_of_a_circle_at_both_ends() {
+    // the circle x^2 + (z - r)^2 = r^2 left at the origin along +x and arrived at, from the
+    // other boundary, at angle phi: tangent, curvature vector (centre - p) / r^2
+    let (r, phi) = (10.0_f64, 0.6_f64);
+    let n = 9;
+    let a_frames = run(
+        p(0.0, 0.0, 0.0),
+        p(0.0, 8.0, 0.0),
+        n,
+        v(1.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0 / r),
+    );
+    let end = p(r * phi.sin(), 0.0, r * (1.0 - phi.cos()));
+    let b_frames = run(
+        end,
+        p(end.x, 8.0, end.z),
+        n,
+        v(-phi.cos(), 0.0, -phi.sin()),
+        v(-phi.sin() / r, 0.0, phi.cos() / r),
+    );
+    let out = boundary_patch(
+        &[
+            Boundary {
+                frames: a_frames,
+                order: EndOrder::G2,
+            },
+            Boundary {
+                frames: b_frames,
+                order: EndOrder::G2,
+            },
+        ],
+        0.0,
+        n,
+        &doc(),
+    )
+    .unwrap();
+    at_point(at(&out, 0.0, 0.5), 0.0, 4.0, 0.0, 1e-9);
+    at_point(at(&out, 1.0, 0.5), end.x, 4.0, end.z, 1e-9);
+    // the section curve leaves each end along its tangent with the circle's curvature: from a
+    // point a small step in, `2 (d . n) / (d . t)^2` is the curvature, to the step's order
+    for (u0, du, tangent, normal) in [
+        (0.0, 1.0, v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0)),
+        (
+            1.0,
+            -1.0,
+            v(-phi.cos(), 0.0, -phi.sin()),
+            v(-phi.sin(), 0.0, phi.cos()),
+        ),
+    ] {
+        let q0 = at(&out, u0, 0.5);
+        let curvature = |h: f64| {
+            let d = at(&out, u0 + du * h, 0.5) - q0;
+            2.0 * d.dot(normal) / d.dot(tangent).powi(2)
+        };
+        let k = 2.0 * curvature(5e-4) - curvature(1e-3);
+        near(k, 1.0 / r, 2e-3);
+        let d = at(&out, u0 + du * 1e-4, 0.5) - q0;
+        near(d.dot(normal) / d.dot(tangent), 0.0, 1e-3);
+    }
+}
+
+#[test]
+fn a_patch_refuses_what_the_pin_refuses() {
+    let line = |y: f64, order| Boundary {
+        frames: run(
+            p(0.0, y, 0.0),
+            p(10.0, y, 0.0),
+            5,
+            v(0.0, 1.0, 0.0),
+            v(0.0, 0.0, 0.0),
+        ),
+        order,
+    };
+    let two = [line(0.0, EndOrder::G1), line(10.0, EndOrder::G1)];
+    assert!(
+        boundary_patch(&two[..1], 0.0, 5, &doc())
+            .is_err_and(|e| e == BridgeError::BoundaryCount(1))
+    );
+    assert_eq!(
+        boundary_patch(&two, 0.0, 1, &doc()).unwrap_err(),
+        BridgeError::Samples(1)
+    );
+    for c in [4.0, -1.0, f64::NAN] {
+        assert!(matches!(
+            boundary_patch(&two, c, 5, &doc()),
+            Err(BridgeError::Crown(_))
+        ));
+    }
+    assert!(matches!(
+        boundary_patch(&two, 0.0, 6, &doc()),
+        Err(BridgeError::StationCount {
+            boundary: 0,
+            count: 5,
+            samples: 6
+        })
+    ));
+    let mut nan = two.clone();
+    nan[1].frames[2].p.x = f64::NAN;
+    assert_eq!(
+        boundary_patch(&nan, 0.0, 5, &doc()).unwrap_err(),
+        BridgeError::NotFinite { boundary: 1 }
+    );
+    let mut noleave = two.clone();
+    noleave[0].frames[1].leave = v(0.0, 0.0, 0.0);
+    assert_eq!(
+        boundary_patch(&noleave, 0.0, 5, &doc()).unwrap_err(),
+        BridgeError::NoLeave { boundary: 0 }
+    );
+    let point = Boundary {
+        frames: run(
+            p(1.0, 1.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            5,
+            v(0.0, 1.0, 0.0),
+            v(0.0, 0.0, 0.0),
+        ),
+        order: EndOrder::G0,
+    };
+    assert_eq!(
+        boundary_patch(&[two[0].clone(), point], 0.0, 5, &doc()).unwrap_err(),
+        BridgeError::NoLength { boundary: 1 }
+    );
+    // three boundaries running on into one another: the pin's Gregory corner, refused by name
+    let tri = |a: Point3, b: Point3| Boundary {
+        frames: run(a, b, 5, v(0.0, 1.0, 0.0), v(0.0, 0.0, 0.0)),
+        order: EndOrder::G0,
+    };
+    let (x, y, z) = (p(0.0, 0.0, 0.0), p(10.0, 0.0, 0.0), p(5.0, 8.0, 0.0));
+    assert_eq!(
+        boundary_patch(&[tri(x, y), tri(y, z), tri(z, x)], 0.0, 5, &doc()).unwrap_err(),
+        BridgeError::Unsupported(BridgeUnsupported::GregoryCorner { sides: 3 })
+    );
+    // and a loop that does not close
+    assert!(matches!(
+        boundary_patch(
+            &[tri(x, y), tri(y, z), tri(p(0.0, 5.0, 0.0), x)],
+            0.0,
+            5,
+            &doc()
+        ),
+        Err(BridgeError::LoopGap { boundary: 1, .. })
+    ));
+}
+
+#[test]
+fn a_loft_blend_passes_through_every_section() {
+    let sec = |y: f64| {
+        run(
+            p(0.0, y, 0.0),
+            p(10.0, y, 0.0),
+            5,
+            v(0.0, 1.0, 0.0),
+            v(0.0, 0.0, 0.0),
+        )
+    };
+    let out = loft_blend(
+        &[sec(0.0), sec(3.0), sec(10.0)],
+        [EndOrder::G0, EndOrder::G0],
+        [0.0, 0.0],
+        &doc(),
+    )
+    .unwrap();
+    for (u, y) in [(0.0, 0.0), (0.5, 3.0), (1.0, 10.0)] {
+        for w in [0.0, 0.3, 1.0] {
+            let q = at(&out, u, w);
+            near(q.y, y, 1e-9);
+            near(q.z, 0.0, 1e-9);
+            near(q.x, 10.0 * w, 1e-9);
+        }
+    }
+}
+
+// ---- blends between chains ----
+
+fn slab(x: f64, h: f64) -> Brep {
+    block(
+        &Frame::new(p(x, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap(),
+        [10.0, 10.0, h].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body
+}
+
+fn side<'a>(body: &'a Brep, edge: &'a EdgeId, order: EndOrder) -> ChainSide<'a> {
+    ChainSide {
+        body,
+        chain: std::slice::from_ref(edge),
+        order,
+        align: None,
+        seam: None,
+    }
+}
+
+/// The edge of `b` whose ends are both on the plane `axis = value`... picked by its middle.
+fn edge_at(b: &Brep, at: Point3) -> EdgeId {
+    b.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                curve
+                    .point(0.5 * (interval.min() + interval.max()))
+                    .distance(at)
+                    < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The edges of `b` lying in the plane `z = h`, run on from one another.
+fn rim(b: &Brep, h: f64) -> Vec<EdgeId> {
+    let flat: Vec<_> = b
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                curve.point(interval.min()).z == h && curve.point(interval.max()).z == h
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .collect();
+    assert_eq!(flat.len(), 4);
+    let mut out = vec![flat[0].id()];
+    let mut end = flat[0].ends()[1];
+    while out.len() < 4 {
+        let next = flat
+            .iter()
+            .find(|e| !out.contains(&e.id()) && e.ends().contains(&end))
+            .unwrap();
+        end = if next.ends()[0] == end {
+            next.ends()[1]
+        } else {
+            next.ends()[0]
+        };
+        out.push(next.id());
+    }
+    out
+}
+
+#[test]
+fn a_ruled_blend_between_two_edges_is_the_strip_between_them() {
+    let (a, b) = (slab(0.0, 10.0), slab(20.0, 5.0));
+    let (ea, eb) = (
+        edge_at(&a, p(10.0, 5.0, 10.0)),
+        edge_at(&b, p(20.0, 5.0, 5.0)),
+    );
+    let out = blend_between(
+        &side(&a, &ea, EndOrder::G0),
+        &side(&b, &eb, EndOrder::G0),
+        [0.0, 0.0],
+        9,
+        &doc(),
+    )
+    .unwrap();
+    assert!(!out.closed);
+    // a strip from z = 10 down to z = 5 across 10 in x: sqrt(10^2 + 5^2) by 10
+    near(
+        area_of(&out.blend.made.as_ref().unwrap().body),
+        10.0 * 125.0_f64.sqrt(),
+        1e-6,
+    );
+    let m = at(&out.blend, 0.5, 0.5);
+    at_point(m, 15.0, 5.0, 7.5, 1e-9);
+}
+
+#[test]
+fn a_g1_blend_leaves_each_top_face_flat_and_meets_halfway() {
+    let (a, b) = (slab(0.0, 10.0), slab(20.0, 5.0));
+    let (ea, eb) = (
+        edge_at(&a, p(10.0, 5.0, 10.0)),
+        edge_at(&b, p(20.0, 5.0, 5.0)),
+    );
+    let out = blend_between(
+        &side(&a, &ea, EndOrder::G1),
+        &side(&b, &eb, EndOrder::G1),
+        [0.0, 0.0],
+        9,
+        &doc(),
+    )
+    .unwrap();
+    // symmetric in x and z about the middle (15, 7.5): every station is on the S-curve's centre
+    for w in [0.0, 0.3, 1.0] {
+        let q = at(&out.blend, 0.5, w);
+        at_point(q, 15.0, 10.0 * w, 7.5, 1e-6);
+        // near its ends it runs flat along the top faces
+        near(at(&out.blend, 0.02, w).z, 10.0, 0.01);
+        near(at(&out.blend, 0.98, w).z, 5.0, 0.01);
+    }
+}
+
+#[test]
+fn two_closed_rims_pair_corner_to_corner_whichever_way_they_run() {
+    let (a, b) = (slab(0.0, 10.0), slab(20.0, 5.0));
+    let ra = rim(&a, 10.0);
+    let mut rb = rim(&b, 5.0);
+    for reversed in [false, true] {
+        if reversed {
+            rb.reverse();
+        }
+        let sa = ChainSide {
+            body: &a,
+            chain: &ra,
+            order: EndOrder::G0,
+            align: None,
+            seam: None,
+        };
+        let sb = ChainSide {
+            body: &b,
+            chain: &rb,
+            order: EndOrder::G0,
+            align: None,
+            seam: None,
+        };
+        let out = blend_between(&sa, &sb, [0.0, 0.0], 17, &doc()).unwrap();
+        assert!(out.closed);
+        // every station of the first rim meets its partner 20 along x and 5 down: no twist
+        for w in [0.0, 0.1, 0.35, 0.5, 0.8] {
+            let (q0, q1) = (at(&out.blend, 0.0, w), at(&out.blend, 1.0, w));
+            at_point(q1, q0.x + 20.0, q0.y, q0.z - 5.0, 1e-6);
+        }
+    }
+}
+
+#[test]
+fn a_blend_refuses_what_the_pin_refuses() {
+    let (a, b) = (slab(0.0, 10.0), slab(20.0, 5.0));
+    let ea = edge_at(&a, p(10.0, 5.0, 10.0));
+    let eb = edge_at(&b, p(20.0, 5.0, 5.0));
+    let ra = rim(&a, 10.0);
+    let sa = side(&a, &ea, EndOrder::G0);
+    let sb = side(&b, &eb, EndOrder::G0);
+    assert_eq!(
+        blend_between(&sa, &sb, [0.0, 0.0], 4, &doc()).unwrap_err(),
+        BridgeError::BetweenStations(4)
+    );
+    let mut bad = sb;
+    bad.seam = Some(p(f64::NAN, 0.0, 0.0));
+    assert_eq!(
+        blend_between(&sa, &bad, [0.0, 0.0], 9, &doc()).unwrap_err(),
+        BridgeError::AlignSeam
+    );
+    let closed = ChainSide {
+        body: &a,
+        chain: &ra,
+        order: EndOrder::G0,
+        align: None,
+        seam: None,
+    };
+    assert_eq!(
+        blend_between(&closed, &sb, [0.0, 0.0], 9, &doc()).unwrap_err(),
+        BridgeError::ClosedOpen
+    );
+}
+
+// ---- boundary surfaces ----
+
+fn pts(points: &[(f64, f64, f64)]) -> BoundaryCurve {
+    BoundaryCurve {
+        source: CurveSource::Points(points.iter().map(|&(x, y, z)| p(x, y, z)).collect()),
+        order: EndOrder::G0,
+    }
+}
+
+fn surface(u: &[BoundaryCurve], w: &[BoundaryCurve]) -> Result<Made<FaceId>, BridgeError> {
+    boundary_surface(u, w, &doc(), &mut Budget::unlimited(), &Stop::new())
+}
+
+#[test]
+fn four_straight_curves_make_a_coons_rectangle() {
+    let us = [
+        pts(&[(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)]),
+        pts(&[(0.0, 6.0, 0.0), (10.0, 6.0, 0.0)]),
+    ];
+    let vs = [
+        pts(&[(0.0, 0.0, 0.0), (0.0, 6.0, 0.0)]),
+        pts(&[(10.0, 0.0, 0.0), (10.0, 6.0, 0.0)]),
+    ];
+    let made = surface(&us, &vs).unwrap();
+    near(area_of(&made.body), 60.0, 1e-8);
+    let q = on(&made, 0.5, 0.5);
+    at_point(q, 5.0, 3.0, 0.0, 1e-9);
+}
+
+#[test]
+fn a_grid_of_curves_makes_a_gordon_plane() {
+    let hs: Vec<BoundaryCurve> = [0.0, 5.0, 10.0]
+        .iter()
+        .map(|&y| pts(&[(0.0, y, 0.0), (10.0, y, 0.0)]))
+        .collect();
+    let vs: Vec<BoundaryCurve> = [0.0, 5.0, 10.0]
+        .iter()
+        .map(|&x| pts(&[(x, 0.0, 0.0), (x, 10.0, 0.0)]))
+        .collect();
+    let made = surface(&hs, &vs).unwrap();
+    near(area_of(&made.body), 100.0, 1e-7);
+}
+
+#[test]
+fn a_boundary_surface_refuses_what_it_does_not_build_by_name() {
+    let line = || pts(&[(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)]);
+    let other = || pts(&[(0.0, 5.0, 0.0), (10.0, 5.0, 0.0)]);
+    assert_eq!(
+        surface(&[line(), other()], &[]).unwrap_err(),
+        BridgeError::Unsupported(BridgeUnsupported::LoftThroughCurves)
+    );
+    assert_eq!(
+        surface(&[line()], &[line(), other()]).unwrap_err(),
+        BridgeError::Curves { us: 1, vs: 2 }
+    );
+    let mut g1 = line();
+    g1.order = EndOrder::G1;
+    assert_eq!(
+        surface(&[g1, other()], &[line(), other()]).unwrap_err(),
+        BridgeError::Unsupported(BridgeUnsupported::EdgeContinuity { curve: 0 })
+    );
+    let apex = BoundaryCurve {
+        source: CurveSource::Point(p(0.0, 0.0, 0.0)),
+        order: EndOrder::G0,
+    };
+    assert_eq!(
+        surface(&[line(), apex], &[line(), other()]).unwrap_err(),
+        BridgeError::Unsupported(BridgeUnsupported::PointSide { curve: 1 })
+    );
+    let a = slab(0.0, 10.0);
+    let two = rim(&a, 10.0).into_iter().take(2).collect::<Vec<_>>();
+    let chain = BoundaryCurve {
+        source: CurveSource::Chain {
+            body: a,
+            edges: two,
+        },
+        order: EndOrder::G0,
+    };
+    assert_eq!(
+        surface(&[chain, other()], &[line(), other()]).unwrap_err(),
+        BridgeError::Unsupported(BridgeUnsupported::EdgeChain { curve: 0 })
+    );
+    assert!(matches!(
+        surface(&[pts(&[(0.0, 0.0, 0.0)]), other()], &[line(), other()]),
+        Err(BridgeError::Points { curve: 0 })
+    ));
+}
+
+fn rectangle(x0: f64, x1: f64) -> Brep {
+    use scx_make::{Bound, face};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    let plane = scx_surface::Plane::new(
+        Frame::new(p(x0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap(),
+    );
+    let bound = Bound::Box(Extent2d::from_intervals(
+        Extent1d::new(0.0, x1 - x0).unwrap(),
+        Extent1d::new(0.0, 6.0).unwrap(),
+    ));
+    face(&Surface::Plane(plane), &bound, &doc()).unwrap().body
+}
+
+#[test]
+fn a_join_sews_sheets_that_share_an_edge_and_refuses_those_that_do_not() {
+    let (a, b) = (rectangle(0.0, 10.0), rectangle(10.0, 20.0));
+    let joined = with_cx(|cx| boundary_join(&a, &b, cx)).unwrap();
+    near(area_of(&joined), 120.0, 1e-7);
+    let apart = rectangle(30.0, 40.0);
+    assert_eq!(
+        with_cx(|cx| boundary_join(&a, &apart, cx)).unwrap_err(),
+        BridgeError::NoSharedEdge
+    );
+}
