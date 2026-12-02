@@ -3943,3 +3943,55 @@ Builder PT7b, branch `pt7b`, on PT7's open Cap case
   (+305M, 15437 now building); the `overflow` test binary +4.1% (+107M, the converted test now
   builds the round and checks it); t_blend -0.001%; every other scx-blend test binary within
   ±0.03%.
+## PT35 wrapped surfaces as built (12-02)
+
+Row PT35's remainder. PT44 and PT44b had already built the NURBS half (`nurbs_health`), the
+revolution and extrusion tests (`procedural_health`), the scx-check health pass and the volume
+check (the pin's volume `assert_valid` is constructor refusals here, `BSplineVolume::new`).
+What the pin still checked and scx did not: the wrapped surfaces of
+`surface/surface/assert_valid/wrapped.rs` and the blend surface's B-spline test.
+
+**Built** (`scx-surface` `health/procedural.rs`, new `health/crossing.rs`):
+- Offset (`SmOffsetSurface::AssertValid`): the base surface tests (point, curve, 1, 4, 5, 6)
+  run on the offset's net (`base_health`, split out of `nurbs_health` unchanged), then test 2,
+  self-intersection, as `Flaw::SelfIntersecting { at }` holding the two parameters that meet.
+  The pin runs a sampled global SSI of the surface with itself. Here a quadtree of domain
+  boxes (to depth 6) works through box pairs: a pair is cleared when the boxes' enclosed
+  images are more than twice the net's bound apart, or when the net is one to one over their
+  hull (enclosed partials `J`, `A` the left inverse at the middle, row sums of `|I - A J|`
+  below 1; the hull is taken across the seam of a closed side the short way round). Pairs
+  left at the floor get a Gauss-Newton search for `S(p) = S(q)` at least a floor box apart.
+  The first pass is the whole domain against itself; at most 4096 pairs, past which nothing
+  is reported. Local folds stay the constructor's (`Offset::new`'s certified fold check).
+- Surface in a volume (`SmSrfInVolume::AssertValid` test 0): the base surface's tests (NURBS
+  or procedural, recursing). Test 1 (the volume) is the constructors'; tests 2 to 5 are owner
+  and context links scx has no model of.
+- Blend: `nurbs_health` on its net, as the pin checks blend surfaces by the B-spline test (the
+  scx-check docs claimed this already; it was not wired).
+- Verdicts stay `Sampled`, owed `Owed::SurfaceHealth` (tag 17); no new tag.
+
+**Truths** (`health::procedural::tests`): a keyhole extrusion (arms 0.8 apart, bulb radius
+well over 0.6) offset 0.6 inward is flagged `SelfIntersecting`, and its two parameters meet by
+the offset's definition (`Procedural::point`, within 1e-2) on opposite arms; offset outward it
+is healthy. A closed rounded-square loop offset by +-0.3 is healthy across its seam. A surface
+in a volume (bend) over an extrusion whose generator runs along the extrusion carries
+`TangentAlong`, and over the fair extrusion is healthy. The crossing search took 267 pairs to
+the hit, 675 to clear the outward keyhole, 835 for the closed loop.
+
+**Work counts.** `perf stat -e instructions:u`, `taskset` one core, `RAYON_NUM_THREADS=1`,
+`--test-threads 1`, the release difftest binary, base cd11451a against the branch. A
+side-channel print in the health pass (not committed) shows no procedural face reaches the
+check in any corpus where check runs (fillets, blend replay, STEP replay, offset replay,
+defeature replay): the new arms add no work there. The counts move by their own noise:
+fillets_corpus_progress 3,330.5e9 / 3,391.0e9 against 3,326.5e9 / 3,396.3e9; offset_replay
+37.67e9 / 37.54e9 against 37.48e9 / 36.04e9; blend_replay_progress 126.985e9 against
+127.021e9; step_replay_count 553.186e9 against 553.188e9; defeature_replay_count 4.0041e9
+against 4.0040e9. The rest of the difftest binary (574 tests) 13,895.85e9 against
+13,895.36e9, and no procedural face reaches the check there either; whole suite 17,948.2e9
+against 17,943.5e9 (-0.03%, noise). fillets_corpus_progress fails the same way on both (three sloped-basin
+cases land worse than the count file at cd11451a, not this change).
+
+**Open.** A blend face that reaches the check as `Definition::Blend` would now pay
+`nurbs_health` on its net (linear in the net, plus `certify_monotone`'s capped refinement
+where a control line turns back); no corpus has one yet. The crossing search is not outward
+rounded and leaves floor pairs it cannot decide unreported, so it stays Sampled.
