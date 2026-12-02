@@ -29,6 +29,12 @@
 //!    outside is positive ([`Breach::NotOutward`]). The sign is proved, so a contradiction
 //!    smaller than the volume estimate's error, which `scx_mass::volume`'s guard lets
 //!    through, is refused.
+//! 6. **Nested** (PT304). Each shell of a region lies on that region's side of every other
+//!    shell of the region ([`Breach::NotNested`]): a bounded region's cavities inside its
+//!    one skin and outside each other, the outside's shells each outside the rest (the
+//!    pin's `AssertValid` tests 8 and 12). Certified by `scx_bodyq::shell_side`'s rays; a
+//!    side no ray decides is [`ContractError::NestUndecided`]. A region of one shell is not
+//!    read.
 //!
 //! **Each mirror pair is certified once.** A shell's volume is the flux through its faces,
 //! each counted `+1` from its back and `-1` from its front. Two shells whose weighted faces
@@ -97,6 +103,7 @@ mod error;
 mod findings;
 mod gaps;
 mod health;
+mod nest;
 mod radial;
 mod structure;
 mod tube;
@@ -194,6 +201,7 @@ pub fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Prov
     structure(body, &Reach::ALL, contacts, &mut budget)?;
     bounded(body, None)?;
     let known = outward(body, None, cx.scratch, &mut budget, cx.stop).map_err(contract_mass)?;
+    nest::nested(body, &known, None, &mut budget, cx.stop)?;
     keep(body, contacts, &known);
     Ok(Proved {
         body: body.clone(),
@@ -252,6 +260,7 @@ pub fn contract_since(
     bounded(body, Some(&reach.bounded))?;
     let known = outward(body, Some((base, cert)), cx.scratch, &mut budget, cx.stop)
         .map_err(contract_mass)?;
+    nest::nested(body, &known, reach.nest.as_ref(), &mut budget, cx.stop)?;
     keep(body, contacts, &known);
     Ok(Proved {
         body: body.clone(),
@@ -289,6 +298,8 @@ struct Reach {
     shells: bool,
     /// Test 4's faces (only a scoped reach has them).
     bounded: Vec<FaceId>,
+    /// Test 6's shells: a pair is read when either is here; `None` for all.
+    nest: Option<std::collections::BTreeSet<ShellId>>,
 }
 
 impl Reach {
@@ -297,6 +308,7 @@ impl Reach {
         edges: None,
         shells: true,
         bounded: Vec::new(),
+        nest: None,
     };
 
     /// The records an edit touched (see [`contract_since`]).
@@ -335,11 +347,22 @@ impl Reach {
             edges.sort_unstable();
             edges.dedup();
         }
+        // Test 6 reads a shell's faces, edges and vertices, so a shell is touched when a
+        // face test 4 reads (`C`'s faces and the faces at `C`'s edges and vertices) is in
+        // it; every pair when the shells or regions changed.
+        let nest = (since.shells_same && since.regions_same).then(|| {
+            bounded
+                .iter()
+                .filter_map(|&f| body.face(f))
+                .flat_map(|f| [f.shell(FaceSide::Back).id(), f.shell(FaceSide::Front).id()])
+                .collect()
+        });
         Self {
             sides: since.regions_same.then(|| since.faces.clone()),
             edges: Some(edges),
             shells: !since.shells_same,
             bounded,
+            nest,
         }
     }
 }
