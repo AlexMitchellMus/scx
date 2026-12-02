@@ -173,7 +173,7 @@ fn ipow(x: Ivl, e: i32) -> Ivl {
 }
 
 /// The coefficients the weight's series is taken to.
-pub(crate) const SERIES: usize = 5;
+pub(crate) const SERIES: usize = crate::blend::net::K;
 /// The tolerance of a cell's integral of `I`'s series in `w` (absolute; the integrals are
 /// of order 1).
 const SERIES_TOLERANCE: f64 = 1.0e-13;
