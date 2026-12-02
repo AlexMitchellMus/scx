@@ -3523,3 +3523,108 @@ Spike only; no code. PT19 was sized for 2 refused Boolean calls (`no_exact_pcurv
 Making face-face coincidence resolution-only (`faceface.rs`, the pair's `reach`) changes nothing alone, and with layer 1 it still reaches `classify_seeds`. The On pieces come from point and edge-on-face tests that use the face accuracy, not from the face-pair overlap.
 
 **Next.** After PT13 and PT18b land, port the pin's near-coincidence decision for planes (angle and gap, not reach alone) in faceface and classify, together with the layer 1 pcurve rule. Add a truth test against the closed-form volume above.
+
+## PT17 as built (12-02)
+
+Builder PT17, branch `pt17`: 88 row PT17, the cliff join of rounds beyond `BL12`'s plane
+case. `scx_blend`'s new private module `cliff` holds the rules; `corner` keeps the route.
+
+**Built.** Two cliff shapes are now classified as built, beside `BL12`'s pinched step:
+
+- **A tangent cliff** (`cliff::tangent`). A concave chain between a plane `S` and a wall `L`
+  runs through a vertex where it touches one plane cliff `W` tangentially. At the vertex
+  the chain is one closed edge (row `SE1g`'s shoulder, its rule moved here from `corner`)
+  or two linked edges. `S` may be split there into two faces of one plane. Each run is cut
+  by `W`, and the two cuts meet on `L`'s rail at the touching point.
+- **Square cliffs** (`cliff::square`). Two linked concave lines between planes that share
+  no face: a concave edge that runs on through a vertex where its notch turns to the other
+  side. Each run ends on its own plane cliff `W_i`, which its line crosses squarely, and is
+  cut there as at an end face. Rounds and chamfers both build.
+
+The cut itself is unchanged: `geom`'s cliff end and `insert`'s cliff rib already built
+these shapes once the corner let them through. One check in `insert` changed: a cliff's
+`Cut` end no longer insists on three other edges at the vertex. A cliff corner reaches
+insert only through its classifier, which already fixed its edges (two for a tangent
+pair, three for `BL12` and `SE1g`, four for square cliffs).
+
+No new Owed and no new tag: the builds are certified (`built truth` in the corpus).
+
+**Corpus** (`fillets_count`, the 4 `BL12: blend_corner Join(Cliff)` cases):
+- `12060-chamfer-circular-shoulder-between-tangent-walls`: built, truth (1673.057165).
+- `cov-chamfer-concave-edge-through-up-down-joined-squares`: built, truth (6010).
+- `12060-round-circular-shoulder-between-tangent-walls`: passes the corner and is refused
+  by `BL16: blend_unrolled Concave` (88 PT7). The round's rail on the plate top, radius 5,
+  runs off the 6-wide plate on both sides, so this is overflow, not the corner.
+- `12034-round-loft-square-to-circle-circular-rim`: still `BL12`. Its "cliffs" are the
+  loft's ruling edges, smooth at the rim and sharp below, and its walls are B-splines, so
+  neither shape takes it. With the corner forced open (a probe, not kept) it lands on
+  `BL7n: geom_rib_needs_general` (88 PT11).
+
+**Pin functions** (rule `PT17`, partial):
+- `blend::fillet_cliff_overflow::cut_fillet_at_open_end` → `scx_blend::cliff::square`. The
+  pin cuts the fillet at an open end by the end face's plane and refuses a non-planar end
+  face. scx cuts the run where the corner is cut, for the two shapes above.
+- `blend::fillet_cliff_overflow::plane_of` → `scx_blend::cliff::tangent`. scx takes plane
+  faces only; a planar B-spline cliff (a loft's side) is Open.
+
+The pin reaches these cuts after its general cliff overflow: it runs the fillet on over the
+supports' surfaces continued, then trims at creases. scx has no such general step. It keeps
+the planar-only rule and builds the cut for named shapes.
+
+**Decisions.**
+1. *Classifier rules, not a second cut.*
+   - For: the plane cliff's cut already built both shapes exactly. A probe with the corner
+     forced open gave the corpus truth for the chamfer and the notch unchanged.
+   - Against: each new shape needs its own rule, and the pin's single overflow step covers
+     more.
+   - Adversarial: "port the general overflow and trim at creases." That is row BL16/PT7's
+     method and much larger; the named shapes are exact now and refuse the rest by `BL12`.
+2. *`SE1g`'s closed shoulder moves into `cliff::tangent`.*
+   - For: the closed edge and the linked pair are one shape (a chain touching `W`); one
+     rule, no duplicate.
+   - Against: an edit in `corner.rs` while PT6 and PT8 work there. It is a contiguous
+     deletion of `closed_cliff` plus one changed call, away from the End and Turn arms.
+   - Adversarial: "leave `closed_cliff` and add a twin for pairs." Two near copies of one
+     rule, which the port rules forbid.
+3. *Square only, for square cliffs.*
+   - For: the corpus case and the tests are square. A slanted end plane cuts the same way
+     in the pin, but scx has no truth test for it yet.
+   - Against: a slanted turned notch stays refused.
+   - Adversarial: "any transversal plane is the same cut." Probably true, but that is a
+     claim with no test behind it; it is Open 2.
+4. *Dropping the three-edge check for cliffs in `insert`.*
+   - For: the check guarded topology the classifier now fixes per shape; keeping a count per
+     shape in two places would drift.
+   - Against: a future cliff rule that is too loose would no longer be caught there.
+   - Adversarial: "pass the expected count from the classifier." The route carries no data
+     today, and every cliff rule names its edges exactly.
+
+**Truth tests** (`scx-blend/tests/cliff_joins.rs`). Volumes are by `scx_mass` at 1e-12 and
+compared at 1e-9 relative:
+- A boss `R = 3` on a `22 x 6 x 9` plate whose sides touch its foot. Both touch vertices
+  classify as built. The equal chamfer `d` = 0.5, 0.75, 1 is cut by both walls:
+  `V = 1188 + 153 pi + F(R + d) - F(R) - pi R^2 d`, with
+  `F(r) = (2/3)(2 R r q + r^3 asin(R/r) - R^3 ln((r + q)/R))`, `q = sqrt(r^2 - R^2)` (the
+  section disk clipped to `|y| <= R`, integrated over `z`). The result is sound and the
+  same bytes twice. The round `r = 2` passes the corner and does not fail there.
+- Six cubes of 10, the notch turned at `z = 0`. The corner is built. The chamfer
+  `d` = 0.5, 1, 2 gives `6000 + 10 d^2`, and the round `r` = 0.5, 1, 2 gives
+  `6000 + 20 r^2 (1 - pi/4)`.
+- `cliff.rs` (`BL12`) and `closed_cliff.rs` (`SE1g`) pass unchanged.
+
+**Counts.** `instructions:u` of the scx-blend test binaries, main then this branch, two runs each:
+
+| binary | main | PT17 |
+|---|---|---|
+| `cliff` | 434.65M, 434.67M | 434.68M, 434.53M |
+| `closed_cliff` | 4878.83M, 4878.84M | 4879.00M, 4879.78M |
+| `cliff_joins` (new) | none | 1305.3M, 1305.8M |
+
+No added work on the cases touched (under 0.02%, run noise); the classifier adds two face scans at a cliff join only.
+
+**Open.**
+1. The loft rim (`12034`): a cliff that is smooth at the vertex and sharp below it, with
+   B-spline walls. After that, the rib needs PT11's general trace.
+2. Square cliffs that are slanted, and tangent cliffs that are not planes (the pin refuses
+   non-planar end faces too).
+3. The tangent-cliff round past the plate (`12060` round) belongs to PT7's overflow.
