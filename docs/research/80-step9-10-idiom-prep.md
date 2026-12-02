@@ -16179,3 +16179,51 @@ scx-difftest after the final merge of main: 574 passed, 1 skipped. scx-blend onl
 `chain.rs` (`decide_sides`, `tangent`), `plan.rs` (`plan_across_seams`), `insert.rs`
 (`blend_once`, `across_seams`). Pin: `fillet_executive/session/trim_at_creases.rs`
 (`trim_sheet_into`, for the Open).
+
+
+## MA8 as built (12-02)
+
+**What 12-01 closed, and what it missed.** MA8 was closed 12-01 after a re-measure on
+booleans/4505 (mass was 7.9% self, NURBS evaluation under it 1-2%). That case does not integrate
+a revolved NURBS profile. A face whose surface is a revolution of a NURBS generator (a dome, a
+spheroid, any lathe body) does: a profile at 2.5 s of `an_ellipse_about_its_own_axis_sweeps_a_spheroid`
+(scx-make, 4.4 s) was 65% NURBS curve evaluation (`NurbsCurve::jet_over` 22%, `blend_about` 16%,
+`Arcs::piece` 11%, `jet` 9%, `derivs_over` 7%), found by `perf record`.
+
+**Cause.** `scx_mass::face` integrates each face as an outer integral over `u` of an inner
+Kronrod integral over `v`, and reads the surface through `SurfaceJets`. For a NURBS surface
+`SurfaceJets` already keeps each direction's basis. For every other kind it calls
+`Surface::jet`, and a revolution's jet at `(u, v)` is the profile's jet at `v` turned by `u`
+(a screw sweep's likewise): the inner nodes in `v` are the same for each `u`, so the profile
+(a NURBS curve) was evaluated again for every node of every `u`.
+
+**What the pin does.** Cash-Karp steps on the same general evaluator; nothing to take (scx's
+Kronrod pieces are already fewer evaluations).
+
+**Built.** `Procedural::profile_jet` and `Procedural::jet_from_profile` split the revolution's
+and the screw's jet into "profile at `v`" and "turn by `u`" (the arms of `Procedural::jet` now
+call the same two free functions, so the values are bit for bit the old ones);
+`SurfaceJets` keeps a memo of profile jets by the bits of `v` and the side, at most 4096 entries
+(then it starts over: every entry is a pure function of its key, never iterated, so the
+results do not depend on the memo). One scx-surface test checks `jets().jet` against
+`Surface::jet` bit for bit, both sides, repeated `u`.
+
+**Instruction counts** (user instructions, one pinned core, two runs each, main 4964d705 against
+the branch; runs agree within 0.01%):
+
+| case | main | branch |
+|---|---|---|
+| scx-make `an_ellipse_about_its_own_axis_sweeps_a_spheroid` | 42.02 G | 27.99 G (-33%) |
+| scx-make `an_ellipse_off_the_axis_sweeps_a_surface_of_revolution` | 21.01 G | 15.01 G (-29%) |
+| t_booleans, cases named `dome` | 1.1906 G | 1.1912 G (+0.05%: the hash lookups) |
+| t_booleans, cases named `revolve` | 139.21 G | 138.24 G (-0.7%) |
+| `nextest run -p scx-mass` (whole process tree) | 172.15 G | 171.46 G (-0.4%) |
+
+The remaining cost of the spheroid is the integrand itself (`Inner::at`, `Set::rounding`,
+`kronrod::integrate`). Results are identical bit for bit, so no count file moved and no
+tolerance was touched.
+
+**Not done.** A cached span lookup inside `NurbsCurve::jet_over` would speed the first
+evaluation at each `v` (and every non-revolution NURBS curve user); the profile no longer
+shows it under mass. The booleans' dome cases are 0.25 s: the "3.3 s dome" figure does not
+come from mass.
