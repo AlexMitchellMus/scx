@@ -5690,3 +5690,52 @@ Reading the ranking: PT302 is mostly a test-fixture reader (the 16 measured rows
 - The `partial` rows (395 fns, 19.1k LOC) are leads: scx has the stage but no test or case was run on the pin's branches (`local_operation`, seam moves, curve classification). A truth test per pin branch is the next level, as for boolean.
 - A decision for the owner: `replaced` rows for UV trim cover and raise (the `#18166` family, about 1k LOC in `edgeuse/p3.rs`) rest on scx carrying an accuracy per use from the pcurve certificate; no test compares the two.
 - Not touched: ops-layer callers of these functions (`Witnesses` and the rest stay with the ops mapper).
+
+## PI-make and PI-ops as built (12-02)
+
+Task PI-3: the `unmapped` rows of `make` (855 fns, 21,965 LOC, rule `PI-make`) and `ops` (890 fns, 18,157 LOC, rule `PI-ops`) of `88-data/pin_fn_ledger.tsv` now have logic-level states. Method as PI3 and PI-brep: pair modules, read pin doc lines, one rule per file and name pattern (a scratch script, not committed), override by name. Rows that name missing targets were not touched. The ledger's line numbers are those of the pin the ledger was built from; the pin has moved, so about 40% of the rows drawn for the samples no longer sit at their line (or the file is gone) and could be judged by key and file only.
+
+**What the areas are.**
+
+- *make* is the pin's SMLib `SmPrimitiveCreation` and `SmTopologySweep`: arena stores, merge engines, tags and notification plumbing around a handful of geometry routines (taper walls, loft matching, rail certificates, screw and rotational geometry). scx-make writes one Draft with the topology known (lib doc: no stitching, no orientation pass, no ray fire), so the plumbing is `replaced` and the geometry maps to constructors: `extrude`, `revolve`, `screw`, `sweep`, `sweep_solid`, `loft`, `loft_rails`, `section_blend`, `ruled`, `patch`, and scx-taper for drafts.
+- *ops* is the app-facing adapter layer over the kernel: record indices and `Order`, a session with a panic guard, error mapping, and per-feature workflows (fillet sessions, trim, offset, frames, beads, hlr, develop). scx has no such layer: operations take a `&Brep` and typed ids. So record and session code is `replaced`, workflows map to the scx crate that does them (scx-blend, -local, -offset, -frames, -weld, -hlr, -sheetmetal, -dxf, -features, -bodyq).
+
+**Totals, whole areas (fns / LOC; no row of either area is `unmapped` now).**
+
+| state | make | ops |
+|---|---:|---:|
+| ported | 387 / 13,200 | 554 / 10,106 |
+| partial | 77 / 3,905 | 191 / 6,355 |
+| not ported | 1 / 120 | 32 / 524 |
+| replaced | 564 / 7,744 | 384 / 4,459 |
+| not needed | 58 / 2,065 | 58 / 1,613 |
+| duplicate | 22 / 252 | 6 / 57 |
+| total | 1,109 / 27,286 | 1,225 / 23,114 |
+
+233 PI rows (8,361 LOC) are MEASURED (taper, rails and ruled, extend, untrim, dome, coons, blend sheets, the `.smb` and projection rows, whose scx module docs I read); the rest are JUDGED by cluster. Nothing was run. `ported` is 48% of make and 44% of ops by LOC, but at file level: a `ported` row means scx has the stage, not that every pin branch has a test.
+
+**Precision (two samples of 24 rows, drawn at random from the PI-make and PI-ops rows; each read against the pin doc line and the target's module doc).** 28 of the 48 draws were readable; the other 20 had moved or gone in the current pin. Of the 28, 24 were sound (86%). The four wrong rows, all fixed in the rules: `split::copies_of` (a copy-map helper, mapped to boolean), `surface_cvs::seam_edges` (is `scx_local::cvs::seam_edges`, was `replaced`), `api_trim_ops::project_and_trim` (a wrapper rule hid a ported projection), `sweep::directed::project_along` (a projection, mapped to sweep). A fifth, `curve_knots::joints` (a knot query mapped to knot insertion), was found in a partial draw. The failure mode is the same as in PI-brep: a file-wide default catches a helper with another job.
+
+**Not ported and partial: new PT rows (PT700 to PT705 for make, PT800 to PT805 for ops).** The IDs were grepped across `docs/` and are unused. Ranked by corpus refusals first, then pin LOC times pin tests under the same paths (81 inventory, an upper bound). Only three rows have measured corpus refusals; the corpus rows are `step_replay`, `cadir_replay` and `booleans` count-file lines.
+
+| rank | row | what | pin LOC | corpus rows | pin tests | LOC x tests |
+|---:|---|---|---:|---:|---:|---:|
+| 1 | PT700 | bodies from spline surfaces and spline edges; spline loft solid | 443 | 8 | 18 | 7,974 |
+| 2 | PT701 | pipe sweep (swept tube) and partial torus bodies | 161 | 4 | 9 | 1,449 |
+| 3 | PT702 | revolve: spindle torus, ellipse touching the axis, general edge | 577 | 3 | 20 | 11,540 |
+| 4 | PT703 | sweep corners next to arcs, rails at corners, helix pieces | 589 | 0 | 63 | 37,107 |
+| 5 | PT704 | sweep selected faces or edges of an existing body | 523 | 0 | 65 | 33,995 |
+| 6 | PT805 | fillet and chamfer orchestration, closed-form plane rounds (verify first; refusals are PT6, PT9, PT10) | 3,403 | 0 | 8 | 27,224 |
+| 7 | PT800 | trim and split entries (face by tool surface, sheet by sheet, groove removal) | 894 | 0 | 19 | 16,986 |
+| 8 | PT705 | taper corner fallback (surface intersection of offsets) | 120 | 0 | 64 | 7,680 |
+| 9 | PT803 | spline control-budget refit of a projection | 250 | 0 | 11 | 2,750 |
+| 10 | PT804 | STEP product structure composition | 201 | 0 | 10 | 2,010 |
+| 11 | PT802 | refit a sheet surface to new degree and spans | 99 | 0 | 10 | 990 |
+| 12 | PT801 | cancellation token | 21 | 0 | 0 | 0 |
+
+Reading the ranking: PT700 is the one the corpus asks for: 7 of the 11 `step_replay` rows that stop at "no scx_make entry" are spline-surface or spline-edge bodies, and one more is a spline loft solid. PT702's three rows are typed refusals in scx (`Unsupported::SpindleTorus`, `EllipseTouch`). PT805 is large because blend orchestration is one cluster judged `partial` as a whole; it is a verify-first bucket, not 3.4k LOC of known gaps. PT801 is the only `not-ported` ops function of substance; the other ops `not-ported` rows are the `.smb` file functions (PT302).
+
+**Open.**
+
+- The pin moved after the ledger was built, so line-level reading is unreliable for a share of rows; the ledger pin reconciliation (another builder) is the fix.
+- `replaced` rows in ops hide one real change in behaviour: errors. The pin's ops errors are variants the app words; scx's are typed causes per crate. No row checks that every pin error has a scx cause.
