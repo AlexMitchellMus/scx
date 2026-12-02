@@ -25,6 +25,7 @@
 //! the pin's equality, database reader and type codes have no counterpart. The normal is
 //! read from below in both directions, as the pin's (`Left`, `Left`).
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
@@ -132,12 +133,18 @@ impl TangentField {
         };
         let (p, s) = tangent(&start);
         let gap = p.distance(boundary.point(boundary_over.evaluate(0.0)));
-        if gap.is_nan() || gap > tol {
+        if !matches!(
+            gap.partial_cmp(&tol),
+            Some(Ordering::Less | Ordering::Equal)
+        ) {
             return Err(TangentFieldError::StartsApart { gap });
         }
         let (p, e) = tangent(&end);
         let gap = p.distance(boundary.point(boundary_over.evaluate(1.0)));
-        if gap.is_nan() || gap > tol {
+        if !matches!(
+            gap.partial_cmp(&tol),
+            Some(Ordering::Less | Ordering::Equal)
+        ) {
             return Err(TangentFieldError::EndsApart { gap });
         }
         Self::new(uv, boundary_over, surface, s, e)
