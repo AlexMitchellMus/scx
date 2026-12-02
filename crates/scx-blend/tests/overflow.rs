@@ -491,7 +491,7 @@ fn rims(size: &Size, section: Section) -> (Blended, f64) {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks = [BlendAsk {
         edges,
-        size: *size,
+        size: size.clone(),
         section,
     }];
     let got = blend(&body, &asks, &mut cx).unwrap();
@@ -688,7 +688,7 @@ fn tube_rim(quarter: bool, size: &Size, section: Section) -> (Blended, f64) {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks = [BlendAsk {
         edges: vec![e],
-        size: *size,
+        size: size.clone(),
         section,
     }];
     let got = blend(&body, &asks, &mut cx).unwrap();

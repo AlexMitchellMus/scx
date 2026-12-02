@@ -50,7 +50,7 @@ pub(super) struct Revolution {
     /// wider than the extent's, never narrower).
     pub(super) heights: [f64; 2],
     /// The extent's angles about its own axis (STEP's `u`, from the frame's x to its y).
-    around: [f64; 2],
+    pub(super) around: [f64; 2],
     /// The extent's STEP `v`: a height, a latitude or a tube angle.
     along: [f64; 2],
     /// The farthest the extent reaches along and off its axis together (`max |h|` plus

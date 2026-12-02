@@ -113,7 +113,7 @@ fn corner_edges(body: &Brep) -> [EdgeId; 3] {
 fn chord(edges: Vec<EdgeId>, size: &Size) -> BlendAsk {
     BlendAsk {
         edges,
-        size: *size,
+        size: size.clone(),
         section: Section::Chord,
     }
 }

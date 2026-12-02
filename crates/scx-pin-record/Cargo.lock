@@ -231,6 +231,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-drawing"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+ "scx-planar",
+]
+
+[[package]]
 name = "scx-hlr"
 version = "0.1.0"
 dependencies = [
@@ -380,6 +388,7 @@ dependencies = [
  "scx-cadir",
  "scx-check",
  "scx-curve",
+ "scx-drawing",
  "scx-import-sc",
  "scx-local",
  "scx-make",

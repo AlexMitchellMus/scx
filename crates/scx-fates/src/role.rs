@@ -165,29 +165,49 @@ impl Roles {
         start: Option<FaceId>,
         end: Option<FaceId>,
     ) -> Result<Self, RoleError> {
-        Self::swept(core::slice::from_ref(&walls.to_vec()), start, end)
+        let whole: Vec<Vec<SegmentFaces>> = walls
+            .iter()
+            .map(|segs| segs.iter().map(|&f| SegmentFaces::Whole(f)).collect())
+            .collect();
+        Self::swept(core::slice::from_ref(&whole), start, end)
     }
 
-    /// A sweep's roles: `walls[piece][loop][segment]` and the caps (a closed path has none).
+    /// A sweep's roles: `walls[piece][loop][segment]`, where a segment on an arc piece's axis
+    /// has no face there, and the caps (a closed path has none).
     ///
     /// # Errors
     ///
     /// [`RoleError`] if an id repeats.
     pub fn swept(
-        walls: &[Vec<Vec<FaceId>>],
+        walls: &[Vec<Vec<SegmentFaces>>],
         start: Option<FaceId>,
         end: Option<FaceId>,
     ) -> Result<Self, RoleError> {
         let mut r = Self::new();
         for (piece, lps) in walls.iter().enumerate() {
-            for (lp, segs) in lps.iter().enumerate() {
-                for (segment, &f) in segs.iter().enumerate() {
-                    r.insert(f, wall(piece, lp, segment, Part::Whole)?)?;
-                }
-            }
+            r.piece_walls(piece, lps)?;
         }
         r.caps(start, end)?;
         Ok(r)
+    }
+
+    /// The walls of one piece, `walls[loop][segment]`.
+    fn piece_walls(&mut self, piece: usize, walls: &[Vec<SegmentFaces>]) -> Result<(), RoleError> {
+        for (lp, segs) in walls.iter().enumerate() {
+            for (segment, s) in segs.iter().enumerate() {
+                match *s {
+                    SegmentFaces::OnAxis => {}
+                    SegmentFaces::Whole(f) => {
+                        self.insert(f, wall(piece, lp, segment, Part::Whole)?)?;
+                    }
+                    SegmentFaces::Split { before, after } => {
+                        self.insert(before, wall(piece, lp, segment, Part::Before)?)?;
+                        self.insert(after, wall(piece, lp, segment, Part::After)?)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A revolution's roles: `walls[loop][segment]`, where a segment on the axis has no face
@@ -202,18 +222,7 @@ impl Roles {
         end: Option<FaceId>,
     ) -> Result<Self, RoleError> {
         let mut r = Self::new();
-        for (lp, segs) in walls.iter().enumerate() {
-            for (segment, s) in segs.iter().enumerate() {
-                match *s {
-                    SegmentFaces::OnAxis => {}
-                    SegmentFaces::Whole(f) => r.insert(f, wall(0, lp, segment, Part::Whole)?)?,
-                    SegmentFaces::Split { before, after } => {
-                        r.insert(before, wall(0, lp, segment, Part::Before)?)?;
-                        r.insert(after, wall(0, lp, segment, Part::After)?)?;
-                    }
-                }
-            }
-        }
+        r.piece_walls(0, walls)?;
         r.caps(start, end)?;
         Ok(r)
     }

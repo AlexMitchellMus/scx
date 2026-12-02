@@ -560,7 +560,7 @@ fn pin_order<const N: usize>(
         }
     }
     let mut out = if rational.is_some() {
-        quotient(&av, &wv)?
+        quotient(&av, &wv, [N, N])?
     } else {
         av
     };
@@ -666,12 +666,11 @@ fn dense(t: Ivl, n: usize) -> Vec<f64> {
 /// The regrouped sums (`SM12b`) against the truth and against the pin's order, on random
 /// surfaces and boxes: every interval holds the exact partial at a 7 × 7 grid of the box
 /// (the piece's own side at a span's ends), and lies inside the pin-order interval but
-/// for rounding (half its width and `2^-40` of its magnitude), and no wider where the width
-/// is the box's own spread (past a billionth of the net's size). Prints how the widths
-/// compare.
-#[test]
-fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
-    let mut rng = Mix(0x5eed_12b0);
+/// for rounding (half its width and `2^-40` of its magnitude), and no more than
+/// `real_wider` times as wide where the width is the box's own spread (past a billionth of
+/// the net's size). Prints how the widths compare; the number of boxes.
+fn regrouped_against_truth<const N: usize>(seed: u64, surfaces: usize, real_wider: f64) -> usize {
+    let mut rng = Mix(seed);
     let (mut narrower, mut wider, mut same) = (0usize, 0usize, 0usize);
     let mut worst_ratio = 0.0f64;
     let mut log_sum = 0.0f64;
@@ -681,7 +680,7 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
     // (the box's own spread, not rounding)
     let mut worst_real = 0.0f64;
     let mut boxes = 0usize;
-    for _ in 0..60 {
+    for _ in 0..surfaces {
         let d = random_surface(&mut rng);
         let (s, t) = (build(&d), d.exact().unwrap());
         let (p, q) = d.degrees;
@@ -709,8 +708,8 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
                 .point([uv[0].mid(), uv[1].mid()], [Approach::Above; 2])
                 .unwrap();
             let about = [About::Origin, About::Point(o), About::Middle][rng.below(3)];
-            let new = s.partials_over_piece::<2>([ku, kv], uv, about);
-            let old = pin_order::<2>(&s, [ku, kv], uv, about);
+            let new = s.partials_over_piece::<N>([ku, kv], uv, about);
+            let old = pin_order::<N>(&s, [ku, kv], uv, about);
             let (new, old) = match (new, old) {
                 (Ok(n), Ok(o)) => (n, o),
                 // the weights not proved positive over a wide box: the same in both forms
@@ -734,9 +733,9 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
             };
             for x in dense(uv[0], 7) {
                 for y in dense(uv[1], 7) {
-                    let want = t.derivs((x, y), (side(x, ua), side(y, va)), 2).unwrap();
-                    for a in 0..=2 {
-                        for b in 0..=2 - a {
+                    let want = t.derivs((x, y), (side(x, ua), side(y, va)), N).unwrap();
+                    for a in 0..=N {
+                        for b in 0..=N - a {
                             let w = &want.get(a, b).unwrap().exact;
                             let g = new.get(a, b).unwrap();
                             for e in 0..3 {
@@ -793,14 +792,31 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
     }
     let geo = scx_num::fmath::exp(log_sum / ratios.max(1) as f64);
     eprintln!(
-        "{boxes} boxes: widths narrower {narrower}, same {same}, wider {wider}; new / old \
+        "N = {N}, {boxes} boxes: widths narrower {narrower}, same {same}, wider {wider}; new / old \
          geometric mean {geo:.4}, worst {worst_ratio:.4} (where the width is the box's, not rounding: \
          {worst_real:.6}); worst excess past the pin order \
          {excess:.3e} of its width"
     );
-    assert!(boxes > 200, "{boxes}");
+    assert!(worst_real <= real_wider, "{worst_real}");
+    boxes
+}
+
+#[test]
+fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
     // wider than the pin's only by rounding
-    assert!(worst_real <= 1.0 + 1e-6, "{worst_real}");
+    let boxes = regrouped_against_truth::<2>(0x5eed_12b0, 60, 1.0 + 1e-6);
+    assert!(boxes > 200, "{boxes}");
+}
+
+/// Past the degrees (`N = 4` over degrees 1 to 4), where the quotient leaves out the weight
+/// partials that are exactly 0 (`w^(i,j)`, `i > p` or `j > q`): the partials still hold the
+/// truth and lie inside the pin's full form, which takes every term. The widths are the same
+/// with every term taken (a `[0, 0]` term widens by about 1e-300); the regrouped Taylor sums
+/// themselves are up to 0.5% wider than the pin order's on a few entries at this order.
+#[test]
+fn past_the_degrees_the_quotient_holds_the_truth() {
+    let boxes = regrouped_against_truth::<4>(0x5eed_5d30, 20, 1.01);
+    assert!(boxes > 60, "{boxes}");
 }
 
 /// `ders_basis` reads no slot of `work` it has not written in the same call, so the bases

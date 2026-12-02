@@ -85,7 +85,7 @@ fn edges_where(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 fn ask(edges: Vec<EdgeId>, size: &Size, section: Section) -> BlendAsk {
     BlendAsk {
         edges,
-        size: *size,
+        size: size.clone(),
         section,
     }
 }
