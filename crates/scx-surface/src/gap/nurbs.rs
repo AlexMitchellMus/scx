@@ -63,8 +63,9 @@ use crate::nurbs_invert::{self, GAP_REL};
 /// One direction of a uv box cut at the knot lines strictly inside it and inside the
 /// domain: each part with the span whose polynomial holds the surface there (an end span,
 /// continued, past the domain), and whether every line crossed keeps the surface C1. A
-/// point on a knot line inside the domain takes both sides' spans.
-fn parts(kv: &KnotVector, t: Ivl) -> Option<(Vec<(Ivl, usize)>, bool)> {
+/// point on a knot line inside the domain takes both sides' spans. Each part carries `o`,
+/// the whole periods its box was taken in by ([`homed`]).
+fn parts(kv: &KnotVector, t: Ivl, o: Ivl) -> Option<(Vec<Part>, bool)> {
     if !(t.lo.is_finite() && t.hi.is_finite() && t.lo <= t.hi) {
         return None;
     }
@@ -82,9 +83,9 @@ fn parts(kv: &KnotVector, t: Ivl) -> Option<(Vec<(Ivl, usize)>, bool)> {
     if t.lo == t.hi {
         let below = kv.span(t.lo, Approach::Below).ok()?;
         let above = kv.span(t.lo, Approach::Above).ok()?;
-        let mut out = vec![(t, below)];
+        let mut out = vec![(o, t, below)];
         if above != below {
-            out.push((t, above));
+            out.push((o, t, above));
         }
         return Some((out, true));
     }
@@ -93,10 +94,46 @@ fn parts(kv: &KnotVector, t: Ivl) -> Option<(Vec<(Ivl, usize)>, bool)> {
         .zip(ends.iter().skip(1))
         .map(|(&a, &b)| {
             let span = kv.span(a + (b - a) / 2.0, Approach::Above).ok()?;
-            Some((Ivl::new(a, b), span))
+            Some((o, Ivl::new(a, b), span))
         })
         .collect::<Option<Vec<_>>>()?;
     Some((out, c1))
+}
+
+/// A part of a box: the whole periods taken off, the part's box, and its span.
+type Part = (Ivl, Ivl, usize);
+
+/// One direction of a uv box taken into the surface's domain by whole periods: for each
+/// shift `o` (an enclosure of `k` periods) whose box `t - o` meets the domain, `o` with
+/// [`parts`] of that box kept within the domain, and whether every line crossed keeps the
+/// surface C1 (the cut is taken as not, where the box crosses it). A direction without a
+/// period, or a box in the domain, has the one shift zero and [`parts`] of `t` itself (an
+/// end span continued past the domain). `None` where `t` is not finite, or a period wide
+/// or wider.
+fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, bool)> {
+    let kv = n.knot_vector(axis);
+    let (a, b) = kv.ends();
+    let Some(p) = n.period(axis).filter(|_| !(a <= t.lo && t.hi <= b)) else {
+        return parts(kv, t, Ivl::from(0.0));
+    };
+    if !(t.lo.is_finite() && t.hi.is_finite() && t.hi - t.lo < p) {
+        return None;
+    }
+    let k0 = ((t.lo - a) / p).floor() - 1.0;
+    let mut out = Vec::new();
+    let (mut shifts, mut c1) = (0_u8, true);
+    for i in 0..4_u8 {
+        let o = Ivl::from(k0 + f64::from(i)).mul_ulp(Ivl::from(p));
+        let s = t.sub_ulp(o);
+        if s.hi < a || b < s.lo {
+            continue;
+        }
+        shifts += 1;
+        let (parts, smooth) = parts(kv, Ivl::new(s.lo.max(a), s.hi.min(b)), o)?;
+        c1 &= smooth;
+        out.extend(parts);
+    }
+    (shifts > 0).then_some((out, c1 && shifts == 1))
 }
 
 /// The partials of `n` to order `N` over the box `uv`, hulled over its pieces, and whether
@@ -106,11 +143,11 @@ pub(super) fn partials<const N: usize>(
     n: &NurbsSurface<3>,
     uv: [Ivl; 2],
 ) -> Option<(SurfaceJet<[Ivl; 3], N>, bool)> {
-    let (us, cu) = parts(n.knot_vector(ParamAxis::U), uv[0])?;
-    let (vs, cv) = parts(n.knot_vector(ParamAxis::V), uv[1])?;
+    let (us, cu) = homed(n, ParamAxis::U, uv[0])?;
+    let (vs, cv) = homed(n, ParamAxis::V, uv[1])?;
     let mut out: Option<SurfaceJet<[Ivl; 3], N>> = None;
-    for &(ui, su) in &us {
-        for &(vi, sv) in &vs {
+    for &(_, ui, su) in &us {
+        for &(_, vi, sv) in &vs {
             let part = n
                 .partials_over_piece::<N>([su, sv], [ui, vi], About::Middle)
                 .ok()?;
@@ -133,6 +170,14 @@ pub(super) fn partials<const N: usize>(
 /// `S` enclosed at the box `uv` (a point, or a point's rounding).
 pub(super) fn point_over(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Ivl; 3]> {
     partials::<0>(n, uv).map(|(j, _)| j.point())
+}
+
+/// `j` with `o` taken off its value (exactly when `o` is zero).
+fn shifted(j: Jet2, o: Ivl) -> Jet2 {
+    if o.lo == 0.0 && o.hi == 0.0 {
+        return j;
+    }
+    Jet2::new(j.f.sub_ulp(o), j.d1, j.d2)
 }
 
 /// `S(u(t), v(t))` and its first two derivatives in `t` over a piece, by the chain rule
@@ -328,6 +373,44 @@ pub(super) struct PcurveOnNurbs<'a> {
     /// For a procedural surface that is not exactly its net: the net's bound from
     /// the definition, which holds inside the net's knots' box only.
     pub(super) net: Option<NetPad>,
+    /// Per direction, the domain a pcurve's values are proved to stay in ([`kept_in`]),
+    /// where `n` repeats along it: a box of the pcurve is cut back to it, so rounding
+    /// that widens the box past the cut never takes in the other side.
+    pub(super) kept: [Option<Ivl>; 2],
+}
+
+/// Per direction `n` repeats in, its domain where the pcurve's values provably stay in
+/// it: a NURBS pcurve whose control points lie in the domain along that direction, its
+/// weights positive (each value is a convex combination of the points). A point past an
+/// end by no more than the rounding of a parameter there ([`EDGE_SLACK`], as a net box's
+/// edge reads it) is on that end: a fitted seam's points sit on the cut to that rounding.
+/// Decided once per pcurve from its exact data, so a seam's pcurve on the cut keeps to
+/// its side.
+pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2) -> [Option<Ivl>; 2] {
+    let Curve2::Nurbs(c) = pcurve else {
+        return [None, None];
+    };
+    if c.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
+        return [None, None];
+    }
+    [(ParamAxis::U, 0), (ParamAxis::V, 1)].map(|(axis, k)| {
+        n.period(axis)?;
+        let (a, b) = n.knot_vector(axis).ends();
+        let slack = |e: f64| EDGE_SLACK * e.abs().max(1.0);
+        let (lo, hi) = (a - slack(a), b + slack(b));
+        c.points()
+            .iter()
+            .all(|q| q.get(k).is_some_and(|&x| lo <= x && x <= hi))
+            .then(|| Ivl::new(a, b))
+    })
+}
+
+/// `t` cut back to `kept` where there is one (`t` itself where they do not meet).
+fn kept_to(t: Ivl, kept: Option<Ivl>) -> Ivl {
+    match kept {
+        Some(k) if t.lo <= k.hi && k.lo <= t.hi => Ivl::new(t.lo.max(k.lo), t.hi.min(k.hi)),
+        _ => t,
+    }
 }
 
 /// A procedural surface read through its net (the pin's `eval_offset_on_net` and
@@ -367,6 +450,7 @@ impl Field for PcurveOnNurbs<'_> {
         budget.charge(1).map_err(Short::Exhausted)?;
         let ti = Ivl::from(t);
         let p = self.pcurve.point_over(ti);
+        let p = Point2::new(kept_to(p.x, self.kept[0]), kept_to(p.y, self.kept[1]));
         let g = point_over(self.n, [p.x, p.y]).map_or(Ivl::whole(), |s| {
             norm(sub3(s, ivl3(self.curve.point_over(ti))))
         });
@@ -405,11 +489,15 @@ impl PcurveOnNurbs<'_> {
     fn on_net(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
         let i = Ivl::new(a, b);
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
-        let Some((s, c1)) = partials::<2>(self.n, [p.point.x, p.point.y]) else {
+        let (x, y) = (
+            kept_to(p.point.x, self.kept[0]),
+            kept_to(p.point.y, self.kept[1]),
+        );
+        let Some((s, c1)) = partials::<2>(self.n, [x, y]) else {
             return f64::INFINITY;
         };
-        let u = Jet2::new(p.point.x, p.d[0].x, p.d[1].x);
-        let v = Jet2::new(p.point.y, p.d[0].y, p.d[1].y);
+        let u = Jet2::new(x, p.d[0].x, p.d[1].x);
+        let v = Jet2::new(y, p.d[0].y, p.d[1].y);
         let Some(sj) = chain(&s, u, v) else {
             return f64::INFINITY;
         };
@@ -434,28 +522,34 @@ impl PcurveOnNurbs<'_> {
     /// whole box, of the chord bound on `P(p(t)) - C(t)` with `|P(p) - C|` at the ends from
     /// that piece. Infinite where a piece cannot be enclosed.
     fn by_pieces(&self, (a, b): (f64, f64), u: Jet2, v: Jet2, c: [Jet2; 3]) -> f64 {
-        let Some((us, _)) = parts(self.n.knot_vector(ParamAxis::U), u.f) else {
+        let Some((us, _)) = homed(self.n, ParamAxis::U, u.f) else {
             return f64::INFINITY;
         };
-        let Some((vs, _)) = parts(self.n.knot_vector(ParamAxis::V), v.f) else {
+        let Some((vs, _)) = homed(self.n, ParamAxis::V, v.f) else {
             return f64::INFINITY;
         };
         let ends = [a, b].map(|t| {
             let ti = Ivl::from(t);
-            (self.pcurve.point_over(ti), ivl3(self.curve.point_over(ti)))
+            let p = self.pcurve.point_over(ti);
+            let p = Point2::new(kept_to(p.x, self.kept[0]), kept_to(p.y, self.kept[1]));
+            (p, ivl3(self.curve.point_over(ti)))
         });
         let mut out = 0.0_f64;
-        for &(_, su) in &us {
-            for &(_, sv) in &vs {
+        // Each piece continued over the whole box taken off by its part's periods: at each
+        // `t`, `S(p(t))` is one of them (the surface repeats by its period).
+        for &(ou, _, su) in &us {
+            for &(ov, _, sv) in &vs {
                 let at = |(p, c): (Point2<Ivl>, [Ivl; 3])| {
+                    let p = [p.x.sub_ulp(ou), p.y.sub_ulp(ov)];
                     self.n
-                        .partials_over_piece::<0>([su, sv], [p.x, p.y], About::Middle)
+                        .partials_over_piece::<0>([su, sv], p, About::Middle)
                         .ok()
                         .map(|j| norm(sub3(j.point(), c)))
                 };
                 let (Some(ea), Some(eb)) = (at(ends[0]), at(ends[1])) else {
                     return f64::INFINITY;
                 };
+                let (u, v) = (shifted(u, ou), shifted(v, ov));
                 let Some(sj) = self
                     .n
                     .partials_over_piece::<2>([su, sv], [u.f, v.f], About::Middle)

@@ -72,10 +72,18 @@ const SAMPLED_HALVINGS: u32 = 24;
 const CONTRACTION: f64 = 0.15;
 
 /// How many times shorter than the rails' own step the box test's may be at the first knot
-/// before the trace is the pin's sampled one ([`Tracer::contracted`], row `BB1b`). The
-/// fillets corpus's first knots read at most 544 (one, on an edge 87 long), all others
-/// under 460; the far-centred crown's 505 to 829.
-const CONTRACTED: f64 = 480.0;
+/// before the trace is the pin's sampled one ([`Tracer::contracted`], row `BB1b`).
+///
+/// The ratio measures how far the station system's interval evaluation over a span
+/// overestimates the rails' own curving: past a few hundred, the span series' enclosures
+/// are wrapping, not shape (on `14755-round-between-cone-and-plane-chamfers` the fourth
+/// coefficient over a span reads about 1e9 times its value at a point), and the march and
+/// the net take thousands of knots where the rails ask for tens. The fillets corpus's
+/// first knots fall in two groups with an empty band between them: up to 325, and from 454
+/// on (454 the cone-and-plane round above, 544 one on an edge 87 long; the far-centred
+/// crown reads 505 to 829). The bound sits near the middle of that band, so no case lies
+/// close to it on either side (row `PF100`).
+const CONTRACTED: f64 = 390.0;
 
 /// Each run's trace as an earlier attempt chose it (row `BB1b`): `None` chooses at each run's
 /// first knot ([`Tracer::contracted`]); `Some(edges)` traces the runs of `edges` by the pin's
@@ -360,6 +368,7 @@ pub fn trace(
         &[],
         false,
         None,
+        &closed::Rims::new(body),
         budget,
         stop,
     )
@@ -374,6 +383,7 @@ pub(crate) fn trace_kept(
     section: Section,
     tolerance: Length,
     kept: Kept<'_>,
+    rims: &closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
@@ -386,6 +396,7 @@ pub(crate) fn trace_kept(
         &[],
         false,
         kept,
+        rims,
         budget,
         stop,
     )
@@ -417,6 +428,7 @@ pub fn trace_across_seams(
         &[],
         true,
         None,
+        &closed::Rims::new(body),
         budget,
         stop,
     )
@@ -432,6 +444,7 @@ pub(crate) fn trace_tried(
     section: Section,
     tolerance: Length,
     kept: Kept<'_>,
+    rims: &closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> (Result<Trace, TraceError>, bool) {
@@ -444,6 +457,7 @@ pub(crate) fn trace_tried(
         &[],
         true,
         kept,
+        rims,
         budget,
         stop,
     )
@@ -479,8 +493,34 @@ pub fn trace_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
+    traced_past(
+        body,
+        chain,
+        size,
+        section,
+        tolerance,
+        past,
+        &closed::Rims::new(body),
+        budget,
+        stop,
+    )
+}
+
+/// [`trace_past`], the faces' edges listed in `rims` ([`closed::Rims`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn traced_past(
+    body: &Brep,
+    chain: &Chain,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    past: &[FaceId],
+    rims: &closed::Rims<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
     traced(
-        body, chain, size, section, tolerance, past, true, None, budget, stop,
+        body, chain, size, section, tolerance, past, true, None, rims, budget, stop,
     )
 }
 
@@ -494,11 +534,12 @@ fn traced(
     past: &[FaceId],
     neighbours: bool,
     kept: Kept<'_>,
+    rims: &closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
     traced_off(
-        body, chain, size, section, tolerance, past, neighbours, kept, budget, stop,
+        body, chain, size, section, tolerance, past, neighbours, kept, rims, budget, stop,
     )
     .0
 }
@@ -515,12 +556,13 @@ fn traced_off(
     past: &[FaceId],
     neighbours: bool,
     kept: Kept<'_>,
+    rims: &closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> (Result<Trace, TraceError>, bool) {
     let mut off = false;
     let trace = trace_links(
-        body, chain, size, section, tolerance, past, neighbours, kept, &mut off, budget, stop,
+        body, chain, size, section, tolerance, past, neighbours, kept, rims, &mut off, budget, stop,
     );
     (trace, off)
 }
@@ -535,6 +577,7 @@ fn trace_links(
     past: &[FaceId],
     neighbours: bool,
     kept: Kept<'_>,
+    rims: &closed::Rims<'_>,
     off: &mut bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -575,6 +618,7 @@ fn trace_links(
         let go = |on: [Option<f64>; 2], first: Option<f64>, budget: &mut Budget| {
             run(
                 body,
+                rims,
                 link.edge(),
                 m,
                 first,
@@ -810,6 +854,7 @@ struct Tracer<'a> {
 #[allow(clippy::too_many_arguments)]
 fn run(
     body: &Brep,
+    rims: &closed::Rims<'_>,
     e: EdgeId,
     m: crate::chain::Measured,
     first: Option<f64>,
@@ -1011,6 +1056,7 @@ fn run(
     if law.is_none() && tracer.past == [false; 2] {
         let ask = closed::Ask {
             body,
+            rims,
             edge: e,
             faces: reading.faces,
             lims,

@@ -1512,6 +1512,7 @@ pub fn pcurve_edge_gap(
             pcurve,
             curve,
             net: pad,
+            kept: nurbs::kept_in(n, pcurve),
         };
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }

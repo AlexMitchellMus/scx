@@ -17,11 +17,10 @@
 //! - **Pcurves.** Each use's pcurve is the closed form where there is one; elsewhere (a
 //!   B-spline edge or face) it is fitted by the step-5 fitter ([`Draft::fitted_loops`]), with
 //!   its certified gap recorded on the use where it is past the zone. No pcurve is sampled.
-//! - **Seams on a B-spline surface.** A closed B-spline surface has no period to move a
-//!   pcurve by, so the seam's two uses would get one pcurve. The seam is fitted once and its
-//!   uses placed on the two sides of the domain by the counter-clockwise rule (up the `u`
-//!   end, down the `u` start; along the `v` start, back along the `v` end), the second a
-//!   whole domain width from the first: an exact move of its control points.
+//! - **Seams on a B-spline surface.** A B-spline surface whose ends are proved one curve
+//!   takes the domain's length as its period there ([`NurbsSurface::with_periods`]), so its
+//!   seam's two uses and a rim across its cut are placed by whole periods as on an analytic
+//!   kind (88 `PT700c`). A seam on a surface not proved closed has no second copy to go to.
 //! - **Sides.** In a solid, each face's [`SplineFace::front`] says which side of the surface
 //!   is outside: [`Sense::Forward`] when the natural normal points out. Each connected piece
 //!   is one solid. In a sheet each connected piece is one shell with the outside on both sides.
@@ -30,19 +29,18 @@
 //!   is the input's ([`SplineBodyFault::Unfinished`]).
 
 use core::fmt;
+use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::pcurve::shifted;
 use scx_brep::{
-    Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FinishCause, Given,
-    PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FinishCause,
+    PcurveWriteError, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop};
-use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
 use crate::Made;
@@ -204,92 +202,6 @@ fn pieces(body: &SplineBody) -> Vec<usize> {
         .collect()
 }
 
-/// The pcurves of the seams of a face on `surface`, a B-spline one (edges its `loops` run
-/// both ways), each fitted once and placed on the domain's side its sense runs along
-/// ([module](self)); none on another kind, whose period the writer moves by itself.
-fn seam_givens(
-    draft: &Draft,
-    surface: &Surface,
-    loops: &[Vec<(EdgeId, Sense)>],
-    doc: Document,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<Given>, PcurveWriteError> {
-    let mut out = Vec::new();
-    if !matches!(surface, Surface::Nurbs(_)) {
-        return Ok(out);
-    }
-    let dom = surface.domain();
-    let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (dom.u, dom.v) else {
-        return Ok(out);
-    };
-    let uses: Vec<(EdgeId, Sense)> = loops.iter().flatten().copied().collect();
-    let mut seams: Vec<EdgeId> = Vec::new();
-    for &(e, s) in &uses {
-        let both = uses.iter().any(|&(o, t)| o == e && t != s);
-        if both && !seams.contains(&e) {
-            seams.push(e);
-        }
-    }
-    for edge in seams {
-        // Up and back along the seam: a loop of its own, fitted once.
-        let pair = [vec![(edge, Sense::Forward), (edge, Sense::Reversed)]];
-        let (alone, _) = draft.fitted_loops_alone(surface, &pair, &[], &doc, budget, stop)?;
-        let Some(first) = alone.first().and_then(|l| l.record().uses.first()) else {
-            continue;
-        };
-        let UseGeom::Pcurve { curve, interval } = &first.geom else {
-            continue;
-        };
-        let [a, m, b] = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
-        let near = |x: f64, e: Extent1d| (x - e.min()).abs().min((x - e.max()).abs()) / e.length();
-        // A `u` seam (it lies on the `u` ends) or a `v` seam, and whether it lies on the
-        // upper end now.
-        let (axis, ext, travel, on_max) = if near(m.x, u) <= near(m.y, v) {
-            (
-                0,
-                u,
-                b.y - a.y,
-                (m.x - u.max()).abs() < (m.x - u.min()).abs(),
-            )
-        } else {
-            (
-                1,
-                v,
-                a.x - b.x,
-                (m.y - v.max()).abs() < (m.y - v.min()).abs(),
-            )
-        };
-        for sense in [Sense::Forward, Sense::Reversed] {
-            // The use runs up `v` on the `u` end, or back along `u` on the `v` end.
-            let ahead = match sense {
-                Sense::Forward => travel > 0.0,
-                Sense::Reversed => travel < 0.0,
-            };
-            let step = f64::from(i8::from(ahead) - i8::from(on_max));
-            let mut periods = [None; 2];
-            let mut moved = [0.0; 2];
-            if let (Some(p), Some(k)) = (periods.get_mut(axis), moved.get_mut(axis)) {
-                *p = Some(ext.length());
-                *k = step;
-            }
-            let pcurve = if step == 0.0 {
-                curve.clone()
-            } else {
-                shifted(curve, moved, periods).ok_or(PcurveWriteError::NeedsFit { edge })?
-            };
-            out.push(Given {
-                edge,
-                sense,
-                pcurve,
-                interval: *interval,
-                bound: first.bound.clone(),
-            });
-        }
-    }
-    Ok(out)
-}
-
 /// The body `body` lays out, in `cx`'s document (the [module](self) says how).
 ///
 /// # Errors
@@ -360,10 +272,14 @@ pub fn spline_body(body: &SplineBody, cx: &mut Cx<'_>) -> Result<Made<SplineBody
             })
             .collect();
         let pcurve = |cause| refuse(SplineBodyFault::Pcurve { face: i, cause });
-        let given =
-            seam_givens(&draft, &f.surface, &loops, doc, &mut budget, cx.stop).map_err(pcurve)?;
+        // A B-spline surface periodic where its ends are proved one curve, so its seams and
+        // the rims across its cut take their periods as an analytic kind's do.
+        let surface = match &f.surface {
+            Surface::Nurbs(n) => Surface::Nurbs(Arc::new(NurbsSurface::clone(n).with_periods())),
+            s => s.clone(),
+        };
         let (records, _fitted) = draft
-            .fitted_loops(&f.surface, &loops, &given, &doc, &mut budget, cx.stop)
+            .fitted_loops(&surface, &loops, &[], &doc, &mut budget, cx.stop)
             .map_err(pcurve)?;
         let [out, inside] = piece
             .get(i)
@@ -374,7 +290,7 @@ pub fn spline_body(body: &SplineBody, cx: &mut Cx<'_>) -> Result<Made<SplineBody
             Sense::Forward => [out, inside],
             Sense::Reversed => [inside, out],
         };
-        faces.push(draft.add_face(FaceRecord::new(f.surface.clone(), pair, records))?);
+        faces.push(draft.add_face(FaceRecord::new(surface, pair, records))?);
     }
     match draft.finish(&doc) {
         Ok((body, _changes)) => Ok(Made {

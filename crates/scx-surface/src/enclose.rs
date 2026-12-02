@@ -11,8 +11,7 @@
 
 use core::ops::{Add, Div, Mul, Sub};
 use scx_curve::arcs::Arcs;
-use scx_num::domain::ParamDomain;
-use scx_num::eft::{two_prod, two_sum};
+use scx_num::domain::UvDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -23,6 +22,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
+use crate::patch::{Jet, Jet1, Patch};
 use crate::surface::Surface;
 use crate::{Procedural, cone, sphere, torus};
 
@@ -178,7 +178,72 @@ impl Surface {
             Self::Procedural(p) => nurbs_normal(p.exact_net()?, uv),
         }
     }
+
+    /// The point and partials to order 2 over every `(u, v)` in `uv`, certified: the hull
+    /// of [`Patch::jet`] over the parts of the box cut at an analytic kind's arc breaks and
+    /// a NURBS surface's knot lines, each part on its own piece's formula. Across a knot
+    /// line where the surface is only continuous it holds both sides' partials (a
+    /// mean-value form over the box still holds, [`Jet::hull`]).
+    ///
+    /// `None` when a part cannot be enclosed (as [`Patch::jet`]), and for a procedural
+    /// surface, whose partials have no enclosure yet.
+    #[must_use]
+    pub fn jet_over(&self, uv: Extent2d) -> Option<Jet> {
+        self.over_pieces(uv, Patch::jet, |a, b| a.hull(&b))
+    }
+
+    /// The point and first partials over `uv`, as [`Surface::jet_over`] encloses them, at
+    /// about a third of its cost ([`Patch::jet1`]).
+    #[must_use]
+    pub fn jet1_over(&self, uv: Extent2d) -> Option<Jet1> {
+        self.over_pieces(uv, Patch::jet1, |a, b| a.hull(&b))
+    }
+
+    /// `each` over the parts of `uv` (module docs: arc breaks, knot lines), joined.
+    fn over_pieces<'s, R>(
+        &'s self,
+        uv: Extent2d,
+        each: impl Fn(&Patch<'s>, Ivl, Ivl) -> Option<R>,
+        join: impl Fn(R, R) -> R,
+    ) -> Option<R> {
+        let u = (uv.min().x, uv.max().x);
+        let v = (uv.min().y, uv.max().y);
+        let cut = |arcs_u: Option<Arcs>, arcs_v: Option<Arcs>| {
+            Some((parts(u, (arcs_u, 1))?, parts(v, (arcs_v, 1))?))
+        };
+        let knots = |n: &NurbsSurface<3>| {
+            let ends = |k: Vec<(f64, f64, usize)>| k.into_iter().map(|(a, b, _)| (a, b)).collect();
+            Some((
+                ends(knot_parts(n.knot_vector(ParamAxis::U), u.0, u.1)?),
+                ends(knot_parts(n.knot_vector(ParamAxis::V), v.0, v.1)?),
+            ))
+        };
+        let (us, vs): (Vec<Span>, Vec<Span>) = match self {
+            Self::Plane(_) => cut(None, None)?,
+            Self::Cylinder(s) => cut(Some(s.arcs()), None)?,
+            Self::Cone(_) => cut(Some(cone::U), None)?,
+            Self::Sphere(_) => cut(Some(sphere::U), Some(sphere::V))?,
+            Self::Torus(_) => cut(Some(torus::TURN), Some(torus::TURN))?,
+            Self::Nurbs(n) => knots(n)?,
+            Self::Procedural(_) => return None,
+        };
+        let mut out: Option<R> = None;
+        for &(u0, u1) in &us {
+            for &(v0, v1) in &vs {
+                let patch = Patch::at(self, Point2::new(u0, v0))?;
+                let r = each(&patch, Ivl::new(u0, u1), Ivl::new(v0, v1))?;
+                out = Some(match out {
+                    None => r,
+                    Some(o) => join(o, r),
+                });
+            }
+        }
+        out
+    }
 }
+
+/// A part's ends in one parameter.
+type Span = (f64, f64);
 
 /// The componentwise hull of two interval vectors.
 fn vec_hull(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
@@ -230,6 +295,11 @@ fn normal_parts(
 
 /// The hull of `S_u x S_v` of a NURBS surface over its knot-span parts of `uv`.
 fn nurbs_normal(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Vec3<Ivl>> {
+    if let Some(d) = nurbs_domain(n)
+        && let Periods::Over(r) = over_periods(d, uv, |e| nurbs_normal(n, e), vec_hull)
+    {
+        return r;
+    }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
     let us = knot_parts(ku, uv.min().x, uv.max().x)?;
@@ -427,6 +497,11 @@ fn dot_ivl(d: [Ivl; 3], p: Point3<Ivl>) -> Ivl {
 /// The range along `d` of a NURBS surface over `uv`: the hull over its knot-span parts of
 /// each part's mean-value range (see [`Surface::range_along`]).
 fn nurbs_along(n: &NurbsSurface<3>, d: [Ivl; 3], uv: Extent2d) -> Option<Along> {
+    if let Some(dom) = nurbs_domain(n)
+        && let Periods::Over(r) = over_periods(dom, uv, |e| nurbs_along(n, d, e), Along::hull)
+    {
+        return r;
+    }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
     let us = knot_parts(ku, uv.min().x, uv.max().x)?;
@@ -600,66 +675,13 @@ fn procedural(p: &Procedural, uv: Extent2d) -> Option<Extent3d> {
     // over it is the same set, and a face's box past the seam by a rounding (a seam
     // pcurve at `-1e-16`) is then the net's, not the definition's interval form, which a
     // NURBS generator's spans make far wider or not finite.
-    let d = p.domain();
-    let (us, vs) = (
-        wrap((uv.min().x, uv.max().x), d.u),
-        wrap((uv.min().y, uv.max().y), d.v),
-    );
-    if us.is_some() || vs.is_some() {
-        let us = us.unwrap_or_else(|| vec![(uv.min().x, uv.max().x)]);
-        let vs = vs.unwrap_or_else(|| vec![(uv.min().y, uv.max().y)]);
-        let mut out: Option<Extent3d> = None;
-        for &(u0, u1) in &us {
-            for &(v0, v1) in &vs {
-                let b = procedural(p, Extent2d::from_bounds(u0, v0, u1, v1)?)?;
-                out = Some(out.map_or(b, |o| o.union(b)));
-            }
-        }
-        return out;
+    if let Periods::Over(b) = over_periods(p.domain(), uv, |e| procedural(p, e), Extent3d::union) {
+        return b;
     }
     let (cu, cv) = p.cuts(PER_ARC);
     let u = (uv.min().x, uv.max().x);
     let v = (uv.min().y, uv.max().y);
     analytic(u, v, cu, cv, |a, b, n| p.eval(a, b, n))
-}
-
-/// `(lo, hi)` in a periodic direction moved by whole periods into the one from its `base`:
-/// the whole period when the range spans one, else the range shifted, split in two where it
-/// runs over the period's end, each end rounded outward and kept within the period. `None`
-/// for a direction that is not periodic, a range already in the period, or one not finite.
-fn wrap((lo, hi): (f64, f64), d: ParamDomain) -> Option<Vec<(f64, f64)>> {
-    let ParamDomain::Periodic { period, base, .. } = d else {
-        return None;
-    };
-    let end = base + period;
-    if !(lo.is_finite() && hi.is_finite()) || (base <= lo && hi <= end) {
-        return None;
-    }
-    if hi - lo >= period {
-        return Some(vec![(base, end)]);
-    }
-    let k = ((lo - base) / period).floor();
-    let (a, b) = (
-        shift(lo, k, period, f64::next_down),
-        shift(hi, k, period, f64::next_up),
-    );
-    let a = a.clamp(base, end);
-    Some(if b <= end {
-        vec![(a, b.max(a))]
-    } else {
-        vec![
-            (a, end),
-            (base, shift(b, 1.0, period, f64::next_up).clamp(base, end)),
-        ]
-    })
-}
-
-/// `x - k·period`, exact when the product and difference are (a range ending on a knot then
-/// stays on it, so its box takes no neighbouring span), else rounded outward by `out`.
-fn shift(x: f64, k: f64, period: f64, out: fn(f64) -> f64) -> f64 {
-    let (kp, e1) = two_prod(k, period);
-    let (s, e2) = two_sum(x, -kp);
-    if e1 == 0.0 && e2 == 0.0 { s } else { out(s) }
 }
 
 /// A procedural surface's range along `d`: for a line or conic generator, the mean-value
@@ -709,9 +731,64 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
     })
 }
 
+/// Whether a range needed splitting into its period, and if it did, the joined result.
+enum Periods<T> {
+    /// No direction needed it: the caller works on `uv` itself.
+    Within,
+    /// The joined result over the parts; `None` when a part had none.
+    Over(Option<T>),
+}
+
+/// `f` over the parts of `uv` taken by whole periods into `d`'s base period in each
+/// periodic direction, joined by `join`: [`Periods::Within`] when no direction needs it
+/// (the range is in its period, or the direction is not periodic).
+/// The parts hold every parameter of `uv` taken into the period, so an enclosure over
+/// them holds the surface's values over `uv`.
+fn over_periods<T>(
+    d: UvDomain,
+    uv: Extent2d,
+    mut f: impl FnMut(Extent2d) -> Option<T>,
+    join: impl Fn(T, T) -> T,
+) -> Periods<T> {
+    let (us, vs) = (
+        d.u.wrapped(uv.min().x, uv.max().x),
+        d.v.wrapped(uv.min().y, uv.max().y),
+    );
+    if us.is_none() && vs.is_none() {
+        return Periods::Within;
+    }
+    let us = us.unwrap_or_else(|| vec![(uv.min().x, uv.max().x)]);
+    let vs = vs.unwrap_or_else(|| vec![(uv.min().y, uv.max().y)]);
+    let mut out: Option<T> = None;
+    for &(u0, u1) in &us {
+        for &(v0, v1) in &vs {
+            let Some(b) = Extent2d::from_bounds(u0, v0, u1, v1).and_then(&mut f) else {
+                return Periods::Over(None);
+            };
+            out = Some(match out {
+                Some(o) => join(o, b),
+                None => b,
+            });
+        }
+    }
+    Periods::Over(out)
+}
+
+/// A NURBS surface's parameter domain, periodic in a direction its period was proved in;
+/// `None` where it has no period (no range needs taking into one).
+fn nurbs_domain(n: &NurbsSurface<3>) -> Option<UvDomain> {
+    (n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some())
+        .then(|| UvDomain::new(n.param_domain(ParamAxis::U), n.param_domain(ParamAxis::V)))
+}
+
 /// A NURBS surface's box: each knot-span patch of the box enclosed on its piece, met with
 /// the control hull where it holds; the hull alone past [`MAX_PATCHES`].
 fn nurbs(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Extent3d> {
+    if let Some(d) = nurbs_domain(n)
+        && let Periods::Over(b) = over_periods(d, uv, |e| nurbs(n, e), Extent3d::union)
+    {
+        return b;
+    }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
     let us = knot_parts(ku, uv.min().x, uv.max().x)?;

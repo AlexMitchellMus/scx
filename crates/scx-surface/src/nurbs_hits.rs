@@ -1070,14 +1070,45 @@ impl<'a> Search<'a> {
         (finite(&g) && cols.iter().all(finite)).then_some((g, cols))
     }
 
+    /// `G` at the point `m` for every `t` in `ts`, and its columns at `ts`'s middle `tm`
+    /// (row `PT45d`): `G`'s direct enclosure met with its mean-value form in `t`,
+    /// `G(m, tm) - (C'(ts) . S_u, C'(ts) . S_v) (ts - tm)`. The direct form holds `C` over
+    /// `ts` in a box along the axes, so a curve moving along `S_v` widens the `S_u` row as
+    /// much as the `S_v` row; a grazing curve's foot proof then fails on that width alone
+    /// (fillets case 14755: the `S_u` row 6.6e-6 wide where the feet move 5e-7).
+    fn foot_middle(
+        &self,
+        job: &Job,
+        m: [f64; 2],
+        ts: Ivl,
+        o: [f64; 3],
+    ) -> Option<([Ivl; 2], [[Ivl; 2]; 2])> {
+        let j = self.surface::<2>(job, m.map(Ivl::from), o)?;
+        let (s, su, sv) = (j.point(), j.get(1, 0)?, j.get(0, 1)?);
+        let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
+        let tm = ts.mid();
+        let (c, dc) = self.curve(ts, o);
+        let (cm, _) = self.curve(Ivl::from(tm), o);
+        let (r, rm) = (sub(s, c), sub(s, cm));
+        let dt = ts - Ivl::from(tm);
+        let g = [
+            meet(dot(r, su), dot(rm, su) - dot(dc, su) * dt),
+            meet(dot(r, sv), dot(rm, sv) - dot(dc, sv) * dt),
+        ];
+        let uv = dot(su, sv) + dot(rm, suv);
+        let cols = [
+            [dot(su, su) + dot(rm, suu), uv],
+            [uv, dot(sv, sv) + dot(rm, svv)],
+        ];
+        (finite(&g) && cols.iter().all(finite)).then_some((g, cols))
+    }
+
     /// The box holding the one foot in `y` of every `t` in `ts`, proved by Krawczyk (module
     /// docs); `None` where the test does not prove it.
     fn foot_over(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
         let o = self.origin(ts.mid());
         let m = y.map(Ivl::mid);
-        let point = m.map(Ivl::from);
-        let (gm, _) = self.foot_system(job, point, ts, o)?;
-        let (_, cm) = self.foot_system(job, point, Ivl::from(ts.mid()), o)?;
+        let (gm, cm) = self.foot_middle(job, m, ts, o)?;
         let c = mids(&cm).inverse_of_columns()?;
         let (_, cols) = self.foot_system(job, y, ts, o)?;
         match k_test(&m, &c, &gm, &cols, &y) {
@@ -1271,6 +1302,10 @@ impl<'a> Search<'a> {
                         self.foot_tight(job, y, t).map(|k| (y, k))
                     });
                 if let Some((y, k)) = found {
+                    // The feet of `T` lie in `k`: none in `U x V` where `k` misses it, so the
+                    // box holds nothing, but the feet in `k` are another box's to analyse
+                    // (row `PT45d`: marking `y` proved there skipped that box, and a curve
+                    // grazing the surface within `tol` lost its touch).
                     if meets(&k, &[u, v]) {
                         self.pending.push(Pending {
                             job: *job,
@@ -1279,10 +1314,11 @@ impl<'a> Search<'a> {
                             roots: self.roots.len(),
                             stretches: self.stretches.len(),
                         });
+                        // Every root with `(u, v)` in `y` and `t` in `T` is a foot it
+                        // analysed.
+                        let [yu, yv] = y;
+                        proved.push([yu, yv, t]);
                     }
-                    // Every root with `(u, v)` in `y` and `t` in `T` is a foot it analysed.
-                    let [yu, yv] = y;
-                    proved.push([yu, yv, t]);
                     continue;
                 }
             }
