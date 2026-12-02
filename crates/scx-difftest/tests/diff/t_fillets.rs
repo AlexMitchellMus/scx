@@ -98,7 +98,7 @@ const OPS: [&str; 5] = [
 
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../sc-wt/scx-pin/solidcore/crates/solidcore/tests/kernel_cases/fillets")
+        .join("../../../sc-wt/scx-pin-0cd414fdb7/solidcore/crates/solidcore/tests/kernel_cases/fillets")
 }
 
 /// One blend call of a case.

@@ -782,7 +782,7 @@ fn preflight<const P: usize>() {
 /// The pin's STEP fixtures, beside this repository as the pin is (the Discord-origin
 /// fixtures are left out).
 fn fixtures() -> Vec<PathBuf> {
-    let pin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sc-wt/scx-pin/solidcore");
+    let pin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sc-wt/scx-pin-0cd414fdb7/solidcore");
     let mut v: Vec<PathBuf> = std::fs::read_dir(pin.join("crates/solidcore-step/tests/fixtures"))
         .expect("the pin's solidcore-step fixtures")
         .map(|e| e.unwrap().path())

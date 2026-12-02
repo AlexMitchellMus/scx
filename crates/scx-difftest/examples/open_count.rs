@@ -29,7 +29,7 @@ use solidcore_convert::brep::to_kernel;
 use solidcore_record::brep::Brep as Record;
 
 fn pin() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sc-wt/scx-pin/solidcore")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sc-wt/scx-pin-0cd414fdb7/solidcore")
 }
 
 fn kernel() -> Kernel {
