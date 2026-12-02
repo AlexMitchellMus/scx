@@ -422,6 +422,7 @@ mod tests {
 
     use scx_num::extent2d::Extent2d;
     use scx_nurbs::Approach;
+    use scx_num::fmath::hypot;
     use scx_p21::part42::geom::{KnotSpec, Logical, SurfaceForm};
 
     fn accuracy(mm: f64) -> Accuracy {
@@ -776,7 +777,7 @@ mod tests {
                                 q.dot(t.frame().z().as_vec()),
                             );
                             let off =
-                                ((x.hypot(y) - t.major().mm()).hypot(z) - t.minor().mm()).abs();
+                                (hypot(hypot(x, y) - t.major().mm(), z) - t.minor().mm()).abs();
                             assert!(off <= acc, "{at}: net {off} off the torus kept");
                         }
                     }
