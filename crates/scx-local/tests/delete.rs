@@ -743,3 +743,33 @@ fn deleting_two_pocket_rounds_when_one_breaks_through_is_never_a_crossed_body() 
         assert_eq!(class(&done.body), Class::Solid);
     }
 }
+
+#[test]
+fn debug_pocket_round_neighbours() {
+    let b = plate_with_a_pocket();
+    let round = pocket_round(&b, 3.0, 3.0);
+    let gone = round;
+    let mut ns = std::collections::BTreeSet::new();
+    for l in &b.face(gone).unwrap().record().loops {
+        for u in &l.uses {
+            let e = b.edge(u.edge).unwrap();
+            for f in e.fins() {
+                ns.insert(f.face);
+            }
+            eprintln!("round use {:?} {:?} fins {:?}", u.edge, u.sense, e.fins().collect::<Vec<_>>());
+        }
+    }
+    for n in ns {
+        let face = b.face(n).unwrap();
+        eprintln!("face {n:?} {:?}", std::mem::discriminant(face.surface()));
+        for (lp, l) in face.record().loops.iter().enumerate() {
+            for u in &l.uses {
+                let e = b.edge(u.edge).unwrap();
+                if e.fins().any(|f| f.face == gone) {
+                    let g = e.geometry();
+                    eprintln!("  loop {lp} {:?} {:?} {:?} -> {:?}", u.edge, u.sense, g.start(u.sense), g.end(u.sense));
+                }
+            }
+        }
+    }
+}

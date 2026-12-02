@@ -138,7 +138,7 @@ fn a_circle_trim_on_a_bilinear_cap_has_a_tight_gap_bound() {
 
 /// #21512 (pin `cone_net_offset`): an axial line on a full-turn cylinder r12.5 halfway round
 /// from its seam, its edge stood off radially by `e`. A cylinder here is its closed form, not
-/// a net (its `u` is arc length, `12.5 * angle`), so the bracket holds `e` with no seam tear or net residual added.
+/// a net (its `u` runs over `[0, 2 pi r]`), so the bracket holds `e` with no seam tear or net residual added.
 #[test]
 fn an_axial_trim_away_from_the_seam_on_a_cylinder_holds_its_offset() {
     let f = Frame::new(
@@ -147,17 +147,17 @@ fn an_axial_trim_away_from_the_seam_on_a_cylinder_holds_its_offset() {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let s = Surface::Cylinder(Cylinder::new(f, Length::from_mm(12.5), Sense::Forward).unwrap());
+    let cyl = Cylinder::new(f, Length::from_mm(12.5), Sense::Forward).unwrap();
+    let s = Surface::Cylinder(cyl);
     for (angle, e) in [(PI, 0.0), (PI, 1e-6), (PI, 3e-4), (2.0 * PI - 1e-3, 1e-6)] {
         let p =
             Curve2::Line(Line2::new(Point2::new(12.5 * angle, 0.0), Vec2::new(0.0, 1.0)).unwrap());
-        let r = 12.5 + e;
+        // The surface's own point (its `u` runs over rational arcs, so `12.5 * angle` is
+        // at `angle` only at the arcs' breaks), stood off radially by `e`.
+        let q = cyl.point(Point2::new(12.5 * angle, 0.0));
+        let k = 1.0 + e / q.x.hypot(q.y);
         let c = Curve::Line(
-            Line::new(
-                Point3::new(r * angle.cos(), r * angle.sin(), 0.0),
-                Vec3::new(0.0, 0.0, 1.0),
-            )
-            .unwrap(),
+            Line::new(Point3::new(q.x * k, q.y * k, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap(),
         );
         let mut budget = Budget::new(1_000_000);
         let got = pcurve_edge_gap(

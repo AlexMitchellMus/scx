@@ -150,14 +150,14 @@ impl Assembler<'_> {
         self.draft.vertex(v).map(scx_brep::Vertex::point)
     }
 
-    /// Splits each edge of a face on a sphere or a cone where it crosses a pole.
+    /// Splits each edge of a face on a sphere, a cone or a horn torus where it crosses a pole.
     pub(super) fn split_at_poles(&mut self) -> Result<()> {
         let res = self.doc.resolution();
         for fi in 0..self.faces.len() {
             let Some(f) = self.faces.get(fi) else {
                 continue;
             };
-            if !matches!(f.surface, Surface::Sphere(_) | Surface::Cone(_)) {
+            if poles(&f.surface).is_empty() {
                 continue;
             }
             let surface = f.surface.clone();
