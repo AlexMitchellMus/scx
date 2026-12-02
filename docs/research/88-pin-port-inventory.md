@@ -5873,3 +5873,27 @@ Rows of 70 LOC or more are MEASURED, the rest JUDGED by cluster.
 4. PT1003 and PT1100 are not ports of ledger rows: they hold the place for upstream changes after the comparison pin, to be read from the next pin-move batch.
 
 Stitch has no `not-ported` rows: `scx_stitch` takes the whole driver. Its `partial` rows (`bounds.rs`, the sheet and tolerance parts of `heal_data`) are leads for the next pin move.
+
+## PT1001 as built, step 1 (12-02)
+
+Task PT1001: give the 53 `not-replayed` step_replay cases their input paths. Only inputs scx builds itself are used: its own writer, `scx_make`, and edits of the exchange text it writes (no corpus file and no pin fragment was copied; a pin test supplied only what it states, a volume or a count).
+
+**Counts of `step_replay_count.txt` (154 lines), before and after.**
+
+| class | before | after |
+|---|---:|---:|
+| match-truth | 60 | 64 |
+| match-pin | 0 | 1 |
+| differs | 0 | 2 |
+| unsupported | 94 | 87 |
+| of which `not-replayed` | 91 | 83 |
+
+**Now replaying (10 of the 53).**
+
+- Match truth: a loft of two squares (20 + 4 sqrt 3), an extruded Bezier profile (200), the box and the hollow box with each FACE_OUTER_BOUND reversed in turn (6 and 12 readings, volumes 30 and 29). The Bezier is a quadratic written as the cubic `Segment::Cubic`, so the old reason ("no spline segment in scx_planar") was stale.
+- Match pin: a vertex 1 mm off its corner is refused by name (`Malformed`), as the pin refuses it.
+- Pin builds, scx refuses (named rows, no row existed): PT1004 (revolve of a Bezier profile, `Unsupported::Segment`), PT1005 (two vertices at one point not joined), PT1006 (one edge written twice not merged). The last two are `differs`.
+
+**Still not replayed (43), listed, nothing fetched.** Each needs an input that is neither in the corpus nor built by scx's writer, and the pin's own fragments were not copied: 12 record-assembly cases (the assembly of records has no public entry in scx_step), 7 spline-surface or spline-edge bodies, 4 partial torus or swept tube bodies, 8 sheet models and hand-written assembly files, 3 mixed solid and sheet, 2 inside-out or swapped-parameterisation surfaces (scx_make has no entry for a reversed-sense surface), 5 hand-written Part 21 fragments with vertex or loop shapes beyond the three above, 6 import-time heal options, 3 style or feature layers (scx_step has built these, so those reasons are stale, but the cases need an AP242 file), 1 ellipse region, 7 session and threading (by design), 11 trim rounding (by design), 5 pin-record cases (schema 4 writer, history order, hostile arrays).
+
+**Checks.** `step_replay` passes against the re-blessed count file; `xtask lint` passes; clippy `-D warnings` on scx-difftest is clean.
