@@ -40,7 +40,7 @@
 1262-fillet-boss-bottom-arc#3 built truth pin=built -
 1390-chamfer-hole-rim-touching-bottom#3 unsupported - pin=refused BL9: blend_corner Meet { bend: Some(Convex) }
 14283-chamfer-tangent-bore-edges#3 unsupported - pin=built geom_run_out
-14755-round-between-cone-and-plane-chamfers#0 unsupported - pin=built geom_crossing
+14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=TraceContraction
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -
 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built - pin=built -
