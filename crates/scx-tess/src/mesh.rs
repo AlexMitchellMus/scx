@@ -2,8 +2,19 @@
 //! [`Mesh`]: the triangles and edge polylines of a body, sharing their points.
 
 use scx_brep::{EdgeId, FaceId};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+
+use crate::error::{TessError, TessRefusal};
+
+/// How far from a rotation a motion's axes may be: unit and square to each other within
+/// this. Its distances then stretch by less than `1 + STRETCH`.
+const RIGID: f64 = 1e-9;
+
+/// The stretch of a map whose axes are within [`RIGID`] of a rotation's: `AᵀA = I + E`, each
+/// `|E_ij|` under `2 RIGID`, so `|A|² <= 1 + 6 RIGID`.
+const STRETCH: f64 = 4.0 * RIGID;
 
 /// A body's mesh.
 ///
@@ -26,6 +37,96 @@ pub struct Mesh {
     pub edges: Vec<EdgePolyline>,
     /// Each meshed face's proved chord bound, in face id order.
     pub chord_bound: Vec<(FaceId, Length)>,
+}
+
+impl Mesh {
+    /// Which faces have triangles, by face index, for a body of `slots` face slots
+    /// ([`scx_brep::Brep::face_slots`]); a face past `slots` is not counted.
+    #[must_use]
+    pub fn faces_with_triangles(&self, slots: usize) -> Vec<bool> {
+        let mut has = vec![false; slots];
+        for f in &self.face_of {
+            if let Some(h) = has.get_mut(f.index()) {
+                *h = true;
+            }
+        }
+        has
+    }
+
+    /// This mesh moved by `motion`, a rotation (or reflection) and a translation: the mesh
+    /// of the body moved by it, so a part placed many times is meshed once (the pin's
+    /// `TessPlan::transformed`). A reflection turns each triangle round, so it is still
+    /// counter-clockwise from outside. Each chord bound grows by the motion's stretch and
+    /// the rounding of its map: it bounds the moved mesh from the moved surfaces.
+    ///
+    /// # Errors
+    ///
+    /// [`TessRefusal::Motion`] for a map that is not finite or whose axes are not unit and
+    /// square to each other within a billionth.
+    pub fn transformed(&self, motion: &Affine) -> Result<Self, TessError> {
+        if !motion.is_rigid(RIGID) {
+            return Err(TessError::Refused(TessRefusal::Motion));
+        }
+        let (x, y, z) = (motion.x_axis(), motion.y_axis(), motion.z_axis());
+        let mirror = x.cross(y).dot(z) < 0.0;
+        let positions: Vec<Point3> = self.positions.iter().map(|&p| motion.apply(p)).collect();
+        // Each coordinate a sum of four terms, each within `1 + STRETCH` of the axes' unit
+        // length: rounded within `3 eps` of the sum of their sizes; times `sqrt 3` for the
+        // length, `2` covering both.
+        let t = motion.translation_part();
+        let size = self
+            .positions
+            .iter()
+            .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+            .fold(0.0, f64::max);
+        let rounding = 6.0
+            * f64::EPSILON
+            * (t.x.abs().max(t.y.abs()).max(t.z.abs()) + 3.0 * (1.0 + STRETCH) * size);
+        let grow = |c: Length| Length::from_mm(c.mm() * (1.0 + STRETCH) + rounding);
+        let normal = |n: Vec3| {
+            let m = motion.apply_vec(n);
+            m.normalized()
+                .map_or(m, scx_num::vector3d::UnitVec3::as_vec)
+        };
+        let (triangles, normals) = self
+            .triangles
+            .iter()
+            .zip(&self.normals)
+            .map(|(&[a, b, c], &[na, nb, nc])| {
+                let [na, nb, nc] = [na, nb, nc].map(normal);
+                if mirror {
+                    ([a, c, b], [na, nc, nb])
+                } else {
+                    ([a, b, c], [na, nb, nc])
+                }
+            })
+            .unzip();
+        Ok(Self {
+            positions,
+            triangles,
+            normals,
+            face_of: self.face_of.clone(),
+            edges: self
+                .edges
+                .iter()
+                .map(|e| EdgePolyline {
+                    edge: e.edge,
+                    points: e.points.clone(),
+                    chord: if e.chord == Length::ZERO {
+                        // A line's polyline is on it: only the rounding parts them.
+                        Length::from_mm(rounding)
+                    } else {
+                        grow(e.chord)
+                    },
+                })
+                .collect(),
+            chord_bound: self
+                .chord_bound
+                .iter()
+                .map(|&(f, c)| (f, grow(c)))
+                .collect(),
+        })
+    }
 }
 
 /// An edge's polyline in a [`Mesh`].

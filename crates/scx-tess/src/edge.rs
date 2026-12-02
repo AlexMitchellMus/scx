@@ -38,7 +38,7 @@
 //! `QUARTER_TURN`); a NURBS segment's turn is bounded only when the spec asks for an angle,
 //! since its enclosure of the turn is too loose to be a free floor (research 72 §14.15).
 
-use scx_brep::{Edge, EdgeId, EdgeShape, UseGeom};
+use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{asin, sin};
@@ -134,6 +134,17 @@ pub fn sample_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeSamples, TessError> {
+    sample_edge_for(edge, spec, |_| true, budget, stop)
+}
+
+/// [`sample_edge`] for the faces `meshed` keeps: a face it leaves out sets no need.
+pub(crate) fn sample_edge_for(
+    edge: Edge<'_>,
+    spec: &TessSpec,
+    meshed: impl Fn(FaceId) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<EdgeSamples, TessError> {
     stop.check()?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(EdgeSamples::collapsed());
@@ -142,7 +153,7 @@ pub fn sample_edge(
     let mut face_len = f64::INFINITY;
     let mut param_step = f64::INFINITY;
     let mut breaks = Vec::new();
-    for u in edge.uses() {
+    for u in edge.uses().filter(|u| meshed(u.face().id())) {
         match face_need(u.face().surface(), spec) {
             Ok(len) => face_len = face_len.min(len),
             Err(kind) => {
@@ -169,6 +180,7 @@ pub fn sample_edge(
         breaks,
         chord: spec.chord().mm(),
         angle: spec.angle(),
+        floor: spec.angle_floor().map_or(0.0, Length::mm),
         edge_length: spec.edge_length().map(Length::mm),
         face_len,
         param_step,
@@ -291,13 +303,17 @@ fn face_need(surface: &Surface, spec: &TessSpec) -> Result<f64, SurfaceKind> {
     let rho = 1.0 / kappa;
     let c = spec.chord().mm().min(rho);
     let chord = crate::curved::SIDE * sqrt(3.0) * sqrt(c * (2.0 * rho - c));
-    Ok(spec.angle().map_or(chord, |a| chord.min(a / kappa)))
+    // The angle where the face's tightest radius sags above its floor (the pin's rule).
+    Ok(spec.angle_at(rho).map_or(chord, |a| chord.min(a / kappa)))
 }
 
 /// What one edge's segments must hold.
 struct Need {
     chord: f64,
     angle: Option<f64>,
+    /// The sag below which `angle` does not bind a conic ([`TessSpec::angle_floor`]); `0.0`
+    /// for none. A NURBS edge keeps `angle` everywhere.
+    floor: f64,
     edge_length: Option<f64>,
     face_len: f64,
     /// The longest parameter step a NURBS face's `uv` allows ([`grid::step`]).
@@ -361,7 +377,9 @@ fn conic(
     if need.chord < 2.0 * a {
         step = step.min(4.0 * asin(sqrt(need.chord / (2.0 * a))));
     }
-    if let Some(angle) = need.angle {
+    // The bluntest radius, `a² / b`, sags the most over a turn: the angle binds where it
+    // sags above the floor.
+    if let Some(angle) = crate::spec::turn_at(need.angle, need.floor, a / ratio) {
         step = step.min(angle * ratio);
     }
     if let Some(l) = need.edge_length {
@@ -605,6 +623,7 @@ mod tests {
         Need {
             chord,
             angle: None,
+            floor: 0.0,
             edge_length: None,
             face_len: f64::INFINITY,
             param_step: f64::INFINITY,
