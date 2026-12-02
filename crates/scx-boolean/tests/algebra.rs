@@ -7,7 +7,7 @@
 //! equivalent ([`equiv`]) when, for each, the body
 //! - passes `scx_check::contract` (an empty body excepted),
 //! - has the same volume and area (`scx_mass`, to 1e-9 relative plus the Estimates' errors,
-//!   plus, for a body with Sampled records, what those records state: [`sampled_allowance`]),
+//!   plus what its trims' records state, [`stated_allowance`]),
 //! - has the same count of solid regions and of shells, and
 //! - classifies [`POINTS`] seeded points as the oracle of its own expression does wherever
 //!   the oracle is certain (outside the band, `2 C` from every boundary).
@@ -283,14 +283,12 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
                 v.value, v.error, c.lo, c.hi
             )));
         }
-        // Each body at its own stated accuracy (`BO40a` ruling): a certified body keeps the
-        // 1e-9 bar and its Estimates' errors alone; a Sampled one adds what its records state.
-        let (sampled_volume, sampled_area) = sampled_allowance(body);
+        let (stated_volume, stated_area) = stated_allowance(body)?;
         Measure {
             volume: v.value,
-            volume_err: v.error + sampled_volume,
+            volume_err: v.error + stated_volume,
             area: a.value,
-            area_err: a.error + sampled_area,
+            area_err: a.error + stated_area,
             regions,
             shells,
         }
@@ -342,47 +340,38 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
     Ok(m)
 }
 
-/// Samples along an edge for [`sampled_allowance`]'s length.
-const EDGE_SAMPLES: u32 = 256;
-
-/// What `body`'s Sampled records (04 §1 12-01; `scx_brep::op::sampled_warnings`) allow its
-/// volume and area, as `(volume, area)`; `(0, 0)` for a certified body, which is held to
-/// [`REL`] and its Estimates' errors alone (`BO40a` ruling: each body at its own stated
-/// accuracy, no hand-set number). A Sampled edge's record states its deviation `a`, the
-/// fit bar it was built to (its curve and each face's pcurve image within `a` of one
-/// another, the sampled span test's measure). Along its length `L` each of its two faces'
-/// trims may then sit up to `a` off the edge, a strip of area `a L` each, so the area may
-/// move by `2 a L`. The volume is the divergence theorem's flux, `1/3` of `(x - c) . n` over
-/// the faces about a point `c` in each face's box (`scx_mass`): an unclosed strip moves it by
-/// at most `1/3 a L D` a face, `D` the body's box diagonal, so `2/3 a L D` an edge.
-fn sampled_allowance(body: &Brep) -> (f64, f64) {
-    if scx_brep::op::sampled_warnings(body).is_empty() {
-        return (0.0, 0.0);
+/// What `body`'s trim records state, as `(volume, area)` (`QK3c`; one rule with `BO40a`'s
+/// Sampled allowance, which folds in here): each body at its own stated accuracy, no
+/// hand-set number. A use recorded within `b` of its edge's curve, which is recorded within
+/// `e` of the true intersection (Certified or Sampled alike), bounds its face along a curve
+/// within `w = b + e` of the face's true boundary over the use's length `L`: a strip of area
+/// `w L`. The volume is the divergence theorem's flux, `1/3` of `(x - c) . n` over the faces
+/// about a point `c` in each face's box: an unclosed strip moves it by at most `w L D / 3`,
+/// `D` the body's box diagonal. With a Sampled edge's two uses at its deviation `a` this is
+/// `BO40a`'s `2 a L` and `2/3 a L D`. Zero for a body of exact trims, which keeps the 1e-9 bar.
+fn stated_allowance(body: &Brep) -> Result<(f64, f64), Verdict> {
+    let accuracy = scx_mass::RelAccuracy::new(1e-6).unwrap();
+    let mut strips = 0.0;
+    for f in body.faces() {
+        for l in f.loops() {
+            for u in l.uses() {
+                let e = u.edge();
+                let w = u.bound().map_or(0.0, |b| b.acc.length().mm())
+                    + e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                if w == 0.0 {
+                    continue;
+                }
+                let len =
+                    scx_mass::edge_length(e, accuracy, &mut Budget::unlimited(), &Stop::new())
+                        .map_err(|e| Verdict::Fail(format!("edge length: {e:?}")))?;
+                strips += w * (len.value + len.error);
+            }
+        }
     }
-    let diag = body.bounding_box().map_or(0.0, |b| {
-        let (lo, hi) = (b.min(), b.max());
-        (hi - lo).length()
-    });
-    let sampled = |r: &scx_num::cert::Recorded| r.basis.owed().map(|_| r.acc.length().mm());
-    let mut strips = 0.0_f64;
-    for e in body.edges() {
-        let a = e
-            .uses()
-            .filter_map(|u| u.bound().and_then(sampled))
-            .chain(e.accuracy().and_then(sampled))
-            .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))));
-        let (Some(a), scx_brep::EdgeShape::Curve { curve, interval }) = (a, e.shape()) else {
-            continue;
-        };
-        let at = |k: u32| {
-            curve.point(interval.min() + interval.length() * f64::from(k) / f64::from(EDGE_SAMPLES))
-        };
-        let length: f64 = (1..=EDGE_SAMPLES)
-            .map(|k| (at(k) - at(k - 1)).length())
-            .sum();
-        strips += a * length;
-    }
-    (2.0 / 3.0 * strips * diag, 2.0 * strips)
+    let diag = body
+        .bounding_box()
+        .map_or(0.0, |b| (b.max() - b.min()).length());
+    Ok((strips * diag / 3.0, strips))
 }
 
 fn agree(a: f64, ea: f64, b: f64, eb: f64) -> bool {

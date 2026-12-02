@@ -2,11 +2,11 @@
 [package]
 name = "scx-bench"
 description = "Benchmarks: scx-num and scx-algo against the pinned solidcore, one criterion group per case, on shared seeded inputs"
-edition.workspace = true
-license.workspace = true
-version.workspace = true
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
 # gungraun 0.20 needs 1.88 and criterion 0.8 1.86; the workspace's version covers both
-rust-version.workspace = true
+rust-version = "1.100"
 publish = false
 
 [dependencies]
@@ -61,7 +61,7 @@ scx-hlr = { path = "../scx-hlr" }
 # `relations` for bbench --variants (research 74 MR1).
 scx-testkit = { path = "../scx-testkit", features = ["relations"] }
 
-# One bench target per library crate: `cargo bench -p scx-bench --bench num`.
+# One bench target per library crate: `cargo bench --manifest-path crates/scx-bench/Cargo.toml --bench num`.
 [[bench]]
 name = "num"
 harness = false
@@ -70,7 +70,7 @@ harness = false
 name = "algo"
 harness = false
 
-# The same cases counted in instructions: `cargo bench -p scx-bench --bench num_ic`.
+# The same cases counted in instructions: `cargo bench --manifest-path crates/scx-bench/Cargo.toml --bench num_ic`.
 [[bench]]
 name = "num_ic"
 harness = false
@@ -88,7 +88,7 @@ harness = false
 name = "slice_ic"
 harness = false
 
-# The corpus runner has its own tests (`cargo nextest run -p scx-bench --example corpus`).
+# The corpus runner has its own tests (`cargo nextest run --manifest-path crates/scx-bench/Cargo.toml --example corpus`).
 [[example]]
 name = "corpus"
 path = "examples/corpus/main.rs"
@@ -106,5 +106,69 @@ name = "acid"
 path = "examples/acid.rs"
 test = true
 
-[lints]
-workspace = true
+# Its own workspace (80 QK14): it links the pinned solidcore, which the repository's
+# workspace never compiles. Build it by its manifest; `cargo xtask lint` checks that its
+# lints are the repository's.
+[workspace]
+
+# The repository workspace's lints, copied (`[workspace.lints]` in the root `Cargo.toml`).
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "allow"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+or_fun_call = "warn"
+# Research 62 D14: an error stays off the success path's size. Clippy's default threshold
+# (128 bytes); a cause field holding a lower error boxes it.
+result_large_err = "warn"
+float_cmp = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+unreadable_literal = "allow"
+excessive_precision = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+manual_midpoint = "allow"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+assert_is_empty = "allow"
+
+# The repository workspace's dev profile, with this crate unoptimised and the pin optimised.
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.scx-bench]
+opt-level = 0
+
+[profile.dev.package.scx-testkit]
+opt-level = 3
+
+[profile.dev.package.scx-mass]
+opt-level = 3
+
+# The pin, built optimised in dev and test builds too: the difftest's time is in its
+# intersectors. Rust never reassociates floats, so optimising changes no result.
+[profile.dev.package.solidcore]
+opt-level = 2
+
+[profile.dev.package.solidcore-record]
+opt-level = 2

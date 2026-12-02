@@ -59,7 +59,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
-use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface, Traced};
+use scx_ssi::general::{self, Certificate, End, Ends, NodeKind, OnSurface, Traced};
 use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
 
 use crate::boolean::Interference;
@@ -99,9 +99,14 @@ pub(crate) struct Section {
     /// has no exact pcurve, in place of a fit. `None` for the closed forms' curves (whose
     /// pcurves are exact) and for a side whose pcurve jumps (a seam crossed).
     pub(crate) pcurves: [Option<Curve2>; 2],
+    /// What the general intersector's certificate states of the curve (`QK3c`): carried to
+    /// the edge as its recorded accuracy and to the uses as their bounds. `None` for the
+    /// closed forms' curves, which are exact.
+    pub(crate) stated: Option<Stated>,
     /// The record of a curve taken by the pin's sampled span test (BO40): its sampled
     /// deviation, [`Basis::Sampled`] owing `Owed::TracedSpan`; `None` for a certified or
-    /// closed-form curve. Stage 5 writes it as the section's edge's accuracy.
+    /// closed-form curve. Stage 5 writes it as the section's edge's accuracy, in place of what
+    /// `stated` would give.
     pub(crate) sampled: Option<Arc<Recorded>>,
 }
 
@@ -113,6 +118,44 @@ fn sampled_record(dev: f64) -> Arc<Recorded> {
             owed: Owed::TracedSpan,
         },
     })
+}
+
+/// What a traced branch's certificate (73 §4.8) states, in mm, carried from the
+/// intersector to the edge and its uses (`QK3c`): the curve is within `to_intersection` of
+/// the true intersection, and each side's traced pcurve within `on_surface` of the curve
+/// on its surface (0 for the surface's chart inverse, whose gap the chart's own rule
+/// bounds from `to_intersection`, [`scx_brep::chart_gap`]). Joined arcs state the larger
+/// of each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Stated {
+    /// The 3D curve's distance from the true intersection, at most.
+    pub(crate) to_intersection: f64,
+    /// Each traced pcurve's residual on its surface, at most: the first surface's, then
+    /// the second's.
+    pub(crate) on_surface: [f64; 2],
+}
+
+impl Stated {
+    /// The certificate's bounds.
+    fn of(c: &Certificate) -> Self {
+        Self {
+            to_intersection: c.to_intersection.mm(),
+            on_surface: c.on_surface.map(|o| match o {
+                OnSurface::Within(w) => w.mm(),
+                OnSurface::Exact => 0.0,
+            }),
+        }
+    }
+
+    /// The larger of each bound: what a curve joined from two arcs states.
+    fn max(self, o: Self) -> Self {
+        let [a0, a1] = self.on_surface;
+        let [b0, b1] = o.on_surface;
+        Self {
+            to_intersection: self.to_intersection.max(o.to_intersection),
+            on_surface: [a0.max(b0), a1.max(b1)],
+        }
+    }
 }
 
 /// An operand edge lying on a face of the other operand over a piece inside that face.
@@ -676,7 +719,8 @@ fn oblique_cut(
 /// The closed B-spline `c` (its end at its start) run from `t` round to `t` again: the part
 /// over `[t, end]`, then the part over `[start, t]` moved on by the domain's length
 /// ([`joined`]). The parameter of every point past `t` is unchanged. `None` where the split
-/// fails; a `t` at (or within rounding of) either end gives the curve itself.
+/// fails; a `t` at (or within rounding of) either end gives the curve itself, and one within
+/// rounding of a knot is cut at that knot.
 fn turned<const D: usize>(c: &NurbsCurve<D>, t: f64) -> Option<NurbsCurve<D>> {
     let d = c.domain();
     // A cut within rounding of the closing point is that point: the curve as it is.
@@ -684,6 +728,17 @@ fn turned<const D: usize>(c: &NurbsCurve<D>, t: f64) -> Option<NurbsCurve<D>> {
     if t <= d.min() + near || t >= d.max() - near {
         return Some(c.clone());
     }
+    // A cut within rounding of a knot is that knot (QK3c): split a few units of rounding
+    // past one, the piece between kept a span the move by the domain's length rounds away,
+    // and the joined knots ran together past the degree (a closed section a vertex from
+    // its start, cut there).
+    let t = c
+        .knots()
+        .iter()
+        .copied()
+        .filter(|k| (k - t).abs() <= near)
+        .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+        .unwrap_or(t);
     let (head, tail) = c.split(t).ok()?;
     joined(&tail, &head)
 }
@@ -1196,6 +1251,8 @@ struct Found {
     /// test ([`sampled_deviation`], `Owed::TracedSpan`), in `curves`' order; `None` where
     /// its certificate holds.
     sampled: Vec<Option<f64>>,
+    /// Each curve's [`Stated`] bounds, in `curves`' order; `None` for a closed form.
+    stated: Vec<Option<Stated>>,
     points: Vec<Point3>,
     /// Where curves cross, the surfaces tangent there (two equal cylinders whose axes
     /// meet): the curves are cut there, and the point is a vertex of each piece.
@@ -1243,6 +1300,7 @@ impl Found {
         Some(Self {
             given: vec![[None, None]; curves.len()],
             sampled: vec![None; curves.len()],
+            stated: vec![None; curves.len()],
             curves,
             points,
             branches,
@@ -1324,6 +1382,15 @@ impl Found {
             arcs.push(Arc3 {
                 curve: Arc::unwrap_or_clone(b.curve),
                 pcurves: [pa, pb].map(|p| nurbs2(p).filter(|n| n.domain() == d)),
+                // A refitted branch states its sampled deviation (read as Sampled where the
+                // edge and its uses are written), a certified one its certificate.
+                stated: sampled.map_or_else(
+                    || Stated::of(&b.certificate),
+                    |dev| Stated {
+                        to_intersection: dev,
+                        on_surface: [dev, dev],
+                    },
+                ),
                 contact: b.contact,
                 ends,
                 rims,
@@ -1365,6 +1432,7 @@ impl Found {
             let merged = Arc3 {
                 curve,
                 pcurves,
+                stated: a.stated.max(b.stated),
                 contact: a.contact,
                 ends: [a.ends[0], b.ends[1]],
                 rims: [a.rims[0], b.rims[1]],
@@ -1402,6 +1470,7 @@ impl Found {
             let merged = Arc3 {
                 curve,
                 pcurves,
+                stated: a.stated.max(b.stated),
                 contact: a.contact,
                 ends: if closed {
                     [None, None]
@@ -1455,6 +1524,7 @@ impl Found {
         }
         let given = arcs.iter().map(|a| a.pcurves.clone()).collect();
         let sampled = arcs.iter().map(|a| a.sampled).collect();
+        let stated = arcs.iter().map(|a| Some(a.stated)).collect();
         let curves = arcs
             .into_iter()
             .map(|a| {
@@ -1471,6 +1541,7 @@ impl Found {
             curves,
             given,
             sampled,
+            stated,
             points: t.touches.into_iter().map(|p| p.point).collect(),
             branches: t
                 .nodes
@@ -1496,6 +1567,8 @@ struct Arc3 {
     /// Its B-spline pcurves on the first and second surface, on its parameter; `None` for
     /// one that is not a B-spline over the curve's domain, or that a join dropped.
     pcurves: [Option<NurbsCurve<2>>; 2],
+    /// What its certificate states.
+    stated: Stated,
     contact: Contact,
     ends: [Option<usize>; 2],
     /// Whether it starts, and ends, across a rim.
@@ -2180,11 +2253,12 @@ fn pairs(
             budget,
             stop,
         )?;
-        for (((c, closed), given), sampled) in found_here
+        for ((((c, closed), given), sampled), stated) in found_here
             .curves
             .iter()
             .zip(&found_here.given)
             .zip(&found_here.sampled)
+            .zip(&found_here.stated)
         {
             sections(
                 ops,
@@ -2194,6 +2268,7 @@ fn pairs(
                 &of,
                 c,
                 (given, *sampled),
+                *stated,
                 *closed,
                 reach,
                 worst,
@@ -2477,6 +2552,7 @@ fn sections(
     of: &[Of<'_>; 2],
     c: &IntersectionCurve,
     (given, sampled): (&[Option<NurbsCurve<2>>; 2], Option<f64>),
+    stated: Option<Stated>,
     closed: bool,
     reach: f64,
     acc: Option<Accuracy>,
@@ -2568,6 +2644,7 @@ fn sections(
                     ends,
                     pcurves: pcurves.clone(),
                     sampled: sampled.map(sampled_record),
+                    stated,
                 });
             }
         }

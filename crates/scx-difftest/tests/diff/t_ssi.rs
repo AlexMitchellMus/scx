@@ -436,6 +436,7 @@ pub mod x {
 
 /// The pin's side.
 // pin driver: begin
+#[cfg(scx_pin_recorder)]
 pub mod s {
     #[cfg(scx_pin_recorder)]
     use super::{Case, HEIGHT, Kind};

@@ -479,6 +479,152 @@ strict twin, `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, runs the sa
 with the same checks and also asserts that no defect is left. It proves everything the
 lenient twin did. Its doc now says so.
 
+## QK3a as built (12-01): the arc's own bend sets its vertex spacing (QK3 fix 2)
+
+**Status: work in progress, not mergeable.** The spacing and certificate below are built
+and hold the 1.25e-6 bar, and the four slow tests fall by 90 to 95 %. But the full
+nextest of the six dependent crates fails 23 tests that pass on main (1803 of 1826
+pass). The cause is not a broken certificate: main's trims were far more exact than the
+bar, because the piece-wide bound overstated the bend by about 1 000 times. Its true sag
+was about 5e-10 mm, not 6e-7. Downstream checks rely on that slack. Volume laws at 1e-9
+relative (`algebra`, `recipes::the_tpipe_swapped_has_the_same_volume`) now miss by up to
+4e-9. `traced_mass` stops at `CellCap`. `tilt_area` is refused `Uncertified`. `hole_rim`
+fails `Undecided` and then `StepControl`. `ops_cases`'s balls with poles fail, and
+`a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar` assumes vertices under 1e-3 apart.
+A local probe (never committed) tightened the spacing target to `bar / 32`. That cleared
+17 of the failures, but 6 still failed, three of them new. `hole_rim` and the pole cases
+also became slower than main. So a tighter target alone is not the fix.
+
+**Built.** A graph square's arc (`zeros.rs`, `ArcOut`) is spaced by the smaller of two
+certified bounds of its second derivative in space. The first is the old one,
+`k_cell = |phi2| h_tau j_tau + lead^2 d2`, with `d2` the piece-wide bound of the net
+surface's second partials. The second is new (`path_bend`). The arc's uv path lies in its
+square. In the graph's order its uv velocity is `(h_sig, phi1 h_tau)` and its acceleration
+`(0, phi2 h_tau)`, with `phi1` and `phi2` the interval slope and bend already computed for
+the square. The surface's partials to order 2 are enclosed over the square's uv box
+(`NurbsSurface::partials_over::<2>`, interval arithmetic, directed rounding). Then
+`x'' = S_uu u'^2 + 2 S_uv u'v' + S_vv v'^2 + S_u u'' + S_v v''` is enclosed coordinate by
+coordinate, and its norm's upper end is taken. The square of the chord image's own bend
+(the first three terms alone) is bounded as well, and the larger of the two is used. Both
+bounds hold, so `k = min(k_cell, k_own)` holds too. The vertex count can only fall, and
+each step's sag `k step^2 / 8` stays within half the same bar (1.25e-6 mm here). Each cell
+now carries its NURBS form (`Cell::net`, from `cell_bounds`, which `derivative_bounds`
+wraps). Its uv box is the square mapped through the cell, widened by a few ulps and
+clipped to the cell (`Cell::uv_box`).
+
+With fewer vertices, the branch's certificate in `field.rs` had to tighten in the same
+way. `on_n`, the net pcurve's chord against the surface, was `h^2 d2 / 8` from the
+piece-wide `d2`. Its chords are now about 30 times longer, so that bound passed the bar.
+The field side's halving (BO32b, `bend_over`) now also runs for the net side when `on_n` is
+over the bar. It starts from the second-partial bounds over the box of the run's own uv,
+each capped by `d2`. It halves the run over each half's own uv box and keeps the smaller
+result. The box start matters for a run of one chord: an arc whose zero set is straight
+gets a single chord across its cell (`offset_nurbs`'s prism wall), which cannot be halved.
+The piece-wide `d2` put that chord's `on_n` at 1.3 mm. Over the chord's own box it is
+1e-12 mm. `bend_over` takes the surface, its extent and which uv of a
+vertex to read (`v.uv` or `v.q`). No tolerance or bar moved. `to_intersection` and `on_f`
+are computed as before.
+
+**Vertices per arc, main against the branch** (local probe on the four tests, never
+committed; `n0` is the main count recomputed on the same arc, `n` the branch count):
+
+| test | arcs | vertices main | vertices branch | mean per arc | median | p90 | max | arcs over 200 |
+|---|---|---|---|---|---|---|---|---|
+| cone | 3 088 | 9 455 836 | 342 187 | 3 062 -> 111 | 3 147 -> 101 | 4 747 -> 124 | 5 797 -> 1 657 | 3 088 -> 16 |
+| overlap | 3 148 | 7 507 016 | 444 224 | 2 385 -> 141 | 2 427 -> 101 | 3 681 -> 126 | 5 385 -> 3 938 | 3 148 -> 76 |
+| turned | 7 176 | 36 915 972 | 824 056 | 5 144 -> 115 | 5 287 -> 111 | 8 251 -> 135 | 9 108 -> 1 482 | 7 176 -> 8 |
+| shell_seam | 8 200 | 13 599 228 | 425 644 | 1 658 -> 52 | 1 709 -> 49 | 2 515 -> 61 | 4 506 -> 1 482 | 8 200 -> 8 |
+
+The arc counts here (3 088 on cone) are those traced on 675eb24d. QK3 as found counted
+6 176 on 8e8db9d0, which is twice 3 088, so it likely counted each arc once per trace
+attempt. In every branch on the four tests, `k_own` was finite and below `k_cell`. The
+largest `on_n / bar` was 0.33 to 0.41 after the halving, and the largest `on_f / bar` was
+0.003 to 0.16. No branch was refused for its certificate.
+
+**Instructions:u** (one pinned core, `perf stat`, two runs each on main 675eb24d and on the
+branch; every test passes on both):
+
+| test | main, run 1 | main, run 2 | branch, run 1 | branch, run 2 | change |
+|---|---|---|---|---|---|
+| cone | 551 643 523 221 | 551 643 519 850 | 57 395 138 665 | 57 395 131 419 | -89.6 % |
+| overlap | 539 872 887 047 | 539 872 901 477 | 31 407 103 754 | 31 407 100 703 | -94.2 % |
+| turned | 495 410 977 097 | 495 410 976 189 | 28 502 272 185 | 28 502 274 318 | -94.2 % |
+| shell_seam | 394 935 441 652 | 394 935 433 747 | 18 898 723 625 | 18 898 724 294 | -95.2 % |
+
+**Corpus.** Main 675eb24d, instructions:u on one pinned core: t_booleans 1.1832e13,
+t_fillets 6.593e12. The branch was not run, because the branch is not mergeable.
+
+**Decisions.**
+
+1. *The bound: interval partials over the arc's square, not a per-step subdivision.*
+   For: one `partials_over` per arc (a few hundred interval products) against 10^3 to
+   10^4 vertices it removes. It needs no new proof: it is an enclosure of `x''` over a box
+   that holds the path. It is already a 30x tighter bound than the piece-wide `d2` (the
+   lead^2 d2 term was 84 against 0.065 for the zero set's own bend). Against: a square
+   with a large `phi1` still gets a loose bound, and the worst arcs (overlap's 3 938) keep
+   that looseness. Subdividing the arc's σ range and bounding each piece would cut those
+   further, but a step's σ is only known after the count is chosen, which turns spacing
+   into a search. Adversarial check: is the box sure to hold the path? The arc's crossings
+   are approximate roots, so the box is the whole square in σ and τ, not `[sa, sb]`. The
+   square maps into the cell through `u_at`/`v_at` in floating point, so the box is
+   widened by `4 eps (|x| + w)` and clipped to the cell, whose extent `partials_over`
+   requires. If the enclosure fails (`None`), the old bound stands.
+2. *Keep the old bound and take the minimum.* For: the count never rises over main's on
+   any arc. Against: the `phi2 h_tau j_tau` and `lead^2 d2` terms are computed anyway
+   (cheap). Kept.
+3. *The net side's chords halved like the field side's.* For: it reuses BO32b's
+   `bend_over` unchanged in kind (only generalized over the side), and it runs only when
+   the old bound is over the bar. Without it, the old `on_n` bound passes the bar on
+   chords about 30 times longer, and those branches are refused (`offset_nurbs`, the first
+   full run). Against: one more `jet_bounds` per halving on those branches, a small cost next to the vertices removed. Adversarial check:
+   the start `k` is the elementwise smaller of `d2` and the bounds over the run's uv box.
+   Both hold over every chord of the run, because a uv chord lies in the box of its ends.
+   Each half's `jet_bounds` is taken over the extent of the half's own uv
+   points, which holds that half's chords (the uv chords are straight in uv and lie in
+   the hull of their ends).
+4. *QK3b (a certified merge of cubic spans): not done.* The vertex-linear work left on the
+   cone is at most about a third of its 5.75e10 instructions. That share is at about
+   5.4e4 instructions per vertex: the root per column, the cubic fit and the span
+   enclosures (MEASURED by vertex count against instructions on main and branch). The
+   rest is the surface partials, the mass quadrature and the curve hulls of other faces.
+   The profile on the branch has `Ivl::mul` at 14 % self time, `PcurveField::over` (the
+   gap check) at 8 %, mass Kronrod at 3 %, and `trace` at only 2.4 % inclusive. A merge to
+   about 20x fewer spans would save at most about 30 % on cone, and less on the others.
+   Every merged span would also need its own Krawczyk proof against both surfaces, which
+   would eat into that. For: a large cut in spans for the downstream hulls and gap checks.
+   Against: it is below or near the 20 % bar with the proof cost included, it does not fit
+   the time box with a certified proof, and the 10 to 20x already gained removes the cause
+   QK3 found. Left Open.
+
+**The pin.** solidcore intersects a NURBS face with a cone or cylinder by SMLib's marcher
+(research 73, R73), with step control by curvature, not by a field trace. It has no graph
+squares and no such spacing rule. The field path and its spacing are our own (SM6a), so
+there is no pin method to port. The fix keeps the field path's certificate (the reason it
+was chosen over the march) and removes the piece-wide bound that made it 10 to 100 times
+denser than the curve needs.
+
+**Tests.** New:
+`general::zeros::tests::an_arcs_own_bend_holds_for_its_sampled_second_derivative`. On a
+rational, twisted biquadratic sheet it checks four quadratic uv paths. The bound holds
+against the second derivative in space sampled by central differences (the truth), and is
+never above the same bound over the whole sheet. The four tests above pass on the branch.
+The full nextest of scx-ssi, scx-boolean, scx-make, scx-blend, scx-offset and scx-local:
+1826 run, 1803 passed, 23 failed (listed above), 30 skipped. On main, the same failing
+binaries all pass (136 of 136). Not run: the difftest, the bless and the branch corpus.
+
+**Open.** (0) First decide how exact a trim must be beyond the bar. The volume laws and
+the mass enclosure need trims about 1e-9 relative, which the 1.25e-6 bar does not
+promise. One path: carry each branch's certified chord error into the mass and the
+classifiers, so they widen by what the trim truly holds, not by an unstated slack. The
+other path: set the spacing target from the downstream need (for example the mass
+accuracy times the face size), stated as a rule, not inherited from a loose bound. Then
+`hole_rim`'s `Undecided` and the pole cases need their own look: there, a sparser trim
+changes which faces the classifier decides, and not only the volume. (a) Arcs in squares with a large slope `phi1` keep loose bounds (overlap's
+largest is still 3 938 vertices). Splitting such a square's σ range in two, and bounding
+each half, would tighten them. (b) QK3b as above, if a later profile shows the spans
+dominate again. (c) `bend_over` cannot split a lone chord. A chord whose own box still bounds loosely
+could be split at its uv midpoint, without any new vertex on the intersection.
+
 ## QK11 as built (12-02)
 
 QK11 takes the pin out of `diff!`: a case is judged by the truth where one exists, and
@@ -746,6 +892,145 @@ Open:
 - The gate's target builds incrementally and builders' targets don't. Building the gate
   non-incremental would match the recorder, but the fix above makes the records hold in both.
 
+## QK3c as built (12-02): each trim states its accuracy, and the checks read it
+
+**What.** QK3a left 23 dependent tests failing. QK3c makes the branch mergeable without
+tightening the spacing: each traced trim now carries what its certificate states, and the
+checks that assumed main's slack read that statement instead. Each real loss is fixed at its cause in code (4 to 6
+below). No bar or tolerance moved.
+
+**Carried (code).**
+
+1. *The edge records its certificate* (`scx-boolean` `faceface.rs`, `imprint.rs`). A
+   traced section keeps the intersector's `Certificate` (`Stated`: `to_intersection` and
+   each side's `on_surface`, `Exact` as 0) through the join of arcs (the larger of the two).
+   The edge is written with `accuracy` = a `Certified` record (`CurveToIntersection`,
+   Krawczyk) of `to_intersection`. Each given pcurve's use is bound by its `on_surface`, or
+   by the chart's gap where larger. Before, a traced edge carried no record, so every
+   reader took it as exact.
+2. *The exact pcurve records the gap it leaves* (`scx-brep` `pcurve.rs`, new
+   `chart_gap`). An exact form's pcurve is the chart of the edge's curve. For a plane,
+   cylinder, sphere or torus that chart is a nearest-point projection, so a curve within `d`
+   of the true intersection has a pcurve within `d` of it. For a cone it is within
+   `d hypot(1, slope)`. Others have no rule (`None`), and the use stays without a bound. The
+   writer now records that bound on the edge's basis (`Certified` or `Unproven` become a
+   `PcurveOnSurface` claim with no reads).
+3. *Bounds are no longer dropped.* `Draft::write_pcurves`, its projecting twin and
+   `build.rs`'s `apply_join` each set `u.bound = None` after writing. That dropped the
+   records above on every joined traced edge, so scx-mass closed no strip and the trim
+   gaps leaked into the volume. Each keeps the written bound now.
+4. *A rim clip keeps its chord's bound* (`scx-ssi` `field.rs`, `Out::clip`). A branch
+   clipped at the field side's extent took the clip point's bound as the ends' plus the sag,
+   and the span then added the sag again. With QK3a's spacing the sag reaches half the bar,
+   so the certificate passed the bar by 3e-11 (`tilt_area`, plane by torus, refused
+   `Uncertified`). The clip now keeps the ends' bound plus its own distance from the chord,
+   as the seam cut already did. `to_intersection` there fell from 5.00003e-6 to 3.16e-6.
+5. *A closed section cut within rounding of a knot is cut at the knot*
+   (`faceface.rs`, `turned`). In one roll case (delta -1e-6, frame 1, turn 0.1) the first
+   cut lay 4.3e-15 past a knot at 8e-11. Moved on by the domain's length, the two knots
+   rounded together, the joined knot vector passed the degree, and the Boolean failed
+   `LooseSection`.
+
+6. *A branch's free end takes the intersection's own direction* (`scx-ssi` `field.rs`,
+   `end_tangent`). A free end's slope was the one-sided Bessel parabola's, `O(h^2)` from
+   the curve's. `hole_rim`'s round and chamfer failed `Undecided`: the rim's quarters,
+   traced on either side of the ellipse wall's smooth seams, met there in directions
+   3.8e-9 apart at QK3a's spacing (4.1e-10 on main). That is past the chain test's
+   rounding (1e-9), so the blend split the rim into runs. Each run then left across a
+   seam whose crossing is a double root the square system cannot prove. Now a free end
+   takes the cross product of the two sides' normals there, turned along the Bessel
+   slope. It falls back to that slope where the normals are within 1e-3 of parallel or
+   the two directions differ by more. Both quarters then read the same direction, the
+   chain holds and the rim is one run, as on main. The certificate holds for any slopes
+   (field.rs module docs), so no bound moves. The added work is two first-order jets per
+   free end.
+
+7. *A loop's joint is read by each direction's own speed away from a pole* (`scx-brep`
+   `check/geometry.rs` `joint_off_pole`, used by `pcurve.rs`'s writer and `finish`'s
+   closure check). A joint's uv gap was taken to 3-D by the surface's larger speed. On a
+   cone that is the turn (379 per radian on difftest `1753-bowl-rim-cut-by-cylinder#6`),
+   while the gap lay along the slant (speed 1.25): a 3-D gap of 2.3e-7 against a budget
+   of 6e-5 was refused `LoopOpen`. Away from any pole the joint now also holds when each
+   direction's gap times its own speed, summed, and the lifted points' distance both fall
+   within the budget. Within the budget of a pole the larger-speed rule stays, so a pole's
+   line is still crossed only by a pcurve along it. The budget is the same two ends'
+   budgets; nothing is widened. The case, refused `Uncertified` on main and failing
+   `imprint_loops` once QK3a's spacing certified it, now builds within truth and the pin.
+   Added work: one surface point, on joints the old rule refused only.
+8. *A Kronrod piece too narrow to halve is taken whole* (`scx-mass` `kronrod.rs`). On
+   difftest `crashes/2992-join-disk-and-36-twisted-loft-blades#111` a traced trim crosses
+   the twisted loft's C0 knot line `v = 16` one rounding past it, so an integral runs from
+   the knot to `16 + 1 ulp`. Its nodes round onto its ends or past them, across the kink:
+   the two rules disagree by the jump, the piece cannot be halved, and the step control
+   gave up (`StepControl` on face 10). Volume and area then fell back to the 1e-3
+   enclosure's midpoint, 3535840.9, 7e-4 off the pin. The piece is now taken whole, its
+   estimate widened by twice its samples' size (it bounds the integral from either side of
+   the break; a few times the larger side's integral over one ulp). Truth, independent of
+   the pin: the certified estimate now converges, V = 3538232.809699738 within its stated
+   error, against the pin's 3538232.809700852 (3e-13 relative) and inside the enclosure
+   `[3220251.4, 3851430.4]` the fallback had reached; the area agrees to 1.6e-9. The
+   body was right; its volume had been unproven, not wrong. Added work: none on a piece
+   that halves; the case (177 s in a filtered run) builds `built pin` (was refused).
+   Test: `kronrod::a_piece_too_narrow_to_halve_is_taken_whole` (a 1-ulp piece on a jump).
+9. *A span through the far face with both ends outside it is kept* (`scx-ssi`
+   `field.rs`, `crossed`). The output read each span of a traced chain as changing sides
+   of the far face's extent at most once, so a span with both ends outside was dropped
+   whole. On difftest `sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6` the
+   loft's bottom face (operand A face 4) meets the box's side plane `x = 91` (B face 2) in
+   a straight line, one span from `y = -248` to past `y = 210`, both ends outside the
+   plane face's `y` range `[90, 210]`: no branch came back, the neighbouring sections
+   (A4 against B1 and B3) dangled on A's side, the imprint dropped them, A face 4 stayed
+   whole, and classify seeded one component both In and Out (`classify_seeds`). A span
+   whose ends' clamped feet lie on the extent's rim with no side in common now has its
+   points tried at dyadic places (at most 63, coarsest first) for one inside; that vertex
+   keeps the chord's ends' bound plus the sag, as `Out::clip`'s points do, and the run is
+   clipped either side of it. The case, refused `Uncertified` on main, builds `built pin`
+   (volume to 7e-16 of the pin). `BO40a`/`BO40b`'s refit does not touch it (no branch
+   was loose; one was missing). Added work: one inversion per try, on such spans only.
+   Test: `general::tests::a_span_through_the_far_face_with_both_ends_outside_is_kept`
+   (fails without the change: no branch).
+
+**Checks that now read the stated accuracy (tests).**
+
+| test | asserted before | what it proved | asserts now | what it proves |
+|---|---|---|---|---|
+| `algebra` (every law's `same`) | volume and area to 1e-9 relative plus the Estimates' errors | two builds of one expression bound the same measures | the same, plus `stated_allowance`, one rule for every stated record (Certified or Sampled): per use, `w` = use bound + edge accuracy, area `w L`, volume `w L D / 3` (`D` the body's box diagonal); `BO40a`'s Sampled `sampled_allowance` (`2 a L`, `2/3 a L D` per edge) is the same rule at two uses of deviation `a` and folds into it | the same, to what the trims state; exact bodies unchanged (no record, no term) |
+| `traced_mass` (`judge`) | enclosure refined to width 1e-6 x volume, settles `Reached` | the enclosure narrows to 1e-6 and holds the estimate | width 1e-6 x volume plus `stated`: the sum of (use bound + edge accuracy) x length x the body's size | the enclosure reaches what the trims state and holds the estimate |
+| `field::a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar` | every truth sample within 1e-3 of a vertex | no piece is missed, through vertex density | every truth sample within 2 x bar of the curve itself (16 chords per knot span) | no piece is missed, by distance to the curve, whatever the spacing |
+| `ops_cases::a_ball_with_its_poles_on_a_plane_or_a_cone_is_cut` | `cone Subtract` refused `ssi_pair` | the refusal was named | no refusal; the cone case builds one valid solid within 1e-8 of the closed form | the case gained support |
+
+The volume laws needed no change: with the bounds kept (3 above), scx-mass closes the
+strips and the cylinder-by-cone volumes agree to rounding (139.37374743697757 against
+139.37374743697737 on commutativity part 4).
+
+**Sources.** A transversal intersection's tangent is the cross product of the two
+surfaces' normals (Patrikalakis-Maekawa, *Shape Interrogation*, ch. 5); the march already
+orients branches by it. The chart-gap rule is the nearest-point property of the four kinds' charts
+(Hoschek-Lasser on offsets and projections; the closed forms in `scx-surface`). The double
+count of a clip's sag mirrors the seam cut's fix already in `field.rs`. No other kernel's
+code was read. The pin keeps no certificate on traced edges (SMLib fits to a tolerance), so
+there is no pin method to port.
+
+**Measurements** (`perf stat -e instructions:u`, one core, twice each, identical to 5
+digits; main 510d5e12, branch at the merge of main before item 7, which runs only on a
+refused joint).
+
+| test | main | branch | note |
+|---|---|---|---|
+| `move_faces` cone seam widened | 551.64e9 | 58.31e9 | keeps 99.8% of QK3a's gain (57.4e9) |
+| `move_faces` holes overlap on a drum | 539.85e9 | 33.03e9 | 99.7% (QK3a 31.4e9) |
+| `seam_step` hole turned across a seam | 495.41e9 | 29.25e9 | 99.8% (QK3a 28.5e9) |
+| `shell_seam` drum drilled short of seam | 394.93e9 | 18.78e9 | 100% (QK3a 18.9e9) |
+| `api_cases` box face beside the poles | 25.4306e9 | 25.4307e9 | same |
+| `ops_cases` ball's poles on a plane or cone | 5.32e9 | 32.41e9 | main refuses the cone case; the branch builds it |
+| `ec3_matrix` pole on a cut rim | 243.90e9 | 67.05e9 | 3.6x fewer |
+| `hole_rim` round on a traced rim | 1072.98e9 | 491.55e9 | passes on both; 2.2x fewer |
+
+**Difftest.** 566 of 566 pass. `crashes/2992-join-disk-and-36-twisted-loft-blades#111` and
+`sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6`, both refused `Uncertified` on main
+and QK3a, build `built pin` (8 and 9 above; `booleans_count.txt` moves both from
+`unsupported ssi_pair`), and `tessellation/1753-bowl-rim-cut-by-cylinder#6` builds (7 above).
+
 ## QK12b as built (12-02)
 
 **What changed.** These 19 difftest modules no longer call the pin in their regular build:
@@ -902,3 +1187,168 @@ Open, in order:
   checkout. The regular build still needs the pin's source tree for it, though not the
   pin crate.
 - `berns::s` is pin source copied for the Bernstein root tests.
+
+## QK14 as built (12-02)
+
+QK14 is the last step of the slow-test work: scx-difftest builds and runs with no solidcore
+crate in its dependencies, so the gate never compiles the pin, and no build of the workspace
+needs the pin checkout at all. Only `scx-pin-record` and `scx-bench` link the pin, and both are
+now their own workspaces. The recorder builds the difftest's sources with
+`cfg(scx_pin_recorder)` and writes the records they read.
+
+The branch merges QK12b, which was not on main when QK14 was built: QK12b moved the last
+modules that called the pin, and QK14 removes what they left.
+
+**The split.**
+- `facade.rs`: scx's error fingerprint (`num_kind`, `num_text` and `Bits` for `NumError`) no
+  longer goes through the pin's error type. Each time the recorder runs,
+  `facade::check_err_encoding` checks the pin-free encoding against the pin's on every cause,
+  so a record cannot drift from it silently. The pin side (`facade::s`, the pin types' `Bits`
+  impls) builds only in the recorder.
+- `harness.rs`: the pin's end-marker constants are plain numbers, checked against the pin's
+  at compile time in the recorder (`PIN_INFINITE_PARAMETER_SQRT` was added). The live `diff!`
+  forms (every arm without `recorded`) had no callers left after QK12b and were deleted, with
+  the three runners only they called (`run_better`, `run_truth`, `run_defect_shard`).
+- `berns.rs`: the pin's `bernstein_roots` (plain `f64` code) is now `berns::pinr`, built
+  without the pin's crates from a derived copy, `tests/diff/pin_bernstein_roots.rs`. The root defects' checks
+  (`pin_defects::bern_roots`, `bern_roots_known`, `bern_roots_shapes`) and t_bern's band test
+  run it on the inputs where scx and the pin disagree; QK12b's `odes::pinf` does the same for
+  the integrator, now from `tests/diff/pin_integrator.rs` (a one-line include change in
+  odes.rs). The rest of `berns::s` is recorder-only.
+- The two oracles' sources are derived copies (decision 1). Each names its pin file and
+  commit, quotes the file's upstream record (which `cargo xtask headers` compares with the
+  pin's) and lists its changes, which are the build script's old transformations exactly:
+  the integrator without its docs, `use` lines, submodule and tests, with
+  `scx_num::fmath::powf` in its two step factors and its two error constructors renamed; the
+  Bernstein roots with their two helpers made public.
+- `build.rs`: only names the pin (`SCX_PIN_COMMIT`) and declares the recorder's cfg. It runs
+  no git and reads no pin file. The checkout's check (commit and clean tree) and the
+  krawczyk source the recorder's facade includes move to `scx-pin-record/build.rs`. It no
+  longer sets `cfg(scx_pin)` (the transitional name) or writes `pin_spatial` (no difftest
+  source read it; the bench keeps its own copy).
+- `scx-bench` and `scx-pin-record` leave the workspace (decision 4): the root manifest's
+  `exclude`, each with its own `[workspace]`, lockfile (seeded from the root's, so every
+  shared crate resolves to the same version), copies of the workspace's lints and dev
+  profile. They build by `--manifest-path crates/scx-bench/Cargo.toml` (and the recorder's);
+  the run lines in the docs, the bench and recorder comments and `pin_cache`'s re-record
+  hint say so. `cargo xtask lint` keeps them in view without building them: `rustfmt --check`
+  over their files, `layers` reads their manifests too (and now refuses a workspace member
+  that depends on a pinned crate), a new check that their lints are the workspace's entry for
+  entry (`own_workspace_lints`, with a unit test), and `headers` as before. CI's
+  `bench-compile` job, which checks the pin out, runs clippy `-D warnings` on every target of
+  both crates and the bench crate's lib tests (moved from `xtask fast`, which no longer
+  builds the pin for them). The `tests` and `xplat` jobs no longer check the pin out; `lint`
+  (the header records) and `difftest` (the tests read the pin's case files at run time:
+  t_booleans, t_fillets, t_p21, t_slice7) still do. Without a checkout `headers` counts the
+  derived files and skips the record comparison, saying so.
+- The difftest's manifest loses solidcore, solidcore-ops, solidcore-convert, solidcore-step
+  and solidcore-record. xtask's layer check now refuses a pinned crate in `scx-difftest`
+  (`PIN_FREE`), with a unit test.
+
+**Modules moved** (each test keeps its name and its inputs unless listed below):
+
+| Module | Was | Now |
+|---|---|---|
+| t_ssi_coaxial | live pin comparison | recorded (`t_ssi_coaxial_pin.txt`, 25.6 KB) |
+| t_cell_grid | live pin grid, counts and spec | recorded (`cell_grid_pin.txt`, 240 rows, 24.5 KB: the name, a hash of the field and the counts); keeps the `Polygon(5)` excuse and the determinism check |
+| t_ssi | `s` built in the test binary | `s` is recorder-only; it already read `ssi_pin.txt` |
+| t_offset | scx's point against the pin's | the offset's definition, `p + d n`, as a law (`holds!`) |
+| t_pcurve_write | the pin's `exact_pcurves`, with a lift fallback | the lift check, within the zone, on every use; plus determinism and more than 1,000 inputs |
+| t_transform | the pin's primitives under its `transform_matrix` and mirror | the moved block's corners against their images under the matrix |
+| t_line_touch, t_mesh | scx's numbers next to the pin's | scx's numbers, against their own truths |
+| t_extent `pe_values`, `pe_pair` | the pin's extent at period 0 as the NaN-period truth | scx's own period-0 extent; the period-0 answers are still compared with the pin's on their own rows |
+| t_open_corpus | in the difftest | `scx-pin-record/tests/open_corpus.rs` (it writes the corpus record) |
+| heal_count, open_count examples | in the difftest | `scx-pin-record/examples` |
+
+**Removed on purpose.** Each of these compared scx with the pin and never judged scx beyond
+the truth check that stays:
+- t_offset's pin point comparison;
+- t_line_touch's and t_mesh's pin columns (they were printed and never failed);
+- t_pcurve_write's comparison with `exact_pcurves`;
+- t_transform's pin primitives;
+- t_surface's `s` module (QK15's residue);
+- the dead `pin_defects` copies `curve_surface`, `oblique_pcurve` and `surface_jet`, with
+  their truth helpers.
+
+Not removed: the bench crate's three lib tests run in CI's `bench-compile` job instead of
+`xtask fast`.
+
+No tolerance was raised.
+
+**Measurements.** Cold target directory, no compiler cache, one machine; "before" is main at
+`fd582bdf` with the pin checkout, "after" is this branch with no pin directory beside the
+worktree (the build ran and passed without it).
+
+| Build | Before | After |
+|---|---|---|
+| `cargo clippy --workspace --all-targets -- -D warnings` | 61 s, 139 units, 5 solidcore | 16 s, 69 units, 0 solidcore |
+| `cargo xtask fast` | 1,293 s, 15 solidcore | 985 s, 0 solidcore (it runs the tests too, so most of its time is theirs) |
+| difftest test build (`cargo test -p scx-difftest --no-run`) | 285.5 s wall, 487.7 unit-s (pin 276.6) | 50.7 s wall, 220.4 unit-s (pin 0) |
+
+"solidcore" counts the `Compiling`/`Checking solidcore*` lines in the build output. The
+difftest build before was taken on main after QK12b, so the drop is QK14's alone. Without
+the checkout `cargo xtask lint` also passes (headers skip the record comparison and say so).
+
+**Decisions.**
+1. **The two pin sources the tests run as oracles are derived copies in the repository.**
+   - For: the integrator and the Bernstein roots are plain code whose answers the checks need
+     typed, on inputs found at test time (where scx disagrees); a record holds only the
+     fingerprint. As copies, the difftest builds with no pin checkout and no git, and the
+     gate's build reads nothing outside the repository. Each copy is a derived file like any
+     other port: its header names the pin file and commit, and `headers` checks the quoted
+     record against the pin's.
+   - Against: 974 lines of pin source now live in the repository, and a copy can drift from
+     its file only if the pin moves, which it does not (the pin is fixed).
+   - Adversarial check: gating the two oracles behind the recorder cfg would keep the source
+     out, but the checks run them on inputs found at test time (where scx and the pin
+     disagree), so records would hold verdicts that go stale whenever scx moves. Reading the
+     checkout at build time, as before, fails the build without it.
+2. **One cfg, `scx_pin_recorder`.** The transitional `scx_pin` (the pin linked into the test
+   binary) is gone. Every pin-side item is behind the recorder's cfg.
+   - For: there is one build with the pin and one without, so one name.
+   - Against: an item that only the live harness needed, and which no recorder reads, is now
+     dead in both builds. Such items were deleted, not gated.
+3. **The error fingerprint is built without the pin, and checked against it at record time.**
+   - For: scx's side of every comparison needs it, so the split needs it.
+   - Against: two copies of the cause table could drift. `check_err_encoding` compares them on
+     every cause each time the recorder runs, and fails the run on any difference.
+4. **The bench and the recorder are their own workspaces.** Three ways were weighed to keep
+   them out of `cargo clippy --workspace --all-targets` and `cargo xtask fast`.
+   - Chosen, out of the workspace (`exclude`, each its own `[workspace]` and lockfile). For:
+     no cargo command on the workspace can reach the pin, `--all-features` included, and no
+     build needs the checkout. Against: about 80 lines of copied lints and profile in each
+     manifest (the lints checked equal by `cargo xtask lint`; the profile is not checked); two
+     more lockfiles, which can resolve a shared external crate to another version than the
+     root's (seeded equal; `cargo update` in the root does not move them); their own
+     `target/` directories; fmt runs as plain `rustfmt`, since `cargo fmt` loads the
+     dependency graph; and the pin-side code is now type-checked only by CI's
+     `bench-compile` job and on request, so a library change that breaks a bench or the
+     recorder surfaces after the push, not in the gate (before QK14 the gate's lint covered
+     the recorder).
+   - An optional `pin` feature on both crates. Built first, and it kept the pin out of the
+     compile (`clippy --workspace` 1 m 00 s to 20.5 s cold, zero solidcore crates). Against,
+     and why it was replaced: cargo loads every member's path-dependency manifests, optional
+     ones included, so every workspace build still fails without the checkout (shown on a
+     two-crate workspace: `failed to read .../Cargo.toml`); `--all-features` would compile
+     the pin; every pinned target needs `required-features`.
+   - An xtask exclude (`--workspace --exclude ...`). Against: a plain `cargo clippy
+     --workspace`, which CI's lint job runs, still compiles the pin, and the checkout is still
+     needed. Rejected.
+   - Adversarial check: a nested workspace for both (`crates/Cargo.toml`) would share one
+     lockfile, but every other crate under `crates/` would find it as its root. A runtime
+     check of the record against the pin is in the recorder already
+     (`check_err_encoding`), so the gate loses no check of the pin's answers, only of the
+     recorder's and the bench's code.
+
+**Checks.** fmt; clippy `-D warnings` on the workspace and on both own-workspace crates (by
+manifest, with the pin); `cargo xtask lint` with and without the checkout; the recorder
+(`--all`) rerun on the merged tree, which changed only each record's driver hash and wrote
+`t_ssi_coaxial_pin.txt`; scx-pin-record nextest 15/15; scx-difftest nextest 572 passed, 1 skipped (152 s), with the re-recorded records.
+
+**Flags.**
+- `odes.rs` (QK12b's) has a one-line change: its `include!` now names the derived copy.
+- QK12b's t_ode and t_bern docs still say the build script reads the pin's source; they are
+  QK12b's files and were left as they are.
+- The difftest still reads the pin's case files at run time, so CI's difftest job keeps the
+  pin checkout. Only the build is free of it.
+- The recorder's and the bench's code is not type-checked by the gate any more (decision 4).

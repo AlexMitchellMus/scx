@@ -422,7 +422,7 @@ pub mod s {
 }
 
 /// The pin's integrator with `fmath::powf` for the platform's `powf` in its two step
-/// factors (the build script's `pin_integrator`; every other line is the pin's), behind
+/// factors (`pin_integrator.rs`, its derived copy; every other line is the pin's), behind
 /// the same signature as [`s`]: the oracle for the inputs on which the platform's last bit
 /// of `powf` moves the pin's steps (`t_ode`'s `ode_diff!`, the truth of every run). Use as `m` (`m::od::...`).
 pub mod pinf {
@@ -460,7 +460,7 @@ pub mod pinf {
                 .into_error(),
             }
         }
-        include!(concat!(env!("OUT_DIR"), "/pin_integrator.rs"));
+        include!("pin_integrator.rs");
     }
 
     pub mod od {

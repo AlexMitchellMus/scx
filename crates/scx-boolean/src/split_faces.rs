@@ -310,6 +310,7 @@ pub fn split_faces(
                 ends: c.ends,
                 pcurves: [None, None],
                 sampled: None,
+                stated: None,
             })
             .collect(),
         ..FaceFace::default()

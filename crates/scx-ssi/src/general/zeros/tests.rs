@@ -1,6 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The column evaluations a vertex's bound relies on (research 74 §53c) give the same bits
-//! as one de Casteljau evaluation per column, written out plainly here (research 74 §53e).
+//! as one de Casteljau evaluation per column, written out plainly here (research 74 §53e);
+//! an arc's own bend bounds its sampled second derivative (research 87 "`QK3a` as built").
+
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::Net;
 
 use super::*;
 
@@ -72,5 +76,70 @@ fn a_pair_is_two_casteljaus() {
             assert_eq!(g.to_bits(), plain(&d, t).to_bits(), "{n} at {t}");
             assert_eq!(eval1(&c, t).to_bits(), plain(&c, t).to_bits(), "{n} at {t}");
         }
+    }
+}
+
+/// A rational biquadratic sheet over `[0, 1]^2`: arched, twisted and unevenly weighted.
+fn sheet() -> NurbsSurface<3> {
+    let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    let mut w = Vec::new();
+    for i in 0..3_u32 {
+        for j in 0..3_u32 {
+            let (x, y) = (f64::from(i) - 1.0, f64::from(j) - 1.0);
+            let z = if i == 1 { -0.6 } else { 0.3 * x * y };
+            pts.push([x, y + 0.2 * x * x, z]);
+            w.push(if i == 1 && j == 1 {
+                2.0
+            } else {
+                1.0 + 0.1 * f64::from(i + j)
+            });
+        }
+    }
+    NurbsSurface::new(
+        kv(),
+        kv(),
+        Net::new(3, 3, pts).unwrap(),
+        Some(Net::new(3, 3, w).unwrap()),
+    )
+    .unwrap()
+}
+
+/// The bend of a path `uv(t) = c + d t + e t^2 / 2` over `t` in `[0, 1]`, bounded from the
+/// partials over its box, holds for the path's second derivative in space sampled by central
+/// differences (the truth), and is no looser than the whole sheet's partials bound it.
+#[test]
+fn an_arcs_own_bend_holds_for_its_sampled_second_derivative() {
+    let s = sheet();
+    let paths: [([f64; 2], [f64; 2], [f64; 2]); 4] = [
+        ([0.2, 0.3], [0.3, 0.1], [0.0, 0.2]),
+        ([0.6, 0.1], [-0.2, 0.4], [0.1, -0.3]),
+        ([0.05, 0.9], [0.5, -0.05], [0.0, 0.0]),
+        ([0.4, 0.4], [0.01, 0.02], [0.0, 0.05]),
+    ];
+    let at = |uv: [f64; 2]| s.point(uv, [Approach::Above; 2]).unwrap();
+    for (c, d, e) in paths {
+        let path = |t: f64| [0, 1].map(|i| c[i] + d[i] * t + 0.5 * e[i] * t * t);
+        let ends = [path(0.0), path(1.0), path(0.5)];
+        let lo = |i: usize| ends.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+        let hi = |i: usize| ends.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+        let uv = [0, 1].map(|i| Ivl::new(lo(i), hi(i)));
+        let vel = [0, 1].map(|i| Ivl::new(d[i].min(d[i] + e[i]), d[i].max(d[i] + e[i])));
+        let acc = [0, 1].map(|i| Ivl::from(e[i]));
+        let bend = path_bend(&s, uv, vel, acc).unwrap();
+        let h = 1e-3;
+        let mut seen = 0.0_f64;
+        for k in 0..=200_u32 {
+            let t = h + (1.0 - 2.0 * h) * f64::from(k) / 200.0;
+            let (a, b, c) = (at(path(t - h)), at(path(t)), at(path(t + h)));
+            let dd = [0, 1, 2].map(|i| (a[i] - 2.0 * b[i] + c[i]) / (h * h));
+            seen = seen.max(dd.iter().map(|x| x * x).sum::<f64>().sqrt());
+        }
+        assert!(
+            seen <= bend * (1.0 + 1e-4) + 1e-6,
+            "{c:?} {d:?} {e:?}: {seen} > {bend}"
+        );
+        let whole = path_bend(&s, [Ivl::new(0.0, 1.0); 2], vel, acc).unwrap();
+        assert!(bend <= whole, "{c:?}: {bend} > {whole}");
     }
 }

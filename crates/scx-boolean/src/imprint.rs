@@ -50,7 +50,7 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::atan2;
 use scx_num::frame::Sense;
@@ -221,6 +221,23 @@ fn measured(mm: f64) -> Option<Arc<Recorded>> {
         Arc::new(Recorded {
             acc,
             basis: Basis::Measured,
+        })
+    })
+}
+
+/// A `Certified` record of `claim` by `method` within `mm` (reading the whole body), or
+/// `None` for a bound of zero.
+fn stated_record(claim: Claim, method: Method, mm: f64) -> Option<Arc<Recorded>> {
+    let bound = Length::from_mm(mm);
+    Accuracy::new(bound).map(|acc| {
+        Arc::new(Recorded {
+            acc,
+            basis: Basis::Certified(Cert {
+                claim,
+                bound,
+                method,
+                reads: Reads::NONE,
+            }),
         })
     })
 }
@@ -544,8 +561,11 @@ impl Build<'_> {
             let [Some(v0), Some(v1)] = ends else {
                 return Err(BooleanError::Defect(BooleanDefect::Draft));
             };
-            // A curve taken by the pin's sampled span test (BO40) carries its Sampled
-            // record; a certified one is within half the zone and records none.
+            // A traced curve records what its certificate states (QK3c): its distance from
+            // the true intersection on the edge, and each side's pcurve's from the curve on
+            // its use, so that whatever reads the body (its mass, its checks) reads the
+            // trim at its own accuracy. A curve taken by the pin's sampled span test (BO40)
+            // records its Sampled deviation on the edge instead.
             let mut geom = EdgeGeom::new(
                 EdgeShape::Curve {
                     curve: s.curve.clone(),
@@ -553,7 +573,16 @@ impl Build<'_> {
                 },
                 [v0, v1],
             );
-            geom.accuracy.clone_from(&s.sampled);
+            geom.accuracy = match &s.sampled {
+                Some(r) => Some(Arc::clone(r)),
+                None => s.stated.and_then(|st| {
+                    stated_record(
+                        Claim::CurveToIntersection,
+                        Method::Krawczyk,
+                        st.to_intersection,
+                    )
+                }),
+            };
             let e = self.draft.add_edge(geom).map_err(draft_defect)?;
             self.draft
                 .derive(e, Origin::Face(fa))
@@ -569,17 +598,36 @@ impl Build<'_> {
             self.sections.push(e);
             self.cut.entry((Side::A, fa)).or_default().push(e);
             self.cut.entry((Side::B, fb)).or_default().push(e);
-            // Certified within half the zone (stage 4 refuses a looser branch), so no
-            // record, as a fit within the zone records none.
-            for (side, face, pc) in [(Side::A, fa, &s.pcurves[0]), (Side::B, fb, &s.pcurves[1])] {
+            // Each traced pcurve's bound: its certified residual, or for the chart's inverse
+            // (or a join of one) the chart's gap of the curve's distance from the surface.
+            for (k, (side, face, pc)) in
+                [(Side::A, fa, &s.pcurves[0]), (Side::B, fb, &s.pcurves[1])]
+                    .into_iter()
+                    .enumerate()
+            {
                 let Some(pc) = pc else { continue };
+                // A Sampled curve's record is on its edge alone (its deviation covers both
+                // pcurve images, BO40a).
+                let stated = s.stated.filter(|_| s.sampled.is_none());
+                let bound = stated.and_then(|st| {
+                    let on = st.on_surface.get(k).copied().unwrap_or(0.0);
+                    let chart = self
+                        .ops
+                        .of(side)
+                        .face(face)
+                        .and_then(|f| {
+                            scx_brep::chart_gap(f.surface(), Length::from_mm(st.to_intersection))
+                        })
+                        .map_or(0.0, Length::mm);
+                    stated_record(Claim::PcurveOnSurface, Method::Interval, on.max(chart))
+                });
                 for sense in [Sense::Forward, Sense::Reversed] {
                     self.given.entry((side, face)).or_default().push(Given {
                         edge: e,
                         sense,
                         pcurve: pc.clone(),
                         interval: s.t,
-                        bound: None,
+                        bound: bound.clone(),
                     });
                 }
             }

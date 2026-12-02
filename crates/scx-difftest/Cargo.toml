@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-difftest"
-description = "Differential tests: scx-num, scx-nurbs, scx-nurbs-surface, scx-curve, scx-surface, scx-algo and scx-p21 against the pinned solidcore: deterministic, and within tolerance of the pin"
+description = "Differential tests: scx-num, scx-nurbs, scx-nurbs-surface, scx-curve, scx-surface, scx-algo and scx-p21 against the truth and the pinned solidcore's recorded answers (`scx-pin-record` writes them; this crate links no solidcore): deterministic, and within tolerance"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -19,12 +19,6 @@ scx-curve = { path = "../scx-curve" }
 scx-surface = { path = "../scx-surface" }
 scx-ssi = { path = "../scx-ssi" }
 scx-algo = { path = "../scx-algo", features = ["trace"] }
-# The pinned solidcore (commit 03e16c9ee766de5b9b1ced845e5149d62ff493b8), a read-only
-# worktree beside this repository: `<parent>/sc-wt/scx-pin`.
-solidcore = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore" }
-# The pin's Part 21 reader, units, Part 42 reader and product structure, for scx-p21's
-# comparison (`t_p21`). Here only: no library depends on it.
-solidcore-record = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-record" }
 scx-p21 = { path = "../scx-p21" }
 # The truth references (layers.txt [testkit]), for the exact checks of the pin defects and
 # the seeded curves of `t_nurbs`; `relations` for the fillets corpus's transformed variants
@@ -72,15 +66,8 @@ scx-cadir = { path = "../scx-cadir" }
 # The sheet-metal outcome difftest (`t_sheet`): `develop` and `fold` beside the pin's.
 scx-sheetmetal = { path = "../scx-sheetmetal" }
 
-# The pin's application operations (`solidcore-ops`: `boolean`, `union_all`, `imprint`, `boolean2d`,
-# `extrude_planar_regions`, `revolve`, `blend`, the primitives), the entries the step-7 outcome
-# difftest (`t_slice7`) sets beside scx's. Here only: no library depends on it.
-solidcore-ops = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-ops" }
-
-# The SMLib healer's count over the corpus records (`examples/heal_count.rs`): the pin's
-# conversion and STEP reader, and the readers of the rig corpus's record files.
-solidcore-convert = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-convert" }
-solidcore-step = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-step" }
+# The pin's recorded outcomes (`tests/diff/pin_record.rs`, read by the outcome suites) and
+# the corpora's JSON records.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 flate2 = "1.1"
 

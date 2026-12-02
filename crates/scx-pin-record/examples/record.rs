@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Records the pin's answers for `scx-difftest` (80 QK10; see the crate docs):
-//! `cargo run -p scx-pin-record --example record -- [--all] [name ...]`.
+//! `cargo run --manifest-path crates/scx-pin-record/Cargo.toml --example record -- [--all] [name ...]`.
 
 #![allow(
     dead_code,
@@ -21,6 +21,7 @@ pub use diff::*;
 
 const RECORDERS: &[(&str, fn())] = &[
     ("bodies", t_bodies::record),
+    ("cell_grid", t_cell_grid::record),
     ("booleans", t_booleans::record),
     ("fillets", t_fillets::record),
     ("gsolve", t_gsolve::record),
@@ -41,6 +42,7 @@ const RECORDERS: &[(&str, fn())] = &[
     ("t_interval", t_interval::record),
     ("t_tol", t_tol::record),
     ("t_pbox", t_pbox::record),
+    ("t_ssi_coaxial", t_ssi_coaxial::record),
     // 80 QK12b.
     ("math", t_math::record),
     ("rest", t_rest::record),
@@ -75,6 +77,8 @@ fn main() {
             std::process::exit(2);
         }
     }
+    // The difftest's pin-free error encoding is the pin's, on every cause (QK14).
+    facade::check_err_encoding();
     for (name, run) in RECORDERS {
         if names.is_empty() || names.iter().any(|n| n == name) {
             // Only reported, never part of a record.

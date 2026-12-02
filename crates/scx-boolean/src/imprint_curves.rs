@@ -284,6 +284,7 @@ pub fn imprint_curves(
                 ends: k.ends,
                 pcurves: [None, None],
                 sampled: None,
+                stated: None,
             })
             .collect(),
         ..FaceFace::default()
