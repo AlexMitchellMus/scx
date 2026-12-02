@@ -16298,3 +16298,53 @@ PM1-2c (blend, offset, shell, sweep and sheet-metal):
 **Fix map (12-02 port rule).** `pin fix -> scx place (status)`: #22653 `Seg::area_term` -> `scx-sheetmetal` `Seg::area_term` (already right: the arc is read about its centre, so it never had the far-origin bound); #22619 screw turn bound -> `scx-make` `screw` (already right: no turn bound); #22634 -> not applicable (application). The other 28 fixes (the tables above) map when PM1-2b and PM1-2c port them, each as-is in scx's module for that logic, Sampled where the math is uncertified.
 
 **Open.** PM1-2b and PM1-2c above; the port rows for #22066 and #18650.
+
+## PM1-3a as built (12-02)
+
+**What.** The first of three sub-steps of PM1-3 (3f041184c1 -> 4b559ca428, 248 commits, split at about 80 first-parent commits each): the comparison pin moves from solidcore 3f041184c1 to ee4540a4a1 with the same edits as PM1-2 (recorder and bench path dependencies and build scripts, the difftest's `PIN`, the CI pin script, the copied cases' NOTICE). `sync-pin-cases` at the new pin copies no change. Every record was re-recorded with `--all`; none was edited by hand.
+
+**What the pin's answers did.** None moved: every record changed its header only, so there is nothing to trace and the count files are unchanged.
+
+**Upstream fixes in this range and what scx does.** 19 kernel PRs: 14 (a), 2 (e), 3 not applicable.
+- #23172 (an arc just short of a full turn stays open): already better. scx circles are analytic with exact parameter intervals, and `scx-make` revolve keeps the sweep exact, so a turn short by more than the zone never closes. New truth test `a_turn_just_short_of_whole_stays_open` in `scx-make/tests/closed_form.rs` (revolve short by 1e-6 rad at radius 100, Pappus).
+- #23001 (issue #22807: a drafted cone that closes inside its face is refused): already right in outcome. scx refuses the R 10, height 100 cylinder drafted 6 degrees at its replace step (`ReplaceRefusal::ConePastApex`, the top's vertices past the new apex) where the pin refuses `ConeCloses` from the face's control points; 5 degrees builds the frustum in both. New truth test `a_cylinder_that_closes_before_its_top_is_refused` in `scx-local/tests/draft.rs`. Open: scx tests vertices, the pin control points, so a face whose edge passes the apex between its vertices is not caught by scx's check (no case known).
+- #22434 (a coil profile on a plane that misses the axis): already better by type; scx's screw profile is 2D in the axial frame, so it cannot miss the axis.
+- #22407 (vertex gaps not measured from tangent-field curves): not applicable; scx has no tangent-field curves.
+- #23173 (the local body check measures the gaps of its entity subset): not applicable; scx-check's `contract_since` scopes the structure checks and `findings::check` runs whole.
+- Deferred, pin files under `solidcore/crates/` (tests and goldens left out), scx place for the builder to confirm:
+
+PM1-3a-b (blend):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #23000 | 6f278efff8 | round on a sphere's rim | `solidcore/src/blend/fillet_corner/p3.rs`, `solidcore/src/blend/fillet_corner/topology/join.rs`, `solidcore/src/blend/fillet_geom/p2.rs`, `solidcore/src/blend/fillet_solver/p1.rs`, `solidcore/src/blend/fillet_solver/p4.rs` | `scx-blend` `corner.rs`, `chain.rs` |
+| #19092 | aefbcde46b | 2 mm round on four edges, corner | `solidcore/src/blend/blend_corner.rs`, `solidcore/src/blend/blend_corner/support_ball.rs`, `solidcore/src/blend/definition_check.rs`, `solidcore/src/blend/fillet_corner/p3.rs`, `solidcore/src/blend/fillet_executive/session.rs` | `scx-blend` `corner.rs`, `plan.rs` |
+| #23064 | f54d542d8a | round past a short notch edge | `solidcore-ops/src/blend.rs` | `scx-blend` `plan.rs` |
+| #22979 | 2bd06e9f7d | chamfer wider than half the slot | (test only) | case for `scx-blend` |
+
+PM1-3a-c (shell, offset, thicken):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #23005 | 1cc3eed7bf | pad exactly twice the wall wide | `solidcore/src/offset/offset_executive/extinct_branches.rs`, `solidcore/src/offset/offset_executive/extinct_branches/cell.rs`, `solidcore/src/offset/offset_executive/p2.rs` | `scx-offset` `shell.rs` |
+| #23036 | ebe2f6486e | dome on a flat face | `solidcore/src/offset/thin_features.rs` | `scx-offset` `thin.rs` |
+| #23084 | 8746f4151e | cut across a thickened closed loft | `solidcore/src/offset/offset_executive/p1.rs`, `solidcore/src/surface/surface/p11.rs` | `scx-offset` `thicken.rs` |
+| #23017 | ee4540a4a1 | drafted part with rounded edges | (test only) | case for `scx-offset` `shell.rs` |
+
+PM1-3a-d (STEP, revolve, drawings):
+
+| fix | pin commit | what | pin files | scx place |
+|---|---|---|---|---|
+| #22997 | f2d928cd2e | whole rings open as solids | `solidcore-step/src/assembly.rs`, `solidcore-step/src/assembly/seams.rs`, `solidcore-step/src/topology.rs` | `scx-step` `assemble.rs`, `assemble/seam.rs` |
+| #23038 | 850dad0cd7 | coil wires bounded by two closed loops | `solidcore-step/src/assembly.rs`, `solidcore-step/src/assembly/seams.rs`, `solidcore-step/src/kernel.rs` | `scx-step` `assemble/seam.rs` |
+| #18538 | fc8e77ff7d | split arcs of one circle joined before revolve | `solidcore-ops/src/sweep.rs` (`join_profile_arcs`) | `scx-make` `revolve.rs` |
+| #23109 | db18cad628 | a circle seen edge on leaves no sub-tolerance run | `solidcore/src/hlr.rs` (`classify_track`) | `scx-hlr` `visibility.rs` |
+
+- (e) items: #23041 (zero-eliminating expansion ops; a radial-deviation hoist): the expansion half is already better (`scx-num` `expansion.rs` drops zeros and has an unbounded exponent); the hoist is not applicable (scx has no rational circle NURBS segments). #22958 (memoized gap checks in fit): not applicable, scx's fit has no repeated gap check.
+- (b) features: none in kernel areas.
+
+**Fix map.** `#23172 Ellipse::arc -> scx-make revolve (already better: exact interval)`; `#23001 draft_surface -> scx-local replace ConePastApex (already right in outcome)`; `#22434 -> scx-make screw (already better: 2D profile)`; `#22407, #23173 -> not applicable`; `#23041 expansion -> scx-num expansion (already better)`; the 12 above map when PM1-3a-b, -c and -d port them.
+
+**Corpus.** Nothing waits; the copy at the new pin does not change.
+
+**Open.** PM1-3a-b, PM1-3a-c, PM1-3a-d; the draft span gap under #23001.
