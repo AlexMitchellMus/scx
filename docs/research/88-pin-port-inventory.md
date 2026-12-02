@@ -5588,3 +5588,48 @@ The chord check rests on samples, so it is Sampled, with the new `Owed::ChordTou
 - *Fit splines in the harness* come from `scx_planar::spline`'s fit. A pin test over other spline kinds (control, NURBS) still names its piece as unsupported.
 
 **Sources.** In the pin: `crates/sketch/src/{profiles.rs (chord_crossing_from_sampling, CHORD_SIDE_SAMPLES, restore_exact, the tests a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop, a_spline_ending_on_a_spline_between_its_samples_closes_a_region, tangent_touches_of_a_chorded_curve_leave_no_slivers), solver.rs (residuals: PatternPoint directions, ArcLength, PointAlong, Smooth; State::arc_length), model.rs (add_constraint Smooth and PointAlong checks), curves.rs (point_along)}`.
+## PI-blend as built (12-02)
+
+Task PI-blend: map the `unmapped` rows of area `blend` in `88-data/pin_fn_ledger.tsv` to their logic-level state, by the PI3 method. All 3,216 rows (113,265 LOC) now have a state (note rule `PI-blend`). Docs and ledger only; nothing was built or run except the ledger checker.
+
+**Method.** As PI3: pair modules, read the pin's docs rather than bodies, map by cluster, then override.
+
+- Pairing used the pin file headers (each names its upstream functions and its "Not upstream" case fixes), the scx-blend module docs, 80's "not ported (04 row 112)" list, 61 §0.6 (Eiffel and secant solvers have no caller) and the PT6 to PT17 and PT36 as-built sections for what each built row left Open.
+- The typed refusals (`InsertError::{Corner, SplitApex, RailsCross, MixedRounds, TurnRefused}`, `CornerRoute::Unsupported`, `RollWhy`) gave the list of what scx does not build; the new PT rows came from files with no scx twin, confirmed by grep.
+- The pin was read at the commit nearest the ledger (`7c847d9e1`; the clone does not hold `0cd414fdb7`, and the working tree sits at an older commit that lacks `finish/separate_ends.rs`). Doc lines were printed for every function of 45 to 70 LOC and up, depending on the directory.
+- One rule per (file, name pattern) set state, target and note (a scratch script, not committed); small accessors, math helpers and typed-refusal builders were overridden to `replaced`.
+
+**Totals (the 3,216 PI-blend rows).** Cells are fns / LOC. Whole-area figures follow.
+
+| state | fns | LOC | share of the rows' LOC |
+|---|---:|---:|---:|
+| ported | 646 | 27,681 | 24.4% |
+| replaced | 1,972 | 55,483 | 49.0% |
+| not needed | 104 | 6,951 | 6.1% |
+| partial | 407 | 19,494 | 17.2% |
+| not ported (PT) | 87 | 3,656 | 3.2% |
+| unmapped | 0 | 0 | 0% |
+
+Whole blend area after this pass (4,173 rows in the ledger, 124.5k LOC): ported 730 / 30,305; replaced 2,645 / 60,128; not needed 199 / 8,975; duplicate 97 / 894; partial 414 / 20,717; not ported 88 / 3,684; unmapped 0.
+
+By pin cluster (LOC): the executive and its live session (`fillet_executive`, 22.5k) is `replaced` by `plan`, `classify`, `faces` and `blend_with` over `&Brep`, apart from ball regularity (ported to the certified march's `TooTight`), band cuts (ported to BL40 `room`), trace reach and crease trims (ported). The rolling-ball solvers and the intersector (`fillet_solver`, `fillet_standard_solver`, `fillet_intersector`, about 30k) are `replaced` by the certified march over `scx_surface::blend::station`; their analytic classes are `ported` to `scx_surface::blend::exact`; the Eiffel and secant solvers (1.4k) are `not-needed`. `fillet_geom` (about 25k) is `replaced` by the corner events, with the tangent-end rib `ported` and the Nx2 mitre `partial`. The old fillet corner classes (`fillet_corner` Nx2, convex NxN, 4x3, open, degenerate, patches) are `not-needed` by 04 row 112; the new corner events (`blend_corner`) are `ported` (Ball, Chamfer, Turn, Setback, separate Ends) or `partial` (End, Mixed, Roll-over, Join gap). `blend_setback` is `replaced` by the n-sided fill, with the saddle, scale and spring files `ported`.
+
+**Basis.** 372 rows (63.0k LOC) are MEASURED: every row of 70 LOC or more, whose pin doc line was printed and whose scx target's module doc was read. The rest are JUDGED by cluster. Nothing was run.
+
+**Precision (MEASURED on two samples of 24 random rows, pin doc line against target).**
+
+- Sample 1 (seed 7, before the fixes): 20 sound, 4 weak. Weak: `join_tolerance_deg` mapped to the Turn builder (it is the Join's); two `unbuildable` error builders mapped to a corner target (now `replaced`); one note on a trivial `deg_to_rad` in the surface/surface file (now a math helper, `replaced`).
+- Sample 2 (seed 11, after the fixes, rows of 10 LOC and up): 22 sound, 2 unverified (`curve_points` and `plane_axes`, small helpers placed by their file's cluster).
+- Plan on about 90% for `replaced` and `ported`. Treat the 407 `partial` rows as leads: 1,813 LOC of them (PT203) are verify-first, and 6.3k are the open parts of PT6, PT7, PT11, PT12 and PT17 whose as-built sections already say what stays refused.
+
+**Not ported: new PT rows (PT200 to PT204).** IDs were grepped across all of `docs/` and are unused. Corpus cases are 0 for all five: none of the 83 `fillets_count` and 34 `blend_replay_count` refusals names them. App use is unknown except where marked. Ranked by size times cases (all zero, so by size, then by app use):
+
+1. PT203 (tier 3, partial, verify first): exact contact of constant-width chamfer bands on a planar support. 59 fns, 1,813 LOC. scx proves chamfer caps apart or refuses `TooLarge`; run the pin cases where two chamfer bands overlap on one face first.
+2. PT200 (tier 3): multi-piece (B-spline) radius laws, law corners, the touch-circle union. 30 fns, 1,572 LOC. scx `Law` is one Bernstein piece (BL17b Open). It has the strongest app use: pin #22021 and #22510 are variable rounds with a dip and a turning law.
+3. PT202 (tier 3): keep features inside a round's band (WR-703, the fork's). 21 fns, 1,043 LOC.
+4. PT201 (tier 3): surface/surface filleting. 31 fns, 854 LOC. Ask first whether the app calls it.
+5. PT204 (tier 3): carried faces, an app helper of the pin. 5 fns, 187 LOC.
+
+Not made into rows: the fit-size closed forms (1.25k LOC, `partial`: scx bisects the whole build and reports `fits`, which gives the same answer without per-cause forms) and `ease_set_back_sections` (366 LOC, `partial`: scx's G2 fill uses each round's own section). Both need a pin case before a row.
+
+**Checker.** `cargo xtask pin-ledger --check` names no scx target that does not exist among the rows of this task. Two things it still prints. One row outside this task, `fillet_corner::p1::face_by_two_edgeuses`, names `scx_blend::geom::shared_edge`, which does not exist. And 174 pin functions of `fillet_section` have no row against `7c847d9e1`, so that commit is not the ledger's pin (checked with the pin tree extracted from that commit, not the working tree).
