@@ -3905,6 +3905,37 @@ corresponds to scx `geom` Crossing (Open).
 
 The Crowded name for the BL14h fallback is a misnomer; the rename in `insert::once` should
 carry the underlying cause. No counts were taken: there is no code change.
+
+## PT40b as built (12-02)
+
+A slow-down found by PT40's cost check: in the 2112-segment profile loop about 46% of scx's instructions were
+`scx_planar::boolean::pieces` merging vertices through `Vertices::of`, which scanned every vertex so far (n^2 distance
+tests). Shared by every region Boolean and `find_profiles`.
+
+- **Change.** Past 64 vertices (`SCAN_LIMIT`) the vertices are also filed in a grid of square cells `2 tol` wide, and a
+  point tests the vertices of the nine cells round its own, taking the lowest number found. The answer is the vertex
+  the scan in order gives: a vertex within `tol` (as `dist` rounds it) is under half a cell away on each axis, and the
+  cell quotient is rounded by under 2^-3 below `GRID_REACH` (2^50 cells). Coordinates past it or not finite, and a zone
+  that is not a positive finite width, stay with the scan (vertices listed apart, always tested). Up to 64 vertices the
+  scan is the old code unchanged.
+- **Same results.** With a temporary assertion that the grid's answer equals the scan's on every call: nextest of
+  scx-planar, scx-sketch, scx-blend and scx-offset (1117 passed) and the fillets and blend_replay progress difftests
+  (count files unchanged) all passed. Without it: scx-planar and scx-sketch 527 passed, clippy --workspace clean.
+- **Cost** (`instructions:u`, one core, start-up subtracted, best of 3, base and branch twice each back to back):
+
+| Case | before | after | change | pin |
+|---|---|---|---|---|
+| 2112-segment loop | 444.1M | 276.9M | -37.7% | 212.4M (was 2.09x, now 1.30x) |
+| wire3d tests, whole binary | 488.3M | 322.4M | -34.0% | |
+| region_boolean tests, whole binary | 2065.5M | 1947.2M | -5.7% | |
+| profiles tests, whole binary (start-up included) | 31.58M | 31.58M | flat | |
+| flat square of line wires (small) | 323.3k | 323.9k | +0.2% | |
+| bent edge crossing its neighbour (region Boolean) | 142.37M | 142.84-142.98M | +0.4% | |
+
+  The last row stayed at +0.6M when a draft of the change had the grid never used (limit set to 10^6), so it is code
+  layout, not the grid.
+- **Open.** The loop's remaining excess over the pin: `boolean::cut` and `cert::exact_pair` (9% each before).
+
 ## PT7b as built (12-02)
 
 Builder PT7b, branch `pt7b`, on PT7's open Cap case
