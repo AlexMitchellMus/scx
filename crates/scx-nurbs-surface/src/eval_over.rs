@@ -19,15 +19,16 @@ impl<const D: usize> NurbsSurface<D> {
     /// `S(u, v)` at `uv = [u, v]` over a scalar, on the pieces `side` picks at a knot of a
     /// point parameter. In `f64` the arithmetic of [`NurbsSurface::point`] (its bits where it
     /// succeeds, the non-finite values themselves where it fails); in an interval an enclosure
-    /// of `S` over the box `u × v`, the end pieces continued outside the domain. A parameter
+    /// of `S` over the box `u × v`, the end pieces continued outside the domain (taken into
+    /// it by whole periods along a direction the surface repeats in). A parameter
     /// that is not finite gives [`Ranged::undefined`] in every coordinate.
     #[must_use]
     pub fn point_over<T: Ranged>(&self, uv: [T; 2], side: [Approach; 2]) -> [T; D] {
         let undefined = [T::undefined(); D];
         let [u, v] = uv;
         let (Some(us), Some(vs)) = (
-            pieces(self.knot_vector(ParamAxis::U), u, side[0]),
-            pieces(self.knot_vector(ParamAxis::V), v, side[1]),
+            self.parts(ParamAxis::U, u, side[0]),
+            self.parts(ParamAxis::V, v, side[1]),
         ) else {
             return undefined;
         };
@@ -47,6 +48,30 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
         all.unwrap_or(undefined)
+    }
+
+    /// The pieces of `axis` that `t` meets ([`pieces`]), `t` first taken into the domain by
+    /// whole periods where the surface repeats along `axis` (a range across the domain's end
+    /// in two parts).
+    fn parts<T: Ranged>(&self, axis: ParamAxis, t: T, side: Approach) -> Option<Vec<(usize, T)>> {
+        let kv = self.knot_vector(axis);
+        if self.period(axis).is_none() {
+            return pieces(kv, t, side);
+        }
+        let (lo, hi) = t.ends();
+        if lo == hi {
+            let (h, side) = self.home(axis, lo, side);
+            let t = if h == lo { t } else { T::lift(h) };
+            return pieces(kv, t, side);
+        }
+        let Some(wrapped) = self.param_domain(axis).wrapped(lo, hi) else {
+            return pieces(kv, t, side);
+        };
+        let mut out = Vec::new();
+        for (a, b) in wrapped {
+            out.extend(pieces(kv, T::lift(a).join(T::lift(b)), side)?);
+        }
+        Some(out)
     }
 
     /// `S` on the pieces `(span u, span v)`, scratch width `N` above both degrees, in

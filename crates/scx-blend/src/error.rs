@@ -513,6 +513,18 @@ pub enum PlanError {
         /// Why.
         cause: TraceError,
     },
+    /// The blend of `edge` run on past its end runs into the part (#24528): its contact
+    /// line on a face whose side runs on smoothly past the end reaches the corner `vertex`,
+    /// where a concave edge stands over it. `fits` is the largest size of `edge`'s ask
+    /// ([`crate::Size::scale`]) whose line stays short of `vertex` by the fit margin, in mm.
+    IntoThePart {
+        /// The asked edge.
+        edge: EdgeId,
+        /// The corner the contact line reaches.
+        vertex: VertexId,
+        /// The largest size that fits, in mm.
+        fits: f64,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the plan.
@@ -536,7 +548,8 @@ impl PlanError {
             Self::NoEdges { .. }
             | Self::Twice { .. }
             | Self::NoVertex { .. }
-            | Self::NoBend { .. } => ErrorKind::Refused,
+            | Self::NoBend { .. }
+            | Self::IntoThePart { .. } => ErrorKind::Refused,
             Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -551,6 +564,7 @@ impl PlanError {
             Self::Twice { .. } => "plan_twice",
             Self::NoVertex { .. } => "plan_no_vertex",
             Self::NoBend { .. } => "plan_no_bend",
+            Self::IntoThePart { .. } => "plan_into_the_part",
             Self::Read { .. } => "plan_read",
             Self::Trace { .. } => "plan_trace",
             Self::Exhausted(_) => "plan_exhausted",
@@ -568,6 +582,10 @@ impl fmt::Display for PlanError {
             Self::NoBend { edge } => write!(
                 f,
                 "edge {edge:?} is neither convex nor concave: a face bounds no material"
+            ),
+            Self::IntoThePart { edge, vertex, fits } => write!(
+                f,
+                "the blend of edge {edge:?} runs on into the part at vertex {vertex:?}; the largest size that fits is {fits}"
             ),
             Self::Read { edge, cause } => write!(f, "reading edge {edge:?}: {cause}"),
             Self::Trace { ask, cause } => write!(f, "a chain of ask {ask}: {cause}"),
