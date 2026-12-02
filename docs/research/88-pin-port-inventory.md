@@ -5345,7 +5345,7 @@ Builder PT67h, branch `pt67h`. Scope: the box_diff_cyl corners PT67g'd left refu
 
 **The fill (`concave_nxn::pin_fill`).** Where `overflow::leaves_past` holds for the corner's vertex, the face is the pin's `corner_blend_4` before WR-547/WR-613:
 - K's side the straight uv line between its ends (the pin's plane cut, `create_uv_curve_on_face`);
-- each side's cross tangent the pin's tangent field (`tangent_field_curve` / `SmTangentField`): the neighbours' end derivatives blended by `0.5 + 0.5 cos(pi t)`, projected into the side's support's tangent plane, fitted as a 4-piece cubic Hermite spline; homogeneous ribbon `w F + lambda c`, its ends the neighbours' homogeneous derivatives;
+- each side's cross tangent the pin's tangent field (`tangent_field_curve` / `SmTangentField`): the neighbours' end derivatives blended by `0.5 + 0.5 cos(pi t)`, projected into the side's support's tangent plane, built through IN3's `scx_surface::TangentField` (no private copy), fitted as a 4-piece cubic Hermite spline whose end derivatives are read just inside a stored end (`TangentField::fit_jet`, the pin's nonzero-tangent walk in `approximate_tangent_field`); homogeneous ribbon `w F + lambda c`, its ends the neighbours' homogeneous derivatives;
 - the mean twist (`sm_CreateCoonsSrf`), `algebra::coons_mean` (the old `coons` and it share `algebra::blend`).
 
 Tangent to the rounds only to the fields' fit, so its ribs are Sampled under the existing `Owed::MixedCorner` (accuracy the corner's tolerance). No new Owed tag.
@@ -5366,8 +5366,13 @@ Field pieces at r1.0: 1 -> -9.6e-5, 2 -> +1.6e-5, 4 -> +2.25e-5, 16 -> +2.31e-5.
 
 **Pin map.**
 - `p2.rs` `corner_blend_4` -> `concave_nxn::pin_fill` (partial: no WR-547 `make_coons_patch_tangent_to_sides`, no WR-613 `face_sided_or_bar`; the field fit is fixed, not adaptive).
-- `tangent_field.rs` `TangentField::create` / `approximate_tangent_field` -> the field in `pin_fill`.
+- `tangent_field.rs` `TangentField` -> `scx_surface::TangentField` (IN3); `approximate_tangent_field`'s end walk -> `TangentField::fit_jet`, its fit -> `pin_fill` (fixed 4 pieces).
 - `p1.rs` `create_coons_srf` (mean twist) -> `algebra::coons_mean`.
+
+**Corpus cost, main 891fb4de -> branch** (same counting, whole progress runs `-r 3`; per refused case one filtered `fillets_corpus_progress` run):
+- fillets ALL 5443.044G -> 5443.050G (+0.0001%). blend_replay ALL 190.789G -> 220.481G: +29.69G, which is r1.0 now built (0.24G -> 29.93G).
+- The six most expensive refused fillets cases, unchanged: round-slot r0-9 278.701G -> 278.701G, cov-junction-y-junction-120 239.207G -> 239.206G, 22151 r2 157.444G -> 157.444G, 14755 68.205G -> 68.205G, 4143 59.159G -> 59.159G, drafted-peg front-and-concave r2 33.918G -> 33.918G.
+- All 76 fillets cases with a non-built row: largest rise +0.054% (5835 sloped basin, 1.1037G -> 1.1043G); none over 0.5%.
 
 **Open.** WR-547 and WR-613. An adaptive field fit. Why the exact face misses at r1.0 by 6.6e-4: the two faces are different G1 fills, and the pin's is the reference.
 

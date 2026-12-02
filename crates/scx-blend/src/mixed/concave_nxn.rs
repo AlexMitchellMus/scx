@@ -64,12 +64,13 @@
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::{Surface, pcurve_of};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Surface, TangentField, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep, Side, Srf, TwistTerm};
 use super::round::{round_patch, to_curve, u_of};
@@ -338,12 +339,36 @@ pub(crate) fn corner(
             .fold(0.0, f64::max)
         + fa.distance(tb).max(fb.distance(ta));
     let srf = if pin {
-        pin_fill(
-            [&side_k.0, &conic, &side_b.0, &side_a.0],
-            [Some(&side_k.1), None, Some(&side_b.1), Some(&side_a.1)],
-            n_top,
-        )
-        .map_err(patch)?
+        // each side's support and its uv there: the rounds' straight lines, the conic in T's
+        // chart
+        let round = |srf: &Srf| -> Result<Arc<Surface>, MixedStep> {
+            Ok(Arc::new(Surface::Nurbs(Arc::new(algebra::srf_to_bspline(
+                srf,
+            )?))))
+        };
+        let chart = |p: Point3| {
+            let d = p - top_plane.frame().origin();
+            [d.dot(*top_plane.frame().x()), d.dot(*top_plane.frame().y())]
+        };
+        let on = [
+            (
+                round(&srf_k).map_err(patch)?,
+                uv_curve(&[[uk0, 0.0], [uk1, 1.0]]),
+            ),
+            (
+                Arc::new(Surface::Plane(*top_plane)),
+                uv_curve(&[chart(tb), chart(x), chart(ta)]),
+            ),
+            (
+                round(&srf_b).map_err(patch)?,
+                uv_curve(&[[ub, 0.0], [ub, 1.0]]),
+            ),
+            (
+                round(&srf_a).map_err(patch)?,
+                uv_curve(&[[ua, 0.0], [ua, 1.0]]),
+            ),
+        ];
+        pin_fill([&side_k.0, &conic, &side_b.0, &side_a.0], on).map_err(patch)?
     } else {
         exact_fill(&side_k, &side_a, &side_b, &conic, &across, size)?
     };
@@ -503,39 +528,27 @@ const FIELD_PIECES: usize = 4;
 
 /// The pin's corner fill (`corner_blend_4` before WR-547 and WR-613): the bicubically blended
 /// Coons patch of the four sides (`v = 0`, `v = 1`, `u = 0`, `u = 1`), each one's cross
-/// tangent the pin's tangent field (`SmTangentField`: the two adjacent sides' end
-/// derivatives blended by `0.5 + 0.5 cos(pi t)` and projected into the side's support's
-/// tangent plane), the corners' twists the mean of the two fields' (`sm_CreateCoonsSrf`).
-/// `across` holds each round side's transversal derivative, whose cross product with the
-/// side's tangent is its support's normal; `None` is a side on the plane of normal `n`.
-fn pin_fill(sides: [&Crv; 4], across: [Option<&Crv>; 4], n: Vec3) -> Result<Srf, MixedStep> {
+/// tangent the pin's tangent field ([`TangentField`], `SmTangentField`: the two adjacent
+/// sides' end derivatives blended and projected into the side's support's tangent plane),
+/// fitted by its value and exact derivative as [`FIELD_PIECES`] cubic Hermite pieces (the
+/// derivative at a stored end read just inside it, [`TangentField::fit_jet`]), the
+/// corners' twists the mean of the two fields' (`sm_CreateCoonsSrf`). `on` holds each side's
+/// support and the side's uv on it over `[0, 1]`.
+fn pin_fill(sides: [&Crv; 4], on: [(Arc<Surface>, Option<Curve2>); 4]) -> Result<Srf, MixedStep> {
     let [c0, c1, d0, d1] = sides;
     // each side's ends' neighbours: the v sides' fields run from d0's to d1's derivative,
     // the u sides' from c0's to c1's, at the side's own end parameter
     let ends = [(d0, d1, 0.0), (d0, d1, 1.0), (c0, c1, 0.0), (c0, c1, 1.0)];
+    let unit_over = Extent1d::new(0.0, 1.0).ok_or(MixedStep::Table)?;
     let mut ribbons = Vec::with_capacity(4);
-    for ((side, dir), (from, to, at)) in sides.into_iter().zip(across).zip(ends) {
-        let e0 = tangent(from, at)?;
-        let e1 = tangent(to, at)?;
-        let normal = |t: f64| -> Result<Vec3, MixedStep> {
-            let Some(d) = dir else {
-                return Ok(n);
-            };
-            let h = algebra::eval(side, t)?;
-            let c1 = euclid(h, algebra::crv_deriv_at(side, t, 1)?);
-            let dv = euclid(h, algebra::eval(d, t)?);
-            unit(c1.cross(dv)).ok_or(MixedStep::Table)
-        };
-        let field = |t: f64| -> Result<Vec3, MixedStep> {
-            let s = 0.5 * scx_num::fmath::cos(std::f64::consts::PI * t) + 0.5;
-            let f = e0 * s + e1 * (1.0 - s);
-            let m = normal(t)?;
-            Ok(f - m * f.dot(m))
-        };
-        let fd = |t: f64| -> Result<Vec3, MixedStep> {
-            let h = 1e-6;
-            let (a, b) = ((t - h).max(0.0), (t + h).min(1.0));
-            Ok((field(b)? - field(a)?) * (1.0 / (b - a)))
+    for ((side, (support, uv)), (from, to, at)) in sides.into_iter().zip(on).zip(ends) {
+        let uv = uv.ok_or(MixedStep::Table)?;
+        let field = TangentField::new(uv, unit_over, support, tangent(from, at)?, tangent(to, at)?)
+            .map_err(|_| MixedStep::Table)?;
+        let jet = |t: f64, toward: f64| {
+            field
+                .fit_jet(t, toward)
+                .map_err(|_| MixedStep::SideLeavesTangentPlane)
         };
         let mut f = Crv::default();
         for i in 0..=FIELD_PIECES {
@@ -543,8 +556,8 @@ fn pin_fill(sides: [&Crv; 4], across: [Option<&Crv>; 4], n: Vec3) -> Result<Srf,
         }
         for w in f.brk.clone().windows(2) {
             let &[a, b] = w else { continue };
-            let (pa, pb) = (field(a)?, field(b)?);
-            let (ma, mb) = (fd(a)? * (b - a), fd(b)? * (b - a));
+            let ((pa, da), (pb, db)) = (jet(a, b)?, jet(b, a)?);
+            let (ma, mb) = (da * (b - a), db * (b - a));
             f.seg.push(vec![
                 algebra::dir(pa),
                 algebra::dir(pa + ma * (1.0 / 3.0)),
@@ -601,6 +614,19 @@ fn tangent(c: &Crv, t: f64) -> Result<Vec3, MixedStep> {
         algebra::eval(c, t)?,
         algebra::crv_deriv_at(c, t, 1)?,
     ))
+}
+
+/// The polynomial uv curve over `[0, 1]` with Bezier control points `pts` (`None` for fewer
+/// than two).
+fn uv_curve(pts: &[[f64; 2]]) -> Option<Curve2> {
+    let p = pts.len().checked_sub(1).filter(|&p| p > 0)?;
+    let knots: Vec<f64> = std::iter::repeat_n(0.0, p + 1)
+        .chain(std::iter::repeat_n(1.0, p + 1))
+        .collect();
+    let knots = KnotVector::new(p, knots).ok()?;
+    NurbsCurve::new(knots, pts.to_vec(), None)
+        .ok()
+        .map(|c| Curve2::Nurbs(Arc::new(c)))
 }
 
 /// The crossing of two rails on their shared face nearest `vp`, inside both runs, where one
