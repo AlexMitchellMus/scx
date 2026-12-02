@@ -305,7 +305,9 @@ pub(crate) fn surface(
             Ok((surf, dev.or_else(|| sphere.then_some(Length::ZERO))))
         }
         geom::Surface::BSpline(b) => {
-            let n = nurbs(b)?;
+            // Periodic in each direction its ends are proved one curve in, so a seam or
+            // rim that runs across the cut fits there (PR #19561).
+            let n = nurbs(b)?.with_periods();
             let over = n.domain();
             let given = Surface::Nurbs(std::sync::Arc::new(n));
             // A quadric where one is proved within the allowance (SP2b); otherwise the
