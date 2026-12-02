@@ -1101,8 +1101,9 @@ fn past_end_face(plan: &Plan, e: &InsertError) -> bool {
 }
 
 /// Whether `e` is the crease's refusal of a round off its face whose links are not lines
-/// between planes, on a plan of one convex chain (row `BL63c`).
-fn off_not_line(plan: &Plan, e: &InsertError) -> bool {
+/// between planes, on a plan of one convex chain off a face along all its links (row
+/// `BL63c`).
+fn off_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
     // the trim takes one convex chain only (the chains are the asks', not the trace's, so
     // the plan past the face has the same ones): any other plan declines before it is made
     let [one] = plan.chains() else {
@@ -1116,10 +1117,26 @@ fn off_not_line(plan: &Plan, e: &InsertError) -> bool {
                 ..
             }
         )
-        && plan
-            .overflows()
-            .iter()
-            .any(|o| matches!(o, Overflow::Off { .. }))
+        && plan.overflows().iter().any(|o| match o {
+            Overflow::Off { face, .. } => along_every_link(body, one.chain(), *face),
+            _ => false,
+        })
+}
+
+/// Whether `face` is a face of every link of `chain`: the face the chain runs off, whose
+/// support the plan past the face ([`crate::plan::plan_past`]) continues the whole chain's
+/// length (row `BL63c-cost`). Where the face is one link's only, the other links' rails
+/// stay on their own faces, so at each join a section on the continued support meets one
+/// on another surface. That is the trim's scope, not a proof that such a plan fails: it is
+/// decided on the topology before the trace past the face, whose march can stall on the
+/// continued support (`round-slot-back-wall-across-a-rounded-groove-r0-9#25`: a ball of
+/// 0.9 in a groove round of 1, its centre on an ellipse 0.2 across, stalled after the
+/// trace's whole span budget).
+fn along_every_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
+    chain.links().iter().all(|l| {
+        body.edge(l.edge())
+            .is_some_and(|x| x.fins().any(|f| f.face == face))
+    })
 }
 
 /// Row `BL63c`: the chain traced past its face ([`crate::plan::plan_past`]) and cut at the
@@ -1310,7 +1327,7 @@ fn blend_once(
             // row BL63c: a round off its face from the start whose links are not lines
             // between planes is traced past its face and cut at the creases on sampled
             // sections; a plan the trim does not take keeps the refusal
-            Err(e) if off_not_line(&plan, &e) => {
+            Err(e) if off_not_line(body, &plan, &e) => {
                 match trimmed(body, asks, tolerance, &mut budget, cx)? {
                     Some(made) => made,
                     None => return Err(e),

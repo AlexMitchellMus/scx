@@ -27,8 +27,9 @@
 //! between stations, span by span.
 //!
 //! **Refused**, leaving the crease's own refusal: more than one chain, a concave chain, a
-//! chain with no trace past its face, an end vertex with no one plane end face, a section
-//! that does not solve, a loft or Boolean that does not finish, or a sheet off its chords
+//! face the chain runs off that is not a face of every link (decided on the topology before
+//! the trace past it, row `BL63c-cost`), a chain with no trace past its face, an end vertex
+//! with no one plane end face, a section that does not solve, a loft or Boolean that does not finish, or a sheet off its chords
 //! by more than the tolerance.
 
 use std::sync::Arc;
