@@ -9,12 +9,18 @@
 //! |---|---|---|
 //! | [`Flaw::Point`] | the net's box is point sized (base test 2) | always |
 //! | [`Flaw::Curve`] | `Su` and `Sv` parallel, or one of them zero, at 13 points (base test 3) | not a point |
-//! | [`Flaw::InternalPole`] | the active control points of a patch side at an interior knot coincide (test 2) | neither of the above |
+//! | [`Flaw::FlatCorner`] | at a corner both partials are longer than the section tolerance and parallel within half a degree (base test 1) | neither of the above |
+//! | [`Flaw::Crease`] | across an interior knot of full multiplicity the one-sided tangents turn by more than half a degree and the normals by more than one (base test 4) | neither of the above |
+//! | [`Flaw::NearlySingular`] | a side is point sized within half the zone but not to rounding (base test 5) | neither of the above |
+//! | [`Flaw::SidesOverlap`] | the two sides of an open direction come within the section tolerance (base test 6) | neither of the above |
+//! | [`Flaw::InternalPole`] | the active control points of a patch side at an interior knot coincide (test 2) | not a point or curve |
 //! | [`Flaw::DegenerateRow`] | an interior control row or column is point sized (test 3) | no pole |
-//! | [`Flaw::Folds`] | a control line turns back by more than 170 degrees, and knot refinement does not show the net monotone (test 5, "a planar control net that doubles back on itself") | none of the above |
+//! | [`Flaw::Folds`] | a control line turns back by more than 170 degrees, and knot refinement does not show the net monotone (test 5, "a planar control net that doubles back on itself") | no pole or row |
 //!
 //! Test 1 of the pin (a knot repeated more than the degree) is the constructor's refusal
-//! here: [`NurbsSurface::new`] takes no such knots, so the test cannot fail.
+//! here: [`NurbsSurface::new`] takes no such knots, so the test cannot fail. Base test 0
+//! (the owner's type) has nothing to test: a surface here has no owner pointer.
+//! [`procedural_health`] runs the generator tests of revolutions and extrusions (row `PT44b`).
 //!
 //! The verdict is the pin's: tolerance and turn-angle tests on the control net and on
 //! samples, with no proof that a flagged surface does cross itself or that a passing one
