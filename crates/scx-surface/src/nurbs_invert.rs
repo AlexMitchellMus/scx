@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The nearest point of a NURBS surface to a point: a certified branch and bound over the
-//! surface's Bezier patches, through [`scx_algo::global_solve`] (63 §4.2, research 65 row 7,
-//! research 66).
+//! surface's Bezier patches, walked through the surface's [`PatchTree`] so that a query
+//! reaches only the patches near it (63 §4.2, research 65 row 7, research 66, research 88
+//! PF33; the pin's cell index of #22945 does the same for its own search).
 //!
 //! - **Patches.** Each knot span pair is one Bezier patch, its homogeneous points
 //!   `(w P, w)` read off the B-spline by blossoming (each Bezier point is the blossom
@@ -25,10 +26,18 @@
 //!
 //!   The corner coefficients are surface points (to rounding, far under `eps`), so their
 //!   distances are free upper bounds.
-//! - **Search.** The incumbent starts at the best corner of every patch, polished by Newton
-//!   from it and from `near`. [`global_solve::solve`] walks a balanced tree of the patches,
-//!   nearer half first, and prunes a node whose bound is not below the incumbent less the
-//!   gap `eps`; a leaf it reaches is refined best first (a heap keyed by the bound, then a
+//! - **Index.** The surface's [`PatchTree`] (built once per surface, shared by its clones)
+//!   boxes the control points of runs of patches. The box bounds the distance from below
+//!   ([`box_sq`], each gap taken short by more than a corner's rounding), so a patch is
+//!   blossomed ([`patch_at`]) and its bound built only where the search reaches it: a
+//!   query near one part of a surface of 16384 patches builds a handful.
+//! - **Search.** The incumbent starts at the best corner of every patch (the least, the
+//!   first patch in order and then its first corner among equals), found by walking the
+//!   tree nearer box first and skipping a box farther than the incumbent; then polished by
+//!   Newton from it and from `near`. The search walks the tree again, nearer box first, and
+//!   drops a node whose box is not below the incumbent less the gap `eps`; at a leaf of the
+//!   tree each patch still open is bounded and the patches are refined in order of their
+//!   bounds, each best first (a heap keyed by the bound, then a
 //!   sequence number: a total order), each piece halved by de Casteljau at 1/2 in the
 //!   parameter along which its control polygon is more than twice as long, else in both
 //!   (a tiny weight crowds the surface into a thin strip, which quartering would need about
@@ -38,43 +47,35 @@
 //!   of one ulp, whose patch can still be long) is not halved: the piece becomes its two
 //!   edges there, the only `uv`s that exist. Every region dropped is no nearer than the
 //!   answer less `eps`, so the foot is the global nearest over the floating point `uv`s to
-//!   `eps`: [`GAP_REL`] of the control net's diagonal plus the first incumbent's distance.
+//!   `eps`: [`GAP_REL`] of the control net's diagonal (the box of every control point)
+//!   plus the first incumbent's distance.
 //! - **Newton** on `|S - q|^2 / 2`, projected onto the domain, with a Gauss-Newton step
 //!   where the Hessian is not positive and a gradient step where that is singular; a step
 //!   is kept only when it lowers the distance (halved up to [`HALVINGS`] times), so it never
 //!   loses the incumbent. It sets the foot's `uv` to rounding: the search alone fixes the
 //!   distance to `eps`, but the place only to about `sqrt(eps)`.
 //!
-//! The work is charged to the [`Budget`]: one unit for each patch's piece built for the
-//! query, each tree node tested, each piece refined and each surface evaluation of Newton. The [`Stop`] is polled at the same points
-//! and by the solve before every branch. Both end the search with an error, never a partial
-//! answer; a search that finishes returns the same bits whatever the budget's limit and
-//! whatever the flag did not do. The solve takes the same `&mut Budget` and `&Stop`, which it
-//! charges one unit a branch (each tree node tested) and hands the local solves: the budget
-//! is the one bound.
+//! The work is charged to the [`Budget`]: one unit for each tree node tested, each patch
+//! blossomed and each patch's piece bounded for the query, each piece refined and each
+//! surface evaluation of Newton. The [`Stop`] is polled at the same points. Both end the
+//! search with an error, never a partial answer; a search that finishes returns the same
+//! bits whatever the budget's limit and whatever the flag did not do.
 //!
 //! The foot is the surface's own point at its `uv` ([`NurbsSurface::point`], above), its
 //! distance from the query, and its `uv` is placed against the domain as the analytic kinds'
 //! are, with no period.
 
 use core::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
-use scx_algo::error::{SolveError, SolveFailure};
-use scx_algo::global_solve::{
-    self, Accumulator, Branch, BranchSolver, ChildOrder, Next, Operation, SolveOptions, Split,
-    Unfinished,
-};
-use scx_algo::solution::SolutionObject;
-use scx_algo::split_tree::{NodeId, SplitTree};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::patch_tree::{PatchBox, PatchTree, patch_box};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::error::SurfaceError;
@@ -126,26 +127,13 @@ pub(crate) fn invert(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Inversion<Point2>, SurfaceError> {
-    invert_in(n, &patches(n), p, near, domain, budget, stop)
-}
-
-/// [`invert`] over `n`'s [`patches`], cut once by a caller that inverts many points.
-pub(crate) fn invert_in(
-    n: &NurbsSurface<3>,
-    patches: &[Patch],
-    p: Point3,
-    near: Option<Point2>,
-    domain: Option<&Extent2d>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Inversion<Point2>, SurfaceError> {
     stop.check().map_err(|_| SurfaceError::Stopped)?;
     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
         let nan = Point2::new(f64::NAN, f64::NAN);
         let point = Point3::new(f64::NAN, f64::NAN, f64::NAN);
         return Ok(Inversion::Outside(invert::foot(p, nan, point)));
     }
-    let uv = nearest(n, patches, p, near, budget, stop)?;
+    let uv = nearest(n, p, near, budget, stop)?;
     let point_at = |uv: Point2| {
         let s = n.point(uv.to_array(), ABOVE).unwrap_or([f64::NAN; 3]);
         invert::foot(p, uv, Point3::new(s[0], s[1], s[2]))
@@ -181,7 +169,6 @@ pub(crate) fn local_foot(
         eps: 0.0,
         stop,
         seq: 0,
-        leaves: Vec::new(),
     };
     search.newton(start, budget)?;
     Ok(search
@@ -241,28 +228,17 @@ pub(crate) fn farther_than(
     Ok(Some(true))
 }
 
-/// The `uv` of the nearest point of `n`, whose [`patches`] these are, to `p` (finite).
+/// The `uv` of the nearest point of `n` to `p` (finite).
 fn nearest(
     n: &NurbsSurface<3>,
-    patches: &[Patch],
     p: Point3,
     near: Option<Point2>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Point2, Halt> {
-    // Each patch's piece is built for the query (its bound's Bernstein products): one unit.
-    budget
-        .charge(patches.len() as u64)
-        .map_err(Halt::Exhausted)?;
     stop.check().map_err(|_| Halt::Stopped)?;
-    let mut pieces = Vec::with_capacity(patches.len());
-    let mut hull: Option<Extent3d> = None;
-    for patch in patches {
-        let piece = Piece::of_patch(patch, p)?;
-        hull = Some(hull.map_or(patch.bbox, |h| h.union(patch.bbox)));
-        pieces.push(piece);
-    }
-    let diagonal = hull.map_or(0.0, |h| h.size().length());
+    let tree = n.patch_tree();
+    let mut index = Index::new(n, tree, p);
     let mut search = Search {
         surface: n,
         domain: n.domain(),
@@ -272,11 +248,12 @@ fn nearest(
         eps: 0.0,
         stop,
         seq: 0,
-        leaves: Vec::new(),
     };
-    // The first incumbent: every patch's corners, then Newton from the best and from `near`.
-    for piece in &pieces {
-        search.take_corners(piece);
+    // The first incumbent: the best corner of every patch (the least squared distance, the
+    // first patch then the first corner among equals), then Newton from it and from `near`.
+    if !tree.nodes().is_empty() {
+        let mut first = None;
+        index.seed(&mut search, 0, &mut first, budget)?;
     }
     let seed = search.best_uv;
     search.newton(seed, budget)?;
@@ -284,42 +261,19 @@ fn nearest(
         let near = search.domain.clamp_point(near);
         search.newton(near, budget)?;
     }
+    let Some(root) = tree.nodes().first() else {
+        return Err(Halt::Defect("the surface has no patch"));
+    };
     // The gap is relative to the problem's size, but never below the rounding of the
     // coordinates the bounds are built from: `D = w P - q w` is taken at `|w P|` ulps, so a
     // surface 1e4 from the origin cannot certify a gap of 1e-12 and would refine to the ulp.
-    let scale = hull.map_or(0.0, |h| {
-        let (lo, hi) = (h.min(), h.max());
-        [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, p.x, p.y, p.z]
-            .iter()
-            .fold(0.0_f64, |m, c| m.max(c.abs()))
-    });
+    let (lo, hi) = (root.bounds.bbox.lo, root.bounds.bbox.hi);
+    let diagonal = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
+    let scale = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], p.x, p.y, p.z]
+        .iter()
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
     search.eps = (GAP_REL * (diagonal + search.best_sq.sqrt())).max(NOISE * scale);
-    let tree = tree(patches, &pieces)?;
-    search.leaves = pieces.into_iter().map(Some).collect();
-    let options = SolveOptions::new(Operation::Minimize, 0.0);
-    match global_solve::solve(
-        [&tree],
-        Accumulator::<NoObject>::new(options),
-        &mut search,
-        budget,
-        stop,
-    ) {
-        Ok(_) => {}
-        Err(Unfinished { error, .. }) => {
-            return Err(match error {
-                SolveError::Eval(h) => h,
-                SolveError::Failed {
-                    failure: SolveFailure::BranchesExhausted { limit },
-                    ..
-                } => Halt::Exhausted(Exhausted { limit }),
-                SolveError::Failed {
-                    failure: SolveFailure::Cancelled,
-                    ..
-                } => Halt::Stopped,
-                _ => Halt::Defect("the patch search failed"),
-            });
-        }
-    }
+    index.search(&mut search, 0, budget)?;
     // Polish the place: the search fixed the distance, Newton fixes the `uv`.
     let best = search.best_uv;
     search.newton(best, budget)?;
@@ -329,14 +283,13 @@ fn nearest(
 // ---------------------------------------------------------------- the Bezier patches
 
 /// One Bezier patch: its uv rectangle, its homogeneous points with their error bounds
-/// (`(p + 1) x (q + 1)`, row `i` along `u`), and the box of its control points.
+/// (`(p + 1) x (q + 1)`, row `i` along `u`).
 #[derive(Debug)]
 pub(crate) struct Patch {
     pub(crate) lo: Point2,
     pub(crate) hi: Point2,
     pub(crate) degrees: (usize, usize),
     pub(crate) net: Vec<Hb>,
-    bbox: Extent3d,
 }
 
 /// A homogeneous point as computed, with a bound of each coordinate's error.
@@ -531,22 +484,120 @@ pub(crate) fn patches(n: &NurbsSurface<3>) -> Vec<Patch> {
             let euclid = bounded
                 .iter()
                 .map(|(h, _)| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
-            let Some(bbox) = Extent3d::hull(euclid) else {
+            // A patch without a finite box (a weight's quotient past the range) is left out.
+            if Extent3d::hull(euclid).is_none() {
                 continue;
-            };
+            }
             out.push(Patch {
                 lo: Point2::new(ua, va),
                 hi: Point2::new(ub, vb),
                 degrees: (p, q),
                 net: bounded,
-                bbox,
             });
         }
     }
     out
 }
 
+/// The patch of `n` over the span pair `(su, sv)` (`knots_u[su] < knots_u[su + 1]`, the
+/// same in `v`), bit for bit [`patches`]'s: its window of the net blossomed alone, on the
+/// same knots. `None` where [`patches`] has no such patch.
+pub(crate) fn patch_at(n: &NurbsSurface<3>, su: usize, sv: usize) -> Option<Patch> {
+    let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    let (tu, tv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
+    let (tu, tv) = (tu.get(su.checked_sub(p)?..)?, tv.get(sv.checked_sub(q)?..)?);
+    let hom = |i: usize, j: usize| -> Hb {
+        match (n.weighted_points(), n.weights()) {
+            (Some(wp), Some(w)) => {
+                let (a, w) = (wp.get(i, j), w.get(i, j));
+                a.zip(w).map_or(([f64::NAN; 4], [0.0; 4]), |(a, &w)| {
+                    ([a[0], a[1], a[2], w], [0.0; 4])
+                })
+            }
+            _ => n.points().get(i, j).map_or(([f64::NAN; 4], [0.0; 4]), |a| {
+                ([a[0], a[1], a[2], 1.0], [0.0; 4])
+            }),
+        }
+    };
+    // Along u, the window's columns; then along v, its Bezier rows.
+    let columns: Vec<(f64, f64, Vec<Hb>)> = (sv - q..=sv)
+        .map(|j| {
+            let col: Vec<Hb> = (su - p..=su).map(|i| hom(i, j)).collect();
+            spans(tu, p, &col).into_iter().next()
+        })
+        .collect::<Option<_>>()?;
+    let &(ua, ub, _) = columns.first()?;
+    let rows: Vec<(f64, f64, Vec<Hb>)> = (0..=p)
+        .map(|k| {
+            let row: Vec<Hb> = columns
+                .iter()
+                .map(|c| {
+                    c.2.get(k)
+                        .copied()
+                        .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
+                })
+                .collect();
+            spans(tv, q, &row).into_iter().next()
+        })
+        .collect::<Option<_>>()?;
+    let &(va, vb, _) = rows.first()?;
+    let bounded: Vec<Hb> = rows.into_iter().flat_map(|r| r.2).collect();
+    let euclid = bounded
+        .iter()
+        .map(|(h, _)| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+    Extent3d::hull(euclid)?;
+    Some(Patch {
+        lo: Point2::new(ua, va),
+        hi: Point2::new(ub, vb),
+        degrees: (p, q),
+        net: bounded,
+    })
+}
+
 // ---------------------------------------------------------------- the bound
+
+/// `D = w P - q w` of a patch's net, and `w`: each coordinate's error is its inputs' (`q`
+/// exact) and the rounding of the product and the difference, under
+/// `2 eps (|w P| + |q w|)`, rounded up.
+fn shifted(patch: &Patch, q: Point3) -> Vec<Hb> {
+    let qs = [q.x, q.y, q.z];
+    patch
+        .net
+        .iter()
+        .map(|(h, e)| {
+            let (w, ew) = (at(h, 3), at(e, 3));
+            let mut out = ([0.0; 4], [0.0; 4]);
+            for (k, &qk) in qs.iter().enumerate() {
+                let (pw, qw) = (at(h, k), qk * w);
+                let err = at(e, k) + qk.abs() * ew + 2.0 * f64::EPSILON * (pw.abs() + qw.abs());
+                if let (Some(slot), Some(se)) = (out.0.get_mut(k), out.1.get_mut(k)) {
+                    *slot = pw - qw;
+                    *se = up(err);
+                }
+            }
+            if let (Some(slot), Some(se)) = (out.0.get_mut(3), out.1.get_mut(3)) {
+                *slot = w;
+                *se = ew;
+            }
+            out
+        })
+        .collect()
+}
+
+/// The squared distance at each corner of a net of `D` and `w` over `[lo, hi]`, and its
+/// `uv`: the corner coefficients are surface points (to rounding, far under `eps`).
+fn corners(lo: Point2, hi: Point2, (du, dv): (usize, usize), net: &[Hb]) -> [(f64, Point2); 4] {
+    let sq = |i: usize, j: usize| {
+        let h = net.get(i * (dv + 1) + j).map_or([f64::NAN; 4], |c| c.0);
+        Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]).length_squared()
+    };
+    [
+        (sq(0, 0), lo),
+        (sq(du, 0), Point2::new(hi.x, lo.y)),
+        (sq(0, dv), Point2::new(lo.x, hi.y)),
+        (sq(du, dv), hi),
+    ]
+}
 
 /// A piece of a patch: its uv rectangle, the Bernstein coefficients of `w (S - q)` and `w`
 /// as `(D_x, D_y, D_z, w)` with a bound of each one's error (row `i` along `u`), and the
@@ -570,29 +621,7 @@ impl Piece {
     /// `D = w P - q w`: each coordinate's error is its inputs' (`q` exact) and the rounding
     /// of the product and the difference, under `2 eps (|w P| + |q w|)`, rounded up.
     fn of_patch(patch: &Patch, q: Point3) -> Result<Self, Halt> {
-        let qs = [q.x, q.y, q.z];
-        let net = patch
-            .net
-            .iter()
-            .map(|(h, e)| {
-                let (w, ew) = (at(h, 3), at(e, 3));
-                let mut out = ([0.0; 4], [0.0; 4]);
-                for (k, &qk) in qs.iter().enumerate() {
-                    let (pw, qw) = (at(h, k), qk * w);
-                    let err = at(e, k) + qk.abs() * ew + 2.0 * f64::EPSILON * (pw.abs() + qw.abs());
-                    if let (Some(slot), Some(se)) = (out.0.get_mut(k), out.1.get_mut(k)) {
-                        *slot = pw - qw;
-                        *se = up(err);
-                    }
-                }
-                if let (Some(slot), Some(se)) = (out.0.get_mut(3), out.1.get_mut(3)) {
-                    *slot = w;
-                    *se = ew;
-                }
-                out
-            })
-            .collect();
-        Self::new(patch.lo, patch.hi, patch.degrees, net)
+        Self::new(patch.lo, patch.hi, patch.degrees, shifted(patch, q))
     }
 
     fn new(lo: Point2, hi: Point2, degrees: (usize, usize), net: Vec<Hb>) -> Result<Self, Halt> {
@@ -633,14 +662,7 @@ impl Piece {
     /// The squared distance at each corner and its `uv`: the corner coefficients are surface
     /// points (to rounding, far under `eps`).
     fn corners(&self) -> [(f64, Point2); 4] {
-        let (du, dv) = self.degrees;
-        let sq = |i, j| self.rel(self.index(i, j)).length_squared();
-        [
-            (sq(0, 0), self.lo),
-            (sq(du, 0), Point2::new(self.hi.x, self.lo.y)),
-            (sq(0, dv), Point2::new(self.lo.x, self.hi.y)),
-            (sq(du, dv), self.hi),
-        ]
+        corners(self.lo, self.hi, self.degrees, &self.net)
     }
 
     /// The length of the control polygon along each parameter, longest over the other's
@@ -876,61 +898,202 @@ fn lower_bound_sq(
 /// be to call the distance constant there.
 const FLAT: f64 = 1e-13;
 
-// ---------------------------------------------------------------- the tree
+// ---------------------------------------------------------------- the patch index
 
-/// A tree node's item: its first patch and the least bound of its patches.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Item {
-    patch: usize,
-    lb_sq: f64,
-}
-
-/// A balanced tree over the patches in order, each node bounding its patches.
-fn tree(patches: &[Patch], pieces: &[Piece]) -> Result<SplitTree<Item>, Halt> {
-    fn build(
-        t: &mut SplitTree<Item>,
-        patches: &[Patch],
-        pieces: &[Piece],
-        lo: usize,
-        hi: usize,
-    ) -> Option<(NodeId, Extent3d, f64)> {
-        if hi - lo == 1 {
-            let (patch, piece) = (patches.get(lo)?, pieces.get(lo)?);
-            let item = Item {
-                patch: lo,
-                lb_sq: piece.lb_sq,
-            };
-            return Some((t.leaf(patch.bbox, item)?, patch.bbox, piece.lb_sq));
+/// A lower bound of the squared distance from `q` to every point of a surface whose
+/// control points `b` holds, below every squared distance computed at a corner of its
+/// patches too.
+///
+/// The surface lies in the hull of its control points (positive weights), so each axis's
+/// gap from `q` to the box bounds the distance. A corner's computed distance can fall short
+/// of the true one by its rounding: blossoming and the shift to `q` round at most about
+/// `3 (p + q) + 4` times, each by `eps` of the largest `|w P|` or `|q w|`, which divided by
+/// the corner's weight is `eps R m` with `R` the greatest weight over the least and `m` the
+/// largest coordinate. Each gap is taken short by `eps (64 (p + q + 1) R + 16) m`, ample for
+/// that and for the gap's own rounding, and the sum short by `16 eps`. 0 where anything is
+/// not finite.
+fn box_sq(b: &PatchBox<3>, q: Point3, (p, r): (usize, usize)) -> f64 {
+    let [wl, wh] = b.weights;
+    let ratio = wh / wl;
+    if !(wl > 0.0 && ratio.is_finite()) {
+        return 0.0;
+    }
+    let rel = f64::EPSILON * (64.0 * (p + r + 1) as f64 * ratio + 16.0);
+    let mut sum = 0.0;
+    for ((&lo, &hi), qk) in b.bbox.lo.iter().zip(&b.bbox.hi).zip([q.x, q.y, q.z]) {
+        let m = lo.abs().max(hi.abs()).max(qk.abs());
+        let gap = (lo - qk).max(qk - hi).max(0.0) - rel * m;
+        if gap > 0.0 {
+            sum += gap * gap;
         }
-        let mid = lo + (hi - lo) / 2;
-        let (a, ba, la) = build(t, patches, pieces, lo, mid)?;
-        let (b, bb, lb) = build(t, patches, pieces, mid, hi)?;
-        let (bbox, lb_sq) = (ba.union(bb), la.min(lb));
-        let id = t.split(bbox, Item { patch: lo, lb_sq }, [a, b])?;
-        Some((id, bbox, lb_sq))
     }
-    let mut t = SplitTree::with_capacity(2 * patches.len());
-    if patches.is_empty() {
-        return Err(Halt::Defect("the surface has no patch"));
-    }
-    build(&mut t, patches, pieces, 0, patches.len())
-        .ok_or(Halt::Defect("the patch tree could not be built"))?;
-    Ok(t)
+    let out = sum * (1.0 - 16.0 * f64::EPSILON);
+    if out.is_finite() { out } else { 0.0 }
 }
 
-/// The solve keeps no solutions: the hooks hold the incumbent.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct NoObject;
+/// A patch's uv rectangle and its net shifted to the query ([`shifted`]).
+type Shifted = (Point2, Point2, Vec<Hb>);
 
-impl SolutionObject for NoObject {
-    fn parameter_count(&self) -> Option<usize> {
-        Some(2)
+/// A query's view of the surface's [`PatchTree`]: each patch's net, shifted to the query,
+/// built once when the search first reaches it.
+struct Index<'a> {
+    n: &'a NurbsSurface<3>,
+    tree: &'a PatchTree<3>,
+    q: Point3,
+    degrees: (usize, usize),
+    /// By position in the tree's patches: the patch's uv rectangle and `D = w P - q w`
+    /// ([`shifted`]); `None` for a patch without a finite box (never searched).
+    built: HashMap<usize, Option<Shifted>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(n: &'a NurbsSurface<3>, tree: &'a PatchTree<3>, q: Point3) -> Self {
+        Self {
+            n,
+            tree,
+            q,
+            degrees: (n.degree(ParamAxis::U), n.degree(ParamAxis::V)),
+            built: HashMap::new(),
+        }
     }
-    fn parameter_interval(&self, _axis: usize) -> Option<Extent1d> {
-        None
+
+    /// [`box_sq`] of node `node`, `INFINITY` past the nodes.
+    fn node_sq(&self, node: usize) -> f64 {
+        self.tree
+            .nodes()
+            .get(node)
+            .map_or(f64::INFINITY, |nd| box_sq(&nd.bounds, self.q, self.degrees))
     }
-    fn tolerance(&self) -> f64 {
-        0.0
+
+    /// [`box_sq`] of the patch at position `at`.
+    fn patch_sq(&self, at: usize) -> f64 {
+        self.tree
+            .patches()
+            .get(at)
+            .map_or(f64::INFINITY, |&[su, sv]| {
+                box_sq(&patch_box(self.n, su, sv), self.q, self.degrees)
+            })
+    }
+
+    /// The patch at position `at`, shifted to the query: blossomed on first use, one unit.
+    fn patch(
+        &mut self,
+        at: usize,
+        search: &Search<'_>,
+        budget: &mut Budget,
+    ) -> Result<Option<&Shifted>, Halt> {
+        if !self.built.contains_key(&at) {
+            search.tick(budget)?;
+            let made = self
+                .tree
+                .patches()
+                .get(at)
+                .and_then(|&[su, sv]| patch_at(self.n, su, sv))
+                .map(|patch| (patch.lo, patch.hi, shifted(&patch, self.q)));
+            self.built.insert(at, made);
+        }
+        Ok(self.built.get(&at).and_then(Option::as_ref))
+    }
+
+    /// The two halves of `node`, nearer box first (the first among equals).
+    fn halves(&self, node: usize) -> Option<[(usize, f64); 2]> {
+        let [a, b] = self.tree.nodes().get(node)?.halves?;
+        let (la, lb) = (self.node_sq(a), self.node_sq(b));
+        Some(if lb < la {
+            [(b, lb), (a, la)]
+        } else {
+            [(a, la), (b, lb)]
+        })
+    }
+
+    /// The best corner of the patches below `node` into the incumbent, nearer box first;
+    /// a box farther than the incumbent is skipped, its corners being no nearer.
+    /// `first` keeps the incumbent's patch and corner, to break exact ties toward the first
+    /// patch and its first corner, as a scan in order would.
+    fn seed(
+        &mut self,
+        search: &mut Search<'_>,
+        node: usize,
+        first: &mut Option<(usize, usize)>,
+        budget: &mut Budget,
+    ) -> Result<(), Halt> {
+        search.tick(budget)?;
+        if self.node_sq(node) > search.best_sq {
+            return Ok(());
+        }
+        if let Some(halves) = self.halves(node) {
+            for (half, _) in halves {
+                self.seed(search, half, first, budget)?;
+            }
+            return Ok(());
+        }
+        let run = self
+            .tree
+            .nodes()
+            .get(node)
+            .map_or(0..0, |nd| nd.run.clone());
+        let degrees = self.degrees;
+        for at in run {
+            if self.patch_sq(at) > search.best_sq {
+                continue;
+            }
+            let Some((lo, hi, net)) = self.patch(at, search, budget)? else {
+                continue;
+            };
+            for (k, (sq, uv)) in corners(*lo, *hi, degrees, net).into_iter().enumerate() {
+                let earlier = first.is_some_and(|f| (at, k) < f);
+                if sq < search.best_sq || (sq == search.best_sq && earlier) {
+                    search.best_sq = sq;
+                    search.best_uv = uv;
+                    *first = Some((at, k));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Searches the patches below `node`, nearer box first: a node whose box may not beat
+    /// the incumbent by `eps` is dropped (one unit to test); a leaf's patches are bounded
+    /// (one unit each piece) and refined in order of their bounds (the first among equals).
+    fn search(
+        &mut self,
+        search: &mut Search<'_>,
+        node: usize,
+        budget: &mut Budget,
+    ) -> Result<(), Halt> {
+        search.tick(budget)?;
+        if !search.open(self.node_sq(node)) {
+            return Ok(());
+        }
+        if let Some(halves) = self.halves(node) {
+            for (half, _) in halves {
+                self.search(search, half, budget)?;
+            }
+            return Ok(());
+        }
+        let run = self
+            .tree
+            .nodes()
+            .get(node)
+            .map_or(0..0, |nd| nd.run.clone());
+        let degrees = self.degrees;
+        let mut pieces = Vec::new();
+        for at in run {
+            if !search.open(self.patch_sq(at)) {
+                continue;
+            }
+            let Some((lo, hi, net)) = self.patch(at, search, budget)? else {
+                continue;
+            };
+            let (lo, hi, net) = (*lo, *hi, net.clone());
+            search.tick(budget)?;
+            pieces.push(Piece::new(lo, hi, degrees, net)?);
+        }
+        pieces.sort_by(|a, b| a.lb_sq.total_cmp(&b.lb_sq));
+        for piece in pieces {
+            search.refine(piece, budget)?;
+        }
+        Ok(())
     }
 }
 
@@ -979,8 +1142,6 @@ struct Search<'a> {
     eps: f64,
     stop: &'a Stop,
     seq: u64,
-    /// Each patch's whole piece, taken when its leaf is solved.
-    leaves: Vec<Option<Piece>>,
 }
 
 impl Search<'_> {
@@ -1006,12 +1167,6 @@ impl Search<'_> {
         if sq < self.best_sq {
             self.best_sq = sq;
             self.best_uv = uv;
-        }
-    }
-
-    fn take_corners(&mut self, piece: &Piece) {
-        for (sq, uv) in piece.corners() {
-            self.take(sq, uv);
         }
     }
 
@@ -1167,50 +1322,6 @@ impl Search<'_> {
     }
 }
 
-impl BranchSolver<Item, NoObject, 1> for Search<'_> {
-    type Error = Halt;
-
-    fn local_solve(
-        &mut self,
-        branch: &Branch<'_, Item, 1>,
-        _found: &mut Accumulator<NoObject>,
-        budget: &mut Budget,
-    ) -> Result<Next, SolveError<Halt>> {
-        let [node] = branch.nodes();
-        let piece = self
-            .leaves
-            .get_mut(node.item().patch)
-            .and_then(Option::take)
-            .ok_or(SolveError::Eval(Halt::Defect("a patch was solved twice")))?;
-        self.refine(piece, budget).map_err(SolveError::Eval)?;
-        Ok(Next::Done)
-    }
-
-    fn may_contain(
-        &mut self,
-        branch: &Branch<'_, Item, 1>,
-        _found: &Accumulator<NoObject>,
-    ) -> Result<bool, SolveError<Halt>> {
-        let [node] = branch.nodes();
-        Ok(self.open(node.item().lb_sq))
-    }
-
-    fn split_choice(
-        &self,
-        branch: &Branch<'_, Item, 1>,
-        _found: &Accumulator<NoObject>,
-    ) -> Result<Split, SolveError<Halt>> {
-        let [tree] = branch.trees();
-        let [node] = branch.nodes();
-        let bound = |id| tree.get(id).map_or(f64::INFINITY, |n| n.item().lb_sq);
-        let [a, b] = node
-            .children()
-            .ok_or(SolveError::Eval(Halt::Defect("a leaf was split")))?;
-        let order = if bound(b) < bound(a) {
-            ChildOrder::Swapped
-        } else {
-            ChildOrder::Given
-        };
-        Ok(Split { tree: 0, order })
-    }
-}
+#[cfg(test)]
+#[path = "nurbs_invert_tests.rs"]
+mod tests;

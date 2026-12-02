@@ -44,6 +44,7 @@ members = [
     "crates/scx-surfacing",
     "crates/scx-paths",
     "crates/scx-weld",
+    "crates/scx-fabrication",
     "crates/scx-testkit",
     "crates/scx-difftest",
     "xtask",
@@ -97,6 +98,7 @@ default-members = [
     "crates/scx-surfacing",
     "crates/scx-paths",
     "crates/scx-weld",
+    "crates/scx-fabrication",
     "crates/scx-testkit",
     "xtask",
 ]

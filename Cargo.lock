@@ -381,6 +381,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-fabrication"
+version = "0.1.0"
+dependencies = [
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-record",
+ "scx-surface",
+ "scx-testkit",
+]
+
+[[package]]
 name = "scx-fates"
 version = "0.1.0"
 dependencies = [

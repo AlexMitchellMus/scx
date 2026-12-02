@@ -22,8 +22,8 @@ scx-check
 scx-boolean
 scx-stitch
 scx-hlr
-scx-deform
 scx-make
+scx-deform
 scx-repair
 scx-local
 scx-mesh
@@ -44,6 +44,7 @@ scx-plastic
 scx-surfacing
 scx-paths
 scx-weld
+scx-fabrication
 
 # The feature families: libraries above, none of which may depend on another of them (R2,
 # research 89), so a user takes one family without the others.
@@ -56,6 +57,7 @@ scx-plastic
 scx-surfacing
 scx-paths
 scx-weld
+scx-fabrication
 
 # Crates outside the order. `difftest` may depend on any library (and on the pinned
 # solidcore's `solidcore` and `solidcore-record`); `tool` crates depend on no workspace

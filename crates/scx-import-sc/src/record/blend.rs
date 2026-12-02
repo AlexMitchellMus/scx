@@ -331,9 +331,20 @@ impl BlendDefinition {
                 Step::Field("exact_round"),
                 ExactRoundDefinition::read(x, depth + 1).map(|d| Self::ExactRound(Box::new(d))),
             ),
+            // Schema 5's offset definitions: valid, not built here.
+            External::Entry("offset", _) => unread("offset"),
+            External::Entry("blend_offset", _) => unread("blend_offset"),
             External::Entry(other, _) | External::Unit(other) => unknown_variant(other),
         }
     }
+}
+
+/// A schema variant this reader names but does not build, at its field.
+fn unread<T>(what: &'static str) -> R<T> {
+    super::read::at(
+        Step::Field(what),
+        Err(super::RecordError::new(super::RecordCause::Unread { what })),
+    )
 }
 
 impl NurbsCurveRecord {

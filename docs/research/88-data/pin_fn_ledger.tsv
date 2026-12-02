@@ -24111,7 +24111,7 @@ solidcore::surface::surface::p8::Surface::base_global_line_intersect_from	solidc
 solidcore::surface::surface::p8::Surface::global_curve_intersect	solidcore	surface/surface/p8.rs	2707	20	surface	ported	scx_surface::nurbs_hits::intersect	JUDGED	PI4	line, curve and surface crossings of a general surface (certified)
 solidcore::surface::surface::p8::Surface::global_curve_intersect_in	solidcore	surface/surface/p8.rs	2738	22	surface	ported	scx_surface::nurbs_hits::intersect	JUDGED	PI4	line, curve and surface crossings of a general surface (certified)
 solidcore::surface::surface::p8::Surface::global_curve_intersect_with_context	solidcore	surface/surface/p8.rs	2768	23	surface	ported	scx_surface::nurbs_hits::intersect	JUDGED	PI4	line, curve and surface crossings of a general surface (certified)
-solidcore::surface::surface::p8::Surface::global_curve_intersect_from	solidcore	surface/surface/p8.rs	2803	328	surface	ported	scx_surface::nurbs_hits::intersect	JUDGED	PI4	line, curve and surface crossings of a general surface (certified)
+solidcore::surface::surface::p8::Surface::global_curve_intersect_from	solidcore	surface/surface/p8.rs	2803	328	surface	ported	scx_surface::nurbs_hits::intersect	JUDGED	PI4	line, curve and surface crossings of a general surface (certified); PT45c 12-02: a grazing foot proved over a box about the feet's path (Search::foot_path, certified); PT45d open: the near-tangent floor route (14755)
 solidcore::surface::surface::p8::Surface::curve_coincidence_found	solidcore	surface/surface/p8.rs	3137	40	surface	partial	scx_ssi::analytic::overlap::planes	JUDGED	PI4	surface coincidence of two general surfaces: PT65
 solidcore::surface::surface::p8::Surface::coincident_drop	solidcore	surface/surface/p8.rs	3184	63	surface	partial	scx_surface::cover::Surface::covers	JUDGED	PT65	PT64b 12-02: one drop within tol is the certified nearest point (Surface::invert) inside the domain
 solidcore::surface::surface::p8::Surface::spans_in_plane	solidcore	surface/surface/p8.rs	3259	63	surface	replaced	scx Surface enum (kinds by match) and STEP wrapper; virtual dispatch, base-class defaults and caches have no scx twin	JUDGED	PI4	SmSurface base class
@@ -29353,31 +29353,31 @@ solidcore::develop::corner_tail::set_back_past	solidcore	develop/corner_tail.rs	
 solidcore::develop::corner_tail::previous	solidcore	develop/corner_tail.rs	88	3	sheetmetal	ported	scx_sheetmetal::corner_tail::retarget_corner_tail	JUDGED	PI-misc	contour edits past the end of a shared flange corner: `corner_tail`
 solidcore::develop::corner_tail::retarget_corner_tail	solidcore	develop/corner_tail.rs	101	34	sheetmetal	ported	scx_sheetmetal::corner_tail::retarget_corner_tail	JUDGED	PI-misc	contour edits past the end of a shared flange corner: `corner_tail`
 solidcore::develop::corner_tail::replace_setback	solidcore	develop/corner_tail.rs	136	155	sheetmetal	ported	scx_sheetmetal::corner_tail::retarget_corner_tail	MEASURED	PI-misc	contour edits past the end of a shared flange corner: `corner_tail`
-solidcore::dogbone::Options::checked	solidcore	dogbone.rs	102	21	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::wedge_relief	solidcore	dogbone.rs	168	42	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::up	solidcore	dogbone.rs	212	14	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::bites	solidcore	dogbone.rs	239	12	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::Edge::middle	solidcore	dogbone.rs	264	3	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::Edge::lean	solidcore	dogbone.rs	274	11	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::outward	solidcore	dogbone.rs	291	20	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::edge_relief	solidcore	dogbone.rs	370	58	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::pull_back	solidcore	dogbone.rs	443	33	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::edge_corner	solidcore	dogbone.rs	498	42	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::wall_length	solidcore	dogbone.rs	545	13	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::extension	solidcore	dogbone.rs	569	19	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::end_slope	solidcore	dogbone.rs	598	14	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::relief_cylinder	solidcore	dogbone.rs	620	35	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
-solidcore::dogbone::invalid	solidcore	dogbone.rs	656	6	core	not-ported		JUDGED	PI-core	dogbone relief of pocket corners: no scx module; PT1200
+solidcore::dogbone::Options::checked	solidcore	dogbone.rs	102	21	core	ported	scx_fabrication::dogbone::checked	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication; the Params-stage refusals, typed (Radius, Gap, MaxAngle)
+solidcore::dogbone::wedge_relief	solidcore	dogbone.rs	168	42	core	ported	scx_fabrication::dogbone::wedge	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore::dogbone::up	solidcore	dogbone.rs	212	14	core	ported	scx_fabrication::dogbone::up	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore::dogbone::bites	solidcore	dogbone.rs	239	12	core	ported	scx_fabrication::dogbone::bites	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore::dogbone::Edge::middle	solidcore	dogbone.rs	264	3	core	replaced	scx_fabrication::dogbone::relieve	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication; the edge read from the Brep directly
+solidcore::dogbone::Edge::lean	solidcore	dogbone.rs	274	11	core	ported	scx_fabrication::dogbone::lean	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore::dogbone::outward	solidcore	dogbone.rs	291	20	core	replaced	scx_bodyq::outward_plane	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication; the existing outward plane query
+solidcore::dogbone::edge_relief	solidcore	dogbone.rs	370	58	core	ported	scx_fabrication::dogbone::edge_relief	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore::dogbone::pull_back	solidcore	dogbone.rs	443	33	core	ported	scx_fabrication::dogbone::pull_back	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore::dogbone::edge_corner	solidcore	dogbone.rs	498	42	core	ported	scx_fabrication::dogbone::relieve	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication; the two-face corner check
+solidcore::dogbone::wall_length	solidcore	dogbone.rs	545	13	core	ported	scx_fabrication::dogbone::wall	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication; the Wall length
+solidcore::dogbone::extension	solidcore	dogbone.rs	569	19	core	ported	scx_fabrication::dogbone::extension	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore::dogbone::end_slope	solidcore	dogbone.rs	598	14	core	ported	scx_fabrication::dogbone::end_slope	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore::dogbone::relief_cylinder	solidcore	dogbone.rs	620	35	core	ported	scx_fabrication::dogbone::edge_relief	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication; height and base; the cylinder is scx_make::cylinder
+solidcore::dogbone::invalid	solidcore	dogbone.rs	656	6	core	replaced	scx_fabrication::dogbone::DogboneCause	JUDGED	PI-core	PT1200 dogbone: built 12-02 in scx-fabrication; typed causes
 solidcore::eval::constraint::corner_round	solidcore	eval/constraint.rs	341	40	sketch	ported	scx_sketch::grad::Grad::seed	JUDGED	PI-misc	numbers that carry their derivatives (forward-mode autodiff) for constraint residuals: `Grad`
-solidcore::finger_joint::normal_dot	solidcore	finger_joint.rs	25	3	core	not-ported		JUDGED	PI-core	finger joint cutters for two plates: no scx module; PT1201
-solidcore::finger_joint::bounds_size	solidcore	finger_joint.rs	31	15	core	not-ported		JUDGED	PI-core	finger joint cutters for two plates: no scx module; PT1201
-solidcore::finger_joint::plate_axis	solidcore	finger_joint.rs	52	33	core	not-ported		JUDGED	PI-core	finger joint cutters for two plates: no scx module; PT1201
-solidcore::finger_joint::joint_line	solidcore	finger_joint.rs	88	7	core	not-ported		JUDGED	PI-core	finger joint cutters for two plates: no scx module; PT1201
-solidcore::finger_joint::frame	solidcore	finger_joint.rs	101	6	core	not-ported		JUDGED	PI-core	finger joint cutters for two plates: no scx module; PT1201
-solidcore::finger_joint::bounds_center	solidcore	finger_joint.rs	110	14	core	not-ported		JUDGED	PI-core	finger joint cutters for two plates: no scx module; PT1201
-solidcore::finger_joint::cutter_box	solidcore	finger_joint.rs	131	42	core	not-ported		JUDGED	PI-core	finger joint cutters for two plates: no scx module; PT1201
-solidcore::finger_joint::pattern	solidcore	finger_joint.rs	178	21	core	not-ported		JUDGED	PI-core	finger joint cutters for two plates: no scx module; PT1201
-solidcore::finger_joint::allowances	solidcore	finger_joint.rs	205	39	core	not-ported		JUDGED	PI-core	finger joint cutters for two plates: no scx module; PT1201
+solidcore::finger_joint::normal_dot	solidcore	finger_joint.rs	25	3	core	ported	scx_fabrication::finger_joint::finger_joint	JUDGED	PI-core	PT1201 finger joint: built 12-02 in scx-fabrication; the square test of the two axes
+solidcore::finger_joint::bounds_size	solidcore	finger_joint.rs	31	15	core	replaced	scx_fabrication::finger_joint::Span	JUDGED	PI-core	PT1201 finger joint: built 12-02 in scx-fabrication; exact extent from the overlap's vertices
+solidcore::finger_joint::plate_axis	solidcore	finger_joint.rs	52	33	core	ported	scx_fabrication::finger_joint::plate_axis	JUDGED	PI-core	PT1201 finger joint: built 12-02 in scx-fabrication; areas from scx_mass::face_area; sign made canonical
+solidcore::finger_joint::joint_line	solidcore	finger_joint.rs	88	7	core	ported	scx_fabrication::finger_joint::finger_joint	JUDGED	PI-core	PT1201 finger joint: built 12-02 in scx-fabrication; FingerCause::Parallel
+solidcore::finger_joint::frame	solidcore	finger_joint.rs	101	6	core	ported	scx_fabrication::finger_joint::frame	JUDGED	PI-core	PT1201 finger joint: built 12-02 in scx-fabrication
+solidcore::finger_joint::bounds_center	solidcore	finger_joint.rs	110	14	core	replaced	scx_fabrication::finger_joint::Span::mid	JUDGED	PI-core	PT1201 finger joint: built 12-02 in scx-fabrication
+solidcore::finger_joint::cutter_box	solidcore	finger_joint.rs	131	42	core	ported	scx_fabrication::finger_joint::region_tools	JUDGED	PI-core	PT1201 finger joint: built 12-02 in scx-fabrication; a scx_make::block; margin across the plate ten zones
+solidcore::finger_joint::pattern	solidcore	finger_joint.rs	178	21	core	ported	scx_fabrication::finger_joint::pattern	JUDGED	PI-core	PT1201 finger joint: built 12-02 in scx-fabrication; shortest segment the zone
+solidcore::finger_joint::allowances	solidcore	finger_joint.rs	205	39	core	ported	scx_fabrication::finger_joint::pattern	JUDGED	PI-core	PT1201 finger joint: built 12-02 in scx-fabrication; returns the segments; nothing changed in place
 solidcore::gap_wedge::wedge	solidcore	gap_wedge.rs	82	85	core	partial	scx_blend::wedge::unfold	JUDGED	PI-core	wedge of a gap face: scx-blend wedge
 solidcore::geom::axial_section::line_plane_deviation	solidcore	geom/axial_section.rs	303	20	surface	ported	scx_ssi::analytic::section_by_plane	JUDGED	PI-misc	section of a surface of revolution by a plane through its axis in closed form: `section_by_plane`
 solidcore::geom::axial_section::screw_speed_range	solidcore	geom/axial_section.rs	332	31	surface	ported	scx_ssi::analytic::section_by_plane	JUDGED	PI-misc	section of a surface of revolution by a plane through its axis in closed form: `section_by_plane`
@@ -29612,33 +29612,33 @@ solidcore_ops::constraint::corner_round	solidcore-ops	constraint.rs	35	9	ops	rep
 solidcore_ops::curve_gap::Body::curve_face_gap_bound	solidcore-ops	curve_gap.rs	94	23	ops	ported	scx_check::gaps::edge_gaps	JUDGED	PI-6	proved bound of a curve's distance to a face: scx-check gaps
 solidcore_ops::develop::set_back_past	solidcore-ops	develop.rs	38	20	ops	ported	scx_sheetmetal::relief::torn	JUDGED	PI-6	corner setback and retarget of a flange contour: scx-sheetmetal relief
 solidcore_ops::develop::retarget_corner_tail	solidcore-ops	develop.rs	65	20	ops	ported	scx_sheetmetal::relief::torn	JUDGED	PI-6	corner setback and retarget of a flange contour: scx-sheetmetal relief
-solidcore_ops::dogbone::plan	solidcore-ops	dogbone.rs	109	63	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::faces_at	solidcore-ops	dogbone.rs	181	27	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::relieve	solidcore-ops	dogbone.rs	211	66	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::vec3	solidcore-ops	dogbone.rs	279	3	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::record_vec3	solidcore-ops	dogbone.rs	284	3	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::ends	solidcore-ops	dogbone.rs	289	8	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::wall	solidcore-ops	dogbone.rs	300	16	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::face_outward	solidcore-ops	dogbone.rs	318	15	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::shell_sense	solidcore-ops	dogbone.rs	336	14	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::loop_sense	solidcore-ops	dogbone.rs	353	15	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::wall_sides	solidcore-ops	dogbone.rs	371	22	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::end_faces	solidcore-ops	dogbone.rs	397	9	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::faces_at_vertex	solidcore-ops	dogbone.rs	408	17	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::face_corners	solidcore-ops	dogbone.rs	428	37	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::dogbone::face_point	solidcore-ops	dogbone.rs	467	17	ops	not-ported		JUDGED	PI-6	dogbone relief of pocket corners (plan, wall, corners): no scx module; PT1200
-solidcore_ops::finger_joint::<Failure as Display>::fmt	solidcore-ops	finger_joint.rs	19	3	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::<Failure as From>::from	solidcore-ops	finger_joint.rs	27	6	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::at_stage	solidcore-ops	finger_joint.rs	35	3	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::plate_axis	solidcore-ops	finger_joint.rs	46	7	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::joint_line	solidcore-ops	finger_joint.rs	56	3	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::frame	solidcore-ops	finger_joint.rs	62	4	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::bounds_center	solidcore-ops	finger_joint.rs	69	3	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::pair_tools	solidcore-ops	finger_joint.rs	83	163	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::pattern_in_frame	solidcore-ops	finger_joint.rs	248	16	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::pair_intersects	solidcore-ops	finger_joint.rs	269	26	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::cutters_in_frame	solidcore-ops	finger_joint.rs	297	59	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
-solidcore_ops::finger_joint::compound_tools	solidcore-ops	finger_joint.rs	358	7	ops	not-ported		JUDGED	PI-6	finger joint cutters for two intersecting plates: no scx module; PT1201
+solidcore_ops::dogbone::plan	solidcore-ops	dogbone.rs	109	63	ops	ported	scx_fabrication::dogbone::plan	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore_ops::dogbone::faces_at	solidcore-ops	dogbone.rs	181	27	ops	not-needed		JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; picking by point is the caller's (scx_bodyq); picks are ids
+solidcore_ops::dogbone::relieve	solidcore-ops	dogbone.rs	211	66	ops	ported	scx_fabrication::dogbone::relieve	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore_ops::dogbone::vec3	solidcore-ops	dogbone.rs	279	3	ops	replaced	scx_fabrication::dogbone::Dogbone	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; Record impl of the params
+solidcore_ops::dogbone::record_vec3	solidcore-ops	dogbone.rs	284	3	ops	replaced	scx_fabrication::dogbone::Dogbone	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; Record impl of the params
+solidcore_ops::dogbone::ends	solidcore-ops	dogbone.rs	289	8	ops	replaced	scx_fabrication::dogbone::relieve	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; Edge::ends on the Brep
+solidcore_ops::dogbone::wall	solidcore-ops	dogbone.rs	300	16	ops	ported	scx_fabrication::dogbone::wall	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore_ops::dogbone::face_outward	solidcore-ops	dogbone.rs	318	15	ops	replaced	scx_bodyq::outward_plane	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; the existing outward plane query
+solidcore_ops::dogbone::shell_sense	solidcore-ops	dogbone.rs	336	14	ops	replaced	scx_fabrication::dogbone::wall	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; the fin sense and face side from the Brep
+solidcore_ops::dogbone::loop_sense	solidcore-ops	dogbone.rs	353	15	ops	replaced	scx_fabrication::dogbone::wall	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; the fin sense from the Brep
+solidcore_ops::dogbone::wall_sides	solidcore-ops	dogbone.rs	371	22	ops	ported	scx_fabrication::dogbone::relieve	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; exactly two fins on distinct faces
+solidcore_ops::dogbone::end_faces	solidcore-ops	dogbone.rs	397	9	ops	ported	scx_fabrication::dogbone::end_faces	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication
+solidcore_ops::dogbone::faces_at_vertex	solidcore-ops	dogbone.rs	408	17	ops	ported	scx_fabrication::dogbone::end_faces	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; the faces of the edges at the vertex
+solidcore_ops::dogbone::face_corners	solidcore-ops	dogbone.rs	428	37	ops	ported	scx_fabrication::dogbone::face_corners	JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; edges at the face's vertices, not a scan of all edges
+solidcore_ops::dogbone::face_point	solidcore-ops	dogbone.rs	467	17	ops	not-needed		JUDGED	PI-6	PT1200 dogbone: built 12-02 in scx-fabrication; picking by point is the caller's; skips name the face by id
+solidcore_ops::finger_joint::<Failure as Display>::fmt	solidcore-ops	finger_joint.rs	19	3	ops	replaced	scx_fabrication::finger_joint::FingerError	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication; typed FeatureError
+solidcore_ops::finger_joint::<Failure as From>::from	solidcore-ops	finger_joint.rs	27	6	ops	replaced	scx_fabrication::finger_joint::FingerError	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication; typed FeatureError
+solidcore_ops::finger_joint::at_stage	solidcore-ops	finger_joint.rs	35	3	ops	replaced	scx_features::StepName	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication; the frame's step names
+solidcore_ops::finger_joint::plate_axis	solidcore-ops	finger_joint.rs	46	7	ops	ported	scx_fabrication::finger_joint::plate_axis	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication
+solidcore_ops::finger_joint::joint_line	solidcore-ops	finger_joint.rs	56	3	ops	ported	scx_fabrication::finger_joint::finger_joint	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication
+solidcore_ops::finger_joint::frame	solidcore-ops	finger_joint.rs	62	4	ops	ported	scx_fabrication::finger_joint::frame	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication
+solidcore_ops::finger_joint::bounds_center	solidcore-ops	finger_joint.rs	69	3	ops	replaced	scx_fabrication::finger_joint::Span::mid	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication
+solidcore_ops::finger_joint::pair_tools	solidcore-ops	finger_joint.rs	83	163	ops	ported	scx_fabrication::finger_joint::finger_joint	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication; the tools and the cuts; parallel and apart refused, not Ok(None)
+solidcore_ops::finger_joint::pattern_in_frame	solidcore-ops	finger_joint.rs	248	16	ops	ported	scx_fabrication::finger_joint::region_tools	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication
+solidcore_ops::finger_joint::pair_intersects	solidcore-ops	finger_joint.rs	269	26	ops	replaced	scx_boolean::boolean	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication; Intersect is the check (FingerCause::Apart)
+solidcore_ops::finger_joint::cutters_in_frame	solidcore-ops	finger_joint.rs	297	59	ops	ported	scx_fabrication::finger_joint::region_tools	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication; clip: one union and one intersection per plate, not per region
+solidcore_ops::finger_joint::compound_tools	solidcore-ops	finger_joint.rs	358	7	ops	replaced	scx_boolean::boolean_all	JUDGED	PI-6	PT1201 finger joint: built 12-02 in scx-fabrication; one n-ary subtraction per plate
 solidcore_ops::footprint::path_runs_inside	solidcore-ops	footprint.rs	9	3	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
 solidcore_ops::gap_wedge::v	solidcore-ops	gap_wedge.rs	49	3	ops	partial	scx_blend::wedge::unfold	JUDGED	PI-6	wedge a gap face leaves between faces: scx-blend wedge
 solidcore_ops::gap_wedge::a	solidcore-ops	gap_wedge.rs	53	3	ops	partial	scx_blend::wedge::unfold	JUDGED	PI-6	wedge a gap face leaves between faces: scx-blend wedge

@@ -160,7 +160,8 @@ pub use face_pair::{
 pub use face_surface::{Closest, FaceSurface, face_surface};
 pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
 pub use joint::{
-    Convexity, Leaving, Missing, Turn, convex_at, convex_mid, joint_turn, leaving, turn_at,
+    Convexity, FrameMoved, Leaving, Missing, Turn, convex_at, convex_mid, frame_moved, joint_turn,
+    leaving, pose_moved, turn_at,
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
@@ -174,8 +175,9 @@ pub use rays::RAYS;
 pub use reach::Near;
 pub use reads::{
     EdgeClosest, EdgePoint, FaceUv, LineHit, Nearest, ParallelTurnError, closest_to_point, edge_at,
-    edge_closest_point, edge_distance, face_contains, face_line_hits, face_line_nearest, face_uv,
-    faces_against, faces_at, outward_normal, rim_edges, turn_to_parallel,
+    edge_closest_point, edge_distance, face_contains, face_line_hits, face_line_nearest,
+    face_normal_angle, face_uv, faces_against, faces_at, outward_normal, rim_edges,
+    turn_to_parallel,
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,

@@ -1187,7 +1187,9 @@ fn cases_thin(v: &mut Vec<Case>) {
             cyl([530.0, 0.0, 2400.0], 70.0, 140.0),
         ),
         shell_of(&[], -72.0),
-        Truth::Refuse,
+        // The boss touches the rim, and the wall reaches through it: it stays solid, the
+        // cavity the body's alone (the pin's #23121; 80 `PM1-3b-bce as built`).
+        Truth::Vol(PI * 360_000.0 * 2400.0 + PI * 4900.0 * 140.0 - PI * 528.0 * 528.0 * 2256.0),
     ));
     // `a_cut_balls_cap_moves_out_within_the_sphere` and the refusal past the sphere.
     v.push(case(
