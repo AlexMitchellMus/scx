@@ -77,8 +77,8 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
-use scx_num::domain::UvDomain;
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -740,7 +740,17 @@ pub fn blend_with(
 ) -> Result<Blended, InsertError> {
     match blend_once(body, asks, opts, cx) {
         Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
-            Err(refit(body, asks, opts, cx, e))
+            // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
+            // and fail to stitch fails at that crossing, not at its size: the crossing is
+            // refused by name, and no smaller size is tried for it
+            match asks
+                .iter()
+                .flat_map(|a| &a.edges)
+                .find_map(|&x| crate::trace::seam_of_edge(body, x))
+            {
+                Some((face, seam)) => Err(InsertError::AtSeam { seam, face }),
+                None => Err(refit(body, asks, opts, cx, e)),
+            }
         }
         done => done,
     }
@@ -2056,15 +2066,25 @@ impl Insert<'_> {
                     continue;
                 }
                 let over = r.over();
-                let bound = match backward_of(f) {
-                    _ if f.far_sampled() => far_sampled_bound(r.bound()),
-                    Some(back) => backward_bound(r.bound(), back),
-                    None => use_bound(r.bound(), tol),
-                }
-                .map_err(|Uncertified| InsertError::Unbounded {
-                    edge: f.edge(),
-                    face: r.face(),
-                })?;
+                let bound_with = |gap: f64| {
+                    // rounded up: the sum is widened by its own rounding; no gap leaves the
+                    // bound as it was, bit for bit
+                    let b = if gap > 0.0 {
+                        r.bound().map(|b| (b + gap) * (1.0 + f64::EPSILON))
+                    } else {
+                        r.bound()
+                    };
+                    match (f.sampled(), backward_of(f)) {
+                        (Some(basis), _) => sampled_bound(b, basis),
+                        (None, Some(back)) => backward_bound(b, back),
+                        (None, None) => use_bound(b, tol),
+                    }
+                    .map_err(|Uncertified| InsertError::Unbounded {
+                        edge: f.edge(),
+                        face: r.face(),
+                    })
+                };
+                let bound = bound_with(0.0)?;
                 let is_piece = self.is_piece(f);
                 let closed = ends[0] == ends[1] && !is_piece;
                 let mut cuts = Vec::new();
@@ -2085,6 +2105,13 @@ impl Insert<'_> {
                 let last = self.vertex_at(ends[1], r.curve().point(over.max()), Some(r.face()))?;
                 knots.push((over.max(), last));
                 let mut news = Vec::with_capacity(knots.len() - 1);
+                let home_surface = self
+                    .draft
+                    .face(r.face())
+                    .ok_or_else(|| InsertError::Loop { face: r.face() })?
+                    .record()
+                    .surface
+                    .clone();
                 for w in knots.windows(2) {
                     let &[(a, v0), (b, v1)] = w else { continue };
                     let piece = Extent1d::new(a, b).ok_or_else(|| InsertError::Trim {
@@ -2099,15 +2126,41 @@ impl Insert<'_> {
                         [v0, v1],
                     ))?;
                     self.draft.derive(id, Origin::Edge(f.edge()))?;
+                    // a piece of a rail run on across its unrolled support's seam is named on
+                    // the face a length back (research 80, `BL45f`)
+                    // the piece's pcurve owes the gap between the unrolled copy it was
+                    // traced on and the face (`unroll::copy_gap`, research 80 `BL45g`)
+                    let at = r.on_support().point(piece.mid());
+                    let (curve, piece_bound) = match crate::unroll::home(&home_surface, at) {
+                        (_, Some((m, periods))) => {
+                            let at_seam = || InsertError::AtSeam {
+                                seam: seam_of(self.draft, r.face()).unwrap_or_else(|| f.edge()),
+                                face: r.face(),
+                            };
+                            let curve = scx_brep::pcurve::shifted(r.on_support(), m, periods)
+                                .ok_or_else(at_seam)?;
+                            let gap = crate::unroll::home_gap(&home_surface).ok_or_else(at_seam)?;
+                            (curve, bound_with(gap)?)
+                        }
+                        (_, None) => (r.on_support().clone(), bound.clone()),
+                    };
+                    // a sampled rail meets its support's domain end only as near as its
+                    // stations were solved (research 80 `SE1j`): the use owes the overrun
+                    let off = off_domain(&home_surface, &curve, piece);
+                    let piece_bound = if f.sampled().is_some() && off > 0.0 {
+                        bound_with(off)?
+                    } else {
+                        piece_bound
+                    };
                     let mut new = EdgeUse::new(
                         id,
                         Sense::Forward,
                         UseGeom::Pcurve {
-                            curve: r.on_support().clone(),
+                            curve,
                             interval: piece,
                         },
                     );
-                    new.bound.clone_from(&bound);
+                    new.bound = piece_bound;
                     news.push(new);
                     slot.push((id, [v0, v1], piece));
                 }
@@ -4580,19 +4633,42 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
     })))
 }
 
-/// The recorded accuracy of a use on a far net whose certificate stopped at the bisection
-/// floor (row `MR1z`): `sampled` is what the net's samples and the trace measured, not a bound,
-/// so the record is [`Basis::Sampled`], kept even within the tolerance so the body says
-/// what it owes.
-fn far_sampled_bound(sampled: Option<f64>) -> Result<Option<Arc<Recorded>>, Uncertified> {
+/// The recorded accuracy of a use on a sampled net: far out, its certificate stopped at the
+/// bisection floor (row `MR1z`, `Owed::FarNetSpan`), or across its face's seam, built by the
+/// pin's sampled fit (research 80 `SE1j`, `Owed::TraceAtSeam`). `sampled` is what the
+/// net's samples and the trace measured, not a bound, so the record is `basis` (the face's
+/// [`Basis::Sampled`]), kept even within the tolerance so the body says what it owes.
+fn sampled_bound(sampled: Option<f64>, basis: Basis) -> Result<Option<Arc<Recorded>>, Uncertified> {
     let s = sampled.ok_or(Uncertified)?;
     let acc = Accuracy::new(Length::from_mm(s.max(f64::EPSILON))).ok_or(Uncertified)?;
-    Ok(Some(Arc::new(Recorded {
-        acc,
-        basis: Basis::Sampled {
-            owed: Owed::FarNetSpan,
-        },
-    })))
+    Ok(Some(Arc::new(Recorded { acc, basis })))
+}
+
+/// How far in space the ends of `pc` over `over` may lie off `surface`'s domain: each
+/// end's overrun in parameter times the surface's larger partial there, the larger end's;
+/// `0` inside.
+fn off_domain(surface: &Surface, pc: &Curve2, over: Extent1d) -> f64 {
+    let dom = surface.domain();
+    let past = |d: &ParamDomain, x: f64| match *d {
+        ParamDomain::Bounded(e) => (e.min() - x).max(x - e.max()).max(0.0),
+        ParamDomain::AtLeast { from, .. } => (from - x).max(0.0),
+        ParamDomain::AtMost { to, .. } => (x - to).max(0.0),
+        _ => 0.0,
+    };
+    let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
+    [over.min(), over.max()]
+        .into_iter()
+        .map(|t| {
+            let uv = pc.point(t);
+            let by = past(&dom.u, uv.x).max(past(&dom.v, uv.y));
+            if by > 0.0 {
+                let jet = surface.jet::<1>(uv, [Approach::Above; 2]);
+                by * len(jet.get(1, 0)).max(len(jet.get(0, 1)))
+            } else {
+                0.0
+            }
+        })
+        .fold(0.0, f64::max)
 }
 
 /// A use whose bound is not certified, or not a length.
@@ -4857,6 +4933,17 @@ fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Resul
     }
 }
 
+/// The seam edge of `face`: an edge with both of its fins on the face.
+fn seam_of(draft: &Draft, face: FaceId) -> Option<EdgeId> {
+    let f = draft.face(face)?;
+    f.loops().find_map(|lp| {
+        lp.uses().find_map(|u| {
+            let e = u.record().edge;
+            (lp.uses().filter(|x| x.record().edge == e).count() == 2).then_some(e)
+        })
+    })
+}
+
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot
 /// lies outside it (or the curve cannot be inverted).
 fn foot_on(curve: &Curve, interval: &Extent1d, p: Point3) -> Option<f64> {
@@ -4886,7 +4973,8 @@ fn crossing(
         let (Inversion::Inside(foot) | Inversion::Outside(foot)) =
             curve.invert(q, Some(interval)).ok()?;
         let jet = curve.jet::<1>(foot.at, Approach::Above);
-        let n = support.normal(r.on_support().point(t), ABOVE)?;
+        let (uv, _) = crate::unroll::home(support, r.on_support().point(t));
+        let n = support.normal(uv, ABOVE)?;
         let across = jet.d[0].cross(Vec3::from(n));
         Some((q - foot.point).dot(across))
     };
