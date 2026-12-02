@@ -16749,9 +16749,43 @@ No Sampled math: every step is closed form (projection, circumcircle, sorting, c
 **Checks.** fmt, clippy `-D warnings` (`--all-targets`), nextest and `xtask lint` over `scx-bodyq`.
 
 **Open.** The app's picking of items (faces or edges to centres and axes) stays in the app; an scx caller that reads a cylinder face's or circular edge's centre and axis can feed `spacing` directly.
-## BL7n-a as built (12-02, wip: findings, no code)
+## BL7n-a as built (12-02)
 
-**What.** BL7n was split four ways (coordinator, 12-02). Slice a is the net end cut that PT12 left Open on g2-oblique. This sitting found the cause and the pin's method and ran the method in scx as an experiment. No code lands: the experiment lifts nothing and moves five closed-form cases to Sampled, so the branch carries this section only. The temporary instrumentation is not committed.
+**Built (second sitting).** The design below is built. The ports:
+
+- `Ready::past` holds the pin's extend flag for each end: an `End` corner (not blending, not degenerate) whose end is an end face's `Cut`.
+- `geom::build` keeps the net over the rails. Only where that net's cut refuses (`RibNeedsGeneral` or `RibTrace` on an end face that `past` allows) does `geom::on_net_past` run the trace on past that end, using `trace::past_end` (new module `trace/past_end.rs`). It then builds the net once more over the wider span.
+- `past_end` marches from the run's last span on, seeded from that span's end controls with both rails on their supports continued (`past = [true; 2]`). It goes 0.5 of the spans' run of the spine parameter (the pin's `surface_extension_factor`) and stops at the run's own limit, `Run::lims` (the WR-609 reach `2 d_hi + r_hi`, an arc's closing extension, or a law's held span; a roll-on piece has none past its ends).
+- The rails, their ends and the rest of the run are unchanged; only the spans and the blend's rail curves grow.
+- If the wider net's cut refuses too, the rails' net's refusal stands, so a case that stays refused keeps its cause. The cut on the wider net is the existing Sampled `Owed::RibTrace`. There is no new Owed tag; 27 and 35 stay free.
+
+The `SignUndecided` defect is fixed in `scx-mass` (`enclose.rs`, `merge_close` in `columns_of`). It came from a span cell that could not be split: face 7, piece 6 had two column ends 2 ulps apart (t = 2.6794919243112276 and 2.679491924311228, a break crossing and a piece end), and its value was (-inf, inf). Halving such a column cannot narrow it, so the total stayed infinite until `CELL_BUDGET`. Column ends within 8 ulps of the one before them now merge into the neighbouring column. The first and last ends stay put, so the columns still cover `[lo, hi]`. A merged column that straddles a break line by an ulp is caught per cell by `crosses`, which hulls every patch the cell meets. The enclosure stays certified and no tolerance moves. With the fix, g2-oblique's contract passes and its whole call takes about 7 s, against 90 to 190 s spent at the cell cap before. No other case moves.
+
+**Case moves.**
+
+- `cov-fillet-g2-oblique-three-edge-corner#3`: `unsupported (geom_rib_needs_general)` becomes `built MISSED owed=RibTrace`. scx gives V = 4725.953993 and the pin 4731.954354.
+  - It is listed in t_fillets `KNOWN` with its reason, pending a truth or a ruling.
+  - The case's own record refuses the pin's method: every edge takes the first edge's equal-area weight, while edge 6 meets at 93.8 deg and edges 2 and 3 at 105 deg. scx proves the weight per section (`section/area.rs`, `equal_area_weight`).
+  - No hand-derived volume is given. The corner patch and the two oblique end cuts have no closed form, and the 1e-3 band (4.7 mm^3) is smaller than what they would leave uncertain.
+- `4143-fillet-notch-rim-on-bspline-ramp#3` stays `unsupported (geom_rib_trace)`. Its wider net (u from -8.19, the full 0.5 extension) still refuses, now with `RibNeedsGeneral` on face 12, which is its next blocker after the extension.
+- The five closed-form cases (862 box-edge, cov section-curvature box-edge r3, pipe-on-plate r2, l-bracket inside-bend r3, blend_replay `rounds_and_chamfers_take_their_closed_forms#curvature`) are unchanged. The retry runs only after a refusal.
+
+**Cost.** Measured with temporary instrumentation, not committed. Over t_fillets and blend_replay, 5 calls reach the retry:
+
+| Case | Added budget | Before (rails' net) | Wall time |
+|---|---|---|---|
+| Three calls with no end to run on | 0 | | |
+| g2-oblique | 10,273 units | refused | about 0.1 s for the retry; its mass then encloses in about 7 s |
+| 4143 | 91,981 units | 55,651 units for the rails' net | 5 to 11 s by load |
+
+4143's added work is spent on a net that still refuses. Like the pin, scx builds and certifies the whole wider net. The 1.5x span accounts for the units: about 0.1 ms per unit in `scx_surface::blend::net` series arithmetic, about the same per unit as the rails' net.
+
+**Open.**
+
+- g2-oblique's truth, or a ruling that the pin's volume is wrong here, then off `KNOWN`.
+- 4143's added work. Ideas: reuse the rails' net's certified pieces in the wider net, or extend only as far as the rib needs.
+
+**What (first sitting, findings).** BL7n was split four ways (coordinator, 12-02). Slice a is the net end cut that PT12 left Open on g2-oblique. The first sitting found the cause and the pin's method and ran the method in scx as an experiment. No code lands: the experiment lifts nothing and moves five closed-form cases to Sampled, so the branch carries this section only. The temporary instrumentation is not committed.
 
 **Cause.** A round's net spans the union of its rails (`geom.rs` `along`, rails cut at their exits by the trace). On g2-oblique the drafted edge 6 ends on the z=0 face at an oblique angle, so its rib on the end face bulges past the rails' trace end. The rails leave the end face at u = 0.04526. The true rib reaches u = 0.02700 at its middle, 1.8% of the edge past the net's end. `cut_pieces` and `scx_ssi::general` refuse, and the rib march (`rib_march::between`) stalls at the net's boundary (`RibNeedsGeneral`). 4143's notch rim (`geom_rib_trace`) is the same shape: its march starts at the net's corner uv (0, 0) and needs u < 0.
 
