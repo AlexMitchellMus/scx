@@ -49,6 +49,7 @@ pub mod t_gutil;
 pub mod t_hash;
 pub mod t_interval;
 pub mod t_kraw;
+pub mod t_line_family;
 pub mod t_line_touch;
 pub mod t_local;
 pub mod t_mass;
