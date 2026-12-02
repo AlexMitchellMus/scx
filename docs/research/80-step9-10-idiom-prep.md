@@ -16507,3 +16507,49 @@ Each fix in the PM1-2c table (80 `PM1-2 as built`) was read in the pin (3f041184
 **Checks.** fmt is clean, and clippy `-D warnings` is clean on `scx-offset`, `scx-blend` and `scx-make` with `--all-targets`. The full nextest of the three crates passes, except the ignored Open tests: 1009 passed, and the one failure was #19065 past its collapse, which is now split out and ignored. After the split and the clippy fixes, the `pin_move_pm1_2c` tests were re-run (6 passed, 4 Open ignored), and so was the full `scx-offset` nextest (224 passed). `xtask lint` passes. The full `scx-difftest` passes (579 passed). No tolerance was raised, and no Sampled math or record tag was added.
 
 **Open.** #22985's round removal (`delete_faces` `MixedLoops`), #23020's dome offset (`NurbsInversion`), #22743's smooth-continuation end and collapsed pole edge, #19065's crossing ends past the collapse, plus the Open fixes above, each at its scx place.
+
+## PM1-3ac as built (12-02)
+
+The fixes in PM1-3a's -b (blend) and -c (shell, offset, thicken) tables (80 `PM1-3a as built`) were each read in the pin and run in scx first as truth tests against closed forms, in `scx-blend` and `scx-offset` `tests/pin_move_pm1_3a.rs`. One fix was ported (#23036's dome, which needed `delete_faces` to take a pole with its face), two cases were already right, and the rest stay Open at their scx places, each with an ignored test that names its refusal.
+
+- #23005: already right (`a_pad_exactly_twice_the_wall_wide_stays_solid`, `a_boss_twice_the_wall_wide_stays_solid_and_hollows_below_it`). scx's thin certificate (`thin.rs`) takes a width of exactly two walls within the intersection tolerance, so the 4.8 pad (three sizes) and the boss at walls 1 and 0.9 keep the block's cavity exactly.
+- #23036: ported (`a_dome_on_a_flat_face_shelled_by_its_radius_stays_solid`, `a_small_dome_on_a_cylinder_stays_solid`). A feature of one sphere face that holds its material inside the ball, with its centre on or below the base plane, is thin when its radius is at most the wall. The pin takes such a single face where its inset collapses; scx certifies it the same way (`thin.rs` module docs give the proof). Taking the face off then needed `scx-local` `delete::bounds` to drop a collapsed edge (a pole) that only the deleted faces use; before, it refused `NonManifold`. The same change builds `OF13`'s cone to its apex, which was Open. Its test is now `a_cone_to_its_apex_stays_solid`, held to the block's cavity plus the cone. `ec1_probe`'s dome test is now `closed_shell_of_a_plate_with_a_dome_keeps_it_solid_at_its_radius`. At the radius it is held to its truth (12600 + 2/3 pi 125 - 1600), and below the radius it is still refused by name, as before.
+- #23000: Open past the pin's largest turns (`a_round_on_a_turned_spheres_rim_builds` runs at 0.245 and 0.3 rad, both ways, nub and socket, held to the ring's closed form). `a_round_on_a_spheres_rim_turned_its_seam_into_the_round_builds` is ignored. At 0.23 rad and below the round refuses `AtSeam` where the ball's seam ends at a pole inside it, which is the pin's fix (`fillet_corner::p3`, `fillet_solver::p1`/`p4`). Below 3e-5 rad the input body's volume also refuses (`Defect StepControl` in `scx-mass`), and the quarter-turned socket refuses with `TooLarge` and `LoopOpenInUv`. The scx place is `scx-blend` `corner.rs` and `chain.rs`.
+- #19092: Open (`rounds_meet_a_chord_round_at_a_chamfered_notch`, ignored). The 2 mm rounds refuse `ViaSetback { End(OnEndFace), Crowded }`; the pin's fix is its support ball at a crowded corner. The scx place is `scx-blend` `corner.rs`.
+- #23064: Open (`a_round_past_a_short_notch_edge_and_into_a_hole_builds`, ignored, against a Simpson closed form). It refuses `Unrolled { Off, Interacts }`. The scx place is `scx-blend` `plan.rs`.
+- #22979: the pair builds (`a_chamfer_wider_than_half_the_slot_builds_on_the_arc_and_its_straight`, at 0.5 and 1, a sound smaller solid). The straight alone is Open (`a_chamfer_on_the_slots_straight_alone_builds`, ignored, against 8 d^2/2): it refuses `Corner End(RunsOut)` where the rim runs on smoothly into the arc. The scx place is `scx-blend` `corner.rs` (ends), as for #22743.
+- #23084: Open (`cuts_across_the_seams_of_a_thickened_closed_loft_are_sound`, ignored, checked by subtract and intersect volumes summing to the whole). scx's thicken builds a rim wall only on a line or circle edge and refuses the loft's spline rims (`Unsupported(Sheet(Edge))`). The scx place is `scx-offset` `thicken.rs`.
+- #23017: Open (`a_drafted_box_with_rounded_edges_shells_open_at_its_bottom`, ignored, against the pin's 35 faces and 8884.295533). The slanted rounds build; the top loop's 2 mm round then refuses at `Finish(Geometry(UseEndOffVertex))`, before the shell. The scx place is `scx-blend` (finish).
+
+**Fix map.** `pin commit/fn -> scx path::fn (status)`:
+- 1cc3eed7bf `extinct_branches::cell` -> `scx-offset` `thin::feature` (already right)
+- ebe2f6486e `thin_features::feature_from`/`features`/`steps` -> `scx-offset` `thin::feature`/`holds_inside`, plus `scx-local` `delete::bounds` (ported)
+- 6f278efff8 `fillet_corner::p3`, `fillet_solver::p1`/`p4` -> `scx-blend` `corner`/`chain` (Open)
+- aefbcde46b `blend_corner::support_ball` -> `scx-blend` `corner` (Open)
+- f54d542d8a `solidcore-ops` `blend` -> `scx-blend` `plan` (Open)
+- 2bd06e9f7d (test only) -> `scx-blend` `corner` (pair already right; straight alone Open)
+- 8746f4151e `offset_executive::p1`, `surface::p11` -> `scx-offset` `thicken` (Open)
+- ee4540a4a1 (test only) -> `scx-blend` finish (Open)
+
+No Sampled math was added, and no new record kind.
+
+**Work counts.** These were counted with uncommitted side-channel counters over the full nextest of `scx-offset`, `scx-local` and `scx-blend` (791 tests), on main and then on the branch:
+
+| counter | main | branch |
+|---|---|---|
+| `thin::feature` calls | 308 | 301 |
+| `shell_without_pins` calls | 42 | 41 |
+| calls that find a pin | 25 | 29 |
+| `delete::bounds` calls | 148 | 152 |
+
+The four added pin finds are the four new successes (the two dome tests, the cone to its apex and `ec1`'s dome). Each also adds one delete. The cases that main refused had made more calls on their fallback routes, so `feature` and `shell_without_pins` calls go down. The sphere arm and the pole skip do constant work per face or edge. No case got slower.
+
+**Checks.** fmt and clippy `-D warnings` (`--all-targets`) are clean on `scx-offset`, `scx-local` and `scx-blend`. The full nextest of the three crates passes, with the Open tests ignored. `xtask lint` passes, and the full `scx-difftest` passes. No tolerance was raised.
+
+**Open.**
+- #23000: the seam's pole inside the round (`AtSeam`), and the volume `Defect` below 3e-5 rad.
+- #19092: the crowded corner.
+- #23064: the unrolled overflow.
+- #22979: a chamfer ending where the rim runs on smoothly.
+- #23084: thicken on spline rims.
+- #23017: the top loop round's end vertex.
