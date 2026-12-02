@@ -102,6 +102,7 @@ mod continuity;
 mod convex_along;
 mod curvature;
 mod cylinder_wall;
+mod edge_contacts;
 mod error;
 mod face_chain;
 mod face_pair;
@@ -145,6 +146,9 @@ pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, c
 pub use convex_along::{ConvexAlong, convex_along};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_wall::{WallFrame, Wrap, wall_frame};
+pub use edge_contacts::{
+    EdgeOnFace, FacePlane, FlushEdges, SideEdge, edges_on_faces, flush_edges, side_edges,
+};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_pair::{
