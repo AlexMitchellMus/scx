@@ -39,7 +39,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_boolean::{BooleanError, section};
+use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, FaceId, FaceSide, PcurveWriteError};
 use scx_num::fmath;
@@ -290,27 +290,48 @@ fn remapped(
     })
 }
 
+/// `body`'s section by the plane of `frame`, read in `frame`. The section's faces may be
+/// split where the body's faces are (a seam in the plane): their union is the section.
+fn cut_regions(
+    body: &Brep,
+    frame: &Frame,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Region>, SweepSolidError> {
+    let res = cx.doc.resolution();
+    let cut = section(body, &Surface::Plane(Plane::new(*frame)), cx)?;
+    let mut faces = Vec::new();
+    for face in cut.body.faces() {
+        faces.push(face_region(face, frame, res)?);
+    }
+    planar(&faces, &[], RegionOp::Union, cx)
+}
+
+/// The planar Boolean of `a` and `b`, its pieces' regions.
+fn planar(
+    a: &[Region],
+    b: &[&Region],
+    op: RegionOp,
+    cx: &Cx<'_>,
+) -> Result<Vec<Region>, SweepSolidError> {
+    let mut budget = cx.budget();
+    let refs: Vec<&Region> = a.iter().collect();
+    Ok(
+        scx_planar::boolean(&refs, b, op, cx.doc.resolution(), &mut budget, cx.stop)
+            .map_err(SweepSolidError::Planar)?
+            .into_iter()
+            .map(|piece| piece.region)
+            .collect(),
+    )
+}
+
 /// The hull of `body`'s section by the plane of `frame` (`x` across `B`, `y` along it).
 fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidError> {
     let doc = *cx.doc;
     let res = doc.resolution();
     let zone = res.zone().mm();
     let unsupported = || SweepSolidError::Unsupported(SweepSolidUnsupported::Profile);
-    let cut = section(body, &Surface::Plane(Plane::new(*frame)), cx)?;
-    let mut faces = Vec::new();
-    for face in cut.body.faces() {
-        faces.push(face_region(face, frame, res)?);
-    }
-    // The section's faces may be split where the body's faces are (a seam in the plane):
-    // their union is the section.
+    let regions = cut_regions(body, frame, cx)?;
     let mut budget = cx.budget();
-    let refs: Vec<&Region> = faces.iter().collect();
-    let regions: Vec<Region> =
-        scx_planar::boolean(&refs, &[], RegionOp::Union, res, &mut budget, cx.stop)
-            .map_err(SweepSolidError::Planar)?
-            .into_iter()
-            .map(|piece| piece.region)
-            .collect();
     // A body of revolution's section is symmetric about `B`: one region across it, or a
     // region and its mirror that keep off it. The one reaching farthest across gives the
     // right chain.
@@ -506,7 +527,8 @@ pub(crate) fn turn(
     let turned = SweepSolidError::Unsupported(SweepSolidUnsupported::Turned { face: misfit });
     let b = match axis_of(body, k, zone) {
         Ok(Some(b)) if b.dir.cross(k).length() <= PARALLEL => b,
-        Ok(Some(_) | None) => return Err(turned),
+        Ok(Some(b)) => return meeting(body, origin, k, b, angle, cx)?.ok_or(turned),
+        Ok(None) => return Err(turned),
         Err(face) => {
             return Err(SweepSolidError::Unsupported(
                 SweepSolidUnsupported::Turned { face },
@@ -576,6 +598,251 @@ pub(crate) fn turn(
     })?;
     let front = moved(&front, &end, doc)?;
     stitched(&[back, band.body, front], cx)
+}
+
+/// `region` with every segment's points mapped by `m` (`mirror` when `m` reverses the turning
+/// sense); the loops' orientation is restored by [`Region::new`].
+fn region_by(
+    region: &Region,
+    m: impl Fn(Point2) -> Point2 + Copy,
+    mirror: bool,
+    res: Resolution,
+) -> Result<Region, SweepSolidError> {
+    let lp = |l: &scx_planar::Loop| -> Result<Vec<Segment>, SweepSolidError> {
+        l.segments()
+            .iter()
+            .map(|s| remapped(s, m, mirror))
+            .collect()
+    };
+    let holes = region.holes().iter().map(lp).collect::<Result<_, _>>()?;
+    Region::new(lp(region.outer())?, holes, res).map_err(|e| SweepSolidError::Make(e.into()))
+}
+
+/// The rectangle `[x0, x1] × [y0, y1]`.
+fn rect(x: [f64; 2], y: [f64; 2], res: Resolution) -> Result<Region, SweepSolidError> {
+    let c = [
+        Point2::new(x[0], y[0]),
+        Point2::new(x[1], y[0]),
+        Point2::new(x[1], y[1]),
+        Point2::new(x[0], y[1]),
+    ];
+    let segs = c
+        .iter()
+        .zip(c.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(*a, *b))
+        .collect();
+    Region::new(segs, Vec::new(), res).map_err(|e| SweepSolidError::Make(e.into()))
+}
+
+/// The greatest angle from the `+y` pole over `seg` (a segment in the quarter `x, y >= 0`):
+/// exact for lines and arcs about the origin (the angle runs monotone along them), a bound
+/// for other arcs (the angle the whole circle subtends).
+fn from_pole(seg: &Segment, zone: f64) -> Result<f64, SweepSolidError> {
+    let at = |p: Point2| fmath::atan2(p.x, p.y);
+    let mut hi = at(seg.start()).max(at(seg.end()));
+    if let Some((c, rho, _, _)) = arc_form(seg)? {
+        let off = fmath::hypot(c.x, c.y);
+        if off > zone {
+            hi = if rho >= off {
+                PI
+            } else {
+                hi.max(at(c) + fmath::asin(rho / off))
+            };
+        }
+    }
+    Ok(hi)
+}
+
+/// The greatest angle from the `+y` pole over `regions`' boundaries; 0 for none.
+fn regions_from_pole(regions: &[Region], zone: f64) -> Result<f64, SweepSolidError> {
+    let mut hi: f64 = 0.0;
+    for r in regions {
+        for lp in core::iter::once(r.outer()).chain(r.holes()) {
+            for seg in lp.segments() {
+                hi = hi.max(from_pole(seg, zone)?);
+            }
+        }
+    }
+    Ok(hi)
+}
+
+/// The turn of a body of revolution about a line `B` that meets the axis `A` at a point `O`,
+/// at an angle to it (`BB2`, research 88 "BB2 as built").
+///
+/// Every circle about `A` lies on a sphere about `O`, which meets `T` in zones about `B`.
+/// `T'+` fills the part of `T` on `B`'s `+b` side of `O` towards the pole `+b` (on each
+/// sphere the cap out to that part's farthest point), `T'-` the part on the `-b` side
+/// towards `-b`. A cap meets each circle about `A` in one arc, about the circle's point
+/// nearest the pole: for `T'+` its point in the half-plane `phi = 0` of `P0` (through `A`
+/// and `B`, on `+b`'s side of `A`), for `T'-` its point at `phi = pi`. Each `T'±` is then
+/// swept as the module docs' `T'` is, its halves the revolves about `B` of its quarter
+/// section and its band the revolve about `A` of its section from its half-plane, and the
+/// two united. Only lines and arcs of the section are revolved: planes, cylinders, cones,
+/// spheres and tori.
+///
+/// **Exact.** The fill `T'± \ T` lies within `delta` of its pole; on a circle about `A` the
+/// cap of radius `delta` spans at most `2 asin(sin delta / sin gamma)` (`gamma` the angle
+/// between `A` and `B`) and the arc's ends are in `T`, so a turn at least that wide reaches
+/// every fill point from `T` ([`SweepSolidUnsupported::Gap`] otherwise). A cap holding a
+/// whole circle about `A` (its radius past `gamma`) is refused ([`SweepSolidUnsupported::Wrap`]),
+/// as is a turn whose end halves reach round to the start's.
+fn meeting(
+    body: &Brep,
+    origin: Point3,
+    k: Vec3,
+    b: Axis,
+    angle: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Swept>, SweepSolidError> {
+    let doc = *cx.doc;
+    let res = doc.resolution();
+    let zone = res.zone().mm();
+    let profile = || SweepSolidError::Unsupported(SweepSolidUnsupported::Profile);
+    let wrap = || SweepSolidError::Unsupported(SweepSolidUnsupported::Wrap);
+    // The nearest points of `A` and `B`: they must meet.
+    let (kb, w) = (k.dot(b.dir), origin - b.at);
+    let across = 1.0 - kb * kb;
+    let (kw, bw) = (k.dot(w), b.dir.dot(w));
+    let o = origin + k * ((kb * bw - kw) / across);
+    let on_b = b.at + b.dir * ((bw - kb * kw) / across);
+    if (o - on_b).length() > zone || angle >= TAU {
+        return Ok(None);
+    }
+    // At a slant, a body holding `O` holds whole circles about `A` in its caps (below). One
+    // whose vertices lie on both sides of `O` along `B` is refused before its section, the
+    // costly part, is taken: the route builds no such body yet.
+    if kb.abs() > PARALLEL {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for v in body.vertices() {
+            let t = (v.point() - o).dot(b.dir);
+            (lo, hi) = (lo.min(t), hi.max(t));
+        }
+        if lo < -zone && hi > zone {
+            return Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Wrap));
+        }
+    }
+    solid(body)?;
+    let sin_g = across.sqrt();
+    // The least angle between the lines `A` and `B`.
+    let least = fmath::acos(kb.abs());
+    let defect = |why| SweepSolidError::Defect { why };
+    let u = (b.dir - k * kb)
+        .normalized()
+        .ok_or_else(|| defect("the axes are parallel"))?
+        .as_vec();
+    let zn = u.cross(k);
+    let frame =
+        Frame::new(o, zn, b.dir.cross(zn)).ok_or_else(|| defect("the axis plane has no frame"))?;
+    let cut = cut_regions(body, &frame, cx)?;
+    let mut big: f64 = 0.0;
+    for r in &cut {
+        for seg in r.outer().segments() {
+            let [lo, hi] = x_span(seg)?;
+            let mut far = lo.abs().max(hi.abs());
+            for p in [seg.start(), seg.end()] {
+                far = far.max(p.y.abs());
+            }
+            if let Some((c, rho, _, _)) = arc_form(seg)? {
+                far = far.max(c.y.abs() + rho);
+            }
+            big = big.max(far);
+        }
+    }
+    let big = 2.0 * big + 1.0;
+    let eps = zone / big;
+    let quarter = rect([0.0, big], [0.0, big], res)?;
+    let end = Affine::rotation(origin, k, angle).map_err(|_| defect("the turn has no map"))?;
+    let mut swept: Vec<Brep> = Vec::new();
+    for s in [1.0, -1.0] {
+        // In the `-b` frame (`y` along `-b`, the same `x`) the section is mirrored in `y`.
+        let regions = if s > 0.0 {
+            cut.clone()
+        } else {
+            cut.iter()
+                .map(|r| region_by(r, |p| Point2::new(p.x, -p.y), true, res))
+                .collect::<Result<_, _>>()?
+        };
+        let part = planar(&regions, &[&quarter], RegionOp::Intersect, cx)?;
+        if part.is_empty() {
+            continue;
+        }
+        // The cap holds at least the part: a part reaching past `gamma` holds a whole circle.
+        if regions_from_pole(&part, zone)? > least + eps {
+            return Err(wrap());
+        }
+        // The quarter section of `T'`: the part turned a quarter turn towards the pole.
+        let filled = planar(
+            &crate::sweep_turn::turned(&part, FRAC_PI_2, res, cx)?,
+            &[&quarter],
+            RegionOp::Intersect,
+            cx,
+        )?;
+        let [q] = filled.as_slice() else {
+            return Err(profile());
+        };
+        let refs: Vec<&Region> = part.iter().collect();
+        let fill = planar(core::slice::from_ref(q), &refs, RegionOp::Subtract, cx)?;
+        // The halves meet the band only on its ends, and the end's half keeps off the start's,
+        // when no circle about `A` lies whole in the cap and the arcs' reach about `A`
+        // (`asin(sin cap / sin gamma)` each side) and the turn fall short of a whole turn. A
+        // whole circle would need the pieces united, and the band's revolve then has its
+        // apex on the halves' walls where they cross `A`, which the Boolean cannot resolve.
+        let cap = regions_from_pole(core::slice::from_ref(q), zone)?;
+        let half = fmath::asin((fmath::sin(cap.min(least)) / sin_g).min(1.0));
+        if cap > least + eps || angle + 2.0 * half + eps >= TAU {
+            return Err(wrap());
+        }
+        if !fill.is_empty() {
+            let delta = regions_from_pole(&fill, zone)?;
+            if delta >= least - eps
+                || 2.0 * fmath::asin((fmath::sin(delta) / sin_g).min(1.0)) > angle
+            {
+                return Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
+            }
+        }
+        let (pole, us) = (b.dir * s, u * s);
+        let zs = us.cross(k);
+        let frame_b = Frame::new(o, zs, pole.cross(zs))
+            .ok_or_else(|| defect("the axis plane has no frame"))?;
+        let frame_a = Frame::new(o, zs, us).ok_or_else(|| defect("the axis plane has no frame"))?;
+        // `T'`'s whole section across `B`, read in `frame_a` (`x` from `A` along `us`, `y`
+        // along `A`): the same plane and normal, turned within it.
+        let mirror = region_by(q, |p| Point2::new(-p.x, p.y), true, res)?;
+        let whole = planar(core::slice::from_ref(q), &[&mirror], RegionOp::Union, cx)?;
+        let xb = frame_b.x().as_vec();
+        let (cx_, cy_) = ((xb.dot(us), xb.dot(k)), (pole.dot(us), pole.dot(k)));
+        let turn =
+            move |p: Point2| Point2::new(p.x * cx_.0 + p.y * cy_.0, p.x * cx_.1 + p.y * cy_.1);
+        let whole = whole
+            .iter()
+            .map(|r| region_by(r, turn, false, res))
+            .collect::<Result<Vec<_>, _>>()?;
+        let side = rect([0.0, big], [-big, big], res)?;
+        let band = planar(&whole, &[&side], RegionOp::Intersect, cx)?;
+        let [band] = band.as_slice() else {
+            return Err(profile());
+        };
+        let back = Turn::Partial { from: -PI, to: 0.0 };
+        let front = Turn::Partial { from: 0.0, to: PI };
+        let along = Turn::Partial {
+            from: 0.0,
+            to: angle,
+        };
+        let back = revolve_sheet(q, &frame_b, back, &doc)?.body;
+        let front = moved(&revolve_sheet(q, &frame_b, front, &doc)?.body, &end, doc)?;
+        let band = revolve_sheet(band, &frame_a, along, &doc)?.body;
+        swept.push(stitched(&[back, band, front], cx)?.body);
+    }
+    let body = match swept.as_slice() {
+        [one] => one.clone(),
+        [a, b] => boolean_all(a, &[b], BooleanOp::Union, cx)?.body,
+        _ => return Err(defect("the body has no section through the axes' plane")),
+    };
+    Ok(Some(Swept {
+        body,
+        route: Route::Revolved,
+        pieces: 3 * swept.len(),
+    }))
 }
 
 /// [`sweep_solid`](crate::sweep_solid)'s slide by `v` (unit `dir`) for a body with a torus
