@@ -1,0 +1,202 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's boolean regressions moved in at 3f041184c1 (PM1-2b), as truth tests on bodies
+//! scx makes: a dome on a tall cylinder cut by two rods (#23012) and a right-handed V coil cut
+//! on a grooved rod beside its twin turned half a turn (#22622).
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_make::{Screw, Turn, Walls, cylinder, revolve, screw, sphere};
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_testkit::bodies::check::{Tolerance, violations};
+
+fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(z[0], z[1], z[2]),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap()
+}
+
+fn run(a: &Brep, b: &Brep, which: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let settings = Settings::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, which, &mut cx)
+        .unwrap_or_else(|e| panic!("{which:?}: {e:?}"))
+        .body
+}
+
+fn volume(body: &Brep) -> f64 {
+    scx_mass::volume(
+        body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .value
+}
+
+fn solids(body: &Brep) -> usize {
+    body.regions().filter(|r| r.is_solid()).count()
+}
+
+fn widest_edge(body: &Brep) -> f64 {
+    body.edges()
+        .map(|e| e.accuracy().map_or(0.0, |r| r.acc.length().mm()))
+        .fold(0.0, f64::max)
+}
+
+fn valid(what: &str, body: &Brep) {
+    let zone = Tolerance {
+        space: 1e-5,
+        uv: 1e-9,
+    };
+    let bad = violations(&body.edit(), zone);
+    assert!(bad.is_empty(), "{what}: {bad:?}");
+}
+
+fn rod(o: [f64; 3], r: f64, h: f64) -> Brep {
+    let f = frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    cylinder(&f, Length::from_mm(r), Length::from_mm(h), &Document::default())
+        .unwrap()
+        .body
+}
+
+/// #23012 (pin `end_row`, `pure_nurbs_flags`): a cylinder r600 h2400 on the z axis joined
+/// to a sphere r120 about its top's centre, then cut twice by rods r40 h2500 from z = -50
+/// standing inside the wall. Each volume is the closed form, every result one valid solid,
+/// and no edge's accuracy grows past the first join's.
+#[test]
+fn a_domed_cylinder_cut_by_two_rods_keeps_its_closed_form() {
+    let body = rod([0.0; 3], 600.0, 2400.0);
+    let ball = sphere(
+        &frame([0.0, 0.0, 2400.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(120.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let joined = run(&body, &ball, BooleanOp::Union);
+    let mut want = PI * 600.0 * 600.0 * 2400.0 + 2.0 / 3.0 * PI * 120.0f64.powi(3);
+    valid("joined", &joined);
+    assert_eq!(solids(&joined), 1);
+    let v = volume(&joined);
+    assert!((v - want).abs() <= 1e-6 * want, "joined: {v} vs {want}");
+    let widest = widest_edge(&joined);
+    let mut cut = joined;
+    for (i, y) in [0.0, 150.0].into_iter().enumerate() {
+        cut = run(&cut, &rod([350.0, y, -50.0], 40.0, 2500.0), BooleanOp::Subtract);
+        want -= PI * 40.0 * 40.0 * 2400.0;
+        valid(&format!("cut {i}"), &cut);
+        assert_eq!(solids(&cut), 1, "cut {i}");
+        let v = volume(&cut);
+        assert!((v - want).abs() <= 1e-6 * want, "cut {i}: {v} vs {want}");
+        assert!(widest_edge(&cut) <= widest.max(1e-6), "cut {i}: {} past {widest}", widest_edge(&cut));
+    }
+}
+
+/// The rod of #22622 in (radius, axial) coordinates: x 0 to 72, radius 4, chamfered ends,
+/// relief grooves of radius 3.25 at x 25 to 25.5 and 46.5 to 47.
+const ROD: [[f64; 2]; 14] = [
+    [0.0, 0.0],
+    [0.0, 72.0],
+    [3.375, 72.0],
+    [4.0, 71.375],
+    [4.0, 47.75],
+    [3.2500000000000027, 46.99999999999999],
+    [3.250000000000003, 46.49999999999999],
+    [4.0, 45.750000000000014],
+    [4.0, 26.25],
+    [3.2500000000000013, 25.500000000000004],
+    [3.2500000000000013, 25.0],
+    [4.0, 24.250000000000007],
+    [4.0, 0.6250000000000021],
+    [3.375, 0.0],
+];
+
+/// #22622 (pin `sector_classify_curve_on`): the rod revolved about x, its seam on the half
+/// plane the coil starts in, less a 60 degree V thread with a rounded root (radius 0.1 about
+/// radius 3.475), pitch 1.25, 21.25 turns from x = -1.25 along +x, its top on the rod's
+/// radius. The twin is the whole design turned half a turn about the line x = 36 along the
+/// seam's normal: the same cut from x = 73.25 along -x. Both are one valid solid with the same
+/// counts and the same volume, the volume within 1e-7 of the pin test's own integral of the
+/// rod less the thread inside it (Pappus over the rod's polygon, the profile's chord at each
+/// radius integrated over the screw motion: 3430.968886633128, a quadrature, not a kernel
+/// output), and both end discs whole: area pi 3.375^2.
+#[test]
+fn a_right_handed_coil_cut_on_a_rod_builds_like_its_twin() {
+    let doc = Document::default();
+    let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
+    let cut = |twin: bool| {
+        // x radial (the seam), y the axis: world +x, or -x from x = 72 for the twin.
+        let f = if twin {
+            frame([72.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0])
+        } else {
+            frame([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
+        };
+        let n = ROD.len();
+        let segs = (0..n).map(|i| Segment::line(p(ROD[i]), p(ROD[(i + 1) % n]))).collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let stock = revolve(&region, &f, Turn::Full, &doc).unwrap().body;
+        let (a, b) = ([3.425, -1.336_602_540_378_443_4], [3.425, -1.163_397_459_621_557]);
+        let (c, d) = ([4.0, -0.831_421_054_837_520_5], [4.0, -1.668_578_945_162_48]);
+        let centre = [3.474_999_999_999_999_6, -1.250_000_000_000_000_2];
+        let segs = vec![
+            Segment::arc(p(centre), p(a), p(b), Sense::Reversed),
+            Segment::line(p(b), p(c)),
+            Segment::line(p(c), p(d)),
+            Segment::line(p(d), p(a)),
+        ];
+        let section = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let motion = Screw {
+            pitch: 1.25,
+            turns: 21.25,
+            law: vec![],
+            walls: Walls::Joined,
+        };
+        let coil = screw(&section, &f, &motion, &doc).unwrap().body;
+        let r = run(&stock, &coil, BooleanOp::Subtract);
+        valid(&format!("twin {twin}"), &r);
+        assert_eq!(solids(&r), 1, "twin {twin}");
+        let v = volume(&r);
+        let exact = 3_430.968_886_633_128;
+        assert!((v - exact).abs() <= 1e-7 * exact, "twin {twin}: {v} vs {exact}");
+        let disc = PI * 3.375 * 3.375;
+        let discs: Vec<f64> = r
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .map(|f| {
+                scx_mass::face_area(
+                    f,
+                    RelAccuracy::new(1e-10).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value
+            })
+            .collect();
+        assert_eq!(discs.len(), 2, "twin {twin}: {discs:?}");
+        assert!(discs.iter().all(|a| (a - disc).abs() <= 1e-9 * disc), "twin {twin}: {discs:?}");
+        (r.faces().len(), r.edges().len(), r.vertices().len())
+    };
+    let twin = cut(true);
+    assert_eq!(cut(false), twin);
+}

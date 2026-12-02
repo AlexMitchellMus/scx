@@ -28,7 +28,8 @@ pub fn step_fixtures() -> PathBuf {
     dir().join("step-fixtures")
 }
 
-/// The pin's `solidcore-ops` data files the recorder's `t_slice7` call reads.
+/// The pin's `solidcore-ops` data files the recorder's `t_slice7` call and `t_booleans`'
+/// wedge-over-groove test read.
 pub fn ops_data() -> PathBuf {
     dir().join("ops-data")
 }

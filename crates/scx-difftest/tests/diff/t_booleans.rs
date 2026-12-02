@@ -1107,3 +1107,71 @@ fn rank_of(text: &str) -> u8 {
         _ => 0,
     }
 }
+
+/// The traced operands of pin #22878 (`issue_17118`): a grooved target with rounds and ten
+/// wedges cut over it, as the pin recorded them.
+fn wedge_operands() -> (Brep, Vec<Brep>) {
+    let doc = Document::default();
+    let gz = std::fs::File::open(
+        super::pin_cases::ops_data().join("issue_17118_wedge_cut_over_groove_rounds.bodies.json.gz"),
+    )
+    .unwrap();
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_string(&mut text)
+        .unwrap();
+    let all: serde_json::Map<String, Json> = serde_json::from_str(&text).unwrap();
+    let target = open(&all["target"], &doc).unwrap();
+    let wedges = (0..10)
+        .map(|i| open(&all[&format!("wedge{i}")], &doc).unwrap_or_else(|e| panic!("wedge{i}: {e}")))
+        .collect();
+    (target, wedges)
+}
+
+fn boolean_of(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, String> {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_boolean::boolean(a, b, op, &mut cx)
+        .map(|r| r.body)
+        .map_err(|e| format!("{op:?}: {e:?}"))
+}
+
+/// Pin #22878 (`kept_patch_region`): each wedge less the grooved target is valid, and its
+/// volume is the wedge's less the part the target shares with it, `V(w) - V(t & w)`, within
+/// 1e-9 relative; the two intersections `w & t` and `t & w` are one volume. A wedge whose
+/// cut scx refuses is reported, not failed, so the test reads which still wait.
+#[test]
+fn a_wedge_less_a_grooved_target_keeps_its_volume() {
+    let (target, wedges) = wedge_operands();
+    let zone = scx_testkit::bodies::check::Tolerance {
+        space: 1e-5,
+        uv: 1e-9,
+    };
+    let mut fails = Vec::new();
+    for (i, w) in wedges.iter().enumerate() {
+        let run = || -> Result<(), String> {
+            let cut = boolean_of(w, &target, BooleanOp::Subtract)?;
+            let shared = boolean_of(&target, w, BooleanOp::Intersect)?;
+            let other = boolean_of(w, &target, BooleanOp::Intersect)?;
+            let bad = scx_testkit::bodies::check::violations(&cut.edit(), zone);
+            if !bad.is_empty() {
+                return Err(format!("cut invalid: {bad:?}"));
+            }
+            let (vw, vc) = (scx_volume(w)?, scx_volume(&cut)?);
+            let (vs, vo) = (scx_volume(&shared)?, scx_volume(&other)?);
+            if (vc - (vw - vs)).abs() > 1e-9 * vw {
+                return Err(format!("cut {vc} against {vw} - {vs}"));
+            }
+            if (vs - vo).abs() > 1e-9 * vw {
+                return Err(format!("t & w {vs} against w & t {vo}"));
+            }
+            Ok(())
+        };
+        if let Err(e) = run() {
+            fails.push(format!("wedge{i}: {e}"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
