@@ -51,6 +51,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Document, Draft, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, FaceMerge,
@@ -63,7 +64,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
-use scx_surface::{Cover, NotNear, Plane, Surface, SurfaceError, plane_bound};
+use scx_surface::{NotNear, Plane, Surface, plane_bound};
 
 use crate::error::{StitchDefect, StitchError, StitchRefusal};
 use crate::report::NoItems;
@@ -503,7 +504,7 @@ fn cover_pair(
 }
 
 /// Whether face `f`'s uv box lies on `onto` within `approx` by the drop grid
-/// ([`Surface::covers`]): the largest distance found.
+/// ([`scx_bodyq::face_covers`]): the largest distance found.
 fn cover_against(
     body: &Brep,
     f: FaceId,
@@ -512,27 +513,20 @@ fn cover_against(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Result<f64, NotOneSurface>, StitchError> {
-    let Some(face) = body.face(f) else {
-        return Ok(Err(NotOneSurface::NoBox));
-    };
-    let Some(region) = face.uv_box() else {
-        return Ok(Err(NotOneSurface::NoBox));
-    };
-    let own = face.surface();
-    match onto.covers(own, &region, approx, budget, stop) {
-        Ok(Cover::Within { max, .. }) => Ok(Ok(max)),
-        // The middle missing is a crease, not a near miss.
-        Ok(Cover::Apart { at, .. } | Cover::Outside { at }) if at == region.evaluate(0.5, 0.5) => {
-            Ok(Err(NotOneSurface::Kind))
-        }
-        Ok(Cover::Apart { distance, .. }) => {
-            Ok(Err(NotOneSurface::Apart(Length::from_mm(distance))))
-        }
-        Ok(Cover::Outside { .. }) => Ok(Err(NotOneSurface::Outside)),
-        Ok(Cover::Opposite) => Ok(Err(NotOneSurface::Opposite)),
-        Err(SurfaceError::Exhausted(e)) => Err(e.into()),
-        Err(SurfaceError::Stopped) => Err(StitchError::Cancelled),
-        Ok(_) | Err(_) => Ok(Err(NotOneSurface::Undecided)),
+    use scx_bodyq::NotOneSurface as Not;
+    match scx_bodyq::face_covers(body, f, onto, approx, budget, stop) {
+        Ok(Ok(d)) => Ok(Ok(d)),
+        Ok(Err(why)) => Ok(Err(match why {
+            Not::Kind | Not::Crease => NotOneSurface::Kind,
+            Not::Opposite => NotOneSurface::Opposite,
+            Not::Apart(l) => NotOneSurface::Apart(l),
+            Not::NoBox => NotOneSurface::NoBox,
+            Not::Outside => NotOneSurface::Outside,
+            _ => NotOneSurface::Undecided,
+        })),
+        Err(BodyqError::Exhausted { limit }) => Err(StitchError::Exhausted { limit }),
+        Err(BodyqError::Cancelled) => Err(StitchError::Cancelled),
+        Err(_) => Ok(Err(NotOneSurface::Undecided)),
     }
 }
 

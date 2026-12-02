@@ -6,9 +6,18 @@
 //! [`scx_surface::plane_bound`]: two faces lie on one surface when their surfaces are `==`
 //! (the same kind, the same bits, on one frame: a cylinder split into two faces), or when
 //! both are planes whose normals agree within [`CREASE`](scx_surface::CREASE) and each face's
-//! box lies within `Resolution::approx` of the other's plane. Quadrics on different frames,
-//! and every other pair, are [`NotOneSurface::Kind`]; planes facing each other are
-//! [`NotOneSurface::Opposite`].
+//! box lies within `Resolution::approx` of the other's plane; planes facing each other are
+//! [`NotOneSurface::Opposite`]. Every other pair (a cylinder on another frame, NURBS and
+//! procedural surfaces) is proved by the pin's drop grid ([`face_covers`], over
+//! [`Surface::covers`], row `PT64c`), each face's uv box against the other's surface: the
+//! middle, the corners and a 6 x 6 grid within `Resolution::approx`, inside the surface's
+//! domain, the normals agreeing in sense. That proof is [`Basis::Sampled`], owed
+//! [`Owed::SurfaceCover`]: the samples are proved, the surface between them is not. A pair
+//! whose middle already misses (a cylinder and the plane of its cap) is
+//! [`NotOneSurface::Kind`].
+//!
+//! [`Basis::Sampled`]: scx_num::cert::Basis::Sampled
+//! [`Owed::SurfaceCover`]: scx_num::cert::Owed::SurfaceCover
 //!
 //! **Across an edge** (the pin's rule, a growth across edges, not a scan of all pairs): from a
 //! face, an edge leads to the face on its other side when it is a curve edge of exactly two
@@ -34,7 +43,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
-use scx_surface::{NotNear, Surface, plane_bound};
+use scx_surface::{Cover, NotNear, Plane, Surface, SurfaceError, plane_bound};
 
 use crate::error::{BodyqError, BodyqRefusal};
 
@@ -44,8 +53,8 @@ const UNIT: u64 = 1;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum NotOneSurface {
-    /// The surfaces are not `==` and not both planes: only planes are compared within the
-    /// resolution (a cylinder on two frames is not proved one cylinder here).
+    /// Surfaces of different kinds, or whose drop grid misses at the middle already
+    /// ([`face_covers`]): faces that meet at a crease, not a near miss.
     Kind,
     /// Two planes whose normals differ by more than [`scx_surface::CREASE`]: faces that
     /// meet at an angle.
@@ -57,6 +66,11 @@ pub enum NotOneSurface {
     Apart(Length),
     /// A face reaches infinity or cannot be boxed, so its extent is not known.
     NoBox,
+    /// A drop from the face lands outside the other surface's domain: that surface would
+    /// have to grow to cover it (Open, the pin's domain growth and fold rule).
+    Outside,
+    /// The nearest-point search of a drop failed inside.
+    Undecided,
 }
 
 /// Why an edge did not lead from one face to the next.
@@ -108,12 +122,18 @@ pub struct OneSurface {
     /// found. An edge on a reached face's seam or collapsed at a pole is not an edge between
     /// two faces and is not listed.
     pub stopped: Vec<Stopped>,
+    /// The faces reached by a drop-grid proof ([`face_covers`]), in the order reached:
+    /// [`Basis::Sampled`](scx_num::cert::Basis::Sampled), owed
+    /// [`Owed::SurfaceCover`](scx_num::cert::Owed::SurfaceCover) (the samples are proved, the surface
+    /// between them is not). The other faces are reached on a certified proof.
+    pub sampled: Vec<FaceId>,
 }
 
 /// `seeds` and every face of `body` joined to them across an edge not in `keep`, as the
 /// [module](self) says.
 ///
-/// Work is charged to `budget` (one unit for each edge read and one for each proof) and
+/// Work is charged to `budget` (one unit for each edge read and one for each proof, and a
+/// drop grid's searches as [`Surface::covers`] charges them) and
 /// `stop` is checked before each edge; the same body and seeds charge the same work.
 ///
 /// # Errors
@@ -187,7 +207,7 @@ pub fn faces_on_one_surface(
                 Some(NotCrossed::Sense)
             } else {
                 budget.charge(UNIT)?;
-                one_surface(body, f, to, approx, &mut boxes)
+                one_surface(body, f, to, approx, &mut boxes, budget, stop)?
                     .err()
                     .map(NotCrossed::Surface)
             };
@@ -198,7 +218,7 @@ pub fn faces_on_one_surface(
                         Some(e)
                     } else {
                         budget.charge(UNIT)?;
-                        let e = on_seed(body, seed, to, approx, &mut boxes).err();
+                        let e = on_seed(body, seed, to, approx, &mut boxes, budget, stop)?.err();
                         if let Some(e) = e {
                             drifted.insert((seed, to), e);
                         }
@@ -220,6 +240,9 @@ pub fn faces_on_one_surface(
                         out.faces.push(to);
                         let seed = root.get(&f).copied().unwrap_or(f);
                         root.insert(to, seed);
+                        if by_cover(body, f, to) || by_cover(body, seed, to) {
+                            out.sampled.push(to);
+                        }
                     }
                 }
             }
@@ -228,24 +251,43 @@ pub fn faces_on_one_surface(
     Ok(out)
 }
 
-/// Whether faces `a` and `b` lie on one surface within `approx`.
+/// Whether faces `a` and `b` lie on one surface within `approx`: planes by their bound,
+/// other pairs by the drop grid each way.
 fn one_surface(
     body: &Brep,
     a: FaceId,
     b: FaceId,
     approx: f64,
     boxes: &mut BTreeMap<FaceId, Option<Extent3d>>,
-) -> Result<(), NotOneSurface> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<(), NotOneSurface>, BodyqError> {
     let (Some(fa), Some(fb)) = (body.face(a), body.face(b)) else {
-        return Err(NotOneSurface::NoBox);
+        return Ok(Err(NotOneSurface::NoBox));
     };
     let (sa, sb) = (fa.surface(), fb.surface());
     if sa == sb {
-        return Ok(());
+        return Ok(Ok(()));
     }
     let (Surface::Plane(pa), Surface::Plane(pb)) = (sa, sb) else {
-        return Err(NotOneSurface::Kind);
+        if let Err(e) = face_covers(body, a, sb, approx, budget, stop)? {
+            return Ok(Err(e));
+        }
+        return Ok(face_covers(body, b, sa, approx, budget, stop)?.map(|_| ()));
     };
+    Ok(planes_near(body, a, b, pa, pb, approx, boxes))
+}
+
+/// The plane proof of [`one_surface`]: each face's box against the other's plane.
+fn planes_near(
+    body: &Brep,
+    a: FaceId,
+    b: FaceId,
+    pa: &Plane,
+    pb: &Plane,
+    approx: f64,
+    boxes: &mut BTreeMap<FaceId, Option<Extent3d>>,
+) -> Result<(), NotOneSurface> {
     let ba = face_box(body, a, boxes).ok_or(NotOneSurface::NoBox)?;
     let bb = face_box(body, b, boxes).ok_or(NotOneSurface::NoBox)?;
     let near = |e: NotNear| match e {
@@ -263,34 +305,92 @@ fn one_surface(
 }
 
 /// Whether face `to` lies on the surface of `seed` within `approx`: one proof, `to`'s box
-/// against the seed's plane (the seed's own box is not needed, a surface is unbounded).
+/// against the seed's plane, or `to`'s drop grid against the seed's surface (the seed's own
+/// extent is not needed, a surface is unbounded).
 fn on_seed(
     body: &Brep,
     seed: FaceId,
     to: FaceId,
     approx: f64,
     boxes: &mut BTreeMap<FaceId, Option<Extent3d>>,
-) -> Result<(), NotOneSurface> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<(), NotOneSurface>, BodyqError> {
     let (Some(fs), Some(ft)) = (body.face(seed), body.face(to)) else {
-        return Err(NotOneSurface::NoBox);
+        return Ok(Err(NotOneSurface::NoBox));
     };
     let (ss, st) = (fs.surface(), ft.surface());
     if ss == st {
-        return Ok(());
+        return Ok(Ok(()));
     }
     let (Surface::Plane(ps), Surface::Plane(pt)) = (ss, st) else {
-        return Err(NotOneSurface::Kind);
+        return Ok(face_covers(body, to, ss, approx, budget, stop)?.map(|_| ()));
     };
-    let bt = face_box(body, to, boxes).ok_or(NotOneSurface::NoBox)?;
-    let dev = plane_bound(pt, ps, &bt).map_err(|e| match e {
-        NotNear::Opposite => NotOneSurface::Opposite,
-        _ => NotOneSurface::Crease,
-    })?;
-    if dev <= approx {
-        Ok(())
-    } else {
-        Err(NotOneSurface::Apart(Length::from_mm(dev)))
+    let Some(bt) = face_box(body, to, boxes) else {
+        return Ok(Err(NotOneSurface::NoBox));
+    };
+    Ok(match plane_bound(pt, ps, &bt) {
+        Ok(dev) if dev <= approx => Ok(()),
+        Ok(dev) => Err(NotOneSurface::Apart(Length::from_mm(dev))),
+        Err(NotNear::Opposite) => Err(NotOneSurface::Opposite),
+        Err(_) => Err(NotOneSurface::Crease),
+    })
+}
+
+/// Whether faces `a` and `b` are proved one surface by the drop grid: their surfaces are not
+/// `==` and not both planes.
+fn by_cover(body: &Brep, a: FaceId, b: FaceId) -> bool {
+    match (body.face(a), body.face(b)) {
+        (Some(fa), Some(fb)) => {
+            let (sa, sb) = (fa.surface(), fb.surface());
+            sa != sb && !matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_)))
+        }
+        _ => false,
     }
+}
+
+/// Whether face `f`'s uv box lies on `onto` within `approx` by the pin's drop grid
+/// ([`Surface::covers`], `cover_coincident_surface_inner`): the largest distance found.
+/// A drop at the middle that already misses is [`NotOneSurface::Kind`] (a crease, not a
+/// near miss). [`Basis::Sampled`](scx_num::cert::Basis::Sampled), owed
+/// [`Owed::SurfaceCover`](scx_num::cert::Owed::SurfaceCover): the samples are proved, the
+/// surface between them is not.
+///
+/// # Errors
+///
+/// [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`].
+pub fn face_covers(
+    body: &Brep,
+    f: FaceId,
+    onto: &Surface,
+    approx: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<f64, NotOneSurface>, BodyqError> {
+    let Some(face) = body.face(f) else {
+        return Ok(Err(NotOneSurface::NoBox));
+    };
+    let Some(region) = face.uv_box() else {
+        return Ok(Err(NotOneSurface::NoBox));
+    };
+    Ok(
+        match onto.covers(face.surface(), &region, approx, budget, stop) {
+            Ok(Cover::Within { max, .. }) => Ok(max),
+            Ok(Cover::Apart { at, .. } | Cover::Outside { at })
+                if at == region.evaluate(0.5, 0.5) =>
+            {
+                Err(NotOneSurface::Kind)
+            }
+            Ok(Cover::Apart { distance, .. }) => {
+                Err(NotOneSurface::Apart(Length::from_mm(distance)))
+            }
+            Ok(Cover::Outside { .. }) => Err(NotOneSurface::Outside),
+            Ok(Cover::Opposite) => Err(NotOneSurface::Opposite),
+            Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
+            Err(SurfaceError::Stopped) => return Err(BodyqError::Cancelled),
+            Ok(_) | Err(_) => Err(NotOneSurface::Undecided),
+        },
+    )
 }
 
 fn face_box(
