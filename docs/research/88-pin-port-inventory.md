@@ -6411,7 +6411,7 @@ Task: the PT700 row, bodies from spline surfaces and spline edges. Branch `pt700
 
 **Built: `scx_make::spline_body`.** A constructor that takes the topology the caller states: points, edges on any curve kind over a given interval, and faces on any surface kind with loops of (edge, sense) uses, made as a solid (one region per connected piece) or a sheet. Nothing is inferred or healed. Pcurves come from `Draft::fitted_loops`: the closed form where there is one, otherwise the certified step-5 fit, with the gap recorded on the use where it is past the zone. No pcurve is sampled, so no Owed tag is taken. `Draft::finish` checks the result, including the certified orientation of each closed shell. Refusals are typed: `MakeError::SplineBody(SplineBodyFault)` names a bad index, an empty loop, no faces, a face with no uv loop (the writer's cause), or a body `finish` refuses (its cause). The one shared-file change is that variant in `scx-make/src/error.rs`.
 
-**Seams on a B-spline surface.** A closed B-spline surface has no period in scx, so the pcurve writer cannot move a seam's second use across, and the fitter caches one pcurve per edge. Both uses would get the same pcurve, and the loop would come out open by the domain width. `spline_body` fits the seam once (as a two-use loop of its own) and passes both uses as `Given`s. Each use goes on the side of the domain its direction of travel picks, by the counter-clockwise rule: up the `u` end and down the `u` start, or along the `v` start and back along the `v` end. The second use is moved by a whole domain width, an exact move of its control points. This works for straight and curved seams. Other surface kinds are unchanged.
+**Seams on a B-spline surface.** A closed B-spline surface has no period in scx, so the pcurve writer cannot move a seam's second use across, and the fitter caches one pcurve per edge. Both uses would get the same pcurve, and the loop would come out open by the domain width. `spline_body` fits the seam once (as a two-use loop of its own) and passes both uses as `Given`s. Each use goes on the side of the domain its direction of travel picks, by the counter-clockwise rule: up the `u` end and down the `u` start, or along the `v` start and back along the `v` end. The second use is moved by a whole domain width, an exact move of its control points. This works for straight and curved seams. Other surface kinds are unchanged. *Superseded by PT700c (below): the surface now carries a proved period, and `seam_givens` is removed.*
 
 **Tests (truth, `scx-make/tests/spline_body.rs`).**
 - A box of bilinear spline patches bounded by spline lines (volume 200, area 220).
@@ -6732,3 +6732,35 @@ Branch `sd2` (on main 4b428a14). Scope: interval enclosure of a long NURBS curve
 Every case of every corpus, as its own process with mass properties on (case-cost, one case per pinned core): fillets 4173.3 G → 4063.9 G (0.974), booleans 7340.0 G → 6134.2 G (0.836), blend_replay 191.3 G → 189.8 G (0.993). No case's verdict changed. The worst rise is 1.02x (booleans report-fillet-g2-corner-of-bar-running-into-cylinder-outside 15.97 → 16.29 G and 4879-cut-through-thickened-spline-revolve 41.01 → 41.75 G; neither runs SD2 code hot, so this is codegen). Every scx-nurbs and scx-curve test binary, one thread, without the new tests: 147.224 G → 147.275 G (+0.03%, noise); each small test is within 1%.
 
 Open: 17167's remaining curve work is `hull::piece` blossoms and was not re-profiled. Why `Net::transposed` is called so often in the crease fillet (about 13% of that case) was not looked at.
+
+## PT700c as built (12-02)
+
+Task: the PT700c sub-row, a closed B-spline wall whose seam or rims cross the parameter cut. Pin: PR #19561. Branch `pt700c`.
+
+**A proved period on `NurbsSurface`.** A B-spline surface now carries an opt-in period per axis, `period: [Option<f64>; 2]`. `with_period(axis)` sets one or refuses with the typed `NotClosed { axis }`. `with_periods()` sets each axis that proves closed. The proof is the pin's `is_closed` with no tolerance: the knots are clamped, the knot span b − a is an exact `two_sum`, and the two end rows of the net agree within `1000·EFF_ZERO·(1 + |p|max)`. No tolerance is raised. Evaluation homes a parameter by whole periods: scalar evaluation in the basis lookups, interval evaluation by splitting at the cut (`ParamDomain::wrapped` in scx-num). `param_domain(axis)` reports Periodic or Bounded, and `Surface::domain()` returns it, so every caller that already handles analytic periodic surfaces (enclosure, gap bounds, the fitter, STEP `uv_line`) handles a closed B-spline surface the same way. Surfaces without a proved period behave exactly as before.
+
+**Fitting across the cut.** This ports the pin's `unwrap` in `brute_force` (`topology::edgeuse::p3`), which lifts projected samples onto one copy before the kernel interpolates them. In scx, `fit_pcurve`'s inverse source homes its warm start into the domain and takes the seam-nearest copy (`nearest`) of each foot when the surface has a period. The certified gap bound (`gap/nurbs.rs`) splits a parameter box that crosses the cut into homed parts, each shifted back by its whole-period offset, and does not claim C1 across the cut. The enclosure helpers do the same through one `over_periods` helper, which replaces the old procedural-only `wrap`/`shift`.
+
+**Callers.** `spline_body` wraps each B-spline face surface in `with_periods()`. The PT700 `seam_givens` path, which fitted the seam once and moved the second use by a domain width, is removed: the writer now places both seam uses itself, as on any periodic surface (one implementation per behaviour). The STEP reader gives B-spline surfaces `with_periods()` as well, and `uv_line` takes a period's sides at its base copy's ends.
+
+**Not ported: the pin's loop placement** (`eval::pcurve`, `boundary_of`), which centres a loop wider than the range at its hull midpoint. scx already places later loops nearest the first loop's centre (`placed` / `nearest_first`), and both replay cases match truth without it.
+
+**No Owed tag.** Nothing is sampled: the period is proved exactly and the fit stays certified.
+
+**Tests.**
+- `scx-make/tests/spline_body.rs`, `a_closed_spline_wall_with_a_curved_seam_is_its_volume_and_area` (truth): a rational quadratic spline cylinder, r = 5 and h = 4, with a bowed seam (bend 0.02) and the ring started at 0 and at 0.3. Each case is a solid with 3 faces, volume 100π and area 90π.
+- `scx-nurbs-surface/tests/closure.rs`:
+  - the cylinder takes a period round its axis only;
+  - past an end, evaluation is the other copy;
+  - an interval enclosure across the cut holds both sides.
+- `scx-num` domain: `wrapped` takes a range into the period.
+
+**step_replay (155 lines; the curved-seam case is now two lines, start 0 and start 0.3).** Main: match-truth 68, match-pin 1, unsupported 85, on 154 lines. Branch: match-truth 70, match-pin 1, unsupported 84. Both `a_closed_spline_wall_with_a_curved_seam_keeps_all_faces#start0` and `#start0_3` go from unsupported (`Jumps`) to match-truth (3 faces, 1 shell). No other line moved.
+
+**Costs** (instructions:u, one pinned core, local, merge base against branch).
+- step_replay: 575.0G to 582.6G. The 7.5G added is the two curved-seam lines, refused early on main and built now. Their make, check, volume and area test costs 7.9G for both starts.
+- The PT700 rational spline cylinder (straight seam) went from 508M to 783M (+54%). Its seam and rim pcurves sit on the cut, and interval rounding widens their boxes a few ulps past it. The gap bound must then cover both sides of the cut, with no C1 claim across it, so it takes two pieces and bisects more often (1143 to 1899 bound calls). The surface is now evaluated periodically, so this is the price of a correct bound. Two cheaper variants were tried. Taking a crossing box only piece by piece cut the straight seam to 697M but raised the curved seam by 30%, so it was dropped.
+- Surfaces without a period:
+  - The new paths are skipped (`period()` checked first in `eval_over`, `enclose` and `gap`).
+  - On a P-core, the test binaries that use B-spline surfaces show at most +0.8% (patch_tangent, +0.37M of 46M), with a fixed overhead of a few hundred thousand instructions. The others are under 0.5% (patch +0.37%, loft_ends +0.45%, src_b_truth +0.15%, any_curve +0.08%), and the scx-surface and scx-make library tests are within 0.2%.
+- No pin build exists on the build hosts, so the 1.5× check against the pin is still open.

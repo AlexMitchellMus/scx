@@ -9,8 +9,9 @@
 use core::fmt;
 use std::sync::{Arc, OnceLock};
 
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 
 use crate::patch_tree::PatchTree;
 use crate::{Net, NetCause, NurbsSurfaceError, Result, WeightCause};
@@ -105,6 +106,10 @@ pub struct NurbsSurface<const D: usize> {
     /// The control points `P[i][j]`, row `i` along v.
     points: Net<[f64; D]>,
     rational: Option<Rational<D>>,
+    /// The period of each direction (u, v) the surface repeats in: the domain's length,
+    /// where [`NurbsSurface::with_period`] proved the surface closed across its ends. Every
+    /// evaluation takes a parameter outside the domain into it by whole periods.
+    period: [Option<f64>; 2],
     /// The patch tree, built on first use ([`NurbsSurface::patch_tree`]); a clone shares it.
     patch_tree: OnceLock<Arc<PatchTree<D>>>,
 }
@@ -115,6 +120,7 @@ impl<const D: usize> PartialEq for NurbsSurface<D> {
             && self.v == other.v
             && self.points == other.points
             && self.rational == other.rational
+            && self.period == other.period
     }
 }
 
@@ -130,6 +136,7 @@ impl<const D: usize> fmt::Debug for NurbsSurface<D> {
             .field("v", &self.v)
             .field("points", &self.points)
             .field("rational", &self.rational)
+            .field("period", &self.period)
             .finish()
     }
 }
@@ -170,6 +177,7 @@ impl<const D: usize> NurbsSurface<D> {
             v,
             points,
             rational,
+            period: [None; 2],
             patch_tree: OnceLock::new(),
         })
     }
@@ -195,6 +203,7 @@ impl<const D: usize> NurbsSurface<D> {
             v,
             points,
             rational: Some(Rational { weights, weighted }),
+            period: [None; 2],
             patch_tree: OnceLock::new(),
         })
     }
@@ -213,6 +222,7 @@ impl<const D: usize> NurbsSurface<D> {
             v,
             points,
             rational: rational.map(|(weights, weighted)| Rational { weights, weighted }),
+            period: [None; 2],
             patch_tree: OnceLock::new(),
         }
     }
@@ -247,6 +257,66 @@ impl<const D: usize> NurbsSurface<D> {
     #[must_use]
     pub fn domain(&self) -> Extent2d {
         Extent2d::from_intervals(self.u.domain(), self.v.domain())
+    }
+
+    /// The period of `axis`: the domain's length where the surface repeats along it
+    /// ([`NurbsSurface::with_period`]), `None` where it does not.
+    #[must_use]
+    pub const fn period(&self, axis: ParamAxis) -> Option<f64> {
+        match axis {
+            ParamAxis::U => self.period[0],
+            ParamAxis::V => self.period[1],
+        }
+    }
+
+    /// Records the period of `axis` ([`NurbsSurface::with_period`], which proves it).
+    pub(crate) fn set_period(&mut self, axis: ParamAxis, period: f64) {
+        let k = match axis {
+            ParamAxis::U => 0,
+            ParamAxis::V => 1,
+        };
+        if let Some(slot) = self.period.get_mut(k) {
+            *slot = Some(period);
+        }
+    }
+
+    /// The parameter domain of `axis`: [`ParamDomain::Periodic`] from the domain's start
+    /// where the surface repeats along it, else [`ParamDomain::Bounded`] by its knots.
+    #[must_use]
+    pub fn param_domain(&self, axis: ParamAxis) -> ParamDomain {
+        let d = self.knot_vector(axis).domain();
+        self.period(axis)
+            .and_then(|p| ParamDomain::periodic(p, d.min()))
+            .unwrap_or(ParamDomain::Bounded(d))
+    }
+
+    /// `t` on `side` taken into the domain of `axis` by whole periods where the surface
+    /// repeats along it: a parameter inside the domain is kept, and one on an end
+    /// approached from outside is read at the other end from inside, so the piece the side
+    /// picks is the one the period continues with. Elsewhere `(t, side)` as given.
+    #[inline]
+    pub(crate) fn home(&self, axis: ParamAxis, t: f64, side: Approach) -> (f64, Approach) {
+        let Some(p) = self.period(axis) else {
+            return (t, side);
+        };
+        let (a, b) = self.knot_vector(axis).ends();
+        if a < t && t < b {
+            return (t, side);
+        }
+        match side {
+            Approach::Below if t == a => return (b, side),
+            Approach::Above if t == b => return (a, side),
+            _ if t == a || t == b || !t.is_finite() => return (t, side),
+            _ => {}
+        }
+        let x = a + (t - a).rem_euclid(p);
+        // A remainder that rounds to the period lands on the end the side reads from.
+        let x = match side {
+            Approach::Above if x >= b => a,
+            Approach::Below if x <= a => b,
+            _ => x.clamp(a, b),
+        };
+        (x, side)
     }
 
     /// The control points `P[i][j]`.
