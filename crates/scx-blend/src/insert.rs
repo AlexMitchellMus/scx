@@ -1078,6 +1078,52 @@ fn past_end_face(plan: &Plan, e: &InsertError) -> bool {
     }
 }
 
+/// Whether `e` is the crease's refusal of a round off its face whose links are not lines
+/// between planes, on a plan of one convex chain (row `BL63c`).
+fn off_not_line(plan: &Plan, e: &InsertError) -> bool {
+    // the trim takes one convex chain only (the chains are the asks', not the trace's, so
+    // the plan past the face has the same ones): any other plan declines before it is made
+    let [one] = plan.chains() else {
+        return false;
+    };
+    one.bend() == Bend::Convex
+        && matches!(
+            e,
+            InsertError::Unrolled {
+                why: RollWhy::NotLine { .. },
+                ..
+            }
+        )
+        && plan
+            .overflows()
+            .iter()
+            .any(|o| matches!(o, Overflow::Off { .. }))
+}
+
+/// Row `BL63c`: the chain traced past its face ([`crate::plan::plan_past`]) and cut at the
+/// creases on sampled sections ([`crate::crease_trim`]); `None` where the plan or the trim
+/// does not take it.
+fn trimmed(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
+    let past = match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop) {
+        Ok(p) => p,
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+            return Err(InsertError::Plan(e));
+        }
+        Err(_) => return Ok(None),
+    };
+    let Some(made) = crate::crease_trim::crease_trim(body, &past, budget, cx)? else {
+        return Ok(None);
+    };
+    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+    Ok(Some(made))
+}
+
 /// Row `BL63b`: a plan with a rail whose crossing does not settle
 /// ([`Overflow::Unsettled`]: a double root, as across a tangent seam or cusp) is planned again
 /// with the leaves read across the seams' fences ([`crate::plan_across_seams`]), and that plan
@@ -1211,33 +1257,45 @@ fn blend_once(
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
     {
-        let (out, changes, made, fills) =
-            match once(body, &plan, asks, &routes, opts, &mut budget, cx) {
-                // row BL23: a rail leaving past its planar end face whose roll or crease is
-                // refused runs out at the end face instead (row BL35's end); a blend the roll
-                // builds keeps its route
-                Err(e) if past_end_face(&plan, &e) => {
-                    let plan = crate::plan::plan_run_out(
-                        body,
-                        asks,
-                        tolerance,
-                        choice.kept(),
-                        &mut budget,
-                        cx.stop,
-                    )
-                    .map_err(InsertError::Plan)?;
-                    choice.note(&plan);
-                    let routes = route(body, &plan, asks, opts);
-                    if routes
-                        .iter()
-                        .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
-                    {
-                        return Err(e);
-                    }
-                    once(body, &plan, asks, &routes, opts, &mut budget, cx)?
+        let tried = match once(body, &plan, asks, &routes, opts, &mut budget, cx) {
+            // row BL23: a rail leaving past its planar end face whose roll or crease is
+            // refused runs out at the end face instead (row BL35's end); a blend the roll
+            // builds keeps its route
+            Err(e) if past_end_face(&plan, &e) => {
+                let plan = crate::plan::plan_run_out(
+                    body,
+                    asks,
+                    tolerance,
+                    choice.kept(),
+                    &mut budget,
+                    cx.stop,
+                )
+                .map_err(InsertError::Plan)?;
+                choice.note(&plan);
+                let routes = route(body, &plan, asks, opts);
+                if routes
+                    .iter()
+                    .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
+                {
+                    Err(e)
+                } else {
+                    once(body, &plan, asks, &routes, opts, &mut budget, cx)
                 }
-                made => made?,
-            };
+            }
+            made => made,
+        };
+        let (out, changes, made, fills) = match tried {
+            // row BL63c: a round off its face from the start whose links are not lines
+            // between planes is traced past its face and cut at the creases on sampled
+            // sections; a plan the trim does not take keeps the refusal
+            Err(e) if off_not_line(&plan, &e) => {
+                match trimmed(body, asks, tolerance, &mut budget, cx)? {
+                    Some(made) => made,
+                    None => return Err(e),
+                }
+            }
+            made => made?,
+        };
         return Ok(Blended {
             done: {
                 let report = reported(&out, budget.used());
