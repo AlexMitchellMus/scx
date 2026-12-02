@@ -272,6 +272,14 @@ sweeps/1856-disk-and-36-twisted-lofted-blades-joined#108 built truth+pin pin=bui
 sweeps/2005-closed-sweep-twisted-cut-inside-a-torus#6 built truth+pin pin=built
 sweeps/2056-rib-grows-along-the-sketch-normal-to-the-part#6 built truth+pin pin=built
 sweeps/2295-revolve-cut-torus-by-an-overlapping-ring#6 built truth+pin pin=built
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-square#3 unsupported operand made by revolve pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-square#4 unsupported operand made by boolean pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10#3 unsupported operand made by revolve pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10#4 unsupported operand made by boolean pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-9#3 unsupported operand made by revolve pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-9#4 unsupported operand made by boolean pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-minus-1e-10#3 unsupported operand made by revolve pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-minus-1e-10#4 unsupported operand made by boolean pin=unsupported
 sweeps/2552-thread-groove-cut-by-a-square-coil-in-a-bore#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/271-loft-cut-with-targets-keeps-the-bystander#7 built pin pin=built
 sweeps/2820-pipe-cut-oblique-hole-through-a-block#6 built truth+pin pin=built

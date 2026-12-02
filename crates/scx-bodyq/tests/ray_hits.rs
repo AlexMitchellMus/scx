@@ -291,3 +291,80 @@ fn a_rays_direction_is_a_direction_at_any_finite_length() {
     assert!(pick_with(Vec3::new(0.0, 0.0, 0.0)).is_err());
     assert!(pick_with(Vec3::new(f64::NAN, 0.0, 0.0)).is_err());
 }
+
+/// Pin #23181, #22030 and #23392: shallow rays through a large cylinder's side, also across
+/// its seam. On the cylinder of radius r and height 4r about z, the ray through
+/// p = r(cos t, sin t, 0) + (0, 0, 2r) on its side along d = c r̂ + s t̂ + ẑ (r̂ and t̂ the
+/// radial and tangent directions at p, c = -1e-5 inward, s the skew), from p - r d. At
+/// p + k d its squared distance from the axis is r^2 + 2rck + (c^2 + s^2)k^2, so it crosses
+/// the side at k = 0 and again at k = -2rc / (c^2 + s^2), before the top at k = 2r. The
+/// first hit is the side at k = 0 (depth r |d|), the second the side at the other root; a
+/// crossing this shallow is only known to the band where the distance is within `T` of r,
+/// so each depth is held to that band (the roots of r +- T), not to a fixed width. t = 0
+/// puts the first crossing on the seam.
+#[test]
+fn a_shallow_ray_through_a_large_cylinders_side_is_hit_at_its_first_crossing() {
+    // the roots of a k^2 + b k = rhs, least first (b is never 0 here)
+    let roots = |a: f64, b: f64, rhs: f64| -> Option<(f64, f64)> {
+        let disc = b * b + 4.0 * a * rhs;
+        if disc < 0.0 {
+            return None;
+        }
+        let q = -0.5 * (b + b.signum() * disc.sqrt());
+        let (k1, k2) = (q / a, -rhs / q);
+        Some((k1.min(k2), k1.max(k2)))
+    };
+    // the band of k around the crossing `at` where the ray is within `t` of the side
+    let band = |a: f64, b: f64, r: f64, t: f64, at: f64| -> (f64, f64) {
+        let (p1, p2) = roots(a, b, (r + t) * (r + t) - r * r).unwrap();
+        match roots(a, b, (r - t) * (r - t) - r * r) {
+            Some((q1, _)) if at <= q1 => (p1, q1),
+            Some((_, q2)) => (q2, p2),
+            None => (p1, p2),
+        }
+    };
+    let c = -1e-5;
+    for r in [500.0_f64, 5000.0, 50000.0] {
+        let tube = cylinder(&at(0.0, 0.0, 0.0), mm(r), mm(4.0 * r), &doc())
+            .unwrap()
+            .body;
+        // the band's half-width: the body's coincidence, generously
+        let t = 1e-6 * (1.0 + r);
+        for degrees in [0.0_f64, 67.5, 80.0, 85.0] {
+            for s in [0.01, -0.01] {
+                let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+                let radial = Vec3::new(cos, sin, 0.0);
+                let tangent = Vec3::new(-sin, cos, 0.0);
+                let d = radial * c + tangent * s + Vec3::new(0.0, 0.0, 1.0);
+                let len = d.length();
+                let p = Point3::new(r * cos, r * sin, 2.0 * r);
+                let o = p - d * r;
+                let hits = go(
+                    &tube,
+                    [o.x, o.y, o.z],
+                    [d.x, d.y, d.z],
+                    EntityKind::Face,
+                    0.0,
+                );
+                let ks: Vec<f64> = hits.iter().map(|h| h.depth / len - r).collect();
+                let (a, b) = (c * c + s * s, 2.0 * r * c);
+                let second = -b / a;
+                let (lo1, hi1) = band(a, b, r, t, 0.0);
+                let (lo2, hi2) = band(a, b, r, t, second);
+                let at = (r, degrees, s);
+                assert_eq!(ks.len(), 2, "{at:?}: two side crossings, got {ks:?}");
+                let slack = 1e-9 * r;
+                assert!(
+                    ks[0] >= lo1 - slack && ks[0] <= hi1 + slack,
+                    "{at:?}: first at k {} not in [{lo1}, {hi1}]",
+                    ks[0]
+                );
+                assert!(
+                    ks[1] >= lo2 - slack && ks[1] <= hi2 + slack,
+                    "{at:?}: second at k {} not in [{lo2}, {hi2}]",
+                    ks[1]
+                );
+            }
+        }
+    }
+}

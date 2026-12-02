@@ -2,26 +2,27 @@
 //! [`wireframe`]: a body's vertices and edge polylines, the part of its [`Mesh`] every face
 //! shares.
 
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 
-use crate::edge::sample_edge;
+use crate::edge::sample_edge_for;
 use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::spec::TessSpec;
+use crate::stats::RefusedEdge;
 
 /// The vertices and edge polylines of `body` under `spec`, with no triangles: the points a
 /// face's triangulation must use on its boundary.
 ///
 /// `positions` holds the live vertices in id order, then each live edge's samples
-/// ([`sample_edge`]) in edge id order. Each polyline starts at its start vertex's index and
+/// ([`sample_edge`](crate::sample_edge)) in edge id order. Each polyline starts at its start vertex's index and
 /// ends at its end vertex's, so a closed edge's starts and ends at one index.
 ///
 /// # Errors
 ///
 /// [`TessRefusal::Resolution`] for a body of another resolution than the spec's;
 /// [`TessRefusal::TooFine`] when the points outgrow a `u32` index; otherwise as
-/// [`sample_edge`].
+/// [`sample_edge`](crate::sample_edge).
 pub fn wireframe(
     body: &Brep,
     spec: &TessSpec,
@@ -40,6 +41,20 @@ pub(crate) fn wire(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, Vec<Vec<f64>>), TessError> {
+    wire_for(body, spec, |_| true, None, budget, stop)
+}
+
+/// [`wire`] for the faces `meshed` keeps ([`sample_edge_for`]). With `refused`, an edge that
+/// cannot be sampled is left out (no polyline) and named there, so the rest is still
+/// sampled; running out of budget or being stopped still ends it.
+pub(crate) fn wire_for(
+    body: &Brep,
+    spec: &TessSpec,
+    meshed: impl Fn(FaceId) -> bool + Copy,
+    mut refused: Option<&mut Vec<RefusedEdge>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Mesh, Vec<Vec<f64>>), TessError> {
     spec.check(body.resolution())?;
     let mut index: Vec<Option<u32>> = vec![None; body.vertex_slots()];
     let mut positions = Vec::with_capacity(body.vertices().len());
@@ -54,17 +69,28 @@ pub(crate) fn wire(
     let mut edges = Vec::with_capacity(body.edges().len());
     let mut params = Vec::with_capacity(body.edges().len());
     for e in body.edges() {
-        let samples = sample_edge(e, spec, budget, stop)?;
         let id = e.id();
-        let [start, end] = e.ends().map(|v| index.get(v.index()).copied().flatten());
-        let (Some(start), Some(end)) = (start, end) else {
-            return Err(TessError::Defect(TessDefect::Unindexed { edge: id }));
+        let sampled = sample_edge_for(e, spec, meshed, budget, stop).and_then(|samples| {
+            let [start, end] = e.ends().map(|v| index.get(v.index()).copied().flatten());
+            let (Some(start), Some(end)) = (start, end) else {
+                return Err(TessError::Defect(TessDefect::Unindexed { edge: id }));
+            };
+            let after = positions.len() + samples.points().len();
+            if u32::try_from(after).is_err() {
+                return Err(too_fine(id, after));
+            }
+            Ok((samples, start, end))
+        });
+        let (samples, start, end) = match (sampled, refused.as_deref_mut()) {
+            (Ok(s), _) => s,
+            (Err(reason), Some(list)) if !reason.ends_run() => {
+                list.push(RefusedEdge { edge: id, reason });
+                continue;
+            }
+            (Err(e), _) => return Err(e),
         };
         let base = positions.len();
         let after = base + samples.points().len();
-        if u32::try_from(after).is_err() {
-            return Err(too_fine(id, after));
-        }
         let mut points = Vec::with_capacity(samples.points().len() + 2);
         points.push(start);
         points.extend((base..after).map(|i| i as u32));

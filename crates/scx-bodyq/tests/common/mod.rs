@@ -9,6 +9,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellId,
@@ -16,6 +17,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -595,4 +597,55 @@ pub fn two_cubes() -> (Brep, Lump, Lump) {
     b.new_solid();
     let c = b.cube([3.0, 0.0, 0.0]);
     (b.finish(), a, c)
+}
+
+/// `body` with every face's surface rewritten as the NURBS image of it over the face's uv
+/// box, in the same uv, so the pcurves still hold.
+pub fn nurbs_twin(body: &Brep) -> Brep {
+    let swaps: Vec<(FaceId, Surface)> = body
+        .faces()
+        .map(|f| {
+            let b = f.uv_box().expect("a uv box");
+            // The box of a seam face starts a rounding below the domain and may end a
+            // rounding past a turn: pull the end in by ulps until the image accepts it.
+            let mut last = None;
+            let image = (0..200)
+                .find_map(|k| {
+                    let over = Extent2d::from_bounds(
+                        if b.x_interval().min().abs() < 1e-12 {
+                            0.0
+                        } else {
+                            b.x_interval().min()
+                        },
+                        snap(b.y_interval().min(), 0.0),
+                        b.x_interval().max() * (1.0 - f64::from(k) * 1e-16),
+                        snap(b.y_interval().max(), 1.0),
+                    )?;
+                    match f.surface().to_nurbs(&over) {
+                        Ok(n) => Some(n),
+                        Err(e) => {
+                            last = Some((e, b));
+                            None
+                        }
+                    }
+                })
+                .unwrap_or_else(|| panic!("a NURBS image of {:?}: {last:?}", f.surface()));
+            let n = image;
+            (f.id(), Surface::Nurbs(Arc::new(n)))
+        })
+        .collect();
+    let mut draft = body.clone().into_draft();
+    for (id, s) in swaps {
+        draft.face_mut(id).expect("the face").surface = s;
+    }
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// `x`, or `to` when it is a rounding off it.
+fn snap(x: f64, to: f64) -> f64 {
+    if (x - to).abs() < 1e-12 { to } else { x }
 }

@@ -19,7 +19,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::Seg2;
 use scx_planar::fill::{
     Channel, Contour, FillError, FillFailure, FillInvalid, FillNote, FillOptions, FillSide,
-    arc_clearance, close, cut_chain, fill,
+    arc_clearance, close, cut_chain, fill, margin,
 };
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -567,4 +567,40 @@ fn walls_that_cross_are_not_a_region() {
     };
     let e = fill(&crossing, &opts(Contour::Flat, None, None), res()).unwrap_err();
     assert!(matches!(e, FillError::Section(_)), "{e:?}");
+}
+
+/// The depth margin a concave face keeps from what it touches is the one [`margin`] gives (one
+/// implementation, which a caller comparing walls reads too; the pin's #22504). A concave face
+/// too deep for a channel cut at 3, whose touch is F = 3 in closed form, is refused with the fit
+/// `F - margin` less the sides' growth, and the fit builds. Here the zone is above the section's allowance (1e-9 of its
+/// size), so the margin is the zone.
+#[test]
+fn a_concave_faces_fit_keeps_the_margin_the_fill_gives() {
+    let section = rect(20.0);
+    let delta = margin(&section, res());
+    assert_eq!(delta, res().zone().mm().max(1e-9 * 20.0));
+    assert!(delta > 1e-9 * 20.0, "the zone decides here: {delta}");
+    // A coarser resolution gives a larger margin: it follows the zone, not a constant.
+    let coarse = Resolution::new(scx_num::units::Length::from_mm(1e-3)).unwrap();
+    assert!(margin(&section, coarse) > delta);
+    for resolution in [res(), coarse] {
+        let delta = margin(&section, resolution);
+        let e = fill(
+            &section,
+            &opts(Contour::Concave { depth: 3.5 }, None, Some(3.0)),
+            resolution,
+        )
+        .unwrap_err();
+        let fit = e.fit().expect("the refusal says the depth that builds");
+        // Short of the touch by the margin, and by no more than the sides' growth (the walls'
+        // near-miss, below the margin again).
+        let short = 3.0 - fit - delta;
+        assert!((0.0..=delta).contains(&short), "{short} (margin {delta})");
+        fill(
+            &section,
+            &opts(Contour::Concave { depth: fit }, None, Some(3.0)),
+            resolution,
+        )
+        .unwrap();
+    }
 }

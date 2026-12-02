@@ -821,6 +821,14 @@ pub(crate) fn part(s: &Seg, t0: f64, t1: f64) -> Option<Seg> {
     if t1.is_nan() || t0.is_nan() || t1 <= t0 {
         return None;
     }
+    // A line's part is made from its points at the two parameters: splitting twice rounds its
+    // ends (the pin's #18650 fix).
+    if let Seg::Line { .. } = s {
+        return Some(Seg::Line {
+            start: s.point_at(t0),
+            end: s.point_at(t1),
+        });
+    }
     let right = if t0 > 0.0 {
         s.split_at(t0)?.1
     } else {

@@ -246,7 +246,8 @@ impl SignPending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum NestingPending {
-    /// The classifying ray came near a NURBS face or edge: step 5's ray.
+    /// The classifying ray came near a face or edge the point classifier does not read: a
+    /// procedural face with no net within the zone.
     Nurbs,
     /// The point classifier could not name a region for another cause (no clean ray at a
     /// non-manifold point).

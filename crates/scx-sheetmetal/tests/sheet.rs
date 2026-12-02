@@ -539,3 +539,82 @@ fn errors_have_kinds_and_words() {
     );
     assert_eq!(Refusal::NoPanel(PanelId::new(4)).to_string(), "no panel 4");
 }
+
+fn overlap(covering_a: bool, amount: Option<f64>, gap: f64) -> Lap {
+    Lap::Overlap {
+        covering_a,
+        amount: amount.map(len),
+        gap: len(gap),
+    }
+}
+
+#[test]
+fn an_overlap_rip_is_checked_against_the_sheets_thickness_and_its_turns() {
+    let with = |r: Rip| {
+        let mut p = bracket_parts();
+        p.joints[0] = joint(0, 1, JointKind::Rip(r));
+        make(T, K, p)
+    };
+    let turned = |lap: Lap, turns: [f64; 2]| {
+        let mut r = rip(2, lap);
+        r.turns = turns.to_vec();
+        r
+    };
+    let quarter = [FRAC_PI_2, FRAC_PI_2];
+    // Full, and partial up to the thickness, with a gap above 0.
+    for amount in [None, Some(T), Some(0.5)] {
+        assert!(with(turned(overlap(true, amount, 0.1), quarter)).is_ok());
+    }
+    // The gap, and the amount covered.
+    for lap in [
+        overlap(true, None, 0.0),
+        overlap(true, None, -0.1),
+        overlap(true, None, f64::NAN),
+        overlap(false, Some(0.0), 0.1),
+        overlap(false, Some(T + 0.001), 0.1),
+        overlap(false, Some(f64::INFINITY), 0.1),
+    ] {
+        assert_eq!(
+            with(turned(lap, quarter)),
+            Err(joint_refusal(JointRefusal::OverlapRange)),
+            "{lap:?}"
+        );
+    }
+    // A sheet running straight on, turning a half turn, or turning both ways has no corner.
+    for turns in [
+        [0.0, 0.0],
+        [PI, PI],
+        [FRAC_PI_2, 0.0],
+        [FRAC_PI_2, -FRAC_PI_2],
+    ] {
+        assert_eq!(
+            with(turned(overlap(true, None, 0.1), turns)),
+            Err(joint_refusal(JointRefusal::OverlapTurn)),
+            "{turns:?}"
+        );
+    }
+    // Turning away from the material is a corner too.
+    assert!(with(turned(overlap(true, None, 0.1), [-FRAC_PI_2, -FRAC_PI_2])).is_ok());
+}
+
+/// Truth at a square corner (the sheet turns a quarter turn toward the material): the covering
+/// panel runs to the edge less the thickness it leaves uncovered, the covered one is cut back by
+/// the covering panel's thickness and the gap, and `covering_a` only says which panel is which.
+#[test]
+fn an_overlap_cuts_a_square_corner_by_the_thickness_it_covers_and_the_gap() {
+    let gap = 0.1;
+    let turn = FRAC_PI_2;
+    for (amount, covering) in [(None, 0.0), (Some(T), 0.0), (Some(T / 2.0), T / 2.0)] {
+        let (a, b) = overlap(true, amount, gap).cuts(turn, len(T));
+        assert!(
+            (a.mm() - covering).abs() < 1e-9,
+            "{amount:?} covering {a:?}"
+        );
+        assert!(
+            (b.mm() - (T + gap)).abs() < 1e-9,
+            "{amount:?} covered {b:?}"
+        );
+        let (a2, b2) = overlap(false, amount, gap).cuts(turn, len(T));
+        assert_eq!((a2, b2), (b, a), "{amount:?}");
+    }
+}
