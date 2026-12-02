@@ -5,15 +5,17 @@
 //! [`Surface::Nurbs`] and lists each flaw as [`Finding::SurfaceFlaw`].
 //!
 //! A blend face is its NURBS net here, as the pin checks its blend surfaces by the B-spline
-//! test. Analytic surfaces are exact by construction and take no test; a procedural surface
-//! (revolution, extrusion) has its own checks in the pin, not ported yet.
+//! test. Analytic surfaces are exact by construction and take no test (their domain tests
+//! are the B-rep's geometry check, `OutsideDomain` and `FaceWraps`). A procedural surface
+//! takes [`procedural_health`], the generator tests of the pin's revolution and extrusion
+//! checks (row `PT44b`); the rest of those checks are the constructors' refusals.
 //!
 //! The work charged is each net's size (its control points): the tests are linear in the
 //! net, and a refinement is capped by `scx_surface`.
 
 use scx_brep::Brep;
 use scx_num::budget::{Budget, Stop};
-use scx_surface::{Surface, nurbs_health};
+use scx_surface::{Surface, nurbs_health, procedural_health};
 
 use crate::error::CheckError;
 use crate::findings::Finding;
@@ -26,14 +28,21 @@ pub(crate) fn run(
 ) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
     for face in body.faces() {
-        let Surface::Nurbs(n) = face.surface() else {
-            continue;
+        let work = match face.surface() {
+            Surface::Nurbs(n) => n.points().points().len(),
+            // the generator's tests are within its surface's net
+            Surface::Procedural(p) => p.net().points().points().len(),
+            _ => continue,
         };
         stop.check().map_err(|_| CheckError::Cancelled)?;
         budget
-            .charge(n.points().points().len() as u64)
+            .charge(work as u64)
             .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
-        let health = nurbs_health(n);
+        let health = match face.surface() {
+            Surface::Procedural(p) => procedural_health(p),
+            Surface::Nurbs(n) => nurbs_health(n),
+            _ => continue,
+        };
         out.extend(health.flaws.into_iter().map(|flaw| Finding::SurfaceFlaw {
             face: face.id(),
             flaw,

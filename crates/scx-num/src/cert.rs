@@ -284,11 +284,20 @@ pub enum Owed {
     /// (`1e-9` mm, `16 EPSILON`), so a crossing or a parallel stroke within them is decided
     /// by the tolerance, not a proof. Owed: the cuts' parameters as certified intervals.
     PaperGaps,
+    /// A round's rails traced by the pin's sampled trace (`blend::fillet_solver`) because the
+    /// certified march's box test held its first step over 480 times under the step
+    /// the rails' own shape asks (row `BB1b`): the station system's interval evaluation on a
+    /// support whose centre lies far off (a sphere of radius 800 under a round of 2)
+    /// overestimates by far more than the rails curve, and the march would take tens of
+    /// thousands of knots. The net is the pin's sampled fit, as [`Owed::TraceAtSeam`]'s.
+    /// Owed: the rails' certificate at about the pin's step, the station system enclosed in
+    /// the support's local frame about the span so the far centre cancels.
+    TraceContraction,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -308,6 +317,7 @@ impl Owed {
         Self::ApexCrossing,
         Self::SurfaceHealth,
         Self::PaperGaps,
+        Self::TraceContraction,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -333,6 +343,7 @@ impl Owed {
             Self::ApexCrossing => "ApexCrossing",
             Self::SurfaceHealth => "SurfaceHealth",
             Self::PaperGaps => "PaperGaps",
+            Self::TraceContraction => "TraceContraction",
         }
     }
 
@@ -350,7 +361,9 @@ impl Owed {
             Self::RibTrace => "blend::fillet_geom",
             Self::OverflowNotLine => "blend::fillet_overflow",
             Self::SetbackNotPlanar => "blend::blend_setback",
-            Self::TraceAtSeam | Self::RailsCross | Self::MitreNet => "blend::fillet_solver",
+            Self::TraceAtSeam | Self::RailsCross | Self::MitreNet | Self::TraceContraction => {
+                "blend::fillet_solver"
+            }
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",
