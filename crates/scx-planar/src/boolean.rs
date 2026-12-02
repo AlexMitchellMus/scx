@@ -1304,7 +1304,7 @@ pub(crate) fn single_exits(kept: &[Kept]) -> BTreeSet<usize> {
 }
 
 /// A region refused for touching itself is a pinch; any other refusal, undecided.
-fn pinched_or_undecided(e: PlanarError) -> RegionBooleanError {
+pub(crate) fn pinched_or_undecided(e: PlanarError) -> RegionBooleanError {
     match e {
         PlanarError::Touching { .. } => RegionBooleanError::Pinched,
         _ => RegionBooleanError::Undecided,
