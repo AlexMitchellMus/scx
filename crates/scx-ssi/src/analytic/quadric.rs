@@ -11,6 +11,14 @@
 //! meeting point is a line along the axes. Their lens no deeper than the tolerance is one
 //! tangent line, as everywhere here.
 //!
+//! **Parallel walls.** A cone and a cone or cylinder whose axes are parallel within the
+//! tolerance meet in a quartic in general ([`Closed::General`]), but where their overlap
+//! across each cut square to the axes is no more than the tolerance and greatest at an end of
+//! the heights both extents share, they cross nowhere: they touch at the ends' touch points,
+//! along the generator between them when both ends touch, or stand apart (the pin's
+//! `parallel_walls_in_contact`, #23277: a hole whose wall grazes a hollow cone's inner wall
+//! at its rim, which a traced lens left in no region).
+//!
 //! **Miller-Goldman.** With the sphere `S(x) = |x - O|^2 - rho^2` centred where the axes
 //! meet, a cylinder or cone tangent to it along a circle is `S = L^2`, `L` linear: a
 //! cylinder's `L = (x - O) . z`, a cone's `L = ((x - O) . V - rho^2) / sqrt(|V|^2 - rho^2)`,
@@ -50,6 +58,9 @@ pub(super) fn pair(
     tol: f64,
 ) -> Closed<Intersection> {
     if let Some(answer) = parallel(ra, rb, clip, tol) {
+        return answer;
+    }
+    if let Some(answer) = parallel_walls(ra, rb, clip, tol) {
         return answer;
     }
     if let Some(answer) = super::nodal::nodal([ra, rb], clip, tol) {
@@ -94,6 +105,125 @@ fn parallel(
     for (q, contact) in points {
         let o = ra.axes.point([q.x, q.y, 0.0]);
         found.raws.push(Raw::new(Shape::Line { o, d: za }, contact));
+    }
+    Some(section::clipped(clip, found, tol))
+}
+
+/// The radius at height 0 and the slope of a cylinder's or cone's wall; `None` for a
+/// sphere or a torus.
+fn wall(form: Form) -> Option<(f64, f64)> {
+    match form {
+        Form::Cylinder { r } => Some((r, 0.0)),
+        Form::Cone { r, k } => Some((r, k)),
+        Form::Sphere { .. } | Form::Torus { .. } => None,
+    }
+}
+
+/// A cone and a cone or cylinder whose axes are parallel within the tolerance, off one
+/// axis (module docs, the pin's `parallel_walls_in_contact`, #23277): where they touch at
+/// the ends of the heights both extents share or stand apart, and nowhere cross. `None`
+/// when the pair is no such pair; `General` where the walls may cross.
+///
+/// Every plane square to the axes cuts the walls in two circles whose radii are linear in
+/// the height and whose centres lie the axes' distance `d` apart, so the two ways they
+/// overlap past touching, `r1 + r2 - d` from outside and `d - |r1 - r2|` one inside the
+/// other, are linear in the height, and the overlap, the smaller of the two, is concave and
+/// piecewise linear: over the shared heights it is greatest at an end or where a radius is
+/// `d` or the radii are equal. Where it is greatest at an end and no more than the
+/// tolerance there, the walls cross nowhere: each end's circles touch or stand apart
+/// ([`circles`], the depth rule), and the walls touch at each end's touch point, along the
+/// generator between them when both ends touch. A gap across a cut is a gap along the
+/// surfaces' normals times no less than the steeper wall's `cos`, so the slack for apart is
+/// widened by its `sec`.
+///
+/// `General` where the overlap is past the tolerance or greatest between the ends, a radius
+/// is negative over the shared heights, or the extents share no more than one height (a
+/// drill's point against the other's wall, which meet only at their rims).
+fn parallel_walls(
+    ra: &Revolution,
+    rb: &Revolution,
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Option<Closed<Intersection>> {
+    let ((r1, k1), (r2, k2)) = (wall(ra.form)?, wall(rb.form)?);
+    if k1 == 0.0 && k2 == 0.0 {
+        // Two cylinders: `parallel`'s.
+        return None;
+    }
+    let (za, zb) = (ra.axes.z, rb.axes.z);
+    let dir = zb.dot(za).signum();
+    let delta = (zb - za * dir).length() * rb.reach;
+    if delta > tol {
+        return None;
+    }
+    // `b` in `a`'s axes: its axis through `(x, y)`, its own height at `a`'s `h` being
+    // `dir (h - h0)`.
+    let [x, y, h0] = ra.axes.local(rb.axes.o);
+    let centre = Point2::new(x, y);
+    let d = fmath::hypot(x, y);
+    let [b0, b1] = rb.heights.map(|t| h0 + dir * t);
+    let low = ra.heights[0].max(b0.min(b1));
+    let high = ra.heights[1].min(b0.max(b1));
+    if (high - low).is_nan() || high - low <= tol {
+        return Some(Closed::General);
+    }
+    let radius_a = |h: f64| r1 + k1 * h;
+    let slope_b = k2 * dir;
+    let radius_b = |h: f64| r2 + slope_b * (h - h0);
+    let overlap = |h: f64| {
+        let (p, q) = (radius_a(h), radius_b(h));
+        (p + q - d).min(d - (p - q).abs())
+    };
+    if [low, high]
+        .into_iter()
+        .any(|h| radius_a(h) < 0.0 || radius_b(h) < 0.0)
+    {
+        return Some(Closed::General);
+    }
+    let ends = overlap(low).max(overlap(high));
+    if ends.is_nan() || ends > tol {
+        return Some(Closed::General);
+    }
+    // The breakpoints between the ends: a radius equal to `d`, or the radii equal.
+    let (a_low, b_low) = (radius_a(low), radius_b(low));
+    for (rate, offset) in [
+        (k1, a_low - d),
+        (slope_b, b_low - d),
+        (k1 - slope_b, a_low - b_low),
+    ] {
+        if rate != 0.0 {
+            let h = low - offset / rate;
+            if h > low && h < high && overlap(h) > ends {
+                return Some(Closed::General);
+            }
+        }
+    }
+    let sec = fmath::hypot(1.0, k1).max(fmath::hypot(1.0, k2));
+    let slack = (tol + delta) * sec;
+    let mut touches = Vec::with_capacity(2);
+    for h in [low, high] {
+        match circles(Point2::ORIGIN, radius_a(h), centre, radius_b(h), tol, slack) {
+            Some(Meet::Points(found)) => match found.as_slice() {
+                [] => {}
+                [(q, Tangent)] => touches.push(ra.axes.point([q.x, q.y, h])),
+                _ => return Some(Closed::General),
+            },
+            Some(Meet::Coincident) | None => return Some(Closed::General),
+        }
+    }
+    let mut found = Found::default();
+    match touches.as_slice() {
+        [p, q] if p.distance(*q) > tol => {
+            found.raws.push(Raw::new(
+                Shape::Line {
+                    o: *p,
+                    d: *(*q - *p).normalized()?,
+                },
+                Tangent,
+            ));
+        }
+        [p, ..] => found.touches.push(*p),
+        [] => {}
     }
     Some(section::clipped(clip, found, tol))
 }
