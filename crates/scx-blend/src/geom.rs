@@ -1973,8 +1973,21 @@ impl Ctx<'_> {
         };
         let mut wide =
             Extent1d::new(interval.min() - reach, interval.max() + reach).unwrap_or(*interval);
+        // a NURBS `x` runs on past its knots as its end pieces, as the end faces do past
+        // theirs ([`Ctx::end_box`]) and as the pin extends the edge (row `PT11h`)
+        let continued_x;
+        let mut curve = curve;
         if let ParamDomain::Bounded(d) = curve.domain() {
-            wide = wide.intersect(d).unwrap_or(*interval);
+            match curve {
+                Curve::Nurbs(n) if wide.min() < d.min() || wide.max() > d.max() => {
+                    continued_x = n.extended(wide).ok().map(|n| Curve::Nurbs(Arc::new(n)));
+                    match &continued_x {
+                        Some(c) => curve = c,
+                        None => wide = wide.intersect(d).unwrap_or(*interval),
+                    }
+                }
+                _ => wide = wide.intersect(d).unwrap_or(*interval),
+            }
         }
         // the crossing nearest the corner: both rails' ends lie beside it; where `x` is not
         // at the corner (a rail run past its end face onto the face beyond, row `BL7n-b`)
@@ -1986,7 +1999,7 @@ impl Ctx<'_> {
         let [r0, r1] = rails;
         let q = [rail_end(r0, end), rail_end(r1, end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
-        let nearest = |on: &Extent2d, budget: &mut Budget| {
+        let nearest = |surface: &Surface, on: &Extent2d, budget: &mut Budget| {
             let hits = scx_surface::intersect_curve(
                 curve, &wide, surface, on, self.res, budget, self.stop,
             )
@@ -2013,15 +2026,22 @@ impl Ctx<'_> {
         };
         // with no crossing on the round, the cuts meet on its continuation past a rail
         // (row `PT11g`): the pin's end patch takes the round over its extended domain, so
-        // the search and the cuts run across it by its own width again each side. Only a
-        // kind with a chart continues as itself; a NURBS round ends at its knots
+        // the search and the cuts run across it by its own width again each side. A kind
+        // with a chart continues as itself; a NURBS round runs on as its end pieces (row
+        // `PT11h`; the pin extends a NURBS round for its end patch too), so both are searched
         let mut re = re;
-        let mut best = nearest(&re, budget)?;
-        if best.is_none() && surface.chart().is_some() {
-            re = re
+        let continued;
+        let mut surface = surface;
+        let mut best = nearest(surface, &re, budget)?;
+        if best.is_none() {
+            let grown = re
                 .expanded_vec(Vec2::new(0.0, re.size().y))
                 .ok_or(crossing)?;
-            best = nearest(&re, budget)?;
+            let ext = scx_surface::extend(surface, grown);
+            continued = ext.map_err(|_| crossing)?.surface;
+            surface = &continued;
+            re = grown;
+            best = nearest(surface, &re, budget)?;
         }
         let (_, p) = best.ok_or(crossing)?;
         // `x` crosses at a rail's end: that rail's face is left whole, the other's cut runs

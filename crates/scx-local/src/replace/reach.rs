@@ -1,0 +1,343 @@
+// Written for solidcorex. Apache-2.0.
+//! How far a kept NURBS face round a replacement is continued (row `PT80c`, the pin's
+//! `offset_executive::reach::local_extension_reach` and `p1.rs::record_extension_reach`'s
+//! local branch).
+//!
+//! A kept face `f` beside replaced faces meets their new surfaces somewhere past its old
+//! edges. The pin's executive extends `f`'s surface by the margin `reach + shift`, at least
+//! the body's tolerance; here a face whose margin is within the tolerance is not continued
+//! at all ([`LocalReach::margin`], row `PT80d`):
+//!
+//! - **shift**: the farthest a point of `f`'s boundary stands from a new surface beside it
+//!   (each edge station from its moved neighbour's, each vertex from every moved face's
+//!   there);
+//! - **reach**: the farthest from its boundary point that `f`'s surface meets the new
+//!   surfaces: at each station of an edge with a moved neighbour `g`, the point on `f`, on
+//!   `S'(g)` and in the edge's normal section there; at each vertex where a face moves, the
+//!   point on `f` and on every two others' surfaces there (`S'` where moved).
+//!
+//! Each meeting is found by Newton's method on the surfaces' tangent planes from their feet
+//! (and the section plane), from the boundary point. Faces tangent there or apart (the
+//! planes' normals within [`MARGIN_ANGLE`] of dependent, the pin's executive default), and a
+//! meeting not found within [`STEPS`], add no reach, as the pin's tangent and apart pairs add
+//! none. A face with no neighbour (every edge a seam or lamina edge) has no margin.
+//!
+//! **Sampled sizing, not Sampled results.** The pin bounds each meeting over whole edge
+//! pieces in interval arithmetic (its `edge_interval_maximum`, the plane, quadric, torus and
+//! net pieces, `net::line_meets`, `quadric::meet`) because its executive trusts the
+//! extension; the margin is read here at [`MARGIN_STATIONS`] stations per edge and at the
+//! vertices. It sizes the continuation and nothing else: every section the replacement
+//! cuts on the continued surface is certified over the domain it has, and an edge or
+//! vertex that runs past it is the gap refusal. A short margin costs a refusal, never a
+//! wrong body (as `PT80`'s offset margin, 04 12-02), so no `Basis` is recorded.
+//! Beyond `f`'s domain its surface is read through its inversion (the foot at the boundary
+//! and its tangent plane): first order past the patch, the continuation's second ask
+//! ([`extend_by_margin`]) covering rows that narrow.
+
+use scx_brep::{EdgeShape, FaceId};
+use scx_num::domain::ParamDomain;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::{MARGIN_ANGLE, MARGIN_STATIONS, Surface};
+
+use super::{SIDES, Work, absent};
+use crate::error::LocalError;
+
+/// Newton steps a meeting is given before it is taken as not found.
+const STEPS: usize = 16;
+
+/// The local foot's Gauss-Newton steps before it falls back to a certified inversion.
+const FOOT_STEPS: usize = 8;
+
+/// One surface a meeting lies on: the surface and the uv of its last foot, carried from
+/// station to station so only the first foot is a certified inversion.
+#[derive(Clone, Copy)]
+struct On<'s> {
+    surface: &'s Surface,
+    near: Option<Point2>,
+}
+
+/// What the margin found: the farthest meeting and the farthest move.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LocalReach {
+    pub(crate) reach: f64,
+    pub(crate) shift: f64,
+}
+
+impl LocalReach {
+    /// The continuation's margin, `reach + shift` (the pin's `record_extension_reach`);
+    /// `None` where that is within `tol`: nothing moved beside the face (a face put on the
+    /// plane through its own edges, as the blends' flattening does).
+    ///
+    /// The pin floors the margin at `tol` there; its own comment notes that this floor is
+    /// then the only margin, and a tolerance-sized extension changes nothing it builds.
+    /// Here a continuation that short is worse than none: it adds an end piece a few
+    /// millionths of the domain wide, too thin for the sections' subdivision to prove apart
+    /// from or crossing a new surface (`Unresolved` at the corner, row `PT80d`), where the
+    /// face's own domain is cut cleanly. So such a face is not continued.
+    pub(crate) fn margin(self, tol: f64) -> Option<f64> {
+        let m = self.reach + self.shift;
+        (m > tol).then_some(m)
+    }
+}
+
+/// The solution of the three planes `n_i . x = r_i`, `None` where their normals are within
+/// [`MARGIN_ANGLE`] of dependent.
+fn three_planes(n: [Vec3; 3], r: [f64; 3]) -> Option<Vec3> {
+    let (bc, ca, ab) = (n[1].cross(n[2]), n[2].cross(n[0]), n[0].cross(n[1]));
+    let det = n[0].dot(bc);
+    // each normal is a unit vector: the triple product is at most the sine of the angle
+    // between any two of them (two faces and the section square to their edge: exactly it)
+    // NaN fails too
+    if det.abs().partial_cmp(&scx_num::fmath::sin(MARGIN_ANGLE))
+        != Some(core::cmp::Ordering::Greater)
+    {
+        return None;
+    }
+    Some((bc * r[0] + ca * r[1] + ab * r[2]) * (1.0 / det))
+}
+
+/// `x` held inside `d` where `d` has ends.
+fn held(d: ParamDomain, x: f64) -> f64 {
+    match d {
+        ParamDomain::Bounded(e) => e.clamp_value(x),
+        ParamDomain::AtLeast { from, .. } => x.max(from),
+        ParamDomain::AtMost { to, .. } => x.min(to),
+        _ => x,
+    }
+}
+
+/// The foot of `x` on `s` by Gauss-Newton from `uv` on the first jet, the parameter
+/// [`held`] in the domain; `None` where the steps do not settle within a tenth of `tol`
+/// in [`FOOT_STEPS`] or the tangents are degenerate.
+fn local_foot(s: &Surface, mut uv: Point2, x: Point3, tol: f64) -> Option<Point2> {
+    let d = s.domain();
+    for _ in 0..FOOT_STEPS {
+        let j = s.jet::<1>(uv, SIDES);
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let r = x.to_vec() - j.point();
+        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = a * c - b * b;
+        if det.partial_cmp(&(f64::EPSILON * a * c)) != Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+        let (gu, gv) = (su.dot(r), sv.dot(r));
+        let du = (c * gu - b * gv) / det;
+        let dv = (a * gv - b * gu) / det;
+        let next = Point2::new(held(d.u, uv.x + du), held(d.v, uv.y + dv));
+        let moved = su * (next.x - uv.x) + sv * (next.y - uv.y);
+        uv = next;
+        if !moved.length().is_finite() {
+            return None;
+        }
+        if moved.length() <= 0.1 * tol {
+            return Some(uv);
+        }
+    }
+    None
+}
+
+impl Work<'_, '_> {
+    /// The foot of `x` on `on` and its unit normal there: Gauss-Newton on the surface's
+    /// first jet from the last foot, the parameter held inside a bounded domain (so past
+    /// the patch the foot stays on its edge and the tangent plane there continues it to
+    /// first order); one certified inversion starts it, and again where the local steps
+    /// do not settle in [`FOOT_STEPS`].
+    fn foot_normal(
+        &mut self,
+        on: &mut On<'_>,
+        x: Point3,
+    ) -> Result<Option<(Point3, Vec3)>, LocalError> {
+        let uv = if let Some(uv) = on
+            .near
+            .and_then(|uv| local_foot(on.surface, uv, x, self.tol))
+        {
+            uv
+        } else {
+            let inv = on
+                .surface
+                .invert(x, on.near, None, self.budget, self.stop)?;
+            inv.foot().at
+        };
+        on.near = Some(uv);
+        let Some(n) = on.surface.normal(uv, SIDES) else {
+            return Ok(None);
+        };
+        Ok(Some((on.surface.point(uv), n.as_vec())))
+    }
+
+    /// Where `a` and `b` meet with the plane through `p` square to `across` (`Some`), or
+    /// all three surfaces of `on` meet (`across` `None`), by Newton's method from `p`
+    /// (module docs); `None` where tangent, apart or not found.
+    fn meeting(
+        &mut self,
+        on: &mut [On<'_>],
+        p: Point3,
+        across: Option<Vec3>,
+    ) -> Result<Option<Point3>, LocalError> {
+        let mut x = p;
+        for _ in 0..STEPS {
+            let mut n = [Vec3::ZERO; 3];
+            let mut r = [0.0; 3];
+            let count = if across.is_some() { 2 } else { 3 };
+            for ((s, ni), ri) in on.iter_mut().zip(&mut n).zip(&mut r).take(count) {
+                let Some((q, m)) = self.foot_normal(s, x)? else {
+                    return Ok(None);
+                };
+                *ni = m;
+                *ri = m.dot(q.to_vec());
+            }
+            if let Some(t) = across {
+                n[2] = t;
+                r[2] = t.dot(p.to_vec());
+            }
+            let Some(next) = three_planes(n, r) else {
+                return Ok(None);
+            };
+            let next = Point3::new(next.x, next.y, next.z);
+            let step = next.distance(x);
+            x = next;
+            if !step.is_finite() {
+                return Ok(None);
+            }
+            if step <= self.tol {
+                return Ok(Some(x));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The reach and shift of the kept face `f` among the replaced faces (module docs);
+    /// `None` for a face with no neighbour.
+    pub(super) fn local_reach(&mut self, f: FaceId) -> Result<Option<LocalReach>, LocalError> {
+        let body = self.body;
+        let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        let own = face.surface().clone();
+        let mut found = LocalReach::default();
+        let mut met = false;
+        let mut vertices = Vec::new();
+        for lp in face.loops() {
+            for u in lp.uses() {
+                let edge = u.edge();
+                vertices.extend(edge.ends());
+                let Some(g) = edge.fins().map(|x| x.face).find(|&g| g != f) else {
+                    continue;
+                };
+                met = true;
+                let Some(new) = self.new.get(&g).cloned() else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    continue;
+                };
+                let (lo, hi) = (interval.min(), interval.max());
+                let mut on = [
+                    On {
+                        surface: &own,
+                        near: None,
+                    },
+                    On {
+                        surface: &new,
+                        near: None,
+                    },
+                ];
+                for i in 0..=MARGIN_STATIONS {
+                    let t = lo + (hi - lo) * f64::from(i) / f64::from(MARGIN_STATIONS);
+                    let p = curve.point(t);
+                    let Some(across) = curve.jet::<1>(t, Approach::Above).d[0].normalized() else {
+                        continue;
+                    };
+                    if let Some((q, _)) = self.foot_normal(&mut on[1], p)? {
+                        found.shift = found.shift.max(q.distance(p));
+                    }
+                    if let Some(x) = self.meeting(&mut on, p, Some(across.as_vec()))? {
+                        found.reach = found.reach.max(x.distance(p));
+                    }
+                }
+            }
+        }
+        if !met {
+            return Ok(None);
+        }
+        vertices.sort_unstable();
+        vertices.dedup();
+        for v in vertices {
+            let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            let p = vx.point();
+            let mut around: Vec<FaceId> = vx
+                .edges()
+                .flat_map(|e| e.fins().map(|x| x.face).collect::<Vec<_>>())
+                .filter(|&g| g != f)
+                .collect();
+            around.sort_unstable();
+            around.dedup();
+            // a corner whose faces all stay stays
+            if !around.iter().any(|g| self.new.contains_key(g)) {
+                continue;
+            }
+            let mut surfaces = Vec::with_capacity(around.len());
+            for &g in &around {
+                let s = match self.new.get(&g).cloned() {
+                    Some(s) => s,
+                    None => body
+                        .face(g)
+                        .ok_or_else(|| absent(g.into()))?
+                        .surface()
+                        .clone(),
+                };
+                surfaces.push((self.new.contains_key(&g), s));
+            }
+            let mut ons: Vec<On<'_>> = surfaces
+                .iter()
+                .map(|(_, s)| On {
+                    surface: s,
+                    near: None,
+                })
+                .collect();
+            for (o, (moved, _)) in ons.iter_mut().zip(&surfaces) {
+                if *moved && let Some((q, _)) = self.foot_normal(o, p)? {
+                    found.shift = found.shift.max(q.distance(p));
+                }
+            }
+            let mut mine = On {
+                surface: &own,
+                near: None,
+            };
+            for (i, ((mi, _), oi)) in surfaces.iter().zip(&ons).enumerate() {
+                for ((mj, _), oj) in surfaces.iter().zip(&ons).skip(i + 1) {
+                    if !(*mi || *mj) {
+                        continue;
+                    }
+                    let mut on = [mine, *oi, *oj];
+                    if let Some(x) = self.meeting(&mut on, p, None)? {
+                        found.reach = found.reach.max(x.distance(p));
+                    }
+                    mine = on[0];
+                }
+            }
+        }
+        Ok(Some(found))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_square_planes_meet_at_their_corner() {
+        let x = three_planes([Vec3::X, Vec3::Y, Vec3::Z], [1.0, 2.0, 3.0]);
+        assert_eq!(x, Some(Vec3::new(1.0, 2.0, 3.0)));
+    }
+
+    #[test]
+    fn planes_within_the_tangent_angle_do_not_meet() {
+        let tilt = Vec3::new(0.0, 0.03, 1.0);
+        let tilt = tilt * (1.0 / tilt.length());
+        assert_eq!(
+            three_planes([Vec3::X, Vec3::Z, tilt], [0.0, 0.0, 1.0]),
+            None
+        );
+    }
+}

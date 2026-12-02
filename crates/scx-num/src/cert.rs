@@ -353,6 +353,12 @@ pub enum Owed {
     /// marched between its two end feet, as the pin's rib is. Owed: a bound of the marched
     /// curve's distance from the true section between its stations.
     ThreeTwoRib,
+    /// A curve offset along a surface by the pin's geodesics (row `IN3`, the pin's
+    /// `curve::geodesic_offset`): each station's geodesic integrated by Runge-Kutta until two
+    /// step counts settle, the ends interpolated by a cubic, and the cubic measured against
+    /// shot geodesics at its span middles only. Owed: a certified bound of each geodesic's
+    /// end (an enclosure of the integration) and of the cubic between the stations.
+    GeodesicOffset,
     /// The crease trim of a convex chain whose section changes along it (row `BL63c`; the
     /// pin's `blend::fillet_executive::session::trim_at_creases` over the sheet traced past
     /// the chain's face and across the smooth seams its feet cross): the sheet is lofted
@@ -364,7 +370,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -392,6 +398,7 @@ impl Owed {
         Self::PathSkin,
         Self::SurfaceClosure,
         Self::ThreeTwoRib,
+        Self::GeodesicOffset,
         Self::CreaseTrim,
     ];
 
@@ -426,6 +433,7 @@ impl Owed {
             Self::PathSkin => "PathSkin",
             Self::SurfaceClosure => "SurfaceClosure",
             Self::ThreeTwoRib => "ThreeTwoRib",
+            Self::GeodesicOffset => "GeodesicOffset",
             Self::CreaseTrim => "CreaseTrim",
         }
     }
@@ -469,6 +477,7 @@ impl Owed {
             }
             Self::SurfaceClosure => "surface::surface::base_is_closed",
             Self::ThreeTwoRib => "blend::fillet_corner::topology::mixed_3x2",
+            Self::GeodesicOffset => "curve::geodesic_offset",
             Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
         }
     }

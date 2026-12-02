@@ -146,7 +146,7 @@ Path prefixes: `k/` = the pin's kernel crate `src/`; `ops/` = `solidcore-ops/src
 | PT43 | curve | Curve proximity (`proved_near`, `proved_together`) and `plane_of` | `k/curve/proximity.rs` | pin 1,021 / est 800 | scx-curve | none | unknown (kernel-internal; 0 outside call sites found) | none measured | 01 1.3 / 81 33: "no task row". 81 (11-29) tests under the pin paths: N 10, G 0. |
 | PT44 | surface | B-spline volume and NURBS volume maps (`b_spline_volume`, `b_spline_volume_n_lib`) | `k/surface/b_spline_volume.rs`, `k/surface/b_spline_volume_n_lib.rs` | pin 968 / est 800 | scx-surface (volume_map) / scx-deform | none | none found (deform maps have closed forms in scx) | none measured | Defer. 81 (11-29) tests under the pin paths: N 12, G 1. |
 | PT45 | nurbs | Proportional curve extension (`crv_proportion`) and the 3-D arc definition (`curve/arc.rs`) | `k/nurbs/crv_proportion.rs`, `k/curve/arc.rs` | pin 1,214 / est 1,000 | scx-nurbs / scx-curve | none | unknown | none measured | "Not upstream": pin-only extension. 81 (11-29) tests under the pin paths: N 20, G 0. |
-| PT80 | offset | The offset's surface-extension margin (`extension_reach`, `extended_by_margin`, `shortest_across`), replacing scx's fixed growth of the NURBS face's net | `k/offset/offset_executive/reach.rs` | area 2,193 / est 300 | scx-offset | OF3n (built) | Y: every offset, shell and thicken of a NURBS face | 0 replay cases (t_offset_replay has no NURBS body); the 5 `offset_nurbs` tests | Built 12-02 (PT80 as built); `local_extension_reach` built 12-02 as PT80c (PT80c as built). |
+| PT80 | offset | The offset's surface-extension margin (`extension_reach`, `extended_by_margin`, `shortest_across`), replacing scx's fixed growth of the NURBS face's net | `k/offset/offset_executive/reach.rs` | area 2,193 / est 300 | scx-offset | OF3n (built) | Y: every offset, shell and thicken of a NURBS face | 0 replay cases (t_offset_replay has no NURBS body); the 5 `offset_nurbs` tests | Built 12-02 (PT80 as built); `local_extension_reach` built 12-02 as PT80c, redone as PT80d (PT80c, PT80d as built). |
 
 ### 4.1 Reading the order
 
@@ -2319,6 +2319,31 @@ The first cut was +21% on the top case: every Newton step re-inverted each surfa
 - Past the patch the foot stays on its edge and the tangent plane there continues it (first order); the `no_wide` retry (sections cut over the surfaces' own domains when a continued trace is uncertified) stays.
 - A certified bound of the margin, if a caller ever trusts the extension.
 - The top case's +2.9% (the reach's sampling).
+
+## PT80d as built (12-02)
+
+**What landed.** PT80c's port again (reverted on main at `4fad1226` for three lost fillets cases), with one change: a kept NURBS face whose margin `reach + shift` is within the body's tolerance is not continued at all, and its sections are cut over its own domain (`LocalReach::margin` is `None` there; `Work::widen` leaves the surface). The pin floors that margin at the tolerance instead.
+
+**Why the floor lost three cases.** The blends put NURBS loft walls proved planes onto their planes through `replace_faces` (crease, BL16n; corner, `flat::flatten`). Nothing moves, so the kept loft wall beside them measures reach about 2e-14 and shift about 2e-15, and the floor makes its margin the tolerance (2e-5). That grows its box by about 9e-7 in parameter, and the continuation keeps the end piece with a joint at the old side, so the surface gains a span a millionth of the domain wide. The sections' subdivision cannot prove pieces that thin apart from, or crossing, the new plane: both flattens refused with `Section { Unresolved at (80, 50, 30), size 8.3e-8 }`, at the corner of the wall's domain. `Unresolved` is not `Uncertified`, so the `no_wide` retry did not run. The pin's own comment on the floor says that with nothing moved beside the face it is the only margin, and a tolerance-sized extension builds nothing different there; here it is worse than none. The cases:
+
+- `1080-fillet-sloped-basin-1-mm-rim-r4#3` and `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3`: built truth, unsupported `blend_crease` under PT80c, built truth again.
+- `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3` (not in the revert's list): built truth, unsupported `BL9: blend_corner Turn` under PT80c, built truth again.
+
+A floor sized to the sections' resolution was the other way out; it would add a tuning constant tied to the SSI, so it was not taken (ruling 12-02).
+
+**Pin mapping.** As PT80c (its 113 ledger rows redone, rule `PT80c`); `record_extension_reach` -> `LocalReach::margin` now notes the tolerance case.
+
+**Checks.** After merging main `f1782c14`: fillets corpus (319 calls) and blend replay (264 cases) pass against their count files, with no case moving either way, and the three above are built truth as recorded. Nextest on scx-local, scx-offset, scx-surface and scx-blend passes (1486 tests). Clippy `-D warnings` is clean, and `pin-ledger --check` names no missing scx or pin target.
+
+**Instructions** (user-space `instructions`, one core, minimum of 3 runs, `offset_nurbs` test binary, main `f1782c14` against this branch):
+
+| case | main | PT80d | change |
+|---|---|---|---|
+| `a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain` | 4.127G | 4.240G | +2.7% |
+
+PT80c measured +2.9% here. The extra work is the reach's meetings and the continuation's sections, which PT80d leaves as they were: the faces it stops continuing are the blends' flattened walls, and this test has none. PT80c's two new tests have no counterpart on main.
+
+**Open.** As PT80c.
 
 ## PT32 as built (12-02)
 
@@ -5339,6 +5364,44 @@ Builder PT-tess, branch `pt-tess`, after c742cbbae (NURBS face grid, chord only)
 | Display simplification (PT42) | likely covered by `scx-mesh::reduce` (quadric collapse); check API overlap | 0-300 |
 
 **Open (next rows).** Poles and creases under an angle; the procedural `delta > 0` caveat; PT5 options/plan/stats and min-angle shaping; PT28; PT42 overlap check.
+## PT15f as built (12-02)
+
+Builder PT15f, branch `pt15f`. Scope: fillets case report-drafted-peg-front-round-r2#3 (`geom_crossing` on main, pin built V 8265.751167), the third end-corner `Crossing` of PT15d. It builds Sampled `RibTangentEnd` (PT11d's tag, no new Owed) at V 8265.751167, the pin's volume.
+
+1. `geom::round_cuts`: a bounded NURBS `x` that `flat::line_of` proves straight (within the approximation resolution) is read as its line, so the widened search runs past the domain's end, as the pin's extended edge does. The crossing lies at rail 0's end (t 1.18 of [0, 1]) and BL14j's single cut runs. Other curves are unchanged. This is the only `round_cuts` change; PT15c's `PastEnd` cut sits on a different path.
+2. `insert::extend_straight`, beside `extend_past`: where `reend` finds a vertex whose foot clamps at a bounded straight NURBS edge's end (beyond `reach`), the edge is extended as the pin extends it. The new vertex must lie on the line within `reach` and past that end. The edge's curve becomes the `Line` over its grown interval, and its pcurve on each face becomes the `Line2` through the kept end's uv and the new vertex's inverted uv (periodic u/v aligned). Each pcurve is checked against the line at three inner points within the face tolerance, else the trim is refused as before.
+
+3. `corner::mixed_rounds`, checked in `blend_once` before the BL11 two-pass path at every corner routed `Built(Mixed)`: the pin's Mixed corner of rounds (`blend::blend_corner::mixed::classify_mixed`, refused in the fillet session before either round is built, pin #22151 `MIXED_ROUNDS_NOT_BUILT`). The shape: two blends of opposite convexity, not both chamfers, whose edges leave the vertex along one tangent (either sense, the pin's `test_g1_continuity`, 10 degrees); their common face `T` a plane, their other faces distinct; and the vertex's one other edge, the seam, joins those two faces, or, of two other edges, the seam on the convex blend's other face and an edge beyond on the concave blend's share one face between them. The seam (and the edge beyond) is straight (a `Line`, or a NURBS `flat::line_of` proves straight) and its faces meet tangentially at the vertex; the edge beyond leaves the vertex opposite the seam. A match is refused as `InsertError::MixedRounds` (`blend_mixed_rounds`, Unsupported). The test is topology, one tangent per edge, one edge reading per seam edge and a line test; it costs nothing measurable.
+
+Corpus (t_fillets, blend_replay; against main d433be895, merged with 0594d48c): the peg case moves unsupported to built. The two pin-refused cases that 1 and 2 let past the crossing, 22151-fillet-wing-cusps-tangent-chain-r2#5 and report-drafted-peg-front-and-concave-rounds-together-r2#5, now refuse at 3 with the pin's own reason (`blend_mixed_rounds`), before either BL11 pass traces. Every other case keeps its scx and pin outcome.
+
+**Cost** (`instructions:u`, one pinned core, t_fillets filtered to each case, main d433be895 against `pt15f`, both built the same way): the peg file 0.751e9 to 4.97e9 (it refused at the crossing, now builds; the pin's whole recorder run of the same call is 0.788e9, 0.709e9 above its run with the answer recorded, so whole run to whole run scx is about 6x the pin. Neither side is op-only (scx's run includes its truth checks, the volume integrals among them); how much of the 6x is the op is Open); the 22151 file 184.4e9 to 153.6e9 (-17%); the peg-together file 49.4e9 to 33.1e9 (-33%); whole corpus 5117.0e9 to 5074.1e9 (-0.84%). Without 3, 22151 rose to 230.3e9 (+25%) and peg-together to 50.5e9 (+2.3%): after 1 and 2 the concave pass of BL11 built, and the convex pass's own `plan_kept` (its trace) ran before its corner refused `End(RunsOut)`. There was one `blend_once`, not a retry ladder. Refusing where the pin refuses, before the passes, removes that trace and the concave pass too, so both files now cost less than on main.
+
+## PT11h as built (12-02)
+
+Builder PT11h, branch `pt11h2` (on main 364a84be, after PT15f). Scope: `report-drafted-peg-front-round-r2#3`, built through the pin's own mechanism, with PT15f's straight-edge path replaced (one implementation, per the coordinator's ruling).
+
+**What the pin does.**
+- The end patch takes the end faces' extended surfaces and curves (`fillet_corner/p3.rs`, `extended_surfaces_map`).
+- A tangent seam's edge is extended along its own curve by twice the reach (`fillet_geom/p5.rs` `calc_edge_on_tangent_seam`, `SM_CT_CINFINITY`). The extended faces' intersection (`calc_edge_on_extended_edge_with_surfaces`) is used only where the seam is not tangent.
+
+**Built.**
+- `geom.rs` `round_cuts`: a NURBS x whose search interval passes its knots is continued as its end pieces (`NurbsCurve::extended`), the same natural continuation `Ctx::end_box` gives the end faces. The peg's crossing lies at t 1.18 on x's [0, 1]. PT11g's grown search no longer requires a round kind with a chart, because `scx_surface::extend` continues a NURBS round as itself.
+- `insert.rs` `extend_past` and the new `continued`: a rail end that lies on both faces of a NURBS tangent seam (the peg's cone/cone edge 4, from z 10 to the rail's end at z 8.17) is reached by extending the seam along its own curve, on that end's side only. The rail's end is inverted on the extended curve within `reach`. The pcurves on both faces are exact, from `pcurve_of`, which also checks that the curve lies on each face. Otherwise TB16's march runs as before.
+- `Extension.both`: whichever face takes a rib at such a seam closes its gap with it; the other face closes its gap alone.
+- Everything is exact, so no Owed tag is taken. The row is Sampled only through its existing `RibTangentEnd` rib.
+
+**Removed: PT15f's straight-edge path.** These are removed: the `flat::line_of` read of a bounded straight NURBS x in `round_cuts`, and `Insert::extend_straight`, which `reend` called. The peg builds through the paths above only. PT15f's `corner::mixed_rounds` (the pin's `classify_mixed` refusal) stays. It refuses 22151 r2#5 and the peg-together r2#5 before any crossing search, so x is continued on every round kind. An earlier PT11h draft without `mixed_rounds` kept the continuation to NURBS rounds, because on the torus rounds of those two cases it reached a later refusal at up to +25%.
+
+No `fillets_count` or blend replay row moves against main.
+
+**Cost** (`instructions:u`, filtered `t_fillets` on one core, `RAYON_NUM_THREADS=1`, raw, each including the 0.235G empty-filter run; main 364a84be -> branch):
+- peg front-round r2#3 (built either way): 4.9823G -> 4.9753G.
+- 22151 r2#5, peg-together r2#5, 4365: within 1.4k of main.
+- 4369: +0.39M (+0.01%).
+- ALL t_fillets: 5283.207G -> 5282.962G (-0.005%).
+
+**Open.** The pin's extension factor (`surface_extension_factor` × domain size, upstream 1.5; 0.2 across a periodic direction) in place of PT11g's one-width growth. In the pin it applies to the solver's base surfaces, not to this search.
 
 ## PT-tess2 as built (12-02)
 
