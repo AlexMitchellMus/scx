@@ -94,9 +94,11 @@ impl Draft {
     ///
     /// [`SplitError`], leaving the draft unchanged.
     pub fn split_edge(&mut self, edge: EdgeId, t: f64) -> Result<(VertexId, EdgeId), SplitError> {
-        let g = self.t.edges.get(edge).ok_or(SplitError::Absent(Absent {
-            entity: edge.into(),
-        }))?;
+        let g = self.t.edges.get(edge).ok_or_else(|| {
+            SplitError::Absent(Absent {
+                entity: edge.into(),
+            })
+        })?;
         let EdgeShape::Curve { curve, interval } = &g.shape else {
             return Err(SplitError::NoCurve { edge });
         };
@@ -120,8 +122,7 @@ impl Draft {
             .t
             .adjacency
             .get(edge)
-            .map(|a| a.fins.clone())
-            .unwrap_or_default();
+            .map_or_else(Default::default, |a| a.fins.clone());
         let mut faces: Vec<_> = fins.iter().map(|f| f.face).collect();
         faces.sort_unstable();
         faces.dedup();

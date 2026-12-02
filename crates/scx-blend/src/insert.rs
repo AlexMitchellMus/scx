@@ -1009,7 +1009,7 @@ fn refit_search(
             .map(|a| {
                 Some(BlendAsk {
                     edges: a.edges.clone(),
-                    size: corner::scaled_size(a.size, k)?,
+                    size: corner::scaled_size(&a.size, k)?,
                     section: a.section,
                 })
             })
@@ -2186,7 +2186,7 @@ fn apart_fit(
     let (edge, k) = crate::free_cap::two_caps_room(body, plan, vertex)?;
     let fits = corner::planned_of(plan, edge)
         .and_then(|p| asks.get(p.ask()))
-        .and_then(|a| corner::scaled_size(a.size, k))?;
+        .and_then(|a| corner::scaled_size(&a.size, k))?;
     // a fit within the resolution builds nothing the body can hold (the pin's
     // `check_resolution`): no size is named
     let fits = fits.scale().mm();

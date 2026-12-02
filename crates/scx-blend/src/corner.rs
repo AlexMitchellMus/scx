@@ -827,9 +827,9 @@ fn chord_corner(
 }
 
 /// A size scaled by `k`; `None` for a law, which has no one scale.
-pub(crate) fn scaled_size(size: Size, k: f64) -> Option<Size> {
+pub(crate) fn scaled_size(size: &Size, k: f64) -> Option<Size> {
     let by = |l: Length| Length::from_mm(l.mm() * k);
-    match size {
+    match *size {
         Size::Radius(l) => Some(Size::Radius(by(l))),
         Size::ChordWidth(l) => Some(Size::ChordWidth(by(l))),
         Size::Chamfer(Chamfer::Equal(l)) => Some(Size::Chamfer(Chamfer::Equal(by(l)))),
@@ -884,7 +884,7 @@ pub(crate) fn too_large(
     let mut best: Option<(f64, EdgeId, Length)> = None;
     for &e in corner.blended() {
         let at = planned_of(plan, e)?.ask();
-        let size = asks.get(at)?.size;
+        let size = &asks.get(at)?.size;
         let builds = |k: f64| scaled_size(size, k).and_then(|s| routes(at, s));
         let Some(k_ok) = (1..16)
             .map(|i| 1.0 - f64::from(i) / 16.0)

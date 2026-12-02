@@ -196,7 +196,7 @@ fn chain(body: &Brep, edges: &[EdgeId], from: VertexId) -> Result<Vec<Link>, (Ed
         };
         let e = left.remove(k);
         let not_on = (e, SizeError::LawNotOnEdge { edge: e, from });
-        let g = body.edge(e).ok_or(not_on.clone())?;
+        let g = body.edge(e).ok_or(not_on)?;
         let EdgeShape::Curve { curve, interval } = g.shape() else {
             return Err((e, SizeError::LawBreaks { edge: e }));
         };

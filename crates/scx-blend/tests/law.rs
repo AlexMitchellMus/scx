@@ -289,11 +289,11 @@ fn law(measure: Measure, values: &[f64], from: VertexId) -> Size {
     Size::Law(EdgeLaw::new(measure, LawRound::CrossSection, &v, from).unwrap())
 }
 
-fn ask(size: Size, section: Section) -> BlendAsk {
+fn ask(size: &Size, section: Section) -> BlendAsk {
     let (e, _) = top_front(&block());
     BlendAsk {
         edges: vec![e],
-        size,
+        size: *size,
         section,
     }
 }
@@ -302,7 +302,7 @@ fn ask(size: Size, section: Section) -> BlendAsk {
 fn a_linear_radius_law_removes_its_closed_form() {
     let v0 = top_front(&block()).1;
     for (r0, r1) in [(1.0, 2.0), (2.0, 1.0), (1.5, 1.5)] {
-        let m = made_face(ask(law(Measure::Radius, &[r0, r1], v0), Section::Circle));
+        let m = made_face(ask(&law(Measure::Radius, &[r0, r1], v0), Section::Circle));
         let r = |x: f64| r0 + (r1 - r0) * x / 10.0;
         m.holds(
             |x| CIRCLE * r(x) * r(x),
@@ -316,7 +316,7 @@ fn a_cubic_law_runs_its_bernstein_values() {
     // each section's area reads the law back: r(x)^2 (1 - π/4)
     let v0 = top_front(&block()).1;
     let b = [1.0, 2.0, 0.8, 1.5];
-    let m = made_face(ask(law(Measure::Radius, &b, v0), Section::Circle));
+    let m = made_face(ask(&law(Measure::Radius, &b, v0), Section::Circle));
     let r = |x: f64| {
         let s = x / 10.0;
         let t = 1.0 - s;
@@ -338,7 +338,7 @@ fn a_chord_width_law_is_the_radius_law_over_root_two() {
     let v0 = top_front(&block()).1;
     let (w0, w1) = (2.0, 3.0);
     let m = made_face(ask(
-        law(Measure::ChordWidth, &[w0, w1], v0),
+        &law(Measure::ChordWidth, &[w0, w1], v0),
         Section::Circle,
     ));
     let (r0, r1) = (w0 / SQRT_2, w1 / SQRT_2);
@@ -365,7 +365,7 @@ fn a_law_that_falls_to_zero_past_the_edge_is_marched_only_where_it_holds() {
     // march stops short of that, and the sections still read the law back
     let v0 = top_front(&block()).1;
     let (r0, r1) = (0.2, 3.0);
-    let m = made_face(ask(law(Measure::Radius, &[r0, r1], v0), Section::Circle));
+    let m = made_face(ask(&law(Measure::Radius, &[r0, r1], v0), Section::Circle));
     let r = |x: f64| r0 + (r1 - r0) * x / 10.0;
     m.holds(
         |x| CIRCLE * r(x) * r(x),
@@ -426,7 +426,7 @@ fn a_linear_rolling_ball_law_is_its_cone_and_a_curved_one_is_refused_by_name() {
     assert!((envelope_area(1e-6) - CIRCLE).abs() < 1e-9);
     for (r0, r1) in [(1.0, 2.0), (2.0, 1.0)] {
         let k = (r1 - r0) / 10.0;
-        let m = made_face(ask(ball(&[r0, r1]), Section::Circle));
+        let m = made_face(ask(&ball(&[r0, r1]), Section::Circle));
         let Surface::Cone(cone) = &m.surface else {
             panic!("not a cone: {:?}", m.surface);
         };
@@ -440,10 +440,10 @@ fn a_linear_rolling_ball_law_is_its_cone_and_a_curved_one_is_refused_by_name() {
             envelope_area(k.abs()) * (r1 * r1 * r1 - r0 * r0 * r0).abs() / (3.0 * k.abs());
         m.mass(removed);
     }
-    let err = run(&block(), &[ask(ball(&[1.0, 3.0, 2.0]), Section::Circle)]).unwrap_err();
+    let err = run(&block(), &[ask(&ball(&[1.0, 3.0, 2.0]), Section::Circle)]).unwrap_err();
     assert!(format!("{err:?}").contains("RollingBallLaw"), "{err:?}");
     let r = 1.5;
-    let m = made_face(ask(ball(&[r, r]), Section::Circle));
+    let m = made_face(ask(&ball(&[r, r]), Section::Circle));
     m.holds(|_| CIRCLE * r * r, CIRCLE * 10.0 * r * r);
 }
 
@@ -457,7 +457,10 @@ fn a_law_off_the_edge_is_refused_by_name() {
         .id();
     let err = run(
         &body,
-        &[ask(law(Measure::Radius, &[1.0, 2.0], far), Section::Circle)],
+        &[ask(
+            &law(Measure::Radius, &[1.0, 2.0], far),
+            Section::Circle,
+        )],
     )
     .unwrap_err();
     assert_eq!(size_cause(err).name(), "size_law_not_on_edge");
@@ -471,7 +474,7 @@ fn an_equal_area_smooth_section_removes_the_circles_area() {
             order,
             fullness: Fullness::EqualArea,
         };
-        let m = made_face(ask(Size::Radius(mm(r)), section));
+        let m = made_face(ask(&Size::Radius(mm(r)), section));
         m.holds(|_| CIRCLE * r * r, CIRCLE * r * r * 10.0);
     }
 }
@@ -481,7 +484,7 @@ fn a_parabola_removes_a_third_of_its_triangle_and_rho_root_two_less_one_the_circ
     let r = 1.5;
     for (rho, area) in [(0.5, r * r / 6.0), (SQRT_2 - 1.0, CIRCLE * r * r)] {
         let m = made_face(ask(
-            Size::Radius(mm(r)),
+            &Size::Radius(mm(r)),
             Section::Conic(Rho::new(rho).unwrap()),
         ));
         m.holds(|_| area, area * 10.0);
@@ -503,7 +506,7 @@ fn a_smooth_section_meets_its_planes_with_contact_of_order_n_plus_two() {
             order,
             fullness: Fullness::EqualArea,
         };
-        let m = made_face(ask(Size::Radius(mm(r)), section));
+        let m = made_face(ask(&Size::Radius(mm(r)), section));
         let u = m.u_at(5.0);
         let at = |v: f64| m.surface.point(Point2::new(u, v));
         for (end, other) in [(m.v[0], m.v[1]), (m.v[1], m.v[0])] {
@@ -535,7 +538,7 @@ fn a_smooth_section_meets_its_planes_with_contact_of_order_n_plus_two() {
 #[test]
 fn the_net_bodys_enclosure_holds_the_closed_form_and_the_definitions_is_refused() {
     let v0 = top_front(&block()).1;
-    let m = made_face(ask(law(Measure::Radius, &[1.0, 1.0], v0), Section::Circle));
+    let m = made_face(ask(&law(Measure::Radius, &[1.0, 1.0], v0), Section::Circle));
     m.enclosure(CIRCLE * 10.0, 50.0);
 }
 
@@ -545,7 +548,7 @@ fn the_net_bodys_enclosure_holds_the_closed_form_and_the_definitions_is_refused(
 fn the_net_bodys_enclosure_is_tight_on_a_many_span_net() {
     let v0 = top_front(&block()).1;
     let (r0, r1) = (1.0, 2.0);
-    let m = made_face(ask(law(Measure::Radius, &[r0, r1], v0), Section::Circle));
+    let m = made_face(ask(&law(Measure::Radius, &[r0, r1], v0), Section::Circle));
     m.enclosure(CIRCLE * 10.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0, 1.0);
 }
 
@@ -726,12 +729,12 @@ fn cut_block(x: f64) -> (Brep, [EdgeId; 2], VertexId) {
 
 /// `body` blended by `law` along `edges`, checked as a solid and under the contract: each
 /// made face, with the asked edge it names.
-fn chain_faces(body: &Brep, edges: &[EdgeId], law: EdgeLaw) -> Vec<(EdgeId, Made)> {
+fn chain_faces(body: &Brep, edges: &[EdgeId], law: &EdgeLaw) -> Vec<(EdgeId, Made)> {
     let got = run(
         body,
         &[BlendAsk {
             edges: edges.to_vec(),
-            size: Size::Law(law),
+            size: Size::Law(*law),
             section: Section::Circle,
         }],
     )
@@ -759,7 +762,7 @@ fn a_law_along_a_tangent_chain_runs_on_through_its_edges_as_on_one_edge() {
     // one linear piece, the chain cut at x = 3
     let (body, [e0, e1], v0) = cut_block(3.0);
     let line = EdgeLaw::new(Measure::Radius, cs, &v(&[1.0, 2.0]), v0).unwrap();
-    let faces = chain_faces(&body, &[e1, e0], line);
+    let faces = chain_faces(&body, &[e1, e0], &line);
     assert_eq!(faces.len(), 2);
     pieces_hold(
         &faces.iter().map(|f| f.1.clone()).collect::<Vec<_>>(),
@@ -770,7 +773,7 @@ fn a_law_along_a_tangent_chain_runs_on_through_its_edges_as_on_one_edge() {
     // naming it
     let (knots, values) = ([0.0, 0.0, 0.4, 1.0, 1.0], [1.0, 2.0, 1.2]);
     let corner = EdgeLaw::bspline(Measure::Radius, cs, 1, &knots, &v(&values), v0).unwrap();
-    let faces = chain_faces(&body, &[e0, e1], corner);
+    let faces = chain_faces(&body, &[e0, e1], &corner);
     assert_eq!(faces.len(), 3);
     assert_eq!(faces.iter().filter(|f| f.0 == e1).count(), 2);
     let made: Vec<Made> = faces.iter().map(|f| f.1.clone()).collect();
@@ -779,7 +782,7 @@ fn a_law_along_a_tangent_chain_runs_on_through_its_edges_as_on_one_edge() {
     // the corner on the chain's vertex: no cut, two faces
     let (body, [e0, e1], v0) = cut_block(4.0);
     let corner = EdgeLaw::bspline(Measure::Radius, cs, 1, &knots, &v(&values), v0).unwrap();
-    let faces = chain_faces(&body, &[e0, e1], corner);
+    let faces = chain_faces(&body, &[e0, e1], &corner);
     assert_eq!(faces.len(), 2);
     faces[0].1.mass(lin(4.0, 1.0, 2.0) + lin(6.0, 2.0, 1.2));
 }

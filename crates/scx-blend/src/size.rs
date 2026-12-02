@@ -62,6 +62,10 @@ use scx_surface::blend::{LAW_VALUES, Law, LawError, LawRound, Measure, Section, 
 /// The size an ask names (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a law's pieces are held inline so a size stays Copy; crate code takes it by reference"
+)]
 pub enum Size {
     /// A ball of this radius: the round's size, or with [`Section::Chord`] the chord across
     /// the ball's feet.

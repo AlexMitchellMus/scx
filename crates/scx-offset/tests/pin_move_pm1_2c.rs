@@ -115,10 +115,10 @@ fn edges(b: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 }
 
 fn rounded(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Brep {
-    blended(b, edges, Size::Radius(mm(r)))
+    blended(b, edges, &Size::Radius(mm(r)))
 }
 
-fn blended(b: &Brep, edges: Vec<EdgeId>, size: Size) -> Brep {
+fn blended(b: &Brep, edges: Vec<EdgeId>, size: &Size) -> Brep {
     let ask = BlendAsk {
         edges,
         section: if matches!(size, Size::Chamfer(_)) {
@@ -126,7 +126,7 @@ fn blended(b: &Brep, edges: Vec<EdgeId>, size: Size) -> Brep {
         } else {
             Section::Circle
         },
-        size,
+        size: *size,
     };
     with_cx(|cx| blend(b, &[ask], cx)).unwrap().done.body
 }
@@ -352,7 +352,7 @@ fn a_dome_on_a_chamfered_base_shells_open_at_its_bottom() {
 
     let base = cylinder([0.0; 3], r, h);
     let rim = circle_at(&base, r, h);
-    let base = blended(&base, rim, Size::Chamfer(Chamfer::Equal(mm(c))));
+    let base = blended(&base, rim, &Size::Chamfer(Chamfer::Equal(mm(c))));
     let body = op(
         &base,
         &cylinder([0.0, 0.0, h], dome, dome),
