@@ -1240,16 +1240,11 @@ fn a_notch_passing_within_a_tolerance_outside_a_balls_seam_corner_cuts_it() {
     log.expect(&[], true);
 }
 
-/// A frustum of radius 3 at z = 0 to 0.5 at z = 1000, its seam on +x, less a round notch of
-/// radius 0.06 centred on the top rim, 9.2e-5 rad past the seam, from z = 999.5 to the top: the
-/// frustum less the notch, the notch the integral over z of the lens its disc shares with the
-/// cone's circle there, by Simpson's rule.
-/// Refused at `ssi_pair` until CO6's `seam_cut` (74 §81); it now builds, proved and on the
-/// closed form.
-#[test]
-fn a_round_notch_overlapping_a_cones_seam_backwards_is_cut() {
+/// What a round notch, radius 0.06 about `c` and from z = 999.5 to the top, takes from the
+/// frustum of radius 3 at z = 0 to 0.5 at z = 1000 about +z: the integral over z of the lens
+/// its disc shares with the cone's circle there, by Simpson's rule.
+fn notch_in_the_seam_cones_rim(c: [f64; 2]) -> f64 {
     let (r_base, r_top, height, r, depth) = (3.0, 0.5, 1000.0_f64, 0.06, 0.5);
-    let c: [f64; 2] = [0.496_405_514_95, 0.059_846_175_546_1];
     let d = c[0].hypot(c[1]);
     let lens_of = |big: f64| {
         let a = big * big * ((d * d + big * big - r * r) / (2.0 * d * big)).acos();
@@ -1260,7 +1255,7 @@ fn a_round_notch_overlapping_a_cones_seam_backwards_is_cut() {
     let radius_at = |z: f64| r_top + (r_base - r_top) * (height - z) / height;
     let n = 2000;
     let h = depth / f64::from(n);
-    let removed = (0..=n)
+    (0..=n)
         .map(|i| {
             let w = if i == 0 || i == n {
                 1.0
@@ -1273,7 +1268,18 @@ fn a_round_notch_overlapping_a_cones_seam_backwards_is_cut() {
         })
         .sum::<f64>()
         * h
-        / 3.0;
+        / 3.0
+}
+
+/// A frustum of radius 3 at z = 0 to 0.5 at z = 1000, its seam on +x, less a round notch of
+/// radius 0.06 centred on the top rim, 9.2e-5 rad past the seam, from z = 999.5 to the top: the
+/// frustum less [`notch_in_the_seam_cones_rim`].
+/// Refused at `ssi_pair` until CO6's `seam_cut` (74 §81); it now builds, proved and on the
+/// closed form.
+#[test]
+fn a_round_notch_overlapping_a_cones_seam_backwards_is_cut() {
+    let (r_base, r_top, height, r, depth) = (3.0, 0.5, 1000.0_f64, 0.06, 0.5);
+    let c: [f64; 2] = [0.496_405_514_95, 0.059_846_175_546_1];
     let frustum = PI * height / 3.0 * (r_base * r_base + r_base * r_top + r_top * r_top);
     let mut log = Log::default();
     let notch = cyl_on(&at([c[0], c[1], height - depth]), r, depth);
@@ -1283,7 +1289,41 @@ fn a_round_notch_overlapping_a_cones_seam_backwards_is_cut() {
         &notch,
         BooleanOp::Subtract,
     ) {
-        one_solid_of(&cut, frustum - removed, "notch");
+        one_solid_of(&cut, frustum - notch_in_the_seam_cones_rim(c), "notch");
+    }
+    log.expect(&[], true);
+}
+
+/// solidcore #23047 (#22813): the frustum above revolved so that its side is parametrised from
+/// the top rim down and clockwise (its frame at the top, its axis along -z), less the r 0.06
+/// notch whose circle reaches d = 1e-5 past the seam (centre at the angle (0.06 + d) / 0.5 on
+/// the rim), and the same notch turned 1e-5 rad about +z (d = 5e-6). The notch's wall crosses
+/// the seam at a slant of about 2e-4 rad; the pin's surface intersection gave its curve in two
+/// pieces overlapping along the seam, one folding back along the other from a shared proto
+/// vertex, and the cut came out empty. Each is one valid solid, the frustum less
+/// [`notch_in_the_seam_cones_rim`].
+#[test]
+fn a_round_notch_a_tolerance_over_a_revolved_cones_seam_is_cut() {
+    let (r_base, r_top, height, r, depth) = (3.0, 0.5, 1000.0_f64, 0.06, 0.5);
+    let frustum = PI * height / 3.0 * (r_base * r_base + r_base * r_top + r_top * r_top);
+    let revolved = cone(
+        &frame([0.0, 0.0, height], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+        [mm(r_top), mm(r_base)],
+        mm(height),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let c = [0.496_405_514_949_725_07, 0.059_846_175_546_130_59];
+    let mut log = Log::default();
+    for turn in [0.0, 1e-5_f64] {
+        let (s, co) = turn.sin_cos();
+        let c = [c[0] * co - c[1] * s, c[0] * s + c[1] * co];
+        let notch = cyl_on(&at([c[0], c[1], height - depth]), r, depth);
+        let label = format!("turn {turn}");
+        if let Some(cut) = log.ans(&label, &revolved, &notch, BooleanOp::Subtract) {
+            one_solid_of(&cut, frustum - notch_in_the_seam_cones_rim(c), &label);
+        }
     }
     log.expect(&[], true);
 }

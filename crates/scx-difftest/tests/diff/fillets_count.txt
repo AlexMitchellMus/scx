@@ -95,6 +95,8 @@
 22186-inside-edge-at-rounded-pocket-opening#0 built truth pin=built -
 22186-inside-round-in-a-hexagonal-socket#0 built truth pin=built -
 22186-seven-inside-edges-at-a-pocket-opening#0 built truth pin=built -
+22821-chamfer-concave-edge-ends-on-split-cove#2 setback - pin=built Crowded
+22821-round-concave-edge-ends-on-split-cove#2 setback - pin=built Crowded
 2341-pattern-of-chamfered-bosses#3 built truth pin=built -
 237-fillet-concave-edge-between-two-cylinders#3 built truth pin=built -
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
