@@ -17,6 +17,7 @@
 //! B-spline net that stands in for an offset surface within a tolerance.
 
 mod blends;
+mod closes;
 mod error;
 mod faces;
 mod join;

@@ -108,6 +108,27 @@ pub fn offset_faces(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    match offset_faces_by(body, asks, join, cx) {
+        // A change of topology the join cannot follow is named, where the pin names it, by the
+        // face the move closes or the side a plane passes (row `PT16`, `crate::closes`).
+        Err(
+            e @ (OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+            | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::ConePastApex { .. },
+            )))),
+        ) => Err(crate::closes::named(body, asks, cx).unwrap_or(e)),
+        made => made,
+    }
+}
+
+/// [`offset_faces`] with the join's own refusals as they stand: the shell's and the thin
+/// wall's routes read a change of topology to take their fallbacks.
+pub(crate) fn offset_faces_by(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }

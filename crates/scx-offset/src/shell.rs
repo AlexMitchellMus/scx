@@ -3,7 +3,7 @@
 //! thickness, leaving some faces open, and [`offset_sheet`] moves every face of a body.
 //!
 //! **How.** The wall's other side is the body with every closed face offset by the
-//! thickness and every open face left where it is: [`offset_faces`] with [`Join`], so the
+//! thickness and every open face left where it is: [`offset_faces`](crate::offset_faces) with [`Join`], so the
 //! wall's other side is exact wherever the offset is, and refused wherever it is (a change
 //! of topology is `TopologyChanges`). Where each open face is one plain face (one loop, no
 //! seam or pole) on the same surface in both bodies, no two open faces meet,
@@ -75,7 +75,7 @@ use scx_num::vector2d::Point2;
 use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
 };
-use crate::join::{Join, Offset, gate, offset_faces};
+use crate::join::{Join, Offset, gate, offset_faces_by};
 use crate::regions::{Route, by_regions};
 use crate::terms::by_terms;
 use crate::thin::shell_without_pins;
@@ -132,7 +132,7 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 
 /// `body` hollowed into a wall of `thickness`, with the faces `open` left open (module
 /// docs). A negative thickness puts the wall inside the body (the usual hollow), a positive
-/// one outside it; `join` joins the wall's faces as [`offset_faces`] does.
+/// one outside it; `join` joins the wall's faces as [`offset_faces`](crate::offset_faces) does.
 ///
 /// The work in the report is the offset's.
 ///
@@ -145,7 +145,7 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// - [`OffsetError::WallTooThin`] when the wall does not fit, with the room it has;
 ///   [`OffsetError::NoSolid`] when the cavity of a body that is not convex vanishes (the
 ///   room is not measured there);
-/// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`]
+/// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`](crate::offset_faces)
 ///   (`TopologyChanges` among them, also for a cavity that reaches the outside);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
 ///   [`OffsetError::Defect`].
@@ -204,7 +204,7 @@ fn hollow(
     if asks.is_empty() {
         return Err(OffsetError::AllOpen);
     }
-    let other = match offset_faces(body, &asks, join, cx) {
+    let other = match offset_faces_by(body, &asks, join, cx) {
         Ok(other) => other,
         // The walls just meet: the cavity is flat, a set of no volume, and the body less it
         // is the body (research 74 §93).
@@ -1063,13 +1063,13 @@ fn add_fins(draft: &mut Draft, f: FaceId, l: &LoopRecord) {
 }
 
 /// Every face of `body` moved by `distance`: for a solid, away from the material on every
-/// face ([`offset_faces`] of all of them, joined by `join`); for a sheet of one plane face,
+/// face ([`offset_faces`](crate::offset_faces) of all of them, joined by `join`); for a sheet of one plane face,
 /// along its natural normal, its edges and vertices with it. (Not [`offset_sheets`](crate::offset_sheets),
 /// which copies a body's faces out as a stitched sheet.)
 ///
 /// # Errors
 ///
-/// As [`offset_faces`] for a solid; for a sheet, [`OffsetError::Thickness`] for a distance
+/// As [`offset_faces`](crate::offset_faces) for a solid; for a sheet, [`OffsetError::Thickness`] for a distance
 /// not finite, [`OffsetUnsupported::Sheet`] ([`SheetWhy`](crate::SheetWhy)) for a sheet of several faces or a face not on a
 /// plane, [`OffsetError::Defect`].
 pub fn offset_sheet(
@@ -1085,12 +1085,12 @@ pub fn offset_sheet(
             None => {
                 let asks: Vec<(FaceId, Length)> =
                     body.faces().map(|f| (f.id(), distance)).collect();
-                offset_faces(body, &asks, join, cx)
+                offset_faces_by(body, &asks, join, cx)
             }
             Some(cleared) => {
                 let asks: Vec<(FaceId, Length)> =
                     cleared.body.faces().map(|f| (f.id(), distance)).collect();
-                let done = offset_faces(&cleared.body, &asks, join, cx)?;
+                let done = offset_faces_by(&cleared.body, &asks, join, cx)?;
                 Ok(crate::seams::back(cleared, done, cx))
             }
         },
