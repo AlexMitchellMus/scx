@@ -4669,3 +4669,61 @@ Builder PT6, branch `pt6`. Scope: the 19 pin=built Corner End refusals (`BL10 En
   every certified general cut (the concave arcs here; 926 on main).
 - 1080 fillet r0.5: the unresolved size-0 region of the cut on the continued surface, and that trace's cost.
 - The bar-top-into-cylinder concave arcs (×2) stay Sampled (owed `RibTangentEnd`, a tangent end, not this cut).
+
+
+## PT11e as built (12-02)
+
+**Built: the pin's 3x2 mixed-convexity corner** (`fillet_corner/topology/mixed_3x2.rs`,
+`make_3x2_mixed_corner_topology`, SmFilletCorner's `SmFillet3x2MixedConvexityCorner`), as
+`scx_blend::mixed::three_two::corner` behind a new route `CornerRoute::ThreeTwo { edges }`.
+The classifier sends a `Mixed` vertex there when exactly one edge is left unblended and both
+blended edges are ball rounds. That is the shape the pin sends to 3x2.
+
+- **Roles.** The *cross* round is the one whose side rail meets the unblended edge `Eu`
+  itself (at `fv0`). The *extended* round's side rail meets `Eu`'s line past the vertex (at
+  `fv2`). The pin picks the cross round by `IsConvexRadialSector(5)` of `Eu` (WR-524), which
+  is true for a geometrically concave edge. So the cross round has the convexity opposite
+  to `Eu`'s: the concave fillet in an L-shaped box, the convex round on 1207's concave
+  bar/boss edge. scx reads the roles from where the rails meet `Eu`'s line. Where `Eu` is
+  sharp, it refuses (`mixed_3x2_roles`) if the pin's rule disagrees. Where `Eu`'s faces are
+  tangent at the vertex (WR-597), the pin decides by the convex round's face turn, and scx
+  lets the geometry decide.
+- **Face.** The common face's rails cross at `fv1`, the crossing nearest the vertex that
+  lies inside both runs. The corner face is the plane through `Eu`'s line and `fv1`. Its
+  boundary is:
+  - the cross round's section from `fv0` to `fv1` (rib slot 0);
+  - the extended round's section from `fv1` to `fv2` (rib slot 1);
+  - the line from `fv2` to `fv0` on the extended round's side face.
+
+  `Eu` re-ends at `fv0` and the vertex goes. The pin's
+  `find_surface_extension_dist_at_corner` extends the side surface to meet the corner
+  patch. The plane already contains `Eu`'s line, so it needs no extension.
+- **Exactness.** All four points are closed-form crossings of lines and circles. A rib is
+  `section_by_plane` where that is closed: a plane, a cylinder, or a torus cut through its
+  axis. Otherwise the rib is marched between its feet (`rib_march::between`, the pin's
+  sampled rib), and the corner records Sampled `Owed::ThreeTwoRib` (record tag 27).
+  Refused by name (`MixedError::ThreeTwo`, `mixed_3x2_*`): a curved `Eu`, no common face,
+  no crossing of the common-face rails, roles the pin would swap, no room, and a section
+  with no piece between the feet.
+- **Corpus.** 1207-fillet-bar-top-edge-and-boss-arc-together#3 (concave torus on the boss
+  arc, cylinder round on the bar top) now builds to its truth (V 49711.0248). It was
+  refused as `BL7n: geom_rib_needs_general`. The torus is cut off its axis, so that rib is
+  marched. The count line reads `owed=RibTrace` because the rails' own RibTrace ranks
+  first, but ThreeTwoRib is recorded too. No other fillets or blend replay line changed;
+  the count file is re-blessed for that one line.
+- **BL11 kept.** Concave-first stays for the shape the pin does not send to 3x2: a concave
+  unasked edge between two asked convex edges, which is not mixed. Its test
+  `a_concave_edge_between_two_asked_convex_edges_is_built_concave_first` is unchanged.
+  The L-box test `a_mixed_corner_is_built_concave_first` is now 3x2. It is renamed to
+  `a_three_two_mixed_corner_is_one_plane_through_the_unblended_edge` and checks the plane,
+  the four points and the volume `before + section(r)·(h − 5)`. No test was removed.
+- **Shared code touched.**
+  - New: `CornerRoute::ThreeTwo` and `MixedError::ThreeTwo` (with `ThreeTwoStep`,
+    `ThreeTwoPoint`).
+  - `plan::Character`/`plan::character` made `pub(crate)`.
+  - `insert.rs`: new arms in `once_routed`, `refuse_corners` and `refuse_ends`, the last
+    giving the overflow exemption that `mixed` routes have.
+  - `cert::Owed::ThreeTwoRib` and record tag 27.
+
+  PT6's branch also edits `corner.rs` and `insert.rs`. This change only adds arms there.
+- **Cost (instructions:u, main / branch, main 3bbc514e, branch two runs).** fillets 3,250,549,181,064 / 3,250,911,599,451 and 3,251,256,147,257 (+0.36G to +0.71G, +0.01% to +0.02%). That is 1207#3, which was refused and now builds and marches its torus rib. Replay 123,018,103,926 / 123,010,881,612 and 123,017,665,532 (−0.006% to −0.0004%, noise: no replay case reaches the route).
