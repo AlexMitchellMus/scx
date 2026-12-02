@@ -428,6 +428,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-repair"
+version = "0.1.0"
+dependencies = [
+ "scx-brep",
+ "scx-curve",
+ "scx-make",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-stitch",
+ "scx-surface",
+]
+
+[[package]]
 name = "scx-sheetmetal"
 version = "0.1.0"
 dependencies = [
@@ -463,10 +477,12 @@ dependencies = [
  "scx-check",
  "scx-curve",
  "scx-mass",
+ "scx-mesh",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-p21",
+ "scx-repair",
  "scx-stitch",
  "scx-surface",
 ]

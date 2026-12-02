@@ -28,6 +28,11 @@ pub struct ReadOptions {
     /// [`import`](crate::import) and [`build_closing_gaps`](crate::build_closing_gaps) act on
     /// it; a body that closes as written is built as written.
     pub close_gaps: bool,
+    /// Heal a built body the import check faults (PT29, the pin's import-time heal):
+    /// `scx_repair::heal` with failing items skipped, kept only when the check then finds
+    /// fewer faults and decides no fewer checks ([`Note::Healed`](crate::Note)). Only
+    /// [`import`](crate::import) acts on it.
+    pub heal: bool,
 }
 
 impl ReadOptions {
@@ -35,6 +40,13 @@ impl ReadOptions {
     #[must_use]
     pub const fn assuming_units(mut self, units: Units) -> Self {
         self.assume_units = Some(units);
+        self
+    }
+
+    /// These options, healing a body the import check faults (PT29).
+    #[must_use]
+    pub const fn healing(mut self) -> Self {
+        self.heal = true;
         self
     }
 
