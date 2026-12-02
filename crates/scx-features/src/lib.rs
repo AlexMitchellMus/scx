@@ -40,6 +40,7 @@ mod pocket;
 mod point_path;
 mod shaft_spline;
 mod side;
+mod space_path;
 mod spline_record;
 mod to_next;
 mod toothed;
@@ -61,13 +62,14 @@ pub use pattern::{
 };
 pub use pocket::{Pocket, pocket};
 pub use point_path::{
-    PathCause, PathPiece, PointPath, SectionCause, along_path, curve_path, edge_path,
-    face_section_along,
+    PathCause, PathPiece, PointPath, SectionCause, along_path, along_segs, curve_path, curve_segs,
+    edge_path, edge_segs, face_section_along,
 };
 pub use shaft_spline::{
     Fit, Place, Seat, SplineBody, SplineCause, Unbuilt, shaft_spline, spline_body,
 };
 pub use side::{DEPTH, Side, TOUCH, Work, side};
+pub use space_path::{MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, PathSeg, SpaceBezier, catmull_rom};
 pub use spline_record::{PIN_DEDENDUM, Spline, pin_record};
 pub use to_next::{Reach, Start, ToNext, ToNextCause, to_next};
 pub use toothed::{Fill, Gear, Measure, Teeth, ToothedBody, ToothedCause, gear};

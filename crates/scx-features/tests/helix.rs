@@ -15,8 +15,9 @@ use core::f64::consts::{PI, TAU};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_features::{
-    Caused, Helix, HelixCause, PathCause, PathPiece, PointPath, SectionCause, along_path,
-    curve_path, edge_path, face_section_along, loft_to_point, sweep_helix,
+    Caused, Helix, HelixCause, PathCause, PathPiece, PathSeg, PointPath, SectionCause, SpaceBezier,
+    along_path, along_segs, catmull_rom, curve_path, curve_segs, edge_path, edge_segs,
+    face_section_along, loft_to_point, sweep_helix,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -355,11 +356,10 @@ fn bad_paths_are_named() {
         PathCause::BadPoint
     );
     let spline = PointPath {
-        pieces: vec![PathPiece::Spline(vec![
-            p3(0.0, 0.0, 0.0),
-            p3(1.0, 1.0, 0.0),
-            p3(2.0, 0.0, 0.0),
-        ])],
+        pieces: vec![PathPiece::Spline {
+            reversed: false,
+            fit: vec![p3(0.0, 0.0, 0.0), p3(1.0, 1.0, 0.0), p3(2.0, 0.0, 0.0)],
+        }],
     };
     assert_eq!(spline.pieces().unwrap_err(), PathCause::Spline);
     assert!(matches!(
@@ -507,4 +507,311 @@ fn a_flat_wall_that_cuts_a_cone_at_the_apex_is_built_and_owes_its_crossing() {
             .basis,
         None
     );
+}
+
+fn near_pt(a: Point3, b: Point3, tol: f64, what: &str) {
+    assert!(a.distance(b) <= tol, "{what}: {a:?} vs {b:?}");
+}
+
+#[test]
+fn a_rational_quadratic_span_is_a_quarter_circle() {
+    // The quarter circle of radius 5: ends on the axes, the middle point at the tangents' meeting,
+    // weight cos 45 degrees. Its length is pi r / 2 and its point at half the length is at 45 degrees.
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let b = SpaceBezier::weighted(&[
+        (p3(5.0, 0.0, 0.0), 1.0),
+        (p3(5.0, 5.0, 0.0), w),
+        (p3(0.0, 5.0, 0.0), 1.0),
+    ])
+    .unwrap();
+    near(b.length().unwrap(), PI * 5.0 / 2.0, 1e-12, "quarter length");
+    let (at, t) = b.along(0.5).unwrap();
+    let h = 5.0 * w;
+    near_pt(at, p3(h, h, 0.0), 1e-9, "midpoint");
+    assert!((t.x + w).abs() < 1e-9 && (t.y - w).abs() < 1e-9, "{t:?}");
+    near_pt(
+        b.point(0.5).unwrap(),
+        p3(h, h, 0.0),
+        1e-12,
+        "parameter midpoint is the arc midpoint",
+    );
+    // The other way round: the same length, starting at the end.
+    let r = b.reversed();
+    near_pt(r.start(), p3(0.0, 5.0, 0.0), 1e-12, "reversed start");
+    near(
+        r.length().unwrap(),
+        b.length().unwrap(),
+        1e-12,
+        "reversed length",
+    );
+    // A chord within the tolerance of the circle: every polyline point is on it.
+    for q in b.polyline(1e-3) {
+        near(
+            (q.to_vec().length() - 5.0).abs(),
+            0.0,
+            1e-9,
+            "on the circle",
+        );
+    }
+    // A cubic Bezier of collinear equal steps is the line: length the distance.
+    let line = SpaceBezier::cubic([
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(2.0, 0.0, 0.0),
+        p3(3.0, 0.0, 0.0),
+    ])
+    .unwrap();
+    near(line.length().unwrap(), 3.0, 1e-12, "line length");
+    assert!(SpaceBezier::new(&[[0.0, 0.0, 0.0, 1.0]]).is_none());
+    assert!(SpaceBezier::weighted(&[(p3(0.0, 0.0, 0.0), 1.0), (p3(1.0, 0.0, 0.0), 0.0)]).is_none());
+}
+
+#[test]
+fn a_catmull_rom_spline_passes_its_fit_points_with_one_derivative() {
+    let fit = [
+        p3(0.0, 0.0, 0.0),
+        p3(2.0, 1.0, 0.0),
+        p3(4.0, 0.0, 1.0),
+        p3(6.0, 2.0, 0.0),
+        p3(8.0, 0.0, 0.0),
+    ];
+    let spans = catmull_rom::beziers(&fit).unwrap();
+    assert_eq!(spans.len(), 4);
+    for (k, s) in spans.iter().enumerate() {
+        near_pt(s[0], fit[k], 1e-12, "span start");
+        near_pt(s[3], fit[k + 1], 1e-12, "span end");
+    }
+    // C1 in the running parameter: the end tangent of a span, scaled by its knot interval, is the
+    // start tangent of the next one scaled by its own: so their directions agree.
+    for w in spans.windows(2) {
+        let end = (w[0][3] - w[0][2]).normalized().unwrap();
+        let start = (w[1][1] - w[1][0]).normalized().unwrap();
+        assert!(
+            (end.as_vec() - start.as_vec()).length() < 1e-12,
+            "tangent direction at a fit point"
+        );
+    }
+    // Ends leave straight towards the next point (mirrored end points).
+    let lead = (spans[0][1] - spans[0][0]).normalized().unwrap().as_vec();
+    let chord = (fit[1] - fit[0]).normalized().unwrap().as_vec();
+    assert!(
+        (lead - chord).length() < 1e-12,
+        "the open end leaves along its chord"
+    );
+    // The samples pass the fit points and match the Bezier spans.
+    let pts = catmull_rom::samples(&fit);
+    assert_eq!(pts.len(), 1 + 4 * catmull_rom::SPAN_SAMPLES);
+    near_pt(
+        pts[catmull_rom::SPAN_SAMPLES],
+        fit[1],
+        1e-12,
+        "sample at a fit point",
+    );
+    let b = SpaceBezier::cubic(spans[1]).unwrap();
+    near_pt(
+        pts[catmull_rom::SPAN_SAMPLES + catmull_rom::SPAN_SAMPLES / 2],
+        b.point(0.5).unwrap(),
+        1e-9,
+        "span midpoint",
+    );
+    // A closed spline wraps its neighbours: the tangent is continuous where it closes.
+    let ring = [
+        p3(1.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(-1.0, 0.0, 0.0),
+        p3(0.0, -1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+    ];
+    assert!(catmull_rom::is_closed(&ring));
+    let c = catmull_rom::beziers(&ring).unwrap();
+    let end = (c[3][3] - c[3][2]).normalized().unwrap();
+    let start = (c[0][1] - c[0][0]).normalized().unwrap();
+    assert!((end.as_vec() - start.as_vec()).length() < 1e-12, "closed");
+    // Two points are a line, one a point: no spans.
+    assert!(catmull_rom::beziers(&fit[..2]).unwrap().is_empty());
+}
+
+#[test]
+fn a_spline_piece_is_its_spans_and_points_and_reverses() {
+    let fit = vec![
+        p3(0.0, 0.0, 0.0),
+        p3(2.0, 1.0, 0.0),
+        p3(4.0, 0.0, 0.0),
+        p3(6.0, 1.0, 0.0),
+    ];
+    let fwd = PointPath {
+        pieces: vec![PathPiece::Spline {
+            fit: fit.clone(),
+            reversed: false,
+        }],
+    };
+    let back = PointPath {
+        pieces: vec![PathPiece::Spline {
+            fit: fit.clone(),
+            reversed: true,
+        }],
+    };
+    let (sf, sb) = (fwd.segs().unwrap(), back.segs().unwrap());
+    assert_eq!((sf.len(), sb.len()), (3, 3));
+    near_pt(sf[0].start(), fit[0], 1e-12, "forward start");
+    near_pt(sb[0].start(), fit[3], 1e-12, "reversed start");
+    near_pt(sb[2].end(), fit[0], 1e-12, "reversed end");
+    let lf: f64 = sf.iter().map(|s| s.length().unwrap()).sum();
+    let lb: f64 = sb.iter().map(|s| s.length().unwrap()).sum();
+    near(lf, lb, 1e-12, "same curve, same length");
+    // The path's points run the same way.
+    near_pt(*fwd.points().last().unwrap(), fit[3], 1e-12, "points end");
+    near_pt(
+        *back.points().first().unwrap(),
+        fit[3],
+        1e-12,
+        "reversed points start",
+    );
+    // Stations by arc length: halfway is halfway.
+    let (at, _) = along_segs(&sf, 0.5).unwrap();
+    let half_way = sf
+        .iter()
+        .scan(0.0, |acc, s| {
+            let l = s.length().unwrap();
+            let r = (*acc, l);
+            *acc += l;
+            Some(r)
+        })
+        .count();
+    assert_eq!(half_way, 3);
+    let (a0, _) = along_segs(&sf, 0.0).unwrap();
+    near_pt(a0, fit[0], 1e-12, "start");
+    let (a1, _) = along_segs(&sf, 1.0).unwrap();
+    near_pt(a1, fit[3], 1e-9, "end");
+    // The midpoint by length splits the total length: the length of the path to it is half.
+    let total = lf;
+    let mut seen = 0.0;
+    for s in &sf {
+        let l = s.length().unwrap();
+        if seen + l >= 0.5 * total {
+            let (p, _) = s.along((0.5 * total - seen) / l).unwrap();
+            near_pt(p, at, 1e-9, "midpoint by length");
+            break;
+        }
+        seen += l;
+    }
+    // A spline is not a sweep path of lines and arcs.
+    assert_eq!(fwd.pieces().unwrap_err(), PathCause::Spline);
+    assert_eq!(along_segs(&sf, 1.5).unwrap_err(), PathCause::Interval);
+    // A reversed piece reverses its segments.
+    let r = PathPiece::Spline {
+        fit: fit.clone(),
+        reversed: false,
+    }
+    .reversed();
+    assert_eq!(
+        r,
+        PathPiece::Spline {
+            fit,
+            reversed: true
+        }
+    );
+}
+
+#[test]
+fn an_ellipse_edge_is_rational_quadratic_spans() {
+    // Semi-axes 3 and 2: the perimeter is 15.865439589290598 (the elliptic integral).
+    let e = scx_curve::Ellipse::new(
+        xy(),
+        Length::from_mm(3.0),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let segs = curve_segs(&scx_curve::Curve::Ellipse(e), [0.0, TAU]).unwrap();
+    assert_eq!(segs.len(), 4);
+    let total: f64 = segs.iter().map(|s| s.length().unwrap()).sum();
+    near(total, 15.865_439_589_290_598, 1e-10, "perimeter");
+    for w in segs.windows(2) {
+        near_pt(w[0].end(), w[1].start(), 1e-12, "joined");
+    }
+    // Every span's middle is on the ellipse: (x / 3)^2 + (y / 2)^2 = 1.
+    for s in &segs {
+        let q = match s {
+            PathSeg::Bezier(b) => b.point(0.5).unwrap(),
+            _ => panic!("a span"),
+        };
+        near(
+            (q.x / 3.0).powi(2) + (q.y / 2.0).powi(2),
+            1.0,
+            1e-12,
+            "on the ellipse",
+        );
+    }
+}
+
+#[test]
+fn a_b_spline_edge_is_its_bezier_spans() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    // Quadratic, two spans on [0, 2]: the spans' ends are the curve's at the knots, their
+    // middles the curve's at 1/2 and 3/2.
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let c = NurbsCurve::<3>::new(
+        knots,
+        vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 4.0, 0.0],
+            [5.0, 4.0, 1.0],
+            [7.0, 0.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let want = |t: f64| {
+        let p = c.point(t, scx_nurbs::Approach::Above).unwrap();
+        p3(p[0], p[1], p[2])
+    };
+    let segs = curve_segs(
+        &scx_curve::Curve::Nurbs(std::sync::Arc::new(c.clone())),
+        [0.0, 2.0],
+    )
+    .unwrap();
+    assert_eq!(segs.len(), 2);
+    near_pt(segs[0].start(), want(0.0), 1e-12, "start");
+    near_pt(segs[0].end(), want(1.0), 1e-12, "knot");
+    near_pt(segs[1].end(), want(2.0), 1e-12, "end");
+    for (k, s) in segs.iter().enumerate() {
+        let PathSeg::Bezier(b) = s else {
+            panic!("a span")
+        };
+        near_pt(
+            b.point(0.5).unwrap(),
+            want(k as f64 + 0.5),
+            1e-12,
+            "span middle",
+        );
+    }
+    // Part of the interval: [0.5, 1.5] is cut at the knot 1.
+    let part = curve_segs(
+        &scx_curve::Curve::Nurbs(std::sync::Arc::new(c.clone())),
+        [0.5, 1.5],
+    )
+    .unwrap();
+    assert_eq!(part.len(), 2);
+    near_pt(part[0].start(), want(0.5), 1e-12, "cut start");
+    near_pt(part[1].end(), want(1.5), 1e-12, "cut end");
+}
+
+#[test]
+fn edges_of_a_can_are_segments_too() {
+    let m = cylinder(
+        &Frame::WORLD,
+        Length::from_mm(3.0),
+        Length::from_mm(7.0),
+        &doc(),
+    )
+    .unwrap();
+    for e in m.body.edges() {
+        let segs = edge_segs(&m.body, e.id()).unwrap();
+        let total: f64 = segs.iter().map(|s| s.length().unwrap()).sum();
+        assert!(
+            ((total - 7.0).abs() < 1e-12) || ((total - TAU * 3.0).abs() < 1e-12),
+            "{total}"
+        );
+    }
 }
