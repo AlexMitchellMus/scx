@@ -2108,3 +2108,90 @@ scx does not have (its curves are `scx_curve::Curve`). Its scx counterparts are 
 - *Rows still unsupported:* the near-copies row (the harness would need to pick a region by a point inside it) and the fit-spline bulge row (the periodic fit spline is not in the harness).
 
 **Sources.** In the pin: `crates/sketch/src/{profiles.rs (restore_exact, exact_part, refine_crossing, project_junction, local_param, exact_between, chord_crossing_from_sampling), curves.rs (SPAN_SAMPLES, ellipse_polyline), solver.rs (place_pierced_points, locked_points, residual), model.rs (Pierce check)}`.
+
+## PT26c as built (12-02)
+
+**Scope landed.** Part 4 of the PT26 brief: the sketch constraint kinds that the pin's solver supports and scx-sketch lacked. Five are ported as new `Constraint` variants in the existing shape (Copy, at most 8 locals and 2 rows, one generic `residual<T: Scalar>`). Seven map onto existing rows. The rest need a new shape or Scalar trig, or are not solver kinds, and are named below. Spline residuals are excluded by the brief.
+
+**Kinds and pin call counts** (occurrences of `ConstraintKind::X` in the pin's `crates/sketch/src`, non-test / test):
+- Ported: LineAngle 20/10, ArcSweep 7/0, SlotOverallLength 2/2, PatternPoint 6/1, PointAlong 3/0.
+- Already rows: Collinear 9/3, Concentric 1/1, PatternRadius 5/1, LinearDiameter 6/2, Diameter 8/7, HorizontalPoints 16/16, VerticalPoints 6/6.
+- Named, not ported: Smooth 2/0, ArcLength 0/0, OffsetDistance 7/0, Tangent to freeform curves (part of Tangent 41/27), PatternPoint's directions, PointAlong on arcs and curves.
+
+**Built.**
+- `scx_sketch::Constraint` variants:
+  - `LineAngle { a, b, angle }`, 4 locals, 1 row: `2 |d| tan((theta - angle) / 2)` with `d = b - a`, as Angle's row against the unit x axis.
+  - `ArcSweep { centre, start, end, sweep }`, 6 locals, 1 row: Angle's row from `centre -> start` to `centre -> end`, `(|s - c| + |e - c|) tan((theta - sweep) / 2)`.
+  - `SlotLength { a, b, length }` (the pin's SlotOverallLength), 6 locals, 1 row: `|c_b - c_a| + r_a + r_b - length`. One centre variable for both rounds is the radii's row alone (no hypot at zero); centres that meet otherwise are `Degenerate::ZeroVector`.
+  - `PatternPoint { p, q, centre: Option<PointVar>, angle, offset: [f64; 2] }`, 4 or 6 locals, 2 rows: `q - c - R(angle) (p - c) - offset`, c the origin when `None`. Linear.
+  - `PointAlong { p, a, b, t }`, 6 locals, 2 rows: `p - a - t (b - a)`. Linear.
+- One `turn_row` helper now holds the tan-half body for Angle, LineAngle and ArcSweep. Angle's arithmetic is unchanged, in the same order (bit for bit).
+- `short_line` covers LineAngle's line and ArcSweep's two radii, so an unmet turn of a line shorter than the zone is refused as `Degenerate::ShortLine`, as Angle's is.
+- `System::add` refusals, carried from the pin's model checks:
+  - a non-finite LineAngle or PatternPoint angle is `BadAngle`;
+  - a SlotLength that is negative or not finite, and a non-finite PatternPoint offset, are `BadDistance`;
+  - new `BadSweep`: a sweep that is not finite, or whose magnitude is not more than 1e-9 and less than a full turn by more than 1e-9 (the pin's bounds, `SWEEP_ZONE`);
+  - new `BadFraction`: a fraction outside 0 to 1, or not finite;
+  - new `OwnPoint`: a PointAlong point that is one of the line's own ends.
+
+**Decisions** (proposed rulings).
+- *Tan-half rows, not the pin's wrapped angle.* The pin's LineAngle is `wrap(theta - value)` times the line's original length, and its ArcSweep is `(sweep - value)` times `max(r, 1)`. Both use `atan2` on the unknowns, which scx's `Scalar` lacks (it has no trig on variables, so f64, Ivl and Grad share one body). The tan-half form has the same single root, equals the pin's row to first order (`|d| phi`, `r phi`), and has no wrap jump. Its pole is at the opposite direction, as Angle's is. Against: the row's scale follows the current length, not the original one. The pin chose the fixed scale so that a line with no typed length cannot meet the angle by collapsing. In scx the tangential gradient dominates (a test shows a 3-long line turned onto the ray stays 3 long), and a line shorter than the zone with the turn unmet is refused by `short_line`, as for Angle.
+- *ArcSweep is signed by the caller.* The pin measures the sweep counter-clockwise in [0, 2pi) and negates it for a reversed arc. scx takes the signed sweep: negative is clockwise, and `-pi/2` and `3pi/2` meet the same end. A caller with a reversed arc passes the ends swapped or the sweep negated.
+- *A dedicated ArcSweep variant rather than Angle over a shared centre.* Angle reads 8 locals, and the centre twice. Its duplicate columns would sum in the Jacobian, so it would be correct, but it would carry a wasted width-8 Grad.
+- *Existing rows for the mapping kinds* (no new variants):
+  - Collinear is two PointOnLine (the pin's rows are `line_dist(b0)` and `line_dist(b1)`);
+  - Concentric is Coincident of the centres;
+  - PatternRadius is EqualRadius;
+  - LinearDiameter is PointLineDistance at half the value (the pin's `2 |line_dist| - value`);
+  - Diameter is Radius at half the value;
+  - HorizontalPoints and VerticalPoints are Horizontal and Vertical.
+- *Gradient test data.* In the internal gradient test, ArcSweep's sample sweep is 2.2. At 4.0, one random sample fell beside the row's pole (gradient about 1.3e8), where a central difference cannot match to 1e-6. The tolerance is unchanged.
+- *Not Sampled.* Every new row is closed-form algebra. No Owed kind is added.
+
+**Pin fn map.**
+- `sketch/src/solver.rs::residuals` `LineAngle` -> `Constraint::LineAngle` + `turn_row` (whole; tan-half row as decided)
+- `sketch/src/solver.rs::residuals` `ArcSweep` + `State::arc_sweep` -> `Constraint::ArcSweep` + `turn_row` (whole; signed sweep, as decided)
+- `sketch/src/solver.rs::residuals` `SlotOverallLength` + `State::slot_length` -> `Constraint::SlotLength` (whole)
+- `sketch/src/solver.rs::residuals` `PatternPoint` -> `Constraint::PatternPoint` (partial: without `directions`, Open)
+- `sketch/src/solver.rs::residuals` `PointAlong` + `State::along` + `curves.rs::point_along` (line piece) -> `Constraint::PointAlong` (partial: on a line; arcs and curves Open)
+- `sketch/src/solver.rs::residuals` `PatternRadius` -> `Constraint::EqualRadius` (whole)
+- `sketch/src/solver.rs::residuals` `Collinear` -> two `Constraint::PointOnLine` (whole)
+- `sketch/src/solver.rs::residuals` `Concentric` -> `Constraint::Coincident` of the centres (whole)
+- `sketch/src/solver.rs::residuals` `LinearDiameter` -> `Constraint::PointLineDistance` at half the value (whole)
+- `sketch/src/solver.rs::residuals` `OffsetDistance { .. } => {}` -> not a solver kind (offset curves drive it in the pin's `refresh_offsets`)
+- `sketch/src/model.rs` add_constraint `ArcSweep` bounds -> `SystemError::BadSweep` + `SWEEP_ZONE` (whole)
+- `sketch/src/model.rs` add_constraint `PointAlong` share and own-point checks -> `SystemError::{BadFraction, OwnPoint}` (whole)
+- `sketch/src/model.rs` value finiteness (LineAngle, SlotOverallLength) -> `SystemError::{BadAngle, BadDistance}` (whole)
+
+**Work counts.** Systems without the new kinds do the same work as before: the variants add match arms only, and Angle's row is the same arithmetic through `turn_row`. A new kind costs one row evaluation at its width: 4 locals for LineAngle and an origin PatternPoint, 6 for the rest. Both linear kinds are 2 rows with constant gradients.
+
+**Tests.**
+- `scx-sketch/tests/pin_kinds.rs` (new, 7 tests, closed forms):
+  - a line angle in each quadrant and past a half turn puts the end at `a + 4 (cos, sin)`, with dof 1 before the length and 0 after;
+  - a line angle alone turns the line rather than shortening it;
+  - an arc sweep puts the end at `2 (cos s, sin s)` for positive and negative sweeps;
+  - a slot's second centre is at `10 - 1 - 1.5`, and a shared centre gives the radius `length - 1`;
+  - a pattern point turned about a centre, and about the origin, lands at the closed form;
+  - a point along a line is at `a + t (b - a)` at 0, 0.25 and 1;
+  - every refusal above.
+- The `system.rs` internal `kinds()` list gains the six new forms, so the exact gradient is checked against central differences, and the value bit for bit, at 50 random points each.
+
+**Rows moved** (`sketch_replay_count.txt`, re-blessed unfiltered).
+- Totals were 420, differs 1, match-pin 73, match-truth 125, refused-by-name 12, skipped-D 69, unsupported 140. They are now 420, differs 1, match-pin 73, match-truth 125, refused-by-name 12, skipped-D 72, unsupported 137. No row got worse.
+- No row moves to match-truth. Only 3 rows named any of these kinds as missing, and none of the three tests the solver's rows; each reason came from the static kinds-used list:
+  - `construct_rounds_tests.rs::hostile_lines_and_rounds_neither_panic_nor_change_the_report` to skipped-D: it asserts on the pin's `seed` on hostile inputs;
+  - `construct_rounds_tests.rs::the_touch_point_comes_from_the_point_on_curve_index` to skipped-D: it asserts on `seed` and its point-on-curve index;
+  - `tests.rs::pattern_checks_do_not_search_ids_per_reference` to skipped-D: it tests the application's pattern record and its id checks.
+- The remaining "constraint kind missing" rows name Tangent, Radius or Equal on arcs and circles. That is the harness's fillet and arc-end handling, not a missing solver kind.
+
+**Check tails.** CHECKTAILS
+
+**Open** (each needs a new Constraint shape or a Scalar capability; stopped there, as the brief asks):
+- *PatternPoint with directions.* Each direction line adds 4 locals (2 + 2 + 2 + 4 + 4 = 14 > 8), and the pin normalizes the direction (`normalized().unwrap_or(ZERO)`, a branch on the unknowns).
+- *Smooth.* It has 3 rows (more than `MAX_ROWS = 2`) and reads end curvature, which is spline-dependent.
+- *ArcLength.* `r * sweep` needs the sweep itself, an atan2 of the unknowns, and `Scalar` has no trig. The pin also lifts the sweep into (1e-12, 2pi] with a loop.
+- *PointAlong on arcs and curves.* It needs sin, cos and atan2 of variables (arc) or the spline operand (curves).
+- *OffsetDistance.* It is not a solver kind: the pin emits no rows, and offset curves derive from it in `refresh_offsets`. It belongs with the offset-curves port.
+- *Tangent to freeform curves.* Spline residuals, which need the curve-operand design row from PT26b.
+
+**Sources.** In the pin: `crates/sketch/src/{solver.rs (residuals: PatternPoint, PatternRadius, OffsetDistance, PointAlong, Collinear, Concentric, LineAngle, ArcSweep, SlotOverallLength, Smooth, ArcLength, LinearDiameter; State::{along, arc_length, arc_sweep, slot_length}), model.rs (ConstraintKind, add_constraint checks for ArcSweep and PointAlong), curves.rs (point_along)}`.
