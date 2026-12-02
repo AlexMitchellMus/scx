@@ -153,3 +153,51 @@ fn face_keys_come_back_in_order() {
     let keys: Vec<u64> = parts.faces.iter().map(|&(k, _)| k).collect();
     assert_eq!(keys, (200..206).collect::<Vec<_>>());
 }
+
+/// An edge with one vertex on a closed B-spline runs round it the way its `same_sense` says
+/// (pin #25106: the pin read every such edge as along the curve, so a rim written against its
+/// spline lost its solid). The curve is the closed degree-1 square through `(0,0,0)`, `(1,0,0)`,
+/// `(1,1,0)`, `(0,1,0)`; the vertex is at its closing point.
+#[test]
+fn a_closed_edge_on_a_spline_keeps_its_sense() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let curve = Curve::Nurbs(std::sync::Arc::new(
+        NurbsCurve::new(knots, points, None).unwrap(),
+    ));
+    for same_sense in [true, false] {
+        run(|doc, cx| {
+            let mut asm = Assembler::new(
+                doc,
+                SolidOrSheet::Sheet,
+                Uncertainty::Absent,
+                Vec::new(),
+                None,
+            );
+            let mut budget = cx.budget();
+            let v = asm.add_vertex(1, Point3::ORIGIN).unwrap();
+            let spec = EdgeSpec {
+                entity: 10,
+                curve_entity: 11,
+                curve: curve.clone(),
+                start: v,
+                end: v,
+                same_sense,
+            };
+            let (_, sense) = asm.add_edge(spec, &mut budget, cx.stop).unwrap();
+            let want = if same_sense {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            assert_eq!(sense, want);
+        });
+    }
+}
