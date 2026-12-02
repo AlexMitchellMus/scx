@@ -909,6 +909,8 @@ impl Inner {
             return Ok(());
         }
         let n = self.set.len();
+        // (u is fixed here: a turned kind's axes and trig at u are built once, XT13)
+        let mut line = jets.iso_u(u, Approach::Above);
         let mut ends = Vec::with_capacity(self.v_breaks.len() + 2);
         ends.push(lo);
         ends.extend(self.v_breaks.iter().copied().filter(|&b| lo < b && b < hi));
@@ -935,7 +937,7 @@ impl Inner {
                     let (point, su, sv) = if let Some(a) = &self.plane {
                         ((a.origin + a.x * u + a.y * s).to_vec(), a.x, a.y)
                     } else {
-                        let j = jets.jet(Point2::new(u, s), [Approach::Above; 2]);
+                        let j = line.jet(s, Approach::Above);
                         let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                             return Err(Fail::NotFinite);
                         };

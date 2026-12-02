@@ -36,6 +36,10 @@ pub enum Claim {
     /// stands for there are within the bound of tangent to both supports. It does not bound
     /// the distance from the exact round, which the singular system there does not give.
     BackwardTangent,
+    /// A curve cut to a face (research 86 `IN4b`): each place the curve enters or leaves the
+    /// face is within the bound of the face's boundary, by the certified crossings of the
+    /// curve with each boundary curve in the face's uv.
+    CutAtBoundary,
 }
 
 /// An end of an edge.
@@ -284,11 +288,35 @@ pub enum Owed {
     /// (`1e-9` mm, `16 EPSILON`), so a crossing or a parallel stroke within them is decided
     /// by the tolerance, not a proof. Owed: the cuts' parameters as certified intervals.
     PaperGaps,
+    /// A round's rails traced by the pin's sampled trace (`blend::fillet_solver`) because the
+    /// certified march's box test held its first step over 480 times under the step
+    /// the rails' own shape asks (row `BB1b`): the station system's interval evaluation on a
+    /// support whose centre lies far off (a sphere of radius 800 under a round of 2)
+    /// overestimates by far more than the rails curve, and the march would take tens of
+    /// thousands of knots. The net is the pin's sampled fit, as [`Owed::TraceAtSeam`]'s.
+    /// Owed: the rails' certificate at about the pin's step, the station system enclosed in
+    /// the support's local frame about the span so the far centre cancels.
+    TraceContraction,
+    /// A projected curve's image on a surface with no closed form for it (row `IN4b`, the
+    /// pin's `surface::surface::create_parallel_projection_curves`): the curve is swept both
+    /// ways along the direction and the sweep is intersected with the surface by the general
+    /// intersector, each branch traced to the resolution's approximation length, and the
+    /// branch is cut to the face by the sampled trim. Owed: the trim's bound
+    /// ([`Owed::ProjectTrim`]) on the traced branch.
+    ProjectFit,
+    /// A face proved to lie on another face's surface by the pin's drop grid (row `PT65b`,
+    /// the pin's `surface::surface::p3::Surface::cover_coincident_surface_inner`, used by
+    /// `scx_stitch::merge_faces` for faces that are not both planes): the region's middle,
+    /// its corners and a 6 x 6 grid of its points are each dropped onto the surface by the
+    /// certified nearest-point search and found within the tolerance. Owed: a bound of the
+    /// distance between the two surfaces over the whole region (between the samples), so
+    /// the face is proved to move by at most the tolerance.
+    SurfaceCover,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 22] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -308,6 +336,9 @@ impl Owed {
         Self::ApexCrossing,
         Self::SurfaceHealth,
         Self::PaperGaps,
+        Self::TraceContraction,
+        Self::ProjectFit,
+        Self::SurfaceCover,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -333,6 +364,9 @@ impl Owed {
             Self::ApexCrossing => "ApexCrossing",
             Self::SurfaceHealth => "SurfaceHealth",
             Self::PaperGaps => "PaperGaps",
+            Self::TraceContraction => "TraceContraction",
+            Self::ProjectFit => "ProjectFit",
+            Self::SurfaceCover => "SurfaceCover",
         }
     }
 
@@ -350,7 +384,9 @@ impl Owed {
             Self::RibTrace => "blend::fillet_geom",
             Self::OverflowNotLine => "blend::fillet_overflow",
             Self::SetbackNotPlanar => "blend::blend_setback",
-            Self::TraceAtSeam | Self::RailsCross | Self::MitreNet => "blend::fillet_solver",
+            Self::TraceAtSeam | Self::RailsCross | Self::MitreNet | Self::TraceContraction => {
+                "blend::fillet_solver"
+            }
             Self::FarNetSpan => "blend::fillet_section::certificate",
             Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
             Self::NurbsEdgeFoot => "curve::Curve::drop_point",
@@ -364,6 +400,8 @@ impl Owed {
             Self::ApexCrossing => "topology::loft_to_point (Brep::loft_to_point)",
             Self::SurfaceHealth => "surface::surface::assert_valid",
             Self::PaperGaps => "geom::paper_gaps::cut",
+            Self::ProjectFit => "surface::surface::create_parallel_projection_curves",
+            Self::SurfaceCover => "surface::surface::p3::Surface::cover_coincident_surface_inner",
         }
     }
 }

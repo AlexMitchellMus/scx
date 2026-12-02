@@ -5,15 +5,18 @@
 //!
 //! The pin hands each curve to SMLib, which projects it and gives the pieces that stay on the
 //! face. The projection and the cut are `scx_bodyq::project_curve_onto_body` (the pin's
-//! `project_curve_onto_brep`, row `IN4`: the closed-form image of
-//! `scx_surface::project_curve`, cut to the face by sampling, Sampled
+//! `project_curve_onto_brep`, rows `IN4` and `IN4b`: the closed-form image of
+//! `scx_surface::project_curve`, cut to the face exactly where the image and the face's edges
+//! are lines and conics in uv (Certified, `Claim::CutAtBoundary`), else by sampling, Sampled
 //! [`Owed::ProjectTrim`](scx_num::cert::Owed::ProjectTrim)). What this entry adds is the pin's
 //! app side: the face is the one holding `face_at`, the curves are sketch segments of a plane
 //! (a line, an arc, a circle, a cubic), and the caps of the pin (a direction of some length, 1 to
 //! 4096 curves, nothing landing is an error).
 //!
-//! A pair with no closed form (a circle on a cylinder, anything on a sphere or NURBS face) is
-//! `scx_surface::ProjectError::NeedsFitter`, named: the pin's answer is a fitted B-spline.
+//! A pair with no closed form (a circle on a cylinder, anything on a sphere or NURBS face)
+//! takes the pin's fitter in bodyq (row `IN4b`: the curve swept both ways and met with the
+//! surface, Sampled [`Owed::ProjectFit`](scx_num::cert::Owed::ProjectFit)); only a parabola or
+//! a hyperbola is still refused, as `scx_surface::ProjectError::NeedsFitter`.
 //!
 //! | pin | here |
 //! |---|---|

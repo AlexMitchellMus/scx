@@ -11,8 +11,8 @@
 //! sign of `n`.
 //!
 //! **No tooth is made up.** A station where the curve has no tangent (a cusp) or the surface no
-//! normal or tangent along the line (a pole, where the partials do not span a plane to the
-//! surface's own rounding) has no tooth: it is left out, and each tooth names
+//! normal or tangent along the line (a pole within the body's resolution, as
+//! `Surface::collapse` decides it, or partials parallel to their rounding) has no tooth: it is left out, and each tooth names
 //! its parameter, so a caller sees where the comb has a gap. The stations are `teeth` even
 //! steps of the parameter, the ends included; a closed edge's end is its start, so it takes
 //! `teeth` steps and the start once.
@@ -21,12 +21,13 @@
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::above;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::Collapse;
 
-use crate::curvature::pole;
-use crate::error::{BodyqError, BodyqRefusal};
+use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::ABOVE;
 use crate::reach::finite;
 
@@ -120,6 +121,8 @@ pub fn edge_comb(
 ///
 /// Refused for a face the body does not have, a parameter that is not finite, or fewer than
 /// two teeth. Exhausted or cancelled by `budget` and `stop`.
+/// [`Defect::Surface`](crate::BodyqDefect::Surface) when the pole test refuses a station (a
+/// NURBS station whose held parameter lies past the knots).
 pub fn iso_comb(
     body: &Brep,
     face: FaceId,
@@ -141,6 +144,7 @@ pub fn iso_comb(
             entity: Entity::Face(face),
         }))?;
     let surface = f.surface();
+    let zone = body.resolution().zone().mm();
     let mut out = Vec::with_capacity(teeth);
     for i in 0..teeth {
         stop.check()?;
@@ -164,8 +168,13 @@ pub fn iso_comb(
             continue;
         };
         let n = n.as_vec();
-        // a pole: the partials do not span a tangent plane (to the surface's rounding)
-        if pole(su, sv) {
+        // a pole within the resolution (certified on a NURBS net, closed form on the
+        // analytic kinds), or partials parallel to their rounding: no comb tooth
+        let collapsed = surface
+            .collapse(uv, zone)
+            .map_err(|_| BodyqError::Defect(BodyqDefect::Surface { face }))?;
+        let (e, g, ff) = (su.dot(su), sv.dot(sv), su.dot(sv));
+        if collapsed != Collapse::Neither || !above(e * g - ff * ff, 1e-24 * (e * g)) {
             continue;
         }
         let curvature = n * (n.dot(bend) / speed2);

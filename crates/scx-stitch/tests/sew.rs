@@ -4,7 +4,8 @@
 //! - `open_edges`, `gather` and `sew`: bodies exploded to sheets, gathered and sewn are the
 //!   stitched solid (counts, closed-form volume and area, `contract`), whatever the order.
 //! - `merge_faces`: the pin's two boxes merged into one box, a subdivided block merged back
-//!   to six faces, the faces of a partition left alone, only the faces asked for merged.
+//!   to six faces, the faces of a partition left alone, only the faces asked for merged, and
+//!   two stacked bars whose walls lie on cylinders of different frames (row `PT65b`).
 //! - The pin's `edges_of_three_faces_the_body_came_with_do_not_refuse_the_stitch`, restated
 //!   for a body that comes with a partition: its edges of three faces stay as they are.
 #![allow(
@@ -671,6 +672,77 @@ fn two_boxes_merge_into_one_box() {
     let none = merged(&two, &[]);
     assert_eq!(geometry(&none.done.body), geometry(&two));
     assert!(none.done.changes.is_empty());
+}
+
+/// A round bar of radius 2 on the z axis from `z = 0` to `z = h`, its frame at `z = z0`
+/// (the bar is the made cylinder of height `h` moved up by `z0`, so its wall's frame is not
+/// another bar's).
+fn bar(z0: f64, h: f64) -> Brep {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, z0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    scx_testkit::bodies::made::cylinder(
+        &f,
+        Length::from_mm(2.0),
+        Length::from_mm(h),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// Row `PT65b`, past planes and equal surfaces: two bars stacked (heights 1 and 1.5) and
+/// stitched without the caps between them are one body whose wall is two faces on
+/// cylinders with different frames. Merged, the wall is one face on the lower bar's
+/// cylinder, the body the bar of height 2.5: volume `pi r^2 h` and area
+/// `2 pi r h + 2 pi r^2` (r = 2), and the move reported Sampled, owed `SurfaceCover`.
+#[test]
+fn two_stacked_bars_merge_into_one_bar() {
+    let (a, b) = (bar(0.0, 1.0), bar(1.0, 1.5));
+    let top = |x: &Brep, z: f64| {
+        x.faces()
+            .position(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && (f.bounding_box().unwrap().mid().z - z).abs() < 1e-9
+            })
+            .unwrap()
+    };
+    let (ia, ib) = (top(&a, 1.0), top(&b, 1.0));
+    let (sa, sb) = (explode(&a, |_| false), explode(&b, |_| false));
+    let sheets: Vec<&Brep> = sa
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != ia)
+        .map(|(_, s)| s)
+        .chain(
+            sb.iter()
+                .enumerate()
+                .filter(|&(i, _)| i != ib)
+                .map(|(_, s)| s),
+        )
+        .collect();
+    let two = run(&sheets).unwrap().done.body;
+    assert_eq!(two.faces().count(), 4);
+    let (r, h) = (2.0, 2.5);
+    close(vol(&two), PI * r * r * h, "before");
+    let m = merged(&two, &all_faces(&two));
+    let out = &m.done.body;
+    assert_eq!(out.faces().count(), 3, "{:?}", m.report);
+    close(vol(out), PI * r * r * h, "volume");
+    close(
+        surface_area(out),
+        2.0 * PI * r * h + 2.0 * PI * r * r,
+        "area",
+    );
+    assert_contract(out, "merged");
+    assert_eq!(m.report.faces.len(), 1);
+    assert_eq!(m.report.covered.len(), 1, "{:?}", m.report);
+    let c = m.report.covered[0];
+    assert!(c.max.mm() <= 1e-12, "{c:?}");
+    assert_eq!(c.basis.owed(), Some(scx_num::cert::Owed::SurfaceCover));
 }
 
 /// A block of n steps is a body of 6 n^2 faces on six planes, each face on its own frame:
