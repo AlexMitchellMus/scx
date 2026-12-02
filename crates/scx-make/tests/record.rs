@@ -177,7 +177,7 @@ fn a_short_arcs_wall_is_a_cylinder_in_the_record() {
     ] {
         let half = deg.to_radians() / 2.0;
         let start = core::f64::consts::FRAC_PI_2 - half;
-        let at = |t: f64| Point2::new(radius * t.cos(), radius * t.sin());
+        let at = |t: f64| Point2::new(radius * scx_num::fmath::cos(t), radius * scx_num::fmath::sin(t));
         let (a, b) = (at(start), at(start + 2.0 * half));
         let segs = vec![
             Segment::arc(
@@ -203,7 +203,7 @@ fn a_short_arcs_wall_is_a_cylinder_in_the_record() {
         let cylinders: Vec<_> = back
             .faces()
             .filter_map(|f| match f.surface() {
-                scx_surface::Surface::Cylinder(c) => Some(c.clone()),
+                scx_surface::Surface::Cylinder(c) => Some(*c),
                 _ => None,
             })
             .collect();
