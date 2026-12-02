@@ -6707,6 +6707,32 @@ Builder PF28, branch `pf28` (on main ef113899a). Scope: the pin's #23617 (pin d0
 **Open (sub-rows).**
 - PF28b: closed sections in space (tubes) and the capped solid through them (the pin's closed branch with `cap`).
 
+## SD2 as built (12-02)
+
+Branch `sd2` (on main 4b428a14). Scope: interval enclosure of a long NURBS curve was hot. On 4505 (a coil, a polynomial cubic of 426,404 knots) the chart certificate bisects about 70–165 boxes per call, and each box asked `jet_over::<Ivl, 1>` of the pcurve and the off-axis curve. Each run of whole spans then joined every control point and hodograph step in it (`run_hull`), so each box cost O(N) `Ivl` sub/mul/div. The `pieces` span loop and the `spread` continuity scan were also O(N). `scx-curve` `hull::spans` (17167) repeated the same join.
+
+**Built.**
+- `scx_nurbs::run_tree`: `RunTree<D>`, a segment tree over blocks of 32 steps, where step `i` is the point `P[i]` and the hodograph step `p (P[i+1] - P[i]) / (U[i+p+1] - U[i+1])`. Nodes are built lazily on first reach. It is cached on the curve as the span tree is (`OnceLock<Arc>`; clones share it; `PartialEq` and `Debug` ignore it). A run reads O(log N) nodes plus two partial blocks. Interval joins keep the first least and the first greatest end, so any grouping gives the same bits. A NaN end, a run under 128 steps, or a rational curve falls back to the step-by-step join, and a small curve never builds the tree.
+- `run_hull` reads `Ivl` runs from the tree. `Ranged::from_ivl` (new, default `None`; `Ivl` gives `Some`) says when the ring holds an interval as one value. Other rings are unchanged.
+- `pieces` finds the end of a run of whole spans by bisection. This holds because every later span starts inside the domain past the first, so wholeness is monotone in its end knot. `spread` checks multiplicity only at or past the domain ends, since interior knots repeat at most `p` times (`check_continuous` where the curve is built).
+- `scx-curve` `hull`: the same bisection, plus the tree for long runs through the new public `NurbsCurve::run_hull_boxes`.
+- `scx-nurbs-surface` `Net::transposed`: a row-chunk loop in place of `skip().step_by()`. After the change above, rustc compiled the iterator form worse in `scx-surface` (fillets every-block-cylinder-crease-top-edge-after-arc-round-r1 +6%, with no SD2 code hot in it). The loop is cheaper than either build.
+
+**Tests.** The tree's boxes equal the step-by-step boxes bit for bit (random cubics of 132–1000 points with repeated knots and signed zeros, 400 random runs each, including gap runs). A clone shares the tree, and a rational curve reads none. Every scx-nurbs, scx-nurbs-surface, scx-curve and scx-num test passes, and so do the wasm32-wasip1 tests of scx-num, scx-algo and scx-nurbs. No test was removed. No tolerance was changed.
+
+**Cost** (`perf stat -e instructions:u`, one pinned core; the difftest case with mass properties off, against main's build; the scx op is the survey's op less the drop):
+
+| case | before | after | scx op / pin op |
+|---|---|---|---|
+| booleans 4505-join-coil-through-cylinder-wall#6 | 85.50 G | 10.83 G | 3.6x → 0.50x (op ≈ 12.1 G, pin 24.04 G) |
+| booleans 17167-cylinder-touching-a-torus-seam-r2-5#8 | 2.331 G | 1.007 G | 3.1x → 1.17x (op ≈ 0.81 G, pin 0.689 G) |
+| booleans ladder 006-external-m10-into-chamfer#6 | 81.10 G | 17.39 G | was 0.71x, now lower |
+| no case (harness) | 0.164 G | 0.163 G | |
+
+Every case of every corpus, as its own process with mass properties on (case-cost, one case per pinned core): fillets 4173.3 G → 4063.9 G (0.974), booleans 7340.0 G → 6134.2 G (0.836), blend_replay 191.3 G → 189.8 G (0.993). No case's verdict changed. The worst rise is 1.02x (booleans report-fillet-g2-corner-of-bar-running-into-cylinder-outside 15.97 → 16.29 G and 4879-cut-through-thickened-spline-revolve 41.01 → 41.75 G; neither runs SD2 code hot, so this is codegen). Every scx-nurbs and scx-curve test binary, one thread, without the new tests: 147.224 G → 147.275 G (+0.03%, noise); each small test is within 1%.
+
+Open: 17167's remaining curve work is `hull::piece` blossoms and was not re-profiled. Why `Net::transposed` is called so often in the crease fillet (about 13% of that case) was not looked at.
+
 ## PF65 as built (12-02)
 
 Builder PF65, branch `pf65` (on main 75977547d, pin 5e7018e9bd). Scope: the pin's #24528, a slot chamfer whose edge runs on smoothly into a round past its end. The pin refuses it with the largest size that fits. Cases `21936` (×2) and `21937`, already in the fillets group.
