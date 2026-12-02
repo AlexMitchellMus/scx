@@ -12,7 +12,7 @@ publish.workspace = true
 # `cargo xtask api` parses the library sources; span locations give each item its line.
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 quote = { version = "1.0.47", default-features = false }
-syn = { version = "2.0.119", default-features = false, features = ["clone-impls", "full", "parsing", "printing"] }
+syn = { version = "2.0.119", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }
 
 [lints]
 workspace = true

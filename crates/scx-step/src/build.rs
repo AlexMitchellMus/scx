@@ -213,6 +213,11 @@ pub fn import(
         };
         match made {
             Ok(b) => {
+                let b = if opts.heal {
+                    crate::heal::healed(b, cx)
+                } else {
+                    b
+                };
                 read.report.raised.extend(b.raised.iter().copied());
                 built.push(b);
             }

@@ -72,6 +72,7 @@ mod corpus;
 mod json;
 mod ledger;
 mod pin_cases;
+mod pin_ledger;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -107,7 +108,8 @@ fn main() -> ExitCode {
         Some("corpus") => corpus::run(&root, args.get(1..).unwrap_or(&[])),
         Some("api") => api::run(&root, args.get(1..).unwrap_or(&[])),
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check]>".to_string()),
+        Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
+        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx>>".to_string()),
     };
     match result {
         Ok(msg) => {
