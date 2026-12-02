@@ -21,6 +21,7 @@ pub mod harness;
 pub mod odes;
 pub mod pin_arc;
 pub mod pin_cache;
+pub mod pin_cases;
 pub mod pin_defects;
 pub mod pin_err;
 #[cfg(scx_pin_recorder)]
