@@ -129,7 +129,7 @@ pub use cap::{
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
 pub use classify::{PointClass, classify_point};
-pub use comb::{Running, Tooth, edge_comb, iso_comb};
+pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
 pub use contact::{
     BoundaryGap, Contact, ContactError, Foot, Interiors, Witness, contact, faces_contact,
 };
