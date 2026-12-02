@@ -5,13 +5,17 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 
 use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+use scx_curve::{Curve, Line};
+use scx_num::extent1d::Extent1d;
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Closed, Cylinder, Plane, Sphere, Surface, pcurve_of};
+use scx_surface::{Closed, Cylinder, Plane, Procedural, Screw, Sphere, Surface, Sweep, pcurve_of};
 
 use super::{Intersection, intersect};
 
@@ -273,4 +277,102 @@ fn pieces_take_their_pcurves() {
     for s in [&c, &p] {
         assert!(pcurve_of(&x[0].curve, s, x[0].span, tol).is_ok());
     }
+}
+
+/// A screw wall: the flank from radius 4 to 4.4 at height 0.5, three turns at pitch 1 about
+/// `z`, at a resolution of `1e-5`; and a cylinder about `z` of radius `r` and height 6,
+/// offset `off` along `x`.
+fn flank_and_rod(r: f64, off: f64) -> [(Surface, Extent2d); 2] {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let turn = Extent1d::new(0.0, 3.0 * TAU).unwrap();
+    let m = Screw::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        1.0,
+        turn,
+        None,
+        res,
+    )
+    .unwrap();
+    let flank = Line::new(Point3::new(4.0, 0.0, 0.5), Vec3::new(0.4, 0.0, 0.0)).unwrap();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let sweep = Sweep::new(&Curve::Line(flank), range, m).unwrap();
+    let wall = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let we = Extent2d::from_bounds(0.0, 0.0, 3.0 * TAU, 1.0).unwrap();
+    let c = Cylinder::new(
+        frame([off, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let ce = Extent2d::from_bounds(0.0, 0.0, TAU * r, 6.0).unwrap();
+    [(wall, we), (Surface::Cylinder(c), ce)]
+}
+
+fn coarse() -> [Accuracy; 2] {
+    let a = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+    [a, a]
+}
+
+/// PF19-a4 (#23611): a screw wall and a cylinder on its axis meet along the wall's row
+/// through the profile's point at the radius, an exact helix: every point at the radius to
+/// rounding, climbing one pitch a turn from the flank's height (within the net's lift
+/// bound), over the whole three turns, along `n_wall x n_cyl`; the pair swapped gives the
+/// curve run the other way. Off the axis, or with the radius past the flank, the pair is
+/// the general intersector's.
+#[test]
+fn a_screw_wall_meets_a_coaxial_cylinder_along_a_helix() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let [(w, we), (c, ce)] = flank_and_rod(4.2, 0.0);
+    let ahead = |a: &Surface, ae: &Extent2d, b: &Surface, be: &Extent2d| {
+        let r = intersect(a, ae, b, be, coarse(), res);
+        let x = curves(&r);
+        assert_eq!(x.len(), 1, "{x:?}");
+        let (curve, span) = (&x[0].curve, x[0].span);
+        assert!((span.length() - 3.0 * TAU).abs() < 1e-12, "{span:?}");
+        let mut last = None;
+        for i in 0..=48 {
+            let t = span.min() + span.length() * f64::from(i) / 48.0;
+            let p = curve.point(t);
+            let rho = fmath::hypot(p.x, p.y);
+            assert!((rho - 4.2).abs() < 1e-12, "radius {rho}");
+            let turn = fmath::atan2(p.y, p.x) / TAU;
+            let d = (p.z - 0.5 - turn).rem_euclid(1.0);
+            assert!(d.min(1.0 - d) < 1e-5, "pitch: {d} at {t}");
+            if let Some(z) = last {
+                let step: f64 = p.z - z;
+                assert!(step.abs() > 0.0, "height stalls at {t}");
+            }
+            last = Some(p.z);
+        }
+        // The direction: the wall's normal across the cylinder's, at the middle.
+        let mid = span.min() + 0.5 * span.length();
+        let p = curve.point(mid);
+        let ahead = curve.point(mid + 1e-6) - p;
+        let n_c = Vec3::new(p.x, p.y, 0.0);
+        let Surface::Procedural(wp) = &w else {
+            panic!()
+        };
+        let uv = scx_num::vector2d::Point2::new(fmath::atan2(p.y, p.x).rem_euclid(TAU), 0.5);
+        let n_w = wp
+            .normal(uv, [scx_nurbs::Approach::Above; 2])
+            .unwrap()
+            .as_vec();
+        (ahead, n_w.cross(n_c))
+    };
+    let (t, along) = ahead(&w, &we, &c, &ce);
+    assert!(t.dot(along) > 0.0);
+    let (t, along) = ahead(&c, &ce, &w, &we);
+    assert!(t.dot(along) < 0.0);
+    // The rows pcurve on the wall as lines, either way round.
+    for (a, ae, b, be) in [(&w, &we, &c, &ce), (&c, &ce, &w, &we)] {
+        let r = intersect(a, ae, b, be, coarse(), res);
+        let x = curves(&r);
+        assert!(pcurve_of(&x[0].curve, &w, x[0].span, res).is_ok());
+        assert!(pcurve_of(&x[0].curve, &c, x[0].span, res).is_ok());
+    }
+    let [(w, we), (c, ce)] = flank_and_rod(4.2, 1e-3);
+    assert_eq!(intersect(&w, &we, &c, &ce, coarse(), res), Closed::General);
+    let [(w, we), (c, ce)] = flank_and_rod(4.6, 0.0);
+    assert_eq!(intersect(&w, &we, &c, &ce, coarse(), res), Closed::General);
 }
