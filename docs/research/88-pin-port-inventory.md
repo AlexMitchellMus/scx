@@ -1,5 +1,7 @@
 Written for solidcorex, 2026-12-02 (task PI1).
 
+**12-02 (owner):** NURBS face tessellation (PT1-PT5, and the isoparm clipping in PT28 that depends on PT2) is being built by another agent outside this list. Do not staff PT1-PT5 here; PT28 waits for that work.
+
 # 88 - Pin port inventory: what solidcore does that scx has no port of
 
 Owner's goal (04 §1, 12-02): follow scx's architecture and design, but port what exists in solidcore as quickly as possible. This note lists what is
