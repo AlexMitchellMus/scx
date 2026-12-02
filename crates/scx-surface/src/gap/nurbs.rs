@@ -102,7 +102,7 @@ fn parts(kv: &KnotVector, t: Ivl) -> Option<(Vec<(Ivl, usize)>, bool)> {
 /// The partials of `n` to order `N` over the box `uv`, hulled over its pieces, and whether
 /// the surface is C1 across every knot line the box crosses; `None` where a piece cannot
 /// be enclosed (the weights not proved positive over it).
-fn partials<const N: usize>(
+pub(super) fn partials<const N: usize>(
     n: &NurbsSurface<3>,
     uv: [Ivl; 2],
 ) -> Option<(SurfaceJet<[Ivl; 3], N>, bool)> {
@@ -131,7 +131,7 @@ fn partials<const N: usize>(
 }
 
 /// `S` enclosed at the box `uv` (a point, or a point's rounding).
-fn point_over(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Ivl; 3]> {
+pub(super) fn point_over(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Ivl; 3]> {
     partials::<0>(n, uv).map(|(j, _)| j.point())
 }
 
@@ -605,8 +605,33 @@ fn held(cj: [Jet2; 3], s: [Ivl; 3], ends: (Ivl, Ivl), h: f64) -> f64 {
     if b.is_nan() { f64::INFINITY } else { b }
 }
 
+/// The bound over `[ta, tb]` of `|C(t) - S(uv(t))|` for the feet joined linearly, `uv(t) =
+/// uv_a + k (t - ta)`, from the curve's jet `cj` over the piece and `|C - S|` at the ends;
+/// infinite where the surface's partials over the feet's box are not enclosed.
+pub(super) fn linear_gap(
+    n: &NurbsSurface<3>,
+    cj: [Jet2; 3],
+    (ta, uva, ga): (f64, Point2, Ivl),
+    (tb, uvb, gb): (f64, Point2, Ivl),
+) -> f64 {
+    let h = tb - ta;
+    let span = Ivl::from(tb) - Ivl::from(ta);
+    let k = |a: f64, b: f64| (Ivl::from(b) - Ivl::from(a)) / span;
+    let range = |a: f64, b: f64| Ivl::new(a.min(b), a.max(b));
+    let (bu, bv) = (range(uva.x, uvb.x), range(uva.y, uvb.y));
+    let Some((s, c1)) = partials::<2>(n, [bu, bv]) else {
+        return f64::INFINITY;
+    };
+    let zero = Ivl::from(0.0);
+    let u = Jet2::new(bu, k(uva.x, uvb.x), zero);
+    let v = Jet2::new(bv, k(uva.y, uvb.y), zero);
+    chain(&s, u, v).map_or(f64::INFINITY, |sj| {
+        piece_bound(minus(cj, sj), (ga, gb), h, c1)
+    })
+}
+
 /// A [`Short`] for the nearest point search's error.
-fn short(e: SurfaceError) -> Short {
+pub(super) fn short(e: SurfaceError) -> Short {
     match e {
         SurfaceError::Exhausted(x) => Short::Exhausted(x),
         SurfaceError::Stopped => Short::Stopped,
@@ -648,25 +673,12 @@ impl Field for CurveToNurbs<'_> {
             .curve
             .jet_over::<Ivl, 2>(Ivl::new(ta, tb), Approach::Above);
         let cj = jets3(cj.point, cj.d[0], cj.d[1]);
-        let mut best = held(cj, fa.s, (fa.g, norm(sub3(fb.c, fa.s))), h).min(held(
+        let best = held(cj, fa.s, (fa.g, norm(sub3(fb.c, fa.s))), h).min(held(
             cj,
             fb.s,
             (norm(sub3(fa.c, fb.s)), fb.g),
             h,
         ));
-        // The feet joined linearly: `uv(t) = uv_a + k (t - ta)`.
-        let span = Ivl::from(tb) - Ivl::from(ta);
-        let k = |a: f64, b: f64| (Ivl::from(b) - Ivl::from(a)) / span;
-        let range = |a: f64, b: f64| Ivl::new(a.min(b), a.max(b));
-        let (bu, bv) = (range(fa.uv.x, fb.uv.x), range(fa.uv.y, fb.uv.y));
-        if let Some((s, c1)) = partials::<2>(self.n, [bu, bv]) {
-            let zero = Ivl::from(0.0);
-            let u = Jet2::new(bu, k(fa.uv.x, fb.uv.x), zero);
-            let v = Jet2::new(bv, k(fa.uv.y, fb.uv.y), zero);
-            if let Some(sj) = chain(&s, u, v) {
-                best = best.min(piece_bound(minus(cj, sj), (fa.g, fb.g), h, c1));
-            }
-        }
-        best
+        best.min(linear_gap(self.n, cj, (ta, fa.uv, fa.g), (tb, fb.uv, fb.g)))
     }
 }

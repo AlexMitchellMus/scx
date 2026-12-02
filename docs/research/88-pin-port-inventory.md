@@ -4222,6 +4222,66 @@ the domain; a line leaving the patch, and one wholly beside it, are refused `Off
 (2) G3 in `join`. (3) Move `scx_surface::health::is_closed`, `scx_blend::unroll::closed_axis` and
 `scx_make::face_nurbs::closed_across` onto `closure` once their verdict changes are measured. (4) Certify `SurfaceClosure` from the ledger.
 
+## PT67 seam bound as built (12-02)
+
+Builder PT67s, branch `pt67s`: the pin's `query::seam_bound` (WR-613, 961 LOC) ported into `scx_surface::gap` as
+`seam_angle(curve, over, [&NurbsSurface<3>; 2], Aim, &mut Budget, &Stop) -> Result<Bracket, GapError>`
+(`gap/seam.rs`, re-exported from `scx_surface`). Supersedes the PT67 verdict above ("not ported, Open").
+
+**What it brackets.** The largest acute normal angle (`min(θ, π − θ)`) between two NURBS sides along a seam curve, each
+side read at its local nearest point to `C(t)` near a correspondence, as the pin. The pin's four facts are ported
+whole: (1) the feet bound `ρ = 2G / σ` by Weyl about the midpoints, regrown at most 4 times, and (1b) the Krawczyk
+narrowing to the nearest point (interior, domain edges, corners, at most 4 steps); (2) normal cones on parts cut at the
+not-C1 knot lines (at most 16), `δ = 2 asin(D r / 2)`; (3) apex cones for a side collapsed to a point (32 parts along
+the side, a strip `r |e| / κ` deep, the line of `S_st × S_t`); (4) the along-seam bound `f(m) + [−h, h] f'` plus each
+side's `D ρ`, used alone where it is within the aim's reach. The station bracket is the pairs' least lower less the
+`δ`s and their largest upper plus them; a pair whose sign is not proved gives `[0, π/2]`.
+
+**scx shape.** The search is the gaps' `search` (a `Field` with stations and pieces), so the pin's fixed `SEAM_PARTS`
+stations, `MAX_DEPTH`, `MAX_PIECES` and `WITHIN_*` become the caller's `Budget` and `Aim`: `Aim::Against(limit)` is
+`seam_angle_within`, the bracket's lower end is `seam_angle_lower_bound`, `Aim::Width` is `seam_angle_enclosure`.
+The correspondence is the certified nearest-point feet (`nurbs_invert::invert_in`) joined linearly per piece, the
+curve-to-NURBS gap's own; the piece gap `G` is that gap's linear bound, extracted unchanged as `gap::nurbs::linear_gap`.
+The partials over a box are `gap::nurbs::partials` (the hull over knot pieces with the C1 flag), not a second copy.
+Any `Curve` kind (the pin required a B-spline). The arcsine and arctangent are `scx_num::fmath`'s, correctly rounded,
+so one outward rounding replaces the pin's `ASIN_ROUNDING`. Boxes are clipped to the domain (the feet and the
+correspondence are always in it), so the pin's slack term is always 0.
+
+**Basis.** Every station and piece bracket is a proof: Certified, no `Owed`, no record tag (45 stays free).
+
+**Differences from the pin (truth over pin).** (a) Fact 1 refuses a box crossing a torn knot line (multiplicity above
+the degree); the Krawczyk steps, fact 4's normal derivatives and the feet term each check the C1 flag over their own
+box. (b) The stations are the search's, not the pin's fixed `SEAM_PARTS`, so a narrow peak between fixed stations is
+found. (c) A station's bracket has both ends (the pin's stations gave lower bounds only).
+
+**Pin fn map.** `seam_angle_{enclosure,within,lower_bound} -> scx_surface::gap::seam_angle`; `stations,
+stations_lower -> scx_surface::gap::search`; `prepare -> Seam::new + Side::new`; `partials_over, partials_hull_over ->
+gap::nurbs::partials`; `station_lower -> <Seam as Field>::at + cones_bracket`; `piece_upper -> Seam::piece_upper`;
+`cone_piece_upper -> cones_bracket`; the rest by name in `gap::seam`; `V3` helpers -> `Vec3<Ivl>`; `curve_b_spline`
+duplicate (scx takes `&Curve`); `edge_seam_angle_enclosure` not needed (dead). 37 ledger rows `ported`.
+
+**Truth tests** (`gap/seam/tests.rs`): the pin's own (two planes `atan(1e-3)` to 1e-9; the leaning sheet `atan(a + b)`
+and over half `atan(a + b/4)`; turning together proved within `1.2 atan(e)` and not below `atan(e)(1 − 1e-6)`, with a
+1/64 piece closed by fact 4 where the cones alone are wider than the limit; the triangular apex `atan(a)` within
+`+1e-4`; the nearest box inside and on an edge; a right angle is `[0, π/2]`); a rational cylinder's two halves at both
+seams, angle 0 proved under 1e-6; a kinked two-patch join `atan(0.3)` to 1e-8 and decided either side of it by 0.1%;
+a G1 join of differently curving patches proved under 1e-6; the same sheet twice under 1e-9; a bad aim.
+
+**Work counts.** One existing path changed: `CurveToNurbs::over` calls the extracted `linear_gap` (the same
+operations). instructions:u (debug test binary, pinned core, before -> after): `circles_on_and_off_a_rational_sphere`
+40,482,894,135 -> 40,485,761,980 (+0.007%), `a_nurbs_gap_is_the_same_each_call` 6,985,154,125 -> 6,985,437,956
+(+0.004%), `a_line_over_a_bilinear_plane_patch_is_its_height` 45,333,410 -> 45,336,273 (+0.006%): one call frame per
+piece, unoptimised. The query's own budget units: kinked join 57, G1 join under 1e-6 6,687, turning together 1,325.
+
+**Caller: Open.** The pin's one caller is the WR-613 corner-patch candidate certification
+(`nurbs::b_spline_surface_n_lib::p2::{certified_within, seam_limit}`), which scx does not have. Proposed home: a
+face-sided corner-patch candidate pass in `scx_make::patch` / scx-blend corner fill when WR-547/613 is ported; second,
+`bodyq::continuity` G1 on NURBS faces (Unsupported today; needs the oriented, not acute, angle). Ledger bug: the caller
+rows `face_sided_patch`, `seam_limit`, `read_within`, `certified_within` are mis-mapped (not fixed here).
+
+**Checks.** clippy `--workspace --all-targets -D warnings` clean; nextest `-p scx-surface` 665 passed, 3 skipped;
+`xtask pin-ledger --check` passed. No difftest (no blend or make change); no wasm run (no scx-num or scx-algo change).
+
 ## PT10b as built (12-02)
 
 Two of the five targets lift: `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` builds Sampled
