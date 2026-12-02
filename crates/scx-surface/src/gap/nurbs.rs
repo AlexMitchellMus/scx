@@ -381,8 +381,11 @@ pub(super) struct PcurveOnNurbs<'a> {
 
 /// Per direction `n` repeats in, its domain where the pcurve's values provably stay in
 /// it: a NURBS pcurve whose control points lie in the domain along that direction, its
-/// weights positive (each value is a convex combination of the points). Decided once per
-/// pcurve from its exact data, so a seam's pcurve on the cut keeps to its side.
+/// weights positive (each value is a convex combination of the points). A point past an
+/// end by no more than the rounding of a parameter there ([`EDGE_SLACK`], as a net box's
+/// edge reads it) is on that end: a fitted seam's points sit on the cut to that rounding.
+/// Decided once per pcurve from its exact data, so a seam's pcurve on the cut keeps to
+/// its side.
 pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2) -> [Option<Ivl>; 2] {
     let Curve2::Nurbs(c) = pcurve else {
         return [None, None];
@@ -393,9 +396,11 @@ pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2) -> [Option<Ivl>; 2] 
     [(ParamAxis::U, 0), (ParamAxis::V, 1)].map(|(axis, k)| {
         n.period(axis)?;
         let (a, b) = n.knot_vector(axis).ends();
+        let slack = |e: f64| EDGE_SLACK * e.abs().max(1.0);
+        let (lo, hi) = (a - slack(a), b + slack(b));
         c.points()
             .iter()
-            .all(|q| q.get(k).is_some_and(|&x| a <= x && x <= b))
+            .all(|q| q.get(k).is_some_and(|&x| lo <= x && x <= hi))
             .then(|| Ivl::new(a, b))
     })
 }
@@ -484,7 +489,10 @@ impl PcurveOnNurbs<'_> {
     fn on_net(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
         let i = Ivl::new(a, b);
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
-        let (x, y) = (kept_to(p.point.x, self.kept[0]), kept_to(p.point.y, self.kept[1]));
+        let (x, y) = (
+            kept_to(p.point.x, self.kept[0]),
+            kept_to(p.point.y, self.kept[1]),
+        );
         let Some((s, c1)) = partials::<2>(self.n, [x, y]) else {
             return f64::INFINITY;
         };

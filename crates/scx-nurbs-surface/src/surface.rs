@@ -296,9 +296,16 @@ impl<const D: usize> NurbsSurface<D> {
     /// picks is the one the period continues with. Elsewhere `(t, side)` as given.
     #[inline]
     pub(crate) fn home(&self, axis: ParamAxis, t: f64, side: Approach) -> (f64, Approach) {
-        let Some(p) = self.period(axis) else {
-            return (t, side);
-        };
+        match self.period(axis) {
+            None => (t, side),
+            Some(p) => self.home_by(axis, p, t, side),
+        }
+    }
+
+    /// [`NurbsSurface::home`] along an `axis` with period `p`, out of line: a surface
+    /// without a period pays only the check above in each basis lookup.
+    #[inline(never)]
+    fn home_by(&self, axis: ParamAxis, p: f64, t: f64, side: Approach) -> (f64, Approach) {
         let (a, b) = self.knot_vector(axis).ends();
         if a < t && t < b {
             return (t, side);
