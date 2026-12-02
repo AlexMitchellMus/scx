@@ -27,6 +27,7 @@
 //! [`Cx`](scx_brep::op::Cx), whose document and settings belong to the key. Nothing here
 //! reads the clock, a random source or a global.
 
+pub mod bridge;
 mod cut;
 mod error;
 mod exit;
