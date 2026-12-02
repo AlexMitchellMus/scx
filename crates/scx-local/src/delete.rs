@@ -54,7 +54,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, UseGeom, VertexId, VertexRecord,
+    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, UseGeom, VertexId,
+    VertexRecord,
 };
 use scx_curve::Curve;
 use scx_num::budget::Budget;
@@ -442,14 +443,39 @@ fn incomplete_chain(
     Ok(left.map(|face| DeleteRefusal::IncompleteChain { face }))
 }
 
-/// A neighbour's use of an edge on the gap.
+/// A neighbour's use of an edge on the gap, read the way out of the material: `sense`,
+/// `from` and `to` run as the face's loop would about its outward normal, so the gap's
+/// bounds chain end to start whichever way each neighbour's natural normal points (a
+/// Boolean result's pocket walls are the tool's faces, material in front). The loop itself
+/// runs against `sense` on a face with its material in front ([`out_reversed`]).
 #[derive(Clone, Copy, Debug)]
 struct Bound {
     face: FaceId,
     lp: usize,
     pos: usize,
+    sense: Sense,
     from: VertexId,
     to: VertexId,
+}
+
+/// Whether face `f` has its material in front of its natural normal and none behind: its
+/// loops then run clockwise about the way out, and its bounds take their uses reversed.
+fn out_reversed(body: &Brep, f: FaceId) -> Result<bool, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    Ok(face.shell(FaceSide::Front).region().is_solid()
+        && !face.shell(FaceSide::Back).region().is_solid())
+}
+
+/// The neighbour's use a bound names, its sense read the way out (as the bound's).
+fn bound_use(body: &Brep, b: &Bound) -> Result<EdgeUse, LocalError> {
+    let mut u = body
+        .face(b.face)
+        .and_then(|f| f.record().loops.get(b.lp))
+        .and_then(|l| l.uses.get(b.pos))
+        .cloned()
+        .ok_or(LocalDefect::Boundary)?;
+    u.sense = b.sense;
+    Ok(u)
 }
 
 /// An edge a closure puts into a loop: a new one, by its index into [`Plan::edges`], or one
@@ -848,17 +874,20 @@ fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, Lo
     let mut out = Vec::new();
     for &n in &neighbours {
         let face = body.face(n).ok_or_else(|| absent(n.into()))?;
+        let flip = out_reversed(body, n)?;
         for (lp, l) in face.record().loops.iter().enumerate() {
             for (pos, u) in l.uses.iter().enumerate() {
                 let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
                 if edge.fins().any(|f| gone.contains(&f.face)) {
                     let geom = edge.geometry();
+                    let sense = if flip { u.sense.reversed() } else { u.sense };
                     out.push(Bound {
                         face: n,
                         lp,
                         pos,
-                        from: geom.start(u.sense),
-                        to: geom.end(u.sense),
+                        sense,
+                        from: geom.start(sense),
+                        to: geom.end(sense),
                     });
                 }
             }
@@ -1130,13 +1159,7 @@ fn ring(
         if !is_analytic(s) {
             return Err(DeleteUnsupported::Surface { face: x.face }.into());
         }
-        let u = body
-            .face(x.face)
-            .and_then(|f| f.record().loops.get(x.lp))
-            .and_then(|l| l.uses.get(x.pos))
-            .cloned()
-            .ok_or(LocalDefect::Boundary)?;
-        rails.push(u);
+        rails.push(bound_use(body, &x)?);
     }
     // The spokes: edges off the gap at either cycle's vertex, at most one each.
     let mut spokes: Vec<(EdgeId, Curve, VertexId, usize)> = Vec::new();
@@ -1252,9 +1275,9 @@ fn ring(
     let [s0, s1] = senses[..] else {
         return Err(LocalDefect::Boundary.into());
     };
-    // The new edge's two uses: opposite on neighbours with one front shell, alike on
-    // neighbours facing opposite ways (CO28: a countersink's top plane and its bore, whose
-    // natural normals point out of and into the material).
+    // The new edge's two uses, read the way out (as the rails), run opposite ways (CO28: a
+    // countersink's top plane and its bore, whose natural normals point out of and into the
+    // material, take them alike in their loops); neighbours on other shells are refused.
     let sides = |x: &Bound| -> Result<[scx_brep::ShellId; 2], LocalError> {
         Ok(body
             .face(x.face)
@@ -1263,14 +1286,7 @@ fn ring(
             .sides)
     };
     let (f0, f1) = (sides(&b[0])?, sides(&b[1])?);
-    let alike = if f0 == f1 {
-        true
-    } else if f0 == [f1[1], f1[0]] {
-        false
-    } else {
-        return Err(refuse());
-    };
-    if alike == (s0 == s1) {
+    if (f0 != f1 && f0 != [f1[1], f1[0]]) || s0 == s1 {
         return Err(refuse());
     }
     let mut patch = enclose(&curve, ivl.min(), ivl.max())?;
@@ -1577,24 +1593,20 @@ fn ring_chain(
             put.push((*x, s, sense));
         }
     }
-    // Every new edge has one use on each neighbour: opposite on neighbours with one front
-    // shell, alike on neighbours facing opposite ways (as [`ring`]).
+    // Every new edge has one use on each neighbour, read the way out: opposite (as
+    // [`ring`]).
     let sides = |f: FaceId| -> Result<[scx_brep::ShellId; 2], LocalError> {
         Ok(body.face(f).ok_or_else(|| absent(f.into()))?.record().sides)
     };
     let (f0, f1) = (sides(side[0])?, sides(side[1])?);
-    let alike = if f0 == f1 {
-        true
-    } else if f0 == [f1[1], f1[0]] {
-        false
-    } else {
+    if f0 != f1 && f0 != [f1[1], f1[0]] {
         return Err(refuse());
-    };
+    }
     for w in &uses {
         let [Some(s0), Some(s1)] = *w else {
             return Err(refuse());
         };
-        if alike == (s0 == s1) {
+        if s0 == s1 {
             return Err(refuse());
         }
     }
@@ -3167,11 +3179,7 @@ fn fuse_pair(
     // the second.
     let mut back = vec![(Ins::New(ib), sb.reversed())];
     for x in a.bounds.iter().rev() {
-        let u = body
-            .face(x.face)
-            .and_then(|f| f.record().loops.get(x.lp))
-            .and_then(|l| l.uses.get(x.pos))
-            .ok_or(LocalDefect::Boundary)?;
+        let u = bound_use(body, x)?;
         back.push((Ins::Old(u.edge), u.sense.reversed()));
         plan.kept.insert(u.edge);
     }
@@ -3506,6 +3514,10 @@ fn apply(
         by_face.entry(*f).or_default().push((*lp, ed));
     }
     for (face, eds) in &by_face {
+        // The edits run the way out; a face with its material in front takes each run of
+        // new uses backwards and reversed. Each run stands for a block of uses taken out
+        // around its position, so it lands in place either way.
+        let flip = out_reversed(body, *face)?;
         draft
             .edit_face(*face, |r| {
                 for (lp, ed) in eds {
@@ -3514,7 +3526,15 @@ fn apply(
                     };
                     let old = std::mem::take(&mut l.uses);
                     for (pos, u) in old.into_iter().enumerate() {
-                        for &(ins, sense) in ed.new.get(&pos).into_iter().flatten() {
+                        let mut run: Vec<(Ins, Sense)> =
+                            ed.new.get(&pos).into_iter().flatten().copied().collect();
+                        if flip {
+                            run.reverse();
+                            for (_, sense) in &mut run {
+                                *sense = sense.reversed();
+                            }
+                        }
+                        for (ins, sense) in run {
                             let e = match ins {
                                 Ins::New(idx) => new_ids.get(idx).copied(),
                                 Ins::Old(e) => Some(e),
