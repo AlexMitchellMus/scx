@@ -1,0 +1,202 @@
+Written for solidcorex, 2026-12-02 (task PI1).
+
+**12-02 (owner):** NURBS face tessellation (PT1-PT5, and the isoparm clipping in PT28 that depends on PT2) is being built by another agent outside this list. Do not staff PT1-PT5 here; PT28 waits for that work.
+
+# 88 - Pin port inventory: what solidcore does that scx has no port of
+
+Owner's goal (04 §1, 12-02): follow scx's architecture and design, but port what exists in solidcore as quickly as possible. This note lists what is
+left to port, sized and ordered as rows a builder can take (IDs PT1 to PT45; `grep PT[0-9]` over all docs found no earlier use). Nothing was
+ported or run. Labels: MEASURED (counted from the pin, scx main `12272a26` or a count file), READ (read in code or docs), ESTIMATED (my size
+or home), JUDGED (ordering and scope calls).
+
+## 1. Method
+
+1. **Entry points.** The app reaches solidcore through `solidcore-ops` (84 modules, 639 `pub fn`, MEASURED) and, above it, the app's own
+   `kernel` crate (`kernel-api`'s `Backend` families: modelling, query, points, planar, curves, affine, projection, frames, sections, develop,
+   exchange, mesh, tessellate, dxf, hatch, hole stacks, tube cope, shaft spline, cell grid, runtime). Research 01 §1.3 already homes every ops module and
+   kernel area in an scx crate; I checked each home for a counterpart by crate file list, crate docs and the plan rows' as-built clauses in 05.
+2. **Corpus refusals (MEASURED, today).** The count files give the cases the pin builds and scx refuses, by cause (section 3).
+3. **Whole classes of input.** Research 81's inventory (11-29) lists N (not ported) and G (gap) tests by pin file. Its N rows were mostly stale
+   (steps 9 to 11 now exist), so I used only the rows whose reason names a missing mechanism, and re-checked each against today's scx tree
+   by grepping for the mechanism's names and reading the crate docs. A row is listed only if the check found no counterpart or a refusal by name.
+4. **App use.** For ops functions I counted identifier hits in the app crates outside tests (`88-data/ops_pub_fns.tsv`: 489 of 639 have a hit; 276
+   have no identifier of the same name in scx, 172 of them app-used). Names differ across the port, so that column is a checklist only: 42 of the
+   172 sit in the affine, sketch_arc, projection and paper_gaps modules, whose helpers scx-num, scx-planar and scx-algo hold under other names (JUDGED). For the app's `kernel` crate
+   I counted call sites outside it (`grep -w` of each public name, outside tests).
+5. **Sizing.** Pin LOC is non-test lines (lines before the first `#[cfg(test)]`; MEASURED). For a row that adds a whole module the scx estimate is
+   0.8 of the pin lines (scx crates run 0.5 to 2.3 of the pin's lines for areas already ported, tests included, so 0.8 is a mid value; tess at 3.9k
+   against 11.5k is the outlier, because NURBS faces are missing). For a refusal row the pin file named is the area the method lives in, not its size
+   ("area" in the LOC column), and the estimate is mine from the closest built sub-step. One builder sitting is taken as about 2k scx lines.
+   Rows over about 2.3k are marked to split at the builder's spike.
+6. **Order.** Tier 0: app use on every body (the display mesh). Tier 1: core app operations (fillet, chamfer, Boolean, shell, defeature, file
+   import and export, hatch, face editing). Tier 2: app-used helpers and rows whose only evidence is test replays. Tier 3: no app call site found.
+   Within a tier: corpus cases unlocked (descending), then estimated size (ascending). The tess rows are tier 0 by judgement: the count files do
+   not measure display, so by the written rule they would sit behind 40 rows of blend and Boolean refusals. Dependencies are respected (a row's
+   `depends on` is always an earlier ID, or none).
+
+## 2. Summary counts by area
+
+| area | rows | est scx LOC | corpus cases (pin=built, scx refuses) | rows with app use Y (tiers 0-1) |
+|---|---:|---:|---:|---:|
+| tess | 7 | 8,600 | 0 | 5 |
+| blend | 11 | 12,200 | 98 | 9 |
+| boolean | 3 | 2,100 | 12 | 3 |
+| local | 2 | 1,400 | 6 | 1 |
+| offset | 1 | 1,400 | 5 | 1 |
+| io | 3 | 2,800 | 0 | 2 |
+| nurbs-surface | 2 | 2,800 | 0 | 2 |
+| planar | 2 | 2,700 | 0 | 1 |
+| sketch | 3 | 3,700 | 103 | 0 |
+| app-feature | 6 | 6,700 | 0 | 0 |
+| check | 2 | 2,400 | 0 | 0 |
+| curve | 1 | 800 | 0 | 0 |
+| surface | 1 | 800 | 0 | 0 |
+| nurbs | 1 | 1,000 | 0 | 0 |
+| **total** | **45** | **49,400** | **224** | **24** |
+
+The "corpus cases" column counts only the pin=built cases scx refuses in `fillets_count` (83 of 307 calls), `blend_replay_count` (34 `unsupported` of 258; the 21 `refused`
+rows are refusals the pin's tests expect), `booleans_count` (27 of 363), `offset_replay_count` (5 of 107 the pin builds; 8 unsupported in all), `defeature_replay_count` (6 of 82). Sketch's 103 are
+`unsupported` rows of `sketch_replay_count` (192 in all; the others are test-shape rows, 3), not pin=built refusals. The 83 fillet refusals split as BL63 (NotLine 12) and BL65
+(rails_cross 7) running, and 64 here; 13 Boolean refusals (`nurbs`) belong to BO41 (running) and 2 (`imprint_trace`, `classify_seeds`) to open row PR1k.
+
+Total: 45 rows, about 49,400 scx lines ESTIMATED (about 25 sittings of 2k lines). Of this, display meshing is 8,600 lines, the blend rows 12,200, the sketch rows 3,700 and the app-layer rows 6,700.
+
+### 2.1 Where the pin is bigger than scx (MEASURED lines, JUDGED reading)
+
+Pin non-test lines by research-56 home against the scx crate's lines (tests included), as a pointer, not as a gap measure: the pin's SMLib-era code is
+verbose and the low ratios hold in crates that are complete by their rows and count files.
+
+| 56 home | pin lines | scx lines | note |
+|---|---:|---:|---|
+| surface | 179,670 | 55,117 | complete by rows; pin duplicates per-kind code |
+| blend | 163,346 | 31,913 | the open refusals are section 4's blend rows |
+| brep | 87,095 | 22,629 | |
+| bodyq | 68,183 | 17,040 | |
+| curve | 65,694 | 11,907 | proximity, plane_of, 3-D arc: PT43, PT45 |
+| boolean | 41,419 | 22,425 | |
+| offset | 32,563 | 10,622 | PT16 |
+| nurbs, nurbs-surface | 27,990 + 20,058 | 12,096 + 9,837 | PT21, PT22, PT24 |
+| tess (kernel `query/tess` 1,158 + pin crate `solidcore-tess` 11,532) | 12,690 | 3,931 | PT1 to PT5, PT28, PT42 |
+| the rest (ssi 15k, teeth 10k, hlr 12k, local 9k, stitch 9k, check 9k, sheetmetal 7k, mass 6k, mesh 4.5k) | | 0.5x to 2.3x | no whole-module gap found |
+
+## 3. Corpus refusals scx has and the pin does not (MEASURED, count files at 12272a26)
+
+| Count file | cases | scx not built, pin built | by cause |
+|---|---:|---:|---|
+| `fillets_count` | 307 | 83 | BL16 NotLine 12 (BL63 running), Setback NotPlanar 8, rails_cross 7 (BL65 running), BL10 End 7, geom_run_out 6, BL9 Turn 6, Setback Crowded 5, geom_tangent_end 4, BL12 Join 4, BL7n rib 5, BL16 other 7, plan_trace 6, blend_crease 2, rail_at_seam 1, BL15 swept 1, Setback Section 1, finish 1 |
+| `blend_replay_count` | 258 | 34 | BL10 End 12, BL16 Cap 9 and Blocked 2, BL9 Turn 4, BL7n rib 5, BL15 1, trace_folds 1 |
+| `booleans_count` | 363 | 27 | nurbs 13 (BO41), ssi_pair 7, non_manifold 3, no_exact_pcurve 2, failed (imprint_trace, classify_seeds) 2 (PR1k) |
+| `offset_replay_count` | 107 | 5 (+3 unnamed refusals) | frustum shells (TopologyChanges) 3, rounded-box shell (Unsupported.Blend) 1, cone shell with a hole (Local replace Section) 1; truth-refuse cases answered `unsupported` 3 |
+| `defeature_replay_count` | 82 | 6 + 16 rows not replayed | Delete Junction 2, Surface, MixedLoops, NeighbourCount, MeetsOtherFaces 1 each |
+| `step_replay_count` | 154 | 94 `unsupported` | test-input shapes (Part 21 fragments 16, record assembly entries 12, trim rounding 11, ...): see PT29 for the features among them |
+| `sketch_replay_count` | 419 | 192 unsupported | 3-D wire 67, spline 36, no constraint solve 24, links 13, profiles 15, text 4, patterns 4, Pierce 4 |
+| `cadir_replay_count` | 67 | 39 unsupported | test inputs scx's model cannot represent (hand-edited or `cadmpeg` carrier forms): no feature |
+
+## 4. The rows
+
+Path prefixes: `k/` = the pin's kernel crate `src/`; `ops/` = `solidcore-ops/src/`; `tess/` = `solidcore-tess/src/`; `app/` = the app's `crates/kernel/src/`; `skt/` = the app's `crates/sketch/src/`;
+`ssi` = the pin crate `ssi/src`. "LOC": `pin N` is the module's non-test lines (MEASURED); `area N` is the area the method lives in, not the method's size; `est` is the scx lines ESTIMATED.
+"corpus cases" is MEASURED from the count files unless it says "none measured". A refusal row's first 30 minutes are a spike to find the owning pin function (the brief's rule), so its pin source is a pointer.
+
+| ID | area | what | pin source | LOC | scx home | depends on | app use | corpus cases | notes |
+|---|---|---|---|---|---|---|---|---|---|
+| PT1 | tess | NURBS face mesh, part 1: the uv grid of one face (size rule, sag bound, poles, collar, surface eval) | `tess/mesher/grid.rs`, `tess/mesher/size.rs`, `tess/mesher/sag.rs`, `tess/mesher/surface.rs`, `tess/mesher/uv.rs (+3 more)` | pin 1,968 / est 1,600 | scx-tess | none (scx-tess has planar CDT and quadric faces) | Y: every display of a body with a NURBS face; kernel `placed_mesh`/`mesh_body`, 24 call sites outside the kernel crate (measured) | no count file; scx-tess refuses every NURBS and procedural face with TessUnsupported::FaceKind (measured, face.rs) | Largest hole in what the app calls. 81 TP-tess-mass: "step 5 NURBS-face mesher not built" still true (measured: face.rs line 10). Pin crate nurbs-grid-mesh (1.7k) is referenced by nothing but its own tests: not ported. 81 (11-29) tests under the pin paths: N 47, G 0. |
+| PT2 | tess | NURBS face mesh, part 2: trimmed faces (loops to a cut grid, pieces, edges, seam, tangles, motorcycle graph) | `tess/mesher/cutgrid.rs`, `tess/mesher/pieces.rs`, `tess/mesher/edges.rs`, `tess/mesher/seam.rs`, `tess/mesher/tangle.rs (+1 more)` | pin 1,971 / est 1,600 | scx-tess | PT1 | Y (as PT1) | as PT1 | Reuses scx-tess edge sampling (shared edges sampled once) and cdt. |
+| PT3 | tess | NURBS face mesh, part 3: the per-face driver (`mesher/mod.rs`), wired into `tessellate` with a chord bound | `tess/mesher/mod.rs` | pin 2,820 / est 2,300 | scx-tess | PT1, PT2 | Y (as PT1) | as PT1 | mod.rs is 2.8k lines: a builder may split it at the grid/trim seam. Sampled basis (04 12-01): chord bound by sampling until certified. |
+| PT4 | tess | NURBS face mesh, part 4: shape control (`shape.rs`) and the coons patch mesher (`coons.rs`) | `tess/mesher/shape.rs`, `tess/mesher/coons.rs` | pin 1,074 / est 900 | scx-tess | PT3 | Y (as PT1) | as PT1 | Coons meshing is the fast path for four-sided NURBS faces. |
+| PT5 | tess | Mesh quality options and display plan: min angle, size function, tolerance, stats, TessPlan (pin `plan`, `spec`, `tolerance`, `stats`) | `tess/plan.rs`, `tess/spec.rs`, `tess/tolerance.rs`, `tess/stats.rs`, `tess/preview.rs (+1 more)` | pin 961 / est 800 | scx-tess | PT3 (for the options to act) | Y: MeshSpec, MeshTolerance, DISPLAY_ANGLE and MESH_MIN_ANGLE are public in the app kernel API | none measured; 81 11-29: "mesh-quality shaping not in TessSpec" | scx TessSpec has a chord bound only. 81 (11-29) tests under the pin paths: N 13, G 0. |
+| PT6 | blend | Corner End cases: a round ending at a smooth vertex or running out (BL10 beyond the built plane-along-line case) | `k/blend/blend_corner/end.rs` | area 3,197 / est 1,500 | scx-blend | none | Y: fillet and chamfer are core app ops | 19 pin=built refused (measured): fillets_count 7 (BL10 End), blend_replay_count 12 (BL10 End) | Plan row BL38 lists related causes; BL10 is a built sub-step (05). |
+| PT7 | blend | Unrolled overflow leftovers (BL16): Concave, Blocked, Interacts, Cap | `k/blend/fillet_overflow`, `k/blend/fillet_overflow.rs`, `k/blend/fillet_tangent_rollover.rs`, `k/blend/blend_corner/rollover` | area 5,254 / est 1,200 | scx-blend | BL63 (NotLine, running) to avoid file clashes | Y | 18 pin=built refused (measured): fillets_count 7 (Concave 3, Blocked 2, Interacts 1, Cap 1), blend_replay_count 11 (Cap 9, Blocked 2); 2 more Folds rows in blend_replay_count are refused by name and left out | BL63 takes the 12 NotLine cases; BL45g is the perf tail of the same unroll. |
+| PT8 | blend | Turn corners and swept turns (BL9 Turn, BL15 turn swept, turn option) | `k/blend/blend_corner/swept.rs`, `k/blend/blend_corner/join_gap.rs`, `k/blend/blend_corner/chamfer.rs` | area 3,197 / est 900 | scx-blend | none | Y | 12 pin=built refused (measured): fillets_count 7 (BL9 Turn 6, BL15 swept 1), blend_replay_count 5 (BL9 Turn 4, BL15 1) | BL9n is built in part (05, 12-01). |
+| PT9 | blend | Trace refusals and small ones: trace_station 2, trace_roll_on 2, trace_stalled 1, trace_procedural 1, blend_crease 2, rail_at_seam 1, finish Unfinished 1 | `k/blend/blend_corner/rollover/crease.rs`, `k/blend/fillet_standard_solver` | area 8,538 / est 1,000 | scx-blend | none | Y | 11 pin=built refused (measured): fillets_count 10, blend_replay_count 1 (trace_folds) | Seven distinct causes; spike each first, build the ones under an hour (Sampled), list the rest. blend_rails_cross (7) is BL65 (running) and BL64a covers FilletXSideFace. |
+| PT10 | blend | Run-out and tangent end: geom_run_out and geom_tangent_end refusals | `k/blend/fillet_geom/p3.rs`, `k/blend/fillet_geom/p6.rs` | area 5,375 / est 800 | scx-blend | none; shares files with key PT11, so not in parallel with it | Y | 10 pin=built refused (measured): fillets_count geom_run_out 6, geom_tangent_end 4 | Pin paths are the nearest geometry files; the builder confirms the owning function in the first 30 minutes. |
+| PT11 | blend | Rib tracing beyond analytic supports (BL7n: geom_rib_needs_general, geom_rib_trace) | `k/blend/fillet_geom/tangent_end_rib.rs`, `k/blend/fillet_geom/p4.rs` | area 4,499 / est 1,200 | scx-blend | none | Y | 10 pin=built refused (measured): fillets_count 5 (needs_general 3, rib_trace 2), blend_replay_count 5 (needs_general 4, rib_trace 1) | Ledger kinds RibTrace (11 cases) and RibTangentEnd (6) already land Sampled; this row is the refusals that remain. |
+| PT12 | blend | Setback corners whose supports are not planes (Setback NotPlanar, Setback Section) | `k/blend/blend_setback/curved`, `k/blend/blend_setback/curved.rs` | area 4,604 / est 1,500 | scx-blend | BL14b/BL14c built (setback fill) | Y | 9 pin=built refused (measured): fillets_count setback NotPlanar 8, Section 1 | BL38 names "Setback Crowded (22 routed)" with BL14d; the Crowded part is PT15. |
+| PT13 | boolean | Booleans refused `ssi_pair` that the pin builds | `ssi`, `k/intersect/surface_intersector` | area 20,948 / est 1,000 | scx-ssi / scx-boolean | BO41 (running) to avoid scx-boolean file clashes | Y: every Boolean | 7 pin=built refused (measured): booleans_count unsupported ssi_pair | Pin paths are the whole SSI code; the builder spikes which case classes fail and ports only that method. 8.8k+ lines are NOT the row size. 81 (11-29) tests under the pin paths: N 21, G 17. |
+| PT14 | local | delete_faces refusals the pin builds: Junction (ridge, ball corner), Surface (strip), MixedLoops, NeighbourCount, MeetsOtherFaces | `k/blend/fillet_removal.rs`, `k/blend/fillet_removal` | area 4,428 / est 1,200 | scx-local | none | Y: defeature (delete_faces 1 outside-kernel call site, kernel `delete_face.rs`) | 6 unsupported in defeature_replay_count (measured): Junction 2, Surface 1, MixedLoops 1, NeighbourCount 1, MeetsOtherFaces 1; 16 more rows not replayed for lack of .smb operands | PR6 built the replay. 81 (11-29) tests under the pin paths: N 35, G 2. |
+| PT15 | blend | Setback corners that crowd each other (Setback Crowded): the setback graph and its certificate | `k/blend/blend_setback/graph.rs`, `k/blend/blend_setback/certify.rs`, `k/blend/blend_setback/convexity.rs` | area 2,274 / est 900 | scx-blend | PT12 (same module) | Y | 5 pin=built refused (measured): fillets_count setback Crowded 5 | Overlaps BL38 (Crowded). If BL38 is dropped in favour of the PT rows, say so in 04. |
+| PT16 | offset | Offset, shell and thicken when the topology changes (Unsupported.TopologyChanges; cone past its apex; replace Section) | `k/offset/offset_executive`, `k/offset/offset_executive.rs` | area 17,714 / est 1,400 | scx-offset (with scx-local replace) | none | Y: shell, thicken and offset_faces are Backend ops | 5 pin=built cases scx does not build (measured, offset_replay_count): frustum-on-ledge shell x3 (TopologyChanges), rounded-box shell (Unsupported.Blend), cone shell broken by a hole (Local Unsupported.Replace.Section) | 3 more cases (cut ball cap, ringed countersink x2) have truth = refuse and scx answers `unsupported` instead of a named refusal: a naming fix inside this row. One countersink case (truth = volume) the pin refuses too. 81 (11-29) tests under the pin paths: N 73, G 0. |
+| PT17 | blend | Join(Cliff): the cliff join of rounds (BL12 beyond the plane case) | `k/blend/fillet_cliff_overflow.rs` | area 866 / est 500 | scx-blend | none | Y | 4 pin=built refused (measured): fillets_count BL12 Join 4 | BL12 is a built sub-step (plane cliff of two equal concave line rounds). |
+| PT18 | boolean | Booleans refused `non_manifold` that the pin builds | `k/boolean` | area 23,932 / est 600 | scx-boolean | none | Y | 3 pin=built refused (measured): booleans_count unsupported non_manifold (e.g. 1649 crossing cylinders) | Spike first; 3 cases. |
+| PT19 | boolean | Booleans refused `no_exact_pcurve` that the pin builds | `k/eval/pcurve` | area 2,447 / est 500 | scx-surface / scx-boolean | none | Y | 2 pin=built refused (measured): booleans_count | Spike first. |
+| PT20 | io | IGES export (`iges_export_bodies`) | `app/iges_out.rs` | pin 540 / est 400 | scx-step (shares the geometry mapping) or scx-iges | none (shares entity tables with key PT24; either order) | Y: 4 call sites outside the kernel crate | 0 |  |
+| PT21 | nurbs-surface | Surface matching: `srf_match` boundary G0/G1/G2, `match_plane`, and the app `match_surface`/`seam_continuity` | `k/nurbs/srf_match.rs`, `app/matchsurf.rs` | pin 1,487 / est 1,200 | scx-nurbs-surface (match) and scx-features (face-level) | none (key PT22 shares the net code) | Y: engine command `surface_match` calls match_surface (3 call sites outside the kernel crate) | 0 count-file | 81 (11-29) tests under the pin paths: N 15, G 0. |
+| PT22 | nurbs-surface | Control-point editing of a NURBS face: `face_net`, CV moves, srf_seam, face_editable_sheet (ops::surface_cvs) | `ops/surface_cvs.rs`, `k/nurbs/srf_seam.rs` | pin 1,943 / est 1,600 | scx-nurbs-surface (net edit) and scx-brep (face rebuild) | none | Y: 88 identifier hits of ops::surface_cvs in app code (measured, includes name collisions) | 0 count-file ("no task row yet", 81 8) | 01 1.3 places CV editing in scx-nurbs-surface; no task row exists. 81 (11-29) tests under the pin paths: N 22, G 0. |
+| PT23 | planar | Line families: hatch clip and dot region (`clip_line_family`, `dot_region`, generate, clip, phase) | `k/prism/profile/line_family`, `ops/profile.rs` | pin 2,107 / est 1,700 | scx-planar | none | Y: kernel-api `Hatch` trait (clip_line_family, dot_region); 11 call sites of ops::profile | 0 count-file cases; 81 58.2 PR8 "planning gap" | Needs this row as the 81 8 "planning gap" ruling; 01 1.3 already places it in scx-planar. 81 (11-29) tests under the pin paths: N 120, G 0. |
+| PT24 | io | IGES file import: parse the file, entities 126/128/142/144 to NURBS faces and trims, `iges_to_step` | `app/iges_in.rs`, `app/iges_in` | pin 2,201 / est 1,800 | scx-nurbs-surface (iges) + a new scx-iges, or scx-features | ns tess for display | Y: file import in engine/ui (iges_to_step 1, import command) | 0 count-file ("only entity 128 built") | Only the 128 entity code exists in scx. App-layer code over the record in the pin: scope question 3 in section "Flags". 81 (11-29) tests under the pin paths: N 19, G 1. |
+| PT25 | sketch | 3-D wire sketch solve (along-axis, held point, joined lines, conflicts named, spline over control points) | `skt/wire_solve.rs`, `skt/wire.rs` | pin 2,701 / est 2,200 | scx-sketch | none | Y (app 3-D sketch) | 67 sketch_replay unsupported "scx-sketch is 2-D" (measured) | 81 (11-29) tests under the pin paths: N 50, G 0. |
+| PT26 | sketch | Spline curves in the solver, `Pierce` and the remaining constraint kinds; `find_profiles` for general curves | `skt/curves.rs`, `skt/spline_points.rs` | area 1,088 / est 900 | scx-sketch, scx-planar | none | Y: sketch is an app tool; the solver is the layer scx takes (79) | 36 sketch_replay unsupported (measured): Spline 21, Spline or cubic 10, Spline 5; Pierce 4 | Pin file sizes are the app sketch files nearest the work. |
+| PT27 | app-feature | Lip: raise or cut a rim band (`raise_band`, `rim_band`) | `app/lip.rs` | pin 439 / est 400 | scx-features | none (uses ops::prism) | Y: rim_band 2, raise_band 1 call sites | none |  |
+| PT28 | tess | Display isoparm lines of a face (pin `iso` and the app `iso_curves`/`iso_grid`) | `tess/iso.rs`, `app/iso.rs` | pin 709 / est 600 | scx-tess | PT2 | Y: iso_curves 2 and iso_grid 2 call sites outside the kernel crate | none | scx-surface has the iso curve kind; the trimmed-face clipping is the missing part. |
+| PT29 | io | STEP import extras: tessellated geometry, feature layers and styles, import-time heal/repair options | `app/step_in/tessellated.rs`, `app/step_in/checks.rs` | pin 732 / est 600 | scx-step | none | Y: STEP import | 13 step_replay rows not replayed for these reasons (measured: tessellated/feature layers 3, heal/repair options 6, mixed solid+sheet 3, schema 4 writer 1) | Other step_replay refusals (Part 21 fragments 16, record-assembly entry 12, trim rounding 11) are test-input shapes, not features: D unless the owner wants an entry point. 81 (11-29) tests under the pin paths: N 12, G 0. |
+| PT30 | check | Wide-vertex and tube clearance checks (`wide_vertices`, `pointers` TubeNotClear) and the repair that centres wide vertices | `k/topology/brep/validation/wide_vertices.rs`, `k/topology/brep/validation/pointers.rs` | area 2,651 / est 700 | scx-check, scx-repair | none | Y: validity check | none measured | scx-check mentions TubeNotClear (one file); confirm before starting. 81 (11-29) tests under the pin paths: N 20, G 0. |
+| PT31 | app-feature | Fairing of curves, nets and faces (`fair_curve`, `fair_net`, `fair_faces`) | `app/fair.rs` | pin 961 / est 800 | scx-features (no crate yet) | scx-nurbs fit | Y: fair_faces 1 call site | none measured | App-layer code in the pin (crates/kernel), not solidcore. Scope question. 81 (11-29) tests under the pin paths: N 0, G 0. |
+| PT32 | app-feature | Fill a hole by an n-sided patch at body level (`patch_edges_with`, `patch_edges_report`, G1/G2 fill) | `app/fill.rs` | pin 1,032 / est 800 | scx-features (over scx-make n_sided and scx-stitch) | scx-make n_sided exists | Y: patch_edges_with 1 call site | none measured | 81 (11-29) tests under the pin paths: N 15, G 0. |
+| PT33 | blend | `move_faces` with reblend (existing row BL27) | `k/blend/feature_executive.rs` | area 2,982 / est 900 | scx-blend -> scx-local | BL19, BL8c, LO4 (built) | Y: move face with its rounds (kernel `blend_edge_middles`, `fillet_removing` call sites) | 0 count-file cases; pin tests in crates/kernel/src/blend.rs | = plan row BL27 (open, 80). |
+| PT34 | planar | Channel fill of a profile (`prism/fill.rs`: Channel, arc clearance) | `k/prism/fill.rs` | pin 1,281 / est 1,000 | scx-planar | none | Y: the app `lip` imports ops::prism (measured import); the channel-fill call chain was not traced | none measured (81 58.2 PR8) | 81 58.2 PR8. 81 (11-29) tests under the pin paths: N 57, G 0. |
+| PT35 | check | NURBS surface health check (`assert_valid` of a surface: self-intersection, wrapped) and the volume check | `k/surface/surface/assert_valid.rs`, `k/surface/surface/assert_valid`, `k/surface/volume/assert_valid.rs` | area 3,316 / est 1,700 | scx-surface (kind check) / scx-check | none | Y: the validity check runs on every result (`Backend::check`) | none measured | 03 `scx-check` covers topology and gaps; this is the surface half. 81 (11-29) tests under the pin paths: N 29, G 0. |
+| PT36 | blend | Separated ends (`separated_end_passes`) as a `classify` case (existing row BL24) | `k/blend/blend_corner/separate_ends`, `k/blend/blend_corner/separate_ends.rs` | area 3,967 / est 1,800 | scx-blend | BL9, BL14d (built) | Y | 0 in the corpus (76 Q4: no corpus case) | = plan row BL24 (open, 80). Nothing exercises it; lowest of the blend rows. |
+| PT37 | app-feature | Bridge, boundary patch and boundary surface/join, loft_blend (`bridge`, `blend_between`, `boundary_*`, `loft_blend`) | `app/bridge.rs`, `app/boundary.rs`, `app/boundary_network.rs`, `app/loft_blend.rs` | pin 2,310 / est 1,800 | scx-features over scx-make patch/loft | scx-make patch exists (coons, gordon, n_sided) | Y: boundary_surface 4, loft_blend 5, blend_between 1, boundary_patch 1, boundary_join 1 call sites | none measured | scx-make has the surfaces; the face-level entries are missing. 81 (11-29) tests under the pin paths: N 75, G 17. |
+| PT38 | app-feature | Emboss: project a curve chain onto a face or cylinder and raise or cut it | `app/emboss.rs`, `app/emboss` | pin 2,882 / est 2,300 | scx-features | tess ok; scx-boolean, scx-local | Y: emboss_project_face 1 call site | none measured | scx-features has an `Emboss` tag in params.rs and no code. 81 (11-29) tests under the pin paths: N 19, G 0. |
+| PT39 | local | Extension reach option and sufficient-reach report (`extended_by_margin`) | `k/offset/offset_executive/reach.rs` | area 2,193 / est 200 | scx-local | none | unknown (no call site found) | 3 not replayed in defeature_replay_count | 81 58.2 says 12 closed-form truths inside can be scx tests; no code needed unless an app path needs the option. |
+| PT40 | sketch | 3-D wire profiles and wire fillet (`profiles3d`, `wire_fillet`) | `skt/profiles3d.rs`, `skt/wire_fillet.rs` | pin 693 / est 600 | scx-sketch / scx-planar | PT25 | Y (app 3-D sketch) | none measured | 81 (11-29) tests under the pin paths: N 17, G 0. |
+| PT41 | app-feature | Small app helpers: `point_path`/`face_section_along`, `curvature_comb` check, `loft_to_point` entry, sweep_helix entry | `app/point_path.rs`, `app/helix.rs` | pin 709 / est 600 | scx-features / scx-make | none | Y: face_section_along 1, sweep_helix 2, loft_to_point 1 | none measured | scx-make has screw sweeps and loft to a point; entry names only. Verify before building. |
+| PT42 | tess | Display mesh simplification (pin `solidcore-tess::simplify`, used by the app `reduce_mesh`) | `tess/simplify.rs`, `tess/simplify` | pin 990 / est 800 | scx-mesh (or scx-tess) | none | Y: reduce_mesh 1 call site | none | scx-mesh already has the pin quadric reduction (ME7, mesh_reduce). Check overlap before building: may be D. |
+| PT43 | curve | Curve proximity (`proved_near`, `proved_together`) and `plane_of` | `k/curve/proximity.rs` | pin 1,021 / est 800 | scx-curve | none | unknown (kernel-internal; 0 outside call sites found) | none measured | 01 1.3 / 81 33: "no task row". 81 (11-29) tests under the pin paths: N 10, G 0. |
+| PT44 | surface | B-spline volume and NURBS volume maps (`b_spline_volume`, `b_spline_volume_n_lib`) | `k/surface/b_spline_volume.rs`, `k/surface/b_spline_volume_n_lib.rs` | pin 968 / est 800 | scx-surface (volume_map) / scx-deform | none | none found (deform maps have closed forms in scx) | none measured | Defer. 81 (11-29) tests under the pin paths: N 12, G 1. |
+| PT45 | nurbs | Proportional curve extension (`crv_proportion`) and the 3-D arc definition (`curve/arc.rs`) | `k/nurbs/crv_proportion.rs`, `k/curve/arc.rs` | pin 1,214 / est 1,000 | scx-nurbs / scx-curve | none | unknown | none measured | "Not upstream": pin-only extension. 81 (11-29) tests under the pin paths: N 20, G 0. |
+
+### 4.1 Reading the order
+
+- PT1 to PT5 run in order (PT1 grid, PT2 trim, PT3 driver, PT4 shape, PT5 options); PT28 (iso lines) follows PT2.
+- PT6 to PT19 are the refusal rows by corpus cases (PT6 to PT12 first, then the rows of 7 cases and fewer); they touch `scx-blend` (PT6 to PT12, PT15, PT17), `scx-boolean`/`scx-ssi` (PT13, PT18, PT19), `scx-local` (PT14) and `scx-offset` (PT16). Rows
+  in one crate share files: do not run PT10 beside PT11 (same pin geometry), and keep PT6 to PT12 behind BL63, BL64a and BL65 (running) in `scx-blend`.
+- PT20 to PT24 have no corpus case but are app features with no scx entry at all: IGES export and import, surface matching, CV editing, line families.
+- Tier 2 and 3 rows are listed for completeness; PT33 and PT36 are existing plan rows BL27 and BL24 under new IDs (their old IDs stay in 80).
+
+## 5. Already covered or already staffed
+
+Staffed now: BL63 (NotLine), BL64a (FilletXSideFace), BL65 (rails_cross), BO41 (Boolean NURBS stage), PM1 (pin move batches), QK17 (pin inputs copy). Open plan rows that
+overlap this note: BL24 (= PT36), BL27 (= PT33), BL38 (its causes are PT6, PT8, PT11, PT12, PT15, PT17 split by cause; if the PT rows are taken, BL38 is dropped), BL45g (perf of the unroll),
+PR1k (two failed Booleans), ME9 (3MF, deferred by ruling G), MA8 (closed 12-01). Built, with 05's clause as the evidence, and no whole-module gap found
+(refusal tails are in section 3):
+
+| Area | scx crate | evidence |
+|---|---|---|
+| numerics, intervals, solvers | scx-num, scx-algo | difftest vs the pin (05) |
+| NURBS curves and surfaces, fitting, knot removal, trim, join, IGES entity 126 and 128 | scx-nurbs, scx-nurbs-surface | 05; `t_nurbs`, `t_nurbs_surface_edit` |
+| analytic and procedural surfaces, offset, sweep, in-volume, blend surfaces | scx-surface | PK1 to PK4 built |
+| general SSI | scx-ssi | SM3 to SM8 code present (`general/march`, `march/certify`) |
+| the body, record, check | scx-brep, scx-record, scx-check | BR, RE, CF1 to CF7 built |
+| mass, classification, queries, contact, continuity, curvature comb, body distance | scx-mass, scx-bodyq | MA, BQ, BW rows built |
+| Boolean, stitch, repair | scx-boolean, scx-stitch, scx-repair | BO, ST, RP rows built (Boolean refusals in section 3) |
+| make: primitives, extrude, revolve, sweeps (screw, helix, rails), lofts, Coons, Gordon, n-sided, ruled, sheet blend | scx-make | MK rows built |
+| fillet and chamfer, variable size by law, corners, setback fill, overflow, roll-over, G2, conic, mitre | scx-blend | BL1 to BL62 built (refusals: PT6 to PT12, PT15, PT17) |
+| shell, thicken, offset faces, offset with blends, offset sheets | scx-offset | OF1 to OF7 built (PT16) |
+| local: remove, replace, move, delete, defeature, untrim, extend, dome, draft | scx-local, scx-taper | LO1 to LO14, TA3, TA5 built |
+| STEP read and write (analytic, B-spline, revolution, extrusion, product tree, close gaps, horn torus) | scx-step, scx-p21 | SP1 to SP9 built (PT29 for the extras) |
+| DXF, the 2-D sketch solver, find_profiles, cell grid, planar offset, arcs | scx-dxf, scx-sketch, scx-planar | DX, SK, IN9 rows built (PT23, PT25, PT26) |
+| teeth, shaft splines, sheet metal development, hlr, mesh (weld, STL, reconstruct, reduce), weld beads, frames and tube cope, fates, cadir, import of saved designs | scx-teeth, scx-sheetmetal, scx-hlr, scx-mesh, scx-weld, scx-frames, scx-fates, scx-cadir, scx-import-sc | TE, SH, HL, ME, WE, FR, FA, CD, IS rows built |
+| features: to-next, holes, pockets, patterns, shaft spline, extrude cut | scx-features | FE1 to FE6c built (PT31, PT32, PT37, PT38 are the app-layer ones not yet there) |
+
+### 5.1 Left out on purpose
+
+- `nurbs-grid-mesh` (pin crate, 1.7k lines): nothing but its own tests and one example refer to it (MEASURED by grep), so it is dead code at the pin.
+- `crates/io` (33.6k lines: KiCad, glTF, PLY, 3MF, URDF, Gerber, E57, ...), `crates/geom` (21k: fill_iso, tspline, drawing sheets, 81 class X) and the app half of `crates/sketch` (text, fonts, links, dimensions, patterns): app code that stays in the app (81 §1, class X). The 3MF reader is ME9, deferred by ruling.
+- `crates/smlib` (13.5k): the older SMLib backend wrappers, not solidcore (81: D, 04 11-27).
+- `solidcore-convert`, `goldens`, `diagnostics`, `solidcore/src/error`, the caches and ambient-state files (56 "not ported", 01 §1.3).
+- Test-input shapes in `step_replay`, `cadir_replay` and `sketch_replay` (hand-written Part 21 fragments, records scx's model cannot hold, seed statistics): no feature behind them.
+
+## 6. Flags and open questions
+
+1. **Scope of the app-layer rows (PT27, PT31, PT32, PT37, PT38, PT41).** Fairing, emboss, lip, bridge and boundary patches, hole fill and the entry-point helpers are
+   code of the app's `kernel` crate, built on the record format, not of solidcore. Research 56 assigns no crate to them; 01 §1.2's `scx-features` is their natural home. They are
+   listed (about 6,700 lines) because the app calls them (call-site counts in the table); the owner decides whether "what exists in solidcore" includes them.
+2. **Ordering exception.** PT1 to PT5 are first by judgement (see method 6). By the written rule they would come after PT19.
+3. **Not every function was checked.** The ops-function table is a name match; the area checks are by crate docs, file lists and greps. A row listed here
+   may already have a counterpart under another name (each row says what was grepped, or "spike first"), and an area not listed may hide a small gap.
+   Confirmed absent: NURBS and procedural faces in `scx-tess` (its `face.rs` refuses them), `emboss` code, IGES file parse and write, `match_boundary`/`match_plane`, line families, and a surface's
+   control-point editing. Suspected only: the entry-point helpers of PT41, the display `simplify` of PT42 (scx-mesh has the pin's quadric collapse), and PT30's TubeNotClear (one file of scx-check names it).
+4. **Overlap with plan rows.** BL38 names causes that PT6, PT8, PT11, PT12, PT15 and PT17 split by corpus cause; the coordinator should retire one list.
+5. **Sizes are estimates.** Refusal rows are one method each from the closest built sub-step; PT3 (2,300) and PT38 (2,300) may take two sittings.
+6. **Inventory staleness.** The N and G counts in the notes are the 11-29 inventory's, kept only as a pointer; no row's size or order rests on them.
