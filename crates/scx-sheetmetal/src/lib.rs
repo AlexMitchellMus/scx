@@ -63,6 +63,7 @@ mod bead;
 mod bend;
 mod chart;
 mod contour;
+mod corner_tail;
 mod cross;
 mod develop;
 mod fold;
@@ -89,6 +90,9 @@ pub use bead::{
 pub use bend::{BendMap, JointFrame, Side};
 pub use chart::{Aim, Chart, Flat, Followed};
 pub use contour::{CONTOUR_TOL, ContourRefusal, ContourSide, PARALLEL_TOL, offset_contour};
+pub use corner_tail::{
+    CornerTailRefusal, SetBackRefusal, TAIL_PARALLEL, TAIL_TOL, retarget_corner_tail, set_back_past,
+};
 pub use develop::{
     CROSSING_WORK, Development, EDGE_TOL, EdgeFrom, Fit, FitBound, Fitted, FlatPanel, Mismatch,
     PIECE_GAP, REACH_TOL, Trim, Zone, develop,

@@ -1076,3 +1076,151 @@ fn a_curve_in_a_band_is_read_by_its_crossings() {
     assert_eq!(free.zones()[0].region.outer().len(), 4);
     assert!(close(free.zones()[0].region.area().value, 100.0 * ba()));
 }
+
+/// Two squares of side 10 side by side, rip along the line `x = 10` with `lap` and the sheet
+/// turning `turn` across it: the areas of the panel on the left (`a`) and of the one on the right.
+fn lapped_areas(lap: Lap, turn: f64) -> (f64, f64) {
+    let edge = vec![p(10.0, 0.0), p(10.0, 10.0)];
+    let s = sheet(SheetParts {
+        panels: vec![
+            plane("a", rect(0.0, 0.0, 10.0, 10.0)),
+            plane("b", rect(10.0, 0.0, 20.0, 10.0)),
+        ],
+        joints: vec![Joint {
+            a: anchor(0, p(10.0, 0.0), Vec2::new(0.0, 1.0)),
+            b: anchor(1, p(10.0, 0.0), Vec2::new(0.0, 1.0)),
+            kind: JointKind::Rip(Rip {
+                edges: (edge.clone(), edge),
+                curves: (Vec::new(), Vec::new()),
+                turns: vec![turn; 2],
+                lap,
+            }),
+        }],
+        ..SheetParts::default()
+    });
+    let dev = laid(&s, &at_origin(0));
+    let area = |n: u32| dev.panel(PanelId::new(n)).unwrap().outline.area().value;
+    (area(0), area(1))
+}
+
+/// A lapped corner at a quarter turn (the sheet of thickness `T = 2` turning toward its
+/// material), gap 0.1: the covering panel keeps its whole edge (a full overlap) or is cut back
+/// by the thickness it leaves uncovered (a partial one), and the covered one is cut back by the
+/// covering panel's thickness and the gap. The areas follow from the squares' sides: truth, no
+/// pin number.
+#[test]
+fn a_lapped_corner_cuts_the_covered_panel_by_the_covering_thickness_and_the_gap() {
+    let lap = |covering_a, amount: Option<f64>| Lap::Overlap {
+        covering_a,
+        amount: amount.map(len),
+        gap: len(0.1),
+    };
+    let (a, b) = lapped_areas(lap(true, None), FRAC_PI_2);
+    assert!(
+        close(a, 100.0) && close(b, (10.0 - (T + 0.1)) * 10.0),
+        "{a} {b}"
+    );
+    let (a, b) = lapped_areas(lap(false, None), FRAC_PI_2);
+    assert!(
+        close(a, (10.0 - (T + 0.1)) * 10.0) && close(b, 100.0),
+        "{a} {b}"
+    );
+    let (a, b) = lapped_areas(lap(true, Some(T / 2.0)), FRAC_PI_2);
+    assert!(
+        close(a, (10.0 - T / 2.0) * 10.0) && close(b, (10.0 - (T + 0.1)) * 10.0),
+        "{a} {b}"
+    );
+}
+
+/// A corner that turns away from the material by 60 degrees: the covering panel's cut is below
+/// 0, so it runs on past the edge by `T (1 - cos) / sin`, the cut a rip with every cut at 0 or
+/// more could not make.
+#[test]
+fn a_cut_below_zero_runs_the_covering_panel_on_past_its_edge() {
+    let turn = -PI / 3.0;
+    let (a, _) = lapped_areas(
+        Lap::Overlap {
+            covering_a: true,
+            amount: None,
+            gap: len(0.1),
+        },
+        turn,
+    );
+    let beyond = T * (1.0 - turn.cos()) / turn.sin().abs();
+    assert!(close(a, (10.0 + beyond) * 10.0), "{a} {beyond}");
+}
+
+/// A full overlap in a plane that would carry a circular edge through its centre is refused by
+/// name; the same cut as a partial overlap is not refused for it.
+#[test]
+fn a_full_overlap_that_would_invert_an_arc_is_refused() {
+    let arc = |r: f64| Seg::Arc {
+        centre: p(0.0, 0.0),
+        start: p(r, 0.0),
+        end: p(-r, 0.0),
+        sense: Sense::Forward,
+    };
+    let disc = Outline::new(
+        vec![
+            arc(1.0),
+            Seg::Line {
+                start: p(-1.0, 0.0),
+                end: p(1.0, 0.0),
+            },
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let ring = Outline::new(
+        vec![
+            Seg::Line {
+                start: p(1.0, 0.0),
+                end: p(40.0, 0.0),
+            },
+            arc(40.0),
+            Seg::Line {
+                start: p(-40.0, 0.0),
+                end: p(-1.0, 0.0),
+            },
+            arc(1.0).reversed(),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let edge = vec![p(1.0, 0.0), p(0.0, 1.0), p(-1.0, 0.0)];
+    let run = |amount: Option<f64>| {
+        let s = sheet(SheetParts {
+            panels: vec![plane("disc", disc.clone()), plane("ring", ring.clone())],
+            joints: vec![Joint {
+                a: anchor(0, p(1.0, 0.0), Vec2::new(0.0, 1.0)),
+                b: anchor(1, p(1.0, 0.0), Vec2::new(0.0, 1.0)),
+                kind: JointKind::Rip(Rip {
+                    edges: (edge.clone(), edge.clone()),
+                    curves: (vec![arc(1.0)], vec![arc(1.0)]),
+                    turns: vec![FRAC_PI_2; 3],
+                    lap: Lap::Overlap {
+                        covering_a: false,
+                        amount: amount.map(len),
+                        gap: len(0.1),
+                    },
+                }),
+            }],
+            ..SheetParts::default()
+        });
+        develop(&s, &at_origin(0), Aim::default())
+    };
+    assert_eq!(
+        run(None).err(),
+        Some(SheetError::Refused(Refusal::Joint {
+            joint: JointId::new(0),
+            why: JointRefusal::OverlapArcRadius,
+        }))
+    );
+    assert!(!matches!(
+        run(Some(T)).err(),
+        Some(SheetError::Refused(Refusal::Joint {
+            why: JointRefusal::OverlapArcRadius,
+            ..
+        }))
+    ));
+}

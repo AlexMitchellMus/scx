@@ -333,6 +333,237 @@ fn arc(c: (f64, f64), a: (f64, f64), b: (f64, f64)) -> Segment {
     Segment::arc(p2(c), p2(a), p2(b), Sense::Forward)
 }
 
+/// The quadratic Bezier through `a`, `b`, `c` as the cubic Bezier it is (degree elevated).
+fn quadratic(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Segment {
+    let at = |p: (f64, f64), q: (f64, f64)| {
+        (p.0 + 2.0 / 3.0 * (q.0 - p.0), p.1 + 2.0 / 3.0 * (q.1 - p.1))
+    };
+    Segment::cubic(p2(a), p2(at(a, b)), p2(at(c, b)), p2(c))
+}
+
+/// A square of circumradius `r` turned by `turn` degrees, from corner `45 + turn` degrees.
+fn square(r: f64, turn: f64) -> Vec<Segment> {
+    let corner = |i: usize| {
+        let a = (45.0 + 90.0 * i as f64 + turn).to_radians();
+        (r * a.cos(), r * a.sin())
+    };
+    (0..4).map(|i| ln(corner(i), corner((i + 1) % 4))).collect()
+}
+
+fn lofted_squares() -> R<Brep> {
+    let sections = [
+        scx_make::loft::Section::new(world([3.0, 4.0, 5.0]), square(2.0, 0.0)),
+        scx_make::loft::Section::new(world([3.0, 4.0, 11.0]), square(1.0, 30.0)),
+    ];
+    scx_make::loft::loft(
+        &sections,
+        &scx_make::loft::Loft::new(),
+        &Document::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map(|m| m.body)
+    .map_err(|e| unsup("loft", e))
+}
+
+/// `body` written, then read once for each of its `n` FACE_OUTER_BOUND records with that record's
+/// orientation flag reversed: each reading is one built solid of volume `volume`, no findings.
+fn reversed_bounds(body: &Brep, want_volume: f64, n: usize) -> Out {
+    let written = with_cx(|cx| {
+        write_bodies(
+            "part",
+            &[Body { name: "body", body }],
+            &WriteOptions::default(),
+            cx,
+        )
+    });
+    let text = match written {
+        Ok(w) => w.text,
+        Err(e) => {
+            return Out::Unsupported(format!("write_{}", after(&format!("{e:?}"), "cause: ")));
+        }
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let bounds: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].contains("FACE_OUTER_BOUND("))
+        .collect();
+    if bounds.len() != n {
+        return Out::Differs(format!("bounds_{}_not_{n}", bounds.len()));
+    }
+    for (k, &i) in bounds.iter().enumerate() {
+        let flipped = if lines[i].contains(".T.") {
+            lines[i].replacen(".T.", ".F.", 1)
+        } else {
+            lines[i].replacen(".F.", ".T.", 1)
+        };
+        let edited: Vec<&str> = lines
+            .iter()
+            .enumerate()
+            .map(|(j, l)| if j == i { flipped.as_str() } else { l })
+            .collect();
+        let ex = match scx_p21::parse(&edited.join("\n")) {
+            Ok(p) => p.exchange,
+            Err(_) => return Out::Differs(format!("bound{k}_reparse")),
+        };
+        let imp = match with_cx(|cx| import(&ex, &ReadOptions::default(), cx)) {
+            Ok(i) => i,
+            Err(e) => {
+                return Out::Differs(format!("bound{k}_read_{}", after(&format!("{e:?}"), "")));
+            }
+        };
+        if imp.built.len() != 1 || !imp.unbuilt.is_empty() {
+            return Out::Differs(format!("bound{k}_bodies_{}", imp.built.len()));
+        }
+        let b = &imp.built[0];
+        if !b.findings.list.is_empty() || !b.findings.undecided.is_empty() {
+            return Out::Differs(format!("bound{k}_findings"));
+        }
+        if b.kind != SolidOrSheet::Solid {
+            return Out::Differs(format!("bound{k}_not_a_solid"));
+        }
+        match volume(&b.body) {
+            Ok(v) if (v - want_volume).abs() <= 1e-9 * want_volume => {}
+            Ok(v) => return Out::Differs(format!("bound{k}_volume_{v:.6}")),
+            Err(e) => return Out::Differs(format!("bound{k}_volume_{e}").replace(' ', "_")),
+        }
+    }
+    Out::MatchTruth(format!("bounds{n}"))
+}
+
+/// The first EDGE_CURVE line of `text`: (line index, edge id, start vertex id, rest after the start).
+fn first_edge(lines: &[String]) -> Option<(usize, String, String, String)> {
+    for (i, l) in lines.iter().enumerate() {
+        if let Some(at) = l.find("=EDGE_CURVE('',#") {
+            let id = l[..at].to_owned();
+            let rest = &l[at + "=EDGE_CURVE('',".len()..];
+            let end = rest.find(',')?;
+            return Some((i, id, rest[..end].to_owned(), rest[end..].to_owned()));
+        }
+    }
+    None
+}
+
+/// The CARTESIAN_POINT id a VERTEX_POINT line `vertex` (`#n`) stands on.
+fn vertex_point(lines: &[String], vertex: &str) -> Option<String> {
+    let key = format!("{vertex}=VERTEX_POINT('',");
+    let l = lines.iter().find(|l| l.starts_with(&key))?;
+    Some(l[key.len()..l.rfind(')')?].to_owned())
+}
+
+/// What an edited exchange must give.
+enum Edited {
+    /// One built solid of this volume with this many faces.
+    Solid(f64, usize),
+    /// No body built: the solid is refused.
+    Refused,
+}
+
+/// A box written, then its exchange text edited by `edit` (given the lines, which it may
+/// extend), parsed and read, and judged against `want`.
+fn edited_box(edit: impl Fn(&mut Vec<String>) -> Option<()>, want: &Edited) -> Out {
+    let body = match bx([0.0; 3], [2.0, 3.0, 4.0]) {
+        Ok(b) => b,
+        Err(o) => return o,
+    };
+    let written = with_cx(|cx| {
+        write_bodies(
+            "part",
+            &[Body {
+                name: "body",
+                body: &body,
+            }],
+            &WriteOptions::default(),
+            cx,
+        )
+    });
+    let Ok(w) = written else {
+        return Out::Unsupported("write_box".to_owned());
+    };
+    let mut lines: Vec<String> = w.text.lines().map(str::to_owned).collect();
+    if edit(&mut lines).is_none() {
+        return Out::Differs("edit_not_applied".to_owned());
+    }
+    let ex = match scx_p21::parse(&lines.join("\n")) {
+        Ok(p) => p.exchange,
+        Err(_) => return Out::Differs("reparse".to_owned()),
+    };
+    let imp = match with_cx(|cx| import(&ex, &ReadOptions::default(), cx)) {
+        Ok(i) => i,
+        Err(e) => return Out::Differs(format!("read_{}", after(&format!("{e:?}"), ""))),
+    };
+    match want {
+        Edited::Refused => {
+            if !imp.built.is_empty() {
+                return Out::Differs("built_not_refused".to_owned());
+            }
+            match imp.unbuilt.first() {
+                Some(u) => Out::MatchPin(format!("refused_{}", after(&format!("{:?}", u.why), ""))),
+                None => Out::Differs("nothing_read".to_owned()),
+            }
+        }
+        Edited::Solid(v, faces) => {
+            if !imp.unbuilt.is_empty() || imp.built.len() != 1 {
+                let why = imp
+                    .unbuilt
+                    .first()
+                    .map_or_else(String::new, |u| after(&format!("{:?}", u.why), ""));
+                return Out::Differs(format!(
+                    "bodies_{}_unbuilt_{}_{why}",
+                    imp.built.len(),
+                    imp.unbuilt.len()
+                ));
+            }
+            let b = &imp.built[0];
+            if !b.findings.list.is_empty() || b.kind != SolidOrSheet::Solid {
+                return Out::Differs("findings_or_kind".to_owned());
+            }
+            let n = counts(&b.body).0;
+            if n != *faces {
+                return Out::Differs(format!("faces_{n}_not_{faces}"));
+            }
+            match volume(&b.body) {
+                Ok(x) if (x - v).abs() <= 1e-9 * v => Out::MatchTruth(format!("faces{n}")),
+                Ok(x) => Out::Differs(format!("volume_{x:.6}")),
+                Err(e) => Out::Differs(format!("volume_{e}").replace(' ', "_")),
+            }
+        }
+    }
+}
+
+/// The first edge of the box starting at a second vertex `dx` mm (along x) from its corner.
+fn second_start_vertex(dx: f64) -> impl Fn(&mut Vec<String>) -> Option<()> {
+    move |lines| {
+        let (i, id, start, rest) = first_edge(lines)?;
+        let cp = vertex_point(lines, &start)?;
+        let at = if dx == 0.0 {
+            cp
+        } else {
+            let l = lines
+                .iter()
+                .find(|l| l.starts_with(&format!("{cp}=CARTESIAN_POINT")))?;
+            let _ = l;
+            lines.push(format!("#9000=CARTESIAN_POINT('',({dx:?},0.,0.));"));
+            "#9000".to_owned()
+        };
+        lines.push(format!("#9001=VERTEX_POINT('',{at});"));
+        lines[i] = format!("{id}=EDGE_CURVE('',#9001{rest}");
+        Some(())
+    }
+}
+
+/// The first edge's EDGE_CURVE written twice on one curve record, its first use on the copy.
+fn edge_written_twice(lines: &mut Vec<String>) -> Option<()> {
+    let (i, id, _, _) = first_edge(lines)?;
+    let copy = lines[i].replacen(&id, "#9002", 1);
+    let key = format!(",*,*,{id},");
+    let j = lines
+        .iter()
+        .position(|l| l.contains("ORIENTED_EDGE(") && l.contains(&key))?;
+    lines[j] = lines[j].replacen(&key, ",*,*,#9002,", 1);
+    lines.push(copy);
+    Some(())
+}
+
 fn region(segs: Vec<Segment>) -> R<Region> {
     Region::new(segs, vec![], Document::default().resolution()).map_err(|e| unsup("region", e))
 }
@@ -613,15 +844,40 @@ fn write_cases(cs: &mut Vec<Case>) {
             )
         },
     );
-    skips(
-        cs,
-        W,
-        &[
+    // A 2 x 3 x 5 box has volume 30; the same box with a centred unit cavity, 29. Each
+    // FACE_OUTER_BOUND of the written exchange is reversed in turn (6 bounds, 12 with the
+    // cavity), and every reading must still be the one solid at its volume.
+    cs.push(Case {
+        id: id(
+            W,
             "a_reversed_bound_in_a_closed_shell_keeps_the_box_volume",
+            "",
+        ),
+        run: Box::new(|| match bx([1.0, -2.0, 4.0], [2.0, 3.0, 5.0]) {
+            Ok(b) => reversed_bounds(&b, 30.0, 6),
+            Err(o) => o,
+        }),
+    });
+    cs.push(Case {
+        id: id(
+            W,
             "a_reversed_bound_keeps_the_cavity_inside_the_material",
-        ],
-        "edit_of_a_written_exchange_to_flip_a_face_bound",
-    );
+            "",
+        ),
+        run: Box::new(|| {
+            let hollow = bx([1.0, -2.0, 4.0], [2.0, 3.0, 5.0]).and_then(|o| {
+                op(
+                    &o,
+                    &bx([1.5, -1.0, 6.0], [1.0, 1.0, 1.0])?,
+                    BooleanOp::Subtract,
+                )
+            });
+            match hollow {
+                Ok(b) => reversed_bounds(&b, 29.0, 12),
+                Err(o) => o,
+            }
+        }),
+    });
     skips(
         cs,
         W,
@@ -631,23 +887,51 @@ fn write_cases(cs: &mut Vec<Case>) {
     skips(
         cs,
         W,
-        &["a_lofted_b_spline_solid_is_written_right_side_out"],
-        "spline_loft_solid_input",
-    );
-    skips(
-        cs,
-        W,
-        &[
-            "an_extruded_spline_is_written_right_side_out",
-            "a_revolved_spline_is_written_right_side_out",
-        ],
-        "spline_profile_segment_in_scx_planar",
-    );
-    skips(
-        cs,
-        W,
         &["same_sense_follows_swapped_and_inside_out_parameterisations"],
         "swapped_parameterisation_input_no_scx_make_entry",
+    );
+    // A loft (degree 1) of a square of circumradius 2 to one of circumradius 1 turned by 30
+    // degrees, 6 above it: V = h/6 (A0 + 4 Am + A1) = 20 + 4 sqrt(3), the mid section a square
+    // of circumradius |P + Q| / 2 with |P + Q|^2 = 5 + 2 sqrt(3).
+    one(
+        cs,
+        id(W, "a_lofted_b_spline_solid_is_written_right_side_out", ""),
+        vol(20.0 + 4.0 * 3.0_f64.sqrt()),
+        lofted_squares,
+    );
+    // A swept quadratic Bezier profile: its side is a surface of linear extrusion. The region
+    // under the parabola (0, 0), (5, 10), (10, 0) is 100 / 3; 6 tall, 200.
+    one(
+        cs,
+        id(W, "an_extruded_spline_is_written_right_side_out", ""),
+        vol(200.0),
+        || {
+            extruded(
+                vec![
+                    quadratic((0.0, 0.0), (5.0, 10.0), (10.0, 0.0)),
+                    ln((10.0, 0.0), (0.0, 0.0)),
+                ],
+                6.0,
+            )
+        },
+    );
+    // A revolved profile with a Bezier side, (rho, z): (2, 0) (4, 2) (2, 4), back by (1, 4) and
+    // (1, 0); by Pappus its volume is 2 pi 12.4.
+    one(
+        cs,
+        id(W, "a_revolved_spline_is_written_right_side_out", ""),
+        vol(24.8 * PI),
+        || {
+            turned(
+                vec![
+                    quadratic((2.0, 0.0), (4.0, 2.0), (2.0, 4.0)),
+                    ln((2.0, 4.0), (1.0, 4.0)),
+                    ln((1.0, 4.0), (1.0, 0.0)),
+                    ln((1.0, 0.0), (2.0, 0.0)),
+                ],
+                Turn::Full,
+            )
+        },
     );
 }
 
@@ -795,6 +1079,27 @@ fn export_cases(cs: &mut Vec<Case>) {
 }
 
 fn topology_cases(cs: &mut Vec<Case>) {
+    // The pin's hand-written Part 21 cubes, as the box scx writes with its exchange text edited.
+    cs.push(Case {
+        id: id(
+            T,
+            "a_corner_written_as_two_vertices_at_one_point_is_one_vertex",
+            "",
+        ),
+        run: Box::new(|| edited_box(second_start_vertex(0.0), &Edited::Solid(24.0, 6))),
+    });
+    cs.push(Case {
+        id: id(T, "a_loop_whose_ends_are_apart_is_still_refused", ""),
+        run: Box::new(|| edited_box(second_start_vertex(1.0), &Edited::Refused)),
+    });
+    cs.push(Case {
+        id: id(
+            T,
+            "edges_written_twice_on_one_curve_record_are_one_edge",
+            "",
+        ),
+        run: Box::new(|| edited_box(edge_written_twice, &Edited::Solid(24.0, 6))),
+    });
     one(
         cs,
         id(
@@ -948,8 +1253,6 @@ fn topology_cases(cs: &mut Vec<Case>) {
         cs,
         T,
         &[
-            "a_corner_written_as_two_vertices_at_one_point_is_one_vertex",
-            "a_loop_whose_ends_are_apart_is_still_refused",
             "the_two_ends_of_an_edge_read_later_are_never_joined",
             "a_loop_through_three_vertices_at_one_point_joins_all_three",
             "faces_and_edges_written_against_their_sense_are_read_by_their_loops_and_vertices",
@@ -957,7 +1260,6 @@ fn topology_cases(cs: &mut Vec<Case>) {
             "a_hole_that_touches_its_faces_outer_loop_at_two_vertices_is_left_and_named",
             "a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge",
             "hostile_topology_is_an_error_never_a_panic",
-            "edges_written_twice_on_one_curve_record_are_one_edge",
         ],
         "hand_written_part21_fragment_scx_step_writes_only_valid_bodies",
     );

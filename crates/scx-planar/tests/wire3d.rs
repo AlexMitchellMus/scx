@@ -722,3 +722,49 @@ fn in_plane_lines_alone_give_nothing() {
     }];
     assert!(find(&lines, &[]).is_empty());
 }
+
+/// The pin's #22494 cases, as closed forms: a corner that is skew to the axes is rounded in the
+/// plane of its two lines, the arc tangent to both at the setback `r / tan(theta / 2)`, and a
+/// radius is judged only after the corner, so a corner with no arc is named as that first.
+#[test]
+fn a_skew_corner_is_rounded_in_its_plane_and_the_corner_is_judged_before_the_radius() {
+    let (corner, far_a, far_b, r) = (
+        p3(60.0, 0.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+        p3(90.0, 40.0, 30.0),
+        10.0,
+    );
+    let round = round_corner(corner, far_a, far_b, r).unwrap();
+    // cos(theta) = -30 / sqrt(3400) between (-1, 0, 0) and (30, 40, 30) / sqrt(3400).
+    let theta = (-30.0 / 3400.0_f64.sqrt()).acos();
+    near(round.setback, r / (0.5 * theta).tan(), 1e-12);
+    let arc = arc_from_3_points(round.on_a, round.middle, round.on_b).unwrap();
+    near(arc.radius, r, 1e-9);
+    near(corner.distance(arc.centre), r / (0.5 * theta).sin(), 1e-9);
+    // Each radius to an end is square to its line; every point lies in the lines' plane.
+    let normal = Vec3::from((far_a - corner).normalized().unwrap())
+        .cross(Vec3::from((far_b - corner).normalized().unwrap()));
+    for (end, far) in [(round.on_a, far_a), (round.on_b, far_b)] {
+        near((end - arc.centre).dot(far - corner), 0.0, 1e-9);
+        near(corner.distance(end), round.setback, 1e-12);
+    }
+    for point in [round.on_a, round.middle, round.on_b, arc.centre] {
+        near((point - corner).dot(normal), 0.0, 1e-9);
+    }
+    // No radius, however bad, hides what has no corner; a good corner refuses a bad radius.
+    let c = p3(10.0, 0.0, 5.0);
+    for r in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            round_corner(c, p3(0.0, 0.0, 0.0), p3(20.0, 0.0, 10.0), r).unwrap_err(),
+            CornerRefusal::Straight
+        );
+        assert_eq!(
+            round_corner(p3(0.0, 0.0, 5.0), p3(0.0, 0.0, 5.0), p3(10.0, 9.0, 5.0), r).unwrap_err(),
+            CornerRefusal::NoLength
+        );
+        assert_eq!(
+            round_corner(p3(0.0, 0.0, 5.0), p3(10.0, 0.0, 5.0), p3(10.0, 9.0, 5.0), r).unwrap_err(),
+            CornerRefusal::BadRadius
+        );
+    }
+}
