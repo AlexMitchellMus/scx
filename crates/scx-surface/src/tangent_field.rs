@@ -16,6 +16,7 @@
 //! | [`TangentField::create`]      | `TangentField::create` (`SmTangentField::Create`)    |
 //! | [`TangentField::value`]       | `evaluate_point`                                     |
 //! | [`TangentField::jet`]         | `evaluate` (`num_derivs <= 1`)                       |
+//! | [`TangentField::fit_jet`]     | `approximate_tangent_field`'s nonzero-tangent walk   |
 //!
 //! Differences from the pin, in scx idiom: the uv curve and the surface are shared, the
 //! interval is given with the uv curve (scx's curves are unbounded); only the pin's one
@@ -31,7 +32,7 @@ use std::sync::Arc;
 use scx_curve::{Curve, Curve2};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::math::{EFF_ZERO, PI};
+use scx_num::math::{EFF_ZERO, EFF_ZERO_SQ, PI};
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
@@ -218,6 +219,25 @@ impl TangentField {
         let n_d = (big_d - n * n.dot(big_d)) * (1.0 / size);
         let value = v - n * n.dot(v);
         let deriv = v_d - n_d * n.dot(v) - n * (n_d.dot(v) + n.dot(v_d));
+        Ok((value, deriv))
+    }
+
+    /// [`Self::jet`] at `t` as a Hermite fit of the field takes it at a break of the span
+    /// from `t` to `toward` (the pin's `approximate_tangent_field`): where the derivative
+    /// is nearly zero (at a stored end), the derivative is read instead at
+    /// `t + step (toward - t)`, `step` from `1e-4` doubling up to `0.5`, until it is not;
+    /// the vector stays the one at `t`.
+    ///
+    /// # Errors
+    ///
+    /// [`TangentFieldError::NoNormal`] where the surface has no normal at a point read.
+    pub fn fit_jet(&self, t: f64, toward: f64) -> Result<(Vec3, Vec3), TangentFieldError> {
+        let (value, mut deriv) = self.jet(t)?;
+        let mut step = 1.0e-4;
+        while deriv.length_squared() < EFF_ZERO_SQ * 1.0e5 && step <= 0.5 {
+            deriv = self.jet(t + step * (toward - t))?.1;
+            step *= 2.0;
+        }
         Ok((value, deriv))
     }
 }
