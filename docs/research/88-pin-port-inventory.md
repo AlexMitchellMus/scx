@@ -145,7 +145,7 @@ Path prefixes: `k/` = the pin's kernel crate `src/`; `ops/` = `solidcore-ops/src
 | PT43 | curve | Curve proximity (`proved_near`, `proved_together`) and `plane_of` | `k/curve/proximity.rs` | pin 1,021 / est 800 | scx-curve | none | unknown (kernel-internal; 0 outside call sites found) | none measured | 01 1.3 / 81 33: "no task row". 81 (11-29) tests under the pin paths: N 10, G 0. |
 | PT44 | surface | B-spline volume and NURBS volume maps (`b_spline_volume`, `b_spline_volume_n_lib`) | `k/surface/b_spline_volume.rs`, `k/surface/b_spline_volume_n_lib.rs` | pin 968 / est 800 | scx-surface (volume_map) / scx-deform | none | none found (deform maps have closed forms in scx) | none measured | Defer. 81 (11-29) tests under the pin paths: N 12, G 1. |
 | PT45 | nurbs | Proportional curve extension (`crv_proportion`) and the 3-D arc definition (`curve/arc.rs`) | `k/nurbs/crv_proportion.rs`, `k/curve/arc.rs` | pin 1,214 / est 1,000 | scx-nurbs / scx-curve | none | unknown | none measured | "Not upstream": pin-only extension. 81 (11-29) tests under the pin paths: N 20, G 0. |
-| PT80 | offset | The offset's surface-extension margin (`extension_reach`, `extended_by_margin`, `shortest_across`), replacing scx's fixed growth of the NURBS face's net | `k/offset/offset_executive/reach.rs` | area 2,193 / est 300 | scx-offset | OF3n (built) | Y: every offset, shell and thicken of a NURBS face | 0 replay cases (t_offset_replay has no NURBS body); the 5 `offset_nurbs` tests | Built 12-02 (PT80 as built). |
+| PT80 | offset | The offset's surface-extension margin (`extension_reach`, `extended_by_margin`, `shortest_across`), replacing scx's fixed growth of the NURBS face's net | `k/offset/offset_executive/reach.rs` | area 2,193 / est 300 | scx-offset | OF3n (built) | Y: every offset, shell and thicken of a NURBS face | 0 replay cases (t_offset_replay has no NURBS body); the 5 `offset_nurbs` tests | Built 12-02 (PT80 as built); `local_extension_reach` built 12-02 as PT80c (PT80c as built). |
 
 ### 4.1 Reading the order
 
@@ -2116,6 +2116,32 @@ The block case is 2.3% slower. Its margin `d (1 + sqrt 2)` is smaller than the o
 - `local_extension_reach` and its certified machinery (moved faces in local operations).
 - `shortest_across` as a bound from the control rows, not stations.
 - The block case's +2.3%.
+
+## PT80c as built (12-02)
+
+**What landed.** A kept NURBS face round a replacement (`scx_local::replace`, so every face move, draft, local offset and delete that closes over moved faces) is now continued by the pin's `local_extension_reach` margin, `(reach + shift).max(tolerance)`, in a new module `scx_local::replace::reach`. Before, it was continued by its own domain width on every side.
+- **Shift.** The largest distance from a station of the face's boundary to a moved neighbour's new surface: 9 stations (8 intervals) on each edge with a moved neighbour, and each vertex against every moved face there.
+- **Reach.** The largest distance from a station to where the face's surface meets the new surfaces: at an edge station, the face, the neighbour's new surface and the edge's normal section; at a vertex, the face with every two others there, at least one moved. Each meeting is found by Newton's method on the surfaces' tangent planes from their feet. Faces within the tangent angle of dependent, and a meeting not found in 16 steps, add nothing, as the pin's tangent and apart pairs add nothing. A face with no neighbour gets no margin, as in the pin.
+- **Extension.** `scx_surface::extend_by_margin` (moved from `scx_offset::margin`, so PT80's offset margin and this one share one continuation and `MARGIN_STATIONS`).
+
+**Sizing, not Sampled results; no record tag.** The pin bounds each meeting over whole edge pieces in interval arithmetic (`edge_interval_maximum`, the plane, quadric, torus and net pieces, `net::line_meets`, `quadric::meet`, the near-parallel horizons, `extension_within`), because its executive trusts the extension. Here the margin only sizes the continuation. Every section the replacement cuts on it is certified over the domain it has, and an edge or vertex that runs past it is the gap refusal. A short margin costs a refusal, never a wrong body, so as PT80 (04, 12-02) no `Basis` is recorded and record tag 34 was not taken.
+
+**Pin mapping** (ledger rows, rule `PT80c`):
+- `reach.rs::local_extension_reach` -> `scx_local::replace::reach::Work::local_reach` (partial: sampled, not bounded; the own-moved branch is not needed, because scx continues kept faces only and takes a new surface over the domain its caller gives)
+- `reach.rs::corner`, `faces_around` -> the vertex loop of `local_reach`; `corner_of` -> `three_planes`; `meeting_near` and the point, line and corner distances -> `Work::meeting` and the foot distance
+- `p1.rs::record_extension_reach` -> `LocalReach::margin` (+ PT80's `extension_margin` for the offset case); `body_extension_reach` -> not needed (no fallback caller)
+- `extended_by_margin`, `shortest_across` -> `scx_surface::extend::{extend_by_margin, shortest_across}` (partial, as PT80)
+- the certified machinery of `reach.rs`, `reach/net.rs` and `reach/quadric.rs` (106 fns: `Dv`, `Di`, the pieces, `edge_interval_maximum`, `interval_maximum`, the near-parallel cones, `Radical`, `quadric::meet`, `net::Net`'s rows and jets, `line_meets`, ...) -> replaced by the sampled meeting
+- PT80's own rows (`signed_reach`, `edge_reach`, `corner_reach`, `extension_reach`) and PT16's `past_extent` (-> `scx_offset::closes::past_side`) mapped as built
+
+**Truth tests.** `a_kept_nurbs_side_is_continued_by_its_reach_and_the_move`: a block's NURBS side beside a top raised by h = 3 is continued exactly 2h past its box (reach h, shift h), from -6 to 16 (before: -10 to 20). Unit tests: three square planes meet at their corner; planes within the tangent angle do not meet. `a_nurbs_side_is_extended_to_meet_a_raised_top` keeps its volume, and the lowered top still keeps the side's surface.
+
+COUNTS
+
+**Open.**
+- The pin's `PastSide` and `ReachUncertified` refusals for local operations (scx refuses such a move as a gap, not by name).
+- The continuation past the patch is read through the surface's inversion (first order); the `no_wide` retry (sections cut over the surfaces' own domains when a continued trace is uncertified) stays.
+- A certified bound of the margin, if a caller ever trusts the extension.
 
 ## PT32 as built (12-02)
 

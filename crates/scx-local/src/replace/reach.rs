@@ -1,0 +1,274 @@
+// Written for solidcorex. Apache-2.0.
+//! How far a kept NURBS face round a replacement is continued (row `PT80c`, the pin's
+//! `offset_executive::reach::local_extension_reach` and `p1.rs::record_extension_reach`'s
+//! local branch).
+//!
+//! A kept face `f` beside replaced faces meets their new surfaces somewhere past its old
+//! edges. The pin's executive extends `f`'s surface by the margin `reach + shift`, at least
+//! the body's tolerance:
+//!
+//! - **shift**: the farthest a point of `f`'s boundary stands from a new surface beside it
+//!   (each edge station from its moved neighbour's, each vertex from every moved face's
+//!   there);
+//! - **reach**: the farthest from its boundary point that `f`'s surface meets the new
+//!   surfaces: at each station of an edge with a moved neighbour `g`, the point on `f`, on
+//!   `S'(g)` and in the edge's normal section there; at each vertex where a face moves, the
+//!   point on `f` and on every two others' surfaces there (`S'` where moved).
+//!
+//! Each meeting is found by Newton's method on the surfaces' tangent planes from their feet
+//! (and the section plane), from the boundary point. Faces tangent there or apart (the
+//! planes' normals within [`MARGIN_ANGLE`] of dependent, the pin's executive default), and a
+//! meeting not found within [`STEPS`], add no reach, as the pin's tangent and apart pairs add
+//! none. A face with no neighbour (every edge a seam or lamina edge) has no margin.
+//!
+//! **Sampled sizing, not Sampled results.** The pin bounds each meeting over whole edge
+//! pieces in interval arithmetic (its `edge_interval_maximum`, the plane, quadric, torus and
+//! net pieces, `net::line_meets`, `quadric::meet`) because its executive trusts the
+//! extension; the margin is read here at [`MARGIN_STATIONS`] stations per edge and at the
+//! vertices. It sizes the continuation and nothing else: every section the replacement
+//! cuts on the continued surface is certified over the domain it has, and an edge or
+//! vertex that runs past it is the gap refusal. A short margin costs a refusal, never a
+//! wrong body (as `PT80`'s offset margin, 04 12-02), so no `Basis` is recorded.
+//! Beyond `f`'s domain its surface is read through its inversion (the foot at the boundary
+//! and its tangent plane): first order past the patch, the continuation's second ask
+//! ([`extend_by_margin`]) covering rows that narrow.
+
+use scx_brep::{EdgeShape, FaceId};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::{MARGIN_ANGLE, MARGIN_STATIONS, Surface};
+
+use super::{SIDES, Work, absent};
+use crate::error::LocalError;
+
+/// Newton steps a meeting is given before it is taken as not found.
+const STEPS: usize = 16;
+
+/// One surface a meeting lies on: the surface and the uv of its last foot.
+struct On<'s> {
+    surface: &'s Surface,
+    near: Option<scx_num::vector2d::Point2>,
+}
+
+/// What the margin found: the farthest meeting and the farthest move.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LocalReach {
+    pub(crate) reach: f64,
+    pub(crate) shift: f64,
+}
+
+impl LocalReach {
+    /// The continuation's margin: `reach + shift`, at least `tol` (the pin's
+    /// `record_extension_reach`).
+    pub(crate) fn margin(self, tol: f64) -> f64 {
+        (self.reach + self.shift).max(tol)
+    }
+}
+
+/// The solution of the three planes `n_i . x = r_i`, `None` where their normals are within
+/// [`MARGIN_ANGLE`] of dependent.
+fn three_planes(n: [Vec3; 3], r: [f64; 3]) -> Option<Vec3> {
+    let (bc, ca, ab) = (n[1].cross(n[2]), n[2].cross(n[0]), n[0].cross(n[1]));
+    let det = n[0].dot(bc);
+    // each normal is a unit vector: the triple product is at most the sine of the angle
+    // between any two of them (two faces and the section square to their edge: exactly it)
+    if !(det.abs() > scx_num::fmath::sin(MARGIN_ANGLE)) {
+        return None;
+    }
+    Some((bc * r[0] + ca * r[1] + ab * r[2]) * (1.0 / det))
+}
+
+impl Work<'_, '_> {
+    /// The foot of `x` on `on` and its unit normal there.
+    fn foot_normal(
+        &mut self,
+        on: &mut On<'_>,
+        x: Point3,
+    ) -> Result<Option<(Point3, Vec3)>, LocalError> {
+        let inv = on
+            .surface
+            .invert(x, on.near, None, self.budget, self.stop)?;
+        let uv = inv.foot().at;
+        on.near = Some(uv);
+        let Some(n) = on.surface.normal(uv, SIDES) else {
+            return Ok(None);
+        };
+        Ok(Some((on.surface.point(uv), n.as_vec())))
+    }
+
+    /// Where `a` and `b` meet with the plane through `p` square to `across` (`Some`), or
+    /// all three surfaces of `on` meet (`across` `None`), by Newton's method from `p`
+    /// (module docs); `None` where tangent, apart or not found.
+    fn meeting(
+        &mut self,
+        on: &mut [On<'_>],
+        p: Point3,
+        across: Option<Vec3>,
+    ) -> Result<Option<Point3>, LocalError> {
+        let mut x = p;
+        for _ in 0..STEPS {
+            let mut n = [Vec3::ZERO; 3];
+            let mut r = [0.0; 3];
+            for (i, s) in on
+                .iter_mut()
+                .enumerate()
+                .take(if across.is_some() { 2 } else { 3 })
+            {
+                let Some((q, m)) = self.foot_normal(s, x)? else {
+                    return Ok(None);
+                };
+                n[i] = m;
+                r[i] = m.dot(q.to_vec());
+            }
+            if let Some(t) = across {
+                n[2] = t;
+                r[2] = t.dot(p.to_vec());
+            }
+            let Some(next) = three_planes(n, r) else {
+                return Ok(None);
+            };
+            let next = Point3::new(next.x, next.y, next.z);
+            let step = next.distance(x);
+            x = next;
+            if !step.is_finite() {
+                return Ok(None);
+            }
+            if step <= self.tol {
+                return Ok(Some(x));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The reach and shift of the kept face `f` among the replaced faces (module docs);
+    /// `None` for a face with no neighbour.
+    pub(super) fn local_reach(&mut self, f: FaceId) -> Result<Option<LocalReach>, LocalError> {
+        let body = self.body;
+        let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        let own = face.surface().clone();
+        let mut found = LocalReach::default();
+        let mut met = false;
+        let mut vertices = Vec::new();
+        for lp in face.loops() {
+            for u in lp.uses() {
+                let edge = u.edge();
+                vertices.extend(edge.ends());
+                let Some(g) = edge.fins().map(|x| x.face).find(|&g| g != f) else {
+                    continue;
+                };
+                met = true;
+                let Some(new) = self.new.get(&g).cloned() else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    continue;
+                };
+                let (lo, hi) = (interval.min(), interval.max());
+                for i in 0..=MARGIN_STATIONS {
+                    let t = lo + (hi - lo) * f64::from(i) / f64::from(MARGIN_STATIONS);
+                    let p = curve.point(t);
+                    let Some(across) = curve.jet::<1>(t, Approach::Above).d[0].normalized() else {
+                        continue;
+                    };
+                    let (_, d) = self.foot(&new, p)?;
+                    found.shift = found.shift.max(d);
+                    let mut on = [
+                        On {
+                            surface: &own,
+                            near: None,
+                        },
+                        On {
+                            surface: &new,
+                            near: None,
+                        },
+                    ];
+                    if let Some(x) = self.meeting(&mut on, p, Some(across.as_vec()))? {
+                        found.reach = found.reach.max(x.distance(p));
+                    }
+                }
+            }
+        }
+        if !met {
+            return Ok(None);
+        }
+        vertices.sort_unstable();
+        vertices.dedup();
+        for v in vertices {
+            let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            let p = vx.point();
+            let mut around: Vec<FaceId> = vx
+                .edges()
+                .flat_map(|e| e.fins().map(|x| x.face).collect::<Vec<_>>())
+                .filter(|&g| g != f)
+                .collect();
+            around.sort_unstable();
+            around.dedup();
+            // a corner whose faces all stay stays
+            if !around.iter().any(|g| self.new.contains_key(g)) {
+                continue;
+            }
+            let mut surfaces = Vec::with_capacity(around.len());
+            for &g in &around {
+                let s = match self.new.get(&g).cloned() {
+                    Some(s) => {
+                        let (_, d) = self.foot(&s, p)?;
+                        found.shift = found.shift.max(d);
+                        s
+                    }
+                    None => body
+                        .face(g)
+                        .ok_or_else(|| absent(g.into()))?
+                        .surface()
+                        .clone(),
+                };
+                surfaces.push((self.new.contains_key(&g), s));
+            }
+            for (i, (mi, si)) in surfaces.iter().enumerate() {
+                for (mj, sj) in surfaces.iter().skip(i + 1) {
+                    if !(*mi || *mj) {
+                        continue;
+                    }
+                    let mut on = [
+                        On {
+                            surface: &own,
+                            near: None,
+                        },
+                        On {
+                            surface: si,
+                            near: None,
+                        },
+                        On {
+                            surface: sj,
+                            near: None,
+                        },
+                    ];
+                    if let Some(x) = self.meeting(&mut on, p, None)? {
+                        found.reach = found.reach.max(x.distance(p));
+                    }
+                }
+            }
+        }
+        Ok(Some(found))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_square_planes_meet_at_their_corner() {
+        let x = three_planes([Vec3::X, Vec3::Y, Vec3::Z], [1.0, 2.0, 3.0]);
+        assert_eq!(x, Some(Vec3::new(1.0, 2.0, 3.0)));
+    }
+
+    #[test]
+    fn planes_within_the_tangent_angle_do_not_meet() {
+        let tilt = Vec3::new(0.0, 0.03, 1.0);
+        let tilt = tilt * (1.0 / tilt.length());
+        assert_eq!(
+            three_planes([Vec3::X, Vec3::Z, tilt], [0.0, 0.0, 1.0]),
+            None
+        );
+    }
+}
