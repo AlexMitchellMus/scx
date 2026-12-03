@@ -1992,7 +1992,13 @@ fn pairs(
             }
         }
     }
-    // Stage 2's spans, then the stretches it read as crossings ([`stretch`]).
+    // Stage 2's spans, then the stretches it read as crossings ([`stretch`]), each once: the
+    // pairs of both faces beside an edge may name one.
+    beside.sort_by(|p: &Span, q| {
+        (p.side, p.edge, p.face)
+            .cmp(&(q.side, q.edge, q.face))
+            .then(p.t.min().total_cmp(&q.t.min()))
+    });
     beside.dedup();
     for span in found.spans.iter().chain(&beside) {
         lying(
@@ -2819,13 +2825,18 @@ fn lying(
     // A cut past an end of the span is that end only if the curve stays within reach of it
     // between them (eight samples): a closed curve's point a period away is at the same
     // place but not the same end, and its copy inside the span stands for it.
-    let at_end = |t: f64, end: f64| {
-        (0..8).all(|k| {
-            let s = t + (end - t) * f64::from(k) / 8.0;
-            slack(s).distance(slack(end)) <= reach
+    let tips = [lo, hi].map(|t| (t, slack(t)));
+    let at_end = |t: f64| {
+        let p = slack(t);
+        tips.iter().any(|&(end, q)| {
+            p.distance(q) <= reach
+                && (1..8).all(|k| {
+                    let s = t + (end - t) * f64::from(k) / 8.0;
+                    slack(s).distance(q) <= reach
+                })
         })
     };
-    cuts.retain(|&(t, _)| (lo..=hi).contains(&t) || at_end(t, lo) || at_end(t, hi));
+    cuts.retain(|&(t, _)| (lo..=hi).contains(&t) || at_end(t));
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     // One point named twice (inside the edge and at its end) is one cut; the two ends of a
     // closed edge at one vertex are two, a curve's length apart. Same point only if the

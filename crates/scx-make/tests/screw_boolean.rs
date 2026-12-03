@@ -509,7 +509,7 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
     let doc = Document::default();
     let (lead, a0, turns) = (0.5, (-140_f64).to_radians(), 280.0 / 360.0);
     let lift = lead * a0 / (2.0 * PI);
-    let start = Vec3::new(a0.cos(), a0.sin(), 0.0);
+    let start = Vec3::new(fmath::cos(a0), fmath::sin(a0), 0.0);
     let up = Vec3::new(0.0, 0.0, 1.0);
     let rect = |x: [f64; 2], y: [f64; 2]| {
         let c = [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]

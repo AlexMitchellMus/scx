@@ -25,6 +25,7 @@ use scx_brep::{Brep, Document, Entity, Operand};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
@@ -315,7 +316,7 @@ fn a_screw_seated_flush_on_a_plate_interferes_where_it_overlaps() {
         let (plate, tools) = seated(d);
         let (r, h) = (SHANK, d / 2.0);
         // the two circles' lens, and the crescent of one outside the other
-        let lens = 2.0 * r * r * (h / r).acos() - d * (r * r - h * h).sqrt();
+        let lens = 2.0 * r * r * fmath::acos(h / r) - d * (r * r - h * h).sqrt();
         let want = 3.0 * (PI * r * r - lens);
         for (tool, x) in tools.iter().zip([0, 1]) {
             assert!(
