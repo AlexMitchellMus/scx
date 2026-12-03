@@ -1303,7 +1303,7 @@ fn apex_route(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> O
 /// the outer one counter-clockwise about that normal). `None` where the face is not a
 /// plane, its loops pass `v` other than once, an edge there is not a curve, or the loop
 /// runs straight on at `v`.
-fn reflex_at(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
+pub(crate) fn reflex_at(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
     let f = body.face(face)?;
     let Surface::Plane(p) = f.surface() else {
         return None;
