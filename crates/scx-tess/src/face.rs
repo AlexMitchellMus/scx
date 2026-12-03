@@ -60,8 +60,11 @@ pub fn tessellate(
 /// line not kept as triangle sides); [`TessRefusal::FaceTooFine`] when a curved face would need more
 /// points than a mesh indexes; [`TessDefect::Crossing`] when two of a face's polyline
 /// segments cross (two edges closer than their chords allow); [`TessDefect::Duplicate`]
-/// when two of a face's points coincide in `uv`; [`TessDefect::Refinement`] when a curved
-/// face still has a triangle outside its bound after the most rounds; otherwise as
+/// when two of a face's points coincide (in `uv`, or on a plane to rounding);
+/// [`TessDefect::Refinement`] when a curved
+/// face still has a triangle outside its bound after the most rounds;
+/// [`TessDefect::Doubled`] when two faces' triangles still share a chord off every edge after
+/// one of them was meshed again with a point on it; otherwise as
 /// [`wireframe`](crate::wireframe).
 pub fn tessellate_faces(
     body: &Brep,
@@ -83,7 +86,7 @@ pub fn tessellate_faces(
     }
     let (wire_mesh, params) = wire(body, spec, budget, stop)?;
     let mut scratch = FaceScratch::default();
-    let (mesh, ()) = rounds(body, spec, wire_mesh, params, |mesh, lines, points| {
+    let mut run = rounds(body, spec, wire_mesh, params, |mesh, lines, points| {
         for (face, work) in &jobs {
             stop.check()?;
             mesh_face(
@@ -100,8 +103,8 @@ pub fn tessellate_faces(
         }
         Ok(())
     })?;
-    cracks(body, &mesh, &ids)?;
-    Ok(mesh)
+    meet(body, spec, &ids, &jobs, &mut run, budget, stop)?;
+    Ok(run.mesh)
 }
 
 /// A display plan of `body` under `spec`: the mesh of every face that can be meshed, and
@@ -170,7 +173,7 @@ pub fn plan(
         }
     }
     let mut scratch = FaceScratch::default();
-    let (mesh, (ids, round)) = rounds(body, spec, wire_mesh, params, |mesh, lines, points| {
+    let mut run = rounds(body, spec, wire_mesh, params, |mesh, lines, points| {
         let mut round = PlanStats::default();
         let mut ids = Vec::with_capacity(jobs.len());
         for (face, work) in &jobs {
@@ -226,14 +229,15 @@ pub fn plan(
         }
         Ok((ids, round))
     })?;
+    let (ids, round) = core::mem::take(&mut run.out);
     stats.planar = round.planar;
     stats.curved = round.curved;
     stats.grid = round.grid;
     stats.unmeshed.extend(round.unmeshed);
     stats.unshaped = round.unshaped;
     stats.unmeshed.sort_unstable_by_key(|r| r.face);
-    cracks(body, &mesh, &ids)?;
-    Ok((mesh, stats))
+    meet(body, spec, &ids, &jobs, &mut run, budget, stop)?;
+    Ok((run.mesh, stats))
 }
 
 /// How `face` is triangulated under `spec`, or `None` for a kind with no bound.
@@ -270,6 +274,16 @@ fn lines_of(body: &Brep, mesh: &Mesh) -> Vec<usize> {
 /// sharper is named.
 pub(crate) const CUT_ROUNDS: usize = 16;
 
+/// A meshed body before its faces are checked to meet.
+struct Run<T> {
+    mesh: Mesh,
+    /// The wireframe's sample parameters, as [`wire`] gives them, edge cuts included.
+    params: Vec<Vec<f64>>,
+    points: Points,
+    /// What the faces' closure returned.
+    out: T,
+}
+
 /// Meshes the faces by `run` onto the wireframe `wire` (its sample parameters `params`),
 /// and, while a shaped face asks for an edge cut and [`CUT_ROUNDS`] allow, cuts those edges
 /// and runs again from the wireframe. Unshaped, one run on `wire` itself.
@@ -279,7 +293,7 @@ fn rounds<T>(
     wire: Mesh,
     mut params: Vec<Vec<f64>>,
     mut run: impl FnMut(&mut Mesh, &Lines<'_>, &mut Points) -> Result<T, TessError>,
-) -> Result<(Mesh, T), TessError> {
+) -> Result<Run<T>, TessError> {
     let line_of = lines_of(body, &wire);
     let mut points = Points::default();
     points.shape = spec.min_angle();
@@ -290,7 +304,12 @@ fn rounds<T>(
             params: &params,
         };
         let out = run(&mut wire, &lines, &mut points)?;
-        return Ok((wire, out));
+        return Ok(Run {
+            mesh: wire,
+            params,
+            points,
+            out,
+        });
     }
     let mut cuts = 0;
     loop {
@@ -301,7 +320,12 @@ fn rounds<T>(
         };
         let out = run(&mut mesh, &lines, &mut points)?;
         if points.splits.is_empty() || cuts >= CUT_ROUNDS {
-            return Ok((mesh, out));
+            return Ok(Run {
+                mesh,
+                params,
+                points,
+                out,
+            });
         }
         cut_edges(body, &mut wire, &mut params, &mut points.splits)?;
         cuts += 1;
@@ -393,41 +417,233 @@ fn mesh_face(
     stop: &Stop,
 ) -> Result<(), TessError> {
     match work {
-        Work::Plane(plane) if points.shape.is_some() || spec.size_field().is_some() => {
-            let zone = spec.resolution().zone().mm();
-            shaped_plane_face(
-                mesh,
-                lines.line_of,
-                face,
-                plane,
-                scratch,
-                points,
-                &spec.ask(),
-                zone,
-                budget,
-                stop,
-            )
+        Work::Plane(plane) => {
+            let from = mesh.triangles.len();
+            if points.shape.is_some() || spec.size_field().is_some() {
+                shaped_plane_face(
+                    mesh,
+                    lines.line_of,
+                    face,
+                    plane,
+                    scratch,
+                    points,
+                    &spec.ask(),
+                    spec.resolution().zone().mm(),
+                    budget,
+                    stop,
+                )?;
+            } else {
+                plane_face(mesh, lines.line_of, face, plane, scratch, budget)?;
+            }
+            distinct(mesh, from, face.id())
         }
-        Work::Plane(plane) => plane_face(mesh, lines.line_of, face, plane, scratch, budget),
         Work::Curved(rules) => curved_face(mesh, lines, face, rules, points, budget, stop),
         Work::Grid(grid) => grid_face(mesh, lines, face, grid, points, budget, stop),
     }
 }
 
+/// The shortest side of a planar face's triangle, over its longest, that is a side at all: a
+/// shorter one joins one point to itself, rounded twice. Far below what two points within the
+/// resolution of each other leave, which are a triangle with a normal of its own.
+const LEAST_SIDE: f64 = 1e-9;
+
+/// Checks that no triangle of the planar `face`, `mesh`'s from `from`, has two corners at one
+/// point ([`LEAST_SIDE`]): two of its edges touch where the body has no vertex for both, and
+/// the triangle between their samples there has no width and no normal. A triangulation joins
+/// each point to its nearest, so no such pair is missed unless an edge runs between the two.
+fn distinct(mesh: &Mesh, from: usize, face: FaceId) -> Result<(), TessError> {
+    const LEAST: f64 = LEAST_SIDE * LEAST_SIDE;
+    let lost = || TessError::Defect(TessDefect::Triangulation { face });
+    for &[a, b, c] in mesh.triangles.get(from..).unwrap_or_default() {
+        let at = |i: u32| mesh.positions.get(i as usize).copied().ok_or_else(lost);
+        let (a, b, c) = (at(a)?, at(b)?, at(c)?);
+        let (ab, bc, ca) = (b - a, c - b, a - c);
+        let (ab, bc, ca) = (ab.dot(ab), bc.dot(bc), ca.dot(ca));
+        // Beside a side that short the other two are as long as each other: each against its
+        // next is the shortest against the longest.
+        if ab <= LEAST * bc || bc <= LEAST * ca || ca <= LEAST * ab {
+            return Err(TessError::Defect(TessDefect::Duplicate { face }));
+        }
+    }
+    Ok(())
+}
+
+/// Checks that the meshed faces `ids` meet ([`cracks`]), and mends, once, the chords two of
+/// them share inside: where two faces each cut the same corner of the edge between them, both
+/// have the triangle on that corner's three points, one on the other, and the chord across it
+/// is a side of four triangles. One of the two, a curved one, is meshed again with a point of
+/// its surface at the chord's middle, so only its own triangles change. A chord still shared
+/// then is [`TessDefect::Doubled`].
+fn meet<T>(
+    body: &Brep,
+    spec: &TessSpec,
+    ids: &[FaceId],
+    jobs: &[(Face<'_>, Work<'_>)],
+    run: &mut Run<T>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    let doubled = cracks(body, &run.mesh, ids)?;
+    if doubled.is_empty() {
+        return Ok(());
+    }
+    mend(body, spec, &doubled, jobs, run, budget, stop)?;
+    let left = cracks(body, &run.mesh, ids)?;
+    match left.first().and_then(|c| faces_on(&run.mesh, *c).next()) {
+        None => Ok(()),
+        Some(face) => Err(TessError::Defect(TessDefect::Doubled { face })),
+    }
+}
+
+/// The face of each triangle of `mesh` with the side `[a, b]`, in either direction.
+fn faces_on(mesh: &Mesh, [a, b]: [u32; 2]) -> impl Iterator<Item = FaceId> + '_ {
+    mesh.triangles
+        .iter()
+        .zip(&mesh.face_of)
+        .filter(move |(t, _)| t.contains(&a) && t.contains(&b))
+        .map(|(_, f)| *f)
+}
+
+/// Meshes again one face of each chord in `doubled`, split at the chord's middle: the first
+/// curved one (a point in a plane would leave its two triangles where they were).
+#[cold]
+fn mend<T>(
+    body: &Brep,
+    spec: &TessSpec,
+    doubled: &[[u32; 2]],
+    jobs: &[(Face<'_>, Work<'_>)],
+    run: &mut Run<T>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    let mut splits: Vec<(FaceId, [u32; 2])> = Vec::new();
+    for &chord in doubled {
+        let curved = faces_on(&run.mesh, chord).find(|f| {
+            let work = jobs.iter().find(|(face, _)| face.id() == *f);
+            work.is_some_and(|(_, w)| !matches!(w, Work::Plane(_)))
+        });
+        splits.extend(curved.map(|f| (f, chord)));
+    }
+    // The last face first: a face's place in the mesh moves only those after it.
+    splits.sort_unstable();
+    let line_of = lines_of(body, &run.mesh);
+    let lines = Lines {
+        line_of: &line_of,
+        params: &run.params,
+    };
+    let mut scratch = FaceScratch::default();
+    for group in splits.chunk_by(|a, b| a.0 == b.0).rev() {
+        let Some((face, work)) = group
+            .first()
+            .and_then(|(f, _)| jobs.iter().find(|(face, _)| face.id() == *f))
+        else {
+            continue;
+        };
+        stop.check()?;
+        run.points.splits.clear();
+        run.points.apart.clear();
+        run.points.apart.extend(group.iter().map(|g| g.1));
+        replace(&mut run.mesh, body.vertices().len(), face.id(), |mesh| {
+            mesh_face(
+                mesh,
+                &lines,
+                *face,
+                work,
+                &mut scratch,
+                &mut run.points,
+                spec,
+                budget,
+                stop,
+            )
+        })?;
+        run.points.apart.clear();
+    }
+    Ok(())
+}
+
+/// Takes `face`'s triangles, inner points and chord bound out of `mesh`, runs `again` to mesh
+/// it anew, and puts what it wrote in their place, so the mesh keeps its order. `vertices` is
+/// the body's count of them, the mesh's first points.
+fn replace(
+    mesh: &mut Mesh,
+    vertices: usize,
+    face: FaceId,
+    again: impl FnOnce(&mut Mesh) -> Result<(), TessError>,
+) -> Result<(), TessError> {
+    let lost = || TessError::Defect(TessDefect::Triangulation { face });
+    // Its triangles are one run; its inner points too, the points no other face names past
+    // the wireframe's.
+    let from = mesh
+        .face_of
+        .iter()
+        .position(|f| *f == face)
+        .ok_or_else(lost)?;
+    let count = mesh.face_of.iter().filter(|f| **f == face).count();
+    let last_wire = mesh.edges.iter().flat_map(|l| &l.points).copied().max();
+    let wire = last_wire.map_or(0, |m| m as usize + 1).max(vertices);
+    let before = mesh.triangles.get(..from).ok_or_else(lost)?;
+    let first = before.iter().flatten().map(|&i| i as usize + 1).max();
+    let first = first.map_or(wire, |m| m.max(wire));
+    let own = mesh.triangles.get(from..from + count).ok_or_else(lost)?;
+    let end = own.iter().flatten().map(|&i| i as usize + 1).max();
+    let end = end.map_or(first, |m| m.max(first));
+
+    let points = mesh.positions.split_off(end);
+    let triangles = mesh.triangles.split_off(from + count);
+    let normals = mesh.normals.split_off(from + count);
+    let face_of = mesh.face_of.split_off(from + count);
+    mesh.positions.truncate(first);
+    mesh.triangles.truncate(from);
+    mesh.normals.truncate(from);
+    mesh.face_of.truncate(from);
+    again(mesh)?;
+
+    let slot = mesh.chord_bound.iter().position(|c| c.0 == face);
+    let new = mesh.chord_bound.pop().ok_or_else(lost)?;
+    *slot
+        .and_then(|k| mesh.chord_bound.get_mut(k))
+        .ok_or_else(lost)? = new;
+    let now = mesh.positions.len();
+    let moved = |i: u32| {
+        let i = i as usize;
+        if i < end {
+            Ok(i as u32)
+        } else {
+            u32::try_from(i - end + now).map_err(|_| {
+                TessError::Refused(TessRefusal::FaceTooFine {
+                    face,
+                    needed: (i - end + now) as f64,
+                })
+            })
+        }
+    };
+    mesh.positions.extend(points);
+    for [a, b, c] in triangles {
+        mesh.triangles.push([moved(a)?, moved(b)?, moved(c)?]);
+    }
+    mesh.normals.extend(normals);
+    mesh.face_of.extend(face_of);
+    Ok(())
+}
+
 /// The crack statement, checked: each segment of each edge's polyline is a triangle side
 /// once on each of its listed faces, the two (an edge with two) the opposite way round. An
 /// edge with more than two uses (non-manifold) is not checked for direction.
-fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<(), TessError> {
+///
+/// Returns the chords that are a side more than once the same way round, each as its lower
+/// index first: a side inside two faces (or twice inside one), not one on an edge.
+fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<[u32; 2]>, TessError> {
     let mut sides: Vec<(u32, u32)> = Vec::with_capacity(3 * mesh.triangles.len());
     for t in &mesh.triangles {
         let [a, b, c] = *t;
         sides.extend([(a, b), (b, c), (c, a)]);
     }
     sides.sort_unstable();
+    // 2 stands for any more.
     let count = |k: (u32, u32)| {
-        let lo = sides.partition_point(|s| *s < k);
-        let hi = sides.partition_point(|s| *s <= k);
-        hi - lo
+        let from = sides.partition_point(|s| *s < k);
+        let here = sides.iter().skip(from).take(2);
+        here.take_while(|s| **s == k).count()
     };
     for line in &mesh.edges {
         let Some(edge) = body.edge(line.edge) else {
@@ -456,7 +672,39 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<(), TessError> {
             }
         }
     }
-    Ok(())
+    let mut doubled = Vec::new();
+    for w in sides.windows(2) {
+        if let [p, q] = w
+            && p == q
+        {
+            doubled.push([p.0.min(p.1), p.0.max(p.1)]);
+        }
+    }
+    if !doubled.is_empty() {
+        off_edges(mesh, &mut doubled);
+    }
+    Ok(doubled)
+}
+
+/// Sorts `chords`, each kept once, without those on an edge's polyline (an edge with more
+/// than two uses).
+#[cold]
+fn off_edges(mesh: &Mesh, chords: &mut Vec<[u32; 2]>) {
+    chords.sort_unstable();
+    chords.dedup();
+    let mut on_edge = vec![false; chords.len()];
+    for line in &mesh.edges {
+        for w in line.points.windows(2) {
+            if let [p, q] = *w
+                && let Ok(k) = chords.binary_search(&[p.min(q), p.max(q)])
+                && let Some(on) = on_edge.get_mut(k)
+            {
+                *on = true;
+            }
+        }
+    }
+    let mut on_edge = on_edge.into_iter();
+    chords.retain(|_| !on_edge.next().unwrap_or(false));
 }
 
 /// How one face is triangulated.
@@ -704,7 +952,7 @@ mod tests {
         let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
         let mut mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
         let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
-        assert_eq!(cracks(&body, &mesh, &ids), Ok(()));
+        assert_eq!(cracks(&body, &mesh, &ids), Ok(Vec::new()));
         let [a, b, c] = mesh.triangles[0];
         mesh.triangles[0] = [a, c, b];
         assert!(matches!(

@@ -495,6 +495,9 @@ pub(crate) struct Points {
     /// The boundary segments shaping asked to cut, as mesh index pairs, kept across faces
     /// until the edges are cut.
     pub(crate) splits: Vec<[u32; 2]>,
+    /// Chords to split at their middle, as mesh index pairs, the lower first: sides of this
+    /// face's triangles that another face's are too. Set for one face meshed again.
+    pub(crate) apart: Vec<[u32; 2]>,
     /// The face's sharpest triangle where it is left sharper than [`Points::shape`].
     pub(crate) unshaped: Option<f64>,
 }
@@ -818,7 +821,14 @@ pub(crate) fn refine(
                 }
             }
             if added.is_empty() {
-                break;
+                if s.apart.is_empty() || !split_apart(s, &tris, surface).ok_or_else(lost)? {
+                    break;
+                }
+                round += 1;
+                if round > ROUNDS {
+                    return Err(defect(TessDefect::Refinement { face: id }));
+                }
+                continue;
             }
             // The first triangulation failing where a lattice was left out: lay it, once,
             // in place of the centroids.
@@ -918,7 +928,42 @@ pub(crate) fn refine(
     Ok(())
 }
 
-/// Whether two of `t`'s corners are on one pole's line: the pole itself, no triangle.
+/// Adds to `s` the surface's point at the `uv` middle of every side of `tris` that is one of
+/// `s.apart`'s chords, cutting a crease's segment on it there. Returns whether it added any;
+/// `None` for an index out of range.
+#[cold]
+#[inline(never)]
+fn split_apart(s: &mut Points, tris: &[[u32; 3]], surface: &Surface) -> Option<bool> {
+    let mut sides: Vec<[u32; 2]> = Vec::new();
+    for &[a, b, c] in tris {
+        for [p, q] in [[a, b], [b, c], [c, a]] {
+            if let (Some(m), Some(n)) = (*s.mesh.get(p as usize)?, *s.mesh.get(q as usize)?)
+                && s.apart.contains(&[m.min(n), m.max(n)])
+            {
+                sides.push([p.min(q), p.max(q)]);
+            }
+        }
+    }
+    sides.sort_unstable();
+    sides.dedup();
+    for &[p, q] in &sides {
+        let (a, b) = (*s.uv.get(p as usize)?, *s.uv.get(q as usize)?);
+        let uv = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+        let m = u32::try_from(s.uv.len()).ok()?;
+        s.push(uv, surface.point(uv), None, false);
+        for k in 0..s.segments.len() {
+            if let Some(seg) = s.segments.get_mut(k)
+                && (*seg == [p, q] || *seg == [q, p])
+            {
+                let end = seg[1];
+                seg[1] = m;
+                s.segments.push([m, end]);
+            }
+        }
+    }
+    Some(!sides.is_empty())
+}
+
 /// One shaping round of [`refine`]: adds to `s` the points [`crate::shape::points`] takes,
 /// on `surface`. Returns whether it added any; `None` for an index out of range. Kept out of
 /// line, so unshaped meshing's loop is compiled as before.
@@ -949,6 +994,7 @@ fn unshaped(s: &mut Points, tris: &[[u32; 3]], min: f64, zone: f64) -> Option<()
     Some(())
 }
 
+/// Whether two of `t`'s corners are on one pole's line: the pole itself, no triangle.
 fn pole_pair(s: &Points, t: [u32; 3]) -> bool {
     let at = |k: u32| {
         let k = k as usize;
