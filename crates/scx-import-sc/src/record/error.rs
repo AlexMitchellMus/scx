@@ -39,6 +39,21 @@ pub enum Want {
     Float,
 }
 
+impl Want {
+    /// The kind in words.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Object => "an object",
+            Self::Array => "an array",
+            Self::Text => "text",
+            Self::Bool => "a flag",
+            Self::Unsigned => "a non-negative integer",
+            Self::Float => "a float",
+        }
+    }
+}
+
 /// What kind of value a field held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
@@ -58,6 +73,23 @@ pub enum Shape {
     Array,
     /// An object.
     Object,
+}
+
+impl Shape {
+    /// The kind in words.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::Bool => "a flag",
+            Self::Negative => "a negative integer",
+            Self::Unsigned => "a non-negative integer",
+            Self::Float => "a float",
+            Self::Text => "text",
+            Self::Array => "an array",
+            Self::Object => "an object",
+        }
+    }
 }
 
 /// A body record that did not map: where, and why.
@@ -257,7 +289,7 @@ impl fmt::Display for RecordCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::WrongType { expected, found } => {
-                write!(f, "wanted {expected:?}, found {found:?}")
+                write!(f, "wanted {}, found {}", expected.name(), found.name())
             }
             Self::Missing { field } => write!(f, "required field `{field}` is absent"),
             Self::Unknown { field } => write!(f, "field `{field}` is not in the schema"),
