@@ -85,6 +85,14 @@ pub enum SweptRefusal {
     /// The side edge is not a line square to both rounded edges, the shared face is not a
     /// plane, or a round is not a cylinder.
     NotSquare,
+    /// The turn is so near straight that the torus's arc on the shared face, `arc` (the
+    /// radius times the turn's sine), is within the section tolerance: its two meridians are
+    /// one rib and there is no face between them (row `PF505`). The mitre there stands from
+    /// the ball's corner by the radius times the turn's cube over 12, far within it.
+    NearStraight {
+        /// The torus's arc across the turn.
+        arc: Length,
+    },
 }
 
 impl SweptRefusal {
@@ -141,6 +149,12 @@ impl fmt::Display for SweptRefusal {
                 f,
                 "a swept turn is built where the side edge is straight and square to both \
                  rounded edges on a plane (not yet at a curved or drafted side edge)"
+            ),
+            Self::NearStraight { arc } => write!(
+                f,
+                "a swept turn is built where its torus spans more than the section tolerance \
+                 across the turn (here {}: the turn is too near straight)",
+                arc.mm()
             ),
         }
     }
@@ -272,6 +286,15 @@ pub(crate) fn classify(
     };
     if !(square && plane && plane_round(body, e1) && plane_round(body, e2)) {
         return Err(SweptRefusal::NotSquare);
+    }
+    // the torus's arc across the turn, its two meridians' distance on the shared face: within
+    // the section tolerance they are one rib, and the build would fail only after the whole
+    // blend (row PF505)
+    let arc = t1.map_or(0.0, |t1| radius.mm() * t1.cross(t2).length());
+    if arc <= body.resolution().xsect().mm() {
+        return Err(SweptRefusal::NearStraight {
+            arc: Length::from_mm(arc),
+        });
     }
     Ok(())
 }

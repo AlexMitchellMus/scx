@@ -1175,7 +1175,14 @@ fn shallow(cs: &mut Vec<Case>) {
                             } else {
                                 (0.5, 1.0 / 6.0, chamfer(&es, 1.0))
                             };
-                            let corner = 2.0 * m * (kink.to_radians() / 2.0).tan();
+                            // the mitre's corner, but for rounds turning across the concave
+                            // side edge the rolling ball's (row PF505): the spandrel turned
+                            // `kink` about the edge, its centroid `x` off it (Pappus)
+                            let x = (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+                            let corner = match (convex, kind) {
+                                (false, "round") => a * kink.to_radians() * x,
+                                _ => 2.0 * m * (kink.to_radians() / 2.0).tan(),
+                            };
                             let off = 90.0 * a + if convex { -corner } else { corner };
                             Ok(blend(
                                 &b,
@@ -1628,10 +1635,14 @@ fn solids(cs: &mut Vec<Case>) {
         go(|| {
             let b = boss();
             let es = edges_at(&b, &base_loop)?;
+            // the pin's default turn, the mitre; scx's is Auto (row PF505)
             Ok(blend(
                 &b,
                 &[round(&es, 1.0)],
-                &BlendOptions::default(),
+                &BlendOptions {
+                    turn: scx_blend::TurnChoice::Mitre,
+                    ..BlendOptions::default()
+                },
                 &Want::Volume(12500.0 + 40.0 * a + 8.0 * m, 1e-9),
             ))
         })
