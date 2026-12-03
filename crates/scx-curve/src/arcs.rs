@@ -166,6 +166,7 @@ impl Arcs {
 
     /// Whether this is a single arc of any extent ([`Arcs::mobius`]).
     #[must_use]
+    #[inline]
     pub const fn is_mobius(self) -> bool {
         matches!(self.sweep, Sweep::Mobius { .. })
     }
@@ -179,6 +180,7 @@ impl Arcs {
     }
 
     /// The arcs of this direction.
+    #[inline]
     const fn count(self) -> usize {
         match self.sweep {
             Sweep::Turn => 4,
@@ -188,6 +190,7 @@ impl Arcs {
     }
 
     /// The angle at parameter 0.
+    #[inline]
     const fn start(self) -> f64 {
         match self.sweep {
             Sweep::Turn | Sweep::Mobius { .. } => 0.0,
@@ -196,6 +199,7 @@ impl Arcs {
     }
 
     /// The angle at the middle of span `k`, where its `psi` is zero.
+    #[inline]
     fn mid_angle(self, k: i64) -> f64 {
         match self.sweep {
             Sweep::Mobius { .. } => 0.0,
@@ -204,6 +208,7 @@ impl Arcs {
     }
 
     /// The parameter at the middle of span `k`.
+    #[inline]
     fn mid_param(self, k: i64) -> f64 {
         match self.sweep {
             Sweep::Mobius { centre } => centre,
@@ -245,6 +250,7 @@ impl Arcs {
     }
 
     /// The parameter where span `k` starts.
+    #[inline]
     fn start_of(self, k: i64) -> f64 {
         if self.is_mobius() {
             return if k <= 0 {
@@ -267,6 +273,7 @@ impl Arcs {
     }
 
     /// `a = 2 tan(pi/8) / L`, the rate of `tau` in `t`.
+    #[inline]
     fn rate(self) -> f64 {
         match self.sweep {
             Sweep::Mobius { .. } => 1.0 / self.span,
