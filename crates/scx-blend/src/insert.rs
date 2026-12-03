@@ -1559,7 +1559,16 @@ fn across_seams(
     if !unsettled(&plan) {
         return Ok(plan);
     }
-    match crate::plan::plan_across_seams_kept(body, asks, tolerance, choice.kept(), budget, stop) {
+    let again = crate::plan::plan_across_seams_after(
+        body,
+        asks,
+        tolerance,
+        choice.kept(),
+        &plan,
+        budget,
+        stop,
+    );
+    match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) => Ok(p),
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
         _ => Ok(plan),

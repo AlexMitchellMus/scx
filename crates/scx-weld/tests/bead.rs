@@ -38,6 +38,7 @@ use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -417,14 +418,25 @@ fn outside_curved_joint_is_refused() {
 }
 
 #[test]
-fn obtuse_toe_is_unsupported() {
-    // 60°, legs 8 and 3: 3 < 8 cos 60°, so the toe on the wall is obtuse.
+fn obtuse_toe_is_built_by_the_foot() {
+    // 60°, legs 8 and 3: 3 < 8 cos 60°, so the planar crown's toe on the wall is obtuse and
+    // the foot blend lays the bead (the pin's `planar_and_foot`): its flat section is still
+    // the triangle of the two legs, and its edges owe the foot's proofs.
     let c = corner(FRAC_PI_3);
-    let err = run(&c.body, joint(&c, legs(8.0, 3.0)), Crown::Flat).unwrap_err();
-    let BeadError::Unsupported(BeadUnsupported::ObtuseToe { toe_angles }) = err else {
-        panic!("{err:?}")
-    };
-    assert!(toe_angles[1] > FRAC_PI_2);
+    let b = run(&c.body, joint(&c, legs(8.0, 3.0)), Crown::Flat).unwrap();
+    assert!(b.section.is_none());
+    assert_solid(&b.done.body);
+    let area = 0.5 * 8.0 * 3.0 * fmath::sin(FRAC_PI_3);
+    close(volume(&b.done.body), area * LENGTH, 1e-6);
+    assert!(
+        b.done
+            .body
+            .edges()
+            .any(|e| e.accuracy().is_some_and(|r| r.basis
+                == Basis::Sampled {
+                    owed: Owed::FootNet
+                }))
+    );
 }
 
 #[test]

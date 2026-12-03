@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The bead along one edge: a line between two planes swept here, any other joint by toes
-//! along it ([`crate::foot`]).
+//! The bead along one edge: a line between two planes swept here, any other joint (and legs
+//! that leave a toe obtuse) by toes along it ([`crate::foot`]).
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, FaceSide};
@@ -79,7 +79,9 @@ struct Side {
 ///   [`BeadRefusal::NotTwoFaces`], [`BeadRefusal::AlongNotOnEdge`],
 ///   [`BeadRefusal::NotInsideCorner`], and those of [`Section::new`]; then
 ///   [`BeadRefusal::LegPastFace`] naming the room on the face.
-/// - Unsupported: [`BeadUnsupported::ObtuseToe`], [`BeadUnsupported::TrimKind`].
+/// - Unsupported: [`BeadUnsupported::ObtuseToe`] for legs given by an angle or a chord
+///   (two distances leaving a toe obtuse are built by the toes along the joint, as any
+///   other joint), [`BeadUnsupported::TrimKind`].
 /// - Along any other joint, those of the toes' path ([`crate::foot`]): refused
 ///   [`BeadRefusal::NoToe`], [`BeadRefusal::ToeOffFace`], [`BeadRefusal::BeadCutsFace`];
 ///   unsupported [`BeadUnsupported::CurvedJoint`] (legs not two distances),
@@ -170,7 +172,17 @@ pub fn bead(body: &Brep, joint: Joint, crown: Crown, cx: &Cx<'_>) -> Result<Bead
         first.into.cross(second.into).length(),
         first.into.dot(second.into),
     );
-    let section = Section::new(joint.legs, wedge, crown, zone)?;
+    // The planar crown or the foot blend (the pin's `planar_and_foot`): legs leaving a toe
+    // obtuse have no swept section, and two distances name the toes along any joint, so
+    // they are the foot blend's, built along this line between its planes.
+    let section = match Section::new(joint.legs, wedge, crown, zone) {
+        Err(BeadError::Unsupported(BeadUnsupported::ObtuseToe { .. }))
+            if matches!(joint.legs, Legs::Distances(_)) =>
+        {
+            return crate::foot::bead_along(body, joint, crown, cx);
+        }
+        made => made?,
+    };
     let legs = section.legs();
     for (side, leg) in [&first, &second].into_iter().zip(legs) {
         cx.stop.check()?;
