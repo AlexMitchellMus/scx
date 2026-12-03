@@ -10,6 +10,8 @@
 //! - a line along a straight span of a patch's boundary overlaps it with no search, rational
 //!   or not; one off the boundary, or a boundary outside the face's extent, is no overlap;
 //! - a circle crossing the sphere gives its two crossings;
+//! - a circle beside the sphere at one distance all round is clear of it within a budget that
+//!   holds only if boxes are dropped along the surface's normal (N1a);
 //! - the budget and the stop end the search with their errors; a search that finishes gives
 //!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
 
@@ -450,6 +452,47 @@ fn a_line_through_a_pole_is_undecided_or_right() {
     }
 }
 
+/// A circle about the sphere's centre, in a plane tilted to its axis, keeps the one distance
+/// from it all the way round: clear of it for little work, and never read as clear where that
+/// distance is within the tolerance.
+#[test]
+fn a_circle_beside_the_sphere_is_clear_for_little_work() {
+    let c = Point3::new(1.0, 2.0, 3.0);
+    let (s, se) = sphere(c, 81.0);
+    let round = Extent1d::new(0.0, TAU).unwrap();
+    let about = |r: f64| -> Curve {
+        let f = Frame::new(c, Vec3::new(0.3, -0.2, 1.0), Vec3::new(1.0, 0.1, 0.0)).unwrap();
+        Circle::new(f, Length::from_mm(r), Sense::Forward)
+            .unwrap()
+            .into()
+    };
+    // Without the drop along the normal, 3 mm beside takes over 21 000 units.
+    for (gap, work) in [(3.0, 16_000), (-3.0, 16_000), (0.1, 60_000)] {
+        let mut b = Budget::new(work);
+        let h = intersect_curve(
+            &about(81.0 - gap),
+            &round,
+            &s,
+            &se,
+            zone(),
+            &mut b,
+            &Stop::new(),
+        );
+        assert_eq!(h.unwrap(), [], "gap {gap}");
+    }
+    let mut b = Budget::new(200_000);
+    let h = intersect_curve(
+        &about(81.0 - 0.5 * TOL),
+        &round,
+        &s,
+        &se,
+        zone(),
+        &mut b,
+        &Stop::new(),
+    );
+    assert!(!matches!(h, Ok(h) if h.is_empty()));
+}
+
 /// Degree 2 in u, 1 in v (two spans, knot 0.5): the boundary `u = 0` is the polyline
 /// `(0, 0, 0) (1, 0, 0) (2, 0.5, 0)`; rational with weights 3 and 2 on interior points.
 fn strip(rational: bool) -> NurbsSurface<3> {
@@ -513,4 +556,173 @@ fn a_line_off_the_boundary_or_outside_the_extent_is_no_overlap() {
     let on = line([0.2, 0.0, 0.0], [1.0, 0.0, 0.0]);
     let inner = Extent2d::from_bounds(0.1, 0.0, 1.0, 1.0).unwrap();
     assert!(!overlaps(&on, &inner));
+}
+
+/// The quarter annulus `1 <= r <= 2`, `x, y >= 0` of the plane `z = 0`: a rational quadratic
+/// arc in u, straight in v (`r = 1 + v`), its point `i, j` raised by `lift` (row N1a).
+fn annulus(lift: Option<(usize, f64)>) -> Surface {
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let mut points = vec![
+        [1.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 2.0, 0.0],
+    ];
+    if let Some((i, z)) = lift {
+        points[i][2] = z;
+    }
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let weights = Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap();
+    let points = Net::new(3, 2, points).unwrap();
+    Surface::from(NurbsSurface::new(u, v, points, Some(weights)).unwrap())
+}
+
+/// The overlaps' ends, after checking that every hit is one.
+fn stretches(h: &[CurveSurfaceHit]) -> Vec<[f64; 2]> {
+    h.iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Overlap { t } => [t.min(), t.max()],
+            CurveSurfaceHit::Point { .. } => panic!("{h:?}"),
+        })
+        .collect()
+}
+
+fn same(got: &[[f64; 2]], want: &[[f64; 2]]) {
+    assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
+    for (g, w) in got.iter().flatten().zip(want.iter().flatten()) {
+        assert!((g - w).abs() <= 4.0 * TOL, "{got:?} vs {want:?}");
+    }
+}
+
+#[test]
+fn a_line_in_a_flat_patch_overlaps_it_where_the_patch_covers_it() {
+    let s = annulus(None);
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let on = |o: [f64; 3], d: [f64; 3], a: f64, b: f64| {
+        stretches(&hits(&line(o, d), &Extent1d::new(a, b).unwrap(), &s, &se).unwrap())
+    };
+    // y = 0.5: in over the inner arc, out over the outer one.
+    let (lo, hi) = (0.75f64.sqrt(), 3.75f64.sqrt());
+    same(
+        &on([0.0, 0.5, 0.0], [1.0, 0.0, 0.0], -1.0, 3.0),
+        &[[lo, hi]],
+    );
+    // From inside the patch out of it, and wholly inside.
+    same(
+        &on([0.0, 0.5, 0.0], [1.0, 0.0, 0.0], 1.0, 3.0),
+        &[[1.0, hi]],
+    );
+    same(
+        &on([0.0, 0.5, 0.0], [1.0, 0.0, 0.0], 1.0, 1.5),
+        &[[1.0, 1.5]],
+    );
+    // x + y = 1.2 crosses both straight sides and the hole: x^2 + (1.2 - x)^2 = 1.
+    let half = 0.14f64.sqrt();
+    let (a, b) = (0.6 - half, 0.6 + half);
+    assert!((a * a + (1.2 - a) * (1.2 - a) - 1.0).abs() < 1e-12);
+    same(
+        &on([0.0, 1.2, 0.0], [1.0, -1.0, 0.0], -1.0, 2.0),
+        &[[0.0, a], [b, 1.2]],
+    );
+    // Beside the patch, in its plane.
+    same(&on([0.0, 3.2, 0.0], [1.0, -1.0, 0.0], -1.0, 4.0), &[]);
+    same(&on([0.0, 0.3, 0.0], [1.0, 0.0, 0.0], -1.0, 0.5), &[]);
+}
+
+#[test]
+fn a_line_in_a_flat_patch_is_cut_by_the_extent() {
+    let s = annulus(None);
+    // r <= 1.5 only: y = 0.5 leaves where x^2 = 2.
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 0.5).unwrap();
+    let c = line([0.0, 0.5, 0.0], [1.0, 0.0, 0.0]);
+    let got = hits(&c, &Extent1d::new(-1.0, 3.0).unwrap(), &s, &se).unwrap();
+    same(&stretches(&got), &[[0.75f64.sqrt(), 2.0f64.sqrt()]]);
+}
+
+#[test]
+fn a_line_touching_a_flat_patch_in_its_plane_is_never_read_as_clear() {
+    let s = annulus(None);
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(-1.0, 4.0).unwrap();
+    // x + y = 2 sqrt 2 touches the outer arc from outside; (2, 0) is a corner x = 2 touches.
+    for (o, d) in [
+        ([0.0, 8.0f64.sqrt(), 0.0], [1.0, -1.0, 0.0]),
+        ([2.0, -1.0, 0.0], [0.0, 1.0, 0.0]),
+    ] {
+        match hits(&line(o, d), &ce, &s, &se) {
+            Ok(h) => assert!(!h.is_empty()),
+            Err(e) => assert!(matches!(e, SurfaceError::Undecided { .. }), "{e:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_line_leaving_a_flat_patch_from_its_side_touches_it_there() {
+    let s = annulus(None);
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let r = core::f64::consts::SQRT_2;
+    // From the outer arc outwards, from the corner (2, 0) on, and ending at the inner arc.
+    for (o, d, at) in [
+        ([r, r, 0.0], [1.0, 1.0, 0.0], 0.0),
+        ([2.0, 0.0, 0.0], [1.0, -1.0, 0.0], 0.0),
+        ([0.0, 0.0, 0.0], [0.5 * r, 0.5 * r, 0.0], 1.0),
+    ] {
+        let c = line(o, d);
+        let got = points(&hits(&c, &Extent1d::new(0.0, 1.0).unwrap(), &s, &se).unwrap());
+        let [(t, p, contact)] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert!((t - at).abs() <= 4.0 * TOL, "{got:?}");
+        assert!((*p - c.point(at)).length() <= 4.0 * TOL, "{got:?}");
+        assert_eq!(*contact, Contact::Tangent);
+    }
+}
+
+#[test]
+fn a_line_along_a_straight_side_of_a_flat_patch_overlaps_it_between_its_ends() {
+    let s = annulus(None);
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    // The side y = 0 runs from x = 1 to x = 2, and the line on it or half a tolerance off.
+    for y in [0.0, 0.5 * TOL, -0.5 * TOL] {
+        for (a, b, want) in [
+            (-1.0, 3.0, [1.0, 2.0]),
+            (1.5, 3.0, [1.5, 2.0]),
+            (0.5, 1.5, [1.0, 1.5]),
+        ] {
+            let c = line([0.0, y, 0.0], [1.0, 0.0, 0.0]);
+            let got = hits(&c, &Extent1d::new(a, b).unwrap(), &s, &se).unwrap();
+            same(&stretches(&got), &[want]);
+        }
+    }
+    // Four tolerances outside it, the line is clear.
+    let c = line([0.0, -4.0 * TOL, 0.0], [1.0, 0.0, 0.0]);
+    let got = hits(&c, &Extent1d::new(1.2, 3.0).unwrap(), &s, &se).unwrap();
+    assert_eq!(got, vec![]);
+}
+
+#[test]
+fn a_line_out_of_the_plane_or_a_bent_patch_is_searched_as_before() {
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(-1.0, 3.0).unwrap();
+    // 100 tolerances above the patch, and through it.
+    let above = line([0.0, 0.5, 100.0 * TOL], [1.0, 0.0, 0.0]);
+    assert_eq!(hits(&above, &ce, &annulus(None), &se).unwrap(), vec![]);
+    let through = line([1.0, 1.0, -0.5], [0.0, 0.0, 1.0]);
+    let got = points(&hits(&through, &ce, &annulus(None), &se).unwrap());
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0].0 - 0.5).abs() <= 4.0 * TOL);
+    // One outer corner raised: the line in z = 0 is on the patch at no stretch.
+    let got = hits(
+        &line([0.0, 0.5, 0.0], [1.0, 0.0, 0.0]),
+        &ce,
+        &annulus(Some((5, 0.5))),
+        &se,
+    );
+    assert!(
+        !matches!(&got, Ok(h) if h.iter().any(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))),
+        "{got:?}"
+    );
 }

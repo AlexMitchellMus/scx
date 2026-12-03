@@ -39,6 +39,7 @@ mod extend;
 mod feet;
 mod loops;
 mod motion;
+mod part;
 mod reach;
 mod remove;
 mod replace;
