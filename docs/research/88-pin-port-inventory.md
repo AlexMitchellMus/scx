@@ -9366,4 +9366,4 @@ No refused case costs more: a speedless or uncrossable case is refused where it 
 
 **Deferred.** PF630: a procedural face's near-pole side (7 display `face_kind` in t_fillets: a degree (3,2) net, its `u` row 5.3e-15 across), the net's `delta` already nonzero there, so snapping needs the procedural net's own bound. PF631: the 10 procedural display faces refused at `MAX_CELLS` (`cells`).
 
-**Checks.** fmt; clippy `-p scx-tess --all-targets -D warnings`; nextest scx-tess 99 pass; difftest `t_mesh` 1 pass, `t_slice` 2 pass; xtask lint; pin-ledger `--check` (the 7 `mesher::poles` rows now also name `snap_poles`).
+**Checks.** fmt; clippy `--workspace --all-targets -D warnings`; nextest scx-tess 99 pass; difftest `t_mesh` 1 pass, `t_slice` 2 pass; xtask lint; pin-ledger `--check` (the 7 `mesher::poles` rows now also name `snap_poles`).

@@ -51,6 +51,8 @@ A single struct for every result would break two rulings:
 A trait gives an app one adapter and keeps the types honest. N3 and N4 should land before any app
 switches: both get harder as the API grows.
 
+N2 is built: see research 88, "PF515 as built (12-03)".
+
 N4a is built: see research 88, "PF517 as built (12-03)".
 
 N4b is built: see research 88, "PF518 as built (12-03)".
@@ -111,5 +113,3 @@ that nobody joins does the same work as on main.
 
 **Deferred.** PF680: an n-ary join for `boolean_all` and the tool lists of `split_faces` and `imprint`
 (operands 1..n, each with a history), if NodeCraft asks for it.
-
-N2 is built: see research 88, "PF515 as built (12-03)".
