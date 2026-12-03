@@ -13,6 +13,13 @@
 //! of `(rho_c + sqrt(r^2 - u^2))^2` for `u` from `r t / q` to `r`. Each result checks as
 //! `Class::Solid`, has four faces (bottom, side, round, top) and encodes to the same bytes on a
 //! second run.
+//!
+//! **Notches** (PF805): the same cylinder notched through its side, its round and its top
+//! (4 wide, from 16 out, above z = 50), once on +y and once on +x and +y. The section at `z`
+//! loses the part of its disc `rho` beyond 16 over a width of 4,
+//! `2 sqrt(rho^2 - 4) + rho^2 asin(2 / rho) - 64`, integrated over the side's `rho` and the
+//! round's. Each notch side's edge with the drafted round ends tangent to the top: the result's
+//! check cut none of it away from the faces' traced intersection, and the draft did not end.
 
 #![allow(
     clippy::unwrap_used,
@@ -25,15 +32,16 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{asin, atan, tan};
+use scx_num::fmath::{asin, atan, cos, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector3d::UnitVec3;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_offset::draft_faces;
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
@@ -126,6 +134,11 @@ fn truth(t: f64) -> f64 {
 }
 
 fn drafted(b: &Brep, angle: f64) -> Brep {
+    drafted_to(b, angle, 4)
+}
+
+/// [`drafted`], to a body of `faces` faces.
+fn drafted_to(b: &Brep, angle: f64, faces: usize) -> Brep {
     let floor = Plane::new(Frame::WORLD);
     let s = side(b);
     let run = || {
@@ -142,7 +155,7 @@ fn drafted(b: &Brep, angle: f64) -> Brep {
     );
     let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
     assert_eq!(class, Class::Solid);
-    assert_eq!(out.faces().count(), 4);
+    assert_eq!(out.faces().count(), faces);
     out
 }
 
@@ -201,4 +214,72 @@ fn a_plain_side_still_drafts_as_before() {
     let t = tan(3.0 * DEG);
     let top = R - t * H;
     close(vol(&ours), PI * H * (R * R + R * top + top * top) / 3.0);
+}
+
+/// `b` less the notch along `out`.
+fn notched(b: &Brep, out: Vec3) -> Brep {
+    let doc = Document::default();
+    let across = Vec3::Z.cross(out);
+    let o = Point3::new(0.0, 0.0, 50.0) + out * 16.0 - across * 2.0;
+    let tool = scx_make::block(
+        &Frame::new(o, Vec3::Z, out).unwrap(),
+        [mm(8.0), mm(4.0), mm(30.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| boolean(b, &tool, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// What one notch takes from the body of [`truth`]`(t)`: the module's section, by Simpson's
+/// rule over `z` on the side and over the angle about the round's centre on the round.
+fn notch_truth(t: f64) -> f64 {
+    let section = |rho: f64| 2.0 * (rho * rho - 4.0).sqrt() + rho * rho * asin(2.0 / rho) - 64.0;
+    let simpson = |a: f64, b: f64, f: &dyn Fn(f64) -> f64| {
+        let n = 2000;
+        let h = (b - a) / f64::from(n);
+        (0..=n)
+            .map(|i| {
+                let w = if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                w * f(a + h * f64::from(i))
+            })
+            .sum::<f64>()
+            * h
+            / 3.0
+    };
+    let (r, q) = (ROUND, (1.0 + t * t).sqrt());
+    let rho_c = R - t * (H - r) - r * q;
+    let z_s = H - r + r * t / q;
+    simpson(50.0, z_s, &|z| section(R - t * z))
+        + simpson(atan(t), PI / 2.0, &|a| {
+            section(rho_c + r * cos(a)) * r * cos(a)
+        })
+}
+
+#[test]
+fn a_notched_cylinders_side_drafts_in_under_its_rounded_rim() {
+    let t = tan(0.5 * DEG);
+    let one = notched(&rounded(R), Vec3::Y);
+    close(
+        vol(&drafted_to(&one, 0.5 * DEG, 9)),
+        truth(t) - notch_truth(t),
+    );
+}
+
+#[test]
+fn a_twice_notched_cylinders_side_drafts_in_under_its_rounded_rim() {
+    let t = tan(0.5 * DEG);
+    let two = notched(&notched(&rounded(R), Vec3::X), Vec3::Y);
+    close(
+        vol(&drafted_to(&two, 0.5 * DEG, 13)),
+        truth(t) - 2.0 * notch_truth(t),
+    );
 }
