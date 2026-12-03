@@ -613,7 +613,7 @@ fn traced_mitre(
             continue;
         };
         let cert = &branch.certificate;
-        if !(cert.to_intersection <= within)
+        if !(cert.curve.to_surfaces() <= within)
             || cert
                 .on_surface
                 .iter()

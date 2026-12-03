@@ -27,9 +27,10 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces, shell};
+use scx_offset::{Join, OffsetError, offset_faces, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -342,18 +343,23 @@ fn a_small_hole_into_the_rim_round_follows_the_top_up() {
     close("small hole", vol(&got), want, 1e-9);
 }
 
-/// A block whose top front edge a notch parts in two, `rounds` of the two pieces rounded
-/// (by radius), its top moved up 2: each piece keeps its own round or stays sharp.
-fn parted_edge(rounds: [Option<f64>; 2]) -> Result<f64, scx_offset::OffsetError> {
-    let mut b = op(
-        &block([0.0; 3], [30.0, 20.0, 10.0]),
-        &block([12.0, -1.0, 4.0], [6.0, 5.0, 8.0]),
-        BooleanOp::Subtract,
-    );
-    for (r, lo, hi) in [(rounds[0], 0.0, 12.0), (rounds[1], 18.0, 30.0)] {
-        let Some(r) = r else { continue };
-        let on = edges(&b, |p| {
-            p.y.abs() < 1e-7 && (p.z - 10.0).abs() < 1e-7 && p.x > lo - 1e-7 && p.x < hi + 1e-7
+/// `b` turned and moved in space; its ids stay.
+fn turned(b: &Brep) -> Brep {
+    let at = Point3::new(3.0, -7.0, 11.0);
+    let map = Affine::rotation(at, Vec3::new(0.3, -0.5, 0.8), 0.7).unwrap();
+    let mut d = b.clone().into_draft();
+    let doc = Document::default();
+    d.transform(&map, &doc).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// `b` with each edge between two points of it rounded by its radius.
+fn rounds(mut b: Brep, at: &[(f64, [Point3; 2])]) -> Brep {
+    for &(r, [p, q]) in at {
+        let d = q - p;
+        let on = edges(&b, |x| {
+            let t = (x - p).dot(d) / d.dot(d);
+            (-1e-9..=1.0 + 1e-9).contains(&t) && x.distance(p + d * t) < 1e-7
         });
         assert_eq!(on.len(), 1);
         let ask = BlendAsk {
@@ -363,23 +369,102 @@ fn parted_edge(rounds: [Option<f64>; 2]) -> Result<f64, scx_offset::OffsetError>
         };
         b = with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body;
     }
-    let top = flat_at(&b, 10.0);
-    with_cx(|cx| offset_faces(&b, &[(top, mm(2.0))], Join::Extend, cx)).map(|d| {
-        assert_eq!(class(&d.body), Class::Solid);
-        vol(&d.body)
-    })
+    b
 }
 
-#[test]
-fn a_sharp_piece_of_a_parted_edge_stays_sharp() {
-    let gap = |r: Option<f64>| r.map_or(0.0, |r| 12.0 * r * r * (1.0 - PI / 4.0));
-    // 30 x 20 x 12 less the notch, 6 x 4 and 8 deep.
-    for rounds in [[Some(1.0), None], [None, Some(1.0)], [Some(1.0), Some(1.0)]] {
-        let want = 7200.0 - 192.0 - gap(rounds[0]) - gap(rounds[1]);
-        close("parted edge", parted_edge(rounds).unwrap(), want, 1e-9);
+/// The top of `b`, at `z`, moved by `d`: the volume, or the refusal. Turned in space it is the
+/// same volume, or refused (the heal's box tests follow the axes, PF808).
+fn both_ways(b: &Brep, z: f64, d: f64) -> Result<f64, OffsetError> {
+    let top = flat_at(b, z);
+    let [flat, askew] = [b.clone(), turned(b)].map(|b| {
+        with_cx(|cx| offset_faces(&b, &[(top, mm(d))], Join::Extend, cx)).map(|d| {
+            assert_eq!(class(&d.body), Class::Solid);
+            vol(&d.body)
+        })
+    });
+    if let Ok(w) = askew {
+        close("turned", w, *flat.as_ref().unwrap(), 1e-9);
     }
-    // Two sizes between the same two faces are not told apart.
-    assert!(parted_edge([Some(1.0), Some(2.0)]).is_err());
+    flat
+}
+
+/// The piece of the top front edge of a block 10 high from `x0` to `x1`, rounded by `r`.
+fn piece(r: f64, x0: f64, x1: f64) -> (f64, [Point3; 2]) {
+    (r, [Point3::new(x0, 0.0, 10.0), Point3::new(x1, 0.0, 10.0)])
+}
+
+/// What a round of radius `r` takes off a square edge, per length.
+fn off(r: f64) -> f64 {
+    r * r * (1.0 - PI / 4.0)
+}
+
+/// A block whose top front edge a notch parts in two, its top moved up 2: each piece keeps its
+/// own round or stays sharp (PF678: rounds of two sizes between the same two faces).
+#[test]
+fn each_piece_of_a_parted_edge_keeps_its_round_or_stays_sharp() {
+    let cut = op(
+        &block([0.0; 3], [30.0, 20.0, 10.0]),
+        &block([12.0, -1.0, 4.0], [6.0, 5.0, 8.0]),
+        BooleanOp::Subtract,
+    );
+    for [r0, r1] in [
+        [1.0, 0.0],
+        [0.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 2.0],
+        [2.0, 1.0],
+        [0.3, 3.5],
+    ] {
+        let at: Vec<_> = [piece(r0, 0.0, 12.0), piece(r1, 18.0, 30.0)]
+            .into_iter()
+            .filter(|p| p.0 > 0.0)
+            .collect();
+        // 30 x 20 x 12 less the notch, 6 x 4 and 8 deep.
+        let want = 7200.0 - 192.0 - 12.0 * (off(r0) + off(r1));
+        let got = both_ways(&rounds(cut.clone(), &at), 10.0, 2.0).unwrap();
+        close("parted edge", got, want, 1e-9);
+    }
+}
+
+/// Two notches part the edge in three, two of the rounds alike: the pieces are told apart by the
+/// faces they end on. And a half round notch, whose one wall both pieces end on.
+#[test]
+fn three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds() {
+    let plain = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let notch = |b: &Brep, x: f64| {
+        let tool = block([x, -1.0, 4.0], [4.0, 5.0, 8.0]);
+        op(b, &tool, BooleanOp::Subtract)
+    };
+    let cut = notch(&notch(&plain, 8.0), 18.0);
+    for r in [[1.0, 2.0, 1.0], [1.0, 1.0, 2.0], [0.5, 1.0, 2.0]] {
+        let at = [
+            piece(r[0], 0.0, 8.0),
+            piece(r[1], 12.0, 18.0),
+            piece(r[2], 22.0, 30.0),
+        ];
+        let want = 7200.0 - 256.0 - 8.0 * off(r[0]) - 6.0 * off(r[1]) - 8.0 * off(r[2]);
+        let got = both_ways(&rounds(cut.clone(), &at), 10.0, 2.0).unwrap();
+        close("three pieces", got, want, 1e-9);
+    }
+    let round = op(
+        &plain,
+        &cylinder([15.0, 0.0, 4.0], 3.0, 8.0),
+        BooleanOp::Subtract,
+    );
+    let body = rounds(round, &[piece(1.0, 0.0, 12.0), piece(2.0, 18.0, 30.0)]);
+    // The truth is the part made 2 taller and the same edges rounded.
+    let tall = op(
+        &block([0.0; 3], [30.0, 20.0, 12.0]),
+        &cylinder([15.0, 0.0, 4.0], 3.0, 10.0),
+        BooleanOp::Subtract,
+    );
+    let up = |(r, p): (f64, [Point3; 2])| (r, p.map(|p| p + Vec3::Z * 2.0));
+    let tall = rounds(
+        tall,
+        &[up(piece(1.0, 0.0, 12.0)), up(piece(2.0, 18.0, 30.0))],
+    );
+    let got = both_ways(&body, 10.0, 2.0).unwrap();
+    close("one wall", got, vol(&tall), 1e-9);
 }
 
 /// #23106 with two notches, a quarter turn apart: the round is in two pieces between the same
@@ -402,4 +487,147 @@ fn a_rim_round_two_notches_cut_follows_the_top() {
     let gap = round_gap(20.0, 2.0, 18.0, 20.0, |rho| 2.0 * fmath::asin(2.0 / rho));
     let want = rim_rounded_volume(20.0, 62.0, 2.0) - 2.0 * (12.0 * footprint - gap);
     close("two notches", vol(&got), want, 1e-9);
+}
+
+// ------------------------------------------------------------------- PF735
+
+/// The block `size` with its four top edges rounded 2 and mitred, `cuts` taken off.
+fn mitred(size: [f64; 3], cuts: &[Brep]) -> Brep {
+    let b = block([0.0; 3], size);
+    let ask = BlendAsk {
+        edges: edges(&b, |p| (p.z - size[2]).abs() < 1e-7),
+        section: Section::Circle,
+        size: Size::Radius(mm(2.0)),
+    };
+    let b = with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body;
+    cuts.iter().fold(b, |b, c| op(&b, c, BooleanOp::Subtract))
+}
+
+/// Its volume uncut: at `t` under the top each side is in by `w = r - sqrt(2 r t - t^2)`, so
+/// `a b c - 2 (a + b) int w + 4 int w^2` with `int w = r^2 (1 - pi/4)` and
+/// `int w^2 = r^3 (5/3 - pi/2)`.
+fn mitred_volume([a, b, c]: [f64; 3]) -> f64 {
+    a * b * c - 2.0 * (a + b) * off(2.0) + 32.0 * (5.0 / 3.0 - PI / 2.0)
+}
+
+/// A block's four mitred rounds cut by a notch in one side follow the top: the rounds are one
+/// chain from one wall of the notch round to the other. The notch takes off its footprint to the
+/// top less what the round had taken already.
+#[test]
+fn mitred_rounds_a_notch_cuts_follow_the_top() {
+    let size = [40.0, 30.0, 20.0];
+    for (x, w) in [(18.0, 4.0), (2.5, 4.0), (3.0, 34.0), (30.0, 7.0)] {
+        let notch = block([x, -1.0, 12.0], [w, 5.0, 30.0]);
+        let body = mitred(size, &[notch]);
+        for d in [2.0, -1.0, 15.0] {
+            let want = mitred_volume([40.0, 30.0, 20.0 + d]) - w * (4.0 * (8.0 + d) - off(2.0));
+            let got = both_ways(&body, 20.0, d).unwrap();
+            close(&format!("{x} {w} {d}"), got, want, 1e-12);
+        }
+    }
+    // No notch, and the sides moved out under a top that stays.
+    let plain = mitred(size, &[]);
+    let got = both_ways(&plain, 20.0, 2.0).unwrap();
+    close("plain", got, mitred_volume([40.0, 30.0, 22.0]), 1e-9);
+    let sides: Vec<_> = plain
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() < 0.5))
+        .map(|f| (f.id(), mm(1.0)))
+        .collect();
+    assert_eq!(sides.len(), 4);
+    let got = with_cx(|cx| offset_faces(&plain, &sides, Join::Extend, cx)).unwrap();
+    assert_eq!(class(&got.body), Class::Solid);
+    close(
+        "sides",
+        vol(&got.body),
+        mitred_volume([42.0, 32.0, 20.0]),
+        1e-12,
+    );
+}
+
+/// Bites that touch, overlap or lean: each is the part made taller, or refused.
+#[test]
+fn notches_that_touch_overlap_or_lean_are_exact_or_refused() {
+    let size = |h: f64| [40.0, 30.0, h];
+    let at = |x: f64, y: f64, z: f64, w: f64, l: f64| block([x, y, z], [w, l, 40.0]);
+    // A notch with its inner corner at `y`, one wall along `(dx, -1)` from there.
+    let lean = |y: f64, dx: f64, w: f64| {
+        let o = Point3::new(20.0, y, 12.0);
+        let frame = Frame::new(o, Vec3::Z, Vec3::new(dx, -1.0, 0.0)).unwrap();
+        with_cx(|cx| scx_make::block(&frame, [20.0, w, 40.0].map(mm), cx))
+            .unwrap()
+            .body
+    };
+    let cases: Vec<(&str, bool, Vec<Brep>)> = vec![
+        (
+            "stepped",
+            true,
+            vec![
+                at(18.0, -1.0, 12.0, 4.0, 5.0),
+                at(20.0, -1.0, 12.0, 4.0, 8.0),
+            ],
+        ),
+        (
+            "stepped floor",
+            true,
+            vec![
+                at(18.0, -1.0, 12.0, 4.0, 5.0),
+                at(20.0, -1.0, 15.0, 4.0, 5.0),
+            ],
+        ),
+        (
+            "side by side",
+            true,
+            vec![
+                at(14.0, -1.0, 12.0, 4.0, 5.0),
+                at(18.0, -1.0, 12.0, 4.0, 5.0),
+            ],
+        ),
+        (
+            "two in one side",
+            true,
+            vec![
+                at(8.0, -1.0, 12.0, 4.0, 5.0),
+                at(24.0, -1.0, 12.0, 4.0, 5.0),
+            ],
+        ),
+        (
+            "two sides",
+            true,
+            vec![
+                at(18.0, -1.0, 12.0, 4.0, 5.0),
+                at(-1.0, 10.0, 12.0, 5.0, 4.0),
+            ],
+        ),
+        ("a corner", true, vec![at(-1.0, -1.0, 12.0, 5.0, 5.0)]),
+        (
+            "round notch",
+            true,
+            vec![cylinder([20.0, 0.0, 12.0], 4.0, 40.0)],
+        ),
+        ("askew", true, vec![lean(4.0, 0.3, 5.0)]),
+        ("point in", true, vec![lean(6.0, -1.0, 20.0)]),
+        (
+            "touch at an edge",
+            false,
+            vec![
+                at(14.0, -1.0, 12.0, 4.0, 5.0),
+                at(18.0, 4.0, 12.0, 4.0, 5.0),
+            ],
+        ),
+        ("near a corner", false, vec![at(1.0, -1.0, 12.0, 5.0, 5.0)]),
+        (
+            "short of the side",
+            false,
+            vec![at(18.0, 1.0, 12.0, 4.0, 5.0)],
+        ),
+        ("hole", false, vec![cylinder([20.0, 2.5, 12.0], 1.5, 40.0)]),
+    ];
+    for (what, builds, cuts) in cases {
+        let body = mitred(size(20.0), &cuts);
+        match both_ways(&body, 20.0, 2.0) {
+            Ok(v) => close(what, v, vol(&mitred(size(22.0), &cuts)), 1e-12),
+            Err(e) => assert!(!builds, "{what}: {e:?}"),
+        }
+    }
 }

@@ -111,7 +111,7 @@ impl Local {
             })?;
             b.curve = Arc::new(curve);
             let grow = |l: Length| Length::from_mm(up(l.mm() + moved));
-            b.certificate.to_intersection = grow(b.certificate.to_intersection);
+            b.certificate.curve = b.certificate.curve.map(grow);
             for o in &mut b.certificate.on_surface {
                 if let OnSurface::Within(w) = o {
                     *w = grow(*w);

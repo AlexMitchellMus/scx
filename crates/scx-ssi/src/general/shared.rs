@@ -47,8 +47,7 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use super::net::up;
-use super::traced::{Branch, Certificate, End, Ends, OnSurface, Rim, Traced};
-use crate::analytic::Contact;
+use super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, Traced};
 use crate::error::SsiError;
 
 /// The most box pairs the proof tests before it gives up and leaves the pair to the survey.
@@ -354,7 +353,7 @@ impl<'s> Shared<'s> {
         let round = up(gamma(64) * (reach + slope * span));
         let on_a = OnSurface::Within(Length::from_mm(round));
         let on_b = OnSurface::Within(Length::from_mm(up(self.e + round)));
-        let to_intersection = Length::from_mm(up(delta + self.e + round));
+        let dist = Length::from_mm(up(delta + self.e + round));
         let mut out = Vec::new();
         for (axis, t) in [
             (ParamAxis::U, d.x_min()),
@@ -404,13 +403,12 @@ impl<'s> Shared<'s> {
             out.push(Branch {
                 curve: Arc::new(curve),
                 pcurves: [pc.clone(), pc],
-                contact: Contact::Transversal,
                 ends: Ends::Open {
                     start: End::Rim(Rim::Both),
                     end: End::Rim(Rim::Both),
                 },
                 certificate: Certificate {
-                    to_intersection,
+                    curve: CurveBound::ToIntersection(dist),
                     on_surface: if swap { [on_b, on_a] } else { [on_a, on_b] },
                 },
             });

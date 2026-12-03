@@ -324,7 +324,8 @@ pub enum BlendWhy {
     /// offset is the blend's [`Definition::Offset`](scx_surface::Definition::Offset), not
     /// built here yet.
     NotExact,
-    /// The blend meets another blend (a chain or a corner): carried one face at a time only.
+    /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
+    /// that all follow the asked faces.
     Chain,
     /// The blend's supports are not one face on each side.
     Supports,

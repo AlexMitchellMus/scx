@@ -672,7 +672,7 @@ impl<'a> Assembler<'a> {
                     g,
                     allowance,
                     zone,
-                    Claim::CurveToIntersection,
+                    Claim::CurveOnSurfaces,
                 );
                 if let Some(edge) = self.draft.edge_mut(id) {
                     edge.accuracy = rec;
