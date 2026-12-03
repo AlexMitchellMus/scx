@@ -7407,6 +7407,46 @@ Of the branch total, 45.8G is `standing_of_the_rows` and 4.6G is `limits_file_ev
 - The link from the thread form to `scx_make::screw`.
 - The catalogue tests (A6).
 
+## LP2-A2 as built (12-03)
+
+Builder LP2-A2, branch `lp2a2`. The second of A1 to A6 (PF97, #23155): the inch thread families in `scx-threads`, with the rest of the exact decimal helpers they need. Based on A1's crate; LP2-A3 (trapezoidal, Acme, buttress, knuckle) runs beside it.
+
+**Modules.**
+- `unified` (the federal handbook H28 (1969): UNC, UNF, UNEF, the eight constant-pitch series, the special threads UNS; classes 1A to 3B).
+- `unj` (MIL-S-8879C: classes 3A and 3B, with the root radius).
+- `sti` (MS33537E: tapped holes for helical coil inserts, inch with limits and metric with basic diameters).
+- `num`: `Decimal` and `Rounding` (Python's `decimal`, exact within its 28 digits), the half-up and half-even roundings of `numlib`, `format_g`, `py_round_int`, `two_figures`, `half_up_repr`, and the inch size texts (`inch_fraction_label`, `inch_decimal_label`, `parse_fraction`, `fraction_name`). `Ratio` stays with the pipe and hose families.
+
+**Idiom.**
+- Total and typed as A1: `ThreadError` with `Quantity`, `Sought` and `Broken` extended (no second error type, no free text): 13 numbers for the exact arithmetic, 9 look-ups, 4 broken rules. The pin's `Invalid { why: text }` became `NotAThread { why: Broken }`, one variant per reason (`MinorDiametersCross`, `SmallestMinorNotPositive`, `ToleranceBelowAmountOff`, `MinorToleranceNotPositive`, and A1's `PitchTooCoarse`).
+- Diameters and limits are `Inches` and `Limits<Inches>`, never bare numbers: `find(Inches, tpi)`, `limits(Inches, tpi, series, class, options)`. `types::KeptLimit<Q, D = f64>` gained the unit `D` (the default keeps the other families' use); UNJ and STI use `Inches`.
+- `sti::Thread::basic` is infallible and returns `Basic::{Inch, Metric}` of `Dimensions<D>`, in place of the pin's unit tag over bare numbers; `find_metric` takes `Length`.
+- `unified::Thread::from_designation` splits the text at its hyphens and asks for the thread the parts name (as the pin's UNJ parser does), in place of building the designation of every thread of the series and comparing: 487 designations in three spellings cost 0.92 G instructions that way and 0.05 G now. One shared `unified::parse_tpi`; the same accepted and refused texts (the designation must still equal one of the two canonical spellings, case aside).
+- `det::powf` is `scx_num::fmath::powf`, as in A1; every row of the three limits files is still exact.
+- The sign, the rounding of ties and the "kept as printed" cells follow the pin cell for cell (8 kept and 2 misprint cells in unified, 7 and 10 in UNJ, 7 in STI).
+
+**Tests** (80 new, 144 in the crate, all pass). Data copies `limits-unified.csv`, `limits-unj.csv`, `limits-sti.csv` are in `tests/data/threads/all/` and in `DATA_FILES` (size and hash).
+- Every row and every column of the three files: unified 2024 rows x 23 cells, UNJ 442 x 25, STI 104 x 19. The oracle modules (`unified/oracle.rs`, `unj/oracle.rs`, `sti/oracle.rs`, test-only) write the database's rows with A1's `Row` and `Cell`.
+- By name: the kept and the misprint cells, the ties (47 three-place ties go to the even digit, 152 rows of the 38 threads table 2.21 leaves out are the construction's), table I of MIL-S-8879C and its one odd cell, the special and out-of-table threads against the database's script values, the refusals of A2's review findings, the ranges' bounds, hostile numbers and text to every public function, and the handbook's printed limits of 1/4-20 and 1/2-13 UNC written from H28 (not read from the file).
+- Properties over the accepted range (`tests/properties.rs`, thinned grids of the pin's): sound limits, external fits internal, no jump for a tiny step in the diameter, tolerance grows with diameter and pitch, refused pairs stay refused.
+- The pin's num unit tests for the new helpers (sign of zero, ties, the 28 digits of the context, repr ties, `format_g`).
+
+Not ported from the pin's tests: the catalogue tests of the three families (A6, with the catalogue), `catalogue_dimensions` and `catalogue_pitch_places` of the oracles (A6), the pin's `properties.rs` tests that sweep every thread and class (the exact comparison with every row holds each row to the handbook; the grids of the beyond-the-tables ones are thinned), and `inch_limits_in_millimetres` (`to_mm_as_written` is compared on every row by the file tests).
+
+**Cost** (`instructions:u`, test profile of the workspace, one pinned core, best of 3; main `47a0c7f02`).
+
+| Binary | Main | Branch |
+|---|---|---|
+| `scx-threads` tests | 60.374 G | 62.5 G (+3.5%) |
+
+The growth is the three new limits files (0.32 G with their sweeps), the unified and UNJ membership checks over a grid of 200 half-pitches (0.33 G), the sweeps and hostile inputs (0.7 G), the properties (0.24 G) and the ties and provenance counts that run every thread and class again (0.25 G). The whole-table sweeps are the costly part; each is an exact check the file comparison does not make. `standing_of_the_rows` (45.8 G) is still most of the binary.
+
+The op against the pin (the same test of the pin, built at opt-level 2, so the same compiler settings as the workspace, one pinned core, best of 3): `limits_file_every_row` unified 255.8 M in the pin and 253.0 M here (0.99x), UNJ 55.0 M and 52.8 M (0.96x), STI 16.7 M and 14.5 M (0.87x). The algorithm is the pin's (exact `Decimal` arithmetic on 128-bit integers), so the ratio is 1.0 by construction; about 120 k instructions per row of the unified file. No other crate depends on `scx-threads` and no difftest group runs it, so no other binary and no refused case moves.
+
+**Ledger.** 216 rows `ported` (87 unified, 50 UNJ, 41 STI, 38 num), two as replaced by typed accessors (`sti::Thread::unit`, ...); `unj::parse_tpi` is `unified::parse_tpi`.
+
+**Open.** (1) The catalogue rows of the three families and their pitch places (A6). (2) The speed of `limits` itself: `Decimal::exact` goes through `py_round`, which is 128-bit division and a text parse per call; a table-driven path for the common rows is possible but is not needed for parity. (3) `Ratio` (pipe and hose, A4 to A5).
+
 ## PF505 as built (12-03)
 
 Builder PF505, branch `pf505`. A wrong answer: `fillet/l-prism-convex-edges` built valid but 0.0412 short of its closed form.
