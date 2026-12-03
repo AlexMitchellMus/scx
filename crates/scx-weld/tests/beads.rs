@@ -39,6 +39,7 @@ use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -46,7 +47,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_weld::{Bead, BeadError, BeadRefusal, BeadsError, Crown, Joint, JointFailure, Legs, beads};
+use scx_weld::{
+    Bead, BeadError, BeadJoint, BeadRefusal, BeadsError, Crown, Joint, JointFailure, Legs, beads,
+};
 
 const LEG: f64 = 6.0;
 const LENGTH: f64 = 100.0;
@@ -154,7 +157,11 @@ fn run(body: &Brep, joints: &[Joint], crown: Crown) -> Result<Vec<Bead>, BeadsEr
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-    beads(body, joints, crown, &cx)
+    let joints: Vec<BeadJoint> = joints
+        .iter()
+        .map(|&joint| BeadJoint::Edge { part: 0, joint })
+        .collect();
+    beads(&[body], &joints, crown, &cx)
 }
 
 fn class(b: &Brep) -> Class {
@@ -346,10 +353,10 @@ fn a_leg_past_its_face_names_the_room() {
     let Err(BeadsError::Joints(all)) = run(&t, &[j], Crown::Flat) else {
         panic!()
     };
-    let [JointFailure { edge, error }] = &all[..] else {
+    let [JointFailure { joint, error }] = &all[..] else {
         panic!()
     };
-    assert_eq!(*edge, e);
+    assert_eq!(*joint, 0);
     let BeadError::Refused(r @ BeadRefusal::LegPastFace { face, room, .. }) = error else {
         panic!("{error:?}")
     };
@@ -488,7 +495,14 @@ fn one_crown_too_large_names_the_smallest_fit() {
     let a = [joint(left, LEG, LEG), joint(right, 4.0, 8.0)];
     let b = [a[1], a[0]];
     let (ea, eb) = (run(&t, &a, big).unwrap_err(), run(&t, &b, big).unwrap_err());
-    assert_eq!(ea, eb);
+    let (BeadsError::Joints(fa), BeadsError::Joints(fb)) = (&ea, &eb) else {
+        panic!("{ea:?}")
+    };
+    let causes = |f: &[JointFailure]| f.iter().map(|f| f.error.clone()).collect::<Vec<_>>();
+    let mut back = causes(fb);
+    back.reverse();
+    assert_eq!(causes(fa), back);
+    assert_eq!(ea.largest_sagitta(mm(1e-5)), eb.largest_sagitta(mm(1e-5)));
     assert_eq!(
         ea.largest_sagitta(mm(1e-5)).unwrap().mm().to_bits(),
         narrow.mm().to_bits()
@@ -505,19 +519,24 @@ fn beads_meeting_at_a_vertex_are_refused() {
     let b = edge_at(&p, [40.0, 50.0, 10.0]);
     let far = edge_at(&p, [50.0, 60.0, 10.0]);
     let r = run(&p, &[joint(a, LEG, LEG), joint(b, LEG, LEG)], Crown::Flat);
-    let Err(BeadsError::MeetAtVertex { vertex, edges }) = r else {
+    let Err(BeadsError::Corner { at, joints }) = r else {
         panic!("{r:?}")
     };
-    let mut want = [a, b];
-    want.sort();
-    assert_eq!(edges, want);
+    assert!((at - Point3::new(40.0, 40.0, 10.0)).length() < 1e-9);
+    assert_eq!(joints, [0, 1]);
     // the same pair in the other order, and with another joint, names the same corner
     let r2 = run(
         &p,
         &[joint(b, LEG, LEG), joint(far, LEG, LEG), joint(a, LEG, LEG)],
         Crown::Flat,
     );
-    assert_eq!(r2.err(), Some(BeadsError::MeetAtVertex { vertex, edges }));
+    assert_eq!(
+        r2.err(),
+        Some(BeadsError::Corner {
+            at,
+            joints: vec![0, 2]
+        })
+    );
     // each is a bead alone, and the two opposite feet share no vertex
     run(&p, &[joint(a, LEG, LEG)], Crown::Flat).unwrap();
     assert_eq!(
@@ -537,7 +556,7 @@ fn bad_arguments_are_refused() {
     assert_eq!(run(&t, &[], Crown::Flat).err(), Some(BeadsError::NoJoints));
     assert_eq!(
         run(&t, &[ok, ok], Crown::Flat).err(),
-        Some(BeadsError::TwiceListed { edge: e })
+        Some(BeadsError::TwiceListed { part: 0, edge: e })
     );
     let bad = |js: &[Joint], crown| {
         let Err(BeadsError::Joints(all)) = run(&t, js, crown) else {
@@ -584,14 +603,20 @@ fn the_refusals_of_the_input_come_through_typed() {
         };
         all
     };
-    // several at once: the set, sorted by edge, whatever the order picked
+    // several at once: the set, sorted by joint, the same causes whatever the order picked
     let picks = vec![off, joint(top, LEG, LEG), joint(e, 1e-9, LEG)];
     let a = all(picks.clone());
-    let b = all(picks.into_iter().rev().collect());
-    assert_eq!(a, b);
+    let b = all(picks.iter().rev().copied().collect());
     assert_eq!(a.len(), 3);
-    assert!(a.windows(2).all(|w| w[0].edge < w[1].edge));
-    let named = |edge| a.iter().find(|f| f.edge == edge).unwrap().error.name();
+    assert!(a.windows(2).all(|w| w[0].joint < w[1].joint));
+    for (fa, fb) in a.iter().zip(b.iter().rev()) {
+        assert_eq!(fa.joint, 2 - fb.joint);
+        assert_eq!(fa.error, fb.error);
+    }
+    let named = |edge| {
+        let i = picks.iter().position(|j| j.edge == edge).unwrap();
+        a.iter().find(|f| f.joint == i).unwrap().error.name()
+    };
     assert_eq!(named(top), "not_inside_corner");
     assert_eq!(named(right), "along_not_on_edge");
     assert_eq!(named(e), "below_resolution");
@@ -608,7 +633,244 @@ fn a_stopped_call_returns_no_beads() {
     stop.set();
     let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     assert_eq!(
-        beads(&t, &[joint(e, LEG, LEG)], Crown::Flat, &cx).err(),
+        beads(
+            &[&t],
+            &[BeadJoint::Edge {
+                part: 0,
+                joint: joint(e, LEG, LEG)
+            }],
+            Crown::Flat,
+            &cx
+        )
+        .err(),
         Some(BeadsError::Stopped)
     );
+}
+
+/// The planar face of `body` through `q` with its plane's normal along `n` (either way).
+fn face_at(body: &Brep, q: [f64; 3], n: Vec3) -> FaceId {
+    let q = Point3::new(q[0], q[1], q[2]);
+    body.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let z = p.frame().z().as_vec();
+                (q - p.frame().origin()).dot(z).abs() < 1e-9 && z.cross(n).length() < 1e-12
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .unwrap()
+}
+
+/// A plate and a block standing on it as two parts: the plate's top (z = 10) and the
+/// block's faces at x = 40 and y = 40.
+struct Parts {
+    plate: Brep,
+    block: Brep,
+    top: FaceId,
+    west: FaceId,
+    south: FaceId,
+}
+
+fn parts() -> Parts {
+    let plate = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    let block = slab([40.0, 40.0, 10.0], [20.0, 20.0, 20.0]);
+    let top = face_at(&plate, [0.0, 0.0, 10.0], Vec3::Z);
+    let west = face_at(&block, [40.0, 0.0, 0.0], Vec3::X);
+    let south = face_at(&block, [0.0, 40.0, 0.0], Vec3::Y);
+    Parts {
+        plate,
+        block,
+        top,
+        west,
+        south,
+    }
+}
+
+/// The joint between `faces` of parts 1 (the block) and 0 (the plate) along the straight
+/// line from `a` to `b`.
+fn between(faces: [FaceId; 2], a: [f64; 3], b: [f64; 3], leg: f64) -> BeadJoint {
+    let (a, b) = (Point3::new(a[0], a[1], a[2]), Point3::new(b[0], b[1], b[2]));
+    BeadJoint::Faces {
+        parts: [1, 0],
+        faces,
+        legs: legs(leg, leg),
+        curve: Curve::Line(scx_curve::Line::through(a, b).unwrap()),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    }
+}
+
+fn run_parts(p: &Parts, joints: &[BeadJoint]) -> Result<Vec<Bead>, BeadsError> {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    beads(&[&p.plate, &p.block], joints, Crown::Flat, &cx)
+}
+
+/// Every edge of `b` with a recorded accuracy owes the faces joint's proofs.
+fn owes_faces_joint(b: &Bead) {
+    let mut sampled = 0;
+    for e in b.done.body.edges() {
+        if let Some(r) = e.accuracy() {
+            assert_eq!(
+                r.basis,
+                scx_num::cert::Basis::Sampled {
+                    owed: scx_num::cert::Owed::FacesJoint
+                }
+            );
+            sampled += 1;
+        }
+    }
+    assert!(sampled > 0);
+}
+
+#[test]
+fn a_bead_between_two_parts_is_its_triangle_as_on_their_union() {
+    let p = parts();
+    let j = between([p.west, p.top], [40.0, 40.0, 10.0], [40.0, 60.0, 10.0], LEG);
+    let got = run_parts(&p, &[j]).unwrap();
+    let [v] = solid(&got)[..] else { panic!() };
+    // the right triangle of legs 6 along the 20 of the block's side
+    close_to(v, 0.5 * LEG * LEG * 20.0, 1e-6);
+    owes_faces_joint(&got[0]);
+    let (lo, hi) = bounds(&got[0]);
+    close_to(lo[0], 40.0 - LEG, 1e-6);
+    close_to(hi[2], 10.0 + LEG, 1e-6);
+    // the same joint as an edge of the parts' union
+    let u = union(&p.plate, &p.block);
+    let e = edge_at(&u, [40.0, 50.0, 10.0]);
+    let on_union = run(&u, &[joint(e, LEG, LEG)], Crown::Flat).unwrap();
+    close_to(v, solid(&on_union)[0], 1e-6);
+}
+
+fn close_to(got: f64, want: f64, rel: f64) {
+    assert!(
+        (got - want).abs() <= rel * want.abs().max(1.0),
+        "got {got}, want {want}"
+    );
+}
+
+#[test]
+fn faces_joints_that_run_on_both_build() {
+    let p = parts();
+    let a = between([p.west, p.top], [40.0, 40.0, 10.0], [40.0, 50.0, 10.0], LEG);
+    let b = between([p.west, p.top], [40.0, 50.0, 10.0], [40.0, 60.0, 10.0], LEG);
+    let got = run_parts(&p, &[a.clone(), b.clone()]).unwrap();
+    for v in solid(&got) {
+        close_to(v, 0.5 * LEG * LEG * 10.0, 1e-6);
+    }
+    // the second listed the other way along: still running on
+    let back = between([p.west, p.top], [40.0, 60.0, 10.0], [40.0, 50.0, 10.0], LEG);
+    assert_eq!(run_parts(&p, &[a, back]).unwrap().len(), 2);
+    assert_eq!(run_parts(&p, &[b]).unwrap().len(), 1);
+}
+
+#[test]
+fn faces_joints_meeting_at_a_corner_are_refused() {
+    let p = parts();
+    let west = between([p.west, p.top], [40.0, 40.0, 10.0], [40.0, 60.0, 10.0], LEG);
+    let south = between(
+        [p.south, p.top],
+        [40.0, 40.0, 10.0],
+        [60.0, 40.0, 10.0],
+        LEG,
+    );
+    let r = run_parts(&p, &[west.clone(), south.clone()]);
+    let Err(BeadsError::Corner { at, joints }) = r else {
+        panic!("{r:?}")
+    };
+    assert!((at - Point3::new(40.0, 40.0, 10.0)).length() < 1e-9);
+    assert_eq!(joints, [0, 1]);
+    // each alone builds
+    run_parts(&p, &[west]).unwrap();
+    run_parts(&p, &[south]).unwrap();
+}
+
+#[test]
+fn faces_joints_refuse_typed() {
+    let p = parts();
+    let ok = between([p.west, p.top], [40.0, 40.0, 10.0], [40.0, 60.0, 10.0], LEG);
+    let name = |j: BeadJoint| {
+        let r = run_parts(&p, &[j]);
+        let Err(BeadsError::Joints(all)) = r else {
+            panic!("{r:?}")
+        };
+        all[0].error.name()
+    };
+    let with = |f: &dyn Fn(&mut BeadJoint)| {
+        let mut j = ok.clone();
+        f(&mut j);
+        j
+    };
+    // a part not given is refused before anything is read
+    let r = run_parts(
+        &p,
+        &[with(&|j| {
+            if let BeadJoint::Faces { parts, .. } = j {
+                parts[1] = 5;
+            }
+        })],
+    );
+    assert_eq!(r.err(), Some(BeadsError::NoPart { joint: 0, part: 5 }));
+    assert_eq!(
+        name(with(&|j| {
+            if let BeadJoint::Faces { parts, faces, .. } = j {
+                *parts = [0, 0];
+                *faces = [p.top, p.top];
+            }
+        })),
+        "same_face"
+    );
+    assert_eq!(
+        name(with(&|j| {
+            if let BeadJoint::Faces { faces, .. } = j {
+                faces[0] = FaceId::from_raw(u32::MAX);
+            }
+        })),
+        "no_face"
+    );
+    assert_eq!(
+        name(with(&|j| {
+            if let BeadJoint::Faces { legs, .. } = j {
+                *legs = Legs::DistanceAngle {
+                    distance: mm(LEG),
+                    angle: 0.5,
+                };
+            }
+        })),
+        "faces_legs"
+    );
+    assert_eq!(
+        name(with(&|j| {
+            if let BeadJoint::Faces { interval, .. } = j {
+                *interval = Extent1d::new(1.0, 1.0).unwrap();
+            }
+        })),
+        "joint_curve"
+    );
+    // a line 2 above the plate is off its top
+    assert_eq!(
+        name(between(
+            [p.west, p.top],
+            [40.0, 40.0, 12.0],
+            [40.0, 60.0, 12.0],
+            LEG
+        )),
+        "joint_off_face"
+    );
+    // the plate's top and its own side at x = 0 meet at an outside edge
+    let side = face_at(&p.plate, [0.0, 0.0, 0.0], Vec3::X);
+    let outside = BeadJoint::Faces {
+        parts: [0, 0],
+        faces: [side, p.top],
+        legs: legs(LEG, LEG),
+        curve: Curve::Line(
+            scx_curve::Line::through(Point3::new(0.0, 20.0, 10.0), Point3::new(0.0, 80.0, 10.0))
+                .unwrap(),
+        ),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    assert_eq!(name(outside), "faces_not_inside_corner");
 }
