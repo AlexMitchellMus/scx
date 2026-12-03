@@ -17252,6 +17252,13 @@ PM1-4-f (DXF, sheet metal, welds):
 **Corpus.** The copy takes the #23442 inputs (`22151`, the `report-peg`, `report-peg-step`, `report-drafted-peg` and three `report-fillet-concave-arc` cases), #18648's `1390` input, `fillets/19684` (#23429), `fillets/23648` (#23799) and four `sweeps/23057` cases (#23481).
 
 **Open.** PM1-4-b, PM1-4-c, PM1-4-d, PM1-4-f, PM1-4-e (measure), the (b) port rows. The #23442 parity port carries the eight flipped cases.
+
+## PF22 work in progress (12-02)
+
+**What.** The parity port of #23442 (PM1-4-b), the cusp Roll-over. `scx-blend` `rollover/cusp.rs` ports the pin's ops `roll_over` for `RollOverKind::Cusp`: a corner routed `RailsCross` or `Built(Mixed)` where `corner::mixed_rounds` finds the pin's Mixed ring is a cusp (convex `B1`, concave `B2`). The first pass blends every asked edge but `B2`. `B2`'s pieces that are still concave (by the first pass's `Changes` lineage, for the pin's `Picked` tags) grow into the pin's `concave_chain`: concave edges on the first pass's faces, tangent by `chain::touch` (now the pin's G1 at the angle tolerance). The second pass blends that chain at `B2`'s one size and section. Where a pass refuses, the first call's refusal stands. `insert.rs` calls it before the routed path refuses, and `reported` is now `pub(crate)`. In `corner.rs`, `bend_of` is now `pub(crate)`.
+
+**State (12-02, superseded).** Built and closed out in research 88 "PF22 as built (12-02)": peg r2, peg-step r2 and peg r5 build to the pin's volume; `22151` r2 and drafted peg r2 are refused before either pass (cone gate); concave-arc r5, r7 and solver still refuse after both passes, at added cost (88 has the table and the open rows).
+
 ## PF8/PF10 as built (12-02)
 
 **What.** Two `scx-local` delete closures the pin has and scx refused, each held by an existing truth test now un-ignored.

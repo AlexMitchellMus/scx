@@ -7321,6 +7321,41 @@ Tests (`crates/scx-offset/tests/thicken_past_bend.rs`): the three bench cups hel
 
 **Open.** `t_fillets`'s KNOWN list (MR2a/MR1t "OnChart trim … mass StepControl", a slow ignored tier) was not rerun here. Some of its entries may now integrate.
 
+
+## PF22 as built (12-02)
+
+Builder PF22, branch `pf22`. The parity port of #23442 (PM1-4-b), the cusp Roll-over, in `scx-blend` `rollover/cusp.rs` (research 80 "PF22 work in progress" has the first state).
+
+**What.** A corner routed `RailsCross` or `Built(Mixed)` where `corner::mixed_rounds` finds the pin's Mixed ring with one unblended edge is a cusp (convex `B1`, concave `B2`). The first pass blends every asked edge but `B2`; `B2`'s still-concave pieces grow into the pin's `concave_chain` (concave edges on the first pass's faces, G1 within the angle tolerance, the pin's `test_g1_continuity` at `ang_tol_deg`); the second pass blends that chain at `B2`'s size and section. Where a pass refuses, the first call's refusal stands.
+
+**Trace changes** (`trace.rs`). A span whose certified bound exceeds the tolerance toward a vanishing end closes early along the tangent (the BL52d close, now reached from `march`); the first station of a link is reseeded at the link's own wedge where the chain's wedge (BL54a) differs. These fixed peg r5 (`Loop` on face 5) and peg / peg-step r2 (station `Undecided` on `B1`'s end arc).
+
+**Gates before pass 1** (typed, by forms alone): the corner's refusal with exactly one other edge, and `B2`'s two faces planes or cylinders. Where `B2`'s other face is a cone (drafted peg, `22151`) the first pass's round there is a net, which the second pass's trace does not read as a support (`TraceError::Procedural`, research 75 §13.27), so both are refused before either pass at main's cost. A gate that turned the concave-arc bodies away by placement (convex edge and cylinder axis along coordinate axes, `cusp::closed_end_arc`) was built and removed on the coordinator's ruling of 12-03: a test on where the body sits is not invariant under a rigid motion. A refused case's cost is judged against the pin's own cost on it.
+
+**Moved** (`fillets_count.txt`, all `built sampled pin=built owed=RibTangentEnd`): peg r2 and peg-step r2 (volume 9399.383266, pin 9399.383181), peg r5 (9305.429630, pin 9305.429136); relative differences under 1e-7. Only `RibTangentEnd` is Sampled, so Owed 46 is not taken. Still refused: concave-arc r5, r7 and solver; `22151` r2; drafted peg r2.
+
+**Cost** (`instructions:u`, release, one pinned core. Main: `case-cost.sh` at `5d64fcb4`. Pin op: `pin-cost.sh`, pin `5e7018e9bd`, the recorder run less the run with the answer recorded. Branch: `pin-cost.sh`'s scx op at `5ab0549b7`, an upper bound that includes the contract check and volume):
+
+| Case | Main | Pin op (pin builds) | Branch | |
+|---|---|---|---|---|
+| peg r2 | 1.647G refused | 12.383G | 37.902G built | 3.06x pin (PF22-e) |
+| peg r5 | 0.150G refused | 14.760G | 39.561G built | 2.68x pin (PF22-e) |
+| peg-step r2 | 1.646G refused | 12.526G | 37.800G built | 3.02x pin (PF22-e) |
+| concave-arc r5 | 0.157G | 15.840G | 5.329G refused | below the pin |
+| concave-arc r7 | 0.158G | 17.122G | 2.857G refused | below the pin |
+| concave-arc solver | 1.667G | 13.513G | 5.467G refused | below the pin |
+| drafted peg r2 | 24.700G | 5.680G | 24.692G refused | cone gate, main's cost |
+| `22151` r2 | 117.402G | 10.106G | 117.378G refused | cone gate, main's cost |
+
+The pin builds every case here. The concave-arc refusals cost less than the pin's build, so the extra over main is accepted. Drafted peg and `22151` refuse at main's cost (the cone gate is on face forms, before either pass); that cost, 4.3x and 11.6x the pin's build, was there on main already (PF22-d).
+
+**Tests** (`tests/rails_cross.rs`). `the_peg_s_front_edge_and_concave_arc_rounded_together_are_refused_as_crossing_rails` (which proved the scx-built peg refused as crossing rails at r2 and r5) is removed on purpose: both sizes now build. `rolls_over_at_the_cusp(r, pin)` checks the volume within 1e-3 and that every Sampled warning is `RibTangentEnd`, at r2 (9399.383181) and r5 (9305.429136).
+
+**Ledger.** `solidcore::blend::blend_corner::rollover::concave_chain` ported (`scx_blend::rollover::cusp::concave_chain`, JUDGED, PF22).
+
+**Open.** (1) Concave-arc r5, r7, solver (PF22-c): the second pass on a traced end arc (rail `NoBox` r5, `End(RunsOut)` r7 and solver); they refuse after both passes, below the pin's build cost. (2) The trace on a procedural support for `22151` r2 and drafted peg r2 (research 75 §13.27, PF22-d). (3) The pin's cover test #23441 is not ported. (4) The built cases' op cost, 2.7x to 3.1x the pin's (PF22-e).
+
+
 ## PF37 as built (12-02)
 
 Builder PF37, branch `pf37` (on main 06aae1d8, pin 5e7018e9bd). Scope: the pin's #24197, case `7770` call 8. A disc r 50 x 10 has a through hole r 5 about (35, 0), whose top rim is chamfered 6 (out to r 11, reaching x = 46). The disc's top rim is then chamfered 6 (in to r 44), so the two chamfer cones cross. The pin builds it; scx refused it `blend_crease` (`Crease { chain: 0, cause: Boolean(Defect(Build)) }`).
