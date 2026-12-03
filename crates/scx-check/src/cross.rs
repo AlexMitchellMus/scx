@@ -652,6 +652,14 @@ fn inner(face: Face<'_>, uv: Extent2d, narrow: f64, wide: f64) -> Option<Extent2
         }
         *o = (a, b);
     }
+    // The box encloses the loops outward, so a face of a whole turn has one longer than the
+    // period by its rounding, past what the surface's NURBS form takes: one period of it has
+    // every point of the surface.
+    for (o, dom) in out.iter_mut().zip([domain.u, domain.v]) {
+        if let Some(p) = dom.period() {
+            o.1 = o.1.min(o.0 + p);
+        }
+    }
     let [(u0, u1), (v0, v1)] = out;
     Extent2d::from_bounds(u0, v0, u1, v1).or(Some(uv))
 }
@@ -744,7 +752,49 @@ fn unshared(
             left = cut(&left, lo, hi);
         }
     }
-    Ok(left)
+    // An edge that runs on past the curve, as one over a seam the traced curve was cut at:
+    // the span follows it by the same samples, taken on the span.
+    let mut out = Vec::with_capacity(left.len());
+    for (a, b) in left {
+        let mut on = false;
+        for bd in shared {
+            on = runs_along(c, (a, b), bd, tol, budget, stop)?;
+            if on {
+                break;
+            }
+        }
+        if !on {
+            out.push((a, b));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether every sample of `c` over `[a, b]` lies within `tol` of `bd`'s edge; the middle
+/// first, as the ends may be the edge's own.
+fn runs_along(
+    c: &Curve,
+    (a, b): (f64, f64),
+    bd: &Bound<'_>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let mid = FOLLOW_SAMPLES / 2;
+    for i in core::iter::once(mid).chain((0..FOLLOW_SAMPLES).filter(|&i| i != mid)) {
+        let t = a + (b - a) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
+        match bd
+            .curve
+            .invert_within(c.point(t), Some(&bd.over), budget, stop)
+        {
+            Ok(inv) if inv.foot().distance <= tol => {}
+            Ok(_) => return Ok(false),
+            Err(CurveError::Exhausted(_)) => return Err(Halt::Exhausted),
+            Err(CurveError::Stopped) => return Err(Halt::Cancelled),
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// `parts` less `[lo, hi]`.
@@ -1363,4 +1413,40 @@ fn box_far(p: Point3, bx: &[Ivl; 3]) -> f64 {
     let [fx, fy, fz] = [far(p.x, *x), far(p.y, *y), far(p.z, *z)];
     let d = (fx * fx + fy * fy + fz * fz).sqrt();
     d * (1.0 + 4.0 * f64::EPSILON)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_brep::Document;
+    use scx_testkit::bodies::{Kind, generate};
+
+    use super::*;
+
+    /// A full cylinder's box encloses its loops outward, past the period by the rounding: the
+    /// box the intersector is asked over is one its NURBS form takes (#24728's shells).
+    #[test]
+    fn a_whole_turn_is_asked_over_one_period() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let Some(face) = side else {
+            panic!("a cylinder has a side")
+        };
+        let (Some(p), Some(uv)) = (face.surface().domain().u.period(), face.uv_box()) else {
+            panic!("a side of a whole turn")
+        };
+        let long = Extent2d::from_bounds(-1e-14 * p, uv.y_min(), p * (1.0 + 1e-14), uv.y_max());
+        let Some(long) = long else {
+            panic!("an extent")
+        };
+        assert!(face.surface().to_nurbs(&long).is_err());
+        let cut = inner(face, long, 1e-9, 1e-9);
+        assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
+        assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
+    }
 }
