@@ -1116,6 +1116,100 @@ fn rollover(cs: &mut Vec<Case>) {
             },
         );
     }
+    onto_sharp_rims(cs, step);
+}
+
+/// The concave rounds wider than their narrow face that roll on its sharp far rim (pin
+/// edge-support series, row LP1-NG2): the ball touches the wall and passes through the rim,
+/// the fill turned (Pappus) or extruded over the section the test writes in closed form.
+fn onto_sharp_rims(cs: &mut Vec<Case>, step: impl Fn(f64) -> Brep + Send + Sync + 'static) {
+    let f = "tangent_rollover.rs";
+    case(
+        cs,
+        format!("{f}::a_round_wider_than_a_step_rolls_on_the_step_s_sharp_rim"),
+        || {
+            go(|| {
+                let b = union(
+                    &cyl([0.0, 0.0, 0.0], 7.0, 10.0),
+                    &cyl([0.0, 0.0, 10.0], 5.5, 20.0),
+                );
+                let e = edge_at(&b, [5.5, 0.0, 10.0])?;
+                // the section: the wall r = 5.5 for z 10..zc, the ball's arc (centre
+                // (15.5, zc), radius 10, zc = 10 + s, s = sqrt(27.75)) down to the rim
+                // (7, 10), the step's top back to the wall; its first moment about the axis
+                // is 84.5 s - 387.5 pi + 775 asin(0.85)
+                let s = 27.75_f64.sqrt();
+                let fill = 2.0 * PI * (84.5 * s - 387.5 * PI + 775.0 * 0.85_f64.asin());
+                let want = PI * 49.0 * 10.0 + PI * 30.25 * 20.0 + fill;
+                Ok(blend(
+                    &b,
+                    &[round(&[e], 10.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9 / want),
+                ))
+            })
+        },
+    );
+    case(
+        cs,
+        format!("{f}::a_round_wider_than_a_counterbore_floor_rolls_on_the_hole_s_sharp_rim"),
+        || {
+            go(|| {
+                let (wall, rim, r) = (7.0_f64, 5.5_f64, 3.0_f64);
+                let b = minus(
+                    &minus(
+                        &cyl([0.0, 0.0, 0.0], 12.0, 20.0),
+                        &cyl([0.0, 0.0, 10.0], wall, 20.0),
+                    ),
+                    &cyl([0.0, 0.0, -5.0], rim, 30.0),
+                );
+                let before = PI * 144.0 * 20.0 - PI * wall * wall * 10.0 - PI * rim * rim * 10.0;
+                let on_wall = wall * std::f64::consts::FRAC_1_SQRT_2;
+                let e = edge_at(&b, [on_wall, on_wall, 10.0])?;
+                // the section: the floor from the rim to the wall, the wall up to the ball's
+                // contact (height s), the ball's arc (centre (wall - r, 10 + s)) down to the
+                // rim; its first moment about the axis is the boundary integral of rho^2/2 dz
+                let reach = wall - rim - r;
+                let s = (r * r - reach * reach).sqrt();
+                let c = wall - r;
+                let theta = (s / -reach).atan();
+                let arc = 0.5
+                    * r
+                    * (c * c * theta.sin()
+                        + 2.0 * c * r * (theta / 2.0 + (2.0 * theta).sin() / 4.0)
+                        + r * r * (theta.sin() - theta.sin().powi(3) / 3.0));
+                let want = before + 2.0 * PI * (0.5 * wall * wall * s - arc);
+                Ok(blend(
+                    &b,
+                    &[round(&[e], r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9 / want),
+                ))
+            })
+        },
+    );
+    case(
+        cs,
+        format!("{f}::a_round_wider_than_a_strip_rolls_on_the_strip_s_sharp_rim"),
+        move || {
+            go(|| {
+                let (w, r, length) = (1.5, 3.0, 10.0);
+                let b = step(w);
+                let e = edge_at(&b, [0.0, 0.0, length / 2.0])?;
+                // the section: x in 0..w under the ball's lower arc, centre (r, c),
+                // c^2 = r^2 - (r - w)^2
+                let c = (r * r - (r - w) * (r - w)).sqrt();
+                let area = w * c - (4.5 * PI / 3.0 - 0.75 * c);
+                let want = 1575.0 + length * area;
+                Ok(blend(
+                    &b,
+                    &[round(&[e], r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9 / want),
+                ))
+            })
+        },
+    );
 }
 
 /// The plate of `blends_turn_round_a_shallow_sharp_corner`: 2 thick, its top outline 50 along

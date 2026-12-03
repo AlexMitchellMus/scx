@@ -177,9 +177,13 @@ fn a_round_wider_than_the_front_face_rolls_onto_the_bottom() {
 }
 
 #[test]
-fn a_concave_round_taller_than_its_wall_runs_the_top_on() {
+fn a_concave_round_taller_than_its_wall_rolls_on_the_wall_s_sharp_rim() {
     // a step along z: the floor y = 0 for x in [0, 10], the wall x = 0 up to y = 2, the top
-    // y = 2 back to x = -5; the inside edge at (0, 0) rounded at 4, its ball about (4, 4)
+    // y = 2 back to x = -5; the inside edge at (0, 0) rounded at 4. The ball is off the wall
+    // and rolls on its sharp rim (0, 2) (row LP1-NG2, the pin's edge support): its centre
+    // stays 4 above the floor and is 4 from the rim, at (sqrt(12), 4). The section gains the
+    // triangle (0, 0), (sqrt(12), 0), (0, 2) less the ball's segment over the chord from its
+    // foot to the rim (length 4, a sixth of a turn)
     let body = prism(
         &[
             [-5.0, -5.0],
@@ -196,13 +200,14 @@ fn a_concave_round_taller_than_its_wall_runs_the_top_on() {
     let out = &got.done.body;
     sound(out);
     let s3 = 3.0_f64.sqrt();
-    let gained = 8.0 - 8.0 * PI / 3.0 + 2.0 * s3;
+    let gained = 2.0 * s3 - 8.0 * (PI / 3.0 - s3 / 2.0);
     close(vol(out), 85.0 * 4.0 + 4.0 * gained);
     // six sides and two caps; the wall is rolled away and the round takes its place
     assert_eq!(out.faces().len(), 8);
-    // the top runs on to the crossing at x = 4 - sqrt(12)
+    // the round runs from its foot on the floor to the rim, which stays
     let at = |q: Point3| out.vertices().any(|v| (v.point() - q).length() < 1e-9);
-    assert!(at(p(4.0 - 2.0 * s3, 2.0, 0.0)) && at(p(4.0 - 2.0 * s3, 2.0, 4.0)));
+    assert!(at(p(2.0 * s3, 0.0, 0.0)) && at(p(2.0 * s3, 0.0, 4.0)));
+    assert!(at(p(0.0, 2.0, 0.0)) && at(p(0.0, 2.0, 4.0)));
 }
 
 #[test]
@@ -758,4 +763,58 @@ fn a_disc_rim_chamfer_past_its_wall_is_a_cone_onto_the_bottom() {
     close(vol(out), 338.0 * PI - 286.0 * PI / 3.0);
     assert_eq!(out.faces().len(), 3);
     assert!(out.edge(rim_at(out, 0.0, 0.0, 0.0, 12.0)).is_some());
+}
+
+/// Row `LP1-NG2` (the pin's `a_round_wider_than_a_step_rolls_on_the_step_s_sharp_rim`): a
+/// boss R5.5 on a disc R7 x 10, the inside rim at `z = 10` rounded r10. The ball is off the
+/// 1.5 wide step and rolls on the disc's sharp rim `(rho, z) = (7, 10)`: its centre stays 10
+/// out from the boss, at `(15.5, 10 + sqrt(27.75))`. The section gained is the triangle
+/// `(5.5, 10), (5.5, 10 + s), (7, 10)` less the ball's segment over the chord from its foot
+/// to the rim, turned about the axis (Pappus: area times the turn of its centroid).
+#[test]
+fn a_round_wider_than_a_step_rolls_on_the_step_s_sharp_rim() {
+    let doc = Document::default();
+    let disc = made::cylinder(&Frame::WORLD, mm(7.0), mm(10.0), &doc)
+        .unwrap()
+        .body;
+    let up = Frame::new(
+        p(0.0, 0.0, 10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let boss = made::cylinder(&up, mm(5.5), mm(20.0), &doc).unwrap().body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&disc, &boss, scx_boolean::BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let e = rim_at(&body, 0.0, 0.0, 10.0, 5.5);
+    let got = run(&body, e, 10.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let s = 27.75_f64.sqrt();
+    // the triangle's moment about the axis: area 1.5 s / 2 at rho = (5.5 + 5.5 + 7) / 3
+    let tri = 0.75 * s * 6.0;
+    // the segment: the chord from (5.5, 10 + s) to (7, 10) about c = (15.5, 10 + s), half
+    // angle a with sin a = chord / 20; its moment the sector's less the triangle's
+    let chord = (2.25 + 27.75_f64).sqrt();
+    let a = fmath::asin(chord / 20.0);
+    let mid = |x0: f64, x1: f64| 0.5 * (x0 + x1);
+    // the sector's centroid lies 2 r sin a / (3 a) from c along the chord's bisector, pointing
+    // from c to the chord's midpoint
+    let (mx, my) = (mid(5.5, 7.0), mid(10.0 + s, 10.0));
+    let (dx, dy) = (mx - 15.5, my - (10.0 + s));
+    let dl = (dx * dx + dy * dy).sqrt();
+    let sector = 100.0 * a * (15.5 + dx / dl * 20.0 * fmath::sin(a) / (3.0 * a));
+    let triangle_c = 0.5 * chord * dl * ((15.5 + 5.5 + 7.0) / 3.0);
+    let segment = sector - triangle_c;
+    let want = PI * 49.0 * 10.0 + PI * 30.25 * 20.0 + 2.0 * PI * (tri - segment);
+    close(vol(out), want);
+    let m = &got.made[0];
+    let Some(scx_surface::blend::ExactRound::Torus(t)) = m.blend().exact() else {
+        panic!("{:?}", m.blend().exact());
+    };
+    close(t.major().mm(), 15.5);
+    close(t.minor().mm(), 10.0);
 }

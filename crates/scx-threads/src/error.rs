@@ -60,6 +60,22 @@ pub enum Quantity {
     R40Number,
     /// A fundamental deviation.
     Deviation,
+    /// A dimension of a BA thread.
+    BaDimension,
+    /// A dimension of a pipe thread.
+    PipeDimension,
+    /// A nominal pipe size.
+    PipeSize,
+    /// The outside diameter of a pipe.
+    OutsideDiameter,
+    /// The hand-tight engagement of a taper pipe thread.
+    HandTightEngagement,
+    /// A nominal size of hose.
+    HoseSize,
+    /// The largest major diameter of a hose coupling nipple.
+    NippleMajorDiameter,
+    /// A dimension of a hose coupling thread.
+    HoseDimension,
 }
 
 impl Quantity {
@@ -89,6 +105,14 @@ impl Quantity {
             Self::TableConstant => "constant of the standard's table",
             Self::R40Number => "R40 number",
             Self::Deviation => "deviation",
+            Self::BaDimension => "a BA thread dimension",
+            Self::PipeDimension => "a pipe thread dimension",
+            Self::PipeSize => "nominal pipe size",
+            Self::OutsideDiameter => "pipe outside diameter",
+            Self::HandTightEngagement => "hand-tight engagement",
+            Self::HoseSize => "hose size",
+            Self::NippleMajorDiameter => "nipple major diameter",
+            Self::HoseDimension => "a hose coupling thread dimension",
         }
     }
 }
@@ -165,6 +189,62 @@ pub enum Sought {
     MinorToleranceInPositionH,
     /// The minor diameter tolerance of a bolt that a free page gives for a range and position.
     MinorToleranceOnAFreePage,
+    /// A Whitworth or BA thread of a designation.
+    WhitworthDesignation,
+    /// The limits the handbook's tables print for a Whitworth size (they print none for this one).
+    WhitworthTableLimits,
+    /// The tolerance class of a BA thread (no free source gives them).
+    BaTolerances,
+    /// The truncated form of a BA thread.
+    BaTruncatedForm,
+    /// A BSW or BSF thread with that diameter and threads per inch.
+    WhitworthThread,
+    /// A BA thread with that diameter and pitch.
+    BaThread,
+    /// A BA number (0 to 25).
+    BaNumber,
+    /// A pipe thread of a designation.
+    PipeDesignation,
+    /// A class of a pipe thread.
+    PipeClass,
+    /// A pipe thread of a series with that size and threads per inch.
+    PipeThreadBySizeAndTpi,
+    /// A size of G and of the ISO pipe threads.
+    IsoPipeSize,
+    /// A size of ISO 7-1.
+    Iso7Size,
+    /// A taper ISO pipe thread (R or Rc).
+    TaperIsoPipeThread,
+    /// A class of G (internal, A or B).
+    GClass,
+    /// An NPT size.
+    NptSize,
+    /// A size of an American pipe thread series.
+    AmericanPipeSize,
+    /// A number of threads per inch of the taper pipe threads.
+    TaperPipeThreadsPerInch,
+    /// An NPT or NPTF thread.
+    NptOrNptfThread,
+    /// The NPSC, NPSF or NPSI rule for an NPT size and class.
+    StraightPipeRule,
+    /// A straight pipe thread and class.
+    StraightPipeThreadAndClass,
+    /// An NPSM size.
+    NpsmSize,
+    /// A straight pipe thread.
+    StraightPipeThread,
+    /// A hose coupling thread of a designation.
+    HoseDesignation,
+    /// A hose coupling thread of that hose size and threads per inch.
+    HoseThreadBySizeAndTpi,
+    /// A hose coupling thread with that number of threads per inch (a whole or half number).
+    HoseThreadsPerInch,
+    /// The limits of a hose coupling thread beyond the handbook's tables (NPSH over 2 in).
+    HoseLimits,
+    /// The tolerances of a hose coupling thread beyond the handbook's tables (NPSH over 2 in).
+    HoseTolerances,
+    /// A pitch diameter tolerance of table X.6 for a number of threads per inch.
+    HoseTolerancePitch,
 }
 
 impl Sought {
@@ -213,6 +293,44 @@ impl Sought {
             Self::MinorToleranceInPositionH => "minor diameter tolerance of the bolt in position H",
             Self::MinorToleranceOnAFreePage => {
                 "minor diameter tolerance of the bolt on any free page for this range and position"
+            }
+            Self::WhitworthDesignation => "Whitworth or BA thread of that designation",
+            Self::WhitworthTableLimits => {
+                "limits in the handbook's tables for this size (limits_by_rule computes them beyond the tables)"
+            }
+            Self::BaTolerances => {
+                "tolerance class of a BA thread (no free source gives BA tolerances)"
+            }
+            Self::BaTruncatedForm => "truncated form of a BA thread",
+            Self::WhitworthThread => "BSW or BSF thread",
+            Self::BaThread => "BA thread",
+            Self::BaNumber => "BA number (0 to 25)",
+            Self::PipeDesignation => "pipe thread designation",
+            Self::PipeClass => "class of this pipe thread",
+            Self::PipeThreadBySizeAndTpi => "pipe thread of that size and threads per inch",
+            Self::IsoPipeSize => "ISO pipe thread size",
+            Self::Iso7Size => "ISO 7-1 pipe thread size",
+            Self::TaperIsoPipeThread => "taper ISO pipe thread (R or Rc)",
+            Self::GClass => "class of G (internal, A or B)",
+            Self::NptSize => "NPT size",
+            Self::AmericanPipeSize => "size of this American pipe thread series",
+            Self::TaperPipeThreadsPerInch => "taper pipe threads per inch",
+            Self::NptOrNptfThread => "NPT or NPTF thread",
+            Self::StraightPipeRule => "NPSC, NPSF or NPSI rule for an NPT size and class",
+            Self::StraightPipeThreadAndClass => "straight pipe thread and class",
+            Self::NpsmSize => "NPSM size",
+            Self::StraightPipeThread => "straight pipe thread",
+            Self::HoseDesignation => "hose coupling thread of that designation",
+            Self::HoseThreadBySizeAndTpi => {
+                "hose coupling thread of that hose size and threads per inch"
+            }
+            Self::HoseThreadsPerInch => "hose coupling thread with that number of threads per inch",
+            Self::HoseLimits => {
+                "limits for this hose thread (tables X.2 and X.3 stop at 2 in for NPSH)"
+            }
+            Self::HoseTolerances => "tolerances for this hose thread",
+            Self::HoseTolerancePitch => {
+                "pitch diameter tolerance for this number of threads per inch (table X.6 has 4, 6, 7 1/2, 8, 9, 11 1/2 and 14)"
             }
         }
     }
@@ -269,6 +387,22 @@ pub enum Broken {
     DiameterNotWholeMicrometres,
     /// The diameter is outside the range the standard gives the class for.
     DiameterOutsideClassRange,
+    /// The threads per inch are not a multiple of 1/8.
+    TpiNotAMultipleOfEighth,
+    /// The truncated screw's smallest major diameter would not be above zero.
+    ScrewMajorNotPositive,
+    /// A taper pipe thread has no limits of size: it is toleranced by gauging.
+    TaperHasNoLimits,
+    /// A parallel pipe thread has limits of size, not a taper tolerance.
+    ParallelHasNoTaper,
+    /// The pitch diameter at the small end of a taper pipe thread would not be above zero.
+    E0NotPositive,
+    /// The allowance is negative.
+    AllowanceNegative,
+    /// The tolerance on the nipple's major and the coupling's minor diameter would not be above zero.
+    MajorMinorToleranceNotPositive,
+    /// The deviation in lead would not be above zero.
+    LeadDeviationNotPositive,
 }
 
 impl Broken {
@@ -324,6 +458,22 @@ impl Broken {
             Self::DiameterOutsideClassRange => {
                 "the diameter is outside the range the standard gives the class for"
             }
+            Self::TpiNotAMultipleOfEighth => "the threads per inch are not a multiple of 1/8",
+            Self::ScrewMajorNotPositive => {
+                "the screw's smallest major diameter of the truncated form would not be positive"
+            }
+            Self::TaperHasNoLimits => {
+                "a taper pipe thread has no limits of size; it is toleranced by gauging (Thread::taper)"
+            }
+            Self::ParallelHasNoTaper => {
+                "a parallel pipe thread has limits of size, not a taper tolerance (Thread::limits)"
+            }
+            Self::E0NotPositive => "the pitch diameter at the small end is not positive",
+            Self::AllowanceNegative => "the allowance is negative",
+            Self::MajorMinorToleranceNotPositive => {
+                "the major and minor diameter tolerance would not be above zero"
+            }
+            Self::LeadDeviationNotPositive => "the lead deviation would not be above zero",
         }
     }
 }

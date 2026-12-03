@@ -32,6 +32,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::consts::EPS_REL;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
@@ -155,6 +156,38 @@ enum Asked {
     Lying(Vec3),
 }
 
+/// Whether two surfaces an edge lies on could be tangent along it by the test the feet
+/// would make, read exactly and before any foot (`PF506b`), so that flush and crossing
+/// pairs take none. One surface on both sides stands apart nowhere (a part less itself).
+/// A plane's normal is its frame's axis and turns by nothing; a cylinder's is square to its
+/// axis everywhere and turns by at most the zone over its radius: two planes whose normals
+/// disagree, or a plane whose normal leans off square to a cylinder's axis by more than
+/// that, cross at an angle wherever the feet would fall. `true` otherwise, for the feet to
+/// settle.
+fn may_be_tangent(a: &Surface, b: &Surface, zone: f64) -> bool {
+    if a == b {
+        return false;
+    }
+    let plane_cylinder = |p: &scx_surface::Plane, c: &scx_surface::Cylinder| {
+        p.frame().z().as_vec().dot(c.frame().z().as_vec()).abs()
+            <= zone / c.radius().mm() + NORMAL_ROUNDING
+    };
+    match (a, b) {
+        (Surface::Plane(pa), Surface::Plane(pb)) => {
+            pa.frame()
+                .z()
+                .as_vec()
+                .cross(pb.frame().z().as_vec())
+                .length()
+                <= NORMAL_ROUNDING
+        }
+        (Surface::Plane(p), Surface::Cylinder(c)) | (Surface::Cylinder(c), Surface::Plane(p)) => {
+            plane_cylinder(p, c)
+        }
+        _ => true,
+    }
+}
+
 /// Whether the selection would lose a solid sliver at `at` between `faces`. The cells
 /// are read first for each way the surfaces could lie (which crosses which, normals with or
 /// against each other): where none loses a solid (a union, or a subtraction that keeps the
@@ -206,36 +239,57 @@ fn lost_sliver(
     let (Some(face_a), Some(face_b)) = (ops.a.face(fa), ops.b.face(fb)) else {
         return Err(defect());
     };
-    // The surfaces' feet only: where they lie against their faces is not read.
-    let (uv_a, at_a, _) = surface_foot(face_a, Side::A, at, budget, stop)?;
-    let (uv_b, at_b, _) = surface_foot(face_b, Side::B, at, budget, stop)?;
-    let normal = |face: scx_brep::Face<'_>, uv| {
-        face.surface()
-            .normal(uv, [Approach::Above; 2])
-            .map(scx_num::math::UnitVec3::as_vec)
-    };
-    // No normal (a cone's apex): nothing to read, as stage 4 read nothing.
-    let (Some(na), Some(nb)) = (normal(face_a, uv_a), normal(face_b, uv_b)) else {
+    let zone = ops.a.resolution().zone().mm();
+    if matches!(asked, Asked::Lying(_)) && !may_be_tangent(face_a.surface(), face_b.surface(), zone)
+    {
         return Ok(false);
-    };
-    if let Asked::Lying(tangent) = asked {
-        // Tangent where the normals at the feet agree within what the feet's distance
-        // along the line, at most the zone, turns them by (each surface's largest
-        // curvature times the zone), plus rounding: else the faces cross at an angle there
-        // and stand as no sliver.
-        let zone = ops.a.resolution().zone().mm();
-        let bend = |face: scx_brep::Face<'_>, uv| {
-            face.surface()
-                .normal_curvature(uv, [Approach::Above; 2], tangent)
-                .map(|b| b.largest)
-        };
-        let (Some(ka), Some(kb)) = (bend(face_a, uv_a), bend(face_b, uv_b)) else {
-            return Ok(false);
-        };
-        if na.cross(nb).length() > (ka + kb) * zone + NORMAL_ROUNDING {
-            return Ok(false);
-        }
     }
+    // Two planes an edge lies on (parallel, as `may_be_tangent` left them): their feet are
+    // the point's projections and their normals their frames' axes, read exactly with no
+    // inversion; a plane turns by nothing, so no bend is read.
+    let planes = match (asked, face_a.surface(), face_b.surface()) {
+        (Asked::Lying(_), Surface::Plane(pa), Surface::Plane(pb)) => Some((pa, pb)),
+        _ => None,
+    };
+    let (na, nb, at_a, at_b) = if let Some((pa, pb)) = planes {
+        let foot = |p: &scx_surface::Plane| {
+            let n = p.frame().z().as_vec();
+            (n, at - n * (at - p.frame().origin()).dot(n))
+        };
+        let ((na, at_a), (nb, at_b)) = (foot(pa), foot(pb));
+        (na, nb, at_a, at_b)
+    } else {
+        // The surfaces' feet only: where they lie against their faces is not read.
+        let (uv_a, at_a, _) = surface_foot(face_a, Side::A, at, budget, stop)?;
+        let (uv_b, at_b, _) = surface_foot(face_b, Side::B, at, budget, stop)?;
+        let normal = |face: scx_brep::Face<'_>, uv| {
+            face.surface()
+                .normal(uv, [Approach::Above; 2])
+                .map(scx_num::math::UnitVec3::as_vec)
+        };
+        // No normal (a cone's apex): nothing to read, as stage 4 read nothing.
+        let (Some(na), Some(nb)) = (normal(face_a, uv_a), normal(face_b, uv_b)) else {
+            return Ok(false);
+        };
+        if let Asked::Lying(tangent) = asked {
+            // Tangent where the normals at the feet agree within what the feet's distance
+            // along the line, at most the zone, turns them by (each surface's largest
+            // curvature times the zone), plus rounding: else the faces cross at an angle there
+            // and stand as no sliver.
+            let bend = |face: scx_brep::Face<'_>, uv| {
+                face.surface()
+                    .normal_curvature(uv, [Approach::Above; 2], tangent)
+                    .map(|b| b.largest)
+            };
+            let (Some(ka), Some(kb)) = (bend(face_a, uv_a), bend(face_b, uv_b)) else {
+                return Ok(false);
+            };
+            if na.cross(nb).length() > (ka + kb) * zone + NORMAL_ROUNDING {
+                return Ok(false);
+            }
+        }
+        (na, nb, at_a, at_b)
+    };
     let s = (at_b - at_a).dot(na);
     // Below this `s` is the feet's rounding: relative to the faces' own size, plus a few
     // units in the last place of the coordinates the feet are written in. Not relative to
