@@ -171,7 +171,7 @@ fn a_round_notch_beside_a_rounded_cone_rims_seam_is_cut() {
                 ),
                 Length::from_mm(NOTCH),
                 Length::from_mm(top),
-                &mut cx,
+                &doc,
             )
             .unwrap()
             .body;
