@@ -8784,6 +8784,19 @@ Before the hull path in `linear_image`, bez_edge was 18.0x and arc_edge 10.0x (e
 
 **Checks.** fmt; clippy `-p scx-planar --all-targets -D warnings`; nextest scx-planar 335 pass; difftest `sketch_replay` 2 pass; xtask lint; pin-ledger `--check` (23 rows: ported, or replaced by `linear_image`, `Curve2::extent_over`, `NurbsCurve::reversed`).
 
+## PF517 as built (12-03)
+
+NodeCraft N4a (research 90). `Featured<C>` was written four times (scx-prismatic, scx-gears,
+scx-plastic, scx-surfacing). It now lives once in scx-check beside `Proved`, with `Featured::new`
+as its constructor: a `Proved` only comes from `contract`/`contract_since`, so a `Featured`
+always holds a proved body. Each family's `exit.rs` keeps its own `exit`/`exit_since` (they differ
+in error type and stage) and builds the shared type; gears, plastic and surfacing re-export it.
+
+The prismatic copy differed in one thing: `Featured<C = crate::Cause>`, a default cause. scx-check
+cannot name prismatic's `Cause`, so prismatic keeps the default as a type alias,
+`pub type Featured<C = Cause> = scx_check::Featured<C>`; nothing is lost, and every path
+(`scx_prismatic::Featured`) still works. Fields and `#[non_exhaustive]` are as before, so the type
+is ready for the `Outcome` trait (PF518, N4b). No behaviour change; no op cost.
 ## PF44 as built (12-03)
 
 Builder PF44, branch `pf44`. The shell rows of research 80 PM1-5-c and PM1-5-e1: the pin's #23785, #23953, #23976 and #23690. Tests in `scx-offset/tests/pin_fix_pf44.rs` (8: 4 pass, 4 ignored Open), each against its closed form.
