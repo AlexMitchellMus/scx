@@ -34,8 +34,9 @@
 //! quadratic piece's `r^2` (a quartic) by three-point Gauss, exact for it. A rolling-ball
 //! law with a corner is refused by name; one whose pieces run on one line is its cone.
 //!
-//! A law that falls to zero on the run the trace marches, and a law whose vertex is off the
-//! edge, are refused by name.
+//! A law that is zero at an end of its edge is a round that closes to the vertex there (row
+//! `PF535`), held to the same closed forms. A law with a zero inside, one zero beside a
+//! round of some width, and a law whose vertex is off the edge, are refused by name.
 
 #![allow(
     clippy::unwrap_used,
@@ -47,8 +48,10 @@
 use core::f64::consts::{FRAC_PI_4, SQRT_2};
 
 use scx_blend::{
-    BlendAsk, Blended, EdgeLaw, InsertError, PlanError, Size, SizeError, TraceError, blend,
+    BlendAsk, Blended, EdgeLaw, InsertError, PlanError, SetbackWhy, Size, SizeError, TraceError,
+    blend,
 };
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{Class, Contacts, Scope};
@@ -58,12 +61,14 @@ use scx_mass::{
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Fullness, LawRound, Measure, Rho, Section, SmoothOrder};
 use scx_surface::{NetProof, Surface};
+use scx_tess::{TessSpec, tessellate};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
+use scx_testkit::mesh as oracle;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -466,28 +471,13 @@ fn a_law_off_the_edge_is_refused_by_name() {
     assert_eq!(size_cause(err).name(), "size_law_not_on_edge");
 }
 
-/// The pin's `law_pinches`: a law may be zero at an end, so it builds as a law and the trace
-/// refuses it by name (its range over the edge is not above zero); a zero strictly inside the
-/// edge is a pinch, refused when the law is made.
+/// The pin's `law_pinches`: a zero strictly inside the edge is a pinch, refused when the law
+/// is made (a zero at an end is a law, and is built).
 #[test]
-fn a_zero_end_is_refused_by_the_trace_and_a_zero_inside_by_the_law() {
+fn a_zero_inside_a_law_is_refused_by_name() {
     let (_, v0) = top_front(&block());
     let v = |a: &[f64]| a.iter().map(|&x| mm(x)).collect::<Vec<_>>();
     let knots = [0.0, 0.0, 0.5, 1.0, 1.0];
-    let line = EdgeLaw::bspline(
-        Measure::Radius,
-        LawRound::CrossSection,
-        1,
-        &knots,
-        &v(&[0.0, 1.0, 2.0]),
-        v0,
-    )
-    .unwrap();
-    let err = run(&block(), &[ask(&Size::law(line), Section::Circle)]).unwrap_err();
-    assert_eq!(size_cause(err).name(), "size_law_not_positive");
-    let zero = law(Measure::Radius, &[0.0, 2.0], v0);
-    let err = run(&block(), &[ask(&zero, Section::Circle)]).unwrap_err();
-    assert_eq!(size_cause(err).name(), "size_law_not_positive");
     let pinched = EdgeLaw::bspline(
         Measure::Radius,
         LawRound::CrossSection,
@@ -521,6 +511,419 @@ fn a_zero_end_is_refused_by_the_trace_and_a_zero_inside_by_the_law() {
     );
     let flat = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &v(&[0.0, 0.0]), v0);
     assert_eq!(flat.unwrap_err().name(), "size_law");
+    let below = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &v(&[1.0, -0.5]),
+        v0,
+    );
+    assert_eq!(below.unwrap_err().name(), "size_law");
+}
+
+/// A law that runs to zero at an end is a round whose rails meet on the vertex there: each
+/// section, and the volume, to the closed forms of a law that does not. A conic, a chord's
+/// width and a law zero at both its ends with it.
+#[test]
+fn a_law_zero_at_an_end_removes_its_closed_form() {
+    let v0 = top_front(&block()).1;
+    for (r0, r1) in [(0.0, 2.0), (2.0, 0.0)] {
+        let r = |x: f64| r0 + (r1 - r0) * x / 10.0;
+        let rounded = CIRCLE * 10.0 * 4.0 / 3.0;
+        let m = made_face(ask(&law(Measure::Radius, &[r0, r1], v0), Section::Circle));
+        m.holds(|x| CIRCLE * r(x) * r(x), rounded);
+        m.enclosure(rounded, 1e-4);
+        // a chord of width w is the circle of radius w / sqrt 2
+        let width = law(Measure::ChordWidth, &[r0, r1], v0);
+        let m = made_face(ask(&width, Section::Circle));
+        m.holds(|x| CIRCLE * 0.5 * r(x) * r(x), 0.5 * rounded);
+        // a parabola cuts a third of its triangle
+        let conic = Section::Conic(Rho::new(0.5).unwrap());
+        let m = made_face(ask(&law(Measure::Radius, &[r0, r1], v0), conic));
+        m.holds(|x| r(x) * r(x) / 6.0, 10.0 * 4.0 / 18.0);
+    }
+    // r = 2 s (1 - s) over [0, 1], so r^2 integrates to 4 / 30
+    let m = made_face(ask(
+        &law(Measure::Radius, &[0.0, 1.0, 0.0], v0),
+        Section::Circle,
+    ));
+    m.mass(CIRCLE * 10.0 * 4.0 / 30.0);
+    // r = 2 s^3: flat to the third order at the vertex, r^2 integrates to 4 / 7
+    let m = made_face(ask(
+        &law(Measure::Radius, &[0.0, 0.0, 0.0, 2.0], v0),
+        Section::Circle,
+    ));
+    m.mass(CIRCLE * 10.0 * 4.0 / 7.0);
+}
+
+/// The pin's `a_variable_round_pinched_to_zero_keeps_its_skin_on_its_balls`: the cubic law
+/// whose values `[4, 3, 2, 1, 0]` lie on a line, here one B-spline of two spans; and its
+/// reverse.
+#[test]
+fn a_bspline_law_zero_at_an_end_rounds_each_span() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    // the Greville abscissae of the knots, times 4
+    let up = [0.0, 2.0 / 3.0, 2.0, 10.0 / 3.0, 4.0];
+    let mut down = up;
+    down.reverse();
+    for values in [up, down] {
+        let faces = bspline_faces(LawRound::CrossSection, 3, &knots, &values);
+        pieces_hold(&faces, |x| de_boor(3, &knots, &values, x / 10.0));
+        faces[0].mass(CIRCLE * 10.0 * 16.0 / 3.0);
+    }
+    let (knots, values) = ([0.0, 0.0, 0.5, 1.0, 1.0], [0.0, 0.5, 2.0]);
+    let faces = bspline_faces(LawRound::CrossSection, 1, &knots, &values);
+    pieces_hold(&faces, |x| de_boor(1, &knots, &values, x / 10.0));
+    let lin = |a: f64, b: f64| CIRCLE * 5.0 * (a * a + a * b + b * b) / 3.0;
+    faces[0].mass(lin(0.0, 0.5) + lin(0.5, 2.0));
+}
+
+/// The pin's `linear_radius_to_zero_closes_a_box_round_to_the_corner`: a rolling ball's law
+/// from 4 to 0 (and 0 to 4) along the 20 mm edge of a box, the cone with its apex at the
+/// box's corner. The pin's reference is a numerical integral of the balls' union,
+/// 22.594877; the closed form is the cone's.
+#[test]
+fn a_rolling_ball_law_zero_at_an_end_is_its_cone_to_the_corner() {
+    let doc = Document::default();
+    let body = made::block(&Frame::WORLD, [mm(10.0), mm(20.0), mm(30.0)], &doc)
+        .unwrap()
+        .body;
+    let removed = envelope_area(0.2) * 64.0 / 0.6;
+    assert!((removed - 22.594_877).abs() < 1e-6, "{removed}");
+    let e = edge_at(&body, Point3::new(10.0, 10.0, 30.0));
+    let from = vertex_at(&body, Point3::new(10.0, 0.0, 30.0));
+    for (values, tip) in [([4.0, 0.0], 20.0), ([0.0, 4.0], 0.0)] {
+        let law = EdgeLaw::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &values.map(mm),
+            from,
+        );
+        let got = run(&body, &[edge_ask(e, Size::law(law.unwrap()))]).unwrap();
+        let out = solid(got.done.body);
+        assert_eq!(out.faces().count(), 7);
+        let face = out.face(got.made[0].face()).unwrap();
+        assert!(matches!(face.surface(), Surface::Cone(_)));
+        vertex_at(&out, Point3::new(10.0, tip, 30.0));
+        removes(&body, &out, removed);
+    }
+    // the 10 mm block: the pin removes 2.82436 and 10.88665. The second law is the pin's
+    // cubic whose values lie on a line, so it is the cone of [0, 4]
+    let body = block();
+    let (e, from) = top_front(&body);
+    let cubic = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let greville = [0.0, 2.0 / 3.0, 2.0, 10.0 / 3.0, 4.0];
+    for (p, knots, values, end) in [
+        (1, &[0.0, 0.0, 1.0, 1.0][..], &[0.0, 2.0][..], 2.0_f64),
+        (3, &cubic[..], &greville[..], 4.0),
+    ] {
+        let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
+        let law = EdgeLaw::bspline(Measure::Radius, LawRound::RollingBall, p, knots, &v, from);
+        let got = run(&body, &[edge_ask(e, Size::law(law.unwrap()))]).unwrap();
+        let k = end / 10.0;
+        let removed = envelope_area(k) * end * end * end / (3.0 * k);
+        removes(&body, &solid(got.done.body), removed);
+    }
+}
+
+/// A zero end on a curved edge: the top rim of a half disc, its supports a plane and a
+/// cylinder. A section of radius `r` lies in the radial plane, its area `r^2 (1 - π/4)` and
+/// its first moment from the rim `r^3 (5/6 - π/4)`, so a half turn removes
+/// `∫ (r^2 (1 - π/4) R - r^3 (5/6 - π/4)) dθ`.
+#[test]
+fn a_law_zero_at_an_end_of_a_rim_removes_its_pappus_sum() {
+    use std::f64::consts::{FRAC_PI_4, PI};
+    let doc = Document::default();
+    let (p, q) = (Point2::new(10.0, 0.0), Point2::new(-10.0, 0.0));
+    let sides = vec![
+        Segment::arc(Point2::new(0.0, 0.0), p, q, scx_num::frame::Sense::Forward),
+        Segment::line(q, p),
+    ];
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc)
+        .unwrap()
+        .body;
+    let e = edge_at(&body, Point3::new(0.0, 10.0, 10.0));
+    let from = vertex_at(&body, Point3::new(10.0, 0.0, 10.0));
+    let removed = PI * (CIRCLE * 10.0 * 4.0 / 3.0 - (5.0 / 6.0 - FRAC_PI_4) * 8.0 / 4.0);
+    for values in [[0.0, 2.0], [2.0, 0.0]] {
+        let out = run(&body, &[edge_ask(e, law(Measure::Radius, &values, from))]).unwrap();
+        removes(&body, &solid(out.done.body), removed);
+    }
+}
+
+/// Rounds that all run to zero at one vertex end there together: each removes its own closed
+/// form (the sections of one stay clear of the others'). A round of some width there beside
+/// one of none is refused by name, and so is a law under a smooth section.
+#[test]
+fn rounds_that_all_run_to_zero_at_a_vertex_meet_there() {
+    let body = block();
+    let v0 = vertex_at(&body, Point3::new(0.0, 0.0, 10.0));
+    let edges = [(5.0, 0.0, 10.0), (0.0, 5.0, 10.0), (0.0, 0.0, 5.0)]
+        .map(|(x, y, z)| edge_at(&body, Point3::new(x, y, z)));
+    let cross = law(Measure::Radius, &[0.0, 2.0], v0);
+    let ball = Size::law(
+        EdgeLaw::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &[0.0, 2.0].map(mm),
+            v0,
+        )
+        .unwrap(),
+    );
+    for (size, each, cone) in [
+        (&cross, CIRCLE * 10.0 * 4.0 / 3.0, false),
+        (&ball, envelope_area(0.2) * 8.0 / 0.6, true),
+    ] {
+        for n in [2, 3] {
+            let asks: Vec<BlendAsk> = edges[..n]
+                .iter()
+                .map(|&e| edge_ask(e, size.clone()))
+                .collect();
+            let out = solid(run(&body, &asks).unwrap().done.body);
+            removes(&body, &out, n as f64 * each);
+            if !cone {
+                meshes(&out, &[0.002]);
+            }
+        }
+    }
+    // laws steep enough at the vertex for the rails to cross on the shared top there: 1.2 and
+    // 1.2 to one, or 3 and 0.5
+    for [m, n] in [[6.0, 6.0], [5.05, 5.05], [15.0, 2.5]] {
+        let asks = [(edges[0], m), (edges[1], n)]
+            .map(|(e, m)| edge_ask(e, law(Measure::Radius, &[0.0, m, 3.0], v0)));
+        let err = run(&body, &asks).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                InsertError::ViaSetback { vertex, why: SetbackWhy::SizeNotRadius, .. }
+                    if vertex == v0
+            ),
+            "{err:?}"
+        );
+    }
+    // rails that leave the vertex apart and bend across each other later, read off the rails
+    let bend = law(Measure::Radius, &[0.0, 3.2, 9.0, 0.5], v0);
+    let err = run(
+        &body,
+        &[edges[0], edges[1]].map(|e| edge_ask(e, bend.clone())),
+    )
+    .unwrap_err();
+    assert_eq!(err.name(), "blend_via_setback", "{err:?}");
+    let curved = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::RollingBall,
+        &[0.0, 1.0, 0.0].map(mm),
+        v0,
+    );
+    let err = run(&body, &[edge_ask(edges[0], Size::law(curved.unwrap()))]).unwrap_err();
+    assert!(format!("{err:?}").contains("RollingBallLaw"), "{err:?}");
+    for beside in [law(Measure::Radius, &[1.0, 2.0], v0), Size::Radius(mm(1.0))] {
+        let asks = [
+            edge_ask(edges[0], cross.clone()),
+            edge_ask(edges[1], beside),
+        ];
+        let err = run(&body, &asks).unwrap_err();
+        assert_eq!(size_cause(err).name(), "size_law_not_positive");
+    }
+    let smooth = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let err = run(&body, &[ask(&cross, smooth)]).unwrap_err();
+    assert_eq!(size_cause(err).name(), "size_law_not_positive");
+}
+
+/// A closed rim has one vertex, so a law zero there would close the round on itself at a
+/// point of its own seam: refused by name.
+#[test]
+fn a_law_zero_at_the_vertex_of_a_closed_rim_is_refused() {
+    let doc = Document::default();
+    let body = made::cylinder(&Frame::WORLD, mm(5.0), mm(10.0), &doc)
+        .unwrap()
+        .body;
+    let rim = body.edges().find(|e| e.ends()[0] == e.ends()[1]).unwrap();
+    let size = law(Measure::Radius, &[0.0, 1.0], rim.ends()[0]);
+    let err = run(&body, &[edge_ask(rim.id(), size)]).unwrap_err();
+    assert_eq!(size_cause(err).name(), "size_law_not_positive");
+}
+
+/// The pin's `taper_closing_to_a_point_rounds_the_wedge` (`SolidCraft`'s taper law): a wedge
+/// `(0, 0), (40, 0), (0, 20)`, 15 high, against a wall, its top front edge rounded by a
+/// cubic law of 8 spans from 13.5 at `x = 0` down to 0 at the wedge's tip, a corner of mixed
+/// convexity. The sections are circles between the perpendicular front and top, so the
+/// volume is the Gauss sum of `r^2 (1 - π/4)`, 776.925. The pin rolls a ball by the same
+/// law, which removes about 754.28: another surface, not built for a curved law.
+#[test]
+fn a_taper_closing_to_a_point_rounds_the_wedge() {
+    let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
+    let wall = prism(
+        &[[40.0, 0.0], [40.0, 30.0], [0.0, 30.0], [0.0, 20.0]],
+        -15.0,
+        30.0,
+    );
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&wedge, &wall, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..8).map(|i| f64::from(i) / 8.0));
+    knots.extend([1.0; 4]);
+    // 0.9 of the room there: the front's height 15, the top's 20 closing to the tip
+    let mut radii: Vec<f64> = (0..11)
+        .map(|j| (knots[j + 1] + knots[j + 2] + knots[j + 3]) / 3.0)
+        .map(|u| 0.9 * 15.0_f64.min(20.0 * (1.0 - u)))
+        .collect();
+    radii[10] = 0.0;
+    let e = edge_at(&body, Point3::new(20.0, 0.0, 15.0));
+    let from = vertex_at(&body, Point3::new(0.0, 0.0, 15.0));
+    let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
+    let law = EdgeLaw::bspline(
+        Measure::Radius,
+        LawRound::CrossSection,
+        3,
+        &knots,
+        &values,
+        from,
+    );
+    let got = run(&body, &[edge_ask(e, Size::law(law.unwrap()))]).unwrap();
+    let out = solid(got.done.body);
+    vertex_at(&out, Point3::new(40.0, 0.0, 15.0));
+    // r^2 is a sextic on each span: four-point Gauss is exact for it
+    let (a, b) = (
+        (3.0 / 7.0 - 2.0 / 7.0 * 1.2_f64.sqrt()).sqrt(),
+        (3.0 / 7.0 + 2.0 / 7.0 * 1.2_f64.sqrt()).sqrt(),
+    );
+    let w = |s: f64| (18.0 + s * 30.0_f64.sqrt()) / 36.0;
+    let mut removed = 0.0;
+    for k in 0..8 {
+        for (s, w) in [(-b, w(-1.0)), (-a, w(1.0)), (a, w(1.0)), (b, w(-1.0))] {
+            let r = de_boor(3, &knots, &radii, (f64::from(k) + 0.5 + 0.5 * s) / 8.0);
+            removed += 2.5 * w * CIRCLE * r * r;
+        }
+    }
+    removes(&body, &out, removed);
+    meshes(&out, &[0.002, 0.001, 0.0005, 0.0002]);
+    // a law that meets the tip as steeply as the top face closes keeps its rail on it; one
+    // steeper has its rail off the face near the tip (by 0.9 um here, and by 1 mm), which is
+    // a corner it does not build
+    let quad = |m: f64| {
+        let law = EdgeLaw::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &[9.0, m, 0.0].map(mm),
+            from,
+        );
+        run(&body, &[edge_ask(e, Size::law(law.unwrap()))])
+    };
+    solid(quad(10.0).unwrap().done.body);
+    for steep in [10.1, 13.0] {
+        assert_eq!(quad(steep).unwrap_err().name(), "blend_end_faces");
+    }
+}
+
+/// `pts` in turn as a prism from `z0` to `z1`.
+fn prism(pts: &[[f64; 2]], z0: f64, z1: f64) -> Brep {
+    let doc = Document::default();
+    let q = |i: usize| {
+        let [x, y] = pts[i % pts.len()];
+        Point2::new(x, y)
+    };
+    let sides = (0..pts.len())
+        .map(|i| Segment::line(q(i), q(i + 1)))
+        .collect();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(z0), mm(z1)), &doc)
+        .unwrap()
+        .body
+}
+
+fn edge_ask(e: EdgeId, size: Size) -> BlendAsk {
+    BlendAsk {
+        edges: vec![e],
+        size,
+        section: Section::Circle,
+    }
+}
+
+/// The edge whose middle is `p`.
+fn edge_at(body: &Brep, p: Point3) -> EdgeId {
+    body.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - p).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The vertex at `p`.
+fn vertex_at(body: &Brep, p: Point3) -> VertexId {
+    body.vertices()
+        .find(|v| (v.point() - p).length() < 1e-9)
+        .unwrap()
+        .id()
+}
+
+/// `body`, once it has checked as a solid and under the contract.
+fn solid(body: Brep) -> Brep {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&body, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
+    body
+}
+
+/// The pin's `collapsed_taper_mesh_stays_accurate_as_tolerance_decreases`: a body with a
+/// round that closes to a point meshes closed and manifold, its volume within the chord
+/// times its area of the body's own, at each chord. Not asked of a rolling ball's cone: the
+/// mesher refuses some chords on a cone face that ends in an ellipse, whether or not the law
+/// is zero at its end (row `PF713`).
+fn meshes(body: &Brep, chords: &[f64]) {
+    let exact = volume(
+        body,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    for &chord in chords {
+        let spec = TessSpec::new(mm(chord), Resolution::DEFAULT).unwrap();
+        let m = tessellate(body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let m = oracle::Mesh {
+            vertices: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
+            triangles: m.triangles.clone(),
+        };
+        let bad = oracle::violations(&m, oracle::Limits::default());
+        assert!(bad.is_empty(), "chord {chord}: {:?}", bad.first());
+        let gap = oracle::volume_gap(&m, exact.value, oracle::chord_bound(chord, m.area()));
+        assert!(gap.holds(), "chord {chord}: {gap:?}");
+    }
+}
+
+/// `after` is `before` less `removed`, within the volumes' stated errors.
+fn removes(before: &Brep, after: &Brep, removed: f64) {
+    let [a, b] = [before, after].map(|x| {
+        volume(
+            x,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    });
+    let got = a.value - b.value;
+    assert!(
+        (got - removed).abs() <= a.error + b.error + 1e-6,
+        "removed {got}, want {removed}"
+    );
 }
 
 #[test]
@@ -842,6 +1245,13 @@ fn a_law_along_a_tangent_chain_runs_on_through_its_edges_as_on_one_edge() {
     let faces = chain_faces(&body, &[e0, e1], &corner);
     assert_eq!(faces.len(), 2);
     faces[0].1.mass(lin(4.0, 1.0, 2.0) + lin(6.0, 2.0, 1.2));
+    // zero at the chain's start, and at its end: the round runs out at the chain's vertex there
+    for (a, b) in [(0.0, 2.0), (2.0, 0.0)] {
+        let law = EdgeLaw::new(Measure::Radius, cs, &v(&[a, b]), v0).unwrap();
+        let faces = chain_faces(&body, &[e0, e1], &law);
+        assert_eq!(faces.len(), 2);
+        faces[0].1.mass(lin(10.0, a, b));
+    }
 }
 
 #[test]
