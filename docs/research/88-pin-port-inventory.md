@@ -8510,6 +8510,40 @@ Pin `simplify::levels` against `scx_mesh::levels` on the test's sphere (radius 5
 
 Refused cases cost main's, as the refusals come before any work (an empty mesh, a bad `within`, an index past the positions).
 
+
+## PT5d as built (12-03)
+
+**Scope.** The pin's mesh size function (`mesher/size.rs` `local`, read by `edges::sample_edge_sized` and `bisect_at`, by the seed lattice, the refinement bound and `shape`): five ledger rows, about 150 pin lines. In the pin it is a closure `size_at(p)` given to `mesh`, a value that is not finite and positive asking for nothing.
+
+**Built.**
+- `scx_tess::SizeField`, one typed field of `TessSpec`, set by `with_size_field` (no setters; `size_field()` reads it). It holds `Fn(Point3) -> Option<Length> + Send + Sync`: `None` is no ask, never a sentinel. A value that is not finite and above zero is no ask, and one below the resolution's zone is the zone (it cannot be asked finer than the document tells apart). Two fields are equal when they are the same function, so `TessSpec` is `Clone`, not `Copy`.
+- Edge sampling reads it at the middle of each segment: after the closed-form or enclosed counts, `edge::grade` halves, at the middle parameter, each segment longer than the field asks at its chord's middle (the pin's `bisect_at` from the counts, with the chord, angle and edge-length bounds the counts proved kept, since it only adds samples).
+- Faces read it as a bound on the triangles: a triangle with a side longer than the field asks at the side's middle fails its bound and takes a point at its centroid, with the chord bound unchanged. That is the pin's `LONG` rule of its refinement and shaping, and it runs before and after every shaping round (`curved::refine`). Cylinders, cones, spheres and tori (`curved::Rules::bound`), NURBS faces (`Grid::bound`) and planes (a planar face with a field set is triangulated with inner points as under `with_min_angle`; one with no field is as before).
+- The lattice reads it too: a NURBS face cuts a cell finer where the field asks less at its middle (`Grid::of`), and a round or ruled surface's row of seed points takes its angle step from the field at eight sampled points of the row (`Rules::narrowed`).
+- `with_edge_length` stays the constant case: both bounds apply, the smaller wins.
+
+**Left.** The seed rows' spacing across (in `v`) is the spec's, not the field's, and a planar face's seeds are only the bound's centroids: a field asking much less than the spec is met by the refinement rounds (at most 32 a face, then `Refinement`) rather than laid at once. PF565 tracks laying them at once (the pin's `mesh_seeds` gap per point). Sizes below the zone are the zone.
+
+**Tests.** New `scx-tess/tests/size_field.rs`, six tests with truths by hand: a 20 mm line asked at most 3, 2.5, 7 and 25 has 8, 8, 4 and 1 segments (halving 20, 10, 5, 2.5), and 1 unasked; a field that asks nothing, or only where no face is, gives the same mesh bit for bit as no field; the pin's `a_size_function_gives_shorter_sides_where_it_asks` (box 20 x 10 x 5, edge length 2, a ball of radius 3 on the top face asking 1: more triangles inside radius 2.5 than without, no side whose middle is inside the ball longer than 1, the mesh closed per the T13 oracle), shaped to 25 degrees as the pin's and unshaped; a cylinder (r 5, h 20) asked 4 and 2 has no triangle side longer, and a rim of at least 31.4 / ask segments; and the bumped NURBS block asked half its longest side has none longer and more triangles.
+
+**Cost.** `cpu_core/instructions/u`, one pinned core, best of 3, main `abb16372` against the tip. Meshes with no field (the check is one test of a flag per face, not per triangle; the faces' bound closure is the one main has):
+
+| Binary | main | tip |
+|---|---|---|
+| scx-tess lib tests | 309,946,687 | 309,951,427 |
+| `wire` | 58,119,823 | 58,136,008 |
+| `shape` | 6,508,697,608 | 6,511,786,261 |
+| `curved` | 44,969,322,764 | 44,977,008,641 |
+| `nurbs` | 72,998,331,234 | 72,970,517,257 |
+| `face` | 492,608,599 | 491,699,012 |
+| `truth` | 13,826,598,176 | 13,831,203,392 |
+| `plan` | 1,996,000,040 | 1,996,541,108 |
+| difftest `t_mesh` | 109,366,617,448 | 109,366,106,735 |
+| difftest `t_slice` | 202,445,247,819 | 202,457,476,042 |
+
+No cell is more than +0.11% (the one-million-instruction `tp_src_e`) or less than -0.19%. A first version tested the flag inside each bound and row and cost +0.2% to +0.8% on `curved`, `truth` and `shape`; choosing the closure once per face removed it.
+
+A mesh with a field, against the pin's `a_size_function_gives_shorter_sides_where_it_asks` (the same box, plain mesh and sized mesh, both shaped to 25 degrees): the pin's test 369.0M, scx's 37.4M (the pin's own test alone, `solidcore-tess` lib tests built beside it).
 ## LP1-NG8/NG9 as built (12-03)
 
 Builder LP1-NG8, branch `lp1ng8`. It covers the ledger's NG8 rows (corner setback overlap, #13649 and #23581) and NG9 rows (chamfer sides, the notched loop #22797, the trace start).
@@ -8652,3 +8686,100 @@ Test binaries, main → branch, `--test-threads=1`:
 - nextest on those crates: 556 passed.
 - `pin-ledger --check` and `sampled-ledger --check` pass.
 - `xtask lint` passes.
+
+## FB-b as built (12-03)
+
+Builder FB-b, branch `fbb`, off main `0e91c80f`. The pin's foot-blend proofs (#15129), the Krawczyk part, extend LP1a's `scx-weld` `foot.rs` in a new module `foot/proof.rs`. There is no second foot implementation.
+
+**What.** `Joint::build` proves every segment before it builds it (`Joint::prove_segment`, the pin's `prove_law` with whole legs):
+- each side's toes are solved at `proof_stations` (the segment's breaks, spread to at least four);
+- the piece between two stations is proved by `prove_piece`: Krawczyk (`scx_algo::krawczyk`) on the foot equations G1 = w·e′ and G2 = |w|² − z², where w = S(x(t)) − e(t), over the whole t-piece, about the path through the two feet. It uses scx's native enclosures (`Surface::jet1_over`, `box_over`, `Curve::enclose_derivs_over`), in place of the pin's NURBS `ProofSupport`;
+- a piece that is not proved is halved, up to `PROOF_HALVINGS` (4) times, within `MAX_PIECES`;
+- the corner's rise is proved of one sign (`prove_rise`, with `root_box` and `root_normal_over`).
+
+A station on a proved segment solves each foot from its piece (`piece_foot`: Newton from the held box's middle, checked to stay in the box). A foot that leaves its piece is the defect `FootOffProof`, never a toe.
+
+**Refusals.** A side left unproved is `BeadUnsupported::NotCertified { halvings, stations }`; a graze, where the foot's equations are near singular at a piece's end, is `NoToe` (`graze`, `side_refusal`). A rise proved of two signs is `NotInsideCorner` (`FacesNotInsideCorner` for LP3-A's joint between two faces, which has no edge), and an undecided rise is `NotCertified`. Refusals made before build (inside corner, check, legs) do not run the proof, so they cost what they cost on main.
+
+**Not ported.** These are left for the coordinator:
+- `prove_chain` and `prove_box`, the pin's root-to-toe branch for pieces that do not prove on their own;
+- `krawczyk_about`;
+- the Taylor-model series and the certified nets built from them: `feet_series`, `foot_series_over`, `chord_net`, `arc_net`, `arc_rows_*`, `cells`, `foot_on_cell`, the `*_bound` family, `sagitta_within`, `prove_section`, and `ft_*`.
+
+The nets therefore stay sampled under Owed 50 (FootNet), as LP1a left them. What is now proved is that the feet the nets pass through lie on proved pieces.
+
+**Tests.** In `foot/proof.rs`, `a_foot_on_the_other_branch_is_not_proved` is the pin test's port:
+- the pieces of a square corner prove;
+- with the last foot moved onto the other branch, they are `Unproved`;
+- a station's feet match the closed form within 1e-9;
+- with the pieces moved off, the foot is `NotProved`.
+
+`the_rise_of_a_square_corner_is_proved` is new. LP1a's rod tests are unchanged and pass.
+
+**Ledger.** 23 `foot_blend` rows now have rule FB-b, with targets in `scx_weld::foot::proof`:
+- `piece_foot`, `proved_station`, the `prove_*` functions, `side_*`, `graze`, `root_*`, `ivl_gap` and `ProofSupport::partials` are ported or partial;
+- `idot`, `icross` and `ProofSupport::place` are duplicates.
+
+The rest of the FB-b rows stay not-ported, with a note naming what they need.
+
+**Cost** (instructions:u, one pinned core, best of 3; op = op run minus the none run). The pin's op figures are LP1a's (same pin).
+| case | pin op | main op | FB-b op | FB-b/pin |
+|---|---|---|---|---|
+| rod flat | 16.170G | 0.336G | 0.435G | 0.03× |
+| rod convex 0.5 | 11.081G | 2.063G | 2.131G | 0.19× |
+| rod concave 0.5 | 11.096G | 2.085G | 2.156G | 0.19× |
+| angle leg (refused CurvedJoint), whole run | | 5.142872M | 5.143237M | +0.007% |
+| half-disc rim (refused NotInsideCorner), whole run | | 1.227820M | 1.228058M | +0.02% |
+
+| binary / group (main vs FB-b, whole run) | main | FB-b | change |
+|---|---|---|---|
+| scx-weld `bead` tests | 10.440G | 10.545G | +1.0% (the rod builds now prove their feet) |
+| scx-weld `beads` tests | 171.36M | 171.34M | 0.0% |
+| scx-weld `symbol` tests | 1.047M | 1.047M | 0.0% |
+| scx-weld lib tests | 1.71M | 5.16M | the two new proof tests |
+| difftest `t_blend_replay` | 199.889G | 199.889G | 0.0% (pass) |
+| difftest `t_fillets` | 3034.18G | 3033.95G | −0.01% (pass) |
+
+## R10K3 as built (12-03)
+
+Builder R10K3, branch `r10k23` (with R10K2). Compact certified fit-spline controls (the pin's `curve/fit_projection.rs`, kernel and ops), in the new `scx_planar::control_spline`.
+
+**Built.** Control splines are clamped `scx_nurbs::NurbsCurve<2>`s. `check_control` (degree, knots, positive weights within `MAX_WEIGHT_RATIO` 1e12, a NaN ratio refused too, finite controls, the limit); `uniform_spline` (the pin's `uniform_knots`, on `spline`'s own `effective_degree`/`clamped_knots`); `fit_splines` takes `spline::fit_beziers`' cubic spans (no second fitter) and stores them as the compact C2 B-spline (`compact_fit`: `spans + 3` controls, each inner control the blossom from the longer span) only where every Bézier coefficient it gives back is within `128 eps` of its span's scale, else Bézier-joined as the pin, then `split_to_limit`. `linear_image` (the pin's `linear_image`, `homogeneous_controls` and `bezier_scalar_range`): controls on one line within the roundoff give the line's extent; where the smallest and largest scalar controls are end controls those are the extent (hull and end interpolation), otherwise `scx_curve::Curve2::extent_over` bounds the scalar curve, weights normalised by their largest. `reversed_metadata` is `NurbsCurve::reversed`.
+
+**Idiom.** One typed `ControlError` (with `From<NurbsError>` and `From<SplineError>`); no out-params; every decision certified, no Owed 57.
+
+**Tests** (`scx-planar/tests/control_spline.rs`, 4, from the pin's tests): compact fit reconstructs every Bézier coefficient; the line extent ignores a shared weight scale (ratios 1, 1e6, 1e12) and refuses planar controls; hostile metadata and the effective degree; a cut to a limit keeps the curve.
+
+**Not ported.** The pin's directed-rounding subdivision of each span (replaced by `extent_over`); its refusal when that budget runs out (the extent search takes its enclosure, so the line can only be longer).
+
+**Cost** under R10K2 below.
+
+## R10K2 as built (12-03)
+
+Builder R10K2, branch `r10k23`. Projection of control splines and arcs between sketch planes, finishing IN3 in `scx_planar::sketch_projection`.
+
+**Built.** `ControlSpline` (uniform or native), `SketchPiece`; `classify_control` and `classify_control_at_plane` (representability before anything is stored, then the spline or, collapsing, `linear_image` at `64 eps` of the world scale as a line or point); `project_control` (the pin's `project_control_between`), `project_beziers`, `project_fit`; `classify_pieces` with the private `merge_joints` (the pin's `merge_planar_joints`: polynomial splines of degree 2 or more lose joint copies by `NurbsCurve::remove_knot` within `EFF_ZERO (1 + extent)` per copy, ends restored); `one_arc_chain` and `project_arcs` (a certified arc keeps its selected sweep as a `Seg2::Conic`, a full circle is an ellipse, edge-on is its whole diameter, two identical semicircles are not a circle).
+
+**Idiom.** Typed `SketchProjectionError` causes; one implementation per behaviour (`linear_image` shared with R10K3, `remove_knot` and `reversed` from scx-nurbs).
+
+**Tests** (`scx-planar/tests/sketch_projection.rs`, 8 new, 12 in all): short arc far from the origin keeps its sweep; full circle to ellipse; representability before storing; two identical semicircles; two halves end to end; circle edge-on; control splines project and collapse edge-on; a native spline loses joint copies and keeps its ends.
+
+**Cost.** Op only, `instructions:u` per op, one pinned P-core, best of 3, op run minus skip run, 100 iterations; pin built from the pin tree. Results agree with the pin's in each case.
+
+| Case | Pin | scx | Ratio |
+|---|---|---|---|
+| fit500 (500 fit points) | 753902 | 820280 | 1.09 |
+| fitc168 (closed, 168) | 326913 | 362461 | 1.11 |
+| bez_edge (Béziers edge-on) | 8417 | 4143 | 0.49 |
+| bez_tilt | 4532 | 3922 | 0.87 |
+| arc_short | 4126 | 5565 | 1.35 |
+| arc_ellipse | 1322 | 828 | 0.63 |
+| arc_edge | 31056 | 23422 | 0.75 |
+| arc_part | 7550 | 11167 | 1.48 |
+| pieces_merge | 200710 | 194017 | 0.97 |
+| refuse_range (refused) | 1015 | 773 | 0.76 |
+| refuse_chain (refused) | 516 | 218 | 0.42 |
+
+Before the hull path in `linear_image`, bez_edge was 18.0x and arc_edge 10.0x (every edge-on extent went through `extent_over`). Tests, main `965cd0ab5` / branch (G): difftest `sketch_replay` 19.4813 / 19.4813; every other scx-planar binary within 0.0003; `sketch_projection` 0.0009 / 0.0017 (8 new tests); `control_spline` new, 0.1843. No refused case costs more than main (the refusals are new paths).
+
+**Checks.** fmt; clippy `-p scx-planar --all-targets -D warnings`; nextest scx-planar 335 pass; difftest `sketch_replay` 2 pass; xtask lint; pin-ledger `--check` (23 rows: ported, or replaced by `linear_image`, `Curve2::extent_over`, `NurbsCurve::reversed`).

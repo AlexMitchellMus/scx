@@ -34,9 +34,13 @@
 //!   of a corner between two 3-D lines (research 88 PT40);
 //! - [`spline`]: sketch splines through fit points or over control points, open or closed,
 //!   as exact Bézier pieces (research 88 PT26);
-//! - [`plane_relation`], [`project_points`], [`project_ellipse`], [`coalesce_linear`] and
-//!   [`circle_plane`]: the plane-to-plane core of projecting sketch geometry onto another
-//!   sketch plane, with the pin's fixed sketch tolerances (research 86 IN3).
+//! - [`control_spline`]: sketch control splines as clamped NURBS curves: their checks, a fit
+//!   as compact certified controls split to a limit, and the certified extent of a linear
+//!   one (research 88 R10K3);
+//! - [`plane_relation`], [`project_points`], [`project_ellipse`], [`coalesce_linear`],
+//!   [`circle_plane`], [`project_control`], [`project_fit`], [`project_arcs`] and
+//!   [`classify_pieces`]: projecting sketch geometry onto another sketch plane, with the
+//!   pin's fixed sketch tolerances (research 86 IN3, research 88 R10K2).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -48,6 +52,7 @@ mod bounds;
 pub mod cell_grid;
 mod cert;
 mod contact;
+pub mod control_spline;
 mod cross;
 mod ellipse_arc;
 pub mod error;
@@ -107,8 +112,10 @@ pub use region::{Loop, Place, Region};
 pub use scx_num::frame::Sense;
 pub use segment::Segment;
 pub use sketch_projection::{
-    COLLAPSE, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage, SketchProjectionError,
-    circle_plane, coalesce_linear, line_or_point, plane_relation, project_ellipse, project_points,
+    COLLAPSE, ControlSpline, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage, SketchPiece,
+    SketchProjectionError, circle_plane, classify_control, classify_control_at_plane,
+    classify_pieces, coalesce_linear, line_or_point, one_arc_chain, plane_relation, project_arcs,
+    project_beziers, project_control, project_ellipse, project_fit, project_points,
     projection_scale,
 };
 pub use transform::{

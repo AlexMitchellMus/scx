@@ -204,6 +204,14 @@ pub enum BeadUnsupported {
         /// The stations (or the rung's toes) of the last round.
         stations: usize,
     },
+    /// Along a curved joint, a toe's proof over a piece of the joint, or the corner's rise
+    /// over it, is not decided after its halvings.
+    NotCertified {
+        /// The halvings taken.
+        halvings: usize,
+        /// The stations the proof started from, with the halved pieces' middles.
+        stations: usize,
+    },
 }
 
 /// The constructor's own fault.
@@ -222,6 +230,9 @@ pub enum BeadDefect {
     /// Along a curved joint, the interpolation of the section net, a side or a rung refused
     /// its checked stations.
     Net,
+    /// Along a curved joint, a station's toe solved from a proved piece is not the one the
+    /// proof holds.
+    FootOffProof,
 }
 
 /// A joint of a [`crate::beads`] call that has no bead, and why.
@@ -306,6 +317,7 @@ impl BeadError {
                 BeadUnsupported::ArcOnSupport { .. } => "arc_on_support",
                 BeadUnsupported::FootNotConverged { .. } => "foot_not_converged",
                 BeadUnsupported::NetPastCap { .. } => "net_past_cap",
+                BeadUnsupported::NotCertified { .. } => "not_certified",
             },
             Self::Exhausted(_) => "exhausted",
             Self::Stopped => "stopped",
@@ -315,6 +327,7 @@ impl BeadError {
                 BeadDefect::Frame => "frame",
                 BeadDefect::Station => "station",
                 BeadDefect::Net => "net",
+                BeadDefect::FootOffProof => "foot_off_proof",
             },
         }
     }
@@ -440,6 +453,10 @@ impl fmt::Display for BeadError {
                     f,
                     "the section net misses by {reached} mm (asked {asked} mm) at {stations} stations"
                 ),
+                BeadUnsupported::NotCertified { halvings, stations } => write!(
+                    f,
+                    "a toe or the corner's rise is not proved after {halvings} halvings from {stations} stations"
+                ),
             },
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
@@ -449,6 +466,9 @@ impl fmt::Display for BeadError {
                 BeadDefect::Frame => write!(f, "no frame along the edge"),
                 BeadDefect::Station => write!(f, "a station's root has no place on a support"),
                 BeadDefect::Net => write!(f, "the section net's interpolation refused"),
+                BeadDefect::FootOffProof => {
+                    write!(f, "a station's toe is not the one its proof holds")
+                }
             },
         }
     }
