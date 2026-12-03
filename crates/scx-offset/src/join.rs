@@ -43,8 +43,9 @@
 //! cavity), is offset whole before the join, each face on the revolution of its offset
 //! meridian, under either join; the rest of the asks are joined on the result.
 //!
-//! **Not built**: topology changes on curved faces (the pin's curved step gaps and cut
-//! ball) and under [`Join::Round`]; tangent meets; other procedural faces
+//! **Not built**: topology changes on curved faces (the pin's curved step gaps; a shell
+//! reads some as a union of terms, the pin's cut ball among them, `terms`) and under
+//! [`Join::Round`]; tangent meets; other procedural faces
 //! ([`OffsetUnsupported::Kind`]); a vertex where a traced edge meets a third NURBS face
 //! (`OF3n`, undecided). Each is typed, and there is no pipe.
 
