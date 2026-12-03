@@ -491,8 +491,9 @@ fn closed_shell_of_a_plate_with_a_pad_as_wide_as_two_walls() {
 }
 
 /// A hemispherical dome on a thick plate: a wall as thick as the dome's radius leaves it solid
-/// over the plate's cavity (research 80 `PM1-3ac as built`, the pin's #23036); a thinner one is
-/// refused by name as a change of topology.
+/// over the plate's cavity (research 80 `PM1-3ac as built`, the pin's #23036); a thinner one
+/// leaves the ball the dome holds at that depth, a void of its own above the plate's
+/// (research 88 `PF611 as built`).
 #[test]
 fn closed_shell_of_a_plate_with_a_dome_keeps_it_solid_at_its_radius() {
     let plate = blk([-15.0, -15.0, 0.0], [30.0, 30.0, 14.0]);
@@ -510,8 +511,11 @@ fn closed_shell_of_a_plate_with_a_dome_keeps_it_solid_at_its_radius() {
         12_600.0 + dome - 20.0 * 20.0 * 4.0,
         1e-9,
     );
-    refused(&shelled(&body, 4.9), "TopologyChanges");
-    refused(&shelled(&body, 4.0), "TopologyChanges");
+    for w in [4.9, 4.0] {
+        let plate = (30.0 - 2.0 * w) * (30.0 - 2.0 * w) * (14.0 - 2.0 * w);
+        let ball = 4.0 / 3.0 * PI * (5.0 - w) * (5.0 - w) * (5.0 - w);
+        truth(&shelled(&body, w), 12_600.0 + dome - plate - ball, 1e-9);
+    }
 }
 
 /// A stepped block (low floor z = 3 for x < 10, high floor z = 5 beyond): the high floor moved
