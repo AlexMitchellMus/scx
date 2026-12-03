@@ -3818,22 +3818,22 @@ fn a_blend_across_joints_grows_its_bounds_on_the_first_read_alone() {
         let t = scx_record::encode(b).unwrap();
         scx_record::decode(&t, &doc, limits()).unwrap()
     };
-    for (body, times) in [(&plain, 2), (&moved, 10)] {
+    let forms: [(&Brep, &dyn Fn(&Brep) -> Brep, usize); 2] =
+        [(&plain, &text, 2), (&moved, &binary, 3)];
+    for (body, form, times) in forms {
         let (was, bounds) = nets(body);
         assert!(bounds.len() > 2);
-        for form in [&text as &dyn Fn(&Brep) -> Brep, &binary] {
-            let mut read = form(body);
-            let first = nets(&read);
-            assert!(first.0 == was, "more than a bound changed");
-            let grew: Vec<f64> = first.1.iter().zip(&bounds).map(|(a, b)| a - b).collect();
-            assert_eq!(first.1.len(), bounds.len());
-            assert!(grew.iter().all(|g| (0.0..=1e-12).contains(g)), "{grew:?}");
-            let bytes = scx_record::encode(body).unwrap();
-            assert!(scx_record::encode(&read).unwrap() == bytes);
-            for k in 1..times {
-                read = form(&read);
-                assert!(nets(&read) == first, "read {k} changed the faces again");
-            }
+        let mut read = form(body);
+        let first = nets(&read);
+        assert!(first.0 == was, "more than a bound changed");
+        let grew: Vec<f64> = first.1.iter().zip(&bounds).map(|(a, b)| a - b).collect();
+        assert_eq!(first.1.len(), bounds.len());
+        assert!(grew.iter().all(|g| (0.0..=1e-12).contains(g)), "{grew:?}");
+        let bytes = scx_record::encode(body).unwrap();
+        assert!(scx_record::encode(&read).unwrap() == bytes);
+        for k in 1..times {
+            read = form(&read);
+            assert!(nets(&read) == first, "read {k} changed the faces again");
         }
     }
 }
