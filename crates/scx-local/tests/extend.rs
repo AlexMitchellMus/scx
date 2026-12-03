@@ -14,6 +14,7 @@
 mod common;
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, rel, total_area, with_cx};
 use scx_brep::op::Done;
@@ -54,7 +55,9 @@ fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
 /// The one-face plane sheet of `outer` and `holes` in z = 0.
 fn plate(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Brep {
     let r = Region::new(outer, holes, doc().resolution()).unwrap();
-    sheet(&[r], &plain(), &doc()).unwrap().body
+    sheet(&[r], &plain(), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn run(
@@ -378,7 +381,7 @@ fn a_quarter_cylinder_grows_along_its_axis() {
     let u = PI / 2.0 * r;
     let rect = polygon(&[[0.0, 0.0], [u, 0.0], [u, 20.0], [0.0, 20.0]]);
     let region = Region::new(rect, vec![], doc().resolution()).unwrap();
-    let m = face(&cyl, &Bound::Region(region), &doc()).unwrap();
+    let m = face(&cyl, &Bound::Region(region), &mut PlainCx::new().cx(&doc())).unwrap();
     let h = 0.5f64.sqrt() * r;
     let top = edge_through(&m.body, [h, h, 20.0]);
     let out = natural(&m.body, top, 5.0);
@@ -402,7 +405,13 @@ fn legs_arch() -> Brep {
         line([-5.0, -5.0], [5.0, -5.0]),
     ];
     let region = Region::new(outer, vec![], doc().resolution()).unwrap();
-    let m = extrude(&region, &plain(), Span::new(mm(0.0), mm(10.0)), &doc()).unwrap();
+    let m = extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let gone = [m.faces.start, m.faces.end, m.faces.walls[0][3]];
     with_cx(|cx| scx_local::remove_faces(&m.body, &gone, cx))
         .unwrap()
@@ -481,7 +490,9 @@ fn patch(s: &Surface, u: [f64; 2], v: [f64; 2]) -> Brep {
     };
     let (lo, hi) = (step(u[0], v[0]), step(u[1], v[1]));
     let bx = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
-    face(s, &Bound::Box(bx), &doc()).unwrap().body
+    face(s, &Bound::Box(bx), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn unsupported_curve(err: &LocalError) -> bool {
@@ -501,7 +512,7 @@ fn a_ruling_turns_round_its_cylinder() {
     let u = PI / 2.0 * r;
     let rect = polygon(&[[0.0, 0.0], [u, 0.0], [u, 20.0], [0.0, 20.0]]);
     let region = Region::new(rect, vec![], doc().resolution()).unwrap();
-    let m = face(&cyl, &Bound::Region(region), &doc()).unwrap();
+    let m = face(&cyl, &Bound::Region(region), &mut PlainCx::new().cx(&doc())).unwrap();
     let ruling = edge_through(&m.body, [r, 0.0, 10.0]);
     let out = natural(&m.body, ruling, 5.0);
     let want = r * (PI / 2.0 + 0.5) * 20.0;
@@ -662,7 +673,9 @@ fn a_tip_grown_into_its_own_cylinder_face_is_refused() {
         [0.0, 5.0],
     ]);
     let region = Region::new(j, vec![], doc().resolution()).unwrap();
-    let b = face(&cyl, &Bound::Region(region), &doc()).unwrap().body;
+    let b = face(&cyl, &Bound::Region(region), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
     let tip = edge_through(&b, [r * fmath::cos(0.1), r * fmath::sin(0.1), 5.0]);
     let out = natural(&b, tip, 2.0);
     let EdgeShape::Curve { interval, .. } = &b.edge(tip).unwrap().geometry().shape else {

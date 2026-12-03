@@ -12,6 +12,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -80,7 +81,9 @@ fn a_pointed_cone_far_from_the_origin_stays_valid() {
             let frame = Frame::new(origin, z, Vec3::new(0.3, 0.2, -1.0)).unwrap();
             for radii in [[mm(r), mm(0.0)], [mm(0.0), mm(r)]] {
                 let what = format!("{far} {z:?} {:?}", radii.map(Length::mm));
-                let body = cone(&frame, radii, mm(h), &doc()).unwrap().body;
+                let body = cone(&frame, radii, mm(h), &mut PlainCx::new().cx(&doc()))
+                    .unwrap()
+                    .body;
                 clean_solid(&body, &what);
                 let v = vol(&body);
                 assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} vs {want}");

@@ -34,6 +34,7 @@
     missing_docs
 )]
 
+use scx_brep::op::PlainCx;
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -99,15 +100,19 @@ fn at(o: [f64; 3]) -> Frame {
 }
 
 fn bx(o: [f64; 3], size: [f64; 3], doc: Document) -> R<Brep> {
-    timed("block", || block(&at(o), size.map(mm), &doc))
-        .map(|m| m.body)
-        .map_err(|e| format!("block: {e:?}"))
+    timed("block", || {
+        block(&at(o), size.map(mm), &mut PlainCx::new().cx(&doc))
+    })
+    .map(|m| m.body)
+    .map_err(|e| format!("block: {e:?}"))
 }
 
 fn cyl(f: &Frame, r: f64, h: f64, doc: Document) -> R<Brep> {
-    timed("cylinder", || cylinder(f, mm(r), mm(h), &doc))
-        .map(|m| m.body)
-        .map_err(|e| format!("cylinder: {e:?}"))
+    timed("cylinder", || {
+        cylinder(f, mm(r), mm(h), &mut PlainCx::new().cx(&doc))
+    })
+    .map(|m| m.body)
+    .map_err(|e| format!("cylinder: {e:?}"))
 }
 
 /// Runs `f` with a fresh operation context on `doc`.
@@ -289,9 +294,11 @@ fn pulley(doc: Document) -> R<Brep> {
     let region =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| format!("region: {e:?}"))?;
     let axis = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    let turned = timed("revolve", || revolve(&region, &axis, Turn::Full, &doc))
-        .map(|m| m.body)
-        .map_err(|e| format!("revolve: {e:?}"))?;
+    let turned = timed("revolve", || {
+        revolve(&region, &axis, Turn::Full, &mut PlainCx::new().cx(&doc))
+    })
+    .map(|m| m.body)
+    .map_err(|e| format!("revolve: {e:?}"))?;
     let web = edges_where(&turned, |p, q| {
         [(16.0, 10.0), (16.0, 16.0), (34.0, 10.0), (34.0, 16.0)]
             .iter()

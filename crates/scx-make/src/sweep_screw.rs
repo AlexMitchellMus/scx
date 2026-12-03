@@ -204,6 +204,7 @@ mod tests {
     use super::*;
     use crate::polyhedron;
     use scx_brep::Document;
+    use scx_brep::op::PlainCx;
 
     /// The area vector (area times unit normal) and the centroid of a planar polygon.
     fn area_centroid(c: &[Point3]) -> (Vec3, Point3) {
@@ -245,7 +246,9 @@ mod tests {
         ];
         // Each ring counter-clockwise seen from outside (opposite the fourth corner).
         let rings = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]];
-        polyhedron(&corners, &rings, &doc).unwrap().body
+        polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
     }
 
     #[test]

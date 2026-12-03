@@ -17,6 +17,7 @@
 )]
 
 use core::f64::consts::FRAC_PI_2;
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
@@ -25,7 +26,7 @@ use scx_make::{
     CurvatureJump, CurvedFaces, Made, Neighbour, PatchSide, Tangency, TangentFaces,
     n_sided_curvature, n_sided_tangent,
 };
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -101,21 +102,17 @@ fn tangent(sides: &[PatchSide], neighbours: &[Neighbour]) -> Made<TangentFaces> 
     n_sided_tangent(
         sides,
         neighbours,
-        &Document::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
 }
 
 fn curved(sides: &[PatchSide], neighbours: &[Neighbour]) -> (Made<CurvedFaces>, u64) {
-    let mut budget = Budget::unlimited();
+    let budget = Budget::unlimited();
     let m = n_sided_curvature(
         sides,
         neighbours,
-        &Document::default(),
-        &mut budget,
-        &Stop::new(),
+        &mut PlainCx::with_budget(budget.remaining()).cx(&Document::default()),
     )
     .unwrap();
     (m, budget.used())

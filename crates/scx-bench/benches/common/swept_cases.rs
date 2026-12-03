@@ -16,6 +16,7 @@
 
 #![allow(clippy::needless_pass_by_value)]
 
+use scx_brep::op::PlainCx;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_brep::Brep;
@@ -868,7 +869,7 @@ fn scx_tool(t: &Tool, doc: Document) -> Result<Brep, String> {
         Tool::Base(b) => scx_base(b, doc),
         Tool::Ellipsoid { semi, center } => {
             let surface = nurbs_ellipsoid_scx(*semi)?;
-            let body = scx_make::nurbs_solid(surface, &doc)
+            let body = scx_make::nurbs_solid(surface, &mut PlainCx::new().cx(&doc))
                 .map(|m| m.body)
                 .map_err(|e| format!("base:{}", e.name()))?;
             let (x, y, z) = (
@@ -1135,7 +1136,7 @@ mod tests {
             )
             .unwrap(),
             [scx_num::units::Length::from_mm(1.0); 3],
-            &doc,
+            &mut PlainCx::new().cx(&doc),
         )
         .unwrap()
         .body;

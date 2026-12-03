@@ -15,6 +15,7 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
@@ -118,7 +119,7 @@ fn a_box_is_a_solid_body_of_its_closed_form_volume() {
     let b = scx_make::block(
         &at([1.0, 2.0, 3.0]),
         [mm(2.0), mm(3.0), mm(4.0)],
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body;
@@ -139,7 +140,7 @@ fn a_box_is_a_solid_body_of_its_closed_form_volume() {
 #[test]
 fn a_cylinder_a_sphere_and_a_cone_are_written_as_their_kinds() {
     let doc = Document::default();
-    let cyl = scx_make::cylinder(&plain(), mm(2.0), mm(5.0), &doc)
+    let cyl = scx_make::cylinder(&plain(), mm(2.0), mm(5.0), &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
     let w = round_trip(&cyl, PI * 4.0 * 5.0, 1e-9);
@@ -150,7 +151,9 @@ fn a_cylinder_a_sphere_and_a_cone_are_written_as_their_kinds() {
             .any(|s| matches!(s.carrier, SurfaceCarrier::Cylinder { .. }))
     );
 
-    let sph = scx_make::sphere(&plain(), mm(3.0), &doc).unwrap().body;
+    let sph = scx_make::sphere(&plain(), mm(3.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     let w = round_trip(&sph, 4.0 / 3.0 * PI * 27.0, 1e-9);
     assert!(
         w.model
@@ -159,9 +162,14 @@ fn a_cylinder_a_sphere_and_a_cone_are_written_as_their_kinds() {
             .any(|s| matches!(s.carrier, SurfaceCarrier::Sphere { .. }))
     );
 
-    let cone = scx_make::cone(&plain(), [mm(3.0), mm(1.0)], mm(4.0), &doc)
-        .unwrap()
-        .body;
+    let cone = scx_make::cone(
+        &plain(),
+        [mm(3.0), mm(1.0)],
+        mm(4.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let frustum = PI * 4.0 / 3.0 * (9.0 + 3.0 + 1.0);
     let w = round_trip(&cone, frustum, 1e-9);
     assert!(
@@ -175,10 +183,10 @@ fn a_cylinder_a_sphere_and_a_cone_are_written_as_their_kinds() {
 #[test]
 fn a_cavity_is_a_second_shell_of_the_one_region() {
     let doc = Document::default();
-    let outer = scx_make::block(&at([0.0; 3]), [mm(6.0); 3], &doc)
+    let outer = scx_make::block(&at([0.0; 3]), [mm(6.0); 3], &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
-    let inner = scx_make::block(&at([2.0; 3]), [mm(2.0); 3], &doc)
+    let inner = scx_make::block(&at([2.0; 3]), [mm(2.0); 3], &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
     let b = run(|cx| boolean(&outer, &inner, BooleanOp::Subtract, cx))
@@ -222,7 +230,7 @@ fn a_screws_procedural_walls_are_nets_with_a_certified_bound() {
         &plain(),
         scx_make::ScrewAxis::of(&plain()),
         &m,
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body;

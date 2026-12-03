@@ -19,6 +19,7 @@
     clippy::indexing_slicing
 )]
 
+use scx_brep::op::PlainCx;
 use scx_make::{Span, Turn, extrude, revolve};
 use std::collections::BTreeMap;
 
@@ -71,7 +72,7 @@ fn a_revolved_frustum_shell_sews_closed_at_any_sweep_in_either_order() {
                 from: 0.0,
                 to: angle,
             },
-            &doc,
+            &mut PlainCx::new().cx(&doc),
         )
         .unwrap()
         .body;
@@ -114,7 +115,7 @@ fn bowed_slab(o: Vec3, bow: f64) -> (Brep, f64) {
         &region,
         &frame,
         Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body;

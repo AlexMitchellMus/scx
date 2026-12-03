@@ -127,7 +127,7 @@ pub(crate) fn revolved(
     if left {
         return None;
     }
-    let turned = revolve(region, &frame, Turn::Full, cx.doc).ok()?;
+    let turned = revolve(region, &frame, Turn::Full, cx).ok()?;
     let mut origins: Vec<(FaceId, Vec<Origin>)> = Vec::new();
     let loops = core::iter::once(region.outer()).chain(region.holes());
     for (lp, walls) in loops.zip(&turned.faces.walls) {

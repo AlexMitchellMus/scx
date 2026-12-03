@@ -14,6 +14,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -189,8 +190,13 @@ fn a_bezier_profile_sweeps_the_pappus_volume_and_the_quadrature_area() {
         for frame in [plain(), tilted()] {
             for t in turns() {
                 let what = format!("side {side} {t:?}");
-                let made = revolve(&region(profile(side)), &frame, t, &Document::default())
-                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let made = revolve(
+                    &region(profile(side)),
+                    &frame,
+                    t,
+                    &mut PlainCx::new().cx(&Document::default()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 let f = fraction(t);
                 let caps = if f < 1.0 {
                     // Two caps: the region's area, `A = 12.4 pi / pi...`: its own quadrature.
@@ -237,7 +243,12 @@ fn a_bezier_profile_on_the_axis_or_across_it_is_refused() {
         line([0.0, 3.0], [0.0, 0.0]),
     ]);
     assert!(matches!(
-        revolve(&on, &plain(), Turn::Full, &Document::default()),
+        revolve(
+            &on,
+            &plain(),
+            Turn::Full,
+            &mut PlainCx::new().cx(&Document::default())
+        ),
         Err(MakeError::Unsupported(Unsupported::Segment(_)))
     ));
     // A curve whose hull reaches across the axis.
@@ -248,7 +259,12 @@ fn a_bezier_profile_on_the_axis_or_across_it_is_refused() {
         line([3.0, 0.0], [2.0, 0.0]),
     ]);
     assert!(matches!(
-        revolve(&across, &plain(), Turn::Full, &Document::default()),
+        revolve(
+            &across,
+            &plain(),
+            Turn::Full,
+            &mut PlainCx::new().cx(&Document::default())
+        ),
         Err(MakeError::Refused(Refusal::CrossesAxis { .. }))
     ));
 }

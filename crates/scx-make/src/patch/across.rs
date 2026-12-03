@@ -57,7 +57,8 @@
 //! | `network::network_surface` (u-curves only, conditioned) | [`loft_curves_across`] whole |
 //! | `network::network_surface` (both families, conditioned) | `network_holds` and [`gordon_across`](super::gordon_across) partial: the curves kept exact, not refitted |
 
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Sense;
@@ -70,8 +71,8 @@ use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate_rows};
 use scx_surface::Surface;
 use scx_surface::certificate::SpanBound;
 
-use super::gordon::{CROSS_DEGREE, loft_face, loft_strands};
-use super::{PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect, loft_curves};
+use super::gordon::{CROSS_DEGREE, loft_curves_within, loft_face, loft_strands};
+use super::{PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect};
 use crate::Made;
 use crate::blend::EndOrder;
 
@@ -126,13 +127,27 @@ const FIT_SHARE: f64 = 1e-4;
 pub fn loft_curves_across(
     sides: &[PatchSide],
     across: [Option<AcrossFace<'_>>; 2],
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<HeldLoftFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let made = loft_curves_across_within(sides, across, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_curves_across`] under the caller's `budget`.
+#[allow(clippy::too_many_arguments)]
+fn loft_curves_across_within(
+    sides: &[PatchSide],
+    across: [Option<AcrossFace<'_>>; 2],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<HeldLoftFaces>, PatchError> {
+    let doc = cx.doc;
+    let stop = cx.stop;
     let across = across.map(|a| a.filter(|a| a.order != EndOrder::G0));
     if across.iter().all(Option::is_none) {
-        let m = loft_curves(sides, doc, budget, stop)?;
+        let m = loft_curves_within(sides, cx, budget)?;
         return Ok(Made {
             body: m.body,
             faces: HeldLoftFaces {
@@ -183,7 +198,7 @@ pub fn loft_curves_across(
     let q = CROSS_DEGREE.min(m - 1 + extra);
     let [start, end] = &edges;
     let skin = interpolate_rows(&rows, &v_at, q, start, end).map_err(PatchError::Fit)?;
-    let made = loft_face(&skin, &strands, &v_at, *doc, budget, stop)?;
+    let made = loft_face(&skin, &strands, &v_at, cx, budget, stop)?;
     Ok(Made {
         body: made.body,
         faces: HeldLoftFaces {

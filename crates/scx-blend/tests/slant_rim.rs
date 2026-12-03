@@ -26,6 +26,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, SQRT_2};
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
@@ -65,9 +66,13 @@ fn slab(shift: f64) -> Brep {
     let y = Vec3::new(0.0, c, s);
     let o = Point3::new(0.0, 0.0, H) - x * 20.0 - y * 20.0 + n * shift;
     let frame = Frame::new(o, n, x).unwrap();
-    scx_make::block(&frame, [mm(40.0); 3], &Document::default())
-        .unwrap()
-        .body
+    scx_make::block(
+        &frame,
+        [mm(40.0); 3],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn cylinder() -> Brep {
@@ -77,9 +82,14 @@ fn cylinder() -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::cylinder(&frame, mm(R), mm(3.0 * H), &Document::default())
-        .unwrap()
-        .body
+    scx_make::cylinder(
+        &frame,
+        mm(R),
+        mm(3.0 * H),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 /// The cylinder below the cut (convex rims).
