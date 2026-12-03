@@ -102,16 +102,24 @@ pub enum TurnKind {
 }
 
 /// How a turn of two rounds is asked to be built (the pin's `TurnChoice`, row `PT8b`).
+///
+/// The default is [`TurnChoice::Auto`] (row `PF505`), the rolling ball's corner: where the
+/// side edge and the rounds differ in convexity (a convex top's rounds across an L prism's
+/// concave upright edge, a boss base's concave rounds about its convex upright edge) the ball
+/// swings round the edge and the corner is the swept turn's horn torus, which the mitre on
+/// the bisector plane misses (gouging past the ball, or filling short of it). Where they
+/// agree no ball passes the edge and the mitre is the corner. The pin's default is the
+/// mitre everywhere.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TurnChoice {
     /// The mitre, or whatever closed form or fill the turn routes to without the choice.
-    #[default]
     Mitre,
     /// The swept turn ([`TurnKind::Swept`]); a turn it does not build is refused by why
     /// ([`SweptRefusal`]).
     Swept,
-    /// The swept turn where it is built, else as [`TurnChoice::Mitre`].
+    /// The swept turn where it is built, else as [`TurnChoice::Mitre`] (the default).
+    #[default]
     Auto,
 }
 
@@ -157,6 +165,10 @@ pub enum CornerEvent {
     Apex,
     /// Rounds meet where no closed form takes them: the vertex blend's.
     Setback,
+    /// A chain's round runs into a corner cylinder tighter than its ball: the flanks end on
+    /// planes through the arc's ends and one patch bridges the arc (row `PF102`, the `tight`
+    /// module docs).
+    Bridge,
 }
 
 /// Why a corner goes to the vertex blend.
@@ -464,6 +476,8 @@ pub fn classify(
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
+        // the plan bridges an arc only where every check of the closed form holds
+        CornerKind::Bridge => CornerRoute::Built(CornerEvent::Bridge),
         CornerKind::Join(JoinKind::Plain) => CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)),
         CornerKind::Join(JoinKind::Unequal) => via(
             CornerEvent::Join(JoinKind::Unequal),
@@ -2801,7 +2815,7 @@ fn meet_two(near: Point3, [(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> Option<M
 
 /// Moves rail end `k` of `rail` (a line, by the spine parameter) to where it crosses the
 /// plane through `q` normal to `n`, and rebuilds its pcurves there.
-fn trim_rail(
+pub(crate) fn trim_rail(
     body: &Brep,
     surface: &Surface,
     rail: &mut FaceRail,

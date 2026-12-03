@@ -1,0 +1,105 @@
+// Written for solidcorex. Apache-2.0.
+//! Why an interchange service refused its input: [`SweepRefusal`], [`FaceRefusal`] and
+//! [`DecodeRefusal`].
+
+use core::fmt;
+
+/// Why an interchange sweep cannot become an exact prism, or its solid cannot be measured or
+/// meshed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SweepRefusal {
+    /// The direction is not perpendicular to the profile.
+    Oblique,
+    /// The extrusion has no finite positive depth.
+    NoDepth,
+    /// The direction has no finite length above `1e-12` (not upstream: the pin measures and
+    /// meshes such a sweep with its length taken as `1e-12`, or as nothing).
+    NoDirection,
+    /// The host has no usable placement frame.
+    InvalidFrame,
+    /// A corner is outside the caller's coordinate limit.
+    OutsideDesign,
+    /// The outer profile does not span an area.
+    EmptyProfile,
+    /// An opening's direction is not perpendicular to its profile.
+    ObliqueOpening,
+    /// An opening has no usable placement frame.
+    InvalidOpeningFrame,
+}
+
+impl fmt::Display for SweepRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Oblique => "it is not extruded straight",
+            Self::NoDepth => "it has no depth",
+            Self::NoDirection => "it has no direction",
+            Self::InvalidFrame => "its placement is not a frame",
+            Self::OutsideDesign => "it lies further from the origin than a design holds",
+            Self::EmptyProfile => "its profile has no area",
+            Self::ObliqueOpening => "an opening is not extruded straight",
+            Self::InvalidOpeningFrame => "an opening's placement is not a frame",
+        })
+    }
+}
+
+impl std::error::Error for SweepRefusal {}
+
+/// Why no polygon set could be recovered from source facets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FaceRefusal {
+    /// Precision must be positive and finite.
+    Precision,
+    /// A source facet references a non-finite coordinate.
+    Coordinate,
+    /// Point identifiers must fit the source facet representation.
+    Capacity,
+    /// The intermediate polygon graph refers to a missing facet or vertex.
+    Topology,
+}
+
+impl fmt::Display for FaceRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Precision => "invalid facet precision",
+            Self::Coordinate => "non-finite facet coordinate",
+            Self::Capacity => "too many facet vertices for 32-bit indices",
+            Self::Topology => "inconsistent source facet graph",
+        })
+    }
+}
+
+impl std::error::Error for FaceRefusal {}
+
+/// Why a placement, curve or section could not be decoded from a file's numbers (not
+/// upstream: the pin falls back to a coordinate axis, or returns no points, where these
+/// refuse).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DecodeRefusal {
+    /// A given direction has no finite length above the decoder's minimum.
+    NoDirection,
+    /// A placement's reference direction lies along its axis, so it fixes no first axis.
+    ReferenceAlongAxis,
+    /// A point, radius or angle is not finite.
+    NotFinite,
+    /// A circle or arc was asked for in fewer than three sides.
+    TooFewSides,
+    /// A map shears the axes of a sweep, so its image is no right prism.
+    Sheared,
+}
+
+impl fmt::Display for DecodeRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoDirection => "a direction has no length",
+            Self::ReferenceAlongAxis => "the reference direction lies along the axis",
+            Self::NotFinite => "a number is not finite",
+            Self::TooFewSides => "a circle needs at least three sides",
+            Self::Sheared => "the map shears the sweep",
+        })
+    }
+}
+
+impl std::error::Error for DecodeRefusal {}
