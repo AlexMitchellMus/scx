@@ -9813,3 +9813,50 @@ Over the 969 cases of fillets, blend_replay and booleans (main to pf705, one run
 **Tests.** None added or removed: `SurfaceJets::jet` is already pinned to `Surface::jet` bit for bit (`scx-surface` `eval_tp`, `scx-nurbs-surface` `jets`). The Boolean count file does not change: all 393 rows land as recorded.
 
 **Checks.** On main 923875d47: `booleans_corpus_progress` unfiltered, nextest of scx-brep, scx-check and scx-make (842 passed), clippy on scx-brep, fmt, xtask lint.
+
+## PF756 as built (12-03)
+
+Builder PF756, branch `pf756`, on main a5e6474d2. Shelling the notched frustum of #24728 (cone r 25 to r 10 over 50, a notch of r 1.2 in its top rim, wall 1, open at the top) took minutes at seven of the angles tried. It did end, with a correct solid: 86 to 616 s a shell.
+
+**Cause.** The gate's crossing check (`scx-check` `faces_cross`) measures a short arc against an edge the offset traced, through `curve_curve_gap`. Each point of the arc asks `nearest` (`scx-surface` `gap.rs`) for its distance from the edge, and `nearest` evaluated every span. The largest traced edges have 24,452 to 33,413 distinct knots. The check halves the arc towards the shared corner, so one pair ran many such searches (4.66M points evaluated for one pair at seam 0, notch 0).
+
+**Fix** (`scx-surface` `gap.rs`, no tolerance or budget changed).
+- On a NURBS curve of 16 spans or more, `nearest` first finds a foot with `Curve::invert_within`, under the caller's budget. The certified distance there is an upper bound on the nearest.
+- It walks the curve's span tree (`scx-nurbs` `span_tree`) and drops a node or span only if the lower bound on its control-point box's distance, rounded down, is strictly above that upper bound. The search then runs over the spans kept, with the foot as one more point. A dropped span holds nothing nearer, so the bracket's lower end holds over the whole range.
+- The boxes hold the spans because `NurbsCurve` takes only positive weights. A rational curve's box is widened by four ulps, for the rounding of the stored `w P`.
+- A poor foot keeps more spans and changes no bound. The tree depends on the curve alone, so the answer does not depend on whether it was already built.
+- Curves of fewer spans take the same path as before. `CurveCurve` finds a knot between two parameters by bisection instead of a scan.
+
+**Answers.** All seven build, class Solid. Volume against the closed form 7414.491782593225: 3.4e-10 to 5.0e-10 relative (the pin's bar is 1e-9). Area against 14887.546342901438, derived in the test: 1.0e-10 to 1.3e-10. The volumes print the same as main's to the last digit, at these seven and at the two angles that were already fast. Those two are within 2e-14 of the closed form; why the seven are less close was not looked into.
+
+**Cost** (`instructions:u`, release, one pinned core, in 1e9). "Whole" is the input body, the shell, the body check and the volume; main's is one run, the rest are best of 3. "Op" is the shell alone, with the input body's cost taken off. The pin has two contracts, `Proved` and `Closed`.
+
+| Seam (rad), notch (degrees) | main, whole | PF756, whole | PF756 op | pin op, Proved / Closed | PF756 / pin |
+|---|---|---|---|---|---|
+| 0.6131, 34 | 1,961 | 64.0 | 8.64 | 37.2 / 34.5 | 0.23 / 0.25 |
+| 0.6131, 35 | 1,936 | 61.9 | 8.46 | 33.6 / 31.0 | 0.25 / 0.27 |
+| 0.6131, 35.5 | 1,964 | 61.9 | 8.43 | 42.6 / 39.8 | 0.20 / 0.21 |
+| 0.6131, 180 | 7,745 | 77.8 | 22.93 | 19.6 / 17.1 | 1.17 / 1.34 |
+| 0.6131, 270 | 7,733 | 77.0 | 22.06 | 19.8 / 17.3 | 1.12 / 1.28 |
+| 0, 0 | 1,290 | 52.3 | 5.88 | 16.8 / 14.2 | 0.35 / 0.41 |
+| 0, 1 | 1,279 | 53.9 | 7.19 | 37.8 / 35.1 | 0.19 / 0.20 |
+| 0, 10 (fast before) | 14.25 | 14.28 | 7.95 | 39.2 / 36.5 | 0.20 / 0.22 |
+| 0.6131, 135 (fast before) | 12.60 | 12.62 | 7.18 | 34.9 / 31.1 | 0.21 / 0.23 |
+
+The other 15 angles tried are refused as before, 11 with `TopologyChanges` and 4 with `Section { Unresolved }` (row PF87), at +0.004% to +0.073% over main. This cause explains neither refusal.
+
+Building the span tree costs 11.4M instructions for 33,413 spans and 0.86M for 2,400, once a curve (a cubic, release).
+
+Test binaries, main to PF756, without the new tests, best of 3: scx-offset -0.51% (all but a little of it `pin_move_pm1_4c`, -6.5%), scx-stitch -0.002%, scx-bodyq -0.004%, scx-check +0.000%, scx-surface -0.001%, `t_offset_replay` -0.000%. The largest rise is `shell_smooth_vertex`, +0.30% of 0.8M instructions.
+
+**Tests.** In `scx-surface` `gap/tests.rs`:
+- `dropping_far_spans_keeps_the_nearest_of_a_rational_circle` and `dropping_far_spans_keeps_the_nearest_of_a_closed_spline` run the search over every span beside the one that drops spans: points off and on the curve, at knots, at the closing point, with tied nearest points, and over parts of the range. Both brackets hold the true distance (the circle) or overlap, with no sampled point below the lower end (the spline).
+- `a_nearest_is_the_same_before_and_after_the_span_tree_is_built` compares the bracket and the work.
+- `the_work_of_an_arc_against_a_many_span_edge_does_not_grow_with_the_spans` counts points evaluated: 379 on 64 spans and 946 on 2048. With the dropping switched off it fails, at 1,415 and 41,169.
+
+`scx-offset/tests/pin_fix_pf756.rs` ports three angles of the pin's `a_frustum_notched_on_its_rim_shells_alike_at_every_angle_round_its_axis` (0.6131 at 35 and 180, 0 at 0; the last is not one of the pin's), with volume, area and the body check. It bounds no work.
+
+**Open.** The many spans on one traced edge are a cost of their own (PF743). At 0.6131 and 180 the profile's top is now the surface marching in `scx-ssi`, not this search. The pin's other angles wait for PF87.
+
+**Checks.** fmt; clippy on scx-surface and scx-offset with all targets; nextest on scx-surface, scx-offset, scx-check, scx-stitch and scx-bodyq (1657 passed); `t_offset_replay`; xtask lint. Afterwards only the shell test's integration accuracy changed (1e-12 to 1e-10), and that test was run again.
+
