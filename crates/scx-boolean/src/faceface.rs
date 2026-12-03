@@ -617,16 +617,22 @@ fn judge(
             // edge) has every sample within it. Such a piece does not run along the edge;
             // its far end, placed against the faces, decides it (no cut lies inside it). An
             // end at a point the merge holds on the edge is on it, with no foot to take.
+            // Where that end is itself on a boundary, see `across`.
+            let mut off = false;
             for (end, at) in [t.min(), t.max()].into_iter().zip(ends) {
                 if at.is_some_and(|q| held_on(ops, q, side, nearest)) {
                     continue;
                 }
                 let p = curve.point(end);
-                if !on_rim(ops, ix, side, nearest, p, acc, budget, stop)?
-                    && let Some(v) = settled(ops, ix, faces, p, acc, budget, stop)?
-                {
-                    return Ok(v);
+                if !on_rim(ops, ix, side, nearest, p, acc, budget, stop)? {
+                    if let Some(v) = settled(ops, ix, faces, p, acc, budget, stop)? {
+                        return Ok(v);
+                    }
+                    off = true;
                 }
+            }
+            if off && let Some(v) = across(ops, ix, faces, curve, t, ends, acc, budget, stop)? {
+                return Ok(v);
             }
             Ok(Verdict::Along(side, nearest))
         }
@@ -709,6 +715,59 @@ fn settled(
         }
     }
     Ok(Some(Verdict::Keep))
+}
+
+/// The verdict on a piece from one boundary edge to another, so short that every sample is
+/// within coincidence of one of them: two walls crossing in a sliver from a rim of one to a
+/// rim of the other. A piece runs along an edge only with both ends on it
+/// (the pin's `curve_piece_runs_along_edge`); with no edge holding both it runs along none,
+/// and as no cut lies inside it, the uv of its middle against each face decides the whole of
+/// it. `None` where one edge of a face holds both ends.
+///
+/// # Errors
+///
+/// [`BooleanDefect::UndecidedSpan`] where the middle is on a boundary to the uv test too.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn across(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'_>],
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<&Point>; 2],
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Verdict>, BooleanError> {
+    // From each end: the merge may hold a point on an edge it is beyond coincidence of.
+    let (p, q) = (curve.point(t.min()), curve.point(t.max()));
+    for (from, to, at) in [(p, q, ends[1]), (q, p, ends[0])] {
+        for of in faces {
+            let place = place(ops, ix, *of, from, acc, Want::All, budget, stop)?;
+            let Place::Boundary(edges) = place else {
+                continue;
+            };
+            for (e, _) in edges {
+                if at.is_some_and(|m| held_on(ops, m, of.side, e))
+                    || on_rim(ops, ix, of.side, e, to, acc, budget, stop)?
+                {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    let middle = curve.point(t.mid());
+    let mut on = None;
+    for of in faces {
+        match face_foot(of.face, of.side, middle, budget, stop)?.side {
+            Some(UvSide::Inside) => {}
+            Some(UvSide::Outside) => return Ok(Some(Verdict::Drop)),
+            Some(UvSide::Near) | None => {
+                on.get_or_insert(*of);
+            }
+        }
+    }
+    on.map_or(Ok(Some(Verdict::Keep)), |of| Err(undecided(of)))
 }
 
 /// The defect of a sub-span no sample decides against `of`.
