@@ -15,11 +15,11 @@
 use core::f64::consts::PI;
 
 use scx_bodyq::{PointClass, classify_point, pick};
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_all};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind};
 use scx_curve::Curve;
-use scx_make::{Screw, ScrewAxis, Walls, block, cylinder, screw};
+use scx_make::{Screw, ScrewAxis, Span, Turn, Walls, block, cylinder, extrude, revolve, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -405,4 +405,94 @@ fn the_coil_union_has_its_truth_volume() {
     let u = volume(&run(&coil, &rod, BooleanOp::Union));
     assert!(u > bar && u < tube + bar, "the rod meets the tube: {u}");
     assert!((u - 255.259_767_107_211_36).abs() <= zone * area, "{u}");
+}
+
+/// brep-bench's `parts/knurled-cap-threaded-inside` (`corpus/brep-bench.tsv`): a cap
+/// revolved from its section, 90 knurls on its rim, and a trapezoid ridge screwed five turns
+/// at pitch 2.7 inside the skirt, cut to `2 <= z <= 8.8`, all united at once. The ridge
+/// runs past the skirt's inner wall (radius 13.85) to 14, so its flanks meet that wall along
+/// exact helices (`PF19-a4`), each a row of the flank's net inside its span; the flank's
+/// pcurve of such a helix is that row's line (`PF104`). The volume and area are the case's
+/// closed form, within the relative `1e-6` of [`assert_cut`].
+#[test]
+fn a_knurled_cap_unites_with_its_inner_thread() {
+    let doc = Document::default();
+    let region = |pts: &[[f64; 2]]| {
+        let segs = (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            })
+            .collect();
+        Region::new(segs, vec![], doc.resolution()).unwrap()
+    };
+    let xz = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let up = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let section = region(&[
+        [0.0, 10.4],
+        [13.85, 10.4],
+        [13.85, 0.0],
+        [14.75, 0.0],
+        [14.75, 11.6],
+        [0.0, 11.6],
+    ]);
+    let shell = revolve(&section, &xz, Turn::Full, &doc).unwrap().body;
+    let th = 4f64.to_radians();
+    let p = |r: f64, a: f64| [r * fmath::cos(a), r * fmath::sin(a)];
+    let mut parts: Vec<Brep> = (0..90)
+        .map(|n| {
+            let n = f64::from(n);
+            let q = region(&[
+                p(14.75, (n + 0.5) * th),
+                p(15.05, (n + 0.625) * th),
+                p(15.05, (n + 0.875) * th),
+                p(14.75, (n + 1.0) * th),
+            ]);
+            let span = Span::new(Length::from_mm(1.0), Length::from_mm(10.2));
+            extrude(&q, &up, span, &doc).unwrap().body
+        })
+        .collect();
+    let w = |r: f64| 0.675 + (r - 12.8) * 2.0 / 3f64.sqrt();
+    let (r0, r1, z0) = (12.8, 14.0, 2.0 - 2.7);
+    let trapezoid = region(&[
+        [r0, z0 - w(r0) / 2.0],
+        [r1, z0 - w(r1) / 2.0],
+        [r1, z0 + w(r1) / 2.0],
+        [r0, z0 + w(r0) / 2.0],
+    ]);
+    let motion = Screw {
+        pitch: 2.7,
+        turns: 5.0,
+        law: vec![],
+        walls: Walls::Pieces,
+    };
+    let ridge = screw(&trapezoid, &xz, ScrewAxis::of(&xz), &motion, &doc)
+        .unwrap()
+        .body;
+    let axis = frame([0.0, 0.0, 2.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cutter = cylinder(&axis, Length::from_mm(14.5), Length::from_mm(6.8), &doc)
+        .unwrap()
+        .body;
+    parts.push(run(&ridge, &cutter, BooleanOp::Intersect));
+    let rest: Vec<&Brep> = parts.iter().collect();
+    let mut scratch = Scratch::new();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let cap = boolean_all(&shell, &rest, BooleanOp::Union, &mut cx)
+        .unwrap_or_else(|e| panic!("union: {e}"))
+        .body;
+    let v = volume(&cap);
+    let want = 2_043.077_514_290_772_5;
+    assert!((v - want).abs() <= 1e-6 * want, "volume {v}, want {want}");
+    let a = scx_mass::area(
+        &cap,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .value;
+    let want = 4_019.180_497_004_964_3;
+    assert!((a - want).abs() <= 1e-6 * want, "area {a}, want {want}");
 }
