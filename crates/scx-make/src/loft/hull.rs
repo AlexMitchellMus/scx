@@ -104,8 +104,8 @@ pub fn loft_hull(sections: &[Section; 2], doc: &Document) -> Result<Made<HullFac
     let n = if rise > 0.0 { n0 } else { -n0 };
     let h = rise.abs();
     let s = n.cross(a);
-    let lower = pieces_in(0, &first.frame, &first.segments, a, s)?;
-    let own = pieces_in(1, &second.frame, &second.segments, a, s)?;
+    let lower = hull_pieces(0, first, a, s)?;
+    let own = hull_pieces(1, second, a, s)?;
     // The second plane tilts by the sine between the normals; over its own reach that is
     // how far its points leave the plane parallel to the first.
     let tilt = n0.cross(*second.frame.z()).length();
@@ -172,7 +172,7 @@ pub fn loft_hull_to_point(
     }
     let n = if rise > 0.0 { n0 } else { -n0 };
     let s = n.cross(a);
-    let lower = pieces_in(0, &section.frame, &section.segments, a, s)?;
+    let lower = hull_pieces(0, section, a, s)?;
     let tip = Point2::new(step.dot(a), step.dot(s));
     let reach = lower
         .iter()
@@ -199,11 +199,26 @@ pub fn loft_hull_to_point(
     })
 }
 
-/// How far a piece reaches from the origin of its coordinates.
+/// The section's pieces in the plane of `a`, `s`; refused when a piece is free-form, which
+/// the walls (of lines and circular arcs) do not take.
+fn hull_pieces(i: usize, section: &Section, a: Vec3, s: Vec3) -> Result<Vec<Piece>, LoftError> {
+    let pieces = pieces_in(i, &section.frame, &section.segments, a, s)?;
+    match pieces.iter().position(|p| matches!(p, Piece::Free { .. })) {
+        Some(segment) => Err(LoftError::Refused(LoftRefusal::FreeForm {
+            section: i,
+            segment,
+        })),
+        None => Ok(pieces),
+    }
+}
+
+/// How far a piece reaches from the origin of its coordinates (a bound for a free-form one,
+/// which [`hull_pieces`] refuses before).
 fn radius(p: &Piece) -> f64 {
     match *p {
         Piece::Line { a, b } => a.to_vec().length().max(b.to_vec().length()),
         Piece::Arc { c, r, .. } => c.to_vec().length() + r,
+        Piece::Free { f, .. } => f.reach(),
     }
 }
 
@@ -322,7 +337,8 @@ impl Support {
                     Ok((t, t))
                 }
                 Piece::Arc { from, sweep, .. } if sweep > 0.0 => Ok((from, from + sweep)),
-                Piece::Arc { .. } => Err(bent()),
+                // A clockwise arc; a free-form piece is refused by `hull_pieces` before.
+                Piece::Arc { .. } | Piece::Free { .. } => Err(bent()),
             }
         };
         // Start at a corner when there is one, so collinear sides never straddle the start.
@@ -382,6 +398,8 @@ impl Support {
                     cur += sweep;
                     joint = b;
                 }
+                // Refused by `ends` above.
+                Piece::Free { .. } => return Err(bent()),
             }
         }
         // The closing turn back to the start, which must bring the normal round exactly once.

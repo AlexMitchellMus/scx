@@ -245,7 +245,10 @@ pub(crate) fn meet(
     let given = Given::of(ops, facts)?;
     let mut found = interfere_given(ops, &given, budget, stop)?;
     given.judge_edges(ops, &found, budget, stop)?;
-    let ff = face_face(ops, &mut found, budget, stop)?;
+    let ff = match face_face(ops, &mut found, budget, stop) {
+        Ok(ff) => ff,
+        Err(e) => return Err(found.after_feet(e)),
+    };
     given.judge_faces(&ff)?;
     let imprinted = imprint(ops, &found, &ff, doc, budget, stop).map_err(|e| ff.after_feet(e))?;
     let classes = classify(ops, &ff, &imprinted, budget, stop).map_err(|e| ff.after_feet(e))?;
@@ -272,6 +275,29 @@ pub(crate) struct Interference {
     /// builds from them owes [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot)
     /// (80 `BO23k` as built).
     pub(crate) feet: BTreeSet<(Side, EdgeId)>,
+    /// The curved NURBS edges a stretch of which lies on a face of the other side by the
+    /// pin's coincident drop, sampled, by side (80 `BO23m`).
+    pub(crate) ranged: BTreeSet<(Side, EdgeId)>,
+}
+
+impl Interference {
+    /// `e` from stage 4, refused as [`BooleanUnsupported::Nurbs`](crate::BooleanUnsupported::Nurbs)
+    /// at the first curved NURBS edge a contact was placed on through its foot or a stretch of
+    /// which lies on a face by a sampled range, where it is a defect: stage 4 does not yet
+    /// read every such point, so a failure after one is that edge's (80 `BO23m`, as `BO23k`
+    /// does for the later stages).
+    pub(crate) fn after_feet(&self, e: BooleanError) -> BooleanError {
+        match (e, self.feet.first().or_else(|| self.ranged.first())) {
+            (BooleanError::Defect(_), Some(&(side, edge))) => crate::geom::nurbs_at(edge, side),
+            // the work past a sampled range is not bounded by what the stages read of it:
+            // the call is refused at that edge, as it was before the range answered
+            (BooleanError::Exhausted { .. }, _) if !self.ranged.is_empty() => self
+                .ranged
+                .first()
+                .map_or(e, |&(side, edge)| crate::geom::nurbs_at(edge, side)),
+            (e, _) => e,
+        }
+    }
 }
 
 /// Stages 1 to 3 over `ops`, no facts given.
@@ -319,6 +345,12 @@ pub(crate) fn interfere_pairs(
 ) -> Result<Interference, BooleanError> {
     let found = interferences(ops, &pairs, given, budget, stop)?;
     let feet = found.contacts.iter().flat_map(Contact::feet).collect();
+    let ranged = found
+        .spans
+        .iter()
+        .filter(|s| s.ranged)
+        .map(|s| (s.side, s.edge))
+        .collect();
     let points = merge(ops, &found.touched, &found.contacts)?;
     let mut spans = found.spans;
     spans.sort_by(|p, q| {
@@ -333,5 +365,6 @@ pub(crate) fn interfere_pairs(
         spans,
         touched: found.touched,
         feet,
+        ranged,
     })
 }
