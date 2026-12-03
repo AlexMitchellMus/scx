@@ -561,6 +561,9 @@ pub(crate) struct Points {
     pub(crate) apart: Vec<[u32; 2]>,
     /// The body's count of vertices, the mesh's first points.
     pub(crate) vertices: usize,
+    /// The planar faces with a flat triangle in the last round of the faces, shaped: a later
+    /// round may be rid of it.
+    pub(crate) flat: Vec<FaceId>,
     /// The leaning triangles' sides on an edge, of every face meshed.
     pub(crate) beside: Vec<Beside>,
     /// Sides of this face's triangles, each with the normal across it of the neighbour one

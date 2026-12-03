@@ -106,6 +106,9 @@ pub fn tessellate_faces(
         }
         Ok(())
     })?;
+    if let Some(&face) = run.points.flat.first() {
+        return Err(TessError::Defect(TessDefect::Duplicate { face }));
+    }
     meet(body, spec, &ids, &jobs, &mut run, budget, stop)?;
     Ok(run.mesh)
 }
@@ -232,7 +235,22 @@ pub fn plan(
         }
         Ok((ids, round))
     })?;
-    let (ids, round) = core::mem::take(&mut run.out);
+    let (mut ids, mut round) = core::mem::take(&mut run.out);
+    for face in core::mem::take(&mut run.points.flat) {
+        // Out of the finished mesh, as a face that failed is out of its round's.
+        replace(&mut run.mesh, body.vertices().len(), face, |mesh| {
+            mesh.chord_bound.push((face, Length::from_mm(0.0)));
+            Ok(())
+        })?;
+        run.mesh.chord_bound.retain(|c| c.0 != face);
+        ids.retain(|f| *f != face);
+        round.unshaped.retain(|u| u.face != face);
+        round.planar -= 1;
+        round.unmeshed.push(RefusedFace {
+            face,
+            reason: TessError::Defect(TessDefect::Duplicate { face }),
+        });
+    }
     stats.planar = round.planar;
     stats.curved = round.curved;
     stats.grid = round.grid;
@@ -323,6 +341,7 @@ fn rounds<T>(
             params: &params,
         };
         points.beside.clear();
+        points.flat.clear();
         let out = run(&mut mesh, &lines, &mut points)?;
         if points.splits.is_empty() || cuts >= CUT_ROUNDS {
             return Ok(Run {
@@ -447,37 +466,54 @@ fn mesh_face(
             } else {
                 plane_face(mesh, lines.line_of, face, plane, scratch, budget)?;
             }
-            distinct(mesh, from, face.id())
+            if !flat(mesh, from, face.id())? {
+                return Ok(());
+            }
+            if points.shape.is_some() {
+                points.flat.push(face.id());
+                return Ok(());
+            }
+            Err(TessError::Defect(TessDefect::Duplicate { face: face.id() }))
         }
         Work::Curved(rules) => curved_face(mesh, lines, face, rules, points, budget, stop),
         Work::Grid(grid) => grid_face(mesh, lines, face, grid, points, budget, stop),
     }
 }
 
-/// The shortest side of a planar face's triangle, over its longest, that is a side at all: a
-/// shorter one joins one point to itself, rounded twice. Far below what two points within the
-/// resolution of each other leave, which are a triangle with a normal of its own.
-const LEAST_SIDE: f64 = 1e-9;
+/// The height of a planar face's triangle over its longest side, at the least: a flatter one is
+/// three points of a line, rounded, and a side that short joins one point to itself. Far below what points within the resolution of each other
+/// leave, which are a triangle with a normal of its own.
+const LEAST_HEIGHT: f64 = 1e-9;
 
-/// Checks that no triangle of the planar `face`, `mesh`'s from `from`, has two corners at one
-/// point ([`LEAST_SIDE`]): two of its edges touch where the body has no vertex for both, and
-/// the triangle between their samples there has no width and no normal. A triangulation joins
-/// each point to its nearest, so no such pair is missed unless an edge runs between the two.
-fn distinct(mesh: &Mesh, from: usize, face: FaceId) -> Result<(), TessError> {
-    const LEAST: f64 = LEAST_SIDE * LEAST_SIDE;
+/// Whether a triangle of the planar `face`, `mesh`'s from `from`, is flat ([`LEAST_HEIGHT`]):
+/// two of its edges touch where the body has no vertex for both, and the triangle between their
+/// samples there, two at one point or one on the other edge, has no normal. Three points of one
+/// straight edge leave none: the circle through them holds the rest of the face.
+///
+/// # Errors
+///
+/// [`TessDefect::Duplicate`] for two at one point: no cut of an edge takes them apart, so no
+/// later round is run for it.
+fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
+    const LEAST: f64 = LEAST_HEIGHT * LEAST_HEIGHT;
     let lost = || TessError::Defect(TessDefect::Triangulation { face });
+    let mut found = false;
     for &[a, b, c] in mesh.triangles.get(from..).unwrap_or_default() {
         let at = |i: u32| mesh.positions.get(i as usize).copied().ok_or_else(lost);
         let (a, b, c) = (at(a)?, at(b)?, at(c)?);
         let (ab, bc, ca) = (b - a, c - b, a - c);
-        let (ab, bc, ca) = (ab.dot(ab), bc.dot(bc), ca.dot(ca));
-        // Beside a side that short the other two are as long as each other: each against its
-        // next is the shortest against the longest.
-        if ab <= LEAST * bc || bc <= LEAST * ca || ca <= LEAST * ab {
-            return Err(TessError::Defect(TessDefect::Duplicate { face }));
+        let n = ab.cross(bc);
+        let sides = [ab.dot(ab), bc.dot(bc), ca.dot(ca)];
+        let longest = sides[0].max(sides[1]).max(sides[2]);
+        // Twice the area is the height times the longest side.
+        if n.dot(n) <= LEAST * longest * longest {
+            if sides.iter().any(|s| *s <= LEAST * longest) {
+                return Err(TessError::Defect(TessDefect::Duplicate { face }));
+            }
+            found = true;
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 /// Checks that the meshed faces `ids` meet ([`cracks`]) and that no triangle folds back on

@@ -147,8 +147,9 @@ pub enum TessDefect {
         /// The face.
         face: FaceId,
     },
-    /// Two of a face's boundary points coincide: in its `uv`, or on a planar face to rounding
-    /// (two edges that touch where the body has no vertex for both).
+    /// Two of a face's boundary points coincide in its `uv`, or on a planar face three on one
+    /// triangle are on a line to rounding: two edges that touch where the body has no vertex
+    /// for both.
     Duplicate {
         /// The face.
         face: FaceId,

@@ -13,7 +13,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_record::{Limits, read_text};
 use scx_surface::Surface;
-use scx_tess::{Mesh, TessDefect, TessError, TessSpec, tessellate, tessellate_faces};
+use scx_tess::{Mesh, TessDefect, TessError, TessSpec, plan, tessellate, tessellate_faces};
 use scx_testkit::mesh as oracle;
 
 fn body(text: &str) -> Brep {
@@ -126,6 +126,47 @@ fn edges_touching_with_no_vertex_for_both_are_refused() {
     // Shaped, the plane goes another way to the same refusal.
     let shaped = spec(&b).with_min_angle(0.2).unwrap();
     touched(&mesh(&b, &shaped).unwrap_err());
+}
+
+/// A round's closed rail touches a straight edge with no vertex there. Shaped, the samples close
+/// in on the touch from both and leave a triangle with three corners on the edge: refused where
+/// the last round of cuts still has it, and only there.
+#[test]
+fn a_triangle_flat_on_an_edge_another_touches_is_refused() {
+    let b = body(include_str!("data/rail_touches_a_straight_edge.txt"));
+    let shaped = spec(&b).with_min_angle(0.1).unwrap();
+    let at = match mesh(&b, &shaped).unwrap_err() {
+        TessError::Defect(TessDefect::Duplicate { face }) => face,
+        e => panic!("{e}"),
+    };
+    assert!(matches!(b.face(at).unwrap().surface(), Surface::Plane(_)));
+    // A plan is every other face, each as meshed for the body.
+    let (m, stats) = plan(&b, &shaped, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let left: Vec<_> = stats.unmeshed.iter().map(|r| r.face).collect();
+    assert_eq!(left, [at]);
+    let others: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| *f != at)
+        .collect();
+    assert_eq!(stats.planar + stats.curved + stats.grid, others.len());
+    let mut meshed = m.face_of.clone();
+    meshed.dedup();
+    assert_eq!(meshed, others);
+    let bounds: Vec<FaceId> = m.chord_bound.iter().map(|c| c.0).collect();
+    assert_eq!(bounds, others);
+    assert!(
+        m.triangles
+            .iter()
+            .flatten()
+            .all(|&i| (i as usize) < m.positions.len())
+    );
+
+    // Coarser, a round has such a triangle and the next is rid of it.
+    let chord = Length::from_mm(4.0 * spec(&b).chord().mm());
+    let coarse = TessSpec::new(chord, b.resolution()).unwrap();
+    let m = mesh(&b, &coarse.with_min_angle(0.2).unwrap()).unwrap();
+    assert_eq!(violations(&m), vec![]);
 }
 
 /// Meshes `b` with no fold and every triangle within the chord.
