@@ -1,0 +1,16 @@
+// Written for solidcorex. Apache-2.0.
+//! The tests of the screw threads: every family against the oracle data (the locked
+//! database's csv files in `tests/data/threads`), properties over every thread and class, and
+//! hostile numbers. In the crate, so the families' rule and table helpers stay crate-private.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::too_many_lines
+)]
+
+mod common;
+mod harness;
+mod metric;

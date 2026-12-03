@@ -7355,3 +7355,54 @@ The pin builds every case here. The concave-arc refusals cost less than the pin'
 
 **Open.** (1) Concave-arc r5, r7, solver (PF22-c): the second pass on a traced end arc (rail `NoBox` r5, `End(RunsOut)` r7 and solver); they refuse after both passes, below the pin's build cost. (2) The trace on a procedural support for `22151` r2 and drafted peg r2 (research 75 §13.27, PF22-d). (3) The pin's cover test #23441 is not ported. (4) The built cases' op cost, 2.7x to 3.1x the pin's (PF22-e).
 
+
+## LP2-A1 as built (12-03)
+
+Builder LP2-A1, branch `lp2a1`. The first of A1 to A6, which port the pin's thread-standards maths (PF97, #23155). A1 makes the feature-family crate `scx-threads` with the shared types and the metric (ISO 261 / ISO 965, MJ) threads.
+
+**Crate.** `crates/scx-threads` is set up like `scx-gears`: a member and default member, in `layers.txt` (order list and `[family]`), workspace lints, and only `scx-num` as a dependency. No other crate depends on it. The record magic `SCXT` is reserved for the thread catalogue, but it is not declared here. `scx-record` pulls in the surface and B-rep stack, which a numbers crate has no use for, so A6 declares `SCXT` together with the record it heads.
+
+**Idiom.**
+- Every function is total: an answer, or a `ThreadError` (`NotFinite`, `OutOfRange`, `NotAThread{why: Broken}`, `NotFound{what: Sought}`, `Arithmetic`). The enums are `#[non_exhaustive]` and carry typed fields, never text; `Display` keeps the pin's words, and `kind()` maps to `scx_num::error::ErrorKind`.
+- Diameters and pitches are `scx_num::Length`, and deviations and tolerances are `Microns`.
+- `types::Limits<D>` (default `Length`) holds `Option` limits. The family states which limits it gives, and `checked_as_thread` is the one rule every result passes.
+- `Inches` and `Limits<Inches>::to_mm_as_written` are ready for the inch families.
+- `Provenance`, `RestsOn` and `Standing` record where each value rests.
+- The `num` helpers are the pin's exact decimal rounding: `py_round`, `mm_as_written`, `hundredths`, the R40 series and `decimal_exponent`. Their pin unit tests are ported. `R40Tie::Smaller` is unused until the trapezoidal family (A2 to A5) takes it.
+
+**Tests** (64, all pass). The tests are truth tests against the pin's database copies (`tests/data/threads/all/`):
+- `limits-metric.csv`: every row of 9298, every column;
+- `tables-all.csv`: every cell of ISO 965-1 tables 1 to 5;
+- `rule-exceptions.csv`: every exception.
+
+They also check the cited standards:
+- FED-STD-H28/21B MJ6.5x1 4h6h/4H5H, examples 1 and 2;
+- ISO 965-2 M10 6H/6g;
+- M48 6g;
+- the 18 external classes of ISO 965-3.
+
+The harness checks each data copy's size and hash. The remaining tests cover hostile input and sweeps.
+
+Two pin tests are not ported:
+- The catalogue tests in the pin's `tests/metric.rs` are deferred to A6, which builds the catalogue. They are replaced here by `series_counts` (40 coarse, 312 fine, 48 + 31 MJ).
+- `every_prediction_is_checked` is dropped on purpose. It cross-checked the pin's coverage-out file across every family, which scx has no counterpart for. Every row of each data file is compared exactly here instead.
+
+**Cost** (`instructions:u`, test profile, one pinned core, best of 3).
+
+| Binary | Main | Branch |
+|---|---|---|
+| `scx-threads` tests | no such crate | 59.394G |
+
+Of the branch total, 45.8G is `standing_of_the_rows` and 4.6G is `limits_file_every_row`. The diff touches only the new crate, the root `Cargo.toml`, `layers.txt`, `Cargo.lock` (the new package) and docs. No crate depends on `scx-threads`, so no other crate's tests or difftest group change.
+
+**Ledger.** 107 rows are `ported` to `scx_threads::...`: all of `threads/types.rs` (14), `threads/metric.rs` (44) and `threads/metric/iso965.rs` (35), plus 14 `threads/num.rs` helpers. The rest of `num.rs` (`Decimal`, half-up, `format_g`, fractions, inch labels) stays not-ported for the families that use it.
+
+**For A2 to A6.**
+- Reuse `error.rs`: extend `Quantity`, `Sought` and `Broken`; don't add a second error type.
+- Reuse `types::{Limits<D>, Inches, Microns, Provenance, RestsOn, Standing}`, the `num` helpers, the test-only `crate::oracle::{Row, Cell}`, and `tests/common` (`read_csv`, `compare`, `HOSTILE_*`).
+- Add each new data copy to `tests/harness.rs` `DATA_FILES`.
+
+**Open.**
+- The `SCXT` record layout and declaration (A6).
+- The link from the thread form to `scx_make::screw`.
+- The catalogue tests (A6).
