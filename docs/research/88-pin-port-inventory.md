@@ -12599,3 +12599,45 @@ The op of each of the 109 replay cases, main against now: at most +0.29% where i
 **Open.**
 - A step of exactly one zone is joined by the union here; where that boundary belongs is PF740.
 - PF783: `volume` of a solid with a joined top reads differently by how the solid is turned. Its corners stand off the top's plane by up to a zone and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. With a step of half a zone the same solid (volume 4016) read from -2.2e-5 to 2.5e-5 off; a shift changes nothing.
+
+## PF889 as built (12-03)
+
+Builder PF889, branch `pf889`. A wrong solid: the two `24691-chamfer-*-slot-rim-running-into-post-foot#5` fillets rows, built 2.1e-4 too big.
+
+**The fault.** A slot's top rims run tangentially into a post's foot, so a convex edge and a concave one leave a vertex along one direction. The convex bevel must be made first, and the concave one on what it leaves (pin #24186, row PF36). scx did that for equal chamfers only. Chamfers by two distances, or a distance and an angle, were built together with the Mixed corner (row BL65), whose concave bevel isn't cut by the convex one: V = 16234.14 against 16230.653924441.
+
+**The fix** (pin #24756, `sides_turned_over_in_turns`; `scx-blend` `insert.rs`).
+- `turned_over_in_turns` takes chamfers of every size, on one path. The pin has a second function for those by sides.
+- A chamfer's first face is carried through the first turn by `carried`. Face ids are kept, and where a face was split, each edge is asked with the piece it bounds. The pin finds the face again by a tag.
+- A refused turn is the answer. The pin, and scx before, then built the edges together, which is the wrong shape here. This holds for equal chamfers too. The turns for crossing Ends (pin #19065) keep their fallback.
+- Two chamfers whose rails cross are never built as a Mixed corner. What the turns don't take, a round or a setback asked in the same call, is refused as `blend_rails_cross`. So nothing reaches the chamfers' Mixed corner (`mixed::corner`, `once_mixed`) any more. Its code is still there, as the rounds' is.
+
+**What moves.** The two rows, from `MISSED` with `owed=MixedCorner` to `truth` with nothing owed. No other row of the fillets or blend_replay counts.
+
+**Tests.** `scx-blend/tests/turned_over_sides.rs`, seven, on the slot and post of #24691.
+- Volumes against the closed form of the convex bevels and the foot's (numerically integrated; it gives the case's hand-derived volume at 1/1). Every body is a checked solid under the contract.
+- 1/1, 1 at 45 degrees and the equal chamfer are one volume. Unequal distances 1/0.5, 0.5/1, 2/1, 1/2, and 1/0.999 and 0.999/1 just off equal, each by distances and by angle, and to the same bytes as the two steps by hand.
+- The edges in both orders, as one ask and one each, on the part as it is, mirrored and turned. The first face named as the wall.
+- Refusals: a first face the foot doesn't bound, a round or a setback asked with the chamfers, and a turn that is refused.
+
+The pin's `chamfers_by_sides_turn_over_where_a_rim_runs_into_a_post_foot` is covered by the first two groups. `rails_cross.rs` runs its one-at-a-time test for the two other sizes too, and `carried` has a unit test for a split face.
+
+**Test removed on purpose.** `the_peg_s_front_edge_and_concave_arc_chamfered_by_distances_are_built_as_a_mixed_corner` (`rails_cross.rs`). It proved that two chamfers by distances at the peg's cusp are built as the Mixed corner, with its six vertices and its Owed tag, and a volume only within a box. That is the wrong shape. The same peg and sizes are now held to the edges chamfered one at a time.
+
+**Sampled.** No new site. `Owed::MixedCorner` loses its two fillets cases. Solidcore bugs: none added.
+
+**Cost** (instructions, one core, best of 3, the op alone; the branch's change on 7456151aa).
+
+| | Main | Branch | Pin |
+|---|---|---|---|
+| `24691-chamfer-distance-angle-...#5` | 1004.4M | 132.3M | 1314.9M |
+| `24691-chamfer-two-distances-...#5` | 1004.0M | 132.0M | 1314.0M |
+| `24060-chamfer-slot-rim-...#5` (equal) | 132.0M | 132.0M | 1307.7M |
+| fillets, the whole group | 2097.28G | 2095.42G | |
+| blend_replay, the whole group | 799.09G | 799.19G | |
+
+A refusal does a part of what main did for the same ask (main went on to build the Mixed corner), so none is dearer. That is by reading the code, not measured.
+
+**Left.**
+- PF826: where a post's seam comes down to the cusp (a post whose wall was joined with the slot's end by the Boolean), the first turn is refused, `blend_via_setback` (`Crowded`). What the pin does there was not measured.
+- PF827: chamfers asked with a round or a setback at such a cusp are refused; they could be built in turns.

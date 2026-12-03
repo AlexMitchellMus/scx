@@ -135,7 +135,7 @@ empty or the owner accepts the named kinds.
 
 - Proof owed: a certified bound of the traced rib from the exact intersection of the two surfaces (a Krawczyk box per station and a span bound between them), and over each whole step a bound of each pcurve, on its surface, from the rib's curve at the same parameter.
 - Pin method: `solidcore::blend::fillet_geom::p2::srf_srf_intersection_with_context` (`solidcore-blend/src/blend/fillet_geom/p2.rs:1961`)
-- Sites: 4: `scx-blend/src/geom.rs:2721 (marched_rib)`, `scx-blend/src/insert.rs:5535 (continuation)`, `scx-blend/src/turn.rs:736 (marched_mitre)`, `scx-blend/src/turn.rs:1578 (march_rounds)`
+- Sites: 4: `scx-blend/src/geom.rs:2721 (marched_rib)`, `scx-blend/src/insert.rs:5548 (continuation)`, `scx-blend/src/turn.rs:736 (marched_mitre)`, `scx-blend/src/turn.rs:1578 (march_rounds)`
 - Cases: 13: blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.11, fillets_count: 1207-fillet-straight-edge-ending-on-boss#3, fillets_count: 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12, fillets_count: 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12, fillets_count: 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12, fillets_count: 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16, fillets_count: 22821-round-concave-edge-ends-on-split-cove#2, fillets_count: 2708-fillet-curvature-continuous-angled-ends#3, fillets_count: 4369-fillet-boss-base-arc-running-out-at-outer-wall#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-curvature#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3, fillets_count: report-round-inside-corner-ending-on-coves#13
 
 ### `OverflowNotLine`
@@ -161,7 +161,7 @@ empty or the owner accepts the named kinds.
 
 - Proof owed: a certified crossing point and the split rails' bounds.
 - Pin method: `solidcore::blend::fillet_solver::p2::FilletSolver::rail_rail_intersect` (`solidcore-blend/src/blend/fillet_solver/p2.rs:2794`)
-- Unused: named with the tier (row `UK1`) before any port, and never given; a corner whose rails cross is built owing `Owed::MixedCorner`, or refused by that cause. Kept because its wire tag is fixed.
+- Unused: named with the tier (row `UK1`) before any port, and never given; a corner whose rails cross is built in turns, or refused by that cause. Kept because its wire tag is fixed.
 
 ### `FarNetSpan`
 
@@ -216,7 +216,7 @@ empty or the owner accepts the named kinds.
 
 - Proof owed: a bound keeping each patch's interior inside its walls' half-spaces and the unblended box (its Bezier hull), and for rounds the G1 bound across its seams.
 - Pin method: `solidcore::blend::blend_corner::mixed::calc_mixed_edge_geom` (`solidcore-blend/src/blend/blend_corner/mixed.rs:1118`)
-- Sites: 2: `scx-blend/src/mixed/concave_nxn.rs:395 (corner)`, `scx-blend/src/mixed.rs:1093 (finish)`
+- Sites: 2: `scx-blend/src/mixed/concave_nxn.rs:395 (corner)`, `scx-blend/src/mixed.rs:1098 (finish)`
 - Cases: 1: blend_replay_count: blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-r1.0
 
 ### `VertexGapCap`
