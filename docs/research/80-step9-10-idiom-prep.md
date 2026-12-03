@@ -7562,7 +7562,7 @@ Ten cases that built no body without a cause now build. Four that were off by up
 
 All check a sound solid, the contract, and a bit-equal repeat.
 
-**Bugs found.** g = 1e-5 (and the sweep's sliver chamfers up to 2e-5) failed with `blend_loop` and no named cause; this is fixed. The pin builds an invalid body for the wall chamfer at g = 3e-5 (pin side only; scx builds it exactly).
+**Bugs found.** g = 1e-5 (and the sweep's sliver chamfers up to 2e-5) failed with `blend_loop` and no named cause; this is fixed. At g = 3e-5 the pin's wall chamfer is invalid (`bug:wall-chamfer-hair-gap-invalid`); scx builds it exactly.
 
 **Changed rows.**
 - t_blend_replay: one row, `a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit` from "differs volume 2.6e-7" to "built truth"; re-blessed.
@@ -7671,7 +7671,7 @@ Row BL56: two wrong bodies, refused first, then built where the section could be
 - *Gn.* `fillet_section/station.rs` `gn_top_jets` replaces the jets of order `k >= n` by their normal part `N (N · C_k)`. The lower jets stay whole.
 
 **Decision 1: the law's circle is a correct section of another round; the refusal lives in the recipe (coordinator ruling needed).**
-- *Finding.* The plan called scx's law circle a wrong body. bbench says otherwise. brep-bench's `fillet/variable-radius-*` cases (edge, concave edge, obtuse edge, semicircular rim) define a variable round by circular sections of radius `r(z)` square to the edge, tangent to both faces. On the edge case that is an oblique cone with its apex at (10, 10, -10). scx builds these to their closed-form truths at 1e-6, and the pin misses them (dV 1.7e-5 to 9.3e-5).
+- *Finding.* The plan called scx's law circle a wrong body. bbench says otherwise. brep-bench's `fillet/variable-radius-*` cases (edge, concave edge, obtuse edge, semicircular rim) define a variable round by circular sections of radius `r(z)` square to the edge, tangent to both faces. On the edge case that is an oblique cone with its apex at (10, 10, -10). scx builds these to their closed-form truths at 1e-6, and the pin misses them, since its law is another (`bug:variable-round-law`).
 - The corpus cone row defines the pin's `fillet_variable` as the envelope of the balls (the "method" text in the case's JSON: the characteristic circle, "not along the great circle"). scx misses it by 4.8e-5.
 - So two well-defined rounds share one name.
   - **The cross-section round.** At each station it is the ball's great circle through its feet. Every radius to a foot is along the support normal, so the round is tangent along both rails.
@@ -16060,9 +16060,9 @@ routes), so the port is the trim's effect expressed as scx's plan and end routes
   The plan retry was not landed: it adds a trace on every Off chain and moves no row.
 - round-slot-back-wall-across-a-rounded-groove-r0-9#25: `trace_past` stalls on edge 23 (step
   7e-12, too many spans); `plan_across_seams` refuses `RollOn { 23, 15, 7 }`.
-- 12342-round-wall-and-ledge-edges-r5-refused#0: truth refuses (the round does not fit), the pin
-  builds a wrong body, scx refuses `Interacts` (unsupported). Left as it is: building it would be
-  a wrong body.
+- 12342-round-wall-and-ledge-edges-r5-refused#0: the pin builds it (#22535) and
+  its volume, 9242.426134804868, meets the closed form. scx's refusal `Interacts` is a gap, left
+  open here (docs/12, "Looked at and not bugs").
 
 **Decisions.** (1) Land the trace fix alone. For: it is the first step of the pin's method
 (the sheet traced with its faces continued) that scx could not take, it is inert on every
@@ -16155,7 +16155,7 @@ binary gives too, so those were left).
   `Owed::CreaseTrim`.
 - round-slot#25: `trace_past` stalls on edge 23 (step 7e-12); `plan_across_seams` refuses
   `RollOn { 23, 15, 7 }`.
-- 12342 r5: truth refuses, the pin builds a wrong body, scx refuses `Interacts`; left.
+- 12342 r5: the pin builds it right, scx refuses `Interacts`: a gap, left open.
 
 **Decisions.** (1) Take a cusp's crossing across the ruling's fence. For: the fence is the
 exact transversal through the ruling, the crossing is certified as any form crossing is, and a
@@ -17087,6 +17087,121 @@ move beyond load noise; no `blend_replay` row reaches the trim.
 nextest on those crates (1035 passed), fillets and blend_replay difftests blessed with no
 change to either count file (18823#3 stays `built sampled owed=CreaseTrim`,
 V = 4961.569335).
+
+## BL63d as built (12-02)
+
+**What.** The ten `18823-chain-and-wall-window-*-bands-apart#3` rows (pin built, scx
+refused `BL16: blend_unrolled NotLine`) now build, `built sampled owed=CreaseTrim`, each at
+the pin's volume (4961.453335 for the d0p4 rows; d0p3881 4961.481461, d0p376 4961.509097,
+d0p3616 4961.540726, d0p3557 4961.553290). Each is one ask of two chains: [E29, E25, E35],
+whose round runs off the wall face 16 (`Off`, refused `NotLine`), and the window's edge E48
+on faces 16 and 21.
+
+**The pin.** `trim_at_creases` traces and trims every chain of the blend at once; its
+`refuse_overlapping_bands` (`NoRoomReason::BandsOverlap`, the fork's
+`BandsClearOtherRails`) refuses where one blend's rail runs inside the band another takes
+off a face they share: the four `-bands-overlap-refused` rows.
+
+**scx.** `insert::off_among` takes a plan of two or more chains whose crease refusal is
+`NotLine` with exactly one `Off` overflow, on a convex chain along every link of the face
+(BL63c-cost's gate). `others_then_trimmed` blends the other chains first, as their own plan
+through `blend_once` (an insert keeps the ids of what it does not take, so the round's edges
+are asked again by id, checked to lie between the same faces), then trims the round on that
+body with BL63c's `trimmed`. The changes compose (`Changes::then`), and the made faces are
+named by the caller's chains and asks. The two passes are not one: where the trim's Boolean
+removes or splits a face the first pass made, the composition is declined and the crease's
+refusal stays. That is the overlap rows' outcome (pin refused, scx unsupported); it is
+the bands' overlap seen after the fact, not the pin's typed `BandsOverlap`.
+
+**Not done.**
+- `round-slot-back-wall-across-a-rounded-groove-r0-9#25` stays unsupported. Its truth is
+  the pin's tangent rollover (80 BL16q), not the crease trim, and scx refuses `Rollover`
+  there (80 BL36d). Since BL63c-cost the past march is not reached on it (face 7 is the middle
+  link's only), so the 65,536-span stall costs nothing now (op cost 1.29e6, unchanged); no
+  bound was added to the march.
+- A cheap typed `BandsOverlap` decline. A sampled test after the first pass (the window
+  rail against the round's band, and the round's past rail against the window's band)
+  does not separate the rows: the margins of the overlap rows (-0.0148 to +0.0100) and of the
+  apart rows (-0.0128 to -0.0806) interleave. The pin judges only a rail's kept part, after
+  its trim, which this test does not have. The exact candidates and their cost on an
+  overlap row (main refuses at 0.068e9):
+  (a) as built: the gone check after the trim's subtract, before the room check, about
+  4.5e9; (b) a certified crossing test of the lofted trim sheet against the first pass's
+  made faces, before the subtract: past + sheet + intersect, about 2.1e9, plus the test;
+  (c) the pin's own test on the kept rails, which needs the sheet's feet: at least about
+  2.0e9. None comes near main's cost without a threshold; open for a ruling.
+
+**Counts.** `instructions:u` on one core, op only (the blend call; the pin's recorder minus
+the input, as PT67h), main a1bc8c5a6 (with PF33) / branch / pin 4b559ca428:
+- the ten apart rows: 0.067-0.069e9 (refused) / 4.71-4.86e9 / 1.17-1.22e9, so the build is
+  about 4.0x the pin's op (it was 4.8x before PF33). Of each row, the others pass about
+  0.12e9, the past plan about 0.4e9, the trim sheet (ten rounds of re-lofting, with global
+  distance searches for far points) 1.4-1.5e9, the intersect 0.13e9, the Boolean subtract of
+  the sheet from the body 2.1-2.2e9, the room check about 0.3e9. The pin trims each section
+  on its own and runs no whole-body subtract; that, and the sheet, are the follow-up;
+- the four overlap rows, refused on both: 0.067-0.069e9 / 4.51-4.56e9 / 1.03-1.12e9. The gone
+  check now runs before the room check (`unroomed`, then `room` only on a pass kept), which
+  saves the room check's 0.3e9; the rest is candidate (a) above;
+- round-slot r0-9 #25 1.29e6 / 1.29e6 / 1.835e9, #13 3.21e6 / 3.21e6.
+No other row reaches the path: the 15 `NotLine` rows of the count file are these. The
+fillets group's op change is the 14 rows' branch cost less main's: about +48e9 for the apart
+rows and +18e9 for the overlap rows, about +66e9 in all (it was about +82e9 before PF33).
+
+**Checks.** `cargo fmt`, clippy `-D warnings --all-targets` (scx-blend, scx-surface),
+nextest on those crates (1045 tests), fillets blessed with only the ten apart rows moving to built,
+blend_replay blessed with no change. PM1-4-b's crease-trim fixes (#23430, #23791) are in
+the pin's imprint pieces, which scx's `crease_trim` does not have; this row does not change
+`crease_trim`'s code, so neither is ported here. The rows' pin outcomes are the same at
+02ff0aab6e.
+
+## PF101 wip (12-03): the pin's per-section trim on BL63d's route
+
+**Ask.** Port the pin's `trim_sheet_into` (imprint the sheet's creases, keep the pieces in
+material, extend the supports to the kept rails, sew) into `crease_trim` in place of the
+Boolean subtract of the sheet's slab, under two guards: the ten apart rows at no more than
+1.5x the pin, and the four overlap rows refused at main's cost (about 0.068G instructions).
+
+**The pin's steps and what scx has for each.**
+
+| Pin step | scx today |
+|---|---|
+| creases of each sheet face with the nearby body faces | `scx_boolean::intersect(body, nurbs_sheet(face))`, stages 1-4: a wire body |
+| split each sheet face by its creases (`merge_curves`) | none for a NURBS face alone: `split_faces` and `imprint_curves` take planes, cylinders, cones and spheres; stage 5 imprints NURBS faces only inside a full Boolean or `split` |
+| classify each piece by `in_material`, delete the rest | `classify` exists inside stage 5 only |
+| extend the supports to the kept rails | `NurbsSurface::extended`, `scx_surface::extend` (surface only, no face extension op) |
+| imprint lamina edges and foot runs on the body faces | as row 2 |
+| flood the gone faces from the blended edges, bounded by imprinted edges | none (a face walk over a `Draft`) |
+| sew the sheet in, merge co-surface faces | `scx_repair` sew, `scx_stitch`, `Draft::merge_faces` |
+
+**Measured (instructions, op only, apart row s1p65-top5p1-d0p4 / overlap row s1p75-top5p1).**
+The route before the trim: the other chains 0.12G, the plan past the face 0.41G, the
+stations-first sheet 0.28G (1.51G before it). The creases alone by `intersect`: 0.66G /
+0.68G. So the floor with the creases only is about 1.47G, against the guard of 1.5 x 1.21G
+= 1.81G: 0.3G is left for the split, classification, extension, imprint and sew. `split`
+of the body by the sheet (its V run extended by a tenth at each end), which does stages 1-5
+of exactly this pair: 1.55G / 1.62G (interfere 0.26, face pairs 0.41-0.43, imprint 0.03,
+classify 0.06-0.08), and it is refused `DoesNotDivide`, as it must be before the supports
+are extended. On these numbers the port's route through scx's stages lands near 2.4G, above
+the guard; the creases stage would need about halving first.
+
+**The overlap guard.** Main refuses the four overlap rows at 0.068G, before any sheet.
+The pin refuses them at 1.03-1.12G, after its trim (`refuse_overlapping_bands`), and no
+test after the sheet (0.12 + 0.41 + 0.28 = 0.81G already) can come in at main's cost. A
+refusal at main's cost has to be decided from the plan alone; the one difference seen so far
+is at the creases (six crease edges on the apart rows, nine on the overlap rows, where the
+sheet crosses the faces the first pass made), which is after the sheet. So the guard as set
+needs either a plan-time test, not found yet, or a ruling that the overlap rows may be
+refused at the pin's cost.
+
+**The room check.** On a route that imprints every crossing of the sheet with a body face as
+an edge (the Boolean's stage 4, or the pin's creases), no new face crosses a face it shares
+no edge or vertex with, so the room check's one question cannot fire; that argument holds
+for the port once it imprints, and is written here for the doc comment then. Not dropped yet:
+the Boolean route keeps it.
+
+**State.** No code yet; the branch tip is BL63d's. What remains: a sheet-face split by curves
+on NURBS faces (stage 5 for one face), the piece classification, the support extension as a
+face op, the flood, the sew; and a faster creases stage, or the guard moved.
 
 ## BL22b as built (12-02)
 

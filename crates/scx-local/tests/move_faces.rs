@@ -26,6 +26,8 @@ use scx_num::frame::Sense;
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -551,6 +553,109 @@ fn a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius() {
     let (v, want) = (vol(&done.body), PI * (1.0 + d) * (1.0 + d));
     assert!((v - want).abs() <= 1e-5 * want, "{v} != {want}");
     assert_eq!(class(&done.body), Class::Solid);
+}
+
+/// The half cylinder of height `h` with its round the NURBS wall over `v` in `[-1, 3]` with a
+/// knot at `v = 0`, where the lower cap runs: of radius 1 above it and `1 + a v^2` below.
+/// Where `a` is not 0 the knot is a joint, at which the second derivative steps.
+fn jointed_wall(h: f64, a: f64) -> (Brep, FaceId) {
+    let outer = vec![
+        Segment::line(Point2::new(-1.0, 0.0), Point2::new(1.0, 0.0)),
+        Segment::arc(
+            Point2::new(0.0, 0.0),
+            Point2::new(1.0, 0.0),
+            Point2::new(-1.0, 0.0),
+            Sense::Forward,
+        ),
+    ];
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(h));
+    let m = scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
+    let round = m.faces.walls[0][1];
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = [
+        ([1.0, 0.0], 1.0),
+        ([1.0, 1.0], w),
+        ([0.0, 1.0], 1.0),
+        ([-1.0, 1.0], w),
+        ([-1.0, 0.0], 1.0),
+    ];
+    // The radius and the height of each row of control points.
+    let rows = [(1.0 + a, -1.0), (1.0, -0.5), (1.0, 1.5), (1.0, 3.0)];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for ([x, y], w) in arc {
+        for (r, z) in rows {
+            points.push([r * x, r * y, z]);
+            weights.push(w);
+        }
+    }
+    let wall = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+        KnotVector::new(2, vec![-1.0, -1.0, -1.0, 0.0, 3.0, 3.0, 3.0]).unwrap(),
+        Net::new(5, 4, points).unwrap(),
+        Some(Net::new(5, 4, weights).unwrap()),
+    )
+    .unwrap();
+    let mut d = m.body.edit();
+    d.face_mut(round).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(wall));
+    d.write_pcurves_fitting(round, &doc(), &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    (d.finish(&doc()).map_err(|u| u.cause).unwrap().0, round)
+}
+
+/// The round of `b` offset by `d`: the half cylinder of radius `1 + d` and height `h`.
+fn offset_wall(b: &Brep, round: FaceId, h: f64, d: f64, name: &str) {
+    let done = mv(b, &[round], Motion::Offset(mm(d))).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let (v, want) = (vol(&done.body), 0.5 * PI * (1.0 + d) * (1.0 + d) * h);
+    assert!((v - want).abs() <= 1e-6 * want, "{name}: {v} != {want}");
+    assert_eq!(class(&done.body), Class::Solid, "{name}");
+}
+
+// The fitted net of these walls' offsets has a knot line at many of these caps' heights, and
+// the cap's plane is zero along it to rounding (PF817).
+
+#[test]
+fn a_smooth_walls_caps_may_run_along_its_fitted_nets_knots() {
+    for h in [0.3, 1.0, 1.75, 2.0, 2.25, 2.3, 2.5] {
+        let (b, round) = jointed_wall(h, 0.0);
+        offset_wall(&b, round, h, 0.5, &format!("cap {h}"));
+    }
+}
+
+#[test]
+fn a_jointed_walls_caps_may_run_along_its_fitted_nets_knots() {
+    for h in [0.3, 1.0, 1.5, 2.3, 2.5] {
+        let (b, round) = jointed_wall(h, 1e-6);
+        offset_wall(&b, round, h, 0.5, &format!("cap {h}"));
+    }
+}
+
+#[test]
+fn a_cap_may_run_along_a_joint_of_any_size() {
+    let (b, round) = jointed_wall(2.0, 1e-6);
+    offset_wall(&b, round, 2.0, 0.2, "offset 0.2");
+    for a in [1e-5, 1e-6, 1e-8, -1e-8, 1e-9] {
+        let (b, round) = jointed_wall(2.0, a);
+        offset_wall(&b, round, 2.0, 0.5, &format!("joint {a}"));
+    }
+    // Past rounding, where the fit's own error puts the line off the cap.
+    for h in [1.0, 2.0] {
+        let (b, round) = jointed_wall(h, 1e-4);
+        offset_wall(&b, round, h, 0.5, &format!("joint 1e-4, cap {h}"));
+    }
+}
+
+#[test]
+fn a_turned_and_shifted_bodys_cap_may_run_along_a_knot_line() {
+    let turn = Affine::rotation(Point3::new(3.7, -1.9, 2.3), Vec3::new(1.0, 2.0, 3.0), 0.7);
+    let map = turn.unwrap();
+    for (h, a) in [(1.0, 0.0), (2.5, 0.0), (2.0, 1e-6)] {
+        let (b, round) = jointed_wall(h, a);
+        let mut d = b.edit();
+        d.transform(&map, &doc()).unwrap();
+        let b = d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+        offset_wall(&b, round, h, 0.5, &format!("turned, joint {a}, cap {h}"));
+    }
 }
 
 #[test]

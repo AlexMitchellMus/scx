@@ -2157,7 +2157,7 @@ Built 11-27, proposed for review: decided by analysis and an adversarial pass, n
   - `Approach` picks the arc in each direction.
   - On a periodic seam, the side off the domain wraps to the arc at the other end, which is the
     periodic surface's true value. The pin's NURB clamps to its end span there (pin defect
-    `surface_jet`).
+    `surface_jet`, `bug:surface-jet-one-sided-at-seam`).
 - **Generic-scalar `eval` takes `near`.** It uses the formulas of the arcs that hold `near`. An
   argument spanning a break evaluates one arc's rational form past its span, which is a
   different curve. Callers split at the breaks (`domain`).
@@ -2172,7 +2172,7 @@ Built 11-27, proposed for review: decided by analysis and an adversarial pass, n
     lose about `1e-10` in `v` (for example `S_u.z = 6e-11`).
   - The difftest uses the bounded forms (`new_cylinder_bounded`, `new_bounded`), whose `v`
     knots are `[0, h]`.
-  - This is recorded here as a pin precision limit, not filed as a pin defect.
+  - The pin's lost precision is `bug:unbounded-cylinder-height-precision`.
 - **The jet is `scx_num::jet::SurfaceJet`** (NS2). SU1 first built on a crate-private stand-in
   with the same `from_fn`, `point` and `get`; it was swapped for the real type 11-27, with the
   truth tests and the `t_surface` difftest unchanged.
@@ -3029,10 +3029,9 @@ ray pick in `query/brep.rs`, which sorts by distance along the ray. Where a call
 wants the hit nearest a guess, the rule stands: that is a filter at the caller.
 
 **How the pin differs.** `SmApiIntersectCurveSurface` (`GlobalCurveIntersect`, within
-0.001) agrees on every pair in the difftest but one. In that pair a segment cuts a sphere
-of radius 1.65 along a chord of about 0.25, dipping 4.6e-3 inside, which is 4.6 times the
-tolerance. The pin reports a coincident stretch and one point. scx reports two crossings,
-which T2's roots confirm. This is the pin's defect, checked against T2 in
+0.001) agrees on every pair in the difftest but one. There
+the pin reports a false overlap (`bug:curve-on-surface-false-overlap`) where scx's two
+crossings are T2's roots, checked in
 `pin_defects::curve_surface`.
 
 **Truth check.**
@@ -3156,9 +3155,8 @@ cone is still `NoClosedForm`.
   bisection finds the NURB parameter whose point has that angle.
   - The result: 212 within tolerance, 28 pin defects, 0 mismatches.
   - Both uv are the same (the pin's bounded cylinder's `u` runs `[0, 2 pi r]`).
-  - The defect: the pin's drop runs at a 3-D tolerance of 10. Its `DropIsoCurve` takes a
-    gently tilted section for the iso line at its start height and answers a constant
-    `v`. scx's stations there are held to the exact uv: `v` the height, `u` T4's arcs
+  - The defect: the pin answers a constant `v`
+    (`bug:oblique-section-drops-to-constant-height`). scx's stations there are held to the exact uv: `v` the height, `u` T4's arcs
     parameter of the azimuth in double-double, within 1e-9 of size
     (`pin_defects::oblique_pcurve`).
   - The pin also returns its uv curve twice, or split where scx keeps one piece. The

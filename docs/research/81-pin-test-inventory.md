@@ -8025,7 +8025,7 @@ Truth over pin: neither is wrong geometry.
 
 **Pin differs (truth over pin).** `cone-side-broken-by-a-hole-shell-in-2-open-bottom` 1.6e-4 (scx could not build the
 operand); the two-chamfer and three-chamfer cases `wr657-*` 3e-3 to 3.6e-2: the pin's `blend` chamfer bevels the corner
-where chamfers meet, the test's `fillet_edges` mitres it, so the input differs, not the shell (scx mitres and meets the
+where chamfers meet (`bug:bevelled-chamfer-corner`), the test's `fillet_edges` mitres it, so the input differs, not the shell (scx mitres and meets the
 polytope truth on all three-chamfer offsets and shells).
 
 **Top refusal names (scx).** `Unsupported.TopologyChanges` 10 (boss on a block, slotted frustum t=1, ledge frustum x3,

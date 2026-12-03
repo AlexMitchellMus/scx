@@ -25,6 +25,11 @@ pub enum Claim {
     /// An edge's curve, against the intersection of its two faces' surfaces: the curve
     /// lies within the bound of `S1 ∩ S2`.
     CurveToIntersection,
+    /// An edge's curve, against each of its faces' surfaces on its own: the curve lies within
+    /// the bound of every one of them. It says nothing of `S1 ∩ S2`, which may be far away
+    /// along surfaces that touch: a tangency's two real crossings lie `sqrt(bound R)` off
+    /// (row `PF816`). [`Self::CurveToIntersection`] implies it.
+    CurveOnSurfaces,
     /// A procedural surface's net (its stored approximant), against its definition, over
     /// one span.
     NetToDefinition,
@@ -168,25 +173,39 @@ impl Basis {
 /// A named missing proof: why a [`Basis::Sampled`] result is not certified yet. A closed
 /// enum, one variant per proof step a port owes, so the ledger (`cargo xtask
 /// sampled-ledger`) counts sites and cases per kind and certification is queued by kind.
-/// A port that owes a proof no variant names adds one, with its doc saying what the proof
-/// is and which pin method the port follows ([`Owed::pin_method`]).
+/// A port that owes a proof no variant names adds one. Its doc says what is sampled, then
+/// `Owed: ` and the proof that would certify it, which the ledger prints; its pin method is
+/// [`Owed::pin_method`]. A kind no library code gives says `Unused: ` and why it stays, last.
+/// `cargo xtask lint` holds every kind to this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owed {
-    /// A rib (a cross-section curve between rails) traced by the pin's sampled stations:
-    /// owed a certified bound of the traced rib from the exact section (a Krawczyk box per
-    /// station and a span bound between them).
+    /// A rib (a cross-section curve between rails) marched between its two ends by the pin's
+    /// two-point surface intersection, each chord checked at its middle (row `BL7r`). Owed: a
+    /// certified bound of the traced rib from the exact intersection of the two surfaces (a
+    /// Krawczyk box per station and a span bound between them).
     RibTrace,
     /// A round run over a wall whose overflow rim is not a line (the pin's
-    /// `fillet_overflow`): owed a certified rim curve on the wall and its pcurve bound.
+    /// `fillet_overflow`). Owed: a certified rim curve on the wall and its pcurve bound.
+    /// Unused: named with the tier (row `UK1`) before any port, and never given; the crease
+    /// trim took these cases, and its sampled part owes [`Owed::CreaseTrim`]. Kept because its
+    /// wire tag is fixed.
     OverflowNotLine,
-    /// A setback corner patch on supports that are not planar (the pin's `blend_setback`):
-    /// owed a certified bound of the patch's boundary on its curved supports.
+    /// A setback corner patch on supports that are not planar (the pin's `blend_setback`).
+    /// Owed: a certified bound of the patch's boundary on its curved supports.
+    /// Unused: named with the tier (row `UK1`) before any port, and never given; a corner the
+    /// fill does not take beside curved faces is refused (`SetbackWhy::NotPlanar`). Kept
+    /// because its wire tag is fixed.
     SetbackNotPlanar,
-    /// A rail traced across its support's own seam (a periodic support's parameter wrap):
-    /// owed a period-aware rail certificate across the wrap.
+    /// A rail traced across its support's own seam (a periodic support's parameter wrap), the
+    /// round's net the pin's sampled fit (row `SE1j`): each span's distance from the exact
+    /// sections is read at its sample points and the span halved while over. Owed: a
+    /// period-aware rail certificate across the wrap, and the net's span certificates.
     TraceAtSeam,
     /// Two rails of one round that cross (the pin builds the crossing by its sampled
-    /// trim): owed a certified crossing point and the split rails' bounds.
+    /// trim). Owed: a certified crossing point and the split rails' bounds.
+    /// Unused: named with the tier (row `UK1`) before any port, and never given; a corner
+    /// whose rails cross is built owing [`Owed::MixedCorner`], or refused by that cause. Kept
+    /// because its wire tag is fixed.
     RailsCross,
     /// A blend net far from the origin whose span certificate reaches the bisection floor
     /// (row `MR1z`): its spans are enclosed about their own centres, but each knot's station
@@ -198,7 +217,7 @@ pub enum Owed {
     FarNetSpan,
     /// A rib traced by the pin's sampled stations up to a tangent end, where the round and
     /// its end face touch (the pin's `tangent_end_rib`), and closed onto that end by a
-    /// chord (row `BL7s`): owed what [`Owed::RibTrace`] owes away from the end, and a
+    /// chord (row `BL7s`). Owed: what [`Owed::RibTrace`] owes away from the end, and a
     /// bound of the closing piece `[0, t*]` next to the end, where no Krawczyk box
     /// exists (the surfaces' normals agree there).
     RibTangentEnd,
@@ -221,7 +240,7 @@ pub enum Owed {
     /// stays over half the zone, taken by the pin's sampled span test (row `BO40`; the pin's
     /// `intersect::surface_intersector::test_span_accuracy`, five points a span against the
     /// approximation tolerance, on the branch refitted to cubic spans as the pin marches
-    /// them): owed a certified bound of the branch at half the zone, span by span (the
+    /// them). Owed: a certified bound of the branch at half the zone, span by span (the
     /// march's Krawczyk test and residual enclosures closed on the spans that stop short
     /// today, beside a node or on a long rational span).
     TracedSpan,
@@ -362,9 +381,10 @@ pub enum Owed {
     /// The crease trim of a convex chain whose section changes along it (row `BL63c`; the
     /// pin's `blend::fillet_executive::session::trim_at_creases` over the sheet traced past
     /// the chain's face and across the smooth seams its feet cross): the sheet is lofted
-    /// through the ball's chords at sampled stations and its distance from the chords is
-    /// measured at the middles between them. Owed: a certified bound of the sheet from the
-    /// exact sections between stations, span by span.
+    /// through the ball's chords at sampled stations, read against nine more chords between
+    /// each two, and again about the largest of those readings. The accuracy recorded is the
+    /// largest of the readings, not a bound. Owed: a certified bound of the sheet from the
+    /// exact sections between stations, span by span (row `PF829`).
     CreaseTrim,
     /// A traced intersection branch taken by the pin's sampled span test where the two
     /// surfaces touch on it (row `PT13f`): a tangent node, where two branches cross at a
@@ -555,53 +575,80 @@ impl Owed {
         Self::ALL.into_iter().find(|o| o.name() == name)
     }
 
-    /// The pin method a port owing this proof follows (a module of solidcore's `blend`,
-    /// `curve`, `intersect` or `nurbs`), for the result warning.
+    /// The pin function a port owing this proof follows, where a builder of the proof starts
+    /// reading: its key in the pin function ledger (`docs/research/88-data/pin_fn_ledger.tsv`,
+    /// which gives its file and line), or `crates/<crate>/src/<file>.rs::<fn>` for a function
+    /// of the application beside the pin, which that ledger does not cover.
     #[must_use]
     pub const fn pin_method(self) -> &'static str {
         match self {
-            Self::RibTrace => "blend::fillet_geom",
-            Self::OverflowNotLine => "blend::fillet_overflow",
-            Self::SetbackNotPlanar => "blend::blend_setback",
-            Self::TraceAtSeam | Self::RailsCross | Self::MitreNet | Self::TraceContraction => {
-                "blend::fillet_solver"
+            Self::RibTrace => {
+                "solidcore::blend::fillet_geom::p2::srf_srf_intersection_with_context"
             }
-            Self::FarNetSpan => "blend::fillet_section::certificate",
-            Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
-            Self::NurbsEdgeFoot => "curve::Curve::drop_point",
+            Self::OverflowNotLine => "solidcore::blend::fillet_overflow::extend",
+            Self::SetbackNotPlanar => "solidcore::blend::blend_setback::curved::graph_g1_curved",
+            Self::RailsCross => {
+                "solidcore::blend::fillet_solver::p2::FilletSolver::rail_rail_intersect"
+            }
+            Self::TraceAtSeam | Self::MitreNet | Self::TraceContraction => {
+                "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy"
+            }
+            Self::FarNetSpan => {
+                "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing"
+            }
+            Self::RibTangentEnd => {
+                "solidcore::blend::fillet_geom::tangent_end_rib::tangent_end_rib_with"
+            }
+            Self::NurbsEdgeFoot => "solidcore::curve::curve::p6::Curve::drop_point",
             Self::TracedSpan | Self::TangentContact => {
-                "intersect::surface_intersector::test_span_accuracy"
+                "solidcore::intersect::surface_intersector::p1::SurfaceIntersector::test_span_accuracy"
             }
-            Self::SideFaceTurn => "blend::fillet_geom::calc_fillet_int_side_face",
-            Self::MatchSeam => "nurbs::srf_match::match_boundary",
-            Self::MixedCorner => "blend::blend_corner::mixed",
-            Self::VertexGapCap => "offset::offset_executive::step_gaps::cap_vertex_gaps",
-            Self::ProjectTrim => "topology::face::create_curves_by_trimming",
-            Self::ChannelFill => "prism::fill::arc_clearance",
-            Self::ApexCrossing => "topology::loft_to_point (Brep::loft_to_point)",
-            Self::SurfaceHealth => "surface::surface::assert_valid",
-            Self::PaperGaps => "geom::paper_gaps::cut",
-            Self::ProjectFit => "surface::surface::create_parallel_projection_curves",
-            Self::SurfaceCover => "surface::surface::p3::Surface::cover_coincident_surface_inner",
-            Self::HelixTilt => "sweep::screw::screw_sweep_with (kernel helix::helix_profile)",
-            Self::BoundaryContinuity => "network::network_surface",
-            Self::PathSkin => {
-                "nurbs::srf_adv::create_sweep_scale (kernel point_path::sweep_point_path_with)"
+            Self::SideFaceTurn => {
+                "solidcore::blend::fillet_geom::p5::FilletBrep::calc_fillet_int_side_face_with_context_and_error_info"
             }
-            Self::SurfaceClosure => "surface::surface::base_is_closed",
-            Self::ThreeTwoRib => "blend::fillet_corner::topology::mixed_3x2",
-            Self::GeodesicOffset => "curve::geodesic_offset",
-            Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
-            Self::ChordTouch => "sketch::profiles::chord_crossing_from_sampling",
-            Self::CoincidentRange => "surface::surface::coincident_drop",
-            Self::MorphFit => "deform::brep::deform_brep",
-            Self::FootNet => "blend::foot_blend::FootBlend::prove_feet",
-            Self::ColumnRise => "query::face_rise",
-            Self::CrestMarch => "blend::blend_corner::end::cap_end_whose_rail_misses_side_edge",
-            Self::FacesJoint => "blend::foot_blend::FootBlend::of_faces",
-            Self::TrimShape => "nurbs::b_spline_curve::p3 (assert_valid tests 11 and 13)",
-            Self::SpineFrame => "nurbs::srf_adv::p4::create_b_vectors",
-            Self::FootRamp => "blend::foot_blend::FootBlend::prove_law",
+            Self::MatchSeam => "solidcore::nurbs::srf_match::match_boundary",
+            Self::MixedCorner => "solidcore::blend::blend_corner::mixed::calc_mixed_edge_geom",
+            Self::VertexGapCap => {
+                "solidcore::offset::offset_executive::step_gaps::OffsetExecutive::cap_vertex_gaps"
+            }
+            Self::ProjectTrim => "solidcore::topology::face::p2::create_curves_by_trimming",
+            Self::ChannelFill => "solidcore::prism::fill::arc_clearance",
+            Self::ApexCrossing => "solidcore_ops::sweep::loft_to_point",
+            Self::SurfaceHealth => {
+                "solidcore::surface::surface::assert_valid::Surface::assert_valid"
+            }
+            Self::PaperGaps => "solidcore::geom::paper_gaps::cut",
+            Self::ProjectFit => {
+                "solidcore::surface::surface::p7::Surface::create_parallel_projection_curves_in"
+            }
+            Self::SurfaceCover => {
+                "solidcore::surface::surface::p3::Surface::cover_coincident_surface_inner"
+            }
+            Self::HelixTilt => "crates/kernel/src/helix.rs::helix_profile",
+            Self::BoundaryContinuity => "solidcore::nurbs::network::network_surface",
+            Self::PathSkin => "solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced",
+            Self::SurfaceClosure => "solidcore::surface::surface::p7::base_is_closed",
+            Self::ThreeTwoRib => {
+                "solidcore::blend::fillet_corner::topology::mixed_3x2::FilletCorner::make_3x2_mixed_corner_topology"
+            }
+            Self::GeodesicOffset => "solidcore::curve::geodesic_offset::geodesic_offset",
+            Self::CreaseTrim => {
+                "solidcore::blend::fillet_executive::session::trim_at_creases::FilletSession::trim_at_creases"
+            }
+            Self::ChordTouch => "crates/sketch/src/profiles.rs::chord_crossing_from_sampling",
+            Self::CoincidentRange => "solidcore::surface::surface::p8::Surface::coincident_drop",
+            Self::MorphFit => "solidcore::deform::brep::deform_brep",
+            Self::FootNet => "solidcore::blend::foot_blend::FootBlend::prove_feet",
+            Self::ColumnRise => "solidcore::query::face_rise::spline_face_rise",
+            Self::CrestMarch => {
+                "solidcore::blend::blend_corner::end::cap_end_whose_rail_misses_side_edge"
+            }
+            Self::FacesJoint => "solidcore::blend::foot_blend::FootBlend::of_faces",
+            Self::TrimShape => {
+                "solidcore::nurbs::b_spline_curve::p3::BSplineCurve::assert_valid_with"
+            }
+            Self::SpineFrame => "solidcore::nurbs::srf_adv::p4::create_b_vectors",
+            Self::FootRamp => "solidcore::blend::foot_blend::FootBlend::prove_law",
         }
     }
 }
@@ -685,26 +732,6 @@ mod tests {
         for o in Owed::ALL {
             assert_eq!(Owed::from_name(o.name()), Some(o));
             assert_eq!(o.to_string(), o.name());
-            assert!(
-                [
-                    "blend::",
-                    "curve::",
-                    "intersect::",
-                    "nurbs::",
-                    "offset::",
-                    "topology::",
-                    "surface::",
-                    "prism::",
-                    "geom::",
-                    "sweep::",
-                    "network::",
-                    "sketch::",
-                    "deform::",
-                    "query::",
-                ]
-                .iter()
-                .any(|m| o.pin_method().starts_with(m))
-            );
         }
         assert_eq!(Owed::from_name("ribtrace"), None);
     }

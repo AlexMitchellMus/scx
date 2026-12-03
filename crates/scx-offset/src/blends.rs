@@ -6,7 +6,7 @@
 //! ([`Definition::Blend`]), its supports the faces across its edges that lie on the
 //! definition's two support surfaces; and an analytic round (a cylinder between two faces it is
 //! tangent to along its rulings, or a torus between two faces it is tangent to along its
-//! circles, `scx_local`'s `LO6` predicate, a chain of one face), a circle of the cylinder's
+//! circles, `scx_local`'s `LO6` predicate, alone or in a chain of rounds), a circle of the cylinder's
 //! radius or the torus's minor radius, when one of its supports is asked (the torus since the
 //! pin's #22859, and only when the torus is not asked itself, its offset being a torus: the
 //! rounded flat of a ball moves, its round made again on the moved flat and the ball). Every other face is offset as
@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_blend::{BlendAsk, Size as AskSize};
 use scx_brep::Changes;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, Recognised, RoundKind};
 use scx_num::units::Length;
@@ -108,7 +108,7 @@ fn found(
         }
     }
     let mut out: Vec<Carried> = Vec::new();
-    // Under a turn, the rounds of chains, carried together.
+    // The rounds of chains, carried together.
     let mut linked: BTreeSet<FaceId> = BTreeSet::new();
     for f in near {
         let Some(face) = body.face(f) else { continue };
@@ -140,6 +140,10 @@ fn found(
             return Err(unsupported(f, BlendWhy::Distance));
         }
         let route = if moves == Moves::Offset && d1 == d2 && d1 != 0.0 {
+            // A chain is made again whole, at one size.
+            if linked.contains(&f) {
+                return Err(unsupported(f, BlendWhy::Chain));
+            }
             if section != Section::Circle || !matches!(size, AskSize::Radius(_)) {
                 return Err(unsupported(f, BlendWhy::NotExact));
             }
@@ -159,7 +163,7 @@ fn found(
     if let Some(&left) = linked.iter().find(|l| out.iter().all(|c| c.face != **l)) {
         return Err(unsupported(left, BlendWhy::Chain));
     }
-    // Blends that meet each other are carried as one only as a chain of rounds under a turn.
+    // Blends that meet each other are carried as one only as a chain of rounds.
     let faces: BTreeSet<FaceId> = out.iter().map(|c| c.face).collect();
     for c in &out {
         let Some(face) = body.face(c.face) else {
@@ -221,10 +225,10 @@ fn stored(body: &Brep, f: FaceId, blend: &scx_surface::blend::Blend) -> Result<R
 
 /// An analytic round (`LO6`, a chain of this one cylinder or torus) when a face across one of
 /// its rulings (a cylinder's lines, a torus's circles) is asked; its supports are those
-/// faces, its size the radius of its section. Under [`Moves::Turned`] the chain may be of
-/// several rounds (put in `linked`), none asked, on one flat that stays, every other support
-/// asked: where one side alone turns, the rounds' contacts end apart on the edge between the
-/// sides, and no mitre is made there.
+/// faces, its size the radius of its section. The chain may be of several rounds (put in
+/// `linked`), none asked, each on an asked face. Under [`Moves::Turned`] they also lie on one
+/// flat that stays, every other support asked: where one side alone turns, the rounds' contacts
+/// end apart on the edge between the sides, and no mitre is made there.
 fn analytic(
     body: &Brep,
     f: FaceId,
@@ -237,21 +241,8 @@ fn analytic(
     };
     let surface = face.surface();
     let mut across: BTreeSet<FaceId> = BTreeSet::new();
-    for u in face.uses() {
-        let edge = u.edge();
-        let ruling = match (surface, edge.shape()) {
-            (Surface::Cylinder(_), EdgeShape::Curve { curve, .. }) => {
-                matches!(curve, Curve::Line(_))
-            }
-            (Surface::Torus(_), EdgeShape::Curve { curve, .. }) => {
-                matches!(curve, Curve::Circle(_))
-            }
-            _ => false,
-        };
-        if !ruling {
-            continue;
-        }
-        for n in edge.fins().filter(|n| n.face != f) {
+    for u in face.uses().filter(|u| rules(surface, u.edge().shape())) {
+        for n in u.edge().fins().filter(|n| n.face != f) {
             if body.face(n.face).is_some_and(|g| g.surface() != surface) {
                 across.insert(n.face);
             }
@@ -279,7 +270,6 @@ fn analytic(
             .all(|k| matches!(k, RoundKind::Cylinder | RoundKind::Torus));
         let alone = chain.faces() == [f];
         if !rounds
-            || !(alone || moves == Moves::Turned)
             || chain
                 .faces()
                 .iter()
@@ -290,17 +280,46 @@ fn analytic(
         if !alone {
             across.retain(|g| !chain.faces().contains(g));
             let stays = across.iter().find(|g| !asked.contains_key(g));
-            let turns = |g: &FaceId| {
-                let near: BTreeSet<FaceId> = body
-                    .face(*g)
-                    .into_iter()
-                    .flat_map(scx_brep::Face::uses)
-                    .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
-                    .collect();
-                stays.is_some_and(|s| near.contains(s))
-                    && near.iter().any(|n| asked.contains_key(n))
+            // Each of the chain's rounds lies on an asked face; under a turn also on the one
+            // that stays, which the others lean against. The rounds end on two faces, or on none
+            // in a ring: a further one is a hole's or a pocket's in the rounds, which the heal
+            // does not close. Nor does it where they end on a round that is none of the chain's,
+            // a cut in its contacts. It is not asked to.
+            let mut sides: BTreeSet<FaceId> = BTreeSet::new();
+            let mut ends: BTreeSet<FaceId> = BTreeSet::new();
+            let mut ring = true;
+            for g in chain.faces().iter().filter_map(|g| body.face(*g)) {
+                let mut near: BTreeSet<FaceId> = BTreeSet::new();
+                for u in g.uses() {
+                    let on = if rules(g.surface(), u.edge().shape()) {
+                        &mut sides
+                    } else {
+                        &mut ends
+                    };
+                    for n in u.edge().fins().filter(|n| n.face != g.id()) {
+                        near.insert(n.face);
+                        on.insert(n.face);
+                    }
+                }
+                let follows = near.iter().any(|n| asked.contains_key(n))
+                    && (moves == Moves::Offset || stays.is_some_and(|s| near.contains(s)));
+                if !follows {
+                    return Err(unsupported(f, BlendWhy::Chain));
+                }
+                ring &= near.iter().filter(|n| chain.faces().contains(n)).count() > 1;
+            }
+            ends.retain(|n| !sides.contains(n) && !chain.faces().contains(n));
+            let cut = |n: &FaceId| {
+                body.face(*n).is_some_and(|g| {
+                    g.uses().any(|u| {
+                        rules(g.surface(), u.edge().shape())
+                            && u.edge().fins().any(|o| asked.contains_key(&o.face))
+                    })
+                })
             };
-            if !chain.faces().iter().all(turns) {
+            if moves == Moves::Offset
+                && (ends.len() > if ring { 0 } else { 2 } || ends.iter().any(cut))
+            {
                 return Err(unsupported(f, BlendWhy::Chain));
             }
             linked.extend(chain.faces());
@@ -311,6 +330,16 @@ fn analytic(
         return Err(unsupported(f, BlendWhy::Supports));
     };
     Ok(Some(([s1, s2], AskSize::Radius(radius), Section::Circle)))
+}
+
+/// Whether an edge of a round runs along it, as its contacts do: a line of a cylinder, a circle
+/// of a torus.
+fn rules(round: &Surface, edge: &EdgeShape) -> bool {
+    match (round, edge) {
+        (Surface::Cylinder(_), EdgeShape::Curve { curve, .. }) => matches!(curve, Curve::Line(_)),
+        (Surface::Torus(_), EdgeShape::Curve { curve, .. }) => matches!(curve, Curve::Circle(_)),
+        _ => false,
+    }
 }
 
 /// The radius of a constant circular round offset by `d` away from the material, `None`
@@ -427,20 +456,17 @@ fn follow<K>(
     let mut asks_linked: Vec<bool> = Vec::with_capacity(carried.len());
     for (i, c) in carried.iter().enumerate() {
         let no_edge = || unsupported(c.face, BlendWhy::NoEdge);
-        // Blends between the same two faces left their edges there together: one blend goes on
-        // all of them, so they must be alike.
-        let mut alike = carried.iter().enumerate().filter(|(_, o)| {
+        // Blends between the same two faces left their edges there together: alike, one blend
+        // goes on all of them; else each goes on its own piece.
+        let mut beside = carried.iter().enumerate().filter(|(_, o)| {
             o.supports == c.supports || o.supports == [c.supports[1], c.supports[0]]
         });
-        if alike
+        let alike = beside
             .clone()
-            .any(|(_, o)| o.size != c.size || o.section != c.section || o.route != c.route)
-        {
-            return Err(no_edge());
-        }
-        // One piece of a cut round in a chain puts every edge between its supports in the chain.
-        let linked = alike.clone().any(|(_, o)| o.linked);
-        if alike.next().is_some_and(|(first, _)| first != i) {
+            .all(|(_, o)| o.size == c.size && o.section == c.section && o.route == c.route);
+        // One piece of a cut round in a chain puts every edge of its ask in the chain.
+        let linked = c.linked || (alike && beside.clone().any(|(_, o)| o.linked));
+        if alike && beside.next().is_some_and(|(first, _)| first != i) {
             continue;
         }
         let size = match c.route {
@@ -449,7 +475,15 @@ fn follow<K>(
             // The round collapses: the edge stays sharp.
             Route::Exact(None) => continue,
         };
-        let edges = made_between(body, &moved, &changes, c.supports);
+        let mut edges = made_between(body, &moved, &changes, c.supports);
+        if !alike {
+            let rivals: Vec<FaceId> = carried
+                .iter()
+                .filter(|o| o.supports.iter().all(|s| c.supports.contains(s)))
+                .map(|o| o.face)
+                .collect();
+            edges = own_piece(body, &moved, (c, &rivals), &gone, &edges).ok_or_else(no_edge)?;
+        }
         // A law runs along one edge.
         if edges.is_empty() || (edges.len() > 1 && matches!(size, AskSize::Law(_))) {
             return Err(no_edge());
@@ -503,4 +537,60 @@ fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2
         }
     }
     found
+}
+
+/// Of `edges`, the pieces of a parted edge of `moved` that the rounds `rivals` of `body` left,
+/// the one that the round `c` left: the piece ending on the faces that cap `c`, which the heal
+/// and the move keep. `None` unless that pairs every round with one piece and every piece with
+/// one round.
+fn own_piece(
+    body: &Brep,
+    moved: &Brep,
+    (c, rivals): (&Carried, &[FaceId]),
+    gone: &[FaceId],
+    edges: &[EdgeId],
+) -> Option<Vec<EdgeId>> {
+    // Edges end to end (a seam of a support parts them) are one piece.
+    let mut pieces: Vec<(Vec<EdgeId>, BTreeSet<VertexId>)> = Vec::new();
+    for &e in edges {
+        let mut piece = (vec![e], BTreeSet::from(moved.edge(e)?.ends()));
+        pieces.retain(|(of, ends)| {
+            let apart = ends.is_disjoint(&piece.1);
+            if !apart {
+                piece.0.extend(of);
+                piece.1.extend(ends);
+            }
+            apart
+        });
+        pieces.push(piece);
+    }
+    if pieces.len() != rivals.len() {
+        return None;
+    }
+    let ends: Vec<BTreeSet<FaceId>> = pieces
+        .iter()
+        .map(|(_, ends)| {
+            ends.iter()
+                .filter_map(|&v| moved.vertex(v))
+                .flat_map(|v| v.edges().flat_map(|e| e.fins().map(|f| f.face)))
+                .collect()
+        })
+        .collect();
+    let left = |round: FaceId| -> Option<usize> {
+        let caps: BTreeSet<FaceId> = body
+            .face(round)?
+            .uses()
+            .flat_map(|u| u.edge().fins().map(|f| f.face))
+            .filter(|f| !c.supports.contains(f) && !gone.contains(f))
+            .collect();
+        let mut on = (0..ends.len()).filter(|&i| {
+            !caps.is_empty() && ends.get(i).is_some_and(|faces| caps.is_subset(faces))
+        });
+        on.next().filter(|_| on.next().is_none())
+    };
+    let mine = left(c.face)?;
+    let paired = rivals
+        .iter()
+        .all(|&r| left(r).is_some_and(|i| (i == mine) == (r == c.face)));
+    paired.then(|| pieces.swap_remove(mine).0)
 }

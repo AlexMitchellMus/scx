@@ -209,6 +209,46 @@ fn a_net_across_a_joint_is_certified_and_meets_the_cylinder() {
         "{}",
         j.t
     );
+    // stored and read back with its joint
+    assert_eq!(net.joints(), [j.net]);
+    assert_eq!(super::super::net::tests::stored(&net).unwrap(), net);
+    // a run that begins or ends at the joint keeps it: its spans are the cut blend's
+    for (lo, hi) in [(0.3, j.t), (j.t, 0.7)] {
+        let end = b
+            .to_nurbs_across(
+                Extent1d::new(lo, hi).unwrap(),
+                &[j.net],
+                tol,
+                NetFit::Exact,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+        assert!(end.bound().is_some());
+        assert_eq!(end.joints(), [j.net]);
+        assert_eq!(super::super::net::tests::stored(&end).unwrap(), end);
+    }
+    // a joint's box narrower than its proof, or on the other side, buys no smaller bound
+    let (ts, x) = j.net.over();
+    let mid = |i: Ivl| Ivl::from(i.mid());
+    let thin = super::super::NetJoint::new(ts.mid(), LINE, true, mid(ts), x.map(mid)).unwrap();
+    let read = super::super::net::tests::stored_with(&net, vec![thin]).unwrap();
+    assert!(read.bound().unwrap() >= bound, "{read:?}");
+    // the box is kept as stored, so reading again proves the same
+    assert_eq!(super::super::net::tests::stored(&read).unwrap(), read);
+    // a span is held to the tolerance before what it owes the joint is added, as in the
+    // build: a box so wide that a bound is past the tolerance makes no net unreadable
+    let pad = |i: Ivl| Ivl::new(i.lo - tol, i.hi + tol);
+    let wide = super::super::NetJoint::new(ts.mid(), LINE, true, ts, x.map(pad)).unwrap();
+    let read = super::super::net::tests::stored_with(&net, vec![wide]).unwrap();
+    assert!(read.bound().unwrap() > tol, "{read:?}");
+    assert_eq!(super::super::net::tests::stored(&read).unwrap(), read);
+    let flipped = super::super::NetJoint::new(ts.mid(), LINE, false, ts, x).unwrap();
+    let e = super::super::net::tests::stored_with(&net, vec![flipped]).unwrap_err();
+    assert!(
+        matches!(e, super::super::NetError::NotProved { .. }),
+        "{e:?}"
+    );
     // the flat plate's round is the quarter cylinder about (t, r, r)
     let above = [Approach::Above, Approach::Above];
     for t in [0.31, 0.45, 0.5, 0.55, 0.69] {

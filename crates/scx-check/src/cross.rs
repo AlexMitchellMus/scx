@@ -121,7 +121,7 @@ use core::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap};
 
 use scx_bodyq::{BodyqError, face_uv};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -132,7 +132,7 @@ use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Branch, OnSurface, Traced};
+use scx_ssi::general::{self, Branch, CurveBound, OnSurface, Traced};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
 };
@@ -237,8 +237,14 @@ struct Bound<'a> {
     uv: Option<&'a Curve2>,
 }
 
-/// The face's boundary edges: every edge with a curve that is not a seam (both of its uses
-/// on this face), each once. `None` when one cannot be enclosed.
+/// Whether `e` is a seam of `face`: used more than once, by this face alone. A sheet's free edge,
+/// used once, bounds it.
+fn seam(e: Edge<'_>, face: Face<'_>) -> bool {
+    e.fins().len() > 1 && e.uses().all(|w| w.face().id() == face.id())
+}
+
+/// The face's boundary edges: every edge with a curve that is not a [`seam`], each once.
+/// `None` when one cannot be enclosed.
 fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
     let mut out: Vec<Bound<'_>> = Vec::new();
     for l in face.loops() {
@@ -247,8 +253,7 @@ fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
-            if out.iter().any(|b| b.edge == e.id()) || e.uses().all(|w| w.face().id() == face.id())
-            {
+            if out.iter().any(|b| b.edge == e.id()) || seam(e, face) {
                 continue;
             }
             let p = curve.enclose_over(interval.min(), interval.max());
@@ -400,7 +405,19 @@ fn pair(
             }
         }
     };
-    let claims = traced.iter().flat_map(|t| &t.branches).map(claim_of);
+    // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
+    // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
+    let fitted: Vec<(Curve, &Branch, Length)> =
+        traced.as_ref().map_or_else(Vec::new, |t: &Traced| {
+            t.branches
+                .iter()
+                .filter_map(|b| match b.certificate.curve {
+                    CurveBound::ToIntersection(d) => Some((Curve::Nurbs(b.curve.clone()), b, d)),
+                    CurveBound::ToSurfaces(_) => None,
+                })
+                .collect()
+        });
+    let claims = fitted.iter().map(|(_, _, c)| claim_of(*c));
     let pair = Pair {
         body,
         faces: [a, b],
@@ -414,14 +431,6 @@ fn pair(
         .iter()
         .filter(|x| shared.contains(&x.edge))
         .collect();
-    // A traced branch's 3D curve, as the curve kind the scores read.
-    let fitted: Vec<(Curve, &Branch)> = traced.as_ref().map_or_else(Vec::new, |t: &Traced| {
-        t.branches
-            .iter()
-            .filter(|b| b.contact == Contact::Transversal)
-            .map(|b| (Curve::Nurbs(b.curve.clone()), b))
-            .collect()
-    });
     let mut items: Vec<Item<'_>> = Vec::new();
     let mut coincident = false;
     match &closed {
@@ -447,8 +456,8 @@ fn pair(
         Some(Intersection::Coincident(_)) => coincident = true,
         _ => {}
     }
-    for (curve, br) in &fitted {
-        let claim = claim_of(br);
+    for (curve, br, c) in &fitted {
+        let claim = claim_of(*c);
         let tol = 2.0 * allowed + claim;
         let spans = unshared(
             curve,
@@ -534,10 +543,10 @@ fn pair(
     Ok(())
 }
 
-/// What a traced branch's points may be off by in their scores: three times its certificate
-/// (module doc), rounded up.
-fn claim_of(br: &Branch) -> f64 {
-    3.0 * br.certificate.to_intersection.mm() * (1.0 + 4.0 * f64::EPSILON)
+/// What the points of a branch within `c` of the intersection may be off by in their scores:
+/// three times that (module doc), rounded up.
+fn claim_of(c: Length) -> f64 {
+    3.0 * c.mm() * (1.0 + 4.0 * f64::EPSILON)
 }
 
 /// The farthest an edge may lie from a piece and its distance still settle the piece, as
@@ -566,7 +575,7 @@ enum Cut {
 /// it is on a face with no loop and across a closed direction the box spans a whole period
 /// of. A strip's width in uv is its image's over a certified bound on the speed `|S_u|` (or
 /// `|S_v|`) over `uv` ([`Surface::along`] on the three axes); `uv` whole when that bound is
-/// not finite.
+/// not finite. A sheet's free edge counts as a seam here, which cuts less.
 fn inner(face: Face<'_>, uv: Extent2d, narrow: f64, wide: f64) -> Option<Extent2d> {
     let s = face.surface();
     let axes = [

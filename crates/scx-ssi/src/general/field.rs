@@ -147,12 +147,13 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{Pole, Surface};
 
+use super::flat::FlatEdges;
 use super::implicit::Implicit;
 use super::lens::{Around, Lenses, seam_loops, seams, shallow};
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
 use super::traced::{
-    Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
+    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
 };
 use super::valley::{self, Margins};
 use super::zeros::{
@@ -160,7 +161,7 @@ use super::zeros::{
     StallAt, Trace, casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link,
     range, rim, root, strict_sign,
 };
-use crate::analytic::{Contact, Overlap};
+use crate::analytic::Overlap;
 use crate::error::SsiError;
 
 /// The steps of the bisection that places a clip point on a chord.
@@ -1903,14 +1904,15 @@ impl Cubic {
 }
 
 /// One output branch from a run (module docs): oriented along `n_a x n_b`, on a chord-length
-/// parameter, with its certificate.
+/// parameter, with its certificate: `claim` of the bound its vertices' errors and the chords'
+/// sag give (a contact chain's vertices are within the coincidence of the field side).
 fn branch(
     out: &Out<'_>,
     run: Vec<Placed>,
     cuts: [Cut; 2],
     closed: bool,
     chain: &Chain,
-    contact: Contact,
+    claim: fn(Length) -> CurveBound,
 ) -> Result<Option<Branch>, SsiError> {
     // A vertex is kept only where it moves the arc length, so the knots below increase:
     // a chord shorter than the running length's rounding adds no knot (and no vertex).
@@ -2062,14 +2064,14 @@ fn branch(
             let bend = bend_over(&nf, |v| v.q, &vs, d2f, need, BEND_DEPTH);
             on_f = on_f.min(up(residual + 0.125 * bend + on_f_dev + round));
         }
-        let to_intersection = up(cubic.reach_err + chain.sag + 2.0 * round);
+        let dist = up(cubic.reach_err + chain.sag + 2.0 * round);
         let over = on_n.max(on_f) > out.bar;
-        built = Some((cubic, to_intersection, on_n, on_f));
+        built = Some((cubic, dist, on_n, on_f));
         if !(curved && over) {
             break;
         }
     }
-    let Some((cubic, to_intersection, on_n, on_f)) = built else {
+    let Some((cubic, dist, on_n, on_f)) = built else {
         return Ok(None);
     };
     let kv = KnotVector::new(3, cubic.knots).map_err(bad)?;
@@ -2088,10 +2090,9 @@ fn branch(
     Ok(Some(Branch {
         curve: Arc::new(curve),
         pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
-        contact,
         ends,
         certificate: Certificate {
-            to_intersection: Length::from_mm(to_intersection),
+            curve: claim(Length::from_mm(dist)),
             on_surface: [
                 OnSurface::Within(Length::from_mm(oa)),
                 OnSurface::Within(Length::from_mm(ob)),
@@ -2484,10 +2485,16 @@ pub(crate) fn trace(
     // The pieces whose only answer is touches: a run of them along a curve may be a
     // tangency (research 73 §38).
     let mut touched = Vec::new();
+    let uvs: Vec<Extent2d> = pieces.iter().map(|(uv, _)| *uv).collect();
+    let mut flat = FlatEdges::new(&uvs, |k| form.field(&Net::of(ns, uvs.get(k)?)?));
     for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
         let net = Net::of(ns, &uv).ok_or_else(refuse)?;
-        let g = form.field(&net).ok_or_else(refuse)?;
+        let g = match flat.asked(id) {
+            Some(g) => g,
+            None => form.field(&net).ok_or_else(refuse)?,
+        };
+        let g = flat.settle(id, g);
         let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
         let b = bounds(&form, &bbox, &net, tol).ok_or_else(refuse)?;
         let piece = FieldRules {
@@ -2682,7 +2689,7 @@ pub(crate) fn trace(
         for (run, cuts, closed) in
             runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
         {
-            if let Some(b) = branch(&out, run, cuts, closed, chain, Contact::Transversal)? {
+            if let Some(b) = branch(&out, run, cuts, closed, chain, CurveBound::ToIntersection)? {
                 traced.branches.push(b);
             }
         }
@@ -2695,7 +2702,7 @@ pub(crate) fn trace(
             runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
         {
             let first = run.first().map(|v| (v.p, v.uv, v.q));
-            match branch(&out, run, cuts, closed, chain, Contact::Tangent)? {
+            match branch(&out, run, cuts, closed, chain, CurveBound::ToSurfaces)? {
                 Some(b) => traced.branches.push(b),
                 // A floor of no length in space (along a pole's row) is a touch there.
                 None => {

@@ -107,7 +107,7 @@ struct Walk {
     light: bool,
 }
 
-fn is_test(attrs: &[syn::Attribute]) -> bool {
+pub(crate) fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         if a.path().is_ident("test") {
             return true;
@@ -125,7 +125,7 @@ fn is_test(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-fn path_attr(attrs: &[syn::Attribute]) -> Option<String> {
+pub(crate) fn path_attr(attrs: &[syn::Attribute]) -> Option<String> {
     attrs.iter().find_map(|a| {
         if !a.path().is_ident("path") {
             return None;
@@ -145,7 +145,7 @@ fn path_attr(attrs: &[syn::Attribute]) -> Option<String> {
 
 /// Where a file module's children live: beside `lib.rs` / `mod.rs`, else in a directory named
 /// after the file.
-fn child_dir(file: &Path) -> PathBuf {
+pub(crate) fn child_dir(file: &Path) -> PathBuf {
     let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let dir = file.parent().map_or_else(PathBuf::new, Path::to_path_buf);
     if stem == "lib" || stem == "mod" || stem == "main" {

@@ -283,3 +283,32 @@ fn a_twice_notched_cylinders_side_drafts_in_under_its_rounded_rim() {
         truth(t) - 2.0 * notch_truth(t),
     );
 }
+
+/// A radial hole (r 0.5, at z 59) through the round alone, the side drafted 0.5 degrees. The pin
+/// loses the hole (`bug:drafted-cylinder-loses-radial-hole`); the part is the drafted one drilled after.
+#[test]
+fn a_radial_hole_in_the_round_is_never_lost() {
+    let axis = Frame::new(Point3::new(10.0, 0.0, 59.0), Vec3::X, Vec3::Y).unwrap();
+    let drill = with_cx(|cx| scx_make::cylinder(&axis, mm(0.5), mm(20.0), cx))
+        .unwrap()
+        .body;
+    let drilled = |b: &Brep| {
+        with_cx(|cx| boolean(b, &drill, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let body = drilled(&rounded(R));
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 1.0))
+        .unwrap()
+        .id();
+    let floor = Plane::new(Frame::WORLD);
+    let got = with_cx(|cx| draft_faces(&body, &[wall], &floor, UnitVec3::Z, 0.5 * DEG, cx));
+    if let Ok(got) = got {
+        close(
+            vol(&got.body),
+            vol(&drilled(&drafted(&rounded(R), 0.5 * DEG))),
+        );
+    }
+}
