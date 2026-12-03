@@ -7407,6 +7407,45 @@ Of the branch total, 45.8G is `standing_of_the_rows` and 4.6G is `limits_file_ev
 - The link from the thread form to `scx_make::screw`.
 - The catalogue tests (A6).
 
+## LP2-A3 as built (12-03)
+
+Builder LP2-A3, branch `lp2a3`, on the main of LP2-A1. The trapezoidal-form thread families of `scx-threads` (PF97, #23155): `trapezoidal` (Tr, ISO 2902 / 2903 / 2904), `acme` (Acme, Stub Acme, dairy sanitary fittings), `buttress` (inch ANSI B1.9 and metric DIN 513) and `knuckle` (Rd, DIN 405).
+
+**Idiom.** One `ThreadError` for all four; `error.rs` grew only typed variants (`Quantity`: `ThreadsPerInch`, `R40Number`, `Deviation`, `MinorTolerance`; `Sought`: one per look-up; `Broken`: one per rule). Diameters and pitches are `Length` (trapezoidal, knuckle, metric buttress) or `Inches` (Acme, inch buttress), with `Limits<Inches>` for the inch families and `to_mm_as_written` for the database's millimetre columns. Four places where the pin's shape was not kept:
+- `acme::Quantity::set` mutated the limits in place; `Limit::given` takes the limits and returns them with the one limit given.
+- `acme::PrintedCell::value` parsed the printed text on every use and could fail; the number is stored beside the text and a test checks they agree.
+- `knuckle::Class` is an empty enum, with a `limits` that cannot be called, kept in the pin for the shape of the other families; it is not ported. A knuckle thread has no class and no limits, as the module doc says.
+- `buttress::Basic` held inches or millimetres by the thread's kind in one `f64` struct; it is `Basic<D>` (`Inches` or `Length`), and `Thread::basic` gives a `ThreadBasic` that names which.
+The pin's `Wall` default (`Adequate`) is not a `Default`: callers say which wall. `Thread::tpi` of Acme is the whole `u16`; the float is `f64::from`.
+
+**Minimum of num.** LP2-A2 ports the rest of the decimal and inch helpers. This row needed `half_up`/`r4`, `half_even`, `inch_fraction_label`, `inch_decimal_label` and `parse_fraction`, in a separate small commit. `half_even` is not the pin's `Decimal` path: it rounds to ten places with `py_round`, reads the shortest text of the result as digits, and rounds those to the places asked, a tie to the even digit, with the pin's 28-digit limit; its unit tests are the pin's (`0.21875`, `0.23125`, `1e26`, the sign of zero). A2's version of the same names should replace these on the merge, or stay if the tests pass on it.
+
+**Tests** (84 new, 148 in the crate, all pass). Truth tests against the pin's database copies, added to `DATA_FILES` with their hashes:
+- `limits-trapezoidal.csv`: all 520 rows, every column (520 x 13 cells);
+- `limits-acme.csv`: all 386 rows, 20 columns each, the centralizing notes included;
+- `limits-buttress.csv`: all 1428 rows, 21 columns each, notes included;
+- `rule-predictions.csv`: all 291 rule predictions of ISO 2903 (153 pitch diameter, 138 Td3) beyond the tables, each given exactly by `pitch_tolerance_by_rule` and `bolt_minor_tolerance_by_rule` and refused by the table functions;
+- `tables-all.csv` (already copied): every stored cell of the five ISO 2903 tables (66 deviations, 44 crest tolerances, 119 + 65 pitch diameter cells, 121 Td3) and the 8 kept values with `rule-exceptions.csv`, one for one;
+- `threads-all.csv`: the 64 knuckle rows, all 27 columns (64 x 27), the 61 collected buttress pairs, and the rows' sizes against the size rule.
+Also the standards' own values: the four rows of ISO/FDIS 2903-2 table 2 (class 7H), the ISO 2902 plan line for line (185 threads) as read by eye, the handbook's buttress worked example (2.080-4 class 2), the 7 kept and 1 misprint cells of table XIV by name, the 3 x 43 allowance bounds of table XII.5, and the R20 / R10 rules behind the buttress lists. Hostile input and sweeps for every public function, as in A1.
+
+Not ported, on purpose, by A1's rule: the pin's catalogue tests (the Tr, Acme, Stub Acme, buttress and knuckle rows of `catalogue/threads.csv`) and the catalogue-dimension rounding in each family's oracle belong to LP2-A6. The knuckle family is checked against `threads-all.csv`, which holds the same 64 sizes with the same dimension columns (the catalogue holds 62 of them, `HELD_OUT_OF_THE_CATALOGUE` names the other two). `buttress::oracle::tpi_g` is `Tpi::label` (the pin's `format_g`, which A2 ports, gives the same text for the quarters).
+
+**Cost** (`instructions:u`, test profile, one pinned core, best of 3, base of this branch `47a0c7f02`).
+
+| Binary | Main | Branch |
+|---|---|---|
+| `scx-threads` tests | 59.393G | 63.187G (+3.79G, 84 new tests; `standing_of_the_rows` 45.8G unchanged) |
+
+No crate depends on `scx-threads`, so no other crate's tests and no difftest group change; the diff touches only the crate, the ledger and this document. No built case of a kernel op, no refused case.
+
+**Ledger.** 218 rows: 210 `ported` to `scx_threads::{trapezoidal,acme,buttress,knuckle}::...` (rule R8), 2 `replaced` (`acme::PrintedCell::value`, `buttress::in_order`), 6 `not-needed` (the empty knuckle `Class` and the `classes`/`limits` of a knuckle thread). The renamed ones name their target (`Pitch::from_length`, `Limit::given`, `Thread::diameter_mm` and `Thread::diameter` swapped for the whole and the length).
+
+**Open.**
+- The `SCXT` record and the catalogue (A6) take the families' `designation`, `basic` and `limits` as they stand.
+- The custom trapezoidal thread (a later row of the thread family) calls `trapezoidal::crest_clearance`.
+- Where the Acme and buttress `limits` take an `f64` threads per inch, a typed pitch would refuse the handbook's non-listed values earlier; the pin takes any value in range for Acme and refuses non-preferred ones for buttress, and both are kept.
+
 ## PF505 as built (12-03)
 
 Builder PF505, branch `pf505`. A wrong answer: `fillet/l-prism-convex-edges` built valid but 0.0412 short of its closed form.
