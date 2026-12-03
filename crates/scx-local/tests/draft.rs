@@ -801,7 +801,7 @@ fn floor_sides(b: &Brep) -> Vec<FaceId> {
             let low = f.bounding_box().unwrap().min().z.abs() < 1e-3;
             low && !matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() > 0.5)
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect()
 }
 

@@ -28,7 +28,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId, Origin};
 use scx_check::{Class, Scope};
 use scx_local::Drafted;
@@ -103,7 +103,7 @@ fn rounded(b: &Brep, h: f64) -> Brep {
                 .all(|&t| (curve.point(t).z - h).abs() < 1e-9),
             EdgeShape::Collapsed => false,
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect();
     let ask = BlendAsk {
         edges,
@@ -120,7 +120,7 @@ fn sides(b: &Brep) -> Vec<FaceId> {
             f.bounding_box().unwrap().min().z.abs() < 1e-3
                 && !matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() > 0.5)
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect()
 }
 
@@ -214,6 +214,69 @@ fn a_boss_on_a_rounded_top_edge_stays_on_the_top_while_the_sides_under_it_draft(
     ]);
 }
 
+/// The old round extended under the boss and left beside the new side built a closed solid
+/// that is not the part (65444.985 for the first case here, 64173.503 in closed form),
+/// wherever the boss's foot crossed the round's contact, at every seam and direction, and on a
+/// block with one edge rounded. The other angles' truth is the rounded part drafted with no
+/// boss (`tests/draft_rounded_rim.rs` has its closed form) and the boss.
+#[test]
+fn a_boss_over_a_round_never_leaves_the_old_round_behind() {
+    let at = |rho: f64, dir: f64| [rho * cos(dir), rho * sin(dir), 60.0];
+    for (seam, dir, rho, angle) in [
+        (0.0, 0.0, 17.0, THREE),
+        (0.0, 0.0, 17.0, THREE / 3.0),
+        (0.0, 1.0, 15.7, THREE),
+        (0.0, 0.0, 20.0, THREE),
+        (APP_SEAM, 1.0, 17.0, THREE),
+        (PI, 0.0, 17.0, THREE / 6.0),
+    ] {
+        let b = rounded(&post([0.0; 3], 20.0, 60.0, seam), 60.0);
+        let plain = vol(&drafted(&b, &sides(&b), angle).unwrap().body);
+        if angle == THREE {
+            assert!((plain / CYLINDER - 1.0).abs() < 1e-12);
+        }
+        let u = join(&b, &post(at(rho, dir), 2.4, 4.8, seam), BooleanOp::Union);
+        let d = drafted(&u, &sides(&u), angle).unwrap();
+        assert_solid(
+            &format!("{seam} {dir} {rho} {angle}"),
+            &d.body,
+            plain + BOSS,
+        );
+    }
+    let sharp = block_at([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]);
+    let edge = sharp
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let p = curve.point(interval.mid());
+                (p - Point3::new(30.0, 0.0, 25.0)).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: AskSize::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    let b = with_cx(|cx| blend(&sharp, &[ask], cx)).unwrap().done.body;
+    let right = |b: &Brep| -> Vec<FaceId> {
+        sides(b)
+            .into_iter()
+            .filter(|f| b.face(*f).unwrap().bounding_box().unwrap().min().x > 29.0)
+            .collect()
+    };
+    let plain = vol(&drafted(&b, &right(&b), THREE).unwrap().body);
+    let u = join(
+        &b,
+        &post([26.0, 0.0, 25.0], 2.4, 4.8, 0.0),
+        BooleanOp::Union,
+    );
+    let d = drafted(&u, &right(&u), THREE).unwrap();
+    assert_solid("one edge", &d.body, plain + BOSS);
+}
+
 /// #25310: the boss is clear of the round before the draft and across it after (the contact
 /// line moves from x 28 to 26.79 on the block, from rho 18 to 14.96 on the cylinder).
 #[test]
@@ -237,32 +300,35 @@ fn a_boss_the_round_never_reaches_stays_on_the_top() {
     ]);
 }
 
-/// The mitred rounds follow with no boss: all four sides drafted, and one side alone, whose
-/// truth is the block drafted first and rounded after by the operations apart.
+/// The mitred rounds follow with no boss: in by the closed form, out against the block
+/// drafted first and rounded after. One side alone is refused at once, as before: its round's
+/// contact then ends apart from its neighbours' on the corner's edge, where the block drafted
+/// first is not rounded either.
 #[test]
 fn a_blocks_mitred_rounds_follow_its_drafted_sides() {
     let b = rounded_block();
     let all = sides(&b);
     assert_eq!(all.len(), 4);
-    assert_solid("four", &drafted(&b, &all, THREE).unwrap().body, BLOCK);
+    let built = drafted(&b, &all, THREE).unwrap().body;
+    assert_solid("in", &built, BLOCK);
+    assert_eq!(built.faces().count(), 10);
+    let again = drafted(&b, &all, THREE).unwrap().body;
+    assert_eq!(
+        scx_record::encode(&built).unwrap(),
+        scx_record::encode(&again).unwrap()
+    );
     let sharp = block_at([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]);
-    let floor = Plane::new(Frame::WORLD);
-    for angle in [THREE, -THREE] {
-        for (one, same) in sides(&b).into_iter().zip(sides(&sharp)) {
-            assert_eq!(
-                b.face(one).unwrap().surface(),
-                sharp.face(same).unwrap().surface()
-            );
-            let first = with_cx(|cx| {
-                scx_local::draft_faces(&sharp, &[same], &floor, UnitVec3::Z, angle, cx)
-            })
-            .unwrap()
-            .body;
-            let want = vol(&rounded(&first, 25.0));
-            let got = drafted(&b, &[one], angle).unwrap().body;
-            assert_solid("one", &got, want);
-            assert_eq!(got.faces().count(), 10);
-        }
+    let first = drafted(&sharp, &sides(&sharp), -THREE).unwrap().body;
+    let want = vol(&rounded(&first, 25.0));
+    assert_solid("out", &drafted(&b, &all, -THREE).unwrap().body, want);
+    for some in [&all[..1], &all[..2], &all[..3]] {
+        assert!(matches!(
+            drafted(&b, some, THREE),
+            Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                why: BlendWhy::Chain,
+                ..
+            }))
+        ));
     }
 }
 

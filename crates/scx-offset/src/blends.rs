@@ -67,6 +67,8 @@ struct Carried {
     size: AskSize,
     section: Section,
     route: Route,
+    /// One of a chain of rounds, made again in one ask with the others.
+    linked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -106,9 +108,9 @@ fn found(
         }
     }
     let mut out: Vec<Carried> = Vec::new();
-    // Under a turn, the rounds meeting a carried one in a mitre, carried with it.
+    // Under a turn, the rounds of chains, carried together.
     let mut linked: BTreeSet<FaceId> = BTreeSet::new();
-    while let Some(f) = near.pop_first() {
+    for f in near {
         let Some(face) = body.face(f) else { continue };
         if moves == Moves::Turned && asked.contains_key(&f) {
             continue;
@@ -151,10 +153,9 @@ fn found(
             size,
             section,
             route,
+            linked: linked.contains(&f),
         });
-        near.extend(linked.iter().filter(|l| out.iter().all(|c| c.face != **l)));
     }
-    out.sort_by_key(|c| c.face);
     if let Some(&left) = linked.iter().find(|l| out.iter().all(|c| c.face != **l)) {
         return Err(unsupported(left, BlendWhy::Chain));
     }
@@ -221,7 +222,9 @@ fn stored(body: &Brep, f: FaceId, blend: &scx_surface::blend::Blend) -> Result<R
 /// An analytic round (`LO6`, a chain of this one cylinder or torus) when a face across one of
 /// its rulings (a cylinder's lines, a torus's circles) is asked; its supports are those
 /// faces, its size the radius of its section. Under [`Moves::Turned`] the chain may be of
-/// several rounds, none asked: they go in `linked`, and one there is read with no support asked.
+/// several rounds (put in `linked`), none asked, on one flat that stays, every other support
+/// asked: where one side alone turns, the rounds' contacts end apart on the edge between the
+/// sides, and no mitre is made there.
 fn analytic(
     body: &Brep,
     f: FaceId,
@@ -254,7 +257,7 @@ fn analytic(
             }
         }
     }
-    if !linked.contains(&f) && !across.iter().any(|g| asked.contains_key(g)) {
+    if !across.iter().any(|g| asked.contains_key(g)) {
         return Ok(None);
     }
     let chain = match scx_local::blend::identify(body, f, cx) {
@@ -281,8 +284,21 @@ fn analytic(
         return Err(unsupported(f, BlendWhy::Chain));
     }
     if !alone {
-        linked.extend(chain.faces());
         across.retain(|g| !chain.faces().contains(g));
+        let stays = across.iter().find(|g| !asked.contains_key(g));
+        let turns = |g: &FaceId| {
+            let near: BTreeSet<FaceId> = body
+                .face(*g)
+                .into_iter()
+                .flat_map(scx_brep::Face::uses)
+                .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+                .collect();
+            stays.is_some_and(|s| near.contains(s)) && near.iter().any(|n| asked.contains_key(n))
+        };
+        if !chain.faces().iter().all(turns) {
+            return Err(unsupported(f, BlendWhy::Chain));
+        }
+        linked.extend(chain.faces());
     }
     let mut it = across.iter().copied();
     let (Some(s1), Some(s2), None) = (it.next(), it.next(), it.next()) else {
@@ -402,6 +418,7 @@ fn follow<K>(
         }
     };
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
+    let mut asks_linked: Vec<bool> = Vec::with_capacity(carried.len());
     for c in carried {
         let size = match c.route {
             Route::Reblend => c.size.clone(),
@@ -411,18 +428,21 @@ fn follow<K>(
         };
         let edge =
             between(&moved, c.supports).ok_or_else(|| unsupported(c.face, BlendWhy::NoEdge))?;
-        // Blends of one size and section are one ask, so that those that meet are mitred.
-        match blend_asks
+        // The rounds of a chain are one ask, so that they are mitred where they meet.
+        let chained = blend_asks
             .iter_mut()
-            .find(|a| a.size == size && a.section == c.section)
-        {
-            Some(ask) => ask.edges.push(edge),
-            None => blend_asks.push(BlendAsk {
-                edges: vec![edge],
-                size,
-                section: c.section,
-            }),
+            .zip(&asks_linked)
+            .find(|(a, l)| c.linked && **l && a.size == size && a.section == c.section);
+        if let Some((ask, _)) = chained {
+            ask.edges.push(edge);
+            continue;
         }
+        asks_linked.push(c.linked);
+        blend_asks.push(BlendAsk {
+            edges: vec![edge],
+            size,
+            section: c.section,
+        });
     }
     if blend_asks.is_empty() {
         gate(&moved, cx)?;

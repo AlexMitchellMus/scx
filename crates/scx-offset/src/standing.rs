@@ -283,7 +283,7 @@ pub(crate) fn without<K>(
     let Some(block) = block_over(body, standing, cx) else {
         return Ok(None);
     };
-    let Some(rest) = settled(solid_boolean(body, &block, BooleanOp::Subtract, cx))? else {
+    let Some(mut rest) = settled(solid_boolean(body, &block, BooleanOp::Subtract, cx))? else {
         return Ok(None);
     };
     if standing.faces.iter().any(|&f| rest.body.face(f).is_some()) {
@@ -295,6 +295,7 @@ pub(crate) fn without<K>(
     if !holds_only(&part.body, &part.changes, standing) {
         return Ok(None);
     }
+    renamed(&mut rest.changes, &owned);
     let mut work = rest.report.work.saturating_add(part.report.work);
     let moved = act(&rest.body, cx)?;
     work = work.saturating_add(moved.report.work);
@@ -379,30 +380,36 @@ fn put_back(mut joined: Changes, cut: &Changes, body: &Brep) -> Changes {
         };
         match made.get(&e) {
             // The block's own faces are nothing of the body's.
-            Some(from) => from
-                .iter()
-                .copied()
-                .filter(|o| !matches!(o, Origin::Operand(..)))
-                .collect(),
+            Some(from) => from.iter().copied().flat_map(owned).collect(),
             None if live(e) => Origin::of(e).into_iter().collect(),
             None => Vec::new(),
         }
     };
-    fn renamed<I>(c: &mut EntityChanges<I>, name: &impl Fn(Origin) -> Vec<Origin>) {
+    renamed(&mut joined, &name);
+    joined
+}
+
+/// `changes` with every origin replaced by what `name` says it is.
+fn renamed(changes: &mut Changes, name: &impl Fn(Origin) -> Vec<Origin>) {
+    fn kind<I>(c: &mut EntityChanges<I>, name: &impl Fn(Origin) -> Vec<Origin>) {
+        let all = |o: &Origins| o.iter().copied().flat_map(name).collect::<Vec<_>>();
         for (_, o) in &mut c.created {
-            *o = Origins::new(o.iter().copied().flat_map(name).collect());
+            *o = Origins::new(all(o));
         }
         for m in &mut c.merged {
-            m.taken = Origins::new(m.taken.iter().copied().flat_map(name).collect())
-                .iter()
-                .copied()
-                .filter(|o| *o != Origin::Free)
-                .collect();
+            m.taken = m.taken.iter().copied().flat_map(name).collect();
         }
         c.coincident.clear();
     }
-    renamed(&mut joined.faces, &name);
-    renamed(&mut joined.edges, &name);
-    renamed(&mut joined.vertices, &name);
-    joined
+    kind(&mut changes.faces, name);
+    kind(&mut changes.edges, name);
+    kind(&mut changes.vertices, name);
+}
+
+/// `o` where it is the body's own; the block's faces are nothing of the body's.
+fn owned(o: Origin) -> Vec<Origin> {
+    match o {
+        Origin::Operand(..) => Vec::new(),
+        o => vec![o],
+    }
 }
