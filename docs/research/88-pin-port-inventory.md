@@ -528,6 +528,29 @@ Builder PT13f, from the PT13c findings above. Owed tag 45, `TangentContact`.
 
 **Open.** (a) The node's null directions (the relative form's) would give the branch direction exactly, where the chord only tends to it. (b) The floor bound is computed from the carried Hessian bounds without directed rounding, and it is not a proof that the node lies in the group. That is why the tag is Sampled.
 
+## PT13g as built (12-02)
+
+Builder PT13g, from the PT13c findings above (tangent touch, 3897). No new Owed tag: the branch refits under PT13f's `TangentContact` (45).
+
+**What the pin does.** `tangent_curves::find_tangent_curves` and `TangentTracer::march` trace a tangent curve within both surfaces' domains, and the span test (`test_span_accuracy`) takes it by the pin's measure. The rim circle that a torus tube and a cylinder share is traced, and the crossing that leaves the rim outside the cylinder face is clipped away.
+
+**Built.**
+- (1) `scx_ssi::general::valley::piece` screens each square against the field side's face boxes that the piece meets (`FieldRules` partners, `boxes_apart` at the tolerance), as the cell screen does. The squares off the face were the ones that refused.
+- (2) A *rim strip* (`valley::rim_strip`). It is tried only at the depth floor, where the piece would otherwise refuse, so other pieces pay nothing. It answers a square that lies on the net side's rim (not a glued seam), within the coincidence whole, and whose box past a strip `tol / (8 |S_d|)` wide along the rim edge is apart from every partner box. Every exact common point of the faces in the square then lies within tol/8 of the edge, and the edge is the square's floor, in chords with sag within half the bar. This is modelled on zeros' `RimSpan`.
+- (3) `scx_ssi::general::sampled::hermite_spans` halves a span whose chord runs along the surfaces' common normal at a tangent end, where it used to refuse. The rim branch is a half circle whose end-to-end chord is parallel to the normal, so projected into the tangent plane it has no direction. A halved span's chord does have one.
+
+**Moved.** booleans `sweeps/3897-sweep-ring-along-a-short-arc-joined-to-a-collar#6` went from `unsupported ssi_pair` to `built truth+pin`. No other status changed across the fillets, booleans and blend_replay corpora.
+
+**Cost.**
+- Per-case check against main 5d64fcb4c, on 952 cases: total 1.000.
+- 3897 refused at 0.130 G on main; it now builds at 1.40 G. The pin's op-only cost: COSTPIN.
+- 851-fillet-arc-top-edge-9-5 and -full-wall-height still refuse, at +0.7% (0.2 M instructions). The pin builds both; op-only PIN851. This is accepted under the 12-03 rule.
+- A first form tried the rim strip on every square. It cost those two cases +2.7%, so it is now tried only at the depth floor.
+
+**Tests.** `a_torus_touches_a_cylinder_along_their_common_rim` (scx-ssi tangent.rs) covers both paths. Over all three forms, the rim is traced as Seam-joined branches of total length 5π on the truth, and each branch refits under `TangentContact`. On main it was `Unresolved`.
+
+**Open.** (a) The strip proof uses the piece's partial bounds `|S_d|`, not the square's, so a strip is wider than it needs to be. (b) The floor at depth 14 makes about 32 strips on 3897. A coarser try would need its own cost gate on the refusing pieces.
+
 ## PT20 as built (12-02)
 
 Covers PT20 (IGES export) and PT24 (IGES import), both in the new crate `scx-iges` (layer 8, after
