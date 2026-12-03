@@ -183,7 +183,7 @@ pub(crate) fn cut(
 /// some width, on a closed chain (its ends are one vertex), and under a [`Section::Smooth`]
 /// (its control points are read over the wedge of its size, which is not one at no width).
 pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertError> {
-    let ends = |e: EdgeId| body.edge(e).map(|g| g.ends());
+    let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
     // the chains' vertices where a law is zero, each with its ask and its edge there
     let mut zeros: Vec<(usize, EdgeId, VertexId)> = Vec::new();
     for (i, a) in asks.iter().enumerate() {
