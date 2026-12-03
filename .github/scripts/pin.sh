@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Written for solidcorex. Apache-2.0.
-# Builds the pinned solidcore checkout the difftest crate links, at <parent>/sc-wt/scx-pin-5e7018e9bd.
-# The pin is solidcraft commit 5e7018e9bd, whose solidcore/ directory is the public mirror
-# tangency-labs/solidcore at MIRROR below (the same tree, d598da82fb). The checkout is a fresh
+# Builds the pinned solidcore checkout the difftest crate links, at <parent>/sc-wt/scx-pin-ca720fa791.
+# The pin is solidcraft commit ca720fa791, whose solidcore/ directory is the public mirror
+# tangency-labs/solidcore at MIRROR below (the same tree, 2e3b2ea1ce). The checkout is a fresh
 # one-commit repository holding that tree under solidcore/, as the build script expects.
 set -euo pipefail
-MIRROR=05a60203737030c3f34697294019c15cd63dae36
-TREE=d598da82fb02d9c8602ae4748d7a7ab22c75327d
+MIRROR=b921c02a7735c8aeb68e5339fa3b355170574601
+TREE=2e3b2ea1cee9a2cdca1f42c0f21e9a1caa36862c
 dest=${1:?usage: pin.sh <checkout dir>}
 mkdir -p "$dest"
 cd "$dest"

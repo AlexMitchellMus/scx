@@ -386,6 +386,14 @@ pub enum Owed {
     /// from that end are dropped. Owed: a bound of the curve's side of the line or circle
     /// between the samples.
     ChordTouch,
+    /// A curve lying on a NURBS surface over a stretch, the stretch found as the pin's
+    /// `coincident_drop` finds it (row `BO23m`): the curve dropped to the surface at
+    /// stations, a station on where its foot clamped into the patch is within the
+    /// resolution, the stretch's ends by bisection on that test. A short stretch off the
+    /// surface between two stations is not seen. Owed: a certified bound of the curve's
+    /// distance from the surface over each stretch (`scx_nurbs::deviation` over the
+    /// patch's iso curves or a certified foot), and none off it between the stations.
+    CoincidentRange,
     /// A body moved by a surface-to-surface morph (row `PF26`, the pin's `deform_brep`,
     /// `scx_deform::morph`): each face's surface and each edge's curve is a cubic fit to the
     /// map's images on a grid refined until the fit is within a quarter of the aim at every
@@ -400,7 +408,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -432,6 +440,7 @@ impl Owed {
         Self::CreaseTrim,
         Self::TangentContact,
         Self::ChordTouch,
+        Self::CoincidentRange,
         Self::MorphFit,
     ];
 
@@ -470,6 +479,7 @@ impl Owed {
             Self::CreaseTrim => "CreaseTrim",
             Self::TangentContact => "TangentContact",
             Self::ChordTouch => "ChordTouch",
+            Self::CoincidentRange => "CoincidentRange",
             Self::MorphFit => "MorphFit",
         }
     }
@@ -518,6 +528,7 @@ impl Owed {
             Self::GeodesicOffset => "curve::geodesic_offset",
             Self::CreaseTrim => "blend::fillet_executive::session::trim_at_creases",
             Self::ChordTouch => "sketch::profiles::chord_crossing_from_sampling",
+            Self::CoincidentRange => "surface::surface::coincident_drop",
             Self::MorphFit => "deform::brep::deform_brep",
         }
     }

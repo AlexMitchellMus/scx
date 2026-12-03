@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Draft, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -37,6 +37,8 @@ use crate::imprint::imprint as stage5;
 use crate::imprint_op::finish_target;
 use crate::planar::{dist, face_region, local};
 use crate::points::Point;
+
+mod uv;
 
 /// A curve to imprint on a face, with the part of it that counts.
 #[derive(Debug, Clone, PartialEq)]
@@ -122,12 +124,18 @@ pub enum CutRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CutUnsupported {
-    /// The face's surface is not a plane: crossings on a curved face wait for the curve-curve
-    /// intersector of step 5.
+    /// The face's surface is procedural: it has no pcurve fitter.
     Surface(FaceId),
-    /// The curve (by index) is not a line or a circle: it has no exact pcurve here (the
-    /// fitter's).
+    /// The curve (by index) is not read here: on a plane it is not a line or a circle; on a
+    /// curved face it is a whole line, parabola or hyperbola with no interval.
     Curve(usize),
+    /// The curve (by index) has no pcurve in one piece on the face's surface: it crosses
+    /// the surface's seam or a pole, or the fit did not reach the zone.
+    Pcurve(usize),
+    /// Where the curve (by index) meets the face's boundary or another curve, or which side
+    /// of the boundary a stretch of it lies on, is not decided: a touch, or a shared
+    /// stretch.
+    Undecided(usize),
     /// Two circles (by index, ascending) touch inside the face: one meets the other within
     /// the resolution of a tangency, there or a rounding either side of it. Four edges then
     /// leave the touch in one direction, and the regions are not traced reliably there yet
@@ -153,15 +161,19 @@ struct Read {
 /// [`Done::changes`], and as [`Imprinted::regions`] each with a point inside it. A
 /// curve is read over its [`Cut`]: a line of no interval is cut where the face ends, a
 /// circle is whole. Where two curves cross, both are cut there; a stretch along the face's
-/// boundary cuts nothing.
+/// boundary cuts nothing. On a face that is not a plane (a quadric, a NURBS or another
+/// parametric surface) each curve gets its pcurve from the fitter and meets the boundary in
+/// uv (the `uv` route, `PF105`); its pieces' pcurves are the fitted ones.
 ///
 /// # Errors
 ///
 /// - [`BooleanRefusal::Cut`]: no curve, a face that is not the body's, a curve off the
 ///   surface, outside the face or along its boundary only, two curves sharing a stretch, or
 ///   a curve with an end inside the face that meets nothing;
-/// - [`BooleanUnsupported::Cut`]: a face that is not a plane, a curve that is not a line or
-///   a circle (no exact pcurve; the fitter's), two circles touching inside the face
+/// - [`BooleanUnsupported::Cut`]: a procedural face, on a plane a curve that is not a line
+///   or a circle, on another surface a whole line of no interval, a curve with no pcurve in
+///   one piece ([`CutUnsupported::Pcurve`]), a meet not decided
+///   ([`CutUnsupported::Undecided`]), two circles touching inside a plane face
 ///   ([`CutUnsupported::Touching`]), and as [`planar`](crate::planar) crossings the
 ///   certified arithmetic cannot settle;
 /// - [`BooleanRefusal::OtherDocument`], exhaustion and stop as the other entries.
@@ -185,9 +197,7 @@ pub fn imprint_curves(
         .face(face)
         .ok_or_else(|| refuse(CutRefusal::NoFace(face)))?;
     let Surface::Plane(plane) = view.surface() else {
-        return Err(BooleanError::Unsupported(BooleanUnsupported::Cut(
-            CutUnsupported::Surface(face),
-        )));
+        return uv::imprint_uv(body, view, curves, cx);
     };
     let frame = *plane.frame();
     let mut budget = cx.budget();
@@ -241,21 +251,32 @@ pub fn imprint_curves(
         }
     }
     // Merged points for stage 5: each with what of the face passes through it.
-    let empty = Draft::new()
-        .finish(cx.doc)
-        .map_err(|_| BooleanError::Defect(crate::error::BooleanDefect::Draft))?
-        .0;
-    let ops = Operands { a: body, b: &empty };
-    let points = merged(ops, view, &pts, &frame, &mut budget, stop)?;
-    // A piece's end inside the face that nothing else reaches is a hanging curve.
+    let points = merged(body, view, &pts, &frame, &mut budget, stop)?;
+    imprint_kept(body, face, points, &kept, cx, budget)
+}
+
+/// The kept pieces imprinted on `face` of `body` over the merged `points` they end at, and
+/// the regions the face became: what both routes, the plane's and the uv's, end with.
+///
+/// A piece's end inside the face that no other piece reaches is a hanging curve,
+/// [`CutRefusal::Dangles`].
+pub(crate) fn imprint_kept(
+    body: &Brep,
+    face: FaceId,
+    points: Vec<Point>,
+    kept: &[Piece],
+    cx: &mut Cx<'_>,
+    mut budget: Budget,
+) -> Result<Imprinted, BooleanError> {
+    let refuse = |c| BooleanError::Refused(BooleanRefusal::Cut(c));
     let mut degree: BTreeMap<usize, usize> = BTreeMap::new();
-    for k in &kept {
+    for k in kept {
         if let Some([p, q]) = k.ends {
             *degree.entry(p).or_default() += 1;
             *degree.entry(q).or_default() += 1;
         }
     }
-    for k in &kept {
+    for k in kept {
         let Some(ends) = k.ends else { continue };
         for p in ends {
             let on_face_only = points
@@ -266,12 +287,18 @@ pub fn imprint_curves(
             }
         }
     }
+    let empty = Draft::new()
+        .finish(cx.doc)
+        .map_err(|_| BooleanError::Defect(crate::error::BooleanDefect::Draft))?
+        .0;
+    let ops = Operands { a: body, b: &empty };
     let found = Interference {
         pairs: Vec::new(),
         points,
         spans: Vec::new(),
         touched: crate::contact::Touched::default(),
         feet: std::collections::BTreeSet::new(),
+        ranged: std::collections::BTreeSet::new(),
     };
     let ff = FaceFace {
         sections: kept
@@ -282,14 +309,14 @@ pub fn imprint_curves(
                 t: k.t,
                 contact: scx_ssi::analytic::Contact::Transversal,
                 ends: k.ends,
-                pcurves: [None, None],
+                pcurves: [k.pcurve.clone(), None],
                 sampled: None,
                 stated: None,
             })
             .collect(),
         ..FaceFace::default()
     };
-    let m = stage5(ops, &found, &ff, *cx.doc, &mut budget, stop)?;
+    let m = stage5(ops, &found, &ff, *cx.doc, &mut budget, cx.stop)?;
     let ids = m.pieces.get(&(Side::A, face)).cloned().unwrap_or_default();
     let done = finish_target(m, cx, &budget)?;
     let mut regions = Vec::with_capacity(ids.len());
@@ -555,12 +582,16 @@ fn note(
 }
 
 /// A kept piece of a cut: a section for stage 5.
-struct Piece {
-    cut: usize,
-    curve: Curve,
-    t: Extent1d,
+pub(crate) struct Piece {
+    /// The curve it is of, by index.
+    pub(crate) cut: usize,
+    pub(crate) curve: Curve,
+    pub(crate) t: Extent1d,
     /// The points at its start and end; `None` for a whole circle no point lies on.
-    ends: Option<[usize; 2]>,
+    pub(crate) ends: Option<[usize; 2]>,
+    /// Its pcurve on the face's surface at the curve's own parameter, where it was fitted
+    /// (the uv route): stage 5 writes it in place of a second fit.
+    pub(crate) pcurve: Option<Curve2>,
 }
 
 /// The parameter of the curve at `p`, inside `span`'s turn when it is a circle.
@@ -603,6 +634,7 @@ fn pieces(
                 curve: c.curve.clone(),
                 t,
                 ends,
+                pcurve: None,
             });
         }
     };
@@ -648,7 +680,7 @@ fn pieces(
 /// The merged points of stage 5: each of `pts` moved onto the face's vertex it is within
 /// coincidence of, else on the edges of the face through it, else inside the face.
 fn merged(
-    ops: Operands<'_>,
+    body: &Brep,
     view: scx_brep::Face<'_>,
     pts: &[Point2],
     frame: &Frame,
@@ -668,6 +700,7 @@ fn merged(
     let mut verts: Vec<VertexId> = edges.iter().flat_map(|e| e.ends()).collect();
     verts.sort_unstable();
     verts.dedup();
+    let ops = Operands { a: body, b: body };
     let mut out = Vec::with_capacity(pts.len());
     for &p in pts {
         let at = place(frame, p);

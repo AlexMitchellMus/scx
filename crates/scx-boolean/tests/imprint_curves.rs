@@ -328,18 +328,21 @@ fn what_has_no_exact_pcurve_here_is_unsupported() {
         run(&body, top, &[ellipse]).err().unwrap(),
         BooleanError::Unsupported(BooleanUnsupported::Cut(CutUnsupported::Curve(0)))
     );
+}
+
+#[test]
+fn a_cylinder_wall_is_split_by_a_circle_round_it() {
+    // Unsupported before PF105 (a face that is not a plane): the uv route cuts the wall of
+    // radius 1 and height 1 into two bands of height 1/2, each of area pi.
     let (can, _) = can();
     let wall = can
         .faces()
         .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
         .unwrap()
         .id();
-    assert_eq!(
-        run(&can, wall, &[circle([0.0, 0.0, 0.5], 1.0)])
-            .err()
-            .unwrap(),
-        BooleanError::Unsupported(BooleanUnsupported::Cut(CutUnsupported::Surface(wall)))
-    );
+    let r = run(&can, wall, &[circle([0.0, 0.0, 0.5], 1.0)]).unwrap();
+    assert_areas(&r, &[PI, PI]);
+    assert!((volume(&r.done.body) - PI).abs() <= 1e-9);
 }
 
 /// A 10 by 10 by 1 block turned `deg` degrees about z, and its top face; and the point of
@@ -457,4 +460,318 @@ fn touching_circles_are_not_answered_yet() {
             }
         }
     }
+}
+
+// A NURBS patch split by curves on it (PF105, the pin's `split_face_by_curves` on a B-spline
+// face): the biquadratic Bezier patch `S` over `[0, 1]^2`, doubly curved, its pieces'
+// areas judged against Gauss quadrature of `|S_u x S_v|` over their uv quadrilaterals, from
+// the patch's own Bernstein form here (independent of the kernel's evaluation).
+
+/// The patch's control points: a 2 by 2 square lifted into a saddle-dome.
+const POLES: [[[f64; 3]; 3]; 3] = [
+    [[0.0, 0.0, 0.0], [0.0, 1.0, 0.6], [0.0, 2.0, 0.1]],
+    [[1.0, 0.0, 0.5], [1.0, 1.0, 1.2], [1.0, 2.0, 0.4]],
+    [[2.0, 0.0, -0.2], [2.0, 1.0, 0.7], [2.0, 2.0, 0.3]],
+];
+
+fn bern2(t: f64) -> [f64; 3] {
+    [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t]
+}
+
+fn dbern2(t: f64) -> [f64; 3] {
+    [-2.0 * (1.0 - t), 2.0 - 4.0 * t, 2.0 * t]
+}
+
+/// `|S_u x S_v|` at `(u, v)`.
+fn speed(u: f64, v: f64) -> f64 {
+    let (bu, bv, du, dv) = (bern2(u), bern2(v), dbern2(u), dbern2(v));
+    let (mut su, mut sv) = ([0.0; 3], [0.0; 3]);
+    for i in 0..3 {
+        for j in 0..3 {
+            for k in 0..3 {
+                su[k] += du[i] * bv[j] * POLES[i][j][k];
+                sv[k] += bu[i] * dv[j] * POLES[i][j][k];
+            }
+        }
+    }
+    let n = [
+        su[1] * sv[2] - su[2] * sv[1],
+        su[2] * sv[0] - su[0] * sv[2],
+        su[0] * sv[1] - su[1] * sv[0],
+    ];
+    (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+}
+
+/// Gauss-Legendre nodes and weights on `[0, 1]`, `n` of them (Newton on `P_n`).
+fn gauss(n: usize) -> Vec<(f64, f64)> {
+    (1..=n)
+        .map(|i| {
+            let mut x = fmath::cos(PI * (i as f64 - 0.25) / (n as f64 + 0.5));
+            let mut dp = 0.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let p2 = ((2 * k - 1) as f64 * x * p1 - (k - 1) as f64 * p0) / k as f64;
+                    (p0, p1) = (p1, p2);
+                }
+                dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / dp;
+                x -= dx;
+                if dx.abs() < 1e-16 {
+                    break;
+                }
+            }
+            let w = 2.0 / ((1.0 - x * x) * dp * dp);
+            (0.5 * (x + 1.0), 0.5 * w)
+        })
+        .collect()
+}
+
+/// The patch's area over the uv quadrilateral `q` (counter-clockwise), by Gauss quadrature
+/// through its bilinear map from the unit square.
+fn quad_area(q: [[f64; 2]; 4]) -> f64 {
+    let g = gauss(40);
+    let mut sum = 0.0;
+    for &(s, ws) in &g {
+        for &(t, wt) in &g {
+            let at = |k: usize| {
+                q[0][k] * (1.0 - s) * (1.0 - t)
+                    + q[1][k] * s * (1.0 - t)
+                    + q[2][k] * s * t
+                    + q[3][k] * (1.0 - s) * t
+            };
+            let ds = |k: usize| (q[1][k] - q[0][k]) * (1.0 - t) + (q[2][k] - q[3][k]) * t;
+            let dt = |k: usize| (q[3][k] - q[0][k]) * (1.0 - s) + (q[2][k] - q[1][k]) * s;
+            let jac = ds(0) * dt(1) - ds(1) * dt(0);
+            sum += ws * wt * jac.abs() * speed(at(0), at(1));
+        }
+    }
+    sum
+}
+
+fn patch_surface() -> scx_nurbs_surface::NurbsSurface<3> {
+    let k = || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = POLES.iter().flatten().copied().collect();
+    scx_nurbs_surface::NurbsSurface::new(
+        k(),
+        k(),
+        scx_nurbs_surface::Net::new(3, 3, pts).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// The patch as a one-face sheet: four iso edges, pcurves the uv square's sides.
+fn patch() -> (Brep, FaceId) {
+    use scx_brep::{
+        Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
+        UseGeom, VertexRecord,
+    };
+    use scx_curve::{Curve2, Line2};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_nurbs_surface::ParamAxis;
+    use std::sync::Arc;
+    let n = patch_surface();
+    let surface = scx_surface::Surface::Nurbs(Arc::new(n.clone()));
+    let doc = Document::default();
+    let mut draft = Draft::new();
+    let shell = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .unwrap();
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let vs: Vec<_> = corners
+        .iter()
+        .map(|c| {
+            draft
+                .add_vertex(VertexRecord::new(surface.point(Point2::new(c[0], c[1]))))
+                .unwrap()
+        })
+        .collect();
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    // (iso axis, at, origin, direction, sense, ends): v = 0, u = 1, v = 1, u = 0.
+    let sides = [
+        (
+            ParamAxis::V,
+            0.0,
+            [0.0, 0.0],
+            [1.0, 0.0],
+            Sense::Forward,
+            [vs[0], vs[1]],
+        ),
+        (
+            ParamAxis::U,
+            1.0,
+            [1.0, 0.0],
+            [0.0, 1.0],
+            Sense::Forward,
+            [vs[1], vs[2]],
+        ),
+        (
+            ParamAxis::V,
+            1.0,
+            [0.0, 1.0],
+            [1.0, 0.0],
+            Sense::Reversed,
+            [vs[3], vs[2]],
+        ),
+        (
+            ParamAxis::U,
+            0.0,
+            [0.0, 0.0],
+            [0.0, 1.0],
+            Sense::Reversed,
+            [vs[0], vs[3]],
+        ),
+    ];
+    let mut uses = Vec::new();
+    for (axis, t, o, d, sense, ends) in sides {
+        let iso = n.iso(axis, t).unwrap();
+        let edge = draft
+            .add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(Arc::new(iso)),
+                    interval: unit,
+                },
+                ends,
+            ))
+            .unwrap();
+        let line = Line2::new(Point2::new(o[0], o[1]), Vec2::new(d[0], d[1])).unwrap();
+        uses.push(EdgeUse::new(
+            edge,
+            sense,
+            UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval: unit,
+            },
+        ));
+    }
+    let face = draft
+        .add_face(FaceRecord::new(
+            surface,
+            [shell, shell],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+    let (body, _) = draft.finish(&doc).map_err(|e| e.cause).unwrap();
+    (body, face)
+}
+
+/// The image on the patch of the uv polyline `uv` (closed when its ends agree): one
+/// quartic Bezier piece per side, exact (the patch's Bernstein form along a uv line,
+/// blossomed), joined into one B-spline.
+fn image(uv: &[[f64; 2]]) -> Cut {
+    // B_i(x(t)) along x from a to b as quadratic Bernstein coefficients in t: the blossom
+    // of B_i at (a, a), (a, b), (b, b).
+    let blossom = |a: f64, b: f64| -> [[f64; 3]; 3] {
+        let f = |x: f64, y: f64| [(1.0 - x) * (1.0 - y), x * (1.0 - y) + y * (1.0 - x), x * y];
+        let (p, q, r) = (f(a, a), f(a, b), f(b, b));
+        [[p[0], q[0], r[0]], [p[1], q[1], r[1]], [p[2], q[2], r[2]]]
+    };
+    let binom = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 1.0]];
+    let b4 = [1.0, 4.0, 6.0, 4.0, 1.0];
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    for w in uv.windows(2) {
+        let (bu, bv) = (blossom(w[0][0], w[1][0]), blossom(w[0][1], w[1][1]));
+        let mut seg = [[0.0; 3]; 5];
+        for i in 0..3 {
+            for j in 0..3 {
+                for a in 0..3 {
+                    for b in 0..3 {
+                        let c = binom[2][a] * binom[2][b] / b4[a + b] * bu[i][a] * bv[j][b];
+                        for k in 0..3 {
+                            seg[a + b][k] += c * POLES[i][j][k];
+                        }
+                    }
+                }
+            }
+        }
+        let skip = usize::from(!points.is_empty());
+        points.extend(seg.iter().skip(skip));
+    }
+    let pieces = uv.len() - 1;
+    let mut knots = vec![0.0; 5];
+    for p in 1..pieces {
+        knots.extend([p as f64; 4]);
+    }
+    knots.extend([pieces as f64; 5]);
+    let kv = scx_nurbs::KnotVector::new(4, knots).unwrap();
+    Cut::whole(Curve::Nurbs(std::sync::Arc::new(
+        scx_nurbs::NurbsCurve::new(kv, points, None).unwrap(),
+    )))
+}
+
+/// The regions' areas sum to the patch's (to rounding: the pieces share each cut), and each
+/// matches its quadrature `want` to within the cut's length (under 3) times the zone: a
+/// fitted pcurve lies within the zone of its curve.
+fn assert_patch(r: &Imprinted, want: &[f64]) {
+    let whole = quad_area([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let got = areas(r);
+    let sum: f64 = got.iter().sum();
+    assert!(
+        (sum - whole).abs() <= 1e-9 * whole,
+        "{got:?} sum {sum} against {whole}"
+    );
+    let mut want = want.to_vec();
+    want.sort_by(f64::total_cmp);
+    assert_eq!(got.len(), want.len(), "{got:?} against {want:?}");
+    for (g, w) in got.iter().zip(&want) {
+        assert!((g - w).abs() <= 3.0 * 1e-5, "{got:?} against {want:?}");
+    }
+}
+
+#[test]
+fn a_nurbs_patch_is_split_by_an_iso_curve() {
+    let (body, face) = patch();
+    let iso = patch_surface()
+        .iso(scx_nurbs_surface::ParamAxis::U, 0.4)
+        .unwrap();
+    let cut = Cut::whole(Curve::Nurbs(std::sync::Arc::new(iso)));
+    let r = run(&body, face, &[cut]).unwrap();
+    assert_eq!(r.regions.len(), 2);
+    assert_patch(
+        &r,
+        &[
+            quad_area([[0.0, 0.0], [0.4, 0.0], [0.4, 1.0], [0.0, 1.0]]),
+            quad_area([[0.4, 0.0], [1.0, 0.0], [1.0, 1.0], [0.4, 1.0]]),
+        ],
+    );
+    // Two new vertices on the v = 0 and v = 1 edges, which split: 6 vertices, 7 edges.
+    assert_eq!(counts(&r.done.body), (6, 7, 2));
+}
+
+#[test]
+fn a_nurbs_patch_is_split_by_a_general_curve() {
+    let (body, face) = patch();
+    let cut = image(&[[0.0, 0.2], [1.0, 0.7]]);
+    let r = run(&body, face, &[cut]).unwrap();
+    assert_patch(
+        &r,
+        &[
+            quad_area([[0.0, 0.0], [1.0, 0.0], [1.0, 0.7], [0.0, 0.2]]),
+            quad_area([[0.0, 0.2], [1.0, 0.7], [1.0, 1.0], [0.0, 1.0]]),
+        ],
+    );
+    assert_eq!(counts(&r.done.body), (6, 7, 2));
+    // The same curve over a stretch of it that ends inside the patch hangs.
+    let half = Cut::over(
+        image(&[[0.0, 0.2], [1.0, 0.7]]).curve().clone(),
+        Extent1d::new(0.0, 0.5).unwrap(),
+    );
+    assert_eq!(
+        run(&body, face, &[half]).err().unwrap(),
+        BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Dangles(0)))
+    );
+}
+
+#[test]
+fn a_nurbs_patch_is_split_by_a_closed_loop() {
+    let (body, face) = patch();
+    let q = [[0.3, 0.3], [0.7, 0.35], [0.65, 0.7], [0.25, 0.6]];
+    let cut = image(&[q[0], q[1], q[2], q[3], q[0]]);
+    let r = run(&body, face, &[cut]).unwrap();
+    let whole = quad_area([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let inner = quad_area(q);
+    assert_patch(&r, &[inner, whole - inner]);
+    // The loop is one edge on one new vertex, a loop of the outer face.
+    assert_eq!(counts(&r.done.body), (5, 5, 2));
 }
