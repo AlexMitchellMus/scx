@@ -53,8 +53,9 @@ pub enum MeetingFault {
     /// Turns, or the coil's two ends, touch along a line or at a point without overlapping:
     /// their union is not a solid.
     Touch,
-    /// The last turn ends so near a whole turn, or a half turn, that a stretch of the coil is
-    /// no longer than the resolution.
+    /// The last turn ends so near a whole turn that a corner off the axis moves no further
+    /// than the resolution between the two, and the corner furthest out moves further: the
+    /// corner's path there would be an edge too short for a body.
     LastTurn,
     /// The turns close over a hollow.
     Hollow,
@@ -239,11 +240,14 @@ impl Meeting {
             planes.push((PI, half));
             planes.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
+        // Each corner's path from plane to plane is an edge, so longer than the resolution; on
+        // the axis a shorter one closes to a point (`AxisRun::path`).
         let near = made
             .stack
             .points()
             .iter()
-            .map(|&p| on_axis(p, zone).x.abs());
+            .map(|&p| on_axis(p, zone).x.abs())
+            .filter(|&r| r > 0.0);
         let slowest = speed(near.fold(f64::INFINITY, f64::min));
         let mut spans = 0;
         let ends = planes.iter().skip(1).map(|p| p.0).chain([TAU]);

@@ -1477,7 +1477,7 @@ struct AxisRun {
 
 impl AxisRun {
     /// The run of `carry`'s axis cut at `heights`, those within `zone` of one another made
-    /// one.
+    /// one midway between them.
     fn new(
         mut heights: Vec<f64>,
         carry: &Carry,
@@ -1486,12 +1486,12 @@ impl AxisRun {
     ) -> Result<Self, MakeError> {
         heights.sort_by(f64::total_cmp);
         let mut points = Vec::new();
-        let mut last = f64::NEG_INFINITY;
-        for h in heights {
-            if h - last > zone {
-                points.push((h, asm.vertex(carry.origin + carry.axis * h)?));
-                last = h;
-            }
+        let mut rest = heights.as_slice();
+        while let Some(&low) = rest.first() {
+            let (one, above) = rest.split_at(rest.partition_point(|&h| h - low <= zone));
+            let h = low.midpoint(one.last().copied().unwrap_or(low));
+            points.push((h, asm.vertex(carry.origin + carry.axis * h)?));
+            rest = above;
         }
         Ok(Self {
             points,
@@ -1558,7 +1558,9 @@ impl AxisRun {
 
     /// The path of the point at height `z` of the axis (at angle zero) from height `from` to
     /// height `to` of it: `u = (h - z) / lambda`, as on the axis the motion has no law and
-    /// rises.
+    /// rises. The run's two ends take the `u` of `from` and `to` themselves, which their
+    /// vertices may stand off by up to the zone, so the uses fill the wall's turn. Where both
+    /// are one vertex the path is a collapsed edge of the wall's own.
     #[allow(clippy::too_many_arguments)]
     fn path(
         &mut self,
@@ -1570,22 +1572,44 @@ impl AxisRun {
         asm: &mut Assembly<'_>,
     ) -> Result<Vec<PathUse>, MakeError> {
         let du = 1.0 / carry.lambda;
-        Ok(self
-            .run(from, to, carry, zone, asm)?
+        let run = self.run(from, to, carry, zone, asm)?;
+        let Some(last) = run.len().checked_sub(1) else {
+            let [u0, u1] = [from, to].map(|h| (h - z) * du);
+            return Ok(vec![PathUse {
+                edge: asm.collapsed(self.vertex(from, zone)?)?,
+                sense: Sense::Forward,
+                interval: Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?,
+                u0,
+                du: u1 - u0,
+            }]);
+        };
+        Ok(run
             .into_iter()
-            .map(|(edge, sense, interval)| PathUse {
-                edge,
-                sense,
-                interval,
-                u0: -z * du,
-                du,
+            .enumerate()
+            .map(|(i, (edge, sense, interval))| {
+                let mut ends = [interval.min(), interval.max()];
+                if sense == Sense::Reversed {
+                    ends.reverse();
+                }
+                let [h0, h1] = ends;
+                let u0 = (if i == 0 { from } else { h0 } - z) * du;
+                let u1 = (if i == last { to } else { h1 } - z) * du;
+                let du = (u1 - u0) / (h1 - h0);
+                PathUse {
+                    edge,
+                    sense,
+                    interval,
+                    u0: u0 - h0 * du,
+                    du,
+                }
             })
             .collect())
     }
 }
 
 /// One edge of a vertex's path, used as the turn runs: its sense that way, its interval,
-/// and its parameter's `u` on the wall's surface, `u0 + du s`.
+/// and its parameter's `u` on the wall's surface, `u0 + du s`. A collapsed edge's interval is
+/// `[0, 1]`.
 #[derive(Debug, Clone, Copy)]
 struct PathUse {
     edge: EdgeId,

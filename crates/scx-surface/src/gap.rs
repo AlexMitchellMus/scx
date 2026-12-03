@@ -1540,7 +1540,11 @@ pub fn pcurve_edge_gap(
 /// piece of the search inside one polynomial piece of the pcurve, the curve and the surface
 /// is first bounded in closed form ([`compose`]), which closes on a fit's own error with no
 /// jets. Other callers keep the search's own bounds.
-pub(crate) fn fitted_pcurve_gap(
+///
+/// # Errors
+///
+/// As [`pcurve_edge_gap`].
+pub fn fitted_pcurve_gap(
     surface: &Surface,
     pcurve: &Curve2,
     curve: &Curve,

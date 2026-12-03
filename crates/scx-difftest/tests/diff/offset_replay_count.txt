@@ -1,10 +1,11 @@
 # pin differs 8
 # pin input 3
-# pin refused 6
+# pin refused 8
 # pin refused-as-truth 16
-# pin truth 67
+# pin truth 69
+# scx input 1
 # scx refused-as-truth 16
-# scx truth 83
+# scx truth 86
 # scx unsupported 1
 block-shell-in-2-open-top truth=vol scx=truth pin=truth
 block-shell-in-2-closed truth=vol scx=truth pin=truth
@@ -106,3 +107,7 @@ issue865-holed-plate-whole-offset-in-1.5 truth=vol scx=truth pin=truth
 issue865-two-holed-plate-whole-offset-in-1.5 truth=vol scx=truth pin=truth
 issue25614-round-ended-plate-shell-in-0.375-open-side truth=vol scx=truth pin=truth
 issue25614-round-ended-plate-shell-in-1.5-open-side truth=vol scx=truth pin=truth
+issue24992-pins-overlap-1e-5-bottom-out-0.07 truth=vol scx=input:build boolean pin=truth
+issue24992-pins-overlap-2e-6-bottom-out-0.07 truth=vol scx=truth pin=truth
+issue25355-pins-touch-bottom-out-0.07 truth=vol scx=truth pin=refused:Argument
+issue25355-pins-touch-bottom-in-0.05 truth=vol scx=truth pin=refused:Argument

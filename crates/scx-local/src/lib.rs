@@ -66,5 +66,6 @@ pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces};
 pub use replace::{
     ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_given,
+    touching_loops_hold,
 };
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};

@@ -27,7 +27,18 @@ blend.rs::a_round_too_small_to_change_the_part_is_refused#1e-4 refused blend_too
 blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge47 differs volume 4.4e-11
 blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge49 differs volume 1.7e-10
 blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge50_smooth unsupported geom_run_out
-blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.02 unsupported plan_trace_trace_undecided
+blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0 built truth -
+blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.002 built sampled owed=MitreNet
+blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.02 built sampled owed=MitreNet
+blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.05 built sampled owed=MitreNet
+blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.1 built sampled owed=MitreNet
+blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.2 built sampled owed=MitreNet
+blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0 built truth -
+blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.002 built sampled owed=MitreNet
+blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.02 built sampled owed=MitreNet
+blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.05 built sampled owed=MitreNet
+blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.1 built sampled owed=MitreNet
+blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.2 built sampled owed=MitreNet
 blend.rs::auto_turns_are_swept_where_built_and_mitred_where_not#boss_chamfer built truth -
 blend.rs::auto_turns_are_swept_where_built_and_mitred_where_not#boss_swept built truth -
 blend.rs::blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k0.00114_concave_chamfer built truth -
