@@ -8637,6 +8637,6 @@ Builder LP1-NG7/NG10, branch `lp1ng7`. It ports the pin's touching rails (NG7, t
 
 **Open.**
 - The touch search is sampled. It claims no bound, so it carries no Owed tag. It finds one meeting per pair: rails that cross twice overlap, and room refuses that.
-- The pin's third gap, the bands overlapping by 1e-5, is not built yet. The meeting is put at the nearest point, which there is one of the two crossings, about 0.01 from the touch. The middle of the run within reach fixes that case but moved the seam-at-the-touch case off the touch; it was backed out.
+- PF575: the pin's third gap, the bands overlapping by 1e-5, is not built yet. The meeting is put at the nearest point, which there is one of the two crossings, about 0.01 from the touch. The middle of the run within reach fixes that case but moved the seam-at-the-touch case off the touch; it was backed out.
 - The pin's `a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds` is not ported yet.
 - NG10 has no truth test of its own yet (planned: a stadium hollow with a 2 mm wall; r 7 refused `blend_breaks_through`, r 5 built, Pappus).
