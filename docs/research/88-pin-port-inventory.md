@@ -7355,3 +7355,32 @@ The pin builds every case here. The concave-arc refusals cost less than the pin'
 
 **Open.** (1) Concave-arc r5, r7, solver (PF22-c): the second pass on a traced end arc (rail `NoBox` r5, `End(RunsOut)` r7 and solver); they refuse after both passes, below the pin's build cost. (2) The trace on a procedural support for `22151` r2 and drafted peg r2 (research 75 §13.27, PF22-d). (3) The pin's cover test #23441 is not ported. (4) The built cases' op cost, 2.7x to 3.1x the pin's (PF22-e).
 
+
+## PF117 as built (2026-12-03)
+
+The seven fillet fixes of the pin move PM1-8c (research 80), each with a truth test in `scx-blend` `tests/pin_move_pm1_8c.rs`.
+
+**#25477 (#23551), ported: a plate's full round.** All twelve edges of a plate rounded at half its thickness refuse in one call (`CornerSolve` at the corners, where each upright's two corner balls are one ball). `insert::blend_uncut` now, after `blend_seams` refuses, tries `full_round_in_turns`. `full_round_shorts` decides it by forms alone: every ask a circular round of one radius with no setback; a short edge is an asked line between two planes, as long as the diameter to the body's resolution, whose ends are corners of exactly three asked lines square to each other. Every short must be convex, and no corner may hold two shorts (a cube's or a square bar's corner). The first turn rounds the shorts; the second rounds the other asked edges plus the sharp edges of the faces the first turn made, each under the ask of the short whose face it bounds. Changes compose with `Changes::then`, chains are numbered on, and a refusal in either turn returns the first refusal. Truth: 40x30x6, 50x20x4 at r 2, and the thickness along x and y, in both edge orders, are 18 faces, `Solid`, and Steiner's volume and area within 1e-9; r 2.99 builds as before. Still refused: plate r 3.01, cube 6 r 3, bar 6x6x40 r 3, the plate as a chamfer, uprights at r 2 with the rest at r 3, and an L plate (a concave short), each decided by `full_round_shorts` before either turn runs.
+
+**#23930, holds by design: a pocket floor round past a boss's seam.** In scx an edge runs across its face's seam with no vertex, and `chain` follows a seam-split run, so the pin's seam pieces have nothing to join. The floor loop is four edges for every seam place (the pin has five where its seam splits). Truth: the seam inside, at 0, in the wall, and the mirror image build valid with the same volume. Ledger: `seam_pieces::*` replaced by `scx_blend::chain`.
+
+**#25373, holds: a G2 round of a cylinder notch's edge.** Built valid at r 0.9 to 2.5 on R 9.5 (head and foot) and R 20. The volume is checked against the cylinder less the notch's segment plus the integral of the equal-area section times the chord, to relative 1e-8. The miss (2e-5 to 3e-5 mm^3 absolute, about 3e-9 relative) is the end trim on the cylinder: a circle-section round of the same edge misses its closed form by up to 7e-5. The G2 section itself is exact on a block (area to 1e-15). The pin's sector retry (`p3::lies_on`) is not needed: scx classifies against the face region.
+
+**#25498 and #25520, hold by design.** The smooth end across a sloped step builds, and adjacent rounds at a four-edge step corner refuse at the corner without the pin's split rib (#25498). The stair beside another rail at 1.5 band widths builds at shift 0 and 1e6 (#25520); scx has no band sampler whose reach the pin's bounds tighten. Ledger: not-needed, MEASURED.
+
+**#25646, Open.** A round on a leaning slot's end arc should name the wall's tip radius as `TooLarge{fits}`. scx does not round a lofted slot's top edges at any size or lean: an end arc alone stops undecided at its tangent ends, and the whole top loop fails its rail series near the arc's end (`Rail NoSeries`). Test ignored as Open.
+
+**#25385, Open.** The ledge twin's roll-over in one call (and where a corner of three picks loses its split) is not ported; scx refuses at V with `ViaSetback{Ball, Crowded}` (research 81 inventory class N). Both tests ignored as Open; `edge::may_cover` stays unmapped with it.
+
+**Cost.** `instructions:u`, release, one pinned core.
+
+| Measure | Main 25c04599 | Pin op 08ddd4cd09 | Branch | |
+|---|---|---|---|---|
+| plate 40x30x6 r 3, op only (best of 3, run less the run skipping the op) | refused | 6.151G | 0.098G built | 0.016x pin |
+| difftest fillets, refused cases (67) | 573.980G | | 573.987G | 1.000 |
+| difftest fillets, built cases (265) | 2599.037G | | 2599.032G | 1.000 |
+| difftest blend_replay, refused (37) / built (231) | 34.847G / 156.637G | | 34.848G / 156.637G | 1.000 |
+| difftest booleans, all (353) | 6687.450G | | 6687.327G | 1.000 |
+| scx-blend test binaries common to both sides | 3489.337G | | 3489.320G | 1.000 |
+
+No difftest case changes status; the largest refused-case rise is 1.002x (`blend_hollow` a_hollow_running_on_past_the_inside_round_is_refused), within noise. The new path runs only after `blend_seams` refuses, and `full_round_shorts` decides it by forms before either turn.
