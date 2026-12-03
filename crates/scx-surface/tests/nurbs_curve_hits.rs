@@ -575,3 +575,37 @@ fn a_segment_grazing_a_curved_patch_touches_misses_or_crosses_it() {
         }
     }
 }
+
+/// The pin's B-spline dome (`the_foot_rule_types_b_spline_tangencies`), `z = (1 - x^2)(1 - y^2)`
+/// over the square of side 2: a segment over the crown at gap 0 and half a tolerance is one
+/// touch at `(0, 0, 1)`. Along the dome's side `y = -1`, straight but of degree 2, the pin's
+/// pass decides nothing; the truth is one overlap over the side, `t` from 1/4 to 3/4.
+#[test]
+fn a_segment_touches_the_crown_of_a_dome_and_overlaps_its_straight_side() {
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut net = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            let z = if i == 1 && j == 1 { 4.0 } else { 0.0 };
+            net.push([f64::from(i) - 1.0, f64::from(j) - 1.0, z]);
+        }
+    }
+    let dome = NurbsSurface::new(k(), k(), Net::new(3, 3, net).unwrap(), None).unwrap();
+    let s = Surface::from(dome);
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for gap in [0.0, 0.5 * TOL] {
+        let c = nurbs_segment([-2.0, 0.0, 1.0 + gap], [2.0, 0.0, 1.0 + gap], 1);
+        let got = points(&hits(&c, &s, &se).unwrap());
+        assert_eq!(got.len(), 1, "{gap}: {got:?}");
+        assert_eq!(got[0].2, Contact::Tangent, "{gap}");
+        let off = got[0].1.distance(Point3::new(0.0, 0.0, 1.0));
+        assert!(off <= 4.0 * TOL.sqrt(), "{gap}: {got:?}");
+    }
+    let c = nurbs_segment([-2.0, -1.0, 0.0], [2.0, -1.0, 0.0], 1);
+    let got = hits(&c, &s, &se).unwrap();
+    let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+        panic!("{got:?}");
+    };
+    assert!((t.min() - 0.25).abs() <= 4.0 * TOL, "{t:?}");
+    assert!((t.max() - 0.75).abs() <= 4.0 * TOL, "{t:?}");
+}
