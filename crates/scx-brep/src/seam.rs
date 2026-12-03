@@ -32,8 +32,14 @@
 //! that wraps has its seam edges turned rigidly about the axis with their off-axis end
 //! vertices, and each closed circle about the axis that those vertices sit on (a rim, or a
 //! torus's tube-start circle) starts again at the turned vertex: the same ids, so the turn
-//! records `Modified` geometry and no new names. The general case, a wrapping face whose
-//! new seam must split a rim made of several edges, is refused ([`SeamError::SeamShape`]).
+//! records `Modified` geometry and no new names.
+//!
+//! **A rim of several edges** (a notch breaks it; [`Region::Features`]). Where the seam ends
+//! between two arcs of one circle about the axis, its end vertex slides along them: one arc
+//! grows, the other shrinks by the same angle, and every id stays. The rim's other edges are
+//! in the region's hull and cover the rest of the turn, so a gap always lies over the two
+//! arcs. A seam that ends on any other broken rim, or that would have to leave its two arcs,
+//! is refused ([`SeamError::SeamShape`]).
 
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -75,6 +81,9 @@ pub enum Region {
     /// closed circles about the axis that its seam ends on, are not in it: a seam crosses
     /// those at its vertex wherever it is put.
     Loops,
+    /// [`Region::Loops`], and where the seam ends between two arcs of one rim broken by
+    /// other edges (a notch), those other edges: the seam's end slides along its two arcs.
+    Features,
     /// The convex hull of these points (another body's box corners, say).
     Footprint(Vec<Point3>),
     /// The curves of these edges, each widened by `margin`.
@@ -946,10 +955,113 @@ fn layout(read: &FaceRead, frame: &Frame) -> Layout {
     }
 }
 
+/// The other arc of the broken rim that `arc` slides on, with the vertex they meet at: the
+/// one other rim of `lay` there, on the same circle about the axis, and no moved vertex at
+/// either arc's far end. `None` where `arc` does not end between two such arcs.
+fn partner<'r>(
+    read: &'r FaceRead,
+    frame: &Frame,
+    lay: &Layout,
+    arc: &FaceEdge,
+) -> Option<(&'r FaceEdge, VertexId)> {
+    let moved_end = |e: &FaceEdge| {
+        let [a, b] = e.ends;
+        match (lay.moved.contains(&a), lay.moved.contains(&b)) {
+            (true, false) => Some(a),
+            (false, true) => Some(b),
+            _ => None,
+        }
+    };
+    let v = moved_end(arc)?;
+    let mut at = lay
+        .rims
+        .iter()
+        .filter_map(|&i| read.edges.get(i))
+        .filter(|e| e.id != arc.id && e.ends.contains(&v));
+    let other = at.next()?;
+    if at.next().is_some() || moved_end(other) != Some(v) {
+        return None;
+    }
+    let reach = arc.reach.max(other.reach);
+    let (
+        EdgeShape::Curve {
+            curve: ca @ Curve::Circle(a),
+            ..
+        },
+        EdgeShape::Curve {
+            curve: cb @ Curve::Circle(b),
+            ..
+        },
+    ) = (&arc.shape, &other.shape)
+    else {
+        return None;
+    };
+    let one = about_axis(ca, frame, reach)
+        && about_axis(cb, frame, reach)
+        && (a.frame().origin() - b.frame().origin()).length() <= reach
+        && (a.radius().mm() - b.radius().mm()).abs() <= reach;
+    one.then_some((other, v))
+}
+
+/// How far `arc`'s moved end runs along its parameter when the vertex `v` slides to the
+/// seam's new place, and whether that is the arc's first end: the one way round (`by` turns,
+/// or `by - 1`) that leaves both arcs longer than the reach. The two arcs cover at most one
+/// turn, so at most one way does.
+fn slide(
+    arc: &FaceEdge,
+    other: &FaceEdge,
+    v: VertexId,
+    frame: &Frame,
+    by: f64,
+) -> Option<(f64, bool)> {
+    // The end's step for one radian about the axis, the arc's length and its radius.
+    let read = |e: &FaceEdge| {
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = &e.shape
+        else {
+            return None;
+        };
+        let along = if c.frame().z().as_vec().dot(frame.z().as_vec()) > 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        Some((
+            along,
+            e.ends[0] == v,
+            interval.max() - interval.min(),
+            c.radius().mm(),
+        ))
+    };
+    let stays = |e: &FaceEdge, turn: f64| {
+        read(e).is_some_and(|(along, first, length, radius)| {
+            let grown = if first { -along * turn } else { along * turn };
+            (length + grown) * radius > e.reach
+        })
+    };
+    let (along, first, ..) = read(arc)?;
+    [by, by - 1.0]
+        .into_iter()
+        .map(|t| t * core::f64::consts::TAU)
+        .find(|&t| stays(arc, t) && stays(other, t))
+        .map(|t| (along * t, first))
+}
+
+/// The rims a turn may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rims {
+    /// Closed circles about the axis only.
+    Closed,
+    /// Those, and two arcs of one circle about the axis that meet at the seam's end.
+    Broken,
+}
+
 /// Whether the turn can carry `lay` as it is, before any hull or record is built: every
-/// seam edge is a curve used by `face` alone, every rim is one closed circle about the
-/// axis, and only the seam edges and the rims meet a moved vertex in the whole body
-/// (`edges`: each edge's id, ends, and whether a face other than `face` uses it).
+/// seam edge is a curve used by `face` alone, every rim is one that `rims` allows, and only
+/// the seam edges and the rims meet a moved vertex in the whole body (`edges`: each edge's
+/// id, ends, and whether a face other than `face` uses it).
 ///
 /// # Errors
 ///
@@ -959,6 +1071,7 @@ fn carried(
     frame: &Frame,
     lay: &Layout,
     face: FaceId,
+    rims: Rims,
     edges: impl Iterator<Item = (EdgeId, [VertexId; 2], bool)>,
 ) -> Result<(), SeamError> {
     let shape_err = |edge| SeamError::SeamShape { face, edge };
@@ -980,8 +1093,13 @@ fn carried(
         let EdgeShape::Curve { curve, .. } = &e.shape else {
             return Err(shape_err(e.id));
         };
-        // A closed circle about the axis, started at a moved vertex.
-        if e.ends[0] != e.ends[1] || !about_axis(curve, frame, e.reach) {
+        let held = if e.ends[0] == e.ends[1] {
+            // A closed circle about the axis, started at a moved vertex.
+            about_axis(curve, frame, e.reach)
+        } else {
+            rims == Rims::Broken && partner(read, frame, lay, e).is_some()
+        };
+        if !held {
             return Err(shape_err(e.id));
         }
     }
@@ -1091,14 +1209,15 @@ fn axis_refusal(surface: &Surface, face: FaceId) -> SeamError {
 /// [`SeamError`]: an absent face or edge; a face with no seam or none a rotation can turn
 /// (`NotClosed`, `ClosedBSpline`, `NoAxis`); a region whose hull is the whole turn, or whose
 /// widest gap is under three tolerance angles (`NoGap`); a footprint or band that reaches
-/// a pole (`PoleInBand`) or a cone's apex (`ApexInRegion`); for [`Region::Loops`], a face
-/// whose seam the turn cannot carry (`SeamShape`), refused before its hull is built.
+/// a pole (`PoleInBand`) or a cone's apex (`ApexInRegion`); for [`Region::Loops`] and
+/// [`Region::Features`], a face whose seam the turn cannot carry (`SeamShape`), refused
+/// before its hull is built.
 pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom, SeamError> {
     let read = read_body(body, face)?;
     let frame = seam_frame(&read.surface, face)?;
     let zone = body.resolution().zone().mm();
     let hull = match region {
-        Region::Loops => {
+        Region::Loops | Region::Features => {
             let mut lay = layout(&read, &frame);
             let edges = || {
                 body.edges()
@@ -1106,10 +1225,14 @@ pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom,
             };
             // A face the turn cannot carry is refused before its hull is built; a seam
             // its loops split is carried whole.
-            if let Err(e) = carried(&read, &frame, &lay, face, edges()) {
-                lay = chain::split_seam(&read, &frame, &lay, edges())
-                    .ok_or(e)?
-                    .lay;
+            if let Err(e) = carried(&read, &frame, &lay, face, Rims::Closed, edges()) {
+                if let Some(chain) = chain::split_seam(&read, &frame, &lay, edges()) {
+                    lay = chain.lay;
+                } else if *region == Region::Features {
+                    carried(&read, &frame, &lay, face, Rims::Broken, edges())?;
+                } else {
+                    return Err(e);
+                }
             }
             let hull = hull_of(&read, &frame, &lay.rest, 0.0);
             let room = place(&hull, face)?;
@@ -1202,6 +1325,7 @@ pub struct Turned {
     neighbours: Vec<FaceId>,
     joins: Vec<EdgeJoin>,
     carried_whole: bool,
+    slid: bool,
 }
 
 impl Turned {
@@ -1249,6 +1373,13 @@ impl Turned {
     #[must_use]
     pub const fn carried_whole(&self) -> bool {
         self.carried_whole
+    }
+
+    /// Whether an end of the seam slid along two arcs of a broken rim
+    /// ([`Region::Features`]).
+    #[must_use]
+    pub const fn slid(&self) -> bool {
+        self.slid
     }
 }
 
@@ -1325,9 +1456,10 @@ fn write_all(
 /// Turns `face`'s seam as `room` places it: the surface's frame turned about its axis and
 /// every pcurve of the face written again exactly; for a face that wraps about the axis,
 /// its seam edges turned with their off-axis vertices and the closed circles about the axis
-/// they end on started again there, with the pcurves of every face using those written
-/// again. The face's id and every other id are kept: [`Draft::finish`] reports the face (and
-/// a wrapping face's moved edges, vertices and neighbours) as modified. A
+/// they end on started again there (or, on a rim broken by other edges, the two arcs they
+/// end between grown and shrunk to meet there), with the pcurves of every face using those
+/// written again. The face's id and every other id are kept: [`Draft::finish`] reports the
+/// face (and a wrapping face's moved edges, vertices and neighbours) as modified. A
 /// [`SeamRoom::Clear`] writes nothing.
 ///
 /// # Errors
@@ -1356,23 +1488,26 @@ pub fn turn_seam(
             neighbours: Vec::new(),
             joins: Vec::new(),
             carried_whole: false,
+            slid: false,
         });
     };
     let now = turned_surface(&read.surface, &frame, by, face)?;
     let lay = layout(&read, &frame);
     let rot = Rotation::new(frame, by);
+    let mut slid = false;
     let (edges, vertices, neighbours) = if lay.seams.is_empty() {
         (Vec::new(), Vec::new(), Vec::new())
     } else {
-        match wrapping_moves(draft, &read, &frame, &lay, &rot, by, face) {
+        match wrapping_moves(draft, &read, &frame, &lay, &rot, by, face, Rims::Closed) {
             Err(e @ SeamError::SeamShape { .. }) => {
                 let edges = draft
                     .edges()
                     .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face)));
-                let Some(chain) = chain::split_seam(&read, &frame, &lay, edges) else {
-                    return Err(e);
-                };
-                return turn_split(draft, face, &chain, (read.surface, now), &rot, by, *doc, e);
+                if let Some(chain) = chain::split_seam(&read, &frame, &lay, edges) {
+                    return turn_split(draft, face, &chain, (read.surface, now), &rot, by, *doc, e);
+                }
+                slid = true;
+                wrapping_moves(draft, &read, &frame, &lay, &rot, by, face, Rims::Broken)?
             }
             moves => moves?,
         }
@@ -1401,6 +1536,7 @@ pub fn turn_seam(
         neighbours,
         joins: Vec::new(),
         carried_whole: false,
+        slid,
     })
 }
 
@@ -1477,6 +1613,7 @@ fn turn_split(
         neighbours,
         joins,
         carried_whole: true,
+        slid: false,
     })
 }
 
@@ -1488,6 +1625,7 @@ type Moves = (
 
 /// The records a wrapping face's turn moves, checked: the seam edges turned, the rims
 /// started at the turned vertices, the vertices turned, and the faces using a rim.
+#[allow(clippy::too_many_arguments)]
 fn wrapping_moves(
     draft: &Draft,
     read: &FaceRead,
@@ -1496,12 +1634,14 @@ fn wrapping_moves(
     rot: &Rotation,
     by: f64,
     face: FaceId,
+    rims: Rims,
 ) -> Result<Moves, SeamError> {
     carried(
         read,
         frame,
         lay,
         face,
+        rims,
         draft
             .edges()
             .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face))),
@@ -1561,23 +1701,41 @@ fn moves(
         let EdgeShape::Curve { curve, interval } = &e.shape else {
             return Err(shape_err(e.id));
         };
-        let Some(&(_, _, to)) = vertices.iter().find(|(v, _, _)| *v == e.ends[0]) else {
-            return Err(shape_err(e.id));
+        let landed = |v: VertexId, t: f64| {
+            vertices
+                .iter()
+                .find(|(w, _, _)| *w == v)
+                .is_some_and(|&(_, _, to)| (curve.point(t) - to).length() <= e.reach)
         };
-        // The circle runs with or against the axis: try both shifts, keep the one that
-        // lands on the turned vertex.
-        let step = core::f64::consts::TAU * by;
-        let lands = |d: f64| (curve.point(interval.min() + d) - to).length();
-        let d = if lands(step) <= lands(-step) {
-            step
+        let (lo, hi) = (interval.min(), interval.max());
+        let (at, t, iv) = if e.ends[0] == e.ends[1] {
+            // The circle runs with or against the axis: try both shifts, keep the one that
+            // lands on the turned vertex.
+            let Some(&(_, _, to)) = vertices.iter().find(|(v, _, _)| *v == e.ends[0]) else {
+                return Err(shape_err(e.id));
+            };
+            let step = core::f64::consts::TAU * by;
+            let lands = |d: f64| (curve.point(lo + d) - to).length();
+            let d = if lands(step) <= lands(-step) {
+                step
+            } else {
+                -step
+            };
+            (e.ends[0], lo + d, Extent1d::new(lo + d, hi + d))
         } else {
-            -step
+            // An arc of a broken rim: its end at the moved vertex slides.
+            let (other, v) = partner(read, frame, lay, e).ok_or_else(|| shape_err(e.id))?;
+            let (d, first) = slide(e, other, v, frame, by).ok_or_else(|| shape_err(e.id))?;
+            if first {
+                (v, lo + d, Extent1d::new(lo + d, hi))
+            } else {
+                (v, hi + d, Extent1d::new(lo, hi + d))
+            }
         };
-        if lands(d) > e.reach {
+        if !landed(at, t) {
             return Err(shape_err(e.id));
         }
-        let iv =
-            Extent1d::new(interval.min() + d, interval.max() + d).ok_or_else(|| shape_err(e.id))?;
+        let iv = iv.ok_or_else(|| shape_err(e.id))?;
         edges.push((
             e.id,
             e.shape.clone(),
