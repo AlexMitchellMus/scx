@@ -314,7 +314,7 @@ pub(crate) fn solve(
 }
 
 /// The two faces of edge `e`.
-fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
+pub(crate) fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
     let [a, b] = faces.as_slice() else {
         return None;

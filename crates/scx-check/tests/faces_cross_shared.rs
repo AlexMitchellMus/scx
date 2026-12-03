@@ -1,0 +1,241 @@
+// Written for solidcorex. Apache-2.0.
+//! Faces that share an edge their intersection runs on past (PF805). A plane and a cylinder
+//! (radius 2 about the y axis, `theta` from its top) share the arc `theta` 0 to 0.5 at `y = 0`,
+//! both as NURBS images, so the general intersector traces their circle again. At `theta = 0`
+//! the arc is tangent to the top side of the plane's box: the rim strip there stops the
+//! branch about 1e-4 short of the arc's end, as it does on a round over a notch.
+//!
+//! **Truth.** Past the arc both faces close in and then open again over `theta` from `o0` to
+//! `o1`, where the circle runs through the inside of both: they cross there, as deep as the
+//! middle of the span lies from the plane face's radial sides, `2 sin((o1 - o0) / 2)`.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::expect_used
+)]
+
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
+    VertexId, VertexRecord,
+};
+use scx_check::{Finding, Findings, Scope, check, faces_cross};
+use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::Stop;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Cylinder, Plane, Surface};
+
+const R: f64 = 2.0;
+const ARC: f64 = 0.5;
+
+fn at(r: f64, theta: f64, y: f64) -> Point3 {
+    Point3::new(r * fmath::sin(theta), y, r * fmath::cos(theta))
+}
+
+/// The frame of the circle of the cylinder at `y`: `theta` about it from its top.
+fn round(y: f64) -> Frame {
+    Frame::new(Point3::new(0.0, y, 0.0), Vec3::Y, Vec3::Z).unwrap()
+}
+
+struct Sheet {
+    d: Draft,
+}
+
+impl Sheet {
+    fn v(&mut self, p: Point3) -> VertexId {
+        self.d.add_vertex(VertexRecord::new(p)).unwrap()
+    }
+
+    fn point(&self, v: VertexId) -> Point3 {
+        self.d.vertex(v).unwrap().point()
+    }
+
+    fn line(&mut self, a: VertexId, b: VertexId) -> (EdgeId, Sense) {
+        let (p, q) = (self.point(a), self.point(b));
+        self.edge(Curve::Line(Line::new(p, q - p).unwrap()), 0.0, 1.0, [a, b])
+    }
+
+    /// The arc at `y` from `t0` to `t1` (either way round).
+    fn arc(&mut self, y: f64, t0: f64, t1: f64, a: VertexId, b: VertexId) -> (EdgeId, Sense) {
+        let c = Curve::Circle(Circle::new(round(y), Length::from_mm(R), Sense::Forward).unwrap());
+        if t0 < t1 {
+            self.edge(c, t0, t1, [a, b])
+        } else {
+            (self.edge(c, t1, t0, [b, a]).0, Sense::Reversed)
+        }
+    }
+
+    fn edge(&mut self, curve: Curve, lo: f64, hi: f64, ends: [VertexId; 2]) -> (EdgeId, Sense) {
+        let interval = Extent1d::new(lo, hi).unwrap();
+        let shape = EdgeShape::Curve { curve, interval };
+        (
+            self.d.add_edge(EdgeGeom::new(shape, ends)).unwrap(),
+            Sense::Forward,
+        )
+    }
+}
+
+/// The two faces, crossing over `open` (the plane's reaching from radius 1 to `out` there), or
+/// each closed past the shared arc.
+fn sheet(open: Option<([f64; 2], f64)>) -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let (p0, p1) = (s.v(at(R, 0.0, 0.0)), s.v(at(R, ARC, 0.0)));
+    let shared = s.arc(0.0, 0.0, ARC, p0, p1);
+
+    // The plane's face, under the arc: normal -y, uv = (x, z).
+    let centre = s.v(Point3::new(0.0, 0.0, 0.0));
+    let mut ring = vec![p0, centre];
+    if let Some(([o0, o1], out)) = open {
+        ring.extend([(out, o1), (out, o0), (1.0, o0), (1.0, ARC)].map(|(r, t)| s.v(at(r, t, 0.0))));
+    }
+    ring.push(p1);
+    let mut flat: Vec<_> = ring.windows(2).map(|w| s.line(w[0], w[1])).collect();
+    flat.push((shared.0, Sense::Reversed));
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap(),
+    ));
+
+    // The cylinder's face, on the side y > 0 of the arc: uv = (theta, y).
+    let mut corners = vec![(ARC, 0.0)];
+    if let Some(([o0, o1], _)) = open {
+        corners.extend([(ARC, 1.0), (o0, 1.0), (o0, -1.0), (o1, -1.0), (o1, 2.0)]);
+    } else {
+        corners.push((ARC, 2.0));
+    }
+    corners.extend([(0.0, 2.0), (0.0, 0.0)]);
+    let mut wall = vec![shared];
+    let mut from = p1;
+    for w in corners.windows(2) {
+        let ((t0, y0), (t1, y1)) = (w[0], w[1]);
+        let to = if (t1, y1) == (0.0, 0.0) {
+            p0
+        } else {
+            s.v(at(R, t1, y1))
+        };
+        wall.push(if t0 == t1 {
+            s.line(from, to)
+        } else {
+            s.arc(y0, t0, t1, from, to)
+        });
+        from = to;
+    }
+    let cylinder =
+        Surface::Cylinder(Cylinder::new(round(0.0), Length::from_mm(R), Sense::Forward).unwrap());
+
+    for (surface, uses) in [(plane, flat), (cylinder, wall)] {
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    }
+    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0)
+}
+
+/// `body` with every face rewritten as the NURBS image of its surface over its uv box.
+fn twin(body: &Brep) -> Brep {
+    let images: Vec<(FaceId, Surface)> = body
+        .faces()
+        .map(|f| {
+            let image = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+            (f.id(), Surface::Nurbs(Arc::new(image)))
+        })
+        .collect();
+    let mut d = body.clone().into_draft();
+    for (id, s) in images {
+        d.face_mut(id).unwrap().surface = s;
+    }
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+fn found(b: &Brep) -> Findings {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    faces_cross(b, &mut cx).unwrap()
+}
+
+/// Nothing but the crossing is wrong with the sheet: its edges lie on its faces and end at its
+/// vertices.
+fn sound(b: &Brep) {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let f = check(b, &mut cx, Scope::Full).unwrap();
+    assert!(
+        f.undecided.is_empty()
+            && f.list
+                .iter()
+                .all(|x| matches!(x, Finding::FacesCross { .. })),
+        "{:?} {:?}",
+        f.list,
+        f.undecided
+    );
+}
+
+/// The one crossing holds the truth's depth, its witness on the circle within the opening.
+fn crosses(open: [f64; 2], out: f64) {
+    let b = sheet(Some((open, out)));
+    sound(&b);
+    let f = found(&b);
+    let [
+        Finding::FacesCross {
+            witness,
+            depth,
+            allowed,
+            ..
+        },
+    ] = &f.list[..]
+    else {
+        panic!("{open:?}: {:?} {:?}", f.list, f.undecided);
+    };
+    let truth = 2.0 * fmath::sin((open[1] - open[0]) / 2.0);
+    // The lower bound is not held to the truth: a sheet's free edges are left out of the
+    // distance to a face's boundary (row PF807), which overstates it.
+    assert!(
+        depth.lower() > allowed.mm() && depth.upper() >= truth * (1.0 - 1e-6),
+        "{open:?}: {depth:?} for {truth}"
+    );
+    let theta = fmath::atan2(witness.x, witness.z);
+    assert!(
+        open[0] < theta && theta < open[1] && theta < PI,
+        "{witness:?}"
+    );
+    assert!(witness.y.abs() < 1e-5 && (fmath::hypot(witness.x, witness.z) - R).abs() < 1e-5);
+}
+
+#[test]
+fn a_branch_that_runs_on_from_a_shared_edge_into_both_faces_is_found() {
+    crosses([1.0, 1.4], 3.0);
+    crosses([0.7, 1.4], 2.6);
+}
+
+/// The opening begins 2e-3 past the arc's end and is 4e-3 long: far less than the spacing of
+/// the samples on the arc.
+#[test]
+fn a_short_crossing_just_past_a_shared_edges_end_is_found() {
+    crosses([ARC + 1e-3, ARC + 3e-3], 2.2);
+}
+
+/// The branch stops short of the arc's end at the tangent top and is the arc all the same.
+#[test]
+fn a_shared_edge_tangent_to_a_boxs_side_is_not_searched() {
+    let b = sheet(None);
+    sound(&b);
+    let f = found(&b);
+    assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+}

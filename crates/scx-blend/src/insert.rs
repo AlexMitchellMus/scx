@@ -85,7 +85,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
@@ -101,6 +101,7 @@ use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, corner_fill};
 use crate::geom::chain_faces;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
+use crate::touch::TouchError;
 use crate::trace::Kept;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
@@ -278,6 +279,18 @@ pub enum InsertError {
         vertex: VertexId,
         /// The two blended edges.
         edges: [EdgeId; 2],
+    },
+    /// The blends of two edges overlap on a face they share: their rails cross there, so each
+    /// takes a part of the face the other keeps (row `PF711`, the pin's
+    /// `NoRoomReason::BandsOverlap`). Blends whose rails only touch are built. Where the sizes
+    /// scale and smaller ones build, the answer is [`InsertError::TooLarge`] instead.
+    BandsCross {
+        /// The two blended edges.
+        edges: [EdgeId; 2],
+        /// The face they share.
+        face: FaceId,
+        /// A point the rails cross at.
+        at: Point3,
     },
     /// The pin's Mixed corner of rounds at `vertex` (row `PT15f`, pin #22151): a convex and
     /// a concave blend leave the vertex along one tangent on a common plane face that
@@ -497,6 +510,7 @@ impl InsertError {
         match self {
             Self::OtherDocument
             | Self::BreaksThrough(_)
+            | Self::BandsCross { .. }
             | Self::NearStraight { .. }
             | Self::TooLarge { .. }
             | Self::TooSmall { .. } => ErrorKind::Refused,
@@ -550,6 +564,7 @@ impl InsertError {
             Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
             Self::RailsCross { .. } => "blend_rails_cross",
+            Self::BandsCross { .. } => "blend_bands_cross",
             Self::MixedRounds { .. } => "blend_mixed_rounds",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::Crowded { .. } => "blend_crowded",
@@ -643,6 +658,12 @@ impl fmt::Display for InsertError {
                 "the blends of two edges leave the vertex along one tangent, one convex \
                  and one concave: their rails cross before the corner, which is not built \
                  (research 80, BL35j)"
+            ),
+            Self::BandsCross { at, .. } => write!(
+                f,
+                "the blends of two edges overlap on the face they share: their rails cross at \
+                 ({}, {}, {}) mm",
+                at.x, at.y, at.z
             ),
             Self::MixedRounds { .. } => write!(
                 f,
@@ -829,21 +850,7 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    // a law that is zero at an end is read down to zero by the edge there: the trace refuses it
-    // (`SizeError::LawNotPositive`), decided here before any trace runs
-    for (ask, a) in asks.iter().enumerate() {
-        if let (crate::Size::Law(law), Some(&edge)) = (&a.size, a.edges.first())
-            && law.zero_end()
-        {
-            return Err(InsertError::Plan(PlanError::Trace {
-                ask,
-                cause: crate::TraceError::Size {
-                    edge,
-                    cause: crate::SizeError::LawNotPositive { edge, low: 0.0 },
-                },
-            }));
-        }
-    }
+    crate::law_split::zero_ends(body, asks)?;
     // a chain that splits a closed face's seam is blended with the seam turned off it and
     // the chain's pieces joined (pin #24554)
     let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) else {
@@ -1360,6 +1367,9 @@ fn blend_turned(
                 Some((face, seam)) => Err(InsertError::AtSeam { seam, face }),
                 None => Err(refit(body, asks, opts, cx, &choice.clone().given(), e)),
             }
+        }
+        Err(e @ InsertError::BandsCross { .. }) => {
+            Err(refit(body, asks, opts, cx, &choice.clone().given(), e))
         }
         done => done,
     }
@@ -2356,6 +2366,7 @@ fn once_routed(
         all.push(got);
         blends_of.push(blends);
     }
+    crate::law_split::apart_at_zeros(body, plan, &all)?;
     // corners after every chain's rails (04, BL8c Q3): each solved from all its rounds
     let tol = tolerance.mm();
     let mut bound = 0.0_f64;
@@ -3680,7 +3691,26 @@ impl Insert<'_> {
         all: &[Vec<BlendFace>],
         budget: &mut Budget,
     ) -> Result<Vec<Knot>, InsertError> {
-        let meetings = crate::touch::meetings(all, self.reach, budget)?;
+        let surface = |f| self.draft.face(f).map(|x| &x.record().surface);
+        let meetings =
+            crate::touch::meetings(all, surface, self.reach, budget).map_err(|e| match e {
+                TouchError::Exhausted(x) => InsertError::Exhausted(x),
+                TouchError::Cross(x) => {
+                    let edge = |(chain, face): (usize, usize)| {
+                        all.get(chain)
+                            .and_then(|got| got.get(face))
+                            .map(BlendFace::edge)
+                    };
+                    match x.faces.map(edge) {
+                        [Some(a), Some(b)] => InsertError::BandsCross {
+                            edges: [a, b],
+                            face: x.support,
+                            at: x.point,
+                        },
+                        _ => InsertError::Full,
+                    }
+                }
+            })?;
         let mut knots = Vec::with_capacity(2 * meetings.len());
         for m in meetings {
             let rail = |at: &crate::touch::RailAt| {
@@ -5037,8 +5067,11 @@ impl Insert<'_> {
         // the edge (a trim back) before one past it (a run on): two collinear rims of one
         // cliff each take their own rail's end (row SE1g), not the nearer of the two
         let mut best: Option<(bool, f64, f64, VertexId)> = None;
+        // where the rails vanish at `v` every edge there ends at their one point, an edge of
+        // neither support with them
+        let one = self.vanishes(v);
         for n in self.verts.iter().filter(|n| n.at == key) {
-            if !n.faces.iter().any(|f| on.contains(f)) {
+            if !one && !n.faces.iter().any(|f| on.contains(f)) {
                 continue;
             }
             // a NURBS edge's foot by the certified search (row `BL14h`); the analytic kinds
@@ -6038,7 +6071,8 @@ impl Insert<'_> {
                     Ok(vec![EdgeUse::new(id, sense, pc(rib.on_blend(), over))])
                 }
                 // a vanishing end (research 80 `BL52d`): the rails meet at one vertex, the
-                // rib collapsed there, its pcurve the net's section from rail to rail
+                // rib collapsed there, its pcurve the net's section from rail to rail, or the
+                // line at the apex of a cone (a rolling ball's law that runs to zero)
                 (Some(FaceEnd::Corner { .. }), None) if from == to => {
                     let id = ribs.get(k).copied().ok_or_else(|| bad.clone())?;
                     if edge_ends(id) != Some([from, to]) {
@@ -6050,12 +6084,20 @@ impl Insert<'_> {
                     } else {
                         r0.over().max()
                     };
-                    let (v0, v1) = (r0.on_blend().point(0.0).y, r1.on_blend().point(0.0).y);
-                    let (va, vb) = if k == 0 { (v1, v0) } else { (v0, v1) };
+                    let at_apex = f.exact().is_some();
+                    let [a0, a1] = [r0, r1].map(|r| {
+                        let p = r.on_blend().point(if at_apex { u } else { 0.0 });
+                        if at_apex { p.x } else { p.y }
+                    });
+                    let (va, vb) = if k == 0 { (a1, a0) } else { (a0, a1) };
                     let dir = if vb >= va { 1.0 } else { -1.0 };
-                    let line =
-                        Line2::new(Point2::new(u, 0.0), scx_num::vector2d::Vec2::new(0.0, dir))
-                            .map_err(|_| bad.clone())?;
+                    let (o, d) = if at_apex {
+                        let v = r0.on_blend().point(u).y;
+                        (Point2::new(0.0, v), Vec2::new(dir, 0.0))
+                    } else {
+                        (Point2::new(u, 0.0), Vec2::new(0.0, dir))
+                    };
+                    let line = Line2::new(o, d).map_err(|_| bad.clone())?;
                     let over = Extent1d::new(dir * va, dir * vb).ok_or(bad)?;
                     Ok(vec![EdgeUse::new(
                         id,

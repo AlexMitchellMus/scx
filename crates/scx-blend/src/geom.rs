@@ -94,7 +94,7 @@ use scx_ssi::general::{Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationError, Support};
 use scx_surface::{
     Aim, BlendSurface, Closed, CurveKind, Definition, GapError, NetProof, PcurveError, Plane,
-    Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind, pcurve_edge_gap,
+    Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind, fitted_pcurve_gap,
     pcurve_of, pcurve_of_projection,
 };
 
@@ -1471,9 +1471,10 @@ fn ready(
     if law_varies(blend)
         && (exact.is_none()
             || run.closed().is_some()
-            || !ends
-                .iter()
-                .all(|at| matches!(at, EndAt::Cut(..) | EndAt::Cuts(..))))
+            || !ends.iter().zip(kinds).all(|(at, kind)| {
+                matches!(at, EndAt::Cut(..) | EndAt::Cuts(..))
+                    || kind == Some(CornerKind::End(EndKind::Vanishes))
+            }))
     {
         return Err(GeomError::RollingBallLaw { edge: e });
     }
@@ -3358,7 +3359,7 @@ enum Off {
 /// The pcurve of `curve`'s closest-point projection onto `surface` over `over`
 /// ([`pcurve_of_projection`]; the pin drops the rail onto its face the same way,
 /// `SmSurface::DropCurve`) and a certified upper bound on its same-parameter gap
-/// `|S(p(t)) - C(t)|` ([`pcurve_edge_gap`]), proved within `ask.reach`. The gap is first
+/// `|S(p(t)) - C(t)|` ([`fitted_pcurve_gap`]), proved within `ask.reach`. The gap is first
 /// asked against `ask.tol`, so a rail on its support within the tolerance records no more
 /// than the tolerance; only past it is it asked against the reach.
 fn projected(
@@ -3402,7 +3403,7 @@ fn sampled_gap(
 }
 
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface`
-/// ([`pcurve_edge_gap`]), asked against each allowance in turn: the first proved within
+/// ([`fitted_pcurve_gap`]), asked against each allowance in turn: the first proved within
 /// one records that allowance (a gap proved within it is within it, whatever the bracket's
 /// upper end), past the first the bracket's upper end.
 fn within<'a>(
@@ -3416,7 +3417,7 @@ fn within<'a>(
 ) -> Result<(&'a Curve2, f64), Off> {
     let mut lower = None;
     for (k, allowance) in allowances.into_iter().enumerate() {
-        match pcurve_edge_gap(
+        match fitted_pcurve_gap(
             surface,
             pc,
             curve,

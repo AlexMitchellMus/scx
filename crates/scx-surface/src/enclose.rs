@@ -897,9 +897,20 @@ fn control_hull(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Extent3d> {
     }
     let range = |axis: ParamAxis, lo: f64, hi: f64| -> Option<(usize, usize)> {
         let k = n.knot_vector(axis);
-        let a = k.span(lo, Approach::Above).ok()?;
+        let (a, p) = (k.span(lo, Approach::Above).ok()?, k.degree());
         let b = k.span(hi, Approach::Below).ok()?;
-        Some((a.checked_sub(k.degree())?, b.max(a)))
+        let first = a.checked_sub(p)?;
+        if lo == hi {
+            // at a knot as often as the degree one row alone carries the surface
+            let at = |i: usize| k.knots().get(i) == Some(&lo);
+            if at(first + 1) {
+                return Some((first, first));
+            }
+            if a <= b && at(b + p) {
+                return Some((b, b));
+            }
+        }
+        Some((first, b.max(a)))
     };
     let (i0, i1) = range(ParamAxis::U, uv.min().x, uv.max().x)?;
     let (j0, j1) = range(ParamAxis::V, uv.min().y, uv.max().y)?;
@@ -1176,6 +1187,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// At a knot as often as the degree one row of control points alone carries the surface:
+    /// a collapsed side's hull is its one point, not the patch beside it.
+    #[test]
+    fn a_hull_at_a_full_knot_is_its_own_rows() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let knots =
+            |p: usize, k: &[f64]| KnotVector::new(p, k.to_vec()).unwrap_or_else(|e| panic!("{e}"));
+        let ku = knots(2, &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
+        let pts = (0..5)
+            .flat_map(|i| {
+                let x = f64::from(i);
+                [[x, 0.0, 1.0], [x, x, 1.0 + x * x]]
+            })
+            .collect();
+        let net = Net::new(5, 2, pts).unwrap_or_else(|e| panic!("{e}"));
+        let n = NurbsSurface::new(ku, knots(1, &[0.0, 0.0, 1.0, 1.0]), net, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let hull = |a: f64, b: f64| {
+            let h = control_hull(&n, uv(a, 0.0, b, 1.0)).unwrap_or_else(|| panic!("no hull"));
+            (h.min().x, h.max().x)
+        };
+        for (u, row) in [(0.0, 0.0), (0.5, 2.0), (1.0, 4.0)] {
+            assert_eq!(hull(u, u), (row, row));
+        }
+        assert_eq!(hull(0.25, 0.25), (0.0, 2.0));
+        assert_eq!(hull(0.0, 0.25), (0.0, 2.0));
+        assert_eq!(hull(0.25, 0.75), (0.0, 4.0));
     }
 
     #[test]

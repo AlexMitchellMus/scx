@@ -306,7 +306,6 @@ fn block_with_two_pins(y: f64) -> Result<Brep, String> {
 /// bottom moved out 0.07 leaves `16 (1 + d) + (0.14 - d) 2 pi r^2`, and moved in 0.05 the
 /// same with d = -0.05.
 #[test]
-#[ignore = "Open: follows PF111's #25285 (a face moved past two pins that overlap), not yet ported; research 80 PM1-8c-d"]
 fn a_bottom_moves_past_two_pins_that_touch() {
     let b = block_with_two_pins(0.07).unwrap();
     let section = 2.0 * PI * 0.0049;
