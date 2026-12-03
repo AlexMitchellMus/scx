@@ -1000,11 +1000,27 @@ impl<'a> InverseSource<'a> {
                 continue;
             }
             let (a, b) = (d.min(), d.max());
-            if closed && (*x == a || *x == b) {
-                *x = if (m - a).abs() <= (b - m).abs() { a } else { b };
+            let (on, to) = (
+                if *x - a <= b - *x { a } else { b },
+                if (m - a).abs() <= (b - m).abs() { a } else { b },
+            );
+            if closed && (*x == on || (on != to && self.on_line(uv, k, on))) {
+                *x = to;
             }
         }
         Point2::new(c[0], c[1])
+    }
+
+    /// Whether `uv` is on the line at `x` of direction `k` to rounding: a search's foot of a
+    /// point on the seam stands a rounding of the point off it, rarely on it exactly.
+    fn on_line(&self, uv: Point2, k: usize, x: f64) -> bool {
+        let line = if k == 0 {
+            Point2::new(x, uv.y)
+        } else {
+            Point2::new(uv.x, x)
+        };
+        let (p, q) = (self.surface.point(uv), self.surface.point(line));
+        p.distance(q) <= point_rounding(p, q)
     }
 
     /// At an end `t` whose uv lies on a degenerate edge, the coordinate along that edge
@@ -1199,6 +1215,16 @@ impl<'a> InverseSource<'a> {
     }
 }
 
+/// The distance rounding alone puts between two evaluations of one point, `p` and `q`: each
+/// is a few roundings from the true one, relative to its size.
+fn point_rounding(p: Point3, q: Point3) -> f64 {
+    64.0 * f64::EPSILON
+        * (p - Point3::ORIGIN)
+            .length()
+            .max((q - Point3::ORIGIN).length())
+            .max(1.0)
+}
+
 /// The face's uv closes on itself in direction `k`: its boundary curves at the two ends of
 /// `k` meet within `tol` at every one of a few samples across.
 fn closes(surface: &Surface, domain: [Extent1d; 2], k: usize, tol: f64) -> bool {
@@ -1330,15 +1356,8 @@ impl EdgeGap<'_> {
             let t = span.min() * (1.0 - s) + span.max() * s;
             let (p, q) = (self.surface.point(pcurve.point(t)), self.curve.point(t));
             let d = (p - q).length();
-            // Each point is a few roundings from the true one, relative to its size.
-            let rounding = 64.0
-                * f64::EPSILON
-                * (p - Point3::ORIGIN)
-                    .length()
-                    .max((q - Point3::ORIGIN).length())
-                    .max(1.0);
             if d.is_finite() {
-                most = most.max(d - rounding);
+                most = most.max(d - point_rounding(p, q));
             }
         }
         Ok(most)

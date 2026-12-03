@@ -10826,6 +10826,45 @@ PF611's target (the pin's #23785: the closed shell of the cut ball r 1200), the 
 | shell of the cut ball, hole near the rim | 414.00G | 29.70G | 0.072 | 75.1G |
 
 **Checks.** fmt; clippy `-p scx-surface --all-targets -D warnings`; nextest scx-surface (740 passed, 3 skipped) and scx-boolean (569 passed, 11 skipped); the difftests above pass; xtask lint passed. No error type, setter or out-param added; no Owed tag.
+
+## N1e as built (2026-12-03)
+
+Booleans on NURBS: two corpus calls that stopped in the imprint (`Trace`, `Loops`) on NURBS-bounded faces, refused as `Unsupported(Nurbs)`. Both now build `truth+pin`. No new `Owed` kind; no tolerance raised.
+
+**`threads/4726-fine-pitch-m48x0.75-thread-25-mm#6`.**
+- A cut's interval ends 5e-14 past a knot. `imprint::slack` read the direction's uncertainty off that sliver of a span, so the uncertainty was huge, forced a tie between two half-edges at the corner, and the trace took the wrong one.
+- `slack` now reads the whole knot span the end stands in. The polynomial there is as good as its span, however little of it the interval keeps. A span that closes on itself is measured by the part kept.
+- The pin (`topology::vertexuse::uv_sector_in`) orders a corner by the uv angles of the edges' end tangents, with no uncertainty, so a sliver cannot force a tie there.
+
+**`sweeps/968-loft-hollow-elbow-90deg-10sections#6`.**
+- A cut circle starts on the seam of a closed net, and its foot is at v = 3.4e-17, not 0. `fit_pcurve`'s `seam_nearest` moved only a foot exactly on the seam, so the walk saw a jump (`PcurveFitError::Jumps`).
+- A foot is now on the seam when its point and the seam's are one to rounding (64 eps, relative to size), the bound the gap sample already used (`point_rounding`).
+- The pin (`surface_drop_lib::p1::DropPt::check_seam_jump`) snaps a jump of over half the domain when the 3-D points agree within its approximation tolerance (a crossing) or a 1e-8 scale bound (along a seam). scx is stricter.
+
+**Tests.**
+- `scx-surface` `a_line_along_a_seam_keeps_to_one_copy` and `a_circle_run_down_from_a_seam_starts_on_the_high_copy`: the pin's `motion_along_a_seam_keeps_one_parameter_side_in_both_directions`, without its 1e-8 snap. The circle test fails on the old source.
+- `scx-boolean` `a_direction_trimmed_a_hair_past_a_knot_is_as_good_as_its_span` and `a_direction_on_a_closed_span_is_measured_by_the_part_kept`.
+- Not portable: `an_along_seam_hint_cannot_move_a_point_beyond_the_3d_bound`. scx takes no closure hint; it decides closure from the geometry.
+- The two corpus rows.
+
+**Cost** (`instructions:u`, best of 3, in G, the Boolean alone).
+
+| Case | Pin | Branch | Branch / pin | Main, refused (whole case) |
+|---|---|---|---|---|
+| 4726 | 294.20 | 405.48 | 1.38 | 15.03 |
+| 968, 90 degrees | 1.970 | 23.474 | **11.9** | 13.81 |
+
+**Bar missed:** 968 at 90 degrees is over 1.5x the pin. Main already spent 7x the pin's operation to refuse it, and its sibling `968-loft-hollow-elbow-60deg-5sections#6`, built on main, costs 24.45 against 1.621 (15.1x). By inclusive share of the whole case, about 47% is the certificate of fitted pcurves (`gap::edge_gap`, PF524), 22% the surface intersection's loop survey, and 12% mass, part of which is the test's own volume. The fix adds none of these; it lets the call reach them.
+
+Corpus (`case-cost.sh`, 980 cases, one run a side): only these two change status, and no case refused on both sides rises by 0.5%. Group totals, main to branch: booleans 6475.6 to 6876.1 (the two cases), fillets 2051.36 to 2051.37, blend_replay 933.15 to 933.16.
+
+Test binaries of scx-surface and scx-boolean, new tests skipped, best of 3, measured before the merges with main: 26099.09G on both sides (+0.00002%). The largest rise is `pcurve_tp`, +0.09% (0.5M); scx-surface's unit tests rise 0.08%.
+
+**Ledger.** Notes on `check_seam_jump` (replaced) and `uv_sector_in` (partial); no status change.
+
+**Open.** PF700: the cost of 968 at 60 and 90 degrees, after PF524.
+
+**Checks.** fmt; clippy on the workspace, all targets; nextest on scx-surface and scx-boolean (1321 passed); the whole difftest (579 passed); xtask lint; pin-ledger.
 ## PF611 as built (12-03)
 
 Builder PF611, branch `pf611`, on main with PF761. The pin's #23785, second half (PF44's Open): the closed shell of a ball r 1200 cut flat at z = 720, with a blind hole r 115 that runs 1e-4 inside its rim, wall 120. The hole's side, grown by the wall, crosses the sphere, moved in, which it did not meet: a change of topology on a curved face. `scx-offset` `terms.rs` already read such a body as a union of terms of its faces' sides when they were planes, cylinders or cones; it now has a sphere side. No new route and no raised tolerance.
