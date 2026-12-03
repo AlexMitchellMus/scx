@@ -484,8 +484,8 @@ type Edge = ([f64; 2], [f64; 2], f64);
 ///
 /// Two edges cross when each one's ends lie on the two sides of the other's line, past a
 /// band. The pin's band is a billionth of the size squared in the cross product for every
-/// edge, so for a short edge it is wider than the touch distance and a long edge passing
-/// nearly along it crosses unseen (`a_short_edge_crossed_nearly_along_it_is_seen`). Here the
+/// edge, so a crossing nearly along a short edge is unseen
+/// (`bug:self-crossing-loop-given-a-turn`; `a_short_edge_crossed_nearly_along_it_is_seen`). Here the
 /// band is the smaller of the pin's and the touch distance times the edge's length: every
 /// crossing the pin sees is seen, and that one too (88 `PF25 as built`).
 #[must_use]

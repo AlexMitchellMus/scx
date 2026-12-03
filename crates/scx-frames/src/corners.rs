@@ -308,7 +308,8 @@ impl Passage {
     }
 
     /// How far along the direction from `end` the line leaves the box: `None` when it never
-    /// does (along both slabs) or misses the box (the pin's `exit_through_box`).
+    /// does (along both slabs) or misses the box (the pin's `exit_through_box`, which
+    /// answers otherwise: `bug:ray-along-box-never-leaves`).
     #[must_use]
     pub fn exit(&self) -> Option<f64> {
         (self.hits() && self.exit.is_finite()).then_some(self.exit)

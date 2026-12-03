@@ -662,12 +662,13 @@ fn check_curve_surface(k: &Kernel, what: &str, probe: &Probe, b: &Bounded, t: &m
 /// None in the current inputs. Defects 1 and 2 were found in this test's first draft (60
 /// inputs, the same seed): a line across a thin cylinder (r `0.30200`) and a line tangent
 /// to a sphere (r `1.02166`), each reported as an overlap off the surface by `2.57e-4` and
-/// `6.62e-4`, within the pin's fixed `0.001` curve-on-surface tolerance, where the truth
-/// has two crossings and no points.
+/// `6.62e-4`, where the truth has two crossings and no points
+/// (`bug:curve-on-surface-false-overlap`).
 pub const KNOWN_CURVE_SURFACE: &[usize] = &[];
 
 /// Defect 3, input #2: a line near-tangent to a cone (semi-angle `0.75578`) that the
-/// truth crosses twice, `1.1e-8` apart, which the pin reports as no intersection.
+/// truth crosses twice, `1.1e-8` apart, which the pin reports as no intersection
+/// (`bug:near-tangent-line-cone-crossing-error`).
 pub const KNOWN_TANGENT_LINES: &[usize] = &[2];
 
 /// The pin's `intersect_curve_surface` against T2: a line, a circle and an ellipse through

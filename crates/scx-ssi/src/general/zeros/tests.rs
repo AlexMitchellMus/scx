@@ -143,3 +143,54 @@ fn an_arcs_own_bend_holds_for_its_sampled_second_derivative() {
         assert!(bend <= whole, "{c:?}: {bend} > {whole}");
     }
 }
+
+/// A curve across three pieces, the middle one narrower than the ports' slack, so that every
+/// port between them is within the slack of three others: one chain, through the edges the
+/// pieces share, whichever way the pieces are stacked (row `PF106`).
+#[test]
+fn a_curve_links_through_a_piece_narrower_than_its_slack() {
+    let top = 1_u64 << MAX_LEVEL;
+    let cuts = [0.0, 0.5, 0.500_02, 1.0];
+    for horizontal in [true, false] {
+        let place = |x: f64| {
+            if horizontal {
+                Point2::new(0.3, x)
+            } else {
+                Point2::new(x, 0.3)
+            }
+        };
+        let mut ports = BTreeMap::new();
+        let mut arcs = Vec::new();
+        for (cell, ends) in cuts.windows(2).enumerate() {
+            let [lo, hi] = [0, 1].map(|k| ends.get(k).copied().unwrap_or(0.0));
+            let key = |line| PortKey {
+                cell,
+                horizontal,
+                line,
+                a: 0,
+                b: top,
+                index: 0,
+            };
+            ports.insert(key(0), (place(lo), 3e-5));
+            ports.insert(key(top), (place(hi), 3e-5));
+            arcs.push(ArcOut {
+                verts: vec![(place(lo), 0.0), (place(hi), 0.0)],
+                ports: [key(0), key(top)],
+                sag: 0.0,
+                net: 0.0,
+                d2: 0.0,
+            });
+        }
+        let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
+            panic!("no unit square");
+        };
+        let chains = link(&ne, &arcs, &ports);
+        assert!(chains.is_ok(), "refused, horizontal {horizontal}");
+        for c in chains.iter().flatten() {
+            assert_eq!(c.ends, Some([Open::Rim, Open::Rim]));
+            let at: Vec<Point2> = c.verts.iter().map(|v| v.0).collect();
+            assert_eq!(at, cuts.map(place));
+        }
+        assert_eq!(chains.map_or(0, |c| c.len()), 1);
+    }
+}

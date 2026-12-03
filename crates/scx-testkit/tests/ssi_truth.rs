@@ -289,7 +289,7 @@ fn tpipe_union_volume_is_rederived() {
     let direct = PI * 4.0 * 20.0 + PI * 1.5 * 1.5 * 10.0 - inside;
     assert!((v - direct).abs() < 1e-11, "{v} against {direct}");
     // The pin's own figure, 308.9567 (308.956697417 in the recipe table), is 3.3e-5 above the
-    // truth: the pin's, not the truth's, error.
+    // truth: the pin's, not the truth's, error (`bug:tee-union-volume-high`).
     assert!((v - 308.956_697_417).abs() < 4e-5);
     assert!(
         t_union_volume(2.0, 2.0, 1.5, 10.0).is_none()
