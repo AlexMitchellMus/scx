@@ -497,6 +497,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-interchange"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-num",
+]
+
+[[package]]
 name = "scx-local"
 version = "0.1.0"
 dependencies = [
@@ -899,6 +907,8 @@ dependencies = [
  "scx-make",
  "scx-mass",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-planar",
  "scx-record",
  "scx-surface",

@@ -404,11 +404,19 @@ pub enum Owed {
     /// unique, where a fit is not proved within the pin's cell and span caps, and where an
     /// interval gap neither clears nor misses its allowance.
     MorphFit,
+    /// A weld bead along a curved joint (row `LP1a`, the pin's foot blend #15129,
+    /// `scx_weld::bead`): each foot is Newton's at its station, the section net is
+    /// interpolated through the stations' rows and checked at the midpoints between them,
+    /// each rung against its support at samples, and the arc's bound on the sagitta read at
+    /// the check stations. Owed: the pin's proof of the feet over each piece of the joint
+    /// (`prove_feet`), its certified chord and arc nets, and the sagitta's bound enclosed
+    /// between the stations.
+    FootNet,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -442,6 +450,7 @@ impl Owed {
         Self::ChordTouch,
         Self::CoincidentRange,
         Self::MorphFit,
+        Self::FootNet,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -481,6 +490,7 @@ impl Owed {
             Self::ChordTouch => "ChordTouch",
             Self::CoincidentRange => "CoincidentRange",
             Self::MorphFit => "MorphFit",
+            Self::FootNet => "FootNet",
         }
     }
 
@@ -530,6 +540,7 @@ impl Owed {
             Self::ChordTouch => "sketch::profiles::chord_crossing_from_sampling",
             Self::CoincidentRange => "surface::surface::coincident_drop",
             Self::MorphFit => "deform::brep::deform_brep",
+            Self::FootNet => "blend::foot_blend::FootBlend::prove_feet",
         }
     }
 }

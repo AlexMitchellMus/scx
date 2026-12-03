@@ -192,6 +192,7 @@ tags! {
         ChordTouch = 36, "chord_touch";
         CoincidentRange = 47, "coincident_range";
         MorphFit = 48, "morph_fit";
+        FootNet = 50, "foot_net";
     }
 }
 
@@ -383,6 +384,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::CreaseTrim => OwedKind::CreaseTrim,
                 Owed::TangentContact => OwedKind::TangentContact,
                 Owed::MorphFit => OwedKind::MorphFit,
+                Owed::FootNet => OwedKind::FootNet,
             });
         }
     }
@@ -632,6 +634,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::CreaseTrim => Owed::CreaseTrim,
                 OwedKind::TangentContact => Owed::TangentContact,
                 OwedKind::MorphFit => Owed::MorphFit,
+                OwedKind::FootNet => Owed::FootNet,
             },
         },
     };

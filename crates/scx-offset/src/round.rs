@@ -49,7 +49,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_blend::{BlendAsk, Breaker, InsertError, Size};
+use scx_blend::{BlendAsk, BlendOptions, Breaker, InsertError, Size, TurnChoice};
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
@@ -110,16 +110,26 @@ pub(crate) fn round(
     // A tube that runs through a face it does not meet (two tubes crossing where the walls
     // pinch, research 80 `BL40`) is the self-crossing body the gate below refuses: the same
     // refusal, so a shell takes its erosion route as before the blend refused it itself.
-    let blended = scx_blend::blend(&ext.body, &blend_asks, cx).map_err(|e| match e {
-        InsertError::BreaksThrough(b) => {
-            let faces = match b.by() {
-                Breaker::Round { edge, .. } => fins(body, edge).map_or_else(Vec::new, Vec::from),
-                Breaker::Fill { .. } => Vec::new(),
-            };
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces })
-        }
-        e => OffsetError::Round(e),
-    })?;
+    // The offset is the Minkowski sum: where two tubes meet across an edge of the other
+    // convexity they cross in a crease (the mitre), never the ball's swept turn a fillet
+    // takes by default (PF505).
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    let blended =
+        scx_blend::blend_with(&ext.body, &blend_asks, &opts, cx).map_err(|e| match e {
+            InsertError::BreaksThrough(b) => {
+                let faces = match b.by() {
+                    Breaker::Round { edge, .. } => {
+                        fins(body, edge).map_or_else(Vec::new, Vec::from)
+                    }
+                    Breaker::Fill { .. } => Vec::new(),
+                };
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces })
+            }
+            e => OffsetError::Round(e),
+        })?;
     for m in &blended.made {
         fold(&blended.done.body, m.face())?;
     }
