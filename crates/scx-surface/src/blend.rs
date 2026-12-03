@@ -208,6 +208,16 @@ pub enum SmoothOrder {
     G4,
 }
 
+impl fmt::Display for SmoothOrder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::G2 => "curvature-continuous",
+            Self::G3 => "third-order",
+            Self::G4 => "fourth-order",
+        })
+    }
+}
+
 /// How full a Gⁿ section is between its feet.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
@@ -264,6 +274,17 @@ pub enum Section {
     },
     /// A conic tangent to both supports.
     Conic(Rho),
+}
+
+impl fmt::Display for Section {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Chord => f.write_str("chord"),
+            Self::Circle => f.write_str("circle"),
+            Self::Smooth { order, .. } => write!(f, "{order} smooth"),
+            Self::Conic(_) => f.write_str("conic"),
+        }
+    }
 }
 
 /// The blend definition (module docs): immutable data with no cache (R15).
@@ -529,7 +550,10 @@ impl fmt::Display for BlendError {
                 )
             }
             Self::OffsetsNeedChord { section } => {
-                write!(f, "a blend of two offsets takes a chord, not {section:?}")
+                write!(
+                    f,
+                    "a blend of two offsets takes a chord section, not a {section} section"
+                )
             }
             Self::RollingBallLaw => write!(
                 f,
@@ -616,7 +640,7 @@ impl fmt::Display for SectionError {
             }
             Self::WeightUndecided { order, half_angle } => write!(
                 f,
-                "the {order:?} equal-area weight at half angle {half_angle} is not proved"
+                "the {order} equal-area weight at half angle {half_angle} is not proved"
             ),
             Self::MiddleRadiusUnreachable { radius } => {
                 write!(f, "no weight gives the middle radius {} mm", radius.mm())

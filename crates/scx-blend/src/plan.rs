@@ -43,6 +43,7 @@
 //! no trace. A run whose leaves cannot be certified (a rail meeting its face's boundary
 //! without a clean crossing, as across a smooth edge) is an [`Overflow::Unsettled`].
 
+use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
@@ -105,6 +106,17 @@ pub enum EndKind {
     Vanishes,
 }
 
+impl fmt::Display for EndKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::OnEndFace => "a chain ending on the faces across the vertex",
+            Self::RunsOut => "a chain whose rail runs out of its reach",
+            Self::AtSmooth { .. } => "a chain ending where its edge runs on smoothly",
+            Self::Vanishes => "a chain whose round vanishes where the faces meet tangentially",
+        })
+    }
+}
+
 /// How two rounds of one convexity meet tangentially.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -116,6 +128,16 @@ pub enum JoinKind {
     /// The edges run on into each other, but were asked with different sizes or sections:
     /// two chains, not linked.
     Unequal,
+}
+
+impl fmt::Display for JoinKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Plain => "a plain join of two rounds",
+            Self::Cliff => "a join of two rounds ending on a cliff",
+            Self::Unequal => "a join of two rounds of unequal sizes",
+        })
+    }
 }
 
 /// What happens at a vertex an asked edge ends at (the module docs).
@@ -138,6 +160,19 @@ pub enum CornerKind {
     /// A chain's round runs into a corner cylinder tighter than its ball, bridged by one
     /// patch to the arc's other end (row `PF102`; the `tight` module docs).
     Bridge,
+}
+
+impl fmt::Display for CornerKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::End(end) => write!(f, "{end}"),
+            Self::Join(join) => write!(f, "{join}"),
+            Self::Turn => f.write_str("a turn of two rounds"),
+            Self::Mixed => f.write_str("a meeting of a convex and a concave round"),
+            Self::Meet { .. } => f.write_str("a meeting of three or more rounds"),
+            Self::Bridge => f.write_str("a round running into a tighter corner cylinder"),
+        }
+    }
 }
 
 /// The event at one vertex.
@@ -211,6 +246,22 @@ pub enum Overflow {
         /// Why the leaves were not certified.
         cause: TraceError,
     },
+}
+
+impl fmt::Display for Overflow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Leaves { .. } => f.write_str(
+                "a rail leaves its face onto a face that does not hold the vertex at the end of the run",
+            ),
+            Self::Off { .. } => f.write_str(
+                "the round is wider than its face all across the first foot of the rail",
+            ),
+            Self::Unsettled { cause, .. } => {
+                write!(f, "the leaves of a run are not certified: {cause}")
+            }
+        }
+    }
 }
 
 /// One chain of the plan: the asked edges in order, the ask they came from, their convexity,

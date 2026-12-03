@@ -781,7 +781,7 @@ impl fmt::Display for BooleanError {
                     surface,
                 } => write!(
                     f,
-                    "chain {} curve {} dropped onto {face} ({surface:?}): a {curve:?} has no closed drop",
+                    "chain {} curve {} dropped onto {face} ({surface}): a {curve} has no closed drop",
                     source.chain, source.curve
                 ),
             },
@@ -794,7 +794,7 @@ impl fmt::Display for BooleanError {
                 ),
                 InterferenceUnsupported::Unsettled { a, b, why } => write!(
                     f,
-                    "operand 0 {a} and operand 1 {b} may lie flush and it is not settled: {why:?}"
+                    "operand 0 {a} and operand 1 {b} may lie flush and it is not settled: {why}"
                 ),
                 InterferenceUnsupported::Query(u) => write!(f, "{}", BodyqError::Unsupported(u)),
             },

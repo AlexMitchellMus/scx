@@ -291,6 +291,18 @@ pub enum Why {
     Tangent,
 }
 
+impl core::fmt::Display for Why {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Exhausted => "the budget ran out",
+            Self::Precision => "the pieces that keep the bracket open cannot be cut finer",
+            Self::AtAllowance => "the gap is the allowance, to the width the bracket closed to",
+            Self::Enclosure => "the enclosure cannot be made tighter by its own cuts",
+            Self::Tangent => "two faces leave the edge in one direction",
+        })
+    }
+}
+
 /// A question the check could not decide: the bracket reached, the allowance and why.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]

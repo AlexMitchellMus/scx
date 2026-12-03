@@ -247,28 +247,28 @@ impl SeamError {
 impl fmt::Display for SeamError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Absent { entity } => write!(f, "seam: no {entity:?}"),
-            Self::Pending { edge } => write!(f, "seam: {edge:?} has no curve yet"),
-            Self::NotClosed { face } => write!(f, "seam: {face:?} is not closed"),
-            Self::ClosedBSpline { face } => write!(f, "seam: {face:?} is a closed B-spline"),
-            Self::NoAxis { face } => write!(f, "seam: {face:?} has no axis"),
-            Self::NoGap { face } => write!(f, "seam: no gap on {face:?}"),
-            Self::PoleInBand { face } => write!(f, "seam: the region reaches a pole of {face:?}"),
-            Self::ApexInRegion { face } => {
-                write!(f, "seam: the region reaches the apex of {face:?}")
+            Self::Absent { .. } => write!(f, "seam: the body holds no such face or edge"),
+            Self::Pending { .. } => write!(f, "seam: the edge has no curve yet"),
+            Self::NotClosed { .. } => write!(f, "seam: the face is not closed"),
+            Self::ClosedBSpline { .. } => write!(f, "seam: the face is a closed B-spline"),
+            Self::NoAxis { .. } => write!(f, "seam: the face has no axis"),
+            Self::NoGap { .. } => write!(f, "seam: no gap on the face"),
+            Self::PoleInBand { .. } => write!(f, "seam: the region reaches a pole of the face"),
+            Self::ApexInRegion { .. } => {
+                write!(f, "seam: the region reaches the apex of the face")
             }
-            Self::Crossing { face, edge } => {
-                write!(f, "seam: the turned seam of {face:?} crosses {edge:?}")
+            Self::Crossing { .. } => {
+                write!(f, "seam: the turned seam of the face crosses the edge")
             }
-            Self::SeamShape { face, edge } => {
+            Self::SeamShape { .. } => {
                 write!(
                     f,
-                    "seam: {face:?}'s seam meets {edge:?}, which a turn cannot carry"
+                    "seam: the face's seam meets the edge, which a turn cannot carry"
                 )
             }
-            Self::Surface { face, cause } => write!(f, "seam: {face:?}: {cause}"),
-            Self::Curve { edge, cause } => write!(f, "seam: {edge:?}: {cause}"),
-            Self::Pcurves { face, cause } => write!(f, "seam: {face:?}: {cause}"),
+            Self::Surface { cause, .. } => write!(f, "seam: the face: {cause}"),
+            Self::Curve { cause, .. } => write!(f, "seam: the edge: {cause}"),
+            Self::Pcurves { cause, .. } => write!(f, "seam: the face: {cause}"),
         }
     }
 }

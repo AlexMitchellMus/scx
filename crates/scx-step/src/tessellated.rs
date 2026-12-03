@@ -88,6 +88,23 @@ pub enum Malformed {
     Triangle,
 }
 
+impl fmt::Display for Malformed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Coordinates => "the coordinates are not a coordinates list",
+            Self::Count => "a count is not an integer in range",
+            Self::List => "a list is missing",
+            Self::PointCount => "the coordinates are not as many as the point count",
+            Self::Coordinate => "a coordinate is not three finite numbers below the cap",
+            Self::NormalCount => "the normals are neither none, one nor the stated count",
+            Self::IndexCount => "the normal indices are not as many as stated",
+            Self::Index => "an index names no point",
+            Self::TriangleCount => "there are no triangles, or more than the cap",
+            Self::Triangle => "a triangle is not three indices",
+        })
+    }
+}
+
 impl TessellatedError {
     /// A stable name for the cause.
     #[must_use]
@@ -107,11 +124,18 @@ impl fmt::Display for TessellatedError {
             Self::Unsupported { entity, kind } => {
                 write!(f, "#{entity}: tessellated geometry {kind} is not read")
             }
-            Self::Malformed { entity, what } => write!(f, "#{entity}: malformed ({what:?})"),
+            Self::Malformed { entity, what } => write!(f, "#{entity}: malformed ({what})"),
             Self::Units {
                 representation,
                 fault,
-            } => write!(f, "#{representation}: units do not read ({fault:?})"),
+            } => write!(
+                f,
+                "#{representation}: units do not read ({})",
+                match fault {
+                    UnitsFault::Missing(_) => "the context names no such unit",
+                    UnitsFault::Conflicting(_) => "the context names two different such units",
+                }
+            ),
             Self::Mesh { entity, cause } => write!(f, "#{entity}: {cause}"),
         }
     }

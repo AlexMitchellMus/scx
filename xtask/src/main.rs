@@ -69,6 +69,7 @@
 
 mod api;
 mod corpus;
+mod display_lint;
 mod json;
 mod ledger;
 mod pin_cases;
@@ -1237,6 +1238,7 @@ fn lint(root: &Path) -> Result<String, String> {
     println!("{}", layers(root)?);
     println!("{}", own_workspace_lints(root)?);
     println!("{}", headers(root)?);
+    println!("{}", display_lint::check(root)?);
     Ok("lint: passed".to_string())
 }
 

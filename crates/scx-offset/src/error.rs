@@ -35,6 +35,20 @@ pub enum Part {
     },
 }
 
+impl Part {
+    /// The part in words.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Radius => "radius",
+            Self::Tube => "tube radius",
+            Self::Apex => "cone apex",
+            Self::Round => "round's radius",
+            Self::Fold { .. } => "fold",
+        }
+    }
+}
+
 /// Why a surface has no offset by a distance ([`crate::offset_surface`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -108,8 +122,9 @@ impl fmt::Display for OffsetSurfaceError {
             Self::NotFinite { value } => write!(f, "offset distance {value} is not finite"),
             Self::Collapses { part, radius, at } => write!(
                 f,
-                "the offset collapses ({part:?}): its size would be {radius}, zero at a \
-                 distance of {at}"
+                "the offset collapses ({}): its size would be {radius}, zero at a \
+                 distance of {at}",
+                part.name()
             ),
             Self::Spindle { major, minor } => write!(
                 f,
@@ -192,15 +207,12 @@ impl OffsetFacesError {
 impl fmt::Display for OffsetFacesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoFace { face } => write!(f, "face {face:?} is not in the body"),
-            Self::Repeated { face } => write!(f, "face {face:?} is asked for twice"),
-            Self::Interior { face } => {
-                write!(
-                    f,
-                    "face {face:?} has solid on both sides: no side to offset to"
-                )
+            Self::NoFace { .. } => write!(f, "a face is not in the body"),
+            Self::Repeated { .. } => write!(f, "a face is asked for twice"),
+            Self::Interior { .. } => {
+                write!(f, "a face has solid on both sides: no side to offset to")
             }
-            Self::Face { face, .. } => write!(f, "face {face:?} has no offset"),
+            Self::Face { .. } => write!(f, "a face has no offset"),
             Self::Stopped => f.write_str("stopped"),
         }
     }
@@ -410,6 +422,34 @@ pub enum OffsetDefect {
     Geometry,
 }
 
+impl fmt::Display for OffsetUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Join { .. } => "the join of an edge is not built",
+            Self::Kind { .. } => "a face is procedural, which the intersection does not read yet",
+            Self::Net { .. } => "a NURBS face's offset has no certified net",
+            Self::TopologyChanges { .. } => "the offsets change the body's topology",
+            Self::Apex { .. } => "a cone's apex under a round join is not built",
+            Self::Shell(_) => "this shell is not built yet",
+            Self::Sheet(_) => "this sheet is not built yet",
+            Self::Blend { .. } => "a blend cannot be carried through the offset",
+        })
+    }
+}
+
+impl fmt::Display for OffsetDefect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Finish(c) => write!(f, "the body did not finish: {c}"),
+            Self::Pcurve(e) => write!(f, "a face's pcurves could not be written: {e}"),
+            Self::Table(e) => write!(f, "{e}"),
+            Self::Lineage(e) => write!(f, "a lineage was refused: {e}"),
+            Self::Transform(e) => write!(f, "the sheet could not be moved: {e}"),
+            Self::Geometry => f.write_str("a curve or surface of the result could not be made"),
+        }
+    }
+}
+
 /// Why faces of a body have no offset ([`crate::offset_faces`]).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -599,13 +639,13 @@ impl fmt::Display for OffsetError {
                 write!(f, "the offset leaves no solid: it overshoots by {short}")
             }
             Self::NoSolid => f.write_str("the offset leaves no solid"),
-            Self::Unsupported(u) => write!(f, "offset not supported: {u:?}"),
+            Self::Unsupported(u) => write!(f, "offset not supported: {u}"),
             Self::Exhausted => f.write_str("the budget ran out deciding the offset's reach"),
             Self::Local(_) => f.write_str("the faces could not be put on their offsets"),
             Self::Stopped => f.write_str("stopped"),
-            Self::WallTooThin { face, room, asked } => write!(
+            Self::WallTooThin { room, asked, .. } => write!(
                 f,
-                "a wall of {} does not fit (face {face:?}): the room is {}",
+                "a wall of {} does not fit on a face: the room is {}",
                 asked.mm(),
                 room.mm()
             ),
@@ -617,33 +657,23 @@ impl fmt::Display for OffsetError {
                 "the point naming the side is {distance} from the sheet's plane: no side"
             ),
             Self::AllOpen => f.write_str("every face is asked open"),
-            Self::Defect(d) => write!(f, "the result could not be built: {d:?}"),
+            Self::Defect(d) => write!(f, "the result could not be built: {d}"),
             Self::Round(_) => f.write_str("the round join's tubes and balls could not be built"),
             Self::Reblend(_) => f.write_str("a blend could not be made again on the offset"),
             Self::Boolean(_) => f.write_str("the shell's Boolean with the offset was refused"),
-            Self::Fold { face, at } => write!(
+            Self::Fold { at, .. } => write!(
                 f,
-                "the round's blend face {face:?} folds near uv ({}, {})",
+                "the round's blend face folds near uv ({}, {})",
                 at.x, at.y
             ),
-            Self::FaceCloses {
-                face,
-                beside,
-                largest,
-            } => write!(
+            Self::FaceCloses { largest, .. } => write!(
                 f,
-                "face {face:?} between {:?} and {:?} closes: its faces can move at most {}",
-                beside[0],
-                beside[1],
+                "a face between its two neighbours closes: its faces can move at most {}",
                 largest.mm()
             ),
-            Self::PastSide {
-                face,
-                side,
-                largest,
-            } => write!(
+            Self::PastSide { largest, .. } => write!(
                 f,
-                "face {face:?} moves past where face {side:?} ends: it can move at most {}",
+                "a face moves past where its neighbouring face ends: it can move at most {}",
                 largest.mm()
             ),
         }

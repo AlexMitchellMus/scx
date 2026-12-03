@@ -65,6 +65,20 @@ pub enum Route {
     Revolved,
 }
 
+impl Route {
+    /// The route in words.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Unmoved => "unmoved",
+            Self::Closed => "closed-form",
+            Self::Identity => "blend",
+            Self::Defined => "procedural",
+            Self::Revolved => "revolved",
+        }
+    }
+}
+
 /// A surface's offset: the surface, the map from the source's uv to its own, and how it was
 /// made.
 #[derive(Debug, Clone, PartialEq)]

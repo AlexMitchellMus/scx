@@ -77,7 +77,14 @@ impl PaperError {
 
 impl fmt::Display for PaperError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid or excessive paper gap geometry: {self:?}")
+        f.write_str(match self {
+            Self::Coordinate => "a paper coordinate is not finite or is past the limit",
+            Self::Margin => "a margin or overshoot is outside its range or not finite",
+            Self::Excessive => "more lines and boxes than one cut takes",
+            Self::Degenerate => "a stroke, an obstacle line or a box edge has no length",
+            Self::NotConvex => "a box is not a convex quadrilateral turning one way",
+            Self::Circle => "a circle has no radius, or a mark does not fit the paper",
+        })
     }
 }
 

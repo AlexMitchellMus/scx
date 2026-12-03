@@ -137,6 +137,17 @@ impl WriteError {
     }
 }
 
+/// The entity's kind as words, with its article.
+const fn word(at: Entity) -> &'static str {
+    match at {
+        Entity::Region(_) => "the region",
+        Entity::Shell(_) => "the shell",
+        Entity::Face(_) => "the face",
+        Entity::Edge(_) => "the edge",
+        Entity::Vertex(_) => "the vertex",
+    }
+}
+
 impl fmt::Display for BodyCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -145,16 +156,28 @@ impl fmt::Display for BodyCause {
                     Unwritable::Curve => "curve",
                     Unwritable::Surface => "surface",
                 };
-                write!(f, "{at:?} has a {kind} of a kind the file has no form for")
+                write!(
+                    f,
+                    "{} has a {kind} of a kind the file has no form for",
+                    word(*at)
+                )
             }
             Self::WireOrVertex { at } => {
-                write!(f, "{at:?} holds wire edges or lone vertices")
+                write!(f, "{} holds wire edges or lone vertices", word(*at))
             }
             Self::NonManifold { at } => {
-                write!(f, "{at:?} bounds a solid with more than two face uses")
+                write!(
+                    f,
+                    "{} bounds a solid with more than two face uses",
+                    word(*at)
+                )
             }
             Self::NoOuterShell { at } => {
-                write!(f, "{at:?} has no single shell bounding it from outside")
+                write!(
+                    f,
+                    "{} has no single shell bounding it from outside",
+                    word(*at)
+                )
             }
             Self::NotFinite => f.write_str("a number is not finite"),
             Self::Sign(_) => f.write_str("the volume sign of a shell is not decided"),

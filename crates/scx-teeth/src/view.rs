@@ -142,7 +142,13 @@ impl fmt::Display for ViewError {
             Self::NotFinite => f.write_str("a point or a bound is not finite"),
             Self::NoRoom => f.write_str("a parameter interval cannot be halved in doubles"),
             Self::NotWithin { ended, bound } => {
-                write!(f, "the fit ended ({ended:?}) at a bound of {bound}")
+                let why = match ended {
+                    Ended::Within => "within the aim",
+                    Ended::Cap => "at the cap on control points",
+                    Ended::Floor => "under the rounding of the source's certificate",
+                    Ended::NoRoom => "with no room to halve an interval",
+                };
+                write!(f, "the fit ended ({why}) at a bound of {bound}")
             }
             Self::SpanTurns { span } => {
                 write!(

@@ -381,6 +381,12 @@ impl MakeError {
     }
 }
 
+impl fmt::Display for Defect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&MakeError::Defect(self.clone()), f)
+    }
+}
+
 impl fmt::Display for MakeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -414,7 +420,8 @@ impl fmt::Display for MakeError {
             }
             Self::Refused(Refusal::Annulus { outer, inner }) => write!(
                 f,
-                "the inner radii {inner:?} mm are not inside the outer radii {outer:?} mm with a wall between"
+                "the inner radii {}, {} mm are not inside the outer radii {}, {} mm with a wall between",
+                inner[0], inner[1], outer[0], outer[1]
             ),
             Self::Refused(Refusal::ZeroRadii) => write!(f, "both radii of the cone are zero"),
             Self::Refused(Refusal::NoRegions) => write!(f, "no regions were given"),
@@ -428,7 +435,8 @@ impl fmt::Display for MakeError {
             ),
             Self::Refused(Refusal::UvBox { u, v }) => write!(
                 f,
-                "the uv box u {u:?}, v {v:?} is empty, longer than a period or past the surface's domain"
+                "the uv box u {}..{}, v {}..{} is empty, longer than a period or past the surface's domain",
+                u[0], u[1], v[0], v[1]
             ),
             Self::Unsupported(Unsupported::NurbsFace) => {
                 write!(

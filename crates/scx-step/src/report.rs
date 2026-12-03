@@ -19,6 +19,18 @@ pub enum GapKind {
     PcurveToEdge,
 }
 
+impl GapKind {
+    /// A word for the gap.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::EdgeToFace => "edge-to-face",
+            Self::VertexToEdge => "vertex-to-edge",
+            Self::PcurveToEdge => "pcurve-to-edge",
+        }
+    }
+}
+
 /// One accuracy raised to an enclosed gap: imported data whose certified gap exceeds its stated
 /// uncertainty is valid input, so the entity's accuracy becomes the gap (09 §6, 04 rows 41 and
 /// 42; research 74 R3). A raise is made once, to a proved value, and is recorded here; it is

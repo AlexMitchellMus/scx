@@ -72,6 +72,23 @@ pub enum Site {
     Vertex(u32),
 }
 
+impl Site {
+    /// The kind of entity the site is, in words.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Body => "the body",
+            Self::Region(_) => "a region",
+            Self::Shell(_) => "a shell",
+            Self::Face(_) => "a face",
+            Self::Loop { .. } => "a loop",
+            Self::Use { .. } => "an oriented edge of a loop",
+            Self::Edge(_) => "an edge",
+            Self::Vertex(_) => "a vertex",
+        }
+    }
+}
+
 /// A table, for the canonical-order cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Table {
@@ -83,6 +100,19 @@ pub enum Table {
     Edges,
     /// Vertices.
     Vertices,
+}
+
+impl Table {
+    /// The table's entities, in words.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Shells => "shells",
+            Self::Faces => "faces",
+            Self::Edges => "edges",
+            Self::Vertices => "vertices",
+        }
+    }
 }
 
 /// A body record that is not well formed: where, and why.
@@ -116,8 +146,9 @@ impl fmt::Display for StructureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "body record not well formed at {:?}: {}",
-            self.site, self.cause
+            "body record not well formed at {}: {}",
+            self.site.name(),
+            self.cause
         )
     }
 }
@@ -367,7 +398,7 @@ impl fmt::Display for StructureCause {
             Self::ShellRegions { closed: false } => {
                 f.write_str("an open, wire or vertex shell lies in one region")
             }
-            Self::Order(t) => write!(f, "{t:?} are in first-appearance order"),
+            Self::Order(t) => write!(f, "{} are in first-appearance order", t.name()),
             Self::UseList => f.write_str("an edge lists exactly its uses"),
             Self::PrimaryUse => f.write_str("an edge's first listed use is its first met"),
             Self::UseMismatch => f.write_str("each listed use is a use of the edge, once"),
