@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use scx_curve::{Chart, ChartKind};
 use scx_num::budget::{Budget, Stop};
-use scx_num::domain::{ParamDomain, UvDomain};
+use scx_num::domain::UvDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::jet::{CurveJet, SurfaceJet};
@@ -286,17 +286,15 @@ impl Surface {
         Chart::new(*frame, sense, kind).ok()
     }
 
-    /// The parameter's domain: the kind's, and [`ParamDomain::Bounded`] by its knots in
-    /// each direction for a NURBS surface.
+    /// The parameter's domain: the kind's, and for a NURBS surface its knots' range in
+    /// each direction, periodic where its period was proved
+    /// ([`NurbsSurface::with_period`]) and bounded elsewhere.
     #[inline]
     #[must_use]
     pub fn domain(&self) -> UvDomain {
+        use scx_nurbs_surface::ParamAxis::{U, V};
         dispatch!(self, k => k.domain(), n => {
-            let e = n.domain();
-            UvDomain::new(
-                ParamDomain::Bounded(e.x_interval()),
-                ParamDomain::Bounded(e.y_interval()),
-            )
+            UvDomain::new(n.param_domain(U), n.param_domain(V))
         }, p => p.domain())
     }
 
@@ -829,12 +827,11 @@ pub(crate) mod tests {
             Surface::Torus(k) => of!(k, Some(k.normal(uv))),
             Surface::Nurbs(n) => {
                 let nan = |_, _| Vec3::splat(f64::NAN);
-                let e = n.domain();
                 let jet1 = n.jet::<1>(uv.to_array(), side);
                 Direct {
                     domain: UvDomain::new(
-                        ParamDomain::Bounded(e.x_interval()),
-                        ParamDomain::Bounded(e.y_interval()),
+                        n.param_domain(ParamAxis::U),
+                        n.param_domain(ParamAxis::V),
                     ),
                     point: n.point(uv.to_array(), ABOVE).map_or(NAN3, Point3::from),
                     jet: n
