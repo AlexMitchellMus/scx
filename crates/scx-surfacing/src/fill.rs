@@ -60,6 +60,18 @@ pub enum Continuity {
     G4,
 }
 
+impl fmt::Display for Continuity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::G0 => "G0",
+            Self::G1 => "G1",
+            Self::G2 => "G2",
+            Self::G3 => "G3",
+            Self::G4 => "G4",
+        })
+    }
+}
+
 /// What a patch is asked to meet, the pin's `PatchSpec`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatchSpec {
@@ -202,15 +214,15 @@ impl fmt::Display for FillCause {
                 f,
                 "a patch passes through at most {MAX_FILL_POINTS} finite points ({count} given)"
             ),
-            Self::NoEdgeAt { at } => write!(f, "no edge at {at:?}"),
-            Self::Nearest { edge, cause } => write!(f, "{edge}: {cause}"),
-            Self::NotOnLoop { at } => {
-                write!(f, "a continuity pick is not on an edge of the loop: {at:?}")
+            Self::NoEdgeAt { .. } => write!(f, "no edge within reach of the pick"),
+            Self::Nearest { cause, .. } => write!(f, "the picked edge: {cause}"),
+            Self::NotOnLoop { .. } => {
+                write!(f, "a continuity pick is not on an edge of the loop")
             }
             Self::Order { continuity } => {
                 write!(
                     f,
-                    "not supported yet: a patch meeting its faces {continuity:?}"
+                    "not supported yet: a patch meeting its faces {continuity}"
                 )
             }
             Self::MixedOrders => {
