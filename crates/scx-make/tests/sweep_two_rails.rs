@@ -15,12 +15,12 @@
     clippy::float_cmp
 )]
 
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::Document;
 use scx_make::loft::{LoftError, LoftRefusal, RailSheet, sweep_two_rails};
 use scx_make::{Made, MakeError, RailFit};
-use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -77,9 +77,7 @@ fn swept(
         rails,
         fit,
         Accuracy::new(Length::from_mm(tolerance)).unwrap(),
-        &fine(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        &mut PlainCx::new().cx(&fine()),
     ) {
         Ok(m) => Ok(m),
         Err(MakeError::Loft(e)) => Err(e),

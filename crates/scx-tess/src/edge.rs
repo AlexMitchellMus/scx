@@ -46,7 +46,7 @@ use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{asin, cosh, sin, sinh_cosh};
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::math::HALF_PI;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, sqrt};
@@ -172,7 +172,16 @@ pub(crate) fn sample_edge_for(
                 if let UseGeom::Pcurve { curve, interval } = u.geom() {
                     let (lo, hi) = (interval.min(), interval.max());
                     param_step = param_step.min(grid::step(&grid, curve, lo, hi));
-                    breaks.extend(grid.crease_params(curve, lo, hi));
+                    // A crossing not proved found could leave a triangle across the
+                    // crease, where neither bound is proved: the face is refused here,
+                    // before any of it is meshed.
+                    let found = grid.crease_params(curve, lo, hi).ok_or_else(|| {
+                        TessError::Unsupported(TessUnsupported::FaceKind {
+                            face: u.face().id(),
+                            kind,
+                        })
+                    })?;
+                    breaks.extend(found);
                 }
             }
         }
@@ -678,11 +687,12 @@ fn nurbs(
         }
     }
     cuts.push(hi);
+    let still = Still::of(curve);
     let mut pieces: Vec<Piece> = Vec::new();
     for w in cuts.windows(2) {
         if let &[a, b] = w {
-            let span = enclose(curve, a, b, budget)?;
-            for run in merge(grow(curve, span, need, 0, budget)?, need) {
+            let span = enclose(curve, still, a, b, budget)?;
+            for run in merge(grow(curve, still, span, need, 0, budget)?, need) {
                 let raw = run.raw(need);
                 if !raw.is_finite() {
                     return Err(TessError::Unsupported(TessUnsupported::NoBound { edge }));
@@ -738,6 +748,10 @@ struct Bound {
     least_speed: f64,
     /// `sup |C''|`.
     m2: f64,
+    /// A bound on the angle between any two of the curve's tangents over the interval, where
+    /// `least_speed` is 0: from a [`Still`] end's cone ([`fan`]), else infinite. Indivisible:
+    /// it bounds a segment's turn only by the whole interval's.
+    turn: f64,
 }
 
 impl Bound {
@@ -750,12 +764,17 @@ impl Bound {
             return f64::INFINITY;
         }
         let h = self.hi - self.lo;
-        // A tangent turns by at most `|C''| / |C'|` per unit of parameter.
+        // A tangent turns by at most `|C''| / |C'|` per unit of parameter; where the speed
+        // may vanish, the whole interval turns by at most `turn`, so any one segment does.
         let turn = |limit: f64| {
             if m2 == 0.0 {
                 0.0
-            } else {
+            } else if self.least_speed > 0.0 {
                 h * m2 / (self.least_speed * limit)
+            } else if self.turn <= limit {
+                0.0
+            } else {
+                f64::INFINITY
             }
         };
         let mut k = h * sqrt(m2 / (8.0 * need.chord));
@@ -769,20 +788,99 @@ impl Bound {
         k
     }
 
+    /// The most the tangent turns over the whole interval: `h M2 / m1` where the speed is
+    /// bounded away from zero, else [`Self::turn`].
+    fn whole_turn(&self) -> f64 {
+        if self.m2 == 0.0 {
+            0.0
+        } else if self.least_speed > 0.0 {
+            (self.hi - self.lo) * self.m2 / self.least_speed
+        } else {
+            self.turn
+        }
+    }
+
+    /// `self` and the next interval `o` as one. Their turns add where the tangent at the
+    /// shared parameter is defined (one side's speed bounded away from zero, and `C'`
+    /// continuous inside a knot span); two sides that may both stop there could meet at a
+    /// cusp, so their join has no turn.
     fn join(self, o: Self) -> Self {
+        let turn = if self.least_speed > 0.0 || o.least_speed > 0.0 {
+            self.whole_turn() + o.whole_turn()
+        } else {
+            f64::INFINITY
+        };
         Self {
             lo: self.lo,
             hi: o.hi,
             m1: self.m1.max(o.m1),
             least_speed: self.least_speed.min(o.least_speed),
             m2: self.m2.max(o.m2),
+            turn,
         }
     }
+}
+
+/// The ends of a NURBS curve's domain where `C'` is exactly zero: a clamped end (`p` equal
+/// knots) whose first two control points are the same to the bit, since there
+/// `C'(U_p) = p (w_1 / w_0) (P_1 − P_0) / (U_{p+1} − U_1)` (and its mirror at the end).
+#[derive(Debug, Clone, Copy)]
+struct Still {
+    start: Option<f64>,
+    end: Option<f64>,
+}
+
+impl Still {
+    fn of(curve: &NurbsCurve<3>) -> Self {
+        let p = curve.degree();
+        let (k, pts) = (curve.knots(), curve.points());
+        let n = pts.len();
+        // `p` equal knots where the derivative's own clamping needs them: `U_1..=U_p` at the
+        // start, `U_n..U_{n+p}` at the end.
+        let clamped = |run: Option<&[f64]>| {
+            let run = run?;
+            let first = *run.first()?;
+            run.iter().all(|&u| u == first).then_some(first)
+        };
+        let still = |pair: Option<&[[f64; 3]]>| matches!(pair, Some([a, b]) if a == b);
+        Self {
+            start: clamped(k.get(1..=p)).filter(|_| still(pts.get(..2))),
+            end: clamped(k.get(n..n + p)).filter(|_| still(pts.get(n.saturating_sub(2)..))),
+        }
+    }
+
+    /// Whether `C'` is exactly zero at `t`.
+    fn at(self, t: f64) -> bool {
+        self.start == Some(t) || self.end == Some(t)
+    }
+}
+
+/// The most two tangents turn apart over an interval with a [`Still`] end `t0`, from the box
+/// `d2` enclosing `C''` over it: `C'(t) = (t − t0) m(t)`, `m(t)` the mean of `C''` over
+/// `[t0, t]` (`C'(t0) = 0`), so in the box; a box clear of the origin puts every tangent's
+/// direction (up to one sign over the interval) within `asin(ρ / |c|)` of its centre `c`,
+/// `ρ` its half-diagonal. Infinite where the box holds the origin.
+fn fan(d2: [Ivl; 3]) -> f64 {
+    let mut c2 = 0.0;
+    let mut r2 = 0.0;
+    for x in d2 {
+        let c = x.mid();
+        let r = round_up((x.hi - c).max(c - x.lo));
+        c2 += c * c;
+        r2 += r * r;
+    }
+    // Sums of squares rounded each way, by twice each step's error.
+    let (c2, r2) = (round_down(round_down(c2)), round_up(round_up(r2)));
+    if !(r2 < c2 && c2.is_finite()) {
+        return f64::INFINITY;
+    }
+    2.0 * asin(round_up(sqrt(round_up(r2 / c2)))) * (1.0 + 16.0 * f64::EPSILON)
 }
 
 /// One enclosure, charged one unit.
 fn enclose(
     curve: &NurbsCurve<3>,
+    still: Still,
     lo: f64,
     hi: f64,
     budget: &mut Budget,
@@ -792,12 +890,19 @@ fn enclose(
     let speed = scx_num::vector3d::Vec3::new(d1[0], d1[1], d1[2]).norm();
     let bend = scx_num::vector3d::Vec3::new(d2[0], d2[1], d2[2]).norm();
     let nan_to_inf = |x: f64| if x.is_nan() { f64::INFINITY } else { x };
+    let least_speed = if speed.lo > 0.0 { speed.lo } else { 0.0 };
+    let turn = if least_speed == 0.0 && (still.at(lo) || still.at(hi)) {
+        fan([d2[0], d2[1], d2[2]])
+    } else {
+        f64::INFINITY
+    };
     Ok(Bound {
         lo,
         hi,
         m1: nan_to_inf(speed.hi),
-        least_speed: if speed.lo > 0.0 { speed.lo } else { 0.0 },
+        least_speed,
         m2: nan_to_inf(bend.hi),
+        turn,
     })
 }
 
@@ -805,6 +910,7 @@ fn enclose(
 /// [`MAX_DEPTH`], and not once it is [`LEAF`] segments or less wide.
 fn grow(
     curve: &NurbsCurve<3>,
+    still: Still,
     own: Bound,
     need: &Need,
     depth: u32,
@@ -815,16 +921,16 @@ fn grow(
     if depth == MAX_DEPTH || raw <= LEAF || !(own.lo < mid && mid < own.hi) {
         return Ok(vec![own]);
     }
-    let left = enclose(curve, own.lo, mid, budget)?;
-    let right = enclose(curve, mid, own.hi, budget)?;
+    let left = enclose(curve, still, own.lo, mid, budget)?;
+    let right = enclose(curve, still, mid, own.hi, budget)?;
     // An infinite own count always splits; a finite one only for a clear gain (an infinite
     // half keeps the parent). `raw` is never NaN: its enclosures are finite or it is
     // infinite.
     if raw.is_finite() && left.raw(need) + right.raw(need) >= GAIN * raw {
         return Ok(vec![own]);
     }
-    let mut leaves = grow(curve, left, need, depth + 1, budget)?;
-    leaves.extend(grow(curve, right, need, depth + 1, budget)?);
+    let mut leaves = grow(curve, still, left, need, depth + 1, budget)?;
+    leaves.extend(grow(curve, still, right, need, depth + 1, budget)?);
     Ok(leaves)
 }
 
@@ -1164,26 +1270,77 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_stationary_nurbs_end_bounds_the_chord_but_not_a_turn() {
-        // A cubic whose speed vanishes at its start: the chord's `M2` needs no speed, and the
-        // quarter-turn floor holds only where the speed is bounded away from zero.
-        let p = vec![
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-        ];
+    fn planar_cubic(p: [[f64; 2]; 4]) -> (Curve, Arc<NurbsCurve<3>>) {
         let k = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
-        let curve = Curve::Nurbs(Arc::new(
-            NurbsCurve::new(KnotVector::new(3, k).unwrap(), p, None).unwrap(),
-        ));
+        let pts = p.iter().map(|q| [q[0], q[1], 0.0]).collect();
+        let n = Arc::new(NurbsCurve::new(KnotVector::new(3, k).unwrap(), pts, None).unwrap());
+        (Curve::Nurbs(Arc::clone(&n)), n)
+    }
+
+    /// The most two tangents of one segment turn apart, by dense sampling of `C'` (a
+    /// still end's direction taken just inside it).
+    fn sampled_turn(n: &NurbsCurve<3>, lo: f64, hi: f64, s: &EdgeSamples) -> f64 {
+        let mut ts = vec![lo];
+        ts.extend_from_slice(s.params());
+        ts.push(hi);
+        let mut most: f64 = 0.0;
+        for w in ts.windows(2) {
+            let dirs: Vec<(f64, f64)> = (0..=16)
+                .map(|i| {
+                    let t = w[0] + (w[1] - w[0]) * f64::from(i) / 16.0;
+                    let t = t.clamp(lo + 1e-12, hi - 1e-12);
+                    let [_, d] = n.derivs::<2>(t, Approach::Above).unwrap();
+                    (d[0], d[1])
+                })
+                .collect();
+            for (i, a) in dirs.iter().enumerate() {
+                for b in &dirs[i + 1..] {
+                    most = most.max(atan2(a.0 * b.1 - a.1 * b.0, a.0 * b.0 + a.1 * b.1).abs());
+                }
+            }
+        }
+        most
+    }
+
+    #[test]
+    fn a_stationary_nurbs_end_bounds_the_chord_and_a_turn() {
+        // A cubic whose speed vanishes at its start (`P0 = P1`): the chord's `M2` needs no
+        // speed; the turn near the start is the cone of `C''` there, since `C'(0) = 0`.
+        let (curve, n) = planar_cubic([[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]);
         let s = run(&curve, 0.0, 1.0, &need(0.01, 2)).unwrap();
         assert!(sampled_gap(&curve, 0.0, 1.0, &s, 64) <= s.chord().mm() * (1.0 + 1e-9));
-        // A turning bound asks for the speed, which may vanish at the start: no bound.
-        let mut n = need(0.01, 2);
-        n.angle = Some(0.2);
-        let e = run(&curve, 0.0, 1.0, &n).unwrap_err();
+        for angle in [0.5, 0.2, 0.05] {
+            let mut nd = need(0.01, 2);
+            nd.angle = Some(angle);
+            let s = run(&curve, 0.0, 1.0, &nd).unwrap();
+            let turn = sampled_turn(&n, 0.0, 1.0, &s);
+            assert!(turn <= angle, "{angle}: {turn} over {}", s.segments());
+            assert!(sampled_gap(&curve, 0.0, 1.0, &s, 64) <= s.chord().mm() * (1.0 + 1e-9));
+        }
+        // Mirrored: still at its end.
+        let (curve, n) = planar_cubic([[1.0, 1.0], [1.0, 0.0], [0.0, 0.0], [0.0, 0.0]]);
+        let mut nd = need(0.01, 2);
+        nd.angle = Some(0.2);
+        let s = run(&curve, 0.0, 1.0, &nd).unwrap();
+        assert!(sampled_turn(&n, 0.0, 1.0, &s) <= 0.2);
+    }
+
+    #[test]
+    fn a_nurbs_cusp_has_no_turning_bound() {
+        // `C'(1/3) = 0` inside the span, the tangent reversing there: no count bounds a
+        // segment's turn across it, so a turning bound is refused as before.
+        let (curve, _) = planar_cubic([[1.0, -1.0], [-1.0, 2.0], [0.0, -4.0], [4.0, 8.0]]);
+        assert!(run(&curve, 0.0, 1.0, &need(0.01, 2)).is_ok());
+        let mut nd = need(0.01, 2);
+        nd.angle = Some(0.2);
+        let e = run(&curve, 0.0, 1.0, &nd).unwrap_err();
+        assert_eq!(
+            e,
+            TessError::Unsupported(TessUnsupported::NoBound { edge: id() })
+        );
+        // Still at a start whose `C''` vanishes too (`P0 = P1 = P2`): no cone, refused.
+        let (curve, _) = planar_cubic([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 1.0]]);
+        let e = run(&curve, 0.0, 1.0, &nd).unwrap_err();
         assert_eq!(
             e,
             TessError::Unsupported(TessUnsupported::NoBound { edge: id() })

@@ -21,6 +21,7 @@
 )]
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -191,7 +192,12 @@ fn assert_iso_sheet(b: &Brep, tol: f64) -> usize {
 fn a_bilinear_patch_box_has_exact_edges() {
     let (s, c) = patch();
     let surface = Surface::Nurbs(Arc::new(s));
-    let m = face(&surface, &bx(0.0, 1.0, 0.0, 1.0), &doc()).unwrap();
+    let m = face(
+        &surface,
+        &bx(0.0, 1.0, 0.0, 1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(
         (
             m.body.faces().len(),
@@ -232,7 +238,12 @@ fn boxes_on_a_bilinear_patch_have_the_quadrilateral_area() {
         [0.3, 0.3125, 0.5, 1.0],
         [0.25, 1.0, 0.125, 0.875],
     ] {
-        let m = face(&surface, &bx(u0, u1, v0, v1), &doc()).unwrap();
+        let m = face(
+            &surface,
+            &bx(u0, u1, v0, v1),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         assert_eq!(assert_iso_sheet(&m.body, 1e-12), 4);
         for e in m.body.edges() {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -271,7 +282,12 @@ fn the_cylinder_s_edges_are_its_points_to_1e_12() {
         [0.1, 0.7, 0.2, 0.9],
         [0.3, 0.55, 0.0, 0.5],
     ] {
-        let m = face(&surface, &bx(u0, u1, v0, v1), &doc()).unwrap();
+        let m = face(
+            &surface,
+            &bx(u0, u1, v0, v1),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         assert_eq!(assert_iso_sheet(&m.body, 1e-12), 4);
         for f in m.body.faces() {
             for u in f.uses() {
@@ -312,7 +328,12 @@ fn a_nurbs_cylinder_quarter_has_the_closed_form_area() {
         (0.25, 0.75, 0.5),
         (0.0, 0.75, 0.75),
     ] {
-        let m = face(&surface, &bx(u0, u1, 0.0, 1.0), &doc()).unwrap();
+        let m = face(
+            &surface,
+            &bx(u0, u1, 0.0, 1.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         let got = area_of(&m.body);
         assert!(rel(got, wall * frac) < 1e-10, "{u0}..{u1}: {got}");
         assert_eq!(
@@ -326,7 +347,12 @@ fn a_nurbs_cylinder_quarter_has_the_closed_form_area() {
         is_sheet(&m.body);
     }
     // Half the height of the quarter.
-    let m = face(&surface, &bx(0.0, 0.25, 0.0, 0.5), &doc()).unwrap();
+    let m = face(
+        &surface,
+        &bx(0.0, 0.25, 0.0, 0.5),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert!(rel(area_of(&m.body), wall * 0.125) < 1e-10);
 }
 
@@ -361,7 +387,12 @@ fn a_region_of_iso_lines_on_the_cylinder_has_the_closed_form_area() {
         rect([0.0, 0.0], [0.5, 1.0]),
         vec![rect([0.1, 0.25], [0.2, 0.75])],
     );
-    let m = face(&surface, &Bound::Region(holed), &doc()).unwrap();
+    let m = face(
+        &surface,
+        &Bound::Region(holed),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(assert_iso_sheet(&m.body, 1e-12), 8);
     let hole = r * (angle(0.2) - angle(0.1)) * h * 0.5;
     let want = wall * 0.5 - hole;
@@ -379,7 +410,12 @@ fn a_region_of_iso_lines_on_the_cylinder_has_the_closed_form_area() {
         line([0.25, 1.0], [0.0, 1.0]),
         line([0.0, 1.0], [0.0, 0.0]),
     ];
-    let m = face(&surface, &Bound::Region(region(l, vec![])), &doc()).unwrap();
+    let m = face(
+        &surface,
+        &Bound::Region(region(l, vec![])),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(assert_iso_sheet(&m.body, 1e-12), 6);
     let want = wall * (0.5 - 0.25 * 0.5);
     let got = area_of(&m.body);
@@ -402,7 +438,11 @@ fn what_is_not_an_iso_line_box_is_refused_by_name() {
         vec![],
     );
     assert!(matches!(
-        refused(face(&surface, &Bound::Region(tri), &doc())),
+        refused(face(
+            &surface,
+            &Bound::Region(tri),
+            &mut PlainCx::new().cx(&doc())
+        )),
         MakeError::Unsupported(Unsupported::Segment(_))
     ));
     let arc = region(
@@ -414,32 +454,46 @@ fn what_is_not_an_iso_line_box_is_refused_by_name() {
         vec![],
     );
     assert!(matches!(
-        refused(face(&surface, &Bound::Region(arc), &doc())),
+        refused(face(
+            &surface,
+            &Bound::Region(arc),
+            &mut PlainCx::new().cx(&doc())
+        )),
         MakeError::Unsupported(Unsupported::Segment(_))
     ));
     let uvbox = |e: MakeError| matches!(e, MakeError::Refused(Refusal::UvBox { .. }));
     assert!(uvbox(refused(face(
         &surface,
         &bx(0.0, 1.1, 0.0, 1.0),
-        &doc()
+        &mut PlainCx::new().cx(&doc())
     ))));
     assert!(uvbox(refused(face(
         &surface,
         &bx(-0.1, 1.0, 0.0, 1.0),
-        &doc()
+        &mut PlainCx::new().cx(&doc())
     ))));
     assert!(uvbox(refused(face(
         &surface,
         &bx(0.5, 0.5, 0.0, 1.0),
-        &doc()
+        &mut PlainCx::new().cx(&doc())
     ))));
     // A parameter within rounding of the end is the end.
-    face(&surface, &bx(0.0, 1.0 + 1e-14, 0.0, 1.0), &doc()).unwrap();
+    face(
+        &surface,
+        &bx(0.0, 1.0 + 1e-14, 0.0, 1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     // The cylinder's whole turn meets itself at the seam: one seam edge used twice, the two
     // ends each one closed ring, and the area is the lateral surface 2 pi r h. A turn less a
     // sliver has no seam.
     let cyl = Surface::Nurbs(Arc::new(cylinder(2.0, 3.0)));
-    let tube = face(&cyl, &bx(0.0, 1.0, 0.0, 1.0), &doc()).unwrap();
+    let tube = face(
+        &cyl,
+        &bx(0.0, 1.0, 0.0, 1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(tube.body.edges().len(), 3, "two rings and the seam");
     let seam_uses = tube.body.edges().map(|e| e.uses().len()).max().unwrap();
     assert_eq!(seam_uses, 2, "the seam is used twice");
@@ -449,9 +503,14 @@ fn what_is_not_an_iso_line_box_is_refused_by_name() {
         "{}",
         area_of(&tube.body)
     );
-    face(&cyl, &bx(0.0, 0.99, 0.0, 1.0), &doc()).unwrap();
+    face(
+        &cyl,
+        &bx(0.0, 0.99, 0.0, 1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     // The same by `nurbs_sheet`.
-    let sheet = nurbs_sheet(cylinder(2.0, 3.0), None, &doc()).unwrap();
+    let sheet = nurbs_sheet(cylinder(2.0, 3.0), None, &mut PlainCx::new().cx(&doc())).unwrap();
     assert!(rel(area_of(&sheet.body), 2.0 * PI * 2.0 * 3.0) < 1e-9);
 }
 
@@ -471,7 +530,12 @@ fn a_planes_nurbs_form_is_its_rectangle() {
     let over = Extent2d::from_bounds(0.0, 0.0, 6.0, 4.0).unwrap();
     let n = Surface::Plane(Plane::new(frame)).to_nurbs(&over).unwrap();
     let surface = Surface::Nurbs(Arc::new(n));
-    let m = face(&surface, &bx(1.0, 5.0, 0.5, 3.5), &doc()).unwrap();
+    let m = face(
+        &surface,
+        &bx(1.0, 5.0, 0.5, 3.5),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert!(rel(area_of(&m.body), 4.0 * 3.0) < 1e-10);
     is_sheet(&m.body);
 }
@@ -487,7 +551,12 @@ fn a_side_collapsed_to_a_point_is_a_pole_edge() {
     let apex = [0.5, 1.0, 0.0];
     let net = Net::new(2, 2, vec![[0.0; 3], apex, [1.0, 0.0, 0.0], apex]).unwrap();
     let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
-    let m = face(&surface, &bx(0.0, 1.0, 0.0, 1.0), &doc()).unwrap();
+    let m = face(
+        &surface,
+        &bx(0.0, 1.0, 0.0, 1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let b = &m.body;
     assert_eq!((b.vertices().len(), b.edges().len()), (3, 4));
     let poles = b
@@ -499,7 +568,12 @@ fn a_side_collapsed_to_a_point_is_a_pole_edge() {
     is_sheet(b);
     // a box that only touches the pole along its top side has one too: its area is
     // the integral of (1 - v) over [0.25, 0.75] x [0.5, 1] = 0.5 * 0.125
-    let m = face(&surface, &bx(0.25, 0.75, 0.5, 1.0), &doc()).unwrap();
+    let m = face(
+        &surface,
+        &bx(0.25, 0.75, 0.5, 1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!((m.body.vertices().len(), m.body.edges().len()), (3, 4));
     assert!(rel(area_of(&m.body), 0.0625) < 1e-10);
     is_sheet(&m.body);
@@ -544,7 +618,7 @@ fn parabola_length(x1: f64) -> f64 {
 #[test]
 fn a_bspline_sheet_is_the_whole_surface_or_its_trim() {
     // No trim: the whole domain, whose area is the parabola's length times 10.
-    let whole = nurbs_sheet(trough(), None, &doc()).unwrap();
+    let whole = nurbs_sheet(trough(), None, &mut PlainCx::new().cx(&doc())).unwrap();
     is_sheet(&whole.body);
     assert_eq!(whole.body.faces().len(), 1);
     let want = parabola_length(4.0) * 10.0;
@@ -557,18 +631,27 @@ fn a_bspline_sheet_is_the_whole_surface_or_its_trim() {
     let by_face = face(
         &Surface::Nurbs(Arc::new(trough())),
         &bx(0.0, 1.0, 0.0, 1.0),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert!(rel(area_of(&by_face.body), want) < 1e-9);
     // A box trim: the half of `u` is `x` in `[-4, 0]`, half the length by symmetry; a
     // fifth of `v` is 2 of the 10.
-    let half = nurbs_sheet(trough(), Some(&bx(0.0, 0.5, 0.0, 0.2)), &doc()).unwrap();
+    let half = nurbs_sheet(
+        trough(),
+        Some(&bx(0.0, 0.5, 0.0, 0.2)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     is_sheet(&half.body);
     let want = 0.5 * parabola_length(4.0) * 2.0;
     assert!(rel(area_of(&half.body), want) < 1e-9);
     // A trim past the domain is refused.
-    let r = nurbs_sheet(trough(), Some(&bx(0.0, 1.5, 0.0, 1.0)), &doc());
+    let r = nurbs_sheet(
+        trough(),
+        Some(&bx(0.0, 1.5, 0.0, 1.0)),
+        &mut PlainCx::new().cx(&doc()),
+    );
     assert!(
         matches!(r, Err(MakeError::Refused(Refusal::UvBox { .. }))),
         "{r:?}"

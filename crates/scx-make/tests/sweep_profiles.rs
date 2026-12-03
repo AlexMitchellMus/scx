@@ -20,6 +20,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -96,7 +97,7 @@ fn a_circle_in_two_halves_extrudes_to_the_cylinder() {
         &region,
         &plain(),
         Span::new(Length::from_mm(0.0), Length::from_mm(h)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert_valid(&m.body);
@@ -131,7 +132,7 @@ fn a_circle_in_two_halves_extrudes_to_the_cylinder() {
         &plain(),
         &path,
         &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert_valid(&swept.body);
@@ -194,7 +195,7 @@ fn a_hole_touching_the_outline_at_a_vertex_is_refused_as_touching() {
         &region,
         &plain(),
         Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
-        &doc(),
+        &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
     assert_valid(&m.body);
@@ -240,7 +241,7 @@ fn a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn() {
             &plain(),
             &bend(rho),
             &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
-            &doc(),
+            &mut PlainCx::new().cx(&doc()),
         )
     };
     for degrees in [0.0_f64, 15.0, 30.0, 45.0, 70.0, 90.0] {
@@ -314,7 +315,7 @@ fn a_swept_circle_far_from_the_origin_round_trips_through_its_record() {
                 &frame,
                 &path,
                 &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
-                &doc(),
+                &mut PlainCx::new().cx(&doc()),
             )
             .unwrap_or_else(|e| panic!("{what}: {e:?}"));
             let bytes = encode(&m.body).unwrap();

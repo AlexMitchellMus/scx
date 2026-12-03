@@ -656,7 +656,7 @@ fn instance_tool(
     seed: &Seed<'_>,
     m: &Affine,
     i: usize,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Brep, PatternError> {
     let moved = |f: &scx_num::frame::Frame| {
         f.transformed(m)

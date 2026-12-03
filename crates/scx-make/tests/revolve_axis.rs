@@ -17,6 +17,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -127,7 +128,13 @@ fn half_annulus(big: f64, r: f64) -> Region {
 fn a_half_annulus_turned_about_its_diameter_is_a_hollow_ball() {
     let (big, r) = (5.0, 3.0);
     for frame in [plain(), tilted()] {
-        let m = revolve(&half_annulus(big, r), &frame, Turn::Full, &doc()).unwrap();
+        let m = revolve(
+            &half_annulus(big, r),
+            &frame,
+            Turn::Full,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         assert_eq!(m.body.regions().len(), 3);
         assert_eq!(m.body.shells().len(), 4);
         assert_valid(&m.body);
@@ -160,7 +167,13 @@ fn a_part_turn_of_a_half_annulus_is_a_hollow_hemisphere() {
             from: 0.3,
             to: 0.3 + PI,
         };
-        let m = revolve(&half_annulus(big, r), &frame, half, &doc()).unwrap();
+        let m = revolve(
+            &half_annulus(big, r),
+            &frame,
+            half,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         assert_eq!(m.body.shells().len(), 2);
         assert_valid(&m.body);
         let got = measure(&m.body, frame.origin());
@@ -186,7 +199,13 @@ fn an_arc_ending_within_the_resolution_of_the_axis_is_a_sphere() {
     let zone = doc().resolution().zone().mm();
     let r = 5.0;
     for off in [0.0, 0.3 * zone, -0.3 * zone, 0.9 * zone] {
-        let m = revolve(&half_disc(off, r), &plain(), Turn::Full, &doc()).unwrap();
+        let m = revolve(
+            &half_disc(off, r),
+            &plain(),
+            Turn::Full,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         assert_valid(&m.body);
         assert_eq!(m.body.faces().len(), 1, "off {off}");
         assert!(
@@ -226,7 +245,12 @@ fn an_arc_ending_beyond_the_resolution_of_the_axis_is_not_a_sphere() {
     let r = 5.0;
     // Centre inside the axis's far side by more than the zone: the profile crosses the axis.
     let e = -3.0 * zone;
-    let got = revolve(&half_disc(e, r), &plain(), Turn::Full, &doc());
+    let got = revolve(
+        &half_disc(e, r),
+        &plain(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    );
     assert!(
         matches!(got, Err(MakeError::Refused(Refusal::CrossesAxis { .. }))),
         "{got:?}"
@@ -253,7 +277,13 @@ fn an_arc_reaching_a_hair_past_the_axis_sweeps_a_horn_torus() {
         Segment::line(p(0.0, s), p(0.0, r)),
         Segment::line(p(0.0, r), p(big, r)),
     ]);
-    let m = revolve(&profile, &plain(), Turn::Full, &doc()).unwrap();
+    let m = revolve(
+        &profile,
+        &plain(),
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_valid(&m.body);
     let tori: Vec<_> = m
         .body
@@ -293,7 +323,7 @@ fn a_circle_off_the_axis_in_two_halves_sweeps_one_torus_of_its_radius_pair() {
         ),
     ]);
     for frame in [plain(), tilted()] {
-        let m = revolve(&profile, &frame, Turn::Full, &doc()).unwrap();
+        let m = revolve(&profile, &frame, Turn::Full, &mut PlainCx::new().cx(&doc())).unwrap();
         assert_valid(&m.body);
         let tori: Vec<_> = m
             .body
@@ -370,7 +400,7 @@ fn shapes_ending_on_the_axis_have_their_closed_form_volume() {
                     0.25,
                 ),
             ] {
-                let m = revolve(&profile, &frame, turn, &doc()).unwrap();
+                let m = revolve(&profile, &frame, turn, &mut PlainCx::new().cx(&doc())).unwrap();
                 assert_valid(&m.body);
                 let got = measure(&m.body, frame.origin());
                 assert_within(

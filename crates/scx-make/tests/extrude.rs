@@ -30,6 +30,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, UseGeom};
@@ -121,7 +122,13 @@ fn doc() -> Document {
 fn make(loops: &[Vec<Seg>], frame: &Frame, span: [f64; 2]) -> Made<ExtrudeFaces> {
     let d = doc();
     let r = region(loops, d.resolution()).unwrap();
-    extrude(&r, frame, Span::new(mm(span[0]), mm(span[1])), &d).unwrap()
+    extrude(
+        &r,
+        frame,
+        Span::new(mm(span[0]), mm(span[1])),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
 }
 
 fn ln(a: [f64; 2], b: [f64; 2]) -> Seg {
@@ -464,7 +471,13 @@ fn the_record_names_every_face_by_role() {
     assert_eq!(r.holes_reversed(), &[true, true]);
     for span in [[1.0, 4.0], [4.0, 1.0]] {
         let frame = tilted();
-        let m = extrude(&r, &frame, Span::new(mm(span[0]), mm(span[1])), &d).unwrap();
+        let m = extrude(
+            &r,
+            &frame,
+            Span::new(mm(span[0]), mm(span[1])),
+            &mut PlainCx::new().cx(&d),
+        )
+        .unwrap();
         let f = &m.faces;
         assert_eq!(f.walls.len(), given.len());
         let mut all = vec![f.start, f.end];
@@ -695,7 +708,12 @@ fn every_profile_fixture_comes_through() {
         let got = region(&loops, d.resolution()).map_err(MakeError::from);
         match (&f.verdict, got) {
             (Verdict::Accepted { area, .. }, Ok(r)) => {
-                match extrude(&r, &plain(), Span::new(mm(0.0), mm(1.5)), &d) {
+                match extrude(
+                    &r,
+                    &plain(),
+                    Span::new(mm(0.0), mm(1.5)),
+                    &mut PlainCx::new().cx(&d),
+                ) {
                     Ok(m) => {
                         assert_closed_solid(&m.body);
                         let (v, ve, ..) = volume_and_area(&m.body, Point3::ORIGIN, 1e-10);
@@ -746,14 +764,28 @@ fn bad_spans_are_refused() {
         (f64::INFINITY, 1.0),
         (-f64::MAX, f64::MAX),
     ] {
-        let e = extrude(&r, &plain(), Span::new(mm(a), mm(b)), &d).unwrap_err();
+        let e = extrude(
+            &r,
+            &plain(),
+            Span::new(mm(a), mm(b)),
+            &mut PlainCx::new().cx(&d),
+        )
+        .unwrap_err();
         assert!(
             matches!(e, MakeError::Refused(Refusal::Span { .. })),
             "{a} {b}: {e:?}"
         );
         assert_eq!(e.name(), "span");
     }
-    assert!(extrude(&r, &plain(), Span::new(mm(1.0), mm(1.0 + 2.0 * zone)), &d).is_ok());
+    assert!(
+        extrude(
+            &r,
+            &plain(),
+            Span::new(mm(1.0), mm(1.0 + 2.0 * zone)),
+            &mut PlainCx::new().cx(&d)
+        )
+        .is_ok()
+    );
 }
 
 /// A region proved at another resolution is refused rather than trusted.
@@ -763,7 +795,13 @@ fn a_region_at_another_resolution_is_refused() {
     let square = polygon(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]);
     let other = res(d.resolution().zone().mm() * 10.0);
     let r = region(&[square], other).unwrap();
-    let e = extrude(&r, &plain(), Span::new(mm(0.0), mm(1.0)), &d).unwrap_err();
+    let e = extrude(
+        &r,
+        &plain(),
+        Span::new(mm(0.0), mm(1.0)),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap_err();
     assert_eq!(
         e,
         MakeError::Refused(Refusal::Resolution {

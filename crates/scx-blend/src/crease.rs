@@ -937,8 +937,9 @@ fn end_cut(
 /// the region is cut square to the edge past the body's box, so the Boolean trims the flat
 /// sheet at the creases beyond the end face. Taken only where every edge at `v` is convex
 /// (the body lies behind the end face there, checked by [`crease`]); the faces the run-on
-/// changes are checked after the Boolean ([`ran_past`]). A circular round there (one at a
-/// shallow crease) ends instead on the plane through the crease ([`crease_end`]).
+/// changes are checked after the Boolean ([`ran_past`]); so does a circular round, unless the
+/// vertex is smooth ([`smooth`], a shallow crease), where it ends instead on the plane through
+/// the crease ([`crease_end`]).
 #[allow(clippy::too_many_arguments)]
 fn line_cap(
     plan: &Plan,
@@ -979,11 +980,35 @@ fn line_cap(
             cliff,
         });
     }
-    // run on: square to the edge, past every point of the body
-    if r.circle.is_some() {
+    // run on: square to the edge, past every point of the body; a circular round at a
+    // smooth vertex (a shallow crease) ends on the plane through the crease instead
+    if r.circle.is_some() && smooth(body, r, es, v, d) {
         return crease_end(r, es, body, at, (g, d, n), tol).ok_or(RollWhy::Cap { vertex: v });
     }
     run_on(r, body, v, at, g)
+}
+
+/// Whether the edge of the straight round `r` runs on at `v` into another edge of one of its
+/// faces, leaving `v` opposite to `d` (the edge's direction into the round) within the pin's
+/// fillet tangency of 10 degrees: the pin's End at a smooth vertex (`EndAtSmoothVertex`, its
+/// tangency tolerance unset), where the round stops at the first end of a face it rolls on
+/// ([`crease_end`], #15437). Elsewhere (a chamfer's slant edge beside a round larger than the
+/// chamfer, #18204) the pin's crease trim runs the round on and the body trims it
+/// ([`run_on`]).
+fn smooth(body: &Brep, r: &Round, es: &[EdgeId], v: VertexId, d: Vec3) -> bool {
+    let len = d.length();
+    if len.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return false;
+    }
+    let d = d * (1.0 / len);
+    es.iter().filter(|e| **e != r.edge).any(|e| {
+        body.edge(*e).is_some_and(|edge| {
+            edge.fins().any(|f| r.faces.contains(&f.face))
+                && crate::runout::leaving(body, *e, v).is_some_and(|t| {
+                    t.dot(d) < 0.0 && t.cross(d).length() <= crate::corner::PIN_TANGENCY_SIN
+                })
+        })
+    })
 }
 
 /// The run-on cut of `r` at `v`: square to the edge past every point of the body, the end
@@ -1562,7 +1587,7 @@ fn region(
             vec![3, 0, 4, 7],
         ],
     );
-    let slab = polyhedron(&corners, &rings, doc)
+    let slab = polyhedron(&corners, &rings, cx)
         .map_err(CreaseError::Make)?
         .body;
     // the section in the frame at the edge's start, x along the first foot
@@ -1596,7 +1621,7 @@ fn region(
         });
     let pad = 1.0 + size;
     let span = Span::new(Length::from_mm(lo - pad), Length::from_mm(hi + pad));
-    let prism = extrude(&reg, &frame, span, doc)
+    let prism = extrude(&reg, &frame, span, cx)
         .map_err(CreaseError::Make)?
         .body;
     let w = boolean(&prism, &slab, BooleanOp::Intersect, cx)
@@ -1660,7 +1685,7 @@ fn turned_region(
             to: t.sweep,
         }
     };
-    let mut w_body = revolve(&reg, &frame, turn, doc)
+    let mut w_body = revolve(&reg, &frame, turn, cx)
         .map_err(CreaseError::Make)?
         .body;
     // each cut along the axis: a box on its kept side, about the region
@@ -1697,7 +1722,7 @@ fn turned_region(
                 vec![3, 0, 4, 7],
             ],
         );
-        let half = polyhedron(&corners, &rings, doc)
+        let half = polyhedron(&corners, &rings, cx)
             .map_err(CreaseError::Make)?
             .body;
         w_body = boolean(&w_body, &half, BooleanOp::Intersect, cx)

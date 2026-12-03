@@ -42,7 +42,7 @@ use scx_make::{
     AcrossFace, BlendError, Blended, EndOrder, Made, MakeError, PatchError, PatchSide,
     SectionFrame, SheetBlendError, nurbs_sheet, section_blend, section_frames,
 };
-use scx_num::budget::{Budget, Stop};
+
 use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -379,8 +379,8 @@ pub struct Bridged {
     pub through: f64,
 }
 
-fn sheet(blended: Blended, doc: Document) -> Bridged {
-    let made = nurbs_sheet(blended.surface.clone(), None, &doc);
+fn sheet(blended: Blended, cx: &mut Cx<'_>) -> Bridged {
+    let made = nurbs_sheet(blended.surface.clone(), None, cx);
     Bridged {
         surface: blended.surface,
         made,
@@ -404,7 +404,7 @@ pub fn boundary_patch(
     boundaries: &[Boundary],
     crown: f64,
     samples: usize,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Bridged, BridgeError> {
     check_input(boundaries, crown, samples)?;
     if boundaries.len() > 2 {
@@ -421,7 +421,7 @@ pub fn boundary_patch(
         orders,
         [crown, crown],
     )?;
-    Ok(sheet(blended, *doc))
+    Ok(sheet(blended, cx))
 }
 
 /// A multi-section blend (the pin's `loft_blend`): one face through `sections` (each with the
@@ -435,10 +435,10 @@ pub fn loft_blend(
     sections: &[Vec<SectionFrame>],
     orders: [EndOrder; 2],
     crown: [f64; 2],
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Bridged, BridgeError> {
     let blended = section_blend(sections, orders, crown)?;
-    Ok(sheet(blended, *doc))
+    Ok(sheet(blended, cx))
 }
 
 /// One side of a blend between chains.
@@ -619,7 +619,7 @@ pub fn blend_between(
     b: &ChainSide<'_>,
     crown: [f64; 2],
     samples: usize,
-    doc: &Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Between, BridgeError> {
     if !BETWEEN_STATIONS.contains(&samples) {
         return Err(BridgeError::BetweenStations(samples));
@@ -671,7 +671,7 @@ pub fn blend_between(
     let orders = [a.order, b.order];
     let blended = section_blend(&[fa, fb], orders, crown)?;
     Ok(Between {
-        blend: sheet(blended, *doc),
+        blend: sheet(blended, cx),
         closed,
     })
 }
@@ -891,10 +891,9 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 pub fn boundary_surface(
     u: &[BoundaryCurve],
     v: &[BoundaryCurve],
-    doc: &Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<BoundaryFace>, BridgeError> {
+    let doc = cx.doc;
     let plain = |face: FaceId| BoundaryFace { face, basis: None };
     if v.is_empty() && u.len() >= 2 {
         // Curves in one direction: the skin through them (the pin's `network_surface` with no
@@ -920,7 +919,7 @@ pub fn boundary_surface(
             (across_of(u.len() - 1, end)?, end.order),
         ];
         if held.iter().all(|(h, _)| h.is_none()) {
-            let m = scx_make::loft_curves(&sides, doc, budget, stop).map_err(BridgeError::Patch)?;
+            let m = scx_make::loft_curves(&sides, cx).map_err(BridgeError::Patch)?;
             return Ok(Made {
                 body: m.body,
                 faces: plain(m.faces.face),
@@ -933,8 +932,7 @@ pub fn boundary_surface(
                 order: *order,
             })
         });
-        let m = scx_make::loft_curves_across(&sides, across, doc, budget, stop)
-            .map_err(BridgeError::Patch)?;
+        let m = scx_make::loft_curves_across(&sides, across, cx).map_err(BridgeError::Patch)?;
         return Ok(Made {
             body: m.body,
             faces: BoundaryFace {
@@ -958,7 +956,7 @@ pub fn boundary_surface(
         ));
     }
     if u.iter().chain(v).any(is_held) {
-        return held_network(u, v, *doc, budget, stop);
+        return held_network(u, v, cx);
     }
     let us: Vec<PatchSide> = u
         .iter()
@@ -972,13 +970,13 @@ pub fn boundary_surface(
         .collect::<Result<_, _>>()?;
     if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
         let sides = [u0.clone(), v1.clone(), u1.clone(), v0.clone()];
-        let m = scx_make::coons(&sides, doc, budget, stop).map_err(BridgeError::Patch)?;
+        let m = scx_make::coons(&sides, cx).map_err(BridgeError::Patch)?;
         return Ok(Made {
             body: m.body,
             faces: plain(m.faces.face),
         });
     }
-    let m = scx_make::gordon(&us, &vs, doc, budget, stop).map_err(BridgeError::Patch)?;
+    let m = scx_make::gordon(&us, &vs, cx).map_err(BridgeError::Patch)?;
     Ok(Made {
         body: m.body,
         faces: plain(m.faces.face),
@@ -991,10 +989,9 @@ pub fn boundary_surface(
 fn held_network(
     u: &[BoundaryCurve],
     v: &[BoundaryCurve],
-    doc: Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Made<BoundaryFace>, BridgeError> {
+    let doc = *cx.doc;
     // (curves, index of its first curve) of the held direction, then of the other.
     let v_held = v.iter().any(|c| c.order != EndOrder::G0);
     let ((hu, hu0), (hv, hv0)) = if v_held {
@@ -1034,8 +1031,7 @@ fn held_network(
             order: *order,
         })
     });
-    let m = scx_make::gordon_across(&us, &vs, across, &doc, budget, stop)
-        .map_err(BridgeError::Patch)?;
+    let m = scx_make::gordon_across(&us, &vs, across, cx).map_err(BridgeError::Patch)?;
     Ok(Made {
         body: m.body,
         faces: BoundaryFace {

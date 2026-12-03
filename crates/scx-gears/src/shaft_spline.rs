@@ -234,12 +234,17 @@ fn region(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, cx: &Cx<'_>) -> Result<
         .map_err(|e| fail(Stage::Make, SplineCause::Make(MakeError::from(e))))
 }
 
-fn tool(region: &Region, plane: &Frame, [from, to]: [f64; 2], cx: &Cx<'_>) -> Result<Brep, Error> {
+fn tool(
+    region: &Region,
+    plane: &Frame,
+    [from, to]: [f64; 2],
+    cx: &mut Cx<'_>,
+) -> Result<Brep, Error> {
     extrude(
         region,
         plane,
         Span::new(Length::from_mm(from), Length::from_mm(to)),
-        cx.doc,
+        cx,
     )
     .map(|m| m.body)
     .map_err(|e| fail(Stage::Make, SplineCause::Make(e)))

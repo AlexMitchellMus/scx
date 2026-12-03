@@ -133,7 +133,7 @@ pub fn revolution(
 pub(crate) fn revolution_on(
     mesh: &TriMesh,
     fit: Fit,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Recognised<Revolved, NotRevolution>, MeshError> {
     revolution_with(
@@ -161,7 +161,7 @@ pub(crate) fn revolution_on(
 pub(crate) fn revolution_unproven(
     mesh: &TriMesh,
     fit: Fit,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Recognised<Turned, NotRevolution>, MeshError> {
     revolution_with(mesh, fit, cx, budget, &mut |turned, _| Ok(Ok(turned)))
@@ -183,7 +183,7 @@ type Accept<'a, T> =
 fn revolution_with<T>(
     mesh: &TriMesh,
     fit: Fit,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
     accept: &mut Accept<'_, T>,
 ) -> Result<Recognised<T, NotRevolution>, MeshError> {
@@ -313,7 +313,7 @@ fn about<T>(
     centre: Point3,
     axis: Vec3,
     fit: Fit,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
     accept: &mut Accept<'_, T>,
 ) -> Result<Recognised<T, NotRevolution>, MeshError> {
@@ -396,7 +396,7 @@ fn frame_of(origin: Point3, axis: Vec3) -> Option<Frame> {
 fn build<T>(
     segments: Vec<Segment>,
     frame: &Frame,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
     accept: &mut Accept<'_, T>,
 ) -> Result<Recognised<T, NotRevolution>, MeshError> {
@@ -406,7 +406,7 @@ fn build<T>(
         Ok(r) => r,
         Err(e) => return not(NotRevolution::Profile(e)),
     };
-    let made = match revolve(&region, frame, Turn::Full, cx.doc) {
+    let made = match revolve(&region, frame, Turn::Full, cx) {
         Ok(m) => m,
         Err(MakeError::Refused(r)) => return not(NotRevolution::Refused(r)),
         Err(MakeError::Unsupported(u)) => return not(NotRevolution::Unsupported(u)),
@@ -452,7 +452,7 @@ fn accumulate(ata: &mut [f64], atb: &mut [f64], row: &[f64], b: f64) {
 fn ball<T>(
     mesh: &TriMesh,
     fit: Fit,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
     accept: &mut Accept<'_, T>,
 ) -> Result<Recognised<T, NotRevolution>, MeshError> {

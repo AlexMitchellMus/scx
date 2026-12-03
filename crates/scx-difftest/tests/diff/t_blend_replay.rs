@@ -33,6 +33,7 @@
 // not scx geometry.
 #![allow(clippy::disallowed_methods)]
 
+use scx_brep::op::PlainCx;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -140,7 +141,7 @@ fn bx(lo: [f64; 3], d: [f64; 3]) -> Brep {
     scx_make::block(
         &frame(lo[0], lo[1], lo[2]),
         [mm(d[0]), mm(d[1]), mm(d[2])],
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -151,7 +152,7 @@ fn cyl(base: [f64; 3], r: f64, h: f64) -> Brep {
         &frame(base[0], base[1], base[2]),
         mm(r),
         mm(h),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
     .body
@@ -169,7 +170,7 @@ fn prism(pts: &[(f64, f64)], z0: f64, h: f64) -> Brep {
         &region,
         &frame(0.0, 0.0, z0),
         Span::new(mm(0.0), mm(h)),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body
@@ -1381,7 +1382,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
                     &frame(0.0, 0.0, 0.0),
                     [mm(10.0), mm(5.0)],
                     mm(5.0),
-                    &Document::default(),
+                    &mut PlainCx::new().cx(&Document::default()),
                 )
                 .unwrap()
                 .body
@@ -1675,11 +1676,13 @@ fn solids(cs: &mut Vec<Case>) {
                     let corners: Vec<Point3> =
                         v.iter().map(|p| Point3::new(p.x, p.y, p.z)).collect();
                     let rings: [[usize; 3]; 4] = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
-                    let b = scx_make::polyhedron(&corners, &rings, &Document::default())
-                        .map_err(|e| {
-                            Out::Unsupported(format!("polyhedron {e:?}").replace(' ', "_"))
-                        })?
-                        .body;
+                    let b = scx_make::polyhedron(
+                        &corners,
+                        &rings,
+                        &mut PlainCx::new().cx(&Document::default()),
+                    )
+                    .map_err(|e| Out::Unsupported(format!("polyhedron {e:?}").replace(' ', "_")))?
+                    .body;
                     let mut picks = Vec::new();
                     for (i, j) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
                         let m = (v[i] + v[j]) * 0.5;
@@ -2526,9 +2529,14 @@ fn arm_and_boss() -> Brep {
         Segment::line(p(-36.0, -65.0), p(0.0, -65.0)),
     ];
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(5.0)), &doc)
-        .unwrap()
-        .body
+    scx_make::extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(5.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
 }
 
 fn boss_round_area(r: f64) -> f64 {
@@ -2629,9 +2637,14 @@ fn ends_and_joins(cs: &mut Vec<Case>) {
                     Vec3::new(1.0, 0.0, 0.0),
                 )
                 .unwrap();
-                let upper = scx_make::extrude(&region, &fr, Span::new(mm(0.0), mm(30.0)), &doc)
-                    .map_err(|e| Out::Unsupported(format!("extrude {e:?}").replace(' ', "_")))?
-                    .body;
+                let upper = scx_make::extrude(
+                    &region,
+                    &fr,
+                    Span::new(mm(0.0), mm(30.0)),
+                    &mut PlainCx::new().cx(&doc),
+                )
+                .map_err(|e| Out::Unsupported(format!("extrude {e:?}").replace(' ', "_")))?
+                .body;
                 let b = union(&bx([0.0; 3], [40.0, 30.0, 10.0]), &upper);
                 let e = edge_at(&b, [30.0, 0.0, 10.0])?;
                 let want = 17550.0 - 78.0 + 19.4 * PI;
@@ -2649,9 +2662,13 @@ fn ends_and_joins(cs: &mut Vec<Case>) {
         format!("{f}::a_cut_ball_s_rim_joins_on_its_shared_sections"),
         || {
             go(|| {
-                let ball = scx_make::sphere(&Frame::WORLD, mm(10.0), &Document::default())
-                    .map_err(|e| Out::Unsupported(format!("sphere {e:?}").replace(' ', "_")))?
-                    .body;
+                let ball = scx_make::sphere(
+                    &Frame::WORLD,
+                    mm(10.0),
+                    &mut PlainCx::new().cx(&Document::default()),
+                )
+                .map_err(|e| Out::Unsupported(format!("sphere {e:?}").replace(' ', "_")))?
+                .body;
                 let b = minus(&ball, &bx([-20.0, -20.0, 4.0], [40.0, 40.0, 20.0]));
                 let q = 42.0_f64.sqrt();
                 let mut es = edges_at(&b, &[[q, q, 4.0], [-q, -q, 4.0]])?;
@@ -2677,9 +2694,10 @@ fn ends_and_joins(cs: &mut Vec<Case>) {
                     Vec3::new(0.0, 0.0, 1.0),
                 )
                 .unwrap();
-                let pipe = scx_make::cylinder(&fr, mm(20.0), mm(100.0), &doc)
-                    .map_err(|e| Out::Unsupported(format!("cylinder {e:?}").replace(' ', "_")))?
-                    .body;
+                let pipe =
+                    scx_make::cylinder(&fr, mm(20.0), mm(100.0), &mut PlainCx::new().cx(&doc))
+                        .map_err(|e| Out::Unsupported(format!("cylinder {e:?}").replace(' ', "_")))?
+                        .body;
                 let b = union(&pipe, &cyl([0.0; 3], 8.0, 40.0));
                 let h = 0.5_f64.sqrt() * 8.0;
                 let e = edge_at(&b, [h, h, 368.0_f64.sqrt()])?;
@@ -2742,12 +2760,14 @@ fn plate_arc_end(cs: &mut Vec<Case>) {
                         Segment::line(p(0.0, 30.0 * sc), p(0.0, 0.0)),
                     ];
                     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-                    let b =
-                        scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(t)), &doc)
-                            .map_err(|e| {
-                                Out::Unsupported(format!("extrude {e:?}").replace(' ', "_"))
-                            })?
-                            .body;
+                    let b = scx_make::extrude(
+                        &region,
+                        &Frame::WORLD,
+                        Span::new(mm(0.0), mm(t)),
+                        &mut PlainCx::new().cx(&doc),
+                    )
+                    .map_err(|e| Out::Unsupported(format!("extrude {e:?}").replace(' ', "_")))?
+                    .body;
                     let e = edge_at(&b, [100.0 * sc, 0.0, t / 2.0])?;
                     let turn = 2.0 * (cy / rc).asin();
                     let volume = t * (3000.0 * sc * sc + rc * rc / 2.0 * (turn - turn.sin()));
@@ -2941,7 +2961,7 @@ fn box_diff_cyl(cs: &mut Vec<Case>) {
                     .unwrap(),
                     mm(2.5),
                     mm(5.0),
-                    &Document::default(),
+                    &mut PlainCx::new().cx(&Document::default()),
                 )
                 .unwrap()
                 .body;
@@ -3067,10 +3087,14 @@ fn shallow_kink_corner(cs: &mut Vec<Case>) {
                     Segment::arc(p(2.8125, 12.5), p(0.0, 25.0), p(0.0, 0.0), Sense::Forward),
                 ];
                 let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-                let b =
-                    scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(27.5)), &doc)
-                        .unwrap()
-                        .body;
+                let b = scx_make::extrude(
+                    &region,
+                    &Frame::WORLD,
+                    Span::new(mm(0.0), mm(27.5)),
+                    &mut PlainCx::new().cx(&doc),
+                )
+                .unwrap()
+                .body;
                 let es = edges_at(&b, &[[0.0, 25.0, 13.75], [22.5, 25.0, 0.0]])?;
                 Ok(blend(
                     &b,
@@ -3151,11 +3175,14 @@ fn lobed_disc(height: f64, bulge: f64) -> Result<Brep, Out> {
     }
     let region = Region::new(segs, vec![], doc.resolution())
         .map_err(|e| Out::Unsupported(format!("region {e:?}").replace(' ', "_")))?;
-    Ok(
-        scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(height)), &doc)
-            .map_err(|e| Out::Unsupported(format!("extrude {e:?}").replace(' ', "_")))?
-            .body,
+    Ok(scx_make::extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(height)),
+        &mut PlainCx::new().cx(&doc),
     )
+    .map_err(|e| Out::Unsupported(format!("extrude {e:?}").replace(' ', "_")))?
+    .body)
 }
 
 /// The pin's closed form of the volume a round of radius `r` on lobe 0's arc takes off past
@@ -3346,9 +3373,14 @@ fn window_rim(cs: &mut Vec<Case>) {
                     Vec3::new(1.0, 0.0, 0.0),
                 )
                 .unwrap();
-                let cut = scx_make::extrude(&region, &on, Span::new(mm(0.0), mm(40.0)), &doc)
-                    .unwrap()
-                    .body;
+                let cut = scx_make::extrude(
+                    &region,
+                    &on,
+                    Span::new(mm(0.0), mm(40.0)),
+                    &mut PlainCx::new().cx(&doc),
+                )
+                .unwrap()
+                .body;
                 let b = minus(&bx([-120.0, 0.0, -70.0], [240.0, 10.0, 160.0]), &cut);
                 // the outline's length and area, by 64 x 5-point Gauss on each span
                 let (gx, gw) = (

@@ -27,6 +27,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
@@ -48,9 +49,14 @@ fn mm(x: f64) -> Length {
 }
 
 fn can() -> Brep {
-    cylinder(&Frame::WORLD, mm(5.0), mm(10.0), &Document::default())
-        .unwrap()
-        .body
+    cylinder(
+        &Frame::WORLD,
+        mm(5.0),
+        mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -99,12 +105,22 @@ fn pocketed() -> Brep {
         doc.resolution(),
     )
     .unwrap();
-    let a = extrude(&block, &Frame::WORLD, Span::new(mm(0.0), mm(16.0)), &doc)
-        .unwrap()
-        .body;
-    let b = extrude(&pocket, &Frame::WORLD, Span::new(mm(6.0), mm(17.0)), &doc)
-        .unwrap()
-        .body;
+    let a = extrude(
+        &block,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(16.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let b = extrude(
+        &pocket,
+        &Frame::WORLD,
+        Span::new(mm(6.0), mm(17.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     boolean(&a, &b, BooleanOp::Subtract, &mut cx).unwrap().body

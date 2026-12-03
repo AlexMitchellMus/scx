@@ -16,6 +16,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -85,7 +86,14 @@ fn motion(pitch: f64, turns: f64) -> Screw {
 }
 
 fn make(region: &Region, plane: &Frame, m: &Screw) -> Brep {
-    let made = screw(region, plane, z_axis(), m, &Document::default()).unwrap();
+    let made = screw(
+        region,
+        plane,
+        z_axis(),
+        m,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     assert!(
         made.faces.basis
             == Some(Basis::Sampled {
@@ -164,7 +172,7 @@ fn a_disk_that_would_sweep_over_itself_is_refused() {
         &xz(5.0),
         z_axis(),
         &motion(8.0, 3.0),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     );
     assert!(
         matches!(

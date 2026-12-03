@@ -38,6 +38,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::Document;
@@ -736,7 +737,14 @@ fn a_sweep_with_laws_checks_its_input_then_needs_the_procedural_kind() {
         twist: FRAC_PI_2,
         ..Shape::PLAIN
     });
-    let e = sweep(&square(), &plane, &cornered, &twisted, &doc()).unwrap_err();
+    let e = sweep(
+        &square(),
+        &plane,
+        &cornered,
+        &twisted,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
     assert_eq!(
         e,
         MakeError::Unsupported(Unsupported::NeedsKind {
@@ -745,10 +753,23 @@ fn a_sweep_with_laws_checks_its_input_then_needs_the_procedural_kind() {
     );
     assert_eq!(e.name(), "needs_kind");
     // the plain frame builds the walls by kind
-    let plain = sweep(&square(), &plane, &up, &shaped(Shape::PLAIN), &doc());
+    let plain = sweep(
+        &square(),
+        &plane,
+        &up,
+        &shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    );
     assert!(plain.is_ok(), "{plain:?}");
     // a refusal comes first: a rail stopping short of the path's end
     let short = one(line(p(0.0, 7.0, 0.0), p(0.0, 7.0, 20.0)));
-    let e = sweep(&square(), &plane, &up, &short, &doc()).unwrap_err();
+    let e = sweep(
+        &square(),
+        &plane,
+        &up,
+        &short,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
     assert_eq!(rail_fault(&e), RailFault::Short);
 }

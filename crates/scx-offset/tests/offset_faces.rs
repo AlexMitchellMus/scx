@@ -6,6 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use scx_brep::op::PlainCx;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -119,7 +120,12 @@ fn close(a: f64, b: f64, tol: f64) {
 
 #[test]
 fn a_blocks_faces_move_outward_each_by_its_own_distance() {
-    let made = scx_make::block(&world(), [mm(10.0), mm(20.0), mm(30.0)], &doc()).unwrap();
+    let made = scx_make::block(
+        &world(),
+        [mm(10.0), mm(20.0), mm(30.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let body = &made.body;
     let centre = Point3::new(5.0, 10.0, 15.0);
     let ids = [
@@ -157,7 +163,8 @@ fn a_blocks_faces_move_outward_each_by_its_own_distance() {
 
 #[test]
 fn a_cylinders_wall_grows_by_the_distance_and_collapses_at_its_radius() {
-    let made = scx_make::cylinder(&world(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let made =
+        scx_make::cylinder(&world(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let (body, wall) = (&made.body, made.faces.wall);
     let off = one(body, wall, 2.0).unwrap();
     let Surface::Cylinder(c) = &off.offset.surface else {
@@ -185,7 +192,7 @@ fn a_cylinders_wall_grows_by_the_distance_and_collapses_at_its_radius() {
 
 #[test]
 fn a_sphere_grows_and_collapses_at_its_centre() {
-    let made = scx_make::sphere(&world(), mm(4.0), &doc()).unwrap();
+    let made = scx_make::sphere(&world(), mm(4.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let (body, f) = (&made.body, made.faces.face);
     let off = one(body, f, 1.0).unwrap();
     let Surface::Sphere(s) = &off.offset.surface else {
@@ -209,7 +216,13 @@ fn a_sphere_grows_and_collapses_at_its_centre() {
 #[test]
 fn a_frustums_wall_refuses_only_past_its_narrow_rims_apex() {
     // Radii 2 at the base and 6 at the top over a height of 8: tan h = 1/2.
-    let made = scx_make::cone(&world(), [mm(2.0), mm(6.0)], mm(8.0), &doc()).unwrap();
+    let made = scx_make::cone(
+        &world(),
+        [mm(2.0), mm(6.0)],
+        mm(8.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let (body, wall) = (&made.body, made.faces.wall);
     let cos = 8.0 / 80f64.sqrt();
     // The narrow rim's radius reaches zero at a depth of 2 / cos h.
@@ -236,7 +249,13 @@ fn a_cone_to_its_apex_moves_its_apex_inward() {
     // Until research 74 §93 (CO12) this asserted a refusal (`Collapses` at the apex): a face
     // that reaches its apex has no radius to lose, and its inward offset is the cone whose
     // apex moved d / sin h along the axis (sin h = 3/5 here), the face running to it.
-    let made = scx_make::cone(&world(), [mm(0.0), mm(6.0)], mm(8.0), &doc()).unwrap();
+    let made = scx_make::cone(
+        &world(),
+        [mm(0.0), mm(6.0)],
+        mm(8.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let (body, wall) = (&made.body, made.faces.wall);
     let off = one(body, wall, -0.01).unwrap();
     let Surface::Cone(c) = &off.offset.surface else {
@@ -255,7 +274,7 @@ fn a_cone_face_clear_of_its_apex_is_placed_again_at_its_wide_end() {
     let cone = Cone::new(world(), mm(0.0), scx_num::fmath::atan(0.5), Sense::Forward).unwrap();
     let s = Surface::Cone(cone);
     let b = ext([0.0, 0.5], [4.0, 8.0]);
-    let made = face(&s, &Bound::Box(b), &doc()).unwrap();
+    let made = face(&s, &Bound::Box(b), &mut PlainCx::new().cx(&doc())).unwrap();
     let off = one(&made.body, made.faces, -1.0).unwrap();
     assert_eq!(off.offset.route, Route::Closed);
     // `v = 8` is the new frame's `v = 0`.
@@ -278,7 +297,8 @@ fn a_cone_face_clear_of_its_apex_is_placed_again_at_its_wide_end() {
 
 #[test]
 fn a_torus_tube_collapses_and_a_spindle_folds_over_the_whole_torus() {
-    let made = scx_make::torus(&world(), mm(10.0), mm(3.0), &doc()).unwrap();
+    let made =
+        scx_make::torus(&world(), mm(10.0), mm(3.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let (body, f) = (&made.body, made.faces.face);
     let off = one(body, f, 1.0).unwrap();
     let Surface::Torus(t) = &off.offset.surface else {
@@ -309,7 +329,7 @@ fn a_spindle_offset_of_a_torus_face_clear_of_the_axis_is_defined() {
     // The outer band: v = 0 is the outer equator.
     let b = ext([0.0, 0.25], [-0.15, 0.15]);
     close(s.point(Point2::new(0.0, 0.0)).x, 13.0, 1e-12);
-    let made = face(&s, &Bound::Box(b), &doc()).unwrap();
+    let made = face(&s, &Bound::Box(b), &mut PlainCx::new().cx(&doc())).unwrap();
     let off = one(&made.body, made.faces, 8.0).unwrap();
     assert_eq!(off.offset.route, Route::Defined);
     moved_along_normal(&s, &off.offset, 8.0, &grid(b, 4), 1e-9);
@@ -340,7 +360,7 @@ fn a_nurbs_face_offsets_to_its_definition_and_extends_past_its_box() {
             dom.y_min() + 0.75 * (dom.y_max() - dom.y_min()),
         ],
     );
-    let made = face(&s, &Bound::Box(dom), &doc()).unwrap();
+    let made = face(&s, &Bound::Box(dom), &mut PlainCx::new().cx(&doc())).unwrap();
     let off = one(&made.body, made.faces, 1.0).unwrap();
     assert_eq!(off.offset.route, Route::Defined);
     assert_eq!(off.offset.map, UvMap::IDENTITY);
@@ -383,9 +403,13 @@ fn g2() -> Section {
 fn corner() -> (Brep, Brep) {
     let flat = |z: Vec3, x: Vec3, u: [f64; 2], w: [f64; 2]| {
         let plane = Plane::new(Frame::new(Point3::ORIGIN, z, x).unwrap());
-        face(&Surface::Plane(plane), &Bound::Box(ext(u, w)), &doc())
-            .unwrap()
-            .body
+        face(
+            &Surface::Plane(plane),
+            &Bound::Box(ext(u, w)),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body
     };
     (
         flat(
@@ -406,7 +430,14 @@ fn corner() -> (Brep, Brep) {
 #[test]
 fn a_g2_round_has_no_identity_and_offsets_to_its_definition() {
     let (a, b) = corner();
-    let f = Fillet::between(&a, &b, Size::Constant(mm(5.0)), g2(), &doc()).unwrap();
+    let f = Fillet::between(
+        &a,
+        &b,
+        Size::Constant(mm(5.0)),
+        g2(),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     assert_eq!(f.round, Round::Rolling);
     let body = &f.made.body;
     let id = f.made.faces;
@@ -646,8 +677,8 @@ fn a_nurbs_surface_without_a_box_is_refused() {
 
 #[test]
 fn faces_not_in_the_body_asked_twice_or_not_finite_are_refused() {
-    let block = scx_make::block(&world(), [mm(1.0); 3], &doc()).unwrap();
-    let ball = scx_make::sphere(&world(), mm(1.0), &doc()).unwrap();
+    let block = scx_make::block(&world(), [mm(1.0); 3], &mut PlainCx::new().cx(&doc())).unwrap();
+    let ball = scx_make::sphere(&world(), mm(1.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let stranger = block.faces.sides[3];
     assert!(ball.body.face(stranger).is_none());
     let mut budget = Budget::unlimited();

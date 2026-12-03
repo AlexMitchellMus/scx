@@ -39,14 +39,13 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 fn boxed(lo: [f64; 3], size: [f64; 3]) -> Brep {
-    let doc = Document::default();
     let frame = Frame::new(
         Point3::new(lo[0], lo[1], lo[2]),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    block(&frame, [mm(size[0]), mm(size[1]), mm(size[2])], &doc)
+    with_cx(|cx| block(&frame, [mm(size[0]), mm(size[1]), mm(size[2])], cx))
         .unwrap()
         .body
 }
@@ -83,7 +82,6 @@ fn vol(b: &Brep) -> f64 {
 /// floor, its axis `15 - gap` from the middle towards side `(dx, dy)`, its seam turned
 /// `seam` from that side; the floor's four edges rounded and the boss's foot, both `r`.
 fn pocket_with_boss(dx: f64, dy: f64, gap: f64, r: f64, seam: f64) -> Brep {
-    let doc = Document::default();
     let plate = boxed([-45.0, -45.0, 0.0], [90.0, 90.0, 8.0]);
     let pocket = boxed([-20.0, -20.0, 3.0], [40.0, 40.0, 8.0]);
     let at = 20.0 - gap - 5.0;
@@ -95,7 +93,9 @@ fn pocket_with_boss(dx: f64, dy: f64, gap: f64, r: f64, seam: f64) -> Brep {
         Vec3::new(c, s, 0.0),
     )
     .unwrap();
-    let boss = cylinder(&frame, mm(5.0), mm(6.0), &doc).unwrap().body;
+    let boss = with_cx(|cx| cylinder(&frame, mm(5.0), mm(6.0), cx))
+        .unwrap()
+        .body;
     let body = with_cx(|cx| {
         let p = boolean(&plate, &pocket, BooleanOp::Subtract, cx)
             .unwrap()
@@ -232,7 +232,6 @@ fn turned_box(q: usize, lo: [f64; 3], hi: [f64; 3]) -> Brep {
 /// to the closed form.
 #[test]
 fn a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds() {
-    let doc = Document::default();
     let (rho, a) = (0.2, 1.0 - PI / 4.0);
     for q in 0..4 {
         for rb in [0.1, 0.0999] {
@@ -246,7 +245,9 @@ fn a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds() {
                 Vec3::new(1.0, 0.0, 0.0),
             )
             .unwrap();
-            let boss = cylinder(&frame, mm(rho), mm(1.5), &doc).unwrap().body;
+            let boss = with_cx(|cx| cylinder(&frame, mm(rho), mm(1.5), cx))
+                .unwrap()
+                .body;
             let body = with_cx(|cx| {
                 let b = boolean(&wall, &plate, BooleanOp::Union, cx).unwrap().body;
                 boolean(&b, &boss, BooleanOp::Union, cx).unwrap().body

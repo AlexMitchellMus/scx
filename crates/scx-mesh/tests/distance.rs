@@ -17,6 +17,7 @@
 )]
 
 use core::f64::consts::TAU;
+use scx_brep::op::PlainCx;
 
 use scx_brep::{Brep, Document};
 use scx_mesh::{
@@ -866,7 +867,12 @@ fn a_face_with_no_closed_form_is_unsupported_by_name() {
         scx_surface::Sphere::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap();
     let uv = scx_num::extent2d::Extent2d::from_bounds(0.1, 0.55, 0.4, 0.8).unwrap();
     let patch = scx_surface::Surface::Nurbs(std::sync::Arc::new(sphere.to_nurbs(&uv).unwrap()));
-    let made = scx_make::face(&patch, &scx_make::Bound::Box(uv), &doc()).unwrap();
+    let made = scx_make::face(
+        &patch,
+        &scx_make::Bound::Box(uv),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let m = mesh(&quads(&cube_quads(10.0, 0.0)));
     let r = vertex_distances(&m, &made.body, &Stop::new());
     match r {

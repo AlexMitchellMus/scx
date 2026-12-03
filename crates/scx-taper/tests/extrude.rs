@@ -23,6 +23,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -88,7 +89,7 @@ fn taper(
         frame,
         Span::new(mm(span[0]), mm(span[1])),
         Taper::new(deg.to_radians(), corner),
-        &doc,
+        &mut PlainCx::new().cx(&doc),
     )
     .map(|m| (m.body, m.faces))
 }
@@ -476,7 +477,7 @@ fn angles_at_or_past_ninety_degrees_are_refused() {
             &plain(),
             Span::new(mm(0.0), mm(1.0)),
             Taper::new(a, Corner::Extend),
-            &Document::default(),
+            &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap_err();
         assert!(
@@ -489,7 +490,7 @@ fn angles_at_or_past_ninety_degrees_are_refused() {
         &plain(),
         Span::new(mm(0.0), mm(0.1)),
         Taper::new(-FRAC_PI_4, Corner::Extend),
-        &Document::default(),
+        &mut PlainCx::new().cx(&Document::default()),
     );
     assert!(ok.is_ok());
 }
