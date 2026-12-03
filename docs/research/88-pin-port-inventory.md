@@ -9654,3 +9654,32 @@ Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-st
 **Checks.** Before the merge of main: nextest of scx-boolean, scx-make and scx-offset (1342 passed), the whole difftest `diff` binary (579 passed), clippy on scx-boolean, scx-make and scx-difftest, fmt, xtask lint. With main merged: `booleans_corpus_progress` unfiltered (393 rows, passed, 561#6 `built truth+pin`), `screw_boolean`, clippy `--workspace --all-targets -D warnings`, fmt, xtask lint, `xtask pin-ledger --check`.
 
 **Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
+
+## PF596 as built (2026-12-03)
+
+Builder PF596, branch `pf596`, on main 19c80c9a9. `scx_mesh::reduce` with `Report::Nothing`, and so `levels`, cost 3.9 to 4.1 times the pin's `simplify::levels` on a sphere. It now costs 1.45 to 1.50 times, with every result the same.
+
+**What the pin does.** Two ops. `solidcore-tess` `simplify::levels` (display only), which the bar is measured against, has no crossing guard: its collapses may cross the surface through itself. `mesh_reduce::reduce_mesh`, which `reduce` is a port of, has one, and is the like-for-like op; scx costs about 0.15 of it (table below).
+
+**Changes.**
+- **Certificates before the exact predicates** (`reduce/guard.rs`, `Facet`). A face's cached normal already carried a derived bound on its rounding, so `FaceNormal::side` proves which side of a face's plane a point is on. A pair is apart when either plane has every unshared corner of the other strictly on one side. For pairs in one plane, or nearly: two faces that run one edge in opposite senses, with normals certainly not opposite, meet only on it; two that share one vertex, or none, are apart when a direction in or near the plane certainly separates them. What no certificate proves goes to the same exact test as before. A face with no certain normal always does, so a degenerate face still answers "conflict".
+- **Fewer pairs.** A face found clear crosses nothing, so a star being cleared is not tested against clear faces, and two faces of one star are one pair, not two. The star is searched for once, not face by face.
+- **`BoxTree::visit`** (`scx-algo`) hands over the items a box meets, in the tree's order, and stops when told to. It is the one descent behind `overlapping` too, which now tests a child before it is stacked. A refit stops at the first node whose box does not change.
+- **Setup.** The link is held by stamps in place of sorts and searches. The manifold check and the kept vertices sort edges by a counting sort on the vertex. Face normals are computed once. `levels` no longer clones each level.
+
+**Budget.** `reduce` charges one unit for each pair tested, as before, and tests fewer: on the n=48 sphere both levels use 301,987 units, and used 377,472. A budget that sufficed on these meshes still does; one that ran out may now suffice.
+
+**Results.** Same triangles, positions and normals as main on 33 generated meshes (spheres, sheets, rolls, tori, crossing and near sheets, meshes far from the origin), four targets each, with and without corner normals, and on the two spheres' levels. These are generated shapes, not files from a model corpus.
+
+**Tests.** New: `a_certificate_never_contradicts_the_exact_answer` (24,000 pairs on lattice points, moved by nothing, by rounding or by more, near and far from the origin; most pairs apart are proven so whatever they share), `an_overflow_is_not_a_certificate`, `a_proven_side_is_the_exact_one` (against `orient3d`). `refitted_queries_match_brute_force` now also checks `visit`, its break, and that every node's box is its items' union. One assertion changed: a sliver whose normal would be all rounding now has no normal, where it had one that agreed with nothing. No pin function was ported and no test removed.
+
+**Cost** (user instructions, one pinned core, release, op alone: the run less the run that stops before it; best of 3, the pin's best of 5). Sphere of radius 50, `n` by `2n` quads, targets a quarter and a sixteenth:
+
+| Mesh | main | branch | pin `levels` (no guard) | branch / pin | pin `reduce_mesh` (guarded) |
+|---|---|---|---|---|---|
+| n=24 (2208 triangles) | 155.6M | 57.0M | 38.0M | 1.50 | 386.5M |
+| n=48 (9024 triangles) | 669.8M | 245.3M | 169.4M | 1.45 | 1611.0M |
+
+The PT42a table above gives these meshes 1104 and 4512 triangles; they have 2208 and 9024. Its costs are right. The 33 generated meshes, whole run: 121.9G to 33.8G.
+
+@@BINS@@
