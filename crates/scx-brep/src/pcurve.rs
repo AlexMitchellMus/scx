@@ -690,7 +690,21 @@ impl Draft {
                             } else {
                                 let rec = view.accuracy().map(|r| r.acc.length().mm());
                                 let target = Target { zone, re, rec };
-                                let f = fitter.fit(edge, curve, surface, interval, res, target)?;
+                                // A curve off the surface: its projection's exact form
+                                // first (PF46).
+                                let off = matches!(cause, PcurveError::NotOnSurface { .. });
+                                let exact = off
+                                    .then(|| {
+                                        fitter
+                                            .projected(edge, curve, surface, interval, res, target)
+                                    })
+                                    .flatten();
+                                let f = match exact {
+                                    Some(found) => found,
+                                    None => {
+                                        fitter.fit(edge, curve, surface, interval, res, target)?
+                                    }
+                                };
                                 (f.pc, false, f.recorded, f.proof)
                             }
                         }
@@ -1685,6 +1699,77 @@ struct Target {
 }
 
 impl Fitter<'_> {
+    /// `curve`'s pcurve on `surface` over `interval` as the exact form of its nearest-point
+    /// projection (`pcurve_of_projection`: a cylinder's ruling for a line along its axis),
+    /// its gap certified within D10's sum (the edge's reach and the zone), so no edge's
+    /// accuracy is raised: for a curve off the surface by up to the tolerance, where a
+    /// spline aimed at half the zone cannot come within it (PF46, the pin's #23685). `None`
+    /// where there is no such form or its gap is not certified within the sum; the caller
+    /// fits.
+    fn projected(
+        &mut self,
+        edge: EdgeId,
+        curve: &Curve,
+        surface: &Surface,
+        interval: Extent1d,
+        res: Resolution,
+        t: Target,
+    ) -> Option<Fit> {
+        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+            return Some(done.clone());
+        }
+        // Exact forms only: a line or conic on an analytic surface. A spline curve, or a spline
+        // or procedural surface has none, and its chart's projection costs a fit's work
+        // before the fit (a fillet's spline rail on a cylinder).
+        let analytic = !matches!(curve, Curve::Nurbs(_))
+            && !matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
+        if !analytic {
+            return None;
+        }
+        let sum = t.re + t.zone;
+        let pc = pcurve_of_projection(curve, surface, interval, res, Length::from_mm(sum)).ok()?;
+        let gap = certified_gap(
+            surface,
+            &pc,
+            curve,
+            &interval,
+            t.zone / 64.0,
+            self.budget,
+            self.stop,
+        )
+        .ok()?;
+        let bound = gap.upper();
+        if bound.is_nan() || bound > sum {
+            return None;
+        }
+        let acc = Accuracy::new(Length::from_mm(bound))?;
+        let recorded = (bound > t.zone).then(|| {
+            Arc::new(Recorded {
+                acc,
+                basis: Basis::Certified(Cert {
+                    claim: Claim::PcurveOnSurface,
+                    bound: Length::from_mm(bound),
+                    method: Method::Interval,
+                    reads: Reads::NONE,
+                }),
+            })
+        });
+        self.out.push(FittedUse {
+            edge,
+            bound,
+            proved: true,
+            fits: 0,
+            raise: None,
+        });
+        let fit = Fit {
+            pc,
+            recorded,
+            proof: Some(Length::from_mm(bound)),
+        };
+        self.done.push((edge, fit.clone()));
+        Some(fit)
+    }
+
     /// `curve`'s pcurve on `surface` over `interval`, fitted to D10's aim: the
     /// approximation tolerance (half the zone) plus the edge's recorded accuracy (a face
     /// records none: its surface is exact). A curve off the surface by a certified `G` within the edge's reach and

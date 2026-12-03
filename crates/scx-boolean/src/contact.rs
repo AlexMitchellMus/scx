@@ -637,7 +637,7 @@ fn vf(
                     false,
                 ))),
                 Near::Clear => Err(near_without(fside, f)),
-                Near::Vertex | Near::Edges(_) => Ok(None),
+                Near::Vertex(..) | Near::Edges(_) => Ok(None),
             }
         }
     }
@@ -741,7 +741,27 @@ fn ef(
                     point,
                 };
                 match near {
-                    Near::Vertex => {}
+                    // The vertex tests answer there, and say nothing of a touch: a tangent
+                    // hit at the vertex is a touching contact with it, so the merged point
+                    // there is a touch (PF46: two parallel cylinders' rims touching at
+                    // their seam vertices).
+                    Near::Vertex(v, at, r) => {
+                        if tangent {
+                            contacts.push(
+                                Contact::of(
+                                    side,
+                                    mine,
+                                    Member {
+                                        on: On::Vertex(v),
+                                        point: at,
+                                    },
+                                    r,
+                                    true,
+                                )
+                                .owing(touch, side, e),
+                            );
+                        }
+                    }
                     Near::Edges(near) => {
                         contacts.extend(near.into_iter().map(|(edge, t2, foot, r, owed)| {
                             Contact::of(
@@ -788,8 +808,9 @@ fn ef(
 
 /// What of a face's boundary lies within coincidence of a point.
 enum Near {
-    /// A boundary vertex: the vertex tests answer there.
-    Vertex,
+    /// A boundary vertex, its point and the coincidence distance: the vertex tests answer
+    /// there.
+    Vertex(VertexId, Point3, f64),
     /// Boundary edges, inside them, and no vertex: each edge, its parameter, foot, the
     /// coincidence distance, and the proof the foot owes.
     Edges(Vec<(EdgeId, f64, Point3, f64, Option<Owed>)>),
@@ -814,8 +835,9 @@ fn boundary_near(
     };
     let body = ops.of(side);
     for v in parts.vertices.iter().filter_map(|&v| body.vertex(v)) {
-        if v.point().distance(p) <= ops.coincidence(recorded(v.accuracy()), acc) {
-            return Ok(Near::Vertex);
+        let reach = ops.coincidence(recorded(v.accuracy()), acc);
+        if v.point().distance(p) <= reach {
+            return Ok(Near::Vertex(v.id(), v.point(), reach));
         }
     }
     let mut near = Vec::new();
