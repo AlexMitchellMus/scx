@@ -2949,6 +2949,17 @@ fn seam_keys(f: &BlendFace, ends: [VertexId; 2]) -> [VertexId; 2] {
     [key(a, va), key(b, vb)]
 }
 
+/// A rail split where another blend's rail meets it (row `LP1-NG7`): its chain, face and
+/// rail, the curve's parameter there, the vertex, and the support the two share.
+struct Knot {
+    chain: usize,
+    face: usize,
+    rail: usize,
+    t: f64,
+    vertex: VertexId,
+    support: FaceId,
+}
+
 /// One piece of a rail: its edge, end vertices and run of spine parameters.
 type Piece = (EdgeId, [VertexId; 2], Extent1d);
 
@@ -2975,6 +2986,9 @@ impl Insert<'_> {
         self.rolls.clear(self.draft)?;
         let mut corners = Vec::new();
         let mut rails: Vec<Rails> = Vec::with_capacity(all.len());
+        // rails of two blends meeting at a point on one support (row LP1-NG7): each is
+        // split there, at one vertex, and the support's loops through it become one
+        let knots = self.touch_knots(all, budget)?;
         for (chain, got) in all.iter().enumerate() {
             let mut olds = Vec::with_capacity(got.len());
             for f in got {
@@ -2990,7 +3004,7 @@ impl Insert<'_> {
                 corners.extend(ends);
                 olds.push(seam_keys(f, ends));
             }
-            rails.push(self.rails(got, &olds, tol, budget)?);
+            rails.push(self.rails(got, &olds, chain, &knots, tol, budget)?);
         }
         corners.sort_unstable();
         corners.dedup();
@@ -3450,6 +3464,13 @@ impl Insert<'_> {
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
         self.rings(&corners, &mut touched, &mut new_edges, budget)?;
         touched.retain(|f| !self.gone.contains(f));
+        let mut pinched: Vec<(FaceId, VertexId)> =
+            knots.iter().map(|k| (k.support, k.vertex)).collect();
+        pinched.sort_unstable();
+        pinched.dedup();
+        for (face, v) in pinched {
+            self.pinch(face, v)?;
+        }
         for face in touched {
             self.fit_face(face, &new_edges)?;
         }
@@ -3476,6 +3497,8 @@ impl Insert<'_> {
         &mut self,
         got: &[BlendFace],
         olds: &[[VertexId; 2]],
+        chain: usize,
+        knots: &[Knot],
         tol: f64,
         budget: &mut Budget,
     ) -> Result<Rails, InsertError> {
@@ -3530,9 +3553,20 @@ impl Insert<'_> {
                 }
                 cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let first = self.vertex_at(ends[0], r.curve().point(over.min()), Some(r.face()))?;
-                let mut knots = vec![(over.min(), first)];
+                let mut inner = Vec::with_capacity(cuts.len());
                 for (t, v) in cuts {
-                    let id = self.vertex_at(v, r.curve().point(t), Some(r.face()))?;
+                    inner.push((t, self.vertex_at(v, r.curve().point(t), Some(r.face()))?));
+                }
+                // where another blend's rail meets this one (row LP1-NG7)
+                inner.extend(
+                    knots
+                        .iter()
+                        .filter(|k| (k.chain, k.face, k.rail) == (chain, i, j))
+                        .map(|k| (k.t, k.vertex)),
+                );
+                inner.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut knots = vec![(over.min(), first)];
+                for (t, id) in inner {
                     if knots.iter().all(|k| k.1 != id) {
                         knots.push((t, id));
                     }
@@ -3636,6 +3670,102 @@ impl Insert<'_> {
             self.splits.push((face, pieces));
         }
         Ok(rails)
+    }
+
+    /// The vertices where rails of two blends meet on one support ([`crate::touch`], row
+    /// `LP1-NG7`), each with the rail it splits: a meeting at one rail's end splits the
+    /// other there, at that end's vertex; one inside both splits both at a new vertex.
+    fn touch_knots(
+        &mut self,
+        all: &[Vec<BlendFace>],
+        budget: &mut Budget,
+    ) -> Result<Vec<Knot>, InsertError> {
+        let meetings = crate::touch::meetings(all, self.reach, budget)?;
+        let mut knots = Vec::with_capacity(2 * meetings.len());
+        for m in meetings {
+            let rail = |at: &crate::touch::RailAt| {
+                all.get(at.chain)
+                    .and_then(|got| got.get(at.face))
+                    .and_then(|f| f.rails().get(at.rail).map(|r| (f, r)))
+                    .ok_or(InsertError::Full)
+            };
+            let (fa, ra) = rail(&m.a)?;
+            let support = ra.face();
+            let (split, vertex) = match (m.a.end, m.b.end) {
+                (Some(k), None) | (None, Some(k)) => {
+                    let (at, other) = if m.a.end.is_some() {
+                        (&m.a, m.b)
+                    } else {
+                        (&m.b, m.a)
+                    };
+                    let (f, r) = rail(at)?;
+                    let ends = self
+                        .draft
+                        .edge(f.edge())
+                        .map(scx_brep::Edge::ends)
+                        .ok_or(InsertError::Full)?;
+                    let old = seam_keys(f, ends);
+                    let t = if k == 0 {
+                        r.over().min()
+                    } else {
+                        r.over().max()
+                    };
+                    let id = self.vertex_at(
+                        old.get(k).copied().ok_or(InsertError::Full)?,
+                        r.curve().point(t),
+                        Some(support),
+                    )?;
+                    (vec![other], id)
+                }
+                _ => {
+                    let id = self.draft.add_vertex(VertexRecord::new(m.point))?;
+                    self.draft.derive(id, Origin::Edge(fa.edge()))?;
+                    (vec![m.a, m.b], id)
+                }
+            };
+            for at in split {
+                knots.push(Knot {
+                    chain: at.chain,
+                    face: at.face,
+                    rail: at.rail,
+                    t: at.t,
+                    vertex,
+                    support,
+                });
+            }
+        }
+        Ok(knots)
+    }
+
+    /// `face`'s two loops through `v`, where two blends' rails meet (row `LP1-NG7`), made
+    /// one: the first walked from `v` back to it, then the second.
+    fn pinch(&mut self, face: FaceId, v: VertexId) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let rec = self
+            .draft
+            .face(face)
+            .ok_or_else(|| bad.clone())?
+            .record()
+            .clone();
+        let ends = self.use_ends(&rec);
+        let mut through = ends.iter().enumerate().filter_map(|(l, uses)| {
+            uses.iter()
+                .position(|e| e.is_some_and(|[s, _]| s == v))
+                .map(|k| (l, k))
+        });
+        let (Some((la, ka)), Some((lb, kb))) = (through.next(), through.next()) else {
+            return Ok(());
+        };
+        self.draft
+            .edit_face(face, |rec| {
+                let mut b = rec.loops.remove(lb).uses;
+                b.rotate_left(kb);
+                if let Some(a) = rec.loops.get_mut(la) {
+                    a.uses.rotate_left(ka);
+                    a.uses.extend(b);
+                }
+            })
+            .ok_or(bad)
     }
 
     /// Whether `f` is a roll-on's piece past a seam (row `BL47b`): its seam end is at the

@@ -3,7 +3,8 @@
 // helpers). Changes: the orientations are `scx_num::predicates`' exact `orient2d` and
 // `orient3d`, so the only uncertain answers left are degenerate triangles; the pin's
 // float filter, its expansion arithmetic and the filter-range condition on the coplanar
-// shortcut went with them. Points are `Point3`, ids `u32`.
+// shortcut went with them. Points are `Point3`, ids `u32`. `Facet`'s certificates in front
+// of them are scx's own: each bounds its rounding from the normal's derived error.
 //! Whether two triangles of a mesh meet anywhere their shared vertices and edge do not
 //! account for: reduction's guard against new self-intersections.
 //!
@@ -21,10 +22,154 @@ use core::cmp::Ordering;
 
 use scx_num::predicates::{orient2d, orient3d};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
+
+use super::protect::FaceNormal;
 
 /// A triangle's corners.
 pub(super) type Tri = [Point3; 3];
+
+/// One triangle of a pair to test: its vertices, its corners and its normal, when its
+/// arithmetic gives one.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Facet {
+    pub(super) ids: [u32; 3],
+    pub(super) points: Tri,
+    pub(super) normal: Option<FaceNormal>,
+}
+
+impl Facet {
+    /// Whether the plane of this triangle, whose normal is `normal`, certainly keeps `other`
+    /// off it: every corner of `other` that is not a shared vertex is strictly on one side,
+    /// so the two meet at most at the shared vertices and edge.
+    fn plane_clears(&self, normal: &FaceNormal, other: &Self) -> bool {
+        let mut seen = 0;
+        for (id, &p) in other.ids.iter().zip(&other.points) {
+            if self.ids.contains(id) {
+                continue;
+            }
+            let side = normal.side(self.points[0], p);
+            if side == 0 || side == -seen {
+                return false;
+            }
+            seen = side;
+        }
+        seen != 0
+    }
+
+    /// Whether both triangles run one edge, in opposite senses.
+    fn winds_with(&self, other: &Self) -> bool {
+        edges(self.ids)
+            .into_iter()
+            .any(|(p, q)| edges(other.ids).contains(&(q, p)))
+    }
+
+    /// Whether a direction in this triangle's plane (its normal `normal`), across one of its
+    /// edges, certainly has all of this triangle above all of `other`: for two triangles
+    /// that share no vertex.
+    fn edge_clears(&self, normal: &FaceNormal, other: &Self) -> bool {
+        let [a, b, c] = self.points;
+        [(a, b), (b, c), (c, a)].into_iter().any(|(p, q)| {
+            let up = normal.across(q - p);
+            let low = self
+                .points
+                .iter()
+                .fold(f64::INFINITY, |low, &x| low.min(reach(up, p, x).0));
+            let high = other
+                .points
+                .iter()
+                .fold(f64::NEG_INFINITY, |high, &x| high.max(reach(up, p, x).1));
+            high < low
+        })
+    }
+
+    /// Whether a direction certainly has this triangle above and `other` below the one
+    /// vertex they share. The direction is the difference of the two triangles' middle
+    /// directions from it.
+    fn corner_clears(&self, other: &Self) -> bool {
+        let Some((v, at)) = self
+            .ids
+            .iter()
+            .zip(self.points)
+            .find(|(id, _)| other.ids.contains(id))
+        else {
+            return false;
+        };
+        let middle = |t: &Self| {
+            t.points.iter().fold(Vec3::splat(0.0), |sum, &p| {
+                let d = p - at;
+                let size = d.x.abs() + d.y.abs() + d.z.abs();
+                if size > 0.0 {
+                    sum + d * size.recip()
+                } else {
+                    sum
+                }
+            })
+        };
+        let up = middle(self) - middle(other);
+        let off = |t: &Self, clear: fn((f64, f64)) -> bool| {
+            t.ids
+                .iter()
+                .zip(t.points)
+                .all(|(id, p)| id == v || clear(reach(up, at, p)))
+        };
+        off(self, |(low, _)| low > 0.0) && off(other, |(_, high)| high < 0.0)
+    }
+
+    /// Whether the two triangles meet anywhere but at their shared vertices and edge: the
+    /// answer of [`conflicts`], from float certificates when one proves the two apart, and
+    /// from the exact predicates when none does.
+    ///
+    /// The triangles are a mesh's: one vertex id is one point in both.
+    pub(super) fn conflicts(&self, other: &Self) -> bool {
+        !self.certainly_apart(other) && conflicts(self.ids, self.points, other.ids, other.points)
+    }
+
+    /// Whether float arithmetic with a bound on its rounding proves the two apart. Each
+    /// needs a normal, which proves it has an area.
+    fn certainly_apart(&self, other: &Self) -> bool {
+        let (Some(n), Some(m)) = (&self.normal, &other.normal) else {
+            return false;
+        };
+        self.plane_clears(n, other) || other.plane_clears(m, self) || self.side_by_side(n, other, m)
+    }
+
+    /// Whether two triangles in one plane, or nearly, are certainly apart.
+    fn side_by_side(&self, n: &FaceNormal, other: &Self, m: &FaceNormal) -> bool {
+        match self.ids.iter().filter(|id| other.ids.contains(id)).count() {
+            0 => self.edge_clears(n, other) || other.edge_clears(m, self),
+            1 => self.corner_clears(other),
+            // Two triangles on one edge meet off it only when they lie in one plane on one
+            // side of the edge; running the edge in opposite senses, their normals are then
+            // opposite. Normals certainly not opposite rule that out.
+            2 => n.within(*m, 0.0) && self.winds_with(other),
+            _ => false,
+        }
+    }
+}
+
+/// The three directed edges of a triangle.
+const fn edges([a, b, c]: [u32; 3]) -> [(u32, u32); 3] {
+    [(a, b), (b, c), (c, a)]
+}
+
+/// Bounds on `up · (p - from)`, low then high, for exactly the direction `up`.
+///
+/// The difference's three components each err by at most `ε/2` of themselves, and the dot
+/// product by at most `3ε/2` of the sum of its terms' sizes: `2ε` of that sum in all, taken
+/// as `4ε` so the bound's own rounding is inside it, and a floor far above any underflow.
+fn reach(up: Vec3, from: Point3, p: Point3) -> (f64, f64) {
+    let d = p - from;
+    let (x, y, z) = (up.x * d.x, up.y * d.y, up.z * d.z);
+    let (s, size) = (x + y + z, x.abs() + y.abs() + z.abs());
+    let error = 4.0 * f64::EPSILON * size + 1.0e-250;
+    if error.is_finite() {
+        (s - error, s + error)
+    } else {
+        // An overflow bounds nothing, and must not reach `min` and `max` as a NaN.
+        (f64::NEG_INFINITY, f64::INFINITY)
+    }
+}
 
 const fn sign(o: Ordering) -> i8 {
     match o {
@@ -199,7 +344,7 @@ fn edge_triangle(
 /// Whether triangles `a` (ids `ai`) and `b` (ids `bi`) meet anywhere but at their shared
 /// indexed vertices and edge: `true` for such an intersection, for two triangles on the same
 /// three ids, for a degenerate triangle, and for inconsistent ids (one id at two points).
-pub(super) fn conflicts(ai: [u32; 3], a: Tri, bi: [u32; 3], b: Tri) -> bool {
+fn conflicts(ai: [u32; 3], a: Tri, bi: [u32; 3], b: Tri) -> bool {
     classify(ai, a, bi, b).unwrap_or(true)
 }
 
@@ -425,6 +570,91 @@ mod tests {
         assert!(!conflicts([0, 1, 2], a, [1, 0, 3], folded));
         // The same three ids twice.
         assert!(conflicts([0, 1, 2], a, [2, 1, 0], [a[2], a[1], a[0]]));
+    }
+
+    /// Every certificate agrees with the exact predicates, on pairs of a point set that share
+    /// nothing, a vertex, an edge (either way round) or all three: lattice points, so many
+    /// are coplanar, touching or degenerate, moved by nothing, by rounding or by more, at the
+    /// origin and far from it.
+    #[test]
+    fn a_certificate_never_contradicts_the_exact_answer() {
+        let mut state = 596_u64;
+        let mut below = |n: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % n
+        };
+        // By shared vertices: pairs apart, and those a certificate proved.
+        let mut apart = [0_u32; 4];
+        let mut proven = [0_u32; 4];
+        for (jitter, far) in [
+            (0.0, 0.0),
+            (1.0e-16, 0.0),
+            (1.0e-9, 0.0),
+            (0.1, 0.0),
+            (0.0, 1.0e6),
+            (1.0e-9, 1.0e6),
+        ] {
+            for _ in 0..4000 {
+                let points: [Point3; 6] = core::array::from_fn(|_| {
+                    Point3::from_array(core::array::from_fn(|_| {
+                        far + below(4) as f64 + jitter * (below(1001) as f64 / 500.0 - 1.0)
+                    }))
+                });
+                let mut facet = || {
+                    let a = below(6);
+                    let b = (a + 1 + below(5)) % 6;
+                    let c = loop {
+                        let c = below(6);
+                        if c != a && c != b {
+                            break c;
+                        }
+                    };
+                    let ids = [a, b, c].map(|i| i as u32);
+                    let points = ids.map(|i| points[i as usize]);
+                    Facet {
+                        ids,
+                        points,
+                        normal: FaceNormal::of(points),
+                    }
+                };
+                let (a, b) = (facet(), facet());
+                let shared = a.ids.iter().filter(|i| b.ids.contains(i)).count();
+                let exact = conflicts(a.ids, a.points, b.ids, b.points);
+                let certain = a.certainly_apart(&b);
+                assert!(!(certain && exact), "{a:?} {b:?}");
+                assert_eq!(a.conflicts(&b), exact, "{a:?} {b:?}");
+                apart[shared] += u32::from(!exact);
+                proven[shared] += u32::from(certain);
+            }
+        }
+        // Most pairs apart are proven so, whatever they share.
+        for shared in 0..3 {
+            assert!(apart[shared] > 100, "{apart:?}");
+            assert!(2 * proven[shared] > apart[shared], "{proven:?} {apart:?}");
+        }
+        assert_eq!((apart[3], proven[3]), (0, 0));
+    }
+
+    /// Coordinates whose differences overflow prove nothing.
+    #[test]
+    fn an_overflow_is_not_a_certificate() {
+        let at = |x: f64| tri([[x, 0., 0.], [x, 1., 0.], [x, 0., 1.]]);
+        let facet = |ids, points| Facet {
+            ids,
+            points,
+            normal: FaceNormal::of(points),
+        };
+        let a = facet([0, 1, 2], at(f64::MAX));
+        let b = facet([3, 4, 5], at(-f64::MAX));
+        assert!(a.normal.is_some() && b.normal.is_some());
+        let up = Vec3::new(1.0, 1.0, 1.0);
+        assert_eq!(
+            reach(up, a.points[0], b.points[0]),
+            (f64::NEG_INFINITY, f64::INFINITY)
+        );
+        assert!(!a.side_by_side(&a.normal.unwrap(), &b, &b.normal.unwrap()));
     }
 
     #[test]
