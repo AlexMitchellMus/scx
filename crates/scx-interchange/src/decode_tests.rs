@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::geometry::bounds_of;
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, TAU};
 
 #[test]
 fn a_spatial_arc_keeps_its_plane_and_chooses_the_side_through_the_middle_point() {
@@ -207,4 +207,32 @@ fn bad_directions_and_too_few_sides_are_refused_not_defaulted() {
         arc_through([0., 0.], [1., 1.], [2., 2.], 8),
         Ok(vec![[0., 0.], [1., 1.], [2., 2.]])
     );
+}
+
+#[test]
+fn turned_samples_stay_within_a_few_ulps_of_the_exact_angle() {
+    // Truth: each sample against fmath::sin_cos at its own exact angle, across starts, spans
+    // and side counts (including far from zero, where the reduction matters most).
+    let mut worst = 0.0f64;
+    for &from in &[0.0, 0.3, -2.0, 1e3, -7.5e4] {
+        for &span in &[TAU, -TAU, 1.0, -0.01, 3.0] {
+            for steps in [2u16, 3, 7, 16, 17, 33, 100, 1000] {
+                let samples: Vec<_> = even_turns(from, span, steps, true).collect();
+                assert_eq!(samples.len(), usize::from(steps) + 1);
+                for (k, (s, c)) in samples.into_iter().enumerate() {
+                    // By angle addition, so a large start is not rounded with its offset.
+                    let (sf, cf) = fmath::sin_cos(from);
+                    let (so, co) = fmath::sin_cos(span * k as f64 / f64::from(steps));
+                    let (es, ec) = (sf * co + cf * so, cf * co - sf * so);
+                    worst = worst.max((s - es).abs().max((c - ec).abs()));
+                }
+            }
+        }
+    }
+    assert!(
+        worst <= 8.0 * f64::EPSILON,
+        "worst {:e} ulps",
+        worst / f64::EPSILON
+    );
+    assert_eq!(even_turns(0.0, TAU, 5, false).count(), 5);
 }

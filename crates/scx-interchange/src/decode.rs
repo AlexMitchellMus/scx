@@ -218,12 +218,8 @@ impl<const N: usize> CurvePlane<N> {
         let steps = (((to - from).abs() / step - 1e-9).ceil() as u16)
             .min(circle_sides)
             .max(2);
-        Ok((0..=steps)
-            .map(|k| {
-                let t = from + (to - from) * f64::from(k) / f64::from(steps);
-                let (sin, cos) = fmath::sin_cos(t);
-                self.point([radius * cos, radius * sin])
-            })
+        Ok(even_turns(from, to - from, steps, true)
+            .map(|(sin, cos)| self.point([radius * cos, radius * sin]))
             .collect())
     }
 
@@ -235,6 +231,43 @@ impl<const N: usize> CurvePlane<N> {
     pub fn circle(&self, radius: f64, sides: u16) -> Result<Vec<[f64; N]>, DecodeRefusal> {
         self.arc(radius, 0.0, TAU, Sense::Forward, sides)
     }
+}
+
+/// Samples between exact reseeds of [`even_turns`].
+const RESEED: u16 = 16;
+
+/// `(sin, cos)` at `from + span k / steps` for `k` in `0..steps` (and `steps` itself when
+/// `closed`). One [`fmath::sin_cos`] gives the step's turn; each later sample is the one
+/// before turned through it, in one fixed order of operations, and every [`RESEED`]th sample
+/// (and the last) is reseeded from [`fmath::sin_cos`] of its offset turning the start's, so
+/// the rounding stays within a few ulps of the exact angle's. Deterministic, at about one
+/// exact evaluation per sixteen samples.
+fn even_turns(from: f64, span: f64, steps: u16, closed: bool) -> impl Iterator<Item = (f64, f64)> {
+    // The start, turned by the exact offset `span k / steps`: no rounding of a large `from`
+    // plus a small offset into one angle.
+    let (sin_f, cos_f) = fmath::sin_cos(from);
+    let exact = move |k: u16| {
+        let (s, c) = fmath::sin_cos(span * f64::from(k) / f64::from(steps));
+        (sin_f * c + cos_f * s, cos_f * c - sin_f * s)
+    };
+    let (sin_d, cos_d) = fmath::sin_cos(span / f64::from(steps));
+    let end = if closed {
+        steps
+    } else {
+        steps.saturating_sub(1)
+    };
+    let mut last = (0.0, 0.0);
+    (0..=end).map(move |k| {
+        last = if k == 0 {
+            (sin_f, cos_f)
+        } else if k % RESEED == 0 || k == end {
+            exact(k)
+        } else {
+            let (s, c) = last;
+            (s * cos_d + c * sin_d, c * cos_d - s * sin_d)
+        };
+        last
+    })
 }
 
 /// Polyline through three points on a circular arc; three points exactly on a line (or two
@@ -420,12 +453,8 @@ pub fn circle_ring(radius: f64, sides: u16) -> Result<Ring, DecodeRefusal> {
     if sides < 3 {
         return Err(DecodeRefusal::TooFewSides);
     }
-    Ok((0..sides)
-        .map(|i| {
-            let t = f64::from(i) / f64::from(sides) * TAU;
-            let (sin, cos) = fmath::sin_cos(t);
-            [radius * cos, radius * sin]
-        })
+    Ok(even_turns(0.0, TAU, sides, false)
+        .map(|(sin, cos)| [radius * cos, radius * sin])
         .collect())
 }
 
