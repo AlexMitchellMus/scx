@@ -9745,3 +9745,56 @@ Same branch. The pin's #23768: a cut it cannot close (#23570) is refused by name
 **Open.** The groove cut stops at the sweep's NURBS, so it does not reach an open loop; no test of this cut reaches `Seeds` or `Loops`.
 
 **Checks (both).** fmt; clippy on the workspace, all targets; nextest on scx-boolean and scx-make (1096 passed); xtask lint; the corpus run above.
+
+## PF656 as built (12-03)
+
+Builder PF656, branch `pf656`. The pin's #24205, `sweep_meeting_turns`: a coil whose neighbouring turns touch or overlap is the union of its turns. Main refused every such coil as `ScrewFault::Coils`.
+
+**Built.** `scx_planar::Stack` cuts the profile against its copies a pitch apart and says which side of each strand a range of copies covers. `scx-make` `screw/meeting.rs` sweeps the strands the neighbours leave exposed, slab by slab over one turn, and caps every half-plane whose two sides differ. No 3D boolean runs, no dependency is added and nothing is Sampled. `ScrewFaces.start` and `.end` are now lists, since an end can have several caps. `ScrewFault::Coils` is left for a law and for a tilted axis. `scx_paths::sweep_helix` gets the same through `screw`.
+
+**Refused, typed** (`ScrewFault::Meeting`): `Touch` (the turns touch along a line or at a point without overlapping, as in the pin), `LastTurn` (a last turn shorter than the resolution), `Hollow` (the turns close over a void) and `Planar` (the arrangement could not be settled). More than 12000 spans is `TooFine`.
+
+**Departures from the pin.**
+- `LastTurn` refuses a narrow band the pin builds. The pin measures the sliver at the section's farthest point, scx at its nearest, so that no edge is shorter than the resolution. The 4 x 2 rectangle on the axis, pitch 1.5, 3 turns and `zone / TAU` of a turn more: the pin builds 31 faces, scx refuses.
+- A last turn whose every point ends within the resolution of a whole one is made whole.
+- Sections with holes build; the pin takes none.
+- A point is on the axis within the resolution's zone.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3, per op; main `19c80c9a9`, branch `d148d4b1a`).
+
+| Built case | Main | Branch | Pin | Branch / pin |
+|---|---|---|---|---|
+| trapezoid thread, pitch 1.6, 8 turns | refused | 997.5M | 9982.2M | 0.100 |
+| 4 x 2 rectangle on the axis, pitch 1.5, 3 turns | refused | 216.5M | 2517.9M | 0.086 |
+| the same, 2.6 turns | refused | 204.2M | 6371.4M | 0.032 |
+| disc of radius 2, pitch 1, 3 turns | refused | 158.6M | 1138.8M | 0.139 |
+| square flank to flank, pitch 1, 3 turns | refused | 173.4M | 10716.6M | 0.016 |
+| turns apart: square, pitch 2, 8 turns | 671.33M | 671.45M (+0.02%) | 7047.7M | 0.095 |
+| turns apart: disc, pitch 6, 3 turns | 57.610M | 57.612M (+0.003%) | 465.6M | 0.124 |
+| turns apart: rectangle on the axis, pitch 8 | 225.59M | 225.62M (+0.01%) | 9827.9M | 0.023 |
+
+| Refused case | Main | Branch | Pin |
+|---|---|---|---|
+| under a law | 4952 | 4948 | 457231 |
+| 5000 meeting turns | 4867 | 4802 | 4608 |
+| discs touching | 4376 | 107433 | 1773752 |
+| diamonds touching at their points | 4868 | 166801 | 1001455 |
+| last turn too short | 5342 | 187895 | builds it |
+| a hollow closed over | 4597 | 13110392 | takes no holes |
+
+The last four are over the guard (no refused case above main by 0.5%). Main refused them by height alone, as it did every case that now builds. Whether turns touch or overlap is what the arrangement decides, and no shorter exact test for all of them was found. `Hollow` costs most because it is read off the finished shell, after every wall is made; the connection of walls and caps could be decided before that.
+
+| Test binary (dev) | Main, all | Branch, all | Tests on both sides, main to branch |
+|---|---|---|---|
+| scx-planar lib | 1.38M | 9.61M (new tests) | 1.3982M to 1.3990M, +0.06% |
+| scx-make lib | 2758.73M | 2758.73M | 2758.88M both |
+| scx-make `screw` | 109.00G | 177.73G (new tests) | 109.002G to 109.003G, +0.001% |
+| scx-paths `helix` | 325.42G | 325.42G | 325.383G to 325.389G, +0.002% |
+
+Difftest corpora (`case-cost.sh`, fillets, booleans and blend_replay, 969 cases each side): 9855.9G both, no case over the threshold.
+
+**Pin tests.** Ported to scx-make `screw`, each to its closed form: the four `issue_22576_*` tests (`meeting_threads_build_their_union`, `meeting_round_wires_build_their_union`, `turns_flank_to_flank_join_and_touching_turns_are_refused`, `every_trimmed_wall_is_listed_under_its_segment`) and the pitch 1.5 case of `a_section_with_an_edge_on_the_axis_builds_its_coil`, 80 pi (`meeting_turns_on_the_axis_build_their_union`). The round wires' tolerances 1e-3 to 1e-6 become scx's one resolution. The 8 unit tests of `overlap.rs` are ported in `stack.rs`. Added: `meeting_hollow_sections_build_their_union`. Changed because the case now builds: `refusals`, `a_section_touching_the_axis_twice_or_inside_a_curve_is_refused` (its pitch 1.5 refusal is gone) and scx-paths `helical_sweeps_are_refused_by_cause` (pitch 3 to 4, a touch).
+
+**Ledger.** 27 rows of `sweep::screw` judged.
+
+**Open.** PF706: the last-turn band above. PF707: coils that close over a hollow, which also ends that refusal's cost.
