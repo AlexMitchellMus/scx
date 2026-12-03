@@ -56,11 +56,12 @@ impl Quadric {
         let mut sum = *self;
         for (value, rhs) in sum.0.iter_mut().zip(other.0) {
             *value += rhs;
-            if !value.is_finite() {
-                return None;
-            }
         }
-        Some(sum)
+        // Every coefficient is read, with no early exit: one branch for the ten.
+        sum.0
+            .iter()
+            .fold(true, |finite, x| finite & x.is_finite())
+            .then_some(sum)
     }
 
     /// The quadric's value at `p`, clamped at zero (rounding can take the expanded
