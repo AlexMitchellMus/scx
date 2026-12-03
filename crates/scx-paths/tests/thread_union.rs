@@ -38,7 +38,7 @@ fn thread(turns: f64) -> (Brep, scx_check::Findings) {
     let z = Vec3::new(0.0, 0.0, 1.0);
     let thread = sweep_helix(&region, &plane, o, z, &h, &doc).unwrap().body;
     let base = Frame::new(Point3::new(0.0, 0.0, -6.0), z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
-    let height = Length::from_mm(6.0f64.mul_add(turns, 12.0));
+    let height = Length::from_mm(6.0 * turns + 12.0);
     let shaft = scx_make::cylinder(&base, Length::from_mm(47.5), height, &doc)
         .unwrap()
         .body;

@@ -323,18 +323,16 @@ impl Draft {
         for (lp, uses) in loops.iter().enumerate() {
             let mut items = Vec::with_capacity(uses.len());
             for &(edge, sense) in uses {
-                let item = match kept.items.get(&(edge, sense == Sense::Forward)) {
-                    Some(i) => i.clone(),
-                    None => {
-                        let i = self.item(surface, edge, sense, res, &mut Mode::Exact(&[]))?;
-                        kept.items
-                            .insert((edge, sense == Sense::Forward), i.clone());
-                        i
-                    }
-                };
-                items.push(item);
+                let key = (edge, sense == Sense::Forward);
+                if let Some(i) = kept.items.get(&key) {
+                    items.push(i.clone());
+                } else {
+                    let i = self.item(surface, edge, sense, res, &mut Mode::Exact(&[]))?;
+                    kept.items.insert(key, i.clone());
+                    items.push(i);
+                }
             }
-            out.push(place_items(surface, lp, items, res)?);
+            out.push(place_items(surface, lp, &items, res)?);
         }
         placed(surface, out)
     }
@@ -604,7 +602,7 @@ impl Draft {
         for &(edge, sense) in uses {
             items.push(self.item(surface, edge, sense, res, mode)?);
         }
-        place_items(surface, lp, items, res)
+        place_items(surface, lp, &items, res)
     }
 
     /// One use's edge, resolved: its raw pcurve or its pole, and its ends' budgets.
@@ -748,7 +746,7 @@ impl Draft {
 fn place_items(
     surface: &Surface,
     lp: usize,
-    items: Vec<Item>,
+    items: &[Item],
     res: Resolution,
 ) -> Result<ExactLoop, PcurveWriteError> {
     let zone = res.zone().mm();
@@ -846,7 +844,7 @@ fn place_items(
     if let (Some((mut end, budget)), Some(start)) = (at, first_start) {
         let w = whole(end - start, periods);
         if w != [0.0, 0.0] {
-            end = unturned(&items, &mut placed, first, w, periods)
+            end = unturned(items, &mut placed, first, w, periods)
                 .ok_or(PcurveWriteError::Winds { lp })??;
         }
         let b = items.get(first).map_or(zone, |i| i.start_budget);
