@@ -45,7 +45,8 @@ pub fn boxes_overlap(a: &Extent3d, b: &Extent3d, tolerance: f64) -> bool {
 /// Unit direction of a planar heading in radians, measured from positive X.
 #[must_use]
 pub fn heading_direction(radians: f64) -> [f64; 2] {
-    [fmath::cos(radians), fmath::sin(radians)]
+    let (sin, cos) = fmath::sin_cos(radians);
+    [cos, sin]
 }
 
 /// Origin and reference axes of an interchange placement, as the file gives them (not made

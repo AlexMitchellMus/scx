@@ -221,7 +221,7 @@ impl<const N: usize> CurvePlane<N> {
         Ok((0..=steps)
             .map(|k| {
                 let t = from + (to - from) * f64::from(k) / f64::from(steps);
-                let (sin, cos) = (fmath::sin(t), fmath::cos(t));
+                let (sin, cos) = fmath::sin_cos(t);
                 self.point([radius * cos, radius * sin])
             })
             .collect())
@@ -423,7 +423,8 @@ pub fn circle_ring(radius: f64, sides: u16) -> Result<Ring, DecodeRefusal> {
     Ok((0..sides)
         .map(|i| {
             let t = f64::from(i) / f64::from(sides) * TAU;
-            [radius * fmath::cos(t), radius * fmath::sin(t)]
+            let (sin, cos) = fmath::sin_cos(t);
+            [radius * cos, radius * sin]
         })
         .collect())
 }
