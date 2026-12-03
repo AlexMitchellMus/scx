@@ -11757,6 +11757,14 @@ Every ledger row noted "new at pin" was read in the pin and looked for in scx, f
 
 **What is missing, by size.** The loft with placed connectors, runs, open sections and end handles (PF123) is the largest, then Forms (PF858), the corner where two weld beads meet (PF530) and walls that pass through each other (PT500). The helper functions of SolidCraft's tools in `solidcore-ops` are many and small.
 
+## PF854 as built (12-03)
+
+**What was wrong.** `lying` in `scx-boolean` took two cuts on an edge for one, and a cut past a span's end for that end, when seven points between them stayed within reach. An edge that leaves and comes back between the points lost the loop.
+
+**What it does now.** `Curve::stays_within` proves the whole piece within reach on the hull of its control points, as the pin's `speck_on_vertex` does. It halves a piece whose hull is past reach, so a conic is decided too, where the pin has no hull and keeps the definition. A piece not proved keeps both cuts.
+
+**Tests.** The pin's two (a curve that leaves between samples; a speck proved), a circle against its own distance rather than its hull's, a line, a single parameter and a NaN, in `scx-curve/tests/stays_within.rs`. No body with such a loop was built: no Boolean corpus case has one that is known.
+
 ## PF856 as built: the kernel functions new since the pin moved
 
 The 1,382 `unmapped` rows of the crates `solidcore-kernel` and `solidcore` are decided; none is left unmapped. Only these rows changed, each with rule `PF856`. Before, every area below was all unmapped.
