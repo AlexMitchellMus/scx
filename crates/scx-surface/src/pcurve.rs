@@ -718,7 +718,7 @@ fn nurbs_iso(
 /// The arc's parameter is not affine in the angle: with `psi` the angle from its middle,
 /// `tan(psi / 2) = (2 u - 1) tan(E / 4)` at `u = (s - s0) / (s1 - s0)`, so
 /// `s = centre + scale tan(psi / 2)` with `centre = (s0 + s1) / 2` and `scale = (s1 - s0) /
-/// (2 tan(E / 4))`. That is the line's map, and the other coordinate is the iso's fixed
+/// (2 tan(E / 4))` (held as [`Arcs::mobius`]'s `span`). That is the line's map, and the other coordinate is the iso's fixed
 /// parameter.
 ///
 /// The certificate is by construction and checked: the form is the standard-form arc of
@@ -836,8 +836,9 @@ fn arc_pcurve(
     if (over.min() - mid).abs() > half_extent || (over.max() - mid).abs() > half_extent {
         return None;
     }
-    let scale = (s1 - s0) / (2.0 * fmath::tan(0.25 * extent));
-    let arcs = Arcs::mobius(0.5 * (s0 + s1), scale).ok()?;
+    // The quarter arc's span the same rate would give ([`Arcs::mobius`]).
+    let span = (s1 - s0) * fmath::tan(0.125 * PI) / fmath::tan(0.25 * extent);
+    let arcs = Arcs::mobius(0.5 * (s0 + s1), span).ok()?;
     // `psi = t - mid` running along the iso, or `mid - t` against it.
     let (start, sense) = if sweep > 0.0 {
         (-mid, Sense::Forward)
