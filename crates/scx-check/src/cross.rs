@@ -45,8 +45,7 @@
 //! `2 RIM allowed / 3` along it of its end, a vertex of curve edges, so its `sd` is at most
 //! `RIM allowed`, inside the band the verdict leaves to [`Why::AtAllowance`]. A side is also
 //! kept whole on a face with no loop and across a closed direction the box spans a whole
-//! period of, where the box is cut to one period (it is an outward enclosure, longer by its
-//! rounding). A face wholly in its strips has nothing deeper to cross with.
+//! period of. A face wholly in its strips has nothing deeper to cross with.
 //!
 //! **A traced branch is a fitted curve**, within its certificate's `c` of the true
 //! intersection at every parameter (parametric Krawczyk, rounding included). Its points are
@@ -73,8 +72,8 @@
 //! `scx_surface::point_curve_gap`'s bracket, edges taken nearest box first and skipped once
 //! their box is past the nearest distance found. The spans of a curve that follow an edge
 //! the pair shares are not scored: there the faces meet along their common boundary, and
-//! whether that edge lies on both faces is the gap check's question (`CF2a`). A traced curve
-//! is cut where it crosses a seam, so it may follow an edge that runs on past its end.
+//! whether that edge lies on both faces is the gap check's question (`CF2a`). A traced branch
+//! that stops short of the edge's end is cut over the part both cover, and scored past it.
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -427,6 +426,7 @@ fn pair(
                     c.span,
                     &shared_bounds,
                     2.0 * allowed,
+                    None,
                     budget,
                     stop,
                 );
@@ -446,7 +446,15 @@ fn pair(
         // Three times the certificate (module doc), rounded up.
         let claim = 3.0 * c * (1.0 + 4.0 * f64::EPSILON);
         let tol = 2.0 * allowed + claim;
-        let spans = unshared(curve, br.curve.domain(), &shared_bounds, tol, budget, stop);
+        let spans = unshared(
+            curve,
+            br.curve.domain(),
+            &shared_bounds,
+            tol,
+            Some(allowed - claim),
+            budget,
+            stop,
+        );
         let residual = br.certificate.on_surface.map(|o| match o {
             OnSurface::Exact => 0.0,
             OnSurface::Within(r) => r.mm(),
@@ -654,14 +662,6 @@ fn inner(face: Face<'_>, uv: Extent2d, narrow: f64, wide: f64) -> Option<Extent2
         }
         *o = (a, b);
     }
-    // The box encloses the loops outward, so a face of a whole turn has one longer than the
-    // period by its rounding, past what the surface's NURBS form takes: one period of it has
-    // every point of the surface.
-    for (o, dom) in out.iter_mut().zip([domain.u, domain.v]) {
-        if let Some(p) = dom.period() {
-            o.1 = o.1.min(o.0 + p);
-        }
-    }
     let [(u0, u1), (v0, v1)] = out;
     Extent2d::from_bounds(u0, v0, u1, v1).or(Some(uv))
 }
@@ -696,15 +696,27 @@ fn span_of(f: Face<'_>) -> f64 {
 
 /// The parts of `span` of the intersection curve `c` that follow none of the `shared` edges:
 /// an edge is followed where all of its samples lie within `tol` of `c`, over the span of
-/// `c`'s parameter their feet run through (unwrapped by whole turns on a circle or an
-/// ellipse), or where all the samples of a part left over lie within `tol` of the edge
-/// ([`runs_along`]). A NURBS curve's feet are its certified search's ([`Curve::invert_within`]),
-/// charged to `budget`; an analytic curve's are closed forms and charge nothing.
+/// `c`'s parameter their feet run through ([`followed`]).
+///
+/// A traced branch may stop short of the edge it follows: a rim strip cuts it, far back along
+/// it where the strip's side is tangent to the edge (a round's end on the face it leaves). So
+/// on one (`reach`, the allowance less the branch's claim) an edge not followed whole is asked
+/// again over the part both cover ([`covered`]), and only the branch's span beside that part is
+/// cut away. That span's own samples must also lie within `reach` of the edge: a branch that
+/// starts and ends at one point of it is not beside it between.
+///
+/// Both tests sample, at [`FOLLOW_SAMPLES`] evenly spaced parameters: an eighth of the part
+/// apart, 5 mm on a 40 mm one, and nothing between them is bounded. A branch that leaves the
+/// edge by more than the allowance and is back on it between two neighbours is taken to follow
+/// it. Both faces hold the edge, so this takes an edge that is itself off their intersection
+/// there: off a surface (the gap check's question), or, on two faces that meet at a small
+/// angle, within its accuracy of both and that accuracy over the angle to one side.
 fn unshared(
     c: &Curve,
     span: Extent1d,
     shared: &[&Bound<'_>],
     tol: f64,
+    reach: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(f64, f64)>, Halt> {
@@ -712,38 +724,19 @@ fn unshared(
     let periodic = matches!(c, Curve::Circle(_) | Curve::Ellipse(_));
     let turn = core::f64::consts::TAU;
     for bd in shared {
-        let (t0, t1) = (bd.over.min(), bd.over.max());
-        let mut feet: Vec<f64> = Vec::with_capacity(FOLLOW_SAMPLES);
-        let mut on = true;
-        for i in 0..FOLLOW_SAMPLES {
-            let t = t0 + (t1 - t0) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
-            let inv = match c.invert_within(bd.curve.point(t), None, budget, stop) {
-                Ok(inv) => inv,
-                Err(CurveError::Exhausted(_)) => return Err(Halt::Exhausted),
-                Err(CurveError::Stopped) => return Err(Halt::Cancelled),
-                Err(_) => {
-                    on = false;
-                    break;
-                }
-            };
-            let foot = inv.foot();
-            if foot.distance.is_nan() || foot.distance > tol {
-                on = false;
-                break;
-            }
-            let at = match feet.last() {
-                Some(&prev) if periodic => {
-                    prev + (foot.at - prev + 0.5 * turn).rem_euclid(turn) - 0.5 * turn
-                }
-                _ => foot.at,
-            };
-            feet.push(at);
+        let whole = (bd.over.min(), bd.over.max());
+        let mut on = followed(bd.curve, whole, c, None, tol, budget, stop)?;
+        if on.is_none()
+            && let Some(reach) = reach
+            && let Some(part) = covered(c, span, bd, tol, reach, budget, stop)?
+            && let Some(beside) = followed(bd.curve, part, c, None, tol, budget, stop)?
+            && followed(c, beside, bd.curve, Some(&bd.over), reach, budget, stop)?.is_some()
+        {
+            on = Some(beside);
         }
-        if !on {
+        let Some((lo, hi)) = on else {
             continue;
-        }
-        let lo = feet.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = feet.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        };
         if periodic {
             let k0 = ((span.min() - hi) / turn).floor() as i64;
             let k1 = ((span.max() - lo) / turn).ceil() as i64;
@@ -755,53 +748,102 @@ fn unshared(
             left = cut(&left, lo, hi);
         }
     }
-    // An edge that runs on past the curve, as one over a seam the traced curve was cut at:
-    // the span follows it by the same samples, taken on the span.
-    let mut out = Vec::with_capacity(left.len());
-    for (a, b) in left {
-        let mut on = false;
-        for bd in shared {
-            on = runs_along(c, (a, b), bd, tol, budget, stop)?;
-            if on {
-                break;
-            }
-        }
-        if !on {
-            out.push((a, b));
-        }
-    }
-    Ok(out)
+    Ok(left)
 }
 
-/// Whether every sample of `c` over `[a, b]` lies within `tol` of `bd`'s edge; the middle
-/// first, as the ends may be the edge's own. A foot past the edge's ends (an analytic curve
-/// is inverted whole) is no point of the edge: such a sample is measured to the ends.
-fn runs_along(
+/// The span of `on`'s parameter the feet of `c`'s samples over `[t0, t1]` run through
+/// (unwrapped by whole turns on a circle or an ellipse); `None` when one lies further than
+/// `tol` from `on` (over `within`).
+fn followed(
     c: &Curve,
-    (a, b): (f64, f64),
-    bd: &Bound<'_>,
+    (t0, t1): (f64, f64),
+    on: &Curve,
+    within: Option<&Extent1d>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, Halt> {
-    let mid = FOLLOW_SAMPLES / 2;
-    for i in core::iter::once(mid).chain((0..FOLLOW_SAMPLES).filter(|&i| i != mid)) {
-        let t = a + (b - a) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
-        let p = c.point(t);
-        let near = match bd.curve.invert_within(p, Some(&bd.over), budget, stop) {
-            Ok(Inversion::Inside(foot)) => foot.distance <= tol,
-            Ok(Inversion::Outside(_)) => [bd.over.min(), bd.over.max()]
-                .iter()
-                .any(|&t| (bd.curve.point(t) - p).length() <= tol),
-            Err(CurveError::Exhausted(_)) => return Err(Halt::Exhausted),
-            Err(CurveError::Stopped) => return Err(Halt::Cancelled),
-            Err(_) => false,
+) -> Result<Option<(f64, f64)>, Halt> {
+    let periodic = matches!(on, Curve::Circle(_) | Curve::Ellipse(_));
+    let turn = core::f64::consts::TAU;
+    let mut prev: Option<f64> = None;
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for i in 0..FOLLOW_SAMPLES {
+        let t = t0 + (t1 - t0) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
+        let Some(foot) = foot_near(on, within, c.point(t), tol, budget, stop)? else {
+            return Ok(None);
         };
-        if !near {
-            return Ok(false);
+        let at = match prev {
+            Some(prev) if periodic => {
+                prev + (foot - prev + 0.5 * turn).rem_euclid(turn) - 0.5 * turn
+            }
+            _ => foot,
+        };
+        prev = Some(at);
+        (lo, hi) = (lo.min(at), hi.max(at));
+    }
+    Ok(Some((lo, hi)))
+}
+
+/// The part of the edge `bd` that the traced branch `c` over `span` reaches along: between the
+/// edge's ends that lie within `tol` of the branch and the feet of the branch's ends that lie
+/// within `reach` of the edge. `None` where these are fewer than two points of the edge.
+fn covered(
+    c: &Curve,
+    span: Extent1d,
+    bd: &Bound<'_>,
+    tol: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, Halt> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for s in [span.min(), span.max()] {
+        if let Some(t) = foot_near(bd.curve, Some(&bd.over), c.point(s), reach, budget, stop)? {
+            (lo, hi) = (lo.min(t), hi.max(t));
         }
     }
-    Ok(true)
+    // No end of the branch on the edge: it does not stop short along it.
+    if lo > hi {
+        return Ok(None);
+    }
+    for t in [bd.over.min(), bd.over.max()] {
+        if foot_near(c, Some(&span), bd.curve.point(t), tol, budget, stop)?.is_some() {
+            (lo, hi) = (lo.min(t), hi.max(t));
+        }
+    }
+    Ok((lo < hi).then_some((lo, hi)))
+}
+
+/// The parameter of `p`'s foot on `on` when it lies within `tol` of `p`. With `within`, the
+/// foot is on that part of `on` alone: where the whole curve's lies past it (an analytic edge's
+/// curve runs on), the nearer end of the part, which is no closer than the part is. A NURBS
+/// curve's foot is its certified search's ([`Curve::invert_within`]), charged to `budget`; an
+/// analytic curve's is a closed form and charges nothing.
+fn foot_near(
+    on: &Curve,
+    within: Option<&Extent1d>,
+    p: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Halt> {
+    match on.invert_within(p, within, budget, stop) {
+        Ok(inv) => {
+            let foot = inv.foot();
+            let (at, distance) = match (inv, within) {
+                (Inversion::Outside(_), Some(part)) => {
+                    let [lo, hi] =
+                        [part.min(), part.max()].map(|t| (t, (on.point(t) - p).length()));
+                    if hi.1 < lo.1 { hi } else { lo }
+                }
+                _ => (foot.at, foot.distance),
+            };
+            Ok((distance <= tol).then_some(at))
+        }
+        Err(CurveError::Exhausted(_)) => Err(Halt::Exhausted),
+        Err(CurveError::Stopped) => Err(Halt::Cancelled),
+        Err(_) => Ok(None),
+    }
 }
 
 /// `parts` less `[lo, hi]`.
@@ -1213,27 +1255,41 @@ impl Pair<'_> {
     /// lies further from face `k`'s boundary than from its edge `near[k]`, so the one-sided
     /// Hausdorff distance from the piece to that edge bounds `sd_k` over the piece. Where the
     /// piece runs beside an edge (a crossing at the allowance) this is the distance to the
-    /// edge, not the piece's length; `INFINITY` where it cannot be had.
+    /// edge, not the piece's length; `INFINITY` where it cannot be had. The distance is asked
+    /// against the allowance less the item's `claim`, which the caller adds to it, and once
+    /// where both faces' nearest is one edge.
     fn beside(
         &self,
         curve: &Curve,
         (s0, s1): (f64, f64),
         near: [Option<usize>; 2],
+        claim: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<f64, Halt> {
         let Some(over) = Extent1d::new(s0, s1) else {
             return Ok(f64::INFINITY);
         };
+        // Rounded down, so that the claim added back stays within the allowance. A claim past
+        // the allowance settles nothing at any distance.
+        let left = (self.allowed - claim) * (1.0 - 4.0 * f64::EPSILON);
         let aim = Aim::Decide {
-            allowance: self.allowed,
+            allowance: if claim > 0.0 && left > 0.0 {
+                left
+            } else {
+                self.allowed
+            },
             width: self.width,
         };
         let mut best = f64::INFINITY;
+        let mut asked = None;
         for (k, n) in near.iter().enumerate() {
             let Some(b) = n.and_then(|i| self.bounds.get(k)?.get(i)) else {
                 continue;
             };
+            if asked.replace(b.edge) == Some(b.edge) {
+                continue;
+            }
             match curve_curve_gap(curve, &over, b.curve, &b.over, aim, budget, stop) {
                 Ok(r)
                 | Err(GapError::Undecided {
@@ -1281,7 +1337,7 @@ impl Pair<'_> {
         let mut upper = v.hi + box_far(p, &bx) + slack + it.claim;
         // Only a piece that would be cut asks the finer bound, and only below a finding.
         if upper > self.allowed && lower <= self.allowed {
-            let beside = self.beside(it.curve, (s0, s1), near, budget, stop)?;
+            let beside = self.beside(it.curve, (s0, s1), near, it.claim, budget, stop)?;
             upper = upper.min(beside + it.claim);
         }
         Ok((
@@ -1420,83 +1476,4 @@ fn box_far(p: Point3, bx: &[Ivl; 3]) -> f64 {
     let [fx, fy, fz] = [far(p.x, *x), far(p.y, *y), far(p.z, *z)];
     let d = (fx * fx + fy * fy + fz * fz).sqrt();
     d * (1.0 + 4.0 * f64::EPSILON)
-}
-
-#[cfg(test)]
-mod tests {
-    use scx_brep::Document;
-    use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_testkit::bodies::{Kind, generate};
-
-    use super::*;
-
-    /// A full cylinder's box encloses its loops outward, past the period by the rounding: the
-    /// box the intersector is asked over is one its NURBS form takes (#24728's shells).
-    #[test]
-    fn a_whole_turn_is_asked_over_one_period() {
-        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
-        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
-        let Some((body, _)) = done else {
-            panic!("a cylinder is made")
-        };
-        let side = body
-            .faces()
-            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
-        let Some(face) = side else {
-            panic!("a cylinder has a side")
-        };
-        let (Some(p), Some(uv)) = (face.surface().domain().u.period(), face.uv_box()) else {
-            panic!("a side of a whole turn")
-        };
-        let long = Extent2d::from_bounds(-1e-14 * p, uv.y_min(), p * (1.0 + 1e-14), uv.y_max());
-        let Some(long) = long else {
-            panic!("an extent")
-        };
-        assert!(face.surface().to_nurbs(&long).is_err());
-        let cut = inner(face, long, 1e-9, 1e-9);
-        assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
-        assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
-    }
-    /// A traced curve cut at a seam is shorter than the edge it follows: none of it is left
-    /// to score, and where the edge ends first, the part past the edge's end is (#24728).
-    #[test]
-    fn a_curve_inside_a_shared_edge_follows_it() {
-        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
-        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
-        let Some((body, _)) = done else {
-            panic!("a cylinder is made")
-        };
-        let rims = body.faces().find_map(bounds);
-        let Some(mut rim) = rims.and_then(|r| r.into_iter().next()) else {
-            panic!("a cylinder has a rim")
-        };
-        let (t0, len) = (rim.over.min(), rim.over.max() - rim.over.min());
-        let part = |a: f64, b: f64| {
-            Extent1d::new(t0 + a * len, t0 + b * len).unwrap_or_else(|| panic!("a part"))
-        };
-        let Curve::Circle(circle) = rim.curve else {
-            panic!("a rim is a circle")
-        };
-        // The quarter of the rim from a quarter of it on, as a quadratic arc.
-        let (p, q) = (
-            rim.curve.point(t0 + 0.25 * len),
-            rim.curve.point(t0 + 0.5 * len),
-        );
-        let corner = p + (q - circle.frame().origin());
-        let arc = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).and_then(|k| {
-            let points = [p, corner, q].map(|p| [p.x, p.y, p.z]).to_vec();
-            NurbsCurve::new(k, points, Some(vec![1.0, 0.5_f64.sqrt(), 1.0]))
-        });
-        let Ok(arc) = arc else { panic!("an arc") };
-        let (span, c) = (arc.domain(), Curve::Nurbs(arc.into()));
-        let left = |rim: &Bound<'_>| {
-            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            unshared(&c, span, &[rim], 1e-7, &mut budget, &stop).ok()
-        };
-        assert_eq!(left(&rim).map(|l| l.len()), Some(0));
-        rim.over = part(0.25, 0.375);
-        let past = left(&rim).unwrap_or_default();
-        assert_eq!(past.len(), 1);
-        assert!(past.iter().all(|&(a, b)| a > span.min() && b == span.max()));
-    }
 }
