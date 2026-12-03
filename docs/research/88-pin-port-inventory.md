@@ -7355,3 +7355,33 @@ The pin builds every case here. The concave-arc refusals cost less than the pin'
 
 **Open.** (1) Concave-arc r5, r7, solver (PF22-c): the second pass on a traced end arc (rail `NoBox` r5, `End(RunsOut)` r7 and solver); they refuse after both passes, below the pin's build cost. (2) The trace on a procedural support for `22151` r2 and drafted peg r2 (research 75 §13.27, PF22-d). (3) The pin's cover test #23441 is not ported. (4) The built cases' op cost, 2.7x to 3.1x the pin's (PF22-e).
 
+## PF22-e as built (12-03)
+
+Builder PF22-e, branch `pf22e`. The cusp cases' op cost, from 2.7x to 3.1x the pin's down to within 1.5x, with no tolerance raised and every outcome unchanged. Pin re-measured at `5ef0aba802`.
+
+**Where the extra went.** Two causes, each about half.
+- *The plan across seams traced every chain twice.* `blend_once` plans the kept edges, and where an overflow is `Unsettled` it plans again across seams with neighbours on. A chain's trace with neighbours differs from the plain one only where a run's start is refused (`StartsOutside`, `Station`); the only plain trace that is whole and yet met such a refusal is the PT15e start search. Now `Trace` records whether a link used that search (`restarted`), and `plan_across_seams_after` takes the plan before: a chain at the same index with the same edges, traced whole without the search, is taken as it was traced (`Trace::across_seams`), with its own off-face record (`Trace::off`). Any other chain is traced again as before.
+- *The march crept toward a vanishing end.* Toward a tangent end the station system turns singular and the certified steps shrink with the distance left. Peg r2's second-pass edge (cylinder and cylinder) took 1234 spans and tried the closing piece (BL52d) only when a span passed the tolerance. Now the march also tries it each time the distance to the end halves (`Tracer::vanishes`). The piece is the same one, certified to the same tolerance. Because a closing piece skips the exit tests over what it covers, an early one, once certified, is kept only where each open rail's straight run in its face's parameters is proved on the face up to the end's tolerance ball (`Tracer::closing_on_faces`: halved while a piece reads near the boundary, at most 24 cuts at the end and `CELL_DEPTH` off it). Once a rail is not proved on its face, the leg tries no more early pieces (`Closing::OffFace`), and its exit tests decide the rest as before. Without that guard `cov-junction-y-junction-120-round` built a body that breaks the forward contract (the pin refuses it). Without the stop, `cov-junction-tee-equal-round` paid for every halving's try (+4.3%); with it, +0.8%. Proving the faces before certifying was tried and dropped: a far piece's straight run leaves the face where the certified near one does not, so the stop then came too early and peg r2 rose to 1.81x.
+
+**Moved.** No outcome moved: `fillets_count.txt` and the blend-replay records are unchanged, and `case-cost.sh` shows no status change on any corpus.
+
+**Cost** (`instructions:u`, release, one pinned core; pin op and scx op by `pin-cost.sh`, the scx op an upper bound that includes the contract check and volume; main by `case-cost.sh` at `09ba07a0`):
+
+| Case | Main | Pin op (`5ef0aba802`) | Branch | |
+|---|---|---|---|---|
+| peg r2 | 37.889G built | 12.572G | 17.126G built | 1.36x pin (was 3.01x) |
+| peg r5 | 39.522G built | 14.996G | 18.755G built | 1.25x pin (was 2.64x) |
+| peg-step r2 | 37.790G built | 12.715G | 17.125G built | 1.35x pin (was 2.97x) |
+| `22151` r2 | 117.609G refused | 10.106G | 58.851G refused | half main's (PF22-d) |
+| drafted peg r2 | 24.771G refused | 5.680G | 12.398G refused | half main's (PF22-d) |
+| y-junction 120 | 218.416G setback | refused | 109.382G setback | half main's |
+| tee equal round | 17.381G built | 1.479G | 17.513G built | +0.8% on main's 11.8x (the guard's tries) |
+
+Corpora (`case-cost.sh`, fillets, blend replay and booleans): 9980.2G to 9623.4G (0.964), no status change, no refused case dearer than main, no case over 1.2x; only the tee case rose by more than 0.5%. `scx-blend` tests (release, one thread): 4108.6G to 4061.0G, 385 passed on both. The fillets and blend-replay difftest groups pass at the tip.
+
+**PF22-d shares the first cause.** The refusals of `22151` r2 and drafted peg r2 ran the doubled trace too. They still refuse at the cone gate's place, at half main's cost, still above the pin's build (10.1G and 5.7G). What is left there is PF22-d's own (the trace on a procedural support).
+
+**Tests.** No test added or removed. The y-junction and tee cases in the fillets difftest group cover the guard and the stop.
+
+**Open.** (1) The scx op is still 1.2x to 1.4x the pin's: the second pass's march. (2) PF22-d (above).
+
