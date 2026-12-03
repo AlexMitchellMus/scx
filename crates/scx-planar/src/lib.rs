@@ -72,6 +72,7 @@ mod region;
 mod segment;
 mod sketch_projection;
 pub mod spline;
+mod stack;
 mod transform;
 mod winding;
 pub mod wire3d;
@@ -122,6 +123,7 @@ pub use sketch_projection::{
     project_beziers, project_control, project_ellipse, project_fit, project_points,
     projection_scale,
 };
+pub use stack::{Directed, Stack, StackCorner, StackSource};
 pub use transform::{
     chord_coordinates, scale_point, scale_value, scaled_axis, scaled_positive, transform_anchor,
     transformed_point,

@@ -205,8 +205,8 @@ fn helical_sweeps_are_refused_by_cause() {
     )
     .unwrap_err();
     assert_eq!(fault(&e), "around", "{e:?}");
-    // Coils that would meet: the section is 4 mm tall along the axis, the pitch 3.
-    let e = go(z(), helix(3.0, 3.0, &[])).unwrap_err();
+    // Coils that touch along a line: the section is 4 mm tall along the axis, as the pitch.
+    let e = go(z(), helix(4.0, 3.0, &[])).unwrap_err();
     assert!(matches!(e, HelixCause::Make(_)), "{e:?}");
     assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
 }

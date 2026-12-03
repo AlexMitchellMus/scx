@@ -135,7 +135,7 @@ impl From<MakeError> for HelixCause {
 /// range; a law out of order; a profile with no area; the constructor's own refusals (a
 /// segment other than a line, an arc or a circle; a profile on both sides of the axis, or
 /// touching it other than at one stretch of line ends and lines on it with no law moving it;
-/// coils that would meet, a pitch of zero without offset; across the helix, a motion running
+/// coils that would meet under a law or only touch, a pitch of zero without offset; across the helix, a motion running
 /// along the plane or a profile reaching half a turn round the axis).
 pub fn sweep_helix(
     profile: &Region,
