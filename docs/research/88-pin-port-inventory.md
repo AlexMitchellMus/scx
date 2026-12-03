@@ -7220,3 +7220,27 @@ Tests (`crates/scx-offset/tests/thicken_past_bend.rs`): the three bench cups hel
 - `thicken/angle-bracket-rounded`, `open-box-outward-rounded`: `Join::Round` thicken is refused at entry (`JoinWhy::Round`). The pin is wrong on the first (dV 1.0e-2) and refuses the second, so both are beyond the pin.
 
 **Ledger.** `p2::collapsed_face_radius` and both `edgeuse_across_collapsed_face` rows move from `replaced` to `partial`, target `scx_offset::thick_section::revolved`.
+
+## PF99 as built (12-02)
+
+**The case.** A cone frustum (r 10 to 4, h 10) minus a round tool (r 2, h 2, at z 8) whose side overlaps the cone's seam line by 1e-4, ten times the zone. The cut builds valid, but its volume at `RelAccuracy` 1e-11 gave up with `Defect(StepControl)` on the tool-side face of the notch. At 1e-5 overlap (inside the zone) all three operations are exact.
+
+**Body or integrator.** The body is right. The cut is valid, its faces point out, and the notch's two faces (a sliver of the tool's side 1.7e-4 tall over 0.034 of arc, and the plane piece at z 8) have the closed-form area of the notch (mpmath, 40 digits). The fault is the integrator's. The tool-side face's trim is its recorded pcurve, and the strip that closes the pcurve's image onto the 3-D edge (`closure.rs`) integrated a ruled flux whose rulings are a few coordinate roundings long. Its samples there are noise at the coordinates' size, so the K15 rule along the edge cannot converge by halving and gives up. The strip ran with `within_rounding: false` and reported no rounding.
+
+**Fix 1: the strip states its rounding.** The edge curve's point is summed from terms of a known size (`EdgeTerms`: a NURBS curve's control points with its de Boor roundings, a conic's centre plus semi-axis, or the point itself). `ruled_rounding` carries both rails' rounding through the ruled patch's area vector into each component's value, and the surface's point rounding comes from the face's `Terms`. The strip's `Tol` now passes within that rounding (`within_rounding: true`). The integration rule is unchanged. A strip whose samples are not noise converges as before.
+
+**Fix 2: a stuck net face's last attempt reads the polygon's rounding per u span (the SD1b case).** SD1b's coarser blend net (fillets difftest case 1, `every-block-cylinder-crease-top-edge-after-arc-round-r1`) made blend face 9 give up (`StepControl`) at 1e-9, though it integrated at 1e-8. The harness then fell back to the 1e-3 enclosure, 4.2e-4 off the pin. The blend is evaluated in place from its net: degree 3 by 2, rational, 7445 u knots. Its last u span is 1.55e-7 wide (3.3319636613982127 to 3.3319638164638268). There the partials round at the control polygon's size over the gap, a bound of 1.35e-5 against 1.9e-9 on the other spans, so the inner K15 integrand along v is noise near 1e-7. The inner rule split to depth 48 and gave up in every attempt, `InnerError::Noise` included. Now, in a face's last attempt (`InnerError::Noise`), and only for a net in place (`Surface::Nurbs`, or a blend through `net_of`), the inner integrals are counted. Their terms are the net's hull (`Terms::hull`) with the polygon's rounding over the face's ranges, and each inner integral's du is `Polygon::along` the net over its own u (the least gap of the spans that u meets). A face that converges in an earlier attempt runs the same code as before, with the same bits.
+
+**Against the pin.** The pin passes such pieces by holding each to the whole face's scale (88 PF38). scx keeps each piece's own share of the accuracy and states the noise as rounding instead, so every answer still carries an error that bounds its miss. No tolerance moved.
+
+**Tests and truths.**
+- `scx-offset` `ec1_probe::cone_seam_notched_by_a_round_tool_past_the_zone`: the cut's volume at 1e-11 against `1560 pi / 3 - 1.510814981749e-10` (the notch by mpmath quadrature). It now gives 1633.6281798665414 with a stated error of 6.68e-10, and the miss is within that error.
+- `scx-mass` `knot_spans::a_net_ending_in_a_short_span_holds_its_accuracy`: a rational degree 3 by 2 net whose last u span is 1e-9 wide. At 1e-9 to 1e-12, the miss against its closed form is within the stated error, and the error is within the accuracy. On main it gives up (`StepControl`) at 1e-9.
+- SD1b case 1 on sd1b's tree with this fix: scx 13992.239484 against the pin's 13992.239485, held at 1e-9 (it was 4.2e-4 off through the enclosure fallback).
+
+**Cost.** `instructions:u`, release difftest binary, one pinned core, main `c92ecba8` against the branch:
+- `t_mass::mass_against_pin_and_truth`: 2,029,434,786 to 2,052,885,321 (+1.2%). Its output is unchanged.
+- Fillets case 1 on main's tree: 373,364,875,668 to 373,506,554,693 (+0.04%).
+- Fillets case 1 on sd1b's tree: 629G (sd1b alone) to 165,762,596,916 (sd1b with this fix), against 374G on main. The stuck face no longer runs its attempts out, and the enclosure fallback is not needed.
+
+**Open.** `t_fillets`'s KNOWN list (MR2a/MR1t "OnChart trim … mass StepControl", a slow ignored tier) was not rerun here. Some of its entries may now integrate.

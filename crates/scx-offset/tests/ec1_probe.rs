@@ -198,6 +198,39 @@ fn cone_seam_touched_by_a_round_tool_within_the_zone() {
     assert!(is_empty(&common), "common part: {}", verdict(&common));
 }
 
+/// The same tool overlapping the seam line by 1e-4, ten times the zone: the cut takes a
+/// notch from the cone's wall at the tool's foot, a sliver of the tool's side 1.7e-4 tall
+/// over 0.034 of arc. Its volume, at 1e-11, once gave up (`StepControl`) on that side: the
+/// strip closing its recorded pcurve onto the edge is noise at the coordinates' size there,
+/// which halving cannot resolve (88 `PF99`). Truth: the notch is the cone's wall above
+/// `z = 8` within the tool, `∫∫ ((10 - r) / 0.6 - 8) r dr dphi` from the tool's circle
+/// `r = c cos phi - sqrt(c^2 cos^2 phi - (c^2 - 4))` (`c = 7.1999`) out to the wall's
+/// `r = 5.2`, by mpmath quadrature at 40 digits: 1.510814981749e-10, against the cone's
+/// `1560 pi / 3`.
+#[test]
+fn cone_seam_notched_by_a_round_tool_past_the_zone() {
+    let cone = cone_of(&at([0.0; 3]), 10.0, 4.0, 10.0);
+    let tool = cyl([5.2 + 2.0 - 1e-4, 0.0, 8.0], 2.0, 2.0);
+    let cut = run(&cone, &tool, BooleanOp::Subtract).expect("the cut is answered");
+    assert!(valid(&cut), "cut: {}", verdict(&cut));
+    let want = PI * 10.0 / 3.0 * 156.0 - 1.510_814_981_749e-10;
+    let got = volume(
+        &cut,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .expect("the cut's volume holds 1e-11");
+    assert!(got.error <= 1e-11 * want, "stated error {}", got.error);
+    assert!(
+        (got.value - want).abs() <= got.error,
+        "got {} ± {}, want {want}",
+        got.value,
+        got.error
+    );
+}
+
 /// A rectangle touching the axis, turned three quarters of a turn: a block joined flush on
 /// each flat cap adds exactly its volume.
 #[test]
