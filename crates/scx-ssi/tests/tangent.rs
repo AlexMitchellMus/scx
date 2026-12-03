@@ -348,3 +348,113 @@ fn nodes_are_refused_where_they_lie() {
         }
     }
 }
+
+/// A wall tangent to the cylinder r 10 about z along the line x = 10, y = 0 inside its
+/// patch, moved along x by `dx`: the parabola `x = 10 + bend y^2` extruded along z, over
+/// `y = -3 + width u - 1.3 v` and `z = 20 v`, so the line is slanted in uv and on no square's
+/// edge. Three pieces along v, the middle one touching no rim. The control points are the
+/// polar form of `y^2`.
+fn wall(bend: f64, width: f64, dx: f64) -> Nb {
+    let y = |u: f64, v: f64| -3.0 + width * u - 1.3 * v;
+    let (s, t) = (1.0 / 3.0, 2.0 / 3.0);
+    let knots = |inner: &[f64]| {
+        let k = [&[0.0; 3][..], inner, &[1.0; 3][..]].concat();
+        scx_nurbs::KnotVector::new(2, k).unwrap()
+    };
+    let along = [[0.0, 0.0], [0.0, s], [s, t], [t, 1.0], [1.0, 1.0]];
+    let points = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+        .iter()
+        .flat_map(|&[a, b]| {
+            along.map(|[c, d]| {
+                let square = 0.5 * (y(a, c) * y(b, d) + y(a, d) * y(b, c));
+                let (u, v) = (0.5 * (a + b), 0.5 * (c + d));
+                [10.0 + dx + bend * square, y(u, v), 20.0 * v]
+            })
+        })
+        .collect();
+    let net = scx_nurbs_surface::Net::new(3, 5, points).unwrap();
+    let n = scx_nurbs_surface::NurbsSurface::new(knots(&[]), knots(&[s, t]), net, None).unwrap();
+    let e = n.domain();
+    (Surface::Nurbs(Arc::new(n)), e)
+}
+
+/// The wall outside the cylinder (`bend`, `width`).
+const OUTSIDE: (f64, f64) = (0.1, 7.1);
+
+/// The wall inside it, its pieces' boxes holding the cylinder's axis.
+const INSIDE: (f64, f64) = (-0.1, 15.0);
+
+/// Walls touching a cylinder along a line inside their patches (row PF692): one tangent
+/// branch, on the line.
+#[test]
+fn a_wall_touches_a_cylinder_along_a_line() {
+    let c = cylinder(
+        common::world(),
+        10.0,
+        Sense::Forward,
+        [-1.0, 1.0],
+        [-1.0, 21.0],
+    );
+    for (name, (bend, width)) in [("outside", OUTSIDE), ("inside", INSIDE)] {
+        let w = wall(bend, width, 0.0);
+        let (r, used) = ask(&(name, (&w.0, w.1), (&c.surface, c.extent)));
+        println!("{name}: {used} units");
+        let Ok(Answer::Traced(t)) = r else {
+            panic!("{name}: {r:?}")
+        };
+        let [b] = t.branches.as_slice() else {
+            panic!("{name}: {t:?}")
+        };
+        assert!(t.touches.is_empty() && t.nodes.is_empty(), "{name}: {t:?}");
+        on_truth(name, b, |q: Point3| hypot(q.x - 10.0, q.y));
+        assert!((length(b) - 20.0).abs() <= 1e-6, "{name}: {}", length(b));
+    }
+}
+
+/// The wall moved five tolerances: clear of the cylinder it does not meet it, and pushed in
+/// it crosses it in two lines, neither a tangency.
+#[test]
+fn a_wall_moved_off_its_tangency_is_clear_or_crosses_twice() {
+    let c = cylinder(
+        common::world(),
+        10.0,
+        Sense::Forward,
+        [-1.0, 1.0],
+        [-1.0, 21.0],
+    );
+    let out = 5.0 * TOL;
+    let clear = wall(INSIDE.0, INSIDE.1, -out);
+    let (r, used) = ask(&("clear", (&clear.0, clear.1), (&c.surface, c.extent)));
+    println!("clear: {used} units");
+    match r {
+        Ok(Answer::Traced(t)) => {
+            assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let deep = wall(INSIDE.0, INSIDE.1, out);
+    let (r, used) = ask(&("deep", (&deep.0, deep.1), (&c.surface, c.extent)));
+    println!("deep: {used} units");
+    let Ok(Answer::Traced(t)) = r else {
+        panic!("{r:?}")
+    };
+    // (10 + out - y^2 / 10)^2 + y^2 = 100, by the quadratic in y^2.
+    let (b, k) = (0.2 * (10.0 + out) - 1.0, out * (out + 20.0));
+    let y = (2.0 * k / (b + (b * b - 0.04 * k).sqrt())).sqrt();
+    let mut sides: Vec<f64> = t
+        .branches
+        .iter()
+        .map(|b| {
+            assert_eq!(b.contact, Contact::Transversal);
+            assert!((length(b) - 20.0).abs() <= 1e-4, "{}", length(b));
+            let vs = verts(b);
+            for q in &vs {
+                let d = (q.y.abs() - y).abs();
+                assert!(d <= 2.0 * TOL, "a vertex {d} from its line");
+            }
+            vs[0].y.signum()
+        })
+        .collect();
+    sides.sort_by(f64::total_cmp);
+    assert_eq!(sides, [-1.0, 1.0], "{t:?}");
+}
