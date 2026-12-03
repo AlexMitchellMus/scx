@@ -16,7 +16,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
-use super::{Certificate, OnSurface, Traced, intersect};
+use super::{Certificate, CurveBound, OnSurface, Traced, intersect};
 use crate::{Answer, SingularKind, SsiError};
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
