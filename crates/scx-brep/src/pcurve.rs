@@ -1267,7 +1267,8 @@ fn along_to(pc: &Curve2, d: usize, t: f64, goal: f64) -> Option<Curve2> {
         }
         Curve2::AngleLine(a) => {
             let along = if d == 0 { AngleAxis::U } else { AngleAxis::V };
-            if a.axis() != along || a.rate() != 0.0 {
+            // A single arc's start is its own place on the arc, not a turn to move by.
+            if a.axis() != along || a.rate() != 0.0 || a.arcs().is_mobius() {
                 return None;
             }
             let with = |start: f64| {
