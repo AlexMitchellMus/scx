@@ -6072,7 +6072,7 @@ By area, not ported: `record` 88 fns / 1,423 LOC (PT302, the `.smb` database rea
 
 1. PT2000 (tier 3): the footprint of a path in a sketch plane, 5 fns, 122 LOC; corpus cases 0, app use unknown. The other not-ported rows belong to PT302 (2,906 LOC, 38 pin tests) and PT2 (existing).
 
-**Checker.** `cargo xtask pin-ledger --check` against the ledger's pin `4b559ca428` is clean (29,681 fns, 29,710 rows, 29 stale). The ledger stays on that pin until the pin move reconciles it. PM1-8a (12-02) reconciled it to the pin ca720fa791: 34,071 fns, 34,154 rows, 83 stale (80 "PM1-8a as built").
+**Checker.** `cargo xtask pin-ledger --check` against the ledger's pin `4b559ca428` is clean (29,681 fns, 29,710 rows, 29 stale). The ledger stays on that pin until the pin move reconciles it. PM1-8a (12-02) reconciled it to the pin ca720fa791: 34,071 fns, 34,154 rows, 83 stale (80 "PM1-8a as built"). PM1-8b (12-02) moved it through the restructure to 5ef0aba802, keyed by facade path (the kernel's split crates key as `solidcore::...`): 32,333 fns, 34,201 rows, 1,868 stale, the feature maths that left for the app (80 "PM1-8b as built").
 
 ## PT400 as built (12-02)
 
