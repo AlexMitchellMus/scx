@@ -1,0 +1,889 @@
+# Solidcore bugs
+
+This is the only catalogue of the bugs we have found in solidcore ("the pin"), and of the places where scx answers differently on purpose.
+
+- A test, count file or research section may name a bug, and says what its own check needs. The description lives here.
+- Slower-than-solidcore finds are in [13-slower-than-solidcore.md](13-slower-than-solidcore.md). Bugs in other software are in [10-bugs-in-other-software.md](10-bugs-in-other-software.md).
+- "Current pin" is solidcore at commit `08ddd4cd09`. "Earlier pin" means the fault was seen at an older commit and has not been run again at the current one. Where the current source was read and still has the faulty code, the entry says so.
+
+## How to use it
+
+- Each entry has a slug, which never changes. Refer to one from code or a document as `bug:` followed by the slug.
+- To add an entry, give it a new slug under the area it belongs to, and add its line to the index. Fill in every field. An entry needs a truth that does not come from solidcore or scx: a closed form, an independent calculation, or exact arithmetic. Without one it goes under [Suspected](#suspected).
+- If the fault is fixed at a later pin, move the entry to [Fixed in solidcore](#fixed-in-solidcore) and drop its references.
+- `cargo xtask solidcore-bugs` lists slugs used without an entry, and entries nothing refers to. It is run by hand and is not part of any gate.
+- A refusal by solidcore is not a bug unless the input is one it claims to take.
+
+## Index
+
+**Wrong solids**
+
+- [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
+- [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
+- [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
+- [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
+- [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
+- [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
+- [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
+- [`wall-chamfer-hair-gap-invalid`](#wall-chamfer-hair-gap-invalid): a chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.
+- [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
+- [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
+
+**Wrong intersections, projections and sections**
+
+- [`curve-on-surface-false-overlap`](#curve-on-surface-false-overlap): a line that crosses or just misses a curved surface is reported as lying on it.
+- [`spindle-torus-closest-point-local-minimum`](#spindle-torus-closest-point-local-minimum): the closest point on a self-crossing torus can be on the wrong part of it.
+- [`near-tangent-line-cone-crossing-error`](#near-tangent-line-cone-crossing-error): a line that crosses a cone twice, very close together, is reported as an error.
+- [`oblique-section-drops-to-constant-height`](#oblique-section-drops-to-constant-height): an oblique section of a cylinder can be projected onto it as a flat circle.
+- [`plane-cone-touch-off-the-cone`](#plane-cone-touch-off-the-cone): a plane section near a cone's apex reports a touch point that is not on the cone.
+- [`coaxial-surfaces-misclassified`](#coaxial-surfaces-misclassified): coaxial surfaces that touch are called crossing, or coincident where they only overlap.
+- [`antiparallel-planes-called-coincident`](#antiparallel-planes-called-coincident): two parallel planes facing opposite ways are called the same plane, however far apart.
+- [`best-fit-plane-ignores-points-below`](#best-fit-plane-ignores-points-below): a set of points bent below its plane passes as planar.
+- [`profile-crossing-missed-when-nearly-parallel`](#profile-crossing-missed-when-nearly-parallel): two profile lines crossing at a very small angle are treated as parallel.
+- [`self-crossing-loop-given-a-turn`](#self-crossing-loop-given-a-turn): a loop that crosses itself is read as a simple counter-clockwise one.
+- [`flush-contact-without-overlap`](#flush-contact-without-overlap): two faces in one plane count as in contact even where they do not overlap.
+- [`ray-along-box-never-leaves`](#ray-along-box-never-leaves): a line running along a box but outside it is said never to leave it.
+- [`crossing-of-a-large-box-lost`](#crossing-of-a-large-box-lost): a line through a single point of a large box is said to miss it.
+
+**Hidden lines**
+
+- [`hidden-line-sliver-missed`](#hidden-line-sliver-missed): a short visible or hidden stretch of a curved edge is missed.
+
+**Files in and out**
+
+- [`step-units-guessed`](#step-units-guessed): a STEP file with missing, conflicting or odd units is read at the wrong size without a word.
+- [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
+- [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
+- [`faceted-import-short-vectors`](#faceted-import-short-vectors): small parts in a faceted import get wrong sweeps, arcs and half spaces.
+- [`record-round-trip-drifts`](#record-round-trip-drifts): saving and reading a body again and again keeps changing the record.
+
+**Curves and surfaces**
+
+- [`spline-tangent-backwards-at-cusp`](#spline-tangent-backwards-at-cusp): a spline's tangent at a cusp points backwards or is zero.
+- [`spline-degree-raise-unstable`](#spline-degree-raise-unstable): raising the degree of a spline with clustered knots gives a very different curve.
+- [`spline-split-across-a-break`](#spline-split-across-a-break): a knot inserted into, or a split of, a spline with a break runs across the break.
+- [`spline-span-off-by-a-piece`](#spline-span-off-by-a-piece): a parameter within 1e-12 of a knot can be given the wrong piece of a spline.
+- [`spline-surface-accepts-nonsense`](#spline-surface-accepts-nonsense): a spline surface can be built from NaN weights, NaN knots or infinite points.
+- [`curve-built-from-no-direction`](#curve-built-from-no-direction): lines, circles and ellipses are built from sizes and directions that define none.
+- [`perspective-derivatives-wrong`](#perspective-derivatives-wrong): derivatives of a curve under a perspective map are wrong.
+- [`surface-jet-one-sided-at-seam`](#surface-jet-one-sided-at-seam): a surface's derivatives on its seam are those of the wrong side.
+- [`degenerate-row-test-depends-on-position`](#degenerate-row-test-depends-on-position): whether a spline surface has a collapsed edge depends on where it is.
+- [`planar-region-accepts-crossing-loops`](#planar-region-accepts-crossing-loops): a planar region can be built from loops that bound no region.
+- [`loft-pairing-band-misses-walk-end`](#loft-pairing-band-misses-walk-end): a loft finds no way to pair two outlines that can be paired.
+
+**Solver, boxes and queries**
+
+- [`global-solver-reads-wrong-objects`](#global-solver-reads-wrong-objects): the global solver's maximum, ray and parameter answers are wrong for some set-ups.
+- [`point-before-voxel-grid-goes-to-last-cell`](#point-before-voxel-grid-goes-to-last-cell): a point just before a voxel grid is put in its last cell, not its first.
+- [`distance-to-skew-box-assumes-square`](#distance-to-skew-box-assumes-square): the distance from a point to a skewed box is wrong.
+- [`axis-of-two-close-boxes-lost`](#axis-of-two-close-boxes-lost): the axis between two nearby boxes is always +z when they are close.
+- [`perspective-box-called-disjoint`](#perspective-box-called-disjoint): a box seen in perspective is said to be off-screen when it is not.
+- [`point-outside-box-called-inside`](#point-outside-box-called-inside): a point outside a 2-D box on one axis is accepted if it is on the edge of the other.
+- [`box-sentinels-lose-far-coordinates`](#box-sentinels-lose-far-coordinates): boxes and domains beyond a built-in "large number" are wrong.
+
+**Low-level numbers**
+
+- [`unit-of-extreme-vector`](#unit-of-extreme-vector): the unit vector of a very long or non-finite vector is zero or NaN, with no error.
+- [`utilities-overflow-silently`](#utilities-overflow-silently): distances, feet and intersections of points, lines and planes overflow silently.
+- [`non-finite-input-answered`](#non-finite-input-answered): NaN and infinite inputs get an ordinary-looking answer.
+- [`nan-depends-on-argument-order`](#nan-depends-on-argument-order): whether a NaN survives a maximum, a minimum or a box depends on the order of the arguments.
+- [`interval-overflow-passes-exclusion`](#interval-overflow-passes-exclusion): an interval that overflows becomes NaN, so a test meant to rule something out passes wrongly.
+- [`small-arcs-lose-accuracy`](#small-arcs-lose-accuracy): arcs, fillet centres and unit directions in 2-D are refused or wrong for small or thin input.
+- [`conic-evaluation-through-degrees`](#conic-evaluation-through-degrees): points on circles and ellipses lose digits as the angle grows.
+- [`bernstein-roots-inexact-and-repeated`](#bernstein-roots-inexact-and-repeated): roots of a Bernstein polynomial lose digits, repeat or come out of order.
+- [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
+
+**Differences by choice**
+
+- [`no-round-join`](#no-round-join): offset walls come back sharp.
+- [`mitred-round-turn`](#mitred-round-turn): a round turning a sharp corner is mitred by default.
+- [`crossing-rounds-mitred`](#crossing-rounds-mitred): rounds too big for the space between them are mitred.
+- [`bevelled-chamfer-corner`](#bevelled-chamfer-corner): a chamfer's corner is bevelled, not mitred.
+- [`variable-round-law`](#variable-round-law): a variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.
+- [`zero-offset-refused`](#zero-offset-refused): an offset of zero is an error in solidcore and does nothing in scx.
+- [`resolution-sized-features`](#resolution-sized-features): what happens below the resolution `c`.
+- [`touch-measured-by-gap-or-radius`](#touch-measured-by-gap-or-radius): when two spheres touch.
+- [`section-answered-in-another-form`](#section-answered-in-another-form): sections and coaxial pairs given as general curves.
+- [`spline-limits-narrower`](#spline-limits-narrower): what a spline may be.
+- [`rounding-of-spline-derivatives`](#rounding-of-spline-derivatives): the last digits of spline derivatives and enclosures.
+- [`reversed-surface-domain`](#reversed-surface-domain): the domain of a reversed spline surface.
+- [`ellipse-parameter-at-seam`](#ellipse-parameter-at-seam): the parameter of a point on an ellipse's seam.
+- [`empty-polygon-area`](#empty-polygon-area): the area of a polygon with no points.
+- [`part21-hex-case`](#part21-hex-case): the case of binary values in a STEP file.
+- [`unbounded-cylinder-height-precision`](#unbounded-cylinder-height-precision): heights on an unbounded cylinder or cone.
+- [`polygon-cell-pitch`](#polygon-cell-pitch): the pitch of a grid of odd-sided polygon cells.
+- [`edge-tolerance-depends-on-routine`](#edge-tolerance-depends-on-routine): an edge's tolerance depends on which routine made its trim.
+
+**Suspected**
+
+- [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
+- [`tray-fillet-volume-low`](#tray-fillet-volume-low): a filleted tray may lose 1.4e-4 of its volume.
+- [`rotating-sweep-silhouette`](#rotating-sweep-silhouette): the outline of a body sweeping along a turning path may be wrong.
+- [`seam-angle-peak-missed`](#seam-angle-peak-missed): the largest angle across a seam may be too small.
+- [`spline-foot-lost-on-stacked-runs`](#spline-foot-lost-on-stacked-runs): a closest point on a spline surface with stacked parallel runs may be lost.
+- [`spline-fit-short-chord`](#spline-fit-short-chord): a spline fitted to points very close together may get all its inner parameters at zero.
+- [`tee-union-volume-high`](#tee-union-volume-high): the union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.
+
+## Wrong solids
+
+### `drafted-cylinder-loses-radial-hole`
+
+**Drafting a drilled, rounded cylinder silently removes the hole.**
+
+- Input: a cylinder with a rounded rim and a radial hole of radius 0.5 at z 59, through the round. The side is drafted by 0.5°.
+- Truth: volume 73,333.642, from drafting the plain cylinder and drilling it afterwards.
+- solidcore: a closed, valid-looking solid of volume 73,340.867 with no hole in it, and no error.
+- scx: refuses (`MixedLoops`).
+- Evidence: `crates/scx-offset/tests/draft_rounded_rim.rs`, `a_radial_hole_in_the_round_is_never_lost`; research 88, "PF678 as built".
+- Seen: current pin.
+
+### `capsule-shell-bridges-split-dome`
+
+**Shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.**
+
+- Input: a cylinder of radius 5 and height 10 under a half ball, the dome split into a band and a cap at z = 12. It is shelled 1 inward and opened at both dome faces.
+- Truth: 124π (the solid's 250π + 250π/3, less its cavity). It is also the answer when the dome is one face.
+- solidcore: 106π, about 15% too little. Its own test `a_capsule_whose_open_dome_is_two_faces_still_shells_with_its_rim_bridged` asserts this number. #25032 fixed only the one-face dome.
+- scx: the one-face dome is right. The split dome must give 124π or be refused.
+- Evidence: `crates/scx-offset/tests/offset_shell.rs`, `a_capsule_open_at_its_dome`; research 74 §90.
+- Seen: current pin.
+
+### `thin-step-shell-cavity-too-big`
+
+**A shell over a step thinner than about 2e-5 gets a cavity that is too big.**
+
+- Input: the closed shell of a stepped boss (the body of #25159), with a step `s` between its two tops.
+- Truth: the closed-form volume.
+- solidcore: for `s` up to 2e-5 the cavity is too big by 0.5 `s` at wall 0.5 and by 0.18 `s` at wall 0.9. It is exact at walls 1.0 and 1.2, and from 2.1e-5 up.
+- scx: has a similar fault, fix in progress (PF744). For `s` up to 2e-5 it is out by 2 `s` at wall 0.5 and 0.4 `s` at wall 0.9.
+- Evidence: scx test `a_boss_stepped_by_two_zones_joins_its_cavitys_tops` (PF744).
+- Seen: current pin.
+
+### `distance-angle-chamfer-foot-on-tangent-plane`
+
+**A distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.**
+
+- Input: a 45° chamfer where a ball meets a plate, on a hemisphere's rim, or on a capped frustum.
+- Truth: closed-form volumes. Ball on plate, by the second distance: 1552.99397. Hemisphere: 248.05368 by the first distance, 213.87539 by the second.
+- solidcore: the second foot is off the surface. Relative volume errors run from 2e-3 to 5e-1 over the 13 benchmark cases.
+- scx: right, or refuses (`AngleNotHeld`, `AlongCurved`) where the angle cannot be held along the edge.
+- Evidence: `crates/scx-blend/tests/chamfer_angle.rs`; research 74 §79; research 80, "BL30 as built".
+- Seen: earlier pin. The current source still measures the wedge at the edge's middle (`wedge_at_middle`); not run again.
+
+### `near-tangent-boolean-wrong-solid`
+
+**Booleans of bodies that almost touch give a wrong volume or area.**
+
+- Input: 12 near-tangent families, among them small cubes, a cylinder raised or slid by about 1.5e-5, two boxes a hair apart, and grazing cylinders; also the union of two micron-sized balls.
+- Truth: closed-form volumes and areas.
+- solidcore: the small-cube family is off by 1e-2 to 1 in volume. The raised and slid cylinders are off by 4e-3 to 2e-2 in area, the grazing cylinders by 1e-5, and the micron balls by 5e-6.
+- scx: right on these. The thin lens, the one exception, has [its own entry](#thin-lens-intersection-empty).
+- Evidence: research 74 §75.2 and §75.3 (case by case).
+- Seen: earlier pin.
+
+### `thin-lens-intersection-empty`
+
+**The intersection of two balls that barely overlap comes back empty.**
+
+- Input: two balls of radius 5 overlapping by 1e-6.
+- Truth: a lens of volume 7.853981e-12 and area 3.141593e-5 (closed form).
+- solidcore: an empty result, reported as success.
+- scx: refuses (`ThinnerThanResolution`).
+- Evidence: `crates/scx-boolean/tests/thin_lens.rs`; research 74 §75.3 and §77.
+- Seen: earlier pin.
+
+### `shelf-gap-merged-past-tolerance`
+
+**A union closes a gap up to 2e-5, twice the coincidence tolerance.**
+
+- Input: a shelf shifted by `d` from a pocket wall, `d` from 1.01e-5 to 2e-5.
+- Truth: volume `3968 − 36d`, with the gap left open.
+- solidcore: volume 3968 at every probed `d` up to 2e-5, and the right volume at 2.01e-5.
+- scx: keeps the gap: 15 faces, 36 edges, 24 vertices.
+- Evidence: research 88, "PF48/PF49 as built".
+- Seen: current pin.
+
+### `wall-chamfer-hair-gap-invalid`
+
+**A chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.**
+
+- Input: a wall chamfer ending 3e-5 short of its neighbour.
+- Truth: the closed-form solid with the thin strip left.
+- solidcore: a body its own check rejects.
+- scx: the exact solid.
+- Evidence: research 80, "BL59 as built".
+- Seen: earlier pin.
+
+### `body-minus-itself-is-invalid-empty`
+
+**Subtracting a body from itself gives a body solidcore's own check rejects.**
+
+- Input: a block minus the same block, and a cylinder minus the same cylinder.
+- Truth: the empty set.
+- solidcore: an empty body for which its `is_manifold_solid` is false.
+- scx: a valid empty result.
+- Evidence: `pin_defects::slice`, recipes `block-minus-itself` and `cylinder-minus-itself`; research 72 §14.13.
+- Seen: current pin.
+
+### `point-in-solid-wrong-near-boundary`
+
+**Points clearly outside a solid, but close to it, are called inside.**
+
+- Input: 37 of the 68 T12 recipes, each asked about some 1,300 points. `c` is the resolution.
+- Truth: the recipe's exact point test. Only points certain to be on one side count.
+- solidcore: 4 to 52 points per recipe on the wrong side, all within 1.5·√3·`c` of the boundary. Most lie 2`c` outside a face and are called in.
+- scx: right on all of them.
+- Evidence: `pin_defects::slice` (its `Classification` findings); research 72 §14.13.
+- Seen: current pin.
+
+## Wrong intersections, projections and sections
+
+### `curve-on-surface-false-overlap`
+
+**A line that crosses or just misses a curved surface is reported as lying on it.**
+
+- Input: three kinds. A line across a cylinder of radius 0.302; a line almost tangent to a sphere of radius 1.0217; a segment cutting a sphere of radius 1.65 along a chord of about 0.25.
+- Truth: two crossings, no points, and two crossings (independent interval solver).
+- solidcore: one overlap each time, off the surface by 2.57e-4, 6.62e-4 and 4.6e-3. The likely cause is a fixed on-surface tolerance of 0.001 (judged, not proved).
+- scx: right.
+- Evidence: research 64 §5.3, which has the first two inputs in full; research 63 §4.13.
+- Seen: earlier pin.
+
+### `spindle-torus-closest-point-local-minimum`
+
+**The closest point on a self-crossing torus can be on the wrong part of it.**
+
+- Input: a random point and a torus whose tube is wider than its ring: R 1.3558, r 2.4325, and R 1.1456, r 2.0119.
+- Truth: distances 0.81314 and 0.45222 (closed form).
+- solidcore: distances 1.40730 and 1.47287, each a local minimum.
+- scx: right.
+- Evidence: `KNOWN_TORUS` in `crates/scx-pin-record/tests/pin_project.rs`.
+- Seen: current pin.
+
+### `near-tangent-line-cone-crossing-error`
+
+**A line that crosses a cone twice, very close together, is reported as an error.**
+
+- Input: a nearly tangent line and a cone whose crossings are 1.1e-8 apart.
+- Truth: two crossings (independent solver).
+- solidcore: the error `no intersection was found`.
+- scx: both crossings.
+- Evidence: `KNOWN_TANGENT_LINES` in `crates/scx-pin-record/tests/pin_geom_truths.rs`; research 64 §5.3 has the input.
+- Seen: current pin.
+
+### `oblique-section-drops-to-constant-height`
+
+**An oblique section of a cylinder can be projected onto it as a flat circle.**
+
+- Input: a gently tilted ellipse on a cylinder, 28 of 240 random arcs.
+- Truth: the exact curve in the cylinder's parameters.
+- solidcore: a straight parameter curve at the start point's height. The projection runs at a 3-D tolerance of 10, and takes a gentle tilt for none.
+- scx: the exact curve.
+- Evidence: `t_pcurve::oblique_cylinder_pcurve`; research 63 §4.14.
+- Seen: earlier pin.
+
+### `plane-cone-touch-off-the-cone`
+
+**A plane section near a cone's apex reports a touch point that is not on the cone.**
+
+- Input: a plane touching the cone at its apex, where the apex is outside the cone's extent (15 inputs).
+- Truth: no intersection.
+- solidcore: a tangent point off the bounded cone.
+- scx: no intersection.
+- Evidence: `pin_defects::ssi_section_by_plane`; research 63 §5.6.
+- Seen: current pin (counts from an earlier one).
+
+### `coaxial-surfaces-misclassified`
+
+**Coaxial surfaces that touch are called crossing, or coincident where they only overlap.**
+
+- Input: a sphere touching a cylinder along its equator (27 inputs); two equal cylinders on one axis (46 inputs).
+- Truth: a tangent circle; a coincident region over the shared height.
+- solidcore: a transversal circle; tangent arcs along the overlap, or the whole surface.
+- scx: right.
+- Evidence: `pin_defects::ssi_coaxial`; research 63 §5.7.
+- Seen: current pin (counts from an earlier one).
+
+### `antiparallel-planes-called-coincident`
+
+**Two parallel planes facing opposite ways are called the same plane, however far apart.**
+
+- Input: any two planes with opposite normals.
+- Truth: no intersection unless the distance is zero.
+- solidcore: coincident.
+- scx: right.
+- Evidence: `pin_defects::gu_intersect_two_planes`.
+- Seen: current pin.
+
+### `best-fit-plane-ignores-points-below`
+
+**A set of points bent below its plane passes as planar.**
+
+- Input: points whose largest distances from the best-fit plane are on the negative side.
+- Truth: the largest absolute distance.
+- solidcore: the gap is the largest signed distance, so points below the plane count for nothing. The same fit drives the pseudo-box built from points, whose box can then be far from tight.
+- scx: right.
+- Evidence: `pin_defects::gu_best_fit_plane`, `ps_set`, `ps_tight_about`, `ps_with_normal`.
+- Seen: current pin.
+
+### `profile-crossing-missed-when-nearly-parallel`
+
+**Two profile lines crossing at a very small angle are treated as parallel.**
+
+- Input: two lines whose cross product is within 1e-14 of the product of their lengths.
+- Truth: one crossing.
+- solidcore: none, or the ends of an overlap that is not there.
+- scx: the crossing, seen on lines as little as 1e-9 apart.
+- Evidence: research 74 (profile crossings); solidcore `prism/profile/crossing.rs`, `line_line`.
+- Seen: current pin by reading the source.
+
+### `self-crossing-loop-given-a-turn`
+
+**A loop that crosses itself is read as a simple counter-clockwise one.**
+
+- Input: A(0, 0), B(1e-3, 0), C(0.3, 0.9), D(−0.1995, −7e-7), E(0.2005, 7e-7), F(0.25, −0.8).
+- Truth: edge DE crosses AB (exact signs), so the loop has no turn.
+- solidcore: a counter-clockwise turn. A crossing is ignored if its signed areas are within 1e-9 of the size squared, which is large against a short edge.
+- scx: none.
+- Evidence: scx test `a_short_edge_crossed_nearly_along_it_is_seen`; research 88, "PF25 as built"; solidcore `geom/curve_sweep.rs`.
+- Seen: current pin (the band is still in the source).
+
+### `flush-contact-without-overlap`
+
+**Two faces in one plane count as in contact even where they do not overlap.**
+
+- Input: two coplanar, opposed faces side by side.
+- Truth: no contact.
+- solidcore: tests one face's centroid against the other's plane, and never asks whether the faces overlap.
+- scx: asks.
+- Evidence: `crates/scx-bodyq/tests/flush_contact.rs`.
+- Seen: earlier pin.
+
+### `ray-along-box-never-leaves`
+
+**A line running along a box but outside it is said never to leave it.**
+
+- Input: a line parallel to both pairs of sides, starting outside the box.
+- Truth: the line is never in the box.
+- solidcore: the same answer as for a line inside, `None`.
+- scx: tells the two apart.
+- Evidence: `crates/scx-frames/tests/corners.rs`, `a_line_along_a_slab_never_leaves_it_and_along_both_never_leaves`; solidcore `query/section_corners.rs`.
+- Seen: current pin by reading the source.
+
+### `crossing-of-a-large-box-lost`
+
+**A line through a single point of a large box is said to miss it.**
+
+- Input: an infinite line touching a 2-D box at one point, with large coordinates.
+- Truth: one point (exact arithmetic).
+- solidcore: no intersection; rounding loses it.
+- scx: the point.
+- Evidence: `pin_truths::e2_intersect_with_infinite_line`.
+- Seen: current pin.
+
+## Hidden lines
+
+### `hidden-line-sliver-missed`
+
+**A short visible or hidden stretch of a curved edge is missed.**
+
+- Input: a face that turns towards the viewer within a 32nd of an edge.
+- Truth: the exact turning points on the edge.
+- solidcore: samples each curved edge at 32 points, and loses a sliver of 1.4% of a rim.
+- scx: exact.
+- Evidence: research 74 §43; `crates/scx-hlr/src/outline.rs`; solidcore `hlr.rs`.
+- Seen: earlier pin. The 32 samples are still in the current source.
+
+## Files in and out
+
+### `step-units-guessed`
+
+**A STEP file with missing, conflicting or odd units is read at the wrong size without a word.**
+
+- Input: a file with no length unit, two length units, several uncertainties, or an SI base unit that is neither metre nor radian.
+- Truth: ISO 10303: the units are the file's, and a file without them has no size.
+- solidcore: takes millimetres and radians, the last unit, the last uncertainty, and a factor of 1.
+- scx: refuses or reports it, and takes the largest uncertainty.
+- Evidence: `t_p21.rs` (`PinUnits`); research 74 §23; solidcore `solidcore-step/src/units.rs`.
+- Seen: current pin.
+
+### `part21-grammar-accepted-or-garbled`
+
+**The STEP text reader accepts text the grammar forbids, and garbles some it allows.**
+
+- Input: `#n=();`, `B(1,2)` and `B()` as typed values, `.A-B.` as an enumeration, `\PA\\S\a` in a string.
+- Truth: the ISO 10303-21 grammar. The first four are errors and the string is `á`.
+- solidcore: accepts the first four, and leaves the string as written.
+- scx: refuses them, and decodes the string.
+- Evidence: `pin_defects::p21_empty_complex`, `p21_typed_many`, `p21_typed_none`, `p21_enum_dash`, `p21_page_latin`.
+- Seen: current pin.
+
+### `iges-surface-altered-on-read`
+
+**Reading an IGES spline surface can change its shape.**
+
+- Input: an IGES 128 surface with a break or with surplus end knots.
+- Truth: the surface the file defines.
+- solidcore: "repairs" it by averaging control points, and reads only a prefix of arrays that are too long.
+- scx: keeps the surface, or refuses.
+- Evidence: `pin_defects::iges_128_surface`; research 63 §2.7 (NS5).
+- Seen: current pin.
+
+### `faceted-import-short-vectors`
+
+**Small parts in a faceted import get wrong sweeps, arcs and half spaces.**
+
+- Input: a sweep direction shorter than 1e-12; an arc through three points whose cross product is under 1e-12; a half space with a normal that is not of unit length.
+- Truth: the direction, the arc and the plane do not depend on scale.
+- solidcore: a sweep up to 1e12 times too long or with no volume; a chord in place of the arc; a wrong answer to whether the half space is square to its prism.
+- scx: right at any scale.
+- Evidence: research 88, "LP2-B1"; solidcore `faceted_exchange/decode_geometry.rs`.
+- Seen: current pin by reading the source.
+
+### `record-round-trip-drifts`
+
+**Saving and reading a body again and again keeps changing the record.**
+
+- Input: 474 exported bodies.
+- Truth: the second trip should write what the first did.
+- solidcore: 86 are equal on the second trip, 226 settle later, and 154 still change after six. Plane origins move by up to 105 mm within their plane. Mass stays within 1.1e-14, so the solid is right and the record is not stable.
+- scx: the fault was measured on solidcore only.
+- Evidence: [issues-as-filed/j-record-round-trip-not-stable.md](research/issues-as-filed/j-record-round-trip-not-stable.md) (#21927, open when last looked at).
+- Seen: earlier pin.
+
+## Curves and surfaces
+
+### `spline-tangent-backwards-at-cusp`
+
+**A spline's tangent at a cusp points backwards or is zero.**
+
+- Input: a spline with a zero first derivative at the parameter asked (17 inputs).
+- Truth: the direction from the first non-zero exact derivative.
+- solidcore: a fallback whose sign depends on which half of the domain the parameter is in.
+- scx: right.
+- Evidence: `pin_defects::curve_nurbs_tangent`; research 63 §3.11.
+- Seen: current pin.
+
+### `spline-degree-raise-unstable`
+
+**Raising the degree of a spline with clustered knots gives a very different curve.**
+
+- Input: clustered knots, for curves and surfaces.
+- Truth: the same curve, evaluated in exact rationals.
+- solidcore: off by 2 to 1e32, with zero or negative weights.
+- scx: exact to rounding.
+- Evidence: `pin_defects::nurbs_elevate_exact`, `nurbs_surface_elevate`; research 87, QK12b.
+- Seen: current pin.
+
+### `spline-split-across-a-break`
+
+**A knot inserted into, or a split of, a spline with a break runs across the break.**
+
+- Input: a spline with an interior knot of multiplicity degree + 1.
+- Truth: the two pieces either side, which do not join.
+- solidcore: builds a curve across the gap.
+- scx: refuses, or keeps the pieces.
+- Evidence: `pin_defects::nurbs_insert_knot`, `nurbs_split`.
+- Seen: current pin.
+
+### `spline-span-off-by-a-piece`
+
+**A parameter within 1e-12 of a knot can be given the wrong piece of a spline.**
+
+- Input: a spline with knots closer together than 1e-12.
+- Truth: the piece the parameter is in.
+- solidcore: an absolute 1e-12 moves the ends past such knots.
+- scx: compares the knots themselves.
+- Evidence: `crates/scx-nurbs/src/knots.rs`.
+- Seen: earlier pin.
+
+### `spline-surface-accepts-nonsense`
+
+**A spline surface can be built from NaN weights, NaN knots or infinite points.**
+
+- Input: any of these.
+- Truth: there is no such surface.
+- solidcore: builds it, and later answers are NaN.
+- scx: refuses.
+- Evidence: `pin_defects::nurbs_surface_new`, `nurbs_surface_from_homogeneous`; research 63 §2.7.
+- Seen: current pin.
+
+### `curve-built-from-no-direction`
+
+**Lines, circles and ellipses are built from sizes and directions that define none.**
+
+- Input: a line with a zero or non-finite direction, a segment between two equal points, a circle of infinite radius, any ellipse or other conic radii.
+- Truth: there is no such curve.
+- solidcore: a NaN line; the X axis over [0, 0] for the segment; a conic of any size.
+- scx: refuses.
+- Evidence: `pin_defects::curve_line_new`, `curve_line2_new`, `curve_line_through`, `curve_circle_new`, `curve_circle2_new`, `curve_ellipse_new`, `curve_ellipse2_new`; the table in `crates/scx-curve/src/error.rs`.
+- Seen: current pin.
+
+### `perspective-derivatives-wrong`
+
+**Derivatives of a curve under a perspective map are wrong.**
+
+- Input: a curve mapped by a projective matrix, and its first and higher derivatives.
+- Truth: the quotient rule.
+- solidcore: projects each derivative as if it were a vector at the point already projected. A spline surface mapped by such a matrix has each point divided by its own row.
+- scx: the quotient rule.
+- Evidence: `crates/scx-curve/src/projected.rs`, `crates/scx-nurbs-surface/src/edit.rs`; research 86, IN3.
+- Seen: earlier pin.
+
+### `surface-jet-one-sided-at-seam`
+
+**A surface's derivatives on its seam are those of the wrong side.**
+
+- Input: a periodic surface evaluated exactly on its seam.
+- Truth: the closed-form derivatives.
+- solidcore: its spline clamps to the last piece and gives that side's value.
+- scx: right.
+- Evidence: research 63 §4.6.
+- Seen: earlier pin.
+
+### `degenerate-row-test-depends-on-position`
+
+**Whether a spline surface has a collapsed edge depends on where it is.**
+
+- Input: a small row of control points near the origin, or a collapsed row away from it.
+- Truth: the row's own extent.
+- solidcore: compares the largest absolute coordinate, so it flags the first and misses the second.
+- scx: uses the extent.
+- Evidence: `crates/scx-surface/src/health.rs`; research 88, "PT44".
+- Seen: earlier pin.
+
+### `planar-region-accepts-crossing-loops`
+
+**A planar region can be built from loops that bound no region.**
+
+- Input: loops that cross or touch, a hole outside the outer loop or inside another hole, arcs whose ends are on different circles.
+- Truth: not a region.
+- solidcore: builds it.
+- scx: refuses.
+- Evidence: `crates/scx-planar/src/error.rs`.
+- Seen: earlier pin.
+
+### `loft-pairing-band-misses-walk-end`
+
+**A loft finds no way to pair two outlines that can be paired.**
+
+- Input: outlines where the matching run ends away from its middle.
+- Truth: a pairing that exists, by construction.
+- solidcore: the search band is centred on the run's middle and leaves the end outside, so no pairing is found.
+- scx: finds it.
+- Evidence: `settle` in `crates/scx-make/src/loft/pair.rs`; research 75, MK9.
+- Seen: earlier pin.
+
+## Solver, boxes and queries
+
+### `global-solver-reads-wrong-objects`
+
+**The global solver's maximum, ray and parameter answers are wrong for some set-ups.**
+
+- Input: a projected maximum; a ray fired at a tree; a solution with objects of different kinds.
+- Truth: direct evaluation.
+- solidcore: the maximum starts from 1e20 and finds no solution. The ray takes its order from the wrong tree's children and fails. The parameter count uses the first object's kind for all of them, and answers object 0, axis 0 past the end.
+- scx: right.
+- Evidence: `pin_defects::gsolve_projected_maximize`, `gsolve_rayfire`; `t_gsolve::sol_object_for_parameter`.
+- Seen: current pin for the first two, earlier pin for the third.
+
+### `point-before-voxel-grid-goes-to-last-cell`
+
+**A point just before a voxel grid is put in its last cell, not its first.**
+
+- Input: `(-5, 2, 0.5)` in a unit grid with 4 cells a side.
+- Truth: cell `(0, 3, 2)`, with the point clamped to the grid.
+- solidcore: `(3, 3, 2)`, from a negative number cast to an unsigned one. Grids near the limit of `f64` also get infinite cell ends.
+- scx: right.
+- Evidence: `pin_defects::ht_voxels`; `truth_tv14.rs` in `scx-algo`, `a_point_before_the_box_is_in_the_first_voxel`; research 83 §9.
+- Seen: current pin.
+
+### `distance-to-skew-box-assumes-square`
+
+**The distance from a point to a skewed box is wrong.**
+
+- Input: a pseudo-box whose axes are not square.
+- Truth: the distance to the parallelepiped.
+- solidcore: treats its faces as square.
+- scx: right.
+- Evidence: `pin_defects::pb_point_queries`.
+- Seen: current pin.
+
+### `axis-of-two-close-boxes-lost`
+
+**The axis between two nearby boxes is always +z when they are close.**
+
+- Input: two boxes 1e-8 apart along x.
+- Truth: +x.
+- solidcore: +z. It compares a squared length with a length, so offsets below 1e-6·√scale count as none.
+- scx: +x. Found from the EC1/EC2 research by @N3MI.
+- Evidence: `pin_defects::e3_pair`; scx test `cone_axis_of_a_small_offset`; research 80, EC2b.
+- Seen: current pin.
+
+### `perspective-box-called-disjoint`
+
+**A box seen in perspective is said to be off-screen when it is not.**
+
+- Input: a box reaching the viewer's plane, so its image is unbounded.
+- Truth: the image is unbounded and meets the view.
+- solidcore: a bounded or NaN box, hence "disjoint".
+- scx: unbounded.
+- Evidence: `pin_defects::pb_project`, `pb_project_disjoint`.
+- Seen: current pin.
+
+### `point-outside-box-called-inside`
+
+**A point outside a 2-D box on one axis is accepted if it is on the edge of the other.**
+
+- Input: a point beyond the box in x, with y on the box's boundary.
+- Truth: outside.
+- solidcore: inside to tolerance, and mapped into the domain.
+- scx: outside.
+- Evidence: `pin_defects::e2_point_tol`, `e2_point_map_to_domain`; research 83 §10.
+- Seen: current pin.
+
+### `box-sentinels-lose-far-coordinates`
+
+**Boxes and domains beyond a built-in "large number" are wrong.**
+
+- Input: coordinates past 1e20, or domains past 1234567.
+- Truth: exact arithmetic.
+- solidcore: boxes started at ±1e20 lose coordinates beyond it; a domain past ±1234567 has its ends swapped. The middle of the box [1e20, 1e20] is given as 2e20.
+- scx: no such numbers.
+- Evidence: `pin_defects::pb_bounding`, `domain_working`, `e2_mid`; `pin_truths::e1_hull` and the other `hull` entries.
+- Seen: current pin.
+
+## Low-level numbers
+
+### `unit-of-extreme-vector`
+
+**The unit vector of a very long or non-finite vector is zero or NaN, with no error.**
+
+- Input: a vector whose squared length overflows (components past about 1e154), or one that is not finite.
+- Truth: the direction without overflow; none for a non-finite vector.
+- solidcore: zero or NaN, answered as success. A mirror becomes the identity, a rotation becomes a scaling, and a frame keeps a non-finite origin.
+- scx: scales first, and refuses non-finite input.
+- Evidence: `pin_defects::v3_normalized`, `v2_normalized`, `v3_make_unit_ortho_vectors`, `tr_reflection`, `tr_rotation`, `tr_into_plane_frame`, `tr_orthonormal_frame`, `tr_axis_squared_frame`, `axis_along_own_axes`, `box_extent_along`, `plane_offset_square_to`, `offset_quad`, `tf_mirror_simple`, `frame_new`.
+- Seen: current pin.
+
+### `utilities-overflow-silently`
+
+**Distances, feet and intersections of points, lines and planes overflow silently.**
+
+- Input: coordinates near the ends of the `f64` range. Projecting `[2e-308, 1e300, 0]` to the plane y = 1 leaves y at 1e-5.
+- Truth: exact arithmetic.
+- solidcore: 0, NaN or infinity as an answer.
+- scx: right, or refuses.
+- Evidence: `pin_defects::gu_line_closest_point`, `gu_line_point_distance`, `gu_point_project_to_plane`, `gu_line_line_closest_point`, `gu_line_plane_intersect`, `gu_line_plane_intersect_uv`, `gu_intersect_three_planes`, `gu_segment_point`, `gu_triangle_decomposition`, `gu_parallelogram_cross_vectors`.
+- Seen: current pin.
+
+### `non-finite-input-answered`
+
+**NaN and infinite inputs get an ordinary-looking answer.**
+
+- Input: an infinite line against a box, an infinite or NaN period, a non-finite matrix, basis or offset, a list with a NaN in it, a scale that underflows to zero.
+- Truth: there is no answer, or the one exact arithmetic gives.
+- solidcore: a clipped line, an empty list or a whole interval, NaN eigenvalues, a NaN basis kept, a list left unsorted, and "undecided" for the zero scale.
+- scx: refuses, or gives the exact answer.
+- Evidence: `pin_defects::e3_intersect_line`, `e3_line_hit_count`, `pb_intersect_line`, `e1_intersect_periodic`, `mx_eigen`, `pb_basis`, `pb_expand_union`, `e1_point_inversion`, `tr_concat`, `gu_sort`, `tr_is_regular`.
+- Seen: current pin.
+
+### `nan-depends-on-argument-order`
+
+**Whether a NaN survives a maximum, a minimum or a box depends on the order of the arguments.**
+
+- Input: a NaN among the values. Related: a negative scale leaves an interval upside down.
+- Truth: the same answer in either order.
+- solidcore: a comparison that is false for NaN keeps whichever came first.
+- scx: one rule for every order.
+- Evidence: `pin_truths.rs`: `max2`, `min2`, `max3`, `min3`, `max4`, `min4`, `scaled_zero_of_each`, `scaled_zero_n`, `e1_hull`, `e1_expanded`, `e1_hull_value`, `e2_hull`, `e2_hull_point`, `e2_expand_scale`, `e2_expanded_vec`, `e3_hull`, `e3_hull_point`, `e3_expand`, `pe_values`, `pe_set_min_max`, `pe_pair`; `crates/scx-num/tests/truth_oracles.rs`.
+- Seen: current pin.
+
+### `interval-overflow-passes-exclusion`
+
+**An interval that overflows becomes NaN, so a test meant to rule something out passes wrongly.**
+
+- Input: wide intervals whose product or sum overflows.
+- Truth: an interval that contains every result.
+- solidcore: NaN ends.
+- scx: infinite ends.
+- Evidence: `pin_defects::r_wide`; research 79, TE0.
+- Seen: current pin.
+
+### `small-arcs-lose-accuracy`
+
+**Arcs, fillet centres and unit directions in 2-D are refused or wrong for small or thin input.**
+
+- Input: short chords, small triangles, nearly parallel sides. One is (1, 0), (1e-13, 1), (1e-6, 1e-6), whose arc sweeps 3.1415886535859934.
+- Truth: exact integers and rationals.
+- solidcore: fixed floors of 1e-9 and 1e-12 and plain `f64` conditioning. The example is off by 1.7e-10 relative, and others are wrong in the first digit. 49 arcs take the long way round for the short, or the reverse. Inputs where the exact decision is right and solidcore is wrong: 181 for `three_point_circle_2d` (105 by the area floor, 27 by the chord floor, 49 long or short), 791 for `arc_third_point_2d`, 115 for `tangent_arc_centre_2d`, 113 for `circumcentre_2d`, 103 for `unit_between_2d`, 78 for `left_normal_between_2d`, 71 for `bisector_centre_2d`, 16 for `unit_2d` and 5 for `is_square_to_radius_2d`.
+- scx: right to rounding.
+- Evidence: `pin_defects::three_point_circle_2d`; `pin_arc.rs` (`unit_2d`, `unit_between_2d`, `left_normal_between_2d`, `tangent_arc_centre_2d`, `bisector_centre_2d`, `is_square_to_radius_2d`, `circumcentre_2d`, `arc_third_point_2d`). Every input is listed in `docs/research/79-data/sk2-better.tsv`.
+- Seen: current pin.
+
+### `conic-evaluation-through-degrees`
+
+**Points on circles and ellipses lose digits as the angle grows.**
+
+- Input: a circle or ellipse at a large parameter.
+- Truth: the radian angle in double-double.
+- solidcore: turns the angle into degrees, folds it and turns it back. At t = 1e5 the point is off by about 1e-11 of the radius, and derivatives carry a rounded π/180 for every order.
+- scx: within six roundings.
+- Evidence: `conic_defects!` in `pin_defects.rs` (`curve_circle_point`, `curve_circle_jet`, `curve_ellipse_point`, `curve_ellipse_jet` and the 2-D ones).
+- Seen: current pin.
+
+### `bernstein-roots-inexact-and-repeated`
+
+**Roots of a Bernstein polynomial lose digits, repeat or come out of order.**
+
+- Input: coefficients `[1e-12, -0.2545316193327256]`; or a root exactly at a split point.
+- Truth: `1e-12 / 0.2545316193337256` = 3.928784968318077e-12 for the first; one root, in order, for the second.
+- solidcore: 3.9287849503636535e-12, wrong by 1.4e-8 relative, because 64 halvings stop too soon. The second gives `[0.5, 0.5, 1.0]`.
+- scx: right.
+- Evidence: `pin_defects::bern_roots`, `bern_roots_shapes`, `bern_roots_known`.
+- Seen: current pin.
+
+### `polynomial-roots-miscounted`
+
+**Quadratic, cubic and quartic equations get the wrong number of roots near double roots.**
+
+- Input: clustered and nearly double roots.
+- Truth: exact root counts and enclosures.
+- solidcore: roots missed or invented, digits lost, order not ascending. 2,750 differences were checked against exact roots.
+- scx: right; all 34 recorded failures pass.
+- Evidence: research 71 (summary and §5); research 87, QK11.
+- Seen: earlier pin. One case, #22595, has since been fixed in solidcore.
+
+## Differences by choice
+
+Neither answer is wrong, or the two were not asked the same thing.
+
+### `no-round-join`
+
+**Offset walls come back sharp.** solidcore's offset has no option for a rounded join, so a rounded shell or thicken cannot be asked for, and it gives the sharp one. Against rounded truths that reads as a relative volume error of 1.0e-2 on `thicken/angle-bracket-rounded`, 4.3e-2 on `shell/box-open-top-outward` and 2.5e-3 on `shell/l-block-open-top`. scx builds round joins for shells and refuses them for thicken (`JoinWhy::Round`). Evidence: research 74 §90 and §95. Current pin.
+
+### `mitred-round-turn`
+
+**A round turning a sharp corner is mitred by default.** solidcore's default mitres the turn, which cuts `(1 − π/4)(5/3 − π/2)r³` deeper per corner than a rolling ball. scx's default follows the ball where it can. On the L prism the ball gives V 177.42388661871328 and A 198.60735976900786, and the mitre gives V 177.3827387166889 and A 198.66813185602746. solidcore can be asked for the ball as well. Evidence: `crates/scx-blend/tests/l_prism_turn.rs`; research 88, "PF505 as built". Current pin.
+
+### `crossing-rounds-mitred`
+
+**Rounds too big for the space between them are mitred.** solidcore mitres two rounds that cross (#23105: volume 59677.6979 at radius 2). scx refuses them as too large. Evidence: `crates/scx-blend/tests/pin_move_pm1_3cbd.rs`. Current pin.
+
+### `bevelled-chamfer-corner`
+
+**A chamfer's corner is bevelled, not mitred.** Eight `wr657` rows of `offset_replay_count.txt` read `differs` because solidcore's chamfer bevels the corner and the test's mitres it. The two bodies offset are different. Evidence: research 81. Current pin.
+
+### `variable-round-law`
+
+**A variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.** The closed form defines the round by its cross-section, and solidcore rolls a ball. scx builds the cross-section round and refuses the ball (docs/04, BL56). Evidence: research 80, BL56; research 74 §79. Earlier pin.
+
+### `zero-offset-refused`
+
+**An offset of zero is an error in solidcore and does nothing in scx.** Offsets of 2 km go past solidcore's cap and are built by scx. Evidence: `offset_replay_count.txt`. Current pin.
+
+### `resolution-sized-features`
+
+**What happens below the resolution `c`.** solidcore builds a block thinner than `c`; scx refuses it (`Size`). Faces 0.1`c` and 0.5`c` apart stay separate in solidcore (7 and 8 patches) and become one in scx (6). Evidence: `pin_defects::slice`; research 72 §14.13. Current pin.
+
+### `touch-measured-by-gap-or-radius`
+
+**When two spheres touch.** solidcore compares the gap `r²/2` with the tolerance and scx compares the radius of the circle, so a circle of radius 1e-3 at tolerance 1e-6 is a touch in one and a crossing in the other. Evidence: research 83 §9. Earlier pin.
+
+### `section-answered-in-another-form`
+
+**Sections and coaxial pairs given as general curves.** solidcore answers coincident planes, cones cut through the apex and coaxial cones with a general result. It also splits at seams and leaves out pieces outside the extent in other ways. scx names the exact case. Evidence: `pin_defects::ssi_section_by_plane`, `ssi_coaxial`; research 63 §5.6 and §5.7, with counts. Current pin (counts from an earlier one).
+
+### `spline-limits-narrower`
+
+**What a spline may be.** solidcore refuses unclamped ends, degrees above 17 or 18, weights outside [1e-3, 100], evaluation at a domain's ends or corners, splits outside [0, 1], and Bernstein indices or parameters out of range. scx takes them. Evidence: `pin_defects::nurbs_surface_new`, `nurbs_surface_point`, `nurbs_surface_jet`, `nurbs_surface_jet4`, `nurbs_surface_eval_many`, `nurbs_surface_eval_grid`, `nurbs_point`, `nurbs_binomial`, `nurbs_bernstein`, `nurbs_bezier_split`; research 63 §2.7. Current pin.
+
+### `rounding-of-spline-derivatives`
+
+**The last digits of spline derivatives and enclosures.** The two sum in different orders, and solidcore's sums about the origin carry more rounding. scx's enclosures are tighter; both contain the truth. Evidence: `pin_defects::nurbs_derivs`, `curve_nurbs_jet`, `nurbs_surface_enclose_over`, `nurbs_surface_enclose_over4`, `nurbs_surface_enclose_point`, `nurbs_surface_enclose_piece`. Current pin.
+
+### `reversed-surface-domain`
+
+**The domain of a reversed spline surface.** solidcore reflects about the sum of the domain's ends and scx negates the parameter. The surface is the same. Evidence: `pin_defects::nurbs_surface_reversed`; research 63 §3.9. Current pin.
+
+### `ellipse-parameter-at-seam`
+
+**The parameter of a point on an ellipse's seam.** It may be 0 in one and a full turn in the other, or differ in the last digit (57 inputs). Evidence: `pin_defects::curve_ellipse_invert_on`. Current pin.
+
+### `empty-polygon-area`
+
+**The area of a polygon with no points.** solidcore fails and scx answers 0. Evidence: `pin_defects::gu_polygon_area`. Current pin.
+
+### `part21-hex-case`
+
+**The case of binary values in a STEP file.** solidcore keeps lower-case digits and scx writes them in upper case. Evidence: `pin_defects::p21_lower_hex`. Current pin.
+
+### `unbounded-cylinder-height-precision`
+
+**Heights on an unbounded cylinder or cone.** solidcore's surface runs over [−1234567, 1234567], and loses about 1e-10 in height. That is a limit of its precision, not a wrong answer. Evidence: research 63 §4.6. Earlier pin.
+
+### `polygon-cell-pitch`
+
+**The pitch of a grid of odd-sided polygon cells.** solidcore spaces them by width plus web, wider than one web between neighbours needs, so fewer cells fit (22 of 240 inputs). scx uses the exact pitch. Evidence: `t_cell_grid.rs`; research 86, IN9 and IN11. Earlier pin; solidcore has since moved this code out of the kernel.
+
+### `edge-tolerance-depends-on-routine`
+
+**An edge's tolerance depends on which routine made its trim.** The same edge gets 3.8597e-5 or 4.1805e-5. Both cover the gap. Evidence: [issues-as-filed/g-trim-raise-depends-on-caller.md](research/issues-as-filed/g-trim-raise-depends-on-caller.md). Earlier pin.
+
+## Suspected
+
+solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
+
+### `oblique-g2-corner-weight`
+
+**A curvature-continuous corner where the edges meet at different angles may be slightly off.** In `cov-fillet-g2-oblique-three-edge-corner#3` the edges meet at 105° and 93.8°, and solidcore gives every edge the first one's weight. Volumes: solidcore 4731.954, scx 4725.954. Needed: a volume from neither. Evidence: `fillets_count.txt`. Current pin.
+
+### `tray-fillet-volume-low`
+
+**A filleted tray may lose 1.4e-4 of its volume.** In `1008-fillet-tray-floor-and-three-of-four-corners#3` solidcore gives 145524.7077 and the case states 145545.2817, which scx meets. The stated value is only good to 2e-4. Needed: a closer truth. Evidence: the case's own file. Current pin.
+
+### `rotating-sweep-silhouette`
+
+**The outline of a body sweeping along a turning path may be wrong.** solidcore takes the silhouette along the path of the box's centre, which is not the direction other points move in. A cube turning about x has its true rim along y = 0 of its top face, which is not an edge. Needed: a run showing the wrong sweep. scx sweeps along translations only. Evidence: research 74 (swept solids), by reading. Earlier pin.
+
+### `seam-angle-peak-missed`
+
+**The largest angle across a seam may be too small.** solidcore looks at a fixed number of stations and a narrow peak can fall between them. Needed: an input where it does. Evidence: research 88, "PT67 seam bound". Earlier pin.
+
+### `spline-foot-lost-on-stacked-runs`
+
+**A closest point on a spline surface with stacked parallel runs may be lost.** One was, at u 0.8395. Needed: a run at the current pin. Evidence: `crates/scx-surface/tests/nurbs_feet.rs`. Earlier pin.
+
+### `spline-fit-short-chord`
+
+**A spline fitted to points very close together may get all its inner parameters at zero.** That happens if the whole chord is no longer than the parameter tolerance. Needed: a run showing the bad fit. Evidence: `crates/scx-nurbs/src/fit/error.rs`, by reading. Earlier pin.
+
+### `tee-union-volume-high`
+
+**The union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.** solidcore gives 308.956697417. The size is close to its own tolerances, so it may be a limit and not a fault. Evidence: `crates/scx-testkit/tests/ssi_truth.rs`; research 73. Earlier pin.
+
+## Fixed in solidcore
+
+Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
+
+| What went wrong | Fixed by | Evidence |
+|---|---|---|
+| The validity check and the inner-shell test of one body gave different answers on repeated calls | #20942 | [a1-random-draws](research/issues-as-filed/a1-random-draws.md) |
+| Cached edge and vertex gaps were stale after a scale or a change of interval | #20945 | [a2-gap-memos](research/issues-as-filed/a2-gap-memos-v2.md) |
+| Scaling one body changed another's size estimate | #20944 | [a3-model-size](research/issues-as-filed/a3-model-size.md) |
+| A validity check changed the body it checked | #21494 | [c3-check-writes](research/issues-as-filed/c3-check-writes-v2.md) |
+| A cylinder sunk 1e-6 into a box's face made an invalid union | #21193 | [d-near-tangent-union](research/issues-as-filed/d-near-tangent-union.md) |
+| The tight box of a body with offset faces was 10 to 13 mm too tall | #22076 | [h-tight-box-offset-face](research/issues-as-filed/h-tight-box-offset-face.md) |
+| A spline exported for an offset face was up to 21 times its tolerance away | #22180 | [i-offset-export](research/issues-as-filed/i-offset-export-out-of-tolerance.md) |
+| A vertex on a tangent-field edge got a tolerance of twice its distance from the origin | #22387 | [l-tangent-field-gap](research/issues-as-filed/l-tangent-field-gap.md) |
+| A cubic with a discriminant near zero lost crossings | #22595 | research 71 |
+| A capsule opened at its dome, when the dome is one face, shelled wrong | #25032 | research 74 §90 |
+
+The fixes were checked only as being in the pin's history. Our own reproductions of the `issues-as-filed` ones have not been run again.
+
+## Looked at and not bugs
+
+- `12342-round-wall-and-ledge-edges-r5-refused`: solidcore's 9242.426134804868 is right. The case's closed form and a separate integration both agree. scx refuses it (`Interacts`), which is a gap in scx.
+- `3850-hole-through-wall-after-cross-cut`: solidcore's 32502.304465986 is right. The truth recorded with the case, 32502.3067, was 2.2e-3 too high.
+- `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).
+- `21687-insert-intersect-chamfered-block-corner`: solidcore meets the closed form.

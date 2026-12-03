@@ -697,7 +697,7 @@ spiric sections with the figure eight and the touch), `torus_villarceau`. Boolea
   against a direct sum of the two cylinders' parts.
 - The tpipe union volume is `102.5 pi - V/2 = 308.956664169885` (the branch is inside the pipe
   over half the bicylinder; it equals the recipe table's value to 1e-9). The pin's figure
-  308.956697417 (308.9567) is 3.3e-5 above it: the pin's error, not the truth's. Each tpipe loop is
+  308.956697417 (308.9567) is 3.3e-5 above it: the pin's error, not the truth's (`bug:tee-union-volume-high`). Each tpipe loop is
   9.887974 long.
 - Every curve sample has residual below 1e-14 R on both surfaces; loops close; nodes sit on the
   claimed parameters; `placed` keeps all of it under a random rigid motion.

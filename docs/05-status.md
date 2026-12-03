@@ -32,10 +32,10 @@ raw data are kept outside this repository.
 | #21105 | A validity check changes the body it checks | Closed as completed 11-24 (see #21494) |
 | #21118 | Repeated vertex-to-face gap solves | Closed by us: measured, not worth doing |
 | #21131 | A first check builds each trim three times | Open; one build removed by #21135 |
-| #21161 | A trim's raise depends on which routine creates it | Open; draft #21284 |
+| #21161 | A trim's raise depends on which routine creates it (`bug:edge-tolerance-depends-on-routine`) | Open; draft #21284 |
 | #21660 | Tight box wrong and slow on offset faces | Closed as completed 11-26 (see #22076) |
 | #21926 | A record's stand-in for an offset face can be 21× tolerance away | Closed as completed 11-25 (see #22180) |
-| #21927 | Record round trip is not a fixed point | Open |
+| #21927 | Record round trip is not a fixed point (`bug:record-round-trip-drifts`) | Open |
 | #22387 | A vertex on a tangent-field edge gets a tolerance of twice its distance from the origin | Open; fix built locally (below) |
 | #13789 (not ours) | Store an offset face as its definition | Open, unscheduled; we added measurements |
 

@@ -62,12 +62,16 @@
 //!   the pin function it follows, every site that gives it and every `built sampled` count row,
 //!   generated between markers in `docs/05-status.md` (`ledger.rs`). `lint` checks that the code
 //!   says all of it for every kind, not that the block is current (`--check`, outside the gate).
+//! - `solidcore-bugs`: slugs used in code or documents with no entry in the catalogue of
+//!   solidcore's bugs (`docs/12-solidcore-bugs.md`), and entries nothing names (`bugs.rs`). Run
+//!   by hand, outside the gate.
 //!
 //! The manifests are read line by line, which is enough for the plain manifests this
 //! repository writes. The one dependency is `syn` (with `proc-macro2` and `quote`), for `api`,
 //! as `layers.txt` `[tool-external]` allows.
 
 mod api;
+mod bugs;
 mod corpus;
 mod display_lint;
 mod json;
@@ -110,7 +114,8 @@ fn main() -> ExitCode {
         Some("api") => api::run(&root, args.get(1..).unwrap_or(&[])),
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx>>".to_string()),
+        Some("solidcore-bugs") => bugs::run(&root),
+        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs>".to_string()),
     };
     match result {
         Ok(msg) => {

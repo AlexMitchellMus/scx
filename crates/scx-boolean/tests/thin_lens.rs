@@ -3,7 +3,8 @@
 //!
 //! Under the default 1e-5 resolution the balls meet within coincidence at a touch, and their
 //! common lens is 1e-6 thick: no body of that resolution holds it, so the intersection is
-//! refused as thinner than the resolution, never returned empty. A union or a subtraction
+//! refused as thinner than the resolution, never returned empty as the pin does
+//! (`bug:thin-lens-intersection-empty`). A union or a subtraction
 //! there differs from the truth by less than the resolution and is built. Under a 1e-7
 //! resolution the lens is built and holds its closed forms.
 //!

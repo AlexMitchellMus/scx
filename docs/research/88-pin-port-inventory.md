@@ -4384,7 +4384,7 @@ correspondence are always in it), so the pin's slack term is always 0.
 
 **Differences from the pin (truth over pin).** (a) Fact 1 refuses a box crossing a torn knot line (multiplicity above
 the degree); the Krawczyk steps, fact 4's normal derivatives and the feet term each check the C1 flag over their own
-box. (b) The stations are the search's, not the pin's fixed `SEAM_PARTS`, so a narrow peak between fixed stations is
+box. (b) The stations are the search's, not the pin's fixed `SEAM_PARTS` (`bug:seam-angle-peak-missed`), so a narrow peak between fixed stations is
 found. (c) A station's bracket has both ends (the pin's stations gave lower bounds only).
 
 **Pin fn map.** `seam_angle_{enclosure,within,lower_bound} -> scx_surface::gap::seam_angle`; `stations,
@@ -7329,7 +7329,7 @@ Tests (`crates/scx-offset/tests/thicken_past_bend.rs`): the three bench cups hel
 **Not built here.**
 - `offset/elliptic-cylinder-grown`, `-shrunk`, `flat-elliptic-cylinder-grown`: beyond the pin (it refuses all three, `OffsetRefused`).  The extrude gives four NURBS quarter faces; `offset_faces` refuses with `Local(Unsupported(Replace(Section { cause: Untraced })))` at the tangent seam between two quarters: the two offset surfaces are tangent along it, so the general trace cannot follow the section. The fix is in `scx-local` replace: a smooth edge between two faces moved by the same distance is the edge moved along the common normal, not a traced section.
 - `thicken/parabolic-trough`: built by PF509 (see "PF655 as built"). The case's `Toward` point (0, 5, −1.5) is on the convex side, 1.5 below the vertex at z = 0 (its comment takes the middle control point's z = −2 for the vertex). The pin's runner takes the first sign's solid when neither holds the point, so the pin grades built, but scx's `Thicken::Toward` builds the convex side and grades wrong. The point should be (0, 5, 0.5); that is a recipe change, left to the bench's owner.
-- `thicken/angle-bracket-rounded`, `open-box-outward-rounded`: `Join::Round` thicken is refused at entry (`JoinWhy::Round`). The pin is wrong on the first (dV 1.0e-2) and refuses the second, so both are beyond the pin.
+- `thicken/angle-bracket-rounded`, `open-box-outward-rounded`: `Join::Round` thicken is refused at entry (`JoinWhy::Round`). The pin gives the first sharp (`bug:no-round-join`) and refuses the second, so both are beyond the pin.
 
 **Ledger.** `p2::collapsed_face_radius` and both `edgeuse_across_collapsed_face` rows move from `replaced` to `partial`, target `scx_offset::thick_section::revolved`.
 
@@ -7680,7 +7680,7 @@ Builder PF505, branch `pf505`. A wrong answer: `fillet/l-prism-convex-edges` bui
 
 **Cause.** At each end of the L prism's sharp concave upright edge, the top (bottom) rounds on y = 3 and x = 3 met on their bisector plane x = y (`TurnKind::Mitre`): an ellipse, which gouges past the rolling ball by `(1 − π/4)(5/3 − π/2) r³` per corner (dA +0.030386 each). The ball's corner is a quarter horn torus (R = r = 1) about the concave edge's line, which the swept turn (row PT8b, `corner/swept.rs`) already builds, but only when asked: `TurnChoice` defaulted to `Mitre`, as the pin's does (`FilletSession::set_turns`; the pin's `classify_swept` runs only under `Swept`/`Auto`).
 
-**Fix.** `TurnChoice::default()` is `Auto`: the swept turn where `swept::classify` passes (two equal constant ball rounds on one plane, square to a straight sharp side edge of the other convexity), else the mitre. This departs from the pin's default on purpose (truth over pin). Two cost guards:
+**Fix.** `TurnChoice::default()` is `Auto`: the swept turn where `swept::classify` passes (two equal constant ball rounds on one plane, square to a straight sharp side edge of the other convexity), else the mitre. This departs from the pin's default on purpose (`bug:mitred-round-turn`). Two cost guards:
 - Auto's whole-blend mitre retry (on a `Defect`) runs only where a turn was routed swept (`Choice::swept`, set from the routes). A blend with no swept turn fails once, as on main.
 - A turn so near straight that the torus's arc across it, `r sin(turn)`, is within the section tolerance (`xsect`, 2e-5 at the default resolution) is refused for the torus in `classify` (`SweptRefusal::NearStraight`, new). Its two meridians are one rib there (`InsertError::Rib`), so the build failed only after the whole blend, and the retry cost 4.47x on the near-straight concave replays. Measured boundary: the torus fails at 1.14e-3 degrees (arc 1.990e-5) and builds at 1.15e-3 (2.007e-5). Below it the mitre stands from the ball's corner by `m turn³ / 12`.
 
@@ -9412,7 +9412,7 @@ Builder PF48/PF49, branch `pf4849`. PF48 is the pin's merge/classify fixes #2382
 - The end-point test is needed because a foot at the edge's end is outside its interval. A first version without it broke `pin_move_2b`'s coil cut and `sweep_solid`'s far-map coaxial sweeps.
 - No tolerance raised, no Sampled code, no Owed tag.
 
-**Truth over pin.** The pin merges the shelf up to d = 2e-5: its volume is 3968 at every probed d from 1.01e-5 to 2e-5, and `3968 − 36d` at 2.01e-5. scx keeps a gap past the coincidence (1e-5) as a gap: volume `3968 − 36d`, 15 faces, 36 edges, 24 vertices. This is the exact solid. At d 0 and 7e-6 both give 3968 (scx: 16 faces).
+**Truth over pin.** The pin merges the shelf up to twice the coincidence (`bug:shelf-gap-merged-past-tolerance`). scx keeps a gap past the coincidence (1e-5) as a gap: volume `3968 − 36d`, 15 faces, 36 edges, 24 vertices. This is the exact solid. At d 0 and 7e-6 both give 3968 (scx: 16 faces).
 
 **Tests.** The table lists each pin test and its status.
 
@@ -11464,7 +11464,7 @@ Two faces with material on opposite sides meet at an edge of four fins, which `m
 
 **Now.** `scx_offset::blends::follow` gives each such round its own piece (`own_piece`). The heal and the move keep the faces that cap a round, so a round's piece is the one whose ends touch them. The pairing must be one round to one piece, or the move is refused as before. Rounds that are all alike still go back with one ask.
 
-**The pin's wrong solid is not ported.** A radial hole (r 0.5 at z 59) through the rim round of a cylinder, its side drafted 0.5 degrees: the pin builds a closed solid of 73,340.867 without the hole, where the part drafted first and drilled after is 73,333.642. scx refuses it (`MixedLoops`), and the test takes only a refusal or the exact volume.
+**The pin's wrong solid is not ported** (`bug:drafted-cylinder-loses-radial-hole`). scx refuses it (`MixedLoops`), and the test takes only a refusal or the exact volume.
 
 **Tests.**
 - `pin_move_pm1_5c.rs`, against closed forms at 1e-9: `each_piece_of_a_parted_edge_keeps_its_round_or_stays_sharp` (six pairs of radii) and `three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds`. The half round notch, whose one wall both pieces end on, is held to the same part made taller.
@@ -11724,3 +11724,19 @@ The 1,382 `unmapped` rows of the crates `solidcore-kernel` and `solidcore` are d
 14. Small: a projected spline cut at saved joints (#23883; 78 lines), a flange laid in a hole proved clear (70, and 81 for its extents), the distance at which a ray enters a box (#21693; 50), which bores of a pattern are one hole (#24117; 42), a hatch line through a corner (#23528; 40), nesting of mesh shells (#24441; 13).
 
 The other partial and not-ported rows name an existing row.
+
+### PF850 as built (2026-12-03)
+
+**What.** `docs/12-solidcore-bugs.md` is now the only write-up of solidcore's bugs: 56 bugs, 18 differences by choice and 7 suspected bugs, each with a slug. Other files keep what they need and name the slug (`bug:slug`).
+
+**To add one.** Write the entry and its index line in docs/12, then name the slug where the bug is checked or met. A claim with no input and no known true answer goes under "Suspected". `cargo xtask solidcore-bugs` lists slugs used with no entry and entries nothing names. It is run by hand and is not part of the gate.
+
+**Corrections found on the way.**
+- `12342-round-wall-and-ledge-edges-r5-refused#0`: the pin builds the right body. scx's refusal is the gap (80's two notes are corrected).
+- `cone-side-broken-by-a-hole-shell-in-2-open-bottom`, 3850 and `thicken/angle-bracket-rounded`: not wrong solids of the pin's. The first two had a wrong recorded truth; the third asks for a round join the pin does not have.
+
+**Entries named only here.**
+- `bug:thin-step-shell-cavity-too-big`.
+- `bug:zero-offset-refused`.
+- `bug:oblique-g2-corner-weight`.
+- `bug:tray-fillet-volume-low`.
