@@ -9584,7 +9584,16 @@ Builder PF516, branch `pf516`. NodeCraft N3 (research 90): every maker takes `cx
 - *Units.* `RailKnot::rate`, which caps the march's step, came from an unweighted row-sum norm of the station system's contraction, so it depended on the supports' parameter units and steps were about 100 times too short. The norm is now scaled by each unknown's own speed (`contraction_over`, `feet_series`). A certified step over the tolerance is cut by the bound's own rate (a power of the aim over the bound), not halved.
 - *Repeated work.* A net's De Boor ratios are worked once per axis (`net/deboor.rs`), and the gap of a fitted pcurve on a plane is closed form (`fitted_pcurve_gap`).
 - *A failed long step read as the rail's end.* `march` took any failure to certify a span past the edge's end as the rail running out. A step longer than `CONTRACTION / rate` is now only a try: it is shortened down to that limit, and the last step, at the limit, is the one whose answer the march reads. Found by two 1207 calls.
-- *The body check's domain rule* (pf543d, its own branch): an overshoot past a surface's domain was measured by the larger speed. Each direction is now measured by its own, and the distance itself is tested (`near_domain` in scx-brep `check/geometry.rs`).
+- *The body check's domain rule* measured an overshoot past a surface's domain by the larger speed; see the next paragraph.
+
+A try that already ended at the least step used to be worked a second time, because its length differed from that step by rounding alone. The ends are now compared.
+
+**The domain rule** (pf543d, merged on its own; `near_domain` in scx-brep `check/geometry.rs`). A pcurve point past its surface's domain is accepted only where the overshoot is within the edge's reach in space. Main charged both directions' overshoot at the larger speed, so an overshoot along the slow direction was charged at the fast one's.
+- *Away from poles* each direction's overshoot is measured by its own speed at the point and the two are added (`joint_off_pole`, shared with the joint check). The speed is one value, at the overshooting point. That is enough because the distance between the two lifted points must be within the reach as well, so a speed that changes quickly cannot hide a real distance.
+- *Where the sum is over the reach* the displacement `S_u du + S_v dv`, its partials enclosed over the box between the two points, decides. It is worked only then. A procedural surface has no enclosure, so there the sum's refusal stands.
+- *At a pole*, or a side that is collapsed or undecided, main's rule holds unchanged.
+- *What changed:* nothing. 59020 readings past a domain over every diff test, 0 differ, and the output of the booleans, fillets, blend_replay, step, offset, defeature, cadir and sketch corpora is the same. Cost: at most +0.015% on any of them.
+- *Tests:* `an_overshoot_is_measured_by_its_own_directions_speed`, `two_overshoots_are_off_by_their_displacement`, `at_a_pole_the_larger_speed_decides`.
 
 **Where the rail is bounded.** `Blend::span_by` (`blend/rail.rs`) runs Krawczyk's test over the whole span, checks that both end stations lie in the proved region, and bounds the deviation by the enclosed fourth coefficient plus the Hermite gap. The step's length is only its input, so a longer step cannot widen what is accepted as certified. Sampled spans (`rail_span_sampled`) enclose nothing, as before, and report `Sampled`.
 
@@ -9601,7 +9610,28 @@ Builder PF516, branch `pf516`. NodeCraft N3 (research 90): every maker takes `cx
 | 0.1 | 15.64G | 6.20G | 0.40x | 4.85G |
 | 0.2 | 16.62G | 6.34G | 0.38x | 4.84G |
 
-Main refused `d = 0` of the pin's window after 48.3G, and all six two-cubics cases after about 21.5G each.
+Main refused `d = 0` of the pin's window after 48.3G, and all six two-cubics cases after about 21.5G each. On the pin's five turned windows its blend failed (`blend_rib`).
+
+Against main (with the domain rule), fillets, blend_replay and booleans, 969 cases, one run a side, the check and the judging included:
+
+| corpus | main | PF543 | change |
+|---|---|---|---|
+| fillets (332) | 2804.2G | 2054.0G | -26.8% |
+| blend_replay (284) | 555.2G | 538.5G | -3.0% |
+| booleans (353) | 6480.6G | 6477.3G | -0.1% |
+| all | 9840.0G | 9069.7G | -7.8% |
+
+- *Answers:* one status changed, `two_cubics#d0.02` from unsupported at 22.7G to built at 7.4G. The other windows are new cases. No body was lost. Volume and area of every built body, against the same main:
+  - booleans: 360 results, all bit-identical; four count less work.
+  - blend_replay: 257 built bodies. 239 are bit-identical, 12 are the windows, built only here, and 6 moved by at most 4.3e-13 relative.
+  - fillets: 269 built bodies. 232 are bit-identical and 37 moved by at most 1.1e-11 relative (`report-peg-front-and-concave-chamfers-together-d2`, its area).
+- *Largest falls:* `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` 273.5G to 26.1G, `cov-fillet-exact-oblique-plane-cone-rim-r1-5` 240.7G to 40.7G, `1207-fillet-bar-top-edge-after-boss-arc-round` 105.9G to 24.1G, `22151-fillet-wing-cusps-tangent-chain-r2` (unsupported) 58.8G to 2.3G.
+- *Accepted rise, built:* `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` 2.729G to 2.960G (+8.5%), 0.22 times the pin's op (13.23G). The march is about 5M of it at most. The rest is the body check's volume certificate and the volume integral: the bodies have the same 8975 pcurve breaks, but one torus face's lowest `v` is 0.2499999999999999 where main's was exactly 0.25, and 47612 inner integrals are worked against 39835, 6709 certificate cells against 5594. That the few ulps cause the extra counts is inferred from the code, not tested. It is PF765.
+- *Accepted rise, refused:* `every-fillet-after-fillet-curvature-front-then-side-r3` (unsupported) 0.429G to 0.452G (+5.5%). One long step fails its proof and is shortened: one more knot and one more span proof, about 22M. The two tries end at different stations, so nothing is worked twice.
+- *Other rises over 0.5%, built:* `23831-chamfer-chain-folds-onto-a-step-over-a-cove` 0.402G to 0.423G (+5.2%, 0.65 times the pin's op), `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` 0.361G to 0.371G (+2.7%, 0.57 times), `2903-original-rim-chamfer` and `-round` 1.43G to 1.46G (+1.9% each; not compared with the pin). Not profiled.
+- *Other rises, refused:* `every-block-cylinder-tangent-concave-arc-r2-partial-chain` (unsupported) 0.755G to 0.763G (+1.0%), `851-fillet-three-edges-at-knife-edge-arc-corner` (setback) 0.333G to 0.335G (+0.5%). Not profiled. Four more rose 0.7% to 1.4% before the repeated try was removed and are now within 0.4% of main.
+
+The three ratios to the pin count all of the case's calls, the check and the judging on scx's side, so they are upper bounds. They were measured one commit before the repeated try was removed.
 
 ## LP1-NG11 as built (12-03)
 
