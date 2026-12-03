@@ -136,6 +136,29 @@ fn outside(dom: &ParamDomain, x: f64) -> f64 {
     }
 }
 
+/// Whether `uv`, outside `surface`'s domain, stands within `budget` (3-D) of it: the
+/// overshoot taken to 3-D by the larger speed, or away from any pole by each direction's
+/// own ([`joint_off_pole`] to the domain's nearest point), as a loop's joint is read.
+fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
+    let dom = surface.domain();
+    let (ou, ov) = (outside(&dom.u, uv.x), outside(&dom.v, uv.y));
+    let over = ou.max(ov);
+    if !over.is_finite() {
+        return false;
+    }
+    let (su, sv) = speeds(surface, uv);
+    // the domain's nearest parameter: in by the overshoot, on the side that is inside
+    let inside = |d: &ParamDomain, x: f64, o: f64| {
+        if outside(d, x - o) <= outside(d, x + o) {
+            x - o
+        } else {
+            x + o
+        }
+    };
+    let nearest = Point2::new(inside(&dom.u, uv.x, ou), inside(&dom.v, uv.y, ov));
+    over * su.max(sv) <= budget || joint_off_pole(surface, uv, nearest, budget)
+}
+
 /// Every check on the selected edges, then the selected faces.
 pub(super) fn check(
     t: &Tables,
@@ -518,20 +541,16 @@ fn use_check(
             .map(|r| (r.point, reach(r.accuracy.as_ref(), res)))
     };
     let cause = |at: f64| (id, u.edge, u.sense, at);
-    let out = |uv: Point2| outside(&dom.u, uv.x).max(outside(&dom.v, uv.y));
     let off_domain = |uv: Point2, at: f64| -> Result<(), GeometryCause> {
-        let over = out(uv);
-        if over > 0.0 {
-            let (su, sv) = speeds(surface, uv);
-            if over.is_nan() || over * su.max(sv) > rb || !over.is_finite() {
-                let (face, edge, sense, at) = cause(at);
-                return Err(GeometryCause::OutsideDomain {
-                    face,
-                    edge,
-                    sense,
-                    at,
-                });
-            }
+        let off = outside(&dom.u, uv.x).max(outside(&dom.v, uv.y));
+        if off > 0.0 && !near_domain(surface, uv, rb) {
+            let (face, edge, sense, at) = cause(at);
+            return Err(GeometryCause::OutsideDomain {
+                face,
+                edge,
+                sense,
+                at,
+            });
         }
         Ok(())
     };
@@ -751,6 +770,28 @@ mod tests {
             dog_leg(&uv, 1.0, 1e-12, 1e-12).is_some(),
             passes_pole(&uv, 1.0, 1e-12).is_some(),
         )
+    }
+
+    /// A flat patch 50 long in `u` and 2 in `v` over the unit square: a use past an end in
+    /// `v` is off it by `v`'s own speed, not by `u`'s 25 times greater one, and past either
+    /// end by more than the budget it is outside.
+    #[test]
+    fn a_use_past_the_domain_is_off_it_by_the_speed_of_its_own_direction() {
+        use scx_num::vector3d::Point3;
+        let p = |x, y| Point3::new(x, y, 0.0);
+        let patch = scx_surface::NurbsSurface::bilinear([
+            [p(0.0, 0.0), p(0.0, 2.0)],
+            [p(50.0, 0.0), p(50.0, 2.0)],
+        ])
+        .unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(patch));
+        let near = |u: f64, v: f64| near_domain(&s, Point2::new(u, v), 1e-5);
+        assert!(near(0.5, 1.0 + 4e-6) && near(0.5, -4e-6));
+        assert!(!near(0.5, 1.0 + 6e-6) && !near(0.5, -6e-6));
+        assert!(near(1.0 + 1e-7, 0.5) && !near(1.0 + 4e-6, 0.5));
+        // both at once: the two overshoots' distances add
+        assert!(!near(1.0 + 1.5e-7, 1.0 + 4e-6));
+        assert!(!near(0.5, f64::INFINITY));
     }
 
     /// Two uses meeting at the origin of the world plane (speed 1). `a` ends there within
