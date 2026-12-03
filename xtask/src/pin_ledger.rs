@@ -53,7 +53,6 @@ const PIN_CRATES: &[(&str, &str)] = &[
     ("solidcore", "solidcore"),
     ("solidcore-ops", "solidcore_ops"),
     ("solidcore-ssi", "solidcore_ssi"),
-    ("solidcore-ssi-core", "solidcore_ssi_core"),
     ("solidcore-tess", "solidcore_tess"),
     ("solidcore-step", "solidcore_step"),
     ("solidcore-step-export", "solidcore_step_export"),

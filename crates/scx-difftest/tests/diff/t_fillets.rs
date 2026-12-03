@@ -481,7 +481,9 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
     match c.op.as_str() {
         "blend_dropping" => {
             let turn = match p["turn"].as_str() {
-                None | Some("mitre") => TurnChoice::Mitre,
+                // unnamed: scx's default, the rolling ball's turn where it passes (row PF505)
+                None => TurnChoice::default(),
+                Some("mitre") => TurnChoice::Mitre,
                 Some("swept") => TurnChoice::Swept,
                 Some("auto") => TurnChoice::Auto,
                 Some(t) => return Err(input(&format!("turn {t}"))),

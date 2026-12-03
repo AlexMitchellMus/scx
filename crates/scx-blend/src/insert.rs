@@ -1200,17 +1200,22 @@ fn blend_asks(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    match blend_turned(body, asks, opts, cx) {
+    let mut choice = Choice::default();
+    match blend_turned(body, asks, opts, cx, &mut choice) {
         // Auto (row PT8b): a turn the swept construction does not finish is mitred, as the
         // pin's Auto gives the mitred body there (its notched-loop case, a swept turn whose
         // short neighbour round's rail is trimmed past its section); a defect only, so a
-        // refusal by name stands, and the mitre's own failure is the answer
-        Err(e) if opts.turn == TurnChoice::Auto && e.kind() == ErrorKind::Defect => {
+        // refusal by name stands, and the mitre's own failure is the answer. Only where a
+        // turn was swept (row PF505): with none, the mitre's routes are the same, and so is
+        // its answer
+        Err(e)
+            if opts.turn == TurnChoice::Auto && e.kind() == ErrorKind::Defect && choice.swept =>
+        {
             let mitre = BlendOptions {
                 turn: TurnChoice::Mitre,
                 ..opts.clone()
             };
-            blend_turned(body, asks, &mitre, cx)
+            blend_turned(body, asks, &mitre, cx, &mut Choice::default())
         }
         done => done,
     }
@@ -1222,9 +1227,9 @@ fn blend_turned(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
+    choice: &mut Choice,
 ) -> Result<Blended, InsertError> {
-    let mut choice = Choice::default();
-    match blend_once(body, asks, opts, cx, &mut choice) {
+    match blend_once(body, asks, opts, cx, choice) {
         Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
             // and fail to stitch fails at that crossing, not at its size: the crossing is
@@ -1235,7 +1240,7 @@ fn blend_turned(
                 .find_map(|&x| crate::trace::seam_of_edge(body, x))
             {
                 Some((face, seam)) => Err(InsertError::AtSeam { seam, face }),
-                None => Err(refit(body, asks, opts, cx, &choice.given(), e)),
+                None => Err(refit(body, asks, opts, cx, &choice.clone().given(), e)),
             }
         }
         done => done,
@@ -1548,6 +1553,9 @@ fn across_seams(
 struct Choice {
     given: bool,
     edges: BTreeSet<EdgeId>,
+    /// Whether a turn was routed swept ([`TurnKind::Swept`]), which [`TurnChoice::Auto`]
+    /// mitres again where its blend fails.
+    swept: bool,
 }
 
 impl Choice {
@@ -1557,6 +1565,13 @@ impl Choice {
             given: true,
             ..self
         }
+    }
+
+    /// Notes whether `routes` sweep a turn.
+    fn note_routes(&mut self, routes: &[(VertexId, CornerRoute)]) {
+        self.swept |= routes
+            .iter()
+            .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)));
     }
 
     /// What the trace is told: nothing while choosing, the noted runs once given.
@@ -1598,6 +1613,7 @@ fn blend_once(
     let plan = across_seams(body, asks, plan, tolerance, choice, &mut budget, cx.stop)?;
     choice.note(&plan);
     let routes = route(body, &plan, asks, opts);
+    choice.note_routes(&routes);
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
     // on their planes; the faces
@@ -1676,6 +1692,7 @@ fn blend_once(
                 .map_err(InsertError::Plan)?;
                 choice.note(&plan);
                 let routes = route(body, &plan, asks, opts);
+                choice.note_routes(&routes);
                 if routes
                     .iter()
                     .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -1773,6 +1790,7 @@ fn blend_once(
         }
         choice.note(&p);
         let r = route(&at, &p, &part, opts);
+        choice.note_routes(&r);
         if let Some((vertex, _)) = r
             .iter()
             .find(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -2263,6 +2281,13 @@ fn once_routed(
                 budget.charge(1)?;
                 corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
             }
+            // row PF102: each bridge once, at its first vertex
+            CornerRoute::Built(CornerEvent::Bridge) => {
+                for b in plan.bridges().iter().filter(|b| b.vertices[0] == *v) {
+                    budget.charge(1)?;
+                    extra.push(crate::tight::solve(body, &mut all, b, reach, res).map_err(solve)?);
+                }
+            }
             // a chamfered Mixed corner (row BL65), past refuse_corners
             CornerRoute::RailsCross { .. } => {
                 budget.charge(1)?;
@@ -2598,6 +2623,7 @@ fn refuse_ends(
                                 | CornerEvent::Ball
                                 | CornerEvent::Facet
                                 | CornerEvent::Apex
+                                | CornerEvent::Bridge
                                 // a vanishing end has no rib to set back (research 80 `BL52d`)
                                 | CornerEvent::End(EndKind::Vanishes),
                             ),
@@ -3155,6 +3181,19 @@ impl Insert<'_> {
         // each support's gap at a corner takes every contact on it at once: a Mixed corner's
         // faces meet one support on a chain of contacts (row BL65); a support may have a gap
         // at each of several corners (a swept turn's, row PT8b)
+        // a bridged arc leaves its faces' loops (row PF102): the base closes at the pole
+        // between its flanks' rails, the corner cylinder takes the contact in its gap
+        for b in self.plan.bridges() {
+            for face in [b.base, b.cylinder] {
+                self.draft
+                    .edit_face(face, |rec| {
+                        for l in &mut rec.loops {
+                            l.uses.retain(|u| u.edge != b.edge);
+                        }
+                    })
+                    .ok_or(InsertError::Loop { face })?;
+            }
+        }
         let mut made_contacts = Vec::with_capacity(extra.len());
         let mut gaps: Vec<((FaceId, VertexId), Vec<OnFace>)> = Vec::new();
         for cf in extra {
@@ -3212,6 +3251,9 @@ impl Insert<'_> {
         }
         for f in all.iter().flatten() {
             self.draft.remove_edge(f.edge());
+        }
+        for b in self.plan.bridges() {
+            self.draft.remove_edge(b.edge);
         }
         for v in corners {
             // a continued side edge keeps its corner, between it and its continuation
@@ -4240,10 +4282,21 @@ impl Insert<'_> {
         p: Point3,
         face: Option<FaceId>,
     ) -> Result<VertexId, InsertError> {
+        // a bridge's two vertices share its pole and its arc's ends (row PF102)
+        let across = self
+            .plan
+            .bridges()
+            .iter()
+            .find_map(|b| match b.vertices {
+                [x, y] if x == at => Some(y),
+                [x, y] if y == at => Some(x),
+                _ => None,
+            })
+            .unwrap_or(at);
         let near = self
             .verts
             .iter_mut()
-            .filter(|n| n.at == at)
+            .filter(|n| n.at == at || n.at == across)
             .map(|n| ((n.point - p).length(), n))
             .filter(|(d, _)| *d <= self.reach)
             .min_by(|a, b| a.0.total_cmp(&b.0));

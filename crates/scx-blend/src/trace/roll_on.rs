@@ -371,7 +371,7 @@ pub(crate) fn chained(
         }
         // the rolled-on rail leaves its face before the join: across a smooth seam, it
         // rolls on again from there
-        let leaves = match crate::leave::leaves_in(body, &m.run, true, budget, stop) {
+        let leaves = match crate::leave::leaves_in(body, &m.run, true, [false; 2], budget, stop) {
             Ok(ls) => ls,
             Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
             Err(_) => return Ok(None),
