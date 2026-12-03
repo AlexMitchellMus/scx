@@ -8470,6 +8470,46 @@ Docs only. Rule R10 marked 197 open rows of `solidcore-tess` `not-ported -> PTnn
 
 **Not a port row.** The pin's structured-grid and Coons meshing for four-sided faces, the sag flips, and the pin's lenient fill of an unmeshable face are replaced or refused in scx's design; a Coons speed row would be opened only from a profile.
 
+## PT42a as built (2026-12-03)
+
+Builder PT42a, branch `pt42a`. Display levels of detail for `scx-mesh`: the pin's `make_levels`, `levels_from_indexed_facets` and `Collapser::level` (`solidcore-tess` `simplify.rs`), as a thin driver over `reduce` and `mesh_hausdorff`.
+
+**Design.**
+- `scx_mesh::levels(mesh, targets, report, budget, stop)` runs `reduce` once per descending target, each from the level before it (one chain of collapses, not a restart from the full mesh).
+- A target not below the mesh so far is skipped. A level that is not at least a fifth smaller than the one before it ends the list (the pin's `break`).
+- Each level's deviation is the certified `mesh_hausdorff` bound to the original, enclosed to `within`, and never below a finer level's. `Report::Nothing` gives `None` (nothing proved); an unproven search gives `None` too (ruling J). The pin's sampled vertex and centre distance is replaced by the proof.
+- `vertex_distances` measures to a `Brep`, not a mesh, so it cannot serve a level against its original mesh. The cheaper display choice is `Report::Nothing`, or a looser `within`.
+- `levels_from_indexed_facets` expands the facets into a soup in facet order and welds exactly. `weld` numbers vertices by first corner, which is the pin's facet-order weld, so equal-cost collapses go the same way as on the expanded facets.
+- The pin leaves out a bad triangle silently. scx refuses it, typed: `IndexOutOfRange` (new), `NotFinite`, `Collapsed`, and the manifold refusals of `weld`.
+- Caps: `MAX_LEVEL_TRIANGLES` = 50 million (`TooManyTriangles`); an empty mesh is `Empty`; a `within` not positive and finite is `PrecisionNotPositive`. The 50-million cap has no test (a mesh that size is too large for one).
+- Not ported: the pin's optimal vertex placement (`Quadric::best`), as the row said.
+
+**Tests** (`crates/scx-mesh/tests/levels.rs`), ported from the pin's `simplify/tests.rs`:
+- `a_sphere_comes_down_to_each_target_within_its_certified_deviation`: the pin's sphere test. Closed, volume within 12%, deviation monotone, every kept position on the sphere, deterministic.
+- `a_flat_sheet_keeps_its_outline_at_no_deviation`: the pin's flat sheet. Area exact, deviation under 1e-6.
+- `bad_input_is_a_typed_refusal`: the pin's `hostile_meshes_never_panic`, now typed refusals (the pin left bad triangles out).
+- `indexed_facets_weld_in_corner_order`: the pin's test of the same name, against the expanded soup's levels.
+- New: the fifth-smaller skip and stop rule, and `Report::Nothing`.
+- Not ported: `unused_welded_vertices_need_no_collapse_state` (the pin's `Collapser` internals; scx's `TriMesh` has no unused vertices) and `simplify_timing` (an ignored timing).
+
+**Ledger.** `make_levels` and `levels_from_indexed_facets` ported; `Collapser::level` replaced (a level is the `TriMesh` that `reduce` returns). `cargo xtask pin-ledger --check` passes.
+
+**Cost** (`instructions:u`, one pinned core, best of 3, op alone: the run less the run that builds the mesh and stops).
+
+Pin `simplify::levels` against `scx_mesh::levels` on the test's sphere (radius 50, `n` by `2n` quads), targets a quarter and a sixteenth of the triangles:
+
+| Mesh | pin op | scx, `Report::Nothing` | scx, within 5 | scx, within 1 | scx, within 0.01 |
+|---|---|---|---|---|---|
+| n=24 (1104 triangles) | 38.5M | 155.5M (4.0x) | 1068M | 4496M | 6063M |
+| n=48 (4512 triangles) | 171.4M | 669.5M (3.9x) | 3001M | 5111M | 24529M |
+
+- The driver's own cost is small: one `reduce` straight to the finest target is 143.5M at n=24, so the chain adds 8%.
+- The rest is `reduce` itself (ME7), whose exact crossing test and guards cost about 3.7 times the pin's collapser per collapse, and is unchanged by this row.
+- The certified deviation costs more than the pin's sampled one, by design. It is optional (`Report::Nothing`) and its cost falls as `within` loosens.
+- **Over the 1.5x bar** for the pin's op. The cause is `reduce`'s own cost, not the driver. It needs a `reduce` profile row, not a change here.
+
+Refused cases cost main's, as the refusals come before any work (an empty mesh, a bad `within`, an index past the positions).
+
 
 ## PT5d as built (12-03)
 
