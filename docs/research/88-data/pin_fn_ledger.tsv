@@ -27631,9 +27631,9 @@ solidcore_step::assembly::seams::Assembly::once_start	solidcore-step	assembly/se
 solidcore_step::assembly::seams::Assembly::seat_on_ruling	solidcore-step	assembly/seams.rs	2030	30	io	partial	scx_step::assemble::seam::seam_curve	JUDGED	PI-io	seam edges for faces winding round a periodic surface, torus outsides, pole-closed seams: scx completes sphere and cone poles and the dome-through-pole and ball-as-cap cases match truth; torus slits and horn-torus reductions are unverified
 solidcore_step::assembly::seams::Assembly::band_seam	solidcore-step	assembly/seams.rs	2062	164	io	partial	scx_step::assemble::seam::seam_curve	MEASURED	PI-io	seam edges for faces winding round a periodic surface, torus outsides, pole-closed seams: scx completes sphere and cone poles and the dome-through-pole and ball-as-cap cases match truth; torus slits and horn-torus reductions are unverified
 solidcore_step::assembly::seams::Assembly::wound_band_seam	solidcore-step	assembly/seams.rs	2244	120	io	partial	scx_step::assemble::seam::seam_curve	MEASURED	PI-io	seam edges for faces winding round a periodic surface, torus outsides, pole-closed seams: scx completes sphere and cone poles and the dome-through-pole and ball-as-cap cases match truth; torus slits and horn-torus reductions are unverified
-solidcore_step::assembly::seams::Assembly::uses_about	solidcore-step	assembly/seams.rs	2368	33	io	unmapped		JUDGED	PI-ledger	new at pin 67f842e559 (PM1-8c)
-solidcore_step::assembly::seams::Assembly::seam_through_loops	solidcore-step	assembly/seams.rs	2424	105	io	unmapped		JUDGED	PI-ledger	new at pin 67f842e559 (PM1-8c)
-solidcore_step::assembly::seams::Assembly::loop_starting_at	solidcore-step	assembly/seams.rs	2531	12	io	unmapped		JUDGED	PI-ledger	new at pin 67f842e559 (PM1-8c)
+solidcore_step::assembly::seams::Assembly::uses_about	solidcore-step	assembly/seams.rs	2368	33	io	not-ported		JUDGED	PF855	PF121 (#25089): missing the seam of a tube whose windows together reach every angle, run through the windows; scx answers Waits::Seamless
+solidcore_step::assembly::seams::Assembly::seam_through_loops	solidcore-step	assembly/seams.rs	2424	105	io	not-ported		JUDGED	PF855	PF121 (#25089): missing the seam of a tube whose windows together reach every angle, run through the windows; scx answers Waits::Seamless
+solidcore_step::assembly::seams::Assembly::loop_starting_at	solidcore-step	assembly/seams.rs	2531	12	io	not-ported		JUDGED	PF855	PF121 (#25089): missing the seam of a tube whose windows together reach every angle, run through the windows; scx answers Waits::Seamless
 solidcore_step::assembly::seams::Assembly::join_by_seam	solidcore-step	assembly/seams.rs	2547	17	io	partial	scx_step::assemble::seam::seam_curve	JUDGED	PI-io	seam edges for faces winding round a periodic surface, torus outsides, pole-closed seams: scx completes sphere and cone poles and the dome-through-pole and ball-as-cap cases match truth; torus slits and horn-torus reductions are unverified
 solidcore_step::assembly::seams::Assembly::crossing	solidcore-step	assembly/seams.rs	2568	85	io	partial	scx_step::assemble::seam::seam_curve	MEASURED	PI-io	seam edges for faces winding round a periodic surface, torus outsides, pole-closed seams: scx completes sphere and cone poles and the dome-through-pole and ball-as-cap cases match truth; torus slits and horn-torus reductions are unverified
 solidcore_step::assembly::seams::Assembly::meets	solidcore-step	assembly/seams.rs	2656	10	io	partial	scx_step::assemble::seam::seam_curve	JUDGED	PI-io	seam edges for faces winding round a periodic surface, torus outsides, pole-closed seams: scx completes sphere and cone poles and the dome-through-pole and ball-as-cap cases match truth; torus slits and horn-torus reductions are unverified
@@ -27915,7 +27915,7 @@ solidcore_step::topology::swept::crossing	solidcore-step	topology/swept.rs	517	2
 solidcore_step::topology::swept::extrusion	solidcore-step	topology/swept.rs	543	49	io	ported	scx_step::geom::swept::revolution	JUDGED	PI-io	swept, offset and open-conic geometry as exact kinds: SP6 `geom::swept`
 solidcore_step::topology::swept::extruded	solidcore-step	topology/swept.rs	595	28	io	ported	scx_step::geom::swept::revolution	JUDGED	PI-io	swept, offset and open-conic geometry as exact kinds: SP6 `geom::swept`
 solidcore_step::topology::swept::offset	solidcore-step	topology/swept.rs	627	39	io	partial	scx_step::geom::swept::revolution	JUDGED	PI-io	swept, offset and open-conic geometry as exact kinds: SP6 `geom::swept`; changed at pin 67f842e559 (PM1-8c): port of the old behaviour, PF121
-solidcore_step::topology::swept::spline_offset	solidcore-step	topology/swept.rs	671	39	io	unmapped		JUDGED	PI-ledger	new at pin 67f842e559 (PM1-8c)
+solidcore_step::topology::swept::spline_offset	solidcore-step	topology/swept.rs	671	39	io	not-ported		JUDGED	PF855	PF121 (#25462): missing OFFSET_SURFACE of a B-spline; scx answers Waits::OffsetSurface
 solidcore_step::topology::swept::map_surface	solidcore-step	topology/swept.rs	716	5	io	replaced	direct call of `map_surface_in` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_step::topology::swept::map_neutral	solidcore-step	topology/swept.rs	729	21	io	ported	scx_step::geom::swept::revolution	JUDGED	PI-io	swept, offset and open-conic geometry as exact kinds: SP6 `geom::swept`
 solidcore_step::topology::swept::placement	solidcore-step	topology/swept.rs	752	6	io	ported	scx_step::geom::swept::revolution	JUDGED	PI-io	swept, offset and open-conic geometry as exact kinds: SP6 `geom::swept`
@@ -28279,7 +28279,7 @@ solidcore_record::brep::blend::refuse	solidcore-record	brep/blend.rs	475	3	io	pa
 solidcore_record::brep::blend::all_finite	solidcore-record	brep/blend.rs	479	3	io	partial	scx_import_sc::open::open	JUDGED	PI-io	portable B-rep record data (topology, blend, history, parts): read by scx-import-sc into a draft; written as scx-record's own record, not the pin's schema 4
 solidcore_record::brep::blend::points_finite	solidcore-record	brep/blend.rs	483	3	io	ported	scx_import_sc::record::validate::blend::points_finite	JUDGED	R8	distinct name elsewhere in scx
 solidcore_record::brep::blend::revolution_finite	solidcore-record	brep/blend.rs	487	5	io	duplicate	pin:solidcore::surface::procedural_blend::record::revolution_finite	JUDGED	R3	exact clone
-solidcore_record::brep::blend::plane_finite	solidcore-record	brep/blend.rs	493	7	io	unmapped		JUDGED	PI-ledger	new at pin 67f842e559 (PM1-8c)
+solidcore_record::brep::blend::plane_finite	solidcore-record	brep/blend.rs	493	7	io	replaced	scx_import_sc::record::validate::blend	JUDGED	PF855	a finite check of a plane support
 solidcore_record::brep::blend::validate_support_form	solidcore-record	brep/blend.rs	501	18	io	duplicate	pin:solidcore::surface::procedural_blend::record::validate_support_form	JUDGED	R3	exact clone
 solidcore_record::brep::blend::knot_count	solidcore-record	brep/blend.rs	521	4	io	duplicate	pin:solidcore::surface::procedural_blend::record::knot_count	JUDGED	R3	exact clone
 solidcore_record::brep::blend::NurbsCurveRecord::validate	solidcore-record	brep/blend.rs	534	26	io	partial	scx_import_sc::open::open	JUDGED	PI-io	portable B-rep record data (topology, blend, history, parts): read by scx-import-sc into a draft; written as scx-record's own record, not the pin's schema 4
@@ -28639,8 +28639,8 @@ solidcore_convert::blend::support	solidcore-convert	blend.rs	197	16	io	partial	s
 solidcore_convert::blend::record_support	solidcore-convert	blend.rs	214	18	io	replaced		JUDGED	PI-io	write side of the pin's record: scx-record writes its own record format
 solidcore_convert::blend::revolution_to_kernel	solidcore-convert	blend.rs	233	9	io	replaced		JUDGED	PI-io	write side of the pin's record: scx-record writes its own record format
 solidcore_convert::blend::record_revolution	solidcore-convert	blend.rs	243	9	io	replaced		JUDGED	PI-io	write side of the pin's record: scx-record writes its own record format
-solidcore_convert::blend::plane_to_kernel	solidcore-convert	blend.rs	253	8	io	unmapped		JUDGED	PI-ledger	new at pin 67f842e559 (PM1-8c)
-solidcore_convert::blend::record_plane	solidcore-convert	blend.rs	262	8	io	unmapped		JUDGED	PI-ledger	new at pin 67f842e559 (PM1-8c)
+solidcore_convert::blend::plane_to_kernel	solidcore-convert	blend.rs	253	8	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::blend::record_plane	solidcore-convert	blend.rs	262	8	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
 solidcore_convert::blend::curve	solidcore-convert	blend.rs	271	10	io	partial	scx_import_sc::open::open	JUDGED	PI-io	record to kernel body (read side): scx-import-sc `open`; kernel body to the pin's record (write side) is replaced by scx-record's own writer
 solidcore_convert::blend::record_curve	solidcore-convert	blend.rs	282	10	io	replaced		JUDGED	PI-io	write side of the pin's record: scx-record writes its own record format
 solidcore_convert::blend::surface	solidcore-convert	blend.rs	293	12	io	partial	scx_import_sc::open::open	JUDGED	PI-io	record to kernel body (read side): scx-import-sc `open`; kernel body to the pin's record (write side) is replaced by scx-record's own writer
@@ -33916,100 +33916,100 @@ solidcore_tess::mesher::sag::overlapping_seam_edges	solidcore-tess	mesher/sag.rs
 solidcore_tess::mesher::plan_with_stations	solidcore-tess	mesher/mod.rs	297	392	tess	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore_tess::pole::turning	solidcore-tess	pole.rs	149	30	tess	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 solidcore_tess::pole::split_turning	solidcore-tess	pole.rs	194	66	tess	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::assembly::seams::spline_axis_in	solidcore-step	assembly/seams.rs	281	35	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::assembly::seams::Assembly::plane_settled	solidcore-step	assembly/seams.rs	1290	46	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::assembly::Assembly::add_face_with_pcurves	solidcore-step	assembly.rs	521	25	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::assembly::joint_groups	solidcore-step	assembly.rs	3128	27	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::kernel::SurfaceEval::pole_if_certified	solidcore-step	kernel.rs	147	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::Quantity::name	solidcore-step	validation.rs	62	10	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::Quantity::of_sheets	solidcore-step	validation.rs	74	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::read	solidcore-step	validation.rs	93	24	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::part	solidcore-step	validation.rs	120	5	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::quantity	solidcore-step	validation.rs	128	40	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::scale	solidcore-step	validation.rs	172	14	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::checked	solidcore-step	validation.rs	229	9	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::covered	solidcore-step	validation.rs	241	4	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::totals	solidcore-step	validation.rs	260	33	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::validation::check	solidcore-step	validation.rs	305	60	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::write::product::products_with_face_names	solidcore-step	write/product.rs	225	242	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::write::product::bodies_with_face_names	solidcore-step	write/product.rs	595	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::write::topology::brep_with_forms	solidcore-step	write/topology.rs	521	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::write::topology::brep_with_face_names	solidcore-step	write/topology.rs	526	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_step::write::topology::named_brep	solidcore-step	write/topology.rs	530	43	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::blend::OffsetDefinitionRecord::validate	solidcore-record	brep/blend.rs	61	15	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::blend::OffsetDefinitionRecord::items	solidcore-record	brep/blend.rs	78	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::blend::BlendOffsetRecord::validate	solidcore-record	brep/blend.rs	104	16	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::blend::BlendOffsetRecord::items	solidcore-record	brep/blend.rs	123	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::sweep::<SweepMap as Default>::default	solidcore-record	brep/sweep.rs	93	7	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::sweep::unit	solidcore-record	brep/sweep.rs	103	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::sweep::dot	solidcore-record	brep/sweep.rs	107	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::sweep::SweepDefinition::validate	solidcore-record	brep/sweep.rs	122	81	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::approximation_tolerance	solidcore-record	brep.rs	55	9	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::item_limit	solidcore-record	brep.rs	73	4	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::Budget::capped	solidcore-record	brep.rs	405	8	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::Budget::built	solidcore-record	brep.rs	416	8	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::brep::Brep::validate_file	solidcore-record	brep.rs	870	17	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::cell_grid::default_irregularity	solidcore-record	cell_grid.rs	93	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::facets::edges	solidcore-record	facets.rs	25	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
+solidcore_step::assembly::seams::spline_axis_in	solidcore-step	assembly/seams.rs	281	35	io	not-ported		JUDGED	PF855	PF121: missing the seam of a face on a B-spline surface closed in u or in v; scx answers Waits::Seamless
+solidcore_step::assembly::seams::Assembly::plane_settled	solidcore-step	assembly/seams.rs	1290	46	io	not-ported		JUDGED	PF855	missing the loops of a planar face judged right way round before a neighbour is completed from it
+solidcore_step::assembly::Assembly::add_face_with_pcurves	solidcore-step	assembly.rs	521	25	io	not-ported		JUDGED	PF855	PF848 (file pcurves): missing the producer's pcurves kept for a use with no closed form, in place of one fitted (readers of native CAD files); scx fits its own
+solidcore_step::assembly::joint_groups	solidcore-step	assembly.rs	3128	27	io	not-ported		JUDGED	PF855	PF848 (file pcurves): missing the producer's pcurves kept for a use with no closed form, in place of one fitted (readers of native CAD files); scx fits its own
+solidcore_step::kernel::SurfaceEval::pole_if_certified	solidcore-step	kernel.rs	147	3	io	replaced	scx_surface Surface poles	JUDGED	PF855	the pole of a surface where proved
+solidcore_step::validation::Quantity::name	solidcore-step	validation.rs	62	10	io	not-ported		JUDGED	PF855	PF94 (#24943, #24955): missing the file's stated volume, area and centre checked against the bodies read, with a warning for each that differs
+solidcore_step::validation::Quantity::of_sheets	solidcore-step	validation.rs	74	3	io	not-ported		JUDGED	PF855	PF94 (#24943, #24955): missing the file's stated volume, area and centre checked against the bodies read, with a warning for each that differs
+solidcore_step::validation::read	solidcore-step	validation.rs	93	24	io	partial	scx_step::write::validation::validation_properties	JUDGED	PF855	PF94 (#24943, #24955): reads volume, surface area and centre point; missing the sheet and wetted areas, the centre of surfaces and the link to the part the figure is about
+solidcore_step::validation::part	solidcore-step	validation.rs	120	5	io	partial	scx_step::write::validation::validation_properties	JUDGED	PF855	PF94 (#24943, #24955): reads volume, surface area and centre point; missing the sheet and wetted areas, the centre of surfaces and the link to the part the figure is about
+solidcore_step::validation::quantity	solidcore-step	validation.rs	128	40	io	partial	scx_step::write::validation::validation_properties	JUDGED	PF855	PF94 (#24943, #24955): reads volume, surface area and centre point; missing the sheet and wetted areas, the centre of surfaces and the link to the part the figure is about
+solidcore_step::validation::scale	solidcore-step	validation.rs	172	14	io	partial	scx_step::write::validation::si_factor	JUDGED	PF855	PF94 (#24943): takes SI units with no prefix; missing derived units of any length unit (mm2, inch)
+solidcore_step::validation::checked	solidcore-step	validation.rs	229	9	io	not-ported		JUDGED	PF855	PF94 (#24943, #24955): missing the file's stated volume, area and centre checked against the bodies read, with a warning for each that differs
+solidcore_step::validation::covered	solidcore-step	validation.rs	241	4	io	not-ported		JUDGED	PF855	PF94 (#24943, #24955): missing the file's stated volume, area and centre checked against the bodies read, with a warning for each that differs
+solidcore_step::validation::totals	solidcore-step	validation.rs	260	33	io	not-ported		JUDGED	PF855	PF94 (#24943, #24955): missing the file's stated volume, area and centre checked against the bodies read, with a warning for each that differs
+solidcore_step::validation::check	solidcore-step	validation.rs	305	60	io	not-ported		JUDGED	PF855	PF94 (#24943, #24955): missing the file's stated volume, area and centre checked against the bodies read, with a warning for each that differs
+solidcore_step::write::product::products_with_face_names	solidcore-step	write/product.rs	225	242	io	partial	scx_step::write::write	JUDGED	PF855	the same AP242 product structure is written; PF94 (#23253): missing face names
+solidcore_step::write::product::bodies_with_face_names	solidcore-step	write/product.rs	595	6	io	partial	scx_step::write::write	JUDGED	PF855	the same AP242 product structure is written; PF94 (#23253): missing face names
+solidcore_step::write::topology::brep_with_forms	solidcore-step	write/topology.rs	521	3	io	replaced	scx_step::write::topology::body	JUDGED	PF855	a wrapper over named_brep without names
+solidcore_step::write::topology::brep_with_face_names	solidcore-step	write/topology.rs	526	3	io	partial	scx_step::write::topology::body	JUDGED	PF855	as the rest of this file; PF94 (#23253): missing face names
+solidcore_step::write::topology::named_brep	solidcore-step	write/topology.rs	530	43	io	partial	scx_step::write::topology::body	JUDGED	PF855	as the rest of this file; PF94 (#23253): missing face names
+solidcore_record::brep::blend::OffsetDefinitionRecord::validate	solidcore-record	brep/blend.rs	61	15	io	not-ported		JUDGED	PF855	PF110 (case 25210): missing the definition of an offset face and of an offset blend in the saved record; scx-import-sc refuses them by name
+solidcore_record::brep::blend::OffsetDefinitionRecord::items	solidcore-record	brep/blend.rs	78	3	io	not-ported		JUDGED	PF855	PF110 (case 25210): missing the definition of an offset face and of an offset blend in the saved record; scx-import-sc refuses them by name
+solidcore_record::brep::blend::BlendOffsetRecord::validate	solidcore-record	brep/blend.rs	104	16	io	not-ported		JUDGED	PF855	PF110 (case 25210): missing the definition of an offset face and of an offset blend in the saved record; scx-import-sc refuses them by name
+solidcore_record::brep::blend::BlendOffsetRecord::items	solidcore-record	brep/blend.rs	123	6	io	not-ported		JUDGED	PF855	PF110 (case 25210): missing the definition of an offset face and of an offset blend in the saved record; scx-import-sc refuses them by name
+solidcore_record::brep::sweep::<SweepMap as Default>::default	solidcore-record	brep/sweep.rs	93	7	io	not-ported		JUDGED	PF855	missing the definition of a screw-swept wall in the saved record; scx-import-sc refuses the kind
+solidcore_record::brep::sweep::unit	solidcore-record	brep/sweep.rs	103	3	io	replaced	scx-num vectors	JUDGED	PF855	a unit check and a dot product
+solidcore_record::brep::sweep::dot	solidcore-record	brep/sweep.rs	107	3	io	replaced	scx-num vectors	JUDGED	PF855	a unit check and a dot product
+solidcore_record::brep::sweep::SweepDefinition::validate	solidcore-record	brep/sweep.rs	122	81	io	not-ported		JUDGED	PF855	missing the definition of a screw-swept wall in the saved record; scx-import-sc refuses the kind
+solidcore_record::brep::approximation_tolerance	solidcore-record	brep.rs	55	9	io	not-needed		JUDGED	PF855	the fit tolerance of a stand-in NURBS for a face; scx keeps the face's own surface
+solidcore_record::brep::item_limit	solidcore-record	brep.rs	73	4	io	partial	scx_import_sc::record::validate::Brep::validate_within	JUDGED	PF855	the limit is the caller's; missing one that grows with the size of the file (a body over 4,000,000 items is refused) and the refusal that names the count
+solidcore_record::brep::Budget::capped	solidcore-record	brep.rs	405	8	io	replaced	scx_import_sc::record::validate	JUDGED	PF855	the limit is an argument
+solidcore_record::brep::Budget::built	solidcore-record	brep.rs	416	8	io	replaced	scx_import_sc::record::validate	JUDGED	PF855	the limit is an argument
+solidcore_record::brep::Brep::validate_file	solidcore-record	brep.rs	870	17	io	partial	scx_import_sc::record::validate::Brep::validate_within	JUDGED	PF855	the limit is the caller's; missing one that grows with the size of the file (a body over 4,000,000 items is refused) and the refusal that names the count
+solidcore_record::cell_grid::default_irregularity	solidcore-record	cell_grid.rs	93	3	io	replaced	scx-record default values	JUDGED	PF855	a serde default
+solidcore_record::facets::edges	solidcore-record	facets.rs	25	3	io	replaced	scx_tess::mesh::Mesh	JUDGED	PF855	the edges of a facet set
 solidcore_record::facets::components	solidcore-record	facets.rs	31	43	io	ported	scx_interchange::facets::components	JUDGED	LP2	LP2-B2 (12-03): scx-interchange mend/mesh/difference/facets; typed refusals, no out-params (88 LP2-B2 as built)
-solidcore_record::step::p21::Lexer::skip_section	solidcore-record	step/p21.rs	515	44	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::step::p21::Lexer::string_may_end_at	solidcore-record	step/p21.rs	655	16	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::step::p21::Lexer::count_param	solidcore-record	step/p21.rs	671	9	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::step::p21::parse_compact_with	solidcore-record	step/p21.rs	965	10	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::step::p21::check_memory_at	solidcore-record	step/p21.rs	1011	10	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_record::step::read::scaled	solidcore-record	step/read.rs	145	8	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::blend::procedural_blend	solidcore-convert	blend.rs	167	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::blend::record_procedural_blend	solidcore-convert	blend.rs	174	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::blend::map	solidcore-convert	blend.rs	181	7	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::blend::record_map	solidcore-convert	blend.rs	189	7	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::brep::to_kernel_unchecked	solidcore-convert	brep.rs	238	13	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::develop::hole_panel	solidcore-convert	develop.rs	644	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::develop::record_hole_mass	solidcore-convert	develop.rs	653	8	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::sweep::record_sweep	solidcore-convert	sweep.rs	18	43	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::sweep::sweep	solidcore-convert	sweep.rs	65	40	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::item	solidcore-convert	threads.rs	22	34	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_item	solidcore-convert	threads.rs	59	34	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_group	solidcore-convert	threads.rs	96	9	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_catalogue_item	solidcore-convert	threads.rs	110	14	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_family	solidcore-convert	threads.rs	127	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_sides	solidcore-convert	threads.rs	136	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_tip	solidcore-convert	threads.rs	145	5	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::fit_rule	solidcore-convert	threads.rs	153	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_custom_profile	solidcore-convert	threads.rs	162	10	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::custom_profile	solidcore-convert	threads.rs	180	10	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_unit	solidcore-convert	threads.rs	193	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::side	solidcore-convert	threads.rs	202	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_side	solidcore-convert	threads.rs	211	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_profile	solidcore-convert	threads.rs	220	10	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_form	solidcore-convert	threads.rs	233	8	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_dimensions	solidcore-convert	threads.rs	244	18	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_class	solidcore-convert	threads.rs	265	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::class	solidcore-convert	threads.rs	277	15	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_basis	solidcore-convert	threads.rs	295	8	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_family_standing	solidcore-convert	threads.rs	306	7	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_standing	solidcore-convert	threads.rs	316	9	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_thread	solidcore-convert	threads.rs	330	13	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_reading	solidcore-convert	threads.rs	349	26	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_limits	solidcore-convert	threads.rs	378	10	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_rests_on	solidcore-convert	threads.rs	391	5	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_provenance	solidcore-convert	threads.rs	399	17	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_class_limits	solidcore-convert	threads.rs	419	10	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_drill_table	solidcore-convert	threads.rs	432	11	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_tap_drill_from	solidcore-convert	threads.rs	446	9	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_drill_class	solidcore-convert	threads.rs	458	7	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_drill_unit	solidcore-convert	threads.rs	468	6	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_editions	solidcore-convert	threads.rs	477	7	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_drill_quantity	solidcore-convert	threads.rs	487	7	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_kept_cell	solidcore-convert	threads.rs	497	7	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_drill	solidcore-convert	threads.rs	507	17	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_tap_drill	solidcore-convert	threads.rs	527	7	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_default_drill	solidcore-convert	threads.rs	538	11	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_groove	solidcore-convert	threads.rs	552	15	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::groove	solidcore-convert	threads.rs	570	15	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_misread	solidcore-convert	threads.rs	590	15	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_refusal	solidcore-convert	threads.rs	609	8	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_convert::threads::record_failure	solidcore-convert	threads.rs	620	27	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
-solidcore_cadir::write::face_tolerance	solidcore-cadir	write.rs	827	3	io	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
+solidcore_record::step::p21::Lexer::skip_section	solidcore-record	step/p21.rs	515	44	io	ported	scx_p21::parse::Lexer::raw_section	JUDGED	PF855	the same walk past strings, comments and resource names; scx keeps the text
+solidcore_record::step::p21::Lexer::string_may_end_at	solidcore-record	step/p21.rs	655	16	io	ported	scx_p21::parse::Lexer::string_may_end_at	JUDGED	PF855	the same look past an apostrophe
+solidcore_record::step::p21::Lexer::count_param	solidcore-record	step/p21.rs	671	9	io	ported	scx_p21::parse::Lexer::count_param	JUDGED	PF855	the same cap
+solidcore_record::step::p21::parse_compact_with	solidcore-record	step/p21.rs	965	10	io	replaced	scx_p21::parse::Limits	JUDGED	PF855	limits for a denser text are the caller's Limits
+solidcore_record::step::p21::check_memory_at	solidcore-record	step/p21.rs	1011	10	io	ported	scx_p21::parse::check_memory	JUDGED	PF855	the same check
+solidcore_record::step::read::scaled	solidcore-record	step/read.rs	145	8	io	replaced	scx_p21::part42::read	JUDGED	PF855	a length that is not finite after the unit is refused there
+solidcore_convert::blend::procedural_blend	solidcore-convert	blend.rs	167	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::blend::record_procedural_blend	solidcore-convert	blend.rs	174	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::blend::map	solidcore-convert	blend.rs	181	7	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::blend::record_map	solidcore-convert	blend.rs	189	7	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::brep::to_kernel_unchecked	solidcore-convert	brep.rs	238	13	io	not-ported		JUDGED	PF855	(Certify geometry off) missing blend definitions adopted with their stated bound and marked unchecked
+solidcore_convert::develop::hole_panel	solidcore-convert	develop.rs	644	6	io	replaced	scx-sheetmetal types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::develop::record_hole_mass	solidcore-convert	develop.rs	653	8	io	replaced	scx-sheetmetal types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::sweep::record_sweep	solidcore-convert	sweep.rs	18	43	io	not-ported		JUDGED	PF855	missing the definition of a screw-swept wall in the record SolidCraft saves: scx-import-sc refuses a face whose surface is of kind sweep
+solidcore_convert::sweep::sweep	solidcore-convert	sweep.rs	65	40	io	not-ported		JUDGED	PF855	missing the definition of a screw-swept wall in the record SolidCraft saves: scx-import-sc refuses a face whose surface is of kind sweep
+solidcore_convert::threads::item	solidcore-convert	threads.rs	22	34	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_item	solidcore-convert	threads.rs	59	34	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_group	solidcore-convert	threads.rs	96	9	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_catalogue_item	solidcore-convert	threads.rs	110	14	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_family	solidcore-convert	threads.rs	127	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_sides	solidcore-convert	threads.rs	136	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_tip	solidcore-convert	threads.rs	145	5	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::fit_rule	solidcore-convert	threads.rs	153	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_custom_profile	solidcore-convert	threads.rs	162	10	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::custom_profile	solidcore-convert	threads.rs	180	10	io	replaced	scx_threads::custom::Profile	JUDGED	PF855	the V angle held to 20 to 90 degrees by Profile::v
+solidcore_convert::threads::record_unit	solidcore-convert	threads.rs	193	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::side	solidcore-convert	threads.rs	202	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_side	solidcore-convert	threads.rs	211	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_profile	solidcore-convert	threads.rs	220	10	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_form	solidcore-convert	threads.rs	233	8	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_dimensions	solidcore-convert	threads.rs	244	18	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_class	solidcore-convert	threads.rs	265	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::class	solidcore-convert	threads.rs	277	15	io	replaced	scx_threads::metric::Class::from_name	JUDGED	PF855	a class by its name, the listed ones and any ISO 965-1 class of a metric thread
+solidcore_convert::threads::record_basis	solidcore-convert	threads.rs	295	8	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_family_standing	solidcore-convert	threads.rs	306	7	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_standing	solidcore-convert	threads.rs	316	9	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_thread	solidcore-convert	threads.rs	330	13	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_reading	solidcore-convert	threads.rs	349	26	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_limits	solidcore-convert	threads.rs	378	10	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_rests_on	solidcore-convert	threads.rs	391	5	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_provenance	solidcore-convert	threads.rs	399	17	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_class_limits	solidcore-convert	threads.rs	419	10	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_drill_table	solidcore-convert	threads.rs	432	11	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_tap_drill_from	solidcore-convert	threads.rs	446	9	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_drill_class	solidcore-convert	threads.rs	458	7	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_drill_unit	solidcore-convert	threads.rs	468	6	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_editions	solidcore-convert	threads.rs	477	7	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_drill_quantity	solidcore-convert	threads.rs	487	7	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_kept_cell	solidcore-convert	threads.rs	497	7	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_drill	solidcore-convert	threads.rs	507	17	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_tap_drill	solidcore-convert	threads.rs	527	7	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_default_drill	solidcore-convert	threads.rs	538	11	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_groove	solidcore-convert	threads.rs	552	15	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::groove	solidcore-convert	threads.rs	570	15	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_misread	solidcore-convert	threads.rs	590	15	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_refusal	solidcore-convert	threads.rs	609	8	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_convert::threads::record_failure	solidcore-convert	threads.rs	620	27	io	replaced	scx-threads, scx-surface types	JUDGED	PF855	scx has one set of these types, so no conversion between the app's record and the kernel's
+solidcore_cadir::write::face_tolerance	solidcore-cadir	write.rs	827	3	io	ported	scx_cadir::write::Writer::face	JUDGED	PF855	the face's own tolerance where it is more than the model's
 cad_values::plane::Plane::named	cad-values	plane.rs	43	8	core	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 cad_values::profile::Loop2::circle	cad-values	profile.rs	65	3	core	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
 cad_values::profile::Loop2::circle_from	cad-values	profile.rs	69	10	core	unmapped		JUDGED	PI-ledger	new at pin ca720fa791 (PM1-8a)
