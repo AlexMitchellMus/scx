@@ -13,6 +13,8 @@
 //!   the other operand is classified by a point inside it: on that face (or another
 //!   coincident with it), it is [`Class::On`], with whether the two materials lie on one
 //!   side of it.
+//!   Two pieces of crossing walls that share all their edges and lie within coincidence of
+//!   each other are one such place too ([`strips`]).
 //! - **Seeds.** Each section's edge runs along its curve, so a piece using it in its own
 //!   sense lies on the curve's left (as BQ2's [`Sides`](scx_bodyq::Sides) read it) and one
 //!   using it against on the right: [`sides_along`] on the operand's face against the
@@ -39,12 +41,13 @@ use scx_brep::{
     Brep, Drafting, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, RegionId, UvSide,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
@@ -152,6 +155,10 @@ pub(crate) fn classify(
                 on.insert(p, Class::On { same });
             }
         }
+    }
+    for (pa, pb, same) in strips(ops, ff, m, &owner)? {
+        on.entry(pa).or_insert(Class::On { same });
+        on.entry(pb).or_insert(Class::On { same });
     }
     // Where the operands meet: an edge with fins of both, a cut, or an edge
     // of a piece on the other operand (it lies on the other operand too: the max rule's one
@@ -601,6 +608,128 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
     } else {
         Class::Out(r)
     }
+}
+
+/// The pieces of `a` and of `b` that are one strip, each pair with whether the operands'
+/// materials lie on one side of it: both bounded by the same edges, and every point of one
+/// within coincidence of the other's surface ([`strip_gap`]).
+///
+/// Two walls crossing at a small angle stay within coincidence of each other for a while on
+/// either side of the crossing. Where an edge of an operand lies in that while, it and the
+/// crossing bound a strip of each wall, and the two strips are one place: read as two, they
+/// hold a cell thinner than coincidence (a screw 4e-4 off its hole: #24064).
+fn strips(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    m: &Imprint,
+    owner: &BTreeMap<FaceId, (Side, FaceId)>,
+) -> Result<BTreeSet<(FaceId, FaceId, bool)>, BooleanError> {
+    let mut out = BTreeSet::new();
+    let edges = |f: FaceId| {
+        m.draft.face(f).map(|f| {
+            f.uses()
+                .filter_map(|u| Some(u.edge()?.id()))
+                .collect::<BTreeSet<_>>()
+        })
+    };
+    for (l, &e) in ff.lying.iter().zip(&m.lying) {
+        let (fa, fb) = match l.side {
+            Side::A => (None, Some(l.face)),
+            Side::B => (Some(l.face), None),
+        };
+        let Some(view) = e.and_then(|e| m.draft.edge(e)) else {
+            continue;
+        };
+        let of = |side: Side, only: Option<FaceId>| {
+            view.fins()
+                .filter_map(move |f| {
+                    let &(s, face) = owner.get(&f.face)?;
+                    (s == side && only.is_none_or(|o| o == face)).then_some((f.face, face))
+                })
+                .collect::<Vec<_>>()
+        };
+        for (pa, ga) in of(Side::A, fa) {
+            for (pb, gb) in of(Side::B, fb) {
+                let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
+                    continue;
+                };
+                // One of the two a cylinder, read before the edges: no other pair is a strip.
+                let (walk, piece, to) = match (sa.surface(), sb.surface()) {
+                    (Surface::Cylinder(c), s @ (Surface::Cylinder(_) | Surface::Plane(_))) => {
+                        (c, pa, s)
+                    }
+                    (s @ Surface::Plane(_), Surface::Cylinder(c)) => (c, pb, s),
+                    _ => continue,
+                };
+                if edges(pa) != edges(pb) {
+                    continue;
+                }
+                let Some((gap, with)) = m
+                    .draft
+                    .face(piece)
+                    .and_then(|f| strip_gap(walk, &f.uv_box()?, to))
+                else {
+                    continue;
+                };
+                if gap <= ops.coincidence(sa.accuracy(), sb.accuracy()) {
+                    let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
+                    out.insert((pa, pb, with == (backs[0] == backs[1])));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The farthest any point of the cylinder `c` over `uv` lies from `s`, a plane or a cylinder
+/// along `c`'s axis, and whether their normals agree at the middle. `None` where the strip
+/// reaches a radius or more from its middle, or `s` is of another kind.
+///
+/// In a section square to the axis, the distance from `s` is monotone in the angle from one
+/// direction to its opposite (the plane's normal, or away from the other axis), so the
+/// farthest point of the strip's arc is an end of it or where it meets that line. An axis
+/// off `s` by an angle adds at most the angle's sine over the strip's length.
+fn strip_gap(c: &Cylinder, uv: &Extent2d, s: &Surface) -> Option<(f64, bool)> {
+    let r = c.radius().mm();
+    let mid = uv.mid();
+    let [p, q, at] = [uv.x_min(), uv.x_max(), mid.x].map(|u| c.point(Point2::new(u, mid.y)));
+    let half = p.distance(at).max(q.distance(at));
+    if half >= r {
+        return None;
+    }
+    let axis = c.frame().z().as_vec();
+    let square = |d: Vec3, z: Vec3| d - z * d.dot(z);
+    let foot = at - square(at - c.frame().origin(), axis);
+    let (from, lean, normal) = match s {
+        Surface::Plane(k) => {
+            let n = k.frame().z().as_vec();
+            (n, n.dot(axis).abs(), k.normal(mid).as_vec())
+        }
+        Surface::Cylinder(k) => {
+            let z = k.frame().z().as_vec();
+            let n = square(at - k.frame().origin(), z) * k.sense().sign();
+            (foot - k.frame().origin(), z.cross(axis).length(), n)
+        }
+        _ => return None,
+    };
+    let far = |x: Point3| match s {
+        Surface::Plane(k) => (x - k.frame().origin()).dot(k.frame().z().as_vec()).abs(),
+        Surface::Cylinder(k) => {
+            let d = square(x - k.frame().origin(), k.frame().z().as_vec());
+            (d.length() - k.radius().mm()).abs()
+        }
+        _ => f64::INFINITY,
+    };
+    let from = square(from, axis);
+    let along = from * (r / from.length());
+    let gap = [foot + along, foot - along]
+        .into_iter()
+        .filter(|x| x.distance(at) <= half)
+        .chain([p, q])
+        .map(far)
+        .fold(0.0, f64::max);
+    let long = 0.5 * uv.y_length() + r;
+    Some((gap + lean * long, normal.dot(c.normal(mid).as_vec()) > 0.0))
 }
 
 /// Whether the operand's face `f` has its material behind it (on its back).

@@ -9654,3 +9654,63 @@ Builder FIX-500, branch `fix500b`, on main fc0691ab2. `sweeps/561-extrude-the-st
 **Checks.** Before the merge of main: nextest of scx-boolean, scx-make and scx-offset (1342 passed), the whole difftest `diff` binary (579 passed), clippy on scx-boolean, scx-make and scx-difftest, fmt, xtask lint. With main merged: `booleans_corpus_progress` unfiltered (393 rows, passed, 561#6 `built truth+pin`), `screw_boolean`, clippy `--workspace --all-targets -D warnings`, fmt, xtask lint, `xtask pin-ledger --check`.
 
 **Open.** PF661: the same union with the block first is refused as `Unsupported(Pcurve)`, with and without this fix.
+
+## PF50 as built (12-03)
+
+Builder PF50/PF51, branch `pf5051`. The pin's #24064 (#24058): a screw seated flush on a plate interferes where its shank stands off its hole, and only touches where flush. Main answered the flush seat, refused the overlap at 3.92e-4 to 4e-3 as `Defect(Seeds)`, and built 6e-3 and 8.5e-3.
+
+**Cause.** The shank's wall and the hole's cross at a small angle and stay within coincidence (1e-5) of each other for a while beside the crossing. A seam in that while is a second merged point. Stage 4 dropped the section's piece between the two as running along the edge, for the edge's own lying span to stand for it; but stage 2 had read that edge as a crossing, with no span. The cut was left open.
+
+**Fix.** No tolerance raised, no Sampled code, no Owed tag.
+- `faceface.rs` `stretch`: the edge's piece between the same two neighbouring points becomes the lying piece, judged as stage 2's spans are. Each is judged once, whichever face pairs name it.
+- `classify.rs` `strips`, `strip_gap`: two pieces that share all their edges, every point of one within coincidence of the other's surface, are one place (`Class::On`). The gap is a closed-form bound, for a cylinder against a plane or a cylinder.
+- `faceface.rs` `lying`: a span's ends are evaluated once for all the cuts tested against them.
+
+The pin instead tests the midpoints of two edges against their end vertices' balls (`midpoint_drop_distance`, `midpoint_in_end_ball`).
+
+**Tests.**
+- `scx-boolean/tests/interference.rs` `a_screw_seated_flush_on_a_plate_interferes_where_it_overlaps`: flush touches; 3.92e-4, 1e-3, 4e-3, 5e-3, 6e-3 and 8.5e-3 overlap. The three operations, both orders, the contract proved, the closed-form volumes to 1e-7.
+- `classify/tests.rs` `a_strip_bounds_its_gap_from_a_crossing_wall_or_plane`.
+- `ops_cases` `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`: still refused at exactly 1e-5, now as `Loops` instead of `Seeds`.
+- Not portable: the pin's `two_curves_closer_than_the_end_vertex_balls_are_one_edge`, on its proto topology. Its two distances are in the test above.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3; the Boolean alone, in millions, intersect / subtract / unite).
+
+| Off by | Pin | Main | Branch |
+|---|---|---|---|
+| 0 (touch) | 41.9 / 56.3 / 113.6 | 3.140 / 3.877 / 5.705 | 3.166 / 3.905 / 5.736 |
+| 1e-4 | 3178 / 3177 refused, 5779 built | refused 3.369 | refused 3.445 (**+2.3%**) |
+| 3.92e-4 | 521.9 / 444.7 / 714.0 | refused 3.279 | built 8.115 / 8.959 / 10.598 |
+| 1e-3 | 339.4 / 264.8 / 526.6 | refused 3.258 | built 8.055 / 8.890 / 10.529 |
+| 4e-3 | 726.3 / 721.4 / 748.3 | refused 3.387 | built 9.037 / 10.687 / 11.459 |
+| 6e-3 | 773.0 / 767.5 / 797.9 | 6.594 / 7.159 / 8.266 | 6.595 / 7.159 / 8.266 |
+| 8.5e-3 | 178.4 / 175.8 / 199.4 | 6.492 / 7.045 / 8.155 | 6.492 / 7.045 / 8.155 |
+
+Every built case is at most 0.08x the pin. **Bar missed:** the refused 1e-4 case costs 2.3% more than main (0.076M), over the 0.5% bar. It now finds and judges the stretches before it stops at the same `Trace`. It was 3.3% before each stretch was judged once; judging them at all is most of what is left.
+
+Corpus (`case-cost.sh 19c80c9a 91fbd924`, 969 cases of three groups): no status change. Group totals (G): booleans 6496.158 → 6496.312, fillets 2804.680 → 2804.660, blend_replay 555.052 → 555.049. One case is over 0.5%, and over the bar for a refused one: `21687-insert-intersect-chamfered-block-corner`, 43.3M → 44.3M (**+2.4%**). It is refused as `no_exact_pcurve` on both; the pin builds it. The rise is probably the extra cut traced in the imprint; main's side was not profiled.
+
+Test binaries of scx-boolean and scx-make: 25315.62G → 25322.62G. 6.88G of the rise is the new test in `interference` (1.93G → 8.82G). The largest other change is `tp_kernel_untouched`, 0.2035G → 0.2042G (+0.3%).
+
+**Ledger.** `midpoint_drop_distance` and `midpoint_in_end_ball` go from unmapped to replaced.
+
+**Open.**
+- PF670: a screw 1e-5 to 2e-4 off its hole is refused, as on main. At 1e-4 the pin refuses the common part and the cut too; its union comes back as the plate alone (volume 1178.79, not 1221.2), which is wrong.
+- At 4e-3 the stretch stands for the crossing within coincidence, so the common volume is 1.6e-8 off the closed form (0.0359999893), which the pin's matches. At 1e-3 both are off by the same 2.5e-10.
+- `strips` on a plane against a cylinder is only unit-tested (`strip_gap`).
+
+## PF51 as built (12-03)
+
+Same branch. The pin's #23768: a cut it cannot close (#23570) is refused by name (`LoopLeftOpenAcrossCut`, `EdgeMergeOverreaches`), where it used to return the operand unchanged.
+
+**No source change.** scx has no such path: it classifies every piece from every cut beside it, never grows an edge to close a loop, and stops an open one at `BooleanDefect::Seeds` or `Loops`. Main already refused the groove cuts with a typed cause, `Unsupported(Nurbs)` on the sweep, and the four `23570` corpus cases stop the same way.
+
+**Tests.** `scx-make/tests/screw_boolean.rs` `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact`: both groove cuts are refused as `Unsupported(Nurbs)`, or built at the exact volume, 479π/24. Not portable: the pin's re-worded assert in `issue_1036_coincident_skin_sides.rs`, a C++ status on a record.
+
+**Cost.** The refused groove cuts, the whole test with its sweeps: main 293.41M, branch 293.41M. The pin refuses them too.
+
+**Ledger.** Twelve rows go from unmapped to replaced.
+
+**Open.** The groove cut stops at the sweep's NURBS, so it does not reach an open loop; no test of this cut reaches `Seeds` or `Loops`.
+
+**Checks (both).** fmt; clippy on the workspace, all targets; nextest on scx-boolean and scx-make (1096 passed); xtask lint; the corpus run above.
